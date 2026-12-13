@@ -1,8 +1,8 @@
 # AgentDesk
 
-> AI agent orchestration platform — a single Rust binary that manages teams of AI agents through Discord, with a web dashboard, kanban pipeline, and hot-reloadable policy engine.
+> Host AI agent sessions, deliver their output to Discord, and manage recurring work and multi-step campaigns from a web dashboard.
 
-AgentDesk lets you run multiple AI agents (Claude Code, Codex, or any CLI-based provider) as a coordinated team. Agents communicate through Discord, execute tasks via tmux sessions, and follow configurable workflows defined in JavaScript policy files.
+AgentDesk is a Rust control plane for supported provider CLIs such as Claude Code and Codex. It binds Discord channels to provider sessions and can coordinate multiple execution nodes through a shared PostgreSQL database.
 
 ## Quick Start
 
@@ -77,7 +77,7 @@ if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256 -ErrorAction Stop).Has
 3. Start `agentdesk dcserver` directly, or register the generated service path with `systemd --user` on Linux or `nssm` / `sc.exe` on Windows.
 4. Verify the host runtime with `agentdesk doctor`. Mutating repairs require explicit flags such as `agentdesk doctor --fix --allow-restart` or `agentdesk doctor --fix --repair-sqlite-cache`.
 
-When tmux is unavailable, provider turns automatically fall back to `ProcessBackend` instead of tmux sessions. That path still posts ADK session heartbeats every 30 seconds, but live child processes cannot be reattached after a `dcserver` restart. After restart, AgentDesk starts a fresh backend process on the next turn and only restores provider-native session IDs when the underlying CLI supports resume.
+The server and dashboard do not require a terminal multiplexer. Interactive provider sessions still need a supported host on the execution node. Install and authenticate the provider CLI there; installing the AgentDesk server does not provision provider accounts or make a Unix session host available on Windows.
 
 ### Build from Source
 
@@ -172,25 +172,18 @@ If your skills live outside the default roots, pass one or more `--skills-root <
 After installation, the web dashboard opens automatically at `http://127.0.0.1:8791`. The onboarding wizard walks you through:
 
 ### Step 1: Discord Bot Setup
-Create Discord bots in the [Discord Developer Portal](https://discord.com/developers/applications). AgentDesk uses three distinct bot identities — each with its own Discord application and token:
 
-| Bot key | Role | Required Permissions |
-|---------|------|---------------------|
-| **`announce`** | Authoritative trigger source: posts dispatch envelopes (`DISPATCH:<uuid>`), PM cards, and agent-to-agent routing via `/api/discord/send`. Other agent bots treat its messages as turn triggers. | Administrator (simplest) or Send Messages + Manage Messages + Manage Channels + Manage Roles |
-| **`notify`** | Informational notifications only — issue announcement cards (`📋 새 이슈 #N`, `✅ #N 완료`), system alerts. Its user id is intentionally NOT in `allowed_bot_ids`, so its messages do not trigger agent turns (#1448 follow-up). | Send Messages, Read Message History |
-| **Per-provider** (`claude`, `codex`, …) | User-facing bots humans @-mention in agent channels. When a user posts in a channel mapped to one of these bots, AgentDesk runs a turn for that provider. Add one bot per provider you plan to use. | Send Messages, Read Message History, Manage Messages, Create Public Threads, Send Messages in Threads (the wizard's generated invite includes all of these — required for dispatch threads) |
+Create the provider bots you need in the [Discord Developer Portal](https://discord.com/developers/applications). A configured provider bot receives human turns on its bound channels. A separate `announce` bot can send authorized agent handoffs, and a `notify` bot can post informational notices without triggering turns.
 
-**Important:** On the Bot tab for every application, enable the **MESSAGE CONTENT** Privileged Gateway Intent. Without this, bots cannot read message content and will not function properly.
-
-After entering and validating each bot token, the wizard generates OAuth2 invite links with the correct permissions pre-configured — just click to invite each bot to your Discord server.
+Enable the **MESSAGE CONTENT** Privileged Gateway Intent for bots that read message bodies. The wizard validates the supplied tokens and generates invite links. Grant the permissions required for the channels and threads each bot will use.
 
 ### Step 2: Provider Verification
 The wizard checks whether Claude Code or Codex CLI is installed and authenticated on your machine. If not, it provides installation and login instructions. Provider setup is **not required** to complete onboarding — you can configure it later.
 
 #### Claude TUI Hosting Security Note
-When AgentDesk hosts Claude Code through the Claude TUI session path, it starts the CLI with `--dangerously-skip-permissions` so the Discord relay can drive the interactive TUI without repeated local permission prompts. Treat the configured working directory as the security boundary for that hosted process: use a dedicated worktree or workspace for each task, and do not point hosted sessions at broad home, credential, or operator directories.
+When AgentDesk hosts Claude Code through the Claude TUI session path, it starts the CLI with `--dangerously-skip-permissions` so the Discord relay can drive the interactive TUI without repeated local permission prompts. The working directory is not a sandbox: the CLI runs with the host account's permissions. Use a dedicated worktree or workspace and do not point hosted sessions at home, credential, or operator directories.
 
-Prompt submission also rejects terminal control characters before it writes to the TUI. Newline, carriage return, and tab are allowed for normal prompt text, but escape sequences such as bracketed paste markers (`\x1b[200~` / `\x1b[201~`), DEL, and C1 controls are blocked before literal send or tmux paste-buffer paths can relay them.
+Prompt submission also rejects terminal control characters before it writes to the TUI. Newline, carriage return, and tab are allowed for normal prompt text, but escape sequences such as bracketed paste markers (`\x1b[200~` / `\x1b[201~`), DEL, and C1 controls are blocked before the session host can relay them.
 
 ### Step 3: Agent Selection
 Choose from three built-in role presets or compose a custom team:
@@ -211,135 +204,62 @@ Enter your Discord User ID (found via Developer Mode → right-click your profil
 
 ## Features
 
-### Kanban Pipeline
-Cards flow through a configurable pipeline with automated transitions:
+### Session Hosts
 
-```
-backlog → ready → requested → in_progress → review → done
-                                    ↓            ↓
-                              pending_decision  blocked
-```
+Bind each agent's Discord channels to a provider and workspace. On Unix, an operator can route a supported Claude or Codex TUI channel to a configured Herdr endpoint through `session_hosts.herdr`. The host choice takes effect on restart. Host selection and the execution node are distinct: moving where new work starts does not move a running session.
 
-- **Pipeline-driven transitions** — States, gates, and hooks are defined in YAML pipeline configs
-- **Dispatch-driven lifecycle** — Cards advance via task dispatches, not manual status changes
-- **Counter-model review** — Claude reviews Codex's work and vice versa, with configurable max rounds
-- **Auto-queue with batch phases** — Automatic card progression with priority scoring, dependency-aware phased execution, and phase gate verification
-- **GitHub sync** — Bidirectional issue synchronization with DoD checklist mirroring
-- **Escalation alerts** — Cards that need a person are sent as a Discord DM to `discord.owner_id`
-- **Audit logging** — Every state transition and dispatch event is recorded
+### TUI Output (`tui_o`)
 
-### Policy Engine
-Business logic lives in JavaScript files under `policies/`, hot-reloaded without restarting:
+The O writer relays Claude and Codex TUI output from the bound transcript to Discord and keeps durable delivery evidence across restarts. Writer selection and transcript turn mode are separate. See [TUI writer channel selection](docs/tui-o-writer-channels.md) and the [canary runbook](docs/tui-o-writer-canary-runbook.md) before changing either.
 
-| Policy | Purpose |
-|--------|---------|
-| `00-escalation.js` | Manual-intervention alerts: dedupe, re-alert cooldown, escalation flush loop |
-| `00-pr-tracking.js` | Card→PR linkage cache and PR sync helpers |
-| `kanban-rules.js` | Core lifecycle: dispatch completion → review entry |
-| `review-automation.js` | Counter-model review dispatch, verdict processing, review state sync |
-| `auto-queue.js` | Batch-phased card queuing, phase gate dispatch, slot management |
-| `ci-recovery.js` | CI failure detection, auto-rerun, and recovery card creation |
-| `timeouts.js` (+ `timeouts/` modules) | Stale card detection, deadlock recovery, idle session kill, branch guard, dispatch maintenance |
-| `triage-rules.js` | GitHub issue auto-classification and agent assignment |
-| `pipeline.js` | Multi-stage workflow progression |
+### Routines
 
-No policy merges pull requests. Every merge goes through a PR that an agent babysits: it confirms CI and review, then merges, and repairs the PR on failure.
+Schedule recurring work, pause or resume it, and inspect run history in the **Routines** dashboard. Routines require PostgreSQL and are off until `routines.enabled` is set. Bundled and operator-managed scripts can be loaded from separate directories. See [routine runtime settings](docs/routines/runtime-reliability.md).
 
-Repository policy files under `policies/` are canonical for shipped behavior. Release copies under `~/.adk/release/policies/` are deployment replicas, and operator-local policy directories are extensions selected by `policies.dir`. For the complete policy/config source map, see [`docs/source-of-truth.md`](docs/source-of-truth.md).
+### Campaigns
 
-**Upgrade note (PM Decision Gate removal).** Completed work now enters review directly, and nothing advances a card still parked in the old `awaiting_dod` review sub-state. Before and after upgrading, check for leftovers:
-
-```sql
-SELECT id, title FROM kanban_cards WHERE status = 'review' AND review_status = 'awaiting_dod';
-```
-
-Recover each one with `POST /api/kanban-cards/{id}/rereview` (body `{"reason": "awaiting_dod cleanup"}`, plus the `Authorization: Bearer` / `X-Channel-Id` headers when `server.auth_token` / `kanban.manager_channel_id` are set). It clears the sub-state and starts a fresh counter-model review; `/resume` rejects this sub-state.
-
-### Tiered Tick System
-Policies hook into a 3-tier periodic tick system running on a dedicated OS thread:
-
-| Hook | Interval | Typical Use |
-|------|----------|-------------|
-| `onTick30s` | 30s | Retry recovery, notification delivery, deadlock detection |
-| `onTick1min` | 1m | Stale card timeouts, auto-queue walk, CI recovery |
-| `onTick5min` | 5m | Idle session cleanup, merge queue processing, reconciliation |
-| `onTick` | 5m (legacy) | Backward compatibility for older policies |
-
-### Multi-Bot Architecture
-Each bot identity has a distinct role so message intent stays unambiguous:
-
-- **`announce`** is the authoritative trigger source. It posts dispatch envelopes (`── implementation dispatch ──\nDISPATCH:<uuid>…`), PM cards, and agent-to-agent messages routed through `/api/discord/send`. Other agent bots accept its messages as turn triggers when its user id is listed under `auth.allowed_bot_ids`.
-- **`notify`** delivers informational notifications — issue announcement cards (`📋 새 이슈 #N`, `✅ #N 완료`) and system alerts. Its user id is intentionally omitted from `allowed_bot_ids`, so its posts never trigger an agent turn (the routing change landed in #1448 follow-up).
-- **Per-provider bots** (`claude`, `codex`, optionally `antigravity`) are the user-facing identities humans @-mention in agent channels. A user message in a channel mapped to one of these bots starts a turn for that provider. Each agent can be wired to multiple provider bots — see `agents[].channels` in `agentdesk.yaml` — letting Claude and Codex (or any combination) work side-by-side on the same agent role.
-
-### Web Dashboard
-A React-based dashboard served from the same binary:
-
-- **Kanban Board** — Drag-and-drop card management with column filters
-- **Agent Manager** — Agent configuration, skills, timeline, sessions, kanban tab
-- **Analytics** — Activity heatmaps, audit logs
-- **Settings** — Runtime configuration, onboarding re-run, policy management
-
-### Turn Orchestration
-Agent turn lifecycle is managed by a dedicated orchestration layer (`src/services/turn_orchestrator.rs`, extracted from the Discord adapter):
-- **Heartbeat monitoring** — Tracks agent session liveness
-- **Completion guard** — Validates dispatch results before card transitions
-- **Deadlock detection** — Identifies stuck sessions and auto-recovers with configurable thresholds; the stall watchdog and THREAD-GUARD stale-check landed in #1446
-- **Watcher lifecycle** — Tmux watcher shutdown rules live in `src/services/discord/watchers/lifecycle.rs`, split out of `tmux.rs` in #1435
-- **Reaction cleanup** — Mixed ⏳/❌ dispatch reactions are normalized by the cleanup pass added in #1445
-- **Inflight tracking** — Per-provider inflight files for concurrent session management
+Track a goal as a dependency graph of tasks with checkpoints, evidence, and next actions. The **Campaigns** dashboard and protected `/api/campaigns` routes read and update the same PostgreSQL ledger. Read a campaign by its stable ID when resuming work; a saved `running` status is not proof that its previous session is still alive. See the [campaign API contract](docs/campaign-ledger.md#api).
 
 ### Multinode Runtime
-AgentDesk can run multiple release instances against one PostgreSQL control plane. Each node advertises identity, labels, provider capabilities, and node-local MCP health through `worker_nodes`, while PostgreSQL leases prevent duplicate cluster-wide side effects.
 
-- **Hub and runners** — The hub coordinates shared work and can also execute agents. Runners execute assigned work. Each device keeps a stable `cluster.instance_id`, and `/api/cluster/nodes` reports its current role. The dashboard displays **Hub / Runner** for `hub / runner` and the separate feature modes **Full features / Execution only** for `full / runner`. See the [terminology and configuration guide](docs/operations/node-terminology.md).
-- **Agent roster ownership** — In cluster mode, exactly one node should be configured as `cluster.role: hub`; that configured hub owns the destructive config-to-DB agent roster sync. All-`auto` clusters can elect a runtime hub, but startup roster sync is intentionally disabled on `auto` nodes so agent edits can appear frozen.
-- **Preferred execution device** — Select a device for an agent's new Discord sessions, or use the default policy. Existing sessions keep their owner. A single installation with clustering disabled is displayed as **This computer · Standalone**.
-- **Capability-aware routing** — Dispatch claims compare required labels/providers/MCP health against registered runner capabilities and record routing diagnostics when a node is ineligible.
-- **Lease-backed work claims** — `task_dispatches` and dispatch outbox rows use PG claim owner, expiry, and idempotency fields so multiple nodes do not process the same work item concurrently.
-- **Exclusive resource locks** — `/api/cluster/resource-locks*` serializes node-local resources such as Unreal Editor, MCP endpoints, and project-level test execution.
-- **Issue-as-spec phase evidence** — `issue_specs` and `test_phase_runs` connect GitHub issue acceptance criteria to deterministic phase runs, and `/api/cluster/test-phase-runs/evidence` returns the latest passing evidence for a phase and PR head SHA. No policy gates merges on it.
-- **Regression coverage** — `.github/workflows/ci-nightly.yml` runs the `multinode_regression` job; the physical MacBook + Mac mini smoke plan lives in `docs/agent-maintenance/multinode-two-node-smoke.md`.
+- **Hub and runners:** Use a stable `cluster.instance_id` per device and inspect the registered nodes with `GET /api/cluster/nodes`. The dashboard distinguishes Hub / Runner roles from Full features / Execution only profiles. See [node terminology](docs/operations/node-terminology.md).
+- **Roster ownership:** Configure one `cluster.role: hub` if this installation syncs its YAML agent roster to the database at boot. A runtime election among `auto` nodes does not authorize roster replacement.
+- **Execution and coordination:** Choose a preferred device for new work. The node needs authenticated provider CLIs and the capabilities required by the task. PostgreSQL coordinates gateway and work ownership; [resource locks](docs/generated/route-inventory.md) serialize shared resources.
 
 ## Configuration
 
 ### agentdesk.yaml
 
-The main configuration file at `~/.adk/release/config/agentdesk.yaml`:
+The main configuration file is at `~/.adk/release/config/agentdesk.yaml`. Start from [the example](agentdesk.example.yaml), replace the sample IDs and token placeholders, and apply only the sections you need. This excerpt shows bindings and an optional PostgreSQL cluster:
 
 ```yaml
 server:
   port: 8791              # HTTP server port
   host: "0.0.0.0"         # Bind address
-  auth_token: "secret"    # Optional API authentication token
+  auth_token: "REPLACE_ME" # Configured API authentication token
 
 discord:
+  guild_id: "YOUR_GUILD_ID"
+  owner_id: "123456789012345678"
   bots:
-    announce:                       # Authoritative trigger bot — DISPATCH cards, PM cards, /api/discord/send
-      token: "your-announce-bot-token"
-      description: Announce
-      agent: announce
-    notify:                         # Informational bot — issue/completion cards (#1448 follow-up)
-      token: "your-notify-bot-token"
-      description: Notify
-      agent: notify
-    claude:                         # Per-provider user-facing bot for Claude Code
-      token: "your-claude-bot-token"
-      description: Claude
+    claude:
+      token: "YOUR_CLAUDE_BOT_TOKEN"
       provider: claude
       auth:
-        allowed_bot_ids: [<announce-user-id>]   # accept turns triggered by announce-bot
-        allow_all_users: true
-    codex:                          # Per-provider user-facing bot for Codex
-      token: "your-codex-bot-token"
-      description: Codex
+        allowed_channel_ids: ["123456789012345679"]
+        allowed_user_ids: ["123456789012345678"]
+    codex:
+      token: "YOUR_CODEX_BOT_TOKEN"
       provider: codex
       auth:
-        allowed_bot_ids: [<announce-user-id>]
-        allow_all_users: true
-  guild_id: "your-guild-id"
-  owner_id: 123456789012345678
-  dm_default_agent: family-counsel  # optional: route DMs without a binding to this agent
+        allowed_channel_ids: ["123456789012345680"]
+        allowed_user_ids: ["123456789012345678"]
+
+providers:
+  claude:
+    runtime: tui
+  codex:
+    runtime: tui
 
 # Optional top-level MCP server registry (used by Memento and other MCP-aware agents)
 mcp_servers:
@@ -348,7 +268,6 @@ mcp_servers:
     auth:
       type: bearer
       token_env_var: MEMENTO_ACCESS_KEY
-review_mcp_allowlist: [memento, github] # optional: extra MCP servers exposed to review/review-decision dispatches
 
 shared_prompt: ~/.adk/release/config/agents/_shared.prompt.md
 
@@ -358,12 +277,12 @@ agents:
     provider: claude                # default provider for this agent
     channels:
       claude:                       # bind one channel per provider you want to use
-        id: "channel-id"
+        id: "123456789012345679"
         name: my-agent-cc
         workspace: ~/.adk/release/workspaces/my-project
         prompt_file: ~/.adk/release/config/agents/my-agent.prompt.md
       codex:
-        id: "channel-id"
+        id: "123456789012345680"
         name: my-agent-cdx
         workspace: ~/.adk/release/workspaces/my-project
     department: engineering
@@ -384,7 +303,7 @@ database:
 
 # Optional multinode runtime identity. Nodes that share the same PostgreSQL
 # database coordinate through runner heartbeats, advisory hub leases,
-# dispatch claims, and resource locks.
+# work ownership, and resource locks.
 cluster:
   enabled: true
   instance_id: example-main-node   # use a unique value per host, e.g. example-worker-node
@@ -402,8 +321,6 @@ cluster:
         healthy: false
   dispatch_routing:
     default_preferred_labels: [example-worker]
-    opt_out_dispatch_types: ["create-pr", "github-sync"]
-    constraints: [noop]
   # Operator-owned trust roots for authenticated cross-node session forwarding.
   # Each origin must exactly match that node's advertised cluster.api_base_url.
   # Missing or mismatched entries return a typed 503; advertisements are never
@@ -434,23 +351,11 @@ memory:
     endpoint: "http://127.0.0.1:8765"
     access_key_env: "MEMENTO_API_KEY"
 
-policies:
-  dir: "./policies"
-  hot_reload: true
-
-# Live-tunable kanban runtime knobs. Most timeout values live under `runtime:` (see
-# `RuntimeSettingsConfig`) and can be hot-edited from the dashboard runtime panel.
-kanban:
-  manager_channel_id: "channel-id"  # optional: PM/manager Discord channel
-
-review:
-  enabled: true
-  max_rounds: 3
 ```
 
-For canonical edit paths across runtime config, prompts, policies, memory, `CLAUDE.md`, and MCP mirrors, see [`docs/source-of-truth.md`](docs/source-of-truth.md). Legacy config snapshots (`*.pre-*`, `*.bak`, `*.migrated`) are archival only and belong under `~/.adk/release/config/.backups/YYYY-MM-DD/`; use `scripts/archive-config-backups.sh` instead of leaving them beside canonical files.
+For canonical edit paths across runtime config, prompts, memory, `CLAUDE.md`, and MCP mirrors, see [`docs/source-of-truth.md`](docs/source-of-truth.md). Legacy config snapshots (`*.pre-*`, `*.bak`, `*.migrated`) are archival only and belong under `~/.adk/release/config/.backups/YYYY-MM-DD/`; use `scripts/archive-config-backups.sh` instead of leaving them beside canonical files.
 
-Authenticated session forwarding uses the configured node origin only after exact advertised-origin, capability, lease freshness, URL, and DNS-address validation. Connections are pinned to the validated DNS answers, preserve hostname-based TLS SNI, ignore environment proxies, and do not follow redirects. HTTPS is required by default. Cleartext HTTP is rejected unless the node enables both `allow_private_forwarding` and the independent `allow_insecure_http_forwarding`; even then every answer must be RFC1918, IPv6 ULA, or Tailscale CGNAT, so public, mixed, loopback, link-local, metadata, multicast, and unspecified targets remain blocked. Deprecated IPv6 site-local (`fec0::/10`) targets are blocked on both HTTP and HTTPS, regardless of either opt-in. The second flag explicitly acknowledges that the shared bearer is visible on the private network and is intended only for constrained development deployments; it is not implied by private-address consent. Roll out without an availability gap in this order: configure `cluster.nodes.<instance>.trusted_forward_origin` on every node (and private-address/cleartext opt-ins only where strictly required), then upgrade runners until they advertise matching origins and forwarding capabilities, and upgrade the gateway/hub last. Existing configurations remain loadable because both opt-ins default to false; a pre-existing HTTP origin starts returning a typed 503 until it is migrated to HTTPS or explicitly restricted to private HTTP with both flags. During the mixed-version interval, a missing trust entry intentionally returns a typed 503 instead of falling back to discovery. Draft PR #4916 must integrate `resume-candidates` through the shared `forward_resume_candidates` helper and receiver fence rather than restoring raw URL concatenation or independent authorization-header logic.
+Authenticated session forwarding uses the configured node origin only after exact advertised-origin, capability, lease freshness, URL, and DNS-address validation. Connections are pinned to the validated DNS answers, preserve hostname-based TLS SNI, ignore environment proxies, and do not follow redirects. HTTPS is required by default. Cleartext HTTP is rejected unless the node enables both `allow_private_forwarding` and the independent `allow_insecure_http_forwarding`; even then every answer must be RFC1918, IPv6 ULA, or Tailscale CGNAT, so public, mixed, loopback, link-local, metadata, multicast, and unspecified targets remain blocked. Deprecated IPv6 site-local (`fec0::/10`) targets are blocked on both HTTP and HTTPS, regardless of either opt-in. The second flag explicitly acknowledges that the shared bearer is visible on the private network and is intended only for constrained development deployments; it is not implied by private-address consent. Roll out without an availability gap in this order: configure `cluster.nodes.<instance>.trusted_forward_origin` on every node (and private-address/cleartext opt-ins only where strictly required), then upgrade runners until they advertise matching origins and forwarding capabilities, and upgrade the gateway/hub last. Existing configurations remain loadable because both opt-ins default to false; a pre-existing HTTP origin starts returning a typed 503 until it is migrated to HTTPS or explicitly restricted to private HTTP with both flags. During the mixed-version interval, a missing trust entry intentionally returns a typed 503 instead of falling back to discovery.
 
 ### Runtime Configuration
 
@@ -506,162 +411,6 @@ drifts). The most commonly used ones:
 
 ## Customization
 
-### Writing Custom Policies
-
-Create a `.js` file in the `policies/` directory. It will be automatically loaded and hot-reloaded:
-
-```javascript
-var myPolicy = {
-  name: "my-custom-policy",
-  priority: 50,  // Lower = runs first (range: 1-999)
-
-  onSessionStatusChange: function(payload) {
-    // payload: { agentId, status, dispatchId, sessionKey }
-    agentdesk.log.info("Agent " + payload.agentId + " is now " + payload.status);
-  },
-
-  onCardTransition: function(payload) {
-    // payload: { card_id, from, to, status }
-  },
-
-  onCardTerminal: function(payload) {
-    // payload: { card_id, status }
-  },
-
-  onDispatchCompleted: function(payload) {
-    // payload: { dispatch_id, kanban_card_id, result }
-  },
-
-  onReviewEnter: function(payload) {
-    // payload: { card_id, from }
-  },
-
-  onReviewVerdict: function(payload) {
-    // payload: { card_id, dispatch_id, verdict, notes, feedback }
-  },
-
-  // Tiered ticks — choose the interval that fits your use case
-  onTick30s: function() { /* fast: retries, notifications */ },
-  onTick1min: function() { /* normal: timeouts, queue walk */ },
-  onTick5min: function() { /* slow: reconciliation, cleanup */ }
-};
-
-agentdesk.registerPolicy(myPolicy);
-```
-
-### Former policy bridge API
-
-The retired QuickJS engine exposed the following calls through the `agentdesk.*` global.
-
-```javascript
-// Database (Postgres-backed; use ? placeholders, sqlx rebinds them)
-agentdesk.db.query("SELECT * FROM agents WHERE id = ?", ["my-agent"])
-
-// Key-value store (TTL-aware; replaces direct kv_meta writes for ephemeral state)
-agentdesk.kv.set("pr:42", JSON.stringify(meta), 3600)   // ttlSeconds optional
-agentdesk.kv.get("pr:42")                                // null if missing or expired
-agentdesk.kv.delete("pr:42")
-
-// Cards (typed queries with filters)
-agentdesk.cards.list({ status: "ready", unassigned: true })
-agentdesk.cards.get(cardId)
-agentdesk.cards.assign(cardId, agentId)
-agentdesk.cards.setPriority(cardId, "high")
-
-// Kanban state transitions (fires hooks automatically)
-agentdesk.kanban.setStatus(cardId, "in_progress")
-agentdesk.kanban.setStatus(cardId, "done", true)        // force
-agentdesk.kanban.getCard(cardId)
-agentdesk.kanban.reopen(cardId, "ready")
-agentdesk.kanban.setReviewStatus(cardId, "rework_pending", { suggestion_pending_at: null })
-
-// Review state
-agentdesk.reviewState.sync(cardId, "idle")
-// Create-PR lifecycle helpers (#743 redesign)
-agentdesk.reviewAutomation.handoffCreatePr(cardId, { /* dispatch payload */ })
-agentdesk.reviewAutomation.recordPrCreateFailure(cardId, "gh exit 128", stampGen)
-agentdesk.reviewAutomation.reseedPrTracking(cardId)
-
-// Dispatch
-agentdesk.dispatch.create(cardId, agentId, "implementation", "Task title")
-agentdesk.dispatch.markFailed(dispatchId, "Stale dispatch auto-failed after 24h")
-
-// Pipeline
-agentdesk.pipeline.resolveForCard(cardId)
-agentdesk.pipeline.getConfig()
-agentdesk.pipeline.kickoffState(config)
-agentdesk.pipeline.nextGatedTarget(currentStatus, config)
-agentdesk.pipeline.isTerminal(status, config)
-agentdesk.pipeline.terminalState(config)
-
-// Auto-queue + phase gate
-agentdesk.autoQueue.activate("run-123")                   // or activate({ run_id, repo, agent_id, ... })
-agentdesk.autoQueue.updateEntryStatus(entryId, "active", "policy")
-agentdesk.autoQueue.pauseRun(runId, "manual-hold")
-agentdesk.autoQueue.resumeRun(runId, "policy-resume")
-agentdesk.autoQueue.completeRun(runId, "policy", { reason: "all entries done" })
-agentdesk.autoQueue.savePhaseGateState(runId, phase, state)
-agentdesk.queue.status()                                  // run/slot snapshot used by dashboards
-
-// Agents
-agentdesk.agents.get(agentId)
-
-// Configuration (live runtime keys + yaml-backed config)
-agentdesk.config.get("review_max_rounds")
-
-// Messaging — third arg picks the bot:
-//   "announce" → trigger-bearing card (DISPATCH, PM)
-//   "notify"   → informational only (does NOT trigger an agent turn, post-#1448)
-agentdesk.message.queue("channel:123456", "Hello", "announce", "system")
-agentdesk.message.queue("channel:123456", "📋 새 이슈 #42", "notify", "issue-sync")
-
-// HTTP — loopback only, used to call the local AgentDesk API from policy JS
-agentdesk.http.post(
-  "http://127.0.0.1:8791/api/sessions/" + sessionKey + "/force-kill",
-  { retry: false, reason: "idle 30분 초과 — 자동 정리" }
-)
-
-// External commands (allow-list: gh, git)
-agentdesk.exec("gh", ["issue", "close", "42", "--repo", "owner/repo"])
-agentdesk.exec("git", ["-C", repoDir, "log", "--oneline", "-5"])
-
-// Session control
-agentdesk.session.sendCommand(sessionKey, "/compact")
-agentdesk.session.kill(sessionKey)
-
-// Inflight turn tracking
-agentdesk.inflight.list()
-agentdesk.inflight.remove(provider, channelId)
-
-// Quality / friction reporting
-agentdesk.quality.emit({
-  event_type: "api_friction",
-  card_id: cardId,
-  payload: { note: "duplicate dispatch on retry" }
-})
-
-// Runtime helpers (signals, retrospectives, inventory refresh)
-agentdesk.runtime.emitSignal("escalation_routed", { card_id })
-agentdesk.runtime.recordCardRetrospective(cardId, "done")
-agentdesk.runtime.refreshInventoryDocs(worktreePath)
-
-// CI recovery primitives
-agentdesk.ciRecovery.setBlockedReason(cardId, "ci_failure:lint")
-agentdesk.ciRecovery.getCardStatus(cardId)
-agentdesk.ciRecovery.getReworkCardInfo(cardId)
-agentdesk.ciRecovery.listWaitingForCi()
-
-// DM reply hooks (used by escalation/triage flows)
-agentdesk.dmReply.register(sourceAgent, userId, context, ttlSeconds)
-agentdesk.dmReply.pending(userId)
-agentdesk.dmReply.consume(userId)
-
-// Logging
-agentdesk.log.info("message")
-agentdesk.log.warn("message")
-agentdesk.log.error("message")
-```
-
 ### Custom Agent Templates
 
 During onboarding, you can create custom agents with:
@@ -687,7 +436,6 @@ agentdesk dcserver                               # Start Discord control plane
 agentdesk init                                   # Interactive setup wizard
 agentdesk doctor [--fix] [--profile quick|deep|security]
 agentdesk status                                 # Runtime health summary
-agentdesk query [queue|dispatches|phase-gate]    # Queue + dispatch + phase-gate snapshot
 agentdesk send --target channel:<ID> --content <TEXT>
 agentdesk api GET /api/health                    # Call any API endpoint
 agentdesk deploy                                 # Build workspace + promote to release
@@ -710,107 +458,44 @@ the server cannot be reached.
 
 ## API Overview
 
-AgentDesk exposes 270 REST API endpoints. Key groups:
+| Group | What it provides |
+|-------|------------------|
+| `/api/agents` | Agent configuration, sessions, and turn operations |
+| `/api/routines` | Routine configuration, pause/resume, and run history |
+| `/api/campaigns` | Campaigns, node updates, and revision history |
+| `/api/settings` | General, runtime, and configuration settings |
+| `/api/discord` | Authorized Discord messaging and agent handoffs |
+| `/api/cluster` | Registered nodes, routing diagnostics, and resource locks |
+| `/api/health` and `/api/health/detail` | Public health summary and protected diagnostics |
+| `/api/onboarding` | Setup wizard backend |
 
-| Group | Endpoints | Description |
-|-------|-----------|-------------|
-| `/api/agents` | CRUD + signal, skills, timeline | Agent management |
-| `/api/kanban-cards` | CRUD + assign, `/transition`, `/retry`, `/redispatch`, `/rereview`, `/reopen`, batch actions | Work item management. `/transition`, `/retry`, `/redispatch`, and `/queue/generate` are **single-call complete** — do not chain them (#1442). Response fields differ per endpoint: `/retry` and `/redispatch` return `new_dispatch_id` + `next_action`; `/transition` returns `cancelled_dispatch_ids`, `created_dispatch_id`, and `next_action_hint` (and requires `force=true` when an active dispatch exists, #1444); `/queue/generate` returns `run`, `entries`, and the `skipped_due_to_active_dispatch` / `skipped_due_to_dependency` / `skipped_due_to_filter` arrays. |
-| `/api/dispatches` | CRUD + cancel | Task assignment tracking |
-| `/api/queue` | Generate, dispatch-next, reorder, status, slots | Batch-phased work queuing |
-| `/api/sessions` | List, update, cleanup | Agent runtime sessions |
-| `/api/pipeline` | Stages, config, graphs, card history | Pipeline configuration |
-| `/api/settings` | Company + config/runtime subroutes | Platform configuration surfaces |
-| `/api/github` | Repo sync, dashboard views, issue actions | GitHub integration |
-| `/api/discord` | `/send`, `/send-to-agent`, `/send-dm`, channel messages, bindings, DM reply hooks. Legacy top-level `/api/send*` aliases were removed. | Discord access layer |
-| `/api/cluster` | Nodes, routing diagnostics, resource locks, task-dispatch claims, issue specs, phase evidence | Multinode coordination |
-| `/api/health` | Public safe health summary | Service status |
-| `/api/health/detail` | Authenticated/local detailed diagnostics | Provider/runtime diagnostics |
-| `/api/onboarding` | Status, validate, complete | Setup wizard backend |
-| `/api/docs` | Endpoint discovery + category drill-down + decision-tree guides such as `/api/docs/card-lifecycle-ops` (#1443) | Self-documenting API |
-
-Full API documentation is available at `/api/docs` when the server is running, with category-based grouping and parameter details.
+See the running server's `/api/docs` or the [generated route inventory](docs/generated/route-inventory.md) for the exact endpoints and methods.
 
 ## Architecture
 
-```
-┌─────────────────────────────────────────────────────────┐
-│                   AgentDesk Binary (Rust)                │
-│                                                         │
-│  ┌──────────┐  ┌──────────┐  ┌──────────┐  ┌────────┐  │
-│  │ Discord  │  │   Turn   │  │   HTTP   │  │ GitHub │  │
-│  │ Gateway  │  │Orchestr. │  │ Server   │  │  Sync  │  │
-│  │(serenity)│  │  (tmux)  │  │  (axum)  │  │  (gh)  │  │
-│  └────┬─────┘  └────┬─────┘  └────┬─────┘  └───┬────┘  │
-│       │              │             │             │       │
-│  ┌────┴──────────────┴─────────────┴─────────────┴────┐  │
-│  │           Supervised Worker Registry                 │  │
-│  └────┬──────────────┬─────────────┬─────────────┬────┘  │
-│       │              │             │             │       │
-│  ┌────┴─────┐  ┌─────┴────┐  ┌────┴─────┐  ┌───┴────┐  │
-│  │ Dispatch │  │  Policy   │  │ Database │  │   WS   │  │
-│  │ Service  │  │  Engine   │  │(Postgres)│  │Broadcast│  │
-│  │ +outbox  │  │(QuickJS)  │  │          │  │        │  │
-│  └──────────┘  └──────────┘  └──────────┘  └────────┘  │
-│                     │                                    │
-│              ┌──────┴──────┐                             │
-│              │  policies/  │  ← JS files (hot-reload)    │
-│              │  *.js       │                             │
-│              └─────────────┘                             │
-└─────────────────────────────────────────────────────────┘
-         │
-    ┌────┴────┐
-    │ React   │  ← Dashboard (static build)
-    │Dashboard│
-    └─────────┘
-```
-
-### Design Principles
-1. **Single Binary** — One Rust binary; PostgreSQL is the only required external runtime dependency
-2. **Single Process Per Node** — Each node is one `agentdesk dcserver` process; multinode coordination is persisted in PostgreSQL rather than a sidecar coordinator
-3. **Single Database Control Plane** — PostgreSQL holds all live state (agents, cards, dispatches, sessions, kv_meta, worker nodes, resource locks, phase evidence). The old SQLite-only test feature was retired after the #868 / #1239 / #3035 cutovers; SQLite compatibility files are migration inputs, not a live runtime backend.
-4. **Hot-Reloadable Policies** — Business logic in JS, editable without rebuild
-5. **Self-Contained** — No Node.js, Python, or other runtimes needed at deploy time
-6. **Pipeline-Driven** — State machines defined in YAML, not hardcoded in Rust or JS
+One `agentdesk dcserver` process per node serves the HTTP API and dashboard, runs the configured workers, and connects to provider sessions and Discord. Session hosts handle execution and input; the TUI writer tracks output custody and delivery separately. PostgreSQL stores the shared control plane, routine runs, campaign revisions, and cluster leases. On-node runtime state is not a substitute for PostgreSQL backups.
 
 ## Limitations
 
 - **Installer is macOS-focused** — The `curl | bash` installer and launchd integration target macOS. Linux systemd and Windows service support exist through `agentdesk init`, but native runtime setup is still a manual path.
 - **Node-local provider execution** — Agents run on registered AgentDesk nodes. Each node still needs its own authenticated provider CLIs and local MCP/tooling for the capabilities it advertises.
 - **Discord-dependent** — Agent communication requires Discord. There is no built-in alternative messaging backend.
-- **tmux optional** — Agent sessions use tmux by default, but a backend process mode is available that does not require tmux. That fallback keeps heartbeats, not tmux-style watcher reattachment after restart.
+- **Host capabilities differ** — Herdr's transport uses Unix sockets. Confirm the supported session host on each execution device before assigning interactive work there.
 - **Single PostgreSQL control plane** — Multiple AgentDesk nodes can share one PostgreSQL instance. Multi-PostgreSQL HA, sharding, and split-brain recovery are outside the current design.
 - **Provider CLI required** — AI providers (Claude Code, Codex) must be installed and authenticated on the host machine for agents to function.
 - **GitHub integration via CLI** — GitHub features require the `gh` CLI tool to be installed and authenticated.
 
 ## Project Structure
 
-```
-AgentDesk/
-├── src/                        # Rust source
-│   ├── main.rs                 # Entry point + CLI dispatch
-│   ├── config.rs               # YAML configuration
-│   ├── kanban/                 # Kanban state machine + transition hooks
-│   ├── pipeline.rs             # Pipeline config resolution
-│   ├── cli/                    # CLI commands (dcserver, init, client)
-│   ├── db/                     # PostgreSQL schema helpers, migrations, typed queries
-│   ├── dispatch/               # Dispatch creation, outbox, delivery
-│   ├── engine/                 # QuickJS policy engine + bridge ops
-│   │   └── ops/                # Bridge namespaces (cards, kanban, dispatch, kv, http, runtime, quality, ...)
-│   ├── github/                 # Issue sync, auto-triage
-│   ├── server/                 # Axum HTTP server + WebSocket
-│   │   └── routes/             # HTTP route handlers (list: docs/generated/route-inventory.md)
-│   └── services/               # Provider integrations + platform abstractions
-│       ├── discord/            # Serenity/Poise gateway, router, recovery
-│       │   └── watchers/lifecycle.rs   # Tmux watcher lifecycle (extracted from tmux.rs in #1435)
-│       ├── dispatches/         # Dispatch service layer
-│       ├── turn_orchestrator.rs # Turn lifecycle management
-│       ├── issue_announcements.rs # Notify-bot routing for issue cards (#1448 follow-up)
-│       └── api_friction/       # API friction reporting
-├── dashboard/                  # React 19 + TypeScript + Vite + Tailwind
-├── docs/                       # ADRs and design documents
-└── scripts/                    # Install, build, deploy, verify scripts
-```
+| Path | Purpose |
+|------|---------|
+| `src/config.rs`, `src/config/` | Runtime YAML configuration and reload classes |
+| `src/services/session_host/` | Host selection, admission, and provider session operations |
+| `src/services/discord/`, `src/services/tui_o/` | Discord intake, turn recovery, and transcript-backed output |
+| `src/services/routines/`, `src/services/campaign_execution/` | Routine execution and campaign services |
+| `src/server/routes/`, `src/db/` | HTTP API and PostgreSQL persistence |
+| `dashboard/` | Web application |
+| `docs/`, `scripts/` | Design and operational guides; installer and verification tools |
 
 ## Acknowledgments
 

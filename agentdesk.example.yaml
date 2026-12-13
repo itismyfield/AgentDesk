@@ -6,6 +6,13 @@ server:
   # log = warn only, off = no filter.
   # peer_filter: tailnet_only
 
+# decision_gate:
+#   enabled: true
+#   features:
+#     api:
+#       enabled: true
+#       deadline_ms: 5000
+
 cluster:
   # Roles: hub = Hub, runner = Runner, auto = Automatic.
   # Feature mode: runtime_profile full = Full features, runner = Execution only.
@@ -274,6 +281,17 @@ agents:
 #         herdr_session: agentdesk
 #   tmux_channels: ["123456789012345679"]
 
+# tui_o:
+#   writer:
+#     channels: []
+#   tool_cards:
+#     enabled: true
+#   turn:
+#     channels: []
+
+# agy_acp:
+#   enabled: false
+
 github:
   repos:
     - "owner/repo"
@@ -303,6 +321,9 @@ data:
 #   password: "REPLACE_ME"
 #   pool_max: 18
 #   foreground_reserve: 6
+
+# kanban:
+#   relay_alert_threshold: null
 
 placeholder:
   # Discord status-panel UI 플래그입니다. 기본값은 two_message_panel_enabled=false입니다.

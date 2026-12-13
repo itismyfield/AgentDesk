@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use serde::de::{self, DeserializeOwned, Visitor};
@@ -208,6 +208,30 @@ fn every_config_field_is_classified_exactly_once() {
             problems.push(format!("{leaf} is covered by {covering} rows"));
         }
     }
+    let example = std::path::Path::new(crate::runtime_layout::REPO_ROOT)
+        .join("agentdesk.example.yaml");
+    let example = std::fs::read_to_string(example).expect("read agentdesk.example.yaml");
+    let active: BTreeMap<String, serde_yaml::Value> =
+        serde_yaml::from_str(&example).expect("agentdesk.example.yaml must be a top-level mapping");
+    let inactive: BTreeSet<_> = example
+        .lines()
+        .filter_map(|line| line.strip_prefix("# ")?.trim_end().strip_suffix(':'))
+        .filter(|key| {
+            !key.is_empty()
+                && key
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+        })
+        .collect();
+    let missing: BTreeSet<_> = fields_of::<Config>()
+        .into_iter()
+        .filter(|field| !active.contains_key(*field) && !inactive.contains(*field))
+        .collect();
+    problems.extend(
+        missing
+            .into_iter()
+            .map(|key| format!("agentdesk.example.yaml is missing top-level key {key}")),
+    );
     assert!(problems.is_empty(), "{problems:#?}");
 }
 

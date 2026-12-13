@@ -62,6 +62,21 @@ class PortableDocsExamplesTests(unittest.TestCase):
         self.assertIn("default_preferred_labels: [example-worker]", text)
         self.assertIn("operator-init-portable.py --root ~/.adk/release", text)
 
+        current = {"Session Hosts", "TUI Output (`tui_o`)", "Routines", "Campaigns"}
+        retired = {"Kanban Pipeline", "Kanban System", "Auto-Queue System", "Pipeline"}
+        features = text.split("## Features\n", 1)[1].split("\n## ", 1)[0]
+        for path, feature_text, level in (
+            ("README.md", features, 3),
+            ("FEATURES.md", self.read("FEATURES.md"), 2),
+        ):
+            with self.subTest(path=path):
+                headings = set(re.findall(rf"^#{{{level}}} (.+)$", feature_text, re.MULTILINE))
+                self.assertEqual(
+                    (sorted(current - headings), sorted(retired & headings)),
+                    ([], []),
+                    "missing current headings, obsolete headings",
+                )
+
     def test_readme_quick_start_matches_release_install_contract(self):
         quick_start = self.read("README.md").split("## Quick Start\n", 1)[1].split("\n## ", 1)[0]
         with self.subTest("published artifacts"):
