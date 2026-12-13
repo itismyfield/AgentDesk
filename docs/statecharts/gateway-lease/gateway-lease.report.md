@@ -146,7 +146,7 @@ The deadline reaction producer, its sweep and its completion callback are
 deleted. Single, merged and busy-injected completions no longer call into the
 hold table through `note_intake_turn_completed_via_shared`. Native completion
 retains its ordinary receipt path at
-`src/services/discord/turn_finalizer/terminal_handler.rs:565`. The warning
+[terminal_handler (묶음 A 기록 L565)](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/discord/turn_finalizer/terminal_handler.rs#L565). The warning
 tests and the superseded remote-refusal test have removal entries in
 `scripts/ci/test-removal-justifications.txt`.
 

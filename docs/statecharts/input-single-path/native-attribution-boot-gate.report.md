@@ -1,6 +1,6 @@
 # The boot gate lets an ended execution's unsettled native record through
 
-Model: `NativeNoKeyCustody.tla`, modes `Gate*`. Code: `boot_ready` (`native_restore.rs`) and
+Model: `NativeNoKeyCustody.tla`, modes `Gate*`. Code: `boot_ready` ([native_restore (묶음 A 기록)](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/discord/turn_finalizer/native_restore.rs)) and
 `earlier_execution` (`host_reconcile.rs`).
 Only the gate's condition changes; the record, its outcome, notices, pins and rows stay as they are.
 
