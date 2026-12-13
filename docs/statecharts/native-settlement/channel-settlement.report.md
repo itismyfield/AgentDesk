@@ -1,4 +1,4 @@
-# Native settlement: Before and After models (native-redesign P1, P2, P3a, P3b1)
+# Native settlement: Before and After models (native-redesign P1, P2, P3a, P3b1, P4 S1)
 
 Code SHA: Before `4c3b982d0c52e4b3f5da41d3cf768b27ceb566ff`, After `6ffc8d40b392a6d5357ee5b7c3c6d103d5228818`.
 
@@ -60,7 +60,7 @@ worker to join and `Reopen` republishes the file with its new epoch and a confir
 
 `NoOvertakeUncommitted` holds in both: Before, the same channel's next event waits behind the
 shared lock; After, it waits behind its own channel's single uncommitted candidate.
-After: 14,151 states, 3,720 distinct.
+Before the P4 S1 extension, After generated 14,151 states, 3,720 distinct.
 
 | Rule | `ChannelSettlementStoreBefore` | `ChannelSettlementStoreAfter` |
 |---|---|---|
@@ -103,6 +103,34 @@ debt to settle under weak fairness for settlement and publication. The Rust test
 `migration_drain_reserves_receipts_and_reopens_without_reminting_quota` and
 `migration_drain_binds_unbound_keyed_only_to_a_frozen_source_and_ordinal` cover
 serialized byte sizes and source identity across reopen.
+
+### P4 S1 supersession
+
+The After model follows an accepted membership receipt through barrier capture, outcome
+commit and cleanup. The second row can already belong to another attempt. In that case
+only its exact native receipt can supersede the member. An unowned row can be a pending
+foreign prompt or a verified interrupt. Only the interrupt supplies a cancellation proof.
+The model uses the proof kind for witness identity and a member ending at 1 with a closer
+ending at 3. It tries an absent range, the incorrect span `<<0, 3>>` and `<<1, 3>>`.
+A native receipt can also carry an absent range.
+
+`TypeOK` checks `EvidencePreserved` in the existing configurations. Both terminal states
+must retain the captured barrier, the original cancellation range and the same owners.
+The Rust regression `legacy_interrupt_supersession_preserves_barrier_and_cancelled_range`
+checks the full witness, stored source identity, missing transcript, forged proofs and
+snapshot round trips. `owned_closer_requires_native_receipt_and_preserves_its_cancelled_range`
+checks the opposite ownership case. Explicit retirement is outside this boundary.
+
+Paths in this table start at `src/services/`. The phase file is
+`turn_orchestrator/native_settlement/phase.rs` and the legacy validator is
+`tui_input/human_frame/history/v2/native_barrier.rs`.
+
+| Transition | Rust implementation |
+|---|---|
+| `Receipt` → `Receipted` | `turn_orchestrator/native_settlement.rs:317–339,359–362` checks and records the row owner. `phase.rs:479–494` retains the membership receipt. |
+| `RecordBarrier` → `Barriered` | `native_barrier.rs:105–174` selects live or stored source validation and verifies the interrupt claim. `phase.rs:75–132` constructs the witness and checks ownership at `turn_orchestrator/native_settlement.rs:340`. `phase.rs:495–507` captures the barrier. |
+| `CommitSuperseded` → `OutcomeCommitted` | `phase.rs:289–300,400–449` requires the captured proof, checks the foreign span and records the supplied range and barrier. |
+| `AckCleanup` → `CleanupDone` | `phase.rs:527–537` carries the receipts, barrier and outcome into the cleaned snapshot. |
 
 ## Counterexamples
 

@@ -234,22 +234,21 @@ fn control_and_result_race_fixes_one_outcome() {
     );
     plan(&mut settlement, "z", 3, 3).unwrap();
     keyed_with_receipt(&mut settlement, "z", 3, 40);
-    let supersession = |by: &str, ordinal, row| Supersession {
+    let supersession = |by: &str, ordinal, row| Supersession::NativeReceipt {
         by: id(by),
         receipt: receipt(ordinal, row),
     };
-    let barrier = |by| {
-        Command::RecordBarrier(Barrier {
-            superseded_by: Some(by),
-        })
-    };
+    let barrier = |proof| Command::RecordBarrier(Barrier::Superseded(proof));
     assert_eq!(
         run(&mut settlement, "z", barrier(supersession("x", 2, 30))),
         Err(Refusal::UnprovenSupersession)
     );
     run(&mut settlement, "z", barrier(supersession("y", 2, 30))).unwrap();
     for refused in [
-        Command::CommitSuperseded(supersession("x", 1, 20)),
+        Command::CommitSuperseded {
+            proof: supersession("x", 1, 20),
+            range: None,
+        },
         Command::CommitOutcome(Outcome {
             disposition: Disposition::Cancelled,
             range: None,
@@ -263,7 +262,10 @@ fn control_and_result_race_fixes_one_outcome() {
     run(
         &mut settlement,
         "z",
-        Command::CommitSuperseded(supersession("y", 2, 30)),
+        Command::CommitSuperseded {
+            proof: supersession("y", 2, 30),
+            range: None,
+        },
     )
     .unwrap();
     assert_eq!(
@@ -528,7 +530,7 @@ fn a_supersession_from_another_generation_is_refused() {
     plan(&mut settlement, "b", 2, 2).unwrap();
     keyed_with_receipt(&mut settlement, "a", 1, 20);
     keyed_with_receipt(&mut settlement, "b", 2, 30);
-    let stale = Supersession {
+    let stale = Supersession::NativeReceipt {
         by: id("b"),
         receipt: Receipt {
             generation: 2,
@@ -540,9 +542,7 @@ fn a_supersession_from_another_generation_is_refused() {
         run(
             &mut settlement,
             "a",
-            Command::RecordBarrier(Barrier {
-                superseded_by: Some(stale),
-            })
+            Command::RecordBarrier(Barrier::Superseded(stale))
         ),
         Err(Refusal::UnprovenSupersession)
     );

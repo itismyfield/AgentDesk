@@ -91,6 +91,9 @@ fn stored_interrupt() -> (native::Settlement, native::Settlement, [u64; 2]) {
         let mut forged = outcome.clone();
         *forged.extra["native_proof"].pointer_mut(path).unwrap() = value;
         assert!(saved.admits_native(NS, &forged).is_err(), "{path}");
+        let mut corrupt = saved.clone();
+        corrupt.outcome = Some(forged);
+        assert!(Barrier::from_stored(NS, &corrupt).is_err(), "{path}");
     }
     (pending, saved, [own, end])
 }
@@ -102,42 +105,55 @@ fn receipted(ticket: &native::Ticket, end: u64) -> (ChannelSettlement, AttemptId
         key: ticket.key["attempt"]["nonce"].as_str().unwrap().into(),
     };
     let mut channel = ChannelSettlement::new(ticket.channel_id, 1, Budget::default());
-    let plan = SettlementEvent::Plan {
-        attempt: id.clone(),
-        ticket: Ticket {
-            input: ticket.key["identity"]["primary"].as_u64().unwrap(),
-            generation: 1,
-        },
-        frame: Frame {
-            hash: 1,
-            offset: source.offset,
-        },
-    };
-    let revision = channel.apply(1, plan).unwrap().unwrap();
-    assert!(channel.commit_ack(revision));
     let file = SourceId {
         path: source.transcript.display().to_string(),
         ino: source.file[1],
     };
+    let input = ticket.key["identity"]["primary"].as_u64().unwrap();
+    record_member(&mut channel, &id, input, &file, [source.offset, end]);
+    (channel, id, file)
+}
+
+fn record_member(
+    channel: &mut ChannelSettlement,
+    id: &AttemptId,
+    input: u64,
+    file: &SourceId,
+    range: [u64; 2],
+) -> Receipt {
+    let plan = SettlementEvent::Plan {
+        attempt: id.clone(),
+        ticket: Ticket {
+            input,
+            generation: 1,
+        },
+        frame: Frame {
+            hash: input,
+            offset: range[0],
+        },
+    };
+    let revision = channel.apply(1, plan).unwrap().unwrap();
+    assert!(channel.commit_ack(revision));
+    let receipt = Receipt {
+        source: file.clone(),
+        generation: 1,
+        kind: ReceiptKind::User,
+        row: range[0],
+    };
     for command in [
         Command::BindSource(SourceHandle {
-            owner: ticket.channel_id,
+            owner: channel.channel,
             source: file.clone(),
             generation: 1,
-            range: [0, end],
+            range,
             ordinal: 1,
         }),
         Command::MarkKeyed,
-        Command::RecordReceipt(Receipt {
-            source: file.clone(),
-            generation: 1,
-            kind: ReceiptKind::User,
-            row: 0,
-        }),
+        Command::RecordReceipt(receipt.clone()),
     ] {
-        commit(&mut channel, &id, command).unwrap();
+        commit(channel, id, command).unwrap();
     }
-    (channel, id, file)
+    receipt
 }
 
 fn commit(
@@ -161,21 +177,60 @@ fn legacy_interrupt_supersession_preserves_barrier_and_cancelled_range() {
     assert!(pending.outcome.is_none());
     assert!(!saved.ticket.source.as_ref().unwrap().transcript.exists());
     assert!(saved.barrier(NS).is_err());
-    let (mut channel, id, file) = receipted(&saved.ticket, end);
-    let barrier = Barrier {
-        superseded_by: None,
+    assert!(saved.admits_native(NS, outcome).is_err());
+    let barrier = Barrier::from_stored(NS, &saved).unwrap().unwrap();
+    let Barrier::Superseded(proof @ Supersession::ForeignInterrupt(_)) = &barrier else {
+        panic!("stored interrupt must settle without a transcript")
     };
-    commit(&mut channel, &id, Command::RecordBarrier(barrier.clone())).unwrap();
+    let mut original = saved.extra["foreign_prompt_barrier"].clone();
+    original["digest"] = outcome.extra["native_proof"]["supersedes"]["barrier_digest"].clone();
+    assert_eq!(json!(proof)["ForeignInterrupt"], original);
+    let superseded = |range| Command::CommitSuperseded {
+        proof: proof.clone(),
+        range,
+    };
     let cancelled = Outcome {
         disposition: Disposition::Cancelled,
         range: outcome.range,
     };
-    let stored = saved.admits_native(NS, outcome);
-    let committed = commit(&mut channel, &id, Command::CommitOutcome(cancelled));
-    assert!(
-        stored.is_ok() && committed.is_ok(),
-        "stored interrupt must settle without a transcript: {stored:?}, {committed:?}"
-    );
+
+    let mut corrupt = pending.clone();
+    corrupt.ticket.source.as_mut().unwrap().offset = 1;
+    corrupt.extra["foreign_prompt_barrier"]["ticket"] = json!(corrupt.ticket);
+    assert!(Barrier::from_stored(NS, &corrupt).is_err());
+    let mut unproven = saved.clone();
+    unproven
+        .outcome
+        .as_mut()
+        .unwrap()
+        .extra
+        .remove("native_proof");
+    assert!(Barrier::from_stored(NS, &unproven).is_err());
+
+    let prompt = Barrier::from_stored(NS, &pending).unwrap().unwrap();
+    assert_eq!(json!(prompt)["ForeignPrompt"], original);
+    let (mut blocked, id, _) = receipted(&pending.ticket, end);
+    commit(&mut blocked, &id, Command::RecordBarrier(prompt.clone())).unwrap();
+    for command in [
+        superseded(outcome.range),
+        Command::CommitOutcome(cancelled),
+        Command::CommitControl(Control::Cancelled),
+    ] {
+        assert!(commit(&mut blocked, &id, command).is_err());
+    }
+    let phase = &blocked.attempt(&id).unwrap().phase;
+    assert!(matches!(phase, AttemptPhase::Barriered { .. }));
+    assert_eq!(phase.barrier(), Some(&prompt));
+
+    let (mut channel, id, file) = receipted(&saved.ticket, end);
+    commit(&mut channel, &id, Command::RecordBarrier(barrier.clone())).unwrap();
+    for range in [None, Some([0, end]), Some([own, end - 1])] {
+        assert_eq!(
+            commit(&mut channel, &id, superseded(range)),
+            Err(Refusal::InvalidOutcome)
+        );
+    }
+    commit(&mut channel, &id, superseded(outcome.range)).unwrap();
     for phase in ["OutcomeCommitted", "CleanupDone"] {
         if phase == "CleanupDone" {
             commit(&mut channel, &id, Command::AckCleanup).unwrap();
@@ -186,7 +241,7 @@ fn legacy_interrupt_supersession_preserves_barrier_and_cancelled_range() {
         assert_eq!(actual.name(), phase);
         assert_eq!(actual.outcome(), Some(cancelled));
         assert_eq!(actual.outcome().unwrap().range, Some([own, end]));
-        assert_eq!(json!(actual)[phase]["barrier"], json!(barrier));
+        assert_eq!(actual.barrier(), Some(&barrier));
         assert_eq!(restored.rows.len(), 1);
         assert_eq!(restored.rows[&(file.clone(), ReceiptKind::User, 0)], id);
         assert_eq!(
@@ -194,4 +249,49 @@ fn legacy_interrupt_supersession_preserves_barrier_and_cancelled_range() {
             Provenance::Unknown
         );
     }
+}
+
+#[test]
+fn owned_closer_requires_native_receipt_and_preserves_its_cancelled_range() {
+    let (_, saved, range @ [own, end]) = stored_interrupt();
+    let (mut channel, id, file) = receipted(&saved.ticket, end);
+    let by = AttemptId {
+        namespace: NS.into(),
+        key: "other".into(),
+    };
+    let receipt = record_member(&mut channel, &by, saved.ticket.channel_id + 2, &file, range);
+    let foreign = Barrier::from_stored(NS, &saved).unwrap().unwrap();
+    assert_eq!(
+        commit(&mut channel, &id, Command::RecordBarrier(foreign)),
+        Err(Refusal::UnprovenSupersession)
+    );
+    let proof = Supersession::NativeReceipt {
+        by: by.clone(),
+        receipt,
+    };
+    let barrier = Barrier::Superseded(proof.clone());
+    commit(&mut channel, &id, Command::RecordBarrier(barrier.clone())).unwrap();
+    commit(
+        &mut channel,
+        &id,
+        Command::CommitSuperseded {
+            proof,
+            range: Some(range),
+        },
+    )
+    .unwrap();
+    commit(&mut channel, &id, Command::AckCleanup).unwrap();
+    let phase = &channel.attempt(&id).unwrap().phase;
+    assert_eq!(phase.barrier(), Some(&barrier));
+    assert_eq!(
+        phase.outcome(),
+        Some(Outcome {
+            disposition: Disposition::Cancelled,
+            range: Some(range)
+        })
+    );
+    assert_eq!(
+        channel.provenance(&file, ReceiptKind::User, own),
+        Provenance::Attempt(by)
+    );
 }
