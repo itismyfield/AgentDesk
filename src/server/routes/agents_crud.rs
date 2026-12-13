@@ -1040,13 +1040,6 @@ mod restart_gate_tests {
     };
     use tower::ServiceExt;
 
-    struct ProcessRegistration(String);
-    impl Drop for ProcessRegistration {
-        fn drop(&mut self) {
-            crate::services::session_backend::remove_process_session(&self.0);
-        }
-    }
-
     async fn get(app: &Router, uri: &str) -> Vec<u8> {
         let response = app
             .clone()
@@ -1113,7 +1106,6 @@ mod restart_gate_tests {
             ("process-marker", Stored::Legacy, Some("process")),
             ("unknown-marker", Stored::Legacy, Some("future")),
             ("process-runtime", Stored::Legacy, None),
-            ("process-registry", Stored::Legacy, None),
             ("remote", Stored::Legacy, None),
         ]
         .into_iter()
@@ -1145,19 +1137,6 @@ mod restart_gate_tests {
             }
             keys.push((label, key, name, channel));
         }
-        let (_, _, registry_name, _) = keys
-            .iter()
-            .find(|(label, ..)| *label == "process-registry")
-            .unwrap();
-        let alive = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
-        crate::services::session_backend::insert_process_session(
-            registry_name,
-            crate::services::session_backend::SessionHandle::TestProcess {
-                pid: 424_242,
-                alive: alive.clone(),
-            },
-        );
-        let _registration = ProcessRegistration(registry_name.clone());
         let (_, _, name, channel) = keys
             .iter()
             .find(|(label, ..)| *label == "process-runtime")
@@ -1217,7 +1196,10 @@ mod restart_gate_tests {
             std::fs::create_dir_all(direct_path.parent().unwrap()).unwrap();
             let bytes = serde_json::to_vec(&direct).unwrap();
             std::fs::write(&direct_path, &bytes).unwrap();
-            assert!(crate::services::session_backend::process_session_pid(&name).is_none());
+            assert_eq!(
+                crate::services::session_host::read_host_kind_marker(&name),
+                crate::services::session_host::HostKindMarker::Absent
+            );
             direct_rows.push((label, key, direct_path, bytes));
         }
         let default_before = get(&app, "/sessions").await;
@@ -1265,12 +1247,12 @@ mod restart_gate_tests {
             std::fs::write(direct_path, bytes).unwrap();
         }
         assert_eq!(get(&app, "/sessions").await, default_before);
-        for (label, key, _, channel) in keys {
-            let row = rows.iter().find(|row| row["session_key"] == key).unwrap();
+        for (label, key, _, channel) in &keys {
+            let row = rows.iter().find(|row| row["session_key"] == *key).unwrap();
             assert_eq!(row["channel_id"], channel.to_string(), "{label}");
             assert_eq!(
                 row["restart_gate_local_tmux"],
-                label == "tmux",
+                *label == "tmux",
                 "{label}: {row}"
             );
         }
@@ -1279,7 +1261,16 @@ mod restart_gate_tests {
             before,
             "read-only projection must not backfill"
         );
-        assert!(alive.load(std::sync::atomic::Ordering::Relaxed));
+        let (_, _, process, _) = keys
+            .iter()
+            .find(|(label, ..)| *label == "process-marker")
+            .unwrap();
+        assert_eq!(
+            crate::services::session_host::read_host_kind_marker(process),
+            crate::services::session_host::HostKindMarker::Known(
+                crate::services::session_host::HostKind::Process
+            )
+        );
         assert!(
             tmux.take_calls().is_empty(),
             "host projection must not probe or change tmux"

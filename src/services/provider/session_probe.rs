@@ -235,7 +235,6 @@ pub(crate) enum SessionProbeRefusal {
 }
 
 impl SessionProbe {
-    /// Common entry: bool callbacks only for a verified tmux or process target.
     /// A failed tmux probe reads alive, so a poll waits instead of ending as dead.
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn for_target(
@@ -256,10 +255,9 @@ impl SessionProbe {
                     is_ready_for_input: legacy.is_ready_for_input,
                 })
             }
-            SessionProbeTarget::Process(name) => Ok(
-                crate::services::session_backend::process_session_probe(name),
-            ),
-            SessionProbeTarget::Herdr | SessionProbeTarget::Unknown => {
+            SessionProbeTarget::Process(_)
+            | SessionProbeTarget::Herdr
+            | SessionProbeTarget::Unknown => {
                 Err(SessionProbeRefusal::Unobservable(target.host_kind()))
             }
         }
@@ -342,7 +340,11 @@ mod tests {
             );
             assert_eq!(observed.legacy_tmux_alive(), None, "{target:?}");
         }
-        for target in [resolved_herdr(name), SessionProbeTarget::Unknown] {
+        for target in [
+            resolved_herdr(name),
+            SessionProbeTarget::Process(name.into()),
+            SessionProbeTarget::Unknown,
+        ] {
             let refused = SessionProbe::for_target(&target, ProviderKind::Claude, None).err();
             assert_eq!(
                 refused,

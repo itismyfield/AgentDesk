@@ -228,9 +228,6 @@ async fn passthrough_block(
     if let Some(reason) = refusal(shared, provider, channel_id, tmux_name).await {
         return Some(reason);
     }
-    if crate::services::session_backend::process_session_pid(tmux_name).is_some() {
-        return Some("현재 실행은 Claude TUI pane이 아닙니다".into());
-    }
     let live = crate::services::tmux_diagnostics::tmux_session_has_live_pane(tmux_name);
     (!live).then(|| live_session_required_notice(command))
 }

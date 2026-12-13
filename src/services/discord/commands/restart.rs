@@ -409,7 +409,6 @@ mod host_guard_tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use super::*;
-    use crate::services::discord::admin_host_guard::tests::process;
     use crate::services::discord::host_defer_gate::tests::{
         Case, ScriptedTmux, map_channel, postgres,
     };
@@ -435,7 +434,7 @@ mod host_guard_tests {
             case.seed(&pool, &channel_key(&shared, &name), &name, channel.get())
                 .await;
             let token = busy_turn(&shared, channel, &name).await;
-            let alive = process(&name, n as u32 + 68_000);
+            tmux.live(&name);
             tmux.take_calls();
 
             let warned = AtomicBool::new(false);
@@ -455,7 +454,6 @@ mod host_guard_tests {
                 let calls = tmux.take_calls();
                 let recreated = calls.iter().any(|call| call.contains(&name));
                 assert!(recreated, "{case:?}: main recreates tmux: {calls:?}");
-                crate::services::session_backend::remove_process_session(&name);
                 continue;
             }
             let reason = restarted.expect_err("a kept session refuses the restart");
@@ -465,9 +463,7 @@ mod host_guard_tests {
                 turn_kept(&shared, channel, &token).await,
                 "{case:?}: turn kept"
             );
-            assert!(alive.load(Ordering::SeqCst), "{case:?}: process kept");
             assert_eq!(tmux.take_calls(), Vec::<String>::new(), "{case:?}: no tmux");
-            crate::services::session_backend::remove_process_session(&name);
         }
 
         // A legacy row the guard admits, on a configured channel with admission stopped.
@@ -480,7 +476,7 @@ mod host_guard_tests {
             .seed(&pool, &channel_key(&shared, &name), &name, channel.get())
             .await;
         let token = busy_turn(&shared, channel, &name).await;
-        let alive = process(&name, 68_900);
+        tmux.live(&name);
         let configured = [(channel.get(), "mac-mini")];
         let _hosts = crate::config::session_hosts::force_for_test(Some("mac-mini"), &configured);
         let _off = force_for_test(Admission::new(false, None));
@@ -496,7 +492,6 @@ mod host_guard_tests {
             turn_kept(&shared, channel, &token).await,
             "configured: turn kept"
         );
-        assert!(alive.load(Ordering::SeqCst), "configured: process kept");
         assert_eq!(
             tmux.take_calls(),
             Vec::<String>::new(),
@@ -508,7 +503,6 @@ mod host_guard_tests {
         );
         let reason = restarted.expect_err("a configured channel refuses the restart");
         assert!(reason.contains("Herdr"), "{reason}");
-        crate::services::session_backend::remove_process_session(&name);
         db.drop().await;
     }
 }

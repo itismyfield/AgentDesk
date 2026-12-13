@@ -143,7 +143,7 @@ where
             return Response::NeedsOperator;
         }
     }
-    if !matches!(native["host"].as_str(), Some("tmux" | "process")) {
+    if native["host"] != "tmux" {
         return Response::NeedsOperator;
     }
     if native["root"] != current_tmux_owner_marker() || native["endpoint"] != row.owner_instance_id
@@ -159,9 +159,7 @@ where
             #[cfg(unix)]
             {
                 use crate::services::{platform::tmux, session_host::SessionPresence};
-                return if tmux::session_presence(owner) == SessionPresence::Missing
-                    && crate::services::session_backend::process_session_pid(owner).is_none()
-                {
+                return if tmux::session_presence(owner) == SessionPresence::Missing {
                     archive_completed(shared, row).await
                 } else {
                     Response::IdentityChanged
@@ -316,10 +314,7 @@ async fn normal_end(
             &fence,
         );
         // A confirmed vacant slot still carries the exact old launch files after a host restart.
-        if !ended.tmux_unconfirmed
-            && !ended.reset
-            && crate::services::session_backend::process_session_pid(owner).is_none()
-        {
+        if !ended.tmux_unconfirmed && !ended.reset {
             crate::services::tmux_common::cleanup_session_temp_files_under_source_authority(
                 authority,
                 owner,
@@ -390,9 +385,7 @@ async fn inflight_ready(
     }
     #[cfg(unix)]
     let gone = crate::services::platform::tmux::session_presence(native["owner"].as_str().unwrap())
-        == SessionPresence::Missing
-        && crate::services::session_backend::process_session_pid(native["owner"].as_str().unwrap())
-            .is_none();
+        == SessionPresence::Missing;
     #[cfg(not(unix))]
     let gone = false;
     if fenced && disposition == "withheld" && (gone || native_completed(shared, &state)?) {

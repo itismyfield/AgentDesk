@@ -378,19 +378,16 @@ const RETRY_LANDED: &str = "⚠️ 일부 저장이 처음에 실패했지만 �
 fn a_clear_whose_boundary_write_fails_still_resets_the_session_and_process_pg() {
     let root = tempfile::tempdir().expect("scratch runtime root");
     let _env = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
-    #[cfg(unix)]
-    let _tmux = crate::services::discord::relay_recovery::tests::orphan_token_finish::MissingSessionTmux::new_after_shared_test_env_lock();
     let provider = ProviderKind::Claude;
     let channel_id = ChannelId::new(6_233_106);
-    let session_name = provider.build_tmux_session_name(CHANNEL_NAME);
-    let alive = Arc::new(std::sync::atomic::AtomicBool::new(true));
-    crate::services::session_backend::insert_process_session(
-        session_name.clone(),
-        crate::services::session_backend::SessionHandle::TestProcess {
-            pid: 6_233_106,
-            alive: alive.clone(),
-        },
-    );
+    #[cfg(unix)]
+    let (session_name, tmux) = {
+        let session_name = provider.build_tmux_session_name(CHANNEL_NAME);
+        let tmux =
+            crate::services::provider_teardown::test_support::FakeTmux::install(&session_name);
+        tmux.become_missing_after_kill();
+        (session_name, tmux)
+    };
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -425,10 +422,14 @@ fn a_clear_whose_boundary_write_fails_still_resets_the_session_and_process_pg() 
         );
         assert_eq!(queue_len(&shared, channel_id).await, 0);
         assert_eq!(session_state(&shared, channel_id).await, (None, true));
-        assert!(
-            !alive.load(Ordering::SeqCst),
-            "the managed process is reset"
-        );
+        #[cfg(unix)]
+        {
+            assert!(
+                tmux.take_calls()
+                    .contains(&format!("kill-session -t ={session_name}:"))
+            );
+            assert!(tmux.missing_flag().exists());
+        }
         assert!(boundary_rows(&pool, channel_id).await.is_empty());
         assert_eq!(soft_clear_notifications(&pool, channel_id).await, 0);
 
@@ -459,5 +460,4 @@ fn a_clear_whose_boundary_write_fails_still_resets_the_session_and_process_pg() 
         pool.close().await;
         db.drop().await;
     });
-    crate::services::session_backend::remove_process_session(&session_name);
 }

@@ -11,7 +11,7 @@ use crate::services::tui_o::{
 use crate::services::tui_prompt_dedupe::{self as dedupe, binding_context::*};
 use std::fs;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 struct Fixture {
     fake: FakeTmux,
@@ -20,7 +20,6 @@ struct Fixture {
     context: BindingContext,
     canonical: PathBuf,
     files: Vec<(PathBuf, Vec<u8>)>,
-    alive: Arc<AtomicBool>,
     _dedupe_lock: std::sync::MutexGuard<'static, ()>,
     _env_lock: crate::config::test_env_lock::SharedTestEnvLockGuard,
 }
@@ -68,14 +67,7 @@ impl Fixture {
         fs::write(&native, b"pre-hook native output\n").unwrap();
         fs::write(&relay, b"pre-hook relay output\n").unwrap();
         let fake = FakeTmux::install(&tmux);
-        let alive = Arc::new(AtomicBool::new(true));
-        crate::services::session_backend::insert_process_session(
-            tmux,
-            crate::services::session_backend::SessionHandle::TestProcess {
-                pid: 6_845_002,
-                alive: alive.clone(),
-            },
-        );
+        fake.become_missing_after_kill();
         let files = [nonce, marker, native, relay, prepared.path.clone()]
             .into_iter()
             .map(|path| {
@@ -90,7 +82,6 @@ impl Fixture {
             context,
             canonical: prepared.path,
             files,
-            alive,
             _dedupe_lock: dedupe_lock,
             _env_lock: env_lock,
         }
@@ -126,7 +117,7 @@ impl Fixture {
             assert_eq!(fs::read(path).unwrap(), *before, "preserved {path:?}");
         }
         assert!(
-            self.alive.load(Ordering::SeqCst),
+            !self.fake.missing_flag().exists(),
             "the process is never killed"
         );
         let calls = self.fake.take_calls();
@@ -144,7 +135,7 @@ impl Fixture {
     /// launch of this session is not held for its old incarnation's proof.
     fn assert_ended_and_unpinned(&self) {
         let tmux = &self.context.tmux_session;
-        assert!(!self.alive.load(Ordering::SeqCst), "the process ends");
+        assert!(self.fake.missing_flag().exists(), "the process ends");
         let calls = self.fake.take_calls();
         let killed = format!("kill-session -t ={tmux}:");
         assert!(calls.contains(&killed), "{calls:?}");
@@ -159,8 +150,6 @@ impl Fixture {
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        let _ =
-            crate::services::session_backend::remove_process_session(&self.context.tmux_session);
         dedupe::reset_state_for_tests();
         dedupe::binding_events::set_test_root(None);
     }
@@ -342,5 +331,5 @@ fn codex_verified_low_level_reset_and_unavailable_context_preserve_evidence() {
     assert!(!reset_managed_process_session(
         &fixture.context.tmux_session
     ));
-    assert!(fixture.alive.load(Ordering::SeqCst));
+    assert!(!fixture.fake.missing_flag().exists());
 }

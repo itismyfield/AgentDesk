@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 
 const LATE_ID: &str = "019e660d-4859-7522-9cee-8ba7c4e7c745";
 
@@ -37,7 +37,6 @@ fn watermark() -> PathBuf {
 
 fn vacate(fixture: &CanaryFixture) {
     fixture.fake.mark_missing();
-    let _ = crate::services::session_backend::remove_process_session(CANARY_TMUX);
     crate::services::tmux_common::cleanup_session_temp_files(CANARY_TMUX);
 }
 
@@ -113,15 +112,10 @@ async fn relaunch_predicate_closes_on_any_live_or_newer_evidence_pg() {
     assert_launch_held();
     fixture.fake.restore_probes();
 
-    crate::services::session_backend::insert_process_session(
-        CANARY_TMUX,
-        crate::services::session_backend::SessionHandle::TestProcess {
-            pid: 6_845_052,
-            alive: Arc::new(AtomicBool::new(true)),
-        },
-    );
+    let host = session_host::session_temp_path(CANARY_TMUX, "host_kind");
+    fs::write(&host, "process").unwrap();
     assert_launch_held();
-    let _ = crate::services::session_backend::remove_process_session(CANARY_TMUX);
+    fs::remove_file(&host).unwrap();
 
     let nonce = session_host::session_temp_path(CANARY_TMUX, "spawn_nonce");
     fs::write(&nonce, &fixture.context.execution_nonce).unwrap();
@@ -204,7 +198,6 @@ async fn clear_of_dead_canary_with_stale_marker_reopens_launch_pg() {
     let fixture = CanaryFixture::new().await;
     let captured = clear_relaunch::capture(CANARY_TMUX).unwrap().unwrap();
     fixture.fake.mark_missing();
-    let _ = crate::services::session_backend::remove_process_session(CANARY_TMUX);
     assert!(matches!(
         crate::services::tui_prompt_dedupe::binding_context::observe_spawn_nonce_marker(
             CANARY_TMUX
@@ -252,7 +245,7 @@ async fn clear_during_inflight_canary_launch_still_ends_pane_pg() {
             .iter()
             .any(|call| call.starts_with("kill-session"))
     );
-    assert!(crate::services::session_backend::process_session_pid(CANARY_TMUX).is_none());
+    assert!(fixture.fake.missing_flag().exists());
     assert!(
         prepared.path.is_file(),
         "immutable launch evidence is retained"

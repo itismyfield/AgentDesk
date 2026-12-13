@@ -4,7 +4,7 @@
 
 use crate::services::session_host;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 
 use poise::serenity_prelude as serenity;
 use serenity::{ChannelId, MessageId, UserId};
@@ -43,11 +43,9 @@ async fn stored_selectors(pool: &sqlx::PgPool, key: &str) -> (Option<String>, Op
         .expect("read both selectors from the session row")
 }
 
-/// A channel's managed session: its fake tmux, a live process and a stored provider session.
 struct Managed {
     tmux: String,
     fake: FakeTmux,
-    alive: Arc<AtomicBool>,
     key: String,
 }
 
@@ -80,12 +78,7 @@ impl Managed {
     ) -> Self {
         let tmux = provider.build_tmux_session_name(name);
         let fake = FakeTmux::install(&tmux);
-        let alive = Arc::new(AtomicBool::new(true));
-        let handle = crate::services::session_backend::SessionHandle::TestProcess {
-            pid: 6_995_200 + (channel.get() % 100) as u32,
-            alive: alive.clone(),
-        };
-        crate::services::session_backend::insert_process_session(tmux.clone(), handle);
+        fake.become_missing_after_kill();
         map_channel(shared, channel, name).await;
         let mut data = shared.core.lock().await;
         data.sessions.get_mut(&channel).unwrap().session_id = Some(OLD_SESSION.into());
@@ -94,30 +87,17 @@ impl Managed {
         let key = key(shared, channel, provider, None)
             .await
             .expect("session key");
-        Self {
-            tmux,
-            fake,
-            alive,
-            key,
-        }
+        Self { tmux, fake, key }
     }
 
-    /// Whether the clear ended the process and asked tmux to kill the session.
     fn ended(&self) -> bool {
         let killed = format!("kill-session -t ={}:", self.tmux);
-        !self.alive.load(Ordering::SeqCst) && self.fake.take_calls().contains(&killed)
+        self.fake.take_calls().contains(&killed)
     }
 
-    /// Whether the clear neither ended the process nor asked tmux to kill the session.
     fn untouched(&self) -> bool {
         let killed = format!("kill-session -t ={}:", self.tmux);
-        self.alive.load(Ordering::SeqCst) && !self.fake.take_calls().contains(&killed)
-    }
-}
-
-impl Drop for Managed {
-    fn drop(&mut self) {
-        crate::services::session_backend::remove_process_session(&self.tmux);
+        !self.fake.missing_flag().exists() && !self.fake.take_calls().contains(&killed)
     }
 }
 
@@ -202,6 +182,7 @@ async fn a_clear_ends_a_running_tmux_session_and_forgets_its_provider_session_pg
         assert_eq!(legacy, None, "{provider:?}: legacy selector cleared");
         assert_eq!(raw, None, "{provider:?}: raw selector cleared");
         assert!(managed.ended(), "{provider:?}: the process and tmux end");
+        assert!(managed.fake.missing_flag().exists());
         assert!(
             clear_end::read(root.path(), channel.get())
                 .unwrap()
@@ -271,6 +252,7 @@ async fn a_clear_whose_tmux_probe_fails_kills_and_warns_only_if_the_kill_fails_p
             "channel {channel_id}"
         );
         assert!(managed.ended(), "channel {channel_id}: the kill is tried");
+        assert_eq!(managed.fake.missing_flag().exists(), !kill_fails);
         if !probe_fails {
             assert!(crate::services::platform::tmux::has_session(&managed.tmux));
         }

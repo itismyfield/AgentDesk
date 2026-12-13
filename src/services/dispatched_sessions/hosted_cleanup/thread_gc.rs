@@ -7,7 +7,7 @@ use crate::db::dispatched_sessions::{
     thread_session_exists_pg,
 };
 use crate::db::session_agent_resolution::parse_thread_channel_id_from_session_key;
-use crate::domain::host_observation::{HostKind, HostKindMarker};
+use crate::domain::host_observation::HostKind;
 use crate::domain::session_identity::SessionIdentity;
 use crate::services::session_host::{self, HostLiveness, HostSessionRef, host_for};
 use crate::services::{platform::tmux::session_presence, session_host::SessionPresence};
@@ -38,10 +38,7 @@ pub async fn gc_stale_fixed_working_sessions_filtered_pg(
         let tmux = identity.tmux_name;
         let dead = tokio::task::spawn_blocking(move || {
             let marker = session_host::read_host_kind_marker(&tmux);
-            matches!(
-                marker,
-                HostKindMarker::Absent | HostKindMarker::Known(HostKind::Tmux | HostKind::Process)
-            ) && !crate::services::session_backend::process_session_is_alive(&tmux)
+            session_host::marker_is_tmux(&marker)
                 && host_for(HostKind::Tmux).liveness(HostSessionRef::tmux(&tmux))
                     == HostLiveness::DeadOrAbsent
         })

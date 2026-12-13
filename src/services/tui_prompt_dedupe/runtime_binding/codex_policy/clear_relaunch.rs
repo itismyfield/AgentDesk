@@ -119,7 +119,7 @@ pub fn capture(tmux: &str) -> Result<Option<Captured>, String> {
 
 fn dead(tmux: &str) -> bool {
     tmux::session_presence(tmux) == SessionPresence::Missing
-        && crate::services::session_backend::process_session_pid(tmux).is_none()
+        && session_host::marker_is_tmux(&session_host::read_host_kind_marker(tmux))
 }
 
 fn vacant_under(authority: &TmuxSourceAuthority<'_>) -> bool {

@@ -31,10 +31,7 @@ pub(in crate::services::claude) fn presence(
     // Hold the pane's source authority across the existing presence observation and its record.
     session_host::try_with_tmux_source_authority(tmux, |_| {
         let present = host_gate::session_exists(tmux)?;
-        if !present
-            && crate::services::session_backend::process_session_pid(tmux).is_none()
-            && let Some(end) = capture(tmux, Some(channel))
-        {
+        if !present && let Some(end) = capture(tmux, Some(channel)) {
             end.record();
         }
         Ok(present)
@@ -154,7 +151,6 @@ pub(crate) fn kill(tmux: &str, close: impl FnOnce() -> bool) -> bool {
 
 fn session_missing(tmux: &str) -> bool {
     TmuxHost.presence(HostSessionRef::tmux(tmux)) == HostPresence::Missing
-        && crate::services::session_backend::process_session_pid(tmux).is_none()
 }
 
 struct PaneProcess {

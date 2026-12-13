@@ -46,8 +46,6 @@ fn mark_absent(fixture: &CanaryFixture) {
     fixture.fake.enable_fixture_launch();
     crate::services::platform::tmux::invalidate_availability_cache();
     fixture.fake.mark_missing();
-    fixture.alive.store(false, Ordering::SeqCst);
-    crate::services::session_backend::remove_process_session(CANARY_TMUX);
     assert_eq!(
         crate::services::platform::tmux::session_presence(CANARY_TMUX),
         session_host::SessionPresence::Missing,
@@ -56,7 +54,6 @@ fn mark_absent(fixture: &CanaryFixture) {
         crate::services::platform::tmux::pane_liveness(CANARY_TMUX),
         crate::services::platform::tmux::PaneLiveness::DeadOrAbsent,
     );
-    assert!(crate::services::session_backend::process_session_pid(CANARY_TMUX).is_none());
 }
 
 fn retirement_path(fixture: &CanaryFixture) -> PathBuf {
@@ -101,16 +98,23 @@ async fn owned_absence_preserves_source_authority_and_all_evidence_pg() {
     fixture.fake.enable_fixture_launch();
     crate::services::platform::tmux::invalidate_availability_cache();
     fixture.fake.mark_missing();
-    assert!(crate::services::session_backend::process_session_pid(CANARY_TMUX).is_some());
+    let host = session_host::session_temp_path(CANARY_TMUX, "host_kind");
+    let previous = fs::read(&host).ok();
+    fs::write(&host, "process").unwrap();
     let observation =
         crate::services::discord::codex_absence::readiness(CANARY_CHANNEL, CANARY_TMUX)
             .expect("absence has no inflight row");
-    let with_pid = snapshot(fixture.root.path());
+    let with_process_marker = snapshot(fixture.root.path());
     assert!(
         dedupe::clear_relaunch::absent_capture(CANARY_TMUX, &observation).is_none(),
-        "a tracked process PID must independently refuse absent launch permission",
+        "a process host marker must independently refuse absent launch permission",
     );
-    assert_eq!(snapshot(fixture.root.path()), with_pid);
+    assert_eq!(snapshot(fixture.root.path()), with_process_marker);
+    match previous {
+        Some(bytes) => fs::write(&host, bytes).unwrap(),
+        None => fs::remove_file(&host).unwrap(),
+    }
+
     mark_absent(&fixture);
     assert_eq!(
         dedupe::binding_context::observe_spawn_nonce_marker(CANARY_TMUX),

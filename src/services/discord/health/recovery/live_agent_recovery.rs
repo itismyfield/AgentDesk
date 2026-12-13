@@ -183,9 +183,6 @@ async fn fence_runtime(
             return false;
         }
     }
-    let process_backend = session
-        .as_deref()
-        .is_some_and(|name| crate::services::session_backend::process_session_pid(name).is_some());
     let stopped = health::force_kill_provider_channel_runtime(
         registry,
         provider.as_str(),
@@ -201,10 +198,6 @@ async fn fence_runtime(
     let Some(session) = session else {
         return true;
     };
-    if process_backend {
-        return !crate::services::session_backend::process_session_is_alive(&session);
-    }
-    // Keep the pre-cleanup identity; registry removal alone is not proof of death.
     tokio::task::spawn_blocking(move || {
         dead_only_if_dead_or_absent(
             host_for(HostKind::Tmux).liveness(HostSessionRef::tmux(&session)),

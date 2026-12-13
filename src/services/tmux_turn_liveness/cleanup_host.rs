@@ -43,20 +43,7 @@ pub(crate) fn idle_cleanup_support(row: &CleanupRow) -> Result<(), CleanupHostRe
     }
     let support = match row.hosted_record() {
         Ok(HostedRecord::Legacy) => match first_non_tmux_marker(row) {
-            None => {
-                let process = row
-                    .locator_keys()
-                    .filter_map(tmux_name_from_session_key)
-                    .any(|name| {
-                        crate::services::session_backend::process_session_pid(&name).is_some()
-                    });
-                host_for(if process {
-                    HostKind::Process
-                } else {
-                    HostKind::Tmux
-                })
-                .idle_cleanup_support()
-            }
+            None => host_for(HostKind::Tmux).idle_cleanup_support(),
             Some(HostKindMarker::Known(HostKind::Herdr)) => {
                 herdr_endpoints().idle_cleanup_support(None)
             }

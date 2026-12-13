@@ -312,11 +312,6 @@ impl Host {
 
     async fn close(mut self) {
         for &channel in &self.channels {
-            let name = ProviderKind::Claude
-                .build_tmux_session_name(&format!("headless-fixture-{channel}"));
-            if let Some(handle) = crate::services::session_backend::remove_process_session(&name) {
-                crate::services::session_backend::terminate_process_handle(handle);
-            }
             self.shared.mailboxes.remove_fixture_for_test(channel);
         }
         for server in self.servers.drain(..) {

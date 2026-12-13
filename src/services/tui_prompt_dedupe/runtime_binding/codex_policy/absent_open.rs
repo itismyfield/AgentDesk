@@ -92,7 +92,6 @@ fn local_context(context: &BindingContext, tmux: &str) -> bool {
 
 pub(super) fn target_absent(tmux: &str) -> bool {
     tmux::session_presence(tmux) == SessionPresence::Missing
-        && crate::services::session_backend::process_session_pid(tmux).is_none()
         && tmux::pane_liveness(tmux) == PaneLiveness::DeadOrAbsent
 }
 

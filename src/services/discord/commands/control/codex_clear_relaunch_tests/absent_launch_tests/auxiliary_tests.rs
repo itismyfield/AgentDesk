@@ -165,8 +165,6 @@ pub(in crate::services::discord) async fn recorder(
 
 pub(in crate::services::discord) fn target_missing(fixture: &CanaryFixture, remove_markers: bool) {
     fixture.fake.mark_missing();
-    fixture.alive.store(false, Ordering::SeqCst);
-    crate::services::session_backend::remove_process_session(CANARY_TMUX);
     if remove_markers {
         crate::services::tmux_common::cleanup_session_temp_files(CANARY_TMUX);
     }
@@ -907,13 +905,12 @@ async fn recovery_diagnostic(
             .collect::<Vec<_>>()
     );
     eprintln!(
-        "B1_Q3_GATES boot={boot} stage={stage} readiness={readiness:?} activity={activity:?} unbound={unbound:?} observation={} observed_capture={observed_capture:?} capture={capture:?} nonce={:?} marker={marker:?} fold={fold:?} core={core:?} binding={binding:?} host_deferred={host_deferred} hold_detail={} presence={:?} pane={:?} process_pid={:?} context={context:?}",
+        "B1_Q3_GATES boot={boot} stage={stage} readiness={readiness:?} activity={activity:?} unbound={unbound:?} observation={} observed_capture={observed_capture:?} capture={capture:?} nonce={:?} marker={marker:?} fold={fold:?} core={core:?} binding={binding:?} host_deferred={host_deferred} hold_detail={} presence={:?} pane={:?} context={context:?}",
         observation.is_some(),
         dedupe::binding_context::observe_spawn_nonce_marker(CANARY_TMUX),
         dedupe::codex_verified_hold_detail(CANARY_TMUX),
         crate::services::platform::tmux::session_presence(CANARY_TMUX),
         crate::services::platform::tmux::pane_liveness(CANARY_TMUX),
-        crate::services::session_backend::process_session_pid(CANARY_TMUX)
     );
 }
 

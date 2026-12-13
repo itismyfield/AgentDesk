@@ -249,8 +249,6 @@ async fn restored_head_reaches_provider_with_capture(
         .join(format!("{}.json", fixture.context.execution_nonce));
     let old_archive_bytes = fs::read(&old_archive).unwrap();
     fixture.fake.mark_missing();
-    fixture.alive.store(false, Ordering::SeqCst);
-    crate::services::session_backend::remove_process_session(CANARY_TMUX);
     if matches!(
         marker,
         HistoricalMarker::Absent

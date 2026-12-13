@@ -17,7 +17,6 @@ struct ConfirmedOldEnd(CodexEnd);
 #[derive(Debug)]
 struct Vacancy {
     pane: SessionPresence,
-    managed_pid: Option<u32>,
     pid: ProcessIdentityProbe,
     pgid: ProcessGroupProbe,
 }
@@ -26,16 +25,12 @@ impl Vacancy {
     fn observe(capture: &CapturedOldExecution) -> Self {
         Self {
             pane: tmux::session_presence(&capture.record.tmux_session),
-            managed_pid: crate::services::session_backend::process_session_pid(
-                &capture.record.tmux_session,
-            ),
             pid: capture.identity.probe(capture.pane_pid),
             pgid: process_group_probe(capture.pgid),
         }
     }
     fn vacant(&self) -> bool {
         self.pane == SessionPresence::Missing
-            && self.managed_pid.is_none()
             && self.pid == ProcessIdentityProbe::GoneOrReused
             && self.pgid == ProcessGroupProbe::Gone
     }
@@ -142,9 +137,7 @@ pub(super) fn replacement(
 ) -> Result<Option<CodexEnd>, String> {
     let old = &capture.record;
     let vacancy = Vacancy::observe(capture);
-    if vacancy.managed_pid.is_some()
-        || vacancy.pid != ProcessIdentityProbe::GoneOrReused
-        || vacancy.pgid != ProcessGroupProbe::Gone
+    if vacancy.pid != ProcessIdentityProbe::GoneOrReused || vacancy.pgid != ProcessGroupProbe::Gone
     {
         return Ok(None);
     }
@@ -182,6 +175,6 @@ fn warn(capture: &CapturedOldExecution, reason: &str) {
     let vacancy = Vacancy::observe(capture);
     tracing::warn!(channel = capture.record.channel, pane = capture.record.tmux_session,
         pid = capture.pane_pid, pgid = capture.pgid, reason,
-        pane_state = ?vacancy.pane, managed_pid = ?vacancy.managed_pid,
+        pane_state = ?vacancy.pane,
         pid_state = ?vacancy.pid, pgid_state = ?vacancy.pgid, attempt_state = capture.epoch, "Codex clear end not recorded");
 }

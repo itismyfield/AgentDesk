@@ -98,9 +98,7 @@ fn clear_owned(
     if !owned() {
         return Err("runtime marker execution or host differs".into());
     }
-    if crate::services::session_backend::process_session_pid(logical).is_some()
-        || tmux::session_presence(logical) != SessionPresence::Missing
-    {
+    if tmux::session_presence(logical) != SessionPresence::Missing {
         return Err("runtime marker session vacancy is not proven".into());
     }
     // Recheck the execution and bytes under both locks before deleting either location.

@@ -3,7 +3,6 @@
 use crate::services::session_host;
 use std::io::Write as _;
 use std::os::unix::fs::PermissionsExt as _;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::services::discord::{
@@ -17,7 +16,6 @@ use crate::services::discord::{
     host_teardown_gate::test_support::channel_key,
 };
 use crate::services::provider::ProviderKind;
-use crate::services::session_backend::{SessionHandle, insert_process_session};
 use axum::body::Bytes;
 use axum::http::{Method, StatusCode, Uri};
 use axum::response::IntoResponse;
@@ -132,17 +130,6 @@ async fn session_id(shared: &crate::services::discord::SharedData, channel: Chan
     core.sessions[&channel].session_id.is_some()
 }
 
-/// A live process session under `name` whose kill the returned flag observes.
-pub(crate) fn process(name: &str, pid: u32) -> Arc<AtomicBool> {
-    let alive = Arc::new(AtomicBool::new(true));
-    let handle = SessionHandle::TestProcess {
-        pid,
-        alive: alive.clone(),
-    };
-    insert_process_session(name.to_string(), handle);
-    alive
-}
-
 // `/clear` resets and kills the session whatever host the guard reads; a provider reset still
 // refuses a session the guard keeps before it changes anything.
 #[tokio::test]
@@ -162,12 +149,16 @@ async fn a_clear_goes_ahead_on_any_host_while_a_reset_refuses_a_kept_session_pg(
         drop(core);
         case.seed(&pool, &channel_key(&shared, &name), &name, channel.get())
             .await;
-        let alive = process(&name, n as u32 + 64_000);
+        tmux.live(&name);
         tmux.take_calls();
 
         let clear = clear_channel_session_state(&http, &shared, &provider, channel, "/clear");
         clear.await.expect("a clear never refuses");
-        assert!(!alive.load(Ordering::SeqCst), "{case:?}: the clear kills");
+        assert!(
+            tmux.take_calls()
+                .contains(&format!("kill-session -t ={name}:")),
+            "{case:?}: the clear kills the named session"
+        );
         assert!(
             !session_id(&shared, channel).await,
             "{case:?}: the clear forgets"
@@ -175,7 +166,6 @@ async fn a_clear_goes_ahead_on_any_host_while_a_reset_refuses_a_kept_session_pg(
         if case.admitted() {
             continue;
         }
-        let alive = process(&name, n as u32 + 64_500);
         shared
             .core
             .lock()
@@ -206,17 +196,12 @@ async fn a_clear_goes_ahead_on_any_host_while_a_reset_refuses_a_kept_session_pg(
             pending.contains(&channel),
             "{case:?}: the pending reset is kept"
         );
-        assert!(
-            alive.load(Ordering::SeqCst),
-            "{case:?}: the process is kept"
-        );
         assert!(session_id(&shared, channel).await, "{case:?}: session kept");
         assert_eq!(
             tmux.take_calls(),
             Vec::<String>::new(),
             "{case:?}: no tmux call"
         );
-        crate::services::session_backend::remove_process_session(&name);
     }
     db.drop().await;
 }
@@ -324,7 +309,7 @@ async fn a_refused_dispatch_reset_stops_before_the_turn_pg() {
         return;
     }
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let _tmux = ScriptedTmux::install();
+    let tmux = ScriptedTmux::install();
     // A regression that reaches the turn launch must not start a real provider CLI.
     let stubs = std::env::split_paths(&std::env::var_os("PATH").unwrap())
         .next()
@@ -363,7 +348,8 @@ async fn a_refused_dispatch_reset_stops_before_the_turn_pg() {
         .execute(&pool)
         .await
         .expect("pointer");
-    let alive = process(&name, 67_000);
+    tmux.live(&name);
+    tmux.take_calls();
     api.take();
 
     let request = crate::services::cluster::intake_turn::IntakeRequest {
@@ -415,8 +401,12 @@ async fn a_refused_dispatch_reset_stops_before_the_turn_pg() {
     );
     assert!(session.cleared, "the clear flag returns");
     drop(core);
-    assert!(alive.load(Ordering::SeqCst), "the process is kept");
-    crate::services::session_backend::remove_process_session(&name);
+    assert!(
+        !tmux
+            .take_calls()
+            .iter()
+            .any(|call| call.starts_with("kill-"))
+    );
     db.drop().await;
 }
 
@@ -735,7 +725,7 @@ async fn a_configured_channel_refuses_a_dispatch_reset_before_any_change_pg() {
     Case::Stored(Stored::Legacy)
         .seed(&pool, &key, &name, thread.get())
         .await;
-    let alive = process(&name, 67_100);
+    tmux.live(&name);
     let _hosts = crate::config::session_hosts::force_for_test(
         Some("mac-mini"),
         &[(thread.get(), "mac-mini")],
@@ -751,7 +741,6 @@ async fn a_configured_channel_refuses_a_dispatch_reset_before_any_change_pg() {
         .await
         .expect("intake");
 
-    assert!(alive.load(Ordering::SeqCst), "the process is kept");
     let kills: Vec<_> = tmux
         .take_calls()
         .into_iter()
@@ -768,7 +757,6 @@ async fn a_configured_channel_refuses_a_dispatch_reset_before_any_change_pg() {
         .iter()
         .any(|c| c.contains("herdr turn refused: admission_stopped(env)"));
     assert!(reported, "the typed refusal is reported: {calls:?}");
-    crate::services::session_backend::remove_process_session(&name);
     db.drop().await;
 }
 

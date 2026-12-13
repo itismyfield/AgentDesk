@@ -25,7 +25,6 @@ pub mod judged_stop;
 pub mod judged_stop_test_support;
 mod owned_input_stop;
 mod pid_exit;
-mod process_backend_cancel;
 pub mod process_table;
 pub mod session_stop;
 pub mod stop_host;
@@ -33,9 +32,6 @@ pub mod stop_host;
 use claude_stop_delivery::interrupt_claude_turn_session_preserving;
 use interrupt_policy::*;
 use pid_exit::wait_for_pid_exit;
-use process_backend_cancel::{
-    hard_stop_unresponsive_process_backend_turn, interrupt_process_backend_turn,
-};
 use process_table::{provider_cli_pid_in_tmux, send_sigint};
 use stop_host::{LegacyTmuxName, StopOutcome, StopTarget};
 
@@ -162,9 +158,6 @@ async fn interrupt_on(
 ) -> ProviderTurnInterruptOutcome {
     let tracked_child_pid = token.child_pid_value();
     let tmux_session_name = match target {
-        StopTarget::Process => {
-            return interrupt_process_backend_turn(provider, tracked_child_pid, reason);
-        }
         StopTarget::LegacyTmux(name) => name.as_str(),
         _ => return stop_host::interrupt_unhosted(target, provider, token, reason).await,
     };
@@ -486,8 +479,6 @@ async fn hard_stop_unresponsive_provider_cli_turn(
 
     let tmux_session_name = target.legacy_name().map(|name| name.as_str().to_string());
     let Some(tmux_session_name) = tmux_session_name else {
-        hard_stop_unresponsive_process_backend_turn(provider, token, interrupt_outcome, reason)
-            .await;
         return;
     };
 
@@ -636,18 +627,6 @@ fn cancel_active_token_on(
         target.effective_policy(cleanup_policy)
     });
     token.set_restart_mode(cleanup_policy.preserves_inflight());
-    let child_pid = token.child_pid_value();
-    let has_tmux_session = target.map_or_else(
-        || token.tmux_session_name().is_some(),
-        |target| !matches!(target, StopTarget::Process),
-    );
-    if !has_tmux_session
-        && cleanup_policy.should_cleanup_tmux()
-        && let Some(pid) = child_pid
-    {
-        crate::services::session_backend::mark_process_sessions_stopped_by_pid(pid);
-    }
-
     let (intent, termination_reason) = match cleanup_policy {
         TmuxCleanupPolicy::CleanupSession {
             termination_reason_code,

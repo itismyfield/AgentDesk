@@ -1,6 +1,5 @@
 #![cfg(unix)]
 
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use crate::domain::lifecycle::InflightRestartMode;
@@ -43,16 +42,6 @@ fn a_stop_on_another_host_reaches_no_tmux_signal_or_kill() {
                             mark(&name, host);
                             let token = bound_token(provider, &name);
                             token.store_child_pid(fx.pid());
-                            let alive = Arc::new(std::sync::atomic::AtomicBool::new(true));
-                            let handle =
-                                crate::services::session_backend::SessionHandle::TestProcess {
-                                    pid: fx.pid(),
-                                    alive: alive.clone(),
-                                };
-                            crate::services::session_backend::insert_process_session(
-                                name.clone(),
-                                handle,
-                            );
                             take_requested_intents_for_test();
 
                             let recorded =
@@ -62,19 +51,11 @@ fn a_stop_on_another_host_reaches_no_tmux_signal_or_kill() {
                             assert!(!recorded, "{case}");
                             assert_eq!(fx.take_calls(), Vec::<String>::new(), "{case}");
                             assert_eq!(fx.take_sigints(), 0, "{case}");
-                            assert!(alive.load(Ordering::SeqCst), "{case}");
-                            assert!(
-                                !crate::services::session_backend::process_session_was_stopped(
-                                    &name
-                                ),
-                                "{case}"
-                            );
                             assert!(token.cancelled.load(Ordering::SeqCst), "{case}");
                             assert_eq!(token.restart_mode(), policy.preserves_inflight(), "{case}");
                             let intents = take_requested_intents_for_test();
                             assert_eq!(intents, vec![TmuxCleanupIntent::PreserveSession], "{case}");
                             assert_eq!(token.child_pid_value(), Some(fx.pid()), "{case}");
-                            crate::services::session_backend::remove_process_session(&name);
                         }
                     }
                 }

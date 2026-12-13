@@ -459,9 +459,6 @@ pub(crate) async fn row_is_legacy_tmux(
     session_key: &str,
     tmux_name: &str,
 ) -> bool {
-    if crate::services::session_backend::process_session_pid(tmux_name).is_some() {
-        return false;
-    }
     let Some(provider) = provider.and_then(ProviderKind::from_str) else {
         return false;
     };

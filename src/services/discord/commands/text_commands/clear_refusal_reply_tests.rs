@@ -3,7 +3,6 @@
 #![cfg(unix)]
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use poise::serenity_prelude as serenity;
 use serde_json::Value;
@@ -11,7 +10,7 @@ use serenity::{ChannelId, MessageId, UserId};
 
 use crate::db::session_transcripts::{ChannelClearFence, observe_channel_clear_fence_once};
 use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
-use crate::services::discord::admin_host_guard::tests::{Recorder, process};
+use crate::services::discord::admin_host_guard::tests::Recorder;
 use crate::services::discord::commands::SESSION_CLEARED_RESPONSE;
 use crate::services::discord::host_defer_gate::tests::{Case, ScriptedTmux, map_channel, postgres};
 use crate::services::discord::host_teardown_fixture_test_host::shared_on;
@@ -40,7 +39,6 @@ struct Rig {
 struct Channel {
     id: ChannelId,
     tmux_name: String,
-    alive: Arc<AtomicBool>,
     fence: ChannelClearFence,
 }
 
@@ -95,13 +93,12 @@ impl Rig {
         let mailbox = self.shared.mailbox(id);
         let enqueued = mailbox.enqueue(input(queued), persistence).await;
         assert!(enqueued.enqueued, "the fixture input is queued");
-        let alive = process(&tmux_name, 64_900);
+        self.tmux.live(&tmux_name);
         self.tmux.take_calls();
         let fence = self.clear_fence(id).await;
         Channel {
             id,
             tmux_name,
-            alive,
             fence,
         }
     }
@@ -144,10 +141,7 @@ impl Rig {
         (handled, replies.collect())
     }
 
-    async fn finish(self, channels: &[&Channel]) {
-        for channel in channels {
-            crate::services::session_backend::remove_process_session(&channel.tmux_name);
-        }
+    async fn finish(self) {
         self.gateway.abort();
         self.pool.close().await;
         self.db.drop().await;
@@ -234,12 +228,8 @@ async fn a_text_clear_of_an_unsettled_herdr_channel_runs_and_warns_pg() {
 
     let unconfirmed = "이전 세션 프로세스의 종료를 확인하지 못했어요.";
     assert_cleared(&rig, &channel, cleared, Some(unconfirmed)).await;
-    assert!(
-        channel.alive.load(Ordering::SeqCst),
-        "no tmux reset on a Herdr channel"
-    );
     assert_eq!(rig.tmux.take_calls(), Vec::<String>::new(), "no tmux call");
-    rig.finish(&[&channel]).await;
+    rig.finish().await;
 }
 
 // A tmux channel whose stored host is not a confirmed legacy one used to refuse `!clear`; the
@@ -254,10 +244,12 @@ async fn a_text_clear_of_an_unconfirmed_tmux_host_runs_and_ends_the_session_pg()
 
     assert_cleared(&rig, &channel, cleared, None).await;
     assert!(
-        !channel.alive.load(Ordering::SeqCst),
+        rig.tmux
+            .take_calls()
+            .contains(&format!("kill-session -t ={}:", channel.tmux_name)),
         "the session's process ends"
     );
-    rig.finish(&[&channel]).await;
+    rig.finish().await;
 }
 
 // A clear that runs still answers the cleared notice exactly once and nothing else.
@@ -284,12 +276,14 @@ async fn a_text_clear_that_runs_answers_only_the_cleared_notice_pg() {
     );
     drop(core);
     assert!(
-        !channel.alive.load(Ordering::SeqCst),
+        rig.tmux
+            .take_calls()
+            .contains(&format!("kill-session -t ={}:", channel.tmux_name)),
         "the managed reset ran"
     );
     let fence = rig.clear_fence(channel.id).await;
     assert_ne!(fence, channel.fence, "the transcript boundary moved");
-    rig.finish(&[&channel]).await;
+    rig.finish().await;
 }
 
 #[path = "clear_http_overlap_tests.rs"]

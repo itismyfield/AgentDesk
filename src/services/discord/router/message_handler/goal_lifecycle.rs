@@ -253,10 +253,8 @@ pub(super) async fn clear_codex_goal_start_provider_session(
 #[cfg(test)]
 #[cfg(unix)]
 mod host_guard_tests {
-    use std::sync::atomic::Ordering;
-
     use super::*;
-    use crate::services::discord::admin_host_guard::tests::{Recorder, api_child, process};
+    use crate::services::discord::admin_host_guard::tests::{Recorder, api_child};
     use crate::services::discord::host_defer_gate::tests::{
         Case, Nameless, ScriptedTmux, map_channel, postgres,
     };
@@ -306,7 +304,7 @@ mod host_guard_tests {
                     .await;
             }
             let admitted = case.map_or(nameless == Some(Nameless::Legacy), Case::admitted);
-            let alive = process(&name, n as u32 + 65_000);
+            tmux.live(&name);
             let stale = format!("p4c2-stale-{n}");
             api.take();
             tmux.take_calls();
@@ -336,9 +334,10 @@ mod host_guard_tests {
                     "{what:?}: main clears: {calls:?}"
                 );
                 // A nameless channel names no session for main to kill.
-                let killed = !alive.load(Ordering::SeqCst);
+                let killed = tmux
+                    .take_calls()
+                    .contains(&format!("kill-session -t ={name}:"));
                 assert_eq!(killed, case.is_some(), "{what:?}: main's kill");
-                crate::services::session_backend::remove_process_session(&name);
                 continue;
             }
             assert!(refused, "{what:?}: the refusal is reported: {calls:?}");
@@ -350,10 +349,8 @@ mod host_guard_tests {
             );
             let done = calls.iter().any(|call| call.contains("적용 완료"));
             assert!(!done, "{what:?}: no success notice: {calls:?}");
-            assert!(alive.load(Ordering::SeqCst), "{what:?}: process kept");
             assert!(session_id(&shared, channel).await, "{what:?}: session kept");
             assert_eq!(tmux.take_calls(), Vec::<String>::new(), "{what:?}: no tmux");
-            crate::services::session_backend::remove_process_session(&name);
         }
         db.drop().await;
     }

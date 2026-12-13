@@ -186,7 +186,6 @@ struct Fixture {
     name: String,
     tmux: String,
     files: Vec<(PathBuf, Vec<u8>)>,
-    alive: Arc<AtomicBool>,
     _dedupe_lock: std::sync::MutexGuard<'static, ()>,
     _env_lock: crate::config::test_env_lock::SharedTestEnvLockGuard,
 }
@@ -225,14 +224,7 @@ impl Fixture {
         fs::write(&upload, b"retained upload artifact").unwrap();
         files.push((upload, b"retained upload artifact".to_vec()));
         let fake = FakeTmux::install(&tmux);
-        let alive = Arc::new(AtomicBool::new(true));
-        crate::services::session_backend::insert_process_session(
-            tmux.clone(),
-            crate::services::session_backend::SessionHandle::TestProcess {
-                pid: 6_845_012,
-                alive: alive.clone(),
-            },
-        );
+        fake.become_missing_after_kill();
         Self {
             fake,
             root,
@@ -241,7 +233,6 @@ impl Fixture {
             name,
             tmux,
             files,
-            alive,
             _dedupe_lock: dedupe_lock,
             _env_lock: env_lock,
         }
@@ -344,7 +335,7 @@ impl Fixture {
             vec![crate::services::cluster::attachment_transfer::uploads::Upload::Local(upload)]
         );
         assert!(!session.cleared);
-        assert!(self.alive.load(Ordering::SeqCst));
+        assert!(!self.fake.missing_flag().exists());
         for (path, bytes) in &self.files {
             assert_eq!(fs::read(path).unwrap(), *bytes);
         }
@@ -364,7 +355,6 @@ fn binding_context_fixture() -> (tempfile::TempDir, [TestEnvVarGuard; 2]) {
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        let _ = crate::services::session_backend::remove_process_session(&self.tmux);
         dedupe::reset_state_for_tests();
         dedupe::binding_events::set_test_root(None);
     }

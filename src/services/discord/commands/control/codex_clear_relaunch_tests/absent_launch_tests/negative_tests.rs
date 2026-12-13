@@ -46,7 +46,7 @@ enum Refusal {
     PresentDeadSession,
     OtherOwnership,
     UnprovedSuccessor,
-    ProcessPid,
+    ProcessMarker,
     ProbeFailed,
     MissingEndpoint,
 }
@@ -86,7 +86,10 @@ async fn rn1_foreign_spawn_nonce_keeps_restored_head_pg() {
             "rn5_unproved_successor_keeps_restored_head_pg",
             Refusal::UnprovedSuccessor,
         ),
-        ("process_pid_keeps_restored_head_pg", Refusal::ProcessPid),
+        (
+            "process_marker_keeps_restored_head_pg",
+            Refusal::ProcessMarker,
+        ),
         ("probe_failure_keeps_restored_head_pg", Refusal::ProbeFailed),
         (
             "missing_endpoint_keeps_restored_head_pg",
@@ -111,10 +114,6 @@ async fn restored_head_stays_held(refusal: Refusal) {
     });
     let _cli = fixture.cold_cli();
     fixture.fake.mark_missing();
-    if !matches!(refusal, Refusal::ProcessPid) {
-        fixture.alive.store(false, Ordering::SeqCst);
-        crate::services::session_backend::remove_process_session(CANARY_TMUX);
-    }
     let nonce_path = PathBuf::from(session_host::session_temp_path(CANARY_TMUX, "spawn_nonce"));
     let ownership_path = PathBuf::from(session_host::session_temp_path(
         CANARY_TMUX,
@@ -163,8 +162,9 @@ async fn restored_head_stays_held(refusal: Refusal) {
             .unwrap();
         }
         Refusal::ProbeFailed => fixture.fake.fail_probes(),
-        Refusal::ProcessPid => {
-            assert!(crate::services::session_backend::process_session_pid(CANARY_TMUX).is_some());
+        Refusal::ProcessMarker => {
+            let marker = session_host::session_temp_path(CANARY_TMUX, "host_kind");
+            fs::write(marker, "process").unwrap();
         }
         Refusal::MissingEndpoint => {
             assert!(crate::services::claude_tui::hook_server::current_hook_endpoint().is_none());
@@ -217,6 +217,12 @@ async fn restored_head_stays_held(refusal: Refusal) {
         .unwrap();
     assert_eq!(disk.len(), 1);
     assert_eq!(QueueIdentity::of(&disk[0]), identity);
+    if matches!(refusal, Refusal::ProcessMarker) {
+        assert_eq!(
+            session_host::read_host_kind_marker(CANARY_TMUX),
+            session_host::HostKindMarker::Known(session_host::HostKind::Process)
+        );
+    }
     assert_eq!(fs::read(&nonce_path).unwrap(), nonce_before);
     assert_eq!(fs::read(&ownership_path).unwrap(), ownership_before);
     assert_eq!(fs::read(fixture.history()).unwrap(), history_before);
@@ -241,8 +247,6 @@ async fn unobserved_preflight_preserves_absent_verified_pin_pg() {
         CanaryFixture::build_with_host(0, CodexSourceMode::Verified, Some("b1-absent-test-host"))
             .await;
     fixture.fake.mark_missing();
-    fixture.alive.store(false, Ordering::SeqCst);
-    crate::services::session_backend::remove_process_session(CANARY_TMUX);
     let token = Arc::new(CancelToken::new());
     token.cancelled.store(true, Ordering::SeqCst);
     fixture.fake.take_calls();

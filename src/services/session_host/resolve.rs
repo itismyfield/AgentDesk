@@ -19,7 +19,6 @@ pub struct HostEvidence<'a> {
     pub durable_runtime_kind: Option<RuntimeHandoffKind>,
     /// `tmux_common::resolve_tmux_runtime_kind_marker(name)` as read by the caller.
     pub runtime_kind_marker: Option<RuntimeHandoffKind>,
-    /// `session_backend::process_session_pid(name).is_some()` as read by the caller.
     pub process_registry_hit: bool,
 }
 
@@ -490,6 +489,41 @@ mod tests {
                 second: (HostKind::Process, ProcessRegistry),
             }
         );
+    }
+
+    #[test]
+    fn process_host_advertises_no_capabilities() {
+        use crate::services::session_host::model::{
+            HostCapabilities, HostError, HostLiveness, HostMutation, HostPresence, HostRefusal,
+        };
+        let evidence = HostEvidence {
+            durable_runtime_kind: Some(R::ProcessBackend),
+            ..named()
+        };
+        assert_eq!(
+            resolve_host_kind(evidence),
+            known(HostKind::Process, DurableRuntimeKind)
+        );
+        let host = host_for(HostKind::Process);
+        let target = HostSessionRef::process(evidence.session_name.unwrap());
+        assert_eq!(host.kind(), HostKind::Process);
+        assert_eq!(host.capabilities(), HostCapabilities::default());
+        assert_eq!(host.presence(target), HostPresence::Missing);
+        assert_eq!(host.liveness(target), HostLiveness::DeadOrAbsent);
+        assert_eq!(
+            host.send_text(target, "test"),
+            Ok(HostMutation::Refused(HostRefusal::Unsupported {
+                kind: HostKind::Process,
+                op: "send_text",
+            }))
+        );
+        assert_eq!(host.execution_pid(target), Ok(None));
+        let other = HostSessionRef::herdr_pane(target.name);
+        let error = HostError::Unsupported(HostKind::Herdr, "legacy_name");
+        assert_eq!(host.presence(other), HostPresence::ProbeFailed);
+        assert_eq!(host.liveness(other), HostLiveness::ProbeError);
+        assert_eq!(host.send_text(other, "test"), Err(error.clone()));
+        assert_eq!(host.execution_pid(other), Err(error));
     }
 
     struct FakeSource {

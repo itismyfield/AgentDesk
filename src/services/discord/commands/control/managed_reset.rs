@@ -70,8 +70,6 @@ pub(super) struct ManagedEnd {
     pub(super) tmux_unconfirmed: bool,
 }
 
-/// Kills the session's process tree and tmux session and removes its launch files; a verified
-/// Codex incarnation's spawn nonce goes with them, so its pin does not hold the next launch.
 pub(super) fn end_managed_process_session(session_name: &str) -> ManagedEnd {
     #[cfg(unix)]
     let Ok(fence) =
@@ -114,26 +112,11 @@ fn end_process(
             tmux_unconfirmed: true,
         };
     }
-    #[cfg(not(unix))]
-    let _ = authority;
-    let mut reset = false;
-    let lingering_pid =
-        crate::services::session_backend::process_session_pid(session_name).map(|pid| pid as i32);
-    if let Some(handle) = crate::services::session_backend::remove_process_session(session_name) {
-        crate::services::session_backend::terminate_process_handle(handle);
-        reset = true;
-    } else if let Some(pid) = lingering_pid {
-        if let Ok(pid) = u32::try_from(pid) {
-            crate::services::process::kill_pid_tree(pid);
-            reset = true;
-        }
-    }
-
     #[cfg(unix)]
-    let tmux_unconfirmed = {
+    let (reset, tmux_unconfirmed) = {
         use crate::services::{platform::tmux, session_host::SessionPresence};
         match tmux::session_presence(session_name) {
-            SessionPresence::Missing => false,
+            SessionPresence::Missing => (false, false),
             // A failed probe may hide a live session: kill it too, confirmed only if the kill lands.
             SessionPresence::Present | SessionPresence::ProbeFailed => {
                 crate::services::tmux_diagnostics::record_tmux_exit_reason(
@@ -156,14 +139,16 @@ fn end_process(
                             tmux_unconfirmed: true,
                         };
                     }
-                    reset = true;
                 }
-                !killed
+                (killed, !killed)
             }
         }
     };
     #[cfg(not(unix))]
-    let tmux_unconfirmed = false;
+    let (reset, tmux_unconfirmed) = {
+        let _ = (session_name, authority);
+        (false, false)
+    };
 
     ManagedEnd {
         reset,

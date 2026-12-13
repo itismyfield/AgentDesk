@@ -29,7 +29,7 @@ use std::fs;
 use std::io::Write as _;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 pub(in crate::services::discord) const NATIVE_ID: &str = "019e660d-4859-7522-9cee-8ba7c4e7c743";
@@ -123,7 +123,6 @@ pub(in crate::services::discord) struct CanaryFixture {
     pub(in crate::services::discord) shared: Arc<SharedData>,
     pub(in crate::services::discord) context: BindingContext,
     pub(in crate::services::discord) old_source: p5::SourceId,
-    alive: Arc<AtomicBool>,
     pub(in crate::services::discord) root: tempfile::TempDir,
     _confirmation: TestConfirmation,
     _mode: SourceMode,
@@ -359,20 +358,11 @@ impl CanaryFixture {
         )
         .await
         .unwrap();
-        let alive = Arc::new(AtomicBool::new(true));
-        crate::services::session_backend::insert_process_session(
-            CANARY_TMUX,
-            crate::services::session_backend::SessionHandle::TestProcess {
-                pid: 6_845_051,
-                alive: alive.clone(),
-            },
-        );
         Self {
             fake,
             shared,
             context,
             old_source,
-            alive,
             root,
             _confirmation: TestConfirmation::new(CANARY_CHANNEL),
             _mode: mode,
@@ -571,7 +561,6 @@ PY
 
 impl Drop for CanaryFixture {
     fn drop(&mut self) {
-        let _ = crate::services::session_backend::remove_process_session(CANARY_TMUX);
         p5::forget_channel_for_tests(CANARY_CHANNEL);
         p5::set_test_root(None);
         dedupe::reset_state_for_tests();
@@ -851,8 +840,6 @@ async fn clear_and_first_input_at_tick(
     if without_core {
         fixture.shared.core.lock().await.sessions.remove(&channel);
         fixture.fake.mark_missing();
-        fixture.alive.store(false, Ordering::SeqCst);
-        crate::services::session_backend::remove_process_session(CANARY_TMUX);
         assert!(!dedupe::clear_relaunch::relaunch_open(CANARY_TMUX));
     }
     clear_persist_failure_tests::seed_backlog(&fixture.shared, &ProviderKind::Codex, channel).await;
@@ -882,7 +869,7 @@ async fn clear_and_first_input_at_tick(
     let path = fixture.old_source.path.canonicalize().unwrap();
     assert!(prior.rendered_context.contains(&format!("{path:?}")));
     assert!(!cleared.reply().contains(path.to_str().unwrap()));
-    assert!(!fixture.alive.load(Ordering::SeqCst));
+    assert!(fixture.fake.missing_flag().exists());
     let kills = fixture
         .fake
         .take_calls()

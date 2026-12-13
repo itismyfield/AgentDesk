@@ -132,7 +132,6 @@ fn process_group(pid: u32) -> Option<u32> {
 
 fn vacant(captured: &Captured) -> bool {
     tmux::session_presence(&captured.tmux) == SessionPresence::Missing
-        && crate::services::session_backend::process_session_pid(&captured.tmux).is_none()
         && captured.identity.probe(captured.pane_pid) == ProcessIdentityProbe::GoneOrReused
         && process_group_probe(captured.pgid) == ProcessGroupProbe::Gone
 }

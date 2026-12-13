@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex, Weak};
 pub struct LocalTrace {
     pub marker: HostKindMarker,
     pub runtime: Result<Option<RuntimeHandoffKind>, String>,
-    pub process: Option<u32>,
+    pub process: Option<HostKind>,
 }
 pub fn marker_path(name: &str, extension: &str) -> std::path::PathBuf {
     let legacy = std::path::PathBuf::from(session_host::legacy_tmp_session_path(name, extension));
@@ -59,9 +59,10 @@ pub fn local_trace(name: &str) -> LocalTrace {
         Err(error) => HostKindMarker::ReadFailed(error.to_string()),
     };
     LocalTrace {
+        process: matches!(&marker, HostKindMarker::Known(HostKind::Process))
+            .then_some(HostKind::Process),
         marker,
         runtime,
-        process: crate::services::session_backend::process_session_pid(name),
     }
 }
 // Preserve registration precedence without config hardening or recovery-catalog mutation.
