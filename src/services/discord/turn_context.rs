@@ -2,13 +2,6 @@ use super::gateway::TurnGateway;
 use super::{Arc, ChannelId, InflightTurnState, MessageId, ProviderKind, RoleBinding};
 use crate::services::memory::TokenUsage;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WatcherHandoffClaimOutcome {
-    None,
-    ReusedExisting,
-    Spawned,
-}
-
 pub(super) const SPINNER: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 pub(super) const LIVE_LONG_RUN_HEARTBEAT_INTERVAL: std::time::Duration =
     std::time::Duration::from_secs(30);

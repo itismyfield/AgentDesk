@@ -17,9 +17,6 @@ pub struct TerminalOutcomeDeliveryContext {
     pub(in crate::services::discord::turn_bridge) tmux_last_offset: Option<u64>,
     pub(in super::super) codex_tui_terminal_range: Option<CodexRange>,
     pub(in crate::services::discord::turn_bridge) watcher_owner_channel_id: ChannelId,
-    pub watcher_handoff_claim_outcome: WatcherHandoffClaimOutcome,
-    pub(in crate::services::discord::turn_bridge) bridge_created_response_placeholder_msg_id:
-        Option<MessageId>,
     pub bridge_relay_delegated_to_watcher: bool,
     pub bridge_output_owner: Option<BridgeOutputOwner>,
     pub(in crate::services::discord::turn_bridge) should_complete_work_dispatch_after_delivery:

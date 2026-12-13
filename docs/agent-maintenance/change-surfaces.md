@@ -1814,8 +1814,7 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
   outside it, and still reaching an unfenced destructive path in every mode:
   `health/recovery.rs`, `health/relay_auto_heal.rs`,
   `recovery_engine/manual_rebind/`, `tmux_watcher/placeholder_reclaim.rs`,
-  `tmux_watcher/post_stream_exit.rs`, `turn_bridge/runtime_handoff_loop.rs` and
-  its `watcher_handoff.rs` sibling, `watchers/lifecycle/claims.rs`,
+  `tmux_watcher/post_stream_exit.rs`, `watchers/lifecycle/claims.rs`,
   `inflight_heartbeat_sweeper.rs`, `runtime_bootstrap/gateway_lease.rs`,
   `task_supervisor.rs`, `turn_finalizer.rs`,
   `relay_recovery_auto_heal_confirm.rs`, `inflight/destructive_commit.rs`, and

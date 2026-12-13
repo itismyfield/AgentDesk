@@ -73,7 +73,6 @@ pub(super) async fn run_completion_postlude(
     let resume_clears_session = resume_failure_detected && !state.auto_retry.kept_session();
     let recovery_retry = state.recovery_retry;
     let rx_disconnected = state.rx_disconnected;
-    let tmux_handed_off = state.tmux_handed_off;
     let bridge_output_owner = state.bridge_output_owner;
     let terminal_delivery_committed = state.terminal_delivery_committed;
     let terminal_session_reset_required = state.terminal_session_reset_required;
@@ -284,7 +283,7 @@ pub(super) async fn run_completion_postlude(
         resume_failure_detected,
         recovery_retry,
         rx_disconnected,
-        tmux_handed_off,
+        false,
         bridge_output_owner.is_some(),
         terminal_delivery_committed,
         preserve_inflight_for_cleanup_retry,
@@ -459,8 +458,6 @@ pub(super) async fn run_completion_postlude(
         "watcher_relay"
     } else if bridge_output_owner == Some(BridgeOutputOwner::StandbyRelay) {
         "standby_relay"
-    } else if rx_disconnected && tmux_handed_off && full_response.is_empty() {
-        "tmux_handoff"
     } else if full_response.trim().is_empty() {
         "empty_response"
     } else {
@@ -481,12 +478,12 @@ pub(super) async fn run_completion_postlude(
         Some(turn_id.as_str()),
         turn_outcome,
         turn_duration_ms(turn_start),
-        rx_disconnected && tmux_handed_off && full_response.is_empty(),
+        false,
         dispatch_kind.as_deref(),
     );
     let turn_quality_event_type = if matches!(
         turn_outcome,
-        "completed" | "tmux_handoff" | "watcher_relay" | "standby_relay"
+        "completed" | "watcher_relay" | "standby_relay"
     ) {
         "turn_complete"
     } else {
@@ -508,7 +505,7 @@ pub(super) async fn run_completion_postlude(
             "cancelled": cancelled,
             "recovery_retry": recovery_retry,
             "transport_error": transport_error,
-            "tmux_handoff": rx_disconnected && tmux_handed_off && full_response.is_empty(),
+            "tmux_handoff": false,
             "watcher_relay": bridge_relay_delegated_to_watcher,
             "standby_relay": bridge_output_owner == Some(BridgeOutputOwner::StandbyRelay),
         }),
