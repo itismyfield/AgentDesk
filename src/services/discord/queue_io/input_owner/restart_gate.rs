@@ -1,19 +1,14 @@
 //! A detached restart keeps owner delivery excluded until its result is remembered.
 #![cfg(unix)]
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
 
 use crate::services::discord::{ChannelId, SharedData};
 use crate::services::turn_orchestrator::restart_operation::Operation;
 
 type Key = (String, u64);
-#[derive(Default)]
-struct Active {
-    restart: Option<Arc<std::time::Instant>>,
-    replay: bool,
-}
-
-static ACTIVE: LazyLock<Mutex<HashMap<Key, Active>>> = LazyLock::new(Default::default);
+static ACTIVE: LazyLock<Mutex<HashMap<Key, Arc<std::time::Instant>>>> =
+    LazyLock::new(Default::default);
 /// A restart holding the channel longer than this is logged; it is never released by force.
 const SLOW: std::time::Duration = std::time::Duration::from_secs(120);
 static COMPLETED: LazyLock<Mutex<HashMap<Operation, String>>> = LazyLock::new(Default::default);
@@ -57,7 +52,9 @@ pub async fn wait_completed(operation: &Operation) -> Option<String> {
             if let Some(response) = completed(operation) {
                 return Some(response);
             }
-            let current = active.get(&key)?.restart.as_ref()?;
+            let Some(current) = active.get(&key) else {
+                return None;
+            };
             let first = observed.get_or_insert_with(|| current.clone());
             Arc::ptr_eq(first, current)
         };
@@ -82,11 +79,12 @@ impl Gate {
         );
         {
             let mut active = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
-            let entry = active.entry(key.clone()).or_default();
-            if entry.restart.is_some() {
-                return Err("restart_busy".into());
+            match active.entry(key.clone()) {
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    entry.insert(Arc::new(std::time::Instant::now()));
+                }
+                std::collections::hash_map::Entry::Occupied(_) => return Err("restart_busy".into()),
             }
-            entry.restart = Some(Arc::new(std::time::Instant::now()));
         }
         Ok(Self {
             key,
@@ -103,7 +101,7 @@ pub fn held(shared: &SharedData, channel: ChannelId) -> Option<std::time::Durati
         channel.get(),
     );
     let active = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
-    let held = active.get(&key)?.restart.as_ref()?.elapsed();
+    let held = active.get(&key)?.elapsed();
     if held > SLOW {
         tracing::warn!(
             channel_id = channel.get(),
@@ -116,18 +114,10 @@ pub fn held(shared: &SharedData, channel: ChannelId) -> Option<std::time::Durati
 
 impl Drop for Gate {
     fn drop(&mut self) {
-        let (began, wake) = {
-            let mut active = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
-            let Some(entry) = active.get_mut(&self.key) else {
-                return;
-            };
-            let began = entry.restart.take();
-            let wake = !entry.replay;
-            if wake {
-                active.remove(&self.key);
-            }
-            (began, wake)
-        };
+        let began = ACTIVE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.key);
         if let Some(held) = began
             .map(|began| began.elapsed())
             .filter(|held| *held > SLOW)
@@ -140,36 +130,7 @@ impl Drop for Gate {
             );
         }
         CHANGED.notify_waiters();
-        if wake {
-            (self.shared.router_ports.owner_wake)(&self.shared, self.channel);
-        }
-    }
-}
-
-pub fn update_replay(shared: &Arc<SharedData>, boot: bool, held: &BTreeSet<u64>) {
-    let namespace = format!("{}/{}", shared.provider.as_str(), shared.token_hash);
-    let released = {
-        let mut active = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
-        if boot {
-            for &channel in held {
-                active
-                    .entry((namespace.clone(), channel))
-                    .or_default()
-                    .replay = true;
-            }
-        }
-        active
-            .extract_if(|(key, channel), entry| {
-                if key != &namespace || !entry.replay || held.contains(channel) {
-                    return false;
-                }
-                entry.replay = false;
-                entry.restart.is_none()
-            })
-            .collect::<Vec<_>>()
-    };
-    for ((_, channel), _) in released {
-        (shared.router_ports.owner_wake)(shared, ChannelId::new(channel));
+        (self.shared.router_ports.owner_wake)(&self.shared, self.channel);
     }
 }
 
