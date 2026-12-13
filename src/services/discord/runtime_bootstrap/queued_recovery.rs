@@ -3,7 +3,23 @@ use super::super::session_runtime::resolve_queued_channel_binding_status;
 use super::*;
 #[path = "native_input.rs"]
 mod native_input;
-pub(super) use native_input::prepare_native_boot;
+
+pub(super) async fn prepare_native_boot(shared: &Arc<SharedData>, provider: &ProviderKind) -> bool {
+    if !native_input::prepare_native_boot(shared, provider).await {
+        return false;
+    }
+    #[cfg(unix)]
+    if matches!(provider, ProviderKind::Claude | ProviderKind::Codex) {
+        let runtime = shared.clone();
+        use super::super::recovery_engine::herdr_reader::reconnect_at_boot;
+        let ready = tokio::task::spawn_blocking(move || reconnect_at_boot(&runtime)).await;
+        if !matches!(ready, Ok(true)) || *super::boot_sigterm::watch().borrow() {
+            super::boot_sigterm::release_failed_lease_slot(shared);
+            return false;
+        }
+    }
+    true
+}
 
 mod agy_shadow;
 

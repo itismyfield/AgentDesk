@@ -6,6 +6,9 @@ use std::sync::{Mutex, PoisonError};
 
 use super::surface_policy::{Relation, relation};
 use crate::config::session_hosts::{self, ChannelEndpoint};
+use crate::db::dispatched_sessions::hosted_execution::{
+    HostedObservation, HostedRecord, HostedState,
+};
 
 /// The host a channel's next new execution follows. It grants no execution.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -41,6 +44,45 @@ pub fn parent_policy(channel: u64) -> PolicyHost {
             None => PolicyHost::Tmux,
         },
     }
+}
+
+pub fn recovery_policy(channel: u64) -> (Option<ChannelEndpoint>, bool) {
+    match parent_policy(channel) {
+        PolicyHost::Herdr {
+            endpoint,
+            via_parent,
+        } => (Some(endpoint), via_parent.is_some()),
+        _ => (None, !matches!(relation(channel), Relation::NotChild)),
+    }
+}
+
+pub fn checked_child_endpoint(channel: u64, row: &HostedObservation) -> Option<ChannelEndpoint> {
+    use crate::services::turn_host::{expected_owner, thread_location_matches};
+    let (Some(endpoint), true) = recovery_policy(channel) else {
+        return None;
+    };
+    let HostedRecord::Known(record) = &row.record else {
+        return None;
+    };
+    let provider = crate::services::provider::ProviderKind::from_str(&record.owner.provider)?;
+    let owner = expected_owner(&provider, channel, row.session_key())?;
+    (owner == record.owner
+        && endpoint.execution_node == owner.owner_node
+        && record
+            .location
+            .as_ref()
+            .is_none_or(|at| thread_location_matches(at, &endpoint)))
+    .then_some(endpoint)
+}
+
+pub fn seed_recovered(channel: u64, row: &HostedObservation) -> bool {
+    if !matches!(&row.record, HostedRecord::Known(record) if record.state == HostedState::Bound)
+        || checked_child_endpoint(channel, row).is_none()
+    {
+        return false;
+    }
+    record_judged(channel, Some(true));
+    true
 }
 
 /// Whether boot policy routes neither `channel` nor its parent to Herdr. An unresolved child has

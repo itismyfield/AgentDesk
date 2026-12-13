@@ -18,7 +18,9 @@ use crate::db::dispatched_sessions::hosted_execution::{
     HostedRecord, HostedState, ProcessStamp, record_launch_evidence_pg,
 };
 use crate::services::discord::session_transition::UnplacedLease;
-use crate::services::session_host::{PaneOccupant, ServerWitness};
+use crate::services::session_host::{
+    PaneOccupant, ServerWitness, current_tmux_owner_marker, thread_host,
+};
 use crate::services::tui_prompt_dedupe::binding_context::{
     BindingContext, context_of_env_path, execution_context,
 };
@@ -268,6 +270,11 @@ async fn resolve(target: &Unplaced<'_>) -> Resolution {
     {
         return Resolution::Held("another node's or runtime's launch".into());
     }
+    let child = owner
+        .channel_id
+        .parse::<u64>()
+        .ok()
+        .filter(|&id| thread_host::recovery_policy(id).1);
     let mut closed = false;
     for _ in 0..PASSES {
         match unplaced(target).await {
@@ -276,6 +283,14 @@ async fn resolve(target: &Unplaced<'_>) -> Resolution {
             Err(why) => return Resolution::Held(why),
         }
         let created: SystemTime = match execution_context(&owner.provider, nonce) {
+            Ok(ctx)
+                if child.is_some()
+                    && (ctx.channel_id != child
+                        || ctx.tmux_session != owner.logical_key
+                        || ctx.owner_runtime_root != current_tmux_owner_marker()) =>
+            {
+                return Resolution::Held("another child execution".into());
+            }
             Ok(ctx) => ctx.created_at.into(),
             Err(why) => return Resolution::Held(why),
         };
@@ -296,6 +311,9 @@ async fn resolve(target: &Unplaced<'_>) -> Resolution {
         };
         match judge(&panes, owner, nonce, &context_of_env_path) {
             Plan::Held(why) => return Resolution::Held(why),
+            Plan::Orphans(_) if child.is_some() => {
+                return Resolution::Held("another child nonce".into());
+            }
             Plan::Orphans(orphans) if closed => {
                 return Resolution::Held(format!(
                     "unrecorded executions outlived a close {orphans:?}"
@@ -369,8 +387,19 @@ async fn unplaced(target: &Unplaced<'_>) -> Result<bool, String> {
     let current = load_row(target.pool, target.owner, super::CHANNEL_OWNER)
         .await
         .map_err(|error| format!("{error:?}"))?;
+    if let Ok(channel) = target.owner.channel_id.parse()
+        && thread_host::recovery_policy(channel).1
+        && thread_host::checked_child_endpoint(channel, &current)
+            .map(crate::services::turn_host::launch_endpoint)
+            .as_ref()
+            != Some(target.endpoint)
+    {
+        return Err("thread launch endpoint or owner changed".into());
+    }
     match &current.record {
-        HostedRecord::Known(record) if record.execution_nonce == target.nonce => {
+        HostedRecord::Known(record)
+            if record.owner == *target.owner && record.execution_nonce == target.nonce =>
+        {
             match record.state {
                 HostedState::Retired => Ok(false),
                 HostedState::Pending if record.location.is_none() && record.expected.is_none() => {
