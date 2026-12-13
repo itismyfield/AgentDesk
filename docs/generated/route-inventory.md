@@ -50,10 +50,10 @@
 | `POST` | `/api/channels/{channel_id}/monitoring` | `monitoring::upsert_monitoring` | `src/server/routes/monitoring.rs:21` | `src/server/routes/domains/runtime.rs:136` |
 | `DELETE` | `/api/channels/{channel_id}/monitoring/{key}` | `monitoring::remove_monitoring` | `src/server/routes/monitoring.rs:47` | `src/server/routes/domains/runtime.rs:140` |
 | `PATCH` | `/api/channels/{id}` | `provider_auth_profiles::patch_channel_auth_profile` | `src/server/routes/provider_auth_profiles.rs:372` | `src/server/routes/domains/integrations.rs:44` |
-| `POST` | `/api/channels/{id}/clear` | `channel_clear_api::clear_channel` | `src/server/routes/channel_clear_api.rs:26` | `src/server/routes/domains/runtime.rs:124` |
+| `POST` | `/api/channels/{id}/clear` | `channel_clear_api::clear_channel` | `src/server/routes/channel_clear_api.rs:20` | `src/server/routes/domains/runtime.rs:124` |
 | `GET` | `/api/channels/{id}/queue` | `queue_api::list_channel_queue` | `src/server/routes/queue_api.rs:22` | `src/server/routes/domains/runtime.rs:115` |
-| `GET` | `/api/channels/{id}/queued-inputs` | `queued_inputs_api::list_queued_inputs` | `src/server/routes/queued_inputs_api.rs:82` | `src/server/routes/domains/runtime.rs:116` |
-| `POST` | `/api/channels/{id}/queued-inputs/cancel` | `queued_inputs_api::cancel_queued_inputs` | `src/server/routes/queued_inputs_api.rs:108` | `src/server/routes/domains/runtime.rs:120` |
+| `GET` | `/api/channels/{id}/queued-inputs` | `queued_inputs_api::list_queued_inputs` | `src/server/routes/queued_inputs_api.rs:75` | `src/server/routes/domains/runtime.rs:116` |
+| `POST` | `/api/channels/{id}/queued-inputs/cancel` | `queued_inputs_api::cancel_queued_inputs` | `src/server/routes/queued_inputs_api.rs:101` | `src/server/routes/domains/runtime.rs:120` |
 | `POST` | `/api/channels/{id}/relay-recovery` | `health_api::relay_recovery_handler` | `src/server/routes/health_api.rs:835` | `src/server/routes/domains/runtime.rs:132` |
 | `GET` | `/api/channels/{id}/watcher-state` | `queue_api::get_watcher_state` | `src/server/routes/queue_api.rs:274` | `src/server/routes/domains/runtime.rs:128` |
 | `GET` | `/api/claude-accounts` | `claude_accounts_api::get_claude_accounts` | `src/server/routes/claude_accounts_api.rs:21` | `src/server/routes/domains/integrations.rs:16` |
