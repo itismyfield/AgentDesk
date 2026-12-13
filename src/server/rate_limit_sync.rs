@@ -921,11 +921,12 @@ mod tests {
         const A: &str = "footer-restart-bound";
         const B: &str = "footer-restart-configured";
         const EXPIRED: &str = "footer-restart-expired";
-        let db = TestPostgresDb::create().await;
-        let pool = db.connect_and_migrate().await;
-        let root = TestRuntimeRootGuard::with_isolated_config();
+        let root = TestRuntimeRootGuard::new();
+        let _config = TestEnvVarGuard::remove_after_shared_test_env_lock("AGENTDESK_CONFIG");
         let home = root.path().canonicalize().unwrap();
         let _home = TestEnvVarGuard::set_path_after_shared_test_env_lock("HOME", &home);
+        let db = TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
         struct RestoreBindingRoot;
         impl Drop for RestoreBindingRoot {
             fn drop(&mut self) {
