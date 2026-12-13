@@ -363,12 +363,12 @@ impl Intake {
         let configured_channel = thread_parent.unwrap_or(CHANNEL);
         let configured_name = thread_parent.map_or(label, |_| THREAD_PARENT_NAME);
         let provider_default = if thread_parent.is_some() {
-            "legacy"
+            json!({"tui_hosting": false})
         } else {
-            "tui"
+            json!({"runtime": "tui"})
         };
         let config: crate::config::Config = serde_json::from_value(json!({
-            "server": {}, "providers": {"claude": {"runtime": provider_default}},
+            "server": {}, "providers": {"claude": provider_default},
             "agents": [{"id": "busy-entry", "name": "Busy entry", "provider": "claude",
                 "channels": {"claude": {"id": configured_channel.to_string(), "name": configured_name,
                     "runtime": "tui", "workspace": (!cached_name).then(|| fx.cwd.path())}}}],
