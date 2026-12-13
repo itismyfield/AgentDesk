@@ -952,10 +952,10 @@ mod manual_decision_gate_tests {
             reasons: vec!["needs a person".to_string()],
         };
         let base_url = format!("http://{addr}");
-        let (status, Json(response)) =
-            emit_escalation_with_base_url(&test_state(&pool, Some(111)), body(), &base_url)
-                .await
-                .expect("owner DM delivery succeeds");
+        let state = test_state(&pool, Some(111));
+        let (status, Json(response)) = emit_escalation_with_base_url(&state, body(), &base_url)
+            .await
+            .expect("owner DM delivery succeeds");
         assert_eq!(status, StatusCode::OK);
         assert_eq!(response["delivery"], json!("owner_dm"));
         assert_eq!(response["owner_user_id"], json!(111));
@@ -973,8 +973,14 @@ mod manual_decision_gate_tests {
         assert_eq!(mock.dm_recipients.lock().unwrap().len(), 1);
         assert_eq!(mock.sent_messages.lock().unwrap().len(), 1);
 
-        server.abort();
         pool.close().await;
+        let closed = emit_escalation_with_base_url(&state, body(), &base_url).await;
+        server.abort();
         pg_db.drop().await;
+
+        let error = closed.expect_err("a closed shared pool must prevent delivery");
+        assert_eq!(error.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(mock.dm_recipients.lock().unwrap().len(), 1);
+        assert_eq!(mock.sent_messages.lock().unwrap().len(), 1);
     }
 }
