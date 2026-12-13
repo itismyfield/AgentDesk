@@ -132,6 +132,66 @@ fn fallback(result: Result<(), String>, expected: &str) -> bool {
         self.write((self.root / SOURCE).read_text(), {"contains": 3, "starts_with": 1, "ends_with": 2, "==": 5})
         self.assertIn("ratchet PASS", self.check(0))
 
+    def test_scoped_error_operands_and_constant_paths(self):
+        del self.env["TEST_LANE_BASELINE_REF"]
+        (self.root / "src/text.rs").write_text('pub const BUSY: &str = "busy";')
+        (self.root / "src/codes.rs").write_text("pub const BUSY: u16 = 425;")
+        (self.root / "src/lib.rs").write_text('''
+#[path = "text.rs"] mod messages;
+mod codes;
+pub use messages::{BUSY as RETRY};
+use messages::*;
+mod guard;
+''')
+        nested = '''fn check(result: Result<String, Option<String>>, cause: &str) -> bool {
+    match result {
+        Err(Some(cause)) if cause.starts_with("busy") => true,
+        Ok(cause) => cause.contains("input"),
+        _ => cause.contains("input"),
+    }
+}'''
+        extracted = '''fn check(result: Result<(), String>) -> Option<bool> {
+    let cause = result.err()?;
+    Some(cause.contains("busy"))
+}'''
+        scopes = '''fn check(result: Result<(), Option<String>>, cause: &str) -> bool {
+    if let Err(Some(cause)) = &result {
+        return cause.contains("busy");
+    } else if cause.contains("input") { return false; }
+    let Err(Some(cause)) = result else { return cause.contains("input"); };
+    cause.is_empty()
+}'''
+        alias = '''fn check(input: &str, err: &str) -> bool {
+    let error = input;
+    let error = (&error).clone();
+    error.contains("busy")
+}'''
+        numeric = '''mod text { pub const BUSY: &str = "busy"; }
+use crate::codes;
+fn check(result: Result<(), u16>) -> bool {
+    match result { Err(code) => code == codes::BUSY, _ => false }
+}'''
+        string = 'fn check(result: Result<(), String>) -> bool { match result { Err(x) => x == RETRY, _ => false } }'
+        for code, location in (
+            (nested, "3 starts_with"), (extracted, "3 contains"), (scopes, "3 contains"),
+            (alias, None), (alias.replace("= input;", "= err;"), "4 contains"),
+            (numeric, None), ("use crate::messages::BUSY as RETRY;\n" + string, "2 =="),
+            ("use crate::RETRY;\n" + string, "2 =="),
+            ("use super::*;\n" + string.replace("RETRY", "BUSY"), "2 =="),
+            ("use crate::messages::*; use crate::codes::*;\n" + string.replace("RETRY", "BUSY"), None),
+            (string.replace("RETRY", "crate::messages::BUSY"), "1 =="),
+            (string.replace("RETRY", "unknown::BUSY"), None),
+            (extracted.replace("result.err()?", "(&result.err()?)"), "3 contains"),
+            (nested.replace('cause.starts_with("busy") => true', 'String::is_empty(&cause) => cause.starts_with("busy")'),
+             "3 starts_with"),
+        ):
+            with self.subTest(code=code):
+                self.write(code, {})
+                output = self.check(int(location is not None))
+                if location:
+                    self.assertIn("ratchet FAIL: 1/0", output)
+                    self.assertIn(f"{SOURCE}:{location} exceeds baseline 0", output)
+
     def test_no_prose_test_code_typed_comparisons_or_unrelated_input(self):
         self.write(TYPED + r'''
 fn scoped(result: Result<(), String>, cause: &str, armed: bool) -> bool {
