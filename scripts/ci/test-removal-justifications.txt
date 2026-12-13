@@ -2036,6 +2036,7 @@ adk-runtime runtime_layout::skill_sync::provider_sync_tests::retired_gemini_pres
 adk-runtime runtime_layout::skill_sync::provider_sync_tests::retired_gemini_preserves_mixed_files_unknown_links_and_directory_aliases | removed | #8466 C: workspace Gemini CLI skill link cleanup was removed
 adk-runtime runtime_layout::skill_sync::provider_sync_tests::retired_gemini_removes_dangling_links_alone_or_with_skill_links | removed | #8466 C: workspace Gemini CLI skill link cleanup was removed
 adk-runtime runtime_layout::skill_sync::provider_sync_tests::retired_gemini_removes_deleted_directory_symlinks_windows | removed | #8466 C: workspace Gemini CLI skill link cleanup was removed
+adk-runtime runtime_layout::windows_links::tests::windows_optional_file_alias_never_copies_or_hardlinks_content | removed | #8705 retires shared prompt file alias creation at startup. The directory junction test remains.
 adk-runtime services::agent_recovery::tests::opencode_restore_is_always_fresh_packet | removed | #8466 C: The retired OpenCode runtime no longer restores
 adk-runtime services::analytics::dto::tests::response_dtos_serialize_stable_fields | removed | #8711: The test serialized only the response DTOs retired with /api/analytics and /api/machine-status.
 adk-runtime services::analytics::queue_metrics::tests::skills_trend_from_days_counts_days_in_order | removed | #8711: Removed the daily skill usage aggregation.

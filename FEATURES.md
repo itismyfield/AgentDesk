@@ -206,7 +206,7 @@ On `onTick`, scans `backlog` cards without `assigned_agent_id`:
 
 ### Runtime Layout and Managed Assets
 
-- `ensure_runtime_layout()` migrates legacy runtime layout into the managed root, normalizes memory backend paths, and syncs shared prompt/config files.
+- `ensure_runtime_layout()` prepares runtime directories and credentials, updates prompt paths in org.yaml, and maintains the skills manifest and links.
 - `sync_managed_skills()` deploys provider/workspace skill links from the managed skills manifest.
 - Shared knowledge, shared memory, and long-term memory paths resolve centrally from `src/runtime_layout/paths.rs`.
 
