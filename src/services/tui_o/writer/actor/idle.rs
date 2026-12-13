@@ -83,6 +83,21 @@ pub(super) enum Wake {
     Signal,
 }
 
+#[derive(PartialEq)]
+pub(super) enum Offer {
+    Unchanged,
+    Due,
+    #[cfg(unix)]
+    Deferred,
+}
+
+impl Offer {
+    #[cfg(unix)]
+    pub(super) fn permits(self, sources_changed: bool) -> bool {
+        self == Self::Due || (self == Self::Unchanged && sources_changed)
+    }
+}
+
 struct Observations {
     opened: tokio::time::Instant,
     ticks: u64,
@@ -146,20 +161,25 @@ impl Tick {
         provider: ShadowProvider,
         can_skip: bool,
         native: Option<(&native_input::NativePort, (u64, bool))>,
-    ) -> (bool, bool) {
+    ) -> (bool, Offer) {
         let stamp = (can_skip || native.is_some())
             .then(|| Stamp::read(store, provider).map(Arc::new))
             .flatten();
         let same = can_skip && stamp.is_some() && stamp == self.stamp;
         #[cfg(unix)]
-        let offer = native.is_some_and(|(port, (source, in_progress))| {
+        let offer = native.map_or(Offer::Unchanged, |(port, (source, in_progress))| {
+            let work = match port.inner.work_stamp() {
+                native_input::WorkSample::Ready(work) => Some(work),
+                native_input::WorkSample::Deferred => return Offer::Deferred,
+                native_input::WorkSample::Untracked => None,
+            };
             let observed = NativeStamp {
                 writer: stamp.clone(),
                 source,
                 binding: self.binding.as_ref().map(|rx| *rx.borrow()),
                 ledger: store.ledger().next_serial(),
                 signal: self.native.signal,
-                port: port.inner.work_stamp(),
+                port: work,
             };
             let timed = self
                 .native
@@ -173,15 +193,18 @@ impl Tick {
             if due {
                 self.native.stamp = Some(observed);
                 self.native.checked_at = Some(tokio::time::Instant::now());
+                Offer::Due
+            } else {
+                Offer::Unchanged
             }
-            due
         });
         #[cfg(not(unix))]
-        let offer = false;
+        let offer = Offer::Unchanged;
         self.stamp = can_skip.then_some(stamp).flatten();
+        let needs_work = !same || offer == Offer::Due;
         self.observations
-            .add(store.init().channel, can_skip, same && !offer);
-        (!same || offer, offer)
+            .add(store.init().channel, can_skip, !needs_work);
+        (needs_work, offer)
     }
 
     #[cfg(unix)]

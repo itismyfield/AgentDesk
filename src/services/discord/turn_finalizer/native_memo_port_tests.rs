@@ -8,7 +8,7 @@ use crate::services::discord::turn_finalizer::{
 };
 use crate::services::tui_input::human_frame::history::v2::Registry;
 use crate::services::tui_o::writer::actor::native_input::{
-    EvidencePort, NativePort, Snapshot, Terminal,
+    EvidencePort, NativePort, Snapshot, Terminal, WorkSample,
 };
 use crate::services::tui_o::writer::input_facts::native::{Barrier, Registration, terminal::Tail};
 use crate::services::tui_o::writer::input_notices::NoticeOrigin;
@@ -1167,7 +1167,7 @@ async fn a_refused_boot_record_is_tried_once_until_its_input_changes_pg() {
 #[tokio::test]
 async fn the_ports_registry_generation_holds_while_idle_and_moves_on_a_write() {
     let runtime = crate::config::TestRuntimeRootGuard::new();
-    let path = runtime.path().join("runtime/generation.json");
+    let path = runtime.path().join("runtime/injected_frames.json");
     let f = Fixture::at(path.clone(), 83850061, true);
     supply_rows(&f, false, true);
     let shared = b2b_shared(None);
@@ -1176,6 +1176,11 @@ async fn the_ports_registry_generation_holds_while_idle_and_moves_on_a_write() {
     supply_register(&f, &shared, key, Some(actor)).await;
     let capture = SupplyCapture::new(&f, &runtime.path().join("generation-store"), true);
     let port = port_for(&f, &shared, &capture);
+    let work_stamp = || match port.inner.work_stamp() {
+        WorkSample::Ready(stamp) => stamp,
+        _ => panic!("a readable registry has a channel work stamp"),
+    };
+    let first = work_stamp();
     let s = f.ticket.source.as_ref().unwrap();
     let origin = NoticeOrigin {
         record: crate::services::tui_o::shadow::SourceRange {
@@ -1203,13 +1208,42 @@ async fn the_ports_registry_generation_holds_while_idle_and_moves_on_a_write() {
     assert!(unchanged.unwrap().is_none());
 
     Fixture::at(path.clone(), 83850062, true);
+    assert!(
+        work_stamp() == first,
+        "other-channel history does not dirty the writer"
+    );
     let foreign = port.inner.snapshot_since(origin.clone(), known).await;
     assert!(
         foreign.unwrap().is_none(),
         "another channel keeps this generation"
     );
 
-    Fixture::at_message(path, f.ticket.channel_id, 83850064, true, s.target.clone());
+    Fixture::at_message(
+        path.clone(),
+        f.ticket.channel_id,
+        83850064,
+        true,
+        s.target.clone(),
+    );
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path.with_extension("lock"))
+        .unwrap();
+    lock.try_lock().unwrap();
+    let probe = port.inner.clone();
+    let deferred = await_within(
+        tokio::task::spawn_blocking(move || probe.work_stamp()),
+        WAIT_CAP,
+    )
+    .await
+    .unwrap();
+    assert!(matches!(deferred, WorkSample::Deferred));
+    drop(lock);
+    assert!(
+        work_stamp() != first,
+        "the same-channel write remains pending after a busy lock"
+    );
     let moved = port.inner.snapshot_since(origin.clone(), known).await;
     let moved = moved
         .unwrap()

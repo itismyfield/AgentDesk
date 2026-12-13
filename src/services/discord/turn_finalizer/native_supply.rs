@@ -3,10 +3,10 @@ use super::*;
 use crate::services::session_host::with_tmux_source_authority;
 use crate::services::tui_input::human_frame::history::v2::{
     Registry,
-    native::{Outcome, Ticket},
+    native::{NativeRegistryStamp, Outcome, Ticket},
 };
 use crate::services::tui_o::writer::{
-    actor::native_input::{EvidencePort, NativePort, Snapshot, WorkStamp},
+    actor::native_input::{EvidencePort, NativePort, Snapshot, WorkSample, WorkStamp},
     binding::{BindingEvents, BindingRecord, BindingTarget},
     input_facts::native::Observation,
     input_notices::NoticeOrigin,
@@ -58,6 +58,8 @@ struct Port {
     channel: u64,
     shared: Arc<SharedData>,
     bindings: Arc<dyn BindingEvents>,
+    registry: Option<Registry>,
+    registry_seen: Mutex<Option<NativeRegistryStamp>>,
     pending: Mutex<HashMap<String, Job>>,
     retried: native_resubmit::Seen,
     offered: native_resubmit::Seen,
@@ -70,6 +72,8 @@ pub fn port(channel: u64, shared: Arc<SharedData>, bindings: Arc<dyn BindingEven
             channel,
             shared,
             bindings,
+            registry: Registry::runtime().ok(),
+            registry_seen: Mutex::default(),
             pending: Mutex::new(HashMap::new()),
             retried: Default::default(),
             offered: Default::default(),
@@ -729,36 +733,53 @@ fn check_target(target: &serde_json::Value, origin: &NoticeOrigin) -> Result<(),
     Ok(())
 }
 impl EvidencePort for Port {
-    fn work_stamp(&self) -> Option<WorkStamp> {
+    fn work_stamp(&self) -> WorkSample {
         use crate::services::discord::inflight::{inflight_runtime_root, inflight_state_path};
         use crate::services::tui_prompt_dedupe::binding_events;
-        let runtime = crate::services::discord::runtime_store::runtime_root()?;
-        let paths = [
-            Some(runtime.join("injected_frames.json")),
-            inflight_runtime_root()
-                .map(|root| inflight_state_path(&root, &ProviderKind::Claude, self.channel)),
-            binding_events::log_path(self.channel).ok()?,
-        ];
-        let mut files = [None, None, None];
-        for (file, path) in files.iter_mut().zip(paths) {
-            if let Some(path) = path {
-                *file = native_resubmit::file_stamp(&path).ok()?;
+        let Some(registry) = &self.registry else {
+            return WorkSample::Untracked;
+        };
+        let registry_revision = {
+            let mut observed = match self.registry_seen.try_lock() {
+                Ok(seen) => seen,
+                Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+                Err(std::sync::TryLockError::WouldBlock) => return WorkSample::Deferred,
+            };
+            match registry.try_native_classification_revision_since(self.channel, &mut observed) {
+                Ok(Some(revision)) => revision,
+                Ok(None) => return WorkSample::Deferred,
+                Err(_) => return WorkSample::Untracked,
             }
-        }
-        let waiting = self
-            .retry_at
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .is_some();
-        let pool = waiting.then(|| self.shared.pg_pool.as_ref()).flatten();
-        Some(WorkStamp {
-            revision: native_resubmit::retry_epoch(self.channel),
-            generation: self.shared.restart.current_generation,
-            files,
-            pg_ready: pool.map(|pool| {
-                pool.num_idle() > 0 || pool.size() < pool.options().get_max_connections()
-            }),
-        })
+        };
+        let sample = || {
+            let paths = [
+                inflight_runtime_root()
+                    .map(|root| inflight_state_path(&root, &ProviderKind::Claude, self.channel)),
+                binding_events::log_path(self.channel).ok()?,
+            ];
+            let mut files = [None, None];
+            for (file, path) in files.iter_mut().zip(paths) {
+                if let Some(path) = path {
+                    *file = native_resubmit::file_stamp(&path).ok()?;
+                }
+            }
+            let waiting = self
+                .retry_at
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_some();
+            let pool = waiting.then(|| self.shared.pg_pool.as_ref()).flatten();
+            Some(WorkStamp {
+                revision: native_resubmit::retry_epoch(self.channel),
+                registry_revision,
+                generation: self.shared.restart.current_generation,
+                files,
+                pg_ready: pool.map(|pool| {
+                    pool.num_idle() > 0 || pool.size() < pool.options().get_max_connections()
+                }),
+            })
+        };
+        sample().map_or(WorkSample::Untracked, WorkSample::Ready)
     }
 
     fn retry_pending(&self) -> bool {

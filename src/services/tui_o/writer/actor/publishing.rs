@@ -296,7 +296,7 @@ where
         #[cfg(unix)]
         {
             let (source_revision, _) = actor.sources.native_state();
-            if (_offer || source_revision != before_sources.0)
+            if _offer.permits(source_revision != before_sources.0)
                 && !actor.writer.is_stopped()
                 && let Some(port) = &_native
             {

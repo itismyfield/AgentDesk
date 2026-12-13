@@ -1,10 +1,11 @@
 //! A publishing actor skips quiescent native offers without changing which records it posts.
 use super::*;
 use crate::services::tui_o::writer::actor::native_input::{
-    EvidencePort, NativePort, Snapshot, WorkStamp, spawn_native,
+    EvidencePort, NativePort, Snapshot, WorkSample, WorkStamp, spawn_native,
 };
 use crate::services::tui_o::writer::input_facts::native::Observation;
 use crate::services::tui_o::writer::input_notices::NoticeOrigin;
+use crate::test_support::wait::{WAIT_CAP, await_within};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 type Held<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
@@ -16,11 +17,15 @@ struct Unregistered {
     offers: AtomicUsize,
     registry_revision: std::sync::atomic::AtomicU64,
     snapshot_seen: tokio::sync::Notify,
+    blocked: AtomicBool,
 }
 impl EvidencePort for Unregistered {
-    fn work_stamp(&self) -> Option<WorkStamp> {
-        Some(WorkStamp {
-            revision: self.registry_revision.load(Ordering::SeqCst),
+    fn work_stamp(&self) -> WorkSample {
+        if self.blocked.load(Ordering::SeqCst) {
+            return WorkSample::Deferred;
+        }
+        WorkSample::Ready(WorkStamp {
+            registry_revision: self.registry_revision.load(Ordering::SeqCst),
             ..Default::default()
         })
     }
@@ -135,9 +140,24 @@ async fn memo_hits_keep_every_post_exactly_once() {
     assert!(after_registry_change > after_first);
     polls(5).await;
     assert_eq!(offers(), unchanged + 1);
+    await_within(port.snapshot_seen.notified(), WAIT_CAP).await;
+
+    port.blocked.store(true, Ordering::SeqCst);
+    port.registry_revision.fetch_add(1, Ordering::SeqCst);
+    crate::services::tui_o::store::wake_writer(harness.channel_id);
+    polls(3).await;
+    assert_eq!(offers(), unchanged + 1, "no offer while the stamp is busy");
+
+    port.blocked.store(false, Ordering::SeqCst);
+    await_within(port.snapshot_seen.notified(), WAIT_CAP).await;
+    assert_eq!(offers(), unchanged + 2, "the blocked wake is retained");
+    let after_unblock = port.snapshots.load(Ordering::SeqCst);
+    assert!(after_unblock > after_registry_change);
+    polls(3).await;
+    assert_eq!(offers(), unchanged + 2);
     append(&path, &row("m2", "second"));
     polls(6).await;
-    assert!(port.snapshots.load(Ordering::SeqCst) > after_registry_change);
+    assert!(port.snapshots.load(Ordering::SeqCst) > after_unblock);
     halt(stop, task).await;
     let (stop, task) = spawn_on(&harness, &port);
     append(&path, &row("m3", "third"));
@@ -235,11 +255,7 @@ async fn native_offer_recovers_a_seed_after_an_unreadable_restart_end() {
     assert_eq!(port.snapshots.load(Ordering::SeqCst), 0);
 
     bindings.block_history.store(false, Ordering::SeqCst);
-    crate::test_support::wait::await_within(
-        port.snapshot_seen.notified(),
-        crate::test_support::wait::WAIT_CAP,
-    )
-    .await;
+    await_within(port.snapshot_seen.notified(), WAIT_CAP).await;
     assert!(port.snapshots.load(Ordering::SeqCst) > 0);
     assert_eq!(harness.alarms.taken(), []);
     halt(stop, task).await;

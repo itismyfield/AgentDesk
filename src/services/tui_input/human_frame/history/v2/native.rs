@@ -2,8 +2,18 @@
 use super::*;
 pub use crate::domain::human_input::native_source::{Episode, Ticket};
 #[cfg(unix)]
+use crate::services::tui_o::shadow::capture::Fingerprint;
+#[cfg(unix)]
 #[path = "native_barrier.rs"]
 pub(crate) mod barrier;
+
+#[cfg(unix)]
+pub struct NativeRegistryStamp {
+    channel: u64,
+    file: Option<Fingerprint>,
+    revision: u64,
+}
+
 #[cfg(unix)]
 #[path = "native_control.rs"]
 pub mod control;
@@ -512,6 +522,61 @@ impl Registry {
     #[track_caller]
     pub fn native_classification_revision_for_channel(&self, channel: u64) -> Result<u64, String> {
         self.inspect_cache(|cache| cache.channel_revision(channel))
+    }
+
+    #[cfg(unix)]
+    pub fn try_native_classification_revision_since(
+        &self,
+        channel: u64,
+        observed: &mut Option<NativeRegistryStamp>,
+    ) -> Result<Option<u64>, String> {
+        let stamp = || -> Result<Option<Fingerprint>, String> {
+            match std::fs::metadata(&self.path) {
+                Ok(meta) => Fingerprint::of(&meta).map(Some).map_err(|e| e.to_string()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(e) => Err(e.to_string()),
+            }
+        };
+        let before = stamp()?;
+        if let Some(known) = observed
+            .as_ref()
+            .filter(|known| known.channel == channel && known.file == before)
+        {
+            return Ok(Some(known.revision));
+        }
+        let revision = if before.is_some() {
+            let mut cache = match self.cached.try_lock() {
+                Ok(cache) => cache,
+                Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+                Err(std::sync::TryLockError::WouldBlock) => return Ok(None),
+            };
+            let lock = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(self.path.with_extension("lock"))
+                .map_err(|e| e.to_string())?;
+            match lock.try_lock() {
+                Ok(()) => {}
+                Err(std::fs::TryLockError::WouldBlock) => return Ok(None),
+                Err(std::fs::TryLockError::Error(e)) => return Err(e.to_string()),
+            }
+            cache.refresh(&self.path, std::time::SystemTime::now(), read_stamp::fstat)?;
+            let revision = cache.channel_revision(channel)?;
+            if stamp()? != before {
+                return Ok(None);
+            }
+            revision
+        } else {
+            0
+        };
+        *observed = Some(NativeRegistryStamp {
+            channel,
+            file: before,
+            revision,
+        });
+        Ok(Some(revision))
     }
 
     /// The cold effect calls this before arming only when its payload carries explicit intent.
