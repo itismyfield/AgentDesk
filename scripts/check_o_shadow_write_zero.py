@@ -120,11 +120,30 @@ def masked_views(text: str) -> tuple[str, str]:
         cursor = match.end()
     return "".join(code) + text[cursor:], "".join(bare) + text[cursor:]
 
+def mask_test_gates(code: str, bare: str, source: str) -> tuple[str, str]:
+    merged = []
+    for start, end in sorted(test_gate_spans(bare, source)):
+        if merged and start < merged[-1][1]:
+            previous_start, previous_end = merged[-1]
+            merged[-1] = previous_start, max(previous_end, end)
+        else:
+            merged.append((start, end))
+    if not merged:
+        return code, bare
+
+    code_parts, bare_parts, cursor = [], [], 0
+    for start, end in merged:
+        mask = blank(bare[start:end])
+        code_parts.extend((code[cursor:start], mask))
+        bare_parts.extend((bare[cursor:start], mask))
+        cursor = end
+    code_parts.append(code[cursor:])
+    bare_parts.append(bare[cursor:])
+    return "".join(code_parts), "".join(bare_parts)
+
 def scan_text(name: str, text: str, module: str, in_root: bool) -> list[str]:
     code, bare = masked_views(text)
-    for start, end in reversed(list(test_gate_spans(bare, text))):
-        code = code[:start] + blank(code[start:end]) + code[end:]
-        bare = bare[:start] + blank(bare[start:end]) + bare[end:]
+    code, bare = mask_test_gates(code, bare, text)
     line = lambda offset: bare.count("\n", 0, offset) + 1  # noqa: E731
     hits = [f"{name}:{number}: {label}: {text_line.strip()}"
             for number, text_line in enumerate(code.split("\n"), 1)

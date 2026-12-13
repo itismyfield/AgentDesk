@@ -19,6 +19,7 @@ use backpressure::should_yield_for_counters;
 pub use backpressure::{PressureSnapshot, pressure_snapshot};
 #[cfg(test)]
 mod intake_timing_pg_tests;
+mod migration_connection;
 mod pool_return;
 #[cfg(test)]
 mod pool_return_pg_tests;
@@ -37,8 +38,6 @@ const STARTUP_INITIALIZATION_ADVISORY_LOCK_ID: i64 = 3_722_000_001;
 const STARTUP_INITIALIZATION_LOCK_WAIT_TIMEOUT: Duration = Duration::from_secs(120);
 const STARTUP_INITIALIZATION_LOCK_RETRY_INTERVAL: Duration = Duration::from_millis(250);
 const STARTUP_INITIALIZATION_LOCK_LOG_INTERVAL: Duration = Duration::from_secs(5);
-const MIGRATION_LOCK_TIMEOUT: &str = "10s";
-const MIGRATION_STATEMENT_TIMEOUT: &str = "10min";
 
 /// #3651: process-global count of runtime-pool connections reserved for
 /// foreground turn ingestion. Set once when the runtime pool is built
@@ -371,15 +370,7 @@ pub async fn connect_and_migrate(config: &Config) -> Result<Option<PgPool>, Stri
 
 pub async fn migrate(pool: &PgPool) -> Result<(), String> {
     async {
-        let mut connection = pool.acquire().await?;
-        connection.close_on_drop();
-        sqlx::query(
-            "SELECT set_config('lock_timeout', $1, false), set_config('statement_timeout', $2, false)",
-        )
-        .bind(MIGRATION_LOCK_TIMEOUT)
-        .bind(MIGRATION_STATEMENT_TIMEOUT)
-        .execute(&mut *connection)
-        .await?;
+        let mut connection = migration_connection::acquire(pool).await?;
         POSTGRES_MIGRATOR
             .run_direct(None, &mut *connection, false)
             .await
@@ -484,7 +475,7 @@ pub async fn health_check(pool: &PgPool) -> Result<(), String> {
         .map_err(|error| format!("postgres health check failed: {error}"))
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, sqlx::FromRow)]
 pub struct AppliedMigrationInfo {
     pub version: i64,
     pub description: String,
@@ -507,22 +498,16 @@ pub struct MigrationChecksumMismatch {
 }
 
 pub async fn query_applied_migrations(pool: &PgPool) -> Result<Vec<AppliedMigrationInfo>, String> {
-    let rows = sqlx::query(
-        "SELECT version, description, success
-         FROM _sqlx_migrations
-         ORDER BY version",
-    )
-    .fetch_all(pool)
+    async {
+        let mut connection = migration_connection::acquire(pool).await?;
+        sqlx::query_as(
+            "SELECT version, description, success FROM _sqlx_migrations ORDER BY version",
+        )
+        .fetch_all(&mut *connection)
+        .await
+    }
     .await
-    .map_err(|error| format!("query _sqlx_migrations: {error}"))?;
-    Ok(rows
-        .into_iter()
-        .map(|row| AppliedMigrationInfo {
-            version: row.get::<i64, _>("version"),
-            description: row.get::<String, _>("description"),
-            success: row.get::<bool, _>("success"),
-        })
-        .collect())
+    .map_err(|error| format!("query _sqlx_migrations: {error}"))
 }
 
 pub async fn migration_status(pool: &PgPool) -> Result<MigrationStatus, String> {

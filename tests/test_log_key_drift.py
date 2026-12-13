@@ -196,6 +196,29 @@ class StringAndCommentExclusionTest(unittest.TestCase):
             [("src/services/discord/probe.rs", 4, "session_id", candidate[3])],
         )
 
+    def test_scan_skips_only_neutral_lines_outside_comments_and_strings(self) -> None:
+        lines = [
+            "fn probe() {",
+            "    /*",
+            "    /* nested */",
+            "    chan = hidden,",
+            "    */",
+            '    let raw = r"',
+            "    plain text",
+            "    chan = fake,",
+            '    ";',
+            '    tracing::info!(chan = x, "ok");',
+            "}",
+        ]
+        with patch.object(CHECKER, "strip_line", wraps=CHECKER.strip_line) as strip:
+            violations = _scan_fixture("\n".join(lines))
+
+        self.assertEqual([call.args[0] for call in strip.call_args_list], lines[1:-1])
+        self.assertEqual(
+            violations,
+            [("src/services/discord/probe.rs", 10, "chan", 'tracing::info!(chan = x, "ok");')],
+        )
+
     def test_plain_string_literal_not_flagged(self) -> None:
         violations = _scan_fixture(
             """

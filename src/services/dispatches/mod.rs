@@ -22,7 +22,6 @@ pub(crate) mod outbox_claiming;
 pub mod outbox_queue;
 pub mod outbox_route;
 pub(crate) mod result_header;
-pub mod routing_constraint;
 pub mod thread_archive_defer;
 pub mod wait_queue;
 

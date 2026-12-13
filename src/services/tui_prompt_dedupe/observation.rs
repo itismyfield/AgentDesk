@@ -716,6 +716,15 @@ pub fn clear_external_input_relay_lease(
     tmux_session_name: &str,
     channel_id: u64,
 ) -> bool {
+    clear_scoped_external_input_relay_lease(provider, tmux_session_name, channel_id, |_| true)
+}
+
+fn clear_scoped_external_input_relay_lease(
+    provider: &str,
+    tmux_session_name: &str,
+    channel_id: u64,
+    matches: impl FnOnce(&ExternalInputRelayLease) -> bool,
+) -> bool {
     let provider = normalize_provider(provider);
     let tmux_session_name = tmux_session_name.trim();
     if provider.is_empty() || tmux_session_name.is_empty() || channel_id == 0 {
@@ -727,11 +736,8 @@ pub fn clear_external_input_relay_lease(
     let Some(entry) = state.external_input_relay_lease_by_tmux.get(&key) else {
         return false;
     };
-    if entry
-        .value
-        .channel_id
-        .is_some_and(|leased| leased != channel_id)
-    {
+    let lease = &entry.value;
+    if lease.channel_id.is_some_and(|leased| leased != channel_id) || !matches(lease) {
         return false;
     }
     state.external_input_relay_lease_by_tmux.remove(&key);
@@ -777,29 +783,9 @@ pub fn clear_external_input_relay_lease_if_matches(
     channel_id: u64,
     expected: &ExternalInputRelayLease,
 ) -> bool {
-    let provider = normalize_provider(provider);
-    let tmux_session_name = tmux_session_name.trim();
-    if provider.is_empty() || tmux_session_name.is_empty() || channel_id == 0 {
-        return false;
-    }
-    let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
-    state.purge_expired();
-    let key = PromptKey::new(&provider, tmux_session_name);
-    let Some(entry) = state.external_input_relay_lease_by_tmux.get(&key) else {
-        return false;
-    };
-    if entry
-        .value
-        .channel_id
-        .is_some_and(|leased| leased != channel_id)
-    {
-        return false;
-    }
-    if &entry.value != expected {
-        return false;
-    }
-    state.external_input_relay_lease_by_tmux.remove(&key);
-    true
+    clear_scoped_external_input_relay_lease(provider, tmux_session_name, channel_id, |lease| {
+        lease == expected
+    })
 }
 
 /// Compare-and-clear the external-input relay lease for `(provider, tmux_session)`
@@ -822,29 +808,9 @@ pub fn clear_external_input_relay_lease_if_generation_matches(
     if expected_generation == EXTERNAL_INPUT_RELAY_LEASE_GENERATION_UNRECORDED {
         return false;
     }
-    let provider = normalize_provider(provider);
-    let tmux_session_name = tmux_session_name.trim();
-    if provider.is_empty() || tmux_session_name.is_empty() || channel_id == 0 {
-        return false;
-    }
-    let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
-    state.purge_expired();
-    let key = PromptKey::new(&provider, tmux_session_name);
-    let Some(entry) = state.external_input_relay_lease_by_tmux.get(&key) else {
-        return false;
-    };
-    if entry
-        .value
-        .channel_id
-        .is_some_and(|leased| leased != channel_id)
-    {
-        return false;
-    }
-    if entry.value.generation != expected_generation {
-        return false;
-    }
-    state.external_input_relay_lease_by_tmux.remove(&key);
-    true
+    clear_scoped_external_input_relay_lease(provider, tmux_session_name, channel_id, |lease| {
+        lease.generation == expected_generation
+    })
 }
 
 /// Compare-and-clear an external-input lease by generation without requiring a

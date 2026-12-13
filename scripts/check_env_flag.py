@@ -109,6 +109,9 @@ def sites(text):
                 _, arg_end = scan_balanced(code, arg_start)
                 argument = re.sub(r'\s+', '', text[arg_start + 1:arg_end - 1])
                 reads.add((function, argument, text.count('\n', 0, pos) + 1, pos))
+            cursor += len(statement) + 1
+            if not reads and not tainted:
+                continue
             for name in re.findall(r'\b\w+\b', statement):
                 reads.update(tainted.get(name, ()))
             comparison = (re.search(r'\bB\b', statement) and re.search(r'==|!=|\bmatches\s*!|\bmatch\b|\.\s*(?:eq(?:_ignore_ascii_case)?|contains)\s*\(', statement)) or re.search(r'\.\s*parse\s*::\s*<\s*bool\s*>', statement)
@@ -121,7 +124,6 @@ def sites(text):
                     tainted[name] = reads.copy()
                 else:
                     tainted.pop(name, None)
-            cursor += len(statement) + 1
     return sorted(found.values())
 
 
