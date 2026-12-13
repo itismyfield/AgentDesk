@@ -22,8 +22,25 @@ pub struct SourceHandle {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum FrameHash {
+    LegacyBlake3(u64),
+    Sha256([u8; 32]),
+}
+
+impl FrameHash {
+    pub(super) fn could_match(self, other: Self) -> bool {
+        match (self, other) {
+            (Self::LegacyBlake3(a), Self::LegacyBlake3(b)) => a == b,
+            (Self::Sha256(a), Self::Sha256(b)) => a == b,
+            _ => true,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Frame {
-    pub hash: u64,
+    pub hash: FrameHash,
     pub offset: u64,
 }
 
@@ -39,6 +56,31 @@ pub struct Receipt {
     pub generation: u64,
     pub kind: ReceiptKind,
     pub row: u64,
+    #[serde(default, skip_serializing_if = "missing_end")]
+    pub end: u64,
+}
+
+impl Receipt {
+    pub(super) fn complete(&mut self, row: &Self) -> Result<bool, Refusal> {
+        if self == row {
+            return Ok(false);
+        }
+        if self.end != 0
+            || row.row >= row.end
+            || self.generation != row.generation
+            || self.source != row.source
+            || self.kind != row.kind
+            || self.row != row.row
+        {
+            return Err(Refusal::ReceiptConflict);
+        }
+        self.end = row.end;
+        Ok(true)
+    }
+}
+
+fn missing_end(end: &u64) -> bool {
+    *end == 0
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -97,15 +139,61 @@ impl Barrier {
         }))
     }
 
+    pub(super) fn complete(&mut self, barrier: &Self) -> Result<bool, Refusal> {
+        use Supersession::NativeReceipt;
+        match (self, barrier) {
+            (
+                Self::Superseded(NativeReceipt { by, receipt }),
+                Self::Superseded(NativeReceipt {
+                    by: other,
+                    receipt: row,
+                }),
+            ) if by == other => receipt.complete(row),
+            (old, new) if old == new => Ok(false),
+            _ => Err(Refusal::UnprovenSupersession),
+        }
+    }
+
     pub(super) fn validate(&self, state: &State, id: &AttemptId) -> Result<(), Refusal> {
         let valid = match self {
             Self::Superseded(Supersession::NativeReceipt { by, receipt }) => {
-                let held = state
+                let own = &state.attempts[id];
+                let other = state
                     .attempts
                     .get(by)
-                    .and_then(|owner| owner.phase.receipts())
-                    .and_then(|receipts| receipts.get(&receipt.kind));
-                by != id && held == Some(receipt)
+                    .ok_or(Refusal::UnprovenSupersession)?;
+                let phase = &own.phase;
+                by != id
+                    && by.namespace == id.namespace
+                    && own
+                        .attribution
+                        .as_ref()
+                        .zip(other.attribution.as_ref())
+                        .is_some_and(|(a, b)| {
+                            let (a, b) = (&a.key.attempt, &b.key.attempt);
+                            a.provider == b.provider
+                                && a.target == b.target
+                                && !a.target.execution_nonce.is_empty()
+                        })
+                    && state.rows.get(&super::row_key(receipt)) == Some(by)
+                    && other
+                        .phase
+                        .receipts()
+                        .and_then(|rows| rows.get(&receipt.kind))
+                        == Some(receipt)
+                    && phase.source().is_some_and(|source| {
+                        receipt.source == source.source
+                            && receipt.generation == source.generation
+                            && receipt.row < receipt.end
+                            && receipt.end <= source.range[1]
+                    })
+                    && phase.receipts().is_some_and(|rows| {
+                        rows.values().any(|own| {
+                            own.row < own.end
+                                && own.end <= receipt.row
+                                && state.rows.get(&super::row_key(own)) == Some(id)
+                        })
+                    })
             }
             Self::ForeignPrompt(w)
             | Self::Superseded(Supersession::ForeignInterrupt(VerifiedInterrupt(w))) => {
@@ -150,10 +238,15 @@ pub struct Outcome {
     pub range: Option<[u64; 2]>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Control {
-    Cancelled,
-    OperatorReleased,
+    Cancelled {
+        row: Option<serde_json::Value>,
+    },
+    OperatorReleased {
+        row: Option<serde_json::Value>,
+        hold_bound_notice: Option<uuid::Uuid>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -188,10 +281,10 @@ pub enum AttemptPhase {
         frame: Frame,
     },
     NotSent {
-        frame_hash: u64,
+        frame_hash: FrameHash,
     },
     Abandoned {
-        frame_hash: u64,
+        frame_hash: FrameHash,
     },
     Keyed {
         source: Option<SourceHandle>,
@@ -213,6 +306,8 @@ pub enum AttemptPhase {
         receipts: Receipts,
         barrier: Option<Barrier>,
         outcome: Outcome,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        control: Option<Control>,
         withdrawal_notice_acked: bool,
     },
     CleanupDone {
@@ -220,6 +315,8 @@ pub enum AttemptPhase {
         receipts: Receipts,
         barrier: Option<Barrier>,
         outcome: Outcome,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        control: Option<Control>,
     },
     Retired {
         source: Option<SourceHandle>,
@@ -230,6 +327,7 @@ pub enum AttemptPhase {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refusal {
+    ImportBlocked,
     CommitPending,
     StaleEpoch,
     UnknownAttempt,
@@ -240,6 +338,8 @@ pub enum Refusal {
     ForeignSource,
     Unbound,
     InvalidOutcome,
+    EffectMismatch,
+    ControlMismatch,
     OutcomeFixed,
     ReceiptConflict,
     BelowFloor,
@@ -286,11 +386,13 @@ impl Command {
         }
     }
 
-    fn outcome(&self) -> Option<Outcome> {
+    pub(super) fn outcome(&self) -> Option<Outcome> {
         let (disposition, range) = match self {
             Self::CommitOutcome(outcome) => return Some(*outcome),
-            Self::CommitControl(Control::Cancelled) => (Disposition::Cancelled, None),
-            Self::CommitControl(Control::OperatorReleased) => (Disposition::OperatorReleased, None),
+            Self::CommitControl(Control::Cancelled { .. }) => (Disposition::Cancelled, None),
+            Self::CommitControl(Control::OperatorReleased { .. }) => {
+                (Disposition::OperatorReleased, None)
+            }
             Self::CommitSuperseded { range, .. } => (Disposition::Cancelled, *range),
             Self::CommitAbstain { .. } => (Disposition::Abstained, None),
             _ => return None,
@@ -369,6 +471,15 @@ impl AttemptPhase {
         }
     }
 
+    pub fn control(&self) -> Option<&Control> {
+        match self {
+            Self::OutcomeCommitted { control, .. } | Self::CleanupDone { control, .. } => {
+                control.as_ref()
+            }
+            _ => None,
+        }
+    }
+
     pub fn unresolved(&self) -> bool {
         matches!(
             self,
@@ -401,9 +512,20 @@ impl AttemptPhase {
             if !matches!(self.barrier(), Some(Barrier::Superseded(exact)) if exact == proof) {
                 return Err(illegal());
             }
-            if let Supersession::ForeignInterrupt(VerifiedInterrupt(w)) = proof
-                && *range != Some([w.membership_range[1], w.foreign_range[1]])
-            {
+            let exact = match proof {
+                Supersession::ForeignInterrupt(VerifiedInterrupt(w)) => {
+                    *range == Some([w.membership_range[1], w.foreign_range[1]])
+                }
+                Supersession::NativeReceipt { receipt, .. } => range.is_some_and(|[start, end]| {
+                    end == receipt.end
+                        && start <= receipt.row
+                        && self.receipts().is_some_and(|rows| {
+                            rows.values()
+                                .any(|own| own.row < own.end && own.end == start)
+                        })
+                }),
+            };
+            if !exact {
                 return Err(Refusal::InvalidOutcome);
             }
         }
@@ -411,8 +533,12 @@ impl AttemptPhase {
             if !outcome.valid() {
                 return Err(Refusal::InvalidOutcome);
             }
+            let control = match command {
+                CommitControl(control) => Some(control),
+                _ => None,
+            };
             if let Some(fixed) = self.outcome() {
-                return if fixed == outcome {
+                return if fixed == outcome && self.control() == control {
                     Ok(None)
                 } else {
                     Err(Refusal::OutcomeFixed)
@@ -426,7 +552,7 @@ impl AttemptPhase {
                     if matches!(outcome.disposition, Executed | Cancelled)
                         && outcome.range.is_some() => {}
                 (Keyed { .. } | Receipted { .. }, CommitControl(_))
-                | (Barriered { .. }, CommitControl(Control::OperatorReleased))
+                | (Barriered { .. }, CommitControl(Control::OperatorReleased { .. }))
                 | (
                     Barriered {
                         barrier: Barrier::Superseded(Supersession::NativeReceipt { .. }),
@@ -445,6 +571,7 @@ impl AttemptPhase {
                 receipts: self.receipts().cloned().unwrap_or_default(),
                 barrier: self.barrier().cloned(),
                 outcome,
+                control: control.cloned(),
                 withdrawal_notice_acked: false,
             }));
         }
@@ -521,6 +648,7 @@ impl AttemptPhase {
                     receipts: self.receipts().cloned().unwrap_or_default(),
                     barrier: self.barrier().cloned(),
                     outcome: *outcome,
+                    control: self.control().cloned(),
                     withdrawal_notice_acked: true,
                 }))
             }
@@ -534,6 +662,7 @@ impl AttemptPhase {
                 receipts: receipts.clone(),
                 barrier: self.barrier().cloned(),
                 outcome: *outcome,
+                control: self.control().cloned(),
             })),
             (
                 CleanupDone {

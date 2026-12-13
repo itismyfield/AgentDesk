@@ -86,6 +86,178 @@ async fn clear_reply_counts_each_waiting_source_once() {
         "대기 메시지 4건을 비웠어요.",
         "the clear command itself was never waiting"
     );
+    let ids = report
+        .discarded
+        .unwrap()
+        .into_iter()
+        .map(|id| id.get())
+        .collect();
+    use crate::services::turn_orchestrator::native_settlement::{
+        AttemptId, AttemptPhase, ChannelSettlement, ClearAck, ClearEvent, ClearFence,
+        ClearHostResult, ClearTargets, Command, Frame, FrameHash, Receipt, ReceiptKind, Refusal,
+        SelectorExpectation, SelectorResult, SettlementEvent, SourceHandle, SourceId, Ticket,
+    };
+    let mut owner = ChannelSettlement::new(channel.get(), 1, Default::default());
+    let confirm = |owner: &mut ChannelSettlement, candidate| {
+        let revision = owner.apply(owner.epoch(), candidate).unwrap().unwrap();
+        assert!(owner.commit_ack(revision));
+    };
+    let attempt = |key: &str| AttemptId {
+        namespace: "claude".into(),
+        key: key.into(),
+    };
+    let plan = |key, n| SettlementEvent::Plan {
+        attempt: attempt(key),
+        ticket: Ticket {
+            input: id(n).get(),
+            generation: 1,
+        },
+        frame: Frame {
+            hash: FrameHash::LegacyBlake3(42),
+            offset: 0,
+        },
+        attribution: None,
+    };
+    let source = SourceId {
+        path: "same-frame".into(),
+        ino: 1,
+    };
+    let bind = Command::BindSource(SourceHandle {
+        owner: channel.get(),
+        source: source.clone(),
+        generation: 1,
+        range: [0, 2],
+        ordinal: 1,
+    });
+    confirm(&mut owner, plan("planned", 2));
+    confirm(&mut owner, plan("bound", 4));
+    confirm(
+        &mut owner,
+        SettlementEvent::Attempt {
+            attempt: attempt("bound"),
+            command: bind.clone(),
+        },
+    );
+    let target = ClearTargets {
+        originals: ids,
+        reservations: [attempt("planned"), attempt("bound")].into(),
+        ..Default::default()
+    };
+    let fence = ClearFence {
+        request: uuid::Uuid::new_v4(),
+        epoch: 1,
+        revision: owner.revision(),
+        episode: None,
+        targets: target.clone(),
+        selector: SelectorExpectation::VerifiedAbsent,
+    };
+    let candidate = SettlementEvent::Clear(ClearEvent::Fence(Box::new(fence)));
+    let first = owner.apply(1, candidate.clone()).unwrap().unwrap();
+    assert!(owner.clear_permit().is_none());
+    assert!(owner.commit_failed(first));
+    confirm(&mut owner, candidate);
+    let permit = owner.clear_permit().unwrap();
+    let unconfirmed = ClearReport::from_native(owner.clear_fence().unwrap());
+    assert_eq!(unconfirmed.discarded_count(), None);
+    assert!(!unconfirmed.confirmed());
+    assert!(
+        !unconfirmed
+            .reply()
+            .contains(crate::services::discord::commands::SESSION_CLEARED_RESPONSE)
+    );
+    assert!(
+        owner
+            .apply(
+                1,
+                SettlementEvent::Clear(ClearEvent::Ack(
+                    permit,
+                    ClearAck::Removed(ClearTargets::default())
+                ))
+            )
+            .is_err()
+    );
+    let removed = SettlementEvent::Clear(ClearEvent::Ack(permit, ClearAck::Removed(target)));
+    confirm(&mut owner, removed.clone());
+    assert_eq!(owner.apply(1, removed), Ok(None));
+    for key in ["planned", "bound"] {
+        assert!(matches!(
+            owner.attempt(&attempt(key)).unwrap().phase,
+            AttemptPhase::Abandoned { .. }
+        ));
+    }
+    let awaiting_host = ClearReport::from_native(owner.clear_fence().unwrap());
+    assert_eq!(awaiting_host.discarded_count(), Some(4));
+    assert!(
+        !awaiting_host.confirmed(),
+        "the removal count is not a host ACK"
+    );
+    confirm(
+        &mut owner,
+        SettlementEvent::Clear(ClearEvent::Ack(
+            permit,
+            ClearAck::Selector(SelectorResult::VerifiedAbsent),
+        )),
+    );
+    assert!(!ClearReport::from_native(owner.clear_fence().unwrap()).confirmed());
+    confirm(
+        &mut owner,
+        SettlementEvent::Clear(ClearEvent::Ack(
+            permit,
+            ClearAck::Host(ClearHostResult::VerifiedAbsent),
+        )),
+    );
+    assert!(ClearReport::from_native(owner.clear_fence().unwrap()).confirmed());
+    confirm(&mut owner, plan("new", 10));
+    for command in [
+        bind,
+        Command::MarkKeyed,
+        Command::RecordReceipt(Receipt {
+            source,
+            generation: 1,
+            kind: ReceiptKind::User,
+            row: 0,
+            end: 1,
+        }),
+    ] {
+        confirm(
+            &mut owner,
+            SettlementEvent::Attempt {
+                attempt: attempt("new"),
+                command,
+            },
+        );
+    }
+    assert!(matches!(
+        owner.attempt(&attempt("new")).unwrap().phase,
+        AttemptPhase::Receipted { .. }
+    ));
+    let second = ClearFence {
+        request: uuid::Uuid::new_v4(),
+        epoch: 1,
+        revision: owner.revision(),
+        episode: None,
+        targets: ClearTargets::default(),
+        selector: SelectorExpectation::VerifiedAbsent,
+    };
+    confirm(
+        &mut owner,
+        SettlementEvent::Clear(ClearEvent::Fence(Box::new(second))),
+    );
+    let permit = owner.clear_permit().unwrap();
+    for ack in [
+        ClearAck::Removed(ClearTargets::default()),
+        ClearAck::Selector(SelectorResult::VerifiedAbsent),
+        ClearAck::Host(ClearHostResult::VerifiedAbsent),
+    ] {
+        confirm(
+            &mut owner,
+            SettlementEvent::Clear(ClearEvent::Ack(permit, ack)),
+        );
+    }
+    assert!(owner.clear_fence().unwrap().confirmed());
+    for n in 2..=5 {
+        assert_eq!(owner.apply(1, plan("stale", n)), Err(Refusal::BelowFloor));
+    }
 }
 
 /// Two merged inputs started as one turn whose claim left the dispatch marker on disk: the clear

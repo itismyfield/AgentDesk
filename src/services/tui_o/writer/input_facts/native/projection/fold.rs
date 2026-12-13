@@ -109,7 +109,6 @@ pub(super) fn reduce(
     let mut results: Vec<Option<Evidence>> = vec![None; registered.len()];
     let mut ambiguous = vec![false; registered.len()];
     let mut barriers = vec![None; registered.len()];
-    let mut unmatched_dequeue = false;
     let mut consumed_command = None;
     for (index, record) in records.iter().chain(closer).enumerate() {
         if let Some(Event::Prompt(hashes)) = &record.event
@@ -150,7 +149,7 @@ pub(super) fn reduce(
                     };
                     run = Some(opened.clone());
                     for input in &mut inputs {
-                        if !matches!(input.stage, Stage::Taken | Stage::Attached) {
+                        if input.stage != Stage::Attached {
                             continue;
                         }
                         let Some(owner) = input.owner else { continue };
@@ -275,13 +274,7 @@ pub(super) fn reduce(
                     input.fifo = false;
                     if input.stage == Stage::Waiting {
                         input.stage = Stage::Taken;
-                        input.pending = Some(PendingMembership {
-                            range: record.range,
-                            row: None,
-                        });
                     }
-                } else {
-                    unmatched_dequeue = true;
                 }
             }
             Event::WithdrawAll => {
@@ -388,14 +381,14 @@ pub(super) fn reduce(
                             .filter(|i| windows[*i].accepts_row(registered[*i], record))
                     })
                     .or_else(|| {
-                        (matches.is_empty()
-                            && !absorption
-                            && !unmatched_dequeue
-                            && bodies.candidates(body).is_empty())
-                        .then(|| {
-                            candidate(body, false).filter(|i| registered[*i].receipts.is_empty())
+                        if absorption || !bodies.candidates(body).is_empty() {
+                            return None;
+                        }
+                        let fact = record.receipt.as_ref()?;
+                        candidate(body, false).filter(|&i| {
+                            registered[i].receipts.is_empty()
+                                && fact.hashes.contains(&registered[i].exact_frame_hash)
                         })
-                        .flatten()
                     });
                 if let Some(at) = at {
                     if absorption
@@ -489,9 +482,6 @@ pub(super) fn reduce(
                 }
             }
         }
-    }
-    if unmatched_dequeue {
-        return Err("native FIFO is missing its enqueue".into());
     }
     let evidence = results
         .into_iter()

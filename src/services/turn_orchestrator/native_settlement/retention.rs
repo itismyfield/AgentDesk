@@ -140,7 +140,14 @@ impl MigrationDrain {
                 remaining_barriers += 1;
             }
         }
-        Ok(bytes + largest_rival * remaining_barriers)
+        Ok(bytes
+            + largest_rival * remaining_barriers
+            + state
+                .effects
+                .values()
+                .filter(|debt| debt.next().is_some())
+                .count() as u128
+                * 512)
     }
 }
 
@@ -166,7 +173,16 @@ impl Budget {
             })
             .map(size)
             .collect();
-        held.len() <= self.debt && held.iter().sum::<usize>() <= self.debt_bytes
+        let effect_bytes: usize = state
+            .effects
+            .iter()
+            .filter(|(_, debt)| debt.next().is_some())
+            .map(|entry| packed_size(&entry))
+            .sum();
+        let clear_bytes = state.clear.as_ref().map_or(0, packed_size);
+        held.len() <= self.debt
+            && held.iter().sum::<usize>() + effect_bytes + clear_bytes + state.controls.size()
+                <= self.debt_bytes
     }
 
     pub(super) fn prune(&self, state: &mut State, excess: usize) {
@@ -201,7 +217,7 @@ impl Budget {
         let live: BTreeSet<u64> = state
             .attempts
             .values()
-            .map(|attempt| attempt.ticket.input)
+            .flat_map(Attempt::originals)
             .collect();
         let fence = &mut state.input_fence;
         state.inputs.retain(|input, _| {
@@ -211,9 +227,20 @@ impl Budget {
             }
             kept
         });
+        let inputs = &state.inputs;
+        let attempts = &state.attempts;
+        state.controls.retain(
+            state.input_fence,
+            |input| inputs.contains_key(&input),
+            |attempt| attempts.contains_key(attempt),
+        );
     }
 }
 
 fn size(entry: (&AttemptId, &Attempt)) -> usize {
     serde_json::to_vec(&entry).map_or(0, |bytes| bytes.len())
+}
+
+fn packed_size(value: &impl Serialize) -> usize {
+    serde_json::to_vec(value).map_or(usize::MAX, |bytes| bytes.len())
 }
