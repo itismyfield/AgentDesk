@@ -138,41 +138,6 @@ pub(super) fn record_delivered_content_fingerprint_for_generation(
     }
 }
 
-pub(in crate::services::discord::outbound) fn record_fresh_send_content_fingerprint(
-    provider: &ProviderKind,
-    channel_id: u64,
-    body: &str,
-    generation_mtime_ns: i64,
-) -> Result<(), String> {
-    let path = fresh_send_record_path(provider, channel_id)
-        .ok_or_else(|| "fresh_send_record: runtime root unavailable".to_string())?;
-    record_delivered_content_fingerprint_at(
-        &path,
-        channel_id,
-        body,
-        generation_mtime_ns,
-        now_epoch_ms(),
-    )
-}
-
-pub(in crate::services::discord::outbound) fn recent_fresh_send_content_matches(
-    provider: &ProviderKind,
-    channel: ChannelId,
-    tmux_session_name: &str,
-    body: &str,
-) -> bool {
-    let Some(path) = fresh_send_record_path(provider, channel.get()) else {
-        return false;
-    };
-    recent_delivered_content_matches_at(
-        &path,
-        channel.get(),
-        body,
-        current_generation_mtime_ns(tmux_session_name),
-        now_epoch_ms(),
-    )
-}
-
 pub fn record_delivered_content_fingerprint(
     provider: &ProviderKind,
     channel: ChannelId,
