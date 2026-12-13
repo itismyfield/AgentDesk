@@ -287,7 +287,7 @@ mod host_guard_tests {
         let named = Case::ALL.into_iter().map(|case| (Some(case), None));
         let nameless = [Nameless::Hosted, Nameless::Legacy].map(|case| (None, Some(case)));
         for (n, (case, nameless)) in named.chain(nameless).enumerate() {
-            let channel = ChannelId::new(1_479_671_302_387_067_000 + n as u64);
+            let channel = ChannelId::new(900_000_000_084_769_200 + n as u64);
             let name = provider.build_tmux_session_name(&format!("p4c2-goal-{n}"));
             map_channel(&shared, channel, &format!("p4c2-goal-{n}")).await;
             let mut core = shared.core.lock().await;
