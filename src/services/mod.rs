@@ -41,7 +41,6 @@ pub use adk_engine::services::maintenance;
 pub(crate) use adk_engine::services::message_outbox_circuit_authority;
 pub use adk_engine::services::message_outbox_recovery;
 pub use adk_runtime::services::disk_monitor;
-pub use adk_runtime::services::dispatch_gate;
 pub use adk_runtime::services::git;
 pub(crate) use adk_runtime::services::herdr_admission;
 pub(crate) use adk_runtime::services::herdr_launch;
