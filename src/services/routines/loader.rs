@@ -165,16 +165,14 @@ pub struct RoutineTickAgent {
 /// process lifetime.
 pub struct RoutineScriptLoader {
     state: Arc<SharedRoutineLoaderState>,
-    #[cfg(any(test, feature = "test-support"))]
-    source_read_hook: Mutex<Option<Arc<dyn Fn(&Path) + Send + Sync>>>,
-    #[cfg(any(test, feature = "test-support"))]
-    source_reader: Mutex<Option<Arc<dyn Fn(&Path) -> std::io::Result<String> + Send + Sync>>>,
 }
 
 impl RoutineScriptLoader {
     #[cfg(any(test, feature = "test-support"))]
     pub fn new() -> Result<Self> {
-        Ok(Self::with_state(Arc::new(SharedRoutineLoaderState::new())))
+        Ok(Self {
+            state: Arc::new(SharedRoutineLoaderState::new()),
+        })
     }
 
     pub fn new_shared(roots: &[PathBuf]) -> Result<Self> {
@@ -187,17 +185,7 @@ impl RoutineScriptLoader {
             .entry(key)
             .or_insert_with(|| Arc::new(SharedRoutineLoaderState::new()))
             .clone();
-        Ok(Self::with_state(state))
-    }
-
-    fn with_state(state: Arc<SharedRoutineLoaderState>) -> Self {
-        Self {
-            state,
-            #[cfg(any(test, feature = "test-support"))]
-            source_read_hook: Mutex::new(None),
-            #[cfg(any(test, feature = "test-support"))]
-            source_reader: Mutex::new(None),
-        }
+        Ok(Self { state })
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -228,6 +216,14 @@ impl RoutineScriptLoader {
     }
 
     pub fn load_dirs(&self, roots: &[PathBuf]) -> Result<usize> {
+        self.load_dirs_with_reader(roots, |path| std::fs::read_to_string(path))
+    }
+
+    fn load_dirs_with_reader(
+        &self,
+        roots: &[PathBuf],
+        mut read_source: impl FnMut(&Path) -> std::io::Result<String>,
+    ) -> Result<usize> {
         let _load_permit = self
             .state
             .load_gate
@@ -316,20 +312,7 @@ impl RoutineScriptLoader {
                     break;
                 }
 
-                #[cfg(any(test, feature = "test-support"))]
-                let source_result = if let Some(reader) = self
-                    .source_reader
-                    .lock()
-                    .unwrap_or_else(recover_poisoned_lock)
-                    .clone()
-                {
-                    reader(&candidate.path)
-                } else {
-                    std::fs::read_to_string(&candidate.path)
-                };
-                #[cfg(not(any(test, feature = "test-support")))]
-                let source_result = std::fs::read_to_string(&candidate.path);
-                let source = match source_result {
+                let source = match read_source(&candidate.path) {
                     Ok(source) => source,
                     Err(e) => {
                         let now = Instant::now();
@@ -365,15 +348,6 @@ impl RoutineScriptLoader {
                     break;
                 }
                 let source_version = full_source_version(&source);
-                #[cfg(any(test, feature = "test-support"))]
-                if let Some(hook) = self
-                    .source_read_hook
-                    .lock()
-                    .unwrap_or_else(recover_poisoned_lock)
-                    .clone()
-                {
-                    hook(&candidate.path);
-                }
                 let now = Instant::now();
                 if !self.should_retry_candidate(
                     &candidate_key,
