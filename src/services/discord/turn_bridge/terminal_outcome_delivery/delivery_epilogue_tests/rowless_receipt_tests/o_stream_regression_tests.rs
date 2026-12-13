@@ -962,12 +962,7 @@ async fn terminal_error_live_notice_survives_mirror_and_settles_failed_pg() {
             );
             sqlx::query("INSERT INTO task_dispatches (id, status, dispatch_type) VALUES ($1, 'dispatched', 'implementation')")
                 .bind(id).execute(&pool).await.unwrap();
-            Some(
-                crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
-                    "DATABASE_URL",
-                    url.as_ref(),
-                ),
-            )
+            Some(driver.isolate_database_url(&url))
         } else {
             None
         };

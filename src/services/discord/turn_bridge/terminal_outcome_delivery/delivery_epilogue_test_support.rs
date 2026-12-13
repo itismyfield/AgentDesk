@@ -413,6 +413,14 @@ pub struct TerminalDeliveryDriver {
 }
 
 impl TerminalDeliveryDriver {
+    pub fn isolate_database_url(&self, url: &str) -> crate::config::TestEnvVarGuard {
+        let _guard = &self._env_lock;
+        crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
+            "DATABASE_URL",
+            url.as_ref(),
+        )
+    }
+
     #[cfg(unix)]
     pub fn isolate_tmux_env(
         &self,
