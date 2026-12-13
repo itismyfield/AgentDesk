@@ -356,6 +356,12 @@ fn s2b1a_real_parent_sync_failure_prevents_prepare_and_close_ack() {
                 .unwrap();
         }
         let span = close.then(|| terminal(&fixture.floor));
+        let stages = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let observed = stages.clone();
+        COMMIT_HOOK.set(Some(Box::new(move |stage| {
+            observed.borrow_mut().push(stage);
+            Ok(())
+        })));
         let parent = fixture.path().parent().unwrap().to_owned();
         let held = parent.with_extension("parent-sync-held");
         let restore = Restore {
@@ -388,6 +394,25 @@ fn s2b1a_real_parent_sync_failure_prevents_prepare_and_close_ack() {
             fixture.store.codex_provenance(),
             Sidecar::Unavailable(_)
         ));
+        let mut probe = Fixture::new();
+        let mut save = || {
+            probe
+                .store
+                .prepare_codex_floor(SubmitFloor::NativeFloor(Box::new(probe.floor.clone())))
+                .unwrap();
+        };
+        save();
+        assert_eq!(
+            stages.take(),
+            [
+                CommitStage::Renamed,
+                CommitStage::ParentSynced,
+                CommitStage::ReadBack
+            ]
+        );
+        drop(COMMIT_HOOK.take());
+        save();
+        assert!(stages.take().is_empty());
     }
 }
 
