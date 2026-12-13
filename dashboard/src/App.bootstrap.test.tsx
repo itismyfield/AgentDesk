@@ -152,7 +152,7 @@ describe("dashboard bootstrap", () => {
     const stopped = async () => {
       const count = requests.length;
       expect(container.querySelector("img, input")).toBeNull();
-      document.dispatchEvent(new Event("visibilitychange"));
+      await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
       await tick(5000);
       expect(requests).toHaveLength(count);
     };
@@ -168,10 +168,13 @@ describe("dashboard bootstrap", () => {
     expect(requests).toHaveLength(1);
     await tick(1);
     expect(requests[1].url).toBe(api + "frame");
+    expect(image().getAttribute("aria-disabled")).toBe("true");
+    await tap(180);
     await reply(png(7));
     await tap(140);
     expect(requests).toHaveLength(2);
     await loaded();
+    expect(requests).toHaveLength(2);
     expect(revoke).toHaveBeenCalledWith(first);
     await tap(140);
     expect(requests[2].url).toBe(api + "input");
@@ -212,11 +215,11 @@ describe("dashboard bootstrap", () => {
     expect(requests).toHaveLength(6);
     await frame(12);
     const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
-    document.dispatchEvent(new Event("visibilitychange"));
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
     await tick(3000);
     expect(requests).toHaveLength(6);
     hidden.mockReturnValue(false);
-    document.dispatchEvent(new Event("visibilitychange"));
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
     await tick(1000);
     expect(requests[6].url).toBe(api + "frame");
     await type("남은 글");
@@ -240,11 +243,28 @@ describe("dashboard bootstrap", () => {
     ] as const) {
       await mount();
       await frame(1);
-      await click("Return");
+      const src = image().src;
+      if (error === "window_closed") await tap(180);
+      else await click("Return");
       await reply(Response.json({ error, message: status === 410 ? "아이메시지로 답해 주세요" : null }, { status }));
       expect(container.textContent).toContain(text);
       if (status === 410) expect(container.textContent).toContain("아이메시지로 답해 주세요");
+      expect(revoke).toHaveBeenCalledWith(src);
       await stopped();
+      if (error === "window_closed" || error === "direct_only") {
+        const count = requests.length;
+        const finish = button("다 했어요");
+        expect(finish).toBeDefined();
+        await act(async () => { finish.click(); finish.click(); });
+        expect(requests.slice(count).map((r) => r.url)).toEqual([api + "done"]);
+        await reply(Response.json({ ok: true, resume_status: "delivered" }));
+        expect(container.textContent).toContain("전달했어요");
+        await stopped();
+        await mount();
+        await reply(Response.json({ error }, { status }));
+        await stopped();
+      }
+      expect(container.querySelector("button")).toBeNull();
     }
     for (const [result, text] of [
       [Response.json({ ok: true, resume_status: "failed" }), "전달하지 못했어요"],

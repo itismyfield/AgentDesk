@@ -1,5 +1,6 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
+import { installStaleChunkReload } from "./app/staleChunkReload";
 import { HandoffPage } from "./handoff/HandoffPage";
 
 const { pathname, search, hash } = window.location;
@@ -14,5 +15,6 @@ if (pathname === "/handoff" || pathname.startsWith("/handoff/")) {
   if (policy) policy.content = "strict-origin-when-cross-origin";
   const fonts = document.querySelector<HTMLTemplateElement>("#dashboard-fonts");
   if (fonts) document.head.append(fonts.content);
+  installStaleChunkReload();
   void import("./dashboardEntry");
 }

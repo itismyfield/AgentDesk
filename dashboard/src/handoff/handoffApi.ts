@@ -13,8 +13,9 @@ export type Frame = {
 };
 
 export type End = { title: string; message: string };
+export type WindowStop = { windowStopped: End };
 
-const reply = '일을 마쳤다면 아이메시지로 "했어"라고 답해 주세요.';
+export const reply = '일을 마쳤다면 아이메시지로 "했어"라고 답해 주세요.';
 export function closed(message = reply): End {
   return {
     title: "이 링크는 닫혔어요",
@@ -37,7 +38,7 @@ export async function requestHandoff(
   id: string,
   action: "frame" | "done" | Input,
   signal: AbortSignal,
-): Promise<Frame | End> {
+): Promise<Frame | WindowStop | End> {
   const endpoint = typeof action === "string" ? action : "input";
   const response = await fetch(`/api/handoffs/${id}/${endpoint}`, {
     method: action === "frame" ? "GET" : "POST",
@@ -69,11 +70,11 @@ export async function requestHandoff(
   }
   if (status === 403) {
     return body?.error === "direct_only"
-      ? { title: "맥에서 직접 처리해 주세요", message: `맥에서 해당 창을 열어 직접 입력해 주세요. ${reply}` }
+      ? { windowStopped: { title: "맥에서 직접 처리해 주세요", message: "맥에서 해당 창을 열어 직접 입력해 주세요." } }
       : { title: "접근할 수 없어요", message: "Tailscale에 연결한 뒤 처음 열었던 기기에서 링크를 다시 열어 주세요." };
   }
   if (status === 409 && body?.error === "window_closed") {
-    return { title: "창이 닫혔어요", message: reply };
+    return { windowStopped: { title: "창이 닫혔어요", message: "도움이 필요한 작업을 마쳤는지 확인해 주세요." } };
   }
   if (action === "done" && response.ok) {
     switch (body?.resume_status) {

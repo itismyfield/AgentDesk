@@ -63,6 +63,8 @@ body:has(.handoff) {
   user-select: none;
 }
 
+.handoff-screen img[aria-disabled="true"] { cursor: wait; }
+
 .handoff-screen i {
   position: absolute;
   pointer-events: none;

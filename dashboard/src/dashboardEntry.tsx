@@ -7,7 +7,6 @@ import { DashboardAuthGate } from "./app/DashboardAuthGate";
 import { onCredentialChange } from "./api/authState";
 import { clearDashboardResponseStorage } from "./app/responseStorage";
 import { queryClient } from "./app/queryClient";
-import { installStaleChunkReload } from "./app/staleChunkReload";
 import { OverlayProvider } from "./components/common/overlay";
 import {
   DEFAULT_ACCENT_PRESET,
@@ -35,8 +34,6 @@ applyThemeAccentDataset(
   resolveThemePreference(initialThemePreference, prefersDarkScheme),
   initialAccentPreset,
 );
-
-installStaleChunkReload();
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
