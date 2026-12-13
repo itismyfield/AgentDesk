@@ -911,21 +911,38 @@ mod store {
     async fn first_key_waits_for_its_own_sync_and_never_replays() {
         let (_dir, root, _) = owned_root();
         let _env = crate::config::set_agentdesk_root_for_test(&root.1);
-        let (ma, ka, a) = reserve_sources(&root, 905401, "first", &[42]).await;
-        let (mb, kb, b) = reserve_sources(&root, 905402, "first", &[42]).await;
+        let (ma, ka, a) = reserve_sources(&root, 905401, "channel-first", &[42]).await;
+        let (mb, kb, b) = reserve_sources(&root, 905402, "channel-first", &[42]).await;
         let mut left = native(&root, 905401);
         let mut right = native(&root, 905402);
         let (gate, watch) = block_path(&path(&root, 905401));
         let keys = AtomicUsize::new(0);
-        let first = left.with_first_key(EPOCH, &ma, &ka, &a, |key, text, _| {
-            assert_eq!(key, &ka);
-            assert_eq!(text, "original");
+        let first = async {
+            let (id, permit) = left.prepare_first_key(&ma, &ka, &a, 10_000).await?;
+            assert!(matches!(
+                left.settlement().attempt(&id).unwrap().phase,
+                AttemptPhase::Planned { .. }
+            ));
+            let _writer = permit.consume(&ka).map_err(StoreError::Reservation)?;
+            let key = ka.clone();
+            ma.v2_request(move |slot| {
+                slot.as_mut()
+                    .unwrap()
+                    .approve_native_first_key(&key, &|| 10_000)
+            })
+            .await
+            .map_err(StoreError::Reservation)?;
+            left.authorize_first_key(&id).await?;
             assert_eq!(watch.flushed(Step::ParentSync).len(), 2);
-            keys.fetch_add(1, Ordering::SeqCst)
-        });
+            Ok::<_, StoreError>(keys.fetch_add(1, Ordering::SeqCst))
+        };
         let other = async {
             let blocked = entered(gate.clone()).await;
-            let sibling = right.with_first_key(EPOCH, &mb, &kb, &b, |_, _, _| 1);
+            let sibling = async {
+                let (id, _permit) = right.prepare_first_key(&mb, &kb, &b, 10_000).await?;
+                right.authorize_first_key(&id).await?;
+                Ok::<_, StoreError>(1)
+            };
             let result = tokio::time::timeout(WAIT_CAP, sibling).await;
             let before = keys.load(Ordering::SeqCst);
             gate.release();
@@ -939,8 +956,8 @@ mod store {
         let saved = ma.v2_request(|s| s.as_ref().unwrap().json()).await.unwrap();
         assert_eq!(saved["items"][0]["message_id"], 42);
         assert_eq!(saved["head_injection"]["phase"], "may_have_sent");
-        let attempt = evidence_contract::native_id("first");
-        let event = evidence_contract::on("first", MarkKeyed);
+        let attempt = evidence_contract::native_id("channel-first");
+        let event = evidence_contract::on("channel-first", MarkKeyed);
         assert_eq!(left.wait_commit(), Ok(None));
         assert!(left.commit_new(EPOCH, event.clone()).await.is_err());
         drop(left);
@@ -948,11 +965,30 @@ mod store {
         let stored = again.settlement().attempt(&attempt).unwrap();
         assert!(stored.phase.may_have_sent());
         assert_eq!(again.apply(EPOCH, event), Err(Refused(StaleEpoch)));
-        let replay = again.with_first_key(EPOCH + 1, &ma, &ka, &a, |_, _, _| {
-            keys.fetch_add(1, Ordering::SeqCst)
-        });
         let duplicate = StoreError::Reservation("stale native reservation".into());
-        assert_eq!(replay.await, Err(duplicate));
+        assert_eq!(
+            again.prepare_first_key(&ma, &ka, &a, 10_001).await.err(),
+            Some(duplicate)
+        );
+        assert_eq!(keys.load(Ordering::SeqCst), 1);
+
+        let (m, key, item) = reserve_sources(&root, 905407, "interrupted", &[43]).await;
+        let mut interrupted = native(&root, 905407);
+        let (id, _permit) = interrupted
+            .prepare_first_key(&m, &key, &item, 10_000)
+            .await
+            .unwrap();
+        drop(interrupted);
+        drop(_permit);
+        let mut resumed = native(&root, 905407);
+        resumed.recover_no_first_keys(&m).await.unwrap();
+        let saved = m.v2_request(|s| s.as_ref().unwrap().json()).await.unwrap();
+        assert_eq!(saved["items"][0]["message_id"], 43);
+        assert!(saved["head_injection"].is_null());
+        assert!(matches!(
+            resumed.settlement().attempt(&id).unwrap().phase,
+            AttemptPhase::Abandoned { .. }
+        ));
         assert_eq!(keys.load(Ordering::SeqCst), 1);
     }
 

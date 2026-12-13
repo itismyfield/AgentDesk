@@ -121,7 +121,80 @@ impl Barrier {
         let Some((b, digest)) = saved.stored_barrier(namespace)? else {
             return Ok(None);
         };
-        let witness = Box::new(ForeignWitness {
+        let witness = Self::foreign_witness(b, digest);
+        Ok(Some(match saved.outcome {
+            None => Self::ForeignPrompt(witness),
+            Some(_) => Self::Superseded(Supersession::ForeignInterrupt(VerifiedInterrupt(witness))),
+        }))
+    }
+
+    #[cfg(unix)]
+    pub fn foreign(
+        b: crate::services::tui_o::writer::input_facts::native::Barrier,
+    ) -> Result<Self, String> {
+        let bytes = serde_json::to_vec(&b).map_err(|error| error.to_string())?;
+        Ok(Self::ForeignPrompt(Self::foreign_witness(
+            b,
+            blake3::hash(&bytes).to_hex().to_string(),
+        )))
+    }
+
+    #[cfg(unix)]
+    pub fn verified_interrupt(
+        &self,
+        evidence: &crate::services::tui_input::human_frame::history::v2::native::proof::Evidence,
+    ) -> Option<Supersession> {
+        use crate::services::tui_input::human_frame::history::v2::native::Disposition::Cancelled;
+        let Self::ForeignPrompt(w) = self else {
+            return None;
+        };
+        (evidence.disposition == Cancelled
+            && evidence.namespace == w.namespace
+            && evidence.ticket == w.ticket
+            && evidence.membership_row.as_deref() == Some(w.membership_row.as_str())
+            && evidence.membership_range == Some((w.membership_range[0], w.membership_range[1]))
+            && evidence.closer_range == Some((w.foreign_range[0], w.foreign_range[1]))
+            && evidence.range == (w.membership_range[1], w.foreign_range[1])
+            && evidence.authenticates_interrupt(&w.digest, &w.foreign_row))
+        .then(|| Supersession::ForeignInterrupt(VerifiedInterrupt(w.clone())))
+    }
+
+    #[cfg(unix)]
+    pub(super) fn observed(
+        &self,
+    ) -> Option<crate::services::tui_o::writer::input_facts::native::Barrier> {
+        let Self::ForeignPrompt(w) = self else {
+            return None;
+        };
+        Some(
+            crate::services::tui_o::writer::input_facts::native::Barrier {
+                namespace: w.namespace.clone(),
+                ticket: w.ticket.clone(),
+                membership_range: w.membership_range,
+                membership_row: w.membership_row.clone(),
+                foreign_range: w.foreign_range,
+                foreign_row: w.foreign_row.clone(),
+                foreign_hashes: w.foreign_hashes.clone(),
+                through: w.through,
+                registrations_fingerprint: w.registrations_fingerprint.clone(),
+            },
+        )
+    }
+
+    #[cfg(unix)]
+    pub(super) fn observed_through(&self) -> Option<u64> {
+        match self {
+            Self::ForeignPrompt(w) => Some(w.through),
+            _ => None,
+        }
+    }
+
+    #[cfg(unix)]
+    fn foreign_witness(
+        b: crate::services::tui_o::writer::input_facts::native::Barrier,
+        digest: String,
+    ) -> Box<ForeignWitness> {
+        Box::new(ForeignWitness {
             digest,
             namespace: b.namespace,
             ticket: b.ticket,
@@ -132,11 +205,7 @@ impl Barrier {
             foreign_hashes: b.foreign_hashes,
             through: b.through,
             registrations_fingerprint: b.registrations_fingerprint,
-        });
-        Ok(Some(match saved.outcome {
-            None => Self::ForeignPrompt(witness),
-            Some(_) => Self::Superseded(Supersession::ForeignInterrupt(VerifiedInterrupt(witness))),
-        }))
+        })
     }
 
     pub(super) fn complete(&mut self, barrier: &Self) -> Result<bool, Refusal> {
@@ -509,7 +578,15 @@ impl AttemptPhase {
             command: command.name(),
         };
         if let CommitSuperseded { proof, range } = command {
-            if !matches!(self.barrier(), Some(Barrier::Superseded(exact)) if exact == proof) {
+            let matches = match (self.barrier(), proof) {
+                (Some(Barrier::Superseded(exact)), proof) => exact == proof,
+                (
+                    Some(Barrier::ForeignPrompt(saved)),
+                    Supersession::ForeignInterrupt(VerifiedInterrupt(exact)),
+                ) => saved == exact,
+                _ => false,
+            };
+            if !matches {
                 return Err(illegal());
             }
             let exact = match proof {
@@ -569,7 +646,10 @@ impl AttemptPhase {
             return Ok(Some(OutcomeCommitted {
                 source: self.source().cloned(),
                 receipts: self.receipts().cloned().unwrap_or_default(),
-                barrier: self.barrier().cloned(),
+                barrier: match command {
+                    CommitSuperseded { proof, .. } => Some(Barrier::Superseded(proof.clone())),
+                    _ => self.barrier().cloned(),
+                },
                 outcome,
                 control: control.cloned(),
                 withdrawal_notice_acked: false,

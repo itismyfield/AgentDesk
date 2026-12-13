@@ -628,6 +628,10 @@ async fn clear_channel_session_state_with_audit(
     explicit_session_key: Option<&str>,
     mut audit: Option<&mut clear_audit::ClearAudit<'_>>,
 ) -> anyhow::Result<ClearReport> {
+    #[cfg(unix)]
+    if let Some(report) = native::native_clear(shared, provider, channel_id, false).await {
+        return Ok(report);
+    }
     let mut report = ClearReport::default();
     let first_pause = crate::services::tui_o::cutover::pause_codex_first(channel_id.get());
     // A pane effect holding the transition is waited out for the usual window, then overtaken.

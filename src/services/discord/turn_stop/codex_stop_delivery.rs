@@ -412,6 +412,19 @@ pub(super) async fn herdr_command_stop_on_row(
         );
         return HerdrStop::Refused(refusal);
     }
+    use crate::services::discord::turn_finalizer::native_control::{self, Authority};
+    use crate::services::turn_orchestrator::native_settlement::{
+        NativeControlKind, NativeControlResult,
+    };
+    let claim = match native_control::begin(shared, channel, token, NativeControlKind::Stop).await {
+        Ok(Authority::Ordinary) => None,
+        Ok(Authority::AlreadyRequested) => return HerdrStop::AlreadyRequested,
+        Ok(Authority::Claimed(claim)) => Some(claim),
+        Err(detail) => {
+            tracing::debug!(channel_id = channel.get(), %detail, "native stop authority held");
+            return HerdrStop::Refused(HerdrNotSent::NotAdmitted);
+        }
+    };
     let mailbox = shared.mailbox(channel);
     let admitted = mailbox
         .admit_herdr_user_stop_if_current(token.clone(), reason.to_string())
@@ -436,6 +449,16 @@ pub(super) async fn herdr_command_stop_on_row(
             None => HerdrDelivery::NotSent(HerdrNotSent::Pending),
         }),
     };
+    if let Some(claim) = claim {
+        let result = if matches!(&stop, HerdrStop::Requested(HerdrDelivery::Sent)) {
+            NativeControlResult::InterruptAccepted
+        } else {
+            NativeControlResult::Unconfirmed
+        };
+        if let Err(detail) = claim.record(result).await {
+            tracing::debug!(channel_id = channel.get(), %detail, "native stop confirmation held");
+        }
+    }
     let observed = stop.observation();
     let owner = token.herdr_interrupt_state();
     tracing::info!(

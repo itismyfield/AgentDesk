@@ -152,7 +152,7 @@ TypeOK ==
     /\ ack \in [Channels -> 0..MaxEpoch]
     /\ replaced \subseteq Channels
     /\ sent \in [Channels -> [count : 0..2, live : BOOLEAN, synced : BOOLEAN, current : BOOLEAN, committed : BOOLEAN]]
-    /\ caseState.lane \in {"Base", "Effects", "Clear", "Stop", "Boot"}
+    /\ caseState.lane \in {"Base", "Effects", "Clear", "Stop", "Boot", "Source"}
     /\ caseState.owner \in {1, 2}
     /\ caseState.clearFence \in {"None", "Staged", "Durable"}
     /\ caseState.turnOutcome \in {"None", "Executed", "Cancelled"}
@@ -221,32 +221,68 @@ NewCase(lane) ==
      queued |-> {"captured", "successor"}, removalCount |-> 0, hostResult |-> "Unknown", selector |-> "Current",
      clearDone |-> FALSE, permit |-> 1, queueSlot |-> 1, controlUsed |-> FALSE,
      stopEnded |-> FALSE, bootCase |-> "Fresh", joined |-> FALSE,
-     plan |-> "Unchecked"]
+     plan |-> "Unchecked", gate |-> "Unchecked", confirmed |-> FALSE, detail |-> "None"]
 
 Init == BaseInit /\ caseState = NewCase("Base")
 
+SourceInit ==
+    [through |-> 0, pending |-> TRUE, grant |-> {}, release |-> {}, bound |-> {},
+     floor |-> 0, rows |-> {<<1, 1>>}, late |-> FALSE, restart |-> "Live"]
+
+ProjectionInit == [row |-> "Unchecked", proof |-> "None", restart |-> FALSE]
+
 OwnerInit ==
     /\ BaseInit
-    /\ \E lane \in {"Base", "Effects", "Clear", "Stop"} : caseState = NewCase(lane)
+    /\ \/ \E lane \in {"Base", "Clear", "Stop"} : caseState = NewCase(lane)
+       \/ caseState = [NewCase("Effects") EXCEPT !.detail = ProjectionInit]
+       \/ After /\ caseState = [NewCase("Source") EXCEPT !.detail = SourceInit]
 
-BootCases == {"Fresh", "BeforeSave", "Prepared", "VisibleOnly", "Activated",
-              "Damaged", "WrongRoot", "WrongLineage"}
+FirstBoot == {"Fresh", "Unsubmitted", "LegacyPending", "LegacyUnreadable"}
+ForwardBoot == {"Activated", "ActivatedOwes"}
+BootCases == FirstBoot \cup ForwardBoot \cup {"BeforeSave", "Prepared", "VisibleOnly",
+                                             "Damaged", "WrongRoot", "WrongLineage"}
 
 BootInit ==
     /\ BaseInit
     /\ \/ caseState = NewCase("Base")
        \/ \E evidence \in BootCases :
-              caseState = [NewCase("Boot") EXCEPT !.bootCase = evidence]
+              caseState = [NewCase("Boot") EXCEPT !.bootCase = evidence,
+                  !.detail = [saved |-> IF evidence = "ActivatedOwes" THEN {"effect"} ELSE {},
+                              loaded |-> {}, queued |-> evidence = "Unsubmitted"]]
 
+
+RetireProjection ==
+    /\ caseState.effect = "Receipt"
+    /\ LET row == caseState.detail.row IN
+        \/ /\ row = "Unchecked"
+           /\ \E seen \in {"Exact", "Successor", "Missing", "ForeignArchive"} :
+                 caseState' = [caseState EXCEPT !.detail.row = seen]
+        \/ /\ row = "Exact"
+           /\ caseState' = [caseState EXCEPT !.detail.row = "Visible"]
+        \/ /\ row = "Visible"
+           /\ caseState' = [caseState EXCEPT !.detail.row = "Archive"]
+        \/ /\ row \in {"Archive", "Successor"}
+           /\ caseState' = [caseState EXCEPT !.effect = "Projection", !.detail.proof = row]
+        \/ /\ row \in {"Missing", "ForeignArchive"}
+           /\ caseState' = [caseState EXCEPT !.effect = "Held"]
+
+ProjectionCrash ==
+    /\ ~caseState.detail.restart
+    /\ caseState.effect \in {"Receipt", "Projection"}
+    /\ LET row == caseState.detail.row IN
+          \E saved \in IF row = "Visible" THEN {"Exact", "Visible"} ELSE {row} :
+                caseState' = [caseState EXCEPT !.detail.restart = TRUE, !.detail.row = saved]
 
 EffectProgress ==
     \/ /\ caseState.effect = "Pending"
        /\ caseState' = [caseState EXCEPT !.effect = "Receipt"]
-    \/ /\ caseState.effect = "Receipt"
-       /\ \E result \in {"Retired", "Superseded", "Unknown"} :
-              caseState' = [caseState EXCEPT !.effect =
-                                   IF result = "Unknown" THEN "Held" ELSE "Projection"]
+    \/ RetireProjection
+    \/ ProjectionCrash
     \/ /\ caseState.effect = "Projection"
+       /\ caseState.detail.row = "Archive"
+       /\ caseState' = [caseState EXCEPT !.detail.row = "Discarded"]
+    \/ /\ caseState.effect = "Projection"
+       /\ caseState.detail.row \in {"Discarded", "Successor"}
        /\ caseState' = [caseState EXCEPT !.effect = "Lease"]
 
 SuccessorArrives ==
@@ -265,7 +301,7 @@ EffectAck ==
 EffectWake ==
     /\ ~caseState.wake
     /\ IF After THEN caseState.effect = "Lease" /\ caseState.acked /\ caseState.owner = 1
-                      /\ caseState.clearFence # "Durable"
+                      /\ caseState.clearFence # "Durable" /\ caseState.detail.proof = "Archive"
                  ELSE caseState.effect \in {"Receipt", "Projection", "Lease"}
     /\ caseState' = [caseState EXCEPT !.wake = TRUE,
                            !.wokeDuringClear = caseState.clearFence = "Durable"]
@@ -352,12 +388,52 @@ UsePermit ==
               IN caseState' = [caseState EXCEPT !.controlUsed = TRUE, !.hostResult = result,
                                  !.successorChanged = accepted /\ ~exact, !.stopEnded = ended]
 
+Grant(target, start, digest) == {<<target, start, digest>>}
+
+SourceHandoff ==
+    LET src == caseState.detail IN
+        \/ /\ src.through = 0
+           /\ caseState' = [caseState EXCEPT !.detail.through = 2]
+        \/ /\ src.pending
+           /\ caseState' = [caseState EXCEPT !.detail.pending = FALSE]
+        \/ /\ src.grant = {}
+           /\ src.through = 2 /\ ~src.pending
+           /\ \E start, digest \in 1..2 :
+                 /\ start >= src.through /\ digest = 1
+                 /\ caseState' = [caseState EXCEPT !.detail.grant = Grant(2, start, digest)]
+        \/ /\ src.grant # {} /\ src.release = {}
+           /\ ~src.pending /\ src.grant = Grant(2, src.through, 1)
+           /\ caseState' = [caseState EXCEPT !.detail.release = src.grant]
+        \/ /\ src.bound = {} /\ src.release # {}
+           /\ \E target, start, digest \in 1..2 :
+                 /\ Grant(target, start, digest) = src.release
+                 /\ caseState' = [caseState EXCEPT !.detail.bound = Grant(target, start, digest),
+                                                 !.detail.floor = src.through]
+
+SourceReceipt ==
+    LET src == caseState.detail IN
+        /\ src.through # 0
+        /\ \E owner, start \in 1..2 :
+              /\ IF owner = 1 THEN src.release = {} /\ start + 1 <= src.through
+                              ELSE src.bound # {} /\ start >= src.floor
+              /\ caseState' = [caseState EXCEPT !.detail.rows = @ \cup {<<owner, start>>},
+                                    !.detail.late = @ \/ (owner = 1 /\ src.release # {})]
+
+SourceNext ==
+    \/ /\ caseState.detail.restart = "Live"
+       /\ caseState' = [caseState EXCEPT !.detail.restart = "Closed"]
+    \/ /\ caseState.detail.restart = "Closed"
+       /\ caseState' = [caseState EXCEPT !.detail.restart = "Restored"]
+    \/ /\ caseState.detail.restart # "Closed"
+       /\ (SourceHandoff \/ SourceReceipt)
+
 OwnerNext ==
     CASE caseState.lane = "Effects" -> EffectProgress \/ SuccessorArrives \/ EffectAck
                                       \/ EffectWake \/ CommitClearFence
       [] caseState.lane = "Clear" -> CommitFirstOutcome \/ CommitClearFence \/ RestartClear
                                     \/ ClearRetainedEffects \/ LateCompletion \/ ClearRemove
                                     \/ ClearHostAck \/ ClearSelector \/ LateSelector \/ FinishClear
+      [] caseState.lane = "Source" -> SourceNext
       [] caseState.lane = "Stop" -> ForegroundReplacement \/ ReplaceQueuedInput \/ UsePermit
       [] OTHER -> FALSE
 
@@ -367,15 +443,28 @@ BootJoin ==
 
 InterpretExisting ==
     /\ caseState.plan = "Unchecked"
-    /\ LET observed == caseState.bootCase
-           existing == IF After THEN observed = "Activated" /\ caseState.joined
-                                  ELSE observed \in {"VisibleOnly", "Activated", "WrongRoot", "WrongLineage"}
-           untouched == caseState.joined /\ (observed = "Fresh" \/
-                          (~After /\ observed \in {"BeforeSave", "Prepared", "Damaged"}))
-       IN caseState' = [caseState EXCEPT !.plan = IF existing THEN "Existing"
-                                                 ELSE IF untouched THEN "Legacy" ELSE "Held"]
+    /\ LET seen == caseState.bootCase
+           first == seen \in FirstBoot /\ caseState.joined
+           zero == seen \in {"Fresh", "Unsubmitted"}
+           plan == CASE ~After -> IF seen \in {"VisibleOnly", "Activated", "WrongRoot", "WrongLineage"}
+                                   THEN "Existing" ELSE "Legacy"
+                     [] ~caseState.joined -> "Held"
+                     [] seen \in ForwardBoot -> "Resume"
+                     [] first /\ zero -> "Activate"
+                     [] OTHER -> "Held"
+       IN caseState' = [caseState EXCEPT !.plan = plan,
+                            !.gate = IF first THEN IF zero THEN "Zero" ELSE "Blocked" ELSE "Unchecked"]
 
-BootNext == BootJoin \/ InterpretExisting
+ConfirmManifest ==
+    /\ caseState.plan \in {"Activate", "Resume"}
+    /\ \E flushed \in BOOLEAN :
+        caseState' = [caseState EXCEPT !.confirmed = flushed,
+                              !.detail.loaded = IF flushed /\ caseState.plan = "Resume"
+                                               THEN caseState.detail.saved ELSE {},
+                              !.plan = IF ~flushed THEN "Held"
+                                      ELSE IF @ = "Resume" THEN "Existing" ELSE "First"]
+
+BootNext == BootJoin \/ InterpretExisting \/ ConfirmManifest
 
 
 HistoryOnly == UNCHANGED <<clear, unknown, finQ, active, cleanup, dbStalled, sibling, receipt, notice,
@@ -781,6 +870,7 @@ EffectAckIsExact == ~caseState.badAck
 
 WakeOnlyAfterReceiptProjectionLease ==
     caseState.wake => caseState.effect = "Lease" /\ caseState.acked /\ ~caseState.wokeDuringClear
+                      /\ caseState.detail.proof = "Archive"
 
 NoClearRemovalBeforeFence ==
     caseState.removed => caseState.clearFence = "Durable"
@@ -799,9 +889,46 @@ StalePermitNeverControlsSuccessor == caseState.lane = "Stop" => ~caseState.succe
 StopRequiresVerifiedEnd == caseState.stopEnded => caseState.hostResult = "Ended"
 
 BootOnlyOpensDurableExisting ==
-    caseState.plan = "Existing" => caseState.bootCase = "Activated" /\ caseState.joined
+    caseState.plan = "Existing" =>
+       caseState.bootCase \in ForwardBoot /\ caseState.joined /\ caseState.confirmed
 
-NoLegacyRestartDuringAdoption ==
-    caseState.plan = "Legacy" => caseState.bootCase = "Fresh" /\ caseState.joined
+NoLegacyRestartDuringAdoption == caseState.plan # "Legacy"
+
+FirstActivationNeedsZero ==
+    /\ caseState.plan = "First" => caseState.confirmed /\ caseState.joined
+                                   /\ caseState.gate = "Zero" /\ caseState.bootCase \in {"Fresh", "Unsubmitted"}
+    /\ caseState.bootCase = "Unsubmitted" => caseState.detail.queued
+    /\ caseState.bootCase \in {"LegacyPending", "LegacyUnreadable"} =>
+           caseState.plan \in {"Unchecked", "Held"}
+
+ForwardBootKeepsDebt ==
+    caseState.bootCase \in ForwardBoot =>
+        /\ caseState.gate = "Unchecked"
+        /\ caseState.confirmed => caseState.plan = "Existing"
+        /\ caseState.plan = "Existing" /\ caseState.bootCase = "ActivatedOwes" =>
+              caseState.detail.loaded = {"effect"}
+
+ProjectionProofThroughAck ==
+    caseState.lane = "Effects" =>
+       LET p == caseState.detail IN
+          /\ p.row = "Discarded" => p.proof = "Archive"
+          /\ caseState.effect \in {"Projection", "Lease"} =>
+               \/ p.proof = "Archive" /\ p.row \in {"Archive", "Discarded"}
+               \/ p.proof = "Successor" /\ p.row = "Successor"
+          /\ caseState.effect = "Lease" => p.row \in {"Discarded", "Successor"}
+
+SourceReleaseIsExact ==
+    caseState.lane = "Source" =>
+       LET src == caseState.detail IN
+          /\ src.grant # {} => ~src.pending /\ src.through = 2 /\ src.grant = Grant(2, 2, 1)
+          /\ src.release # {} => src.release = src.grant
+          /\ src.bound # {} => src.bound = src.release /\ src.floor = 2
+
+NoPriorReceiptAfterHandoff ==
+    caseState.lane = "Source" =>
+       LET src == caseState.detail IN
+          /\ ~src.late /\ <<1, 1>> \in src.rows
+          /\ src.rows \subseteq {<<1, 1>>, <<2, 2>>}
+          /\ <<2, 2>> \in src.rows => src.bound # {}
 
 =============================================================================

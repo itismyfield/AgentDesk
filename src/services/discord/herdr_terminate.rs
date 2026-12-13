@@ -316,6 +316,15 @@ pub async fn settle_captured(
     else {
         return TerminationResult::Retired;
     };
+    #[cfg(unix)]
+    if !matches!(
+        super::turn_finalizer::native_prepare::episode(shared, key).await,
+        Ok(None)
+    ) {
+        return TerminationResult::Indeterminate(
+            "retired native turn still owes owner settlement".into(),
+        );
+    }
     let outcome = shared
         .turn_finalizer
         .submit_terminal_with_claim_snapshot(
@@ -492,6 +501,34 @@ async fn terminate_scoped(
         Recorded(HerdrTarget),
         Placed(Box<PlacedPendingTarget>, std::time::SystemTime),
     }
+    #[cfg(unix)]
+    let native_claim = if provider == ProviderKind::Claude && proof != ExplicitProof::Clear {
+        use super::turn_finalizer::native_control::{self, Authority};
+        use crate::services::turn_orchestrator::native_settlement::NativeControlKind;
+        match turn.as_ref() {
+            Some(turn) => match native_control::begin(
+                &shared,
+                channel,
+                &turn.token,
+                NativeControlKind::Terminate,
+            )
+            .await
+            {
+                Ok(Authority::Claimed(claim))
+                    if claim.fence().attempt_ref().attempt.target.execution_nonce
+                        == record.execution_nonce =>
+                {
+                    Some(claim)
+                }
+                Ok(Authority::Ordinary) => None,
+                Ok(_) => return Err(Refused("native terminate authority differs".into())),
+                Err(detail) => return Err(Refused(detail)),
+            },
+            None => None,
+        }
+    } else {
+        None
+    };
     let (target, fence) = if placed_pending {
         if let Some(asked) = never_started {
             asked.qualify(&shared, channel, true).await?;
@@ -593,11 +630,28 @@ async fn terminate_scoped(
             retire_confirmed(pool, &row, record).await?;
         }
     }
+    #[cfg(unix)]
+    let native_result = if provider == ProviderKind::Claude {
+        settle_owned_termination(&shared, channel, &row, record, turn.as_ref(), native_claim)
+            .await?
+    } else {
+        false
+    };
+    #[cfg(not(unix))]
+    let native_result = false;
     let token = turn.as_ref().map(|turn| turn.token.clone());
     let nonce = record.execution_nonce.clone();
     let exclusion = (transition, fence);
-    let (transition, fence) =
-        settle_and_release(&shared, &provider, &nonce, turn, exclusion).await?;
+    let (transition, fence) = if native_result {
+        if release_hold(&nonce) != HoldRelease::Released {
+            return Err(Indeterminate(
+                "retired but native hold release incomplete".into(),
+            ));
+        }
+        exclusion
+    } else {
+        settle_and_release(&shared, &provider, &nonce, turn, exclusion).await?
+    };
     let parts = (transition, fence, actor, token);
     let held = RetiredExclusion::new(
         parts,
@@ -609,8 +663,115 @@ async fn terminate_scoped(
         channel,
     );
     let wake = retired_wake::RetiredWake::clear_under(&shared, &held, !retired).await;
+    let wake = if native_result {
+        wake.without_wake()
+    } else {
+        wake
+    };
     Ok((held, wake))
 }
+#[cfg(unix)]
+async fn settle_owned_termination(
+    shared: &Arc<SharedData>,
+    channel: ChannelId,
+    persisted: &HostedObservation,
+    execution: &HostedExecution,
+    turn: Option<&CapturedTurn>,
+    claim: Option<super::turn_finalizer::native_control::Claim>,
+) -> Result<bool, TerminationResult> {
+    use super::turn_finalizer::{native_control::cancel_owned, native_effects::NativeEffectPorts};
+    use crate::services::turn_orchestrator::native_settlement::{
+        ClearAck, ClearEvent, ClearHostResult, NativeControlResult,
+    };
+    let Some(owners) = shared.restart.native_channel_owners.get() else {
+        return Ok(false);
+    };
+    let failure = TerminationResult::Indeterminate;
+    let Some(owner) = owners.existing(channel.get()).await.map_err(failure)? else {
+        return Ok(false);
+    };
+    if let Err(error) = owners
+        .seal_execution(
+            channel.get(),
+            &execution.owner.logical_key,
+            &execution.execution_nonce,
+        )
+        .await
+    {
+        tracing::warn!(channel_id = channel.get(), %error, "native source closure remains unconfirmed");
+    }
+    let target = {
+        let state = owner.lock().await;
+        state
+            .settlement()
+            .clear_fence()
+            .filter(|clear| !clear.confirmed())
+            .and_then(|clear| {
+                let host = clear.fence().host.as_ref()?;
+                let mut expected = host.execution.clone();
+                expected.state = execution.state;
+                (host.row == persisted.session_id() && expected == *execution).then(|| {
+                    (
+                        host.clone(),
+                        clear
+                            .fence()
+                            .episode
+                            .as_ref()
+                            .map(|item| item.attempt.clone()),
+                    )
+                })
+            })
+    };
+    if let Some((host, id)) = target {
+        {
+            let mut state = owner.lock().await;
+            let permit = state
+                .settlement()
+                .clear_permit()
+                .ok_or_else(|| failure("native clear permit absent".into()))?;
+            state
+                .commit_clear(ClearEvent::Ack(
+                    permit,
+                    ClearAck::Host(ClearHostResult::ExactEnd(host)),
+                ))
+                .await
+                .map_err(|error| failure(format!("{error:?}")))?;
+        }
+        if let Some(id) = id {
+            NativeEffectPorts::new(shared)
+                .drive(&owner, &id)
+                .await
+                .map_err(failure)?;
+        }
+        return Ok(true);
+    }
+    if let Some(claim) = claim {
+        let id = claim.attempt().clone();
+        claim
+            .record(NativeControlResult::Ended)
+            .await
+            .map_err(failure)?;
+        let turn = turn.ok_or_else(|| failure("native terminated turn is unconfirmed".into()))?;
+        let row = super::inflight::load_inflight_state_read_only_result(
+            &ProviderKind::Claude,
+            channel.get(),
+        )
+        .map_err(failure)?
+        .filter(|row| {
+            row.turn_nonce.as_deref() == turn.nonce()
+                && row.hosted_execution_nonce.as_deref() == Some(execution.execution_nonce.as_str())
+        })
+        .ok_or_else(|| failure("native terminated row changed".into()))?;
+        cancel_owned(&owner, &id, &row).await.map_err(failure)?;
+        NativeEffectPorts::new(shared)
+            .drive(&owner, &id)
+            .await
+            .map_err(failure)?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
 /// The service's one close. A close that cannot have reached Herdr reopens the fence; the socket
 /// work stays off the async executor.
 async fn close_fenced(

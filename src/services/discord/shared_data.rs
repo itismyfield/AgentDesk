@@ -407,6 +407,8 @@ pub fn make_shared_data_for_tests_with_ports(
         // side-effect-free constructors; see run_bot_build_shared_data).
         restart: RestartLifecycle {
             replay_restart: std::sync::OnceLock::new(),
+            #[cfg(unix)]
+            native_channel_owners: std::sync::OnceLock::new(),
             recovering_channels: dashmap::DashMap::new(),
             shutting_down: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             intake_worker_lifecycle: Default::default(),

@@ -562,6 +562,54 @@ pub fn save_channel_pending_dispatch_marker(
     runtime_store::critical_publish(&path, &json, context)
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(super) struct ClearMarker {
+    pub(super) identity: super::queued_head::QueueIdentity,
+    digest: String,
+}
+
+pub(super) fn capture_clear_marker(
+    provider: &ProviderKind,
+    token: &str,
+    channel: ChannelId,
+) -> Result<Option<ClearMarker>, String> {
+    let path = pending_dispatch_marker_file_path(provider, token, channel)
+        .ok_or("dispatch marker root unavailable")?;
+    let bytes = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.to_string()),
+    };
+    let item: PendingQueueItem =
+        serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+    if item.channel_id.is_some_and(|owner| owner != channel.get()) {
+        return Err("dispatch marker belongs to another channel".into());
+    }
+    Ok(Some(ClearMarker {
+        identity: super::queued_head::v2::identity_for_clear(&item),
+        digest: blake3::hash(&bytes).to_hex().to_string(),
+    }))
+}
+
+pub(super) fn clear_exact_marker(
+    provider: &ProviderKind,
+    token: &str,
+    channel: ChannelId,
+    expected: Option<&ClearMarker>,
+) -> Result<(), String> {
+    let current = capture_clear_marker(provider, token, channel)?;
+    match (expected, current) {
+        (Some(expected), Some(current)) if current == *expected => {
+            remove_channel_pending_dispatch_marker(provider, token, channel)?;
+        }
+        (Some(_), None) => {}
+        _ => return Ok(()),
+    }
+    let path = pending_dispatch_marker_file_path(provider, token, channel)
+        .ok_or("dispatch marker root unavailable")?;
+    crate::domain::file_sync::fsync_parent_dir(&path).map_err(|error| error.to_string())
+}
+
 pub(super) fn remove_channel_pending_dispatch_marker(
     provider: &ProviderKind,
     token_hash: &str,

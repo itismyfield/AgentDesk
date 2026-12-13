@@ -124,12 +124,52 @@ pub(super) fn removed(path: &Path, pin: Option<InflightEpisodePin>) {
         true
     });
 }
+#[cfg(unix)]
+pub(super) fn claims_native_projection(
+    path: &Path,
+    row: &InflightTurnState,
+) -> std::io::Result<bool> {
+    let Some(nonce) = row.turn_nonce.as_deref().filter(|value| !value.is_empty()) else {
+        return Ok(false);
+    };
+    let anchor = row.effective_finalizer_turn_id();
+    if row.provider != "claude" || row.born_generation == 0 || anchor == 0 {
+        return Ok(false);
+    }
+    let runtime = path
+        .parent()
+        .and_then(Path::parent)
+        .and_then(Path::parent)
+        .ok_or_else(|| std::io::Error::other("inflight runtime unavailable"))?
+        .canonicalize()?;
+    crate::services::turn_orchestrator::native_settlement::boot::claims_projection(
+        &runtime,
+        row.channel_id,
+        (anchor, row.born_generation, nonce),
+        row.hosted_execution_nonce.as_deref(),
+    )
+    .map_err(|error| std::io::Error::other(format!("{error:?}")))
+}
+
 pub(super) fn unlink(
     path: &Path,
     remove: impl FnOnce() -> std::io::Result<()>,
 ) -> std::io::Result<()> {
     #[cfg(unix)]
-    let pin = capture(path);
+    let pin = {
+        let row = fs::read_to_string(path)
+            .ok()
+            .and_then(|bytes| parse_inflight_state_content(&bytes).ok());
+        if let Some(row) = row.as_ref()
+            && claims_native_projection(path, row)?
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::WouldBlock,
+                "native owner holds this projection",
+            ));
+        }
+        row.as_ref().map(InflightEpisodePin::from_state)
+    };
     #[cfg(not(unix))]
     let _ = path;
     remove()?;

@@ -1336,7 +1336,6 @@ enum ChannelMailboxMsg {
         reply: oneshot::Sender<policy_close::PolicyMailboxOutcome>,
     },
     ClaimPolicyTail(policy_close::tail::TailClaim),
-    ControlCustody(Box<policy_close::InstallCustody>),
     #[cfg(any(test, feature = "test-support"))]
     HardStop {
         reply: oneshot::Sender<FinishTurnResult>,
@@ -1347,8 +1346,7 @@ enum ChannelMailboxMsg {
     Clear {
         persistence: QueuePersistenceContext,
         active: clear_channel::ActivePolicy,
-        retry_actor: Option<Arc<CancelToken>>,
-        reply: closed_verdict::VerdictReply<clear_channel::ClearAttempt>,
+        reply: closed_verdict::VerdictReply<ClearChannelResult>,
     },
     /// #2706: drain the intervention queue without touching the active
     /// `cancel_token`. Used by `cancel_turn(force=true)` so the in-memory
@@ -1471,7 +1469,6 @@ const PENDING_USER_DISPATCH_MAX_YIELDS: u32 = 5;
 
 #[derive(Default)]
 struct ChannelMailboxState {
-    control_custody: Option<Arc<dyn policy_close::ControlCustody>>,
     cancel_token: Option<Arc<CancelToken>>,
     active_request_owner: Option<UserId>,
     active_user_message_id: Option<MessageId>,
@@ -2316,7 +2313,7 @@ fn input_mailbox_step(
             let _ = reply.send(cancel_result);
         }
         ChannelMailboxMsg::FinishTurn { persistence, reply } => {
-            if let Err(error) = policy_close::admit_control(&state, channel_id, false) {
+            if let Err(error) = policy_close::permit_ordinary_release(&state) {
                 let _ = reply.send(FinishTurnResult {
                     removed_token: None,
                     has_pending: false,
@@ -2361,9 +2358,7 @@ fn input_mailbox_step(
         ChannelMailboxMsg::ReleaseWitnessedEpisode(request) => {
             witnessed_release::answer(&mut state, channel_id, *request);
         }
-        msg @ (ChannelMailboxMsg::PolicyClose { .. }
-        | ChannelMailboxMsg::ClaimPolicyTail(_)
-        | ChannelMailboxMsg::ControlCustody(_)) => {
+        msg @ (ChannelMailboxMsg::PolicyClose { .. } | ChannelMailboxMsg::ClaimPolicyTail(_)) => {
             policy_close::answer(&mut state, channel_id, msg, own_recovery_done);
         }
         #[cfg(any(test, feature = "test-support"))]
@@ -2383,17 +2378,9 @@ fn input_mailbox_step(
         ChannelMailboxMsg::Clear {
             persistence,
             active,
-            retry_actor,
             reply,
         } => {
-            clear_channel::dispatch(
-                &mut state,
-                channel_id,
-                persistence,
-                active,
-                retry_actor,
-                reply,
-            );
+            clear_channel::dispatch(&mut state, channel_id, persistence, active, reply);
         }
         ChannelMailboxMsg::PurgeQueue {
             persistence,

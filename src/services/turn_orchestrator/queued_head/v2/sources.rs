@@ -186,10 +186,19 @@ impl Owner {
             .namespace
             .as_deref()
             .ok_or("missing namespace")?;
+        #[cfg(not(any(test, feature = "test-support")))]
+        if input
+            .payload
+            .as_ref()
+            .is_some_and(|payload| payload.attribution.get("native_intent").is_some())
+        {
+            return Err("native channel owner required".into());
+        }
         history.prepare(
             namespace,
             &serde_json::to_value(input).map_err(|e| e.to_string())?,
         )?;
+        #[cfg(any(test, feature = "test-support"))]
         if let Some(value) = input
             .payload
             .as_ref()
@@ -260,7 +269,12 @@ impl Owner {
             .iter()
             .chain(self.snapshot.retained_inputs.iter().map(|r| &r.input))
         {
-            if input.attempt.is_some() && input.payload.is_some() {
+            if input.attempt.is_some()
+                && input
+                    .payload
+                    .as_ref()
+                    .is_some_and(|payload| payload.attribution.get("native_intent").is_none())
+            {
                 history.prepare(
                     self.snapshot
                         .namespace

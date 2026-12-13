@@ -29,6 +29,8 @@ mod owner_cleanup;
 pub(super) mod owner_execution;
 mod queued_placeholders;
 mod queued_recovery;
+#[cfg(all(test, unix))]
+pub(in crate::services::discord) use queued_recovery::legacy_quiescent;
 
 #[cfg(all(test, unix))]
 pub(in crate::services::discord) async fn restore_queued_and_inflight_for_tests(

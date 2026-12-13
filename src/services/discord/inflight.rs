@@ -143,16 +143,16 @@ use removal::persist_native_boot_record;
 #[cfg(any(test, feature = "test-support"))]
 #[path = "inflight/removal/stale_read_test_support.rs"]
 pub mod stale_read_test_support;
+#[cfg(unix)]
+pub(in crate::services::discord) use removal::native_activation_custody;
 #[cfg(any(test, feature = "test-support"))]
 pub use removal::{invalidate_stale_generation_scoped, load_inflight_probe_scoped};
-#[cfg(unix)]
-pub(in crate::services::discord) use removal::{
-    native_boot_records_held, persist_native_boot_record_off_worker, preserve_native_before_discard,
-};
 pub mod restart_mark;
 #[cfg(test)]
 pub(in crate::services::discord) use self::removal::custody_notice_text;
 pub use self::removal::invalidate_stale_generation;
+#[cfg(unix)]
+pub(in crate::services::discord) use self::removal::reap_for_activated_native;
 pub use self::removal::reap_inflight_rows_at_boot_blocking;
 #[cfg(test)]
 use self::removal::{

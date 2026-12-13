@@ -3,6 +3,8 @@ use super::super::session_runtime::resolve_queued_channel_binding_status;
 use super::*;
 #[path = "native_input.rs"]
 mod native_input;
+#[cfg(all(test, unix))]
+pub(in crate::services::discord) use native_input::legacy_quiescent;
 pub(super) use native_input::prepare_native_boot;
 
 mod agy_shadow;
@@ -58,6 +60,15 @@ pub(super) async fn restore_queued_and_inflight_work(
         let channels: std::collections::HashSet<_> =
             crate::services::turn_orchestrator::v2_channels(provider, &shared.token_hash)
                 .into_iter()
+                .chain(
+                    shared
+                        .restart
+                        .native_channel_owners
+                        .get()
+                        .into_iter()
+                        .flat_map(|owners| owners.recovery_channels())
+                        .map(ChannelId::new),
+                )
                 .collect();
         for &channel in &channels {
             super::super::router::message_handler::owner_recover(shared, channel).await;

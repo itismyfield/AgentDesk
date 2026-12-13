@@ -1,31 +1,35 @@
-use super::*;
 use crate::db::session_transcripts::{PersistSessionTranscript, SessionTranscriptEvent};
 use crate::services::claude_tui::transcript_tail::claude_transcript_line_timestamp;
 use crate::services::discord::inflight::InflightTurnState;
 use crate::services::discord::outbound::completed_turn_ledger::o_pending;
+use crate::services::discord::turn_finalizer::native_effects::ChannelOwner;
 use crate::services::discord::turn_finalizer::transcript_lines::{
     WatcherToolState, process_watcher_lines,
 };
+#[cfg(any(test, feature = "test-support"))]
+use crate::services::discord::turn_finalizer::{TurnKey, terminal_handler::native_row_matches};
+use crate::services::discord::{ChannelId, SharedData};
+use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::tui_input::human_frame::history::v2::Source;
+#[cfg(any(test, feature = "test-support"))]
 use crate::services::tui_input::human_frame::history::v2::native::{Disposition, Settlement};
 use crate::services::tui_o::writer::input_facts::native::Evidence;
+use crate::services::turn_orchestrator::native_settlement::AttemptId;
 use poise::serenity_prelude::MessageId;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
+use std::sync::Arc;
 use tracing::Instrument;
-
-#[cfg(any(test, feature = "test-support"))]
-#[path = "native_completion_hook_test_support.rs"]
-pub mod hook_tests;
 
 /// Records an executed primary's completion once its result is durable and before its row CAS.
 /// A missing or replaced row, or an unreadable run, ends the step without records.
+#[cfg(any(test, feature = "test-support"))]
 pub async fn record(
     shared: &Arc<SharedData>,
     settlement: &Settlement,
     evidence: &Evidence,
     key: TurnKey,
     captured: Option<&InflightTurnState>,
-    actor: Option<&CancelToken>,
+    _actor: Option<&CancelToken>,
 ) {
     let (Some(source), Some(episode), Some(captured)) = (
         evidence.ticket.source.as_ref(),
@@ -37,8 +41,6 @@ pub async fn record(
     if evidence.disposition != Disposition::Executed {
         return;
     }
-    #[cfg(any(test, feature = "test-support"))]
-    let _registry_lock = hook_tests::lock_registry();
     let Some(saved) = &settlement.outcome else {
         return;
     };
@@ -56,57 +58,40 @@ pub async fn record(
         _ => return,
     };
     // Only the live row of this exact turn; a stale capture never revives a cleared one.
-    if !super::super::NativeCleanup::matches_row(&row, key, source)
+    if !native_row_matches(&row, key, source)
         || row.started_at != captured.started_at
         || row.turn_start_offset != captured.turn_start_offset
         || row.user_msg_id == 0
     {
         return;
     }
-    match read_run(evidence, source) {
-        Ok((body, events)) => {
-            if row.channel_id == evidence.ticket.channel_id
-                && row.user_msg_id == episode.user_message_id
-                && row.born_generation == episode.generation
-                && row.turn_nonce.as_deref() == Some(episode.turn_nonce.as_str())
-                && saved.range == Some([evidence.range.0, evidence.range.1])
-            {
-                o_pending::mark_done(
-                    shared,
-                    &row,
-                    MessageId::new(row.user_msg_id),
-                    "native_input_turn_done",
-                )
-                .await;
-            }
-            write(shared, &row, &source.session_id, &body, &events, actor).await;
-        }
-        Err(error) => tracing::warn!(
-            channel_id = row.channel_id,
-            user_msg_id = row.user_msg_id,
-            %error,
-            "native completion run unreadable; its records are skipped"
-        ),
+    if row.channel_id != evidence.ticket.channel_id
+        || row.user_msg_id != episode.user_message_id
+        || row.born_generation != episode.generation
+        || row.turn_nonce.as_deref() != Some(episode.turn_nonce.as_str())
+        || saved.range != Some([evidence.range.0, evidence.range.1])
+    {
+        return;
     }
-}
-
-/// [`record`] for a live result before its actor drive.
-pub(in crate::services::discord::turn_finalizer) async fn record_live(
-    shared: &Arc<SharedData>,
-    settlement: &Settlement,
-    work: &super::super::NativeCleanup,
-) {
-    if let Some((key, actor)) = &work.admission.cleanup {
-        record(
-            shared,
-            settlement,
-            &work.admission.evidence,
-            *key,
-            work.row.as_ref(),
-            Some(actor),
-        )
+    let (Some(pool), Ok(payload)) = (
+        shared.pg_pool.as_ref(),
+        CompletionPayload::capture(evidence),
+    ) else {
+        return;
+    };
+    let turn_id = crate::db::turns::discord_turn_id(row.channel_id, row.user_msg_id);
+    let Ok(revision) = crate::db::session_transcripts::capture_native_transcript_revision(
+        pool,
+        &turn_id,
+        &row.channel_id.to_string(),
+    )
+    .await
+    else {
+        return;
+    };
+    let _ = payload
+        .persist_exact(shared, &row, None, &revision, &source.session_id)
         .await;
-    }
 }
 
 pub(in crate::services::discord::turn_finalizer) fn capture_stamp(
@@ -225,27 +210,19 @@ async fn record_selector(shared: &Arc<SharedData>, row: &InflightTurnState, sess
     }
 }
 
-async fn persist_transcript(
-    pool: Option<&sqlx::PgPool>,
-    row: &InflightTurnState,
-    body: &str,
-    events: &[SessionTranscriptEvent],
-    turn_id: &str,
-    channel_context: bool,
-) -> anyhow::Result<bool> {
-    let channel = ChannelId::new(row.channel_id);
-    let binding = crate::services::discord::settings::resolve_role_binding(
-        channel,
-        row.channel_name.as_deref(),
-    );
-    let channel_text = row.channel_id.to_string();
-    crate::db::session_transcripts::persist_native_completion_db(
-        pool,
-        PersistSessionTranscript {
+fn transcript_entry<'a>(
+    row: &'a InflightTurnState,
+    body: &'a str,
+    events: &'a [SessionTranscriptEvent],
+    turn_id: &'a str,
+    channel_text: &'a str,
+    agent_id: Option<&'a str>,
+) -> PersistSessionTranscript<'a> {
+    PersistSessionTranscript {
             turn_id,
             session_key: row.session_key.as_deref(),
-            channel_id: Some(channel_text.as_str()),
-            agent_id: binding.as_ref().map(|binding| binding.role_id.as_str()),
+            channel_id: Some(channel_text),
+            agent_id,
             provider: Some(ProviderKind::Claude.as_str()),
             dispatch_id: row.dispatch_id.as_deref(),
             user_message: &row.user_text,
@@ -258,13 +235,7 @@ async fn persist_transcript(
                 crate::db::session_transcripts::discord_message_started_at_millis(Some(
                     MessageId::new(row.user_msg_id),
                 )),
-        },
-        channel_context,
-    )
-    .instrument(crate::logging::pg_census::path(
-        "native_completion.transcript",
-    ))
-    .await
+        }
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -295,63 +266,115 @@ impl CompletionPayload {
         Ok(Self { body, events })
     }
 
-    pub(in crate::services::discord::turn_finalizer) async fn persist(
+    pub(in crate::services::discord::turn_finalizer) async fn persist_exact(
         &self,
         shared: &Arc<SharedData>,
         row: &InflightTurnState,
+        owner: Option<(&ChannelOwner, &AttemptId)>,
+        expected: &crate::db::session_transcripts::NativeTranscriptRevision,
+        session_id: &str,
     ) -> Result<(), String> {
-        if self.body.trim().is_empty() {
-            return Ok(());
-        }
+        use crate::db::session_transcripts::{
+            NativeTranscriptWrite, persist_native_completion_cas_db,
+        };
         let channel = ChannelId::new(row.channel_id);
         let turn_id = crate::db::turns::discord_turn_id(row.channel_id, row.user_msg_id);
         let (isolated, routine) = crate::services::discord::turn_bridge::native_completion_scope(
             shared, channel, &turn_id, row,
         )
+        .instrument(crate::logging::pg_census::path("native_completion.scope"))
         .await;
-        if routine || !isolated {
-            let written = persist_transcript(
-                shared.pg_pool.as_ref(),
+        let channel_text = row.channel_id.to_string();
+        let binding = crate::services::discord::settings::resolve_role_binding(
+            channel,
+            row.channel_name.as_deref(),
+        );
+        if !self.body.trim().is_empty() && (routine || !isolated) {
+            let entry = transcript_entry(
                 row,
                 &self.body,
                 &self.events,
                 &turn_id,
+                &channel_text,
+                binding.as_ref().map(|b| b.role_id.as_str()),
+            );
+            if persist_native_completion_cas_db(
+                shared.pg_pool.as_ref(),
+                entry,
                 !row.routine_presentation.isolated_run(),
+                expected,
             )
+            .instrument(crate::logging::pg_census::path(
+                "native_completion.transcript",
+            ))
             .await
-            .map_err(|error| error.to_string())?;
-            if !written {
-                return Err("native completion transcript not committed".into());
+            .map_err(|error| error.to_string())?
+                != NativeTranscriptWrite::Committed
+            {
+                return Err("native completion transcript revision changed".into());
             }
         }
+        let projection = crate::services::discord::inflight::load_inflight_state_read_only_result(
+            &ProviderKind::Claude,
+            row.channel_id,
+        )?;
+        if !projection.is_some_and(|current| {
+            current.user_msg_id == row.user_msg_id
+                && current.born_generation == row.born_generation
+                && current.turn_nonce == row.turn_nonce
+                && current.hosted_execution_nonce == row.hosted_execution_nonce
+                && current.save_generation == row.save_generation
+                && current.updated_at == row.updated_at
+        }) {
+            return Ok(());
+        }
+        o_pending::mark_done(
+            shared,
+            row,
+            MessageId::new(row.user_msg_id),
+            "native_input_turn_done",
+        )
+        .await;
+        let actor = match shared.mailbox_peek(channel) {
+            Some(mailbox) => {
+                let current = mailbox
+                    .try_snapshot()
+                    .await
+                    .map_err(|error| format!("{error:?}"))?;
+                current.cancel_token.filter(|token| {
+                    current.active_user_message_id == Some(MessageId::new(row.user_msg_id))
+                        && current.active_turn_nonce == row.turn_nonce
+                        && token.turn_nonce() == row.turn_nonce.as_deref()
+                })
+            }
+            None => None,
+        };
+        complete_metadata(
+            shared,
+            row,
+            session_id,
+            &self.body,
+            actor.as_deref(),
+            isolated,
+            owner,
+        )
+        .await;
         Ok(())
     }
 }
 
-async fn write(
+async fn complete_metadata(
     shared: &Arc<SharedData>,
     row: &InflightTurnState,
     session: &str,
     body: &str,
-    events: &[SessionTranscriptEvent],
     actor: Option<&CancelToken>,
+    isolated: bool,
+    exact: Option<(&ChannelOwner, &AttemptId)>,
 ) {
     let pool = shared.pg_pool.as_ref();
-    let channel = ChannelId::new(row.channel_id);
-    let turn_id = format!("discord:{}:{}", row.channel_id, row.user_msg_id);
     let answered = !body.trim().is_empty();
-    let (isolated, routine) = crate::services::discord::turn_bridge::native_completion_scope(
-        shared, channel, &turn_id, row,
-    )
-    .instrument(crate::logging::pg_census::path("native_completion.scope"))
-    .await;
     let isolated_run = row.routine_presentation.isolated_run();
-    if answered && (routine || !isolated) {
-        let persisted = persist_transcript(pool, row, body, events, &turn_id, !isolated_run).await;
-        if let Err(error) = persisted {
-            tracing::warn!(%turn_id, %error, "native completion transcript not persisted");
-        }
-    }
     let dispatch = row.dispatch_id.as_deref().filter(|_| answered);
     let owns_channel = !isolated && !isolated_run;
     let unprotected = row.replay_receipt_id.is_none() && !row.replay_rerun_blocked();
@@ -374,7 +397,20 @@ async fn write(
         return;
     }
     if owns_channel {
-        record_selector(shared, row, session).await;
+        if let Some((owner, attempt)) = exact {
+            let store = owner.lock().await;
+            if !store.settlement().clear_fence().is_some_and(|clear| {
+                clear
+                    .fence()
+                    .episode
+                    .as_ref()
+                    .is_some_and(|episode| &episode.attempt == attempt)
+            }) {
+                record_selector(shared, row, session).await;
+            }
+        } else {
+            record_selector(shared, row, session).await;
+        }
     }
     if dispatch.is_some() {
         crate::services::discord::turn_bridge::complete_work_dispatch_on_turn_end(

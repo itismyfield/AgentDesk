@@ -29,6 +29,23 @@ pub enum StoreError {
     Unconfirmed(String),
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BootStamp {
+    pub(super) namespace: String,
+    pub(super) channel: u64,
+    pub(super) epoch: u64,
+    pub(super) revision: u64,
+    pub(super) digest: String,
+}
+
+impl BootStamp {
+    fn accepts(&self, epoch: u64, revision: u64, digest: &str) -> bool {
+        epoch >= self.epoch
+            && revision >= self.revision
+            && (revision > self.revision || digest == self.digest)
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 struct Envelope<S> {
     format: u32,
@@ -36,10 +53,12 @@ struct Envelope<S> {
     channel: u64,
     epoch: u64,
     digest: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    lineage: Option<uuid::Uuid>,
     state: S,
 }
 
-struct Slot(PathBuf);
+pub(super) struct Slot(PathBuf);
 
 impl Drop for Slot {
     fn drop(&mut self) {
@@ -61,6 +80,7 @@ pub struct ChannelStore {
     settlement: ChannelSettlement,
     flight: Option<(u64, usize, Worker)>,
     size: usize,
+    lineage: Option<uuid::Uuid>,
     slot: Arc<Slot>,
 }
 
@@ -72,19 +92,75 @@ impl ChannelStore {
         channel: u64,
         budget: Budget,
     ) -> Result<Self, StoreError> {
+        Self::open_inner(root, runtime_root, namespace, channel, budget, None)
+            .map(|(store, _)| store)
+    }
+
+    #[cfg(unix)]
+    pub(super) fn open_activated(
+        root: &OwnedRuntimeRoot,
+        runtime_root: &Path,
+        namespace: &str,
+        channel: u64,
+        lineage: uuid::Uuid,
+        previous: Option<&BootStamp>,
+    ) -> Result<(Self, String), StoreError> {
+        Self::open_inner(
+            root,
+            runtime_root,
+            namespace,
+            channel,
+            Budget::default(),
+            Some((lineage, previous)),
+        )
+    }
+
+    fn open_inner(
+        root: &OwnedRuntimeRoot,
+        runtime_root: &Path,
+        namespace: &str,
+        channel: u64,
+        budget: Budget,
+        activation: Option<(uuid::Uuid, Option<&BootStamp>)>,
+    ) -> Result<(Self, String), StoreError> {
         let (runtime, slot) = reserve_slot(root, runtime_root, namespace, channel)?;
-        let mut settlement = load(&slot.0, namespace, channel, budget)?;
-        let bytes = opening_snapshot(namespace, &mut settlement)?;
+        let current = load_existing(&slot.0, namespace, channel)?;
+        let lineage = activation.map(|(lineage, _)| lineage);
+        let foreign = match (&current, activation) {
+            (Some((envelope, _)), Some((lineage, Some(previous)))) => {
+                envelope.lineage != Some(lineage)
+                    || !previous.accepts(envelope.epoch, envelope.state.revision, &envelope.digest)
+            }
+            (Some((envelope, _)), Some((lineage, None))) => {
+                envelope.lineage != Some(lineage) || envelope.state.revision != 0
+            }
+            (None, Some((_, Some(_)))) => true,
+            (Some((envelope, _)), None) => envelope.lineage.is_some(),
+            (None, _) => false,
+        };
+        if foreign {
+            return Err(StoreError::Corrupt("native boot lineage mismatch".into()));
+        }
+        if let (Some((envelope, size)), Some(_)) = (&current, activation) {
+            validate_boot_state(namespace, channel, envelope, *size)?;
+        }
+        let mut settlement = load(current.map(|(envelope, _)| envelope), channel, budget)?;
+        let bytes = opening_snapshot(namespace, lineage, &mut settlement)?;
+        let digest = scoped_digest(&settlement.committed, lineage).map_err(StoreError::Corrupt)?;
         confirmed(write(&runtime, &slot.0, &bytes))?;
-        Ok(Self {
-            _root: root.clone(),
-            runtime,
-            namespace: namespace.into(),
-            settlement,
-            flight: None,
-            size: bytes.len(),
-            slot,
-        })
+        Ok((
+            Self {
+                _root: root.clone(),
+                runtime,
+                namespace: namespace.into(),
+                settlement,
+                flight: None,
+                size: bytes.len(),
+                lineage,
+                slot,
+            },
+            digest,
+        ))
     }
 
     pub fn effect_io<R: Send + 'static>(
@@ -102,6 +178,10 @@ impl ChannelStore {
         &self.runtime
     }
 
+    pub fn is_activated(&self) -> bool {
+        self.lineage.is_some()
+    }
+
     pub fn namespace(&self) -> &str {
         &self.namespace
     }
@@ -111,11 +191,6 @@ impl ChannelStore {
     }
 
     pub fn apply(&mut self, epoch: u64, event: SettlementEvent) -> Result<Option<u64>, StoreError> {
-        #[cfg(unix)]
-        let initial_import =
-            self.settlement.revision() == 0 && matches!(event, SettlementEvent::Restore(_));
-        #[cfg(not(unix))]
-        let initial_import = false;
         let Some(revision) = (self.settlement)
             .apply(epoch, event)
             .map_err(StoreError::Refused)?
@@ -126,7 +201,7 @@ impl ChannelStore {
             &self.namespace,
             &mut self.settlement,
             self.size,
-            initial_import,
+            self.lineage,
         );
         let (root, path) = (self.runtime.clone(), self.slot.0.clone());
         let refused = match encoded {
@@ -169,13 +244,13 @@ impl ChannelStore {
         epoch: u64,
         event: SettlementEvent,
     ) -> Result<Option<u64>, StoreError> {
+        if self.settlement.pending.is_some() {
+            self.resume_publication().await?;
+        }
         let Some(revision) = self.apply(epoch, event)? else {
             return Ok(None);
         };
-        if let Some((_, _, worker)) = &mut self.flight {
-            let _ = (&mut worker.done).await;
-        }
-        if self.wait_commit()? != Some(revision)
+        if self.resume_publication().await? != Some(revision)
             || self.settlement.revision() != revision
             || self.settlement.epoch() != epoch
         {
@@ -184,6 +259,49 @@ impl ChannelStore {
             ));
         }
         Ok(Some(revision))
+    }
+
+    pub async fn resume_publication(&mut self) -> Result<Option<u64>, StoreError> {
+        #[cfg(unix)]
+        if self.flight.is_none()
+            && let Some(next) = self.settlement.pending.as_ref()
+        {
+            let revision = next.revision;
+            let bytes = encode(
+                &self.namespace,
+                self.settlement.channel(),
+                self.settlement.epoch(),
+                self.lineage,
+                next,
+            )
+            .map_err(StoreError::Unconfirmed)?;
+            let len = bytes.len();
+            let (root, path) = (self.runtime.clone(), self.slot.0.clone());
+            self.effect_io(move || {
+                let verify = || match read_owned(&path)? {
+                    Some(visible) if visible == bytes => Ok(()),
+                    _ => Err(StoreError::Unconfirmed(
+                        "visible native snapshot differs from the pending commit".into(),
+                    )),
+                };
+                verify()?;
+                super::boot::confirm_legacy_file(&root, &path).map_err(StoreError::Unconfirmed)?;
+                verify()
+            })
+            .await
+            .map_err(|error| StoreError::Unconfirmed(error.to_string()))??;
+            if !self.settlement.commit_ack(revision) {
+                return Err(StoreError::Unconfirmed(
+                    "native readback acknowledgement changed".into(),
+                ));
+            }
+            self.size = len;
+            return Ok(Some(revision));
+        }
+        if let Some((_, _, worker)) = &mut self.flight {
+            let _ = (&mut worker.done).await;
+        }
+        self.wait_commit()
     }
 
     pub fn wait_commit(&mut self) -> Result<Option<u64>, StoreError> {
@@ -225,6 +343,23 @@ fn reserve_slot(
     namespace: &str,
     channel: u64,
 ) -> Result<(PathBuf, Arc<Slot>), StoreError> {
+    let (runtime, dir) = namespace_dir(root, runtime_root, namespace)?;
+    Ok((runtime, reserve_path(dir.join(format!("{channel}.json")))?))
+}
+
+pub(super) fn reserve_path(path: PathBuf) -> Result<Arc<Slot>, StoreError> {
+    let mut open = OPEN.lock().unwrap_or_else(|error| error.into_inner());
+    if !open.insert(path.clone()) {
+        return Err(StoreError::PredecessorLive);
+    }
+    Ok(Arc::new(Slot(path)))
+}
+
+pub(super) fn namespace_dir(
+    root: &OwnedRuntimeRoot,
+    runtime_root: &Path,
+    namespace: &str,
+) -> Result<(PathBuf, PathBuf), StoreError> {
     let named = namespace.split('/').all(|part| {
         !part.is_empty()
             && part
@@ -240,58 +375,193 @@ fn reserve_slot(
     if !root.covers(&runtime) {
         return Err(StoreError::ForeignRoot);
     }
-    let dir = runtime.join("runtime/native-settlement");
-    let path = dir
-        .join(namespace.replace('/', "~"))
-        .join(format!("{channel}.json"));
-    let mut open = OPEN.lock().unwrap_or_else(|error| error.into_inner());
-    if !open.insert(path.clone()) {
-        return Err(StoreError::PredecessorLive);
+    let dir = runtime
+        .join("runtime/native-settlement")
+        .join(namespace.replace('/', "~"));
+    for parent in dir
+        .ancestors()
+        .take_while(|path| *path != runtime.as_path())
+    {
+        match std::fs::symlink_metadata(parent) {
+            Ok(metadata) if !metadata.is_dir() => return Err(StoreError::ForeignRoot),
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(StoreError::Unreadable(error.to_string())),
+        }
     }
-    drop(open);
-    Ok((runtime, Arc::new(Slot(path))))
+    Ok((runtime, dir))
 }
 
-#[cfg(unix)]
-pub(super) fn inspect_boot(
-    root: &OwnedRuntimeRoot,
-    runtime_root: &Path,
-    namespace: &str,
-    channel: u64,
-    budget: Budget,
-) -> Result<Option<(ChannelSettlement, String)>, StoreError> {
-    let (_runtime, slot) = reserve_slot(root, runtime_root, namespace, channel)?;
-    match slot.0.canonicalize() {
-        Ok(canonical) if canonical != slot.0 => return Err(StoreError::ForeignRoot),
+pub(super) fn read_owned(path: &Path) -> Result<Option<String>, StoreError> {
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if !metadata.is_file() => return Err(StoreError::ForeignRoot),
         Ok(_) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(StoreError::Unreadable(error.to_string())),
     }
-    let Some((envelope, size)) = load_existing(&slot.0, namespace, channel)? else {
-        return Ok(None);
+    match path.canonicalize() {
+        Ok(actual) if actual == path => {}
+        Ok(_) => return Err(StoreError::ForeignRoot),
+        Err(error) => return Err(StoreError::Unreadable(error.to_string())),
+    }
+    std::fs::read_to_string(path)
+        .map(Some)
+        .map_err(|error| StoreError::Unreadable(error.to_string()))
+}
+
+#[cfg(unix)]
+pub(super) fn source_route(
+    path: &Path,
+    namespace: &str,
+    channel: u64,
+    lineage: uuid::Uuid,
+    stamp: Option<&BootStamp>,
+    source: &super::SourceId,
+    device: u64,
+) -> Result<Option<(super::SourceId, super::SourceRoute)>, StoreError> {
+    let Some((envelope, _)) = load_existing(path, namespace, channel)? else {
+        return if stamp.is_none() {
+            Ok(None)
+        } else {
+            Err(StoreError::Corrupt(
+                "native source owner snapshot missing".into(),
+            ))
+        };
     };
+    if envelope.lineage != Some(lineage)
+        || !stamp.map_or(envelope.state.revision == 0, |stamp| {
+            stamp.accepts(envelope.epoch, envelope.state.revision, &envelope.digest)
+        })
+    {
+        return Err(StoreError::Corrupt(
+            "native source owner lineage mismatch".into(),
+        ));
+    }
+    let mut routes = envelope
+        .state
+        .floor
+        .routes
+        .into_iter()
+        .filter(|(key, route)| {
+            key.ino == source.ino && (key.path == source.path || route.binding.file[0] == device)
+        });
+    let found = routes.next();
+    if routes.next().is_some() {
+        return Err(StoreError::Corrupt(
+            "native source alias is ambiguous".into(),
+        ));
+    }
+    Ok(found)
+}
+
+#[cfg(unix)]
+pub(super) fn claims_projection(
+    path: &Path,
+    namespace: &str,
+    channel: u64,
+    lineage: uuid::Uuid,
+    stamp: &BootStamp,
+    episode: (u64, u64, &str),
+    execution: Option<&str>,
+) -> Result<bool, StoreError> {
+    let (envelope, _) = load_existing(path, namespace, channel)?
+        .ok_or_else(|| StoreError::Corrupt("active native projection snapshot missing".into()))?;
+    if envelope.lineage != Some(lineage)
+        || !stamp.accepts(envelope.epoch, envelope.state.revision, &envelope.digest)
+    {
+        return Err(StoreError::Corrupt(
+            "native projection owner lineage mismatch".into(),
+        ));
+    }
+    Ok(envelope.state.attempts.values().any(|attempt| {
+        !matches!(
+            attempt.phase,
+            super::AttemptPhase::Retired { .. }
+                | super::AttemptPhase::NotSent { .. }
+                | super::AttemptPhase::Abandoned { .. }
+        ) && attempt.attribution.as_ref().is_some_and(|attr| {
+            attr.owning_episode.as_ref().is_some_and(|stored| {
+                (
+                    stored.user_message_id,
+                    stored.generation,
+                    stored.turn_nonce.as_str(),
+                ) == episode
+            }) && execution.is_none_or(|nonce| attr.key.attempt.target.execution_nonce == nonce)
+        })
+    }))
+}
+
+#[cfg(unix)]
+pub(super) fn protected_projection(
+    root: &OwnedRuntimeRoot,
+    runtime_root: &Path,
+    namespace: &str,
+    channel: u64,
+    lineage: uuid::Uuid,
+    stamp: &BootStamp,
+) -> Result<bool, StoreError> {
+    let (_runtime, slot) = reserve_slot(root, runtime_root, namespace, channel)?;
+    let (envelope, size) = load_existing(&slot.0, namespace, channel)?
+        .ok_or_else(|| StoreError::Corrupt("active native channel snapshot missing".into()))?;
+    if envelope.lineage != Some(lineage)
+        || !stamp.accepts(envelope.epoch, envelope.state.revision, &envelope.digest)
+    {
+        return Err(StoreError::Corrupt("native boot lineage mismatch".into()));
+    }
+    validate_boot_state(namespace, channel, &envelope, size)?;
+    let state = envelope.state;
+    Ok(state.clear.is_some_and(|clear| !clear.confirmed())
+        || state.attempts.values().any(|attempt| {
+            attempt.attribution.is_some()
+                && !matches!(
+                    attempt.phase,
+                    super::AttemptPhase::NotSent { .. }
+                        | super::AttemptPhase::Abandoned { .. }
+                        | super::AttemptPhase::Retired { .. }
+                )
+        })
+        || state.effects.values().any(|debt| debt.next().is_some()))
+}
+
+fn validate_boot_state(
+    namespace: &str,
+    channel: u64,
+    envelope: &Envelope<State>,
+    size: usize,
+) -> Result<(), StoreError> {
+    let state = &envelope.state;
     if envelope.epoch == 0
-        || envelope
-            .state
+        || state
             .migration_drain
             .as_ref()
             .is_some_and(|frozen| size as u64 > frozen.quota)
+        || state.attempts.iter().any(|(id, input)| {
+            matches!(input.phase, super::AttemptPhase::OutcomeCommitted { .. })
+                && !state.effects.contains_key(id)
+        })
     {
         return Err(StoreError::Corrupt(
-            "native boot obligations exceed the stored budget".into(),
+            "native boot obligations invalid".into(),
         ));
     }
-    Ok(Some((
-        ChannelSettlement {
-            channel,
-            epoch: envelope.epoch,
-            budget,
-            issued: envelope.state.revision,
-            committed: envelope.state,
-            pending: None,
-        },
-        envelope.digest,
-    )))
+    #[cfg(unix)]
+    if let Some(clear) = &state.clear
+        && let super::SelectorExpectation::Captured(value) = &clear.fence().selector
+    {
+        use crate::db::dispatched_sessions::rotation_selector::SelectorSnapshot;
+        let selector = serde_json::from_value::<SelectorSnapshot>(value.clone())
+            .map_err(|_| StoreError::Corrupt("native boot selector invalid".into()))?;
+        if !namespace
+            .split_once('/')
+            .is_some_and(|(provider, token)| selector.matches_scope(provider, token, channel))
+        {
+            return Err(StoreError::Corrupt(
+                "native boot selector scope mismatch".into(),
+            ));
+        }
+    }
+    let _ = (namespace, channel);
+    Ok(())
 }
 
 fn publish(root: PathBuf, path: PathBuf, bytes: String) -> Result<Worker, String> {
@@ -307,12 +577,12 @@ fn publish(root: PathBuf, path: PathBuf, bytes: String) -> Result<Worker, String
     Ok(Worker { thread, done })
 }
 
-fn write(root: &Path, path: &Path, bytes: &str) -> Result<FlushStatus, String> {
+pub(super) fn write(root: &Path, path: &Path, bytes: &str) -> Result<FlushStatus, String> {
     let context = AtomicWriteContext::new("native-settlement").durable_root(root);
     critical_publish_status(path, bytes, context)
 }
 
-fn confirmed(written: Result<FlushStatus, String>) -> Result<(), StoreError> {
+pub(super) fn confirmed(written: Result<FlushStatus, String>) -> Result<(), StoreError> {
     match written {
         Ok(FlushStatus::SyncFailed { error, .. }) => Err(StoreError::Unconfirmed(error)),
         Ok(FlushStatus::UnflushedPlatform) => {
@@ -323,18 +593,29 @@ fn confirmed(written: Result<FlushStatus, String>) -> Result<(), StoreError> {
     }
 }
 
-fn digest(state: &State) -> Result<String, String> {
-    let bytes = serde_json::to_vec(state).map_err(|error| error.to_string())?;
+fn scoped_digest(state: &State, lineage: Option<uuid::Uuid>) -> Result<String, String> {
+    let bytes = match lineage {
+        Some(lineage) => serde_json::to_vec(&(lineage, state)),
+        None => serde_json::to_vec(state),
+    }
+    .map_err(|error| error.to_string())?;
     Ok(blake3::hash(&bytes).to_hex().to_string())
 }
 
-fn encode(namespace: &str, channel: u64, epoch: u64, state: &State) -> Result<String, String> {
+fn encode(
+    namespace: &str,
+    channel: u64,
+    epoch: u64,
+    lineage: Option<uuid::Uuid>,
+    state: &State,
+) -> Result<String, String> {
     let envelope = Envelope {
         format: FORMAT,
         namespace: namespace.into(),
         channel,
         epoch,
-        digest: digest(state)?,
+        digest: scoped_digest(state, lineage)?,
+        lineage,
         state,
     };
     serde_json::to_string(&envelope).map_err(|error| error.to_string())
@@ -342,12 +623,14 @@ fn encode(namespace: &str, channel: u64, epoch: u64, state: &State) -> Result<St
 
 fn opening_snapshot(
     namespace: &str,
+    lineage: Option<uuid::Uuid>,
     settlement: &mut ChannelSettlement,
 ) -> Result<String, StoreError> {
     let (channel, epoch) = (settlement.channel, settlement.epoch);
     let state = &mut settlement.committed;
-    let snapshot =
-        |state: &State| encode(namespace, channel, epoch, state).map_err(StoreError::PublishFailed);
+    let snapshot = |state: &State| {
+        encode(namespace, channel, epoch, lineage, state).map_err(StoreError::PublishFailed)
+    };
     let bytes = snapshot(state)?;
     if let Some(drain) = &state.migration_drain {
         if bytes.len() as u64 > drain.quota {
@@ -367,31 +650,16 @@ fn candidate(
     namespace: &str,
     settlement: &mut ChannelSettlement,
     size: usize,
-    initial_import: bool,
+    lineage: Option<uuid::Uuid>,
 ) -> Result<String, StoreError> {
     let (channel, epoch, budget) = (settlement.channel, settlement.epoch, settlement.budget);
     let state = settlement
         .pending
         .as_mut()
         .ok_or_else(|| StoreError::PublishFailed("candidate missing".into()))?;
-    let snapshot =
-        |state: &State| encode(namespace, channel, epoch, state).map_err(StoreError::PublishFailed);
-    if initial_import && state.migration_drain.is_none() {
-        let bytes = snapshot(state)?;
-        if budget.normal(state, bytes.len() as u128) {
-            return Ok(bytes);
-        }
-        let frozen =
-            MigrationDrain::freeze(state, bytes.len()).map_err(StoreError::PublishFailed)?;
-        let quota = frozen.quota;
-        state.migration_drain = Some(frozen);
-        let bytes = snapshot(state)?;
-        return if bytes.len() as u64 <= quota {
-            Ok(bytes)
-        } else {
-            Err(StoreError::Refused(Refusal::OverBudget))
-        };
-    }
+    let snapshot = |state: &State| {
+        encode(namespace, channel, epoch, lineage, state).map_err(StoreError::PublishFailed)
+    };
     let limit = if let Some(drain) = state.migration_drain.take() {
         let mut bytes = snapshot(state)?;
         let epoch_room = (u64::MAX.ilog10() - epoch.ilog10()) as usize;
@@ -425,12 +693,11 @@ fn candidate(
 }
 
 fn load(
-    path: &Path,
-    namespace: &str,
+    envelope: Option<Envelope<State>>,
     channel: u64,
     budget: Budget,
 ) -> Result<ChannelSettlement, StoreError> {
-    let Some((envelope, _)) = load_existing(path, namespace, channel)? else {
+    let Some(envelope) = envelope else {
         return Ok(ChannelSettlement::new(channel, 1, budget));
     };
     Ok(ChannelSettlement {
@@ -451,17 +718,16 @@ fn load_existing(
     namespace: &str,
     channel: u64,
 ) -> Result<Option<(Envelope<State>, usize)>, StoreError> {
-    let raw = match std::fs::read_to_string(path) {
-        Ok(raw) => raw,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(StoreError::Unreadable(error.to_string())),
+    let Some(raw) = read_owned(path)? else {
+        return Ok(None);
     };
     let envelope: Envelope<State> =
         serde_json::from_str(&raw).map_err(|error| StoreError::Corrupt(error.to_string()))?;
     if envelope.format != FORMAT
         || envelope.namespace != namespace
         || envelope.channel != channel
-        || envelope.digest != digest(&envelope.state).map_err(StoreError::Corrupt)?
+        || envelope.digest
+            != scoped_digest(&envelope.state, envelope.lineage).map_err(StoreError::Corrupt)?
     {
         return Err(StoreError::Corrupt(
             "native settlement envelope mismatch".into(),

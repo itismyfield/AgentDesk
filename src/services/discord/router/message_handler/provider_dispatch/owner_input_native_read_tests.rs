@@ -354,7 +354,7 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
             original
         };
         assert!(events(&rig.renderer).is_empty());
-        assert!(!native_prepare::boot_ready(&rig.shared, rig.channel).await);
+        assert!(!orphan.starts(&rig.shared).await);
         orphan.assert_bound().await;
         let mut held_expected = false;
         for event in launches.try_iter() {
@@ -369,7 +369,7 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
             }
         }
         orphan.exit_provider();
-        assert!(native_prepare::boot_ready(&rig.shared, rig.channel).await);
+        assert!(orphan.starts(&rig.shared).await);
         let transcript = rig.transcript.clone();
         let prompt = expected.1.text.clone();
         tokio::task::spawn_blocking(move || {
@@ -734,13 +734,234 @@ async fn runs_once(
     assert!(rig.state().await["items"].as_array().unwrap().is_empty());
 }
 
-use crate::services::discord::{inflight, turn_finalizer::native_prepare};
-use crate::services::tui_input::human_frame::history::v2::native_support::Fixture as NativeFixture;
+use crate::services::discord::inflight;
+use crate::services::discord::turn_finalizer::native_effects::{
+    ChannelOwners, NativeEffectPorts, capture_evidence,
+};
+use crate::services::tui_o::shadow::{ShadowProvider, SourceBinding, SourceId};
+use crate::services::turn_orchestrator::native_settlement::{
+    AttemptId, AttemptPhase, boot::ActivationRoot,
+};
+
+struct BootDebt {
+    id: AttemptId,
+    source: SourceId,
+}
+
+impl BootDebt {
+    async fn seed(rig: &IntakeRig) -> Self {
+        use crate::services::claude_tui::owner_input as scope;
+        use crate::services::discord::queue_io::input_owner::{effect, pump};
+        use crate::services::tui_input::human_frame::history::v2::{Source, native::Intent};
+        use crate::services::tui_o::shadow::capture::file_identity;
+        let base = discord::runtime_store::agentdesk_root()
+            .unwrap()
+            .canonicalize()
+            .unwrap();
+        let channel = rig.channel.get();
+        let (queue, namespace) = crate::services::turn_orchestrator::v2_queue(
+            &discord::queue_persistence_context(&rig.shared, &ProviderKind::Claude, rig.channel),
+            rig.channel,
+        )
+        .unwrap();
+        let singleton = crate::services::dcserver_singleton::acquire_for_tests(&base).unwrap();
+        let activate =
+            || ActivationRoot::activate(&singleton, &base, &namespace, || Ok(())).unwrap();
+        let previous = Arc::new(ChannelOwners::new(activate()).unwrap());
+        let id = AttemptId {
+            namespace: namespace.clone(),
+            key: format!("earlier-debt-{channel}"),
+        };
+        let path = base.join(format!("earlier-{channel}.jsonl"));
+        let session = format!("prior-{channel}");
+        let line = format!("{}\n", json!({"sessionId":session}));
+        fs::write(&path, &line).unwrap();
+        let (dev, ino) = file_identity(&fs::metadata(&path).unwrap());
+        let source = SourceId {
+            session_id: session,
+            path,
+            dev,
+            ino,
+        };
+        let target = json!({"host":"herdr","owner":format!("prior-input-{channel}"),
+            "root":base,"execution_nonce":format!("{channel:032x}")});
+        let offset = line.len() as u64;
+        let mut snapshot: Value = serde_json::from_slice(&fs::read(&queue).unwrap()).unwrap();
+        let original = channel + 9;
+        snapshot["items"].as_array_mut().unwrap().insert(
+            0,
+            json!({
+                "author_id":7,"message_id":original,"channel_id":channel,
+                "source_message_ids":[original],"queued_generation":1,"text":"earlier queued input",
+            }),
+        );
+        fs::write(&queue, serde_json::to_vec(&snapshot).unwrap()).unwrap();
+        rig.mailbox
+            .v2_adopt(queue, namespace.clone())
+            .await
+            .unwrap();
+        let owner = previous.channel(channel).await.unwrap();
+        let input = effect::PreparedPayload {
+            frame: "earlier queued input".into(),
+            sources: vec![original.to_string()],
+            attempt: json!({"nonce":id.key,"provider":"claude","target":target,"source":{
+                "kind":"existing","session_id":source.session_id,"transcript":source.path,
+                "file":[source.dev,source.ino],"offset":offset
+            }}),
+        };
+        let captured = Source {
+            target,
+            provider: "claude".into(),
+            session_id: source.session_id.clone(),
+            transcript: source.path.clone(),
+            file: [dev, ino],
+            offset,
+            binding_watermark: None,
+        };
+        let lease = previous.clone();
+        let prior = id.clone();
+        let leaf: effect::Leaf = Box::new(move |_| {
+            tokio::runtime::Handle::current()
+                .block_on(lease.bind_source_for_tests(channel, &prior, captured, 1))?;
+            scope::ready_payload().map_err(|error| format!("{error:?}"))?;
+            scope::start_payload()?;
+            scope::keyed();
+            Ok(effect::Completion::Submitted)
+        });
+        let now = Arc::new(|| chrono::Utc::now().timestamp_millis().max(0) as u64);
+        assert_eq!(
+            pump::submit_channel_front(
+                &rig.mailbox,
+                None,
+                input,
+                Intent::Follower,
+                now,
+                leaf,
+                owner.clone()
+            )
+            .await
+            .unwrap(),
+            effect::Completion::Submitted
+        );
+        assert!(
+            owner
+                .lock()
+                .await
+                .settlement()
+                .attempt(&id)
+                .unwrap()
+                .phase
+                .may_have_sent()
+        );
+        drop(owner);
+        drop(previous);
+        let restored = ChannelOwners::new(activate()).unwrap();
+        assert!(
+            rig.shared
+                .restart
+                .native_channel_owners
+                .set(restored)
+                .is_ok()
+        );
+        assert!(
+            !crate::services::discord::turn_finalizer::native_prepare::ingress_ready(
+                &rig.shared,
+                rig.channel
+            )
+            .await
+        );
+        Self { id, source }
+    }
+
+    async fn settle(self, rig: &IntakeRig) {
+        use crate::services::tui_o::writer::input_facts::native::Projection;
+        use sha2::Digest;
+        let channel = rig.channel.get();
+        let mut file = fs::OpenOptions::new()
+            .append(true)
+            .open(&self.source.path)
+            .unwrap();
+        for row in [
+            json!({"type":"queue-operation","operation":"enqueue","content":"earlier queued input"}),
+            json!({"type":"queue-operation","operation":"popAll"}),
+        ] {
+            use std::io::Write;
+            writeln!(file, "{row}").unwrap();
+        }
+        file.sync_all().unwrap();
+        let prefix = fs::read(&self.source.path).unwrap();
+        let through = prefix.len() as u64;
+        let digest = hex::encode(sha2::Sha256::digest(&prefix));
+        let binding = SourceBinding {
+            channel_id: channel,
+            provider: ShadowProvider::Claude,
+            source: self.source,
+        };
+        let (_, projection) = Projection::reopen(binding, through, &digest).unwrap();
+        let owner = rig
+            .shared
+            .restart
+            .native_channel_owners
+            .get()
+            .unwrap()
+            .channel(channel)
+            .await
+            .unwrap();
+        {
+            let mut store = owner.lock().await;
+            let evidence = projection
+                .unwrap()
+                .analyze(&store.native_evidence_registrations())
+                .unwrap()
+                .evidence
+                .pop()
+                .unwrap();
+            assert_eq!(evidence.disposition, crate::services::tui_input::human_frame::history::v2::native::Disposition::WithdrawnNotExecuted);
+            let (command, capture) = capture_evidence(
+                store.settlement().attempt(&self.id).unwrap(),
+                &self.id,
+                &evidence,
+                None,
+                None,
+                None,
+                true,
+            )
+            .unwrap();
+            store
+                .publish_effect(self.id.clone(), command, capture)
+                .await
+                .unwrap();
+        }
+        assert!(
+            NativeEffectPorts::new(&rig.shared)
+                .drive(&owner, &self.id)
+                .await
+                .unwrap()
+        );
+        assert!(matches!(
+            owner
+                .lock()
+                .await
+                .settlement()
+                .attempt(&self.id)
+                .unwrap()
+                .phase,
+            AttemptPhase::Retired { .. }
+        ));
+        assert!(
+            crate::services::discord::turn_finalizer::native_prepare::ingress_ready(
+                &rig.shared,
+                rig.channel
+            )
+            .await
+        );
+    }
+}
 
 const MARKED_ORIGIN: &str = "previous-marked-input";
 
 enum RecoveryHold {
-    Boot(Box<NativeFixture>),
+    Boot(BootDebt),
     Row,
 }
 
@@ -748,20 +969,7 @@ impl RecoveryHold {
     async fn install(rig: &IntakeRig, case: Read) -> Self {
         let channel = rig.channel.get();
         if case == Read::UnsettledBootInput {
-            let root = discord::runtime_store::runtime_root().unwrap();
-            let input = NativeFixture::at(root.join("injected_frames.json"), channel, false);
-            input
-                .history
-                .note_native_any_key("native-fixture", &input.ticket)
-                .unwrap();
-            native_prepare::BootInputs::prepare_off_worker(root, 2)
-                .await
-                .unwrap()
-                .restore(&rig.shared)
-                .await
-                .unwrap();
-            assert!(!native_prepare::boot_ready(&rig.shared, rig.channel).await);
-            return Self::Boot(Box::new(input));
+            return Self::Boot(BootDebt::seed(rig).await);
         }
         let mut row = inflight::InflightTurnState::new(
             ProviderKind::Claude,
@@ -799,44 +1007,7 @@ impl RecoveryHold {
     async fn settle(self, rig: &IntakeRig) {
         let id = rig.channel.get();
         match self {
-            Self::Boot(input) => {
-                use crate::services::tui_input::human_frame::history::v2::native::Disposition;
-                use crate::services::tui_o::writer::{
-                    binding::BindingLog, input_facts::native::Evidence,
-                };
-                let ns = "native-fixture";
-                let mut outcome = NativeFixture::outcome(Disposition::Cancelled);
-                let evidence = Evidence::completed_for_test(
-                    ns.into(),
-                    input.ticket.clone(),
-                    1,
-                    (1, 2, 3),
-                    "earlier-member".into(),
-                    outcome.disposition.clone(),
-                );
-                outcome.range = Some([1, 3]);
-                outcome.extra.insert("native_proof".into(), json!(evidence));
-                input
-                    .history
-                    .record_native_outcome(ns, &input.ticket, &outcome)
-                    .unwrap();
-                let writer =
-                    native_prepare::supply_port(id, rig.shared.clone(), Arc::new(BindingLog));
-                writer.inner.retry().await;
-                assert!(
-                    input
-                        .history
-                        .native_settlement(ns, &input.ticket)
-                        .unwrap()
-                        .cleanup_complete
-                );
-                assert!(
-                    rig.shared
-                        .turn_finalizer
-                        .native_boot_ready(rig.channel)
-                        .await
-                );
-            }
+            Self::Boot(input) => input.settle(rig).await,
             Self::Row => {
                 // Another owner finishes the previously unmarked row after the first hold.
                 let provider = &rig.shared.provider;

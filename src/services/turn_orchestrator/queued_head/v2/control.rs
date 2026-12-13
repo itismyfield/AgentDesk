@@ -51,7 +51,6 @@ pub(in crate::services::turn_orchestrator) fn route(
         | M::ReleaseWitnessedEpisode(_)
         | M::PolicyClose { .. }
         | M::ClaimPolicyTail(_)
-        | M::ControlCustody(_)
         | M::FinishCancelledTurn { .. }
         | M::CloseIfIdle { .. }
         | M::Injection(_)
@@ -299,6 +298,39 @@ pub struct ClearedWaiting {
 }
 
 impl Owner {
+    #[cfg(unix)]
+    pub(crate) fn native_cancel_reservation(
+        &mut self,
+        selected: Option<u64>,
+    ) -> Result<Option<AttemptRef>, String> {
+        self.recover()?;
+        let Some(head) = self.snapshot.head_injection.as_ref() else {
+            return Ok(None);
+        };
+        if let Some(id) = selected {
+            let inside = head
+                .members()
+                .filter(|member| member.message_id == id)
+                .count();
+            if inside == 0 {
+                return Ok(None);
+            }
+            let outside = self
+                .cancelable_items()
+                .filter(|(member, _)| member.message_id == id)
+                .count();
+            if inside + outside > 1 {
+                return Err(
+                    "모호한 ID: 취소 가능한 원본이 여러 개여서 단일 취소를 거절합니다.".into(),
+                );
+            }
+        }
+        match head.attempt {
+            Some(_) => self.active_attempt().map(Some),
+            None => Ok(None),
+        }
+    }
+
     fn cancelable_items(&self) -> impl Iterator<Item = (&PendingQueueItem, bool)> {
         let queued = self
             .snapshot
@@ -422,7 +454,14 @@ impl Owner {
             queued,
             retained,
             uncertain,
-            kept: first,
+            kept: first
+                + self
+                    .snapshot
+                    .retained_inputs
+                    .iter()
+                    .filter(|entry| entry.native_held())
+                    .map(|entry| entry.input.members().count())
+                    .sum::<usize>(),
             continuation_cancelled,
         })
     }
@@ -430,7 +469,7 @@ impl Owner {
 
 /// A retained entry a clear takes: every one an earlier clear has not already answered.
 fn clears_retained(entry: &RetainedInput) -> bool {
-    entry.notice.kind != super::retained::CLEARED_NOTICE
+    !entry.native_held() && entry.notice.kind != super::retained::CLEARED_NOTICE
 }
 
 /// Only a proven-unsent attempt without an earlier terminal notice can acquire cancellation debt.

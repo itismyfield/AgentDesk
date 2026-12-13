@@ -925,14 +925,9 @@ mod tests {
             .native_boot_record(ns, &expired.ticket)
             .unwrap();
         Registry::at(history_path.clone())
-            .adopt_native_records(std::slice::from_ref(&archived))
+            .seed_native_custody_fixture(&archived)
             .unwrap();
-        await_within(
-            inflight::persist_native_boot_record_off_worker(runtime.clone(), archived),
-            WAIT_CAP,
-        )
-        .await
-        .unwrap();
+        inflight::persist_native_boot_record(&runtime, &archived).unwrap();
 
         let mut shared = crate::services::discord::make_shared_data_for_tests();
         Arc::get_mut(&mut shared)

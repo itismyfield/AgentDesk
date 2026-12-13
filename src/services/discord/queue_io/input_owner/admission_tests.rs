@@ -268,53 +268,50 @@ mod restart_notice_tests {
     mod native_control {
         use super::*;
         use crate::services::discord::turn_finalizer::{
-            native_prepare::BootInputs,
+            native_effects::NativeEffectPorts,
+            native_prepare::fixtures,
             operator_release::{self, HOLD_BOUND_COMMIT_INTERRUPT, ReleaseRequest},
-            terminal_handler::NativePrepared,
         };
-        use crate::services::discord::{hold_bound, inflight};
+        use crate::services::discord::{hold_bound, inflight, runtime_store};
         use crate::services::provider::CancelToken;
-        use crate::services::tui_input::human_frame::history::v2::{
-            native::{Disposition, control::Intent},
-            native_support::Fixture,
-        };
+        use crate::services::tui_input::human_frame::history::v2::native_support::Fixture;
+        use crate::services::turn_orchestrator::native_settlement::{AttemptId, Disposition};
         use serde_json::json;
-        use std::{path::Path, sync::Arc};
+        use std::sync::Arc;
 
-        fn shared(pool: &sqlx::PgPool, generation: u64) -> Arc<super::super::SharedData> {
+        fn shared(
+            pool: &sqlx::PgPool,
+            generation: u64,
+            token: Option<&str>,
+        ) -> Arc<super::super::SharedData> {
             let mut shared =
                 super::super::make_shared_data_for_tests_with_storage(Some(pool.clone()));
-            Arc::get_mut(&mut shared)
-                .unwrap()
-                .restart
-                .current_generation = generation;
+            let data = Arc::get_mut(&mut shared).unwrap();
+            data.restart.current_generation = generation;
+            data.provider = ProviderKind::Claude;
+            if let Some(token) = token {
+                data.token_hash = token.into();
+            }
+            fixtures::activate(&shared, &runtime_store::agentdesk_root().unwrap());
             shared
         }
 
-        async fn open(channel: u64, pool: &sqlx::PgPool, generation: u64, admit: bool) -> Rig {
-            Rig::open_on(
-                channel,
-                ProviderKind::Claude,
-                shared(pool, generation),
-                admit,
-            )
-            .await
-        }
-
-        async fn install(rig: &Rig, root: &Path, namespace: &str, message: u64) -> Fixture {
+        async fn install(rig: &Rig, message: u64, front: bool) -> AttemptId {
+            let root = runtime_store::runtime_root().unwrap();
             let fixture = Fixture::at_namespace(
-                root.join("injected_frames.json"),
+                root.join(format!("hold-bound-fixture-{}.json", rig.channel)),
                 rig.channel.get(),
                 message,
                 true,
-                json!({"host":"herdr","owner":"fixture-pane","execution_nonce":"incarnation-1"}),
-                namespace,
+                json!({"host":"herdr", "owner":"fixture-pane", "root":"/fixture",
+                    "execution_nonce":"incarnation-1"}),
+                &format!("claude/{}", rig.shared.token_hash),
             );
             let episode = fixture.ticket.owning_episode.as_ref().unwrap();
             let actor = Arc::new(CancelToken::from_persisted_turn_nonce(Some(
                 episode.turn_nonce.clone(),
             )));
-            let key = rig.lease_with_token(Some(message), actor.clone()).await;
+            rig.lease_with_token(Some(message), actor).await;
             let source = fixture.ticket.source.as_ref().unwrap();
             let mut row = rig.row().unwrap();
             row.born_generation = episode.generation;
@@ -322,38 +319,19 @@ mod restart_notice_tests {
             row.output_path = Some(source.transcript.display().to_string());
             row.hosted_execution_nonce = Some("incarnation-1".into());
             inflight::save_inflight_state(&row).unwrap();
-            let prepared = NativePrepared::capture(
-                &fixture.history,
-                namespace,
-                fixture.ticket.clone(),
-                key,
-                Some(actor),
+            let id = fixtures::keyed(
                 &rig.shared,
+                &fixture.ticket,
+                &format!("hold-bound-{message}"),
             )
-            .await
-            .unwrap();
-            prepared
-                .install_control(&fixture.history, &rig.shared)
-                .await
-                .unwrap();
-            prepared.any_key(&fixture.history).unwrap();
-            fixture
+            .await;
+            if front {
+                rig.admit_front().await;
+            }
+            id
         }
 
-        fn intent(fixture: &Fixture, namespace: &str) -> Intent {
-            let saved = fixture
-                .history
-                .native_settlement(namespace, &fixture.ticket)
-                .unwrap();
-            let outcome = saved.outcome.unwrap();
-            assert_eq!(outcome.disposition, Disposition::OperatorReleased);
-            let intent: Intent =
-                serde_json::from_value(outcome.extra["control_proof"].clone()).unwrap();
-            assert!(intent.validates(namespace, &fixture.ticket, &outcome));
-            intent
-        }
-
-        async fn interrupt_commit(rig: &Rig, fixture: &Fixture, namespace: &str, logs: &Logs) {
+        async fn interrupt_commit(rig: &Rig, attempt: &AttemptId, logs: &Logs) {
             tokio::time::pause();
             rig.hold().await;
             HOLD_BOUND_COMMIT_INTERRUPT.with(|slot| slot.set(Some(rig.channel.get())));
@@ -367,90 +345,121 @@ mod restart_notice_tests {
                 "the durable admission did not reach the interrupted commit",
             )
             .await;
-            let id = intent(fixture, namespace).hold_bound_notice.unwrap();
+            let owner = rig
+                .shared
+                .restart
+                .native_channel_owners
+                .get()
+                .unwrap()
+                .existing(rig.channel.get())
+                .await
+                .unwrap()
+                .unwrap();
+            let state = owner.lock().await;
+            let saved = state.settlement().attempt(attempt).unwrap();
+            assert_eq!(
+                saved.phase.outcome().unwrap().disposition,
+                Disposition::OperatorReleased
+            );
+            assert!(
+                state
+                    .settlement()
+                    .pending_effects()
+                    .any(|(id, _)| id == attempt)
+            );
+            drop(state);
             let dir = crate::services::discord::queue_io::retained_notice::hold_bound_notice_dir(
                 "claude",
                 &rig.shared.token_hash,
             )
             .unwrap();
-            assert!(dir.join(format!("{id}.pending")).is_file());
-            assert!(!dir.join(format!("{id}.released")).exists());
-            assert!(rig.row().is_some());
-            assert!(rig.mailbox.has_active_turn().await.unwrap());
+            let files = std::fs::read_dir(dir)
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap();
+            assert_eq!(
+                files
+                    .iter()
+                    .filter(|f| f.path().extension().is_some_and(|ext| ext == "pending"))
+                    .count(),
+                1
+            );
+            assert!(!files.iter().any(|f| {
+                f.path()
+                    .extension()
+                    .is_some_and(|ext| ext == "released" || ext == "json")
+            }));
+            assert!(rig.row().is_some() && rig.mailbox.has_active_turn().await.unwrap());
             assert_eq!(rig.delivered(), 0);
             tokio::time::resume();
         }
 
+        async fn replay(rig: &Rig, attempt: &AttemptId) {
+            let owners = rig.shared.restart.native_channel_owners.get().unwrap();
+            let owner = owners.existing(rig.channel.get()).await.unwrap().unwrap();
+            assert!(
+                NativeEffectPorts::new(&rig.shared)
+                    .drive(&owner, attempt)
+                    .await
+                    .unwrap()
+            );
+        }
+
+        fn runtime() -> tokio::runtime::Runtime {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+        }
+
         #[test]
         fn hold_bound_native_boot_uses_original_namespace_across_runtimes_pg() {
-            let _runtime_root = TestRuntimeRootGuard::with_isolated_config();
-            let root = crate::services::discord::runtime_store::runtime_root().unwrap();
+            let _root = TestRuntimeRootGuard::with_isolated_config();
             let channel = 84_349;
             let _capture = Capture::new(channel, WitnessSample::at("herdr", CLAUDE_IDLE));
             let logs = Logs::default();
             let _dispatch = tracing::dispatcher::set_default(&logs.dispatch());
-            let runtime = || {
-                tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .unwrap()
-            };
-            let first = runtime();
-            let (db, fixture, namespace) = first.block_on(async {
+            let (db, attempt) = runtime().block_on(async {
                 let db = TestPostgresDb::create().await;
                 let pool = db.connect_and_migrate().await;
-                let original = open(channel, &pool, 1, true).await;
-                let namespace = format!("claude/{}", original.shared.token_hash);
-                let fixture = install(&original, &root, &namespace, OLD_MESSAGE).await;
-                interrupt_commit(&original, &fixture, &namespace, &logs).await;
-                assert!(notice_rows(&pool, original.channel).await.is_empty());
+                let rig =
+                    Rig::open_on(channel, ProviderKind::Claude, shared(&pool, 1, None), false)
+                        .await;
+                let attempt = install(&rig, OLD_MESSAGE, true).await;
+                interrupt_commit(&rig, &attempt, &logs).await;
+                assert!(notice_rows(&pool, rig.channel).await.is_empty());
                 pool.close().await;
-                (db, fixture, namespace)
+                (db, attempt)
             });
-            drop(first);
-
             runtime().block_on(async {
                 let pool = db.connect_and_migrate().await;
-                let mut other = shared(&pool, 2);
-                Arc::get_mut(&mut other).unwrap().token_hash = "other-claude-token".into();
-                assert_ne!(format!("claude/{}", other.token_hash), namespace);
-                BootInputs::prepare(&root, 2)
-                    .unwrap()
-                    .restore(&other)
-                    .await
-                    .unwrap();
-                assert!(
-                    fixture
-                        .history
-                        .native_settlement(&namespace, &fixture.ticket)
-                        .unwrap()
-                        .cleanup_complete
-                );
-
-                let original = open(channel, &pool, 2, false).await;
-                assert_eq!(format!("claude/{}", original.shared.token_hash), namespace);
-                assert!(original.row().is_none());
-                hold_bound::spawn_notice_recovery(&original.shared, &original.provider);
+                {
+                    let other = shared(&pool, 2, Some("other-claude-token"));
+                    let owners = other.restart.native_channel_owners.get().unwrap();
+                    assert!(!owners.knows(channel));
+                    assert!(notice_rows(&pool, ChannelId::new(channel)).await.is_empty());
+                    assert!(
+                        inflight::load_inflight_state_read_only(&ProviderKind::Claude, channel)
+                            .is_some()
+                    );
+                }
+                let rig =
+                    Rig::open_on(channel, ProviderKind::Claude, shared(&pool, 2, None), false)
+                        .await;
+                replay(&rig, &attempt).await;
+                assert!(rig.row().is_none());
+                hold_bound::spawn_notice_recovery(&rig.shared, &rig.provider);
                 until_async(
-                    || async { !notice_rows(&pool, original.channel).await.is_empty() },
-                    "cross-runtime native boot lost the original namespace's hold-bound notice",
+                    || async { !notice_rows(&pool, rig.channel).await.is_empty() },
+                    "original namespace must publish its hold-bound notice",
                 )
                 .await;
-                let rows = notice_rows(&pool, original.channel).await;
-                assert_eq!(rows.len(), 1, "{rows:?}");
+                let rows = notice_rows(&pool, rig.channel).await;
+                assert_eq!(rows.len(), 1);
                 assert_eq!(rows[0].1, "hold_bound.released");
                 assert!(rows[0].2.contains(INPUT) && rows[0].3);
-                BootInputs::prepare(&root, 2)
-                    .unwrap()
-                    .restore(&other)
-                    .await
-                    .unwrap();
-                BootInputs::prepare(&root, 2)
-                    .unwrap()
-                    .restore(&original.shared)
-                    .await
-                    .unwrap();
-                assert_eq!(notice_rows(&pool, original.channel).await, rows);
+                replay(&rig, &attempt).await;
+                assert_eq!(notice_rows(&pool, rig.channel).await, rows);
                 pool.close().await;
                 db.drop().await;
             });
@@ -458,28 +467,27 @@ mod restart_notice_tests {
 
         #[test]
         fn hold_bound_native_control_recovers_notice_after_release_commit_interruption_pg() {
-            let _runtime_root = TestRuntimeRootGuard::with_isolated_config();
-            let root = crate::services::discord::runtime_store::runtime_root().unwrap();
+            let _root = TestRuntimeRootGuard::with_isolated_config();
             let channel = 84_347;
             let ordinary_channel = 84_348;
             let _capture = Capture::new(channel, WitnessSample::at("herdr", CLAUDE_IDLE));
             let logs = Logs::default();
             let _dispatch = tracing::dispatcher::set_default(&logs.dispatch());
-            let runtime = || {
-                tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .unwrap()
-            };
-            let first = runtime();
-            let db = first.block_on(async {
+            let (db, attempt) = runtime().block_on(async {
                 let db = TestPostgresDb::create().await;
                 let pool = db.connect_and_migrate().await;
-                let rig = open(channel, &pool, 1, true).await;
-                let namespace = format!("claude/{}", rig.shared.token_hash);
-                let fixture = install(&rig, &root, &namespace, OLD_MESSAGE).await;
-                let ordinary = open(ordinary_channel, &pool, 1, false).await;
-                let ordinary_fixture = install(&ordinary, &root, &namespace, OLD_MESSAGE + 2).await;
+                let rig =
+                    Rig::open_on(channel, ProviderKind::Claude, shared(&pool, 1, None), false)
+                        .await;
+                let attempt = install(&rig, OLD_MESSAGE, true).await;
+                let ordinary = Rig::open_on(
+                    ordinary_channel,
+                    ProviderKind::Claude,
+                    rig.shared.clone(),
+                    false,
+                )
+                .await;
+                install(&ordinary, OLD_MESSAGE + 2, false).await;
                 let expected = operator_release::identity(
                     &ordinary.shared,
                     &ordinary.provider,
@@ -500,29 +508,19 @@ mod restart_notice_tests {
                 .await
                 .unwrap();
                 assert_eq!(result["released"], true);
-                assert!(
-                    intent(&ordinary_fixture, &namespace)
-                        .hold_bound_notice
-                        .is_none()
-                );
-
-                interrupt_commit(&rig, &fixture, &namespace, &logs).await;
+                interrupt_commit(&rig, &attempt, &logs).await;
                 assert!(notice_rows(&pool, rig.channel).await.is_empty());
                 pool.close().await;
-                db
+                (db, attempt)
             });
-            drop(first);
-
             runtime().block_on(async {
                 let pool = db.connect_and_migrate().await;
-                let rig = open(channel, &pool, 2, false).await;
+                let rig =
+                    Rig::open_on(channel, ProviderKind::Claude, shared(&pool, 2, None), false)
+                        .await;
                 let mut events =
                     turn_completion_events::subscribe_turn_completion_events(&rig.shared);
-                BootInputs::prepare(&root, 2)
-                    .unwrap()
-                    .restore(&rig.shared)
-                    .await
-                    .unwrap();
+                replay(&rig, &attempt).await;
                 assert!(rig.row().is_none());
                 assert!(!rig.mailbox.has_active_turn().await.unwrap());
                 let wakes: Vec<_> = std::iter::from_fn(|| events.try_recv().ok())
@@ -538,22 +536,17 @@ mod restart_notice_tests {
                 );
                 super::super::drive::wake(rig.drive.clone());
                 rig.assert_delivered().await;
-
                 hold_bound::spawn_notice_recovery(&rig.shared, &rig.provider);
                 until_async(
                     || async { !notice_rows(&pool, rig.channel).await.is_empty() },
-                    "native control boot lost the hold-bound release notice",
+                    "native control restart lost the hold-bound release notice",
                 )
                 .await;
                 let rows = notice_rows(&pool, rig.channel).await;
-                assert_eq!(rows.len(), 1, "{rows:?}");
+                assert_eq!(rows.len(), 1);
                 assert_eq!(rows[0].1, "hold_bound.released");
                 assert!(rows[0].2.contains(INPUT) && rows[0].3);
-                BootInputs::prepare(&root, 2)
-                    .unwrap()
-                    .restore(&rig.shared)
-                    .await
-                    .unwrap();
+                replay(&rig, &attempt).await;
                 assert!(events.try_recv().is_err());
                 assert_eq!(rig.delivered(), 1);
                 assert_eq!(notice_rows(&pool, rig.channel).await, rows);
@@ -1019,21 +1012,18 @@ impl Rig {
     ) -> Self {
         let channel = ChannelId::new(number);
         let mailbox = shared.mailbox(channel);
-        let root = crate::services::discord::runtime_store::discord_pending_queue_root().unwrap();
-        let file = root.join(format!("hold-bound/{number}.json"));
-        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        mailbox
-            .v2_adopt(file, "hold-bound-fixture".into())
-            .await
-            .unwrap();
-        if admit {
-            let original: PendingQueueItem = serde_json::from_value(json!({
-                "author_id": 7, "message_id": FRONT_MESSAGE, "channel_id": number,
-                "source_message_ids": [FRONT_MESSAGE], "queued_generation": 1, "text": INPUT,
-            }))
-            .unwrap();
+        if shared.restart.native_channel_owners.get().is_some() {
+            let context = crate::services::discord::queue_dispatch::persistence_context(
+                &shared, &provider, channel,
+            );
+            mailbox.v2_ensure_channel(&context, channel).await.unwrap();
+        } else {
+            let root =
+                crate::services::discord::runtime_store::discord_pending_queue_root().unwrap();
+            let file = root.join(format!("hold-bound/{number}.json"));
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
             mailbox
-                .v2_admit_ticket(original, "hold-bound-input".into())
+                .v2_adopt(file, "hold-bound-fixture".into())
                 .await
                 .unwrap();
         }
@@ -1045,14 +1035,30 @@ impl Rig {
             idle,
             Some(shared.clone()),
         );
-        Self {
+        let rig = Self {
             shared,
             provider,
             channel,
             mailbox,
             drive,
             sent,
+        };
+        if admit {
+            rig.admit_front().await;
         }
+        rig
+    }
+
+    async fn admit_front(&self) {
+        let original: PendingQueueItem = serde_json::from_value(json!({
+            "author_id": 7, "message_id": FRONT_MESSAGE, "channel_id": self.channel.get(),
+            "source_message_ids": [FRONT_MESSAGE], "queued_generation": 1, "text": INPUT,
+        }))
+        .unwrap();
+        self.mailbox
+            .v2_admit_ticket(original, "hold-bound-input".into())
+            .await
+            .unwrap();
     }
 
     async fn lease(&self, message: Option<u64>) -> TurnKey {

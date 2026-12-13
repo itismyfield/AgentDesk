@@ -10,10 +10,7 @@ pub enum State {
 }
 
 pub(super) fn enabled() -> bool {
-    #[cfg(unix)]
-    return super::super::turn_finalizer::native_prepare::enabled();
-    #[cfg(not(unix))]
-    false
+    cfg!(unix)
 }
 
 pub async fn state(
@@ -30,22 +27,14 @@ pub async fn state(
             row.born_generation,
         )
         .with_episode_nonce(row.turn_nonce.as_deref());
-        match shared.turn_finalizer.native_scope(key, token).await {
-            Ok(true) => {
-                return if token.is_completion_cleanup()
-                    || shared
-                        .turn_finalizer
-                        .native_settled(key, token)
-                        .await
-                        .unwrap_or(false)
-                {
-                    State::Settled
-                } else {
-                    State::Pending
-                };
-            }
-            Err(_) => return State::Pending,
-            Ok(false) => {}
+        if row.turn_nonce.as_deref() != token.turn_nonce() {
+            return State::Legacy;
+        }
+        use super::super::turn_finalizer::native_prepare;
+        match native_prepare::episode(shared, key).await {
+            Ok(Some(false)) => return State::Settled,
+            Ok(Some(true)) | Err(_) => return State::Pending,
+            Ok(None) => {}
         }
     }
     #[cfg(not(unix))]

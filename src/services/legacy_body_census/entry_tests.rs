@@ -473,14 +473,13 @@ fn journal_initialization_is_pinned_before_recovery_and_drain() {
         .split("async fn prepare_native_boot(")
         .nth(1)
         .unwrap();
-    let reaps: Vec<_> = native_boot
-        .match_indices("reap_inflight_rows_at_boot_blocking(")
-        .map(|(offset, _)| offset)
-        .collect();
-    assert_eq!(reaps.len(), 2, "native and fallback reapers remain guarded");
-    let prepare = native_boot.find("BootInputs::prepare_off_worker(").unwrap();
-    let restore = native_boot.find("plan.restore(shared).await").unwrap();
-    assert!(prepare < reaps[0] && reaps[0] < restore && restore < reaps[1]);
+    let prepare = native_boot.find("ActivationRoot::activate(").unwrap();
+    let reap = native_boot.find("reap_for_activated_native(").unwrap();
+    let install = native_boot
+        .find("native_channel_owners.set(active)")
+        .unwrap();
+    assert!(prepare < reap && reap < install);
+    assert!(native_boot.contains("reap_inflight_rows_at_boot_blocking("));
     let drain_source = source(
         "src/server/outbox_worker.rs",
         include_str!("../../server/outbox_worker.rs"),

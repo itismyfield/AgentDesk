@@ -111,47 +111,55 @@ async fn episode_claim_types_actor_miss_for_same_nonce() {
     .await;
 }
 
-struct RejectCustody;
-
-impl crate::services::turn_orchestrator::policy_close::ControlCustody for RejectCustody {
-    fn input(&self) -> &str {
-        "claim-denied"
-    }
-
-    fn owns(
-        &self,
-        _: ChannelId,
-        _: Option<&Arc<CancelToken>>,
-        _: Option<MessageId>,
-        _: Option<&str>,
-    ) -> bool {
-        true
-    }
-
-    fn admit(&self, _: bool) -> Result<(), String> {
-        Err("test control custody refusal".into())
-    }
-}
-
 #[tokio::test]
 async fn episode_claim_types_native_control_custody_denial() {
     super::super::tests::with_isolated_runtime_root(|| async {
+        use crate::services::turn_orchestrator::{
+            QueuePersistenceContext,
+            queued_head::{v2::sources, v2_queue},
+        };
+        use serde_json::json;
         let shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
         let channel = ChannelId::new(843_503);
+        let mailbox = shared.mailbox(channel);
+        let provider = ProviderKind::Claude;
+        let persistence = QueuePersistenceContext::new(&provider, &shared.token_hash, None);
+        let (path, namespace) = v2_queue(&persistence, channel).unwrap();
+        let original = serde_json::from_value(json!({
+            "author_id":7,"message_id":123,"channel_id":channel.get(),
+            "source_message_ids":[123],"queued_generation":1,"text":"native input"
+        }))
+        .unwrap();
+        let identity = sources::identity(&original);
+        let bytes = serde_json::to_vec(&json!({
+            "version":2,"namespace":namespace,"items":[original],
+            "retained_inputs":[],"terminal_identities":[],
+            "head_injection":{
+                "identity":identity,"original":original,"phase":"may_have_sent",
+                "attempt":{"nonce":"input","provider":"claude",
+                    "target":{"host":"herdr","owner":"owner","root":"/tmp","execution_nonce":"host"},
+                    "source":{"kind":"pre_source"}},
+                "payload":{"frame":"native input","digest":"fixture",
+                    "attribution":{"native_intent":{"Primary":{
+                        "user_message_id":123,"turn_nonce":"claim-active","generation":1
+                    }}}}
+            }
+        }))
+        .unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, bytes).unwrap();
         let actor = busy(&shared, channel, Some("claim-active")).await;
-        assert!(
-            shared
-                .mailbox(channel)
-                .install_control_custody(Arc::new(RejectCustody))
-                .await
-        );
+        mailbox.v2_ensure_channel(&persistence, channel).await.unwrap();
+        let before = std::fs::read(&path).unwrap();
         let key = TurnKey::new(channel, 123, 1).with_episode_nonce(Some("claim-active"));
-        let result =
-            claim_episode(&shared, &ProviderKind::Codex, key, false, Some(actor), None).await;
-        assert_eq!(
-            result.err(),
-            Some(ClaimRejection::NativeControlCustodyDenied)
-        );
+        let result = claim_episode(&shared, &provider, key, false, Some(actor.clone()), None).await;
+        if cfg!(unix) {
+            assert_eq!(result.err(), Some(ClaimRejection::NativeControlCustodyDenied));
+            assert!(Arc::ptr_eq(&mailbox.snapshot().await.cancel_token.unwrap(), &actor));
+            assert_eq!(std::fs::read(path).unwrap(), before);
+        } else {
+            assert!(result.unwrap().unwrap().finish.removed_token.is_some());
+        }
     })
     .await;
 }

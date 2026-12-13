@@ -14,8 +14,6 @@ struct Kept {
     shape: Option<u64>,
     state: Snapshot,
     legacy: bool,
-    #[cfg(unix)]
-    revision: u64,
     /// The read descriptor's stamp, kept only once both of its times had settled.
     stamp: Option<Fingerprint>,
 }
@@ -23,16 +21,10 @@ struct Kept {
 #[derive(Default)]
 pub(super) struct Cache {
     kept: Option<Kept>,
-    /// Native evidence results and channel revisions, kept across writes to other channels.
-    #[cfg(unix)]
-    views: super::channel_views::Views,
     gauge: Gauge<{ cache::READ_STAMP }>,
     snapshot: Gauge<{ cache::SNAPSHOT }>,
-    /// History reads and registration results computed through this cache, for the cost tests.
     #[cfg(test)]
     pub(super) reads: usize,
-    #[cfg(test)]
-    pub(super) derived: usize,
 }
 
 impl Cache {
@@ -57,12 +49,8 @@ impl Cache {
             shape: None,
             state,
             legacy,
-            #[cfg(unix)]
-            revision: next_revision(),
             stamp: None,
         });
-        #[cfg(unix)]
-        self.views.invalidate();
     }
 
     pub(super) fn clear(&mut self) {
@@ -114,19 +102,9 @@ impl Cache {
             .map(|kept| &kept.state))
     }
 
-    /// Reports the kept bytes, derived views and snapshot rows to the process memory samples.
     pub(super) fn measure(&self) {
-        self.measure_read_stamp();
+        self.gauge.set(usize::from(self.kept.is_some()), 0);
         self.measure_snapshot();
-    }
-
-    fn measure_read_stamp(&self) {
-        #[cfg(unix)]
-        let (views, view_bytes) = self.views.usage();
-        #[cfg(not(unix))]
-        let (views, view_bytes) = (0, 0);
-        self.gauge
-            .set(usize::from(self.kept.is_some()) + views, view_bytes);
     }
 
     fn measure_snapshot(&self) {
@@ -154,10 +132,6 @@ impl Cache {
         kept.shape = Some(shape);
         kept.stamp = None;
         kept.legacy = false;
-        #[cfg(unix)]
-        {
-            kept.revision = next_revision();
-        }
         self.measure();
         Ok(())
     }
@@ -262,13 +236,6 @@ impl Registry {
     }
 }
 
-#[cfg(unix)]
-pub(super) fn next_revision() -> u64 {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static NEXT: AtomicU64 = AtomicU64::new(1);
-    NEXT.fetch_add(1, Ordering::Relaxed)
-}
-
 /// The stamp of an open history file.
 pub(super) fn fstat(file: &std::fs::File) -> std::io::Result<Fingerprint> {
     Fingerprint::of(&file.metadata()?)
@@ -302,60 +269,6 @@ fn settled(stamp: &Fingerprint, now: SystemTime) -> bool {
             at.and_then(|at| at.checked_add(SETTLED))
                 .is_some_and(|at| at <= now)
         })
-}
-
-#[cfg(unix)]
-impl Cache {
-    pub(super) fn revision(&self) -> Result<u64, String> {
-        self.kept
-            .as_ref()
-            .map(|kept| kept.revision)
-            .ok_or("history cache missing".into())
-    }
-
-    /// The revision of `channel`'s classification, unchanged by writes to other channels.
-    pub(super) fn channel_revision(&mut self, channel: u64) -> Result<u64, String> {
-        self.with_views(|views, state| views.revision(state, channel))
-    }
-
-    pub(super) fn has_open_barrier(&mut self, channel: u64) -> Result<bool, String> {
-        self.with_views(|views, state| views.has_open_barrier(state, channel))
-    }
-
-    pub(super) fn evidence(
-        &mut self,
-        classify: bool,
-        channel: Option<u64>,
-    ) -> Result<Vec<native::Shared>, String> {
-        let kept = self.kept.as_mut().ok_or("history cache missing")?;
-        let rebuild = !self.views.is_indexed();
-        let result = self.views.evidence(&mut kept.state, classify, channel, || {
-            #[cfg(test)]
-            {
-                self.derived += 1;
-            }
-        });
-        self.measure_views(rebuild);
-        result
-    }
-
-    fn with_views<T>(
-        &mut self,
-        apply: impl FnOnce(&mut super::channel_views::Views, &mut Snapshot) -> Result<T, String>,
-    ) -> Result<T, String> {
-        let kept = self.kept.as_mut().ok_or("history cache missing")?;
-        let rebuild = !self.views.is_indexed();
-        let result = apply(&mut self.views, &mut kept.state);
-        self.measure_views(rebuild);
-        result
-    }
-
-    fn measure_views(&self, rebuild: bool) {
-        self.measure_read_stamp();
-        if rebuild {
-            self.measure_snapshot();
-        }
-    }
 }
 
 #[cfg(all(test, unix))]

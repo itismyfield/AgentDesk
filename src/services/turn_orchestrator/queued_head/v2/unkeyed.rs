@@ -34,26 +34,7 @@ impl SnapshotV2 {
             .iter()
             .map(|item| (item.message_id, item.queued_generation))
             .collect();
-        let namespace = self.namespace.as_deref();
-        self.unkeyed_attempts.retain(|entry| {
-            waiting.contains(&original(&entry.key)) || awaits_no_key(namespace, &entry.key)
-        });
+        self.unkeyed_attempts
+            .retain(|entry| waiting.contains(&original(&entry.key)));
     }
-}
-
-#[cfg(unix)]
-fn awaits_no_key(namespace: Option<&str>, key: &AttemptRef) -> bool {
-    use crate::services::tui_input::human_frame::history::v2::Registry;
-    let Some(namespace) = namespace else {
-        return false;
-    };
-    match (serde_json::to_value(key), Registry::runtime()) {
-        (Ok(key), Ok(history)) => history.awaits_native_no_key(namespace, &key),
-        _ => true,
-    }
-}
-
-#[cfg(not(unix))]
-fn awaits_no_key(_: Option<&str>, _: &AttemptRef) -> bool {
-    false
 }

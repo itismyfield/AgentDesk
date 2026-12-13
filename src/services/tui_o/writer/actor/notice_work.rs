@@ -398,6 +398,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                     origin,
                     stamp,
                     consumed,
+                    self.writer.native_notices.as_ref(),
                 )
             };
             #[cfg(unix)]
@@ -464,7 +465,14 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                 reply: None,
             };
             let owners = std::mem::take(&mut self.writer.notice_owners);
-            let admission = admit_notice(&piece, self.writer.store(), Some(&owners), |_| ());
+            let native = self.writer.native_notices.clone();
+            let admission = admit_notice(
+                &piece,
+                self.writer.store(),
+                Some(&owners),
+                native.as_ref(),
+                |_| (),
+            );
             self.writer.notice_owners = owners;
             match admission {
                 Ok(()) => {

@@ -157,14 +157,23 @@ async fn native_8148_dispatch_snapshot_failure_settles_policy_and_cleans_row_pg(
     }))
     .await;
     crate::services::discord::internal_api::init(api.port, None);
-    let f = fixture.input(81480612);
-    let mut row = b2b_row(&f);
+    let shared = fixture.shared(1);
+    let (f, attempt, owner, mut row) = fixture.primary(&shared, 81480612).await;
     row.dispatch_id = Some(WORK.into());
     inflight::save_inflight_state(&row).unwrap();
-    let evidence = proof(&f, Some("native answer"), Disposition::Executed);
-    durable(&f, &evidence);
+    fixture
+        .commit(&owner, &attempt, &f, &row, Some("native answer"))
+        .await;
+    drop(owner);
+    drop(shared);
     let shared = fixture.shared(2);
-    fixture.restore(&shared).await;
+    let owner = super::super::native_redesign_red::r3_channel(&shared, row.channel_id).await;
+    assert!(
+        NativeEffectPorts::new(&shared)
+            .drive(&owner, &attempt)
+            .await
+            .unwrap()
+    );
     assert_eq!(state(pool, WORK).await.0, "failed");
     let failures: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM dispatch_events WHERE dispatch_id=$1 AND transition_source='turn_bridge_dispatch_failure'",
@@ -172,7 +181,6 @@ async fn native_8148_dispatch_snapshot_failure_settles_policy_and_cleans_row_pg(
     assert_eq!(failures, 1);
     assert!(transcript(pool, &turn(&row)).await.is_some());
     assert!(on_disk(row.channel_id).is_none());
-    assert!(cleanup_complete(&f));
     assert!(
         api.take()
             .iter()
@@ -219,34 +227,47 @@ pub(super) async fn classifier_refusal(fixture: &CompletionFixture) -> (usize, u
 }
 
 async fn refusal_case(fixture: &CompletionFixture, case: &str) -> (usize, usize) {
-    use super::super::terminal::{EFFECT_NAMESPACE, effect_fixture_for, effect_store};
+    use super::super::{
+        native_redesign_red::r3_boot,
+        terminal::{effect_fixture, exact_member},
+    };
     use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
     use crate::services::discord::turn_finalizer::native_effects::{
-        NativeEffectPorts, capture_classifier_result, capture_result,
+        NativeEffectPorts, capture_evidence,
     };
     use crate::services::tui_o::cutover::test_override::force_channels;
     use crate::services::turn_orchestrator::native_settlement::{self as owner, EffectReason};
 
     let observe = case == "observe";
     let generation = if case == "original" { 1 } else { 2 };
-    let shared = fixture.shared(generation);
     let channel = 1_430_000_000_000_008_748 + 10 * (generation - 1 + u64::from(observe));
     let _owned = force_channels(&[(channel, ClaudeTui)]);
-    let f = effect_fixture_for(
+    let runtime = fixture._runtime.path().canonicalize().unwrap();
+    let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(&runtime).unwrap();
+    let shared = r3_boot(&runtime, &authority, &fixture.pool, generation);
+    let (mut f, id, owner) = effect_fixture(
+        &shared,
         &fixture.root.join(format!("refusal-{case}.json")),
         channel,
-        Some(generation),
-    );
+        !observe,
+        json!({"host":"herdr","owner":"fixture-pane","root":runtime,"execution_nonce":"incarnation-1"}),
+    ).await;
+    if observe {
+        f.ticket.owning_episode = Some(crate::domain::human_input::native_source::Episode {
+            user_message_id: channel + 2,
+            generation,
+            turn_nonce: "unrelated-live-primary".into(),
+            extra: Default::default(),
+        });
+    }
     let (key, actor) = b2b_active(&f, &shared).await;
     let mut row = b2b_row(&f);
     row.runtime_kind = Some(ClaudeTui);
     inflight::save_inflight_state(&row).unwrap();
-    let row = inflight::load_inflight_state_read_only(&ProviderKind::Claude, channel).unwrap();
-    let f = if observe {
-        effect_fixture_for(&fixture.root.join("refusal-follower.json"), channel, None)
-    } else {
-        f
-    };
+    let row = on_disk(channel).unwrap();
+    if observe {
+        f.ticket.owning_episode = None;
+    }
     let mut marker = row.clone();
     marker.user_msg_id = f.ticket.key["identity"]["primary"].as_u64().unwrap();
     marker.born_generation = f.ticket.key["identity"]["queued_generation"]
@@ -274,61 +295,15 @@ async fn refusal_case(fixture: &CompletionFixture, case: &str) -> (usize, usize)
     )
     .unwrap();
     let evidence = Evidence::completed_for_test(
-        EFFECT_NAMESPACE.into(),
+        id.namespace.clone(),
         f.ticket.clone(),
         opening,
         (opening, opening, end),
         "own".into(),
         Disposition::Cancelled,
     );
-    let runtime = fixture.root.parent().unwrap();
-    let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(runtime).unwrap();
-    let (mut store, id) = effect_store(&authority, runtime, &f, &evidence);
-    let work = if observe {
-        let prepared = NativePrepared::capture(
-            &f.history,
-            EFFECT_NAMESPACE,
-            f.ticket.clone(),
-            TurnKey::new(key.channel_id, marker.user_msg_id, marker.born_generation),
-            None,
-            &shared,
-        )
-        .await
-        .unwrap();
-        prepared.any_key(&f.history).unwrap();
-        let source = f.ticket.source.as_ref().unwrap();
-        let batch = Observation {
-            binding: SourceBinding {
-                channel_id: channel,
-                provider: ShadowProvider::Claude,
-                source: SourceId {
-                    session_id: source.session_id.clone(),
-                    path: source.transcript.clone(),
-                    dev: source.file[0],
-                    ino: source.file[1],
-                },
-            },
-            generation: 1,
-            binding_seq: 1,
-            revision: 1,
-            through: end,
-            registrations_fingerprint:
-                crate::services::tui_o::writer::input_facts::native::registrations_fingerprint(
-                    &f.history.native_classification_registrations().unwrap(),
-                )
-                .unwrap(),
-            devices: vec![],
-            terminal: None,
-            receipts: vec![],
-            evidence: vec![evidence],
-        };
-        prepared
-            .admit(&batch, &batch, 0, &source.target, &f.history, &shared)
-            .await
-            .unwrap()
-    } else {
-        NativeCleanup::effect_fixture(evidence, key, actor.clone(), row.clone()).unwrap()
-    };
+    exact_member(&owner, &id, &f, opening, end).await;
+    let mut store = owner.lock().await;
     let waiting = owner::AttemptId {
         namespace: id.namespace.clone(),
         key: "waiting-after-refusal".into(),
@@ -351,23 +326,26 @@ async fn refusal_case(fixture: &CompletionFixture, case: &str) -> (usize, usize)
         )
         .unwrap();
     store.wait_commit().unwrap();
-    assert!(matches!(
-        capture_result(store.settlement(), &id, &work)
-            .unwrap()
-            .1
-            .reason,
-        EffectReason::Outcome
-    ));
-    assert!(capture_classifier_result(store.settlement(), &id, &work, [opening + 1, end]).is_err());
-    let (command, capture) =
-        capture_classifier_result(store.settlement(), &id, &work, [opening, end]).unwrap();
+    let capture = |range| {
+        capture_evidence(
+            store.settlement().attempt(&id).unwrap(),
+            &id,
+            &evidence,
+            (!observe).then_some(&row),
+            range,
+            None,
+            true,
+        )
+    };
+    assert!(capture(Some([opening + 1, end])).is_err());
+    let (command, capture) = capture(Some([opening, end])).unwrap();
     assert_eq!(
         capture.reason,
         EffectReason::ClassifierRefused {
             notice_key: "own#safety_classifier".into()
         }
     );
-    let port = NativeEffectPorts::new(&shared, Some(&work));
+    let port = NativeEffectPorts::new(&shared);
     for index in 0..2 {
         store
             .publish_effect(id.clone(), command.clone(), capture.clone())
@@ -420,163 +398,449 @@ async fn refusal_case(fixture: &CompletionFixture, case: &str) -> (usize, usize)
     )
 }
 
-pub(super) async fn queued_t2_clear(fixture: &CompletionFixture) -> Vec<i64> {
-    use super::super::terminal::{EFFECT_NAMESPACE, effect_fixture_at, effect_store};
-    use crate::services::discord::turn_finalizer::native_effects::{
-        NativeEffectPorts, capture_result,
-    };
-    use crate::services::turn_orchestrator::native_settlement as owner;
-    let runtime = fixture.root.parent().unwrap();
-    let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(runtime).unwrap();
-    let mut counts = Vec::new();
+const T2_CHANNEL: u64 = 1_430_000_000_008_691_000;
+
+pub(super) fn queued_t2_clear_children(path: &str) {
+    use crate::services::discord::krx_session_host_test_host::herdr_termination_rig as herdr;
     for executed in [false, true] {
-        let channel = 8691000 + u64::from(executed);
-        let shared = fixture.shared(1);
-        let f = effect_fixture_at(&fixture.root.join(format!("t2-{channel}.json")), channel);
-        let (key, actor) = b2b_active(&f, &shared).await;
-        let row = b2b_row(&f);
-        let evidence = proof_in(
-            &f,
-            EFFECT_NAMESPACE,
-            Some("queued T2"),
-            Disposition::Executed,
-        );
-        let (mut store, id) = effect_store(&authority, runtime, &f, &evidence);
-        let work = NativeCleanup::effect_fixture(evidence, key, actor, row.clone()).unwrap();
-        let (command, capture) = capture_result(store.settlement(), &id, &work).unwrap();
-        if executed {
-            store
-                .publish_effect(id.clone(), command.clone(), capture.clone())
-                .await
-                .unwrap();
-        }
-        let owner = store.settlement();
-        let attribution = owner.attempt(&id).unwrap().attribution.as_ref().unwrap();
-        let removed = owner::ClearTargets {
-            originals: [key.user_msg_id + 1].into_iter().collect(),
-            ..Default::default()
-        };
-        let episode = owner::ClearEpisode {
-            attempt: id.clone(),
-            episode: attribution.owning_episode.clone().unwrap(),
-            target: attribution.key.attempt.target.clone(),
-        };
-        let fence = owner::ClearFence {
-            request: uuid::Uuid::new_v4(),
-            epoch: owner.epoch(),
-            revision: owner.revision(),
-            episode: Some(episode.clone()),
-            targets: removed.clone(),
-            selector: owner::SelectorExpectation::VerifiedAbsent,
-        };
-        let epoch = owner.epoch();
-        store
-            .apply(
-                epoch,
-                owner::SettlementEvent::Clear(owner::ClearEvent::Fence(Box::new(fence))),
-            )
+        let home = tempfile::tempdir().unwrap();
+        let output = herdr::child_command(path, T2_CHANNEL + u64::from(executed), home.path())
+            .env_remove(crate::services::tui_o::cutover::test_override::AS_CHILD_ENV)
+            .output()
             .unwrap();
-        store.wait_commit().unwrap();
-        let permit = store.settlement().clear_permit().unwrap();
-        assert!(!store.settlement().clear_removal_ready());
-        if !executed {
-            let mut cancelled = capture.clone();
-            cancelled.proof = None;
-            store
-                .publish_effect(
-                    id.clone(),
-                    owner::Command::CommitControl(owner::Control::Cancelled { row: None }),
-                    cancelled,
-                )
-                .await
-                .unwrap();
-            store
-                .apply(
-                    epoch,
-                    owner::SettlementEvent::Clear(owner::ClearEvent::Ack(
-                        permit,
-                        owner::ClearAck::Cancelled,
-                    )),
-                )
-                .unwrap();
-            store.wait_commit().unwrap();
-            assert!(
-                store
-                    .publish_effect(id.clone(), command, capture)
-                    .await
-                    .is_err()
-            );
-        }
-        let port = NativeEffectPorts::new(&shared, Some(&work));
-        while port.dispatch(&mut store, &id).await.unwrap().is_some() {}
-        assert_eq!(store.settlement().pending_effects().count(), 0);
-        assert!(store.settlement().clear_removal_ready());
-        let mut other = episode.clone();
-        other.target.execution_nonce = "successor".into();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(
-            store
-                .apply(
-                    epoch,
-                    owner::SettlementEvent::Clear(owner::ClearEvent::Ack(
-                        permit,
-                        owner::ClearAck::Host(owner::ClearHostResult::Ended(other)),
-                    ))
-                )
-                .is_err()
+            output.status.success()
+                && stdout.lines().any(|line| line
+                    .starts_with("test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; ")),
+            "T2 executed={executed}: {}\n{stdout}\n{stderr}",
+            output.status
         );
-        for ack in [
-            owner::ClearAck::Removed(removed.clone()),
-            owner::ClearAck::Selector(owner::SelectorResult::VerifiedAbsent),
-        ] {
-            store
-                .apply(
-                    epoch,
-                    owner::SettlementEvent::Clear(owner::ClearEvent::Ack(permit, ack)),
-                )
-                .unwrap();
-            store.wait_commit().unwrap();
-        }
-        drop(store);
-        let mut store = owner::ChannelStore::open(
-            &authority,
-            runtime,
-            EFFECT_NAMESPACE,
-            channel,
-            Default::default(),
+    }
+}
+
+pub(super) fn queued_t2_clear_child() -> bool {
+    use crate::services::discord::krx_session_host_test_host::herdr_termination_rig as herdr;
+    use crate::services::tui_o::cutover::test_override::CHANNELS_ENV;
+
+    if !herdr::is_child() {
+        return false;
+    }
+    let channels: serde_json::Value =
+        serde_json::from_str(&std::env::var(CHANNELS_ENV).unwrap()).unwrap();
+    let channel = channels[0][0].as_u64().unwrap();
+    assert!([T2_CHANNEL, T2_CHANNEL + 1].contains(&channel));
+    let rig = herdr::P11TerminationRig::boot(channel);
+    let install = rig.thread_installer();
+    install();
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(3)
+        .enable_all()
+        .on_thread_start(install)
+        .build()
+        .unwrap()
+        .block_on(queued_t2_clear(&rig, channel, channel == T2_CHANNEL + 1));
+    true
+}
+
+async fn queued_t2_clear(
+    rig: &crate::services::discord::krx_session_host_test_host::herdr_termination_rig::P11TerminationRig,
+    channel: u64,
+    executed: bool,
+) {
+    use super::super::native_redesign_red::{r3_boot, r3_keyed, r3_reserve};
+    use crate::db::session_transcripts::capture_native_transcript_revision;
+    use crate::domain::human_input::native_source::Source;
+    use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
+    use crate::services::discord::{
+        commands::clear_channel_session_state,
+        host_teardown_gate::test_support::channel_key,
+        krx_session_host_test_host::herdr_termination_rig as herdr,
+        queue_dispatch::persistence_context,
+        turn_finalizer::native_effects::{NativeEffectPorts, capture_evidence},
+    };
+    use crate::services::tui_input::human_frame::history::v2::Registry;
+    use crate::services::turn_orchestrator::{PendingQueueItem, native_settlement as owner};
+    use adk_test_support::test_support::wait::{WAIT_CAP, await_within, poll_within};
+    use sha2::{Digest, Sha256};
+
+    let fixture = CompletionFixture::in_runtime(TestRuntimeRootGuard::with_isolated_config()).await;
+    std::fs::create_dir_all(&fixture.root).unwrap();
+    let runtime = fixture._runtime.path().canonicalize().unwrap();
+    let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(&runtime).unwrap();
+    let shared = r3_boot(&runtime, &authority, &fixture.pool, 1);
+    let readiness = crate::services::tui_o::writer::host::process_readiness();
+    let _hosted = readiness.claim_for_test(channel);
+    let channel_id = ChannelId::new(channel);
+    let logical = "AgentDesk-claude-t2-clear";
+    let locator = channel_key(&shared, logical);
+    let _switches = rig
+        .bind(
+            &fixture.pool,
+            &shared.token_hash,
+            &locator,
+            herdr::HostedState::Bound,
         )
+        .await;
+    let pane = rig
+        .record(&shared.token_hash, &locator)
+        .location
+        .unwrap()
+        .pane_id;
+    let exact_close = [(herdr::SINGLE_PANE_TERMINATION.to_owned(), pane)];
+    let selected = "native";
+    sqlx::query(
+        "UPDATE sessions SET claude_session_id = $2, raw_provider_session_id = $2,
+             claude_session_id_recorded_at = NOW() WHERE session_key = $1",
+    )
+    .bind(&locator)
+    .bind(selected)
+    .execute(&fixture.pool)
+    .await
+    .unwrap();
+
+    let transcript_path = fixture.root.join("t2-source.jsonl");
+    std::fs::write(&transcript_path, "").unwrap();
+    let (dev, ino) = crate::services::tui_o::shadow::capture::file_identity(
+        &transcript_path.metadata().unwrap(),
+    );
+    let source = Source {
+        target: json!({
+            "host": "herdr", "root": runtime, "owner": logical, "execution_nonce": herdr::EXECUTION,
+        }),
+        provider: "claude".into(),
+        session_id: selected.into(),
+        transcript: transcript_path,
+        file: [dev, ino],
+        offset: 0,
+        binding_watermark: None,
+    };
+    let (attempt, reservation) =
+        r3_reserve(&shared, channel, "t2-clear", &source, true, true).await;
+    let owners = shared.restart.native_channel_owners.get().unwrap();
+    owners
+        .bind_source_for_tests(channel, &attempt, source.clone(), 1)
+        .await
         .unwrap();
-        let epoch = store.settlement().epoch();
-        let new_permit = store.settlement().clear_permit().unwrap();
-        assert_ne!(new_permit, permit);
-        let old_host = owner::SettlementEvent::Clear(owner::ClearEvent::Ack(
-            permit,
-            owner::ClearAck::Host(owner::ClearHostResult::Ended(episode.clone())),
-        ));
-        assert!(store.apply(epoch, old_host).is_err());
-        let progress = store.settlement().clear_fence().unwrap();
-        assert_eq!(
-            progress.selector_result(),
-            Some(owner::SelectorResult::VerifiedAbsent)
-        );
-        assert!(!progress.confirmed());
-        store
-            .commit_clear(owner::ClearEvent::Ack(
-                new_permit,
-                owner::ClearAck::Host(owner::ClearHostResult::Ended(episode)),
-            ))
+    r3_keyed(&shared, channel, &attempt, &reservation).await;
+    let owner = owners.channel(channel).await.unwrap();
+    let input = Fixture {
+        ticket: owner.lock().await.native_ticket(&attempt).unwrap(),
+        history: Registry::at(fixture.root.join("injected_frames.json")),
+        input: serde_json::Value::Null,
+    };
+    let (key, actor) = b2b_active(&input, &shared).await;
+    let mut row = inflight::InflightTurnState::new(
+        ProviderKind::Claude,
+        channel,
+        None,
+        7,
+        key.user_msg_id,
+        key.user_msg_id,
+        "한국어 원본 입력".into(),
+        Some(selected.into()),
+        Some(logical.into()),
+        Some(source.transcript.display().to_string()),
+        None,
+        0,
+    );
+    row.session_key = Some(locator.clone());
+    row.turn_nonce = actor.turn_nonce().map(str::to_owned);
+    row.born_generation = key.generation;
+    row.hosted_execution_nonce = Some(herdr::EXECUTION.into());
+    row.runtime_kind = Some(ClaudeTui);
+    inflight::save_inflight_state(&row).unwrap();
+    let row = on_disk(channel).unwrap();
+    let turn_id = turn(&row);
+
+    let waiting = key.user_msg_id + 1;
+    let mailbox = shared.mailbox(channel_id);
+    let item: PendingQueueItem = serde_json::from_value(json!({
+        "author_id": 7, "message_id": waiting, "channel_id": channel,
+        "text": "waiting original", "queued_generation": 1,
+    }))
+    .unwrap();
+    assert!(
+        mailbox
+            .v2_request(move |slot| slot.as_mut().unwrap().enqueue(&item).map_err(String::from))
+            .await
+            .unwrap()
+    );
+    let queued = |shared: Arc<SharedData>| async move {
+        let persistence = persistence_context(&shared, &ProviderKind::Claude, channel_id);
+        let mailbox = shared.mailbox(channel_id);
+        mailbox
+            .v2_ensure_channel(&persistence, channel_id)
             .await
             .unwrap();
-        let clear = store.settlement().clear_fence().unwrap();
-        assert_eq!(clear.discarded(), Some(&removed.originals));
-        assert!(clear.confirmed());
-        assert!(!store.settlement().queue_eligible(&id));
-        let count: i64 =
-            sqlx::query_scalar("SELECT count(*) FROM session_transcripts WHERE turn_id = $1")
-                .bind(turn(&row))
+        mailbox
+            .v2_request(move |slot| {
+                slot.as_mut()
+                    .unwrap()
+                    .capture_native_clear(&persistence, channel_id)
+                    .map(|queue| queue.originals())
+            })
+            .await
+            .unwrap()
+    };
+    let originals = std::collections::BTreeSet::from([waiting]);
+    assert_eq!(queued(shared.clone()).await, originals);
+
+    let evidence = proof_in(
+        &input,
+        &attempt.namespace,
+        Some("queued T2"),
+        Disposition::Executed,
+    );
+    let (start, end) = evidence.membership_range.unwrap();
+    let receipt = owner::Receipt {
+        source: owner::SourceId {
+            path: source.transcript.display().to_string(),
+            ino,
+        },
+        generation: key.generation,
+        kind: owner::ReceiptKind::User,
+        row: start,
+        end,
+    };
+    let frame = hex::encode(Sha256::digest(row.user_text.as_bytes()));
+    if executed {
+        let version =
+            capture_native_transcript_revision(&fixture.pool, &turn_id, &channel.to_string())
+                .await
+                .unwrap();
+        let mut store = owner.lock().await;
+        assert!(
+            store
+                .record_exact_receipt(
+                    &attempt,
+                    &input.ticket,
+                    receipt.clone(),
+                    "own",
+                    &frame,
+                    evidence.range.1
+                )
+                .await
+                .unwrap()
+        );
+        let (command, capture) = capture_evidence(
+            store.settlement().attempt(&attempt).unwrap(),
+            &attempt,
+            &evidence,
+            Some(&row),
+            None,
+            Some(version),
+            true,
+        )
+        .unwrap();
+        store
+            .publish_effect(attempt.clone(), command, capture)
+            .await
+            .unwrap();
+    }
+    let mut latch = if executed {
+        let mut tx = fixture.pool.begin().await.unwrap();
+        sqlx::query(
+            "INSERT INTO turns (turn_id, channel_id, started_at, finished_at) VALUES ($1, $2, NOW(), NOW())",
+        )
+        .bind(&turn_id)
+        .bind(channel.to_string())
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        Some(tx)
+    } else {
+        None
+    };
+    let end_check = (!executed).then(|| rig.pause_end_check());
+    let clear = tokio::spawn({
+        let shared = shared.clone();
+        async move {
+            let http = Arc::new(poise::serenity_prelude::Http::new(""));
+            clear_channel_session_state(&http, &shared, &ProviderKind::Claude, channel_id, "/clear")
+                .await
+                .unwrap()
+        }
+    });
+    if let Some(latch) = latch.take() {
+        poll_within(
+            async || {
+                let waiting: bool = sqlx::query_scalar(
+                    "SELECT EXISTS (
+                       SELECT 1 FROM pg_stat_activity WHERE datname = current_database()
+                       AND wait_event_type = 'Lock' AND query LIKE 'INSERT INTO turns%')",
+                )
+                .fetch_one(&fixture.pool)
+                .await
+                .map_err(|e| e.to_string())?;
+                waiting
+                    .then_some(())
+                    .ok_or_else(|| "clear not waiting on prior receipt".into())
+            },
+            WAIT_CAP,
+            "T2 execution receipt",
+        )
+        .await
+        .unwrap();
+        let store = owner.lock().await;
+        assert!(
+            store
+                .settlement()
+                .clear_fence()
+                .unwrap()
+                .discarded()
+                .is_none()
+        );
+        assert!(!store.settlement().clear_removal_ready());
+        drop(store);
+        assert!(rig.writes().is_empty());
+        assert_eq!(queued(shared.clone()).await, originals);
+        let ids = crate::db::dispatched_sessions::load_provider_session_ids_pg(
+            &fixture.pool,
+            &locator,
+            Some("claude"),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(ids.claude_session_id.as_deref(), Some(selected));
+        assert!(transcript(&fixture.pool, &turn_id).await.is_none());
+        latch.rollback().await.unwrap();
+    }
+    if let Some(herdr::EndCheckPause { arrived, release }) = end_check {
+        await_within(arrived, WAIT_CAP).await.unwrap();
+        let mut state = owner.lock().await;
+        let progress = state.settlement().clear_fence().unwrap();
+        assert!(progress.cancelled());
+        assert!(!progress.confirmed());
+        assert!(
+            state
+                .record_exact_receipt(
+                    &attempt,
+                    &input.ticket,
+                    receipt,
+                    "own",
+                    &frame,
+                    evidence.range.1
+                )
+                .await
+                .is_err()
+        );
+        drop(state);
+        release.send(()).unwrap();
+    }
+    let report = await_within(clear, WAIT_CAP).await.unwrap();
+    assert!(report.confirmed(), "{report:?}");
+    assert!(report.stopped_turn(), "{report:?}");
+    assert_eq!(report.discarded_count(), Some(1));
+    assert_eq!(rig.writes(), exact_close);
+    assert_eq!(
+        herdr::row(&fixture.pool, &locator).await,
+        Some((herdr::HostedState::Retired, herdr::EXECUTION.into())),
+    );
+    assert!(!herdr::held());
+    assert!(mailbox.snapshot().await.cancel_token.is_none());
+    assert!(on_disk(channel).is_none());
+    assert!(queued(shared.clone()).await.is_empty());
+
+    let (permit, exact, request) = {
+        let mut store = owner.lock().await;
+        let state = store.settlement();
+        let progress = state.clear_fence().unwrap();
+        assert_eq!(progress.discarded(), Some(&originals));
+        assert_eq!(
+            progress.selector_result(),
+            Some(owner::SelectorResult::Reset)
+        );
+        assert_eq!(progress.cancelled(), !executed);
+        assert!(!state.queue_eligible(&attempt));
+        assert_eq!(state.pending_effects().count(), 0);
+        let permit = state.clear_permit().unwrap();
+        let exact = progress.host_result().unwrap().clone();
+        assert!(matches!(&exact, owner::ClearHostResult::ExactEnd(end)
+            if end.locator == locator && end.execution.execution_nonce == herdr::EXECUTION));
+        let request = progress.fence().request;
+        let owner::ClearHostResult::ExactEnd(mut other) = exact.clone() else {
+            unreachable!();
+        };
+        other.execution.execution_nonce = "successor".into();
+        assert!(
+            store
+                .commit_clear(owner::ClearEvent::Ack(
+                    permit,
+                    owner::ClearAck::Host(owner::ClearHostResult::ExactEnd(other)),
+                ))
+                .await
+                .is_err()
+        );
+        (permit, exact, request)
+    };
+    let selector: (Option<String>, Option<String>, Option<String>) = sqlx::query_as(
+        "SELECT claude_session_id, raw_provider_session_id, provider_resume_fence->>'token'
+         FROM sessions WHERE session_key = $1",
+    )
+    .bind(&locator)
+    .fetch_one(&fixture.pool)
+    .await
+    .unwrap();
+    assert_eq!(selector, (None, None, Some(request.to_string())));
+
+    let result = || async {
+        let receipt: (String, String) =
+            sqlx::query_as("SELECT terminal_outcome, xmin::text FROM turns WHERE turn_id = $1")
+                .bind(&turn_id)
                 .fetch_one(&fixture.pool)
                 .await
                 .unwrap();
-        counts.push(count);
+        let transcript: Vec<(i64, String, String)> = sqlx::query_as(
+            "SELECT id, xmin::text, assistant_message FROM session_transcripts WHERE turn_id = $1",
+        )
+        .bind(&turn_id)
+        .fetch_all(&fixture.pool)
+        .await
+        .unwrap();
+        (receipt, transcript)
+    };
+    let before = result().await;
+    assert_eq!(before.0.0, if executed { "completed" } else { "cancelled" });
+    assert_eq!(before.1.len(), usize::from(executed));
+    if executed {
+        assert!(before.1[0].2.contains("queued T2"));
     }
-    counts
+
+    drop(mailbox);
+    drop(owner);
+    drop(shared);
+    let reboot = r3_boot(&runtime, &authority, &fixture.pool, 2);
+    let owner = reboot
+        .restart
+        .native_channel_owners
+        .get()
+        .unwrap()
+        .existing(channel)
+        .await
+        .unwrap()
+        .unwrap();
+    {
+        let mut state = owner.lock().await;
+        assert!(state.settlement().clear_fence().unwrap().confirmed());
+        assert_ne!(state.settlement().clear_permit(), Some(permit));
+        assert!(
+            state
+                .commit_clear(owner::ClearEvent::Ack(permit, owner::ClearAck::Host(exact)))
+                .await
+                .is_err()
+        );
+    }
+    assert!(
+        NativeEffectPorts::new(&reboot)
+            .drive(&owner, &attempt)
+            .await
+            .unwrap()
+    );
+    assert!(queued(reboot.clone()).await.is_empty());
+    assert_eq!(result().await, before);
+    assert_eq!(rig.writes(), exact_close);
+    fixture.close().await;
 }

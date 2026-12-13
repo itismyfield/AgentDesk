@@ -17,6 +17,7 @@ pub(in crate::services::tui_o::writer) fn authenticated_proofs<B: BindingEvents>
     origin: &NoticeOrigin,
     source_stamp: &Fingerprint,
     consumed: &ConsumedAbsorptions,
+    native: Option<&super::super::actor::native_input::NativePort>,
 ) -> Option<AbsorptionProofs> {
     let source = &origin.record.source;
     let cursor = store.cursor(source)?;
@@ -25,17 +26,43 @@ pub(in crate::services::tui_o::writer) fn authenticated_proofs<B: BindingEvents>
         provider: ShadowProvider::Claude,
         source: source.clone(),
     };
-    let registry = v2::Registry::runtime().ok()?;
-    let mut registrations: Vec<_> = registry
-        .native_classification_registrations()
+    let (registrations, allowed) = match native
+        .map(|native| native.inner.notice_registrations(origin))
+        .transpose()
         .ok()?
-        .into_iter()
-        .filter(|r| {
-            r.ticket.channel_id == binding.channel_id
-                && (r.matches(&binding) || r.ticket.source.is_none())
-        })
-        .collect();
-    let allowed = verified_attempts(&registry, &mut registrations);
+        .flatten()
+    {
+        Some(registrations) => {
+            let allowed = registrations
+                .iter()
+                .filter(|registration| {
+                    registration.candidate
+                        && registration.ticket.source.is_some()
+                        && registration.receipts.is_empty()
+                })
+                .map(|registration| {
+                    (
+                        serde_json::json!([registration.namespace, registration.ticket.key])
+                            .to_string(),
+                        None,
+                    )
+                })
+                .collect();
+            (registrations, allowed)
+        }
+        None => {
+            let registry = v2::Registry::runtime().ok()?;
+            let (mut registrations, settlements): (Vec<_>, Vec<_>) = registry
+                .native_notice_registrations(binding.channel_id, |ticket| {
+                    ticket.source.is_none() || ticket.matches_binding(&binding, &[])
+                })
+                .ok()?
+                .into_iter()
+                .unzip();
+            let allowed = verified_attempts(&mut registrations, settlements);
+            (registrations, allowed)
+        }
+    };
     let mut proofs = if let Some(seed) = live.notice_projection(cursor, source_stamp) {
         seed.notice_absorptions(&registrations, consumed).ok()?
     } else {
@@ -61,18 +88,15 @@ pub(in crate::services::tui_o::writer) fn authenticated_proofs<B: BindingEvents>
 }
 
 fn verified_attempts(
-    registry: &v2::Registry,
     registrations: &mut [Registration],
+    settlements: Vec<v2::native::Settlement>,
 ) -> HashMap<String, Option<(u64, u64)>> {
     use v2::native::Disposition;
     let mut allowed = HashMap::new();
-    for reg in registrations {
+    for (reg, settlement) in registrations.iter_mut().zip(settlements) {
         if reg.ticket.source.is_none() || !reg.receipts.is_empty() {
             continue;
         }
-        let Ok(settlement) = registry.native_settlement(&reg.namespace, &reg.ticket) else {
-            continue;
-        };
         if settlement.extra.get("any_key") != Some(&serde_json::Value::Bool(true))
             || settlement.extra.get("not_sent") == Some(&serde_json::Value::Bool(true))
         {

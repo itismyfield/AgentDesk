@@ -1,5 +1,4 @@
 use super::*;
-use std::collections::BTreeSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::OnceLock;
 
@@ -28,7 +27,6 @@ impl Keyed for Digested<Passive> {
 #[derive(Default)]
 struct Indexes {
     keys: OnceLock<Vec<(u64, usize)>>,
-    changed: Option<BTreeSet<usize>>,
 }
 
 pub(super) struct Slots<T> {
@@ -84,17 +82,6 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Slots<T> {
 }
 
 impl<T: Keyed> Slots<T> {
-    #[cfg(unix)]
-    pub(super) fn take_changes(&mut self) -> Option<BTreeSet<usize>> {
-        self.indexes.changed.replace(BTreeSet::new())
-    }
-
-    fn mark(&mut self, at: usize) {
-        if let Some(changed) = &mut self.indexes.changed {
-            changed.insert(at);
-        }
-    }
-
     pub(super) fn retain(&mut self, keep: impl FnMut(&T) -> bool) {
         let before = self.items.len();
         self.items.retain(keep);
@@ -136,7 +123,6 @@ impl<T: Keyed> Slots<T> {
 
     pub(super) fn push(&mut self, item: T) {
         let at = self.items.len();
-        self.mark(at);
         if let Some(index) = self.indexes.keys.get_mut()
             && let Some(hash) = item_hash(&item)
         {
@@ -176,7 +162,6 @@ impl<T: Keyed> std::ops::Deref for ItemMut<'_, T> {
 
 impl<T: Keyed> std::ops::DerefMut for ItemMut<'_, T> {
     fn deref_mut(&mut self) -> &mut T {
-        self.slots.mark(self.at);
         &mut self.slots.items[self.at]
     }
 }

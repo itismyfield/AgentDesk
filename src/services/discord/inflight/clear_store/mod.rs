@@ -19,8 +19,6 @@ mod snapshot;
 #[cfg(unix)]
 pub(in crate::services::discord) use identity::clear_admitted_restart_terminal;
 pub use identity::clear_inflight_state_for_captured_episode;
-#[cfg(unix)]
-pub(in crate::services::discord) use snapshot::NativeProjectionRetirement;
 
 pub use self::abandon::request_inflight_abandon_for_captured_episode;
 pub use self::abandon::request_inflight_abandon_if_matches;
@@ -284,6 +282,13 @@ pub(super) fn archive_inflight_state_if_matches_identity_generation_in_root(
         return GuardedClearOutcome::UserMsgMismatch;
     }
 
+    #[cfg(unix)]
+    if !matches!(
+        super::row_removed::claims_native_projection(&path, &state),
+        Ok(false)
+    ) {
+        return GuardedClearOutcome::IoError;
+    }
     let archive_dir = root.join("archive");
     if fs::create_dir_all(&archive_dir).is_err() {
         return GuardedClearOutcome::IoError;
@@ -309,7 +314,7 @@ pub(super) fn archive_inflight_state_if_matches_identity_generation_in_root(
     );
     #[cfg(unix)]
     let removed_pin = super::row_removed::capture(&path);
-    match fs::rename(&path, &archive_path) {
+    match rename_locked_row(&path, &archive_path) {
         Ok(()) => {
             sync_moved(root.parent().unwrap_or(root), &path, &archive_path);
             #[cfg(unix)]
@@ -591,39 +596,21 @@ pub(super) fn clear_inflight_state_if_matches_identity_generation_in_root(
 
 /// Removes a locked row's file; a peer's earlier removal is `Missing`.
 fn remove_row(path: &std::path::Path) -> std::io::Result<GuardedClearOutcome> {
-    remove_locked_row(path, None)
-}
-
-fn remove_locked_row(
-    path: &Path,
-    native: Option<(&Path, InflightEpisodePin)>,
-) -> std::io::Result<GuardedClearOutcome> {
-    let unlink = || fs::remove_file(path);
-    let result = match native {
-        #[cfg(unix)]
-        Some((root, pin)) => unlink().and_then(|()| {
-            use crate::services::discord::runtime_store::durable_publish::{
-                FlushStatus, flush_chain_before_publish,
-            };
-            match flush_chain_before_publish(root, path) {
-                FlushStatus::Flushed => {
-                    super::row_removed::removed(path, Some(pin));
-                    Ok(())
-                }
-                status => Err(std::io::Error::other(format!(
-                    "native projection removal durability: {status:?}"
-                ))),
-            }
-        }),
-        _ => super::row_removed::unlink(path, unlink),
-    };
-    match result {
+    match super::row_removed::unlink(path, || unlink_locked_row(path)) {
         Ok(()) => Ok(GuardedClearOutcome::Cleared),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             Ok(GuardedClearOutcome::Missing)
         }
         Err(error) => Err(error),
     }
+}
+
+fn unlink_locked_row(path: &Path) -> std::io::Result<()> {
+    fs::remove_file(path)
+}
+
+fn rename_locked_row(from: &Path, to: &Path) -> std::io::Result<()> {
+    fs::rename(from, to)
 }
 
 pub(super) fn clear_lifecycle_inflight_state_if_matches_identity_after_death_evidence_in_root(

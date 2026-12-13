@@ -35,6 +35,14 @@ pub enum SelectorResult {
 pub enum ClearHostResult {
     Ended(ClearEpisode),
     VerifiedAbsent,
+    ExactEnd(ClearHostTarget),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClearHostTarget {
+    pub locator: String,
+    pub row: i64,
+    pub execution: crate::db::dispatched_sessions::hosted_execution::HostedExecution,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -45,6 +53,10 @@ pub struct ClearFence {
     pub episode: Option<ClearEpisode>,
     pub targets: ClearTargets,
     pub selector: SelectorExpectation,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue: Option<crate::services::turn_orchestrator::queued_head::v2::NativeQueueClear>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<ClearHostTarget>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -55,6 +67,8 @@ pub struct ClearProgress {
     removed: Option<ClearTargets>,
     selector: Option<SelectorResult>,
     host: Option<ClearHostResult>,
+    #[serde(default)]
+    effects_finished: bool,
 }
 
 impl ClearProgress {
@@ -65,12 +79,23 @@ impl ClearProgress {
         self.removed.as_ref().map(|targets| &targets.originals)
     }
 
+    pub fn host_result(&self) -> Option<&ClearHostResult> {
+        self.host.as_ref()
+    }
+
+    pub fn cancelled(&self) -> bool {
+        self.cancelled
+    }
+
     pub fn selector_result(&self) -> Option<SelectorResult> {
         self.selector
     }
 
     pub fn confirmed(&self) -> bool {
-        self.removed.is_some() && self.selector.is_some() && self.host.is_some()
+        self.removed.is_some()
+            && self.selector.is_some()
+            && self.host.is_some()
+            && (self.fence.queue.is_none() || self.fence.episode.is_none() || self.effects_finished)
     }
 
     pub(super) fn covers(&self, attempt: &AttemptId) -> bool {
@@ -88,6 +113,27 @@ impl ClearProgress {
                 .episode
                 .as_ref()
                 .is_some_and(|owner| &owner.attempt == attempt)
+    }
+
+    pub(super) fn holds_cancel_effect(&self, attempt: &AttemptId) -> bool {
+        self.fence.queue.is_some()
+            && self.host.is_none()
+            && self
+                .fence
+                .episode
+                .as_ref()
+                .is_some_and(|episode| &episode.attempt == attempt)
+    }
+
+    pub(super) fn finished_effects(&mut self, attempt: &AttemptId) {
+        if self
+            .fence
+            .episode
+            .as_ref()
+            .is_some_and(|episode| &episode.attempt == attempt)
+        {
+            self.effects_finished = true;
+        }
     }
 
     pub(super) fn withholds_wake(&self, attempt: &AttemptId) -> bool {
@@ -184,6 +230,18 @@ impl ChannelSettlement {
                     || fence.revision != self.revision()
                     || fence.targets.originals.contains(&0)
                     || fence.targets.markers.contains(&0)
+                    || fence.queue.as_ref().is_some_and(|queue| {
+                        queue.originals() != fence.targets.originals
+                            || queue.markers() != fence.targets.markers
+                    })
+                    || fence.host.as_ref().is_some_and(|host| {
+                        host.row <= 0
+                            || host.locator.is_empty()
+                            || host.execution.owner.channel_id != self.channel.to_string()
+                            || fence.episode.as_ref().is_some_and(|episode| {
+                                host.execution.execution_nonce != episode.target.execution_nonce
+                            })
+                    })
                 {
                     return Err(Refusal::ControlMismatch);
                 }
@@ -236,6 +294,7 @@ impl ChannelSettlement {
                     removed: None,
                     selector: None,
                     host: None,
+                    effects_finished: false,
                 });
                 Ok(true)
             }
@@ -291,8 +350,13 @@ impl ChannelSettlement {
                     }
                     ClearAck::Host(result) => {
                         if !match (&clear.fence.episode, &result) {
-                            (None, ClearHostResult::VerifiedAbsent) => true,
-                            (Some(expected), ClearHostResult::Ended(actual)) => expected == actual,
+                            (None, ClearHostResult::VerifiedAbsent) => clear.fence.host.is_none(),
+                            (Some(expected), ClearHostResult::Ended(actual)) => {
+                                expected == actual && clear.fence.host.is_none()
+                            }
+                            (_, ClearHostResult::ExactEnd(host)) => {
+                                clear.fence.host.as_ref() == Some(host)
+                            }
                             _ => false,
                         } {
                             return Err(Refusal::ControlMismatch);
@@ -404,6 +468,14 @@ mod stop_contract {
             self.exact_queued_cancel.contains(&input)
         }
 
+        #[cfg(unix)]
+        pub(in crate::services::turn_orchestrator::native_settlement) fn has_intent(
+            &self,
+            attempt: &AttemptId,
+        ) -> bool {
+            self.active.contains_key(attempt)
+        }
+
         pub fn retire(&mut self, attempt: &AttemptId) {
             self.active.remove(attempt);
         }
@@ -462,14 +534,12 @@ mod stop_contract {
     }
 
     impl NativeControlPermit {
-        pub fn perform(
-            self,
+        pub fn authorize(
+            &self,
             owner: &ChannelSettlement,
             observed: &ControlFence,
             current: &ChannelMailboxSnapshot,
-            foreground: impl FnOnce(&ControlFence) -> bool,
-            effect: impl FnOnce(&ControlFence, NativeControlKind) -> NativeControlResult,
-        ) -> Result<SettlementEvent, Refusal> {
+        ) -> Result<(), Refusal> {
             let valid = owner.clear_fence().is_none_or(|clear| clear.confirmed())
                 && *observed == self.fence
                 && self
@@ -479,27 +549,48 @@ mod stop_contract {
                 && owner
                     .current_claim(&owner.committed, &self.fence, self.claim)
                     .is_some_and(|intent| intent.kind == self.kind && intent.result.is_none());
-            if !valid {
-                return Err(Refusal::ForeignSource);
-            }
-            let result = if owner.pending.is_some()
-                || (self.kind == NativeControlKind::Stop && !foreground(&self.fence))
-            {
+            (valid && owner.pending.is_none())
+                .then_some(())
+                .ok_or(Refusal::ForeignSource)
+        }
+
+        pub fn confirm(self, result: NativeControlResult) -> SettlementEvent {
+            SettlementEvent::NativeControl(NativeControlEvent(Transition::Result {
+                fence: self.fence,
+                claim: self.claim,
+                result,
+            }))
+        }
+
+        pub fn perform(
+            self,
+            owner: &ChannelSettlement,
+            observed: &ControlFence,
+            current: &ChannelMailboxSnapshot,
+            foreground: impl FnOnce(&ControlFence) -> bool,
+            effect: impl FnOnce(&ControlFence, NativeControlKind) -> NativeControlResult,
+        ) -> Result<SettlementEvent, Refusal> {
+            self.authorize(owner, observed, current)?;
+            let result = if self.kind == NativeControlKind::Stop && !foreground(&self.fence) {
                 NativeControlResult::Unconfirmed
             } else {
                 effect(&self.fence, self.kind)
             };
-            Ok(SettlementEvent::NativeControl(NativeControlEvent(
-                Transition::Result {
-                    fence: self.fence,
-                    claim: self.claim,
-                    result,
-                },
-            )))
+            Ok(self.confirm(result))
         }
     }
 
     impl ChannelStore {
+        pub async fn commit_native_control(
+            &mut self,
+            event: SettlementEvent,
+        ) -> Result<(), StoreError> {
+            if !matches!(event, SettlementEvent::NativeControl(_)) {
+                return Err(StoreError::Refused(Refusal::ControlMismatch));
+            }
+            self.commit_event(event).await.map(|_| ())
+        }
+
         pub async fn claim_native_control(
             &mut self,
             fence: &ControlFence,

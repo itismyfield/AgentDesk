@@ -570,6 +570,9 @@ pub fn clear_codex_goals_reset_pending_for_channel(
 pub struct RestartLifecycle {
     pub replay_restart:
         std::sync::OnceLock<crate::domain::replay_evidence::recovery::root::OwnedRuntimeRoot>,
+    #[cfg(unix)]
+    pub native_channel_owners:
+        std::sync::OnceLock<super::turn_finalizer::native_effects::ChannelOwners>,
     /// Per-channel restart-resume marker: Instant when recovery started, for
     /// stale-recovery timeout.
     pub recovering_channels: dashmap::DashMap<ChannelId, std::time::Instant>,

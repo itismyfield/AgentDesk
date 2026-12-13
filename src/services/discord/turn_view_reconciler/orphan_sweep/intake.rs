@@ -4,8 +4,6 @@ use crate::services::discord::{
     tui_direct_pending_start,
 };
 use crate::services::maintenance::runtime_retention;
-#[cfg(unix)]
-use crate::services::tui_input::human_frame::history::v2::Registry;
 use crate::services::tui_input::human_frame::history::v2::native_delivery::settled_first_inputs;
 use crate::services::turn_orchestrator::{
     load_channel_pending_dispatch_marker_checked, queue_holds_source,
@@ -313,48 +311,43 @@ async fn native_hold_reason(
     }
     #[cfg(unix)]
     {
-        let Some(root) = crate::services::discord::runtime_store::runtime_root() else {
-            return Some(("native_runtime_root_unavailable", None));
+        use crate::services::turn_orchestrator::native_settlement::AttemptPhase;
+        let owners = shared.restart.native_channel_owners.get()?;
+        let owner = match owners.existing(target.channel_id.get()).await {
+            Ok(Some(owner)) => owner,
+            Ok(None) => return None,
+            Err(error) => return Some(("native_custody_channel_refused", Some(error))),
         };
-        return tokio::task::spawn_blocking(move || {
-            let history = Registry::at(root.join("injected_frames.json"));
-            let (records, mut held) =
-                match inflight::native_boot_records_held(&root, &ProviderKind::Claude) {
-                    Ok(evidence) => evidence,
-                    Err(error) => return Some(("native_custody_unreadable", Some(error))),
+        let guard = owner.lock().await;
+        let state = guard.settlement();
+        let message = target.message_id.get();
+        state
+            .attempts()
+            .any(|(id, attempt)| {
+                let Some(attribution) = attempt.attribution.as_ref() else {
+                    return attempt.ticket.input == message
+                        && (attempt.phase.unresolved()
+                            || state.pending_effects().any(|(debt, _)| debt == id));
                 };
-            if let Some(error) = held.remove(&target.channel_id.get()) {
-                return Some(("native_custody_channel_refused", Some(error)));
-            }
-            records
-                .iter()
-                .any(|record| {
-                    let ticket = &record.settlement.ticket;
-                    let identity = &ticket.key["identity"];
-                    let message = target.message_id.get();
-                    let superseded = settled_generation.is_some_and(|generation| {
-                        record.settlement.not_sent()
-                            && ticket
-                                .owning_episode
-                                .as_ref()
-                                .is_some_and(|episode| episode.generation == generation)
-                    });
-                    !record.settlement.cleanup_complete
-                        && !superseded
-                        && ticket.channel_id == target.channel_id.get()
-                        && (identity["primary"] == message
-                            || identity["sources"].as_array().is_some_and(|sources| {
-                                sources.iter().any(|source| source["message_id"] == message)
-                            }))
-                        // An archived revision can predate cleanup of this same ticket.
-                        && !history
-                            .try_native_settlement(&record.namespace, ticket)
-                            .is_ok_and(|current| current.cleanup_complete)
-                })
-                .then_some(("native_input_owned", None))
-        })
-        .await
-        .unwrap_or_else(|error| Some(("native_custody_probe_failed", Some(error.to_string()))));
+                let superseded = matches!(attempt.phase, AttemptPhase::NotSent { .. })
+                    && attribution
+                        .owning_episode
+                        .as_ref()
+                        .is_some_and(|episode| settled_generation == Some(episode.generation));
+                !superseded
+                    && std::iter::once(&attribution.key.identity)
+                        .chain(&attribution.followers)
+                        .any(|identity| {
+                            identity.primary == message
+                                || identity
+                                    .sources
+                                    .iter()
+                                    .any(|source| source.message_id == message)
+                        })
+                    && (attempt.phase.unresolved()
+                        || state.pending_effects().any(|(debt, _)| debt == id))
+            })
+            .then_some(("native_input_owned", None))
     }
     #[cfg(not(unix))]
     {

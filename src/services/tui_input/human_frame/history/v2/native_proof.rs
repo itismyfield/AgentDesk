@@ -23,6 +23,14 @@ pub struct Evidence {
     pub raw: Option<RawWitness>,
 }
 
+impl Evidence {
+    pub fn authenticates_interrupt(&self, digest: &str, row: &str) -> bool {
+        self.supersedes
+            .as_ref()
+            .is_some_and(|proof| proof.barrier_digest == digest && proof.interrupt_row == row)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Tail {

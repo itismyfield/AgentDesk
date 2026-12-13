@@ -144,6 +144,8 @@ async fn clear_reply_counts_each_waiting_source_once() {
         ..Default::default()
     };
     let fence = ClearFence {
+        queue: None,
+        host: None,
         request: uuid::Uuid::new_v4(),
         epoch: 1,
         revision: owner.revision(),
@@ -232,6 +234,8 @@ async fn clear_reply_counts_each_waiting_source_once() {
         AttemptPhase::Receipted { .. }
     ));
     let second = ClearFence {
+        queue: None,
+        host: None,
         request: uuid::Uuid::new_v4(),
         epoch: 1,
         revision: owner.revision(),

@@ -34,18 +34,17 @@ pub async fn store_provider_selector_pg(
     channel_id: &str,
     started: chrono::DateTime<chrono::Utc>,
 ) -> Result<bool, String> {
-    let mut connection = pool
-        .acquire()
+    let (mut tx, _) = crate::db::session_transcripts::channel_clear_fence_tx(pool, channel_id)
         .await
-        .map_err(|error| format!("acquire connection for provider selector: {error}"))?;
+        .map_err(|error| format!("lock provider selector clear fence: {error}"))?;
     let resolve = crate::db::dispatched_session_canonical_identity::read_resolved_row;
-    let Some((_, key)) = resolve(&mut *connection, Some(session_key), None, None)
+    let Some((_, key)) = resolve(&mut *tx, Some(session_key), None, None)
         .await
         .map_err(|error| format!("resolve provider selector locator: {error:?}"))?
     else {
         return Ok(false);
     };
-    sqlx::query(
+    let updated = sqlx::query(
         "UPDATE sessions
          SET claude_session_id = $2,
              raw_provider_session_id = $2,
@@ -61,10 +60,13 @@ pub async fn store_provider_selector_pg(
     .bind(session)
     .bind(channel_id)
     .bind(started)
-    .execute(&mut *connection)
+    .execute(&mut *tx)
     .await
-    .map(|result| result.rows_affected() > 0)
-    .map_err(|error| format!("store session {session_key} provider selector: {error}"))
+    .map_err(|error| format!("store session {session_key} provider selector: {error}"))?;
+    tx.commit()
+        .await
+        .map_err(|error| format!("commit session {session_key} provider selector: {error}"))?;
+    Ok(updated.rows_affected() > 0)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

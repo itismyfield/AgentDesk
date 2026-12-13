@@ -33,6 +33,11 @@ pub(super) async fn clear(
         .try_lock_owned()
         .ok()?;
     let row = inflight::load_inflight_state_read_only(provider, channel.get())?;
+    #[cfg(unix)]
+    if discord::turn_finalizer::native_prepare::holds_row(shared, &row).await {
+        return Some(false);
+    }
+
     let path = std::path::Path::new(row.output_path.as_deref()?);
     let generation = delivery_record::current_generation_mtime_ns(session);
     if row.provider_kind().as_ref() != Some(provider)

@@ -7,7 +7,7 @@ use crate::db::dispatched_session_canonical_identity::{
 use crate::db::dispatched_sessions::hosted_execution::{self as rows, HostedState};
 use crate::services::discord::herdr_terminate::{ExecutionEnd, execution_end};
 use crate::services::discord::recovery_engine::host_reconcile::{HostReconcile, reconcile_hosted};
-use crate::services::discord::turn_finalizer::native_prepare;
+use crate::services::discord::turn_finalizer::native_effects::ChannelOwners;
 use crate::services::session_host::herdr_socket_rig_tests as herdr;
 use crate::services::session_host::model::{HostPresence, HostSessionRef};
 use crate::services::session_host::test_support::InjectedPresenceGuard;
@@ -16,6 +16,7 @@ use crate::services::session_host::{
 };
 use crate::services::tui_input::human_frame::history::v2::Registry;
 use crate::services::tui_input::human_frame::history::v2::native;
+use crate::services::turn_orchestrator::native_settlement::boot::ActivationRoot;
 use HostPresence::{Missing, Present};
 use serde_json::json;
 
@@ -92,13 +93,8 @@ impl Orphan {
         orphan.seed(&MATCH).await;
         orphan.mark("spawn_nonce", &nonce);
         let session = InjectedPresenceGuard::set(HostSessionRef::tmux(&orphan.owner), Missing);
-        native_prepare::BootInputs::prepare_off_worker(root, shared.restart.current_generation)
-            .await
-            .unwrap()
-            .restore(shared)
-            .await
-            .unwrap();
-        assert!(!native_prepare::boot_ready(shared, channel).await);
+        orphan.activate(shared, &root);
+        assert!(!orphan.starts(shared).await);
         (orphan, session)
     }
 
@@ -166,6 +162,9 @@ impl Orphan {
             extra: Default::default(),
         };
         self.history.prepare_native(&namespace, &ticket).unwrap();
+        self.history
+            .native_not_sent_blocking(&namespace, &ticket)
+            .unwrap();
         self.records.push((namespace, ticket));
     }
 
@@ -283,6 +282,34 @@ impl Orphan {
         rows::load_hosted_execution_pg(&self.pool, key).await
     }
 
+    fn activate(&self, shared: &Shared, runtime: &std::path::Path) {
+        if shared.restart.native_channel_owners.get().is_some() {
+            return;
+        }
+        let base = runtime.parent().unwrap().canonicalize().unwrap();
+        let singleton = crate::services::dcserver_singleton::acquire_for_tests(&base).unwrap();
+        let namespace = format!("claude/{}", shared.token_hash);
+        let activation = ActivationRoot::activate(&singleton, &base, &namespace, || {
+            if self.records.iter().all(|(namespace, ticket)| {
+                self.history
+                    .native_settlement(namespace, ticket)
+                    .is_ok_and(|record| record.not_sent())
+            }) {
+                Ok(())
+            } else {
+                Err("fixture still owes a legacy result".into())
+            }
+        })
+        .unwrap();
+        assert!(
+            shared
+                .restart
+                .native_channel_owners
+                .set(ChannelOwners::new(activation).unwrap())
+                .is_ok()
+        );
+    }
+
     /// The next process boots on what these records left.
     async fn boot(&self, root: &std::path::Path) -> Shared {
         let make = crate::services::discord::make_shared_data_for_tests_with_storage;
@@ -291,14 +318,13 @@ impl Orphan {
             .unwrap()
             .restart
             .current_generation = 2;
-        let plan = native_prepare::BootInputs::prepare_off_worker(root.to_path_buf(), 2);
-        plan.await.unwrap().restore(&next).await.unwrap();
+        self.activate(&next, root);
         next
     }
 
     /// Whether a machine start may take its turn (`Wait::Go`); a boot hold watches the gate. Every
     /// record stays unproven either way.
-    async fn starts(&self, shared: &Shared) -> bool {
+    pub(crate) async fn starts(&self, shared: &Shared) -> bool {
         use super::super::{Wait, start_waits};
         let named = format!("orphan-{}", self.channel);
         let context =
@@ -306,11 +332,11 @@ impl Orphan {
         let wait = start_waits(shared, ChannelId::new(self.channel), &context).await;
         for (namespace, ticket) in &self.records {
             let saved = self.history.native_settlement(namespace, ticket).unwrap();
-            assert!(saved.outcome.is_none() && !saved.cleanup_complete);
+            assert!(saved.not_sent() && saved.outcome.is_none() && !saved.cleanup_complete);
         }
         match wait {
             Wait::Go => true,
-            Wait::Watch(Screen::Unknown, _) => false,
+            Wait::Watch(Screen::Unknown, _) | Wait::Event(Screen::Unknown) => false,
             Wait::Watch(cause, _) => panic!("unexpected boot hold: {cause:?}"),
             Wait::Event(cause) => panic!("boot hold has no probe: {cause:?}"),
             Wait::Reject(reason) => panic!("rejected: {reason}"),

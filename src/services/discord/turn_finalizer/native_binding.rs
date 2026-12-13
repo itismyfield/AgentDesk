@@ -4,18 +4,18 @@ use crate::services::claude_tui::source_verify::{
     Observation as FileObservation, PinJudgment, is_top_level_transcript, judge_pin,
     observe_transcript,
 };
+use crate::services::discord::SharedData;
+use crate::services::tui_input::human_frame::history::v2::native::Ticket;
 use crate::services::tui_o::shadow::{ShadowProvider, SourceId};
 use crate::services::tui_o::writer::binding::{BindingEvent, ChannelBindingLog};
 use crate::services::tui_prompt_dedupe::{self as dedupe, binding_context};
-use crate::services::turn_orchestrator::{PreKeyPin, QueuePersistenceContext};
+use crate::services::turn_orchestrator::PreKeyPin;
 use crate::services::{session_host, tui_input::human_frame::history::v2::Source};
+use serenity::model::id::ChannelId;
 use std::io::{Read, Seek, SeekFrom};
+use std::sync::Arc;
 
-fn persistence(shared: &SharedData) -> QueuePersistenceContext {
-    QueuePersistenceContext::new(&ProviderKind::Claude, &shared.token_hash, None)
-}
-
-pub async fn pin_source(
+async fn pin_source(
     shared: &Arc<SharedData>,
     namespace: &str,
     ticket: &Ticket,
@@ -105,6 +105,196 @@ pub async fn pin_source(
         .await
 }
 
+pub(in crate::services::discord) async fn pin_channel_source(
+    shared: &Arc<SharedData>,
+    namespace: &str,
+    ticket: &Ticket,
+    owner: &crate::services::discord::turn_finalizer::native_effects::ChannelOwner,
+) -> Result<(), String> {
+    let id = channel_attempt(namespace, ticket)?;
+    if owner
+        .lock()
+        .await
+        .native_ticket(&id)
+        .as_ref()
+        .is_none_or(|known| known.key != ticket.key)
+    {
+        return Err("native live original changed".into());
+    }
+    let Some(source) = ticket.source.as_ref() else {
+        pin_source(shared, namespace, ticket).await?;
+        let bindings = ChannelBindingLog::new(ticket.channel_id, ShadowProvider::Claude);
+        return bind_channel_pending(shared, &bindings, &id, ticket, true).await;
+    };
+    if source.provider != "claude" || namespace != format!("claude/{}", shared.token_hash) {
+        return Err("native source domain changed".into());
+    }
+    source.validate(&ticket.key)?;
+    let binding = ChannelBindingLog::new(ticket.channel_id, ShadowProvider::Claude);
+    let events = binding.binding_history(ticket.channel_id)?;
+    let target = &ticket.key["attempt"]["target"];
+    let selected = events
+        .iter()
+        .rev()
+        .find(|event| {
+            target["owner"] == event.tmux_session
+                && matches!(event.record, BindingRecord::Bound { .. })
+        })
+        .ok_or("native live source binding not recorded")?;
+    let context = binding_context::execution_context("claude", &selected.execution_nonce)?;
+    if context.channel_id != Some(ticket.channel_id)
+        || context.tmux_session != selected.tmux_session
+        || !context.provider_root.as_ref().is_some_and(|root| {
+            is_top_level_transcript(root, &source.transcript, &source.session_id)
+        })
+    {
+        return Err("native live source authority changed".into());
+    }
+    let pin = PreKeyPin {
+        binding_seq: selected.seq,
+        session_id: source.session_id.clone(),
+        transcript: source.transcript.clone(),
+        offset: source.offset,
+        file: Some(source.file),
+        owner_root: context.owner_runtime_root,
+    };
+    let verified = bound_source(&events, ticket, &pin)?;
+    verify_source(&verified)?;
+    shared
+        .restart
+        .native_channel_owners
+        .get()
+        .ok_or("native channel owner inactive")?
+        .bind_source(ticket.channel_id, &id, source.clone(), pin.binding_seq)
+        .await
+}
+
+pub(in crate::services::discord::turn_finalizer) fn channel_attempt(
+    namespace: &str,
+    ticket: &Ticket,
+) -> Result<crate::services::turn_orchestrator::native_settlement::AttemptId, String> {
+    let key = ticket.key["attempt"]["nonce"]
+        .as_str()
+        .filter(|nonce| !nonce.is_empty())
+        .ok_or("native source attempt missing")?;
+    Ok(
+        crate::services::turn_orchestrator::native_settlement::AttemptId {
+            namespace: namespace.to_owned(),
+            key: key.to_owned(),
+        },
+    )
+}
+
+pub(in crate::services::discord::turn_finalizer) async fn bind_channel_pending(
+    shared: &Arc<SharedData>,
+    bindings: &dyn BindingEvents,
+    id: &crate::services::turn_orchestrator::native_settlement::AttemptId,
+    ticket: &Ticket,
+    before_key: bool,
+) -> Result<(), String> {
+    let channel = ticket.channel_id;
+    let id_channel = ChannelId::new(channel);
+    let mailbox = shared.mailbox(id_channel);
+    let persistence = crate::services::discord::queue_dispatch::persistence_context(
+        shared,
+        &ProviderKind::Claude,
+        id_channel,
+    );
+    mailbox.v2_ensure_channel(&persistence, id_channel).await?;
+    let wanted = ticket.clone();
+    let Some(intent) = mailbox
+        .v2_request(move |slot| {
+            let owner = slot.as_mut().ok_or("native original queue not adopted")?;
+            owner.recover()?;
+            owner.source_binding(&wanted)
+        })
+        .await?
+    else {
+        return Ok(());
+    };
+    let owners = shared
+        .restart
+        .native_channel_owners
+        .get()
+        .ok_or("native channel owner inactive")?;
+    let owner = owners
+        .existing(channel)
+        .await?
+        .ok_or("native source owner missing")?;
+    let committed = {
+        let store = owner.lock().await;
+        let current = store.native_ticket(id).ok_or("native original missing")?;
+        let attempt = store
+            .settlement()
+            .attempt(id)
+            .ok_or("native source attempt missing")?;
+        let mut exact = intent.ticket.clone();
+        exact.source = intent.selected.clone();
+        match (current.source.as_ref(), attempt.phase.source()) {
+            (None, None) if current == intent.ticket => None,
+            (Some(source), Some(handle))
+                if current == exact
+                    && handle.owner == channel
+                    && handle.ordinal == intent.pin.binding_seq
+                    && handle.generation
+                        == intent
+                            .ticket
+                            .owning_episode
+                            .as_ref()
+                            .map_or(attempt.ticket.generation, |episode| episode.generation)
+                    && handle.range[0] == source.offset
+                    && handle.source.ino == source.file[1]
+                    && source.transcript.to_str() == Some(handle.source.path.as_str()) =>
+            {
+                Some(source.clone())
+            }
+            _ => return Err("native source acknowledgement differs from committed binding".into()),
+        }
+    };
+    let source = if let Some(source) = committed {
+        source
+    } else {
+        if before_key && intent.pin.file.is_none() {
+            return Ok(());
+        }
+        resolve_pending(channel, bindings, &intent.ticket, &intent.pin)?;
+        let events = bindings.binding_events_since(channel, 0)?;
+        let verified = bound_source(&events, &intent.ticket, &intent.pin)?;
+        verify_source(&verified)?;
+        let source = Source {
+            target: intent.ticket.key["attempt"]["target"].clone(),
+            provider: "claude".into(),
+            session_id: verified.session_id,
+            transcript: verified.path,
+            file: [verified.dev, verified.ino],
+            offset: intent.pin.offset,
+            binding_watermark: intent.ticket.key["attempt"]["source"]["binding_watermark"]
+                .as_str()
+                .map(str::to_owned),
+        };
+        let (selected, wanted) = (source.clone(), intent.ticket.clone());
+        mailbox
+            .v2_request(move |slot| {
+                slot.as_mut()
+                    .ok_or("native original queue not adopted")?
+                    .select_source(&wanted, &selected)
+            })
+            .await?;
+        owners
+            .bind_source(channel, id, source.clone(), intent.pin.binding_seq)
+            .await?;
+        source
+    };
+    let wanted = intent.ticket;
+    mailbox
+        .v2_request(move |slot| {
+            slot.as_mut()
+                .ok_or("native original queue not adopted")?
+                .ack_source(&wanted, Some(&source))
+        })
+        .await
+}
+
 fn boundary(path: &std::path::Path) -> Result<(u64, Option<[u64; 2]>), String> {
     use std::os::unix::fs::MetadataExt;
     let mut file = match std::fs::File::open(path) {
@@ -131,213 +321,89 @@ fn boundary(path: &std::path::Path) -> Result<(u64, Option<[u64; 2]>), String> {
     Ok((meta.len(), Some([meta.dev(), meta.ino()])))
 }
 
-pub async fn release_unkeyed_source(
-    shared: &Arc<SharedData>,
-    history: &Registry,
-    namespace: &str,
+pub(in crate::services::discord::turn_finalizer) fn resolve_pending(
+    channel: u64,
+    bindings: &dyn BindingEvents,
     ticket: &Ticket,
+    pin: &PreKeyPin,
 ) -> Result<(), String> {
-    let current = history.native_ticket(namespace, &ticket.key)?;
-    let mut expected = ticket.clone();
-    expected.source = current.source.clone();
-    let saved = history.native_settlement(namespace, &current)?;
-    if expected != current
-        || saved.extra.get("not_sent") != Some(&serde_json::Value::Bool(true))
-        || saved.outcome.is_some()
-        || saved.extra.get("any_key") == Some(&serde_json::Value::Bool(true))
-    {
-        return Err("cold source no-key proof missing".into());
+    let events = bindings.binding_events_since(channel, 0)?;
+    if bound_source(&events, ticket, pin).is_ok() {
+        return Ok(());
     }
-    let ticket = ticket.clone();
-    shared
-        .mailbox(ChannelId::new(ticket.channel_id))
-        .v2_request(move |slot| {
-            let owner = slot.as_mut().ok_or("cold source owner missing")?;
-            owner.ack_source(&ticket, None)
-        })
-        .await
-}
-
-impl Port {
-    pub(super) async fn retry_source_bindings(&self) {
-        let Ok((live, boot)) = self.custody().await else {
-            return;
-        };
-        let mut inputs: Vec<_> = live
-            .into_iter()
-            .map(|i| (i.namespace, i.ticket, i.history))
-            .collect();
-        if let Ok(history) = Registry::runtime() {
-            inputs.extend(boot.into_iter().map(|i| {
-                let (ns, ticket) = i.identity();
-                (ns.to_owned(), ticket.clone(), history.clone())
-            }));
-        }
-        for (namespace, ticket, history) in inputs {
-            if let Err(error) = self.bind_source(&namespace, &ticket, &history).await {
-                tracing::debug!(channel_id=self.channel, %error, "cold source binding debt pending");
-            }
-        }
-    }
-
-    async fn bind_source(
-        &self,
-        namespace: &str,
-        ticket: &Ticket,
-        history: &Registry,
-    ) -> Result<(), String> {
-        if ticket.channel_id != self.channel
-            || namespace != format!("claude/{}", self.shared.token_hash)
-            || ticket.key["attempt"]["provider"] != "claude"
+    let target = &ticket.key["attempt"]["target"];
+    let logical = target["owner"].as_str().ok_or("cold source owner absent")?;
+    let nonce = target["execution_nonce"]
+        .as_str()
+        .ok_or("cold source nonce absent")?;
+    session_host::with_tmux_source_authority(logical, |authority| {
+        if binding_context::observe_spawn_nonce_marker(logical)
+            != binding_context::SpawnNonceMarker::Known(nonce.into())
         {
-            return Err("cold source custody domain changed".into());
+            return Err("cold pending execution superseded".into());
         }
-        let mailbox = self.shared.mailbox(ChannelId::new(self.channel));
-        // Native custody can outlive the last queue head; opening the owner starts no input.
-        mailbox
-            .v2_ensure_channel(&persistence(&self.shared), ChannelId::new(self.channel))
-            .await?;
-        let wanted = ticket.clone();
-        let Some(intent) = mailbox
-            .v2_request(move |slot| {
-                let owner = slot.as_mut().ok_or("cold source owner not adopted")?;
-                owner.recover()?;
-                owner.source_binding(&wanted)
-            })
-            .await?
-        else {
-            return Ok(());
-        };
-        let saved = history
-            .native_settlement(namespace, &history.native_ticket(namespace, &ticket.key)?)?;
-        if saved.extra.get("not_sent") == Some(&serde_json::Value::Bool(true)) {
-            return release_unkeyed_source(&self.shared, history, namespace, &intent.ticket).await;
-        }
-        if saved.ticket.source.is_none()
-            && (saved.outcome.is_some()
-                || saved.cleanup_complete
-                || saved.extra.contains_key("control_intent"))
+        let context = binding_context::execution_context("claude", nonce)?;
+        if context.owner_runtime_root != pin.owner_root
+            || context.tmux_session != logical
+            || context.channel_id != Some(channel)
+            || !context
+                .provider_root
+                .as_ref()
+                .is_some_and(|r| is_top_level_transcript(r, &pin.transcript, &pin.session_id))
         {
-            return Err("terminal cold ticket cannot acquire a source".into());
+            return Err("cold pending launch authority changed".into());
         }
-        let source = match intent.selected {
-            Some(source) => source,
-            None => {
-                self.resolve_pending(&intent.ticket, &intent.pin)?;
-                let events = self.bindings.binding_events_since(self.channel, 0)?;
-                let source = bound_source(&events, &intent.ticket, &intent.pin)?;
-                verify_source(&source)?;
-                Source {
-                    target: intent.ticket.key["attempt"]["target"].clone(),
-                    provider: "claude".into(),
-                    session_id: source.session_id,
-                    transcript: source.path,
-                    file: [source.dev, source.ino],
-                    offset: intent.pin.offset,
-                    binding_watermark: intent.ticket.key["attempt"]["source"]["binding_watermark"]
-                        .as_str()
-                        .map(str::to_owned),
-                }
-            }
-        };
-        let wanted = intent.ticket.clone();
-        let selected = source.clone();
-        mailbox
-            .v2_request(move |slot| {
-                slot.as_mut()
-                    .ok_or("cold source owner missing")?
-                    .select_source(&wanted, &selected)
-            })
-            .await?;
-        // Keep the owner intent until the history transaction has confirmed publication durability.
-        history.bind_native_source(namespace, &intent.ticket, &source)?;
-        let wanted = intent.ticket;
-        mailbox
-            .v2_request(move |slot| {
-                slot.as_mut()
-                    .ok_or("cold source owner missing")?
-                    .ack_source(&wanted, Some(&source))
-            })
-            .await
-    }
-
-    fn resolve_pending(&self, ticket: &Ticket, pin: &PreKeyPin) -> Result<(), String> {
-        let events = self.bindings.binding_events_since(self.channel, 0)?;
-        if bound_source(&events, ticket, pin).is_ok() {
-            return Ok(());
-        }
-        let target = &ticket.key["attempt"]["target"];
-        let logical = target["owner"].as_str().ok_or("cold source owner absent")?;
-        let nonce = target["execution_nonce"]
-            .as_str()
-            .ok_or("cold source nonce absent")?;
-        session_host::with_tmux_source_authority(logical, |authority| {
-            if binding_context::observe_spawn_nonce_marker(logical)
-                != binding_context::SpawnNonceMarker::Known(nonce.into())
-            {
-                return Err("cold pending execution superseded".into());
-            }
-            let context = binding_context::execution_context("claude", nonce)?;
-            if context.owner_runtime_root != pin.owner_root
-                || context.tmux_session != logical
-                || context.channel_id != Some(self.channel)
-                || !context
-                    .provider_root
-                    .as_ref()
-                    .is_some_and(|r| is_top_level_transcript(r, &pin.transcript, &pin.session_id))
-            {
-                return Err("cold pending launch authority changed".into());
-            }
-            let events = self.bindings.binding_events_since(self.channel, 0)?;
-            let pending = events
-                .iter()
-                .find(|e| e.seq == pin.binding_seq)
-                .ok_or("cold pending event missing")?;
-            if pending.execution_nonce != nonce || pending.tmux_session != logical
+        let events = bindings.binding_events_since(channel, 0)?;
+        let pending = events
+            .iter()
+            .find(|e| e.seq == pin.binding_seq)
+            .ok_or("cold pending event missing")?;
+        if pending.execution_nonce != nonce || pending.tmux_session != logical
                 || events.iter().any(|e| e.tmux_session == logical && e.seq > pin.binding_seq && !matches!(e.record, BindingRecord::Resolved { resolves_seq, .. } if resolves_seq == pin.binding_seq))
                 || !matches!(&pending.record, BindingRecord::Bound { new: BindingTarget::Pending { payload_session_id, payload_transcript_path }, .. } if *payload_session_id == pin.session_id && *payload_transcript_path == pin.transcript) {
                 return Err("cold pending binding moved".into());
             }
-            let opened = observe_transcript(&pin.transcript);
-            let prior = pin.file.map(|file| dedupe::binding_events::SourceId {
-                session_id: pin.session_id.clone(),
-                path: pin.transcript.clone(),
-                dev: file[0],
-                ino: file[1],
-            });
-            let PinJudgment::Verified(source) = judge_pin(
-                prior.as_ref(),
-                Some(pending.committed_at),
-                &pin.session_id,
-                &pin.transcript,
-                FileObservation::Opened(opened.as_ref()),
-            ) else {
-                return Err("cold pending exact transcript not verified".into());
-            };
-            let binding = dedupe::TuiRuntimeBinding {
-                runtime_kind: crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
-                output_path: pin.transcript.display().to_string(),
-                session_id: Some(pin.session_id.clone()),
-                last_offset: pin.offset,
-                relay_output_path: None,
-                input_fifo_path: None,
-                relay_last_offset: None,
-            };
-            let published = dedupe::pane_registration::register_claude_pane_under_source_authority(
-                authority,
-                self.channel,
-                binding,
-                dedupe::Record::Exact(source),
-            );
-            if !published.is_some_and(dedupe::Persisted::published) {
-                return Err("cold pending publication unconfirmed".into());
-            }
-            Ok(())
-        })
-    }
+        let opened = observe_transcript(&pin.transcript);
+        let prior = pin.file.map(|file| dedupe::binding_events::SourceId {
+            session_id: pin.session_id.clone(),
+            path: pin.transcript.clone(),
+            dev: file[0],
+            ino: file[1],
+        });
+        let PinJudgment::Verified(source) = judge_pin(
+            prior.as_ref(),
+            Some(pending.committed_at),
+            &pin.session_id,
+            &pin.transcript,
+            FileObservation::Opened(opened.as_ref()),
+        ) else {
+            return Err("cold pending exact transcript not verified".into());
+        };
+        let binding = dedupe::TuiRuntimeBinding {
+            runtime_kind: crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
+            output_path: pin.transcript.display().to_string(),
+            session_id: Some(pin.session_id.clone()),
+            last_offset: pin.offset,
+            relay_output_path: None,
+            input_fifo_path: None,
+            relay_last_offset: None,
+        };
+        let published = dedupe::pane_registration::register_claude_pane_under_source_authority(
+            authority,
+            channel,
+            binding,
+            dedupe::Record::Exact(source),
+        );
+        if !published.is_some_and(dedupe::Persisted::published) {
+            return Err("cold pending publication unconfirmed".into());
+        }
+        Ok(())
+    })
 }
 
-fn verify_source(source: &SourceId) -> Result<(), String> {
+pub(in crate::services::discord::turn_finalizer) fn verify_source(
+    source: &SourceId,
+) -> Result<(), String> {
     let opened = observe_transcript(&source.path);
     match judge_pin(
         Some(source),
@@ -351,7 +417,7 @@ fn verify_source(source: &SourceId) -> Result<(), String> {
     }
 }
 
-fn bound_source(
+pub(in crate::services::discord::turn_finalizer) fn bound_source(
     events: &[BindingEvent],
     ticket: &Ticket,
     pin: &PreKeyPin,
@@ -418,5 +484,3 @@ mod hook_test_support;
 mod tests;
 #[cfg(any(test, feature = "test-support"))]
 pub use hook_test_support::BindingRoot;
-#[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord::turn_finalizer) use hook_test_support::bind_before_key_witness;

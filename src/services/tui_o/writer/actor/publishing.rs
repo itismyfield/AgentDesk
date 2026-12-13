@@ -28,8 +28,10 @@ where
     B: BindingEvents,
 {
     let mut writer = writer.with_repost_stop(stop.clone());
-    let deriver =
+    let mut deriver =
         fresh_resume::configured_deriver(writer.channel(), provider, writer.store().ledger());
+    deriver.native_notices(_native.clone());
+    writer.native_notices = _native.clone();
     let mut sources = Sources::new(writer.channel(), provider, Arc::clone(&bindings))
         .with_suspension(writer.suspension.clone())
         .with_producer_absent(producer_absent)

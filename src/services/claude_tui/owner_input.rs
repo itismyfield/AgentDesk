@@ -767,8 +767,12 @@ impl NotSentProof {
     pub fn take_preparation_watch(&mut self) -> Option<(u64, PreparationWatch)> {
         self.preparation_watch.take()
     }
+    pub fn matches_attempt(&self, key: &serde_json::Value) -> bool {
+        self.attempt == *key
+    }
+
     pub fn into_reason(self, key: &serde_json::Value) -> Result<String, String> {
-        if self.attempt != *key {
+        if !self.matches_attempt(key) {
             return Err("NotSent proof belongs to another attempt".into());
         }
         Ok(self.reason)

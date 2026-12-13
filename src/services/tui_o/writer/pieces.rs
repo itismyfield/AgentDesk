@@ -93,6 +93,10 @@ pub struct UnitDeriver {
 }
 
 impl UnitDeriver {
+    pub(super) fn native_notices(&mut self, port: Option<super::actor::native_input::NativePort>) {
+        self.notices.native = port;
+    }
+
     pub(super) fn sealed_bytes(&self) -> usize {
         self.seals.sealed_bytes()
     }

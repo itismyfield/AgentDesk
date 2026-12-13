@@ -1,16 +1,17 @@
-use crate::services::discord::turn_finalizer::terminal_handler::native_supply::native_completion::{hook_tests::RECORD_REGISTRY_LOCK, record};
 use super::*;
 use crate::config::TestRuntimeRootGuard;
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::discord::inflight;
-use crate::services::discord::{receipt_settle, turn_finalizer::native_prepare::BootInputs};
+use crate::services::discord::turn_finalizer::terminal_handler::native_supply::native_completion::record;
+use crate::services::discord::{
+    receipt_settle,
+    turn_finalizer::native_effects::{NativeEffectPorts, capture_evidence},
+};
 use crate::services::tui_input::human_frame::history::v2::native::{Outcome, Settlement};
 use crate::services::tui_o::writer::input_facts::native::Evidence;
 use serde_json::json;
 use sqlx::PgPool;
-use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 
 const NS: &str = "native-fixture";
 
@@ -22,6 +23,7 @@ struct CompletionFixture {
     db: TestPostgresDb,
     pool: PgPool,
     root: PathBuf,
+    singleton: crate::domain::replay_evidence::recovery::root::OwnedRuntimeRoot,
 }
 
 impl CompletionFixture {
@@ -31,7 +33,10 @@ impl CompletionFixture {
     }
 
     async fn in_runtime(runtime: TestRuntimeRootGuard) -> Self {
-        let root = runtime.path().join("runtime");
+        let root = runtime.path().canonicalize().unwrap();
+        let singleton =
+            adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
+        let root = root.join("runtime");
         let db = TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         Self {
@@ -39,6 +44,7 @@ impl CompletionFixture {
             db,
             pool,
             root,
+            singleton,
         }
     }
 
@@ -47,18 +53,75 @@ impl CompletionFixture {
     }
 
     fn shared(&self, generation: u64) -> Arc<SharedData> {
-        let mut shared = b2b_shared(Some(self.pool.clone()));
-        Arc::get_mut(&mut shared)
-            .unwrap()
-            .restart
-            .current_generation = generation;
-        shared
+        super::native_redesign_red::r3_boot(
+            self.root.parent().unwrap(),
+            &self.singleton,
+            &self.pool,
+            generation,
+        )
     }
 
-    async fn restore(&self, shared: &Arc<SharedData>) {
-        BootInputs::prepare(&self.root, 2)
-            .unwrap()
-            .restore(shared)
+    async fn primary(
+        &self,
+        shared: &Arc<SharedData>,
+        channel: u64,
+    ) -> (
+        Fixture,
+        crate::services::turn_orchestrator::native_settlement::AttemptId,
+        super::terminal::EffectOwner,
+        inflight::InflightTurnState,
+    ) {
+        let target = json!({"host":"herdr","owner":"fixture-pane","root":self.root,"execution_nonce":"incarnation-1"});
+        let (fixture, id, owner) = super::terminal::effect_fixture(
+            shared,
+            &self.root.join(format!("completion-{channel}.json")),
+            channel,
+            true,
+            target,
+        )
+        .await;
+        b2b_active(&fixture, shared).await;
+        let row = b2b_row(&fixture);
+        (fixture, id, owner, row)
+    }
+
+    async fn commit(
+        &self,
+        owner: &super::terminal::EffectOwner,
+        id: &crate::services::turn_orchestrator::native_settlement::AttemptId,
+        input: &Fixture,
+        row: &inflight::InflightTurnState,
+        body: Option<&str>,
+    ) {
+        let evidence = proof_in(input, &id.namespace, body, Disposition::Executed);
+        super::terminal::exact_member(
+            owner,
+            id,
+            input,
+            evidence.membership_range.unwrap().1,
+            evidence.range.1,
+        )
+        .await;
+        let revision = crate::db::session_transcripts::capture_native_transcript_revision(
+            &self.pool,
+            &turn(row),
+            &row.channel_id.to_string(),
+        )
+        .await
+        .unwrap();
+        let mut store = owner.lock().await;
+        let (command, payload) = capture_evidence(
+            store.settlement().attempt(id).unwrap(),
+            id,
+            &evidence,
+            Some(row),
+            None,
+            Some(revision),
+            true,
+        )
+        .unwrap();
+        store
+            .publish_effect(id.clone(), command, payload)
             .await
             .unwrap();
     }
@@ -71,25 +134,6 @@ impl CompletionFixture {
 
 fn on_disk(channel: u64) -> Option<inflight::InflightTurnState> {
     inflight::load_inflight_state_read_only(&ProviderKind::Claude, channel)
-}
-
-fn cleanup_complete(f: &Fixture) -> bool {
-    f.history
-        .try_native_settlement(NS, &f.ticket)
-        .unwrap()
-        .cleanup_complete
-}
-
-async fn during_registry_lock<T>(path: &Path, action: impl Future<Output = T>) -> T {
-    let held = Arc::new(AtomicBool::new(false));
-    let result = RECORD_REGISTRY_LOCK
-        .scope((path.to_path_buf(), held.clone()), action)
-        .await;
-    assert!(
-        held.load(Ordering::SeqCst),
-        "registry lock fixture ran at the record boundary"
-    );
-    result
 }
 
 fn proof(f: &Fixture, body: Option<&str>, disposition: Disposition) -> Evidence {
@@ -173,8 +217,23 @@ async fn transcript(pool: &PgPool, turn_id: &str) -> Option<(String, bool)> {
     .unwrap()
 }
 
-#[tokio::test]
-async fn native_8148_completion_records_only_its_own_run_once_pg() {
+#[test]
+fn native_8148_completion_records_only_its_own_run_once_pg() {
+    if work_dispatch::queued_t2_clear_child() {
+        return;
+    }
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(completion_records_only_its_own_run_once());
+    work_dispatch::queued_t2_clear_children(concat!(
+        module_path!(),
+        "::native_8148_completion_records_only_its_own_run_once_pg"
+    ));
+}
+
+async fn completion_records_only_its_own_run_once() {
     use crate::db::session_transcripts::{
         RecentContextBoundary, RecentContextBoundaryKind, fetch_recent_channel_prompt_context,
         record_recent_context_boundary,
@@ -288,13 +347,7 @@ async fn native_8148_completion_records_only_its_own_run_once_pg() {
             }
         }
     }
-    let completions = work_dispatch::queued_t2_clear(&fixture).await;
     fixture.close().await;
-    assert_eq!(
-        completions,
-        [0, 1],
-        "exact cancellation first, then completion first"
-    );
 }
 
 #[tokio::test]
@@ -447,21 +500,21 @@ async fn native_completion_keeps_the_input_checkmark_across_reconciliation_pg() 
     use std::collections::BTreeSet;
 
     let fixture = CompletionFixture::new().await;
-    let f = fixture.input(1_430_000_000_000_008_487);
     let shared = fixture.shared(2);
-    let mut row = b2b_row(&f);
+    let (f, id, owner, mut row) = fixture.primary(&shared, 1_430_000_000_000_008_487).await;
     row.runtime_kind = Some(ClaudeTui);
     inflight::save_inflight_state(&row).unwrap();
     let _owned = force_channels(&[(row.channel_id, ClaudeTui)]);
     let target = work_dispatch::queued_view(&fixture, &shared, &row);
-    durable(
-        &f,
-        &proof(&f, Some("restored answer"), Disposition::Executed),
+    fixture
+        .commit(&owner, &id, &f, &row, Some("restored answer"))
+        .await;
+    assert!(
+        await_within(NativeEffectPorts::new(&shared).drive(&owner, &id), WAIT_CAP)
+            .await
+            .unwrap()
     );
-
-    await_within(fixture.restore(&shared), WAIT_CAP).await;
-
-    let cleared = on_disk(row.channel_id).is_none() && cleanup_complete(&f);
+    let cleared = on_disk(row.channel_id).is_none();
     let http = Arc::new(poise::serenity_prelude::Http::new("test-token"));
     for _ in 0..3 {
         await_within(
@@ -543,26 +596,13 @@ async fn native_completion_keeps_the_input_checkmark_across_reconciliation_pg() 
 #[tokio::test]
 async fn native_8148_completion_empty_boot_ignores_watcher_mirror_and_retries_once_pg() {
     let fixture = CompletionFixture::new().await;
-    let f = fixture.input(81480520);
-    let shared = fixture.shared(2);
-    let pool = &fixture.pool;
-    let mut row = b2b_row(&f);
+    let shared = fixture.shared(1);
+    let channel = 81480520;
+    let (f, id, owner, mut row) = fixture.primary(&shared, channel).await;
     let turn_id = turn(&row);
     row.terminal_delivery_committed = true;
     row.full_response = "wrong watcher outcome".into();
     row.user_text = "DISPATCH: unrelated native boot quote".into();
-    inflight::save_inflight_state(&row).unwrap();
-    let evidence = proof(&f, None, Disposition::Executed);
-    f.history.note_native_any_key(NS, &f.ticket).unwrap();
-
-    fixture.restore(&shared).await;
-    let (kept, _) = receipt_settle::settle_boot(&shared, vec![row.clone()]).await;
-    assert!(
-        kept.is_empty(),
-        "native row reached legacy restore dispatch inference"
-    );
-    assert!(on_disk(row.channel_id).is_some());
-    let mut row = on_disk(row.channel_id).unwrap();
     row.input_origin_ids = vec!["native-receipt-origin".into()];
     inflight::save_inflight_state(&row).unwrap();
     let unavailable = sqlx::postgres::PgPoolOptions::new()
@@ -577,30 +617,39 @@ async fn native_8148_completion_empty_boot_ignores_watcher_mirror_and_retries_on
         )
         .await
     );
-    let row = on_disk(row.channel_id).unwrap();
+    let row = on_disk(channel).unwrap();
     assert!(row.terminal_receipt.is_some());
+    fixture.commit(&owner, &id, &f, &row, None).await;
+    drop(owner);
+    drop(shared);
+
     let shared = fixture.shared(2);
-    fixture.restore(&shared).await;
-    let admitted =
-        receipt_settle::settle_marked_row(&shared, &ProviderKind::Claude, row.channel_id).await;
+    assert!(!receipt_settle::settle_marked_row(&shared, &ProviderKind::Claude, channel).await);
     let (kept, _) = receipt_settle::settle_boot(&shared, vec![row.clone()]).await;
-    assert!(
-        kept.is_empty() && !admitted && on_disk(row.channel_id).is_some(),
-        "watcher receipt retry deleted the native row"
-    );
+    assert!(kept.is_empty() && on_disk(channel).is_some());
+    let before: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM turns WHERE turn_id=$1 AND terminal_outcome IS NOT NULL",
+    )
+    .bind(&turn_id)
+    .fetch_one(&fixture.pool)
+    .await
+    .unwrap();
+    assert_eq!(before, 0);
+    let owner = super::native_redesign_red::r3_channel(&shared, channel).await;
+    let port = NativeEffectPorts::new(&shared);
+    assert!(port.drive(&owner, &id).await.unwrap());
+    let revision = owner.lock().await.settlement().revision();
     let origins: Vec<String> =
-        sqlx::query_scalar("SELECT consumed_origin_ids FROM turns WHERE turn_id = $1")
+        sqlx::query_scalar("SELECT consumed_origin_ids FROM turns WHERE turn_id=$1")
             .bind(&turn_id)
-            .fetch_one(pool)
+            .fetch_one(&fixture.pool)
             .await
             .unwrap();
     assert_eq!(origins, row.input_origin_ids);
-
-    durable(&f, &evidence);
-    fixture.restore(&shared).await;
-    fixture.restore(&shared).await;
-    assert_eq!(transcript(pool, &turn_id).await, None);
-    assert!(cleanup_complete(&f));
+    assert!(port.drive(&owner, &id).await.unwrap());
+    assert_eq!(owner.lock().await.settlement().revision(), revision);
+    assert_eq!(transcript(&fixture.pool, &turn_id).await, None);
+    assert!(on_disk(channel).is_none());
     fixture.close().await;
 }
 
@@ -610,11 +659,14 @@ async fn native_8148_fix1_boot_dynamic_channel_transcript_pg() {
 
     let fixture = CompletionFixture::new().await;
     let measured = census_pool(&fixture.db.database_url, 4).await;
-    let mut shared = b2b_shared(Some(measured.clone()));
-    Arc::get_mut(&mut shared)
-        .unwrap()
-        .restart
-        .current_generation = 2;
+    let open = |generation| {
+        super::native_redesign_red::r3_boot(
+            fixture.root.parent().unwrap(),
+            &fixture.singleton,
+            &measured,
+            generation,
+        )
+    };
     let (dispatch, acquires) = acquire_census();
     let pool = &fixture.pool;
     for (index, (case, primary, channel_offset, records)) in [
@@ -626,8 +678,8 @@ async fn native_8148_fix1_boot_dynamic_channel_transcript_pg() {
     .into_iter()
     .enumerate()
     {
-        let f = fixture.input(81480530 + index as u64);
-        let mut row = b2b_row(&f);
+        let shared = open(1);
+        let (f, attempt, owner, mut row) = fixture.primary(&shared, 81480530 + index as u64).await;
         let channel = ChannelId::new(row.channel_id);
         assert!(
             !shared.core.lock().await.sessions.contains_key(&channel),
@@ -661,20 +713,22 @@ async fn native_8148_fix1_boot_dynamic_channel_transcript_pg() {
         row.session_key = Some(key);
         let turn_id = turn(&row);
         inflight::save_inflight_state(&row).unwrap();
-        durable(
-            &f,
-            &proof(&f, Some("restored answer"), Disposition::Executed),
-        );
-        if case == "alias" {
-            let _capture = tracing::dispatcher::set_default(&dispatch);
-            during_registry_lock(
-                &fixture.root.join("injected_frames.json"),
-                fixture.restore(&shared),
-            )
+        fixture
+            .commit(&owner, &attempt, &f, &row, Some("restored answer"))
             .await;
-        } else {
-            fixture.restore(&shared).await;
-        }
+        drop(owner);
+        drop(shared);
+        let shared = open(2);
+        let owner = super::native_redesign_red::r3_channel(&shared, row.channel_id).await;
+        let driving = NativeEffectPorts::new(&shared);
+        assert!(
+            tracing::instrument::WithSubscriber::with_subscriber(
+                driving.drive(&owner, &attempt),
+                dispatch.clone()
+            )
+            .await
+            .unwrap()
+        );
         assert!(on_disk(row.channel_id).is_none());
         let stored = transcript(pool, &turn_id).await;
         if records {
@@ -702,112 +756,6 @@ async fn native_8148_fix1_boot_dynamic_channel_transcript_pg() {
     );
 }
 
-#[test]
-fn native_completion_logs_delayed_actor_ack_with_stage_timings() {
-    use crate::logging::tests::capture_logs_with_default_filter;
-    use crate::services::discord::turn_finalizer::{
-        actor_state::FinalizeMsg, test_support::manual_inbox,
-    };
-    use crate::test_support::wait::{WAIT_CAP, await_within};
-
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    let logs = capture_logs_with_default_filter(|| {
-        runtime.block_on(async {
-            let root = TestRuntimeRootGuard::new();
-            let f = Fixture::at(
-                root.path().join("runtime/injected_frames.json"),
-                81480536,
-                true,
-            );
-            let shared = b2b_shared(None);
-            let (key, actor) = b2b_active(&f, &shared).await;
-            b2b_row(&f);
-            let prepared = NativePrepared::capture(
-                &f.history,
-                NS,
-                f.ticket.clone(),
-                key,
-                Some(actor),
-                &shared,
-            )
-            .await
-            .unwrap();
-            prepared.any_key(&f.history).unwrap();
-            let batch = b2b_batch(&f);
-            let target = &f.ticket.source.as_ref().unwrap().target;
-            let work = prepared
-                .admit(&batch, &batch, 0, target, &f.history, &shared)
-                .await
-                .unwrap();
-            let (finalizer, mut inbox) = manual_inbox();
-            let actor = shared.turn_finalizer.tx.clone();
-            tokio::time::pause();
-            let (result, ()) = tokio::join!(
-                await_within(
-                    finalizer.submit_native(work, f.history.clone(), shared),
-                    WAIT_CAP
-                ),
-                async {
-                    let Some(msg @ FinalizeMsg::Native { .. }) =
-                        await_within(inbox.recv(), WAIT_CAP).await
-                    else {
-                        panic!("expected native cleanup request");
-                    };
-                    tokio::time::advance(Duration::from_secs(5)).await;
-                    assert!(actor.send(msg).is_ok());
-                },
-            );
-            assert!(result.unwrap());
-            assert!(cleanup_complete(&f) && on_disk(key.channel_id.get()).is_none());
-        });
-    });
-    let event = logs
-        .lines()
-        .find(|line| line.contains("[native] turn completion delayed"))
-        .unwrap_or_else(|| panic!("missing delayed native completion event: {logs}"));
-    for (field, expected) in [("prepare_ms", 0), ("records_ms", 0), ("cleanup_ms", 5_000)] {
-        let field = format!("{field}={expected}");
-        assert!(
-            event.split_whitespace().any(|part| part == field),
-            "{event}"
-        );
-    }
-}
-
-#[tokio::test]
-async fn native_8148_fix1_live_record_survives_registry_contention_pg() {
-    let fixture = CompletionFixture::new().await;
-    let f = fixture.input(81480535);
-    let shared = fixture.shared(1);
-    let (key, actor) = b2b_active(&f, &shared).await;
-    let row = b2b_row(&f);
-    inflight::save_inflight_state(&row).unwrap();
-    let prepared =
-        NativePrepared::capture(&f.history, NS, f.ticket.clone(), key, Some(actor), &shared)
-            .await
-            .unwrap();
-    let batch = b2b_batch(&f);
-    prepared.any_key(&f.history).unwrap();
-    let target = &f.ticket.source.as_ref().unwrap().target;
-    let work = prepared
-        .admit(&batch, &batch, 0, target, &f.history, &shared)
-        .await
-        .unwrap();
-    assert!(
-        during_registry_lock(
-            &fixture.root.join("injected_frames.json"),
-            b2b_submit(&shared, work, &f.history)
-        )
-        .await
-        .unwrap()
-    );
-    assert!(cleanup_complete(&f) && on_disk(row.channel_id).is_none());
-    fixture.close().await;
-}
-
 /// A native turn leaves its run's session as the channel selector the next turn and a restart
 /// resume; a user clear, a pane that moved on and another channel's row are left as they are.
 #[test]
@@ -817,127 +765,83 @@ fn native_8261_completion_stores_the_run_session_as_channel_selector_pg() {
     };
     use crate::services::tui_prompt_dedupe as dedupe;
     let _rotations = dedupe::lock_claude_session_rotations_for_tests();
-    let runtime = tokio::runtime::Builder::new_current_thread()
+    tokio::runtime::Builder::new_current_thread()
         .enable_all()
-        .build()
-        .unwrap();
-    runtime.block_on(async {
-        let fixture = CompletionFixture::new().await;
-        let (pool, shared) = (&fixture.pool, fixture.shared(1));
-        let cases = ["after-clear", "fresh", "boot", "cleared", "clear-boundary", "rotated", "foreign"];
-        for (index, case) in cases.into_iter().enumerate() {
-            let channel_id = 82610500 + index as u64;
-            let after_clear = case == "after-clear";
-            let message_id = if after_clear {
-                record_recent_context_boundary(Some(pool), &channel_id.to_string(), &CLEARED).await.unwrap();
-                let millis = chrono::Utc::now().timestamp_millis() + 1 - 1_420_070_400_000;
-                (millis as u64) << 22
-            } else {
-                channel_id + 1
-            };
-            let f = Fixture::at_message(
-                fixture.root.join(format!("{case}.json")),
-                channel_id,
-                message_id,
-                true,
-                json!({"host":"herdr","owner":"fixture-pane","execution_nonce":"incarnation-1"}),
-            );
-            let mut row = b2b_row(&f);
-            let (channel, key) = (ChannelId::new(row.channel_id), format!("fixture-host:{case}"));
-            let run = f.ticket.source.as_ref().unwrap().session_id.clone();
-            let owner = row.channel_id + if case == "foreign" { 500 } else { 0 };
-            sqlx::query("INSERT INTO sessions (session_key, provider, status, identity_kind, discord_token_hash, channel_id) VALUES ($1, 'claude', 'idle', 'discord_channel', $2, $3)")
-                .bind(&key).bind(&shared.token_hash).bind(owner.to_string()).execute(pool).await.unwrap();
-            row.session_key = Some(key.clone());
-            row.tmux_session_name = Some(format!("pane-{case}"));
-            inflight::save_inflight_state(&row).unwrap();
-            if case != "boot" {
-                crate::services::discord::host_defer_gate::tests::map_channel(&shared, channel, case).await;
-                shared.core.lock().await.sessions.get_mut(&channel).unwrap().cleared = case == "cleared";
-            }
-            if case == "clear-boundary" {
-                record_recent_context_boundary(Some(pool), &row.channel_id.to_string(), &CLEARED).await.unwrap();
-            }
-            if case == "rotated" {
-                dedupe::record_claude_session_rotation(dedupe::ClaudeSessionRotation {
-                    tmux_session_name: "pane-rotated".into(),
-                    old_session_id: Some(run.clone()),
-                    old_output_path: String::new(),
-                    old_last_offset: 0,
-                    new_session_id: "moved-on".into(),
-                    new_output_path: String::new(),
-                    observed_drain_frontier: 0,
-                    polls_without_drain_progress: 0,
-                    selector_followed: false,
-                    left_session_ids: Vec::new(),
-                });
-            }
-            if after_clear {
-                use crate::services::discord::turn_finalizer::terminal_handler::native_supply::{
-                    native_completion::hook_tests::HOLD_SETTLEMENT_LOCK, port,
+        .build().unwrap().block_on(async {
+            let fixture = CompletionFixture::new().await;
+            let pool = &fixture.pool;
+            for (i, case) in ["after-clear", "fresh", "boot", "cleared", "clear-boundary", "rotated", "foreign"].into_iter().enumerate() {
+                let shared = fixture.shared(1);
+                let channel_id = 82610500 + i as u64;
+                let channel = ChannelId::new(channel_id);
+                let channel_text = channel_id.to_string();
+                let boundary = || record_recent_context_boundary(Some(pool), &channel_text, &CLEARED);
+                let message = if case == "after-clear" {
+                    boundary().await.unwrap();
+                    let millis = chrono::Utc::now().timestamp_millis() + 1 - 1_420_070_400_000;
+                    (millis as u64) << 22
+                } else { channel_id + 1 };
+                let target = json!({"host":"herdr","owner":"fixture-pane","root":fixture.root,"execution_nonce":"incarnation-1"});
+                let (f, attempt, owner) = super::terminal::effect_fixture_at(
+                    &shared, &fixture.root.join(format!("selector-{channel_id}.json")), channel_id, message, true, target,
+                ).await;
+                b2b_active(&f, &shared).await;
+                let mut row = b2b_row(&f);
+                let key = format!("fixture-host:{case}");
+                let run = f.ticket.source.as_ref().unwrap().session_id.clone();
+                let row_channel = channel_id + if case == "foreign" { 500 } else { 0 };
+                sqlx::query("INSERT INTO sessions (session_key, provider, status, identity_kind, discord_token_hash, channel_id) VALUES ($1, 'claude', 'idle', 'discord_channel', $2, $3)")
+                    .bind(&key).bind(&shared.token_hash).bind(row_channel.to_string()).execute(pool).await.unwrap();
+                row.session_key = Some(key.clone());
+                row.tmux_session_name = Some(format!("pane-{case}"));
+                inflight::save_inflight_state(&row).unwrap();
+                if case != "boot" {
+                    crate::services::discord::host_defer_gate::tests::map_channel(&shared, channel, case).await;
+                    shared.core.lock().await.sessions.get_mut(&channel).unwrap().cleared = case == "cleared";
+                }
+                if case == "clear-boundary" {
+                    boundary().await.unwrap();
+                }
+                if case == "rotated" {
+                    dedupe::record_claude_session_rotation(dedupe::ClaudeSessionRotation {
+                        tmux_session_name: "pane-rotated".into(),
+                        old_session_id: Some(run.clone()),
+                        old_output_path: String::new(),
+                        old_last_offset: 0,
+                        new_session_id: "moved-on".into(),
+                        new_output_path: String::new(),
+                        observed_drain_frontier: 0,
+                        polls_without_drain_progress: 0,
+                        selector_followed: false,
+                        left_session_ids: Vec::new(),
+                    });
+                }
+                fixture.commit(&owner, &attempt, &f, &row, Some("own answer")).await;
+                let (shared, owner) = if case == "boot" {
+                    drop(owner);
+                    drop(shared);
+                    let shared = fixture.shared(2);
+                    let owner = super::native_redesign_red::r3_channel(&shared, channel_id).await;
+                    (shared, owner)
+                } else { (shared, owner) };
+                let port = NativeEffectPorts::new(&shared);
+                assert!(port.drive(&owner, &attempt).await.unwrap());
+                if case == "after-clear" {
+                    let revision = owner.lock().await.settlement().revision();
+                    assert!(port.drive(&owner, &attempt).await.unwrap());
+                    assert_eq!(owner.lock().await.settlement().revision(), revision);
+                }
+                let expected = match case {
+                    "after-clear" | "fresh" | "boot" => Some(run),
+                    "rotated" => Some("moved-on".to_string()),
+                    _ => None,
                 };
-                use crate::services::tui_o::{shadow::SourceRange, writer::input_notices::NoticeOrigin};
-                use crate::test_support::wait::{WAIT_CAP, await_within, poll_within};
-
-                let (key, actor) = b2b_active(&f, &shared).await;
-                supply_register(&f, &shared, key, Some(actor)).await;
-                let mut batch = b2b_batch(&f);
-                batch.generation = key.generation;
-                batch.binding_seq = 1;
-                let origin = NoticeOrigin {
-                    record: SourceRange { source: batch.binding.source.clone(), start: 0, end: batch.through },
-                    logical_session: "fixture-pane".into(),
-                    binding_seq: batch.binding_seq,
-                    execution_nonce: "incarnation-1".into(),
-                };
-                let capture = SupplyCapture::new(&f, &fixture.root.join("after-clear-store"), true);
-                let port = port(channel_id, shared.clone(), capture.bindings);
-                let lock_path = fixture.root.join("after-clear.lock");
-                let open_lock = || {
-                    std::fs::OpenOptions::new().read(true).write(true).open(&lock_path).unwrap()
-                };
-                let lock = open_lock();
-                let first = HOLD_SETTLEMENT_LOCK
-                    .scope(lock.try_clone().unwrap(), await_within(
-                        port.inner.offer(batch.clone(), batch, 0, origin), WAIT_CAP,
-                    ))
-                    .await;
-                lock.unlock().unwrap();
-                assert_eq!(first, Err("native control history busy".into()));
-                let revision = f.history.native_classification_revision().unwrap();
-                HOLD_SETTLEMENT_LOCK
-                    .scope(lock.try_clone().unwrap(), await_within(port.inner.retry(), WAIT_CAP))
-                    .await;
-                assert!(matches!(open_lock().try_lock(), Err(std::fs::TryLockError::WouldBlock)));
-                lock.unlock().unwrap();
-                assert_eq!(f.history.native_classification_revision().unwrap(), revision);
-                assert!(!cleanup_complete(&f));
-                assert!(on_disk(channel_id).is_some());
-                poll_within(async || {
-                    port.inner.retry().await;
-                    cleanup_complete(&f).then_some(()).ok_or_else(|| "AFTER_CLEAR cleanup pending".into())
-                }, Duration::from_secs(3), "retry AFTER_CLEAR at the same revision").await.unwrap();
-                let saved = f.history.native_settlement(NS, &f.ticket).unwrap();
-                assert!(saved.cleanup_complete);
-                assert_eq!(saved.outcome.unwrap().disposition, Disposition::Executed);
-            } else {
-                let evidence = proof(&f, Some("own answer"), Disposition::Executed);
-                let settlement = durable(&f, &evidence);
-                let turn = TurnKey::new(channel, row.user_msg_id, row.born_generation)
-                    .with_episode_nonce(row.turn_nonce.as_deref());
-                record(&shared, &settlement, &evidence, turn, Some(&row), None).await;
+                let stored: (Option<String>, Option<String>) = sqlx::query_as("SELECT claude_session_id, raw_provider_session_id FROM sessions WHERE session_key = $1")
+                    .bind(&key).fetch_one(pool).await.unwrap();
+                assert_eq!(stored, (expected.clone(), expected.clone()), "{case}");
+                let cached = shared.core.lock().await.sessions.get(&channel).and_then(|live| live.session_id.clone());
+                assert_eq!(cached, expected.filter(|_| case != "boot"), "{case}");
             }
-            let expected = match case {
-                "after-clear" | "fresh" | "boot" => Some(run),
-                "rotated" => Some("moved-on".to_string()),
-                _ => None,
-            };
-            let stored: (Option<String>, Option<String>) = sqlx::query_as("SELECT claude_session_id, raw_provider_session_id FROM sessions WHERE session_key = $1")
-                .bind(&key).fetch_one(pool).await.unwrap();
-            assert_eq!(stored, (expected.clone(), expected.clone()), "{case}");
-            let cached = shared.core.lock().await.sessions.get(&channel).and_then(|live| live.session_id.clone());
-            assert_eq!(cached, expected.filter(|_| case != "boot"), "{case}");
-        }
-        fixture.close().await;
-    });
+            fixture.close().await;
+        });
 }

@@ -35,7 +35,8 @@ pub(super) fn turn_nonce_guard_matches(
 }
 
 pub enum ReleaseCommit {
-    Verify(Box<dyn FnOnce() -> Result<(), String> + Send>),
+    #[cfg(unix)]
+    Native(Box<crate::services::turn_orchestrator::native_settlement::EffectClaim>),
     HoldBound {
         notice_id: uuid::Uuid,
         apply: Box<dyn FnOnce() -> Result<(), String> + Send>,
@@ -142,6 +143,27 @@ impl ChannelMailboxHandle {
             persistence,
         })
         .await
+    }
+
+    #[cfg(unix)]
+    pub async fn finish_native_primary(
+        &self,
+        claim: crate::services::turn_orchestrator::native_settlement::EffectClaim,
+        actor: Arc<CancelToken>,
+        before: Instant,
+        persistence: QueuePersistenceContext,
+    ) -> Option<FinishTurnResult> {
+        let episode = claim.episode()?;
+        let request = FinishIfMatches {
+            expected_actor: Some(actor),
+            expected_user_message_id: MessageId::new(episode.user_message_id),
+            active_started_before: Some(before),
+            turn_nonce_guard: TurnNonceGuard::exact(Some(episode.turn_nonce.clone())),
+            preserve_queue: false,
+            commit: Some(ReleaseCommit::Native(Box::new(claim))),
+            persistence,
+        };
+        Some(self.request_finish_if_matches(request).await)
     }
 
     /// Episode-identity + monotonic-start guarded finish for durable repair.
@@ -284,21 +306,27 @@ pub(super) fn finish_turn_if_matches(
         return;
     }
     // Commit only after the actor owns the exact match. No other message can run before token removal.
-    let admit = |notice| {
-        super::policy_close::admit_control_with_notice(state, channel_id, preserve_queue, notice)
-    };
+    let admit = || super::policy_close::permit_ordinary_release(state);
     let allowed = match commit {
-        Some(ReleaseCommit::Verify(prove)) => {
-            if state.control_custody.is_some() {
-                prove().and_then(|()| admit(None))
-            } else {
-                Err("native control custody missing".into())
-            }
-        }
-        Some(ReleaseCommit::HoldBound { notice_id, apply }) => {
-            admit(Some(notice_id)).and_then(|()| apply())
-        }
-        None => admit(None),
+        #[cfg(unix)]
+        Some(ReleaseCommit::Native(claim)) => (claim.step()
+            == super::native_settlement::EffectStep::ReleaseLease
+            && claim.channel() == channel_id.get()
+            && claim.episode().is_some_and(|episode| {
+                episode.user_message_id == expected_user_message_id.get()
+                    && turn_nonce_guard.named_nonce() == Some(episode.turn_nonce.as_str())
+                    && state.queued_head.v2.as_ref().is_some_and(|owner| {
+                        owner.holds_native_primary(
+                            expected_user_message_id,
+                            &episode.turn_nonce,
+                            Some(claim.attempt()),
+                        )
+                    })
+            }))
+        .then_some(())
+        .ok_or_else(|| "native lease release claim changed".into()),
+        Some(ReleaseCommit::HoldBound { apply, .. }) => admit().and_then(|()| apply()),
+        None => admit(),
     };
     if let Err(error) = allowed {
         reply(
@@ -326,6 +354,12 @@ pub(super) fn finish_turn_if_matches(
         state
             .remint_fence
             .note_exact_release(expected_user_message_id, nonce);
+        #[cfg(unix)]
+        if finished.persistence_error.is_none() {
+            state
+                .remint_fence
+                .confirm_exact_release(expected_user_message_id, nonce);
+        }
     }
     reply(finished, withdrawn);
     if !preserve_queue && let Some(user_message_id) = finished_user_message_id {
@@ -442,7 +476,7 @@ pub(super) fn finish_turn_if_token(
         let _ = reply.send(TokenFinish::TokenMismatch { has_pending });
         return;
     }
-    if let Err(error) = super::policy_close::admit_control(state, channel_id, false) {
+    if let Err(error) = super::policy_close::permit_ordinary_release(state) {
         tracing::warn!(%channel_id, %error, "native control retained its turn");
         let _ = reply.send(TokenFinish::Unavailable);
         return;
@@ -712,9 +746,7 @@ pub(super) fn finish_cancelled(
         .cancel_token
         .as_ref()
         .is_some_and(|token| token.cancelled.load(std::sync::atomic::Ordering::Relaxed));
-    if should_finish
-        && let Err(error) = super::policy_close::admit_control(state, channel_id, false)
-    {
+    if should_finish && let Err(error) = super::policy_close::permit_ordinary_release(state) {
         let _ = reply.send(FinishTurnResult {
             removed_token: None,
             has_pending: false,

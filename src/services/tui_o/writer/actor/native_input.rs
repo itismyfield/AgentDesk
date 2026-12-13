@@ -19,7 +19,32 @@ pub struct Snapshot {
 pub type Terminal = Result<super::super::input_facts::native::terminal::RawWitness, String>;
 
 #[cfg(unix)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum NoticeOwner {
+    Other,
+    Pending,
+    Injected,
+}
+
+#[cfg(unix)]
 pub trait EvidencePort: Send + Sync {
+    fn notice_registrations(
+        &self,
+        _origin: &super::super::input_notices::NoticeOrigin,
+    ) -> Result<Option<Vec<super::super::input_facts::native::Registration>>, String> {
+        Ok(None)
+    }
+
+    fn notice_owner(
+        &self,
+        _origin: &super::super::input_notices::NoticeOrigin,
+        _prompt: &str,
+        _input_uuid: &str,
+        _command_uuid: Option<&str>,
+    ) -> Result<NoticeOwner, String> {
+        Ok(NoticeOwner::Other)
+    }
+
     fn snapshot(
         &self,
         origin: super::super::input_notices::NoticeOrigin,

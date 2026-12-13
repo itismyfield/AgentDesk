@@ -279,10 +279,10 @@ impl HostIo for GatewayHost {
     ) -> Option<crate::services::tui_o::writer::actor::native_input::NativePort> {
         #[cfg(unix)]
         if provider == ShadowProvider::Claude
-            && crate::services::discord::turn_finalizer::native_prepare::enabled()
+            && self.shared.restart.native_channel_owners.get().is_some()
         {
             return Some(
-                crate::services::discord::turn_finalizer::native_prepare::supply_port(
+                crate::services::discord::turn_finalizer::active_supply::port(
                     channel,
                     self.shared.clone(),
                     self.bindings(channel, provider),

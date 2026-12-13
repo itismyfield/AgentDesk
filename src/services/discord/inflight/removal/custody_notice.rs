@@ -77,6 +77,14 @@ pub fn spawn_boot_custody_notice(
     provider: &ProviderKind,
     pool: Option<PgPool>,
 ) -> Option<tokio::task::JoinHandle<()>> {
+    spawn_boot_custody_notice_except(provider, pool, std::collections::BTreeSet::new())
+}
+
+pub(super) fn spawn_boot_custody_notice_except(
+    provider: &ProviderKind,
+    pool: Option<PgPool>,
+    protected: std::collections::BTreeSet<u64>,
+) -> Option<tokio::task::JoinHandle<()>> {
     let root = runtime_store::runtime_root()?;
     let custody = root.join("discord_custody").join(provider.as_str());
     let provider = provider.clone();
@@ -84,7 +92,9 @@ pub fn spawn_boot_custody_notice(
         "boot_custody_notice",
         async move {
             loop {
-                match try_enqueue_custody_notices(&custody, &provider, pool.as_ref()).await {
+                match try_enqueue_custody_notices(&custody, &provider, pool.as_ref(), &protected)
+                    .await
+                {
                     Some(pass) if !pass.replay_pending => return,
                     Some(_) => {
                         tokio::time::sleep(output_replay::RECHECK).await;
@@ -140,7 +150,7 @@ pub async fn enqueue_custody_notices(
     provider: &ProviderKind,
     pool: Option<&PgPool>,
 ) -> usize {
-    try_enqueue_custody_notices(custody, provider, pool)
+    try_enqueue_custody_notices(custody, provider, pool, &std::collections::BTreeSet::new())
         .await
         .map(|pass| pass.enqueued)
         .unwrap_or_else(|| {
@@ -163,6 +173,7 @@ async fn try_enqueue_custody_notices(
     custody: &Path,
     provider: &ProviderKind,
     pool: Option<&PgPool>,
+    protected: &std::collections::BTreeSet<u64>,
 ) -> Option<Pass> {
     let _lock = match retention::lock(custody, false) {
         Ok(lock) => lock,
@@ -184,6 +195,12 @@ async fn try_enqueue_custody_notices(
     let mut waiting_for_pg = 0;
     let (root, mut delivered) = (custody.parent().and_then(Path::parent), None);
     for (dir, marker) in episode_markers(custody, provider) {
+        if marker["episode"]["channel_id"]
+            .as_u64()
+            .is_some_and(|channel| protected.contains(&channel))
+        {
+            continue;
+        }
         if retention::skip_expired(&dir, provider, &marker["episode"], now) {
             continue;
         }

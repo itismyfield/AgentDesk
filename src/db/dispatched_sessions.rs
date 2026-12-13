@@ -14,7 +14,10 @@ pub use operator_release::idle_released_turn_pg;
 #[path = "dispatched_sessions/hosted_execution.rs"]
 pub mod hosted_execution;
 mod provider_session_selector;
-pub use provider_session_selector::{ProviderSessionIds, load_provider_session_ids_pg};
+pub use provider_session_selector::{
+    ProviderSessionIds, claude_resume_bound_elsewhere_pg, load_provider_session_ids_pg,
+    rebind_session_provider_by_id_pg,
+};
 #[path = "dispatched_sessions/provider_resume_fence.rs"]
 pub mod provider_resume_fence;
 #[cfg(unix)]
@@ -247,32 +250,6 @@ pub async fn rebind_session_provider_pg(
     .await
     .map(|result| result.rows_affected())
     .map_err(|error| format!("rebind session {session_key} provider binding: {error}"))
-}
-
-pub async fn rebind_session_provider_by_id_pg(
-    pool: &PgPool,
-    session_id: i64,
-    target_cwd: &str,
-    target_session_id: &str,
-) -> Result<u64, String> {
-    sqlx::query(
-        "UPDATE sessions
-         SET cwd = $2,
-             claude_session_id = $3,
-             raw_provider_session_id = $3,
-             claude_session_id_recorded_at = CASE
-               WHEN claude_session_id IS DISTINCT FROM $3 THEN NOW()
-               ELSE COALESCE(claude_session_id_recorded_at, NOW())
-             END
-         WHERE id = $1",
-    )
-    .bind(session_id)
-    .bind(target_cwd)
-    .bind(target_session_id)
-    .execute(pool)
-    .await
-    .map(|result| result.rows_affected())
-    .map_err(|error| format!("rebind session #{session_id} provider binding: {error}"))
 }
 
 #[derive(Clone, Debug, sqlx::FromRow)]

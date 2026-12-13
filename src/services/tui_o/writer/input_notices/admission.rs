@@ -51,6 +51,7 @@ pub(crate) fn admit_notice<R>(
     piece: &PieceWork,
     store: &mut ChannelStore,
     owners: Option<&history::notice_owner::Batch>,
+    native: Option<&super::super::actor::native_input::NativePort>,
     start: impl FnOnce(&mut ChannelStore) -> R,
 ) -> Result<R, NoticeRefusal> {
     if piece.unit_key.kind != UnitKind::InputNotice {
@@ -127,6 +128,26 @@ pub(crate) fn admit_notice<R>(
         if input_notice::input_notice_content(&prompt).is_none() {
             return exclude(piece, store, INPUT_NOTICE_SOURCE);
         }
+        #[cfg(unix)]
+        if let Some(port) = native {
+            use super::super::actor::native_input::NoticeOwner;
+            match port
+                .inner
+                .notice_owner(
+                    origin,
+                    &prompt,
+                    &piece.unit_key.native_key,
+                    command_row_uuid.as_deref(),
+                )
+                .map_err(withheld)?
+            {
+                NoticeOwner::Injected => return exclude(piece, store, INPUT_NOTICE_SOURCE),
+                NoticeOwner::Pending => return Err(NoticeRefusal::OwnershipPending),
+                NoticeOwner::Other => {}
+            }
+        }
+        #[cfg(not(unix))]
+        let _ = native;
         match observed_notice_attempt(
             &origin.logical_session,
             std::slice::from_ref(&prompt),

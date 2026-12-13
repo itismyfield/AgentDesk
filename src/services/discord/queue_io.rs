@@ -54,6 +54,28 @@ pub use idle_queue_kick_hook_tests::{
     IdleQueueKickHookResetForTests, set_idle_queue_kick_hook_for_tests,
 };
 
+#[cfg(unix)]
+async fn waiting_native_owner(
+    shared: &SharedData,
+    provider: &ProviderKind,
+    channel: ChannelId,
+) -> Result<Option<std::sync::Arc<super::turn_finalizer::native_effects::ChannelOwner>>, String> {
+    if *provider != ProviderKind::Claude {
+        return Ok(None);
+    }
+    let owners = shared.restart.native_channel_owners.get();
+    if !crate::services::tui_o::writer::host::channel_accepts(channel.get())
+        && !owners.is_some_and(|owners| owners.knows(channel.get()))
+    {
+        return Ok(None);
+    }
+    owners
+        .ok_or_else(|| "native channel owner not active".to_owned())?
+        .channel(channel.get())
+        .await
+        .map(Some)
+}
+
 pub async fn mailbox_cancel_queued_primary_message(
     shared: &SharedData,
     provider: &ProviderKind,
@@ -84,12 +106,41 @@ pub async fn cancel_queued_primary_message_with_audit(
             );
         }
     };
-    let result: CancelQueuedMessageResult = mailbox
-        .cancel_queued_primary_message(
-            crate::services::turn_orchestrator::QueuedCancelTarget::SingleSelection(message_id),
-            queue_persistence_context(shared, provider, channel_id),
-        )
-        .await;
+    let cancel = mailbox.cancel_queued_primary_message(
+        crate::services::turn_orchestrator::QueuedCancelTarget::SingleSelection(message_id),
+        queue_persistence_context(shared, provider, channel_id),
+    );
+    #[cfg(unix)]
+    let result = match async {
+        let owner = waiting_native_owner(shared, provider, channel_id).await?;
+        let mut store = match &owner {
+            Some(owner) => Some(owner.lock().await),
+            None => None,
+        };
+        if let Some(store) = store.as_mut() {
+            store
+                .revoke_waiting_reservation(&mailbox, Some(message_id.get()))
+                .await
+                .map_err(|error| format!("{error:?}"))?;
+        }
+        Ok::<_, String>(cancel.await)
+    }
+    .await
+    {
+        Ok(result) => result,
+        Err(error) => {
+            return (
+                CancelQueuedMessageResult {
+                    removed: None,
+                    queue_exit_events: Vec::new(),
+                    persistence_error: Some(error),
+                },
+                Vec::new(),
+            );
+        }
+    };
+    #[cfg(not(unix))]
+    let result = cancel.await;
     super::receipt_settle::settle_v2_drops(
         shared.pg_pool.as_ref(),
         &mailbox,
@@ -170,9 +221,26 @@ pub async fn mailbox_cancel_all_waiting(
             };
         }
     };
-    let cleared = mailbox
-        .v2_request(|slot| slot.as_mut().map(|owner| owner.clear_waiting()).transpose())
-        .await;
+    let clear =
+        mailbox.v2_request(|slot| slot.as_mut().map(|owner| owner.clear_waiting()).transpose());
+    #[cfg(unix)]
+    let cleared = async {
+        let owner = waiting_native_owner(shared, provider, channel_id).await?;
+        let mut store = match &owner {
+            Some(owner) => Some(owner.lock().await),
+            None => None,
+        };
+        if let Some(store) = store.as_mut() {
+            store
+                .revoke_waiting_reservation(&mailbox, None)
+                .await
+                .map_err(|error| format!("{error:?}"))?;
+        }
+        clear.await
+    }
+    .await;
+    #[cfg(not(unix))]
+    let cleared = clear.await;
     let (mut report, events) = match cleared {
         Ok(Some(result)) => {
             let (now, instant) = (std::time::SystemTime::now(), std::time::Instant::now());

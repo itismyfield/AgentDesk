@@ -40,3 +40,414 @@ pub(super) async fn clear_process_reset_pending(
     super::release_relaunch_pending(shared, channel_id).await;
     super::relaunch::forget(channel_id);
 }
+
+#[cfg(unix)]
+mod settlement {
+    use super::*;
+    use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedRecord};
+    use crate::services::discord::{
+        herdr_terminate::{OperatorTerminate, TerminationResult, terminate_explicit_herdr},
+        turn_finalizer::{
+            native_control::cancel_owned,
+            native_effects::{ChannelOwner, NativeEffectPorts},
+        },
+    };
+    use crate::services::provider::ProviderKind;
+    use crate::services::turn_orchestrator::native_settlement::{
+        AttemptPhase, ClearAck, ClearEpisode, ClearEvent, ClearFence, ClearHostResult,
+        ClearHostTarget, ClearTargets, Control, SelectorExpectation,
+    };
+    use serenity::ChannelId;
+
+    pub(in crate::services::discord) async fn clear(
+        shared: &Arc<SharedData>,
+        provider: &ProviderKind,
+        channel: ChannelId,
+        existing_only: bool,
+    ) -> Option<super::super::ClearReport> {
+        if *provider != ProviderKind::Claude {
+            return None;
+        }
+        let hosted = !existing_only
+            && crate::services::tui_o::writer::host::process_readiness().is_hosted(channel.get());
+        let Some(owners) = shared.restart.native_channel_owners.get() else {
+            return hosted.then(|| unconfirmed("native channel owner not active"));
+        };
+        let owner = match if hosted {
+            owners.channel(channel.get()).await.map(Some)
+        } else {
+            owners.existing(channel.get()).await
+        } {
+            Ok(Some(owner)) => owner,
+            Ok(None) => return None,
+            Err(detail) => return Some(unconfirmed(&detail)),
+        };
+        let relevant = {
+            let state = owner.lock().await;
+            if existing_only {
+                state
+                    .settlement()
+                    .clear_fence()
+                    .is_some_and(|clear| !clear.confirmed())
+            } else {
+                true
+            }
+        };
+        if !relevant {
+            return None;
+        }
+        Some(
+            match settle(shared, provider, channel, &owner, existing_only).await {
+                Ok(report) => report,
+                Err(detail) => unconfirmed(&detail),
+            },
+        )
+    }
+
+    fn unconfirmed(detail: &str) -> super::super::ClearReport {
+        let mut report = super::super::ClearReport::default();
+        report.native_completion = Some(false);
+        report.fail("native_clear", detail);
+        report
+    }
+
+    async fn settle(
+        shared: &Arc<SharedData>,
+        provider: &ProviderKind,
+        channel: ChannelId,
+        owner: &ChannelOwner,
+        existing_only: bool,
+    ) -> Result<super::super::ClearReport, String> {
+        let boot = crate::services::herdr_launch::clear_epoch::begin_clear(
+            provider.as_str(),
+            &shared.token_hash,
+            channel.get(),
+        );
+        let transition = shared
+            .session_transition_locks
+            .acquire(channel)
+            .await
+            .map_err(|_| "native clear transition busy")?;
+        if boot.overlapped_startup() {
+            return Err("native clear overlaps an unconfirmed launch".into());
+        }
+        let pool = shared
+            .pg_pool
+            .as_ref()
+            .ok_or("native clear PG unavailable")?;
+        let mailbox = shared.mailbox(channel);
+        let persistence = crate::services::discord::queue_dispatch::persistence_context(
+            shared, provider, channel,
+        );
+        mailbox.v2_ensure_channel(&persistence, channel).await?;
+        let mut state = owner.lock().await;
+        if existing_only
+            && let Some(clear) = state
+                .settlement()
+                .clear_fence()
+                .filter(|clear| clear.confirmed())
+        {
+            return Ok(super::super::ClearReport::from_native(clear));
+        }
+        if state
+            .settlement()
+            .clear_fence()
+            .is_none_or(|clear| clear.confirmed())
+        {
+            let current = mailbox
+                .try_snapshot()
+                .await
+                .map_err(|error| format!("{error:?}"))?;
+            if !current.intervention_queue.is_empty() {
+                return Err("native clear has an unadopted in-memory original".into());
+            }
+            let candidates: Vec<_> = state
+                .settlement()
+                .attempts()
+                .filter_map(|(id, a)| {
+                    let attr = a.attribution.as_ref()?;
+                    let episode = attr.owning_episode.as_ref()?;
+                    (a.phase.may_have_sent()
+                        && (a.phase.unresolved()
+                            || matches!(a.phase, AttemptPhase::OutcomeCommitted { .. })))
+                    .then(|| ClearEpisode {
+                        attempt: id.clone(),
+                        episode: episode.clone(),
+                        target: attr.key.attempt.target.clone(),
+                    })
+                })
+                .collect();
+            let episode = match candidates.as_slice() {
+                [] if current.cancel_token.is_none() => None,
+                [only]
+                    if current.cancel_token.is_none()
+                        || (current.active_user_message_id.map(|message| message.get())
+                            == Some(only.episode.user_message_id)
+                            && current.active_turn_nonce.as_deref()
+                                == Some(only.episode.turn_nonce.as_str())) =>
+                {
+                    Some(only.clone())
+                }
+                _ => return Err("native clear cannot prove the exact primary".into()),
+            };
+            let lookup = crate::services::discord::recovery_engine::host_reconcile::claude_row(
+                pool,
+                &shared.token_hash,
+                channel.get(),
+            )
+            .await;
+            let (selector, host) = match lookup {
+                HostedLookup::Missing if episode.is_none() => {
+                    (SelectorExpectation::VerifiedAbsent, None)
+                }
+                HostedLookup::Found(row) => {
+                    let record = match &row.record {
+                        HostedRecord::Known(record) => Some(record),
+                        HostedRecord::Legacy if episode.is_none() => None,
+                        _ => return Err("native clear selector or host unknown".into()),
+                    };
+                    if episode.as_ref().is_some_and(|ep| {
+                        record.is_none_or(|r| {
+                            r.execution_nonce != ep.target.execution_nonce
+                                || r.owner.logical_key != ep.target.owner
+                        })
+                    }) {
+                        return Err("native clear host changed".into());
+                    }
+                    let selector =
+                        crate::db::dispatched_sessions::rotation_selector::capture_selector_pg(
+                            pool,
+                            row.session_id(),
+                            provider.as_str(),
+                            &shared.token_hash,
+                            &channel.get().to_string(),
+                            record.map(|r| r.execution_nonce.as_str()),
+                        )
+                        .await?
+                        .ok_or("native clear selector unconfirmed")?;
+                    let host = record
+                        .map(|execution| {
+                            Ok::<_, String>(ClearHostTarget {
+                                locator: row
+                                    .session_key()
+                                    .ok_or("native clear host locator missing")?
+                                    .to_owned(),
+                                row: row.session_id(),
+                                execution: execution.clone(),
+                            })
+                        })
+                        .transpose()?;
+                    (
+                        SelectorExpectation::Captured(
+                            serde_json::to_value(selector).map_err(|e| e.to_string())?,
+                        ),
+                        host,
+                    )
+                }
+                _ => return Err("native clear selector read unconfirmed".into()),
+            };
+            let queue = {
+                let persistence = persistence.clone();
+                mailbox
+                    .v2_request(move |slot| {
+                        slot.as_mut()
+                            .ok_or("native clear queue unavailable")?
+                            .capture_native_clear(&persistence, channel)
+                    })
+                    .await?
+            };
+            let reservations = state
+                .settlement()
+                .attempts()
+                .filter_map(|(id, a)| {
+                    let exact = a
+                        .attribution
+                        .as_ref()
+                        .is_some_and(|attr| Some(&attr.key) == queue.reservation());
+                    (exact
+                        && matches!(
+                            a.phase,
+                            AttemptPhase::Planned { .. } | AttemptPhase::Bound { .. }
+                        ))
+                    .then_some(id.clone())
+                })
+                .collect();
+            let targets = ClearTargets {
+                originals: queue.originals(),
+                reservations,
+                markers: queue.markers(),
+            };
+            let fence = ClearFence {
+                request: uuid::Uuid::new_v4(),
+                epoch: state.settlement().epoch(),
+                revision: state.settlement().revision(),
+                episode,
+                targets,
+                selector,
+                queue: Some(queue),
+                host,
+            };
+            state
+                .commit_clear(ClearEvent::Fence(Box::new(fence)))
+                .await
+                .map_err(|e| format!("{e:?}"))?;
+        }
+        let progress = state
+            .settlement()
+            .clear_fence()
+            .ok_or("native clear fence unavailable")?;
+        let fence = progress.fence().clone();
+        drop(state);
+        if let Some(episode) = &fence.episode {
+            let pending = owner
+                .lock()
+                .await
+                .settlement()
+                .attempt(&episode.attempt)
+                .is_some_and(|a| a.phase.unresolved());
+            if pending {
+                let row = crate::services::discord::inflight::load_inflight_state_read_only_result(
+                    provider,
+                    channel.get(),
+                )?
+                .ok_or("native clear captured row missing")?;
+                cancel_owned(owner, &episode.attempt, &row).await?;
+            }
+            let mut state = owner.lock().await;
+            let cancelled = state
+                .settlement()
+                .attempt(&episode.attempt)
+                .is_some_and(|a| matches!(a.phase.control(), Some(Control::Cancelled { .. })));
+            if cancelled {
+                let permit = state
+                    .settlement()
+                    .clear_permit()
+                    .ok_or("native clear permit unavailable")?;
+                state
+                    .commit_clear(ClearEvent::Ack(permit, ClearAck::Cancelled))
+                    .await
+                    .map_err(|e| format!("{e:?}"))?;
+            }
+        }
+        let effects_pending = !owner.lock().await.settlement().clear_removal_ready();
+        let transition = if let Some(episode) = &fence.episode
+            && effects_pending
+        {
+            drop(transition);
+            NativeEffectPorts::new(shared)
+                .drive(owner, &episode.attempt)
+                .await?;
+            shared
+                .session_transition_locks
+                .acquire(channel)
+                .await
+                .map_err(|_| "native clear transition busy after effects")?
+        } else {
+            transition
+        };
+        let mut state = owner.lock().await;
+        let current = state
+            .settlement()
+            .clear_fence()
+            .ok_or("native clear fence unavailable")?;
+        if current.fence().request != fence.request {
+            return Err("native clear fence changed".into());
+        }
+        if current.confirmed() || !state.settlement().clear_removal_ready() {
+            return Ok(super::super::ClearReport::from_native(current));
+        }
+        if current.discarded().is_none() {
+            let queue = fence
+                .queue
+                .clone()
+                .ok_or("native clear exact queue proof missing")?;
+            let persistence = persistence.clone();
+            let request = fence.request;
+            mailbox
+                .v2_request(move |slot| {
+                    slot.as_mut()
+                        .ok_or("native clear queue unavailable")?
+                        .remove_native_clear(&persistence, channel, request, &queue)
+                })
+                .await?;
+            let permit = state
+                .settlement()
+                .clear_permit()
+                .ok_or("native clear permit unavailable")?;
+            state
+                .commit_clear(ClearEvent::Ack(
+                    permit,
+                    ClearAck::Removed(fence.targets.clone()),
+                ))
+                .await
+                .map_err(|e| format!("{e:?}"))?;
+        }
+        if !super::super::clear_report::acknowledge_native_selector(pool, &mut state).await? {
+            return Err("native clear selector not confirmed".into());
+        }
+        let finished_host = state
+            .settlement()
+            .clear_fence()
+            .and_then(|clear| clear.host_result())
+            .is_some();
+        if !finished_host && fence.host.is_none() {
+            let permit = state
+                .settlement()
+                .clear_permit()
+                .ok_or("native clear permit unavailable")?;
+            state
+                .commit_clear(ClearEvent::Ack(
+                    permit,
+                    ClearAck::Host(ClearHostResult::VerifiedAbsent),
+                ))
+                .await
+                .map_err(|e| format!("{e:?}"))?;
+        }
+        drop(state);
+        drop(transition);
+        if let Some(host) = fence.host
+            && !finished_host
+        {
+            let request = OperatorTerminate {
+                session_key: host.locator,
+                execution_nonce: host.execution.execution_nonce,
+            }
+            .after_retire(|_| async { TerminationResult::Retired })
+            .for_clear();
+            let result = terminate_explicit_herdr(request, shared.clone(), pool).await;
+            if result != TerminationResult::Retired {
+                return Err(result.outcome().1);
+            }
+        }
+        if let Some(episode) = &fence.episode {
+            NativeEffectPorts::new(shared)
+                .drive(owner, &episode.attempt)
+                .await?;
+        }
+        let state = owner.lock().await;
+        let progress = state
+            .settlement()
+            .clear_fence()
+            .filter(|clear| clear.fence().request == fence.request)
+            .ok_or("native clear fence changed")?;
+        let mut report = super::super::ClearReport::from_native(progress);
+        if progress.confirmed() {
+            let result = crate::services::turn_orchestrator::ClearChannelResult {
+                discarded_message_ids: report.discarded.iter().flatten().copied().collect(),
+                ..Default::default()
+            };
+            report.conversation_reset = true;
+            report.turn_removed = fence.episode.is_some();
+            drop(state);
+            super::clear_session_memory(shared, channel).await;
+            super::clear_process_reset_pending(shared, channel).await;
+            crate::services::discord::catch_up::retry_state::discard_cleared_backlog(
+                shared, provider, channel, &result,
+            );
+        }
+        Ok(report)
+    }
+}
+
+#[cfg(unix)]
+pub(in crate::services::discord) use settlement::clear as native_clear;
