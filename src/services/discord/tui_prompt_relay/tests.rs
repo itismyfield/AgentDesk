@@ -558,9 +558,8 @@ async fn s3_completion_fixture_body(
     durable: Option<u64>,
     temp: &tempfile::TempDir,
 ) {
-    use crate::services::discord::turn_bridge::{
-        BridgeCompletionSignal, spawn_turn_bridge_with_pin as spawn_fixture_bridge,
-    };
+    use crate::services::discord::turn_bridge::spawn_turn_bridge_with_pin as spawn_fixture_bridge;
+    use crate::services::discord::turn_context::BridgeCompletionSignal;
     use crate::services::tui_prompt_dedupe::{prompt_anchor_for_response, record_prompt_anchor};
     let shared = super::super::make_shared_data_for_tests();
     let provider = if streamed {
@@ -771,7 +770,7 @@ fn completion_timeout_is_not_an_ack_and_preserves_anchor() {
         .build()
         .unwrap()
         .block_on(async {
-            use crate::services::discord::turn_bridge::BridgeCompletionSignal;
+            use crate::services::discord::turn_context::BridgeCompletionSignal;
             use crate::services::tui_prompt_dedupe::{
                 prompt_anchor_for_response, record_prompt_anchor,
             };

@@ -1,5 +1,3 @@
-//! A follow-up read that fails mid-run hands the live run back through the actual TmuxReady arm.
-
 use super::handoff_fixture_test_support::dispatch_process_handoff;
 use super::*;
 use crate::services::discord::inflight::GuardedSaveOutcome;
@@ -7,16 +5,14 @@ use crate::services::provider::FollowupResult;
 use crate::services::session_backend::ReadOutputFailure;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// The Codex read-error fallback for a read from `start_offset` failing at `failed_at`, sent
-/// as their `TmuxReady`; returns the claim that replaced the paused `incumbent`.
-pub async fn hand_failed_followup_read_to_watcher_for_test(
+pub async fn stamp_failed_followup_read_for_test(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     state: &mut InflightTurnState,
     (tmux_session_name, output_path, input_fifo_path): (&str, &str, &str),
     (start_offset, failed_at): (u64, u64),
     incumbent_cancel: &Arc<AtomicBool>,
-) -> WatcherClaimIncarnation {
+) {
     let channel = ChannelId::new(state.channel_id);
     let incumbent = shared
         .tmux_watchers
@@ -58,20 +54,11 @@ pub async fn hand_failed_followup_read_to_watcher_for_test(
     let observed =
         dispatch_process_handoff(shared, provider, state, message, &mut dirty, false).await;
     assert_eq!(observed.outcome, Some(GuardedSaveOutcome::Saved));
-    assert_eq!(
-        observed.claim_outcome,
-        WatcherHandoffClaimOutcome::Spawned,
-        "a paused incumbent is replaced, never resumed into the adopted run"
-    );
-    assert!(observed.tmux_handed_off && observed.watcher_relay_available);
-    assert!(
-        incumbent_cancel.load(Ordering::Acquire),
-        "the claim cancelled the T0 watcher"
-    );
-    let pin = observed
-        .watcher_delivery_pin
-        .expect("TmuxReady adopted its successor");
-    assert!(!Arc::ptr_eq(&pin.cancel, incumbent_cancel));
-    assert!(!pin.paused.load(Ordering::Acquire), "the successor runs");
-    pin
+    let current = shared
+        .tmux_watchers
+        .get(&channel)
+        .expect("T0 watcher remains registered");
+    assert!(Arc::ptr_eq(&current.cancel, incumbent_cancel));
+    assert!(!current.cancel.load(Ordering::Acquire));
+    assert!(current.paused.load(Ordering::Acquire));
 }
