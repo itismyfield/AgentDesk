@@ -220,7 +220,48 @@ stateDiagram-v2
 | 새 owner 입력 | `router/message_handler/provider_dispatch/owner_input.rs`의 turn-mode 판독도 `activity_now`를 쓴다. `turn_presence/activity/unbound/exact_bound.rs`는 단일 local tmux owner의 살아 있는 pane과 검증된 Codex 전사를 요구한다. 판독 및 결과 게시 전에 소스의 일치를 확인한다. | 같은 `CBLook` 준비 조건 |
 | 다른 호스트와 기존 실행 행 | `turn_presence/activity/unbound/herdr_bound.rs`와 `unbound/inflight_bound.rs`가 기존 판독을 맡는다. 소유권·호스트·inflight 정보가 불명확한 경우 새 local 경로를 열지 않는다. | D11 설정의 지연 발견 시나리오 범위 밖 |
 
-CI와 같은 tla2tools 1.7.4로 `I7651RestartD11Before`(고유 상태 272개, 깊이 13)와 `I7651RestartD11After`(224개, 깊이 12)를 확인했다. 양쪽 모두 `NoInputLoss`, `CBDeliverOnce`, `NextInputEventuallyProcessed`를 통과했고 수정 후에는 `NoCodexWatcherRetry`도 통과했다. 모델은 주기적인 재수화와 대기 입력 재시도를 약공정 전이로 둔다. 기존 `I7651RestartAfter`도 고유 상태 99,900개, 깊이 26으로 통과했다.
+D11 도입 당시 TLC는 변경 전 272개 상태(깊이 13), 변경 후 224개 상태(깊이 12)를 탐색했다. D19 W32 검증 당시 모델에서 CI와 같은 tla2tools 1.7.4로 `I7651RestartD11Before`(고유 상태 544개, 깊이 14)와 `I7651RestartD11After`(448개, 깊이 13)를 확인했다. 양쪽 모두 `NoInputLoss`, `CBDeliverOnce`, `NextInputEventuallyProcessed`를 통과했고 수정 후에는 `NoCodexWatcherRetry`도 통과했다. 모델은 주기적인 재수화와 대기 입력 재시도를 약공정 전이로 둔다. D11 도입 당시 `I7651RestartAfter`도 고유 상태 99,900개, 깊이 26으로 통과했다.
+
+### D19 W32 중립 안내 호출 절단
+
+아래 Rust 경로는 `src/services/discord/` 기준이다. 두 호출은 모두 `completion_delivery.rs:21`의 고정 문구만 넘긴다.
+
+| 중립 안내 진입점 | 선택 조건과 합류 위치 |
+|---|---|
+| `Settle::Neutral` | `recovery_engine/herdr_row_end/outcome.rs:68,84`에서 실행은 끝났거나 입력 가능하지만 해당 요청의 결과가 불명인 경우 선택한다. `recovery_engine/herdr_row_end.rs:343,346`에서 전송한다. 같은 문구를 쓰는 `Settle::Notice`는 기존 W30 경로에 남는다. |
+| `UnadoptedAnswer::NeutralNotice` | `recovery_engine/completion_delivery.rs:81,105,132`과 `recovery_engine/herdr_admitted_restart.rs:140`에서 선택한 모드가 `recovery_engine/unadopted_answer.rs:27–46`에 도달한다. 고정된 복구 원본이 없는 Claude·Codex TUI 답변은 Unix에서 37행의 전송을 거치고 `body_withheld`를 유지한다. |
+
+| `I7651Restart.tla` 전이 | 코드와 결과 |
+|---|---|
+| `NeutralBegin` | `recovery_engine/herdr_row_end.rs:357,366–368`에서 채널과 카드를 확인한다. 카드가 있으면 footer 재편집을 억제하고 전송 간격을 지킨다. 카드가 없으면 `noCard`로 간다. |
+| `NeutralEdit` → `closed` | `recovery_engine/herdr_row_end.rs:369–370`, `http.rs`의 `edit_channel_message`에서 기존 카드 PATCH가 성공하면 그 카드에 안내 한 건이 남는다. |
+| `NeutralEdit` → `noCard` | `recovery_engine/herdr_row_end.rs:371`, `http.rs`의 `is_unknown_message`에서 404와 Discord 코드 10008을 함께 확인한다. |
+| `NeutralEdit` → `edit` | `recovery_engine/herdr_row_end.rs:360–365,372`에서 PATCH 응답이 불명확하면 채널을 조회하고 행을 남긴다. 같은 회차에 POST하지 않는다. 다음 회차의 PATCH도 같은 카드를 편집한다. 삭제가 확인되면 해당 카드의 안내는 더 이상 보이지 않는다. |
+| `NeutralReserve` | `recovery_engine/herdr_row_end.rs:375–385`와 `recovery_engine/restart_notice.rs:108–118`에서 W30과 같은 `reserve_direct`를 사용한다. 채널·제공자·턴 nonce·생성 세대별로 처음 예약한 호출만 `post`로 간다. 저장 오류면 행을 보존한다. |
+| `NeutralPost` | `recovery_engine/herdr_row_end.rs:386–389`와 `outbound/confirmation.rs:78–101`에서 단발 게시한다. 확인되면 `closed`가 된다. 응답이 불명이면 채널을 조회하고 행과 예약을 보존한다. 다음 회차에도 카드가 없으면 `noCard`에서 예약을 다시 확인한다. |
+| `NeutralReserve` → `unknown` | 이미 예약된 경우 `NoticeOnly`로 정산한다. 미확정 POST가 반영됐는지와 무관하게 다시 게시하지 않는다. `completion_delivery/commit.rs:23–32`는 `body_withheld`인 선택적 안내를 실패 영수증으로 정산하고 본문 커서를 유지한다. 저장된 `tui_terminal_error`가 있으면 `Delivered`일 때만 안내를 확정한다. |
+| `Queue` | `recovery_engine/herdr_row_end.rs:284–289`에서 미확정 행을 보존한다. 정산 시 299–309행에서 행을 지운 뒤 `queue_io/input_owner/closed.rs:42`를 호출한다. 대기 입력 처리는 `queue_io/input_owner/drive.rs:443`에서 진행한다. |
+
+회차 간 재진입을 허용한 예약 전 모델에서는 TLC가 깊이 4에서 `NoticeAtMostOnce` 위반을 찾았다. 카드가 없는 턴의 POST가 반영되고 응답이 유실된 뒤 같은 프로세스의 다음 회차에서 두 번째 POST가 반영됐다. `neutral_notice_unconfirmed_post_settles_on_next_pass_without_repost_pg`는 삭제된 카드에 대해 첫 회차의 행 보존, 두 회차의 POST 합계, 정산 뒤 대기 입력 인수를 검사한다.
+
+D20 병합 전 예약을 반영한 모델을 TLC 2.19로 검사했다. 두 실행에서 `NoticeAtMostOnce`, `NoInputLoss`, `NextInputEventuallyProcessed`, `NoticesEventuallySettled`를 포함한 설정의 모든 검사가 통과했다.
+
+| 실행 | 초기 안내 출처 | 초기 상태 | 고유 상태 | 깊이 |
+|---|---|---:|---:|---:|
+| 저장소의 `I7651RestartAfter.cfg` 전체 | `boot`, `claude`, `codex`, `agy`, `neutral` | 20 | 232,080 | 27 |
+| 임시 한정 설정 | `neutral` | 4 | 32,280 | 21 |
+
+한정 실행은 `I7651Restart`를 확장한 임시 모듈에 `NeutralSpec == RestartSpec /\ restartNotices[1].source = "neutral"`을 정의하고 전체 설정의 `SPECIFICATION`만 `NeutralSpec`으로 바꿨다. `RestartInit`은 두 에피소드가 같은 출처를 쓰도록 초기화한다.
+
+모델의 `copies`는 현재 보이는 안내 수다. 예약 후 전송 전에 재시작하거나 미확정 POST가 반영되지 않으면 안내가 0건일 수 있다. 정확한 에피소드 키를 만들 수 없는 행은 W30과 같이 신규 게시를 생략하고 `NoticeOnly`로 정산하며, 모델의 검증 범위는 키가 있는 행이다. 다음 입력의 진행은 카드 편집·예약이 계속 실패하지 않고, 이후 행 회수와 큐 실행이 공정하게 진행된다는 조건에 달려 있다.
+
+| 남은 W32 호출 | 실제 위치와 census |
+|---|---|
+| 본문 진입 4곳 | `recovery_engine/completion_delivery.rs:223,358,467`과 `recovery_paths/restart.rs`의 `try_recover_anchor_repost`가 공용 본문 함수에 진입한다. 467행의 상위 호출은 작업 나무 복구 거절 안내 `recovery_engine/restore_inflight.rs:1769,2042` 두 곳이다. |
+| 기존 카드 교체 | `recovery_engine/completion_delivery.rs:552` → `recovery_engine/terminal_text_idempotency.rs`의 `replace_anchored_terminal_text`. `replace_long_message*` 2곳은 교체 한 번과 결과 변환 한 번이다. |
+| 카드 없는 본문 송신 | `recovery_engine/completion_delivery.rs:576` → `recovery_engine/terminal_text_idempotency.rs`의 `relay_no_anchor_terminal_text`. 복구 문맥 유무에 따른 `send_long_message*` 2곳이다. |
+
+`scripts/check_tui_o_writer_census.py`에서 `herdr_row_end.rs`의 `KEEP_NONBODY`는 단일 편집과 단발 게시 각 1곳이다. `terminal_text_idempotency.rs`의 `COV:W32` 및 `scripts/tui_o_body_probes.json:18–21`의 본문 관측 대상 4곳은 유지한다. 크레이트 소속과 모듈 목록에는 변경이 없다.
 
 ### D20 유휴 캡처 본문과 확정 영수증
 
@@ -233,7 +274,7 @@ D20 단독 검증에서 TLC 1.7.4로 `I7651RestartAfter.cfg`와 그 사본의 `M
 | 변경 전 | 213,120 | 위반 | 통과 | 통과 | 통과 |
 | 변경 후 | 166,500 | 통과 | 통과 | 통과 | 통과 |
 
-병합 후 `I7651RestartAfter.cfg`는 깊이 27에서 고유 상태 333,000개를 탐색했다. 위 네 속성과 `OriginalKept`를 포함한 모든 불변식과 진행성 검사를 통과했다.
+D19 W32 합류 전 main의 `I7651RestartAfter.cfg`는 깊이 27에서 고유 상태 333,000개를 탐색했다. 위 네 속성과 `OriginalKept`를 포함한 모든 불변식과 진행성 검사를 통과했다.
 
 아래 경로는 `src/services/discord/` 기준이다. `../tui_o/`는 기존 부팅 안내 writer다.
 
