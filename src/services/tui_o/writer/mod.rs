@@ -35,7 +35,6 @@ pub mod resume;
 pub mod rotation;
 pub mod round_trip;
 pub(crate) mod suspension;
-pub mod switch;
 mod tool_cards;
 pub(crate) mod tool_images;
 mod tool_results;
