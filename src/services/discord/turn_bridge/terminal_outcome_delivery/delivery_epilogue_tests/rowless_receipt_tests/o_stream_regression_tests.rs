@@ -906,3 +906,113 @@ async fn i7651_live_pinned_terminal_keeps_unowned_answer_pg() {
         live_pinned_unowned_case().await;
     }
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn terminal_error_live_notice_survives_mirror_and_settles_failed_pg() {
+    use crate::services::agent_protocol::{CodexTurnError, NativeTerminalKind};
+    use crate::services::discord::{recovery_engine::o_cut_recorder, shared_state::test_rest};
+    use crate::services::discord::turn_bridge::current_message_anchor::detached_current_msg_id_from_durable;
+    use crate::services::discord::turn_bridge::terminal_outcome_delivery::rowless_receipt_test_support::{
+        receipt_parts, run, run_postlude,
+    };
+
+    let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::try_create(
+        "agentdesk_i9075_live",
+        "terminal quota notice",
+    )
+    .await
+    .expect("PG required");
+    let pool = db.connect_and_migrate().await;
+    let provider = ProviderKind::Codex;
+    let channel = ChannelId::new(DRIVER_CHANNEL_ID);
+    for (i, (owned, anchor)) in [
+        (true, 0),
+        (true, DRIVER_CURRENT_MSG_ID),
+        (false, 0),
+        (false, DRIVER_CURRENT_MSG_ID),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let channels = [(DRIVER_CHANNEL_ID, RuntimeHandoffKind::CodexTui)];
+        let _o = test_override::force_channels(if owned { &channels } else { &[] });
+        let mut driver =
+            TerminalDeliveryDriver::new_on(make_shared_data_for_tests, ReplaceBehaviour::Edited, 0)
+                .with_body(String::new());
+        Arc::get_mut(&mut driver.shared).unwrap().pg_pool = Some(pool.clone());
+        let discord = o_cut_recorder::start(DRIVER_CHANNEL_ID).await;
+        let _rest = test_rest::install(discord.http.clone());
+        let (mut ctx, mut state, _) = receipt_parts(&driver, provider.clone());
+        let user = MessageId::new(DRIVER_USER_MSG_ID + i as u64);
+        let origin = format!("terminal-quota-{i}");
+        ctx.user_msg_id = Some(user);
+        ctx.current_msg_id = detached_current_msg_id_from_durable(anchor);
+        ctx.codex_tui_terminal_range = None;
+        let row = &mut state.inflight_state;
+        row.user_msg_id = user.get();
+        row.input_origin_ids = vec![origin.clone()];
+        row.current_msg_id = anchor;
+        row.anchorless_turn_mode = anchor == 0;
+        row.turn_nonce = Some(origin.clone());
+        row.tui_terminal_kind = Some(NativeTerminalKind::Completed);
+        row.tui_terminal_error = Some(CodexTurnError {
+            message: "Usage limit reached. Try again at Dec 13th, 2026 10:29 AM.".into(),
+            code: "usage_limit_exceeded".into(),
+        });
+        let error = row.tui_terminal_error.clone();
+        state.cancel_token = Arc::new(CancelToken::from_persisted_turn_nonce(
+            row.turn_nonce.clone(),
+        ));
+        inflight::save_inflight_state(row).unwrap();
+        let load = || inflight::load_inflight_state(&provider, DRIVER_CHANNEL_ID);
+        *row = load().unwrap();
+        let generation = row.save_generation;
+        assert!(
+            mailbox_try_start_turn(
+                &driver.shared,
+                channel,
+                state.cancel_token.clone(),
+                UserId::new(1),
+                user
+            )
+            .await
+        );
+        let output = run(ctx, state).await;
+        let notices = discord.contents();
+        assert_eq!(notices.len(), 1, "O={owned}, anchor={anchor}: {notices:?}");
+        assert!(notices[0].contains("Codex 계정 사용량 한도에 도달"));
+        assert!(notices[0].contains("2026-12-13 10:29:00 KST"));
+        assert!(!notices[0].contains("응답 내용 없이"));
+        assert_eq!(discord.calls()[0].reply_to, Some(user.to_string()));
+        assert_eq!(driver.completed_publications(), 0);
+        assert!(output.provider_failure && !output.preserves_inflight());
+        let durable = load().expect("notice ACK before postlude");
+        assert!(durable.save_generation > generation);
+        assert_eq!(
+            durable.save_generation,
+            output.inflight_state.save_generation
+        );
+        assert_eq!(durable.tui_terminal_error, error);
+        assert_eq!(
+            durable.terminal_receipt.unwrap().outcome,
+            crate::db::turns::TerminalOutcome::Failed
+        );
+        assert!(!durable.terminal_delivery_committed);
+        run_postlude(&driver, output, false, false).await;
+        assert!(load().is_none());
+        assert!(
+            mailbox_snapshot(&driver.shared, channel)
+                .await
+                .cancel_token
+                .is_none()
+        );
+        let receipt =
+            crate::db::turns::find_origin_receipt(&pool, &origin, "", &[channel.to_string()])
+                .await
+                .unwrap()
+                .expect("durable terminal receipt");
+        assert_eq!(receipt.terminal_outcome, "failed");
+        assert_eq!(discord.contents(), notices);
+        assert_eq!(driver.completed_publications(), 0);
+    }
+}

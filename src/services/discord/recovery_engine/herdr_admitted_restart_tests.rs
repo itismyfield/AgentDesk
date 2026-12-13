@@ -374,3 +374,81 @@ async fn i7441b_herdr_admitted_completed_projects_actual_o_body_after_clear() {
         .contains(&row.user_msg_id)
     );
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn terminal_error_herdr_restart_retries_then_resumes_failed_ack() {
+    use crate::services::agent_protocol::{CodexTurnError, RuntimeHandoffKind};
+    use crate::services::discord::make_shared_data_for_tests;
+
+    let mut f = Fixture::new("quota");
+    f.provider = ProviderKind::Codex;
+    let kind = RuntimeHandoffKind::CodexTui;
+    let _o = crate::services::tui_o::cutover::test_override::force_channels(&[(CHANNEL, kind)]);
+    let path = f.root.path().join("rollout.jsonl");
+    let rollout = concat!(
+        r#"{"type":"event_msg","payload":{"type":"task_started","turn_id":"t1"}}"#,
+        "\n",
+        r#"{"type":"event_msg","payload":{"type":"task_complete","turn_id":"t1","last_agent_message":null,"error":{"message":"You've hit your usage limit. Try again at Dec 13th, 2026 10:29 AM","codex_error_info":"usage_limit_exceeded"}}}"#,
+        "\n"
+    );
+    std::fs::write(&path, rollout).unwrap();
+    let terminal: serde_json::Value =
+        serde_json::from_str(rollout.lines().last().unwrap()).unwrap();
+    let error = &terminal["payload"]["error"];
+    let mut row = f.row.clone();
+    row.provider = f.provider.as_str().into();
+    row.runtime_kind = Some(kind);
+    row.tui_terminal_kind = Some(NativeTerminalKind::Completed);
+    row.turn_start_offset = Some(0);
+    row.last_offset = rollout.len() as u64;
+    row.output_path = Some(path.display().to_string());
+    row.current_msg_id = 0;
+    row.anchorless_turn_mode = true;
+    row.full_response.clear();
+    row.tui_terminal_error = Some(CodexTurnError {
+        message: error["message"].as_str().unwrap().into(),
+        code: error["codex_error_info"].as_str().unwrap().into(),
+    });
+    let row = f.persist(&row);
+    let shared = make_shared_data_for_tests();
+    super::restore_inflight_turns(&dead_http(), &shared, &f.provider).await;
+    let kept = f
+        .durable()
+        .expect("unconfirmed notice must survive O ownership");
+    assert_eq!(kept.tui_terminal_error, row.tui_terminal_error);
+    assert!(kept.terminal_receipt.is_none());
+    assert_eq!(kept.recovery_relay_attempts, 1);
+
+    let discord = super::o_cut_recorder::start(CHANNEL).await;
+    let mailbox = shared.mailbox(ChannelId::new(CHANNEL));
+    test_hooks::set_before_cleanup(Box::new(move || {
+        Box::pin(async move {
+            mailbox
+                .restore_active_turn(
+                    Arc::new(CancelToken::new()),
+                    serenity::UserId::new(7),
+                    serenity::MessageId::new(CHANNEL + 1),
+                )
+                .await;
+        })
+    }));
+    super::restore_inflight_turns(&discord.http, &shared, &f.provider).await;
+    let ack = f.durable().expect("actor arrival prevents cleanup");
+    assert_eq!(ack.tui_terminal_error, row.tui_terminal_error);
+    assert_eq!(
+        ack.terminal_receipt.unwrap().outcome,
+        crate::db::turns::TerminalOutcome::Failed
+    );
+    assert!(!ack.terminal_delivery_committed);
+    assert_eq!(
+        discord.calls()[0].reply_to,
+        Some(row.user_msg_id.to_string())
+    );
+    super::restore_inflight_turns(&discord.http, &make_shared_data_for_tests(), &f.provider).await;
+    assert!(f.durable().is_none());
+    let notices = discord.contents();
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(notices[0].contains("Codex 계정 사용량 한도에 도달"));
+    assert!(notices[0].contains("2026-12-13 10:29:00 KST"));
+    assert!(!notices[0].contains("응답 내용 없이"));
+}

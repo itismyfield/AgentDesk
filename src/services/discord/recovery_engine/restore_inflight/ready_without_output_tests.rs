@@ -112,7 +112,14 @@ async fn terminal_error_round_trip_and_notice_ack_fences() {
     let _guard = crate::config::test_env_lock::acquire_shared_test_env_lock();
     let mut f = ready_fixture(5_071_907);
     let key = "tui_terminal_error";
-    let error = serde_json::json!({"message":"reset at 03:00","code":"usage_limit_exceeded"});
+    let error = serde_json::json!({"message":"Usage limit reached. Try again at Dec 13th, 2026 10:29 AM.","code":"usage_limit_exceeded"});
+    f.state.runtime_kind = Some(RuntimeHandoffKind::CodexTui);
+    f.state.tui_terminal_kind =
+        Some(crate::services::agent_protocol::NativeTerminalKind::Completed);
+    f.state.turn_nonce = Some("quota-captured".into());
+    f.state.current_msg_id = 0;
+    f.state.full_response.clear();
+    f.state.response_sent_offset = 0;
     let mut row = serde_json::to_value(&f.state).unwrap();
     row["provider"] = "codex".into();
     row[key] = error.clone();
@@ -139,15 +146,69 @@ async fn terminal_error_round_trip_and_notice_ack_fences() {
     for outcome in [NoticeOnly, PermanentFailure, TransientFailure] {
         assert!(ack(notice(load(), next.clone(), outcome)).await.is_none());
     }
+    let successor = load();
     assert!(ack(notice(first, next.clone(), Delivered)).await.is_none());
+    assert_eq!(load().save_generation, successor.save_generation);
+    assert_eq!(load().tui_terminal_error, successor.tui_terminal_error);
     assert!(load().terminal_receipt.is_none());
-    ack(notice(load(), next, Delivered)).await.unwrap();
+    let discord = super::super::o_cut_recorder::start(channel.get()).await;
+    assert!(recovery_has_post_work_ready_evidence(&successor));
+    let provider = ProviderKind::Codex;
+    let relay = |text: String| {
+        let (http, shared, state, provider) = (&discord.http, &f.shared, &successor, &provider);
+        async move {
+            let delivery =
+                relay_captured_recovery_terminal_notice(http, shared, provider, state, &text).await;
+            shared
+                .mailbox(channel)
+                .restore_active_turn(
+                    Arc::new(CancelToken::from_persisted_turn_nonce(
+                        state.turn_nonce.clone(),
+                    )),
+                    owner,
+                    user,
+                )
+                .await;
+            delivery
+        }
+    };
+    assert!(f.settle(&successor, relay).await);
+    assert!(load().terminal_receipt.is_none());
+    assert_eq!(load().save_generation, successor.save_generation);
+    assert_eq!(discord.contents().len(), 1);
+    let current = mailbox_snapshot(&f.shared, channel)
+        .await
+        .cancel_token
+        .unwrap();
+    let delivery = relay_captured_recovery_terminal_notice(
+        &discord.http,
+        &f.shared,
+        &provider,
+        &successor,
+        "",
+    )
+    .await;
+    ack(CapturedReadyDeliveryCommit {
+        delivery,
+        ..notice(load(), current, Delivered)
+    })
+    .await
+    .unwrap();
+    assert_eq!(discord.contents().len(), 1);
+    assert!(discord.contents()[0].contains("2026-12-13 10:29:00 KST"));
     let kept = load();
     let stamp = kept.terminal_receipt.unwrap();
     assert_eq!(stamp.outcome, crate::db::turns::TerminalOutcome::Failed);
     assert_eq!(kept.response_sent_offset, f.state.response_sent_offset);
     assert!(!kept.terminal_delivery_committed);
-    assert_eq!(serde_json::to_value(kept).unwrap()[key], error);
+    assert_eq!(serde_json::to_value(&kept).unwrap()[key], error);
+    assert!(
+        f.settle(&kept, |_| -> std::future::Ready<RecoveryRelayOutcome> {
+            panic!("acknowledged notice sent twice")
+        })
+        .await
+    );
+    assert!(f.load().is_none());
 }
 
 #[tokio::test(flavor = "current_thread")]
