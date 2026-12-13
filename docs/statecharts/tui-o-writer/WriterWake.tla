@@ -363,7 +363,9 @@ RestartInit ==
        \E tail \in (CASE Case = "restart-fixed" -> {"body", "torn", "opener"}
                     [] Case = "restart-native" -> {"closer", "closerLF"}
                     [] OTHER -> {"body"}) :
+       \E sealOrder \in (IF Case = "restart-fixed" THEN {"before", "after", "none"} ELSE {"none"}) :
        restart = [tail |-> tail, folds |-> 0, secondFolds |-> 0, secondCut |-> 0, drained |-> FALSE,
+           sealOrder |-> sealOrder, bodyPending |-> {"old", "other"}, bodySeals |-> 0,
            lateLF |-> FALSE, stale |-> FALSE, separator |-> 0, nativeCount |-> 0,
            successorEffects |-> 0, wrongOrder |-> FALSE,
            scope |-> scope, stage |-> "start", physicalEnd |-> FALSE,
@@ -398,11 +400,16 @@ RestartInstall ==
           !.accepted = scopeOK /\ Case # "restart-late",
           !.live = scopeOK, !.stale = FALSE,
           !.stage = IF scopeOK THEN "old" ELSE "held"]
+RestartBodies(take) == IF take THEN restart.bodyPending \ {"old"} ELSE restart.bodyPending
+RestartBodySeals(take) ==
+    restart.bodySeals + (IF take /\ "old" \in restart.bodyPending THEN 1 ELSE 0)
 RestartReadOld ==
     /\ RestartFrame /\ restart.stage = "old"
     /\ restart' = [restart EXCEPT !.open = 1, !.opener = 1,
         !.stage = IF restart.tail = "torn" /\ ~restart.lateLF THEN "grow" ELSE "boundary",
-        !.drained = Case = "restart-order"]
+        !.drained = Case = "restart-order",
+        !.bodyPending = RestartBodies(restart.sealOrder = "before"),
+        !.bodySeals = RestartBodySeals(restart.sealOrder = "before")]
 RestartGrow ==
     /\ RestartFrame /\ restart.stage = "grow"
     /\ restart' = [restart EXCEPT !.lateLF = TRUE, !.stale = TRUE, !.stage = "install",
@@ -418,6 +425,8 @@ RestartBoundary ==
           !.nativeCount = IF native THEN @ + 1 ELSE @,
           !.drained = @ \/ apply \/ native,
           !.applied = @ \/ apply,
+          !.bodyPending = RestartBodies(apply),
+          !.bodySeals = RestartBodySeals(apply),
           !.oldIdle = @ \/ apply \/ native,
           !.nativeRead = @ \/ native,
           !.open = IF apply \/ native THEN 0 ELSE @]
@@ -449,15 +458,20 @@ RestartSeal ==
         !.installedAtSeal = restart.installed /\ ~restart.stale,
         !.prepared = @ \/ restart.oldIdle,
         !.preparedEver = @ \/ restart.oldIdle,
-        !.freshPrepared = @ \/ (restart.oldIdle /\ ~restart.preparedEver)]
+        !.freshPrepared = @ \/ (restart.oldIdle /\ ~restart.preparedEver),
+        !.bodyPending = RestartBodies(restart.sealOrder = "after"),
+        !.bodySeals = RestartBodySeals(restart.sealOrder = "after")]
 RestartLateInstall ==
     /\ RestartFrame /\ Case = "restart-late" /\ restart.stage = "ready" /\ ~restart.installed
     /\ restart' = [restart EXCEPT !.installed = TRUE, !.accepted = TRUE,
         !.applied = TRUE, !.oldIdle = TRUE, !.folds = @ + 1, !.drained = TRUE,
+        !.bodyPending = RestartBodies(TRUE), !.bodySeals = RestartBodySeals(TRUE),
         !.open = IF restart.open = 1 THEN 0 ELSE @]
 RestartReplayOld ==
     /\ RestartFrame /\ restart.stage = "ready" /\ restart.promptRead /\ restart.installed /\ ~restart.replayed
     /\ restart' = [restart EXCEPT !.replayed = TRUE,
+        !.bodyPending = RestartBodies(restart.applied),
+        !.bodySeals = RestartBodySeals(restart.applied),
         !.open = IF Case = "restart-new-open" THEN 0 ELSE @]
 \* Prepared and Posted identities survive; network effect may precede its ledger ack.
 RestartSuccessor ==
@@ -534,6 +548,9 @@ RestartSourceOrder == ~restart.wrongOrder
 RestartReplayVerified == restart.replayed => ~restart.absorbed
 RestartRangeOnce ==
     /\ restart.folds <= 1 /\ restart.secondFolds <= 1 /\ restart.separator <= 1
+    /\ "other" \in restart.bodyPending
+    /\ restart.bodySeals = (IF "old" \in restart.bodyPending THEN 0 ELSE 1)
+    /\ (restart.applied => restart.bodySeals = 1)
     /\ (restart.stale => restart.folds = 0)
     /\ (restart.secondFolds = 1 => restart.folds = 1 /\ restart.opener = 2)
     /\ (Case = "restart-fixed" /\ restart.stage = "ready" =>
