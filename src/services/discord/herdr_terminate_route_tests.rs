@@ -128,11 +128,11 @@ fn rig_child(name: &str) -> Option<(herdr::P11TerminationRig, tokio::runtime::Ru
 }
 
 fn closes(rig: &herdr::P11TerminationRig) -> usize {
-    let writes = rig.writes();
+    let writes = rig.writes_with_params();
     assert!(
         writes
             .iter()
-            .all(|(method, pane)| method.ends_with(".close") && pane == PANE),
+            .all(|(method, params)| method == "pane.close" && *params == json!({"pane_id": PANE})),
         "only closes of the rig's pane: {writes:?}"
     );
     writes.len()
@@ -297,6 +297,106 @@ fn act_route_retired_is_the_only_success_pg() {
         assert!(!herdr::held());
         let logged = results_of(results.take(), &node.key, herdr::EXECUTION);
         assert_eq!(logged, ["confirmation_required", "retired"]);
+        node.finish().await;
+    });
+}
+
+#[test]
+fn act_child_clear_closes_only_the_captured_pane_pg() {
+    use crate::services::discord::herdr_terminate::{
+        OperatorTerminate, TerminationResult, load, terminate_explicit_herdr,
+    };
+    use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
+
+    let name = "act_child_clear_closes_only_the_captured_pane_pg";
+    let Some((rig, runtime)) = rig_child(name) else {
+        return;
+    };
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    runtime.block_on(async {
+        let node = Node::bind(&rig, None).await;
+        let child = CHANNEL + 1;
+        let _parent = force_relation_for_test(child, Relation::Child { parent: CHANNEL });
+        let stale = load(&node.pool, &node.key).await.unwrap();
+        let mut execution = rig.record_as(
+            (&node.shared.token_hash, &node.key),
+            herdr::HostedState::Bound,
+            "claude",
+        );
+        execution.owner.channel_id = child.to_string();
+        execution.source_ref.channel = child.to_string();
+        sqlx::query("UPDATE sessions SET channel_id=$2, hosted_execution=$3 WHERE session_key=$1")
+            .bind(&node.key)
+            .bind(child.to_string())
+            .bind(serde_json::to_value(&execution).unwrap())
+            .execute(&node.pool)
+            .await
+            .unwrap();
+        let mut untouched = Vec::new();
+        for (channel, logical, pane) in [
+            (CHANNEL, "AgentDesk-claude-s2-parent", "w1-2"),
+            (CHANNEL + 2, "AgentDesk-claude-s2-sibling", "w1-3"),
+        ] {
+            let key = format!("claude/{}/{}:{logical}", node.shared.token_hash, herdr::NODE);
+            let mut other = execution.clone();
+            let nonce = format!("s2-nonce-{channel}");
+            other.owner.channel_id = channel.to_string();
+            other.owner.logical_key = logical.into();
+            other.source_ref.channel = channel.to_string();
+            other.source_ref.logical_key = logical.into();
+            other.source_ref.execution_nonce = nonce.clone();
+            other.expected.as_mut().unwrap().binding_nonce = nonce.clone();
+            other.execution_nonce = nonce;
+            other.location.as_mut().unwrap().pane_id = pane.into();
+            let document = serde_json::to_value(&other).unwrap();
+            sqlx::query(
+                "INSERT INTO sessions (session_key, provider, status, identity_kind, discord_token_hash,
+                                       channel_id, hosted_execution, claude_session_id)
+                 VALUES ($1, 'claude', 'idle', 'discord_channel', $2, $3, $4, 'keep-selector')",
+            )
+            .bind(&key)
+            .bind(&node.shared.token_hash)
+            .bind(channel.to_string())
+            .bind(&document)
+            .execute(&node.pool)
+            .await
+            .unwrap();
+            untouched.push((key, document));
+        }
+        let clear = |row| {
+            OperatorTerminate {
+                session_key: node.key.clone(),
+                execution_nonce: herdr::EXECUTION.to_string(),
+            }
+            .after_retire(|_| async { TerminationResult::Retired })
+            .for_clear(row)
+        };
+        assert!(matches!(
+            terminate_explicit_herdr(clear(stale), node.shared.clone(), &node.pool).await,
+            TerminationResult::Refused(_)
+        ));
+        assert_eq!(closes(&rig), 0);
+        let captured = load(&node.pool, &node.key).await.unwrap();
+        assert_eq!(
+            terminate_explicit_herdr(clear(captured), node.shared.clone(), &node.pool).await,
+            TerminationResult::Retired
+        );
+        assert_eq!(closes(&rig), 1);
+        assert_eq!(
+            node.row().await,
+            Some((herdr::HostedState::Retired, herdr::EXECUTION.to_string()))
+        );
+        for (key, document) in untouched {
+            let preserved: (Value, String) = sqlx::query_as(
+                "SELECT hosted_execution, claude_session_id FROM sessions WHERE session_key=$1",
+            )
+            .bind(key)
+            .fetch_one(&node.pool)
+            .await
+            .unwrap();
+            assert_eq!(preserved, (document, "keep-selector".into()));
+        }
+        assert!(!herdr::held());
         node.finish().await;
     });
 }

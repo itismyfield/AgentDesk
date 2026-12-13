@@ -44,11 +44,10 @@ pub struct ExplicitTerminate {
     after: Option<Postlude>,
     proof: ExplicitProof,
 }
-#[derive(Clone, Copy, PartialEq, Eq)]
 enum ExplicitProof {
     Recorded,
     ByPane,
-    Clear,
+    Clear(Box<HostedObservation>),
 }
 impl From<OperatorTerminate> for ExplicitTerminate {
     fn from(request: OperatorTerminate) -> Self {
@@ -83,8 +82,8 @@ impl OperatorTerminate {
 }
 impl ExplicitTerminate {
     /// A user clear can also prove the end of a placed Claude Pending.
-    pub fn for_clear(mut self) -> Self {
-        self.proof = ExplicitProof::Clear;
+    pub fn for_clear(mut self, row: HostedObservation) -> Self {
+        self.proof = ExplicitProof::Clear(Box::new(row));
         self
     }
 }
@@ -423,6 +422,7 @@ async fn terminate_scoped(
         return Err(Refused("unknown execution".into()));
     };
     if record.execution_nonce != request.execution_nonce
+        || matches!(&proof, ExplicitProof::Clear(exact) if exact.as_ref() != &row)
         || expected.as_ref().is_some_and(|e| e.owner != record.owner)
         || (record.state == HostedState::Retired && !resume_retired)
         || record.owner.discord_token_hash != shared.token_hash
@@ -455,7 +455,7 @@ async fn terminate_scoped(
     let placed_pending = record.state == HostedState::Pending
         && record.expected.is_none()
         && provider == ProviderKind::Claude
-        && (never_started.is_some() || proof == ExplicitProof::Clear);
+        && (never_started.is_some() || matches!(&proof, ExplicitProof::Clear(_)));
     // A never-started proof is unavailable while any turn holds the channel.
     if (never_started.is_some() || placed_pending) && turn.is_some() {
         return Err(Refused("turn active".into()));
@@ -526,7 +526,7 @@ async fn terminate_scoped(
         let target = herdr_endpoints()
             .target(record)
             .ok_or_else(|| Refused("missing launch evidence".into()))?;
-        let target = if proof == ExplicitProof::ByPane {
+        let target = if matches!(&proof, ExplicitProof::ByPane) {
             target.verified_by_pane()
         } else {
             target
@@ -698,7 +698,7 @@ pub async fn terminate_registered_herdr(
         key: request.request.session_key.clone(),
         nonce: request.request.execution_nonce.clone(),
         reason,
-        verify_by_pane: request.proof == ExplicitProof::ByPane,
+        verify_by_pane: matches!(&request.proof, ExplicitProof::ByPane),
         started: std::time::Instant::now(),
     };
     let shared = match runtime_of(registry, &pool, &request.request.session_key).await {
