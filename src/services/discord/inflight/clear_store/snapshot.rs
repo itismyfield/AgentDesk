@@ -113,18 +113,24 @@ impl InflightTurnState {
         if !native_projection_identity(&current)
             || current.provider != self.provider
             || current.channel_id != self.channel_id
-            || current.request_owner_user_id != self.request_owner_user_id
-            || current.session_key != self.session_key
             || current.rebind_origin
             || super::super::raw_before_start_receipt(&data)
         {
             return Ok(Unconfirmed);
         }
         if self.turn_nonce != current.turn_nonce {
-            let successor = current.save_generation > self.save_generation
-                && current.born_generation >= self.born_generation
-                && current.started_at >= self.started_at;
-            if !successor {
+            let order = |row: &InflightTurnState| {
+                Some((
+                    row.born_generation,
+                    parse_started_at_unix(&row.started_at)?,
+                    row.user_msg_id,
+                    row.save_generation,
+                ))
+            };
+            if !order(&current)
+                .zip(order(self))
+                .is_some_and(|(new, old)| new > old)
+            {
                 return Ok(Unconfirmed);
             }
             projection
@@ -137,7 +143,10 @@ impl InflightTurnState {
                 )),
             };
         }
-        if !super::super::InflightEpisodePin::from_state(self).matches_state(&current)
+        let pin = InflightEpisodePin::from_state(self);
+        if current.request_owner_user_id != self.request_owner_user_id
+            || current.session_key != self.session_key
+            || !pin.matches_state(&current)
             || self.hosted_execution_nonce != current.hosted_execution_nonce
             || self.hosted_record_id != current.hosted_record_id
             || self.host_locator != current.host_locator
@@ -148,14 +157,10 @@ impl InflightTurnState {
         {
             return Ok(Unconfirmed);
         }
-        match super::unlink_row_file(&path) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Unconfirmed),
-            Err(error) => return Err(format!("retire native projection: {error}")),
-        }
-        match flush_chain_before_publish(runtime_base, &path) {
-            FlushStatus::Flushed => Ok(Retired),
-            status => Err(format!("native projection removal durability: {status:?}")),
+        match super::remove_locked_row(&path, Some((runtime_base, pin))) {
+            Ok(GuardedClearOutcome::Cleared) => Ok(Retired),
+            Ok(_) => Ok(Unconfirmed),
+            Err(error) => Err(format!("retire native projection: {error}")),
         }
     }
 }

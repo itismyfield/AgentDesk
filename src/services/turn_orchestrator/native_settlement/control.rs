@@ -263,7 +263,14 @@ impl ChannelSettlement {
                         if targets != clear.fence.targets || !self.clear_removal_ready() {
                             return Err(Refusal::ControlMismatch);
                         }
-                        record(&mut clear.removed, targets)
+                        if !record(&mut clear.removed, targets.clone())? {
+                            return Ok(false);
+                        }
+                        for id in &targets.reservations {
+                            self.transition(next, id, &Command::MarkAbandoned, Origin::Live)?;
+                        }
+                        next.controls.exact_queued_cancel.extend(targets.originals);
+                        Ok(true)
                     }
                     ClearAck::Selector(result) => {
                         if !self.clear_removal_ready()
@@ -383,7 +390,7 @@ mod stop_contract {
 
     #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
     pub(crate) struct NativeControls {
-        exact_queued_cancel: BTreeSet<u64>,
+        pub(super) exact_queued_cancel: BTreeSet<u64>,
         #[serde(with = "super::super::store::pairs")]
         active: BTreeMap<AttemptId, NativeIntent>,
     }
@@ -468,32 +475,25 @@ mod stop_contract {
             foreground: impl FnOnce(&ControlFence) -> bool,
             effect: impl FnOnce(&ControlFence, NativeControlKind) -> NativeControlResult,
         ) -> Result<SettlementEvent, Refusal> {
-            let valid = owner.pending.is_none()
-                && owner.epoch() == self.claim.0
-                && owner.revision() == self.claim.1
-                && !owner
-                    .committed
-                    .clear
-                    .as_ref()
-                    .is_some_and(|clear| !clear.confirmed())
+            let valid = owner.clear_fence().is_none_or(|clear| clear.confirmed())
                 && *observed == self.fence
                 && self
                     .fence
                     .actor(current)
                     .is_some_and(|actor| Arc::ptr_eq(actor, &self.actor))
-                && owner.control_fence(&self.fence.attempt).as_ref() == Some(&self.fence)
                 && owner
-                    .committed
-                    .controls
-                    .active
-                    .get(&self.fence.attempt)
-                    .is_some_and(|intent| {
-                        intent.claim == Some(self.claim) && intent.result.is_none()
-                    });
-            if !valid || (self.kind == NativeControlKind::Stop && !foreground(&self.fence)) {
+                    .current_claim(&owner.committed, &self.fence, self.claim)
+                    .is_some_and(|intent| intent.kind == self.kind && intent.result.is_none());
+            if !valid {
                 return Err(Refusal::ForeignSource);
             }
-            let result = effect(&self.fence, self.kind);
+            let result = if owner.pending.is_some()
+                || (self.kind == NativeControlKind::Stop && !foreground(&self.fence))
+            {
+                NativeControlResult::Unconfirmed
+            } else {
+                effect(&self.fence, self.kind)
+            };
             Ok(SettlementEvent::NativeControl(NativeControlEvent(
                 Transition::Result {
                     fence: self.fence,
@@ -562,6 +562,21 @@ mod stop_contract {
             })
         }
 
+        fn current_claim<'a>(
+            &self,
+            state: &'a State,
+            fence: &ControlFence,
+            claim: (u64, u64),
+        ) -> Option<&'a NativeIntent> {
+            let held = state.controls.active.get(&fence.attempt)?;
+            (claim.0 == self.epoch()
+                && claim.1 <= state.revision
+                && held.fence == *fence
+                && held.claim == Some(claim)
+                && self.fence_in(state, &fence.attempt).as_ref() == Some(fence))
+            .then_some(held)
+        }
+
         pub fn request_native_control(
             &self,
             fence: ControlFence,
@@ -601,6 +616,8 @@ mod stop_contract {
             next: &mut State,
             event: NativeControlEvent,
         ) -> Result<bool, Refusal> {
+            use NativeControlKind::{Cancel, Stop, Terminate};
+            use NativeControlResult::{Ended, InterruptAccepted};
             use Transition::*;
             if next.clear.as_ref().is_some_and(|clear| !clear.confirmed())
                 && !matches!(&event, NativeControlEvent(Result { .. }))
@@ -651,11 +668,16 @@ mod stop_contract {
                     revision,
                 } => {
                     if let Some(held) = next.controls.active.get(&fence.attempt) {
-                        return if held.fence == fence && held.kind == kind {
-                            Ok(false)
-                        } else {
-                            Err(Refusal::ForeignSource)
-                        };
+                        if held.fence == fence && held.kind == kind {
+                            return Ok(false);
+                        }
+                        if held.fence != fence
+                            || held.kind != Stop
+                            || kind != Terminate
+                            || held.result == Some(Ended)
+                        {
+                            return Err(Refusal::ForeignSource);
+                        }
                     }
                     if self.fence_in(next, &fence.attempt).as_ref() != Some(&fence)
                         || revision != next.revision
@@ -686,12 +708,18 @@ mod stop_contract {
                         .get_mut(&fence.attempt)
                         .ok_or(Refusal::UnknownAttempt)?;
                     if held.fence != fence
-                        || held.claim.is_some()
-                        || held.kind == NativeControlKind::Cancel
+                        || held.kind == Cancel
+                        || held.result == Some(Ended)
+                        || (held.result.is_none()
+                            && held.claim.is_some_and(|(epoch, _)| epoch == self.epoch()))
                     {
                         return Err(Refusal::ForeignSource);
                     }
-                    held.claim = Some((self.epoch(), self.issued + 1));
+                    held.claim = Some((
+                        self.epoch(),
+                        self.issued.checked_add(1).ok_or(Refusal::OverBudget)?,
+                    ));
+                    held.result = None;
                     Ok(true)
                 }
                 Result {
@@ -699,35 +727,23 @@ mod stop_contract {
                     claim,
                     result,
                 } => {
+                    if self.current_claim(next, &fence, claim).is_none() {
+                        return Err(Refusal::ForeignSource);
+                    }
                     let held = next
                         .controls
                         .active
                         .get_mut(&fence.attempt)
                         .ok_or(Refusal::UnknownAttempt)?;
-                    if held.fence != fence || held.claim != Some(claim) {
-                        return Err(Refusal::ForeignSource);
-                    }
-                    if let Some(saved) = held.result {
-                        return if saved == result {
-                            Ok(false)
-                        } else {
-                            Err(Refusal::OutcomeFixed)
-                        };
-                    }
-                    if claim.0 != self.epoch()
-                        || claim.1 != next.revision
-                        || match held.kind {
-                            NativeControlKind::Cancel => true,
-                            NativeControlKind::Stop => matches!(result, NativeControlResult::Ended),
-                            NativeControlKind::Terminate => {
-                                matches!(result, NativeControlResult::InterruptAccepted)
-                            }
-                        }
+                    if held.result.is_none()
+                        && matches!(
+                            (held.kind, result),
+                            (Cancel, _) | (Stop, Ended) | (Terminate, InterruptAccepted)
+                        )
                     {
                         return Err(Refusal::ForeignSource);
                     }
-                    held.result = Some(result);
-                    Ok(true)
+                    super::record(&mut held.result, result).map_err(|_| Refusal::OutcomeFixed)
                 }
             }
         }

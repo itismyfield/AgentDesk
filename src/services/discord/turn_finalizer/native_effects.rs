@@ -466,29 +466,10 @@ impl<'a> NativeEffectPorts<'a> {
         {
             return Err("native classifier result changed".into());
         }
-        let Some(episode) = claim.episode() else {
-            return Ok(());
-        };
-        let row = claim_row(claim)?;
-        let provider = row
-            .provider_kind()
-            .ok_or("native classifier provider missing")?;
-        let current = crate::services::discord::inflight::load_inflight_state_read_only_result(
-            &provider,
-            claim.channel(),
-        )?
-        .ok_or("native classifier projection missing")?;
-        if !crate::services::discord::inflight::InflightEpisodePin::from_state(&row)
-            .matches_state(&current)
-            || current.hosted_execution_nonce != row.hosted_execution_nonce
-            || current.save_generation != row.save_generation
-            || current.updated_at != row.updated_at
-        {
-            return Err("native classifier projection replaced".into());
-        }
         let channel = ChannelId::new(claim.channel());
-        let message = MessageId::new(episode.user_message_id);
-        let owner = TurnViewOwner::for_message(channel, message, episode.generation);
+        let ticket = claim.ticket();
+        let message = MessageId::new(ticket.input);
+        let owner = TurnViewOwner::for_message(channel, message, ticket.generation);
         self.shared
             .turn_view_reconciler
             .note_queue_marker_removed(
@@ -510,56 +491,74 @@ impl<'a> NativeEffectPorts<'a> {
         row: &InflightTurnState,
     ) -> Result<EffectConfirmation, String> {
         let episode = claim.episode().ok_or("native release without a primary")?;
-        let work = self.work.ok_or("native live lease not proved")?;
-        let (admission, captured) = work.effect_parts();
-        let (key, actor) = admission
-            .cleanup
-            .as_ref()
-            .ok_or("native live lease missing")?;
-        if key.channel_id.get() != claim.channel()
-            || key.user_msg_id != episode.user_message_id
-            || key.generation != episode.generation
-            || actor.turn_nonce() != Some(episode.turn_nonce.as_str())
-            || captured.and_then(|r| r.hosted_execution_nonce.as_deref())
-                != Some(claim.execution_nonce())
+        use EffectConfirmation::{LeaseReleased, LeaseSuperseded};
+        let channel = ChannelId::new(claim.channel());
+        let previous = row.born_generation < self.shared.restart.current_generation;
+        let (actor, before) = if let Some(work) = self.work {
+            let (admission, captured) = work.effect_parts();
+            let (key, actor) = admission
+                .cleanup
+                .as_ref()
+                .ok_or("native live lease missing")?;
+            if key.channel_id != channel
+                || key.user_msg_id != episode.user_message_id
+                || key.generation != episode.generation
+                || actor.turn_nonce() != Some(episode.turn_nonce.as_str())
+                || captured.and_then(|r| r.hosted_execution_nonce.as_deref())
+                    != Some(claim.execution_nonce())
+            {
+                return Err("native lease authority changed".into());
+            }
+            (Some(actor), work.started_before)
+        } else if previous || claim.superseded() {
+            (None, std::time::Instant::now())
+        } else {
+            return Err("native live lease not proved".into());
+        };
+        let current = match self.shared.mailbox_peek(channel) {
+            Some(mailbox) => mailbox
+                .try_snapshot()
+                .await
+                .map_err(|error| format!("native lease mailbox unavailable: {error:?}"))?,
+            None => Default::default(),
+        };
+        let idle = current.active_turn_nonce.is_none() && current.active_user_message_id.is_none();
+        let active = match current.cancel_token {
+            None if idle && claim.superseded() => return Ok(LeaseSuperseded),
+            None if idle && (previous || actor.is_some_and(|a| a.is_completion_cleanup())) => {
+                return Ok(LeaseReleased);
+            }
+            Some(active)
+                if current.active_user_message_id.is_some()
+                    && current.active_turn_nonce.is_some()
+                    && current.active_turn_nonce.as_deref() == active.turn_nonce() =>
+            {
+                active
+            }
+            _ => return Err("native lease release unconfirmed".into()),
+        };
+        if active.turn_nonce() != Some(episode.turn_nonce.as_str()) {
+            return Ok(LeaseSuperseded);
+        }
+        if current.active_user_message_id.map(|id| id.get()) != Some(episode.user_message_id)
+            || actor.is_some_and(|actor| !Arc::ptr_eq(actor, &active))
         {
             return Err("native lease authority changed".into());
         }
-        let mailbox = self
-            .shared
-            .mailbox_peek(key.channel_id)
-            .ok_or("native lease mailbox missing")?;
-        let current = mailbox
-            .try_snapshot()
-            .await
-            .map_err(|error| format!("native lease mailbox unavailable: {error:?}"))?;
-        match &current.cancel_token {
-            None if actor.is_completion_cleanup() => return Ok(EffectConfirmation::LeaseReleased),
-            Some(active) if Arc::ptr_eq(actor, active) => {}
-            Some(active)
-                if current.active_user_message_id.is_some()
-                    && current.active_turn_nonce.as_deref().is_some_and(|nonce| {
-                        nonce != episode.turn_nonce && Some(nonce) == active.turn_nonce()
-                    }) =>
-            {
-                return Ok(EffectConfirmation::LeaseSuperseded);
-            }
-            _ => return Err("native lease release unconfirmed".into()),
-        }
         let provider = row.provider_kind().ok_or("native lease provider missing")?;
         let result = crate::services::discord::mailbox_finish::mailbox_finish_turn_if_matches_episode_started_before_with_actor_without_completion(
-            self.shared, &provider, key.channel_id, MessageId::new(key.user_msg_id), Some(episode.turn_nonce.clone()),
-            work.started_before, Some(actor.clone()),
+            self.shared, &provider, channel, MessageId::new(episode.user_message_id), Some(episode.turn_nonce.clone()),
+            before, Some(active),
         ).await;
         let removed = result
             .removed_token
             .ok_or("native lease release rejected")?;
+        removed.mark_completion_cleanup();
         crate::services::discord::saturating_decrement_global_active(self.shared);
         if result.persistence_error.is_some() {
             return Err("native lease release persistence unconfirmed".into());
         }
-        removed.mark_completion_cleanup();
-        Ok(EffectConfirmation::LeaseReleased)
+        Ok(LeaseReleased)
     }
 }
 

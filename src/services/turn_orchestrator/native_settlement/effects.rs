@@ -87,6 +87,8 @@ pub struct EffectClaim {
     attempt: AttemptId,
     channel: u64,
     episode: Option<Episode>,
+    ticket: Ticket,
+    superseded: bool,
     execution_nonce: String,
     step: EffectStep,
     outcome: Outcome,
@@ -124,8 +126,12 @@ impl EffectClaim {
         self.step
     }
 
-    pub fn withdrawal_key(&self) -> String {
-        format!("native-withdrawal:{}", self.stamp.digest)
+    pub fn ticket(&self) -> Ticket {
+        self.ticket
+    }
+
+    pub fn superseded(&self) -> bool {
+        self.superseded
     }
 }
 
@@ -360,6 +366,8 @@ impl ChannelSettlement {
             attempt: id.clone(),
             channel: self.channel,
             episode: attribution.owning_episode.clone(),
+            ticket: input.ticket,
+            superseded: debt.superseded,
             execution_nonce: attribution.key.attempt.target.execution_nonce.clone(),
             step,
             outcome: debt.outcome,

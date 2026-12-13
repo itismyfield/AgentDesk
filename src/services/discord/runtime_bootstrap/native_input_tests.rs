@@ -753,9 +753,10 @@ fn candidate_boot_keeps_custody_without_accepting_unconfirmed_activation() {
     use super::settlement_boot;
     use crate::services::tui_o::writer::host::WriterStopped;
     use crate::services::turn_orchestrator::native_settlement::{
-        AttemptId, AttemptPhase, Budget, ChannelStore, Command, Control, Frame, FrameHash,
-        SettlementEvent, StoreError, Ticket,
-        boot::{BootActivation as Activation, BootChannel as Channel, BootStamp},
+        AttemptId, AttemptPhase, Attribution, Budget, ChannelStore, Command, Control,
+        EffectCapture, EffectEvent, EffectReason, EffectStep, Frame, FrameHash, SettlementEvent,
+        StoreError, Ticket,
+        boot::{BootActivation as Activation, BootChannel as Channel, BootStamp, inspect_channel},
     };
 
     let dir = tempfile::tempdir().unwrap();
@@ -801,9 +802,8 @@ fn candidate_boot_keeps_custody_without_accepting_unconfirmed_activation() {
         inspect(channel, Activation::NotCommitted, true),
         Ok(Channel::ImportPending)
     ));
-    let persist = |channel| {
-        let mut store =
-            ChannelStore::open(&root, runtime, namespace, channel, Budget::default()).unwrap();
+    let persist = |channel, budget, attribution: &Attribution| {
+        let mut store = ChannelStore::open(&root, runtime, namespace, channel, budget).unwrap();
         assert!(matches!(
             inspect(channel, Activation::NotCommitted, true),
             Err(StoreError::PredecessorLive)
@@ -837,10 +837,12 @@ fn candidate_boot_keeps_custody_without_accepting_unconfirmed_activation() {
             )
             .unwrap();
         assert_eq!(store.wait_commit().unwrap(), revision);
-        revision.unwrap()
+        store
     };
-    let revision = persist(channel);
-    persist(other);
+    let store = persist(channel, Budget::default(), &attribution);
+    let revision = store.settlement().revision();
+    drop(store);
+    drop(persist(other, Budget::default(), &attribution));
     let path = runtime.join("runtime/native-settlement/claude~boot-test/71.json");
     let bytes = std::fs::read(&path).unwrap();
     let Channel::Prepared(prepared) = inspect(channel, Activation::NotCommitted, true).unwrap()
@@ -913,4 +915,64 @@ fn candidate_boot_keeps_custody_without_accepting_unconfirmed_activation() {
         inspect(other, Activation::NotCommitted, true),
         Ok(Channel::ImportBlocked)
     ));
+
+    let mut observe = attribution;
+    observe.owning_episode = None;
+    let budget = Budget {
+        debt_bytes: 2048,
+        candidate_bytes: 16 << 10,
+        ..Budget::default()
+    };
+    for (channel, captured) in [(73, true), (74, false)] {
+        let mut store = persist(channel, budget, &observe);
+        let command = Command::CommitControl(Control::Cancelled { row: None });
+        let event = if captured {
+            SettlementEvent::Effect(EffectEvent::Outcome {
+                attempt: attempt.clone(),
+                command,
+                capture: Box::new(EffectCapture {
+                    row: None,
+                    proof: Some(serde_json::json!("x".repeat(budget.debt_bytes + 1))),
+                    origins: vec![],
+                    confirmed_at: chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
+                    reason: EffectReason::Outcome,
+                }),
+            })
+        } else {
+            SettlementEvent::Attempt {
+                attempt: attempt.clone(),
+                command,
+            }
+        };
+        let revision = store.apply(store.settlement().epoch(), event).unwrap();
+        assert_eq!(store.wait_commit().unwrap(), revision);
+        drop(store);
+
+        let inspected = inspect_channel(
+            &root,
+            runtime,
+            namespace,
+            channel,
+            budget,
+            Activation::NotCommitted,
+        );
+        if captured {
+            let path = runtime.join(format!(
+                "runtime/native-settlement/claude~boot-test/{channel}.json"
+            ));
+            let bytes = std::fs::read(path).unwrap();
+            assert!((budget.debt_bytes + 1..=budget.candidate_bytes).contains(&bytes.len()));
+            let snapshot: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert!(snapshot["state"].get("migration_drain").is_none());
+            let Channel::Prepared(boot) = inspected.unwrap() else {
+                panic!("a committed obligation within the candidate limit is recoverable");
+            };
+            let (id, debt) = boot.state().pending_effects().next().unwrap();
+            assert_eq!(id, &attempt);
+            assert_eq!(debt.next(), Some(EffectStep::ObserveAck));
+            assert_eq!(Some(boot.state().revision()), revision);
+        } else {
+            assert!(matches!(inspected, Ok(Channel::ImportBlocked)));
+        }
+    }
 }

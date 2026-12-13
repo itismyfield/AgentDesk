@@ -212,7 +212,14 @@ pub(super) fn queued_view(
 }
 
 pub(super) async fn classifier_refusal(fixture: &CompletionFixture) -> (usize, usize) {
-    use super::super::terminal::{EFFECT_NAMESPACE, effect_fixture_at, effect_store};
+    for case in ["replaced", "observe"] {
+        assert_eq!(refusal_case(fixture, case).await, (1, 0), "{case}");
+    }
+    refusal_case(fixture, "original").await
+}
+
+async fn refusal_case(fixture: &CompletionFixture, case: &str) -> (usize, usize) {
+    use super::super::terminal::{EFFECT_NAMESPACE, effect_fixture_for, effect_store};
     use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
     use crate::services::discord::turn_finalizer::native_effects::{
         NativeEffectPorts, capture_classifier_result, capture_result,
@@ -220,16 +227,32 @@ pub(super) async fn classifier_refusal(fixture: &CompletionFixture) -> (usize, u
     use crate::services::tui_o::cutover::test_override::force_channels;
     use crate::services::turn_orchestrator::native_settlement::{self as owner, EffectReason};
 
-    let shared = fixture.shared(1);
-    let channel = 1_430_000_000_000_008_748;
+    let observe = case == "observe";
+    let generation = if case == "original" { 1 } else { 2 };
+    let shared = fixture.shared(generation);
+    let channel = 1_430_000_000_000_008_748 + 10 * (generation - 1 + u64::from(observe));
     let _owned = force_channels(&[(channel, ClaudeTui)]);
-    let f = effect_fixture_at(&fixture.root.join("refusal.json"), channel);
+    let f = effect_fixture_for(
+        &fixture.root.join(format!("refusal-{case}.json")),
+        channel,
+        Some(generation),
+    );
     let (key, actor) = b2b_active(&f, &shared).await;
     let mut row = b2b_row(&f);
     row.runtime_kind = Some(ClaudeTui);
     inflight::save_inflight_state(&row).unwrap();
     let row = inflight::load_inflight_state_read_only(&ProviderKind::Claude, channel).unwrap();
-    let target = queued_view(fixture, &shared, &row);
+    let f = if observe {
+        effect_fixture_for(&fixture.root.join("refusal-follower.json"), channel, None)
+    } else {
+        f
+    };
+    let mut marker = row.clone();
+    marker.user_msg_id = f.ticket.key["identity"]["primary"].as_u64().unwrap();
+    marker.born_generation = f.ticket.key["identity"]["queued_generation"]
+        .as_u64()
+        .unwrap();
+    let target = queued_view(fixture, &shared, &marker);
     let member = format!(
         "{}\n",
         json!({
@@ -261,7 +284,51 @@ pub(super) async fn classifier_refusal(fixture: &CompletionFixture) -> (usize, u
     let runtime = fixture.root.parent().unwrap();
     let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(runtime).unwrap();
     let (mut store, id) = effect_store(&authority, runtime, &f, &evidence);
-    let work = NativeCleanup::effect_fixture(evidence, key, actor, row).unwrap();
+    let work = if observe {
+        let prepared = NativePrepared::capture(
+            &f.history,
+            EFFECT_NAMESPACE,
+            f.ticket.clone(),
+            TurnKey::new(key.channel_id, marker.user_msg_id, marker.born_generation),
+            None,
+            &shared,
+        )
+        .await
+        .unwrap();
+        prepared.any_key(&f.history).unwrap();
+        let source = f.ticket.source.as_ref().unwrap();
+        let batch = Observation {
+            binding: SourceBinding {
+                channel_id: channel,
+                provider: ShadowProvider::Claude,
+                source: SourceId {
+                    session_id: source.session_id.clone(),
+                    path: source.transcript.clone(),
+                    dev: source.file[0],
+                    ino: source.file[1],
+                },
+            },
+            generation: 1,
+            binding_seq: 1,
+            revision: 1,
+            through: end,
+            registrations_fingerprint:
+                crate::services::tui_o::writer::input_facts::native::registrations_fingerprint(
+                    &f.history.native_classification_registrations().unwrap(),
+                )
+                .unwrap(),
+            devices: vec![],
+            terminal: None,
+            receipts: vec![],
+            evidence: vec![evidence],
+        };
+        prepared
+            .admit(&batch, &batch, 0, &source.target, &f.history, &shared)
+            .await
+            .unwrap()
+    } else {
+        NativeCleanup::effect_fixture(evidence, key, actor.clone(), row.clone()).unwrap()
+    };
     let waiting = owner::AttemptId {
         namespace: id.namespace.clone(),
         key: "waiting-after-refusal".into(),
@@ -272,7 +339,7 @@ pub(super) async fn classifier_refusal(fixture: &CompletionFixture) -> (usize, u
             owner::SettlementEvent::Plan {
                 attempt: waiting.clone(),
                 ticket: owner::Ticket {
-                    input: key.user_msg_id + 1,
+                    input: marker.user_msg_id + 1,
                     generation: 1,
                 },
                 frame: owner::Frame {
@@ -301,12 +368,40 @@ pub(super) async fn classifier_refusal(fixture: &CompletionFixture) -> (usize, u
         }
     );
     let port = NativeEffectPorts::new(&shared, Some(&work));
-    for _ in 0..2 {
+    for index in 0..2 {
         store
             .publish_effect(id.clone(), command.clone(), capture.clone())
             .await
             .unwrap();
+        if index == 0 {
+            if case == "replaced" {
+                let mut next = row.clone();
+                next.turn_nonce = Some("after-refusal".into());
+                next.hosted_execution_nonce = Some("next-execution".into());
+                inflight::save_inflight_state(&next).unwrap();
+                assert!(on_disk(channel).unwrap().save_generation > row.save_generation);
+            }
+            assert_eq!(
+                port.dispatch(&mut store, &id).await.unwrap(),
+                Some(owner::EffectStep::CloseRefusal)
+            );
+        }
         while port.dispatch(&mut store, &id).await.unwrap().is_some() {}
+    }
+    if observe {
+        let state = shared.mailbox(key.channel_id).snapshot().await;
+        assert!(Arc::ptr_eq(&actor, state.cancel_token.as_ref().unwrap()));
+        assert_eq!(
+            on_disk(channel).unwrap().save_generation,
+            row.save_generation
+        );
+        assert!(!store.settlement().queue_eligible(&id));
+    }
+    if case == "replaced" {
+        assert_eq!(
+            on_disk(channel).unwrap().turn_nonce.as_deref(),
+            Some("after-refusal")
+        );
     }
     let original = shared.turn_view_reconciler.ops();
     let ops = original.iter().filter(|op| op.target == target);

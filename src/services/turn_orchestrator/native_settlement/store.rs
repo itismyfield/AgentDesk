@@ -271,10 +271,11 @@ pub(super) fn inspect_boot(
         return Ok(None);
     };
     if envelope.epoch == 0
-        || match &envelope.state.migration_drain {
-            Some(frozen) => size as u64 > frozen.quota,
-            None => !budget.normal(&envelope.state, size as u128),
-        }
+        || envelope
+            .state
+            .migration_drain
+            .as_ref()
+            .is_some_and(|frozen| size as u64 > frozen.quota)
     {
         return Err(StoreError::Corrupt(
             "native boot obligations exceed the stored budget".into(),

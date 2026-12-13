@@ -862,14 +862,22 @@ async fn under_terminal_latch_after<W, F: Future<Output = ()>>(
 pub(super) const EFFECT_NAMESPACE: &str = "claude/native-fixture";
 
 pub(super) fn effect_fixture_at(path: &Path, channel: u64) -> Fixture {
+    effect_fixture_for(path, channel, Some(1))
+}
+
+pub(super) fn effect_fixture_for(path: &Path, channel: u64, generation: Option<u64>) -> Fixture {
     use crate::services::tui_input::human_frame::history::v2::Registry;
     use serde_json::json;
-    let mut f = Fixture::at_target(
+    let mut f = Fixture::at_message(
         path.with_extension("layout"),
         channel,
-        true,
+        channel + 1 + u64::from(generation.is_none()),
+        generation.is_some(),
         json!({"host":"herdr","owner":"fixture-pane","root":path.parent().unwrap(),"execution_nonce":"incarnation-1"}),
     );
+    if let Some(generation) = generation {
+        f.ticket.owning_episode.as_mut().unwrap().generation = generation;
+    }
     f.ticket.key["identity"]["queued_generation"] = 1.into();
     f.input["identity"] = f.ticket.key["identity"].clone();
     f.history = Registry::at(path.to_path_buf());
@@ -1184,13 +1192,227 @@ async fn native_effects_db_wait_and_late_ack_isolated_pg() {
         SelectorClear::Superseded,
     );
     assert_eq!(read_selector().await.unwrap(), before_clear);
+    let latest = capture_selector_pg(
+        &pool,
+        selector_row,
+        "claude",
+        &shared.token_hash,
+        &channel_id,
+        Some("successor-execution"),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let request = uuid::Uuid::new_v4();
+    for _ in 0..2 {
+        assert_eq!(
+            clear_selector_pg(&pool, &latest, request).await.unwrap(),
+            SelectorClear::Cleared
+        );
+    }
+    let (generation, boundary): (i64, chrono::DateTime<chrono::Utc>) = sqlx::query_as("SELECT clear_generation, cleared_at FROM channel_session_clear_boundaries WHERE channel_id = $1").bind(&channel_id).fetch_one(&pool).await.unwrap();
+    assert_eq!(generation, 1);
+    assert!(
+        !crate::db::dispatched_sessions::rotation_selector::store_provider_selector_pg(
+            &pool,
+            &logical,
+            "late-selector",
+            &channel_id,
+            boundary
+        )
+        .await
+        .unwrap()
+    );
+    assert!(read_selector().await.unwrap()[0].is_null());
     let mut wakes: Vec<_> = std::iter::from_fn(|| before.try_recv().ok())
         .filter(|event| event.queue_is_eligible())
         .map(|event| event.channel_id.get())
         .collect();
     wakes.sort_unstable();
     assert_eq!(wakes, [initial_channel + 1, initial_channel + 2]);
+    replay_released_leases(
+        &authority,
+        runtime.path(),
+        &pool,
+        &snapshot.intervention_queue[0],
+    )
+    .await;
     pool.close().await;
     db.drop().await;
     isolated.unwrap();
+}
+
+async fn replay_released_leases(
+    root: &crate::domain::replay_evidence::recovery::root::OwnedRuntimeRoot,
+    runtime: &Path,
+    pool: &sqlx::PgPool,
+    queued: &crate::services::turn_orchestrator::Intervention,
+) {
+    use crate::services::discord::{
+        inflight, queue_persistence_context,
+        turn_finalizer::native_effects::{NativeEffectPorts, capture_result},
+    };
+    use crate::services::turn_orchestrator::{
+        native_settlement::{ChannelStore, EffectStep},
+        test_support::fail_queue_saves,
+    };
+    use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
+    use serenity::model::id::{MessageId, UserId};
+    use std::sync::atomic::Ordering;
+    for (index, case) in ["persistence", "restart", "restored", "superseded"]
+        .into_iter()
+        .enumerate()
+    {
+        let channel = 9054300 + index as u64;
+        let f = effect_fixture_at(&runtime.join(format!("runtime/{channel}.json")), channel);
+        let shared = b2b_shared(Some(pool.clone()));
+        let (key, actor) = b2b_active(&f, &shared).await;
+        let row = b2b_row(&f);
+        let evidence =
+            super::completion::proof_in(&f, EFFECT_NAMESPACE, None, Disposition::Cancelled);
+        let (mut store, id) = effect_store(root, runtime, &f, &evidence);
+        let work =
+            NativeCleanup::effect_fixture(evidence, key, actor.clone(), row.clone()).unwrap();
+        let (command, capture) = capture_result(store.settlement(), &id, &work).unwrap();
+        store
+            .publish_effect(id.clone(), command, capture)
+            .await
+            .unwrap();
+        let port = NativeEffectPorts::new(&shared, Some(&work));
+        assert_eq!(
+            port.dispatch(&mut store, &id).await.unwrap(),
+            Some(EffectStep::TerminalReceipt)
+        );
+        let mailbox = shared.mailbox(key.channel_id);
+        let persistence = queue_persistence_context(&shared, &ProviderKind::Claude, key.channel_id);
+        let superseded = case == "superseded";
+        let watch = if superseded {
+            assert_eq!(
+                inflight::clear_inflight_state_for_snapshot(&ProviderKind::Claude, &row),
+                inflight::GuardedClearOutcome::Cleared
+            );
+            let mut next = row.clone();
+            next.turn_nonce = Some("next-turn".into());
+            next.hosted_execution_nonce = Some("next-execution".into());
+            next.request_owner_user_id = 8;
+            next.session_key = Some("next-session".into());
+            next.user_msg_id += 1;
+            next.current_msg_id = next.user_msg_id;
+            next.finalizer_turn_id = next.user_msg_id;
+            next.save_generation = 0;
+            inflight::save_inflight_state_create_new(&next).unwrap();
+            let fresh =
+                inflight::load_inflight_state_read_only(&ProviderKind::Claude, channel).unwrap();
+            assert_eq!(fresh.save_generation, 1);
+            mailbox
+                .restore_active_turn(
+                    Arc::new(CancelToken::from_persisted_turn_nonce(next.turn_nonce)),
+                    UserId::new(8),
+                    MessageId::new(next.user_msg_id),
+                )
+                .await;
+            None
+        } else {
+            Some(
+                inflight::row_removed::watch(&ProviderKind::Claude, channel)
+                    .unwrap()
+                    .unwrap(),
+            )
+        };
+        assert_eq!(
+            port.dispatch(&mut store, &id).await.unwrap(),
+            Some(EffectStep::Projection)
+        );
+        if let Some(watch) = watch {
+            await_within(watch.removed(), WAIT_CAP).await;
+        }
+        assert_eq!(
+            store.claim_effect(&id).await.unwrap().unwrap().superseded(),
+            superseded
+        );
+        let mut replay = b2b_shared(Some(pool.clone()));
+        let resume = match case {
+            "persistence" => {
+                assert!(mailbox.enqueue(queued.clone(), persistence).await.enqueued);
+                fail_queue_saves(key.channel_id, 1);
+                assert_eq!(
+                    port.dispatch(&mut store, &id).await.unwrap_err(),
+                    "native lease release persistence unconfirmed"
+                );
+                assert!(actor.is_completion_cleanup());
+                assert_eq!(mailbox.snapshot().await.intervention_queue.len(), 1);
+                port
+            }
+            "superseded" => {
+                let ended = mailbox
+                    .finish_turn(persistence)
+                    .await
+                    .removed_token
+                    .unwrap();
+                assert_eq!(ended.turn_nonce(), Some("next-turn"));
+                assert!(mailbox.snapshot().await.cancel_token.is_none());
+                NativeEffectPorts::new(&shared, None)
+            }
+            _ => {
+                drop(store);
+                store = ChannelStore::open(
+                    root,
+                    runtime,
+                    EFFECT_NAMESPACE,
+                    channel,
+                    Default::default(),
+                )
+                .unwrap();
+                for generation in [0, 1] {
+                    Arc::get_mut(&mut replay)
+                        .unwrap()
+                        .restart
+                        .current_generation = generation;
+                    assert!(
+                        NativeEffectPorts::new(&replay, None)
+                            .dispatch(&mut store, &id)
+                            .await
+                            .is_err()
+                    );
+                }
+                Arc::get_mut(&mut replay)
+                    .unwrap()
+                    .restart
+                    .current_generation = 2;
+                if case == "restored" {
+                    b2b_active(&f, &replay).await;
+                }
+                NativeEffectPorts::new(&replay, None)
+            }
+        };
+        assert_eq!(
+            resume.dispatch(&mut store, &id).await.unwrap(),
+            Some(EffectStep::ReleaseLease)
+        );
+        let expected = (!superseded).then_some(EffectStep::QueueEligible);
+        assert_eq!(resume.dispatch(&mut store, &id).await.unwrap(), expected);
+        assert_eq!(resume.dispatch(&mut store, &id).await.unwrap(), None);
+        assert_eq!(store.settlement().queue_eligible(&id), !superseded);
+        if superseded {
+            assert_eq!(
+                inflight::load_inflight_state_read_only(&ProviderKind::Claude, channel)
+                    .unwrap()
+                    .turn_nonce
+                    .as_deref(),
+                Some("next-turn")
+            );
+        } else if case == "persistence" {
+            assert_eq!(shared.restart.global_active.load(Ordering::SeqCst), 0);
+        } else {
+            assert!(
+                replay
+                    .mailbox(key.channel_id)
+                    .snapshot()
+                    .await
+                    .cancel_token
+                    .is_none()
+            );
+            assert_eq!(replay.restart.global_active.load(Ordering::SeqCst), 0);
+        }
+    }
 }

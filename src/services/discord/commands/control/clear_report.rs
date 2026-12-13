@@ -304,7 +304,7 @@ pub(in crate::services::discord) async fn acknowledge_native_selector(
         SelectorClear, SelectorSnapshot, clear_selector_pg,
     };
     use crate::services::turn_orchestrator::native_settlement::{
-        ClearAck, ClearEvent, SelectorExpectation, SelectorResult, SettlementEvent,
+        ClearAck, ClearEvent, SelectorExpectation, SelectorResult,
     };
     let owner = store.settlement();
     let (Some(progress), Some(permit)) = (owner.clear_fence(), owner.clear_permit()) else {

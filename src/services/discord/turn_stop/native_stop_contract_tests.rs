@@ -252,7 +252,9 @@ fn preserve_stop_failed_command_notice_once_and_reader_continues() {
 fn durable_native_controls_cannot_act_on_a_successor() {
     use crate::services::turn_orchestrator::native_settlement::{
         AttemptId, AttemptPhase, Budget, ChannelStore, Command, Frame, FrameHash,
-        NativeControlKind, NativeControlResult, SettlementEvent, Ticket,
+        NativeControlKind::{Cancel, Stop, Terminate},
+        NativeControlResult::{Ended, InterruptAccepted, ProviderAlive, Unconfirmed},
+        SettlementEvent, Ticket,
     };
     use serde_json::json;
 
@@ -267,43 +269,27 @@ fn durable_native_controls_cannot_act_on_a_successor() {
         adk_runtime::services::dcserver_singleton::acquire_for_tests(runtime.path()).unwrap();
     run(async {
         for (case, kind, replace, result) in [
-            (0, NativeControlKind::Stop, true, None),
-            (1, NativeControlKind::Terminate, true, None),
-            (
-                2,
-                NativeControlKind::Stop,
-                false,
-                Some(NativeControlResult::InterruptAccepted),
-            ),
-            (
-                3,
-                NativeControlKind::Terminate,
-                false,
-                Some(NativeControlResult::Unconfirmed),
-            ),
-            (
-                4,
-                NativeControlKind::Terminate,
-                false,
-                Some(NativeControlResult::Ended),
-            ),
-            (
-                5,
-                NativeControlKind::Terminate,
-                false,
-                Some(NativeControlResult::ProviderAlive),
-            ),
-            (6, NativeControlKind::Stop, false, None),
+            (0, Stop, true, None),
+            (1, Terminate, true, None),
+            (2, Stop, false, Some(InterruptAccepted)),
+            (3, Terminate, false, Some(Unconfirmed)),
+            (4, Terminate, false, Some(Ended)),
+            (5, Terminate, false, Some(ProviderAlive)),
+            (6, Stop, false, Some(Unconfirmed)),
+            (7, Terminate, false, Some(Unconfirmed)),
         ] {
             let channel = ChannelId::new(5_340_650_000 + case * 10);
-            let mut store = ChannelStore::open(
-                &root,
-                runtime.path(),
-                "claude",
-                channel.get(),
-                Budget::default(),
-            )
-            .unwrap();
+            let open = || {
+                ChannelStore::open(
+                    &root,
+                    runtime.path(),
+                    "claude",
+                    channel.get(),
+                    Budget::default(),
+                )
+                .unwrap()
+            };
+            let mut store = open();
             let shared = discord::make_shared_data_for_tests();
             let name = "AgentDesk-claude-p6b-contract";
             let old = bound_token(&ProviderKind::Claude, name);
@@ -389,7 +375,30 @@ fn durable_native_controls_cannot_act_on_a_successor() {
             assert!(commit(&mut store, intent).is_none());
             let permit = store.claim_native_control(&fence, &initial).await.unwrap();
             assert!(store.claim_native_control(&fence, &initial).await.is_err());
-            let mut host_calls = 0;
+            let mut host_calls = 0usize;
+            let permit = if case == 4 {
+                let epoch = store.settlement().epoch();
+                drop(store);
+                store = open();
+                assert_ne!(store.settlement().epoch(), epoch);
+                assert!(
+                    permit
+                        .perform(
+                            store.settlement(),
+                            &fence,
+                            &initial,
+                            |_| true,
+                            |_, _| panic!()
+                        )
+                        .is_err()
+                );
+                let fresh = store.claim_native_control(&fence, &initial).await.unwrap();
+                commit(&mut store, planned("before", channel.get() + 5, 4, &old).1);
+                assert!(store.claim_native_control(&fence, &initial).await.is_err());
+                fresh
+            } else {
+                permit
+            };
             let delayed = if replace {
                 crate::services::discord::mailbox_finish_turn(
                     &shared,
@@ -403,7 +412,7 @@ fn durable_native_controls_cannot_act_on_a_successor() {
                 assert!(
                     store
                         .settlement()
-                        .request_native_control(fence.clone(), &changed, NativeControlKind::Cancel)
+                        .request_native_control(fence.clone(), &changed, Cancel)
                         .is_err()
                 );
                 let result = permit.perform(
@@ -413,7 +422,7 @@ fn durable_native_controls_cannot_act_on_a_successor() {
                     |_| true,
                     |_, _| {
                         host_calls += 1;
-                        NativeControlResult::Ended
+                        Ended
                     },
                 );
                 assert!(result.is_err());
@@ -421,13 +430,24 @@ fn durable_native_controls_cannot_act_on_a_successor() {
                 assert!(mailbox_holds(&shared, channel, &next).await);
                 assert_eq!(host_calls, 0);
                 None
-            } else if let Some(result) = result {
+            } else {
+                let result = result.unwrap();
+                let foreground = case != 6;
+                if case == 7 {
+                    let plan = planned("in-flight", channel.get() + 5, 4, &old).1;
+                    assert!(
+                        store
+                            .apply(store.settlement().epoch(), plan)
+                            .unwrap()
+                            .is_some()
+                    );
+                }
                 let event = permit
                     .perform(
                         store.settlement(),
                         &fence,
                         &initial,
-                        |_| true,
+                        |_| foreground,
                         |confirmed, op| {
                             assert_eq!(confirmed, &fence);
                             assert_eq!(op, kind);
@@ -436,28 +456,64 @@ fn durable_native_controls_cannot_act_on_a_successor() {
                         },
                     )
                     .unwrap();
+                if case == 7 {
+                    assert!(store.wait_commit().unwrap().is_some());
+                }
+                if case == 4 {
+                    commit(&mut store, planned("during", channel.get() + 6, 5, &old).1);
+                }
                 assert!(commit(&mut store, event.clone()).is_some());
                 assert!(commit(&mut store, event.clone()).is_none());
                 assert_eq!(store.settlement().native_control_result(&a), Some(result));
-                assert_eq!(host_calls, 1);
-                Some(event)
-            } else {
-                assert!(
-                    permit
+                let first_calls = usize::from(foreground && case != 7);
+                assert_eq!(host_calls, first_calls);
+                if result == Ended {
+                    assert!(store.claim_native_control(&fence, &initial).await.is_err());
+                    Some(event)
+                } else {
+                    let retry = store.claim_native_control(&fence, &initial).await.unwrap();
+                    assert_eq!(store.settlement().native_control_result(&a), None);
+                    let retry = if result == InterruptAccepted {
+                        let upgrade = store
+                            .settlement()
+                            .request_native_control(fence.clone(), &initial, Terminate)
+                            .unwrap();
+                        assert!(commit(&mut store, upgrade).is_some());
+                        assert!(
+                            retry
+                                .perform(
+                                    store.settlement(),
+                                    &fence,
+                                    &initial,
+                                    |_| true,
+                                    |_, _| panic!()
+                                )
+                                .is_err()
+                        );
+                        store.claim_native_control(&fence, &initial).await.unwrap()
+                    } else {
+                        retry
+                    };
+                    assert!(store.apply(store.settlement().epoch(), event).is_err());
+                    let success = if foreground { Ended } else { InterruptAccepted };
+                    let event = retry
                         .perform(
                             store.settlement(),
                             &fence,
                             &initial,
-                            |_| false,
-                            |_, _| {
+                            |_| true,
+                            |_, op| {
+                                assert_eq!(op, if foreground { Terminate } else { Stop });
                                 host_calls += 1;
-                                NativeControlResult::InterruptAccepted
-                            }
+                                success
+                            },
                         )
-                        .is_err()
-                );
-                assert_eq!(host_calls, 0);
-                None
+                        .unwrap();
+                    assert_eq!(host_calls, first_calls + 1);
+                    assert!(commit(&mut store, event.clone()).is_some());
+                    assert_eq!(store.settlement().native_control_result(&a), Some(success));
+                    Some(event)
+                }
             };
             if let Some(event) = delayed {
                 crate::services::discord::mailbox_finish_turn(

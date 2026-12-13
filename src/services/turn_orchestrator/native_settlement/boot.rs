@@ -118,10 +118,6 @@ pub fn inspect_channel(
     };
     if state.committed.attempts.iter().any(|(id, input)| {
         matches!(input.phase, AttemptPhase::OutcomeCommitted { .. })
-            && input
-                .attribution
-                .as_ref()
-                .is_some_and(|source| source.owning_episode.is_some())
             && !state.committed.effects.contains_key(id)
     }) {
         return Ok(BootChannel::ImportBlocked);

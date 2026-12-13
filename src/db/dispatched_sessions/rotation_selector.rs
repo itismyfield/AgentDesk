@@ -241,20 +241,36 @@ pub async fn clear_selector_pg(
                             == Some(request)
                 }) =>
         {
-            Cleared
+            if fence.generation > snapshot.clear_generation {
+                Cleared
+            } else {
+                Unconfirmed
+            }
         }
         Some(current)
             if fence.generation == snapshot.clear_generation && current == snapshot.row =>
         {
             let affected = sqlx::query(
-                "UPDATE sessions
-                 SET claude_session_id = NULL, raw_provider_session_id = NULL,
-                     claude_session_id_recorded_at = NULL,
-                     raw_provider_transcript_len_watermark = 0,
-                     raw_provider_transcript_watermark_session_id = NULL,
-                     raw_provider_transcript_growth_proven = FALSE,
-                     provider_resume_fence = $2
-                 WHERE id = $1",
+                "WITH reset AS (
+                     UPDATE sessions
+                     SET claude_session_id = NULL, raw_provider_session_id = NULL,
+                         claude_session_id_recorded_at = NULL,
+                         raw_provider_transcript_len_watermark = 0,
+                         raw_provider_transcript_watermark_session_id = NULL,
+                         raw_provider_transcript_growth_proven = FALSE,
+                         provider_resume_fence = $2
+                     WHERE id = $1 RETURNING channel_id
+                 )
+                 INSERT INTO channel_session_clear_boundaries AS boundary
+                     (channel_id, cleared_at, cleared_through_id, clear_generation)
+                 SELECT reset.channel_id, statement_timestamp(),
+                        COALESCE((SELECT MAX(id) FROM session_transcripts
+                                  WHERE channel_id = reset.channel_id), 0), 1
+                 FROM reset WHERE TRUE
+                 ON CONFLICT (channel_id) DO UPDATE SET
+                     cleared_at = GREATEST(boundary.cleared_at, EXCLUDED.cleared_at),
+                     cleared_through_id = GREATEST(boundary.cleared_through_id, EXCLUDED.cleared_through_id),
+                     clear_generation = boundary.clear_generation + 1",
             )
             .bind(owner.session_row_id)
             .bind(serde_json::json!({"token":request,"set_at":chrono::Utc::now(),"cause":"user_clear"}))
@@ -262,7 +278,10 @@ pub async fn clear_selector_pg(
             .await
             .map_err(|error| format!("clear exact native selector: {error}"))?
             .rows_affected();
-            if affected == 1 { Cleared } else { Unconfirmed }
+            if affected != 1 {
+                return Ok(Unconfirmed);
+            }
+            Cleared
         }
         Some(current) => match owner.hosted(&current) {
             Some(Some(current))
