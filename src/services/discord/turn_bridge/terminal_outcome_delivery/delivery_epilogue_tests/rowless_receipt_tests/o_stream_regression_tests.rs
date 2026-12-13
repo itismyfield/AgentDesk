@@ -909,6 +909,14 @@ async fn i7651_live_pinned_terminal_keeps_unowned_answer_pg() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn terminal_error_live_notice_survives_mirror_and_settles_failed_pg() {
+    let name = concat!(
+        module_path!(),
+        "::terminal_error_live_notice_survives_mirror_and_settles_failed_pg"
+    );
+    if !isolated(name, false) {
+        return;
+    }
+
     use crate::services::discord::turn_finalizer::{FinalizeContext, SyntheticClaimSnapshot, TerminalEvent, TurnKey};
     use crate::services::agent_protocol::{CodexTurnError, NativeTerminalKind};
     use crate::services::discord::{recovery_engine::o_cut_recorder, shared_state::test_rest};
