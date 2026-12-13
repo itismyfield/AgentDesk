@@ -396,7 +396,8 @@ impl ChannelStore {
         source: &SourceId,
         from: u64,
         evidence: BoundaryEvidence,
-    ) -> Result<(), StoreError> {
+        parent_prefix: impl FnOnce(&super::spool::Cursor) -> Option<(u64, String)>,
+    ) -> Result<bool, StoreError> {
         let _ledger = self.lock_unresolved_ledger(source)?;
         let rotation = self.rotation()?;
         let link = rotation
@@ -413,14 +414,18 @@ impl ChannelStore {
             || evidence.candidate.parent == *source
             || from >= evidence.through
             || !snapshot(source, evidence.through, &evidence.prefix_hash)
-            || !snapshot(
-                &evidence.candidate.parent,
-                evidence.parent_through,
-                &evidence.parent_hash,
-            )
             || self.ledger.boundary_resolved(source).is_some()
         {
             return Err(damage("stale automatic boundary proof"));
+        }
+        if !self
+            .cursor(&evidence.candidate.parent)
+            .and_then(parent_prefix)
+            .is_some_and(|(through, hash)| {
+                through == evidence.parent_through && hash == evidence.parent_hash
+            })
+        {
+            return Ok(false);
         }
         self.append_ledger(LedgerEntry::BoundaryResolved {
             source: source.clone(),
@@ -431,7 +436,7 @@ impl ChannelStore {
             evidence: Some(Box::new(evidence)),
         })?;
         self.apply_resolved_boundaries()?;
-        Ok(())
+        Ok(true)
     }
 
     /// Appends/fsyncs a start of 0 for a fresh Codex source's `Pending{[0]}` link bound at `seq`,

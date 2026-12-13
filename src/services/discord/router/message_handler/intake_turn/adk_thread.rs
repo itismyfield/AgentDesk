@@ -1,5 +1,6 @@
 use super::*;
 use crate::domain::dispatch_route::session_policy;
+use crate::services::cluster::attachment_transfer::uploads::PendingUploads;
 use crate::services::discord::adk_session;
 
 pub(super) fn resolve_channel_id(
@@ -32,8 +33,7 @@ pub(super) struct RedirectDispatch<'a> {
     pub is_already_thread: bool,
     pub user_text: &'a str,
     pub dispatch_effective_path: &'a str,
-    pub pending_uploads:
-        &'a mut crate::services::cluster::attachment_transfer::uploads::PendingUploads,
+    pub pending_uploads: &'a mut PendingUploads,
     pub session_was_cleared: Option<bool>,
     pub queued_drain: bool,
     pub queued: Option<Route>,
@@ -42,6 +42,51 @@ pub(super) struct RedirectDispatch<'a> {
 /// Where a turn runs and the routing it owns. Nothing is written until its mailbox claim
 /// succeeds, so a turn that has not claimed cannot be taken for the channel's owner.
 pub(super) type Route = crate::services::turn_orchestrator::QueuedRoute;
+
+pub(super) async fn turn_binding(
+    deps: &IntakeDeps<'_>,
+    route: Route,
+    parent: Option<&(ChannelId, Option<String>)>,
+    (original, uploads, taken): (ChannelId, &mut PendingUploads, Option<(usize, bool)>),
+) -> Option<ResolvedThreadRoleBinding> {
+    let shared = deps.shared;
+    let channel = route.target;
+    let data = shared.core.lock().await;
+    let name = data
+        .sessions
+        .get(&channel)
+        .and_then(|s| s.channel_name.clone());
+    drop(data);
+    let target = || resolve_thread_role_binding(channel, name.as_deref(), parent);
+    let Some(role) = route.role else {
+        return Some(target());
+    };
+    let alternate = resolve_role_binding(role, None);
+    if crate::services::discord::e2e_control::is_e2e_channel(channel) {
+        let pinned = target();
+        let compatible = pinned
+            .role_binding
+            .as_ref()
+            .zip(alternate.as_ref())
+            .is_some_and(|(a, b)| {
+                a.provider == b.provider
+                    && a.model == b.model
+                    && a.reasoning_effort == b.reasoning_effort
+            });
+        if !compatible {
+            if let Some((count, cleared)) = taken {
+                uploads.truncate(count);
+                let restore = crate::services::discord::admin_host_guard::return_intake_input;
+                restore(shared, original, (std::mem::take(uploads), Some(cleared))).await;
+            }
+            let refusal = format!("dispatch role {role} conflicts with E2E channel {channel}");
+            tracing::warn!(channel_id = original.get(), "{refusal}");
+            host_refusal::notify(deps.http, shared, (channel, original), refusal).await;
+            return None;
+        }
+    }
+    Some(ResolvedThreadRoleBinding::direct(alternate))
+}
 
 /// The thread edge that points at `target` as read at resolve time.
 fn parent_of(shared: &SharedData, target: ChannelId) -> Option<ChannelId> {

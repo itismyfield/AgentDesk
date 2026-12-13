@@ -11,6 +11,22 @@ fn a_missing_idle_front_launches_a_fresh_execution_and_delivers_once_pg() {
     let _gate = discord::router::intake_gate::busy_inject::test_support::open_gate(CHANNEL);
     let original_runtime;
     let mut intake = Intake::new(&fx, &previous);
+    let path = crate::config::resolved_config_path();
+    assert!(path.starts_with(fx.cwd.path()));
+    let mut yaml: serde_yaml::Value =
+        serde_yaml::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let channel = &mut yaml["agents"][0]["channels"]["claude"];
+    channel["reasoning_effort"] = "low".into();
+    channel["model"] = "haiku".into();
+    std::fs::write(&path, serde_yaml::to_string(&yaml).unwrap()).unwrap();
+    let reload = crate::config_live_reload::reload_from_path(&path);
+    assert!(
+        matches!(
+            reload,
+            crate::config_live_reload::ReloadOutcome::Applied { .. }
+        ),
+        "{reload:?}"
+    );
     let _writer = crate::services::herdr_launch::force_writer_accepts(Some(true));
     original_runtime = recording_runtime(&mut intake, &fx, true);
     let _hook = crate::services::claude_tui::hook_server::publish_hook_endpoint(
@@ -120,6 +136,9 @@ fn a_missing_idle_front_launches_a_fresh_execution_and_delivers_once_pg() {
         let session = context.expected_native_session_id.unwrap();
         let context_path = context_of(&pending.execution_nonce);
         crate::test_support::wait::recv_within(&command_seen, LIMIT);
+        let ext = crate::services::tmux_common::CLAUDE_TUI_LAUNCH_SCRIPT_TEMP_EXT;
+        let launch = session_host::session_temp_path(&context.tmux_session, ext);
+        let script = std::fs::read_to_string(launch).unwrap();
         // Publish the created pane before create resumes into its first evidence read.
         fx.rig.run_provider(&context_path, false);
         fx.rig.foreground(&[20]);
@@ -191,6 +210,8 @@ fn a_missing_idle_front_launches_a_fresh_execution_and_delivers_once_pg() {
             crate::test_support::wait::join_within(caller, LIMIT),
             Ok(())
         );
+        assert!(script.contains("'--model' 'haiku'"));
+        assert!(script.contains("'--effort' 'low'"));
         assert!(
             matches!(fx.record(),HostedRecord::Known(record) if record.state==HostedState::Bound && record.execution_nonce==pending.execution_nonce)
         );
