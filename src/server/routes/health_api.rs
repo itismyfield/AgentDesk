@@ -146,18 +146,16 @@ fn provider_deferred_hooks_backlog_recovered(
 }
 
 fn discord_send_caller_class(peer_addr: SocketAddr, headers: &HeaderMap) -> SendCallerClass {
+    let loopback = peer_addr.ip().to_canonical().is_loopback();
     let source_header = headers.get(X_AGENTDESK_SOURCE);
     let header_class = source_header
         .and_then(|value| value.to_str().ok())
         .and_then(SendCallerClass::from_header);
     match header_class {
-        Some(SendCallerClass::LoopbackInternal) if peer_addr.ip().is_loopback() => {
-            SendCallerClass::LoopbackInternal
-        }
-        Some(SendCallerClass::LoopbackInternal) => SendCallerClass::Unknown,
+        Some(SendCallerClass::LoopbackInternal) if !loopback => SendCallerClass::Unknown,
         Some(class) => class,
         None if source_header.is_some() => SendCallerClass::Unknown,
-        None if peer_addr.ip().is_loopback() => SendCallerClass::LoopbackInternal,
+        None if loopback => SendCallerClass::LoopbackInternal,
         None => SendCallerClass::Unknown,
     }
 }
