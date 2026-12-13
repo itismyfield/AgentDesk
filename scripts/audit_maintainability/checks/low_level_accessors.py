@@ -137,23 +137,20 @@ def _syntax(source):
 
 def _bridge_sites(ts, metadata, declared, aliases, excluded, module, exports):
     values = [t.value for t in ts]
-    local = {}
-    for index in declared:
-        local.setdefault(values[index], set()).add(metadata[index][0])
+    functions = {(metadata[i][0], values[i]) for i in declared}
     for i, token in enumerate(ts):
         if token.kind != "code" or i in excluded or i in declared or not token.value.isidentifier():
             continue
         if call_arguments(values, i) is None:
             continue
         start = i
-        while start >= 2 and values[start - 1] == "::":
+        while start >= 2 and values[start - 1] == "::" and values[start - 2].isidentifier():
             start -= 2
         if start and values[start - 1] == ".":
             continue
-        scope, _ = metadata[i]
-        if start == i and any(scope[:len(where)] == where for where in local.get(token.value, ())):
-            continue
-        names = resolve(values[start:i + 1:2], scope, aliases, module=module, exports=exports)
+        names = values[start:i + 1:2]
+        if not start or values[start - 1] != "::":
+            names = resolve(names, metadata[i][0], aliases, module=module, exports=exports, functions=functions)
         if names[:1] == ["adk_runtime"]:
             names = names[1:]
         if names[:-1] == ["utils", "async_bridge"] and names[-1] in PG_SYMBOLS:

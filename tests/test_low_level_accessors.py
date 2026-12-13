@@ -176,6 +176,15 @@ raise SystemExit(HARNESS.main(['--check', '--format', 'json', '--allowlist', str
         def errors():
             return [finding.message for finding in audit() if finding.severity == "error"]
         fix(1)
+        for call in ("{ use crate::utils::async_bridge::block_on_pg_result; block_on_pg_result(); }",
+                     "::adk_runtime::utils::async_bridge::block_on_pg_result();"):
+            with self.subTest(call=call):
+                consumer.write_text(base.replace("fn caller() {", "fn caller() { " + call, 1), "utf-8")
+                findings = audit()
+                self.assertTrue(any(f.severity == "error" and "PG bridge calls grew" in f.message
+                                    and "3 -> 4" in f.message for f in findings), findings)
+                self.assertEqual(sum(f.extra.get("symbol") == "block_on_pg_result"
+                                     for f in findings if f.line is not None), 2)
         consumer.write_text(extra, "utf-8")
         self.assertTrue(errors(), "an imported alias adds a fourth external bridge call")
         fix(2)

@@ -217,7 +217,7 @@ def exports_for(ts, metadata, aliases, module, *, exports=None):
     return result
 
 
-def resolve(names, scope, aliases, *, module=(), exports=None):
+def resolve(names, scope, aliases, *, module=(), exports=None, functions=()):
     """Resolve lexical imports and explicit module aliases without following call bodies."""
     contexts = getattr(aliases, "contexts", {})
     cache = getattr(aliases, "bindings_cache", {})
@@ -231,8 +231,11 @@ def resolve(names, scope, aliases, *, module=(), exports=None):
     original = list(names)
     names, seen, lexical = list(names), set(), True
     while names:
-        binding = next(((scope[:n], names[0]) for n in range(len(scope), -1, -1)
-                        if (scope[:n], names[0]) in aliases), None) if lexical else None
+        keys = ((scope[:n], names[0]) for n in range(len(scope), -1, -1))
+        local = functions if len(names) == 1 else ()
+        binding = next((key for key in keys if key in aliases or key in local), None) if lexical else None
+        if binding in local:
+            return names
         if binding is not None:
             marker = ("lexical", binding)
             if marker in seen:
