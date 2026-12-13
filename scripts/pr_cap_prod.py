@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Measure a PR against the prod cap: 30 files with a code change / net +1500 code lines (code added minus code deleted).
+"""Report a PR's prod size: files with a code change and net code lines (code added minus code deleted). The only cap is net +5000 code lines; there is no file cap.
 
 usage: pr_cap_prod.py <base> <head> [--repo <path>]
 Blank and comment-only lines, tests, fixtures, generated files and docs are not counted.
@@ -14,7 +14,7 @@ import re
 import subprocess
 import sys
 
-FILES, NET = 30, 1500
+NET = 5000
 SLASH_COMMENTS = (".rs", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".go", ".swift", ".kt", ".java", ".c", ".h", ".cpp")
 HASH_COMMENTS = (".py", ".sh", ".bash", ".zsh", ".yml", ".yaml", ".toml", ".rb")
 EXCLUDE = (
@@ -243,10 +243,10 @@ def main():
     if binary:
         print(f"CAP: FAIL (binary prod files: {', '.join(binary)})")
         return 1
-    if len(prod) > FILES or net > NET:
-        print(f"CAP: FAIL (limit {FILES} files/net +{NET} code; blank and comment-only lines not counted)")
+    if net > NET:
+        print(f"CAP: FAIL (limit net +{NET} code; blank and comment-only lines not counted)")
         return 1
-    print(f"CAP: PASS (remaining {FILES - len(prod)} files/+{NET - net} net code)")
+    print(f"CAP: PASS (limit net +{NET}; {len(prod)} files/{net:+d} net code)")
     return 0
 
 

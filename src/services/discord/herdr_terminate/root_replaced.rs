@@ -81,12 +81,15 @@ struct Cached {
     // Preserve the existing root-replaced queue wake without granting one to marker loss.
     wake_queue: bool,
 }
+type Cache = std::sync::Mutex<BTreeMap<i64, Cached>>;
+
 #[cfg(not(any(test, feature = "test-support")))]
-static CACHE: std::sync::LazyLock<std::sync::Mutex<BTreeMap<i64, Cached>>> =
-    std::sync::LazyLock::new(Default::default);
+fn cache_store() -> &'static Cache {
+    static CACHE: Cache = std::sync::Mutex::new(BTreeMap::new());
+    &CACHE
+}
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
-    static CACHE: std::cell::RefCell<BTreeMap<i64, Cached>> = const { std::cell::RefCell::new(BTreeMap::new()) };
     pub static BEFORE_CAS: terminate_hook_tests::ProbeSlot = const { std::cell::RefCell::new(None) };
     pub static CURRENT_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub static TRANSITIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -97,21 +100,16 @@ thread_local! {
 #[path = "root_replaced_hook_test_support.rs"]
 mod root_replaced_hook_tests;
 #[cfg(any(test, feature = "test-support"))]
-pub use root_replaced_hook_tests::{AFTER_FINAL_PROOF, CAS_ATTEMPTS};
+use root_replaced_hook_tests::cache_store;
+#[cfg(any(test, feature = "test-support"))]
+pub use root_replaced_hook_tests::{AFTER_FINAL_PROOF, CAS_ATTEMPTS, fixture_cache};
 
 fn cache<R>(use_it: impl FnOnce(&mut BTreeMap<i64, Cached>) -> R) -> R {
-    #[cfg(any(test, feature = "test-support"))]
-    {
-        CACHE.with_borrow_mut(use_it)
-    }
-    #[cfg(not(any(test, feature = "test-support")))]
-    {
-        use_it(
-            &mut CACHE
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        )
-    }
+    use_it(
+        &mut cache_store()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    )
 }
 pub fn prune(rows: &[HostedObservation]) {
     cache(|entries| {
