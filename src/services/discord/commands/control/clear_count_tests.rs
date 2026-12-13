@@ -9,8 +9,8 @@ use super::super::{ClearReport, clear_channel_session_state};
 use crate::services::discord::{SharedData, make_shared_data_for_tests};
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::turn_orchestrator::{
-    ChannelMailboxRegistry, Intervention, InterventionMode, QueuePersistenceContext,
-    save_channel_pending_dispatch_marker,
+    ActiveTurnKind, ChannelMailboxRegistry, Intervention, InterventionMode,
+    QueuePersistenceContext, TurnAdmissionOrder, save_channel_pending_dispatch_marker,
 };
 
 const PROVIDER: ProviderKind = ProviderKind::Claude;
@@ -288,10 +288,12 @@ async fn clear_reply_never_counts_the_running_turns_absorbed_source() {
         ChannelMailboxRegistry::fail_next_marker_settle(channel);
         let token = Arc::new(CancelToken::new());
         let owner = UserId::new(7);
-        let start = mailbox.try_start_turn_with_persistence(
+        let start = mailbox.try_start_turn_kinded_with_persistence(
             token,
             owner,
             merged.message_id,
+            ActiveTurnKind::UserOrAgent,
+            TurnAdmissionOrder::Immediate,
             persistence.clone(),
         );
         assert!(start.await.started);

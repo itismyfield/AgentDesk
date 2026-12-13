@@ -7,11 +7,12 @@ use std::sync::{LazyLock, Mutex};
 #[path = "tests/unread_tail_seed.rs"]
 pub(crate) mod unread_tail_seed;
 
-#[cfg(test)]
-pub(super) use super::destructive_cancel_gate::idle_tmux_readiness::idle_tmux_repair_ready_for_input_with_pane_probe;
 pub(in crate::services::discord) use super::destructive_cancel_gate::idle_tmux_readiness::{
-    idle_tmux_repair_pane_ready_for_input, idle_tmux_repair_ready_for_input,
-    idle_tmux_repair_snapshot_ready_for_input, idle_tmux_repair_state_ready_for_input,
+    idle_tmux_repair_pane_ready_for_input, idle_tmux_repair_snapshot_ready_for_input,
+};
+#[cfg(test)]
+pub(super) use super::destructive_cancel_gate::idle_tmux_readiness::{
+    idle_tmux_repair_ready_for_input, idle_tmux_repair_ready_for_input_with_pane_probe,
 };
 
 #[derive(Clone, Debug)]
@@ -236,63 +237,7 @@ pub(crate) fn unread_tail_is_proven_drained(unread_bytes: Option<u64>) -> bool {
     unread_bytes == Some(0)
 }
 
-/// Channel-scoped entry for callers outside the `discord` subtree (e.g. the
-/// manual stale-mailbox repair route) that cannot reach the `pub(super)`
-/// inflight loader: loads the current row and delegates to the state-based
-/// guard below. Absent row → no tail answer to lose → false.
-pub(crate) fn channel_has_unrelayed_idle_tmux_tail_answer(
-    provider: &ProviderKind,
-    channel_id: u64,
-) -> bool {
-    super::inflight::load_inflight_state(provider, channel_id)
-        .is_some_and(|state| idle_tmux_repair_has_unrelayed_tail_answer(&state))
-}
-
-/// #3668 F2: detect tail answer text that the destructive idle-tmux clear would
-/// permanently lose.
-///
-/// `idle_tmux_repair_ready_for_input` returns Ready when the JSONL has a
-/// terminal envelope after `last_offset` (the offset-behind path in
-/// `tui_turn_state::jsonl_ready_for_input`), which means a final answer is
-/// already persisted past the inflight watermark. The companion inflight guard
-/// (`inflight_state_allows_idle_tmux_repair`) only inspects the streaming
-/// `full_response`, so an empty-stream + JSONL-terminal-answer row passes both
-/// guards and reaches `clear_inflight_state`, dropping text that
-/// `extract_response_from_output_pub(output_path, last_offset)` could still
-/// recover. The recovery_engine normal path (extract → relay → clear) never has
-/// this asymmetry. This guard reads the same offset slice read-only: if it
-/// yields non-empty relayable text, the caller skips the destructive clear and
-/// falls through to the non-destructive rebind path (which preserves the
-/// inflight/output so normal relay/recovery delivers the text). On extract
-/// failure / IO error the function returns false → existing behavior (only the
-/// genuinely-empty tail still clears), so this is behavior-preserving.
-pub(in crate::services::discord) fn idle_tmux_repair_has_unrelayed_tail_answer(
-    state: &super::inflight::InflightTurnState,
-) -> bool {
-    let Some(output_path) = state
-        .output_path
-        .as_deref()
-        .map(str::trim)
-        .filter(|path| !path.is_empty())
-    else {
-        return false;
-    };
-    // #3668 codex r3: only treat this as an answer worth preserving when there
-    // is TERMINAL completion evidence — a *successful* `result` record after
-    // `last_offset`. A hung / desynced turn with only partial assistant text and
-    // no terminal result must NOT suppress the destructive idle-clear / force-
-    // clean: otherwise the watchdog would skip it every tick forever, since
-    // #3645 far-backstop / normal recovery only advance `last_offset` on a
-    // terminal success. Requiring the success-result record keeps the guard to
-    // genuinely-deliverable, complete-but-unrelayed answers.
-    if super::recovery::success_result_end_offset_after_offset(output_path, state.last_offset)
-        .is_none()
-    {
-        return false;
-    }
-    let tail = super::recovery::extract_response_from_output_pub(output_path, state.last_offset);
-    !tail.trim().is_empty()
-}
+pub(in crate::services::discord) use crate::services::discord::health::idle_tmux_repair_has_unrelayed_tail_answer;
 
 /// The decision sites that read `unread_bytes` as destructive permission, as the refusal record names them.
 pub(crate) const UNREAD_TAIL_SITE_MANUAL_REATTACH: &str = "manual_reattach_idle_clear";
@@ -383,18 +328,6 @@ pub(crate) fn stale_mailbox_idle_tail_admits(
         record_unmeasured_tail_refusal_for_snapshot(provider, channel_id, snapshot, site);
     }
     admits
-}
-
-/// [`unmeasured_tail_reason`] read off a watcher-state snapshot.
-pub(crate) fn unmeasured_tail_of(
-    snapshot: &super::health::WatcherStateSnapshot,
-) -> Option<&'static str> {
-    let relay = &snapshot.relay_health;
-    unmeasured_tail_reason(
-        relay.unread_bytes,
-        relay.last_capture_offset,
-        relay.last_relay_offset,
-    )
 }
 
 /// The snapshot sites' record, for a caller that already knows the tail alone refused.

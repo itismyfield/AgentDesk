@@ -249,18 +249,16 @@ impl UnitDeriver {
         record: &CapturedRecord,
         version: u32,
         notice_origin: impl Fn() -> Result<NoticeOrigin, String>,
+        classifier_execution: impl Fn() -> Option<(u64, String)>,
     ) -> Vec<Derived> {
         self.enter_source(source);
         let mut parsed = self.classify_record(record, IDENTITY_VERSION);
-        let mut ended = self
-            .restart
-            .before(
-                (self.channel, self.provider),
-                (source, key),
-                record,
-                parsed.as_ref().ok(),
-            )
-            .map_or_else(Vec::new, |ended| self.end_projection(&ended));
+        self.restart.observe(
+            (self.channel, self.provider),
+            key,
+            record,
+            parsed.as_ref().ok(),
+        );
         if version != IDENTITY_VERSION
             && let Ok((value, facts)) = &mut parsed
         {
@@ -274,21 +272,13 @@ impl UnitDeriver {
             }
         });
         let logical_session = || notice_origin().ok().map(|origin| origin.logical_session);
-        let execution = || {
-            notice_origin()
-                .ok()
-                .map(|o| (o.binding_seq, o.execution_nonce))
-        };
-        let derived = self.derive_parsed(record, version, logical_session, execution, parsed);
-        let derived = match origin {
+        let derived = self.derive_parsed(
+            record, version, logical_session, classifier_execution, parsed,
+        );
+        match origin {
             Some(origin) => self.scope(derived, source, record, origin),
             None => derived,
-        };
-        if ended.is_empty() {
-            return derived;
         }
-        ended.extend(derived);
-        ended
     }
 
     pub(super) fn end_projection(&mut self, ended: &super::restart_end::Ended) -> Vec<Derived> {

@@ -55,7 +55,7 @@ impl<B: BindingEvents> Sources<B> {
             native.append(source, record);
         }
         let key = self.owe_key(source);
-        self.owe_with_binding_log(
+        self.owe_frame(
             deriver,
             owed,
             (source, &key),
@@ -71,12 +71,34 @@ impl<B: BindingEvents> Sources<B> {
         (source, key): (&SourceId, &str),
         record: &CapturedRecord,
         (identity_version, bindings): (u32, Option<&[BindingEvent]>),
+        physical: Option<super::super::input_notices::NoticeOrigin>,
     ) {
         let mut derive = || {
-            deriver.derive_owed((source, key), record, identity_version, || match bindings {
-                Some(events) => self.notice_origin_from(source, record, events),
-                None => self.notice_origin(source, record),
-            })
+            deriver.derive_owed(
+                (source, key), record, identity_version,
+                || {
+                    if let Some(origin) = physical.clone() {
+                        return Ok(origin);
+                    }
+                    match bindings {
+                        Some(events) => self.notice_origin_from(source, record, events, false),
+                        None => self.notice_origin(source, record),
+                    }
+                },
+                || {
+                    if physical.is_some() {
+                        return None;
+                    }
+                    let read = |events: &[BindingEvent]| {
+                        self.notice_origin_from(source, record, events, true).ok()
+                            .map(|origin| (origin.binding_seq, origin.execution_nonce))
+                    };
+                    match bindings {
+                        Some(events) => read(events),
+                        None => read(&self.bindings.binding_events_since(self.channel, 0).ok()?),
+                    }
+                },
+            )
         };
         let Some(link) = self.rotation.links.get(key) else {
             return owed.owe(source, record, derive());
@@ -123,7 +145,7 @@ impl<B: BindingEvents> Sources<B> {
         record: &CapturedRecord,
     ) -> Result<super::super::input_notices::NoticeOrigin, String> {
         let events = self.bindings.binding_events_since(self.channel, 0)?;
-        self.notice_origin_from(source, record, &events)
+        self.notice_origin_from(source, record, &events, false)
     }
 
     fn notice_origin_from(
@@ -131,6 +153,7 @@ impl<B: BindingEvents> Sources<B> {
         source: &SourceId,
         record: &CapturedRecord,
         events: &[BindingEvent],
+        single_execution: bool,
     ) -> Result<super::super::input_notices::NoticeOrigin, String> {
         let refreshed = events.iter().any(|event| {
             self.checkpoint.is_some_and(|seq| event.seq <= seq)
@@ -168,6 +191,29 @@ impl<B: BindingEvents> Sources<B> {
             || event.seq == 0
         {
             return Err("input notice binding belongs to another owner".into());
+        }
+        if single_execution {
+            let other_execution = |other: &BindingEvent| {
+                other.channel_id != event.channel_id
+                    || other.provider != event.provider
+                    || other.tmux_session != event.tmux_session
+                    || other.execution_nonce != event.execution_nonce
+            };
+            let pending_same_source = |other: &BindingEvent| {
+                matches!(&other.record,
+                    BindingRecord::Bound { new: BindingTarget::Pending {
+                        payload_session_id, payload_transcript_path
+                    }, .. }
+                        if payload_session_id == &source.session_id
+                            && payload_transcript_path == &source.path)
+            };
+            if events.iter().enumerate().any(|(index, row)| row.seq != index as u64 + 1)
+                || events.iter().any(|row| {
+                    other_execution(row) && (matches_source(row) || pending_same_source(row))
+                })
+            {
+                return Err("classifier execution is not unique".into());
+            }
         }
         Ok(super::super::input_notices::NoticeOrigin {
             record: crate::services::tui_o::shadow::SourceRange {

@@ -790,7 +790,12 @@ impl<B: BindingEvents> Sources<B> {
     }
 
     /// Brings the parent identities a source is judged against to the parent's durable cursor.
-    fn sync_parent(&mut self, key: &str, consumed: impl Fn(&SourceId) -> Option<(u64, String)>) {
+    fn sync_parent(
+        &mut self,
+        key: &str,
+        projection: &super::restart_end::Projection,
+        consumed: impl Fn(&SourceId) -> Option<(u64, String)>,
+    ) {
         let Some(link) = self.rotation.links.get(key) else {
             return;
         };
@@ -813,15 +818,13 @@ impl<B: BindingEvents> Sources<B> {
         let through = consumed(&parent);
         let automatic = link.hot_candidate.is_some();
         let synced = through.and_then(|(t, hash)| {
-            if automatic && SourceCapture::reopen(parent.clone(), t, &hash).is_err() {
-                return None;
+            let (t, hash) = projection.parent_prefix(&parent, t, hash)?;
+            let cuts = projection.cuts(&parent, t);
+            if automatic || !cuts.is_empty() {
+                fork_lineage::verified(self.provider, &parent, t, &hash, &cuts)
+            } else {
+                fork_lineage::sync(cached, self.provider, &parent, t)
             }
-            fork_lineage::sync(
-                if automatic { None } else { cached },
-                self.provider,
-                &parent,
-                t,
-            )
         });
         if let Some(lineage) = synced {
             self.lineage.insert(parent_key, lineage);

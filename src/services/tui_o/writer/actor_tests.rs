@@ -304,6 +304,7 @@ async fn safety_classifier_replay_closes_only_its_turn_and_posts_once() {
                     execution_nonce: nonce.into(),
                 })
             },
+            || Some((1, nonce.into())),
         )
     };
     let mut child = refusal("sidechain-stop", TASK);
