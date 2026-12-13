@@ -101,7 +101,7 @@ suffix=After
 | 진입점 | 모델 값 또는 전이 | 코드 |
 | --- | --- | --- |
 | `SoftStopHookSummary` 생성 | watcher terminal 후보 | `turn_finalizer/transcript_lines.rs:463–475`(`stop_hook_summary` → `soft_terminal_candidate`) |
-| `SoftStopHookSummary` 확정 | watcher terminal 제출 | `tmux_watcher/turn_stream_collector/stream_chunk.rs:206–214`, `idle_read.rs:141–148`(ready-for-input), `idle_read.rs:216–226`(debounce) |
+| `SoftStopHookSummary` 확정 | watcher terminal 제출 | `tmux_watcher/turn_stream_collector/stream_chunk.rs:206–214`, `idle_read.rs:141–148`(ready-for-input), `idle_read.rs:184–194`(debounce) |
 | watcher terminal의 native 유예 | `NativeDeferred`: `frame = Submitted`가 `TerminalAvailable`이 아님 | `terminal_handler.rs:73–83` |
 | strict probe와 재제안 소진 | `ProbeBackstop` → `KeepNativeCustody` (`deadline = NativeCustody`) | `reconcile.rs:330–418` |
 | 정체 lease 해제와 재시도 | `NativeStallRelease` (`deadline = NativeReleased`), actor 일치 조건 | `reconcile.rs`의 `release_stalled`, `operator_release.rs`의 `claim`, `native_policy.rs`의 `reconcile`과 `settle_control` |

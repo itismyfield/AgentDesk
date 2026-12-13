@@ -1,4 +1,8 @@
 <!-- doc-path-refs: removed src/services/discord/mcp_credential_watcher.rs -->
+<!-- doc-path-refs: removed policies/00-pr-tracking.js policies/review-automation.js src/db/auto_queue/claim.rs src/db/auto_queue/slots.rs src/db/dispatches/outbox src/db/dispatches/outbox/claim.rs -->
+<!-- doc-path-refs: removed src/db/dispatches/outbox/delivery.rs src/db/dispatches/outbox/retry.rs src/engine/ops/db_ops.rs src/engine/ops/pr_tracking_ops.rs src/github/triage.rs -->
+<!-- doc-path-refs: removed src/server/routes/dispatches/outbox.rs src/server/routes/dispatches/thread_reuse.rs src/services/auto_queue/runtime.rs src/services/dispatches/discord_delivery/guard.rs -->
+<!-- doc-path-refs: removed src/services/dispatches/discord_delivery/thread_reuse.rs src/services/dispatches/outbox_queue.rs -->
 # Multinode Transition
 
 <!-- doc-path-refs: removed src/services/discord/commands/voice.rs src/services/discord/voice_barge_in/progress_playback.rs src/services/discord/voice_lifecycle.rs src/voice/cancel_tombstone.rs src/voice/metrics.rs src/voice/receiver.rs src/voice/tts/edge.rs -->

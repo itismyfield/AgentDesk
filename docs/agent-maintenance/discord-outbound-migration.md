@@ -1,3 +1,4 @@
+<!-- doc-path-refs: removed src/services/dispatches/discord_delivery/orchestration.rs src/services/dispatches/discord_delivery/transport.rs src/services/dispatches/outbox_route.rs -->
 # Discord Outbound Migration — Coverage Map (#1006 v3 / #1280 / #1436 / #1457)
 
 > Last refreshed: 2026-12-13 (manual: #8705 removed the unused controller plan).

@@ -212,33 +212,6 @@ SELECT id, title FROM kanban_cards WHERE status = 'review' AND review_status = '
 
 Recover each one with `POST /api/kanban-cards/{id}/rereview` (body `{"reason": "awaiting_dod cleanup"}`, plus the `Authorization: Bearer` / `X-Channel-Id` headers when `server.auth_token` / `kanban.manager_channel_id` are set). It clears the sub-state and starts a fresh counter-model review; `/resume` rejects this sub-state.
 
-### Policy Tests
-Local policy development now has a dedicated Node runner for the repository copies under `policies/`.
-
-Run the full suite:
-
-```bash
-npm run test:policies
-```
-
-What the harness does:
-- Loads each policy file in a Node VM without booting the Rust server
-- Injects a mocked `agentdesk` bridge so hooks can execute side-effect paths
-- Lets tests assert dispatch creation, status transitions, review state sync, and SQL-driven branches
-
-Where to add tests:
-- `policies/__tests__/kanban-rules.test.js`
-- `policies/__tests__/auto-queue.test.js`
-- `policies/__tests__/review-automation.test.js`
-- `policies/__tests__/timeouts.test.js`
-- Shared helpers live in `policies/__tests__/support/harness.js`
-
-Test-writing rules:
-- Prefer hook-level coverage first (`onCardTransition`, `onDispatchCompleted`, `onReviewEnter`)
-- Mock only the SQL and bridge calls the scenario actually needs
-- Keep assertions on observable side effects: `agentdesk.dispatch.create`, `agentdesk.kanban.setStatus`, `agentdesk.kanban.setReviewStatus`, `agentdesk.reviewState.sync`
-- Export only Node-safe test surfaces from policy files via guarded `module.exports` blocks so QuickJS runtime behavior stays unchanged
-
 ### Tiered Tick System
 Policies hook into a 3-tier periodic tick system running on a dedicated OS thread:
 
@@ -533,9 +506,9 @@ var myPolicy = {
 agentdesk.registerPolicy(myPolicy);
 ```
 
-### Bridge API (available in policy JS)
+### Former policy bridge API
 
-The QuickJS engine installs the `agentdesk.*` global with ~21 namespaces (sources in `src/engine/ops/`). The most commonly used surface:
+The retired QuickJS engine exposed the following calls through the `agentdesk.*` global.
 
 ```javascript
 // Database (Postgres-backed; use ? placeholders, sqlx rebinds them)
@@ -775,9 +748,7 @@ AgentDesk/
 │       ├── dispatches/         # Dispatch service layer
 │       ├── turn_orchestrator.rs # Turn lifecycle management
 │       ├── issue_announcements.rs # Notify-bot routing for issue cards (#1448 follow-up)
-│       ├── retrospectives.rs   # Terminal card retrospectives
 │       └── api_friction/       # API friction reporting
-├── policies/                   # JavaScript policy files (repo canonical; release mirror hot-reload)
 ├── dashboard/                  # React 19 + TypeScript + Vite + Tailwind
 ├── docs/                       # ADRs and design documents
 └── scripts/                    # Install, build, deploy, verify scripts

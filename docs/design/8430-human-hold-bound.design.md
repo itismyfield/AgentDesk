@@ -62,7 +62,7 @@ terminal이 빠진 상류 원인도 있다. 02:47:35에 watcher instance 7이 �
 | E30 | src/services/turn_orchestrator/queued_head/v2/retry_wait.rs:62-89 | enter_retry_wait | Pending*/OwnLaunchTimeout/RootRecoveryHeld 30→300초 | grant/claim | 발동 금지(원인이 따로 있다) |
 | E31 | src/services/discord/router/message_handler/provider_dispatch/owner_input/preclaim_wait.rs:14-47 | before_claim | `herdr_root_recovery_held` | root_replaced::preclaim | 발동 금지 |
 | E32 | OI:770-821, 974-981, 1080-1123 | start_waits / start_idle | synthetic 전용 Watch/Event, WRITER_HELD, TURN_MODE_AWAITED | row, 화면, activity | synthetic이라 상한 밖이다 |
-| E33 | OI:1121 ← src/services/discord/router/message_handler/foreign_row.rs:75-99 ← live_bridge.rs:271-331 ← intake_turn.rs:1975-1980 | start_idle → admit | **another turn's durable inflight row**: NotSent인데 hold하지 않음 → `stalled` | inflight row(Managed) | **i8372**. Target은 보류로 바꾸고 상한이 다룬다(§6.5) |
+| E33 | OI:1121 ← src/services/discord/router/message_handler/foreign_row.rs:75-99 ← live_bridge.rs:271-331 ← intake_turn.rs:1678-1683 | start_idle → admit | **another turn's durable inflight row**: NotSent인데 hold하지 않음 → `stalled` | inflight row(Managed) | **i8372**. Target은 보류로 바꾸고 상한이 다룬다(§6.5) |
 | E34 | OI:1171-1178 | hold_start | owner.hold_front | – | 공통 hold 기록 지점 |
 | E35 | OI:1472-1512 | take_owned | Refused / host_returning / idle_unobserved / capacity | TurnHost | 일시적이라 발동 금지 |
 | E36 | OI:1752-1754, src/services/discord/queue_io/input_owner/target.rs:59-88 | route | Held(remote_placement / synthetic_waits_idle / provider_unsupported) | route 매트릭스 | 대상 아님 |

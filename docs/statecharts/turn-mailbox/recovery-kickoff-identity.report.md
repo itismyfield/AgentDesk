@@ -23,7 +23,7 @@
 | `Restart` | 메일박스 actor 상태는 메모리, inflight 행은 디스크에 남는다 |
 | `Reattach`(창 살아 있음) | `recovery_engine/runtime.rs:193`,`:325` → `turn_orchestrator.rs:2018` |
 | `Kickoff`(창 없음) | `restore_inflight.rs:2245` + `restore_inflight/kickoff_identity.rs:20` → `turn_orchestrator.rs:2090` |
-| `Finalize` | `turn_bridge/post_loop_finalize.rs:686` → `turn_finalizer/episode.rs:93` → `episode_identity.rs:345`, miss 로그 `turn_finalizer/finalize.rs:254` |
+| `Finalize` | `turn_bridge/post_loop_finalize.rs:650` → `turn_finalizer/episode.rs:93` → `episode_identity.rs:345`, miss 로그 `turn_finalizer/finalize.rs:254` |
 | `Stale` | 앞 턴의 늦은 terminal, `turn_finalizer/finalize.rs:188` |
 
 ## 런타임 형식 거절 (#8516)
@@ -42,7 +42,7 @@
 | `Restart` | `src/services/discord/runtime_bootstrap/shared_data.rs:114`에서 메일박스 레지스트리를 초기화하고 `src/services/discord/recovery_engine/restore_inflight.rs:98`에서 디스크 행을 읽는다. |
 | `Reattach` | `src/services/discord/recovery_engine/restore_inflight.rs:766`, `:1920` → `src/services/discord/recovery_engine/runtime.rs:325`에서 행의 finalizer 키로 메일박스를 다시 잡는다. |
 | `Kickoff` | `src/services/discord/recovery_engine/restore_inflight.rs:2058`, `:2206` → `src/services/discord/queue_io/turn_admission.rs:219`에서 복구 리더의 메일박스를 잡는다. |
-| `Finalize`, `Stale` | `src/services/discord/turn_bridge/post_loop_finalize.rs:685` → `src/services/discord/turn_finalizer/episode.rs:105` 또는 `src/services/discord/turn_finalizer/finalize.rs:182`에서 턴 키가 맞을 때 슬롯을 해제한다. |
+| `Finalize`, `Stale` | `src/services/discord/turn_bridge/post_loop_finalize.rs:649` → `src/services/discord/turn_finalizer/episode.rs:105` 또는 `src/services/discord/turn_finalizer/finalize.rs:182`에서 턴 키가 맞을 때 슬롯을 해제한다. |
 | `RejectUnknown` | `src/services/discord/recovery_engine/restore_inflight.rs:233`–`:237`에서 미상 형식 또는 형식 필드가 없는 미래 버전 행을 거절한다. 공통 WARN은 `src/services/discord/recovery_engine/restore_inflight/runtime_kind_skip.rs:31`에 있다. |
 | `RejectMissing` | `src/services/discord/recovery_engine/restore_inflight.rs:1686`–`:1699`의 추론 형식 FIFO 누락 분기가 같은 WARN을 남긴다. |
 | `SettleRejected` | `src/services/discord/recovery_engine/restore_inflight/runtime_kind_skip.rs:37` → `src/services/discord/recovery_engine/restore_inflight/kickoff_identity.rs:142`에서 기존 메일박스 정산을 끝낸다. |

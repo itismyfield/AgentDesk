@@ -1,3 +1,5 @@
+<!-- doc-path-refs: removed kanban.rs policies/00-escalation.js policies/00-pr-tracking.js policies/auto-queue.js policies/ci-recovery.js policies/review-automation.js src/dispatch/dispatch_create.rs -->
+<!-- doc-path-refs: removed src/dispatch/dispatch_status.rs src/engine/ops/pr_tracking_ops.rs src/manual_intervention.rs -->
 # #743 create-pr lifecycle 재설계
 
 <!-- doc-path-refs: removed policies/merge-automation.js policies/deploy-pipeline.js -->

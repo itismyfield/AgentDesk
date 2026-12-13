@@ -1,3 +1,4 @@
+<!-- doc-path-refs: removed src/services/discord/router/message_handler/intake_turn/stale_dispatch_guard.rs -->
 # Input owner drive liveness
 
 기준은 #8422 m2 `c7ad3ff2e1f550c4a050067d4c0131257bf668a6`이다. 입력 모델군의 [InputDriveRecheck](InputDriveRecheck.tla)는 `InputPath`의 queue/head와 `InputOwnership`의 wake/grant 경계를 한 원본에 투영한다. 기존 cfg의 과거 동작과 뮤턴트 계약은 각각의 원래 명세에 남겨 둔다. 아래 매트릭스는 이번 레그에서 등록한 cfg 전부다.

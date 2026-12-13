@@ -1,4 +1,5 @@
 <!-- doc-path-refs: removed src/services/discord/mcp_credential_watcher.rs -->
+<!-- doc-path-refs: removed src/services/discord/dispatch_policy.rs -->
 # #8297 agy 헤드리스 E2E 셀과 테스트 채널
 
 조사 기준은 `origin/main`의 `d97f7b9d655e4b0c8d83bb89e192968a5ea0f504`이다. 추가 셀은 `agy-headless` 하나다. Discord 텍스트 채널 하나에서 `agy --print --output-format stream-json`을 사용한다. `agy-parity-1121`과 `agy-priority-1121`에 따라 이 셀의 legacy 기준선을 #8274 활성화 전에 확보한다. #8274와 #8296의 증거까지 갖추면 코디네이터가 4채널 전환을 판정한다. E2E 배선 설계이므로 런타임 상태 차트 변경은 해당 없다.
@@ -114,7 +115,7 @@ O1–O5 각 착수 전 메인에 항목·호스트·되돌리기(`enabled=false`
 
 명령의 `<...>`는 코디네이터가 채우는 비밀 아닌 값이다. 비밀값은 `agent-op read`의 stdout을 다음 명령의 stdin으로만 넘긴다. 변수에 담지 않고, 인자·env·로그에 남기지 않으며, `set -x`를 켜지 않는다. op 참조는 필드 id를 쓴다(라벨 `자격 증명`은 참조에서 오류가 난다).
 
-**O1 Discord 채널 한 개 — 메인, announce 봇.** Test category(`1570615295284879391`, `docs/e2e-continuous.design.md:27`) 아래에 만든다. 릴리스 CLI의 채널 생성은 announce 봇으로 나간다(`src/cli/direct.rs:800–809`, 인자는 `src/cli/args.rs:405–421`). 운영 봇 권한은 바꾸지 않는다.
+**O1 Discord 채널 한 개 — 메인, announce 봇.** Test category(`1570615295284879391`, `docs/e2e-continuous.design.md:27`) 아래에 만든다. 릴리스 CLI의 채널 생성은 announce 봇으로 나간다(`src/cli/direct.rs:772–781`, 인자는 `src/cli/args.rs:405–421`). 운영 봇 권한은 바꾸지 않는다.
 
 ```sh
 ~/.adk/release/bin/agentdesk discord channel-create \

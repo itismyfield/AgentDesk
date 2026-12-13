@@ -36,7 +36,7 @@ An enqueue receipt never counts as a native user receipt. Census completion prec
 
 | Entry or branch | Code at the stated SHA | Modeled contract |
 |---|---|---|
-| Channel start | `src/server/routes/agents.rs:660`, `:769`, `:802`, `:817` | all backend Ok statuses accept; rejected start has no echo |
+| Channel start | `src/server/routes/agents.rs:660`, `:769`, `:802`, `:776` | all backend Ok statuses accept; rejected start has no echo |
 | DM start | `src/server/routes/agents.rs:695`, `:788` | excluded from channel echo; delegated to HTTP tests |
 | Start status domain | `src/services/turn_orchestrator/headless_start.rs:37` | accepted, started, consumed are abstracted as Ok |
 | Deliver, origin, obligations ON | `src/server/routes/agents_turn_deliver.rs:212`, `:223` | only winner executes and enqueues; replay has no enqueue |

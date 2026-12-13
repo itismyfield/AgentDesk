@@ -1,3 +1,4 @@
+<!-- doc-path-refs: removed src/services/dispatches/discord_delivery/transport.rs src/services/dispatches/outbox_route.rs -->
 # outbound-port: intent → reservation → nonce → 게시 → receipt
 
 코드 SHA `92ef5b00b205679965c24c5c017f7237e8b5d57f`. 모델 `OutboundPort.tla`.

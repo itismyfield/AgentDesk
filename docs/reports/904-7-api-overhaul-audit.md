@@ -1,3 +1,4 @@
+<!-- doc-path-refs: removed scripts/queue-stability-batch.sh src/server/routes/auto_queue.rs src/server/routes/kanban.rs -->
 # 904-7 — API Overhaul Audit & Migration Report
 
 **Issue:** #1069 (campaign R4)

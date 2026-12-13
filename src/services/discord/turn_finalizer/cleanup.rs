@@ -406,28 +406,6 @@ fn schedule_reaction_cleanup(shared: Arc<SharedData>, request: ReactionCleanupRe
     });
 }
 
-#[cfg(test)]
-async fn retry_once_after_backoff<F, Fut, E>(
-    mut operation: F,
-    backoff: std::time::Duration,
-) -> Result<(), (E, E)>
-where
-    F: FnMut() -> Fut,
-    Fut: std::future::Future<Output = Result<(), E>>,
-{
-    match operation().await {
-        Ok(()) => Ok(()),
-        Err(first_error) => {
-            if !backoff.is_zero() {
-                tokio::time::sleep(backoff).await;
-            }
-            operation()
-                .await
-                .map_err(|second_error| (first_error, second_error))
-        }
-    }
-}
-
 #[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 // #4370 R3-3: widened from `pub(super)` so the tui_prompt_relay stale-reclaim
@@ -1453,6 +1431,27 @@ mod tests {
                 );
             });
         });
+    }
+
+    async fn retry_once_after_backoff<F, Fut, E>(
+        mut operation: F,
+        backoff: Duration,
+    ) -> Result<(), (E, E)>
+    where
+        F: FnMut() -> Fut,
+        Fut: std::future::Future<Output = Result<(), E>>,
+    {
+        match operation().await {
+            Ok(()) => Ok(()),
+            Err(first_error) => {
+                if !backoff.is_zero() {
+                    tokio::time::sleep(backoff).await;
+                }
+                operation()
+                    .await
+                    .map_err(|second_error| (first_error, second_error))
+            }
+        }
     }
 
     #[test]

@@ -1,3 +1,4 @@
+<!-- doc-path-refs: removed src/services/discord/dispatch_policy.rs -->
 # 연속 실패 N/N+1 에스컬레이션 모델 (r2c: 재로그·intake 가드)
 
 코드 기준 `5bcbb82297f5cc3ab8897b81ddb9891459e0321b`, 사용자 결정 적용 r2b 및 마지막 리뷰 P2-B 보강 r2c, 2026-11-12 KST. 실행 단위 RoutineRun의 exact1과 별개인 **여러 terminal routine run 사이의 실패 정책**만 모델링했다. 기존 RoutineRun.tla+18cfg19파일은 HEAD와 바이트 동일이며 소스 SHA256 `1afd1bc11f42c7909d7490e1b719096c53f8eaf526309f0b1d5df26d8800b5b3`를 보존했다. Rust·cargo·운영 실행·API·키 호출은 하지 않았다.

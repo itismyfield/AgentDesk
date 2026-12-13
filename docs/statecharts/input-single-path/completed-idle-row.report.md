@@ -7,7 +7,7 @@ Refs #8656
 | 경로 | 운영 진입점 | 대상 전이 |
 |---|---|---|
 | Watchdog | `src/services/discord/runtime_bootstrap/framework_setup.rs:166` → `src/services/discord/health/recovery/stall_watchdog_task.rs:12` | 초기 기동, 30초 주기, 알림에서 같은 pass를 실행한다. 완료 행 판정은 `src/services/discord/health/recovery/watchdog_pass.rs:288`에서 기존 나이 관문 전에 실행된다. |
-| Foreign row | `src/services/discord/router/message_handler/intake_turn.rs:1927` → `src/services/discord/router/message_handler/foreign_row.rs:92` | claim 반환과 선두 재등록이 성공하면 같은 watchdog 알림을 깨운다. Headless Conflict의 입력 보유 계약은 이 전이의 대상 밖이다. |
+| Foreign row | `src/services/discord/router/message_handler/intake_turn.rs:1630` → `src/services/discord/router/message_handler/foreign_row.rs:92` | claim 반환과 선두 재등록이 성공하면 같은 watchdog 알림을 깨운다. Headless Conflict의 입력 보유 계약은 이 전이의 대상 밖이다. |
 | 늦은 종료 프레임 | `src/services/discord/tmux_watcher.rs:839`, `src/services/discord/tmux_watcher.rs:879` → `src/services/discord/tmux_watcher/terminal_relay_plan.rs:198` | 읽을 때 확보한 파일 식별자와 세대, 프런티어 reset 번호, 소비 범위를 비교한다. 일치하는 종료 프레임만 기존 `SkipAlreadyCommitted` 판정을 통해 전송·종료 처리 전에 소비한다. |
 | 재개 | `src/services/discord/queue_io/input_owner/closed.rs:42` → `src/services/discord/queue_io/backstop.rs:236`, `src/services/discord/queue_io/backstop.rs:809` | 행 정리 뒤 즉시 kickoff한다. 설치된 owner는 `src/services/discord/queue_io/input_owner/drive.rs:109`에서 기존 선두를 다시 제안한다. |
 
