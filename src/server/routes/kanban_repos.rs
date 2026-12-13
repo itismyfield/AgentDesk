@@ -7,7 +7,7 @@ use serde::Deserialize;
 use serde_json::json;
 use sqlx::Row;
 
-use super::AppState;
+use super::{AppState, respond::pool_unavailable_error};
 use crate::error::{AppError, AppResult, ErrorCode};
 
 // ── Body types ─────────────────────────────────────────────────
@@ -30,9 +30,7 @@ pub struct UpdateRepoBody {
 pub async fn list_repos(
     State(state): State<AppState>,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
-    let Some(pool) = state.pg_pool_ref() else {
-        return Err(pg_unavailable());
-    };
+    let pool = state.pg_pool_ref().ok_or_else(pool_unavailable_error)?;
     let rows = match sqlx::query(
         "SELECT id, display_name, sync_enabled, last_synced_at::text AS last_synced_at,
                 default_agent_id, pipeline_config::text AS pipeline_config
@@ -81,9 +79,7 @@ pub async fn create_repo(
         return Err(AppError::bad_request("repo must be in 'owner/name' format"));
     }
 
-    let Some(pool) = state.pg_pool_ref() else {
-        return Err(pg_unavailable());
-    };
+    let pool = state.pg_pool_ref().ok_or_else(pool_unavailable_error)?;
 
     let display_name = body
         .repo
@@ -143,9 +139,7 @@ pub async fn update_repo(
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
     let id = format!("{owner}/{repo}");
 
-    let Some(pool) = state.pg_pool_ref() else {
-        return Err(pg_unavailable());
-    };
+    let pool = state.pg_pool_ref().ok_or_else(pool_unavailable_error)?;
     if let Some(ref agent_id) = body.default_agent_id {
         match sqlx::query("UPDATE github_repos SET default_agent_id = $1 WHERE id = $2")
             .bind(agent_id)
@@ -210,9 +204,7 @@ pub async fn delete_repo(
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
     let id = format!("{owner}/{repo}");
 
-    let Some(pool) = state.pg_pool_ref() else {
-        return Err(pg_unavailable());
-    };
+    let pool = state.pg_pool_ref().ok_or_else(pool_unavailable_error)?;
 
     match sqlx::query("DELETE FROM github_repos WHERE id = $1")
         .bind(&id)
@@ -223,12 +215,4 @@ pub async fn delete_repo(
         Ok(_) => Ok((StatusCode::OK, Json(json!({"ok": true})))),
         Err(error) => Err(AppError::internal(format!("{error}")).with_code(ErrorCode::Database)),
     }
-}
-
-fn pg_unavailable() -> AppError {
-    AppError::new(
-        StatusCode::SERVICE_UNAVAILABLE,
-        ErrorCode::Config,
-        "postgres pool unavailable",
-    )
 }

@@ -6,7 +6,7 @@ use super::{Detect, FieldReload, custom, detect, row};
 
 #[rustfmt::skip]
 pub const FIELDS: &[FieldReload] = &[
-    row("decision_gate.enabled", Live, "`src/services/decision_gate/policy.rs` resolve (activation pending; injected validated snapshot)"),
+    row("decision_gate.enabled", Live, "`src/services/decision_gate/policy.rs` resolve (validated snapshot per decision)"),
     row("decision_gate.features.api.enabled", Live, "`src/services/decision_gate/policy.rs` resolve (validated snapshot per decision)"),
     row("decision_gate.features.api.deadline_ms", Live, "`src/services/decision_gate/policy.rs` resolve (validated snapshot per decision)"),
     row("server.port", Restart, "`src/server/mod.rs` run (listener bind); also seeded as kv server_port by `src/services/settings/startup.rs` startup_reseed"),
@@ -30,7 +30,6 @@ pub const FIELDS: &[FieldReload] = &[
     row("shared_prompt", Live, "`src/services/discord/settings/content.rs` load_shared_prompt_for_profile (agentdesk_config::load_shared_prompt_path reads the validated snapshot)"),
     row("mcp_servers", Restart, "`src/bootstrap.rs` initialize (mcp_config sync_*_mcp_servers write provider configs once)"),
     row("review_mcp_allowlist", Live, "`src/services/mcp_config.rs` review_mcp_allowlist via claude_mcp_config_arg (validated snapshot per Claude spawn)"),
-    row("mcp", Restart, "`src/services/discord/runtime_bootstrap/framework_setup.rs` run_bot_framework_setup (credential watcher spawned once)"),
     row("agents.*.id", SeededAtBoot, "`src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (startup_reseed; retire_agent_pg deletes rows missing from YAML)"),
     row("agents.*.memory_group", Live, "`src/services/discord/settings/memory.rs` resolve_agent_memory_settings (AgentDef from the validated snapshot in agentdesk_config role binding)"),
     row("agents.*.name", SeededAtBoot, "`src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (agents.name)"),
@@ -57,7 +56,7 @@ pub const FIELDS: &[FieldReload] = &[
     row("agents.*.keywords", Live, "`src/config/agent_memory.rs` AgentDef (still parsed; nothing reads it since voice aliases and meetings were removed)"),
     row("agents.*.peer_keywords", Live, "`src/services/discord/agentdesk_config.rs` load_peer_agents (directory only; validated snapshot per prompt)"),
     row("agents.*.peer_directory", Live, "`src/services/discord/agentdesk_config.rs` load_peer_agents (validated snapshot per prompt)"),
-    row("agents.*.department", SeededAtBoot, "`src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (agents.department)"),
+    row("agents.*.department", Live, "`src/config/agent_memory.rs` AgentDef (parsed for compatibility only)"),
     row("agents.*.avatar_emoji", SeededAtBoot, "`src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (agents.avatar_emoji)"),
     row("agents.*.preferred_intake_node_labels", SeededAtBoot, "`src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (COALESCE: absent key keeps DB value)"),
     row("github.repos", SeededAtBoot, "`src/services/settings/startup.rs` startup_reseed (register_repo INSERT ... ON CONFLICT DO NOTHING into github_repos)"),

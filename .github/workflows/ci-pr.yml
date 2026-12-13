@@ -383,7 +383,6 @@ jobs:
               - 'src/services/discord/live_bridge.rs'
               - 'src/services/discord/mailbox_ops.rs'
               - 'src/services/discord/mailbox_probe.rs'
-              - 'src/services/discord/mcp_credential_watcher.rs'
               - 'src/services/discord/mod.rs'
               - 'src/services/discord/model_catalog/**'
               - 'src/services/discord/model_picker_interaction.rs'
@@ -471,7 +470,6 @@ jobs:
               # Cover Windows-compiled cfg consumers outside the relay tree;
               # the source-wide derivation test rejects newly uncovered owners.
               - 'src/services/herdr_launch/**'
-              - 'src/services/kakao/**'
               - 'src/services/maintenance/**'
               - 'src/services/memory/**'
               - 'src/services/observability/**'
@@ -1292,7 +1290,7 @@ jobs:
             fi
           }
           pin scripts/ci/nextest_required.py 8585ba1e22ff1bfd9104a6619e8c544dca3097ade4cf8497fd809572eb3bffd3
-          pin scripts/check-ci-runner-hardening.sh eace15153fedc8f36f8462cde0c5156f565ee16ba117f757971fe693d493cd96
+          pin scripts/check-ci-runner-hardening.sh 30dc974c104530392d38b9449e281bc3d630a37980b8fe163bd58a17c5c3f4b9
           scripts/check-ci-runner-hardening.sh
           python3 scripts/check_writer_gate_ci_wiring.py
       - name: Mark cancelled run
@@ -1809,7 +1807,7 @@ jobs:
             git worktree remove "$worktree"
           fi
           git worktree add --detach "$worktree" "$PR_HEAD_SHA"
-          trap 'git worktree remove "$worktree"' EXIT
+          trap 'git worktree remove --force "$worktree"' EXIT
           python3 scripts/landing/regen_after_merge.py --check --pr-head \
             --worktree "$worktree" --artifact-dir target/landing-regen
       - name: Upload landing regeneration diff

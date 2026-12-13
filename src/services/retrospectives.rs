@@ -1,11 +1,11 @@
 use serde::Serialize;
 use serde_json::{Value, json};
 use sqlx::{PgPool, Row};
-use std::future::Future;
 
 use crate::domain::memory::MemoryBackendKind;
 use crate::services::channel_roles::resolve_memory_settings;
 use crate::services::memory::sanitize_memento_workspace_segment;
+use crate::utils::async_bridge::run_async_bridge_pg;
 use crate::utils::format::normalize_whitespace;
 
 const MAX_SUMMARY_CHARS: usize = 220;
@@ -176,17 +176,6 @@ fn automatic_memory_sync_status(backend: MemoryBackendKind) -> &'static str {
         MemoryBackendKind::Memento => "skipped_no_new_knowledge",
         _ => "skipped_backend",
     }
-}
-
-fn run_async_bridge_pg<F, T>(
-    pool: &PgPool,
-    future_factory: impl FnOnce(PgPool) -> F + Send + 'static,
-) -> Result<T, String>
-where
-    F: Future<Output = Result<T, String>> + Send + 'static,
-    T: Send + 'static,
-{
-    crate::utils::async_bridge::block_on_pg_result(pool, future_factory, |error| error)
 }
 
 async fn build_retrospective_draft_pg(
@@ -502,6 +491,20 @@ fn format_duration(duration_seconds: Option<i64>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn shared_pg_bridge_preserves_factory_error_pg() {
+        use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+
+        let options = PgConnectOptions::new().host("127.0.0.1").port(1);
+        let pool = PgPoolOptions::new().connect_lazy_with(options);
+        let result: Result<(), String> = tokio::spawn(async move {
+            run_async_bridge_pg(&pool, |_| async { Err(" 회고 실패\n".to_owned()) })
+        })
+        .await
+        .unwrap();
+        assert_eq!(result, Err(" 회고 실패\n".to_owned()));
+    }
 
     #[test]
     fn reports_and_memento_share_whitespace_normalization() {

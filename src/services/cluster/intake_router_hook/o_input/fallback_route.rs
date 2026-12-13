@@ -173,18 +173,9 @@ async fn local_after_earlier_input(
 ) -> Result<IntakeRouterDecision, sqlx::Error> {
     // NoOwner keeps the stale-pending local exception from running past the earlier input.
     let resolved_owner = ResolvedSessionOwner::NoOwner;
-    let open = existing_open_route(pool, ctx.channel_id).await?;
-    if let Some((route, open_target, message, status, age)) = open {
-        if message == ctx.user_msg_id {
-            return Ok(IntakeRouterDecision::SkippedDuplicate { resolved_owner });
-        }
-        return Ok(IntakeRouterDecision::DeferredOpenRoute {
-            target_instance_id: open_target,
-            open_route_status: Some(status),
-            open_route_id: Some(route),
-            open_route_age_secs: age.map(|age| age.max(0) as u64),
-            resolved_owner,
-        });
+    if let Some(route) = existing_open_route(pool, ctx.channel_id).await? {
+        let decision = model::open_route_decision(route, ctx.user_msg_id, resolved_owner);
+        return Ok(decision);
     }
     if held_any(pool, id).await? {
         return Ok(IntakeRouterDecision::DeferredOpenRoute {

@@ -307,8 +307,8 @@ def lex_segments(line: str, state: StripState) -> list[tuple[str, str]]:
 
 def blank_segments(text: str, *kind_sets: frozenset[str] | set[str]) -> tuple[str, ...]:
     """One copy of ``text`` per set of comment/literal kinds, those ``lex_segments`` runs blanked; offsets kept."""
-
-    if any(kinds - {COMMENT, LITERAL} for kinds in kind_sets):
+    requested = set().union(*kind_sets)
+    if requested - {COMMENT, LITERAL}:
         raise ValueError("only comment and literal runs can be blanked")
     state = StripState()
     views: list[list[str]] = [[] for _ in kind_sets]
@@ -318,7 +318,7 @@ def blank_segments(text: str, *kind_sets: frozenset[str] | set[str]) -> tuple[st
                 view.append(line)  # no comment or literal can start or continue here
             continue
         for kind, run in lex_segments(line, state):
-            blank = re.sub(r"[^\n]", " ", run)
+            blank = _NON_NEWLINE.sub(" ", run) if kind in requested else run
             for kinds, view in zip(kind_sets, views):
                 view.append(blank if kind in kinds else run)
     return tuple("".join(view) for view in views)

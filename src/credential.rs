@@ -66,6 +66,14 @@ pub fn resolve_bot_token(name: &str, configured_token: Option<&str>) -> Option<S
         .or_else(|| read_bot_token(name))
 }
 
+pub fn resolved_config_bot_name(config: &crate::config::Config, token: &str) -> Option<String> {
+    let mut bots = config.discord.bots.iter().collect::<Vec<_>>();
+    bots.sort_unstable_by_key(|(name, _)| *name);
+    bots.into_iter()
+        .find(|(name, bot)| resolve_bot_token(name, bot.token.as_deref()).as_deref() == Some(token))
+        .map(|(name, _)| name.clone())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -107,11 +115,13 @@ mod tests {
 
     #[test]
     fn configured_bot_token_takes_precedence_over_file() {
+        let source = include_str!("services/discord/agentdesk_config.rs");
+        assert!(
+            source.contains("adk_runtime::credential::resolve_bot_token(")
+                && !source.contains("fn resolve_bot_token("),
+            "discord/agentdesk_config.rs must use the shared bot token resolver without a local copy"
+        );
         for (path, source) in [
-            (
-                "discord/agentdesk_config.rs",
-                include_str!("services/discord/agentdesk_config.rs"),
-            ),
             (
                 "discord/settings.rs",
                 include_str!("services/discord/settings.rs"),
@@ -122,9 +132,12 @@ mod tests {
             ),
         ] {
             assert!(
-                source.contains("adk_runtime::credential::resolve_bot_token(")
-                    && !source.contains("fn resolve_bot_token("),
-                "{path} must use the shared bot token resolver without a local copy"
+                !source.contains("fn resolved_config_bot_name("),
+                "{path} must not define a local bot name resolver"
+            );
+            assert!(
+                source.contains("use adk_runtime::credential::resolved_config_bot_name;"),
+                "{path} must import the shared bot name resolver"
             );
         }
 
@@ -146,6 +159,31 @@ mod tests {
             ("missing_bot", None, None),
         ] {
             assert_eq!(resolve_bot_token(name, configured).as_deref(), expected);
+        }
+
+        let mut config = crate::config::Config::default();
+        for (name, configured) in [
+            ("zeta", "fixture-config-token"),
+            ("alpha", "  fixture-config-token\t"),
+            ("fixture_bot", " \t\n"),
+        ] {
+            config
+                .discord
+                .bots
+                .entry(name.to_owned())
+                .or_default()
+                .token = Some(configured.to_owned());
+        }
+        for (token, expected) in [
+            ("fixture-config-token", Some("alpha")),
+            ("fixture-file-token", Some("fixture_bot")),
+            (" fixture-config-token ", None),
+            ("missing-token", None),
+        ] {
+            assert_eq!(
+                resolved_config_bot_name(&config, token).as_deref(),
+                expected
+            );
         }
     }
 

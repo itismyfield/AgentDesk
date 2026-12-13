@@ -746,16 +746,7 @@ pub(super) fn stale_foreign_probe(
     probe
 }
 
-pub(super) fn stale_foreign_cancel_finalize_context() -> turn_finalizer::FinalizeContext {
-    turn_finalizer::FinalizeContext {
-        clear_inflight: true,
-        allow_completion_cleanup: false,
-        kickoff_queue: true,
-        expected_idempotent_guard_miss: false,
-    }
-}
-
-pub(super) fn committed_foreign_complete_finalize_context() -> turn_finalizer::FinalizeContext {
+pub(super) fn foreign_finalize_context() -> turn_finalizer::FinalizeContext {
     turn_finalizer::FinalizeContext {
         clear_inflight: true,
         allow_completion_cleanup: false,

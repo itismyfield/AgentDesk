@@ -2403,7 +2403,7 @@
   },
   {
     "category": "agents",
-    "curl_example": "curl -X POST http://localhost:8787/api/agents/family-counsel/turn/start -H 'Content-Type: application/json' -d '{\"prompt\":\"hello\",\"source\":\"system\",\"dm_user_id\":\"example-id-18d-15\"}'",
+    "curl_example": "curl -X POST http://localhost:8787/api/agents/family-counsel/turn/start -H 'Content-Type: application/json' -d '{\"prompt\":\"hello\",\"source\":\"system\"}'",
     "description": "Start a headless agent turn from the agent primary mailbox/session. Returns 409 conflict when another turn is already active for that agent mailbox, when a turn that never claimed the mailbox (TUI-direct, adopted or monitor) still holds the channel (reason=external_turn_active), when a confirmed turn-mode channel's transcript shows a direct turn running (reason=external_turn_active) or reads as neither idle nor busy (reason=turn_activity_unknown), or when another turn's durable inflight row holds the channel by the time this turn would create its own. A 409 never starts the turn; use turn/deliver to queue the input instead.",
     "error_example": {
       "request": {
@@ -2448,12 +2448,6 @@
     "params": {
       "channel_id": {
         "description": "Optional channel override; must be one of the agent's bound channels (403 otherwise)",
-        "location": "body",
-        "required": false,
-        "type": "string"
-      },
-      "dm_user_id": {
-        "description": "Optional Discord user id. When set, the turn is bound to that user's DM channel with the agent's primary bot. Cannot be combined with provider or channel_id.",
         "location": "body",
         "required": false,
         "type": "string"
@@ -3671,11 +3665,12 @@
       "request": {
         "body": {},
         "path": {
-          "id": "card-in-review"
+          "id": "card-done"
         }
       },
       "response": {
-        "error": "resume blocked: card is in manual-intervention review; retry with force=true"
+        "error": "cannot resume terminal card",
+        "status": "done"
       },
       "scenario": "error",
       "status": 409
@@ -3692,6 +3687,7 @@
       "response": {
         "action": {
           "dispatch_id": "dispatch-resume-1",
+          "from_status": "requested",
           "type": "new_implementation_dispatch"
         },
         "card": {
@@ -6442,6 +6438,87 @@
       }
     },
     "path": "/api/routines/metrics"
+  },
+  {
+    "category": "routines",
+    "description": "Daily archive of every routine's runs by KST calendar day. Days are half-open [00:00 KST, next 00:00 KST) on routine_runs.started_at; from..to spans 1 to 31 days and every day is returned, zero-filled. failed counts failed and error rows. With date, runs lists that day's runs of all statuses newest first (started_at, created_at, id), including error, capped by limit.",
+    "example": {
+      "request": {
+        "query": {
+          "date": "2026-12-02",
+          "from": "2026-12-01",
+          "limit": 20,
+          "to": "2026-12-02"
+        }
+      },
+      "response": {
+        "date": "2026-12-02",
+        "days": [
+          {
+            "date": "2026-12-01",
+            "failed": 1,
+            "interrupted": 0,
+            "paused": 0,
+            "succeeded": 1,
+            "total": 2
+          },
+          {
+            "date": "2026-12-02",
+            "failed": 1,
+            "interrupted": 0,
+            "paused": 0,
+            "succeeded": 0,
+            "total": 1
+          }
+        ],
+        "from": "2026-12-01",
+        "limit": 20,
+        "runs": [
+          {
+            "agent_id": "codex",
+            "error": "script exited 1",
+            "id": "run-1",
+            "name": "Daily Summary",
+            "routine_id": "routine-1",
+            "script_ref": "daily-summary.js",
+            "started_at": "2026-12-01T15:05:00Z",
+            "status": "failed"
+          }
+        ],
+        "timezone": "Asia/Seoul",
+        "to": "2026-12-02"
+      },
+      "scenario": "happy",
+      "status": 200
+    },
+    "method": "GET",
+    "params": {
+      "date": {
+        "description": "Optional KST date (YYYY-MM-DD) whose runs are listed",
+        "location": "query",
+        "required": false,
+        "type": "string"
+      },
+      "from": {
+        "description": "First KST date (YYYY-MM-DD), inclusive",
+        "location": "query",
+        "required": true,
+        "type": "string"
+      },
+      "limit": {
+        "description": "Maximum runs to return for date, default 20, clamped to 1..100",
+        "location": "query",
+        "required": false,
+        "type": "integer"
+      },
+      "to": {
+        "description": "Last KST date (YYYY-MM-DD), inclusive; at most 30 days after from",
+        "location": "query",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/routines/runs/archive"
   },
   {
     "category": "routines",

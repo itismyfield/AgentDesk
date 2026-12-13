@@ -124,8 +124,18 @@ def snapshot(root: Path, outputs=OUTPUTS) -> dict[str, bytes | None]:
 
 def outside_hashes(root: Path, outputs) -> dict[str, str]:
     paths = git(root, "ls-files", "-z").decode().split("\0")
-    return {path: digest((root / path).read_bytes()) for path in paths
-            if path and path not in outputs and (root / path).is_file()}
+    buffer = memoryview(bytearray(64 * 1024))
+    hashes = {}
+    for name in paths:
+        path = root / name
+        if not name or name in outputs or not path.is_file():
+            continue
+        sha = hashlib.sha256()
+        with path.open("rb", buffering=0) as stream:
+            while size := stream.readinto(buffer):
+                sha.update(buffer[:size])
+        hashes[name] = sha.hexdigest()
+    return hashes
 
 
 def write_diff(path: Path, before: dict[str, bytes | None], after: dict[str, bytes | None]) -> None:

@@ -8,7 +8,8 @@ mod policy;
 pub use boot::recover_on_boot;
 #[cfg(any(test, feature = "test-support"))]
 pub use boot::recover_once;
-pub(crate) use policy::maintain_policy;
+pub use policy::maintain_orphan_dispatches_pg;
+pub(crate) use policy::orphan_candidates_pg;
 
 const ORPHAN_CONFIRM_KEY_PREFIX: &str = "runtime_supervisor:orphan_confirm:";
 const ACTIVE_DISPATCH_STATUSES: &[&str] = &["pending", "dispatched"];

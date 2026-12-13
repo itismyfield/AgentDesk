@@ -38,14 +38,14 @@ verify_helper_hash() {
   early_helper_pins+=("$1" "$2")
 }
 
-verify_helper_hash scripts/ci/generated_artifact_steps.rb 870d236cd7867ddb578830cb7e60ce864d3c68ec9a4c89d678cf14c0780e98fb || exit 1
+verify_helper_hash scripts/ci/generated_artifact_steps.rb 324d1d1f2f586998e58d048037766be69cd4373f0a69876f1c5638d6e7978423 || exit 1
 verify_helper_hash scripts/ci/main_script_check_shards.rb 5a4787b23aeb915b40d0fcec87beb8f8b1a5456364d155d54b229f3a48fea0b1 || exit 1
 verify_helper_hash scripts/ci/reuse_pr_sweep.py f9b47eab7082b6ec36eaadc033373661e8bf20135d354e2d6dbf7f7aaaeef18d || exit 1
-verify_helper_hash scripts/ci/pr_nextest_wiring.rb ecb048c98fca40129d14470bda9b7c47591f8b7d666a3e20e56383a7423758a4 || exit 1
+verify_helper_hash scripts/ci/pr_nextest_wiring.rb 301598f33cbce3f2382e9d151e4abcf4cddca96d9083e507f7a37439a094ce4d || exit 1
 verify_helper_hash .github/actions/pr-nextest-setup/action.yml 4d3df9c76238d8616a60090f04ce57580cadc60e11fd8d50a885f371245ab740 || exit 1
 verify_helper_hash scripts/ci/nextest-pr-worker.sh 7782b3a3a8d3d7dedf68afea6172deb540c4efe260749432dde2cda68c33c197 || exit 1
-verify_helper_hash scripts/ci/nextest_archives.py 2f6e6cb093ca42e4d0c859632c19ced81bc652faca418ded3b0760b5ba4e0c51 || exit 1
-verify_helper_hash scripts/ci/runner-memory.sh 5f9ff1269f16dd52b7ac3fb15f2d701c10f1dbff9fd951d612802fe5a2262904 || exit 1
+verify_helper_hash scripts/ci/nextest_archives.py 5d3f7178a5b9797f38d7eaedcda30d5abe8ff59605b0eabd896f64cb360d401e || exit 1
+verify_helper_hash scripts/ci/runner-memory.sh 8c6fc4591916ffb241b956817aef3a7dc39bc71a5e981baf70196cccc0933cba || exit 1
 verify_helper_hash scripts/ci/preinstalled_tools_wiring.rb 277aaaa2a32c76dec58a97b9d89f4fa407dce4627d2bb588ed8ca9d01af26538 || exit 1
 
 if ! command -v ruby >/dev/null 2>&1; then

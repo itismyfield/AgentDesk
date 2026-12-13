@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import check_durable_frontier_writer_call_sites as rust
 import generate_inventory_docs as inventory
@@ -76,15 +77,7 @@ REMOVED_MODULE = "input" + "_runtime"
 
 def module_revivals(root):
     """Paths under src that bring the removed module back by name or path."""
-    word = re.compile(r"\b" + REMOVED_MODULE + r"\b")
-    revived = []
-    for path in sorted((root / "src").rglob("*")):
-        relative = path.relative_to(root)
-        if REMOVED_MODULE in relative.parts or path.stem == REMOVED_MODULE or (
-            path.suffix == ".rs" and path.is_file() and word.search(path.read_text())
-        ):
-            revived.append(relative.as_posix())
-    return revived
+    return revival_paths(root)[0]
 
 
 INPUT_ROOT = "src/services/tui_input"
@@ -103,19 +96,30 @@ REMOVED_INPUT_NAMES = (
 
 def input_engine_revivals(root):
     """Paths that bring a removed tui_input engine file, its mod line or its type back."""
+    return revival_paths(root)[1]
+
+
+def revival_paths(root):
     base = root / INPUT_ROOT
-    revived = set()
+    engines = set()
     for stem in REMOVED_INPUT_FILES:
         for candidate in (base / (stem + ".rs"), base / stem):
             if candidate.exists():
-                revived.add(candidate.relative_to(root).as_posix())
+                engines.add(candidate.relative_to(root).as_posix())
     mods = re.compile(r"\bmod\s+(?:" + "|".join(Path(s).name for s in REMOVED_INPUT_FILES) + r")\b")
     names = re.compile(r"\b(?:" + "|".join(REMOVED_INPUT_NAMES) + r")\b")
-    for path in sorted((root / "src").rglob("*.rs")):
-        text = path.read_text()
-        if names.search(text) or (base in path.parents and mods.search(text)):
-            revived.add(path.relative_to(root).as_posix())
-    return sorted(revived)
+    word = re.compile(r"\b" + REMOVED_MODULE + r"\b")
+    modules = []
+    for path in sorted((root / "src").rglob("*")):
+        relative = path.relative_to(root)
+        text = path.read_text() if path.match("*.rs") else ""
+        if REMOVED_MODULE in relative.parts or path.stem == REMOVED_MODULE or (
+            path.suffix == ".rs" and word.search(text)
+        ):
+            modules.append(relative.as_posix())
+        if text and (names.search(text) or (base in path.parents and mods.search(text))):
+            engines.add(relative.as_posix())
+    return modules, sorted(engines)
 
 
 EXPECTED = {
@@ -164,6 +168,7 @@ class Census(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         files = sorted((ROOT / "src").rglob("*.rs"))
+        cls.removed_modules, cls.removed_engines = revival_paths(ROOT)
         excluded = cfg_test_files(files)
         cls.sources = {
             path.relative_to(ROOT).as_posix(): rust._production_text(path)
@@ -278,9 +283,25 @@ class Census(unittest.TestCase):
             parent.write_text('#[cfg(any(test, feature="live"))]\nmod fixture;\n')
             self.assertEqual(cfg_test_files([parent, fixture]), set())
 
+    def test_revival_checks_read_a_shared_source_once(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            removed = root / "src" / REMOVED_MODULE
+            removed.mkdir(parents=True)
+            (removed / "data.txt").touch()
+            (root / INPUT_ROOT / REMOVED_INPUT_FILES[0]).mkdir(parents=True)
+            live = root / INPUT_ROOT / "live.rs"
+            live.write_text(f"mod {REMOVED_MODULE}; struct {REMOVED_INPUT_NAMES[0]};")
+            with patch.object(Path, "read_text", autospec=True, side_effect=Path.read_text) as read:
+                modules, engines = revival_paths(root)
+            directory_path = "src/" + REMOVED_MODULE
+            live_path = INPUT_ROOT + "/live.rs"
+            self.assertEqual(modules, [directory_path, directory_path + "/data.txt", live_path])
+            self.assertEqual(engines, [INPUT_ROOT + "/" + REMOVED_INPUT_FILES[0], live_path])
+            read.assert_called_once_with(live)
 
     def test_removed_input_module_stays_removed(self):
-        self.assertEqual(module_revivals(ROOT), [])
+        self.assertEqual(self.removed_modules, [])
 
     def test_module_revivals_catch_paths_and_identifiers(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -298,7 +319,7 @@ class Census(unittest.TestCase):
             self.assertEqual(module_revivals(root), ["src/" + REMOVED_MODULE + ".rs"])
 
     def test_removed_input_engine_stays_removed(self):
-        self.assertEqual(input_engine_revivals(ROOT), [])
+        self.assertEqual(self.removed_engines, [])
 
     def test_input_engine_revivals_catch_files_mods_and_names(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -2461,11 +2461,9 @@ Measured giant paths (planning metadata remains manual):
 - `src/engine/ops/db_ops.rs`
 - `src/pipeline.rs`
 - `src/receipt.rs`
-- `src/server/mod.rs`
 - `src/server/routes/agents_crud.rs`
 - `src/server/routes/health_api.rs`
 - `src/server/routes/kanban.rs`
-- `src/server/routes/resume.rs`
 - `src/services/auto_queue.rs`
 - `src/services/auto_queue/activate_command.rs`
 - `src/services/auto_queue/cleanup_tasks.rs`
@@ -2503,7 +2501,6 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/routines/discord_log.rs`
 - `src/services/session_host/herdr_gate.rs`
 - `src/services/tmux_common.rs`
-- `src/services/tui_o/writer/rotation/owe.rs`
 - `src/services/tui_prompt_dedupe/binding_events.rs`
 - `src/services/tui_prompt_dedupe/runtime_binding/codex_cursor.rs`
 - `src/services/turn_orchestrator.rs`

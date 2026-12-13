@@ -12,7 +12,7 @@ use std::sync::{OnceLock, RwLock};
 
 use crate::config::ClusterConfig;
 use crate::db::dispatches::outbox::wait_reason_from_routing_diagnostics;
-use crate::services::dispatches::routing_constraint::{RoutingDispatch, RoutingEngine};
+use crate::services::cluster::routing_constraint::{RoutingDispatch, RoutingEngine};
 
 use super::{cluster_default_required_capabilities, effective_required_capabilities};
 
@@ -274,7 +274,7 @@ fn wake_diagnostics(
     dispatch_required_capabilities: Option<&Value>,
     effective_required_capabilities: Option<&Value>,
     routing_origin: &str,
-    routing_decision: &crate::services::dispatches::routing_constraint::RoutingEngineDecision,
+    routing_decision: &crate::services::cluster::routing_constraint::RoutingEngineDecision,
     checked_at: DateTime<Utc>,
 ) -> Value {
     json!({

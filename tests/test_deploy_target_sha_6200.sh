@@ -357,6 +357,7 @@ git merge --quiet --ff-only origin/main"
 
 # --- 6. runtime guide deployment through the release CLI ---------------------
 check_runtime_guide_deploy() (
+    local tool=prompts/tool-output-efficiency.md tool_source
     local guide=prompts/agentdesk-runtime-guide.md leader_root="$TMP_ROOT/leader release"
     local peer_root="$TMP_ROOT/peer release" label target peer_source source root out rc expected_sha allow_dirty guide_only
     export GUIDE_PEER_ROOT="$peer_root" GUIDE_PEER_REPO="$PEER" GH_CALLS_FILE
@@ -376,6 +377,10 @@ check_runtime_guide_deploy() (
     printf 'guide from the commit\n\nKorean example: 예시' >"$SEED/$guide"
     git -C "$SEED" add -- "$guide"
     git -C "$SEED" commit --quiet -m guide
+    tool_source="$(git -C "$SEED" rev-parse HEAD)"
+    printf 'new tool guidance\n' >"$SEED/$tool"
+    git -C "$SEED" add -- "$tool"
+    git -C "$SEED" commit --quiet -m 'tool guidance'
     guide_sha="$(git -C "$SEED" rev-parse HEAD)"
     expected_sha="$(git -C "$SEED" cat-file blob "$guide_sha:$guide" | shasum -a 256 | awk '{print $1}')"
     git -C "$SEED" rm --quiet "$guide"
@@ -417,7 +422,7 @@ check_runtime_guide_deploy() (
     }
     export -f ssh gh cargo launchctl curl tmux
 
-    for label in guide-only mixed force-full peer-mixed unverified unknown-source deleted linked peer-failure same-sha-retry workflow-mixed; do
+    for label in guide-only tool-only mixed force-full peer-mixed unverified unknown-source deleted linked peer-failure same-sha-retry workflow-mixed; do
         target="$guide_sha"
         peer_source="$source_sha"
         allow_dirty=0
@@ -425,6 +430,7 @@ check_runtime_guide_deploy() (
         export GUIDE_PEER_DROP_REPLY=0 AGENTDESK_DEPLOY_FORCE_FULL=0
         case "$label" in
             guide-only) guide_only=1; peer_source="$SHA_C" ;;
+            tool-only) guide_only=1; peer_source="$tool_source" ;;
             mixed) target="$mixed_sha" ;;
             workflow-mixed) guide_only=1; target="$guide_after_code_sha" ;;
             force-full) AGENTDESK_DEPLOY_FORCE_FULL=1 ;;
@@ -446,9 +452,12 @@ check_runtime_guide_deploy() (
                 printf 'peer-stub\n' >"$root/config/deploy-peers.txt"
                 printf 'override\n' >"$root/config/${guide##*/}"
                 printf 'old guide\n' >"$root/$guide"
+                printf 'tool override\n' >"$root/config/${tool##*/}"
+                printf 'old tool guidance\n' >"$root/$tool"
                 printf 'last binary deploy\n' >"$root/runtime/release-source.json"
                 printf 'binary\n' >"$root/bin/agentdesk"
                 source="$source_sha"
+                [ "$label" != tool-only ] || source="$tool_source"
                 [ "$root" != "$peer_root" ] || source="$peer_source"
                 python3 "$REPO_ROOT/scripts/release_source.py" seal "$root/bin/agentdesk" "$source" test-target
                 cp "$root/bin/agentdesk.source.json" "$root/source.before"
@@ -475,13 +484,14 @@ check_runtime_guide_deploy() (
                 AGENTDESK_DEPLOY_RUNTIME_GUIDE_ONLY="$guide_only" "$DEPLOY_SH" 2>&1)" || rc=$?
         fi
         case "$label" in
-            guide-only|same-sha-retry)
+            guide-only|tool-only|same-sha-retry)
                 [ "$rc" -eq 0 ] && grep -qxF '═══ Deploy Complete ═══' <<<"$out" \
                     || fail_test "$label: expected release CLI success; rc=$rc: $out"
                 [ ! -s "$GH_CALLS_FILE" ] || fail_test "$label: queried CI Main"
                 for root in "$leader_root" "$peer_root"; do
                     [ "$(shasum -a 256 "$root/$guide" | awk '{print $1}')" = "$expected_sha" ] \
                         || fail_test "$label: $root guide does not match the commit hash"
+                    grep -qxF 'new tool guidance' "$root/$tool" || fail_test "$label: tool template missing on $root"
                 done ;;
             *)
                 [ "$rc" -ne 0 ] && ! grep -qxF '═══ Deploy Complete ═══' <<<"$out" \
@@ -509,6 +519,7 @@ check_runtime_guide_deploy() (
             || fail_test "$label: build or restart invoked"
         for root in "$leader_root" "$peer_root"; do
             grep -qxF override "$root/config/${guide##*/}" \
+                && grep -qxF 'tool override' "$root/config/${tool##*/}" \
                 && grep -qxF 'last binary deploy' "$root/runtime/release-source.json" \
                 && cmp -s "$root/source.before" "$root/bin/agentdesk.source.json" \
                 || fail_test "$label: changed the local override or release provenance on $root"

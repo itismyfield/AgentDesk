@@ -123,6 +123,7 @@ impl MaintenanceJobRegistry {
             Arc::new(DiscordAuditRecoveryJob),
             Arc::new(FrameEvidencePruneJob),
             Arc::new(TuiONightlyReplayJob::configured()),
+            Arc::new(CodexFooterQuotaJob),
         ])
     }
 
@@ -159,7 +160,34 @@ impl MaintenanceJob for DiscordAuditRecoveryJob {
 
     fn run<'a>(&'a self, pool: &'a PgPool) -> MaintenanceFuture<'a> {
         Box::pin(async move {
-            crate::db::discord_audit::publish_pending(pool, None)
+            let published = crate::db::discord_audit::publish_pending(pool, None).await;
+            crate::services::imsg_reply::audit_receipts::flush_originless(pool).await;
+            published.map_err(Into::into)
+        })
+    }
+}
+
+struct CodexFooterQuotaJob;
+
+impl MaintenanceJob for CodexFooterQuotaJob {
+    fn name(&self) -> &'static str {
+        "rate_limit.codex_footer_quota"
+    }
+
+    fn schedule(&self) -> MaintenanceSchedule {
+        MaintenanceSchedule::every(
+            super::rate_limit_sync::backoff::RATE_LIMIT_SYNC_BASE_INTERVAL,
+            Duration::ZERO,
+        )
+    }
+
+    fn scope(&self) -> WorkerExecutionScope {
+        WorkerExecutionScope::WorkerLocal
+    }
+
+    fn run<'a>(&'a self, pool: &'a PgPool) -> MaintenanceFuture<'a> {
+        Box::pin(async move {
+            super::rate_limit_profiles::publish_shared_codex_quotas(pool)
                 .await
                 .map_err(Into::into)
         })
@@ -950,6 +978,67 @@ mod registry_membership_tests {
         }
     }
 
+    #[tokio::test(flavor = "current_thread")]
+    async fn originless_turn_audit_flushes_without_next_request_pg() {
+        use crate::db::imsg_reply::DeliveryAuditEntry;
+        use crate::services::discord::runtime_store::runtime_root;
+        use crate::services::imsg_reply::audit_receipts::record_originless;
+
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        sqlx::raw_sql(
+            "CREATE FUNCTION reject_turn_audit() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN
+                 RAISE EXCEPTION 'transient audit insert failure' USING ERRCODE = '40001';
+             END; $$;
+             CREATE TRIGGER reject_turn_audit BEFORE INSERT ON audit_logs
+             FOR EACH ROW WHEN (NEW.action = 'inject') EXECUTE FUNCTION reject_turn_audit();",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let entry = DeliveryAuditEntry {
+            entity_type: "channel".into(),
+            entity_id: "8796001".into(),
+            actor: "api:server-admin".into(),
+            detail: serde_json::json!({"channel_id": "8796001", "outcome": "injected"}),
+        };
+        record_originless(&pool, entry).await;
+        let receipts = || {
+            let store = runtime_root().unwrap().join("turn_delivery_audit");
+            std::fs::read_dir(store)
+                .into_iter()
+                .flatten()
+                .flat_map(|db_dir| std::fs::read_dir(db_dir.unwrap().path()).unwrap())
+                .map(|receipt| receipt.unwrap().path())
+                .collect::<Vec<_>>()
+        };
+        let pending = receipts();
+        assert_eq!(pending.len(), 1, "{pending:?}");
+        let audit_id = pending[0].file_stem().unwrap().to_str().unwrap().to_owned();
+        sqlx::raw_sql("DROP TRIGGER reject_turn_audit ON audit_logs")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        for _ in 0..2 {
+            let _ = DiscordAuditRecoveryJob.run(&pool).await;
+        }
+
+        let audited: Vec<String> = sqlx::query_scalar(
+            "SELECT detail->>'audit_id' FROM audit_logs
+             WHERE action = 'inject' AND entity_id = '8796001'",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(audited, [audit_id]);
+        assert_eq!(receipts(), Vec::<std::path::PathBuf>::new());
+        pool.close().await;
+        db.drop().await;
+    }
+
     #[test]
     fn only_node_local_file_sweeps_run_outside_the_leader() {
         let registry = MaintenanceJobRegistry::static_registry();
@@ -966,6 +1055,7 @@ mod registry_membership_tests {
                 "discord.audit_recovery",
                 "storage.frame_evidence_prune",
                 "tui_o_nightly_replay",
+                "rate_limit.codex_footer_quota",
             ]
         );
     }

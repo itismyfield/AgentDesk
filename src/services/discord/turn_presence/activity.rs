@@ -7,6 +7,7 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use poise::serenity_prelude::ChannelId;
+use tracing::Instrument as _;
 
 use crate::services::discord::SharedData;
 use crate::services::provider::ProviderKind;
@@ -489,7 +490,9 @@ pub async fn reading_now(
     channel: ChannelId,
 ) -> Reading {
     // Bound callers' future sizes as the observation's database paths grow.
-    Box::pin(read_now(shared, provider, channel, false)).await
+    Box::pin(read_now(shared, provider, channel, false))
+        .instrument(crate::logging::pg_census::path("turn_presence.read"))
+        .await
 }
 
 async fn read_now(

@@ -1,7 +1,9 @@
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import call, patch
 
+from scripts import check_dir_fsync_single_path as guard
 from scripts.check_dir_fsync_single_path import audit
 
 CANONICAL = "src/domain/file_sync.rs"
@@ -23,6 +25,33 @@ class DirFsyncSinglePathTests(unittest.TestCase):
 
     def test_canonical_helper_alone_passes(self):
         self.assertEqual(audit(tree({})), [])
+
+    def test_skips_unrelated_files_and_preserves_sync_locations(self):
+        unrelated = "fn read(path: &Path) { let _ = File::open(path); }\n"
+        root = tree({
+            "src/read.rs": unrelated,
+            "src/open.rs": (
+                "fn persist() {\n"
+                "    let dir = File::open(\n"
+                "        parent,\n"
+                "    )?;\n"
+                "    dir.sync_all()?;\n"
+                "}\n"
+            ),
+            "src/raw.rs": "fn flush() {\n    unsafe { libc::fdatasync(fd) };\n}\n",
+            "src/windows.rs": "fn flush() {\n    unsafe { FlushFileBuffers(handle) };\n}\n",
+        })
+        with (
+            patch.object(guard, "directory_syncs", wraps=guard.directory_syncs) as directory,
+            patch.object(guard, "raw_syncs", wraps=guard.raw_syncs) as raw,
+        ):
+            findings = audit(root)
+        self.assertEqual(
+            [finding.split(": ", 1)[0] for finding in findings],
+            ["src/open.rs:2", "src/raw.rs:2", "src/windows.rs:2"],
+        )
+        self.assertNotIn(call(unrelated), directory.call_args_list)
+        self.assertNotIn(call(unrelated), raw.call_args_list)
 
     def test_inline_copies_are_rejected(self):
         for text in (
@@ -98,9 +127,14 @@ class DirFsyncSinglePathTests(unittest.TestCase):
             "    Ok(())\n"
             "}\n"
         )
-        findings = audit(tree({"src/server/drift.rs": text}))
+        with patch.object(guard, "binding_synced", wraps=guard.binding_synced) as synced:
+            findings = audit(tree({"src/server/drift.rs": text}))
         self.assertEqual(len(findings), 1)
         self.assertIn("src/server/drift.rs:2", findings[0])
+        synced.assert_called_once()
+        _, later = synced.call_args.args
+        self.assertIs(iter(later), later)
+        self.assertIn("Ok(())", next(later, ""))
 
     def test_raw_fsync_outside_the_reviewed_protocol_is_rejected(self):
         text = (

@@ -1,7 +1,7 @@
 use crate::services::discord_dm_reply_store::PendingDmReplyRecord;
+use crate::utils::async_bridge::run_async_bridge_pg;
 use rquickjs::{Ctx, Function, Object, Result as JsResult};
 use sqlx::{PgPool, Row};
-use std::future::Future;
 
 // ── DM reply tracking ops ────────────────────────────────────────
 // agentdesk.dmReply.register(sourceAgent, userId, context, ttlSeconds?)
@@ -362,15 +362,4 @@ fn dm_reply_record_json(record: PendingDmReplyRecord, ok: bool) -> String {
         resp["channelId"] = serde_json::Value::String(channel_id);
     }
     serde_json::to_string(&resp).unwrap_or_else(|_| r#"{"error":"serialize"}"#.to_string())
-}
-
-fn run_async_bridge_pg<F, T>(
-    pool: &PgPool,
-    future_factory: impl FnOnce(PgPool) -> F + Send + 'static,
-) -> Result<T, String>
-where
-    F: Future<Output = Result<T, String>> + Send + 'static,
-    T: Send + 'static,
-{
-    crate::utils::async_bridge::block_on_pg_result(pool, future_factory, |error| error)
 }

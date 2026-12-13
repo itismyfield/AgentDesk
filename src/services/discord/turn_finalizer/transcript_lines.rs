@@ -15,7 +15,7 @@ use crate::services::session_backend::{
 };
 #[path = "transcript_lines/tool_transcript.rs"]
 mod tool_transcript;
-use tool_transcript::NativeClaudeRun;
+use tool_transcript::NativeRun;
 #[path = "transcript_lines/native_codex.rs"]
 mod native_codex;
 use native_codex::process_native_codex_messages;
@@ -33,7 +33,7 @@ pub struct WatcherToolState {
     status_events: Vec<StatusEvent>,
     codex_rollout: crate::services::codex_tui::rollout_tail::RolloutRecordDecoder,
     native_codex_enabled: bool,
-    native_claude_run: Option<NativeClaudeRun>,
+    native_run: Option<NativeRun>,
     pub summary_outcome: crate::services::discord::turn_end_summary::WatcherOutcome,
 }
 
@@ -51,22 +51,13 @@ impl WatcherToolState {
             status_events: Vec::new(),
             codex_rollout: Default::default(),
             native_codex_enabled: false,
-            native_claude_run: None,
+            native_run: None,
             summary_outcome: Default::default(),
         }
     }
 
     pub fn set_provider(&mut self, provider: &ProviderKind) {
         self.native_codex_enabled = *provider == ProviderKind::Codex;
-    }
-
-    pub fn restore_native_codex(
-        &mut self,
-        decoder: crate::services::codex_tui::rollout_tail::RolloutRecordDecoder,
-        response: &mut String,
-    ) {
-        *response = decoder.response().to_string();
-        self.codex_rollout = decoder;
     }
 
     fn record_placeholder_events_from_json(&mut self, value: &serde_json::Value) {
@@ -215,7 +206,7 @@ fn scan_watcher_lines_for_turn(
                 && let Some(messages) = tool_state.codex_rollout.decode(&val)
             {
                 let native =
-                    process_native_codex_messages(messages, state, full_response, tool_state);
+                    process_native_codex_messages(&val, messages, state, full_response, tool_state);
                 outcome.assistant_text_seen |= native.assistant_text_seen;
                 if native.found_result {
                     outcome.found_result = true;
@@ -306,7 +297,7 @@ fn scan_watcher_lines_for_turn(
                                         tool_state.mark_thinking();
                                         SessionTranscriptEvent::append(
                                             &mut tool_state.transcript_events,
-                                            redacted_thinking_transcript_event(),
+                                            SessionTranscriptEvent::redacted_thinking(),
                                         );
                                     }
                                 }
@@ -348,7 +339,7 @@ fn scan_watcher_lines_for_turn(
                         tool_state.mark_thinking();
                         SessionTranscriptEvent::append(
                             &mut tool_state.transcript_events,
-                            redacted_thinking_transcript_event(),
+                            SessionTranscriptEvent::redacted_thinking(),
                         );
                     } else if let Some(line) = tool_state.current_tool_line.clone() {
                         if line.starts_with("⚙") {
@@ -592,13 +583,6 @@ mod compact_summary_tests;
 mod tests;
 
 const REDACTED_THINKING_STATUS_LINE: &str = "💭 Thinking...";
-
-fn redacted_thinking_transcript_event() -> SessionTranscriptEvent {
-    SessionTranscriptEvent {
-        status: Some("info".to_string()),
-        ..SessionTranscriptEvent::new(SessionTranscriptEventKind::Thinking)
-    }
-}
 
 fn extract_result_error_text(value: &serde_json::Value) -> String {
     let errors = value

@@ -1273,8 +1273,6 @@ class BaseDiff(Fixture):
 
 
 class NativePlan(Fixture):
-    """Native macOS/Windows runs plan only the classifier's non-PG tests; a base rebuild copies a plan's identity."""
-
     def test_only_plans_the_non_pg_names(self):
         self.write("pg.json", {"non_pg": ["m::a", "m::ign"]})
         plan = self.plan_ok(["m::a", "m::pg"], ignored=["m::ign"], workers=1,
@@ -1292,24 +1290,11 @@ class NativePlan(Fixture):
         _, err = self.plan(["m::same"], member=["m::same"], workers=1, build=args)
         self.assertIn("binary-qualified test ID", err)
 
-    def test_identity_from_copies_scope_and_build(self):
-        head = self.plan_ok(["m::a"], workers=1, build={**BUILD, "--features": "default,extra"})
-        rc, err = self.run_cli("plan", "--universe", self.dir / "list.json", "--archive", self.archive, "--workers", 1,
-                               "--sha", "b" * 40, "--identity-from", self.dir / "plan/plan.json",
-                               "--base-config", self.dir / "base.toml", "--retry-policy", self.dir / "empty.toml",
-                               "--output", self.dir / "rebuilt")
-        self.assertEqual(rc, 0, err)
-        rebuilt = json.loads((self.dir / "rebuilt/plan.json").read_text())["identity"]
-        drop = ("sha", "archive_sha256", "run_id")
-        self.assertEqual({k: v for k, v in rebuilt.items() if k not in drop},
-                         {k: v for k, v in head["identity"].items() if k not in drop})
-
 
 class ScriptRepo(Fixture):
     """A git checkout holding the CI scripts, with gh and cargo stubbed by the subclass texts."""
 
     LIB = "#[test]\nfn a() {}\n#[cfg(windows)]\n#[test]\nfn w() {}\n"
-    COMPILE_ERROR = "error: could not compile `agentdesk` (lib test) due to 1 previous error"
     # Like gh: `run list` filters by workflow, commit, status or conclusion and limit before --jq runs on
     # the --json fields; `run download` fails without the artifact and never overwrites a file.
     GH = """#!/usr/bin/env python3
@@ -1340,7 +1325,6 @@ else:
     CARGO = """#!/bin/sh
 echo "$*" >> "$CARGO_LOG"
 [ "$2" = --version ] && { echo "cargo-nextest 0.9.149"; exit 0; }
-if [ -n "$CARGO_FAIL" ]; then printf '%s\n' "$CARGO_FAIL_TEXT" >&2; exit "${CARGO_FAIL_CODE:-101}"; fi
 if [ "$2" = archive ]; then while [ "$1" != --archive-file ]; do shift; done; echo bytes > "$2"; exit 0; fi
 [ "$2" = list ] && cat "$BASE_LIST"
 """
@@ -1420,7 +1404,7 @@ if [ "$2" = archive ]; then while [ "$1" != --archive-file ]; do shift; done; ec
                 "GITHUB_SHA": head, "GITHUB_RUN_ID": "7", "GITHUB_REPOSITORY": "o/r", "GITHUB_WORKSPACE": str(cwd), "GITHUB_STEP_SUMMARY": str(summary),
                 "CARGO_LOG": str(self.dir / "cargo.log"), "BASE_LIST": str(self.dir / "base-list.json"),
                 "GH_RUNS": "[]", "GH_ARTIFACTS": str(self.dir / "artifacts"), "GH_LOG": str(self.dir / "gh.log"),
-                "CARGO_FAIL": "", "CARGO_FAIL_TEXT": self.COMPILE_ERROR, **env}
+                **env}
         full.pop("GITHUB_OUTPUT", None)
         done = self.sp.run(["bash", "scripts/ci/nextest-base-diff.sh", str(self.dir / "nextest")], cwd=cwd,
                            env=full, capture_output=True, text=True)
@@ -1430,7 +1414,6 @@ if [ "$2" = archive ]; then while [ "$1" != --archive-file ]; do shift; done; ec
 
 
 class BaseDiffScript(ScriptRepo):
-    """scripts/ci/nextest-base-diff.sh: CI Main's baseline for the exact base SHA, or a rebuild."""
     from tests.test_nextest_timings import test_older_compatible_baseline_keeps_removal_failure
 
     def test_main_baseline_is_used_when_it_matches(self):
@@ -1474,32 +1457,26 @@ class BaseDiffScript(ScriptRepo):
         self.assertIn(f"lost without a justification row: {BIN} m::a | removed", out)
         self.assertNotIn("archive", cargo)
 
-    def test_missing_or_mismatched_baseline_rebuilds_the_base_plan(self):
+    def test_missing_or_mismatched_baseline_fails_without_an_ancestor(self):
         head = self.head_plan(["m::a", "m::b"])
-        cases = ({}, self.main_success(self.baseline(["m::a"], sha="c" * 40)),
-                 self.main_success(self.baseline(["m::a"], build={**BUILD, "--features": "x"})))
-        for env in cases:
-            with self.subTest(env=env):
-                (self.dir / "cargo.log").unlink(missing_ok=True)
+        cases = (None, self.baseline(["m::a"], out="wrong-sha", sha="c" * 40),
+                 self.baseline(["m::a"], build={**BUILD, "--features": "x"}))
+        for plan in cases:
+            with self.subTest(plan=plan):
                 self.sp.run(["rm", "-rf", str(self.dir / "nextest/base")], check=True)
                 self.git("worktree", "prune")
-                rc, out, summary, cargo = self.run_script(head, **env)
-                self.assertEqual(rc, 0, out)
+                rc, out, summary, cargo = self.run_script(head, **self.main_success(plan))
+                self.assertEqual(rc, 1, out)
                 self.assertIn("::warning title=nextest baseline fallback::", out)
-                self.assertIn("nextest baseline fallback:", summary)
-                self.assertIn("against the fallback base plan", summary)
-                self.assertIn("nextest archive --lib --workspace", cargo)
+                self.assertIn("no comparable baseline was found within 30 first-parent ancestors", summary)
+                self.assertNotIn("archive", cargo)
 
-    def test_loss_fails_on_either_path_and_a_failed_rebuild_never_passes(self):
+    def test_loss_fails_on_an_exact_baseline(self):
         head = self.head_plan(["m::b"])
-        rc, out, _, _ = self.run_script(head, **self.main_success(self.baseline(["m::a"])))
-        self.assertEqual(rc, 1)
+        rc, out, _, cargo = self.run_script(head, **self.main_success(self.baseline(["m::a"])))
+        self.assertEqual(rc, 1, out)
         self.assertIn(f"lost without a justification row: {BIN} m::a | removed", out)
-        self.sp.run(["rm", "-rf", str(self.dir / "nextest/base")], check=True)
-        self.git("worktree", "prune")
-        rc, out, summary, _ = self.run_script(head, CARGO_FAIL="1")
-        self.assertNotEqual(rc, 0)
-        self.assertNotIn("against the fallback base plan", summary)
+        self.assertNotIn("archive", cargo)
 
     def test_head_plan_of_another_sha_or_run_is_refused_without_a_rebuild(self):
         head = self.head_plan(["m::a", "m::b"])
@@ -1536,8 +1513,6 @@ class BaseDiffScript(ScriptRepo):
 
 
 class AncestorBaseDiffScript(ScriptRepo):
-    """nextest-base-diff.sh when the base does not compile: the nearest first-parent ancestor's CI Main baseline."""
-
     LIB = "#[test]\nfn still_here() {}\n"
     BROKEN = LIB + "mod missing;\n"
     REPAIR = {"src/missing.rs": "pub fn repaired() {}\n"}
@@ -1584,6 +1559,38 @@ class AncestorBaseDiffScript(ScriptRepo):
         diff = self.dir / "nextest/base/diff.json"
         return rc, out, summary, cargo, gh, json.loads(diff.read_text()) if diff.exists() else None
 
+    def test_missing_base_artifact_checks_linux_loss_since_ancestor_without_rebuilding(self):
+        ancestor = self.baseline(["still_here"], sha=self.a_sha)
+        base = self.base(self.LIB + '#[cfg(target_os = "linux")]\n#[test]\nfn added_on_base() {}\n')
+        self.write("base-list.json", nextest_list(["still_here", "added_on_base"]))
+        head = self.head(self.LIB)
+        rc, out, summary, cargo, _, diff = self.go(head, **self.runs(
+            ("9", base, "success", None), ("5", self.a_sha, "success", ancestor)))
+        self.assertEqual(cargo.count("nextest archive"), 0, out)
+        self.assertIn(f"nextest-baseline for {self.a_sha} from run 5", summary)
+        self.assertIn(f"base_sha={base} run_id=5 recompiled=no", summary)
+        self.assertEqual(rc, 1, out)
+        loss = f"{BIN} added_on_base | removed"
+        self.assertEqual(diff["platform_losses"], {loss: ["linux"]})
+        self.assertIn(f"lost without a justification row: {loss}", out)
+
+    def test_ancestor_excludes_landed_changes_but_keeps_head_losses(self):
+        old = self.LIB + "mod old { #[test] fn moved() {} }\n#[test] fn retired() {}\n#[test] fn paused() {}\n"
+        a = self.commit(old, "before main changes")
+        plan = self.baseline(["still_here", "old::moved", "retired", "paused", "dyn_g"], sha=a)
+        kept = self.LIB + "#[test] #[ignore] fn paused() {}\n"
+        base = kept + "mod new { #[test] fn moved() {} }\n"
+        for loses_tests in (False, True):
+            with self.subTest(loses_tests=loses_tests):
+                self.base(base, parent=a)
+                names = ("still_here",) if loses_tests else ("still_here", "new::moved", "dyn_g")
+                head = self.head(kept if loses_tests else base + "fn unrelated() {}\n", names=names, ignored=("paused",))
+                rc, out, _, cargo, _, diff = self.go(head, **self.runs(("5", a, "success", plan)))
+                self.assertEqual(rc, int(loses_tests), out)
+                expected = [f"{BIN} {name} | removed" for name in ("dyn_g", "new::moved")] if loses_tests else []
+                self.assertEqual(diff["unjustified"], expected)
+                self.assertNotIn("archive", cargo)
+
     def test_broken_base_compares_with_the_nearest_ancestor_baseline_and_keeps_its_verdict(self):
         a0 = self.a_sha
         a0_plan = self.baseline(["still_here"], out="a0", sha=a0)
@@ -1598,11 +1605,10 @@ class AncestorBaseDiffScript(ScriptRepo):
                 b = self.base(self.BROKEN + "// a1\n", parent=a1)
                 head = self.head(self.BROKEN + "// a1\n", self.REPAIR,
                                  ignored=("dyn_g",) if label == "cargo-only test ignored" else ())
-                rc, out, summary, cargo, gh, doc = self.go(head, CARGO_FAIL="1", **self.runs(
+                rc, out, summary, cargo, gh, doc = self.go(head, **self.runs(
                     ("9", b, "failure", None), ("6", a1, "success", a1_plan), ("5", a0, "success", a0_plan)))
                 self.assertIn(f"nextest base sources at {b} lack module files (src/lib.rs:3 mod missing:", summary)
-                self.assertIn(f"nextest base build failed at {b}: compiler errors", summary)
-                self.assertEqual(cargo.count("nextest archive"), 1)
+                self.assertNotIn("archive", cargo)
                 self.assertIn(f"--commit {a1}", gh)
                 self.assertNotIn(f"--commit {a0}", gh)
                 if label == "nearest":
@@ -1625,7 +1631,7 @@ class AncestorBaseDiffScript(ScriptRepo):
             with self.subTest(kind):
                 b = self.base(self.BROKEN + linux)
                 head = self.head(lib, self.REPAIR)
-                rc, out, *_ = self.go(head, CARGO_FAIL="1", **self.runs(("5", self.a_sha, "success", a_plan)))
+                rc, out, *_ = self.go(head, **self.runs(("5", self.a_sha, "success", a_plan)))
                 self.assertEqual(rc, 1, out)
                 self.assertIn(f"against the ancestor baseline at {self.a_sha} for base {b}", self.dir.joinpath("summary.md").read_text())
                 self.assertIn(f"lost without a justification row: {BIN} linux_only | {kind}", out)
@@ -1649,64 +1655,44 @@ class AncestorBaseDiffScript(ScriptRepo):
             with self.subTest(label):
                 self.base(base_lib, base_files)
                 head = self.head(head_lib, head_files)
-                rc, out, summary, cargo, gh, _ = self.go(head, CARGO_FAIL="1", **self.runs(("5", self.a_sha, "success", a_plan)))
+                rc, out, summary, cargo, gh, _ = self.go(head, **self.runs(("5", self.a_sha, "success", a_plan)))
                 self.assertEqual(rc, 1, out)
                 self.assertIn(needle, out)
                 self.assertIn("nextest base comparison stopped in sources (exit 1)", summary)
                 self.assertEqual((gh, cargo), ("", ""))
 
-    def test_build_failures_other_than_compiler_errors_never_use_an_ancestor(self):
-        a_plan = self.baseline(["still_here"], out="a", sha=self.a_sha)
-        cases = (("exit 1 with the footer", "1", self.COMPILE_ERROR),
-                 ("exit 101 without the footer", "101", "error[E0583]: file not found for module `missing`"),
-                 ("linker failure only", "101", "error: linking with `cc` failed: exit status: 1\n" + self.COMPILE_ERROR),
-                 ("signal only", "101", "process didn't exit successfully: `rustc` (signal: 9, SIGKILL: kill)\n"
-                                        + self.COMPILE_ERROR))
-        for label, code, text in cases:
-            with self.subTest(label):
-                b = self.base(self.BROKEN)
-                head = self.head(self.BROKEN, self.REPAIR)
-                rc, out, summary, cargo, gh, _ = self.go(head, CARGO_FAIL="1", CARGO_FAIL_CODE=code, CARGO_FAIL_TEXT=text,
-                                                         **self.runs(("5", self.a_sha, "success", a_plan)))
-                self.assertEqual(rc, int(code), out)
-                self.assertIn(f"nextest base build failed at {b} (exit {code}); the ancestor fallback takes only "
-                              "compiler errors without a linker or signal trace", summary)
-                self.assertIn(f"--commit {b}", gh)
-                self.assertNotIn(f"--commit {self.a_sha}", gh)
-        with self.subTest("no ancestor baseline"):
-            b = self.base(self.BROKEN)
-            head = self.head(self.BROKEN, self.REPAIR)
-            rc, out, summary, cargo, gh, _ = self.go(head, CARGO_FAIL="1", **self.runs(("5", self.a_sha, "success", None)))
-            self.assertEqual(rc, 101, out)
-            self.assertIn(f"--commit {self.a_sha}", gh)
-            self.assertIn(f"nextest base build failed at {b}: compiler errors", summary)
-            self.assertIn(f"nextest base build failed at {b} and no comparable baseline was found within 30 "
-                          "first-parent ancestors", summary)
-            self.assertIn("nextest base comparison stopped in ancestor-baseline (exit 101)", summary)
+    def test_missing_ancestor_artifact_fails_the_comparison(self):
+        b = self.base(self.BROKEN)
+        head = self.head(self.BROKEN, self.REPAIR)
+        rc, out, summary, cargo, gh, _ = self.go(head, **self.runs(("5", self.a_sha, "success", None)))
+        self.assertEqual(rc, 1, out)
+        self.assertIn(f"--commit {self.a_sha}", gh)
+        self.assertIn(f"nextest comparison at {b} failed: no comparable baseline was found within 30 "
+                      "first-parent ancestors", summary)
+        self.assertIn("nextest base comparison stopped in ancestor-baseline (exit 1)", summary)
+        self.assertNotIn("archive", cargo)
 
-    def test_compiling_base_keeps_its_own_baseline_or_rebuild(self):
-        a_plan = self.baseline(["still_here"], out="a", sha=self.a_sha)
+    def test_exact_baseline_takes_priority_unless_incompatible(self):
+        ancestor = self.baseline(["still_here"], out="a", sha=self.a_sha)
         base_lib = self.LIB + "#[test]\nfn b() {}\n"
-        self.write("base-list.json", nextest_list(["still_here", "b"]))
-        for label in ("exact", "rebuild"):
-            with self.subTest(label):
+        for build in (BUILD, {**BUILD, "--features": "x"}):
+            with self.subTest(build=build):
                 b = self.base(base_lib)
                 head = self.head(base_lib + "#[test]\nfn h() {}\n", names=("still_here", "b", "h"))
-                rows = [("5", self.a_sha, "success", a_plan)]
-                if label == "exact":
-                    rows.insert(0, ("9", b, "success", self.baseline(["still_here", "b"], out="b", sha=b)))
-                rc, out, summary, cargo, gh, doc = self.go(head, **self.runs(*rows))
+                exact = self.baseline(["still_here", "b"], out="b", sha=b, build=build)
+                rc, out, summary, cargo, gh, doc = self.go(head, **self.runs(
+                    ("9", b, "success", exact), ("5", self.a_sha, "success", ancestor)))
                 self.assertEqual(rc, 0, out)
-                self.assertNotIn(f"--commit {self.a_sha}", gh)
-                self.assertNotIn("ancestor", summary)
-                self.assertEqual((doc["comparison_base_sha"], doc["removed"], doc["added"]), (b, [], [f"{BIN} h"]))
-                self.assertNotIn("baseline_sha", doc)
-                if label == "exact":
+                self.assertNotIn("archive", cargo)
+                self.assertEqual(doc["comparison_base_sha"], b)
+                if build == BUILD:
+                    self.assertNotIn(f"--commit {self.a_sha}", gh)
                     self.assertIn(f"against CI Main's baseline at {b}: exit 0", summary)
-                    self.assertNotIn("archive", cargo)
+                    self.assertEqual((doc["removed"], doc["added"]), ([], [f"{BIN} h"]))
+                    self.assertNotIn("baseline_sha", doc)
                 else:
-                    self.assertIn(f"against the fallback base plan at {b}: exit 0", summary)
-                    self.assertIn("nextest archive --lib --workspace", cargo)
+                    self.assertIn("from run 9 (completed/success) is incompatible", summary)
+                    self.assertEqual(doc["baseline_sha"], self.a_sha)
 
     def test_shallow_merge_checkout_fetches_the_first_parent_line(self):
         a_plan = self.baseline(["still_here"], out="a", sha=self.a_sha)
@@ -1729,7 +1715,7 @@ class AncestorBaseDiffScript(ScriptRepo):
                 self.sp.run(["rm", "-rf", str(self.dir / "nextest/base")], check=True)
                 self.sp.run(["git", "-C", str(clone), "worktree", "prune"], check=True)
                 self.sp.run(["git", "-C", str(clone), "remote", "set-url", "origin", url], check=True)
-                rc, out, summary, *_ = self.run_script(merge, cwd=clone, PR_HEAD_SHA=pr, CARGO_FAIL="1", **rows)
+                rc, out, summary, *_ = self.run_script(merge, cwd=clone, PR_HEAD_SHA=pr, **rows)
                 if label == "fetch":
                     self.assertEqual(rc, 0, out)
                     self.assertIn(f"ancestor {self.a_sha} (2 first-parent commits below {b})", summary)

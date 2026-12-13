@@ -230,28 +230,16 @@ def selects(patterns: list[str], path: str) -> bool:
     return any(glob_matcher(pattern).match(path) for pattern in patterns)
 
 
-def derived_cross_os_consumers(
-    output_format: str = "paths", scope: str = "src/services/discord"
-) -> tuple[str, ...]:
+@functools.cache
+def cross_os_walk() -> dict[str, tuple[str, ...]]:
     completed = subprocess.run(
-        [sys.executable, str(CROSS_OS_CONSUMER_SCRIPT), "--format", output_format, "--scope", scope],
+        [sys.executable, str(CROSS_OS_CONSUMER_SCRIPT), "--format", "combined"],
         capture_output=True,
         text=True,
         check=True,
         cwd=REPO_ROOT,
     )
-    return tuple(completed.stdout.split())
-
-
-def unreachable_rust_files() -> tuple[str, ...]:
-    completed = subprocess.run(
-        [sys.executable, str(CROSS_OS_CONSUMER_SCRIPT), "--format", "unreachable", "--scope", "src"],
-        capture_output=True,
-        text=True,
-        check=True,
-        cwd=REPO_ROOT,
-    )
-    return tuple(completed.stdout.split())
+    return {key: tuple(value) for key, value in json.loads(completed.stdout).items()}
 
 
 def workflow_paths(root: Path = REPO_ROOT) -> tuple[Path, ...]:
@@ -849,13 +837,13 @@ class FastCheckCiWiringTests(unittest.TestCase):
         selectors = paths_filter_definitions(workflow)["cross_os_rust"]
         self.assertEqual(
             tuple(path for path in selectors if path.startswith("src/services/discord/")),
-            derived_cross_os_consumers("globs"),
+            cross_os_walk()["relay_globs"],
         )
 
     def test_cfg_consumers_across_src_select_windows(self) -> None:
         workflow = PR_WORKFLOW.read_text(encoding="utf-8")
         filters = paths_filter_definitions(workflow)
-        consumers = derived_cross_os_consumers(scope="src")
+        consumers = cross_os_walk()["src_paths"]
         self.assertTrue(consumers)
         for selector in ("rust_compile", "cross_os_rust"):
             with self.subTest(filter=selector):
@@ -897,7 +885,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
         self.assertNotIn("src/services/discord/**", paths)
         self.assertEqual([pattern for pattern in paths if pattern.startswith("!")], [])
 
-        consumers = derived_cross_os_consumers()
+        consumers = cross_os_walk()["relay_paths"]
         self.assertGreater(len(consumers), 100)
         self.assertEqual([path for path in consumers if not selects(paths, path)], [])
         for path in CFG_SHIM_CONSUMERS:
@@ -926,7 +914,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
         is its own oracle. Pinning the unreached set turns the next resolver gap
         into a failure here rather than a green lane that proves nothing.
         """
-        unreached = unreachable_rust_files()
+        unreached = cross_os_walk()["src_unreachable"]
         expected = [path for path, _ in UNREACHABLE_RUST_FILES]
         expected.append("src/services/discord/health/stall_verdict.rs")
         self.assertEqual(unreached, tuple(sorted(expected)))

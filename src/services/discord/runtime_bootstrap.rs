@@ -22,6 +22,8 @@ mod intake_delivery_sweep;
 #[path = "herdr_terminate/missing_marker_tests.rs"]
 mod missing_marker_tests;
 mod o_writer_host;
+#[cfg(test)]
+pub(super) use o_writer_host::local_custody;
 mod orphan_recovery;
 mod owner_cleanup;
 pub(super) mod owner_execution;
@@ -592,7 +594,7 @@ mod bootstrap_tests {
     #[test]
     fn restored_settings_filters_sort_parse_and_drop_disabled_entries() {
         let mut settings = DiscordBotSettings::default();
-        settings.channel_fast_modes.insert("300".to_string(), true);
+        settings.channel_fast_modes.insert("20".to_string(), true);
         settings.channel_fast_modes.insert("100".to_string(), true);
         settings.channel_fast_modes.insert("200".to_string(), false);
         settings
@@ -610,7 +612,7 @@ mod bootstrap_tests {
         settings
             .channel_fast_mode_reset_pending
             .insert("bad-reset-entry".to_string());
-        settings.channel_codex_goals.insert("700".to_string(), true);
+        settings.channel_codex_goals.insert("70".to_string(), true);
         settings.channel_codex_goals.insert("600".to_string(), true);
         settings
             .channel_codex_goals
@@ -633,7 +635,7 @@ mod bootstrap_tests {
                 &settings,
                 &ProviderKind::Codex,
             )),
-            vec![100, 300]
+            vec![20, 100]
         );
         assert_eq!(
             restored_fast_mode_reset_entries(&settings),
@@ -650,7 +652,7 @@ mod bootstrap_tests {
         );
         assert_eq!(
             sorted_channel_ids(restored_codex_goals_enabled_channels(&settings)),
-            vec![600, 700]
+            vec![70, 600]
         );
         assert_eq!(
             sorted_channel_ids(restored_codex_goals_reset_channels(&settings)),

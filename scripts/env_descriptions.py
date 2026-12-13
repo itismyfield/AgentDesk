@@ -22,7 +22,6 @@ DESCRIPTIONS = {
     'AGENTDESK_E2E_CHANNEL_IDS': 'The HTTP route subtree is mounted only when `AGENTDESK_E2E_CONTROL=1` was present when dcserver started, and every operation is restricted to channel IDs captu…',
     'AGENTDESK_E2E_CONTROL': 'The HTTP route subtree is mounted only when `AGENTDESK_E2E_CONTROL=1` was present when dcserver started, and every operation is restricted to channel IDs captu…',
     'AGENTDESK_INSTANCE_ID': 'Resolve self `instance_id`, preferring the bootstrap cache, then `AGENTDESK_INSTANCE_ID`, then `{hostname}-{pid}`.',
-    'AGENTDESK_KAKAO_TOKEN_STORE_DIR': 'Offline settings probe.',
     'AGENTDESK_PROMPT_CACHE_DEFAULT_MINUTES': '`AGENTDESK_PROMPT_CACHE_DEFAULT_MINUTES` accepts `5` or `60`; anything else (including the variable being unset) returns `None`.',
     'AGENTDESK_REBIND_ORIGIN_DEADLINE_SECS': '#3581: resolve the rebind-origin reap deadline from `AGENTDESK_REBIND_ORIGIN_DEADLINE_SECS` (clamped to [`REBIND_ORIGIN_DEADLINE_SECS_MIN`]), falling back to […',
     'AGENTDESK_RECOVERY_ANCHOR_REPOST': '#3610 PR-2: gate for the recovery anchor-repost fallback (`AGENTDESK_RECOVERY_ANCHOR_REPOST`).',

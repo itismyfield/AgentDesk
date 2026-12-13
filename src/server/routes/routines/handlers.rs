@@ -22,7 +22,7 @@ use super::responses::{
 };
 use super::{
     AttachRoutineBody, ListRoutinesQuery, ListRunsQuery, PatchRoutineBody, ResumeRoutineBody,
-    RoutineMetricsQuery, SearchRoutineRunResultsQuery,
+    RoutineMetricsQuery, RoutineRunArchiveQuery, SearchRoutineRunResultsQuery,
 };
 use crate::api_caller_observability::RequestPrincipal;
 use crate::error::{AppError, AppResult};
@@ -34,7 +34,9 @@ use crate::services::routines::execution_mode::{
 use crate::services::routines::provider_choice::{self, ProviderChoice, choice_for_request};
 use crate::services::routines::run_diagnostics::{self, RunEntryPath};
 use crate::services::routines::runtime::RoutineRunOutcome;
-use crate::services::routines::store::{ClaimedRoutineRun, RoutineRecord, RoutineRunRecord};
+use crate::services::routines::store::{
+    ClaimedRoutineRun, RoutineRecord, RoutineRunDayCounts, RoutineRunRecord,
+};
 use crate::services::routines::{
     NewRoutine, RoutineLifecycleEvent, RoutineScriptLoader, RoutineSessionCommand, RoutineStore,
     execute_claimed_script_run, hook_token_hash, validate_migrated_launchd_activation,
@@ -131,6 +133,70 @@ pub async fn routine_metrics(
             "agent_id": query.agent_id,
             "since": query.since,
         },
+    })))
+}
+
+const ROUTINE_RUN_ARCHIVE_MAX_DAYS: usize = 31;
+
+fn kst_day_start(date: chrono::NaiveDate) -> chrono::DateTime<chrono::Utc> {
+    date.and_time(chrono::NaiveTime::MIN).and_utc() - chrono::Duration::hours(9)
+}
+
+pub async fn routine_run_archive(
+    State(state): State<AppState>,
+    Query(query): Query<RoutineRunArchiveQuery>,
+) -> AppResult<Json<Value>> {
+    let days: Vec<_> = query
+        .from
+        .iter_days()
+        .take_while(|day| *day <= query.to)
+        .take(ROUTINE_RUN_ARCHIVE_MAX_DAYS + 1)
+        .collect();
+    if days.is_empty() || days.len() > ROUTINE_RUN_ARCHIVE_MAX_DAYS {
+        return Err(AppError::bad_request(format!(
+            "from..to must cover 1 to {ROUTINE_RUN_ARCHIVE_MAX_DAYS} KST days"
+        )));
+    }
+    let store = routine_store(&state)?;
+    let mut counts: HashMap<_, _> = store
+        .run_day_counts(
+            kst_day_start(query.from),
+            kst_day_start(query.to + chrono::Days::new(1)),
+        )
+        .await
+        .map_err(store_error)?
+        .into_iter()
+        .map(|day| (day.date, day))
+        .collect();
+    let days: Vec<RoutineRunDayCounts> = days
+        .into_iter()
+        .map(|date| {
+            counts.remove(&date).unwrap_or(RoutineRunDayCounts {
+                date,
+                ..Default::default()
+            })
+        })
+        .collect();
+    let limit = normalize_routine_run_limit(query.limit);
+    let runs = match query.date {
+        Some(date) => store
+            .runs_started_between(
+                kst_day_start(date),
+                kst_day_start(date + chrono::Days::new(1)),
+                limit,
+            )
+            .await
+            .map_err(store_error)?,
+        None => Vec::new(),
+    };
+    Ok(Json(json!({
+        "timezone": "Asia/Seoul",
+        "from": query.from,
+        "to": query.to,
+        "days": days,
+        "date": query.date,
+        "limit": limit,
+        "runs": runs,
     })))
 }
 

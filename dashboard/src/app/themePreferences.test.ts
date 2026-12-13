@@ -11,10 +11,11 @@ import {
 function createStorage(seed: Record<string, string> = {}): Storage {
   const data = new Map(Object.entries(seed));
   return {
-    length: data.size,
+    get length() {
+      return data.size;
+    },
     clear() {
       data.clear();
-      this.length = 0;
     },
     getItem(key) {
       return data.get(key) ?? null;
@@ -24,11 +25,9 @@ function createStorage(seed: Record<string, string> = {}): Storage {
     },
     removeItem(key) {
       data.delete(key);
-      this.length = data.size;
     },
     setItem(key, value) {
       data.set(key, value);
-      this.length = data.size;
     },
   };
 }
