@@ -22,6 +22,7 @@ fn pending(id: u64, nonce: &str) -> Pending {
         version: 1,
         id,
         source_ids: Vec::new(),
+        origins: Vec::new(),
         nonce: nonce.into(),
         session: None,
         path: None,
@@ -135,6 +136,54 @@ async fn i7441b_pending_byte_eviction_and_corrupt_quarantine() {
     assert!(records.iter().any(|p| p.id == 2));
     assert!(records.iter().any(|p| p.id == row.user_msg_id));
     assert!(std::fs::metadata(&file).unwrap().len() <= 8 * 1024 * 1024);
+    row.input_origin_ids = vec!["B".into()];
+    let mut conflicting = row.clone();
+    conflicting.session_id = Some("different-session".into());
+    assert!(capture(&ProviderKind::Claude, &row).await);
+    let original = std::fs::read(&file).unwrap();
+    assert!(!capture(&ProviderKind::Claude, &conflicting).await);
+    assert!(std::fs::read(&file).unwrap() == original);
+    let mut failures = Vec::new();
+    for (boundary, size, evictable) in [
+        ("age", 2, true),
+        ("count", LEDGER_ENTRY_CAP, true),
+        ("count", LEDGER_ENTRY_CAP, false),
+        ("bytes", 2, true),
+        ("bytes", 2, false),
+    ] {
+        let mut entries: Vec<_> = (1..=size as u64).map(|id| pending(id, "prior")).collect();
+        for entry in &mut entries {
+            entry.origins = vec![format!("A-{}", entry.id)];
+            if boundary == "age" {
+                entry.captured_ms -= LEDGER_RETENTION_MS + 1;
+            }
+        }
+        if evictable {
+            entries.last_mut().unwrap().origins.clear();
+        }
+        if boundary == "bytes" {
+            entries[0].body = "a".repeat(4 * 1024 * 1024);
+            entries[1].body = "b".repeat(3 * 1024 * 1024);
+        }
+        save(&file, &entries).unwrap();
+        let before = std::fs::read(&file).unwrap();
+        let accepted = capture(&ProviderKind::Claude, &row).await;
+        let after = read(&file).unwrap();
+        let intact = if evictable {
+            after.len() == size
+                && after[..size - 1] == entries[..size - 1]
+                && after.last().unwrap().origins == row.input_origin_ids
+        } else {
+            std::fs::read(&file).unwrap() == before
+        };
+        if accepted != evictable || !intact {
+            failures.push((boundary, evictable, accepted, intact));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "boundary, cache available, accepted, preserved: {failures:?}"
+    );
     std::fs::write(&file, b"corrupt pending").unwrap();
     capture(&ProviderKind::Claude, &f.row).await;
     assert_eq!(read(&file).unwrap().len(), 1);

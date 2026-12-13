@@ -12,7 +12,7 @@ subcommand starts the server.
 Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this file drifts.
 
 - Top-level commands: 40
-- Commands including nested subcommands: 76
+- Commands including nested subcommands: 77
 
 ## Global options
 
@@ -28,6 +28,7 @@ Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this 
 |---|---|---|
 | [`agentdesk dcserver`](#agentdesk-dcserver) | Start Discord bot server(s) |  |
 | [`agentdesk dev-instance`](#agentdesk-dev-instance) | Write an isolated instance credential from stdin |  |
+| [`agentdesk dev-instance state-measure`](#agentdesk-dev-instance-state-measure) |  | `#[cfg(unix)]` |
 | [`agentdesk dev-instance credential-write`](#agentdesk-dev-instance-credential-write) |  |  |
 | [`agentdesk init`](#agentdesk-init) | Run the initial setup wizard |  |
 | [`agentdesk reconfigure`](#agentdesk-reconfigure) | Re-run the configuration wizard |  |
@@ -123,7 +124,14 @@ Usage: `agentdesk dev-instance <COMMAND>`
 
 Subcommands:
 
+- `state-measure`
 - `credential-write`
+
+### `agentdesk dev-instance state-measure`
+
+Notes: `#[cfg(unix)]`.
+
+Usage: `agentdesk dev-instance state-measure`
 
 ### `agentdesk dev-instance credential-write`
 

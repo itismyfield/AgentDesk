@@ -1,7 +1,3 @@
-//! #3479 recovered-turn analytics + transcript-persistence helpers, moved
-//! verbatim out of recovery_engine.rs (behavior-preserving — only visibility
-//! prefixes and `super::` depth adjusted).
-
 use super::*;
 
 pub(super) fn extract_turn_analytics_from_output(
@@ -67,12 +63,36 @@ pub(super) async fn persist_recovered_transcript(
     state: &inflight::InflightTurnState,
     dispatch_id: Option<&str>,
     assistant_message: &str,
+    delivery: RecoveryRelayOutcome,
+    (session, usage): (Option<String>, Option<TurnTokenUsage>),
 ) -> bool {
+    let Some(pool) = pg_pool else {
+        return delivery.delivered() && !assistant_message.trim().is_empty();
+    };
+    let dispatch_id = dispatch_id.or(state.dispatch_id.as_deref());
+    if let Some(user) = optional_message_id(state.user_msg_id) {
+        let channel = ChannelId::new(state.channel_id);
+        turn_bridge::persist_turn_analytics_row_with_handles(
+            pg_pool,
+            provider,
+            channel,
+            user,
+            resolve_role_binding(channel, state.channel_name.as_deref()).as_ref(),
+            dispatch_id,
+            state.session_key.as_deref(),
+            session.as_deref().or(state.session_id.as_deref()),
+            state,
+            usage.unwrap_or_default(),
+            recovered_turn_duration_ms(Some(&state.started_at)).unwrap_or(0),
+        );
+    }
     let assistant_message = assistant_message.trim();
     if assistant_message.is_empty() {
         return false;
     }
-    settle_recovered_answer(pg_pool, state, assistant_message).await;
+    if delivery.delivered() {
+        settle_recovered_answer(pg_pool, state, assistant_message).await;
+    }
     if crate::services::discord::channel_effects::for_rows(&[Some(state)]).suppressed() {
         return false;
     }
@@ -85,25 +105,26 @@ pub(super) async fn persist_recovered_transcript(
         &state.started_at,
     );
     let channel_id_text = state.channel_id.to_string();
-    match crate::db::session_transcripts::persist_turn_db(
-        pg_pool,
-        crate::db::session_transcripts::PersistSessionTranscript {
-            turn_id: &turn_id,
-            session_key: state.session_key.as_deref(),
-            channel_id: Some(channel_id_text.as_str()),
-            agent_id: None,
-            provider: Some(provider.as_str()),
-            dispatch_id,
-            user_message: &state.user_text,
-            assistant_message,
-            events: &[],
-            duration_ms: None,
-            turn_started_at_millis: None,
-        },
-    )
-    .await
-    {
-        Ok(_) => true,
+    let entry = crate::db::session_transcripts::PersistSessionTranscript {
+        turn_id: &turn_id,
+        session_key: state.session_key.as_deref(),
+        channel_id: Some(channel_id_text.as_str()),
+        agent_id: None,
+        provider: Some(provider.as_str()),
+        dispatch_id,
+        user_message: &state.user_text,
+        assistant_message,
+        events: &[],
+        duration_ms: None,
+        turn_started_at_millis: None,
+    };
+    let result = if delivery.delivered() {
+        crate::db::session_transcripts::persist_turn_db(pg_pool, entry).await
+    } else {
+        crate::db::session_transcripts::persist_dispatch_evidence(pool, entry).await
+    };
+    match result {
+        Ok(stored) => stored,
         Err(e) => {
             let ts = chrono::Local::now().format("%H:%M:%S");
             tracing::warn!("  [{ts}] ⚠ recovery: failed to persist session transcript: {e}");

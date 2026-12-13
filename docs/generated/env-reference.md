@@ -92,7 +92,7 @@ Regenerate with `python3 scripts/generate_env_reference.py`; CI fails when this 
 | `AGENTDESK_STALE_REPLAY_V1` | `src/services/discord/replay_policy/activation.rs` |  |
 | `AGENTDESK_STATUS_INTERVAL_SECS` | `src/services/discord/bot_runtime.rs` | Minimum interval between Discord placeholder progress edits (AGENTDESK_STATUS_INTERVAL_SECS, default 5s). |
 | `AGENTDESK_TEST_AGY_LOGIN` | `src/config/test_instance/agy_cell.rs` |  |
-| `AGENTDESK_TEST_LEASE` | `src/config/test_instance/lifecycle.rs` |  |
+| `AGENTDESK_TEST_LEASE` | `src/cli/dev_instance/state_measure.rs`, `src/config/test_instance/lifecycle.rs` |  |
 | `AGENTDESK_TEST_MANIFEST` | `src/config/test_instance.rs` |  |
 | `AGENTDESK_TEST_RUN` | `src/config/test_instance/lifecycle.rs` |  |
 | `AGENTDESK_TEST_RUNTIME` | `src/config/runtime_root_guard.rs` |  |

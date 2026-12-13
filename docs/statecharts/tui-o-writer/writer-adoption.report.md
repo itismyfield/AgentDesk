@@ -20,7 +20,7 @@ One TUI-bound channel carries one turn; one non-TUI channel in the same config c
 
 Terminal actions map to `terminal_outcome_delivery.rs:452-474`. The live bridge tick has its own D07 model below. Other actions map to restart recovery (`recovery_engine/completion_delivery.rs:117-151`), the watcher dispatch finalizer (`tmux_watcher.rs:2351-2392`), the takeovers (`late_adopt.rs:182-186`, `late_adopt/codex.rs:203-310`), the stale end-of-file handoff (`writer/deferred.rs:26-29`), refusal (`writer/host.rs:659-678`, `host/first_init.rs:79-80`, `writer/activation.rs:223-225`) and headless delivery (`turn_bridge/headless_delivery.rs:588-608`).
 
-A restart keeps the turn: a running turn's bridge is restored and judges again (`restore_inflight.rs:1901`); a held row waits for the once-per-boot recovery.
+After a restart, `restore_inflight_states` in `recovery_engine/restore_inflight.rs` calls `spawn_turn_bridge` so the bridge can reassess a running turn. A held row waits for recovery once per boot.
 
 ## Rules
 
@@ -61,7 +61,7 @@ Main's violations are code paths on the baseline. Legacy posts the Deferred turn
 |---|---|
 | `RecoveryBody` owned / typed TUI / settle | `health/recovery.rs:452` peek and `:613` claim; `:460` → `recovery/leak_recovery_ledger.rs` `leak_recovery_tui_resend_cut` returns before any Discord call; a fully confirmed ledger settles at `health/recovery.rs:836` |
 | `HeadlessTerminal` | non-TUI or untyped rows keep the W33 EDIT `:634` and POST `:666` |
-| Watchdog, wake | `runtime_bootstrap/framework_setup.rs:166` → `recovery/stall_watchdog_task.rs:12` → `recovery/watchdog_pass.rs:674`; woken by `stream_loop/provider_recovery.rs:85`, `message_handler/foreign_row.rs:93` |
+| Watchdog, wake | `runtime_bootstrap/framework_setup.rs:166` → `recovery/stall_watchdog_task.rs:12` → `recovery/watchdog_pass.rs` (`run_stall_watchdog_pass`); woken by `stream_loop/provider_recovery.rs:85`, `message_handler/foreign_row.rs:93` |
 | Boot, manual | restart-mode and rebind-origin rows return at `health/recovery.rs:396`; W33 has no manual caller |
 
 ## D02 ordinary Codex idle scan

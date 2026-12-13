@@ -235,6 +235,66 @@ prepare_install_support() {
   verify_install_support "$INSTALL_SUPPORT_DIR" || fail "Installer support checksum mismatch"
 }
 
+select_release_tag() {
+  python3 - "$@" <<'PY_RELEASE'
+import json
+import sys
+from pathlib import Path
+from urllib.parse import quote
+
+metadata, archive, status = sys.argv[1:]
+try:
+    release = json.loads(Path(metadata).read_text(encoding="utf-8"))
+    if status == "404":
+        sys.exit(0 if release["message"] == "Not Found" else 1)
+    tag, assets = release["tag_name"], release["assets"]
+    if (
+        not isinstance(tag, str) or not tag or tag in (".", "..")
+        or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in tag)
+        or not isinstance(assets, list)
+        or release.get("draft") or release.get("prerelease")
+    ):
+        sys.exit(1)
+    names = [asset["name"] for asset in assets]
+    if any(not isinstance(name, str) or not name.strip() for name in names):
+        sys.exit(1)
+    if archive in names:
+        print(quote(tag, safe=""))
+except (OSError, ValueError, KeyError, TypeError):
+    sys.exit(1)
+PY_RELEASE
+}
+
+verify_release_archive() {
+  python3 - "$@" <<'PY_CHECKSUM'
+import hashlib
+import re
+import sys
+from pathlib import Path
+
+archive, checksums = map(Path, sys.argv[1:])
+try:
+    expected = []
+    for row in checksums.read_text(encoding="utf-8").splitlines():
+        entry = re.fullmatch(r"([0-9a-fA-F]{64})  (\S+)", row)
+        if not entry:
+            raise ValueError("Malformed checksums.txt")
+        digest, name = entry.groups()
+        if name == archive.name:
+            expected.append(digest.lower())
+    if len(expected) != 1:
+        raise ValueError(f"Expected one checksum for {archive.name} in checksums.txt")
+    actual = hashlib.sha256()
+    with archive.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            actual.update(chunk)
+    if actual.hexdigest() != expected[0]:
+        raise ValueError(f"Checksum mismatch for {archive.name}")
+except (OSError, ValueError) as error:
+    sys.exit(str(error))
+PY_CHECKSUM
+}
+
 finish_install() {
   local status="$?" target="$INSTALL_DIR/bin/agentdesk"
   trap - EXIT
@@ -465,19 +525,28 @@ prepare_install_support
 
 # ── Download latest release ───────────────────────────────────────────────────
 ARTIFACT="agentdesk-${OS}-${ARCH}"
+ARCHIVE="${ARTIFACT}.tar.gz"
 
 info "Checking latest release..."
-LATEST_TAG=$(
-  curl -sfL "https://api.github.com/repos/$REPO/releases/latest" 2>/dev/null \
-    | grep '"tag_name"' \
-    | head -1 \
-    | sed 's/.*: *"\(.*\)".*/\1/' \
-    || true
-)
+LATEST_JSON="$INSTALL_SCRATCH/latest-release.json"
+if ! LATEST_STATUS=$(curl -sSL --connect-timeout 10 --max-time 30 \
+  -o "$LATEST_JSON" -w '%{http_code}' "https://api.github.com/repos/$REPO/releases/latest"); then
+  fail "Cannot query latest GitHub release"
+fi
+case "$LATEST_STATUS" in
+  200|404)
+    LATEST_TAG=$(select_release_tag "$LATEST_JSON" "$ARCHIVE" "$LATEST_STATUS") ||
+      fail "Invalid latest release metadata"
+    ;;
+  *) fail "GitHub release lookup failed (HTTP $LATEST_STATUS)" ;;
+esac
 
 if [ -z "$LATEST_TAG" ]; then
-  # No releases yet — fall back to building from source
-  warn "No GitHub release found. Falling back to source build..."
+  if [ "$LATEST_STATUS" = 404 ]; then
+    warn "No GitHub release found. Falling back to source build..."
+  else
+    warn "The latest release has no $ARCHIVE. Falling back to source build..."
+  fi
 
   if ! command -v cargo &>/dev/null; then
     echo ""
@@ -530,18 +599,24 @@ if [ -z "$LATEST_TAG" ]; then
   cd /
   ok "Built and installed from source"
 else
-  DOWNLOAD_URL="https://github.com/$REPO/releases/download/$LATEST_TAG/${ARTIFACT}.tar.gz"
+  RELEASE_URL="https://github.com/$REPO/releases/download/$LATEST_TAG"
+  DOWNLOAD_URL="$RELEASE_URL/$ARCHIVE"
   info "Downloading $LATEST_TAG..."
 
   TMPDIR_DL="$INSTALL_SCRATCH"
 
-  if ! curl -fSL "$DOWNLOAD_URL" -o "$TMPDIR_DL/${ARTIFACT}.tar.gz"; then
+  if ! curl -fSL "$DOWNLOAD_URL" -o "$TMPDIR_DL/$ARCHIVE"; then
     fail "Download failed. URL: $DOWNLOAD_URL"
   fi
+  if ! curl -fSL "$RELEASE_URL/checksums.txt" -o "$TMPDIR_DL/checksums.txt"; then
+    fail "Checksum download failed. URL: $RELEASE_URL/checksums.txt"
+  fi
+  verify_release_archive "$TMPDIR_DL/$ARCHIVE" "$TMPDIR_DL/checksums.txt" ||
+    fail "Release archive verification failed"
 
   info "Extracting..."
   cd "$TMPDIR_DL"
-  tar xzf "${ARTIFACT}.tar.gz"
+  tar xzf "$ARCHIVE"
 
   install_runtime "$TMPDIR_DL/$ARTIFACT" "$TMPDIR_DL/$ARTIFACT/agentdesk"
   cd /
