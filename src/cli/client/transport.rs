@@ -136,6 +136,11 @@ pub(crate) fn post_full(path: &str, body: Value, action: &str) -> Result<(), Str
     };
     let (status, reply) = post_json_local_at(&base, path, &body).map_err(failure)?;
     if !(200..300).contains(&status) {
+        if action == "send-to-agent"
+            && let Some(line) = crate::domain::agent_handoff::one_line(&reply)
+        {
+            return Err(line);
+        }
         return Err(crate::cli::utils::reply_error(&reply, action, status));
     }
     print_json(&reply);
