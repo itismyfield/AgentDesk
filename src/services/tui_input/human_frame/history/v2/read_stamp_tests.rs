@@ -1,15 +1,44 @@
+use super::super::channel_views::{IndexCounts, Views};
 use super::super::native::{Disposition, barrier::Barrier};
 use super::super::native_support::Fixture;
 use super::*;
+use std::cell::{Cell, RefCell};
 use std::io::Write;
 
 const NS: &str = "native-fixture";
 const FRAME: &str = "한국어 원본 입력";
 
-thread_local! { static DIGESTED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) }; }
+thread_local! {
+    static WORK: RefCell<Option<HistoryWork>> = const { RefCell::new(None) };
+}
 
-pub(in super::super) fn record_digest(hasher: &blake3::Hasher) {
-    DIGESTED.with(|digested| digested.set(digested.get() + hasher.count()));
+pub(in super::super) fn observe_work(record: impl FnOnce(&mut HistoryWork)) {
+    WORK.with(|slot| {
+        if let Some(work) = slot.borrow_mut().as_mut() {
+            record(work);
+        }
+    });
+}
+
+fn measure_work<T>(writer: Option<u64>, run: impl FnOnce() -> T) -> (T, HistoryWork) {
+    struct Restore(Option<HistoryWork>);
+
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            WORK.with(|slot| slot.replace(self.0.take()));
+        }
+    }
+
+    let work = HistoryWork {
+        index: writer.map(|writer| IndexCounts {
+            writer,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let _restore = Restore(WORK.with(|slot| slot.replace(Some(work))));
+    let result = run();
+    (result, WORK.with(|slot| slot.take()).unwrap())
 }
 
 fn scratch() -> (crate::config::TestRuntimeRootGuard, tempfile::TempDir) {
@@ -607,11 +636,13 @@ fn a_write_and_the_next_channel_view_do_not_reencode_a_large_passive_history() {
     history.transaction(|_| Ok(())).unwrap();
     history.native_classification_for_channel(channel).unwrap();
 
-    DIGESTED.with(|digested| digested.set(0));
-    history.try_native_not_sent(NS, &f.ticket).unwrap();
-    let view = history.native_classification_for_channel(channel).unwrap();
-    assert!(!view.registrations[0].candidate);
-    let digested = DIGESTED.with(std::cell::Cell::get);
+    let (_, work) = measure_work(None, || {
+        history.try_native_not_sent(NS, &f.ticket).unwrap();
+        let view = history.native_classification_for_channel(channel).unwrap();
+        assert!(!view.registrations[0].candidate);
+    });
+    let digested = work.digested;
+    assert!(digested > 0, "the measured write hashes input");
     assert!(
         digested < raw.len() as u64 / 10,
         "digested {digested} bytes of a {} byte history",
@@ -650,20 +681,22 @@ fn native_lookups_in_a_7000_entry_passive_history_do_not_scan_every_entry() {
     history.ack_native_withdrawal_notice(NS, ticket).unwrap();
     history.native_settlement(NS, ticket).unwrap();
 
-    let before = super::slots::tests::key_work();
-    for _ in 0..20 {
-        history.native_settlement(NS, ticket).unwrap();
-        history.native_ticket(NS, &ticket.key).unwrap();
-        history.native_boot_record(NS, ticket).unwrap();
-        history.source(NS, &ticket.key).unwrap();
-    }
-    let outcome = Fixture::outcome(Disposition::Executed);
-    assert!(history.record_native_outcome(NS, ticket, &outcome).unwrap());
-    assert_eq!(
-        history.native_settlement(NS, ticket).unwrap().outcome,
-        Some(outcome)
-    );
-    let work = super::slots::tests::key_work() - before;
+    let (_, measured) = measure_work(None, || {
+        for _ in 0..20 {
+            history.native_settlement(NS, ticket).unwrap();
+            history.native_ticket(NS, &ticket.key).unwrap();
+            history.native_boot_record(NS, ticket).unwrap();
+            history.source(NS, &ticket.key).unwrap();
+        }
+        let outcome = Fixture::outcome(Disposition::Executed);
+        assert!(history.record_native_outcome(NS, ticket, &outcome).unwrap());
+        assert_eq!(
+            history.native_settlement(NS, ticket).unwrap().outcome,
+            Some(outcome)
+        );
+    });
+    let work = measured.key_ops;
+    assert!(work > 0, "the measured lookups compare or hash keys");
     assert!(
         work < 7000,
         "82 lookups did {work} key comparisons or hashes"
@@ -750,32 +783,33 @@ fn indexed_lookups_answer_what_a_linear_scan_answers_through_every_mutation() {
     assert_indexed_is_linear(state, &probes);
 }
 
-#[derive(Debug, Default)]
-pub(in super::super) struct IndexWork {
-    writer: u64,
-    rebuilds: usize,
-    digest_inputs: usize,
-    visits: usize,
-    reencoded: usize,
-}
+#[test]
+fn index_work_is_lazy_unless_a_different_writer_is_observed() {
+    let mut work = Views::default().work;
+    let calls = Cell::new(0);
+    let reencoded = || {
+        calls.set(calls.get() + 1);
+        true
+    };
 
-impl IndexWork {
-    pub(in super::super) fn visit(&mut self, channel: u64, reencoded: impl FnOnce() -> bool) {
-        if channel != self.writer {
-            self.visits += 1;
-            self.reencoded += usize::from(reencoded());
-        }
-    }
-
-    pub(in super::super) fn rebuild(&mut self) {
-        self.rebuilds += 1;
-    }
-
-    pub(in super::super) fn channel_digest(&mut self, channel: u64, count: usize) {
-        if channel != self.writer {
-            self.digest_inputs += count;
-        }
-    }
+    work.visit(7, reencoded);
+    assert_eq!(calls.get(), 0);
+    let (_, measured) = measure_work(Some(7), || {
+        work.visit(7, reencoded);
+        assert_eq!(calls.get(), 0);
+        work.visit(8, reencoded);
+        assert_eq!(calls.get(), 1);
+        work.rebuild();
+        work.channel_digest(7, 2);
+        work.channel_digest(8, 3);
+    });
+    let index = measured.index.unwrap();
+    assert_eq!(
+        (index.rebuilds, index.visits, index.reencoded, index.digest_inputs),
+        (1, 1, 1, 3)
+    );
+    work.visit(7, reencoded);
+    assert_eq!(calls.get(), 1);
 }
 
 fn thread_cpu() -> Duration {
@@ -829,20 +863,19 @@ fn a_native_write_keeps_other_writers_history_indexed() {
     let other = writer + 1;
     let (before, own) = {
         let mut cache = history.cached.lock().unwrap();
-        let before = cache.channel_revision(other).unwrap();
-        let own = cache.channel_revision(writer).unwrap();
-        cache.views.work = IndexWork {
-            writer,
-            ..Default::default()
-        };
-        (before, own)
+        (
+            cache.channel_revision(other).unwrap(),
+            cache.channel_revision(writer).unwrap(),
+        )
     };
-    history.try_native_not_sent(NS, &f.ticket).unwrap();
-    let mut cache = history.cached.lock().unwrap();
-    let start = thread_cpu();
-    let after = cache.channel_revision(other).unwrap();
-    let cpu = thread_cpu() - start;
-    let work = &cache.views.work;
+    let ((after, cpu), measured) = measure_work(Some(writer), || {
+        history.try_native_not_sent(NS, &f.ticket).unwrap();
+        let mut cache = history.cached.lock().unwrap();
+        let start = thread_cpu();
+        let after = cache.channel_revision(other).unwrap();
+        (after, thread_cpu() - start)
+    });
+    let work = measured.index.unwrap();
     eprintln!(
         "history=7474 writers=44 index_cpu_ns={} {work:?}",
         cpu.as_nanos()
@@ -857,6 +890,7 @@ fn a_native_write_keeps_other_writers_history_indexed() {
         ),
         (0, 0, 0, 0)
     );
+    let mut cache = history.cached.lock().unwrap();
     assert_ne!(cache.channel_revision(writer).unwrap(), own);
 }
 
