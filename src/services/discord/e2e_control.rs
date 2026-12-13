@@ -7,7 +7,6 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-#[cfg(not(test))]
 use std::sync::OnceLock;
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
@@ -46,10 +45,7 @@ struct InjectionState {
 }
 
 static INJECTION_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
-#[cfg(not(test))]
-static ENABLED_AT_BOOT: OnceLock<bool> = OnceLock::new();
-#[cfg(not(test))]
-static ALLOWED_CHANNELS_AT_BOOT: OnceLock<HashSet<u64>> = OnceLock::new();
+static BOOT: LazyLock<BootConfig> = LazyLock::new(BootConfig::default);
 #[cfg(test)]
 static TEST_ENABLED_OVERRIDE: std::sync::atomic::AtomicI8 = std::sync::atomic::AtomicI8::new(-1);
 #[cfg(test)]
@@ -69,40 +65,50 @@ fn allowed_channels_from_env() -> HashSet<u64> {
         .collect()
 }
 
-pub(crate) fn enabled() -> bool {
-    #[cfg(not(test))]
-    {
-        *ENABLED_AT_BOOT.get_or_init(enabled_from_env)
-    }
-    #[cfg(test)]
-    {
+#[derive(Default)]
+struct BootConfig {
+    enabled: OnceLock<bool>,
+    channels: OnceLock<HashSet<u64>>,
+}
+
+impl BootConfig {
+    fn enabled(&self, read: impl FnOnce() -> bool) -> bool {
+        #[cfg(test)]
         match TEST_ENABLED_OVERRIDE.load(std::sync::atomic::Ordering::Acquire) {
-            0 => false,
-            1 => true,
-            _ => enabled_from_env(),
+            0 => return false,
+            1 => return true,
+            _ => {}
         }
+        *self.enabled.get_or_init(read)
+    }
+
+    fn channel_is_allowed(
+        &self,
+        channel_id: u64,
+        read_enabled: impl FnOnce() -> bool,
+        read_ids: impl FnOnce() -> HashSet<u64>,
+    ) -> bool {
+        if !self.enabled(read_enabled) {
+            return false;
+        }
+        #[cfg(test)]
+        if let Some(channels) = TEST_ALLOWED_CHANNELS_OVERRIDE
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .as_ref()
+        {
+            return channels.contains(&channel_id);
+        }
+        self.channels.get_or_init(read_ids).contains(&channel_id)
     }
 }
 
-fn allowed_channels() -> HashSet<u64> {
-    #[cfg(not(test))]
-    {
-        ALLOWED_CHANNELS_AT_BOOT
-            .get_or_init(allowed_channels_from_env)
-            .clone()
-    }
-    #[cfg(test)]
-    {
-        TEST_ALLOWED_CHANNELS_OVERRIDE
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .clone()
-            .unwrap_or_else(allowed_channels_from_env)
-    }
+pub(crate) fn enabled() -> bool {
+    BOOT.enabled(enabled_from_env)
 }
 
 pub(crate) fn channel_is_allowed(channel_id: u64) -> bool {
-    enabled() && allowed_channels().contains(&channel_id)
+    BOOT.channel_is_allowed(channel_id, enabled_from_env, allowed_channels_from_env)
 }
 
 fn injection_root() -> Option<PathBuf> {
@@ -358,18 +364,34 @@ mod tests {
 
     #[test]
     fn allowlist_rejects_unconfigured_channels() {
+        use std::cell::Cell;
+
         let _lock = crate::config::shared_test_env_lock()
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
         let (_root, _root_guard) = isolate_runtime_root();
-        let set_env = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock;
-        let _enabled = set_env(ENABLE_ENV, "1".as_ref());
-        let _channels = set_env(CHANNELS_ENV, "44".as_ref());
-        assert!(channel_is_allowed(44));
+        let config = BootConfig::default();
+        let inputs = Cell::new((true, 44));
+        let enabled_reads = Cell::new(0);
+        let channel_reads = Cell::new(0);
+        let read_enabled = || {
+            enabled_reads.set(enabled_reads.get() + 1);
+            inputs.get().0
+        };
+        let read_channels = || {
+            channel_reads.set(channel_reads.get() + 1);
+            HashSet::from([inputs.get().1])
+        };
+        let allowed = |id| config.channel_is_allowed(id, read_enabled, read_channels);
 
-        let _disabled = set_env(ENABLE_ENV, "0".as_ref());
-        let _changed = set_env(CHANNELS_ENV, "45".as_ref());
-        assert_eq!((enabled(), allowed_channels()), (true, HashSet::from([44])));
+        assert!(config.enabled(read_enabled));
+        assert_eq!(channel_reads.get(), 0);
+        assert!(allowed(44));
+        inputs.set((false, 45));
+        assert!(allowed(44));
+        assert!(!allowed(45));
+        assert!(!BootConfig::default().channel_is_allowed(45, || false, read_channels));
+        assert_eq!((enabled_reads.get(), channel_reads.get()), (1, 1));
 
         let _control = TestControlGuard::set(true, [44]);
         reset_for_tests();
