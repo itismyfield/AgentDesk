@@ -58,8 +58,8 @@ class CoreScopeTests(unittest.TestCase):
                 select_core_ids(self.repo, self.core - {("agentdesk", f"mod::{lost}")})
 
     def test_test_in_another_library_cannot_replace_a_root_contract(self):
-        replacements = self.core - {("agentdesk", "mod::exact")} | {("adk-core", "mod::exact")}
-        with self.assertRaisesRegex(MissingCoreTests, "mod::exact"):
+        replacements = self.core - {("agentdesk", "mod::entry")} | {("adk-core", "mod::entry")}
+        with self.assertRaisesRegex(MissingCoreTests, "mod::entry"):
             select_core_ids(self.repo, replacements)
 
     def test_relay_lane_moved_to_an_upper_test_package_still_selects_its_tests(self):

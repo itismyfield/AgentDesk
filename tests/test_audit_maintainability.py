@@ -2171,7 +2171,7 @@ class ModuleLayerBaselineCheck(unittest.TestCase):
 
     def test_real_mapping_classifies_pure_leaf_overrides(self) -> None:
         provider = "src/adk_runtime_lib.rs::crate::services::provider"
-        application = "src/adk_engine_lib.rs::crate::engine"
+        application = "src/adk_engine_lib.rs::crate::services::campaign_execution"
         discord, restart_mode, terminal_proof = map(self._node, (
             "services::discord::transport", "services::discord::restart_mode",
             "cli::restart_terminal_proof"))
