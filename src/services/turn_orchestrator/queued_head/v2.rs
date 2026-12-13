@@ -20,6 +20,7 @@ mod migration;
 pub mod origin;
 pub mod projection;
 mod readiness_hold;
+pub mod refusal;
 mod refused;
 mod retained;
 mod unkeyed;
@@ -354,11 +355,19 @@ impl Owner {
         attempt: AttemptIdentity,
         payload: PreparedPayload,
     ) -> Result<AttemptRef, String> {
+        self.reserve_typed(attempt, payload).map_err(Into::into)
+    }
+
+    pub fn reserve_typed(
+        &mut self,
+        attempt: AttemptIdentity,
+        payload: PreparedPayload,
+    ) -> Result<AttemptRef, refusal::OwnerError> {
         if self.snapshot.head_injection.is_some() {
             return Err("active head".into());
         }
         if self.effort_blocks(self.snapshot.items.first()) {
-            return Err("NotSent(\"effort_continuation_barrier\")".into());
+            return Err(refusal::Refusal::unsent(refusal::Tag::EffortContinuationBarrier).into());
         }
         self.place(self.snapshot.clone(), attempt, payload)
     }
@@ -370,13 +379,13 @@ impl Owner {
         mut next: SnapshotV2,
         attempt: AttemptIdentity,
         payload: PreparedPayload,
-    ) -> Result<AttemptRef, String> {
+    ) -> Result<AttemptRef, refusal::OwnerError> {
         if let Some(journal) = &next.unfinished_handoff {
             if attempt.target.host != "herdr"
                 || attempt.target.owner != journal.logical
                 || !journal.ended
             {
-                return Err("NotSent(\"handoff_not_ready\")".into());
+                return Err(refusal::Refusal::unsent(refusal::Tag::HandoffNotReady).into());
             }
             next.unfinished_handoff = None;
         }
@@ -466,7 +475,7 @@ impl Owner {
         attempt.nonce = nonce;
         let mut next = self.snapshot.clone();
         next.head_injection = None;
-        self.place(next, attempt, payload)
+        self.place(next, attempt, payload).map_err(Into::into)
     }
 
     /// The one ordered member list a unit is made of, and the frame and digest rendered from it.
@@ -662,6 +671,16 @@ impl Owner {
         attempt: AttemptIdentity,
         payload: PreparedPayload,
     ) -> Result<AttemptRef, String> {
+        self.reserve_claimed_typed((front, number), attempt, payload)
+            .map_err(Into::into)
+    }
+
+    pub fn reserve_claimed_typed(
+        &mut self,
+        (front, number): (&Front, u64),
+        attempt: AttemptIdentity,
+        payload: PreparedPayload,
+    ) -> Result<AttemptRef, refusal::OwnerError> {
         let claimed = number == self.claim_number
             && (self.front_claim.as_ref()).is_some_and(|c| is_front(c, front))
             && self.front().is_some_and(|now| is_front(&now, front));
@@ -672,9 +691,9 @@ impl Owner {
                 .zip(&self.claimed_followers)
                 .all(|(a, b)| same(a, b));
         if !claimed || !same_members {
-            return Err("NotSent(\"front_not_granted\")".into());
+            return Err(refusal::Refusal::unsent(refusal::Tag::FrontNotGranted).into());
         }
-        self.reserve(attempt, payload)
+        self.reserve_typed(attempt, payload)
     }
 
     /// Whether the drive's right on the front is still neither spent by a reserve nor revoked.

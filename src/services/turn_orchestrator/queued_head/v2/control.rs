@@ -339,6 +339,15 @@ impl Owner {
         claimed: (&Front, u64),
         followers: usize,
     ) -> Result<(), String> {
+        self.complete_claimed_locally_typed(claimed, followers)
+            .map_err(Into::into)
+    }
+
+    pub fn complete_claimed_locally_typed(
+        &mut self,
+        claimed: (&Front, u64),
+        followers: usize,
+    ) -> Result<(), refusal::OwnerError> {
         self.take_claimed(claimed, followers, TerminalOutcome::Completed)
     }
 
@@ -349,6 +358,15 @@ impl Owner {
         claimed: (&Front, u64),
         followers: usize,
     ) -> Result<(), String> {
+        self.fail_claimed_locally_typed(claimed, followers)
+            .map_err(Into::into)
+    }
+
+    pub fn fail_claimed_locally_typed(
+        &mut self,
+        claimed: (&Front, u64),
+        followers: usize,
+    ) -> Result<(), refusal::OwnerError> {
         self.take_claimed(claimed, followers, TerminalOutcome::Failed)
     }
 
@@ -357,12 +375,12 @@ impl Owner {
         (front, number): (&Front, u64),
         followers: usize,
         outcome: TerminalOutcome,
-    ) -> Result<(), String> {
+    ) -> Result<(), refusal::OwnerError> {
         let claimed = number == self.claim_number
             && (self.front_claim.as_ref()).is_some_and(|c| is_front(c, front))
             && self.front().is_some_and(|now| is_front(&now, front));
         if !claimed {
-            return Err("NotSent(\"front_not_granted\")".into());
+            return Err(refusal::Refusal::unsent(refusal::Tag::FrontNotGranted).into());
         }
         let mut next = self.snapshot.clone();
         let taken = (1 + followers).min(next.items.len());
