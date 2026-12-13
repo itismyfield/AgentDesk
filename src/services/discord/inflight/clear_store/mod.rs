@@ -589,9 +589,13 @@ pub(super) fn clear_inflight_state_if_matches_identity_generation_in_root(
     .0
 }
 
+fn unlink_row_file(path: &std::path::Path) -> std::io::Result<()> {
+    fs::remove_file(path)
+}
+
 /// Removes a locked row's file; a peer's earlier removal is `Missing`.
 fn remove_row(path: &std::path::Path) -> std::io::Result<GuardedClearOutcome> {
-    match crate::services::discord::inflight::row_removed::unlink(path, || fs::remove_file(path)) {
+    match crate::services::discord::inflight::row_removed::unlink(path, || unlink_row_file(path)) {
         Ok(()) => Ok(GuardedClearOutcome::Cleared),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             Ok(GuardedClearOutcome::Missing)

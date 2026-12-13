@@ -81,7 +81,7 @@ impl InflightTurnState {
             FlushStatus, flush_chain_before_publish,
         };
         use NativeProjectionRetirement::{Retired, Superseded, Unconfirmed};
-        use std::{io::Read, os::unix::fs::OpenOptionsExt};
+        use std::io::Read;
 
         if self.provider_kind().as_ref() != Some(provider)
             || !native_projection_identity(self)
@@ -101,22 +101,9 @@ impl InflightTurnState {
             Err(error) => return Err(format!("resolve native projection directory: {error}")),
         }
         let _lock = lock_inflight_state_path(&path)?;
-        let mut projection = match fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(&path)
-        {
-            Ok(projection) => projection,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Unconfirmed),
-            Err(error) => return Err(format!("open native projection: {error}")),
+        let Some(mut projection) = open_native_projection(&path)? else {
+            return Ok(Unconfirmed);
         };
-        if !projection
-            .metadata()
-            .map_err(|error| error.to_string())?
-            .is_file()
-        {
-            return Err("native projection is not a regular file".into());
-        }
         let mut data = String::new();
         projection
             .read_to_string(&mut data)
@@ -161,7 +148,7 @@ impl InflightTurnState {
         {
             return Ok(Unconfirmed);
         }
-        match fs::remove_file(&path) {
+        match super::unlink_row_file(&path) {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Unconfirmed),
             Err(error) => return Err(format!("retire native projection: {error}")),
@@ -171,6 +158,29 @@ impl InflightTurnState {
             status => Err(format!("native projection removal durability: {status:?}")),
         }
     }
+}
+
+#[cfg(unix)]
+fn open_native_projection(path: &std::path::Path) -> Result<Option<fs::File>, String> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let projection = match fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+    {
+        Ok(projection) => projection,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("open native projection: {error}")),
+    };
+    if !projection
+        .metadata()
+        .map_err(|error| error.to_string())?
+        .is_file()
+    {
+        return Err("native projection is not a regular file".into());
+    }
+    Ok(Some(projection))
 }
 
 #[cfg(unix)]
