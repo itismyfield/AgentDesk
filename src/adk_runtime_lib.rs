@@ -139,6 +139,7 @@ pub mod services {
     pub mod provider_hosting;
     pub mod provider_output_guard;
     pub mod provider_teardown;
+    pub mod provider_usage;
     pub mod release_source;
     pub mod remote_stub;
     pub mod resident_loops;
