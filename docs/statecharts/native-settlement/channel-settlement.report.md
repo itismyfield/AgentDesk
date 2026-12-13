@@ -106,6 +106,12 @@ serialized byte sizes and source identity across reopen.
 
 ### P4 S1 supersession
 
+On 2026-12-13, TLC 1.7.4 checked model blob
+`f02f8fd2d83bb034ba548a823d059c2c75503fa4` on GCP. All six configurations
+matched `expected/native-settlement/ChannelSettlement.tsv` across 23 runs.
+The three After configurations had no violations. The three Before configurations
+reproduced their listed counterexamples.
+
 The After model follows an accepted membership receipt through barrier capture, outcome
 commit and cleanup. The second row can already belong to another attempt. In that case
 only its exact native receipt can supersede the member. An unowned row can be a pending
