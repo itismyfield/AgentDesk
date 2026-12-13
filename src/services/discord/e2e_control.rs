@@ -362,6 +362,15 @@ mod tests {
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
         let (_root, _root_guard) = isolate_runtime_root();
+        let set_env = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock;
+        let _enabled = set_env(ENABLE_ENV, "1".as_ref());
+        let _channels = set_env(CHANNELS_ENV, "44".as_ref());
+        assert!(channel_is_allowed(44));
+
+        let _disabled = set_env(ENABLE_ENV, "0".as_ref());
+        let _changed = set_env(CHANNELS_ENV, "45".as_ref());
+        assert_eq!((enabled(), allowed_channels()), (true, HashSet::from([44])));
+
         let _control = TestControlGuard::set(true, [44]);
         reset_for_tests();
 
