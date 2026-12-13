@@ -300,19 +300,24 @@ The live PostgreSQL comparison is discord/turn_finalizer/native_terminal_tests.r
 P3b2 still owns file ingestion and prefix authentication. P6 still owns host
 integration and the other-channel cost acceptance test.
 
-
 ### P4 KEEP_CURRENT regressions
 
 On GCP, `d856fd83e169bc09e914dc4acf8d01c363d26ad4` passed the workspace
 library and test check. Job `i9054-p4-input-attribution-kc-red` selected four
 existing tests and all four failed their assertions (exit 101).
 
-| Regression (policy ①, ②) | RED observation | GREEN criterion | Result |
+Job `i9054-p4-input-attribution-kc-rg` verified the merged Rust and model sources
+at `83024fe19d07333766930ee5e49cdeaaf2b73bce`. The workspace library and
+test check passed. The single-threaded adk-engine runs passed 33/33 for
+`native_settlement` and 56/56 for `queued_head`, with zero failures and zero
+ignored tests. The four regressions below ran in the first suite.
+
+| Regression (policy ①, ②) | RED observation | GREEN observation | Result |
 |---|---|---|---|
-| `not_sent_sibling_never_contests_the_absorbed_attempts_receipt` | B took revision 7. | Contested by A with unchanged state after reopening the numeric v4 frame. | Pending |
-| `p4_legacy_interrupt_supersession_preserves_barrier_and_cancelled_range` | v4 replay returned ImportBlocked. | One cancellation over [30,40), identical rows and inputs, no change on replay after reopen. | Pending |
-| `owned_closer_requires_native_receipt_and_preserves_its_cancelled_range` | A accepted a barrier from a different execution. | No change on wrong target or file. Same execution reaches cleanup with the exact range. | Pending |
-| `p4_uncertain_reservation_cannot_be_reissued_without_key_history` | A forged follower took revision 1 and B got KeyAlreadyIssued. | Reject the whole batch. B gets one callback. A real follower gets zero after split, merge and restart. | Pending |
+| `not_sent_sibling_never_contests_the_absorbed_attempts_receipt` | B took revision 7. | B received `Contested("a")`. The reopened v4 state and revision stayed unchanged. | PASS |
+| `p4_legacy_interrupt_supersession_preserves_barrier_and_cancelled_range` | v4 replay returned ImportBlocked. | A committed one cancellation over [30,40). Rows and input counts stayed unchanged. Replay after reopen made no change. | PASS |
+| `owned_closer_requires_native_receipt_and_preserves_its_cancelled_range` | A accepted a barrier from a different execution. | A different execution or file left state unchanged. The same execution reached cleanup with the exact range. | PASS |
+| `p4_uncertain_reservation_cannot_be_reissued_without_key_history` | A forged follower took revision 1 and B got KeyAlreadyIssued. | The batch was rejected. Independent B received one callback. A real follower received zero after splitting, merging and restarting. | PASS |
 
 `ChannelSettlement.tla` lines 87–122 and 312–356 model the saved member order,
 the three hash comparisons and the same execution and exact interval guards at
@@ -320,3 +325,17 @@ both proof boundaries. An unresolved incomparable competitor leaves the receipt
 unchanged. All six cfg files retain their expectations. The Rust fixtures cover
 v4 serialization, queue recovery, callback counts, record permutations and late
 conflicts. TLC does not model those details.
+
+The scoped TLC run passed 6/6 configurations in 23 runs with final `STEP_RC=0`.
+Before reproduced the expected six channel, five store and four drain violations.
+All three After configurations had zero violations. The Rust tests use temporary
+stores and queue owners. Live Herdr, tmux and thread routing remain outside P4.
+
+The repair estimate was +120 production lines (+94 to +147). The pipeline
+`pr_cap_prod.py` measured +182 (+215/−33) from `9c2958ea15` to `97eb5f95bf`,
+before the main merge. The complete P4 branch measured +815 (+970/−155) against
+`8ca53a1aa2`, below the +5000 cap. The added checks retain exact membership,
+owner and interval matching across restart and validate the execution again
+at commit. All four changes use the existing candidate and publication path.
+
+TEST_OVER_PROD: The four category ① regressions need a serialized v4 fixture, real queue transitions, negative evidence controls and callback counts across reopen. Consolidating shared fixtures also changed existing test lines. The repair added 556 test lines against 248 changed production lines. The full branch added 1131 against 1125. No test file or test case was added.
