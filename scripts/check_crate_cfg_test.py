@@ -277,7 +277,7 @@ def check(root: Path, found: dict[str, Finding], base_ref: str, *, prune: bool =
 
 
 PRODUCTION_BASELINE = "scripts/production_cfg_baseline.json"
-INITIAL_PRODUCTION_SHA256 = "491eb8e40061ca62bada2324c38cc465307bfd02b02d66c29805c50b7a394e90"
+INITIAL_PRODUCTION_SHA256 = "27906bca0dc7cf67a8d8da04eaf6498b2d6b577dccd827389e02d943c1207927"
 SCOPE = re.compile(rf"\b(?:mod|impl|trait|struct|union|enum|fn|static|const)\s+({IDENT})|[][(){{}};]")
 OUTER_VIS = re.compile(r"\s*(pub\b(?:\s*\([^)]*\))?)?\s*")
 BOUNDARY = re.compile(r"::<|[<[({,;>)\]}]")

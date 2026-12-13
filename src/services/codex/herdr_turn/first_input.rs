@@ -281,7 +281,6 @@ pub(super) fn observe(
 ) -> Result<(), String> {
     let logical = turn.owner.logical_key.as_str();
     let Submitted { target, mut logged } = submitted;
-    // Submitted: a cancel from here on is remembered on its token, never a reason to stop waiting.
     let source = wait_for_source(turn, runtime, nonce, &mut logged, SOURCE_WAIT)?;
     let context =
         crate::services::tui_prompt_dedupe::binding_context::execution_context("codex", nonce)?;
