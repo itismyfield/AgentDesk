@@ -8,41 +8,27 @@ pub struct HandoffObservation {
     pub tmux_last_offset: Option<u64>,
     pub watcher_owner_channel_id: ChannelId,
     pub terminal_control_drain_until: Option<std::time::Instant>,
-    pub claim_outcome: WatcherHandoffClaimOutcome,
-    pub tmux_handed_off: bool,
-    pub watcher_relay_available: bool,
-    pub watcher_delivery_pin: Option<WatcherClaimIncarnation>,
     pub watcher_slots: usize,
-    pub adopted_after_done: bool,
 }
 
-pub(super) async fn dispatch_process_handoff_with_pin(
+pub async fn dispatch_process_handoff(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     state: &mut InflightTurnState,
     message: RuntimeHandoffLoopMessage,
     state_dirty: &mut bool,
     done: bool,
-    initial_watcher_delivery_pin: Option<WatcherClaimIncarnation>,
 ) -> HandoffObservation {
     let channel_id = ChannelId::new(state.channel_id);
     let mut terminal_control_ready_observed = false;
-    let mut tmux_last_offset = initial_watcher_delivery_pin
-        .as_ref()
-        .map(|_| state.last_offset);
+    let mut tmux_last_offset = None;
     let mut watcher_owner_channel_id = channel_id;
-    let mut watcher_relay_available_for_turn = false;
-    let mut watcher_delivery_pin = initial_watcher_delivery_pin;
-    let mut watcher_handoff_claim_outcome = WatcherHandoffClaimOutcome::None;
-    let mut tmux_handed_off = false;
-    let mut watcher_owns_assistant_relay = false;
     let mut terminal_control_drain_until = done.then(|| {
         std::time::Instant::now()
             .checked_add(std::time::Duration::from_secs(60))
             .expect("terminal drain deadline")
     });
     let mut last_activity_heartbeat_at = None;
-    let mut watcher_adopted_after_done = false;
     let actor_nonce = state.turn_nonce.clone();
 
     let outcome = handle_runtime_handoff_loop_message(
@@ -60,12 +46,6 @@ pub(super) async fn dispatch_process_handoff_with_pin(
             tmux_last_offset: &mut tmux_last_offset,
             inflight_state: state,
             watcher_owner_channel_id: &mut watcher_owner_channel_id,
-            watcher_relay_available_for_turn: &mut watcher_relay_available_for_turn,
-            watcher_delivery_pin: &mut watcher_delivery_pin,
-            watcher_handoff_claim_outcome: &mut watcher_handoff_claim_outcome,
-            tmux_handed_off: &mut tmux_handed_off,
-            watcher_owns_assistant_relay: &mut watcher_owns_assistant_relay,
-            watcher_adopted_after_done: &mut watcher_adopted_after_done,
             state_dirty,
             terminal_control_drain_until: &mut terminal_control_drain_until,
             last_activity_heartbeat_at: &mut last_activity_heartbeat_at,
@@ -79,25 +59,8 @@ pub(super) async fn dispatch_process_handoff_with_pin(
         tmux_last_offset,
         watcher_owner_channel_id,
         terminal_control_drain_until,
-        claim_outcome: watcher_handoff_claim_outcome,
-        tmux_handed_off,
-        watcher_relay_available: watcher_relay_available_for_turn,
-        watcher_delivery_pin,
         watcher_slots: shared.tmux_watchers.len(),
-        adopted_after_done: watcher_adopted_after_done,
     }
-}
-
-pub async fn dispatch_process_handoff(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    state: &mut InflightTurnState,
-    message: RuntimeHandoffLoopMessage,
-    state_dirty: &mut bool,
-    done: bool,
-) -> HandoffObservation {
-    dispatch_process_handoff_with_pin(shared, provider, state, message, state_dirty, done, None)
-        .await
 }
 
 pub fn runtime_seed(provider: ProviderKind, channel_id: u64) -> InflightTurnState {

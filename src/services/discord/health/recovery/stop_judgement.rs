@@ -6,7 +6,7 @@ use serenity::ChannelId;
 
 use super::{HardStopRuntimeResult, HealthRegistry, RuntimeTurnStopResult, shared_for_provider};
 use crate::services::discord::MailboxLookup::{Create, Peek};
-use crate::services::discord::turn_bridge::{ChannelJudgement, ChannelStop, keeps_turn};
+use crate::services::discord::turn_stop::{ChannelJudgement, ChannelStop, keeps_turn};
 use crate::services::discord::{self as discord, SharedData};
 use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::{FinishTurnResult, TokenFinish};

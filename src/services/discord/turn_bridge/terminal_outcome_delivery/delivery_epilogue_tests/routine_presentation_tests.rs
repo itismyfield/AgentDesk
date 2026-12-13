@@ -98,9 +98,8 @@ async fn i8372_process_ack_failure_keeps_response_and_no_reply_stays_quiet_pg() 
             );
             assert_eq!(output.full_response, body);
             assert_eq!(output.response_sent_offset, 0);
-            use crate::services::discord::turn_bridge::{
-                context::BridgeCompletionSignal, guards::CompletionGuard,
-            };
+            use crate::services::discord::turn_bridge::guards::CompletionGuard;
+            use crate::services::discord::turn_context::BridgeCompletionSignal;
             let mut completion = CompletionGuard::for_completion_test(
                 driver.shared.clone(),
                 ChannelId::new(DRIVER_CHANNEL_ID),

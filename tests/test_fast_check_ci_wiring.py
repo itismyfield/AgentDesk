@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -15,6 +16,7 @@ from unittest import mock
 from pathlib import Path, PurePosixPath
 
 import yaml
+from scripts.ci.nextest_required import SCRIPT_JOBS
 from scripts.ci.script_check_registry import registry_text
 
 
@@ -52,7 +54,6 @@ CFG_SHIM_CONSUMERS = (
     "src/services/discord/router/intake_dispatch/tests.rs",
     "src/services/discord/runtime_bootstrap/recovery_flush.rs",
     "src/services/discord/turn_finalizer.rs",
-    "src/services/discord/turn_finalizer/delivery_lease.rs",
     "src/services/discord/destructive_cancel_gate.rs",
     "src/services/discord/placeholder_live_events/tests.rs",
     "src/services/discord/tui_prompt_relay/tests.rs",
@@ -288,7 +289,7 @@ def linux_lib_tests(package: str) -> frozenset[str]:
 class FastCheckCiWiringTests(unittest.TestCase):
     def test_pr_script_tool_install_retries_apt_update_once(self) -> None:
         jobs = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
-        for job_id in ("scripts", "scripts_guards", "scripts_census", "scripts_contracts", "scripts_contracts2", "scripts_contracts3"):
+        for job_id in SCRIPT_JOBS:
             with self.subTest(job=job_id):
                 commands = [
                     step["run"] for step in jobs[job_id]["steps"]
@@ -305,7 +306,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
             "github.event.pull_request.head.repo.full_name": "fork/repo",
         }
         trusted = {**context, "github.event.pull_request.head.repo.full_name": "owner/repo"}
-        for job_id in ("scripts", "scripts_guards", "scripts_census", "scripts_contracts", "scripts_contracts2", "scripts_contracts3"):
+        for job_id in SCRIPT_JOBS:
             with self.subTest(job=job_id):
                 expression = pr[job_id]["runs-on"].removeprefix("${{ fromJSON(").removesuffix(") }}")
                 for event, toggle, expected in (
@@ -1470,8 +1471,8 @@ class FastCheckCiWiringTests(unittest.TestCase):
         rust_gate = "${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.outputs.rust_build == 'true' }}"
         cross_os = "${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && needs.changes.outputs.rust_compile == 'true' && needs.changes.outputs.cross_os_rust == 'true' }}"
         expected_if = {
-            "changes": "${{ !github.event.pull_request.draft }}", "required_contexts": JUDGE_IF, "scripts": MIRROR_IF, "scripts_guards": MIRROR_IF, "scripts_census": MIRROR_IF, "scripts_contracts": MIRROR_IF,
-            "scripts_contracts2": MIRROR_IF, "scripts_contracts3": MIRROR_IF,
+            "changes": "${{ !github.event.pull_request.draft }}", "required_contexts": JUDGE_IF,
+            **dict.fromkeys(SCRIPT_JOBS, MIRROR_IF),
             "rust_build": rust_gate, "pg15_owner_proof": n_gate, "base_compare": n_gate, "test_evidence": uncached_gate,
             "test_non_lib": uncached_gate.replace(" }}", " && needs.changes.outputs.rust_tests == 'true' }}"),
             "rust_scope": uncached_build + " && needs.rust_build.outputs.scope_workers != '[]' }}",
@@ -1535,7 +1536,16 @@ class FastCheckCiWiringTests(unittest.TestCase):
             f"| `{job_id}` | {cell(needs)} | {cell([jobs[job_id]['if']] if 'if' in jobs[job_id] else [])} |"
             for job_id, needs in sorted(rows.items())
         ]
-        self.assertEqual([line.strip() for line in blocks[0].splitlines()], expected)
+        shards = SCRIPT_JOBS.keys() - {"scripts"}
+        ordered = [name for name in rows["required_contexts"] if name in shards]
+        self.assertCountEqual(ordered, shards)
+        documented = []
+        for line in blocks[0].splitlines():
+            if line.strip().startswith("| `scripts_*` |"):
+                documented.extend(line.strip().replace("scripts_*", name) for name in sorted(shards))
+            else:
+                documented.append(line.strip().replace("`scripts_*`", cell(ordered)))
+        self.assertEqual(documented, expected)
 
     def test_duplicate_required_job_id_is_rejected_before_last_wins_resolution(self) -> None:
         workflow = PR_WORKFLOW.read_text(encoding="utf-8")
@@ -2221,9 +2231,7 @@ puts Digest::SHA256.hexdigest(JSON.generate(canonical))
             (root / "scripts/required-check-mirror.sh").write_text(
                 helper, encoding="utf-8"
             )
-            (root / "scripts/ci/checks.d").mkdir(parents=True)
-            cap = "scripts/ci/checks.d/0970-production-pr-cap.sh"
-            (root / cap).write_bytes((REPO_ROOT / cap).read_bytes())
+            shutil.copytree(REPO_ROOT / "scripts/ci/checks.d", root / "scripts/ci/checks.d")
             for helper in ("nextest_required.py", "cargo_test_filters.py", "generated_artifact_steps.rb",
                            "main_script_check_shards.rb", "reuse_pr_sweep.py", Path(PR_NEXTEST_WIRING).name, Path(PR_NEXTEST_WORKER).name,
                            "preinstalled_tools_wiring.rb", "nextest_archives.py", "runner-memory.sh"):

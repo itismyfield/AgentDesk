@@ -39,10 +39,10 @@ verify_helper_hash() {
 }
 
 verify_helper_hash scripts/ci/generated_artifact_steps.rb 324d1d1f2f586998e58d048037766be69cd4373f0a69876f1c5638d6e7978423 || exit 1
-verify_helper_hash scripts/ci/main_script_check_shards.rb a81e3f63259629470eca8e08ece8fcc6d043ef3eb55f8c38b429717dc267f858 || exit 1
+verify_helper_hash scripts/ci/main_script_check_shards.rb 6f77f42217ddc59c41fd670e6de59cfd624dd1f4601550aaa574cd689a540fea || exit 1
 verify_helper_hash scripts/ci/reuse_pr_sweep.py 924f809df7ad4dd85c3412a71adcfff7739b1fa060527571922beb20709198e0 || exit 1
 verify_helper_hash scripts/ci/checks.d/0970-production-pr-cap.sh 0841066415843bcdb33beb4aa95b9a580226ac050fb41a31bfed59ca66198f3b || exit 1
-verify_helper_hash scripts/ci/pr_nextest_wiring.rb 95bd381e31bc7aa5580e17fc16b32cf6c23ddd7f9760afeb7380dff908837eac || exit 1
+verify_helper_hash scripts/ci/pr_nextest_wiring.rb 54a66a6e396b7d8addf2274cd745938ce86e2854611dd9e104e9aceee70781e5 || exit 1
 verify_helper_hash .github/actions/pr-nextest-setup/action.yml 4d3df9c76238d8616a60090f04ce57580cadc60e11fd8d50a885f371245ab740 || exit 1
 verify_helper_hash scripts/ci/nextest-pr-worker.sh 7782b3a3a8d3d7dedf68afea6172deb540c4efe260749432dde2cda68c33c197 || exit 1
 verify_helper_hash scripts/ci/nextest_archives.py 5d3f7178a5b9797f38d7eaedcda30d5abe8ff59605b0eabd896f64cb360d401e || exit 1
@@ -395,32 +395,14 @@ unless trigger["pull_request"] == {"types" => %w[opened synchronize reopened rea
   warn "#{path}: pull_request must retain the default events plus ready_for_review"
   exit 1
 end
-require File.expand_path("scripts/ci/generated_artifact_steps", Dir.pwd)
-script_check_shard_jobs = {
-  "scripts" => "cargo",
-  "scripts_guards" => "guards",
-  "scripts_census" => "census",
-  "scripts_contracts" => "contracts",
-  "scripts_contracts2" => "contracts2",
-  "scripts_contracts3" => "contracts3",
-}
+shard_ids = PrNextestWiring::SCRIPT_JOBS.keys
+script_needs = (Array(jobs.dig("required_contexts", "needs")) & shard_ids) | shard_ids
+script_gate = PrNextestWiring.cache_gate("${{ !github.event.pull_request.draft && !cancelled() }}")
 script_checks_job = jobs["scripts"]
-unless script_checks_job.is_a?(Hash)
-  warn "#{path}: Script checks runner job (scripts) must be a YAML mapping"
-  exit 1
-end
-unless script_checks_job["if"] == PrNextestWiring.cache_gate("${{ !github.event.pull_request.draft && !cancelled() }}")
-  warn "#{path}: Script checks runner job must use !cancelled() for producer-failure fallback"
-  exit 1
-end
-if script_checks_job["continue-on-error"]
-  warn "#{path}: Script checks runner job must not be allowed to continue on error"
-  exit 1
-end
-unless script_checks_job["needs"] == "changes"
-  warn "#{path}: Script checks runner job must retain exact needs: changes"
-  exit 1
-end
+abort "#{path}: Script checks runner job (scripts) must be a YAML mapping" unless script_checks_job.is_a?(Hash)
+abort "#{path}: Script checks runner job must use !cancelled() for producer-failure fallback" unless script_checks_job["if"] == script_gate
+abort "#{path}: Script checks runner job must not be allowed to continue on error" if script_checks_job["continue-on-error"]
+abort "#{path}: Script checks runner job must retain exact needs: changes" unless script_checks_job["needs"] == "changes"
 # Every job the CI required judge reads, with the exact if that runs it; the judge
 # accepts a skip only when the changes outputs say the job was not expected.
 built_gate = PrNextestWiring::BUILT_GATE
@@ -430,15 +412,13 @@ expected_closure_if = {
   "changes" => "${{ !github.event.pull_request.draft }}", "rust_build" => PrNextestWiring::BUILD_GATE, "base_compare" => built_gate,
   "rust_tests" => PrNextestWiring::SWEEP_GATE, "test_non_lib" => PrNextestWiring::NON_LIB_GATE, "test_evidence" => PrNextestWiring::EVIDENCE_GATE,
   "lint" => "${{ !github.event.pull_request.draft && (needs.changes.outputs.rust_or_policy == 'true' || needs.changes.outputs.relay_contract == 'true') }}",
-  "scripts" => "${{ !github.event.pull_request.draft && !cancelled() }}", "scripts_guards" => "${{ !github.event.pull_request.draft && !cancelled() }}", "scripts_census" => "${{ !github.event.pull_request.draft && !cancelled() }}", "scripts_contracts" => "${{ !github.event.pull_request.draft && !cancelled() }}",
-  "scripts_contracts2" => "${{ !github.event.pull_request.draft && !cancelled() }}",
-  "scripts_contracts3" => "${{ !github.event.pull_request.draft && !cancelled() }}",
+  **script_needs.to_h { |id| [id, script_gate] },
   "dashboard" => "${{ !github.event.pull_request.draft && needs.changes.outputs.dashboard == 'true' }}", "pg15_owner_proof" => built_gate,
   "relay_authority_mutations" => relay_gate,
   "check_fast_cross_os" => cross_os_gate, "check_fast_cross_os_targets" => cross_os_gate,
   "required_contexts" => "${{ always() }}", "rust_scope" => PrNextestWiring::SCOPE_GATE,
 }
-%w[lint scripts scripts_guards scripts_census scripts_contracts scripts_contracts2 scripts_contracts3 dashboard relay_authority_mutations check_fast_cross_os check_fast_cross_os_targets].each do |job_id|
+%w[lint dashboard relay_authority_mutations check_fast_cross_os check_fast_cross_os_targets].each do |job_id|
   expected_closure_if[job_id] = PrNextestWiring.cache_gate(expected_closure_if.fetch(job_id))
 end
 changes_job = jobs.fetch("changes")
@@ -511,8 +491,9 @@ unless canonical_yaml(jobs["required_contexts"]) == canonical_yaml(expected_requ
 end
 required_key_node = jobs_node.children.each_slice(2).find { |key_node, _| key_node.is_a?(Psych::Nodes::Scalar) && key_node.value == "required_contexts" }&.first
 required_source = required_key_node && raw_job_source(path, required_key_node).gsub(/\b[0-9a-f]{64}\b/, "<sha256>")
+required_source = required_source&.sub(script_needs.map { |id| "      - #{id}\n" }.join, "      - <script-jobs>\n")
 required_source_sha256 = required_source && Digest::SHA256.hexdigest(required_source)
-unless required_source_sha256 == "b9a2a4c26f41dd8bf326b37efa76b98e6cfd551538a0de2dd8587d383d5fae97"
+unless required_source_sha256 == "31739e613a07e6e4ee69ee611dc9daddc6adf747f2665e5fbbd8264077374187"
   warn "#{path}: required_contexts source bytes changed (scalar tags/styles and exact step surface are pinned); found #{required_source_sha256 || '<missing>'}"
   exit 1
 end
@@ -634,7 +615,7 @@ unless evidence_steps == [{"name" => "Upload giant-file progress evidence", "if"
   exit 1
 end
 
-script_check_shard_jobs.each do |job_id, shard|
+PrNextestWiring::SCRIPT_JOBS.each do |job_id, shard|
   next if job_id == "scripts"
 
   expected_shard_step_env = expected_script_check_execution["step_env"].reject { |key, _| %w[ADK_LIB_TEST_ARTIFACT CARGO_PROFILE_DEV_DEBUG CARGO_PROFILE_TEST_DEBUG PR_CAP_MODE].include?(key) }.merge("SCRIPT_CHECK_SHARD" => shard).merge(GeneratedArtifactSteps.env(shard))
@@ -642,7 +623,7 @@ script_check_shard_jobs.each do |job_id, shard|
   expected_raw_shard_job = {
     "name" => "Script checks runner (#{shard})",
     "needs" => "changes",
-    "if" => PrNextestWiring.cache_gate("${{ !github.event.pull_request.draft && !cancelled() }}"),
+    "if" => script_gate,
     "runs-on" => PrNextestWiring::SCRIPTS_RUNNER,
     "timeout-minutes" => shard_timeout,
     "steps" => [

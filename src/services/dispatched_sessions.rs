@@ -12,7 +12,6 @@ use crate::services::session_selector_validity::{
     claude_selector_file_activity_sample, provider_is_claude, raw_provider_resume_selector,
     selected_provider_resume_selector_with_claude_home, selected_provider_session,
 };
-use crate::services::turn_lifecycle::{ForceKillRow, TurnLifecycleTarget, force_kill_turn_for_row};
 use crate::services::{provider::ProviderKind, session_host};
 use axum::{
     Json,
@@ -44,14 +43,16 @@ pub use tmux_cleanup::kill_tmux_session_impl;
 mod current_key;
 pub use current_key::current_session_key_pg;
 
-mod force_kill;
 #[cfg(unix)]
 mod herdr_kill;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub mod herdr_probe_tests;
 mod hook;
-use force_kill::{Entry, ForceKillRegistry, force_kill_session_impl_with_reason_and_forwarding};
+mod termination;
 pub use hook::{HookSessionQuery, hook_session_with_query};
+use termination::session::{
+    Entry, ForceKillRegistry, force_kill_session_impl_with_reason_and_forwarding,
+};
 
 fn spawn_auto_queue_activate_for_agent<R: ManagedResetPort>(state: AppState<R>, agent_id: String) {
     tokio::spawn(async move {

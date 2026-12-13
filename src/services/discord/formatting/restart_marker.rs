@@ -138,7 +138,7 @@ mod tests {
                 )
                 .await;
             assert!(handled, "{:?}", recorder.calls());
-            let marker = crate::services::discord::turn_bridge::stale_inflight_message("");
+            let marker = crate::services::discord::turn_stop::stale_inflight_message("");
             {
                 let calls = recorder.calls();
                 let expected = [
@@ -176,7 +176,7 @@ mod tests {
         const CHANNEL: u64 = 9_425_072;
         let shared = crate::services::discord::make_shared_data_for_tests();
         let recorder = start_rejecting_foreign_edits(CHANNEL).await;
-        let marker = crate::services::discord::turn_bridge::stale_inflight_message("");
+        let marker = crate::services::discord::turn_stop::stale_inflight_message("");
         let cleared = super::replace_with_restart_marker(
             &recorder.http,
             ChannelId::new(CHANNEL),

@@ -1,0 +1,1183 @@
+use super::*;
+
+fn should_publish_queue_marker(outcome: &crate::services::discord::MailboxEnqueueOutcome) -> bool {
+    !matches!(
+        outcome.refusal_reason,
+        Some(
+            crate::services::turn_orchestrator::EnqueueRefusalReason::SourceIdAlreadyQueued
+                | crate::services::turn_orchestrator::EnqueueRefusalReason::SourceIdPendingOrActive
+        )
+    )
+}
+
+fn retry_present_or_accepted(outcome: &crate::services::discord::MailboxEnqueueOutcome) -> bool {
+    outcome.enqueued
+        || matches!(
+            outcome.refusal_reason,
+            Some(
+                crate::services::turn_orchestrator::EnqueueRefusalReason::SourceIdAlreadyQueued
+                    | crate::services::turn_orchestrator::EnqueueRefusalReason::SourceIdPendingOrActive
+                    | crate::services::turn_orchestrator::EnqueueRefusalReason::LastItemDedup
+            )
+        )
+}
+
+#[derive(Clone, Copy)]
+pub struct FollowupRequeueOutcome {
+    pub requeued: bool,
+    pub retry_capped: bool,
+    pub(super) notice_message_id: Option<MessageId>,
+    pub preparation_held: bool,
+}
+
+pub(super) struct TerminalProjectionSettled {
+    _private: (),
+}
+
+impl TerminalProjectionSettled {
+    pub(super) async fn after<F, T>(projection: F) -> (Self, T)
+    where
+        F: std::future::Future<Output = T>,
+    {
+        let output = projection.await;
+        (Self { _private: () }, output)
+    }
+
+    pub(super) fn release_completion_admission(
+        self,
+        completion_guard: &crate::services::discord::turn_bridge::guards::CompletionGuard,
+        outcome: Option<FollowupRequeueOutcome>,
+        shared: &Arc<SharedData>,
+        provider: &ProviderKind,
+        channel_id: ChannelId,
+        reason: &'static str,
+    ) -> bool {
+        let queue_eligible = outcome.is_none_or(|outcome| {
+            outcome.requeued && !outcome.retry_capped && !outcome.preparation_held
+        });
+        completion_guard.note_terminal_projection_settled(true);
+        completion_guard.note_terminal_disposition_settled(queue_eligible);
+        schedule_retry_if_eligible(outcome, shared, provider, channel_id, reason)
+    }
+}
+
+fn schedule_retry_if_eligible(
+    outcome: Option<FollowupRequeueOutcome>,
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    channel_id: ChannelId,
+    reason: &'static str,
+) -> bool {
+    let Some(outcome) = outcome else {
+        return false;
+    };
+    if !outcome.requeued || outcome.retry_capped || outcome.preparation_held {
+        return false;
+    }
+    super::schedule_deferred_idle_queue_kickoff(
+        shared.clone(),
+        provider.clone(),
+        channel_id,
+        reason,
+    );
+    true
+}
+
+#[derive(Clone, Copy)]
+pub struct BusyAttempt<'a> {
+    pub turn_id: &'a str,
+    pub cost: std::time::Duration,
+}
+
+pub async fn requeue_if_needed(
+    outcome: &mut Option<FollowupRequeueOutcome>,
+    flags: (bool, bool),
+    context: (&Arc<SharedData>, &ProviderKind, ChannelId),
+    inflight_state: &InflightTurnState,
+    dispatch_id: Option<&str>,
+    adk_session_key: Option<&str>,
+    attempt: BusyAttempt<'_>,
+) {
+    let (requeue_candidate, already_pending) = flags;
+    let (shared_owned, provider, channel_id) = context;
+    if !requeue_candidate
+        || already_pending
+        || inflight_state
+            .managed_submission
+            .as_ref()
+            .is_some_and(|record| !record.is_waiting())
+        || inflight_state
+            .managed_submission_capability()
+            .is_some_and(|cap| cap.idle_stash_entered())
+    {
+        return;
+    }
+    *outcome = Some(
+        requeue_claude_tui_followup_pre_submit_timeout(
+            shared_owned,
+            provider,
+            channel_id,
+            inflight_state,
+            dispatch_id,
+            adk_session_key,
+            attempt,
+        )
+        .await,
+    );
+}
+
+mod attempt;
+pub(in crate::services::discord) mod preparation_notice;
+pub use attempt::requeue_claude_tui_followup_pre_submit_timeout;
+
+pub mod draft_release;
+use draft_release::watch_draft_release;
+#[cfg(any(test, feature = "test-support"))]
+pub use draft_release::{DRAFT_RELEASE_POLL, draft_release_watches};
+
+pub fn rewatch_draft_holds(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    live_queue_ids: &std::collections::HashMap<ChannelId, std::collections::HashSet<u64>>,
+) {
+    rewatch_matching_draft_holds(shared, provider, live_queue_ids, false);
+}
+
+#[cfg(unix)]
+pub async fn rewatch_legacy_draft_holds(shared: &Arc<SharedData>, provider: &ProviderKind) {
+    let live_queue_ids = super::mailbox_ops::collect_live_queue_message_ids(shared).await;
+    rewatch_matching_draft_holds(shared, provider, &live_queue_ids, true);
+}
+
+fn rewatch_matching_draft_holds(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    live_queue_ids: &std::collections::HashMap<ChannelId, std::collections::HashSet<u64>>,
+    legacy_only: bool,
+) {
+    use crate::services::claude_tui::composer_lock::{DraftGuard, guard_draft};
+    let held = super::busy_followup_retry_store::draft_held_inputs(provider);
+    for (channel, input, session) in held {
+        if legacy_only && session.is_some() {
+            continue;
+        }
+        let channel_id = ChannelId::new(channel);
+        if live_queue_ids
+            .get(&channel_id)
+            .is_some_and(|ids| ids.contains(&input))
+        {
+            let _binding_guard = super::tmux_watcher_registry::lock_tmux_watcher_registry();
+            let legacy = session.is_none();
+            let Some(session) = session.or_else(|| {
+                shared
+                    .tmux_watchers
+                    .channel_binding(&channel_id)
+                    .filter(|binding| binding.owner_channel_id == channel_id)
+                    .map(|binding| binding.tmux_session_name)
+            }) else {
+                continue;
+            };
+            if legacy
+                && super::busy_followup_retry_store::bind_legacy_draft_session(
+                    provider, channel, input, &session,
+                )
+                .is_err()
+            {
+                continue;
+            }
+            guard_draft(&session, DraftGuard::RecoveryRequired);
+            watch_draft_release(shared.clone(), provider.clone(), channel_id, session);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::services::discord::queue_dispatch::busy_followup_retry::requeue_inflight_for_followup_retry;
+
+    fn attempt(turn_id: &str) -> BusyAttempt<'_> {
+        BusyAttempt {
+            turn_id,
+            cost: std::time::Duration::ZERO,
+        }
+    }
+
+    struct ScopedRuntimeRoot {
+        _lock: std::sync::MutexGuard<'static, ()>,
+        _temp: tempfile::TempDir,
+        previous: Option<std::ffi::OsString>,
+    }
+
+    impl Drop for ScopedRuntimeRoot {
+        fn drop(&mut self) {
+            match self.previous.take() {
+                Some(value) => unsafe { std::env::set_var("AGENTDESK_ROOT_DIR", value) },
+                None => unsafe { std::env::remove_var("AGENTDESK_ROOT_DIR") },
+            }
+        }
+    }
+
+    fn scoped_runtime_root() -> ScopedRuntimeRoot {
+        let lock = crate::config::shared_test_env_lock()
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let previous = std::env::var_os("AGENTDESK_ROOT_DIR");
+        let temp = tempfile::tempdir().expect("temp runtime root");
+        unsafe { std::env::set_var("AGENTDESK_ROOT_DIR", temp.path()) };
+        ScopedRuntimeRoot {
+            _lock: lock,
+            _temp: temp,
+            previous,
+        }
+    }
+
+    fn bind_watch_session(session: &str, path: &std::path::Path) {
+        if !path.exists() {
+            std::fs::write(
+                path,
+                "{\"type\":\"system\",\"subtype\":\"turn_duration\",\"sessionId\":\"s\"}\n",
+            )
+            .unwrap();
+        }
+        crate::services::tui_prompt_dedupe::register_tmux_runtime_binding(
+            session,
+            crate::services::tui_prompt_dedupe::TuiRuntimeBinding {
+                runtime_kind: crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
+                output_path: path.display().to_string(),
+                relay_output_path: None,
+                input_fifo_path: None,
+                session_id: Some("s".into()),
+                last_offset: 0,
+                relay_last_offset: None,
+            },
+        );
+        crate::services::claude_tui::readiness::test_support::pre_source(session, path);
+    }
+
+    fn inflight(channel_id: ChannelId, message_id: MessageId) -> InflightTurnState {
+        InflightTurnState::new(
+            ProviderKind::Claude,
+            channel_id.get(),
+            Some("adk-cc".to_string()),
+            42,
+            message_id.get(),
+            message_id.get() + 1,
+            "queued follow-up".to_string(),
+            Some("session-4248".to_string()),
+            Some("AgentDesk-claude-4248".to_string()),
+            Some("/tmp/agentdesk-4248.jsonl".to_string()),
+            None,
+            0,
+        )
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn an_anchorless_busy_requeue_charges_a_cardless_budget_and_requeues() {
+        use super::super::busy_followup_retry_store as retries;
+        let _root = scoped_runtime_root();
+        let shared = crate::services::discord::make_shared_data_for_tests();
+        let provider = ProviderKind::Claude;
+        let channel_id = ChannelId::new(100_000_007_507_001);
+        let message_id = MessageId::new(100_000_007_507_002);
+        let mut state = inflight(channel_id, message_id);
+        state.current_msg_id = 0;
+        let mut capped = Vec::new();
+        for attempt_index in 1..=retries::MAX_BUSY_RETRY_COUNT {
+            let outcome = requeue_claude_tui_followup_pre_submit_timeout(
+                &shared,
+                &provider,
+                channel_id,
+                &state,
+                None,
+                None,
+                attempt("turn-anchorless"),
+            )
+            .await;
+            assert!(outcome.requeued, "attempt {attempt_index} requeued");
+            assert_eq!(outcome.notice_message_id, None);
+            capped.push(outcome.retry_capped);
+            let budget = retries::load(&provider, channel_id.get(), message_id.get())
+                .expect("the budget reloads");
+            assert_eq!(
+                budget.busy_retry_count, attempt_index,
+                "charged once per attempt"
+            );
+            assert!(
+                !budget.notice_bound && budget.notice_message_id == 0,
+                "no card bound"
+            );
+        }
+        assert_eq!(
+            capped.last(),
+            Some(&true),
+            "the cap still applies: {capped:?}"
+        );
+        assert!(capped[..capped.len() - 1].iter().all(|capped| !capped));
+        let snapshot = crate::services::discord::mailbox_snapshot(&shared, channel_id).await;
+        assert!(
+            snapshot
+                .intervention_queue
+                .iter()
+                .any(|item| item.message_id == message_id),
+            "the input stays queued"
+        );
+    }
+
+    #[test]
+    fn already_queued_refusal_preserves_existing_merged_marker() {
+        let outcome = crate::services::discord::MailboxEnqueueOutcome {
+            refusal_reason: Some(
+                crate::services::turn_orchestrator::EnqueueRefusalReason::SourceIdAlreadyQueued,
+            ),
+            ..Default::default()
+        };
+
+        assert!(
+            !should_publish_queue_marker(&outcome),
+            "duplicate refusal must not rewrite the live queue entry's merged/standalone marker"
+        );
+        assert!(
+            retry_present_or_accepted(&outcome),
+            "existing queue entry makes the retry safe to report"
+        );
+    }
+
+    #[test]
+    fn persistence_failure_is_not_reported_as_requeued() {
+        let outcome = crate::services::discord::MailboxEnqueueOutcome {
+            persistence_error: Some("pending queue write failed".to_string()),
+            ..Default::default()
+        };
+
+        assert!(
+            !retry_present_or_accepted(&outcome),
+            "a failed queue write must preserve inflight rather than report requeue success"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn pre_submit_retry_reaction_failure_emits_exactly_one_referenced_fallback() {
+        let _root = scoped_runtime_root();
+        let mut shared = crate::services::discord::make_shared_data_for_tests();
+        Arc::get_mut(&mut shared)
+            .expect("fresh shared data")
+            .turn_view_reconciler =
+            crate::services::discord::turn_view_reconciler::TurnViewReconciler::with_test_deliveries(
+                vec![crate::services::discord::turn_view_reconciler::TurnViewDelivery::Failed],
+            );
+        shared
+            .http
+            .cached_bot_token
+            .set("Bot test-token".to_string())
+            .expect("test bot token");
+        let provider = ProviderKind::Claude;
+        let channel_id = ChannelId::new(100_000_004_248_003);
+        let message_id = MessageId::new(100_000_004_248_004);
+        let inflight = inflight(channel_id, message_id);
+        assert!(
+            crate::services::discord::outbound::reaction_control::take_test_reply_deliveries()
+                .is_empty()
+        );
+
+        assert!(
+            requeue_claude_tui_followup_pre_submit_timeout(
+                &shared,
+                &provider,
+                channel_id,
+                &inflight,
+                None,
+                None,
+                attempt("turn-4248-reaction-failure"),
+            )
+            .await
+            .requeued
+        );
+
+        assert_eq!(
+            crate::services::discord::outbound::reaction_control::take_test_reply_deliveries(),
+            vec![crate::services::discord::outbound::reaction_control::ReactionControlReplyReason::QueueReactionFailed],
+            "failed follow-up requeue reaction must emit exactly one referenced fallback"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn uncapped_retry_arms_only_after_terminal_projection_settles_4888() {
+        let _root = scoped_runtime_root();
+        let shared = crate::services::discord::make_shared_data_for_tests();
+        let provider = ProviderKind::Claude;
+        let channel_id = ChannelId::new(100_000_004_888_101);
+        let message_id = MessageId::new(100_000_004_888_102);
+        let inflight = inflight(channel_id, message_id);
+
+        let outcome = requeue_claude_tui_followup_pre_submit_timeout(
+            &shared,
+            &provider,
+            channel_id,
+            &inflight,
+            None,
+            None,
+            attempt("turn-4888-delivery-order"),
+        )
+        .await;
+        assert!(outcome.requeued);
+        assert!(!outcome.retry_capped);
+        assert_eq!(
+            shared
+                .restart
+                .deferred_hook_backlog
+                .load(std::sync::atomic::Ordering::Relaxed),
+            0,
+            "requeue alone must not expose the successor before terminal projection settles"
+        );
+        let mut completion_events =
+            super::super::turn_completion_events::subscribe_turn_completion_events(&shared);
+        super::super::turn_completion_events::publish_turn_completion_event(
+            &shared,
+            super::super::turn_completion_events::TurnCompletionEvent::mailbox_released(
+                channel_id,
+                Some(message_id.get()),
+            ),
+        );
+        assert!(
+            !completion_events
+                .try_recv()
+                .expect("mailbox release event")
+                .queue_is_eligible(),
+            "mailbox release must not make the successor queue-eligible"
+        );
+        let (delivery_tx, delivery_rx) = tokio::sync::oneshot::channel::<()>();
+        let boundary = TerminalProjectionSettled::after(async move {
+            let _ = delivery_rx.await;
+        });
+        tokio::pin!(boundary);
+        let waker = futures::task::noop_waker();
+        let mut cx = std::task::Context::from_waker(&waker);
+        assert!(
+            matches!(
+                std::future::Future::poll(boundary.as_mut(), &mut cx),
+                std::task::Poll::Pending
+            ),
+            "the settled token must remain unavailable while the final projection is pending"
+        );
+        assert_eq!(
+            shared
+                .restart
+                .deferred_hook_backlog
+                .load(std::sync::atomic::Ordering::Relaxed),
+            0,
+            "neither direct nor listener kickoff may run before the edit completes"
+        );
+        delivery_tx.send(()).expect("release final edit");
+        let (boundary, ()) = boundary.await;
+        let completion_guard =
+            crate::services::discord::turn_bridge::guards::CompletionGuard::for_completion_test(
+                shared.clone(),
+                channel_id,
+                message_id.get(),
+            );
+        assert!(boundary.release_completion_admission(
+            &completion_guard,
+            Some(outcome),
+            &shared,
+            &provider,
+            channel_id,
+            "test_busy_retry_after_completion_postlude_projection",
+        ));
+        assert!(
+            completion_events.try_recv().is_err(),
+            "retry scheduling must not fabricate queue admission"
+        );
+        assert_eq!(
+            shared
+                .restart
+                .deferred_hook_backlog
+                .load(std::sync::atomic::Ordering::Relaxed),
+            1,
+            "the delivery completion edge arms exactly one successor kickoff"
+        );
+        assert!(
+            shared
+                .restart
+                .deferred_hook_channels
+                .contains_key(&channel_id)
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn non_watcher_strict_plan_waits_for_capped_retry_veto_after_projection_4893() {
+        let _root = scoped_runtime_root();
+        let shared = crate::services::discord::make_shared_data_for_tests();
+        let provider = ProviderKind::Claude;
+        let channel_id = ChannelId::new(100_000_004_893_001);
+        let message_id = MessageId::new(100_000_004_893_002);
+        let key = super::super::turn_finalizer::TurnKey::new(
+            channel_id,
+            message_id.get(),
+            shared.restart.current_generation,
+        );
+        let token = Arc::new(crate::services::provider::CancelToken::new());
+        shared
+            .mailbox(channel_id)
+            .restore_active_turn(token, serenity::model::id::UserId::new(7), message_id)
+            .await;
+        shared
+            .restart
+            .global_active
+            .store(1, std::sync::atomic::Ordering::Relaxed);
+        shared
+            .turn_finalizer
+            .register_start_with_completion_admission(
+                key,
+                provider.clone(),
+                super::super::inflight::RelayOwnerKind::None,
+                super::super::turn_finalizer::CompletionAdmissionPlan::AfterTerminalProjectionAndDispositionSettled,
+                &shared,
+            );
+        let mut completion_events =
+            super::super::turn_completion_events::subscribe_turn_completion_events(&shared);
+
+        let finalized = shared
+            .turn_finalizer
+            .submit_terminal(
+                key,
+                provider.clone(),
+                super::super::turn_finalizer::TerminalEvent::Complete,
+                super::super::turn_finalizer::FinalizeContext::bridge(),
+                shared.clone(),
+            )
+            .await;
+        assert!(matches!(
+            finalized,
+            super::super::turn_finalizer::FinalizeOutcome::Finalized { .. }
+        ));
+        let mailbox_release = completion_events
+            .try_recv()
+            .expect("mailbox release must remain a non-eligible edge for a strict plan");
+        assert!(!mailbox_release.queue_is_eligible());
+        assert!(completion_events.try_recv().is_err());
+
+        let (projection_tx, projection_rx) = tokio::sync::oneshot::channel::<()>();
+        let boundary = TerminalProjectionSettled::after(async move {
+            projection_rx.await.expect("release projection boundary");
+        });
+        tokio::pin!(boundary);
+        let waker = futures::task::noop_waker();
+        let mut cx = std::task::Context::from_waker(&waker);
+        assert!(matches!(
+            std::future::Future::poll(boundary.as_mut(), &mut cx),
+            std::task::Poll::Pending
+        ));
+        assert!(completion_events.try_recv().is_err());
+
+        projection_tx.send(()).expect("settle terminal projection");
+        let (boundary, ()) = boundary.await;
+        let completion_guard =
+            crate::services::discord::turn_bridge::guards::CompletionGuard::for_completion_test(
+                shared.clone(),
+                channel_id,
+                message_id.get(),
+            );
+        let capped = FollowupRequeueOutcome {
+            preparation_held: false,
+            requeued: true,
+            retry_capped: true,
+            notice_message_id: Some(message_id),
+        };
+        assert!(
+            !boundary.release_completion_admission(
+                &completion_guard,
+                Some(capped),
+                &shared,
+                &provider,
+                channel_id,
+                "test_non_watcher_strict_plan_capped_retry",
+            ),
+            "the capped disposition must veto retry scheduling"
+        );
+        tokio::task::yield_now().await;
+        assert!(
+            completion_events.try_recv().is_err(),
+            "projection must settle before the capped disposition, and its false verdict must permanently veto QueueEligible"
+        );
+        completion_guard.note_terminal_disposition_settled(true);
+        tokio::task::yield_now().await;
+        assert!(
+            completion_events.try_recv().is_err(),
+            "a duplicate allow verdict must not upgrade the first capped-retry veto"
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn retry_cap_preserves_entry_and_stops_auto_kickoff_4888() {
+        let _root = scoped_runtime_root();
+        let shared = crate::services::discord::make_shared_data_for_tests();
+        let provider = ProviderKind::Claude;
+        let channel_id = ChannelId::new(100_000_004_888_001);
+        let message_id = MessageId::new(100_000_004_888_002);
+        let inflight = inflight(channel_id, message_id);
+
+        super::super::busy_followup_retry_store::bind_notice_if_absent(
+            &provider,
+            channel_id.get(),
+            message_id.get(),
+            inflight.current_msg_id,
+        )
+        .expect("bind busy notice");
+        for _ in 1..super::super::busy_followup_retry_store::MAX_BUSY_RETRY_COUNT {
+            let decision = super::super::busy_followup_retry_store::record_busy_retry(
+                &provider,
+                channel_id.get(),
+                message_id.get(),
+                inflight.current_msg_id,
+            )
+            .expect("seed retry budget");
+            assert!(!decision.capped);
+        }
+
+        let outcome = requeue_claude_tui_followup_pre_submit_timeout(
+            &shared,
+            &provider,
+            channel_id,
+            &inflight,
+            None,
+            None,
+            attempt("turn-4888-cap"),
+        )
+        .await;
+        assert!(outcome.requeued);
+        assert!(outcome.retry_capped);
+        let (boundary, ()) = TerminalProjectionSettled::after(async {}).await;
+        let completion_guard =
+            crate::services::discord::turn_bridge::guards::CompletionGuard::for_completion_test(
+                shared.clone(),
+                channel_id,
+                message_id.get(),
+            );
+        assert!(
+            !boundary.release_completion_admission(
+                &completion_guard,
+                Some(outcome),
+                &shared,
+                &provider,
+                channel_id,
+                "test_capped_busy_retry_after_terminal_projection",
+            ),
+            "a capped retry must not arm a successor after terminal delivery"
+        );
+        assert_eq!(
+            outcome.notice_message_id,
+            Some(MessageId::new(inflight.current_msg_id))
+        );
+        let snapshot = crate::services::discord::mailbox_snapshot(&shared, channel_id).await;
+        assert_eq!(snapshot.intervention_queue.len(), 1);
+        assert_eq!(snapshot.intervention_queue[0].message_id, message_id);
+        assert_eq!(
+            shared
+                .restart
+                .deferred_hook_backlog
+                .load(std::sync::atomic::Ordering::Relaxed),
+            0,
+            "the cap-reaching call itself must not schedule an automatic kickoff"
+        );
+        assert!(
+            !shared
+                .restart
+                .deferred_hook_channels
+                .contains_key(&channel_id),
+            "the cap-reaching call itself must not register a deferred kickoff task"
+        );
+        let retry = super::super::busy_followup_retry_store::load(
+            &provider,
+            channel_id.get(),
+            message_id.get(),
+        )
+        .expect("retry state");
+        assert_eq!(
+            retry.busy_retry_count,
+            super::super::busy_followup_retry_store::MAX_BUSY_RETRY_COUNT
+        );
+    }
+
+    #[cfg(unix)]
+    fn idle_pane(status: &str) -> String {
+        idle_pane_with(status, "\u{276f}\u{a0}")
+    }
+
+    #[cfg(unix)]
+    fn idle_pane_with(status: &str, row: &str) -> String {
+        let border = "\u{2500}".repeat(60);
+        let footer = "  \u{23f5}\u{23f5} bypass permissions on (shift+tab to cycle)";
+        format!("\u{23fa} Done.\n\n{status}\n{border}\n{row}\n{border}\n{footer}\n")
+    }
+
+    #[cfg(unix)]
+    fn submit_follow_up(
+        session: &str,
+        pane: &str,
+        prompt: &str,
+    ) -> (Result<(), String>, Vec<String>) {
+        use crate::services::claude_tui::host_input::{SpyGuard, SpyState};
+        use crate::services::claude_tui::input::submission::tests::ScriptedTmux;
+        let captures = std::iter::repeat_n(pane, 3)
+            .chain(["\u{2733} Architecting\u{2026}"])
+            .map(|capture| Some(capture.to_string()))
+            .collect();
+        let _spy = SpyGuard::install(SpyState {
+            captures,
+            ..SpyState::default()
+        });
+        let tmux = ScriptedTmux::new(pane);
+        let submitted =
+            crate::services::claude_tui::input::send_warm_followup(session, prompt, None);
+        (submitted, tmux.sends())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn a_follow_up_held_by_a_draft_resumes_once_the_draft_is_recovered() {
+        use crate::services::claude_tui::composer_lock::{
+            ComposerAdmission, DraftGuard, composer_admission, guard_draft,
+        };
+        use crate::services::discord::busy_followup_retry_store as retries;
+        use crate::services::discord::turn_bridge::streaming_edit_text::{
+            bridge_claude_tui_followup_requeue_prompt_error,
+            claude_tui_followup_requeue_streaming_aware,
+        };
+        let _root = scoped_runtime_root();
+        let shared = crate::services::discord::make_shared_data_for_tests();
+        let provider = ProviderKind::Claude;
+        let channel_id = ChannelId::new(100_000_005_845_001);
+        let message_id = MessageId::new(100_000_005_845_002);
+        let session = format!("draft-hold-{}", uuid::Uuid::new_v4().simple());
+        let dir = tempfile::tempdir().expect("transcript dir");
+        let idle = dir.path().join("idle.jsonl");
+        let turn = r#"{"type":"system","subtype":"turn_duration","sessionId":"s"}"#;
+        std::fs::write(&idle, format!("{turn}\n")).expect("idle transcript");
+        bind_watch_session(&session, &idle);
+        guard_draft(&session, DraftGuard::RecoveryRequired);
+        let stashed = idle_pane(&format!("{:>58}", "\u{203a} stashed"));
+        let (refused, writes) = submit_follow_up(&session, &stashed, "queued follow-up");
+        let error = refused.expect_err("a held pane takes no follow-up");
+        assert_eq!(writes, Vec::<String>::new());
+
+        let classification =
+            crate::services::discord::turn_bridge::streaming_edit_text::classify_raw_tui_error(
+                &provider, &error,
+            );
+        let runtime = Some(crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui);
+        let full_response = format!("Error: {error}");
+        let base =
+            crate::services::discord::turn_bridge::streaming_edit_text::bridge_claude_tui_followup_busy_readiness_timeout(
+                &provider,
+                runtime,
+                classification,
+            ) || bridge_claude_tui_followup_requeue_prompt_error(
+                &provider,
+                runtime,
+                &full_response,
+                classification,
+            );
+        let candidate = claude_tui_followup_requeue_streaming_aware(base, false);
+        assert!(candidate, "{error}");
+
+        let mut state = inflight(channel_id, message_id);
+        state.tmux_session_name = Some(session.clone());
+        state.source_message_ids = vec![message_id.get() - 7, message_id.get()];
+        state.followup_pending_uploads = vec!["upload://a.png".into()];
+        retries::bind_notice_if_absent(&provider, channel_id.get(), message_id.get(), 9)
+            .expect("bind busy notice");
+        for _ in 1..retries::MAX_BUSY_RETRY_COUNT {
+            retries::record_busy_retry(&provider, channel_id.get(), message_id.get(), 9)
+                .expect("seed retry budget");
+        }
+        let mut outcome = None;
+        requeue_if_needed(
+            &mut outcome,
+            (candidate, false),
+            (&shared, &provider, channel_id),
+            &state,
+            None,
+            None,
+            attempt("turn-5845-draft-hold"),
+        )
+        .await;
+        let outcome = outcome.expect("requeued");
+        assert!(outcome.requeued && outcome.preparation_held && !outcome.retry_capped);
+        let (boundary, ()) = TerminalProjectionSettled::after(async {}).await;
+        let completion_guard =
+            crate::services::discord::turn_bridge::guards::CompletionGuard::for_completion_test(
+                shared.clone(),
+                channel_id,
+                message_id.get(),
+            );
+        let reason = "test_draft_hold_cap";
+        assert!(!boundary.release_completion_admission(
+            &completion_guard,
+            Some(outcome),
+            &shared,
+            &provider,
+            channel_id,
+            reason,
+        ));
+        let backlog = || {
+            shared
+                .restart
+                .deferred_hook_backlog
+                .load(std::sync::atomic::Ordering::Relaxed)
+        };
+        assert_eq!(backlog(), 0);
+        let queued = || async {
+            let snapshot = crate::services::discord::mailbox_snapshot(&shared, channel_id).await;
+            let entries = snapshot.intervention_queue.iter().map(|entry| {
+                let sources = entry.source_message_ids.iter().map(|id| id.get());
+                let uploads = entry.pending_uploads.clone();
+                (
+                    entry.message_id,
+                    entry.text.clone(),
+                    uploads,
+                    sources.collect(),
+                )
+            });
+            entries.collect::<Vec<(_, _, _, Vec<u64>)>>()
+        };
+        let preserved = vec![(
+            message_id,
+            "queued follow-up".to_string(),
+            state.followup_pending_uploads.clone(),
+            vec![message_id.get() - 7, message_id.get()],
+        )];
+        assert_eq!(queued().await, preserved);
+        assert!(!retries::is_capped(
+            &provider,
+            channel_id.get(),
+            message_id.get()
+        ));
+
+        let settled = idle_pane("");
+        let admission = composer_admission(&session, || Some(settled.clone()));
+        assert_eq!(admission, ComposerAdmission::Any);
+        tokio::time::sleep(DRAFT_RELEASE_POLL + std::time::Duration::from_millis(1)).await;
+        assert_eq!(backlog(), 1, "the lifted protection kicks the queue once");
+        assert!(
+            shared
+                .restart
+                .deferred_hook_channels
+                .contains_key(&channel_id)
+        );
+        assert!(!retries::is_capped(
+            &provider,
+            channel_id.get(),
+            message_id.get()
+        ));
+        assert_eq!(queued().await, preserved);
+        let watch = (channel_id.get(), session.clone());
+        assert!(!draft_release_watches().contains(&watch));
+
+        let (resumed, writes) = submit_follow_up(&session, &settled, "queued follow-up");
+        assert_eq!(resumed, Ok(()));
+        assert_eq!(writes, ["load", "paste", "Enter"]);
+        crate::services::tui_prompt_dedupe::remove_discord_originated_prompt(
+            "claude",
+            &session,
+            "queued follow-up",
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_requeue_charges_its_attempt_cost_and_nothing_for_the_wait() {
+        use crate::services::discord::busy_followup_retry_store as retries;
+        let _root = scoped_runtime_root();
+        let shared = crate::services::discord::make_shared_data_for_tests();
+        let provider = ProviderKind::Claude;
+        let channel_id = ChannelId::new(100_000_006_897_201);
+        let (waited, slow) = (
+            MessageId::new(100_000_006_897_202),
+            MessageId::new(100_000_006_897_203),
+        );
+        let t0 = 1_800_000_000_000;
+        let mut capped = Vec::new();
+        for (id, secs, now) in [
+            (waited, 45, t0),
+            (waited, 45, t0 + 6 * 60_000),
+            (slow, 80, t0),
+            (slow, 80, t0),
+            (slow, 80, t0),
+            (slow, 80, t0),
+        ] {
+            retries::set_clock_for_tests(Some(now));
+            let cost = std::time::Duration::from_secs(secs);
+            let attempt = BusyAttempt {
+                turn_id: "turn-6897",
+                cost,
+            };
+            let state = inflight(channel_id, id);
+            let outcome = requeue_claude_tui_followup_pre_submit_timeout(
+                &shared, &provider, channel_id, &state, None, None, attempt,
+            )
+            .await;
+            assert!(outcome.requeued);
+            capped.push(outcome.retry_capped);
+        }
+        retries::set_clock_for_tests(None);
+        assert_eq!(capped, [false, false, false, false, false, true]);
+        let after_wait = retries::load(&provider, channel_id.get(), waited.get()).unwrap();
+        assert_eq!(
+            (after_wait.busy_retry_count, after_wait.active_retry_ms),
+            (2, 90_000)
+        );
+        let spent = retries::load(&provider, channel_id.get(), slow.get()).unwrap();
+        assert_eq!(spent.active_retry_ms, 320_000);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn an_unrecorded_failure_keeps_the_inflight_turn_instead_of_requeueing() {
+        use crate::services::discord::busy_followup_retry_store as retries;
+        let _root = scoped_runtime_root();
+        let shared = crate::services::discord::make_shared_data_for_tests();
+        let provider = ProviderKind::Claude;
+        let channel_id = ChannelId::new(100_000_006_897_301);
+        let (unsaved, unreadable) = (100_000_006_897_302, 100_000_006_897_303);
+        let root = crate::services::discord::runtime_store::discord_busy_followup_retries_root();
+        let dir = root.unwrap().join(format!("claude/{}", channel_id.get()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(format!("{unreadable}.json")), "{").unwrap();
+        for (id, fail_saves) in [(unsaved, true), (unreadable, false)] {
+            retries::fail_saves_for_tests(fail_saves);
+            let state = inflight(channel_id, MessageId::new(id));
+            let outcome = requeue_claude_tui_followup_pre_submit_timeout(
+                &shared,
+                &provider,
+                channel_id,
+                &state,
+                None,
+                None,
+                attempt("turn-6897-unrecorded"),
+            )
+            .await;
+            retries::fail_saves_for_tests(false);
+            assert!(!outcome.requeued && !outcome.retry_capped, "{id}");
+            let reason = "test_unrecorded_busy_retry";
+            let kicked =
+                schedule_retry_if_eligible(Some(outcome), &shared, &provider, channel_id, reason);
+            assert!(!kicked, "{id}");
+        }
+        let snapshot = crate::services::discord::mailbox_snapshot(&shared, channel_id).await;
+        assert!(snapshot.intervention_queue.is_empty());
+        assert_eq!(
+            std::fs::read(dir.join(format!("{unreadable}.json"))).unwrap(),
+            b"{"
+        );
+    }
+    #[cfg(unix)]
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn a2_release_survives_sid_rehydration_between_polls() {
+        use crate::services::discord::busy_followup_retry_store as retries;
+        use crate::services::tui_prompt_dedupe;
+        let _root = scoped_runtime_root();
+        let shared = crate::services::discord::make_shared_data_for_tests();
+        let provider = ProviderKind::Claude;
+        let channel = ChannelId::new(100_000_007_314_281);
+        let input = channel.get() + 1;
+        let session = format!("a2-release-sid-{}", uuid::Uuid::new_v4());
+        bind_watch_session(&session, &_root._temp.path().join("watch.jsonl"));
+        let mut binding = tui_prompt_dedupe::runtime_binding_for_tmux_session(&session).unwrap();
+        binding.session_id = None;
+        tui_prompt_dedupe::register_tmux_runtime_binding(&session, binding.clone());
+        retries::record_attempt(
+            &provider,
+            (channel.get(), input, input + 100),
+            &[],
+            std::time::Duration::ZERO,
+            Some(&session),
+        )
+        .unwrap();
+        let row = inflight(channel, MessageId::new(input));
+        assert!(
+            requeue_inflight_for_followup_retry(&shared, &provider, channel, &row)
+                .await
+                .enqueued
+        );
+        let kicks = Arc::new(std::sync::Mutex::new(0));
+        let record = kicks.clone();
+        let _hook = crate::services::discord::queue_io::set_idle_queue_kick_hook_for_tests(
+            Arc::new(move |_, _, _, _| {
+                let record = record.clone();
+                Box::pin(async move {
+                    *record.lock().unwrap() += 1;
+                    Some(crate::services::discord::IdleQueueKickoffChannelOutcome {
+                        started: false,
+                    })
+                })
+            }),
+        );
+        crate::services::claude_tui::composer_lock::guard_draft(
+            &session,
+            crate::services::claude_tui::composer_lock::DraftGuard::RecoveryRequired,
+        );
+        watch_draft_release(shared, provider.clone(), channel, session.clone());
+        tokio::task::yield_now().await;
+        binding.session_id = Some("rehydrated-sid".into());
+        tui_prompt_dedupe::register_tmux_runtime_binding(&session, binding);
+        assert_eq!(
+            crate::services::claude_tui::composer_lock::composer_admission(&session, || {
+                Some(crate::services::claude_tui::input::submission::tests::view(
+                    "", false,
+                ))
+            }),
+            crate::services::claude_tui::composer_lock::ComposerAdmission::Any
+        );
+        tokio::time::sleep(DRAFT_RELEASE_POLL + std::time::Duration::from_millis(1)).await;
+        assert!(
+            !retries::load(&provider, channel.get(), input)
+                .unwrap()
+                .draft_hold,
+            "same pane SID rehydration must release exactly one held input"
+        );
+        assert!(!draft_release_watches().contains(&(channel.get(), session.clone())));
+        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+        assert_eq!(*kicks.lock().unwrap(), 1, "one release gives one kickoff");
+        tui_prompt_dedupe::clear_tmux_runtime_binding(&session);
+    }
+
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn a_failed_release_keeps_the_watch_until_a_clean_pass() {
+        use crate::services::discord::busy_followup_retry_store as retries;
+        let _root = scoped_runtime_root();
+        let shared = crate::services::discord::make_shared_data_for_tests();
+        let provider = ProviderKind::Claude;
+        let kicks = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let record = kicks.clone();
+        let _hook = crate::services::discord::queue_io::set_idle_queue_kick_hook_for_tests(
+            Arc::new(move |_shared, _provider, channel, _reason| {
+                let record = record.clone();
+                Box::pin(async move {
+                    record.lock().unwrap().push(channel);
+                    Some(crate::services::discord::IdleQueueKickoffChannelOutcome {
+                        started: false,
+                    })
+                })
+            }),
+        );
+
+        let scenarios: [(&str, &[bool], bool); 4] = [
+            ("first save", &[false, true], false),
+            ("second save", &[false, false, true], false),
+            ("listing", &[true], false),
+            ("unsaved input gone", &[false, false, true], true),
+        ];
+        for (index, (name, faults, leaves)) in scenarios.into_iter().enumerate() {
+            let channel = ChannelId::new(100_000_005_845_201 + 10 * index as u64);
+
+            let session = format!("release-retry-{index}-{}", uuid::Uuid::new_v4().simple());
+            bind_watch_session(
+                &session,
+                &_root._temp.path().join(format!("{session}.jsonl")),
+            );
+            let inputs = [channel.get() + 1, channel.get() + 2];
+            for input in inputs {
+                let ids = (channel.get(), input, input + 100);
+                let held = Some(session.as_str());
+                retries::record_attempt(&provider, ids, &[], std::time::Duration::ZERO, held)
+                    .expect("held retry");
+            }
+            for input in inputs {
+                let mut row = inflight(channel, MessageId::new(input));
+                row.user_text = format!("held source {input}");
+                assert!(
+                    requeue_inflight_for_followup_retry(&shared, &provider, channel, &row)
+                        .await
+                        .enqueued
+                );
+            }
+            retries::fail_release_steps_for_tests(faults);
+            watch_draft_release(shared.clone(), provider.clone(), channel, session.clone());
+            let watch = (channel.get(), session.clone());
+            let poll = DRAFT_RELEASE_POLL + std::time::Duration::from_millis(1);
+            tokio::time::sleep(poll).await;
+            let held = |input: u64| {
+                let state = retries::load(&provider, channel.get(), input)?;
+                Some((
+                    state.busy_retry_count,
+                    state.draft_hold,
+                    state.notice_message_id,
+                ))
+            };
+            assert!(draft_release_watches().contains(&watch), "{name}");
+            let unsaved: Vec<u64> = inputs
+                .into_iter()
+                .filter(|input| held(*input).is_some_and(|state| state.1))
+                .collect();
+            assert!(!unsaved.is_empty(), "{name}");
+            for input in unsaved.iter().filter(|_| leaves) {
+                let root =
+                    crate::services::discord::runtime_store::discord_busy_followup_retries_root();
+                let file = format!("claude/{}/{input}.json", channel.get());
+                std::fs::remove_file(root.unwrap().join(file)).expect("input leaves the store");
+            }
+            tokio::time::sleep(poll).await;
+            assert!(!draft_release_watches().contains(&watch), "{name}");
+            for input in inputs {
+                let gone = leaves && unsaved.contains(&input);
+                let fresh = (!gone).then_some((0, false, input + 100));
+                assert_eq!(held(input), fresh, "{name}");
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+            let kicked = kicks
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|c| **c == channel)
+                .count();
+            assert_eq!(kicked, 1, "{name}");
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn pre_submit_retry_adds_queue_reaction_immediately_through_reconciler() {
+        let _root = scoped_runtime_root();
+        let shared = crate::services::discord::make_shared_data_for_tests();
+        shared
+            .http
+            .cached_bot_token
+            .set("Bot test-token".to_string())
+            .expect("test bot token");
+        let provider = ProviderKind::Claude;
+        let channel_id = ChannelId::new(100_000_004_248_001);
+        let message_id = MessageId::new(100_000_004_248_002);
+        let inflight = inflight(channel_id, message_id);
+
+        requeue_claude_tui_followup_pre_submit_timeout(
+            &shared,
+            &provider,
+            channel_id,
+            &inflight,
+            None,
+            None,
+            attempt("turn-4248"),
+        )
+        .await;
+
+        let ops = shared.turn_view_reconciler.ops();
+        assert!(
+            !ops.iter()
+                .any(|op| { op.target.message_id == message_id && op.add && op.emoji == '⏳' }),
+            "queued retry must publish only its queue-kind marker"
+        );
+        assert!(ops.iter().any(|op| {
+            op.target.message_id == message_id
+                && op.add
+                && op.emoji
+                    == crate::services::discord::queue_reactions::QUEUE_STANDALONE_PENDING_REACTION
+        }));
+        assert!(
+            ops.iter().all(|op| op.identity == "intake"),
+            "retry queue reaction must retain one reconciler-owned intake identity"
+        );
+        let snapshot = crate::services::discord::mailbox_snapshot(&shared, channel_id).await;
+        assert!(snapshot.intervention_queue.iter().any(|intervention| {
+            intervention.message_id == message_id
+                || intervention.source_message_ids.contains(&message_id)
+        }));
+    }
+}

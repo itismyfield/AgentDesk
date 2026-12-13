@@ -608,8 +608,6 @@ impl TerminalDeliveryDriver {
                 tmux_last_offset: None,
                 codex_tui_terminal_range: None,
                 watcher_owner_channel_id: channel_id,
-                watcher_handoff_claim_outcome: WatcherHandoffClaimOutcome::None,
-                bridge_created_response_placeholder_msg_id: None,
                 bridge_relay_delegated_to_watcher: false,
                 bridge_output_owner: None,
                 should_complete_work_dispatch_after_delivery: false,

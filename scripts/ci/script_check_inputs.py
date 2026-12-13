@@ -114,6 +114,8 @@ SOURCE_SCAN_INPUTS: dict[str, tuple[str, ...]] = {
         "tests/fixtures/legacy_body_census_evidence.json",
         "tests/test_check_tui_o_writer_census.py",
         "tests/test_tui_o_body_probes_7651.py",
+        "scripts/check_p5925_activation.py",
+        "tests/test_check_p5925_activation.py",
         "tests/test_terminal_notice_census.py",
         "tests/test_retired_panel_boot_wiring.py",
         *RUST_SCAN_INPUTS,

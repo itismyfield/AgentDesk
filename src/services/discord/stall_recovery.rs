@@ -64,7 +64,7 @@ pub(super) fn finalize_orphaned_clear(
     let Some(token) = removed_token else {
         return;
     };
-    super::turn_bridge::cancel_active_token(
+    super::turn_stop::cancel_active_token(
         &token,
         crate::domain::tmux_cleanup::TmuxCleanupPolicy::CleanupSession {
             termination_reason_code: Some(reason),
@@ -96,7 +96,7 @@ pub(super) fn finalize_orphaned_clear_preserve_session(
     let Some(token) = removed_token else {
         return;
     };
-    super::turn_bridge::cancel_active_token(
+    super::turn_stop::cancel_active_token(
         &token,
         crate::domain::tmux_cleanup::TmuxCleanupPolicy::PreserveSession,
         reason,

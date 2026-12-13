@@ -11,8 +11,6 @@ pub use listing::SessionListingMode;
 pub use listing::{DispatchedSessionSnapshot, list_dispatched_session_snapshots_pg};
 pub use operator_release::idle_released_turn_pg;
 
-#[path = "dispatched_sessions/force_kill.rs"]
-mod force_kill;
 #[path = "dispatched_sessions/hosted_execution.rs"]
 pub mod hosted_execution;
 mod provider_session_selector;
@@ -22,14 +20,7 @@ pub mod provider_resume_fence;
 #[cfg(unix)]
 #[path = "dispatched_sessions/rotation_selector.rs"]
 pub mod rotation_selector;
-#[cfg(unix)]
-pub use force_kill::{
-    ForceKillHosted, load_force_kill_session_hosted_pg, prepare_force_kill_retry_pg,
-};
-pub use force_kill::{
-    disconnect_session_and_prepare_retry_pg, fail_force_killed_dispatch_without_retry_pg,
-    load_force_kill_session_pg,
-};
+pub mod termination;
 #[path = "dispatched_sessions/thread_gc.rs"]
 mod thread_gc;
 pub use thread_gc::{

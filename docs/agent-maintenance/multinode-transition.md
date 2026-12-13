@@ -953,8 +953,8 @@ new binary runs there. The canonical redeploy regenerates the plist from
   orchestrator only after deploy and independent review.
 
 - #4230 S11 turn-bridge helper-zone retirement: the remaining free helpers in
-  `turn_bridge/mod.rs` moved verbatim to `retry_state.rs`, `stream_receiver.rs`,
-  `activity_heartbeat.rs`, `tmux_runtime.rs`, `cancel_finalize_policy.rs`,
+  `turn_bridge/mod.rs` moved verbatim to `retry_state.rs`, `provider_stream/mod.rs`,
+  `activity_heartbeat.rs`, `turn_stop/mod.rs`, `cancel_finalize_policy.rs`,
   `panel_lifecycle.rs`, and `thinking.rs`; their inline tests
   moved with the owning behavior. Classification: worker-local — this is a
   module-boundary-only refactor of the existing per-turn receiver, retry,

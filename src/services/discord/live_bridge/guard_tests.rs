@@ -68,7 +68,8 @@ async fn recovery_scope_reuses_admission_only_for_its_exact_slot() {
 
 use crate::services::discord::formatting::ReplaceLongMessageOutcome;
 use crate::services::discord::gateway::{GatewayFuture, TurnGateway};
-use crate::services::discord::turn_bridge::{TurnBridgeContext, spawn_turn_bridge};
+use crate::services::discord::turn_bridge::spawn_turn_bridge;
+use crate::services::discord::turn_context::TurnBridgeContext;
 use crate::services::discord::{self as discord, Intervention, StreamMessage};
 use crate::services::turn_orchestrator::{ChannelMailboxRegistry, DispatchLease};
 use poise::serenity_prelude::{MessageId, UserId};
@@ -586,7 +587,7 @@ async fn actual_dead_original_retains_existing_handoff_and_exact_successor_clean
     );
     assert_eq!(
         recorder.contents(),
-        vec![discord::turn_bridge::stale_inflight_message("")],
+        vec![discord::turn_stop::stale_inflight_message("")],
         "Codex hands off only the marker, never the saved partial"
     );
     assert!(discord::inflight::load_inflight_state(&ProviderKind::Codex, channel.get()).is_none());
@@ -752,7 +753,7 @@ async fn off_entries_do_not_register_wait_or_block_existing_recovery() {
     );
     assert_eq!(
         recorder.contents(),
-        vec![discord::turn_bridge::stale_inflight_message("")],
+        vec![discord::turn_stop::stale_inflight_message("")],
         "Codex hands off only the marker, never the saved partial"
     );
 }
@@ -796,7 +797,7 @@ async fn real_bridge_entry_abort_keeps_the_original_reader_registered() {
         .unwrap();
     assert!(matches!(
         signal,
-        discord::turn_bridge::BridgeCompletionSignal::EntryAborted
+        discord::turn_context::BridgeCompletionSignal::EntryAborted
     ));
     assert!(try_recovery(&ProviderKind::Codex, channel.get()).is_err());
     drop(producer);

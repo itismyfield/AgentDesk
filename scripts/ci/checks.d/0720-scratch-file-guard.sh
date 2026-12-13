@@ -40,4 +40,5 @@ done
 if [ "$FAIL" -ne 0 ]; then
   exit "$FAIL"
 fi
+"$PYTHON" -m unittest tests.test_ci_check_0720_scratch_file_guard
 fi

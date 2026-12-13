@@ -379,7 +379,7 @@ async fn finalize_abandoned_mailbox_admitted(
     if actions.cancel_removed_token
         && let Some(removed_token) = finish.removed_token.as_ref()
     {
-        super::super::turn_bridge::cancel_active_token(
+        super::super::turn_stop::cancel_active_token(
             removed_token,
             plan.cleanup_policy,
             "placeholder_sweeper abandoned",
