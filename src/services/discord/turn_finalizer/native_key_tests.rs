@@ -89,7 +89,6 @@ async fn key_and_bind(order: Order) {
         adk_test_support::test_support::wait::WAIT_CAP,
     )
     .await
-    .unwrap()
     .unwrap();
     assert_eq!(live.len(), 1, "O takes custody before the witness starts");
     assert_eq!(repeated.len(), 1);
