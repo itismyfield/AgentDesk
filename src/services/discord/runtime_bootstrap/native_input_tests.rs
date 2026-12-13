@@ -38,25 +38,22 @@ fn claude_reasons() -> Vec<String> {
 
 #[test]
 fn shared_boot_hold_is_visible_and_released_across_threads() {
-    let shared = boot_hold::BootHolds::default();
-    std::thread::scope(|scope| {
-        scope
-            .spawn(|| shared.hold("claude", "native_boot_restore_held", BUSY))
-            .join()
-            .unwrap();
-        assert!(boot_hold::health_reasons().is_empty());
-        scope
-            .spawn(|| {
-                assert_eq!(
-                    shared.health_reasons(),
-                    ["provider:claude:native_boot_restore_held:native_control_history_busy"]
-                );
-                shared.release("claude");
-                assert!(shared.health_reasons().is_empty());
-            })
-            .join()
-            .unwrap();
+    use crate::test_support::wait::{WAIT_CAP, join_within};
+
+    let shared = Arc::new(boot_hold::BootHolds::default());
+    let writer = Arc::clone(&shared);
+    let write = std::thread::spawn(move || writer.hold("claude", "native_boot_restore_held", BUSY));
+    join_within(write, WAIT_CAP);
+    assert!(boot_hold::health_reasons().is_empty());
+    let read = std::thread::spawn(move || {
+        assert_eq!(
+            shared.health_reasons(),
+            ["provider:claude:native_boot_restore_held:native_control_history_busy"]
+        );
+        shared.release("claude");
+        assert!(shared.health_reasons().is_empty());
     });
+    join_within(read, WAIT_CAP);
 }
 
 /// Fails `busy` times with the observed restore error, then succeeds.
