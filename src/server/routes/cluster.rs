@@ -491,10 +491,10 @@ pub async fn latest_test_phase_evidence(
 
 pub async fn claim_task_dispatches(
     State(state): State<AppState>,
-    Json(body): Json<crate::server::task_dispatch_claims::TaskDispatchClaimRequest>,
+    Json(body): Json<crate::services::cluster::task_claims::TaskDispatchClaimRequest>,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
     let pool = pg_pool(&state)?;
-    match crate::server::task_dispatch_claims::claim_task_dispatches(pool, &body).await {
+    match crate::services::cluster::task_claims::claim_task_dispatches(pool, &body).await {
         Ok(outcome) => Ok((StatusCode::OK, Json(json!(outcome)))),
         Err(error) => Err(AppError::bad_request(error)),
     }

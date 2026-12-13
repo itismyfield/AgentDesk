@@ -8917,7 +8917,7 @@
   },
   {
     "category": "ops",
-    "description": "Store one daily release-note issue (A2UI messages plus data model). The same `period_start`/`period_end` replaces the stored issue. Validates dates (YYYY-MM-DD, start <= end), `messages` array, `data_model` object, and a 1 MiB body limit (413); A2UI content is stored as given. Also deletes issues whose `period_end` is more than 7 calendar days ago. Answers the summary only.",
+    "description": "Store one daily release-note issue (A2UI messages plus data model). The same `period_start`/`period_end` replaces the stored issue. Validates dates (YYYY-MM-DD, start <= end), `messages` array, `data_model` object, and a 1 MiB body limit (413); A2UI content is stored as given. Also deletes issues and assets whose `period_end` is more than 7 calendar days ago; `expired_deleted` counts issues only. Answers the summary only.",
     "error_example": {
       "request": {
         "body": {
@@ -9079,6 +9079,109 @@
       }
     },
     "path": "/api/release-notes/{id}",
+    "subcategory": "analytics"
+  },
+  {
+    "category": "ops",
+    "description": "Upload raw PNG, JPEG or WebP bytes before or after publishing a release note. A successful PUT returns 204 and atomically replaces any asset of the same name. Invalid dates or names return 400. A mismatched Content-Type, extension (.png, .jpg, .jpeg, .webp) or signature returns 415. More than 2 MiB returns 413.",
+    "error_example": {
+      "request": {
+        "body": "<raw JPEG bytes>",
+        "header": {
+          "Content-Type": "image/jpeg"
+        },
+        "path": {
+          "name": "2026-12-03-8679-mobile.png"
+        }
+      },
+      "response": {
+        "code": "validation",
+        "context": {},
+        "error": "expected PNG, JPEG or WebP with matching Content-Type, extension and signature"
+      },
+      "scenario": "unsupported_media_type",
+      "status": 415
+    },
+    "example": {
+      "request": {
+        "body": "<raw PNG bytes>",
+        "header": {
+          "Content-Type": "image/png"
+        },
+        "path": {
+          "name": "2026-12-03-8679-mobile.png"
+        }
+      },
+      "response": null,
+      "scenario": "happy",
+      "status": 204
+    },
+    "method": "PUT",
+    "params": {
+      "Content-Type": {
+        "description": "Media type matching the filename and signature.",
+        "enum": [
+          "image/png",
+          "image/jpeg",
+          "image/webp"
+        ],
+        "location": "header",
+        "required": true,
+        "type": "string"
+      },
+      "content": {
+        "description": "Raw image bytes, not JSON, base64 or multipart. Limit: 2097152 bytes.",
+        "location": "body",
+        "required": true,
+        "type": "binary"
+      },
+      "name": {
+        "description": "Single UTF-8 filename (at most 2048 bytes) YYYY-MM-DD-<issue>-<description>.<extension>. The date is period_end; use a positive issue number with no leading zeros and a description starting with a letter or number, then letters, numbers, combining marks, spaces, underscores or hyphens. Percent-encode the segment.",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/release-notes/assets/{name}",
+    "subcategory": "analytics"
+  },
+  {
+    "category": "ops",
+    "description": "Get the original image bytes with the validated Content-Type, Cache-Control: no-store and X-Content-Type-Options: nosniff. Missing assets and those whose period_end is more than 7 calendar days ago return 404. The next release-note PUT purges expired assets.",
+    "error_example": {
+      "request": {
+        "path": {
+          "name": "2026-12-03-8679-missing.png"
+        }
+      },
+      "response": {
+        "code": "not_found",
+        "context": {},
+        "error": "release note asset not found"
+      },
+      "scenario": "not_found",
+      "status": 404
+    },
+    "example": {
+      "request": {
+        "path": {
+          "name": "2026-12-03-8679-mobile.png"
+        }
+      },
+      "response": "<raw PNG bytes>",
+      "scenario": "happy",
+      "status": 200
+    },
+    "method": "GET",
+    "params": {
+      "name": {
+        "description": "Single UTF-8 filename (at most 2048 bytes) YYYY-MM-DD-<issue>-<description>.<extension>. The date is period_end; use a positive issue number with no leading zeros and a description starting with a letter or number, then letters, numbers, combining marks, spaces, underscores or hyphens. Percent-encode the segment.",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/release-notes/assets/{name}",
     "subcategory": "analytics"
   },
   {

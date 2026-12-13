@@ -11,8 +11,8 @@ subcommand starts the server.
 
 Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this file drifts.
 
-- Top-level commands: 43
-- Commands including nested subcommands: 87
+- Top-level commands: 44
+- Commands including nested subcommands: 89
 
 ## Global options
 
@@ -31,6 +31,8 @@ Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this 
 | [`agentdesk dev-instance state-measure`](#agentdesk-dev-instance-state-measure) |  | `#[cfg(unix)]` |
 | [`agentdesk dev-instance credential-write`](#agentdesk-dev-instance-credential-write) |  |  |
 | [`agentdesk init`](#agentdesk-init) | Run the initial setup wizard |  |
+| [`agentdesk cluster`](#agentdesk-cluster) | Cluster device setup |  |
+| [`agentdesk cluster join`](#agentdesk-cluster-join) | Write a Runner configuration draft and register it with PostgreSQL |  |
 | [`agentdesk reconfigure`](#agentdesk-reconfigure) | Re-run the configuration wizard |  |
 | [`agentdesk emit-launchd-plist`](#agentdesk-emit-launchd-plist) | Emit a launchd plist using the canonical Rust renderer |  |
 | [`agentdesk restart-dcserver`](#agentdesk-restart-dcserver) | Restart Discord bot server(s) |  |
@@ -157,6 +159,30 @@ Usage: `agentdesk dev-instance credential-write [OPTIONS]`
 Run the initial setup wizard
 
 Usage: `agentdesk init`
+
+## `agentdesk cluster`
+
+Cluster device setup
+
+Usage: `agentdesk cluster <COMMAND>`
+
+Subcommands:
+
+- `join` — Write a Runner configuration draft and register it with PostgreSQL
+
+### `agentdesk cluster join`
+
+Write a Runner configuration draft and register it with PostgreSQL
+
+Usage: `agentdesk cluster join [OPTIONS]`
+
+| Argument | Value | Default | Description |
+|---|---|---|---|
+| `--leader <LEADER>` (required) | `String` |  |  |
+| `--pg-host <PG_HOST>` (required) | `String` |  |  |
+| `--pg-port <PG_PORT>` (required) | `u16` |  |  |
+| `--pg-database <PG_DATABASE>` (required) | `String` |  |  |
+| `--node-id <NODE_ID>` | `String` |  |  |
 
 ## `agentdesk reconfigure`
 
