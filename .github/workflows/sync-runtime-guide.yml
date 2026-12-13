@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - 'prompts/agentdesk-runtime-guide.md'
+      - 'prompts/tool-output-efficiency.md'
 
 permissions:
   contents: read
@@ -25,8 +26,9 @@ jobs:
           BEFORE: ${{ github.event.before }}
         run: |
           if [[ "$BEFORE" =~ ^[0-9a-f]{40}$ && "$BEFORE" != 0000000000000000000000000000000000000000 ]]; then
-            changed=$(git diff --no-renames --ignore-submodules=none --name-only "$BEFORE" "$GITHUB_SHA" --)
-            if [[ "$changed" == prompts/agentdesk-runtime-guide.md ]]; then
+            source scripts/lib/deploy_runtime_guide.sh
+            changed=$(git diff --no-renames --ignore-submodules=none --name-status "$BEFORE" "$GITHUB_SHA" --)
+            if _runtime_guide_changes_only "$changed"; then
               echo 'guide_only=true' >> "$GITHUB_OUTPUT"
             fi
           fi
