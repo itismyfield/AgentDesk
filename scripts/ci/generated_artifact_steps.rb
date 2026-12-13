@@ -4,7 +4,7 @@ module GeneratedArtifactSteps
   REPORTS = {"statechart-index" => "statechart index", "user-feature-map" => "user feature map"}.freeze
   LANDING_CHECK = {
     "name" => "Check landed user feature map",
-    "run" => "python3 scripts/generate_user_feature_map.py --check --base-ref HEAD",
+    "run" => "python3 scripts/generate_user_feature_map.py --validate --base-ref HEAD",
   }.freeze
 
   def self.env(shard)
