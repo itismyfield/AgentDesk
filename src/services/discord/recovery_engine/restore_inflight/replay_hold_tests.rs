@@ -753,6 +753,9 @@ async fn i7441b_restore_marker_three_completion_paths_then_aged_scan_pg() {
     )
     .await;
     let pool = db.connect_and_migrate().await;
+    use crate::services::discord::{runtime_bootstrap::commit_restart_for_tests, runtime_store};
+    use completed_turn_ledger::o_pending;
+    let claude = ProviderKind::Claude;
     let mut first_database = None;
     for mode in 0..3 {
         for variant in 0..5 {
@@ -821,17 +824,16 @@ async fn i7441b_restore_marker_three_completion_paths_then_aged_scan_pg() {
                 row.input_origin_ids = vec![format!("origin-{}", row.channel_id)];
             }
             inflight::save_inflight_state(&row).unwrap();
+            let context = restart_report::RestartReportContext::from_bridge(
+                claude.clone(),
+                row.channel_id,
+                None,
+                None,
+            );
             if mode == 0 {
-                let context = restart_report::RestartReportContext::from_bridge(
-                    ProviderKind::Claude,
-                    row.channel_id,
-                    None,
-                    None,
-                );
-                crate::services::discord::runtime_bootstrap::commit_restart_for_tests(
-                    &shared, &context,
-                )
-                .await;
+                commit_restart_for_tests(&shared, &context, uuid::Uuid::new_v4().to_string())
+                    .await
+                    .unwrap();
             }
             let _restart = crate::services::discord::runtime_store::allocate_and_publish_process_generation_for_tests(true);
             let session = HostSessionRef::tmux(row.tmux_session_name.as_ref().unwrap());
@@ -865,10 +867,58 @@ async fn i7441b_restore_marker_three_completion_paths_then_aged_scan_pg() {
                     .unwrap()
                     .join("discord_pending_o_deliveries/claude")
                     .join(format!("{}.json", row.channel_id));
-                eprintln!(
-                    "RESTORE mode={mode} variant={variant} captured={}",
-                    std::fs::read_to_string(pending).unwrap_or_else(|e| e.to_string())
-                );
+                if mode == 0 {
+                    let messages = std::mem::take(&mut *f.port.messages.lock().unwrap());
+                    let original = std::fs::read(&pending).unwrap();
+                    o_pending::project(&shared, &claude, row.channel_id).await;
+                    assert_eq!(std::fs::read(&pending).unwrap(), original);
+                    *f.port.messages.lock().unwrap() = messages;
+                    sqlx::query("ALTER TABLE turns ADD CONSTRAINT reject_receipt CHECK (terminal_outcome <> 'completed') NOT VALID")
+                        .execute(&pool).await.unwrap();
+                    o_pending::project(&shared, &claude, row.channel_id).await;
+                    let retained: serde_json::Value =
+                        serde_json::from_slice(&std::fs::read(&pending).unwrap()).unwrap();
+                    assert_eq!(retained[0]["origins"][0], row.input_origin_ids[0]);
+                    let mut earlier = row.clone();
+                    earlier.output_path = None;
+                    for n in 1..500 {
+                        earlier.user_msg_id = row.user_msg_id + n;
+                        earlier.turn_nonce = Some(format!("unsettled-{n}"));
+                        earlier.input_origin_ids = vec![format!("origin-{n}")];
+                        assert!(o_pending::capture(&claude, &earlier).await);
+                    }
+                    let before = std::fs::read(&pending).unwrap();
+                    let mut next = row.clone();
+                    next.user_msg_id += 500;
+                    next.turn_nonce = Some("next-episode".into());
+                    next.user_text = "next input".into();
+                    next.input_origin_ids = vec!["origin-B".into()];
+                    next.born_generation = runtime_store::process_generation();
+                    inflight::save_inflight_state_create_new(&next).unwrap();
+                    commit_restart_for_tests(&shared, &context, uuid::Uuid::new_v4().to_string())
+                        .await
+                        .unwrap();
+                    let _boot =
+                        runtime_store::allocate_and_publish_process_generation_for_tests(true);
+                    restore_inflight_turns(&http, &shared, &claude).await;
+                    assert!(
+                        inflight::load_inflight_state_read_only(&claude, row.channel_id).is_some(),
+                        "full pending ledger released B"
+                    );
+                    assert!(std::fs::read(&pending).unwrap() == before);
+                    sqlx::query("ALTER TABLE turns DROP CONSTRAINT reject_receipt")
+                        .execute(&pool)
+                        .await
+                        .unwrap();
+                    o_pending::project(&shared, &claude, row.channel_id).await;
+                    restore_inflight_turns(&http, &shared, &claude).await;
+                    assert!(
+                        inflight::load_inflight_state_read_only(&claude, row.channel_id).is_none()
+                    );
+                    let accepted: serde_json::Value =
+                        serde_json::from_slice(&std::fs::read(&pending).unwrap()).unwrap();
+                    assert_eq!(accepted[499]["origins"][0], "origin-B");
+                }
                 assert_aged_delivery_settled(
                     root.path(),
                     &shared,
@@ -899,7 +949,14 @@ async fn i7441b_restore_marker_three_completion_paths_then_aged_scan_pg() {
                 .fetch_one(&pool)
                 .await
                 .unwrap();
-                assert!(receipt.0.contains(&row.input_origin_ids[0]));
+                assert_eq!(
+                    receipt
+                        .0
+                        .iter()
+                        .filter(|id| **id == row.input_origin_ids[0])
+                        .count(),
+                    1
+                );
                 assert_eq!(receipt.1, "completed");
             }
             let delivered = crate::db::turns::delivered_discord_turn_ids(&pool, &[&turn])

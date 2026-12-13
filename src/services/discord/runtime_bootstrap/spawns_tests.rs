@@ -10,9 +10,9 @@ use super::*;
 pub(in crate::services::discord) async fn commit_restart_for_tests(
     shared: &Arc<SharedData>,
     context: &crate::services::discord::restart_report::RestartReportContext,
-) -> String {
+    nonce: String,
+) -> std::io::Result<()> {
     let root = runtime_store::agentdesk_root().unwrap();
-    let nonce = uuid::Uuid::new_v4().to_string();
     crate::cli::dcserver_restart_marker::create_quick_restart_marker_for_attempt(
         &root,
         "test",
@@ -23,10 +23,15 @@ pub(in crate::services::discord) async fn commit_restart_for_tests(
     assert!(carried_restart_marked(&context.provider).await);
     let mut guard =
         DeferredRestartCancellationGuard::new(shared.clone(), root.clone(), nonce.clone());
-    assert!(commit_deferred_restart_sentinel(&root, &context.provider, &nonce, &guard).unwrap());
+    assert!(commit_deferred_restart_sentinel(
+        &root,
+        &ProviderKind::Codex,
+        &nonce,
+        &guard
+    )?);
     guard.disarm();
     identity_safe_dispose_restart_marker(&root, &nonce);
-    nonce
+    Ok(())
 }
 
 #[cfg(unix)]
@@ -40,17 +45,12 @@ async fn official_restart_records_one_handoff_for_its_turn_and_generation() {
     let generation = runtime_store::load_generation();
     let root = temp.path();
     let provider = ProviderKind::Codex;
-    let channel_id = 8_764_001;
-    deferred_row(&provider, channel_id);
-    let row = inflight::load_inflight_state(&provider, channel_id).unwrap();
-    let context = RestartReportContext {
-        provider: provider.clone(),
-        channel_id,
-        current_msg_id: None,
-        channel_name: None,
-    };
     let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/_defaults.sh");
     for (index, source) in ["cli", "deploy", "detached"].into_iter().enumerate() {
+        let channel_id = 8_764_001 + index as u64;
+        deferred_row(&provider, channel_id);
+        let row = inflight::load_inflight_state(&provider, channel_id).unwrap();
+        let context = RestartReportContext::from_bridge(provider.clone(), channel_id, None, None);
         let nonce = uuid::Uuid::new_v4().to_string();
         if source == "cli" {
             crate::cli::dcserver_restart_marker::create_quick_restart_marker_for_attempt(

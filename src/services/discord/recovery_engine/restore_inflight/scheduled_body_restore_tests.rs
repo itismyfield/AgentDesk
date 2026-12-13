@@ -229,12 +229,50 @@ async fn an_answerless_recovered_turn_records_empty_before_its_row_goes_pg() {
 }
 
 #[cfg(unix)]
+async fn restore_without_send_permission(
+    shared: &std::sync::Arc<crate::services::discord::SharedData>,
+    provider: &ProviderKind,
+) -> usize {
+    use axum::http::{Method, StatusCode};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let writes = Arc::new(AtomicUsize::new(0));
+    let count = writes.clone();
+    let app = axum::Router::new().fallback(move |method: Method| {
+        if method == Method::POST || method == Method::PATCH {
+            count.fetch_add(1, Ordering::SeqCst);
+        }
+        async {
+            (
+                StatusCode::FORBIDDEN,
+                axum::Json(serde_json::json!({"message":"Missing Permissions","code":50013})),
+            )
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let http = Arc::new(
+        poise::serenity_prelude::HttpBuilder::new("sibling")
+            .proxy(format!("http://{}", listener.local_addr().unwrap()))
+            .ratelimiter_disabled(true)
+            .build(),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    restore_inflight_turns(&http, shared, provider).await;
+    server.abort();
+    writes.load(Ordering::SeqCst)
+}
+
+#[cfg(unix)]
 #[tokio::test]
 async fn downtime_tui_interrupts_without_reposting_and_hands_off_the_original_once_pg() {
     use crate::domain::lifecycle::InflightRestartMode;
     use crate::services::agent_protocol::RuntimeHandoffKind::{ClaudeTui, CodexTui};
     use crate::services::discord::outbound::completed_turn_ledger::settled_user_msg_ids;
-    use crate::services::discord::queue_io::cancel_backstop_test_support::set_owner_wake_for_tests;
+    use crate::services::discord::queue_io::cancel_backstop_test_support::{
+        owner_wakes, set_owner_wake_for_tests,
+    };
     use crate::services::discord::queue_io::input_owner::{
         admission::{Admission, AdmissionTicket, admit},
         drive::{self, Drive},
@@ -250,21 +288,26 @@ async fn downtime_tui_interrupts_without_reposting_and_hands_off_the_original_on
     use serde_json::json;
     use std::sync::Arc;
 
-    let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
-    let _legacy = crate::services::tui_o::cutover::test_override::force_channels(&[]);
+    let mut violations = Vec::new();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let transcripts = tempfile::tempdir().unwrap();
-    for (provider, kind, result, published) in [
+    for (case, (provider, kind, result, published)) in [
+        (ProviderKind::Claude, ClaudeTui, "cancelled", false),
         (ProviderKind::Claude, ClaudeTui, "old wrapper answer", false),
         (ProviderKind::Codex, CodexTui, "", false),
         (ProviderKind::Claude, ClaudeTui, "already delivered", true),
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        let _legacy = crate::services::tui_o::cutover::test_override::force_channels(&[]);
+        let cancelled = case == 0;
         let _birth = next_boot(true);
         let mut shared = shared_on(&pool).await;
         shared.settings.write().await.provider = provider.clone();
-        let id =
-            1_479_765_100_000_000_100 + u64::from(result.is_empty()) + 2 * u64::from(published);
+        let id = 1_479_765_100_000_000_100 + case as u64;
         let channel = ChannelId::new(id);
         let name = provider.build_tmux_session_name(&format!("downtime-{id}"));
         let key = crate::services::discord::adk_session::build_namespaced_session_key(
@@ -317,7 +360,7 @@ async fn downtime_tui_interrupts_without_reposting_and_hands_off_the_original_on
             if provider == ProviderKind::Claude {
                 "adk-cc"
             } else {
-                "adk-cx"
+                "adk-cdx"
             }
             .into(),
         );
@@ -349,7 +392,47 @@ async fn downtime_tui_interrupts_without_reposting_and_hands_off_the_original_on
         row.input_origin_ids = vec![format!("origin-{id}")];
         inflight::save_inflight_state_create_new(&row).unwrap();
         let context = RestartReportContext::from_bridge(provider.clone(), id, None, None);
-        let attempt = runtime_bootstrap::commit_restart_for_tests(&shared, &context).await;
+        let attempt = uuid::Uuid::new_v4().to_string();
+        let root = runtime_store::agentdesk_root().unwrap();
+        let ack = root.join(format!("restart_persisted.{attempt}"));
+        let commit = runtime_bootstrap::commit_restart_for_tests;
+        if cancelled {
+            let fault = runtime_store::rename_fault::Armed::new(&ack);
+            assert!(commit(&shared, &context, attempt.clone()).await.is_err());
+            let (renames, errors) = fault.evidence();
+            assert_eq!((renames, errors.len()), (1, 1));
+            assert_eq!(
+                inflight::load_inflight_state_read_only(&provider, id)
+                    .unwrap()
+                    .restart_attempt
+                    .as_ref(),
+                Some(&attempt)
+            );
+            assert!(
+                std::process::Command::new("bash")
+                    .args([
+                        "-c",
+                        r#"source "$1" && clear_restart_drain_mode "$2" "$3""#,
+                        "cancel"
+                    ])
+                    .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/_defaults.sh"))
+                    .arg(&root)
+                    .arg(&attempt)
+                    .env("BASH_ENV", "/dev/null")
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            assert!(root.join(format!("restart_cancelled.{attempt}")).is_file());
+            let beta = RestartReportContext::from_bridge(provider.clone(), id + 100, None, None);
+            commit(&shared, &beta, uuid::Uuid::new_v4().to_string())
+                .await
+                .unwrap();
+            assert!(!ack.exists());
+        } else {
+            commit(&shared, &context, attempt.clone()).await.unwrap();
+        }
+
         let report_path = runtime_store::discord_restart_reports_root()
             .unwrap()
             .join(provider.as_str())
@@ -430,6 +513,57 @@ async fn downtime_tui_interrupts_without_reposting_and_hands_off_the_original_on
                 "SELECT status, (SELECT count(*) FROM dispatch_outbox WHERE dispatch_id = $1 AND action = 'followup') FROM task_dispatches WHERE id = $1",
             ).bind(did).fetch_one(&pool).await.unwrap()
         };
+        if !published {
+            let sibling = shared_on(&pool).await;
+            {
+                let mut settings = sibling.settings.write().await;
+                settings.provider = provider.clone();
+                settings.allowed_channel_ids = vec![id + 1];
+            }
+            let denied = provider == ProviderKind::Codex;
+            let posts = if denied {
+                restore_without_send_permission(&sibling, &provider).await
+            } else {
+                let bot = if cancelled { &shared } else { &sibling };
+                restore_inflight_turns(&discord.http, bot, &provider).await;
+                discord.contents().len()
+            };
+            let reserved = crate::config::runtime_root()
+                .unwrap()
+                .join("o_restart_notices")
+                .join(id.to_string())
+                .exists();
+            let receipt = sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM turns WHERE turn_id=$1 AND terminal_outcome IS NOT NULL)")
+                .bind(&turn_id).fetch_one(&pool).await.unwrap();
+            let dispatched = if let Some(did) = row.dispatch_id.as_deref() {
+                dispatch_state(did).await != ("pending".into(), 0)
+                    || sqlx::query_scalar::<_, bool>(
+                        "SELECT EXISTS(SELECT FROM session_transcripts WHERE dispatch_id=$1)",
+                    )
+                    .bind(did)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap()
+            } else {
+                false
+            };
+            let cleared = inflight::load_inflight_state_read_only(&provider, id).is_none();
+            let wakes = owner_wakes(channel);
+            let effects = (posts, reserved, receipt, dispatched, cleared, wakes);
+            if effects != (0, false, false, false, false, 0)
+                || !submissions.is_empty()
+                || !report_path.is_file()
+            {
+                violations.push((cancelled, denied, effects));
+                set_owner_wake_for_tests(channel, previous);
+                continue;
+            }
+            assert!(drive.mailbox.v2_holds_source(next).await.unwrap());
+            if cancelled {
+                set_owner_wake_for_tests(channel, previous);
+                continue;
+            }
+        }
         if provider == ProviderKind::Codex {
             let blocked = crate::config::runtime_root()
                 .unwrap()
@@ -482,6 +616,14 @@ async fn downtime_tui_interrupts_without_reposting_and_hands_off_the_original_on
                 restart_report::flush_restart_reports(&gateway.http, &shared, &provider).await;
                 assert_eq!(gateway.contents().len(), 1);
                 assert!(!report_path.exists());
+                let proof = std::fs::read(&ack).unwrap();
+                commit(&shared, &context, uuid::Uuid::new_v4().to_string())
+                    .await
+                    .unwrap();
+                let carried = inflight::load_inflight_state_read_only(&provider, id).unwrap();
+                assert_eq!(carried.restart_generation, retained.restart_generation);
+                assert_eq!(carried.restart_attempt, retained.restart_attempt);
+                assert_eq!(std::fs::read(&ack).unwrap(), proof);
             }
             assert!(submissions.is_empty());
             sqlx::query("ALTER TABLE task_dispatches DROP CONSTRAINT reject_completion")
@@ -525,6 +667,7 @@ async fn downtime_tui_interrupts_without_reposting_and_hands_off_the_original_on
         )
         .await;
         set_owner_wake_for_tests(channel, previous);
+        assert_eq!(owner_wakes(channel), 1);
         let writes = observed.unwrap();
         assert_eq!(writes.len(), 1, "{writes:?}");
         let notice = &writes[0];
@@ -560,4 +703,8 @@ async fn downtime_tui_interrupts_without_reposting_and_hands_off_the_original_on
     }
     pool.close().await;
     db.drop().await;
+    assert!(
+        violations.is_empty(),
+        "cancelled, denied, (POST, reserved, receipt, dispatch, clear, wake): {violations:?}"
+    );
 }
