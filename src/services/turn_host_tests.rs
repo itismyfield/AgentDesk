@@ -167,8 +167,18 @@ async fn an_unmapped_local_claude_row_returns_to_tmux_until_its_move_back_finish
         let host = judge(ProviderKind::Claude).await;
         assert!(matches!(host, TurnHost::Return(_)));
         let permit = host.tmux_create_permit(CHANNEL, &ProviderKind::Claude);
-        assert!(TmuxCreatePermit::require(Some(permit.as_ref()), Some(CHANNEL), ProviderKind::Claude).is_ok());
-        assert!(TmuxCreatePermit::require(Some(permit.as_ref()), Some(CHANNEL + 1), ProviderKind::Claude).is_err());
+        assert!(
+            TmuxCreatePermit::require(Some(permit.as_ref()), Some(CHANNEL), ProviderKind::Claude)
+                .is_ok()
+        );
+        assert!(
+            TmuxCreatePermit::require(
+                Some(permit.as_ref()),
+                Some(CHANNEL + 1),
+                ProviderKind::Claude
+            )
+            .is_err()
+        );
         drop(relation);
     }
     assert!(matches!(

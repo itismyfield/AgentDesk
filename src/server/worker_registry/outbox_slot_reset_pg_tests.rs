@@ -562,14 +562,30 @@ async fn outbox_releases_missing_or_foreign_slot_without_touching_foreign_thread
         &[],
     )
     .await;
-    let transport = HttpDispatchTransport::from_runtime_with_pg(Some(pool.clone()), observe_row_guard);
+    let transport =
+        HttpDispatchTransport::from_runtime_with_pg(Some(pool.clone()), observe_row_guard);
     for (offset, (agent, explicit, locked, statuses)) in [
         ("missing", false, false, vec![StatusCode::NOT_FOUND]),
         ("foreign", false, false, vec![]),
         ("missing-explicit", true, false, vec![StatusCode::NOT_FOUND]),
-        ("missing-at-reuse", false, true, vec![StatusCode::OK, StatusCode::NOT_FOUND]),
-        ("limited-at-reuse", false, true, vec![StatusCode::OK, StatusCode::TOO_MANY_REQUESTS]),
-        ("unavailable-at-reuse", false, true, vec![StatusCode::OK, StatusCode::SERVICE_UNAVAILABLE]),
+        (
+            "missing-at-reuse",
+            false,
+            true,
+            vec![StatusCode::OK, StatusCode::NOT_FOUND],
+        ),
+        (
+            "limited-at-reuse",
+            false,
+            true,
+            vec![StatusCode::OK, StatusCode::TOO_MANY_REQUESTS],
+        ),
+        (
+            "unavailable-at-reuse",
+            false,
+            true,
+            vec![StatusCode::OK, StatusCode::SERVICE_UNAVAILABLE],
+        ),
         ("malformed-parent", false, false, vec![]),
     ]
     .into_iter()
@@ -577,7 +593,9 @@ async fn outbox_releases_missing_or_foreign_slot_without_touching_foreign_thread
     {
         let parent = OUTBOX_PARENT_BASE + 100 + (offset as u64) * 10;
         let thread = parent + 1;
-        fixture.seed_slot((agent, Stored::Legacy, "claude"), parent, 40, 1).await;
+        fixture
+            .seed_slot((agent, Stored::Legacy, "claude"), parent, 40, 1)
+            .await;
         let dispatch_id = fixture.seed_outbox(agent, explicit).await;
         {
             let mut threads = fixture.threads.lock().unwrap();
@@ -594,8 +612,14 @@ async fn outbox_releases_missing_or_foreign_slot_without_touching_foreign_thread
         if agent == "foreign" {
             slot(pool, "foreign-owner", &[]).await;
             crate::db::dispatches::upsert_slot_thread_id_pg(
-                pool, "foreign-owner", 0, actual_parent, &thread.to_string(),
-            ).await.unwrap();
+                pool,
+                "foreign-owner",
+                0,
+                actual_parent,
+                &thread.to_string(),
+            )
+            .await
+            .unwrap();
             exec(
                 pool,
                 "UPDATE sessions SET status = 'working', last_heartbeat = NOW() WHERE thread_channel_id = $1",
@@ -604,7 +628,10 @@ async fn outbox_releases_missing_or_foreign_slot_without_touching_foreign_thread
         }
         let rows = thread_rows(pool, thread).await;
         if agent == "foreign" {
-            assert_eq!(serde_json::from_str::<Value>(&rows[0]).unwrap()["status"], "working");
+            assert_eq!(
+                serde_json::from_str::<Value>(&rows[0]).unwrap()["status"],
+                "working"
+            );
         }
         let original_map = slot_map(pool, agent).await;
         let delivery = transport
@@ -618,13 +645,19 @@ async fn outbox_releases_missing_or_foreign_slot_without_touching_foreign_thread
         assert_eq!(reads, if locked { 2 } else { 1 }, "{agent}");
         match agent {
             "missing" | "missing-explicit" | "missing-at-reuse" => {
-                assert_eq!(delivery.unwrap().target_channel_id, Some((parent + 2).to_string()));
+                assert_eq!(
+                    delivery.unwrap().target_channel_id,
+                    Some((parent + 2).to_string())
+                );
                 assert_session_cleared(pool, thread).await;
                 let map: Value = serde_json::from_str(&slot_map(pool, agent).await[0]).unwrap();
                 assert_eq!(map, json!({(parent.to_string()): (parent + 2).to_string()}));
             }
             "foreign" => {
-                assert_eq!(delivery.unwrap().target_channel_id, Some((parent + 2).to_string()));
+                assert_eq!(
+                    delivery.unwrap().target_channel_id,
+                    Some((parent + 2).to_string())
+                );
                 assert_eq!(thread_rows(pool, thread).await, rows);
                 let map: Value = serde_json::from_str(&slot_map(pool, agent).await[0]).unwrap();
                 assert_eq!(
@@ -634,8 +667,12 @@ async fn outbox_releases_missing_or_foreign_slot_without_touching_foreign_thread
                         (actual_parent.to_string()): thread.to_string(),
                     }),
                 );
-                let owner: Value = serde_json::from_str(&slot_map(pool, "foreign-owner").await[0]).unwrap();
-                assert_eq!(owner, json!({(actual_parent.to_string()): thread.to_string()}));
+                let owner: Value =
+                    serde_json::from_str(&slot_map(pool, "foreign-owner").await[0]).unwrap();
+                assert_eq!(
+                    owner,
+                    json!({(actual_parent.to_string()): thread.to_string()})
+                );
             }
             _ => {
                 assert!(delivery.is_err(), "{agent}");

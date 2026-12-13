@@ -326,7 +326,9 @@ fn execute_inner(
     let returning = match turn.host {
         TurnHost::Return(plan) => Some((
             plan,
-            TeardownClearance::returned(turn.host.tmux_create_permit(turn.channel_id, turn.provider)),
+            TeardownClearance::returned(
+                turn.host.tmux_create_permit(turn.channel_id, turn.provider),
+            ),
         )),
         _ => None,
     };

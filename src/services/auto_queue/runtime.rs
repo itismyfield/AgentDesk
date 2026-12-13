@@ -526,7 +526,9 @@ async fn rotate_slot_threads_pg(
     for (parent, value) in map {
         let id = slot_thread_id(value).ok_or("slot map names an invalid thread")?;
         if selected.is_none_or(|selected| id == selected)
-            && detaching_parent.as_ref().is_none_or(|bound_parent| parent == bound_parent)
+            && detaching_parent
+                .as_ref()
+                .is_none_or(|bound_parent| parent == bound_parent)
         {
             threads.push(id);
             remaining.remove(parent);

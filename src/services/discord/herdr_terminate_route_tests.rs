@@ -586,8 +586,9 @@ fn unplaced_retired_child_clear_and_slot_require_absent_input_hold_pg() {
         assert_eq!(retire_own_unplaced(&node.pool, &pending.owner, &pending.execution_nonce).await.unwrap(),
             HostedCasOutcome::Written);
         let retired = load(&node.pool, &node.key).await.unwrap();
+        let provider = ProviderKind::Claude;
         let clear = || clear_channel_session_state_with_session_key(
-            &http, &node.shared, &ProviderKind::Claude, ChannelId::new(child), "/clear", Some(&node.key),
+            &http, &node.shared, &provider, ChannelId::new(child), "/clear", Some(&node.key),
         );
         herdr_turn::hold(&pending.execution_nonce).unwrap();
         assert_eq!(rotate().await.unwrap(), (0, 0, 0));

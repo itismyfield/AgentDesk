@@ -470,7 +470,8 @@ pub async fn reset_stale_slot_thread_if_needed(
     let Some(thread_id) = slot_binding.thread_id.as_deref() else {
         return Ok(None);
     };
-    let thread_info = match inspect_slot_thread(transport, client, token, parent, thread_id).await? {
+    let thread_info = match inspect_slot_thread(transport, client, token, parent, thread_id).await?
+    {
         SlotThreadInspection::Present(info) => info,
         SlotThreadInspection::Stale(reset) => {
             release_slot_thread(
