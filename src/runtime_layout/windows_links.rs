@@ -1,5 +1,3 @@
-//! Windows directory aliases work under an ordinary account. File aliases
-//! remain optional when Developer Mode / symlink privilege is unavailable.
 use std::io;
 use std::os::windows::process::CommandExt;
 use std::path::Path;
@@ -25,14 +23,6 @@ pub(super) fn create_directory_junction(source: &Path, link: &Path) -> io::Resul
             "Directory junction creation failed: {}",
             String::from_utf8_lossy(&output.stderr).trim()
         )))
-    }
-}
-
-pub(super) fn create_optional_file_alias(source: &Path, link: &Path) -> io::Result<bool> {
-    match std::os::windows::fs::symlink_file(source, link) {
-        Ok(()) => Ok(true),
-        Err(error) if error.raw_os_error() == Some(1314) => Ok(false),
-        Err(error) => Err(error),
     }
 }
 
@@ -67,30 +57,6 @@ mod tests {
         );
         fs::remove_file(source.join("owned.txt")).unwrap();
         fs::remove_dir(source).unwrap();
-        fs::remove_dir(root).unwrap();
-    }
-
-    #[test]
-    fn windows_optional_file_alias_never_copies_or_hardlinks_content() {
-        let root =
-            std::env::temp_dir().join(format!("agentdesk-file-alias-{}", std::process::id()));
-        fs::create_dir_all(&root).unwrap();
-        let source = root.join("canonical.md");
-        let link = root.join("legacy.md");
-        fs::write(&source, "first").unwrap();
-        if create_optional_file_alias(&source, &link).unwrap() {
-            assert!(
-                fs::symlink_metadata(&link)
-                    .unwrap()
-                    .file_type()
-                    .is_symlink()
-            );
-            fs::remove_file(&link).unwrap();
-        } else {
-            assert!(!link.exists());
-        }
-        assert_eq!(fs::read_to_string(&source).unwrap(), "first");
-        fs::remove_file(source).unwrap();
         fs::remove_dir(root).unwrap();
     }
 }
