@@ -295,3 +295,119 @@ fn owned_closer_requires_native_receipt_and_preserves_its_cancelled_range() {
         Provenance::Attempt(by)
     );
 }
+
+use super::store::{Root, native as open_native, owned_root, reserve_sources};
+
+async fn rejected_replays(root: &Root, channel: u64, store: &mut ChannelStore) {
+    let mut callbacks = 0;
+    let epoch = store.settlement().epoch();
+    let mut results = vec![];
+    for (nonce, sources) in [
+        ("primary", &[42][..]),
+        ("split", &[43][..]),
+        ("merged", &[44, 43][..]),
+    ] {
+        let (mailbox, key, item) = reserve_sources(root, channel, nonce, sources).await;
+        results.push(
+            store
+                .with_first_key(epoch, &mailbox, &key, &item, |_, _, _| callbacks += 1)
+                .await,
+        );
+    }
+    assert_eq!(
+        callbacks, 0,
+        "first keys for primary, split and merged sources: {results:?}"
+    );
+    for result in results {
+        assert_eq!(result, Err(StoreError::Refused(Refusal::KeyAlreadyIssued)));
+    }
+}
+
+#[tokio::test]
+async fn p4_originals_share_first_key_and_delivery_ownership() {
+    let (_dir, root, _) = owned_root();
+    let _env = crate::config::set_agentdesk_root_for_test(&root.1);
+    let channel = 905404;
+    let (mailbox, key, item) = reserve_sources(&root, channel, "unit", &[42, 43]).await;
+    let mut store = open_native(&root, channel);
+    store
+        .with_first_key(EPOCH, &mailbox, &key, &item, |_, _, _| ())
+        .await
+        .unwrap();
+    drop(store);
+    let mut restored = open_native(&root, channel);
+    rejected_replays(&root, channel, &mut restored).await;
+}
+
+#[tokio::test]
+async fn p4_uncertain_reservation_cannot_be_reissued_without_key_history() {
+    use crate::services::tui_input::human_frame::history::v2::Registry;
+    let (_dir, root, _) = owned_root();
+    let _env = crate::config::set_agentdesk_root_for_test(&root.1);
+    let channel = 905405;
+    let (mailbox, key, item) = reserve_sources(&root, channel, "old", &[42]).await;
+    let history = Registry::at(root.1.join("runtime/injected_frames.json"));
+    let prepared = history.clone();
+    let raw = mailbox
+        .v2_request(move |slot| {
+            let owner = slot.as_ref().unwrap();
+            owner.prepare_history(&prepared)?;
+            owner.json()
+        })
+        .await
+        .unwrap();
+    assert_eq!(raw["head_injection"]["phase"], "reserved");
+    let ticket = history.native_ticket(store::NS, &json!(key)).unwrap();
+    let saved = history.native_settlement(store::NS, &ticket).unwrap();
+    assert!(!saved.extra.contains_key("any_key") && !saved.not_sent());
+    let mut settlement = open_native(&root, channel);
+    let path = root.1.join(format!("runtime/queue-{channel}-old.json"));
+    mailbox.v2_adopt(path, store::NS.into()).await.unwrap();
+    let next = mailbox
+        .v2_request(move |slot| {
+            let mut attempt = key.attempt;
+            attempt.nonce = "retry".into();
+            slot.as_mut()
+                .unwrap()
+                .reserve_unit(attempt, |i| Some(("a".into(), i.text.clone())))
+        })
+        .await
+        .unwrap();
+    let mut callbacks = 0;
+    let result = settlement
+        .with_first_key(EPOCH, &mailbox, &next, &item, |_, _, _| callbacks += 1)
+        .await;
+    assert_eq!(
+        callbacks, 0,
+        "unresolved legacy Reserved was released: {result:?}"
+    );
+    assert_eq!(result, Err(StoreError::Refused(Refusal::KeyAlreadyIssued)));
+}
+
+#[test]
+fn p4_legacy_interrupt_supersession_preserves_barrier_and_cancelled_range() {
+    let (_, saved, [_, end]) = stored_interrupt();
+    let (mut channel, id, _) = receipted(&saved.ticket, end);
+    let barrier = Barrier::from_stored(NS, &saved).unwrap().unwrap();
+    commit(&mut channel, &id, Command::RecordBarrier(barrier)).unwrap();
+    let conflict = SettlementEvent::Plan {
+        attempt: id,
+        ticket: Ticket {
+            input: saved.ticket.channel_id + 1,
+            generation: 2,
+        },
+        frame: Frame { hash: 1, offset: 0 },
+    };
+    assert_eq!(durable(&mut channel, conflict), Err(Refusal::AttemptExists));
+    let state = &channel.committed;
+    assert_eq!(
+        (
+            state.attempts.len(),
+            state.inputs.len(),
+            state.rows.len(),
+            state.revision
+        ),
+        (0, 0, 0, 0),
+        "conflicting history published a partial candidate"
+    );
+}

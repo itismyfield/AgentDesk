@@ -7,6 +7,18 @@ mod evidence_contract;
 const CHANNEL: u64 = 7;
 const EPOCH: u64 = 1;
 
+fn limited(passive: usize, debt: usize) -> ChannelSettlement {
+    ChannelSettlement::new(
+        CHANNEL,
+        EPOCH,
+        Budget {
+            passive,
+            debt,
+            ..Budget::default()
+        },
+    )
+}
+
 fn id(key: &str) -> AttemptId {
     AttemptId {
         namespace: "codex".into(),
@@ -288,15 +300,7 @@ fn control_and_result_race_fixes_one_outcome() {
 
 #[test]
 fn floor_stops_at_the_first_open_source_and_caps_hold_admission() {
-    let mut settlement = ChannelSettlement::new(
-        CHANNEL,
-        EPOCH,
-        Budget {
-            passive: 0,
-            debt: 3,
-            ..Budget::default()
-        },
-    );
+    let mut settlement = limited(0, 3);
     for ordinal in 1..=3 {
         plan(&mut settlement, &format!("s{ordinal}"), ordinal, ordinal).unwrap();
     }
@@ -306,10 +310,7 @@ fn floor_stops_at_the_first_open_source_and_caps_hold_admission() {
     );
     for ordinal in 1..=3 {
         let key = format!("s{ordinal}");
-        keyed_with_receipt(&mut settlement, &key, ordinal, 20);
-        for command in [executed(20), Command::AckCleanup, Command::Retire] {
-            run(&mut settlement, &key, command).unwrap();
-        }
+        settle_to_retired(&mut settlement, &key, ordinal, 20);
     }
     assert_eq!(
         plan(&mut settlement, "s4", 4, 4),
@@ -335,15 +336,7 @@ fn floor_stops_at_the_first_open_source_and_caps_hold_admission() {
 
 #[test]
 fn one_input_result_survives_compression_and_the_floor_refuses_old_evidence() {
-    let mut settlement = ChannelSettlement::new(
-        CHANNEL,
-        EPOCH,
-        Budget {
-            passive: 1,
-            debt: 4,
-            ..Budget::default()
-        },
-    );
+    let mut settlement = limited(1, 4);
     for input in 1..5 {
         let key = format!("n{input}");
         plan(&mut settlement, &key, input, input).unwrap();
@@ -368,10 +361,7 @@ fn one_input_result_survives_compression_and_the_floor_refuses_old_evidence() {
     plan(&mut settlement, "zc", 22, 50).unwrap();
     run(&mut settlement, "zc", Command::MarkNotSent).unwrap();
     plan(&mut settlement, "d", 22, 51).unwrap();
-    keyed_with_receipt(&mut settlement, "d", 1, 50);
-    for command in [executed(50), Command::AckCleanup, Command::Retire] {
-        run(&mut settlement, "d", command).unwrap();
-    }
+    settle_to_retired(&mut settlement, "d", 1, 50);
     durable(&mut settlement, SettlementEvent::CloseSource { ordinal: 1 }).unwrap();
     assert!(settlement.attempt(&id("d")).is_none());
     assert!(!settlement.input_not_sent(22));
@@ -389,15 +379,7 @@ fn one_input_result_survives_compression_and_the_floor_refuses_old_evidence() {
 
 #[test]
 fn provider_error_only_turn_settles_and_frees_the_channel() {
-    let mut settlement = ChannelSettlement::new(
-        CHANNEL,
-        EPOCH,
-        Budget {
-            passive: 0,
-            debt: 1,
-            ..Budget::default()
-        },
-    );
+    let mut settlement = limited(0, 1);
     plan(&mut settlement, "x", 1, 1).unwrap();
     keyed_with_receipt(&mut settlement, "x", 1, 20);
     assert_eq!(
@@ -416,15 +398,7 @@ fn provider_error_only_turn_settles_and_frees_the_channel() {
 
 #[test]
 fn operator_release_without_a_live_turn_settles_only_its_attempt() {
-    let mut settlement = ChannelSettlement::new(
-        CHANNEL,
-        EPOCH,
-        Budget {
-            passive: 0,
-            debt: 2,
-            ..Budget::default()
-        },
-    );
+    let mut settlement = limited(0, 2);
     for (key, ordinal) in [("x", 1), ("y", 2)] {
         plan(&mut settlement, key, ordinal, ordinal).unwrap();
         run(&mut settlement, key, Command::BindSource(handle(ordinal))).unwrap();
@@ -464,15 +438,7 @@ fn settle_to_retired(settlement: &mut ChannelSettlement, key: &str, ordinal: u64
 
 #[test]
 fn delivered_input_never_settles_twice_after_its_last_attempt_is_compressed() {
-    let mut settlement = ChannelSettlement::new(
-        CHANNEL,
-        EPOCH,
-        Budget {
-            passive: 0,
-            debt: 4,
-            ..Budget::default()
-        },
-    );
+    let mut settlement = limited(0, 4);
     plan(&mut settlement, "a", 42, 1).unwrap();
     settle_to_retired(&mut settlement, "a", 1, 20);
     durable(&mut settlement, SettlementEvent::CloseSource { ordinal: 1 }).unwrap();
@@ -498,15 +464,7 @@ fn delivered_input_refuses_a_second_attempts_first_key() {
 
 #[test]
 fn a_closed_source_outside_the_prefix_refuses_late_binding() {
-    let mut settlement = ChannelSettlement::new(
-        CHANNEL,
-        EPOCH,
-        Budget {
-            passive: 0,
-            debt: 8,
-            ..Budget::default()
-        },
-    );
+    let mut settlement = limited(0, 8);
     for ordinal in 1..=3 {
         plan(&mut settlement, &format!("s{ordinal}"), ordinal, ordinal).unwrap();
         settle_to_retired(&mut settlement, &format!("s{ordinal}"), ordinal, 20);
@@ -564,9 +522,9 @@ mod store {
     use crate::services::discord::runtime_store::rename_fault::Armed;
     use adk_test_support::test_support::wait::{WAIT_CAP, join_within};
 
-    type Root = (OwnedRuntimeRoot, std::path::PathBuf);
+    pub(super) type Root = (OwnedRuntimeRoot, std::path::PathBuf);
 
-    fn owned_root() -> (tempfile::TempDir, Root, std::path::PathBuf) {
+    pub(super) fn owned_root() -> (tempfile::TempDir, Root, std::path::PathBuf) {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("runtime")).unwrap();
         let root =
@@ -602,7 +560,10 @@ mod store {
         }
     }
 
-    fn commit(store: &mut ChannelStore, event: SettlementEvent) -> Result<Option<u64>, StoreError> {
+    pub(super) fn commit(
+        store: &mut ChannelStore,
+        event: SettlementEvent,
+    ) -> Result<Option<u64>, StoreError> {
         store.apply(store.settlement().epoch(), event)?;
         store.wait_commit()
     }
@@ -1070,9 +1031,9 @@ mod store {
     use poise::serenity_prelude::ChannelId;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    const NS: &str = "claude/p4b";
+    pub(super) const NS: &str = "claude/p4b";
 
-    fn native(root: &Root, channel: u64) -> ChannelStore {
+    pub(super) fn native(root: &Root, channel: u64) -> ChannelStore {
         ChannelStore::open(&root.0, &root.1, NS, channel, Budget::default()).unwrap()
     }
 
@@ -1080,21 +1041,48 @@ mod store {
         root: &Root,
         channel: u64,
     ) -> (ChannelMailboxHandle, AttemptRef, PendingQueueItem) {
+        reserve_sources(root, channel, "first", &[42]).await
+    }
+
+    pub(super) async fn reserve_sources(
+        root: &Root,
+        channel: u64,
+        nonce: &'static str,
+        sources: &'static [u64],
+    ) -> (ChannelMailboxHandle, AttemptRef, PendingQueueItem) {
+        use crate::services::turn_orchestrator::queued_head::v2_types::PreparedPayload;
+        use serde_json::json;
+        use sha2::{Digest, Sha256};
+
         let mailbox = ChannelMailboxRegistry::default().handle(ChannelId::new(channel));
-        let path = root.1.join(format!("runtime/queue-{channel}.json"));
+        let path = root.1.join(format!("runtime/queue-{channel}-{nonce}.json"));
         mailbox.v2_adopt(path, NS.into()).await.unwrap();
         let (key, original) = mailbox.v2_request(move |slot| {
             let owner = slot.as_mut().unwrap();
-            let item = serde_json::from_value(serde_json::json!({
-                "author_id":7,"message_id":42,"channel_id":channel,"text":"original",
-                "queued_generation":5,"source_message_ids":[42]
+            let primary = sources[0];
+            let generations: Vec<_> = sources.iter().enumerate().map(|(i, id)|
+                json!({"message_id":id,"queued_generation":5+i})).collect();
+            let item = serde_json::from_value(json!({
+                "author_id":7,"message_id":primary,"channel_id":channel,"text":"original",
+                "queued_generation":5,"source_message_ids":sources,
+                "source_message_queued_generations":generations
             })).unwrap();
             assert!(owner.enqueue(&item)?);
-            let attempt = serde_json::from_value(serde_json::json!({
-                "nonce":"first","provider":"claude","source":{"kind":"pre_source"},
+            let attempt = serde_json::from_value(json!({
+                "nonce":nonce,"provider":"claude","source":{"kind":"pre_source"},
                 "target":{"host":"herdr","owner":format!("p4b-{channel}"),"root":"/test","execution_nonce":"run"}
             })).unwrap();
-            let key = owner.reserve_unit(attempt, |i| Some(("a".into(), i.text.clone())))?;
+            let key = if nonce == "first" {
+                owner.reserve_unit(attempt, |i| Some(("a".into(), i.text.clone())))?
+            } else {
+                let attribution = json!({"native_intent":{"Primary":{
+                    "user_message_id":primary,"turn_nonce":"turn","generation":91,"origin":{"id":17}
+                }}});
+                owner.reserve(attempt, PreparedPayload {
+                    frame: item.text.clone(), digest: hex::encode(Sha256::digest(item.text.as_bytes())),
+                    attribution, followers: vec![]
+                })?
+            };
             Ok((key, item))
         }).await.unwrap();
         (mailbox, key, original)
