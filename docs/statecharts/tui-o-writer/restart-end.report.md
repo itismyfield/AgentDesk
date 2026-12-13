@@ -101,3 +101,12 @@ GREEN `cb1150d0b89ab2c2aabb7f784fe50029f83e36b3`에서 GCP `rd-i9123-physical-eo
 | P1-5 | stale | actor 확인 뒤 같은 inode의 tail을 변경·확장한 경우 이전 본문과 종료 적용 및 후속 소스 진행 보류 |
 
 리뷰 수정 후 `862b0ff98aa888e061a4b7f3e2aee2de30063fce`에서 GCP `rd-i9123-physical-eof-consumption-fx-rv1`의 workspace check와 표적 시험 33건이 모두 통과했다. 위 표의 다섯 입력은 `same_source_open_without_closer_progresses_after_exact_end` 한 건에 포함했다. 나머지는 `restart_end` 7건, 중복 제외 `effort_restart` 8건, tmux 인계·서버 복구 17건이다. 별도로 지정한 부모 계보·회전·파일 부재 필터 4개는 adk-runtime에 등록돼 있어 이 실행의 adk-discord 결과에 포함되지 않았다.
+
+`79bdfd4afee61054c86920d7f1d844307cac33db`에서 GCP `rd-i9123-physical-eof-consumption-fx-rv2`로 누락된 adk-runtime 시험 4건을 선택해 모두 통과했다. 두 실행 사이에는 이 보고서만 바뀌었다. 리뷰 수정 후 동일한 Rust 소스에서 중복 없이 총 37건을 실행했고 실패와 무시된 시험은 각각 0건이다.
+
+| 추가 시험 | 확인 대상 |
+|---|---|
+| `every_byte_split_preserves_offsets_and_never_promotes_an_incomplete_tail` | 일반 partial의 위치와 미완성 행 제외 |
+| `a_body_the_parent_only_announced_is_posted_from_the_resumed_source` | 부모가 예고만 한 본문의 재개 소스 게시 |
+| `cleanup_retirement_keeps_health_and_notifications_clear_but_missing_undrained_halts` | 미소비 소스가 사라졌을 때 기존 정지 동작 |
+| `readers_s1a_hourly_witness_survives_missing_restart_after_25h` | 재부팅 시 파일 부재와 기존 보관 증거 |
