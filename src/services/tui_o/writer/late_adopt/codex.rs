@@ -308,29 +308,10 @@ impl<I: HostIo> Takeover<'_, I> {
     /// The intake fence is held from before the final checks until the init is published.
     pub(super) async fn commit(
         &self,
-        mut at: Baseline,
+        at: Baseline,
         bound: &(SourceId, u64),
         prefix: &Prefix,
     ) -> Result<(), Taken> {
-        let debts = if self.protected_parent.is_none() {
-            Some(
-                adoption::ChildDebt::pin(
-                    self.candidate,
-                    self.io.legacy(),
-                    self.io.bindings(self.channel, self.provider),
-                    self.channel,
-                )
-                .await
-                .map_err(Taken::Retry)?,
-            )
-        } else {
-            None
-        };
-        if matches!(prefix.class, prefix::PrefixClass::OutputFree)
-            && let Some(sends) = debts.as_ref().and_then(adoption::ChildDebt::sends)
-        {
-            at.sends = sends;
-        }
         let admission = if self.provider == ShadowProvider::Codex {
             let guard = self.candidate.lock();
             let proof = self.candidate.first_proof(&bound.0).map_err(Taken::Skip)?;
@@ -412,7 +393,7 @@ impl<I: HostIo> Takeover<'_, I> {
             }
             let mut why = None;
             let sources = || {
-                self.recheck(at, fence_sends, bound, &checked, debts.as_ref())
+                self.recheck(at, fence_sends, bound, &checked)
                     .map_err(|taken| {
                         let detail = taken.detail().to_owned();
                         why = Some(taken);
@@ -470,7 +451,6 @@ impl<I: HostIo> Takeover<'_, I> {
         fence_sends: (u64, u64),
         (source, seq): &(SourceId, u64),
         checked: &Checked,
-        debts: Option<&adoption::ChildDebt>,
     ) -> Result<Vec<InitSource>, Taken> {
         let prefix = &checked.prefix;
         if self.provider == ShadowProvider::Codex
@@ -502,11 +482,6 @@ impl<I: HostIo> Takeover<'_, I> {
         } else {
             self.events()?
         };
-        if let Some(debts) = debts {
-            debts
-                .recheck(&events, self.candidate)
-                .map_err(Taken::Retry)?;
-        }
         if let Some(proof) = self.first_successor
             && !proof.still_holds(self.store, self.candidate, self.channel, &events, sends)
         {

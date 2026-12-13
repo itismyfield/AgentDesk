@@ -141,8 +141,6 @@ pub struct TestHost {
     sources: BTreeMap<u64, SourceId>,
     pub facts: Mutex<ActivationFacts>,
     pub on_facts: Mutex<FactsHook>,
-    /// Legacy's relay state for channels that already hold output; fails closed when unset.
-    pub legacy: Mutex<Option<Arc<dyn LegacyView>>>,
     /// The tmux session each channel's binding names, `host-<channel>` when unset.
     pub sessions: Mutex<BTreeMap<u64, String>>,
     /// Legacy's custody of a channel as the gateway reads it, as an inflight row; none when unset.
@@ -160,7 +158,6 @@ impl TestHost {
             sources: sources.into_iter().collect(),
             facts: Mutex::default(),
             on_facts: Mutex::default(),
-            legacy: Mutex::default(),
             sessions: Mutex::default(),
             custody: Mutex::default(),
             busy: Default::default(),
@@ -253,12 +250,7 @@ impl HostIo for TestHost {
         custody.map_or(Ok(Custody::Free), |read| read(channel, provider))
     }
 
-    fn legacy(&self) -> Arc<dyn LegacyView> {
-        let set = locked(&self.legacy).clone();
-        set.unwrap_or_else(|| Arc::new(crate::services::tui_o::writer::adoption::NoLegacy))
-    }
-
-    fn legacy_busy(&self, _: u64) -> impl Future<Output = bool> + Send {
+    fn intake_busy(&self, _: u64) -> impl Future<Output = bool> + Send {
         std::future::ready(self.busy.load(std::sync::atomic::Ordering::SeqCst))
     }
 

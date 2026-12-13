@@ -3,7 +3,6 @@ use crate::services::agent_protocol::RuntimeHandoffKind::{ClaudeTui, CodexTui};
 use crate::services::tui_o::channel_policy::{Adoption, BootChannels};
 use crate::services::tui_o::cutover::{self, test_override};
 use crate::services::tui_o::writer::activation::ActivationFacts;
-use crate::services::tui_o::writer::adoption::{LegacyCursor, LegacyView};
 use crate::services::tui_o::writer::binding::ChannelBindingLog;
 use crate::services::tui_o::writer::host::{Custody, HostIo, HostParts, Readiness, start};
 
@@ -29,7 +28,7 @@ use chrono::Utc;
 use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::watch;
 #[path = "late_adopt_binding_tests.rs"]
@@ -112,75 +111,29 @@ async fn a_gate_lost_while_activation_facts_are_read_creates_nothing_until_owned
     assert_eq!(io.alarms.halted(), []);
 }
 
-/// Legacy holding its cursor at `cursor` on `path`, with its delivered frontier at `frontier`.
-struct Cursor {
-    path: PathBuf,
-    cursor: u64,
-    frontier: u64,
-}
-
-impl LegacyView for Cursor {
-    fn started(&self) -> bool {
-        true
-    }
-
-    fn cursor(&self, _: &str) -> LegacyCursor {
-        let (path, offset) = (self.path.clone(), self.cursor);
-        LegacyCursor::Bound { path, offset }
-    }
-
-    fn frontier(&self, _: u64, _: &str, _: u64) -> Option<u64> {
-        Some(self.frontier)
-    }
-
-    fn tail_running(&self, _: &str) -> bool {
-        false
-    }
-}
-
 #[tokio::test(start_paused = true)]
-async fn a_closed_turn_legacy_has_not_delivered_is_given_up_only_after_the_stall() {
+async fn a_closed_bound_turn_is_pinned_at_eof_without_reposting() {
     let closed = serde_json::json!({"type":"system", "subtype":"turn_duration", "durationMs":5});
-    let debt = [row("m0", "undelivered"), format!("{closed}\n").into_bytes()].concat();
-    for held in [Custody::Row, Custody::Free] {
+    let history = [row("m0", "old body"), format!("{closed}\n").into_bytes()].concat();
+    for custody in [Custody::Row, Custody::Free] {
         let (harness, path) = fresh(startup);
-        append(&path, &debt);
+        append(&path, &history);
+        let eof = std::fs::metadata(&path).unwrap().len();
         harness.gate.acquired();
         let _selected = test_override::force_candidates(&[(CHANNEL, ClaudeTui)]);
         let (io, ready) = (TestIo::over(&harness), Arc::new(Readiness::default()));
-        let legacy = Cursor {
-            path: path.clone(),
-            cursor: debt.len() as u64,
-            frontier: 0,
-        };
-        *io.legacy.lock().unwrap() = Some(Arc::new(legacy));
-        *io.custody.lock().unwrap() = Ok(held);
+        *io.custody.lock().unwrap() = Ok(custody);
         let tasks = start_host(&harness, &io, &ready);
         polls(3).await;
-        // Legacy may still send the turn from its frontier, so nothing is given up at boot.
-        assert_eq!(adoption(CHANNEL), Adoption::Deferred, "{held:?}");
-        assert_eq!(*io.alarms.0.lock().unwrap(), [], "{held:?}");
-        assert!(!harness.store.has_channel_dir(CHANNEL), "{held:?}");
-        assert_eq!(harness.port.posts(), Vec::<String>::new(), "{held:?}");
-        // A Legacy that never delivers it is given up once, only after the stall.
-        let minutes = |n: u64| std::time::Duration::from_secs(n * 60);
-        tokio::time::sleep(minutes(39)).await;
-        assert_eq!(adoption(CHANNEL), Adoption::Deferred, "{held:?}");
-        tokio::time::sleep(minutes(3)).await;
-        assert_eq!(adoption(CHANNEL), Adoption::Committed, "{held:?}");
+        assert_eq!(adoption(CHANNEL), Adoption::Committed, "{custody:?}");
+        assert!(ready.is_ready(CHANNEL), "{custody:?}");
         let init = harness.store.read_init(CHANNEL).unwrap().unwrap();
-        let (source, to) = (init.sources[0].source_id.clone(), debt.len() as u64);
-        let abandoned = WriterAlarm::Abandoned {
-            source,
-            from: 0,
-            to,
-        };
-        assert_eq!(
-            *io.alarms.0.lock().unwrap(),
-            [(CHANNEL, abandoned)],
-            "{held:?}"
-        );
-        assert_eq!(harness.port.posts(), Vec::<String>::new(), "{held:?}");
+        assert_eq!(init.sources[0].delivery_start, eof, "{custody:?}");
+        assert!(harness.port.posts().is_empty(), "{custody:?}");
+        assert!(io.alarms.0.lock().unwrap().is_empty(), "{custody:?}");
+        append(&path, &row("m1", "new body"));
+        polls(6).await;
+        assert_eq!(harness.port.posts(), ["new body"], "{custody:?}");
         abort(tasks);
     }
 }

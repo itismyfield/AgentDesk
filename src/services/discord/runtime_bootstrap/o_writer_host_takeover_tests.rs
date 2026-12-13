@@ -20,8 +20,6 @@ use crate::services::tui_o::turn_mode::{TurnConfig, transcript_turns};
 use crate::services::tui_o::writer::activation::ActivationFacts;
 use crate::services::tui_o::writer::activation::test_hook::{self, Step};
 #[cfg(unix)]
-use crate::services::tui_o::writer::adoption::LegacyCursor;
-use crate::services::tui_o::writer::adoption::LegacyView;
 use crate::services::tui_o::writer::binding::{
     BindingCause, BindingEvent, BindingEvents, BindingEvidence, BindingRecord, BindingTarget,
 };
@@ -102,12 +100,9 @@ impl BindingEvents for Log {
     }
 }
 
-/// The gateway host with late adoption on, the test's binding log and, when given, Legacy's
-/// delivery as `stub` reports it; all else is the gateway's.
 struct Late<H> {
     host: H,
     log: Arc<Log>,
-    stub: Option<Arc<dyn LegacyView>>,
 }
 
 impl<H: HostIo> HostIo for Late<H> {
@@ -160,11 +155,8 @@ impl<H: HostIo> HostIo for Late<H> {
     fn local_custody(&self, channel: u64, provider: ShadowProvider) -> Result<Custody, String> {
         self.host.local_custody(channel, provider)
     }
-    fn legacy(&self) -> Arc<dyn LegacyView> {
-        self.stub.clone().unwrap_or_else(|| self.host.legacy())
-    }
-    fn legacy_busy(&self, channel: u64) -> impl Future<Output = bool> + Send {
-        self.host.legacy_busy(channel)
+    fn intake_busy(&self, channel: u64) -> impl Future<Output = bool> + Send {
+        self.host.intake_busy(channel)
     }
     fn relaying(&self, channel: u64) -> bool {
         self.host.relaying(channel)
@@ -275,7 +267,6 @@ async fn gateway_takeover() {
     let io = Late {
         host: test_host::over(shared, Duration::ZERO, Some(local)),
         log: Arc::clone(&log),
-        stub: None,
     };
     let stores = tempfile::tempdir().unwrap();
     let store = OStore::open_if_enabled(&StoreConfig { enabled: true }, stores.path());
@@ -329,7 +320,6 @@ async fn gateway_takeover() {
     let io = Late {
         host: io.host,
         log: Arc::clone(&raced_log),
-        stub: None,
     };
     // Legacy's body claim lands between custody's two reads and waits on the adoption lock.
     let claimer = Arc::new(Mutex::new(None));
@@ -364,33 +354,6 @@ async fn gateway_takeover() {
 
 /// Legacy's delivery for a Claude transcript: its cursor at EOF and the frontier the test sets.
 #[cfg(unix)]
-struct Delivered {
-    path: std::path::PathBuf,
-    frontier: std::sync::atomic::AtomicU64,
-}
-
-#[cfg(unix)]
-impl LegacyView for Delivered {
-    fn started(&self) -> bool {
-        true
-    }
-    fn cursor(&self, _: &str) -> LegacyCursor {
-        let offset = std::fs::metadata(&self.path).map_or(0, |meta| meta.len());
-        LegacyCursor::Bound {
-            path: self.path.clone(),
-            offset,
-        }
-    }
-    fn late_cursor(&self, tmux: &str) -> Result<LegacyCursor, String> {
-        Ok(self.cursor(tmux))
-    }
-    fn frontier(&self, _: u64, _: &str, _: u64) -> Option<u64> {
-        Some(self.frontier.load(Ordering::SeqCst))
-    }
-    fn tail_running(&self, _: &str) -> bool {
-        false
-    }
-}
 
 /// Discord's REST API as the writer's port meets it, recording each posted message's content.
 #[cfg(unix)]
@@ -534,10 +497,6 @@ async fn busy_takeover() {
     std::fs::write(&old_path, &old).unwrap();
     let log = Log::of(channel, Claude);
     log.bind_now(&source_id_for(session, &old_path).unwrap());
-    let delivered = Arc::new(Delivered {
-        path: old_path,
-        frontier: (old.len() as u64).into(),
-    });
     let refused = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let fired = Arc::clone(&refused);
     test_hook::set(channel, Step::AfterFence, move || {
@@ -554,7 +513,6 @@ async fn busy_takeover() {
     let io = Arc::new(Late {
         host: gateway,
         log: Arc::clone(&log),
-        stub: Some(delivered),
     });
     prepared.gate.acquired();
     let parts = host::HostParts {
@@ -577,7 +535,7 @@ async fn busy_takeover() {
     let claimed = claim(&shared, ChannelId::new(channel), token, owner, message);
     assert!(claimed.await, "the new Discord turn claims the mailbox");
     test_host::save_claude_row(channel);
-    assert!(io.legacy_busy(channel).await);
+    assert!(io.intake_busy(channel).await);
     assert_eq!(io.local_custody(channel, Claude), Ok(Custody::Row));
 
     let new_path = transcripts.path().join("claude-new.jsonl");
@@ -600,7 +558,7 @@ async fn busy_takeover() {
     let origin = store.read_init_origin(channel).unwrap();
     assert_eq!(origin, InitOrigin::LateClaudeTakeover);
     assert!(
-        io.legacy_busy(channel).await,
+        io.intake_busy(channel).await,
         "the Discord turn still holds the mailbox"
     );
     assert_eq!(io.local_custody(channel, Claude), Ok(Custody::Row));

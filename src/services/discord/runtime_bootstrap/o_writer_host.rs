@@ -13,14 +13,12 @@ use std::future::Future;
 use std::time::Duration;
 
 use crate::services::discord::outbound::o_writer_io::{ChannelLeases, GatewayPort};
-use crate::services::discord::outbound::o_writer_legacy::LegacyRelay;
 use crate::services::tui_o::alarm::AlarmRouter;
 use crate::services::tui_o::shadow::ShadowProvider;
 use crate::services::tui_o::shadow::tap::TuiOConfig;
 use crate::services::tui_o::turn_mode::TurnConfig;
 use crate::services::tui_o::writer::activation::ActivationFacts;
 use crate::services::tui_o::writer::actor::POLL_INTERVAL;
-use crate::services::tui_o::writer::adoption::LegacyView;
 use crate::services::tui_o::writer::binding::ChannelBindingLog;
 use crate::services::tui_o::writer::host::{self, Custody, FencedFacts, HostIo};
 
@@ -389,13 +387,9 @@ impl HostIo for GatewayHost {
         local_custody(channel, provider)
     }
 
-    fn legacy(&self) -> Arc<dyn LegacyView> {
-        Arc::new(LegacyRelay::new(Arc::clone(&self.shared)))
-    }
-
     /// An active turn, input either queue holds (a V2 front an attempt carries included) or a
     /// dispatch not yet started.
-    fn legacy_busy(&self, channel: u64) -> impl Future<Output = bool> + Send {
+    fn intake_busy(&self, channel: u64) -> impl Future<Output = bool> + Send {
         let shared = Arc::clone(&self.shared);
         async move {
             let mailbox = super::super::mailbox_snapshot(&shared, ChannelId::new(channel)).await;
@@ -741,12 +735,8 @@ mod fence_tests {
             self.0.local_custody(channel, provider)
         }
 
-        fn legacy(&self) -> Arc<dyn LegacyView> {
-            self.0.legacy()
-        }
-
-        fn legacy_busy(&self, channel: u64) -> impl Future<Output = bool> + Send {
-            self.0.legacy_busy(channel)
+        fn intake_busy(&self, channel: u64) -> impl Future<Output = bool> + Send {
+            self.0.intake_busy(channel)
         }
 
         fn relaying(&self, channel: u64) -> bool {
@@ -857,7 +847,7 @@ mod legacy_busy_tests {
         let seed = crate::services::discord::test_fixtures::v2_attempted_front;
         for (channel, waiting) in [(7_998_601_u64, true), (7_998_602, false)] {
             assert!(
-                !gateway.legacy_busy(channel).await,
+                !gateway.intake_busy(channel).await,
                 "an empty mailbox is idle"
             );
             seed(
@@ -867,7 +857,7 @@ mod legacy_busy_tests {
                 waiting,
             )
             .await;
-            assert!(gateway.legacy_busy(channel).await, "waiting={waiting}");
+            assert!(gateway.intake_busy(channel).await, "waiting={waiting}");
         }
     }
 }

@@ -1,17 +1,14 @@
-//! Late adoption keeps Legacy ownership until the normal fenced cursor handoff.
-
 use tokio::sync::watch;
 
-use super::adoption::{self, Hold, Refused};
+use super::adoption::{self, Hold};
 use super::binding::{BindingEvent, BindingEvents, BindingRecord, BindingTarget};
-use super::deferred::{self, Retried, Waiting};
-use super::host::{Custody, HostIo, release, until_owned};
+use super::deferred::{self, Waiting};
+use super::host::{HostIo, release, until_owned};
 use crate::services::tui_o::channel_policy::{Adoption, Candidate, LateBoundary};
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::shadow::{ShadowProvider, SourceId};
 use crate::services::tui_o::store::OStore;
 
-pub(super) mod child_run;
 pub mod claude;
 pub(super) mod codex;
 
@@ -56,21 +53,6 @@ pub fn first_bound(events: &[BindingEvent]) -> Option<(SourceId, u64)> {
     })
 }
 
-/// The source last bound at or before `boundary`, else the first bound after it, with its seq.
-pub fn baseline(events: &[BindingEvent], boundary: u64) -> Option<(SourceId, u64)> {
-    let binds = events.iter().filter_map(|event| match &event.record {
-        BindingRecord::Bound {
-            new: BindingTarget::Source(source),
-            ..
-        }
-        | BindingRecord::Resolved { source, .. } => Some((source, event.seq)),
-        _ => None,
-    });
-    let within = binds.clone().take_while(|(_, seq)| *seq <= boundary).last();
-    let bound = within.or_else(|| binds.clone().find(|(_, seq)| *seq > boundary));
-    bound.map(|(source, seq)| (source.clone(), seq))
-}
-
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub fn thread_plan_for_test(
     events: &[BindingEvent],
@@ -80,41 +62,6 @@ pub fn thread_plan_for_test(
     Vec<crate::services::tui_o::store::InitSource>,
 )> {
     claude::thread::plan(events, parent)
-}
-
-/// The reservation's boundary: its first read's end if Legacy had sent no body and held no custody,
-/// else 0 so the whole log is the baseline; a takeover only judges binds after that read.
-fn reservation_boundary<I: HostIo>(
-    io: &I,
-    (channel, provider): (u64, ShadowProvider),
-    candidate: &Candidate,
-    sends: (u64, u64),
-    events: &[BindingEvent],
-) -> LateBoundary {
-    candidate.fix_late_boundary(|| {
-        let end = events.last().map_or(0, |event| event.seq);
-        let started = || {
-            let _adoption = candidate.lock();
-            candidate.sends().0
-        };
-        // Sends are read again after custody, so a body sent during that read still counts.
-        let before = started();
-        let custody = io.local_custody(channel, provider);
-        let clean = before == 0 && matches!(custody, Ok(Custody::Free)) && started() == 0;
-        let boundary = if clean { end } else { 0 };
-        tracing::info!(
-            channel,
-            boundary,
-            end,
-            ?custody,
-            "[tui_o] late reservation boundary fixed"
-        );
-        LateBoundary {
-            baseline: boundary,
-            takeover_after: end,
-            sends,
-        }
-    })
 }
 
 pub(super) async fn unbound<I: HostIo>(
@@ -131,24 +78,6 @@ pub(super) async fn unbound<I: HostIo>(
 }
 
 pub async fn activate<I: HostIo>(
-    io: &I,
-    channel: u64,
-    provider: ShadowProvider,
-    store: &OStore,
-    log: &I::Bindings,
-    candidate: &Candidate,
-    gate: &OwnershipGate,
-) -> bool {
-    loop {
-        if attempt(io, channel, provider, store, log, candidate, gate).await {
-            return true;
-        }
-        if !child_run::parked(candidate).await {
-            return false;
-        }
-    }
-}
-async fn attempt<I: HostIo>(
     io: &I,
     channel: u64,
     provider: ShadowProvider,
@@ -176,8 +105,6 @@ async fn attempt<I: HostIo>(
         candidate,
         gate,
     };
-    // A source bound while a deferred handoff waited, with the floor its old source's proof gave.
-    let mut rebased: Option<deferred::Rebased> = None;
     let (mut short, mut logged) = (0, None);
     loop {
         if candidate.peek() != Adoption::Deferred {
@@ -222,33 +149,17 @@ async fn attempt<I: HostIo>(
             if let Some(done) = unbound(io, (channel, provider), parts).await {
                 return done;
             }
-            let boundary = reservation_boundary(io, (channel, provider), candidate, sends, &events);
-            let floor = rebased.as_ref().map_or(
-                Ok(claude::Floor {
-                    seq: boundary.takeover_after,
-                    sends: boundary.sends,
-                }),
-                |rebased| rebased.floor.clone(),
-            );
+            let boundary = candidate.fix_late_boundary(|| LateBoundary {
+                takeover_after: events.last().map_or(0, |event| event.seq),
+                sends,
+            });
+            let floor = claude::Floor {
+                seq: boundary.takeover_after,
+                sends: boundary.sends,
+            };
             let reserved =
                 candidate.child_surface().is_some() && claude::thread::is_protected(&events);
-            let mut looked = match (&floor, reserved) {
-                (Ok(floor), _) => claude::look(&at, &events, *floor).await,
-                (Err(_), true) => {
-                    claude::look(
-                        &at,
-                        &events,
-                        claude::Floor {
-                            seq: boundary.takeover_after,
-                            sends,
-                        },
-                    )
-                    .await
-                }
-                (Err(detail), false) => {
-                    claude::Look::Pass(format!("old source completion unproven: {detail}"))
-                }
-            };
+            let mut looked = claude::look(&at, &events, floor).await;
             if let claude::Look::Pass(_) = &looked
                 && let Some(first) = claude::look_first_successor(&at, &events, sends).await
             {
@@ -296,12 +207,17 @@ async fn attempt<I: HostIo>(
                 continue;
             }
             short = 0;
-            let (bound, owed) = match rebased.take() {
-                Some(rebased) => (Some(rebased.new), rebased.owed),
-                None => (baseline(&events, boundary.baseline), Vec::new()),
-            };
-            if let Some(bound) = bound {
-                let seq = events.last().map_or(0, |event| event.seq);
+            if let Ok((bound, _)) = adoption::logged(&events)
+                && let Some(source) = bound.last()
+                && events
+                    .iter()
+                    .rev()
+                    .find(|event| {
+                        crate::services::tui_o::writer::rotation::bound_source(event)
+                            == Some(*source)
+                    })
+                    .is_some_and(|event| event.seq <= boundary.takeover_after)
+            {
                 let waiting = Waiting {
                     io,
                     channel,
@@ -310,25 +226,22 @@ async fn attempt<I: HostIo>(
                     gate,
                     store,
                     log,
-                    legacy: io.legacy(),
-                    bound,
-                    late: true,
-                    owed,
                 };
-                let retried = deferred::retry(
-                    waiting,
-                    Refused::retry("late binding awaits safe Legacy cursor"),
-                    seq,
-                );
-                match retried.await {
-                    Retried::Committed => return true,
-                    Retried::Left => return false,
-                    Retried::Rebase(next) => {
-                        rebased = Some(next);
-                        continue;
+                match deferred::attempt(&waiting, events).await {
+                    Ok(()) => return true,
+                    Err(refused) if refused.hold == Hold::Final => {
+                        release(candidate, &alarms, channel, &refused.to_string());
+                        return false;
                     }
-                    Retried::ReservedClaude => continue,
+                    Err(refused) => {
+                        let detail = refused.to_string();
+                        if logged.replace(detail.clone()) != Some(detail.clone()) {
+                            tracing::info!(channel, detail, "[tui_o] transcript adoption waits");
+                        }
+                    }
                 }
+                wake.wait().await;
+                continue;
             }
             let no_bound_source = first_bound(&events).is_none()
                 && !events.iter().any(|event| {
@@ -350,7 +263,7 @@ async fn attempt<I: HostIo>(
                     release(candidate, &alarms, channel, &refused.to_string());
                     return false;
                 }
-                Ok(_) => unreachable!("a bound source supplies the baseline"),
+                Ok(_) => {}
             }
         }
         wake.wait().await;
