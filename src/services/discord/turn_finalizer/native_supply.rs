@@ -98,6 +98,7 @@ impl SourceFence {
 
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
+    pub static RECEIPT_SUBMISSIONS: std::cell::RefCell<Vec<Result<(), String>>> = const { std::cell::RefCell::new(Vec::new()) };
     pub static BOOT_RECORDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -308,7 +309,7 @@ impl Port {
             })
             .ok_or("native receipt domain custody missing")?;
         let fence = self.fence(origin);
-        tokio::task::spawn_blocking(move || {
+        let result = tokio::task::spawn_blocking(move || {
             fence.commit(|| {
                 let (namespace, ticket) = receipt.identity();
                 let (kind, row, range, hash) = receipt.record();
@@ -321,7 +322,10 @@ impl Port {
             })
         })
         .await
-        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+        #[cfg(any(test, feature = "test-support"))]
+        RECEIPT_SUBMISSIONS.with_borrow_mut(|calls| calls.push(result.clone()));
+        result
     }
     async fn submit(&self, id: &str, job: Job) -> Result<bool, String> {
         let done = match job {

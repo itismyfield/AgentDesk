@@ -901,6 +901,58 @@ async fn a_cut_source_submits_nothing_until_a_reopened_seed_reads_new_rows_pg() 
     rig.close().await;
 }
 
+async fn restored_receipt(
+    root: &std::path::Path,
+    channel: u64,
+) -> (Fixture, SupplyCapture, NativePort) {
+    use crate::services::discord::turn_finalizer::{
+        native_prepare::BootInputs, terminal_handler::native_supply,
+    };
+    let f = Fixture::at(root.join("injected_frames.json"), channel, true);
+    let row = serde_json::json!({"type":"user", "uuid":"own", "sessionId":"native",
+        "message":{"content":f.input["payload"]["frame"]}});
+    std::fs::write(
+        &f.ticket.source.as_ref().unwrap().transcript,
+        format!("{row}\n"),
+    )
+    .unwrap();
+    let mut shared = b2b_shared(None);
+    Arc::get_mut(&mut shared)
+        .unwrap()
+        .restart
+        .current_generation = 2;
+    BootInputs::prepare_off_worker(root.to_owned(), 2)
+        .await
+        .unwrap()
+        .restore(&shared)
+        .await
+        .unwrap();
+    let capture = SupplyCapture::new(&f, &root.join("writer"), true);
+    let port = native_supply::port(channel, shared, capture.bindings.clone());
+    (f, capture, port)
+}
+
+#[tokio::test]
+async fn unchanged_restored_receipt_is_submitted_once() {
+    use crate::services::discord::turn_finalizer::terminal_handler::native_supply::RECEIPT_SUBMISSIONS;
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let (f, mut capture, port) = restored_receipt(&runtime.path().join("runtime"), 8926001).await;
+    for _ in 0..4 {
+        poll(&mut capture, &port).await;
+    }
+    let calls = RECEIPT_SUBMISSIONS.take();
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert_eq!(
+        calls[0],
+        Err("native receipt identity/hash/key mismatch".into())
+    );
+    assert!(
+        f.history.native_classification_registrations().unwrap()[0]
+            .receipts
+            .is_empty()
+    );
+}
+
 /// A restored input's record refused at an unchanged history is not tried again on every
 /// publishing cycle; a new stamp is recorded at once.
 #[tokio::test]
