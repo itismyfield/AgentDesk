@@ -1,9 +1,8 @@
+use super::super::effort_capability::for_model;
 use super::provider_settings::ProviderSettingsExt;
 use super::*;
+use crate::services::discord::model_catalog::effort::LEVELS as EFFORT_LEVELS;
 use std::io;
-
-pub(in crate::services::discord) const EFFORT_LEVELS: [&str; 6] =
-    ["low", "medium", "high", "xhigh", "max", "ultra"];
 
 /// The channel's session name and the folder its next launch starts in.
 pub(super) async fn session_facts(
@@ -48,7 +47,7 @@ pub(super) fn check_saved_model(
                     && EFFORT_LEVELS.contains(&level.as_str())
         })
     {
-        super::super::effort_capability::for_model(provider, model, channel, cwd)
+        for_model(provider, model, channel, cwd)
             .supports(level)
             .map_err(|reason| {
                 io::Error::other(format!(
@@ -59,65 +58,50 @@ pub(super) fn check_saved_model(
     Ok(())
 }
 
-pub(in crate::services::discord) async fn channel_effort_level(
+pub(in crate::services::discord) async fn channel_model_and_effort(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: serenity::ChannelId,
+) -> (Option<String>, Option<String>) {
+    channel_launch_settings(shared, channel)
+        .await
+        .model_and_effort(provider)
+        .await
+}
+
+pub(in crate::services::discord) async fn channel_effort_level(
+    settings: ChannelLaunchSettings,
+    provider: &ProviderKind,
+    model: Option<&str>,
 ) -> Option<String> {
     if !matches!(provider, ProviderKind::Claude | ProviderKind::Codex) {
         return None;
     }
-    let saved = shared.settings.read().await;
-    let level = saved.channel_effort_levels.get(&channel.to_string());
-    let level = level
-        .filter(|level| EFFORT_LEVELS.contains(&level.as_str()))
-        .cloned()?;
-    drop(saved);
-    // A role can change the channel's model under a saved level without passing the save check,
-    // so a launch drops a level its model is known to lack.
-    let (model, cwd) = launch_model(shared, provider, channel).await;
-    let (provider, asked) = (provider.clone(), level.clone());
-    let lacks = tokio::task::spawn_blocking(move || {
-        let for_model = super::super::effort_capability::for_model;
-        for_model(&provider, model.as_deref(), channel, cwd.as_deref()).lacks(&asked)
-    });
-    if lacks.await.unwrap_or(false) {
-        tracing::warn!(
-            channel_id = channel.get(),
-            %level,
-            "saved effort dropped at launch: the channel's model does not support it"
-        );
-        return None;
-    }
-    Some(level)
-}
-
-/// The model and folder the channel's next launch uses.
-async fn launch_model(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    channel: serenity::ChannelId,
-) -> (Option<String>, Option<std::path::PathBuf>) {
-    let (name, cwd) = session_facts(shared, channel).await;
-    let dispatch_role = shared
-        .dispatch
-        .role_overrides
-        .get(&channel)
-        .map(|role| *role);
-    let explicit = shared
-        .overrides
-        .model_overrides
-        .get(&channel)
-        .map(|value| value.clone());
-    let role = dispatch_role;
-    let model = model_for_write(
-        provider,
+    let ChannelLaunchSettings {
         channel,
-        name.as_deref(),
-        role,
-        explicit.as_deref(),
-    );
-    (model, cwd)
+        saved_effort,
+        yaml_effort,
+        ..
+    } = settings;
+    let mut levels = [saved_effort, yaml_effort]
+        .into_iter()
+        .flatten()
+        .filter(|level| EFFORT_LEVELS.contains(&level.as_str()))
+        .peekable();
+    levels.peek()?;
+    let model = model.map(str::to_owned);
+    let provider = provider.clone();
+    let capability =
+        tokio::task::spawn_blocking(move || for_model(&provider, model.as_deref(), channel, None))
+            .await
+            .ok();
+    levels.find(|level| {
+        let lacks = capability.as_ref().is_some_and(|caps| caps.lacks(level));
+        if lacks {
+            tracing::warn!(channel_id = channel.get(), %level, "channel effort unsupported by launch model");
+        }
+        !lacks
+    })
 }
 
 /// `herdr`: the channel's operation acts on a Herdr execution now.
@@ -203,11 +187,12 @@ async fn read_entry_capability<T: Send + 'static>(
     channel: serenity::ChannelId,
     read: impl FnOnce(&super::super::effort_capability::Capability) -> T + Send + 'static,
 ) -> Result<T, String> {
-    use super::super::effort_capability::{for_model, refused};
+    use super::super::effort_capability::refused;
     if let Err(error) = shared.check_settings_owner(provider, channel).await {
         return Ok(read(&refused(error.to_string())));
     }
-    let (model, cwd) = launch_model(shared, provider, channel).await;
+    let model = resolve_model_for_turn(shared, channel, provider).await;
+    let (_, cwd) = session_facts(shared, channel).await;
     let herdr = herdr_now(shared, provider, channel).await;
     let codex = herdr_codex(provider, channel, herdr);
     let thread_codex = herdr_codex_thread_refusal(provider, channel, herdr);
@@ -309,7 +294,7 @@ pub(in crate::services::discord) async fn update_channel_effort(
         dispatch_role,
         explicit.as_deref(),
     );
-    super::super::effort_capability::for_model(provider, model.as_deref(), channel, cwd.as_deref())
+    for_model(provider, model.as_deref(), channel, cwd.as_deref())
         .supports(level)
         .map_err(io::Error::other)?;
     let key = channel.to_string();

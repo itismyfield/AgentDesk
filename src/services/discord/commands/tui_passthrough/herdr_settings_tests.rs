@@ -246,6 +246,11 @@ fn herdr_effort_applies_and_reports_only_fresh_matching_level_pg() {
     let keys = Arc::new(AtomicUsize::new(0));
     runtime(&rig, keys.clone()).block_on(async {
         let fx = Fixture::new(&rig).await;
+        {
+            let _e2e = crate::services::discord::e2e_control::TestControlGuard::set(true, [CHANNEL]);
+            assert!(fx.command().await.contains("E2E"));
+            assert!(rig.sends().is_empty());
+        }
         fx.record_on_confirm(
             &rig,
             json!({"session_id":native(),"written_at":"fresh","effort":{"level":"high"}}),
