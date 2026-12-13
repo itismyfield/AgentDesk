@@ -594,8 +594,7 @@ pub(crate) fn complete_indexed_rollouts(root: &Path) -> std::io::Result<Vec<Inde
             }
             let modified = metadata.modified()?;
             let len = metadata.len();
-            let file = std::fs::File::open(&path)?;
-            let meta = strict_session_meta_from_header(strict_header_reader(file, &path))?;
+            let meta = strict_rollout_header(&path)?;
             results.push(IndexedRollout {
                 path,
                 modified,
@@ -607,9 +606,13 @@ pub(crate) fn complete_indexed_rollouts(root: &Path) -> std::io::Result<Vec<Inde
     Ok(results)
 }
 
-#[cfg(not(any(test, feature = "test-support")))]
-fn strict_header_reader(file: std::fs::File, _path: &Path) -> std::fs::File {
-    file
+fn strict_rollout_header(path: &Path) -> std::io::Result<Option<RolloutSessionMeta>> {
+    let file = std::fs::File::open(path)?;
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(fault) = injected_header_reader(path) {
+        return strict_session_meta_from_header(fault);
+    }
+    strict_session_meta_from_header(file)
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -620,23 +623,28 @@ thread_local! {
 
 /// Test seam: strict header reads of `path` still open the file, then every read fails.
 #[cfg(any(test, feature = "test-support"))]
-pub fn fail_header_reads_for_tests(path: Option<PathBuf>) {
-    FAILING_HEADER_READ.with(|slot| *slot.borrow_mut() = path);
+pub fn fail_header_reads_for_tests<T>(path: &Path, run: impl FnOnce() -> T) -> T {
+    struct Restore(Option<PathBuf>);
+
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            FAILING_HEADER_READ.set(self.0.take());
+        }
+    }
+
+    let _restore = Restore(FAILING_HEADER_READ.replace(Some(path.to_path_buf())));
+    run()
 }
 
 #[cfg(any(test, feature = "test-support"))]
-fn strict_header_reader(file: std::fs::File, path: &Path) -> Box<dyn std::io::Read> {
+fn injected_header_reader(path: &Path) -> Option<impl Read> {
     struct FailingRead;
-    impl std::io::Read for FailingRead {
+    impl Read for FailingRead {
         fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
             Err(std::io::Error::other("injected header read failure"))
         }
     }
-    if FAILING_HEADER_READ.with(|slot| slot.borrow().as_deref() == Some(path)) {
-        Box::new(FailingRead)
-    } else {
-        Box::new(file)
-    }
+    FAILING_HEADER_READ.with_borrow(|slot| (slot.as_deref() == Some(path)).then_some(FailingRead))
 }
 
 fn lock_cache() -> std::sync::MutexGuard<'static, IndexState> {
@@ -753,16 +761,24 @@ mod tests {
             assert_eq!(rows[0].meta.as_ref().and_then(|m| m.id.as_deref()), id);
         };
 
-        fail_header_reads_for_tests(Some(a.clone()));
-        assert_failed(complete_indexed_rollouts(root));
-        assert_meta(&b, Some("b"));
-        fail_header_reads_for_tests(Some(b.clone()));
-        assert_meta(&a, Some("a"));
-        assert_failed(scan(&b));
-        fail_header_reads_for_tests(None);
-        assert_failed(scan(&a));
-        assert_meta(&b, Some("b"));
-        fail_header_reads_for_tests(None);
+        fail_header_reads_for_tests(&a, || {
+            assert_failed(complete_indexed_rollouts(root));
+            assert_meta(&b, Some("b"));
+            let inner = fail_header_reads_for_tests(&b, || {
+                assert_meta(&a, Some("a"));
+                scan(&b)
+            });
+            assert_failed(inner);
+            assert_failed(scan(&a));
+            assert_meta(&b, Some("b"));
+
+            let unwind = std::panic::catch_unwind(|| {
+                fail_header_reads_for_tests(&b, || panic!("interrupt header read fixture"));
+            });
+            assert!(unwind.is_err());
+            assert_failed(scan(&a));
+            assert_meta(&b, Some("b"));
+        });
 
         assert_eq!(complete_indexed_rollouts(root).unwrap().len(), 2);
         assert_meta(&a, Some("a"));
@@ -770,6 +786,18 @@ mod tests {
         std::fs::write(&b, br#"{"type":"session_meta","payload":"#).unwrap();
         assert_meta(&b, None);
         assert_eq!(complete_indexed_rollouts(root).unwrap().len(), 2);
+
+        let absent = root.join("rollout-absent.jsonl");
+        let error = fail_header_reads_for_tests(&absent, || strict_rollout_header(&absent));
+        assert_eq!(error.unwrap_err().kind(), std::io::ErrorKind::NotFound);
+
+        let mut line = vec![b' '; 64 * 1024];
+        std::fs::write(&b, &line).unwrap();
+        assert_meta(&b, None);
+        line.push(b'\n');
+        std::fs::write(&b, line).unwrap();
+        let oversized = complete_indexed_rollouts(root).unwrap_err();
+        assert_eq!(oversized.to_string(), "oversized rollout header");
     }
 
     #[test]
