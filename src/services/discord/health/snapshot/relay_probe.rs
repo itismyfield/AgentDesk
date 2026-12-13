@@ -115,36 +115,33 @@ impl ChannelRelayVerdict {
         {
             e2e_cells.record_relay_alarm(channel, verdict.label());
         }
-        let governs = governs && !cell;
-        if governs
+        let operational = governs && !cell;
+        let idle = operational
             && verdict.decided_by() == RelayVerdictTier::InBand
             && verdict.in_band().unknown_reason() == Some(ReachabilityUnknownReason::NeverObserved)
-            && owner_unrecorded
-        {
+            && owner_unrecorded;
+        let governs = operational && !matches!(provider_kind, Some(ProviderKind::Antigravity));
+        if idle {
             sinks.idle_unobserved_relays.push(format!(
                 "relay_verdict_{}_{}_{channel}",
                 verdict.label(),
                 entry.name
             ));
-            return Self {
-                verdict,
+        } else {
+            apply_relay_verdict_polarity(
                 governs,
-                idle: true,
-            };
+                &verdict,
+                &entry.name,
+                channel.get(),
+                sinks.degraded_reasons,
+                sinks.expired_relay_ledgers,
+                sinks.status,
+            );
         }
-        apply_relay_verdict_polarity(
-            governs,
-            &verdict,
-            &entry.name,
-            channel.get(),
-            sinks.degraded_reasons,
-            sinks.expired_relay_ledgers,
-            sinks.status,
-        );
         Self {
             verdict,
             governs,
-            idle: false,
+            idle,
         }
     }
 
