@@ -3,8 +3,6 @@ use serde_json::json;
 
 pub(in super::super) const FORCE_KILL_RETRY_LIMIT: i64 = 5;
 
-/// The dispatch outcome of a force-kill whose session is disconnected: the retry created through
-/// the origin dispatch's single writer, or the dispatch failed and why no retry was made.
 pub(in super::super) async fn fail_or_retry(
     pool: &sqlx::PgPool,
     session_key: &str,
@@ -91,7 +89,6 @@ pub(in super::super) async fn fail_or_retry(
     Ok((retry_dispatch_id, retry_skipped_reason))
 }
 
-/// Whether the agent's auto-queue is woken: only when no retry was created or skipped.
 pub(in super::super) fn activates_auto_queue(
     retry_dispatch_id: Option<&str>,
     retry_skipped_reason: Option<&str>,
