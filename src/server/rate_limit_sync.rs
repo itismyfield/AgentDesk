@@ -10,8 +10,8 @@ use anyhow::{Context, bail};
 use sqlx::PgPool;
 
 use crate::domain::provider::ProviderKind;
-use crate::services::dispatch_gate;
 use crate::services::platform::apply_binary_resolution;
+use crate::services::provider_usage::{policy, snapshots};
 
 pub(crate) mod backoff;
 mod codex_usage;
@@ -53,8 +53,8 @@ async fn claude_tick_should_attempt(
     pg_pool: &PgPool,
     now_unix: i64,
 ) -> (bool, Option<u64>) {
-    let danger = dispatch_gate::effective_danger_pct_pg(pg_pool).await;
-    if dispatch_gate::is_deferring("claude", danger, now_unix) {
+    let danger = policy::effective_danger_pct_pg(pg_pool).await;
+    if snapshots::is_deferring("claude", danger, now_unix) {
         backoff.release_hold();
     }
     (backoff.should_attempt(now), danger)
@@ -477,7 +477,7 @@ mod tests {
         anthropic_rate_limit_response, classify_claude_sync_result, claude_tick_should_attempt,
         claude_usage_rate_limited_error, config_uses_antigravity, parse_antigravity_usage,
     };
-    use crate::services::dispatch_gate as gate;
+    use crate::services::provider_usage::{policy, pressure, snapshots};
     use reqwest::{StatusCode, header::HeaderMap};
     use std::time::{Duration, Instant};
 
@@ -958,13 +958,13 @@ mod tests {
     }
 
     /// One cached Claude row, as the gate parses it (`used` is the percent).
-    fn cached(used: i64, reset: i64, fetched_at: i64) -> gate::ProviderPressureSnapshot {
+    fn cached(used: i64, reset: i64, fetched_at: i64) -> pressure::ProviderPressureSnapshot {
         let payload = serde_json::json!({
             "provider": "claude",
             "buckets": [{"name": "5h", "limit": 100, "used": used, "reset": reset}],
             "fetched_at": fetched_at,
         });
-        let parsed = gate::snapshot_from_provider_payload(&payload);
+        let parsed = pressure::snapshot_from_provider_payload(&payload);
         parsed.expect("claude row").1
     }
 
@@ -978,8 +978,8 @@ mod tests {
         let limited = |after: Option<u64>| ClaudeSyncOutcome::RateLimited {
             retry_after: after.map(secs),
         };
-        let defers = |row: &gate::ProviderPressureSnapshot, danger, at| {
-            gate::is_deferring_snapshot("claude", Some(row), danger, at)
+        let defers = |row: &pressure::ProviderPressureSnapshot, danger, at| {
+            snapshots::is_deferring_snapshot("claude", Some(row), danger, at)
         };
         // Wake-ups are irregular (the loop sleeps `base` *after* the other providers' fetches),
         // so 310 and 620 outrun any fixed slack; the OAuth row caches nothing, so it ages past
@@ -1040,10 +1040,10 @@ mod tests {
         let now = 1_000_000_i64;
         let persisted = |raw: &str| {
             let value: serde_json::Value = serde_json::from_str(raw).expect("runtime-config");
-            gate::persisted_runtime_overrides(Some(&value))
+            policy::persisted_runtime_overrides(Some(&value))
         };
-        let defers = |row: &gate::ProviderPressureSnapshot, danger| {
-            gate::is_deferring_snapshot("claude", Some(row), danger, now)
+        let defers = |row: &pressure::ProviderPressureSnapshot, danger| {
+            snapshots::is_deferring_snapshot("claude", Some(row), danger, now)
         };
         // Persisting danger 95 makes 97 % pressure; the YAML default of 100
         // does not, so reading the persisted row is what keeps the floor alive.
@@ -1089,10 +1089,10 @@ mod tests {
             .acquire_timeout(secs(2))
             .connect_lazy("postgres://agentdesk:agentdesk@127.0.0.1:1/agentdesk")
             .expect("a lazy pool never dials on construction");
-        let resolved = gate::effective_danger_pct_pg(&unusable).await;
+        let resolved = policy::effective_danger_pct_pg(&unusable).await;
         assert_eq!(resolved, None);
         // And `None` is pressure, so the loop keeps the base cadence rather than failing open.
-        assert!(gate::is_deferring_snapshot(
+        assert!(snapshots::is_deferring_snapshot(
             "claude",
             Some(&cached(40, 1_000_000 + 3600, 1_000_000)),
             None,

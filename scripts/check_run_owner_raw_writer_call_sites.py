@@ -85,7 +85,7 @@ EXPECTED_EXCEPTIONS: dict[tuple[str, str], tuple[int, str]] = {
         3,
         "dispatched arms pass the aq_run entry gate; lineage restore writes a terminal entry",
     ),
-    ("src/server/task_dispatch_claims.rs", UPDATE_DISPATCH_LIVE): (
+    ("src/services/cluster/task_claims/claim.rs", UPDATE_DISPATCH_LIVE): (
         1,
         "claim moves pending to dispatched under FOR UPDATE SKIP LOCKED, not a revival",
     ),
