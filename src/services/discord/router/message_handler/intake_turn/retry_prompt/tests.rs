@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::discord::internal_api::with_scoped_for_tests;
 use crate::services::discord::turn_bridge::recovery_text;
 use crate::services::discord::{inflight, make_shared_data_for_tests_with_storage};
 use crate::services::turn_orchestrator::retry_prompt_codec::Preludes;
@@ -17,7 +18,7 @@ fn queued(context: Option<String>, text: &str) -> Intervention {
     )
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "current_thread")]
 async fn borrowed_preludes_survive_six_requeues_disk_restart_and_first_inflight_save_pg() {
     let root = tempfile::tempdir().unwrap();
     let _env = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
@@ -32,15 +33,54 @@ async fn borrowed_preludes_survive_six_requeues_disk_restart_and_first_inflight_
     let channel = ChannelId::new(731_400);
     let raw = "quoted\r\n[WIP 리마인더] is user text\n";
     let body = "original user input\r\nwith exact bytes";
-    recovery_text::store_turn_end_wip_warning(Some(&pool), &provider, channel.get(), "dirty")
+    with_scoped_for_tests(0, Some(pool.clone()), async {
+        recovery_text::store_turn_end_wip_warning(Some(&pool), &provider, channel.get(), "dirty")
+            .unwrap();
+        recovery_text::store_session_retry_context_with_audit(
+            Some(&pool),
+            channel.get(),
+            "user: recover",
+            None,
+        )
         .unwrap();
-    recovery_text::store_session_retry_context_with_audit(
-        Some(&pool),
-        channel.get(),
-        "user: recover",
-        None,
+    })
+    .await;
+
+    let local = db.connect_and_migrate_with_max_connections(1).await;
+    sqlx::query(
+        "CREATE TEMP TABLE kv_meta AS
+         SELECT key, 'local:' || value AS value, expires_at FROM public.kv_meta",
     )
+    .execute(&local)
+    .await
     .unwrap();
+    for (explicit, scoped) in [(Some(local.clone()), pool.clone()), (None, local.clone())] {
+        let source = make_shared_data_for_tests_with_storage(explicit);
+        let prepared = with_scoped_for_tests(
+            0,
+            Some(scoped),
+            prepare(&source, &provider, channel, RetryPromptContext::raw(None)),
+        )
+        .await;
+        assert_eq!(
+            prepared.context.selected,
+            Preludes {
+                recovery: Some("local:user: recover".into()),
+                wip: Some("local:dirty".into()),
+            },
+            "use the existing PG connection (explicit={})",
+            source.pg_pool.is_some()
+        );
+        assert!(prepared.recovery.unwrap().audit_record.is_none());
+    }
+    local.close().await;
+    {
+        let _expired =
+            crate::utils::bridge_deadline::ScopedWorkDeadline::install(std::time::Instant::now());
+        let prepared = prepare(&shared, &provider, channel, RetryPromptContext::raw(None)).await;
+        assert_eq!(prepared.context.selected, Preludes::default());
+    }
+
     let mut context = RetryPromptContext::raw(Some(raw.into()));
     let expected = "[WIP 리마인더 — 이전 턴 종료 시 커밋되지 않은 변경사항 감지]\n\ndirty\n\n[이전 대화 복원 — 새 세션 시작으로 최근 대화를 컨텍스트에 포함합니다]\n\nuser: recover\n\nquoted\r\n[WIP 리마인더] is user text\n";
     for attempt in 0..7 {
@@ -51,6 +91,7 @@ async fn borrowed_preludes_survive_six_requeues_disk_restart_and_first_inflight_
             "SEVEN_ATTEMPTS_PROMPT_BYTES attempt={attempt}"
         );
         assert_eq!(prepared.context.raw.as_deref(), Some(raw));
+        assert!(prepared.recovery.as_ref().unwrap().audit_record.is_some());
         let prompt = TurnContext {
             provider: &provider,
             session_id: None,
