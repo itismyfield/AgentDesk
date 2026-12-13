@@ -265,10 +265,15 @@ def cfg_item_end(source: str, start: int) -> int:
             if body is not None:
                 raise ParseError(f"cfg range includes multiple match arms at offset {start}")
             body = i + 1
-        if v == "<" and (typed or prev in {"::", ":", "=", "=>", "as", "return", "&", "*", "!"} or i in {unit, body}):
-            i = type_arguments_end(values, i)
-            continue
-        if v in {"as", "->"} or semicolon and v == ":":
+        if v == "<":
+            if values[i + 1:i + 2] == ["="] and starts[i + 1] == starts[i] + 1:
+                typed = False
+                i += 2
+                continue
+            if typed or prev in {"::", ":", "=", "=>", "as", "return", "&", "*", "!"} or i in {unit, body}:
+                i = type_arguments_end(values, i)
+                continue
+        if v in {"as", "->"} or (semicolon and v == ":" and values[i - 2:i - 1] != ["'"]):
             typed = True
         elif typed and not type_context:
             if v in {"=", "+", "-", "/", "%", ".", "?", "|", "^", ">", "=>"} or v[0].isdigit():
@@ -285,6 +290,8 @@ def cfg_item_end(source: str, start: int) -> int:
         i = matched[opening] + 1
         if v != "{":
             continue
+        if not type_context:
+            typed = False
         if item:
             return finish(i)
         if semicolon or body is None or context in {"type", "enum", "expression"}:

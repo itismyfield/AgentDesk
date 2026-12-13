@@ -108,6 +108,29 @@ class CfgItemEndTests(unittest.TestCase):
                     source = prefix + '#[cfg(test)] ' + gated + following
                     self.assertEqual(source[cfg_item_end(source, len(prefix)):], following)
 
+    def test_adjacent_less_equal_after_cast_preserves_product_field(self):
+        prefix = 'Values { #[cfg(test)] test_only: bytes.len() as u64 '
+        following = ' production: row.try_get::<i32, _>("count").unwrap_or(0) > 0 }'
+        source = prefix + '<= cap,' + following
+        start = source.index('#[')
+        self.assertEqual(source[cfg_item_end(source, start):], following)
+        for split in ('< =', '</* gap */='):
+            with self.subTest(split=split), self.assertRaisesRegex(rust_lex.ParseError, 'unclosed Rust type arguments'):
+                cfg_item_end(prefix + split + ' cap, production: keep() }', start)
+
+    def test_expression_blocks_end_cast_type_context(self):
+        for gated, following in (
+            ('if x as bool { test_only(); } else if a < b { test_only_2(); }', ' if live > 0 { prod(); } }'),
+            ('let x = match x as u8 { 0 => 1, _ => 2 } < 3;', ' prod(); }'),
+        ):
+            with self.subTest(gated=gated):
+                source = 'fn f() { #[cfg(test)] ' + gated + following
+                self.assertEqual(source[cfg_item_end(source, source.index('#[')):], following)
+
+    def test_labeled_loop_initializer_stays_in_expression_context(self):
+        source = "fn f() { #[cfg(test)] let x = 'a: while a < b { break; }; prod(); }"
+        self.assertEqual(source[cfg_item_end(source, source.index('#[')):], ' prod(); }')
+
     def test_casts_keep_pointer_reference_and_function_type_arguments(self):
         for cast in (
             'value as *const *mut Pair<A, B>', 'value as &&Pair<A, B>', "value as &'a &'b Pair<A, B>",
