@@ -32,7 +32,7 @@ fn fresh(seed: &Seed, registrations: &[Registration], raw: Option<&RawWitness>) 
 #[test]
 fn a_reopened_or_replaced_source_never_answers_from_an_older_memo() {
     let f = Fixture::new();
-    f.register("ours", "our input");
+    let ticket = f.register("ours", "our input");
     let rows = [
         queue("enqueue", "our input"),
         queue("dequeue", ""),
@@ -40,6 +40,7 @@ fn a_reopened_or_replaced_source_never_answers_from_an_older_memo() {
         close(),
     ];
     f.append(&rows);
+    f.receipt(&ticket, "own", "our input");
     let (channel, path) = (f.binding.channel_id, &f.binding.source.path);
     let open = |native: &mut Option<super::super::NativeSources>, source: &SourceId| {
         let bytes = std::fs::read(path).unwrap();

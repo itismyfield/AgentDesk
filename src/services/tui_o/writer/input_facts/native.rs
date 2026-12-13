@@ -298,6 +298,16 @@ mod projection {
             raw: Option<&terminal::RawWitness>,
         ) -> Result<Analysis, String> {
             let mut analysis = self.analyze_closed(registrations, raw)?;
+            analysis.evidence.retain(|e| {
+                e.disposition != Disposition::Executed
+                    || e.membership_row.as_ref().is_some_and(|row| {
+                        registrations.iter().any(|r| {
+                            r.namespace == e.namespace
+                                && r.ticket == e.ticket
+                                && r.receipts.contains(row)
+                        })
+                    })
+            });
             // A bare remove at the prefix edge can still acquire its command row.
             if self.raw_closer(raw).is_none()
                 && let Some(last) = self.facts.last()
