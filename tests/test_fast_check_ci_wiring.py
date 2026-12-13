@@ -1258,11 +1258,13 @@ class FastCheckCiWiringTests(unittest.TestCase):
             hardening,
         )
         workflow = PR_WORKFLOW.read_text(encoding="utf-8")
-        mutated = workflow.replace(
+        scripts_job = job_block(workflow, "scripts")
+        edited_job = scripts_job.replace(
             "        run: ./scripts/ci-script-checks.sh\n",
             "        run: ./scripts/ci-script-checks.sh --changed\n",
             1,
         )
+        mutated = workflow.replace(scripts_job, edited_job, 1)
         result = self.run_hardening_fixture(mutated)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(
