@@ -309,7 +309,16 @@ async fn late_final_gate_preserves_terminal_run_and_notices_pg() {
         }
         let before = notices(&pool).await;
         seed_dispatch(&pool, "gate-a", "phase-gate", "completed", gate_context()).await;
-        publish_gate(&pool, &["gate-a"], "passed", true).await;
+        seed_dispatch(
+            &pool,
+            "gate-b",
+            "release-check",
+            "completed",
+            gate_context(),
+        )
+        .await;
+        seed_marker(&pool, "gate-b", "gate-b").await;
+        publish_gate(&pool, &["gate-a", "gate-b"], "passed", true).await;
         assert!(matches!(
             reconcile_gate(&pool, "gate-a").await,
             PhaseGateReconciliation::Cleared {
@@ -318,6 +327,11 @@ async fn late_final_gate_preserves_terminal_run_and_notices_pg() {
                 ..
             }
         ));
+        assert_eq!(
+            consume_marker(&pool, "gate-b").await.unwrap(),
+            CompletionEffect::Obsolete
+        );
+        assert_eq!(marker_value(&pool, "gate-b").await, None);
         assert_eq!(run_state(&pool).await, (terminal.to_string(), None));
         assert_eq!(notices(&pool).await, before);
         pool.close().await;
@@ -728,6 +742,64 @@ async fn standard_and_custom_sibling_markers_settle_independently_pg() {
 }
 
 #[tokio::test]
+async fn stale_custom_marker_requires_terminal_run_and_no_other_owner_pg() {
+    let _isolation = Isolation::new(Some(config("claude", false)));
+    let (db, pool) = completable_run("stale", &["7353401"]).await;
+    let mut missing_run = gate_context();
+    missing_run["phase_gate"]["run_id"] = json!("unknown");
+    for (id, context) in [
+        ("missing-run", missing_run),
+        ("unclear", json!({"phase_gate": {"run_id": "run-1"}})),
+        ("late", gate_context()),
+        ("moved", gate_context()),
+    ] {
+        seed_dispatch(&pool, id, "release-check", "completed", context).await;
+        seed_marker(&pool, id, id).await;
+    }
+    for id in ["missing-run", "unclear", "late"] {
+        assert_eq!(
+            consume_marker(&pool, id).await.unwrap(),
+            CompletionEffect::CompatibilityPending
+        );
+        assert_eq!(marker_value(&pool, id).await.as_deref(), Some(id));
+    }
+    assert_eq!(
+        finalize_run_if_ready_pg(&pool, "run-1").await.unwrap(),
+        RunCompletionOutcome::Completed
+    );
+    let delivered = notices(&pool).await;
+    save_phase_gate_state_on_pg(
+        &pool,
+        "run-1",
+        1,
+        &PhaseGateStateWrite {
+            status: "passed".into(),
+            dispatch_ids: vec!["moved".into()],
+            final_phase: true,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        consume_marker(&pool, "moved").await.unwrap(),
+        CompletionEffect::CompatibilityPending
+    );
+    assert_eq!(marker_value(&pool, "moved").await.as_deref(), Some("moved"));
+    seed_dispatch(&pool, "owner", "phase-gate", "completed", gate_context()).await;
+    publish_gate(&pool, &["owner"], "passed", true).await;
+    assert_eq!(
+        consume_marker(&pool, "late").await.unwrap(),
+        CompletionEffect::CompatibilityPending
+    );
+    assert_eq!(gate_state(&pool).await, (false, 1));
+    assert_eq!(marker_value(&pool, "late").await.as_deref(), Some("late"));
+    assert_eq!(notices(&pool).await, delivered);
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
 async fn compatibility_pending_retains_gate_and_marker_across_retries_pg() {
     let _isolation = Isolation::new(Some(config("claude", false)));
     for case in [
@@ -736,12 +808,14 @@ async fn compatibility_pending_retains_gate_and_marker_across_retries_pg() {
         "blocked",
         "review",
         "review-decision",
+        "implementation",
+        "rework",
         "consultation",
     ] {
         let (db, pool) = completable_run(case, &["7353401"]).await;
         let kind = match case {
-            "review" | "review-decision" | "consultation" => case,
-            _ => "phase-gate",
+            "pending" | "nonfinal" | "blocked" => "phase-gate",
+            _ => case,
         };
         let status = if case == "pending" {
             "pending"

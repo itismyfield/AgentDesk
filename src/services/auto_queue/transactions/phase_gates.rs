@@ -317,10 +317,17 @@ async fn settle_completed_gate(
     dispatch_id: &str,
     dispatch: &PgRow,
 ) -> anyhow::Result<CompletionEffect> {
-    use CompletionEffect::{CompatibilityPending, NativeFinalized};
+    use CompletionEffect::{CompatibilityPending, NativeFinalized, Obsolete};
 
-    let kind: Option<&str> = dispatch.try_get("dispatch_type")?;
-    if kind != Some("phase-gate") {
+    let kind = dispatch
+        .try_get::<Option<&str>, _>("dispatch_type")?
+        .map(str::trim);
+    if crate::dispatch::dispatch_is_side_path(kind)
+        || matches!(
+            kind,
+            None | Some("" | "review" | "review-decision" | "implementation" | "rework")
+        )
+    {
         return Ok(CompatibilityPending);
     }
     let context: Option<&str> = dispatch.try_get("context")?;
@@ -346,15 +353,34 @@ async fn settle_completed_gate(
     )
     .await
     .map_err(anyhow::Error::msg)?;
-    if !matches!(
-        reconciliation,
+    match reconciliation {
         PhaseGateReconciliation::Cleared {
             final_phase: true,
             run_finalized: true,
             ..
+        } => {}
+        PhaseGateReconciliation::StaleRow => {
+            let settled = sqlx::query(
+                "SELECT id FROM auto_queue_runs
+                 WHERE id = $1 AND status IN ('completed', 'cancelled')
+                   AND NOT EXISTS (
+                       SELECT 1 FROM auto_queue_phase_gates
+                       WHERE (run_id = $1 AND phase = $2) OR dispatch_id = $3
+                   )
+                 FOR UPDATE",
+            )
+            .bind(&gate.run_id)
+            .bind(gate.phase)
+            .bind(dispatch_id)
+            .fetch_optional(&mut **tx)
+            .await?;
+            return Ok(if settled.is_some() {
+                Obsolete
+            } else {
+                CompatibilityPending
+            });
         }
-    ) {
-        return Ok(CompatibilityPending);
+        _ => return Ok(CompatibilityPending),
     }
     if let Some(card_id) = anchor.as_deref().or(dispatch.try_get("kanban_card_id")?) {
         sqlx::query("DELETE FROM kv_meta WHERE key = $1")
