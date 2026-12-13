@@ -69,7 +69,7 @@ pub(super) fn write_config(root: &Path) -> (PathBuf, String, usize) {
 /// The claim owner online for the whole run and `CLAIM_ROWS` pending dispatches needing the
 /// semaphore, seeded by the claim module's own fixtures.
 pub(super) async fn seed(pool: &sqlx::PgPool) {
-    use crate::server::task_dispatch_claims::task_dispatch_claims_pg_tests as fixture;
+    use crate::services::cluster::task_claims::fixtures as fixture;
     fixture::seed_worker_node(pool, CLAIM_OWNER, "amp-claim", 0).await;
     fixture::seed_agent_and_card(pool).await;
     let needs = serde_json::json!({"required": {"semaphores": [SEMAPHORE]}});

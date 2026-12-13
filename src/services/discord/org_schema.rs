@@ -52,7 +52,7 @@ fn fallback_profile_available(
     agent_id: Option<&str>,
     catalog: &HashMap<String, ProviderAuthProfileDef>,
 ) -> bool {
-    !crate::services::dispatch_gate::profile_deferred(provider, id, agent_id)
+    !crate::services::provider_usage::auth_profiles::profile_deferred(provider, id, agent_id)
         && crate::services::provider_auth_profile::resolve(
             provider.clone(),
             Some(id),

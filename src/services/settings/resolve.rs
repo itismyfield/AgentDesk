@@ -4,7 +4,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::config::{Config, RuntimeSettingsConfig};
-use crate::services::dispatch_gate::{DEFAULT_DANGER_PCT, DEFAULT_STALE_SEC};
+use crate::services::provider_usage::policy::{DEFAULT_DANGER_PCT, DEFAULT_STALE_SEC};
 
 /// The `kv_meta` row holding the persisted `runtime-config` blob.
 const RUNTIME_CONFIG_ROW: &str = "runtime-config";

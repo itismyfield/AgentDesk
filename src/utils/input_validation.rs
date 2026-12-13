@@ -66,6 +66,17 @@ pub fn normalize_lexical_path(path: &Path) -> Result<PathBuf, String> {
     Ok(normalized)
 }
 
+pub fn normalize_required(field: &str, value: &str) -> Result<String, String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Err(format!("{field} is required"));
+    }
+    if trimmed.len() > 256 {
+        return Err(format!("{field} is too long"));
+    }
+    Ok(trimmed.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

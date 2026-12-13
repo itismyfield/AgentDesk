@@ -182,6 +182,7 @@ jobs:
               # `services::health_diagnostics::tests` reach from their production path.
               - 'src/config_live_reload.rs'
               - 'src/services/dispatch_gate.rs'
+              - 'src/services/provider_usage/**'
               - 'src/services/platform/mod.rs'
               - 'src/services/session_activity.rs'
             rust_or_policy:
@@ -311,7 +312,7 @@ jobs:
               - 'src/services/cluster/**'
               - 'src/services/codex_tui/**'
               - 'src/services/codex/**'
-              - 'src/services/dispatch_gate/auth_profiles.rs'
+              - 'src/services/provider_usage/**'
               - 'src/services/dispatched_sessions/**'
               - 'src/services/dispatches/**'
               - 'src/services/krx_config_tests/**'
