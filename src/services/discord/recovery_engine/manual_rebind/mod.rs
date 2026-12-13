@@ -979,7 +979,6 @@ mod post_adoption_guard_tests;
 #[cfg(test)]
 mod post_work_evidence_tests {
     use super::*;
-    use crate::services::agent_protocol::RuntimeHandoffKind;
     use crate::services::discord::inflight;
     use crate::services::provider::ProviderKind;
 

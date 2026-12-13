@@ -17,8 +17,6 @@ use crate::services::git::GitCommand;
 use crate::services::tmux_diagnostics::build_tmux_death_diagnostic;
 use crate::utils::format::tail_with_ellipsis;
 #[cfg(unix)]
-use std::os::unix::fs::MetadataExt;
-#[cfg(unix)]
 use std::path::Path;
 
 // Settlement is shared with restart recovery on every platform; only the
