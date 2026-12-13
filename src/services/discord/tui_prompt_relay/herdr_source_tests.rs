@@ -29,7 +29,7 @@ use crate::services::tui_prompt_dedupe::{
 };
 use HerdrExecutionMatch::{Match, Mismatch};
 
-const CHANNEL: &str = "1479671301387059300";
+const CHANNEL: &str = "900000000084795001";
 const PANE: &str = "pane-7";
 
 /// The launch's Herdr side: E7 off, one created pane, its root and provider processes.
@@ -330,6 +330,8 @@ fn herdr_launch_attach_logs_before_it_publishes_and_binds_only_on_its_own_source
     {
         // Fresh transcript: one Source of this execution with the file's own identity, then Bound.
         let herdr = &mut Herdr::new("fresh");
+        assert!(herdr.owner.channel_id.starts_with("900000000084"));
+        assert_eq!(herdr.owner.channel_id, herdr.channel.to_string());
         let a = uuid();
         let nonce = herdr.launch(&a);
         let transcript = herdr.ingress.transcript(&a);
