@@ -149,6 +149,23 @@ fn tmux_context(channel: u64, session: &str) -> Option<BindingContext> {
     .then_some(context)
 }
 
+pub async fn accept_held_body(channel: u64) -> bool {
+    use crate::services::tui_o::channel_policy::Adoption;
+    let Some(child) = super::test_override::with_channels(|boot| boot?.child(channel)?.ok()) else {
+        return false;
+    };
+    if child.kind != RuntimeHandoffKind::ClaudeTui || !child.candidate.late_adopt_origin() {
+        return false;
+    }
+    let mut decision = child.candidate.first_changes();
+    while child.candidate.peek() == Adoption::Deferred {
+        if decision.changed().await.is_err() {
+            return false;
+        }
+    }
+    child.candidate.peek() == Adoption::Committed
+}
+
 pub fn restored_kind(
     channel: u64,
     tmux: Option<&str>,

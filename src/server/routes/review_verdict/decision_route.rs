@@ -1,7 +1,7 @@
-use axum::{Json, extract::State, http::StatusCode};
+use axum::{Json, extract::State};
 use serde_json::Value;
 
-use super::super::AppState;
+use super::super::{AppState, respond};
 use crate::error::{AppError, AppResult, ErrorCode};
 // #3037: `ReviewDecisionBody` relocated to the services layer so service-side
 // loopback callers no longer reach back into `crate::server`. axum `Json<T>`
@@ -9,28 +9,6 @@ use crate::error::{AppError, AppResult, ErrorCode};
 use crate::services::review_decision::ReviewDecisionBody;
 
 // ── Review Decision (agent's response to counter-model review) ──────────────
-
-fn review_decision_result(
-    status: StatusCode,
-    response: Json<Value>,
-) -> AppResult<(StatusCode, Json<Value>)> {
-    let Value::Object(body) = response.0 else {
-        return Err(AppError::new(
-            status,
-            ErrorCode::Dispatch,
-            "review decision failed",
-        ));
-    };
-    if body.keys().any(|key| key != "error") {
-        return Ok((status, Json(Value::Object(body))));
-    }
-    let message = body
-        .get("error")
-        .and_then(Value::as_str)
-        .unwrap_or("review decision failed")
-        .to_string();
-    Err(AppError::new(status, ErrorCode::Dispatch, message))
-}
 
 /// POST /api/reviews/decision
 ///
@@ -45,12 +23,19 @@ fn review_decision_result(
 pub async fn submit_review_decision(
     State(state): State<AppState>,
     Json(body): Json<ReviewDecisionBody>,
-) -> AppResult<(StatusCode, Json<Value>)> {
+) -> AppResult<respond::Reply> {
     let (status, response) =
         crate::services::review_decision::submit_review_decision(&state, body).await;
-    if status.is_success() {
-        Ok((status, response))
-    } else {
-        review_decision_result(status, response)
+    if status.is_success()
+        || response
+            .as_object()
+            .is_some_and(|body| body.keys().any(|key| key != "error"))
+    {
+        return Ok((status, response));
     }
+    let message = response
+        .get("error")
+        .and_then(Value::as_str)
+        .unwrap_or("review decision failed");
+    Err(AppError::new(status, ErrorCode::Dispatch, message))
 }
