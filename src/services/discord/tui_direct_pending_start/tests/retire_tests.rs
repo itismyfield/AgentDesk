@@ -77,16 +77,20 @@ fn post_abort_promote_arguments() {
     let shared = shared_at_generation(140);
     let mut pending = adk_record(1_553_362_498_563_084_318, 140);
     let mut calls = 0;
-    promote_queued_follow_up_after_abort_with(&shared, &pending, |got, provider, channel, reason| {
-        calls += 1;
-        assert!(Arc::ptr_eq(&shared, &got));
-        assert_eq!(provider, ProviderKind::Claude);
-        assert_eq!(channel.get(), CHANNEL);
-        assert_eq!(
-            reason,
-            "tui_direct_pending_start backstop abort follow-up promote (#3540)"
-        );
-    });
+    promote_queued_follow_up_after_abort_with(
+        &shared,
+        &pending,
+        |got, provider, channel, reason| {
+            calls += 1;
+            assert!(Arc::ptr_eq(&shared, &got));
+            assert_eq!(provider, ProviderKind::Claude);
+            assert_eq!(channel.get(), CHANNEL);
+            assert_eq!(
+                reason,
+                "tui_direct_pending_start backstop abort follow-up promote (#3540)"
+            );
+        },
+    );
     assert_eq!(calls, 1);
 
     pending.provider = "unknown-provider".to_owned();

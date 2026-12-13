@@ -609,11 +609,15 @@ fn record_deferred_claim_marker_if_watcher_owned(record: &TuiDirectPendingStart)
 /// Fail-soft: an unparseable provider only warns — the ABORT path is otherwise
 /// unchanged (pre-#3540 behavior: the follow-up waits for the sweep).
 fn promote_queued_follow_up_after_abort(shared: &Arc<SharedData>, record: &TuiDirectPendingStart) {
-    promote_queued_follow_up_after_abort_with(
-        shared,
-        record,
-        super::schedule_deferred_idle_queue_kickoff,
-    );
+    let kickoff = super::schedule_deferred_idle_queue_kickoff;
+    #[cfg(any(test, feature = "test-support"))]
+    let kickoff = {
+        let _: fn(Arc<SharedData>, ProviderKind, ChannelId, &'static str) = kickoff;
+        |_, _, _, _| {
+            POST_ABORT_PROMOTE_CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    };
+    promote_queued_follow_up_after_abort_with(shared, record, kickoff);
 }
 
 fn promote_queued_follow_up_after_abort_with(
@@ -637,17 +641,6 @@ fn promote_queued_follow_up_after_abort_with(
         anchor_message_id = record.anchor_message_id,
         "tui_direct_pending_start: post-abort queue promote — kicking the existing mailbox dispatch once so a queued follow-up is not parked until the ⏳ sweep; NO inflight is cleared/reset/deleted (#3540 B′)"
     );
-    #[cfg(any(test, feature = "test-support"))]
-    {
-        // Test seam: record that the promote fired exactly once without spawning
-        // the real detached kickoff task (which would leak past the test and, with
-        // a test `shared`, has no cached ctx/token to act on anyway). Production
-        // (below) takes the real path.
-        POST_ABORT_PROMOTE_CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let _ = (shared, channel_id, &provider, kickoff);
-        return;
-    }
-    #[cfg(not(any(test, feature = "test-support")))]
     kickoff(
         shared.clone(),
         provider,
