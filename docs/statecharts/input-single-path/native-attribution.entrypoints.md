@@ -17,7 +17,7 @@
 | 원본/attempt·source inode·실행 nonce·receipt | `src/services/tui_input/human_frame/history/v2.rs:12`, `:323`, `:395`; `history.rs:622`, `:706` | Inject, Enqueue, Reconstruct, Bind |
 | inflight 없음/같은 episode/후속 episode, 세대 old/current | `src/services/discord/inflight/model.rs`의 `InflightTurnState`; `save_store/identity_gate/guarded_read.rs:7`; `clear_store/snapshot.rs` | ProjectionSave, ProjectionClear, StaleEvidence |
 | 입력 결과 미확정/완료/철회/중단/미검증/운영자 해제 | 기존 `TerminalEvent` (`turn_finalizer.rs:270`), V2 retained 원본 (`queued_head/v2_types.rs`); proposed NativeInputSettlement는 설계 확장 | ObserveProof, Settle, AdjacentEnd, OperatorRelease |
-| boot/process incarnation과 binding execution incarnation은 별개 | `recovery_engine/restore_inflight.rs:2378`; `turn_presence/activity.rs:70`; `tui_o/shadow/mod.rs:111` | Restart, BootRestore, Reconstruct, StaleEvidence |
+| boot/process incarnation과 binding execution incarnation은 별개 | `recovery_engine/restore_inflight.rs`의 `restore_inflight_states`, `turn_presence/activity.rs:70`, `tui_o/shadow/mod.rs:111` | Restart, BootRestore, Reconstruct, StaleEvidence |
 
 아래 표의 `Projection*`는 모델에서 row 집합 변경으로, `Settle`은 durable 결과→lease CAS→row CAS→wake 네 단계로 확장한다. `AdjacentEnd`는 기존 Cancel/Terminate/clear/stop의 명시적 결과이며 남의 native 종료와 구분한다.
 

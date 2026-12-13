@@ -293,15 +293,12 @@ pub(in crate::services::discord) async fn reset_provider_session_if_pending(
         }
         PendingAction::Relaunch => {
             let fast = super::config::channel_fast_mode_setting(shared, fast_mode_channel_id).await;
-            let model = match relaunch_pending {
-                true => {
-                    Some(super::config::resolve_model_for_turn(shared, channel_id, provider).await)
-                }
-                false => None,
-            };
-            let effort = match relaunch_pending {
-                true => super::config::channel_effort_level(shared, provider, channel_id).await,
-                false => None,
+            let (model, effort) = if relaunch_pending {
+                let (model, effort) =
+                    super::channel_model_and_effort(shared, provider, channel_id).await;
+                (Some(model), effort)
+            } else {
+                (None, None)
             };
             let requested = relaunch::Requested {
                 feature: fast_mode_channel_id,
