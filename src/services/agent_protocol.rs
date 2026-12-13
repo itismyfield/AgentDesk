@@ -163,6 +163,23 @@ pub struct CapturedTuiTerminalSource {
     pub actor: std::sync::Weak<crate::services::provider::CancelToken>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CodexTurnError {
+    pub message: String,
+    pub code: String,
+}
+
+impl From<CodexTurnError> for StreamMessage {
+    fn from(error: CodexTurnError) -> Self {
+        Self::Error {
+            message: error.message,
+            stdout: String::new(),
+            stderr: error.code,
+            exit_code: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum StreamMessage {
     /// A newly started provider process proved that it resumed this session.
