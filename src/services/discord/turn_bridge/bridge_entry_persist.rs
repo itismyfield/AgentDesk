@@ -3,8 +3,8 @@
 use super::chunk_compose::body_mutation_telemetry::{
     self, BodyMutationCorrelation, BodyMutationSite,
 };
-use super::context::BridgeCompletionSignal;
 use super::*;
+use crate::services::discord::turn_context::BridgeCompletionSignal;
 use identity_and_owner::{
     live_watcher_relay_observation, reconciled_watcher_owner_channel_id, relay_owner_flags,
 };

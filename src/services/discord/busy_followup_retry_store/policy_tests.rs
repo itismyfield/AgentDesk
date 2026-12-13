@@ -156,11 +156,7 @@ async fn rewatch(
         .await
         .enqueued
     );
-    crate::services::discord::turn_bridge::followup_requeue::rewatch_draft_holds(
-        &shared,
-        &ProviderKind::Claude,
-        &live,
-    );
+    crate::services::discord::followup::rewatch_draft_holds(&shared, &ProviderKind::Claude, &live);
     shared
 }
 

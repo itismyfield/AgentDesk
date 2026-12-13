@@ -17,9 +17,8 @@ use crate::services::discord::shared_state::test_rest;
 use crate::services::discord::task_supervisor::watcher_spawn_observation;
 use crate::services::discord::tmux::tmux_watcher::tmux_output_watcher_with_restore;
 use crate::services::discord::tmux::{HostSnapshot, WatchHost};
-use crate::services::discord::turn_bridge::{
-    BridgeCompletionSignal, TurnBridgeContext, resume_pin_tests, spawn_turn_bridge,
-};
+use crate::services::discord::turn_bridge::{resume_pin_tests, spawn_turn_bridge};
+use crate::services::discord::turn_context::{BridgeCompletionSignal, TurnBridgeContext};
 use crate::services::discord::turn_presence::activity::{self, Activity};
 use crate::services::provider::CancelToken;
 use crate::services::provider::ProviderKind;

@@ -5,7 +5,7 @@ use crate::services::claude_tui::{
     guarded_outcome,
     input::submission::tests::{ScriptedTmux, view},
 };
-use crate::services::discord::{self, inflight::*, turn_bridge::TurnBridgeContext};
+use crate::services::discord::{self, inflight::*, turn_context::TurnBridgeContext};
 use crate::services::memory::TokenUsage;
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::session_host;
@@ -424,7 +424,7 @@ async fn hand_busy_children(
 fn actual_busy_input_restart_and_native_stop_keep_only_the_birth_episode_pg() {
     use crate::services::discord::host_teardown_fixture_test_host::shared_on;
     use crate::services::discord::host_teardown_gate::test_support::{Stored, channel_key, seed};
-    use crate::services::discord::turn_bridge::{CommandStop, begin_user_stop};
+    use crate::services::discord::turn_stop::{CommandStop, begin_user_stop};
     use crate::services::session_host::test_support::{
         InjectedLivenessGuard, InjectedPresenceGuard,
     };
