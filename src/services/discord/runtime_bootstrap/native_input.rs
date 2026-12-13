@@ -77,6 +77,17 @@ pub(in crate::services::discord::runtime_bootstrap) async fn prepare_native_boot
         shared.pg_pool.clone(),
     )
     .await;
+    #[cfg(unix)]
+    if matches!(provider, ProviderKind::Claude | ProviderKind::Codex) {
+        return await_native_boot(
+            provider,
+            shared,
+            super::super::boot_sigterm::watch(),
+            NATIVE_RESTORE_RETRY_INTERVAL,
+            || async { NativeBoot::Ready },
+        )
+        .await;
+    }
     true
 }
 
@@ -99,10 +110,31 @@ where
     let stop_requested = |sigterm: &tokio::sync::watch::Receiver<bool>| {
         *sigterm.borrow() || shared.restart.shutting_down.load(Ordering::SeqCst)
     };
+    let mut prepared = None;
     let mut held = 0u64;
     let mut next_warning = tokio::time::Instant::now();
     loop {
-        let outcome = attempt().await;
+        let outcome = match prepared.take() {
+            Some(ready) => ready,
+            None => attempt().await,
+        };
+        let outcome = match outcome {
+            ready @ (NativeBoot::Ready | NativeBoot::ReadyWithHeld(_))
+                if !stop_requested(&sigterm) =>
+            {
+                use super::super::super::recovery_engine::herdr_reader::reconnect_at_boot;
+                let runtime = shared.clone();
+                match tokio::task::spawn_blocking(move || reconnect_at_boot(&runtime)).await {
+                    Ok(true) => ready,
+                    Ok(false) => {
+                        prepared = Some(ready);
+                        NativeBoot::RestoreHeld("Herdr rows unreadable".into())
+                    }
+                    Err(error) => NativeBoot::Refused(error.to_string()),
+                }
+            }
+            other => other,
+        };
         // An attempt that finished after the shutdown request starts nothing, even when ready.
         if stop_requested(&sigterm) {
             boot_sigterm::stop_before_start(shared, *sigterm.borrow());

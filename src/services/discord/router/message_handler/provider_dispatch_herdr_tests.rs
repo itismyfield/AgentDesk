@@ -43,6 +43,7 @@ const LIMIT: Duration = Duration::from_secs(30);
 #[derive(Default)]
 struct Launcher {
     creates: AtomicUsize,
+    panes: Mutex<Vec<crate::services::herdr_launch::unplaced::ChannelPane>>,
     nonces: Mutex<Vec<String>>,
     /// The provider is not confirmed: the launch keeps its pane Pending without evidence.
     unconfirmed: AtomicBool,
@@ -76,7 +77,7 @@ impl HerdrLaunchHost for Launcher {
         _: &str,
         _: &ServerWitness,
     ) -> Result<Vec<crate::services::herdr_launch::unplaced::ChannelPane>, String> {
-        Ok(Vec::new())
+        Ok(self.panes.lock().unwrap().clone())
     }
 
     fn create(&self, _request: &HerdrCreateRequest) -> HerdrCreateOutcome {
