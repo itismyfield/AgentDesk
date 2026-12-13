@@ -1,6 +1,13 @@
 //! Account selection for cached rate-limit pressure. Config reads happen at refresh.
-use super::*;
+use super::policy::{DEFAULT_DANGER_PCT, live_setting};
+use super::pressure::{
+    ProviderPressureDecision, ProviderPressureSnapshot, evaluate_provider_pressure,
+};
+use super::snapshots::pressure_map;
 use crate::services::provider_auth_profile::fallback::FallbackPolicyRuntime;
+use crate::services::settings;
+use std::collections::HashMap;
+use std::sync::{OnceLock, RwLock};
 static AGENT_FALLBACKS: OnceLock<RwLock<HashMap<String, Vec<String>>>> = OnceLock::new();
 static AGENT_PROFILE: OnceLock<RwLock<HashMap<String, String>>> = OnceLock::new();
 type PressureOverrides = (Option<bool>, Option<u64>, Option<i64>);
@@ -169,11 +176,31 @@ pub(super) fn agent_fallback_keys(agent_id: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Account selection honors the pressure policy used for this agent's admission.
+pub(crate) fn profile_deferred(
+    provider: &crate::services::provider::ProviderKind,
+    profile: &str,
+    agent: Option<&str>,
+) -> bool {
+    let (danger, stale) = selection_pressure_policy(agent);
+    let map = pressure_map().read().unwrap_or_else(|p| p.into_inner());
+    evaluate_provider_pressure(
+        provider.as_str(),
+        map.get(&account_key(provider.as_str(), profile)),
+        danger,
+        stale,
+        chrono::Utc::now().timestamp(),
+    )
+    .verdict
+    .is_defer()
+}
+
 #[cfg(test)]
 mod selection_tests;
 
 #[cfg(test)]
 mod tests {
+    use super::super::pressure::pressure_snapshot_from_payloads;
     use super::*;
 
     #[cfg(unix)]
