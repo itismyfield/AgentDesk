@@ -185,9 +185,9 @@ fn replay_channel(
     if let (Some(_), false) = thread_host::recovery_policy(channel) {
         return None;
     }
-    let relation = relation(channel);
-    if !matches!(relation, Relation::Child { .. })
-        && (boot || relation == Relation::Unresolved)
+    let known = relation(channel);
+    if !matches!(known, Relation::Child { .. })
+        && (boot || known == Relation::Unresolved)
         && let Some(http) = shared.serenity_http_or_token_fallback()
     {
         let id = ChannelId::new(channel);
