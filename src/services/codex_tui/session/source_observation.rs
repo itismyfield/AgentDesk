@@ -141,19 +141,38 @@ impl CodexHookSourceRejection {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    static BEFORE_FINAL_IDENTITY: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::Cell::new(None) };
+}
+
 /// Accepts a hook's rollout only when its file name, root, header id and source all agree.
 pub fn verify_codex_hook_source(
     sessions_root: &Path,
     claim: &CodexHookSourceClaim<'_>,
 ) -> Result<VerifiedCodexHookSource, CodexHookSourceRejection> {
+    #[cfg(any(test, feature = "test-support"))]
+    let before_identity = BEFORE_FINAL_IDENTITY.take();
+    #[cfg(not(any(test, feature = "test-support")))]
+    let before_identity = None::<fn()>;
     let id = uuid::Uuid::parse_str(claim.session_id)
         .ok()
         .filter(|id| id.hyphenated().to_string() == claim.session_id)
         .ok_or(CodexHookSourceRejection::InvalidSessionId)?;
     let suffix = format!("-{id}.jsonl");
+    let verify = |path: &Path| {
+        verify_rollout(
+            sessions_root,
+            path,
+            id,
+            &suffix,
+            claim.expected_source,
+            before_identity,
+        )
+    };
     if let Some(path) = claim.transcript_path {
-        return verify_rollout(sessions_root, path, id, &suffix, claim.expected_source)
-            .map(|source| source.via(CodexHookSourceRoute::PayloadPath));
+        return verify(path).map(|source| source.via(CodexHookSourceRoute::PayloadPath));
     }
     let indexed =
         crate::services::codex_tui::rollout_index::complete_indexed_rollouts(sessions_root)
@@ -175,8 +194,7 @@ pub fn verify_codex_hook_source(
     candidates.dedup();
     match candidates.as_slice() {
         [] => Err(CodexHookSourceRejection::NoCandidate),
-        [path] => verify_rollout(sessions_root, path, id, &suffix, claim.expected_source)
-            .map(|source| source.via(CodexHookSourceRoute::RolloutIndex)),
+        [path] => verify(path).map(|source| source.via(CodexHookSourceRoute::RolloutIndex)),
         many => Err(CodexHookSourceRejection::AmbiguousCandidates(many.len())),
     }
 }
@@ -229,17 +247,7 @@ fn open_regular_file(path: &Path) -> Option<std::fs::File> {
 fn path_identity(path: &Path) -> SourceFileIdentity {
     #[cfg(unix)]
     if let Ok(metadata) = std::fs::metadata(path) {
-        use std::os::unix::fs::MetadataExt;
-        return SourceFileIdentity::Unix {
-            #[cfg(any(test, feature = "test-support"))]
-            dev: crate::services::tui_o::shadow::capture::renumber::dev(
-                metadata.dev(),
-                metadata.ino(),
-            ),
-            #[cfg(not(any(test, feature = "test-support")))]
-            dev: metadata.dev(),
-            ino: metadata.ino(),
-        };
+        return SourceFileIdentity::from_metadata(&metadata);
     }
     let _ = path;
     SourceFileIdentity::Unavailable
@@ -298,56 +306,13 @@ fn first_record_session_meta(
     }
 }
 
-/// Points inside `verify_rollout` where tests may swap files under the open descriptor.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum VerifyStep {
-    AfterOpen,
-    AfterHeader,
-    BeforeFinalIdentity,
-    #[cfg(test)]
-    AfterVerified,
-}
-
-#[cfg(test)]
-type VerifyHook = (VerifyStep, Box<dyn FnOnce()>);
-
-#[cfg(test)]
-thread_local! {
-    static VERIFY_HOOKS: std::cell::RefCell<Vec<VerifyHook>> =
-        const { std::cell::RefCell::new(Vec::new()) };
-}
-
-#[cfg(test)]
-fn at_verify_step(step: VerifyStep, hook: impl FnOnce() + 'static) {
-    VERIFY_HOOKS.with(|hooks| hooks.borrow_mut().push((step, Box::new(hook))));
-}
-
-#[cfg(test)]
-fn before_final_identity(hook: impl FnOnce() + 'static) {
-    at_verify_step(VerifyStep::BeforeFinalIdentity, hook);
-}
-
-#[cfg(test)]
-fn run_verify_step(step: VerifyStep) {
-    let hook = VERIFY_HOOKS.with(|hooks| {
-        let mut hooks = hooks.borrow_mut();
-        let index = hooks.iter().position(|(at, _)| *at == step)?;
-        Some(hooks.remove(index).1)
-    });
-    if let Some(hook) = hook {
-        hook();
-    }
-}
-
-#[cfg(not(test))]
-fn run_verify_step(_step: VerifyStep) {}
-
 fn verify_rollout(
     sessions_root: &Path,
     path: &Path,
     id: uuid::Uuid,
     suffix: &str,
     expected: CodexRolloutSource,
+    before_identity: Option<impl FnOnce()>,
 ) -> Result<VerifiedCodexHookSource, CodexHookSourceRejection> {
     use CodexHookSourceRejection as Reject;
     if !rollout_file_name_matches(path, suffix) {
@@ -358,13 +323,11 @@ fn verify_rollout(
         .map_err(|_| Reject::RolloutUnavailable)?;
     let canonical = rooted_rollout(&root, path, suffix)?;
     let file = open_regular_file(&canonical).ok_or(Reject::RolloutUnavailable)?;
-    run_verify_step(VerifyStep::AfterOpen);
     let identity = SourceFileIdentity::from_open_file(&file);
     if identity == SourceFileIdentity::Unavailable {
         return Err(Reject::RolloutUnavailable);
     }
     let (meta, created_at) = first_record_session_meta(&file)?;
-    run_verify_step(VerifyStep::AfterHeader);
     let meta_id = meta
         .id
         .as_deref()
@@ -380,14 +343,14 @@ fn verify_rollout(
             found: source.map(ToString::to_string),
         });
     }
-    run_verify_step(VerifyStep::BeforeFinalIdentity);
+    if let Some(hook) = before_identity {
+        hook();
+    }
     // The header came from this descriptor; the path must still resolve, inside root, to it.
     let current = rooted_rollout(&root, path, suffix)?;
     if current != canonical || path_identity(&current) != identity {
         return Err(Reject::RolloutReplaced);
     }
-    #[cfg(test)]
-    run_verify_step(VerifyStep::AfterVerified);
     Ok(VerifiedCodexHookSource {
         session_id: id.hyphenated().to_string(),
         rollout_path: canonical,
