@@ -595,6 +595,7 @@ fn rr_wake_reader_completion_restarts_the_same_held_ingress_through_the_live_dri
         .unwrap()
         .expect("the live probe sees the replaced root before the input arrives")
     };
+    recovery::remember_candidate(&candidate);
     let install_registry = case.fx.rig.thread_installer(
         &endpoint.execution_node,
         &endpoint.key,
@@ -603,18 +604,23 @@ fn rr_wake_reader_completion_restarts_the_same_held_ingress_through_the_live_dri
     );
     let config = (*crate::config_live_reload::current().unwrap()).clone();
     let log_root = crate::services::tui_prompt_dedupe::binding_events::test_root();
-    // Worker-local fixtures represent the same process-wide registry and candidate cache.
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
         .enable_all()
         .on_thread_start(move || {
             std::mem::forget(crate::config::session_hosts::force_config_for_test(&config));
             install_registry();
-            recovery::remember_candidate(&candidate);
             crate::services::tui_prompt_dedupe::binding_events::set_test_root(log_root.as_deref());
         })
         .build()
         .unwrap();
+    let observed = runtime
+        .block_on(runtime.spawn(async move { recovery::result_for_test(&row) }))
+        .unwrap();
+    assert!(
+        matches!(observed, Some(recovery::Recovery::Held(_))),
+        "the worker must see the original observation before recovery, got {observed:?}"
+    );
     let (probe, events) = owner::install_root_recovery_drive_probe(channel, true);
     let completion = KickoffCompletion::install(channel);
     let effects = case.effects();
