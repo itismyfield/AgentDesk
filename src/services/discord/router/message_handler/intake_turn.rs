@@ -118,6 +118,7 @@ pub(super) async fn handle_text_message(
 ) -> Result<IntakeExecution, Error> {
     // Keep the intake body on the heap so worker and local caller frames stay small.
     Box::pin(async move {
+        let restore_deadline = crate::utils::bridge_deadline::current();
         let IntakeDeps {
             http,
             cache,
@@ -257,7 +258,7 @@ pub(super) async fn handle_text_message(
         let (session_id, memento_context_loaded, current_path, auto_start_provider_isolated) =
             match session_info {
                 Some(info) => (info.0, info.1, info.2, false),
-                None => {
+                None => 'auto_start: {
                     // Try auto-start from role_map workspace
                     let ch_name = {
                         let data = shared.core.lock().await;
@@ -379,7 +380,8 @@ pub(super) async fn handle_text_message(
                                         ch,
                                         channel_id.get(),
                                         &canonical,
-                                    );
+                                        restore_deadline,
+                                    ).await;
                                     if let Some(wt) = reused {
                                         let ts = chrono::Local::now().format("%H:%M:%S");
                                         tracing::info!(
@@ -389,6 +391,9 @@ pub(super) async fn handle_text_message(
                                         );
                                         Some(wt)
                                     } else {
+                                        if let Some(info) = load_session_runtime_state(&mut shared.core.lock().await.sessions, channel_id) {
+                                            break 'auto_start (info.0, info.1, info.2, false);
+                                        }
                                         match create_git_worktree(&canonical, ch, provider.as_str()) {
                                             Ok((wt_path, branch)) => {
                                                 let ts = chrono::Local::now().format("%H:%M:%S");
@@ -418,25 +423,12 @@ pub(super) async fn handle_text_message(
                                 .unwrap_or_else(|| canonical.clone());
                             {
                                 let mut data = shared.core.lock().await;
-                                let session = data.sessions.entry(channel_id).or_insert_with(|| {
-                                    DiscordSession {
-                                        session_id: None,
-                                        memento_context_loaded: false,
-                                        memento_reflected: false,
-                                        current_path: None,
-                                        history: Vec::new(),
-                                        pending_uploads: Vec::new(),
-                                        cleared: false,
-                                        channel_name: None,
-                                        category_name: None,
-                                        channel_id: Some(channel_id.get()),
-                                        last_active: tokio::time::Instant::now(),
-                                        worktree: None,
-
-                                        born_generation:
-                                            super::super::super::runtime_store::process_generation(),
-                                    }
-                                });
+                                if let Some(info) = load_session_runtime_state(&mut data.sessions, channel_id) {
+                                    break 'auto_start (info.0, info.1, info.2, false);
+                                }
+                                let session = super::super::super::session_runtime::restore_cwd::session_entry(
+                                    &mut data.sessions, channel_id,
+                                );
                                 session.current_path = Some(eff_path.clone());
                                 session.channel_name = ch_name;
                                 session.category_name = cat_name;
