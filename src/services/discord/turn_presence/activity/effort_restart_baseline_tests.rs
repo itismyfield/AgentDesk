@@ -500,14 +500,10 @@ async fn physical_delivery(channel: u64, case: &str) -> Result<(), String> {
     let commit = || bindings.commit(fixture.history().pop().unwrap());
     commit();
     let actor = || {
-        let deriver = UnitDeriver::new(channel, provider);
         Actor::new_for_test(
             harness.writer(),
-            if ordered {
-                deriver
-            } else {
-                deriver.with_input_notices_for_test(Projection::for_tests())
-            },
+            UnitDeriver::new(channel, provider)
+                .with_input_notices_for_test(Projection::for_tests()),
             Sources::new(channel, provider, bindings.clone()),
             bindings.clone(),
         )
@@ -539,12 +535,17 @@ async fn physical_delivery(channel: u64, case: &str) -> Result<(), String> {
         source
     };
     if case == "torn_chain" {
-        append(&source.path, &[prompt("before")]);
+        let relayed = |id: &str| {
+            let mut row = prompt(id);
+            row["message"]["content"] = format!("[User: Alice (ID: 42)] {id}").into();
+            row
+        };
+        append(&source.path, &[relayed("before")]);
         write_bytes(&source.path, br#"{"type":"assistant""#);
         record_for_test(harness._runtime.path(), channel, LABEL, "torn")?;
         writer.refresh_for_test(provider).await.unwrap();
         write_bytes(&source.path, b"\n");
-        append(&source.path, &[prompt("after")]);
+        append(&source.path, &[relayed("after")]);
         writer.read_sources_for_test();
         assert!(writer.owed_for_test().is_empty());
         assert!(!writer.writer_for_test().is_stopped());
