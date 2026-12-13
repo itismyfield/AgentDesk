@@ -31,9 +31,9 @@ impl RoutineStore {
                 attempts = COALESCE(attempts, '[]'::jsonb) || jsonb_build_array(
                     jsonb_build_object(
                         'event', 'started',
-                        'agent_id', $5,
-                        'kind', $6,
-                        'turn_id', $2,
+                        'agent_id', $5::text,
+                        'kind', $6::text,
+                        'turn_id', $2::text,
                         'execution_mode', $3::jsonb ->> 'execution_mode',
                         'provider', $3::jsonb ->> 'provider',
                         'channel_id', $3::jsonb ->> 'channel_id',

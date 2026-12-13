@@ -1297,7 +1297,7 @@ jobs:
             fi
           }
           pin scripts/ci/nextest_required.py 34595a04fbcce98fddcc37decacb909c1e7d84ce201a3c42d32a691f4c73c1ad
-          pin scripts/check-ci-runner-hardening.sh 257a0d1611f929237055e979f4808525504191140021ceef54b83e2f2d18a8f9
+          pin scripts/check-ci-runner-hardening.sh db31abebd5f983967df7748a274c43e79293fa098a5d898c473922dddb2a8d2f
           scripts/check-ci-runner-hardening.sh
           python3 scripts/check_writer_gate_ci_wiring.py
       - name: Mark cancelled run
@@ -1459,6 +1459,7 @@ jobs:
           env -u AGENTDESK_ROOT_DIR python3 scripts/ci/lib-test-artifact.py run --require-artifact --
           cargo test -p adk-runtime --lib -- --exact
           db::postgres::tests::postgres_json_extract_0058_up_and_down_preserve_array_path_behavior
+          db::postgres::tests::production_literal_sql_prepares_against_migrated_schema_pg
 
       - name: End runner memory step
         if: always()
