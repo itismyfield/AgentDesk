@@ -67,7 +67,7 @@ pub(super) fn replacement_owner(
 }
 
 fn replace(fx: &Fixture, ports: &Ports<'_>) -> PathBuf {
-    use session_host::herdr_socket_rig_tests::HerdrRequest;
+    use discord::krx_session_host_test_host::herdr_termination_rig::SINGLE_PANE_TERMINATION;
     let launcher = &ports.launcher;
     let launched = launcher.nonces.lock().unwrap().len();
     let before = fx.rig.sends().len();
@@ -77,8 +77,9 @@ fn replace(fx: &Fixture, ports: &Ports<'_>) -> PathBuf {
     let context = context_of(&old);
     let request_start = fx.rig.requests().len();
     fx.rig.on_reply(move |call| {
-        if let HerdrRequest::PaneClose { pane_id } = &call.request {
-            assert_eq!(pane_id, PANE);
+        let request = json!(&call.request);
+        if request["method"] == SINGLE_PANE_TERMINATION {
+            assert_eq!(request["params"]["pane_id"], PANE);
             let rig = rig.upgrade().unwrap();
             rig.provider_seen(&context, false);
             rig.show_panes(&[]);
@@ -99,7 +100,7 @@ fn replace(fx: &Fixture, ports: &Ports<'_>) -> PathBuf {
         let closes: Vec<_> = previous
             .iter()
             .enumerate()
-            .filter(|(_, r)| r["method"] == "pane.close")
+            .filter(|(_, r)| r["method"] == SINGLE_PANE_TERMINATION)
             .collect();
         assert_eq!(closes.len(), 1);
         assert!(
