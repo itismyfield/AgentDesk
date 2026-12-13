@@ -308,7 +308,7 @@ jobs:
               - 'src/services/cluster/**'
               - 'src/services/codex_tui/**'
               - 'src/services/codex/**'
-              - 'src/services/provider_usage/auth_profiles.rs'
+              - 'src/services/provider_usage/**'
               - 'src/services/dispatched_sessions/**'
               - 'src/services/dispatches/**'
               - 'src/services/krx_config_tests/**'
