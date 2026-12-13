@@ -82,41 +82,83 @@ pub fn enqueue_lifecycle_notification_best_effort(
     // PG outbox rows are authoritative whenever a pool is configured. The
     // release worker drains PG only in that mode, so writing a "fallback"
     // lifecycle row to SQLite would create an undeliverable ghost message.
-    if let Some(pool) = pg_pool {
-        let target_owned = target.to_string();
-        let session_key_owned = session_key.map(str::to_string);
-        let reason_code_owned = reason_code.to_string();
-        let content_owned = content.to_string();
-        match crate::utils::async_bridge::block_on_pg_result(
-            pool,
-            move |pool| async move {
-                enqueue_lifecycle_notification_pg(
-                    &pool,
-                    &target_owned,
-                    session_key_owned.as_deref(),
-                    &reason_code_owned,
-                    &content_owned,
-                )
-                .await
-                .map_err(|error| format!("enqueue lifecycle notification via postgres: {error}"))
-            },
-            |message| message,
-        ) {
-            Ok(enqueued) => return enqueued,
-            Err(error) => {
-                warn_lifecycle_enqueue_failure(
-                    "postgres",
-                    target,
-                    session_key,
-                    reason_code,
-                    &error,
-                );
-                return false;
-            }
-        }
-    }
+    let Some(pool) = pg_pool else {
+        return false;
+    };
+    let (owned_target, owned_key, owned_reason, owned_content) = (
+        target.to_owned(),
+        session_key.map(str::to_owned),
+        reason_code.to_owned(),
+        content.to_owned(),
+    );
+    let result = crate::utils::async_bridge::block_on_pg_result(
+        pool,
+        move |pool| async move {
+            enqueue_lifecycle_attempt(
+                &pool,
+                &owned_target,
+                owned_key.as_deref(),
+                &owned_reason,
+                &owned_content,
+            )
+            .await
+        },
+        |error| error,
+    );
+    lifecycle_enqueued(result, target, session_key, reason_code)
+}
 
-    false
+pub fn enqueue_lifecycle_notification_best_effort_async(
+    pool: Option<&PgPool>,
+    target: &str,
+    session_key: Option<&str>,
+    reason_code: &str,
+    content: &str,
+) -> impl Future<Output = bool> {
+    let deadline = crate::utils::bridge_deadline::current();
+    async move {
+        let Some(pool) = pool else {
+            return false;
+        };
+        let enqueue = enqueue_lifecycle_attempt(pool, target, session_key, reason_code, content);
+        let result = if let Some(limit) = deadline {
+            if std::time::Instant::now() < limit
+                && let Ok(result) = tokio::time::timeout_at(limit.into(), enqueue).await
+                && std::time::Instant::now() < limit
+            {
+                result
+            } else {
+                Err("postgres bridge work deadline exceeded".to_owned())
+            }
+        } else {
+            enqueue.await
+        };
+        lifecycle_enqueued(result, target, session_key, reason_code)
+    }
+}
+
+async fn enqueue_lifecycle_attempt(
+    pool: &PgPool,
+    target: &str,
+    session_key: Option<&str>,
+    reason_code: &str,
+    content: &str,
+) -> Result<bool, String> {
+    enqueue_lifecycle_notification_pg(pool, target, session_key, reason_code, content)
+        .await
+        .map_err(|error| format!("enqueue lifecycle notification via postgres: {error}"))
+}
+
+fn lifecycle_enqueued(
+    result: Result<bool, String>,
+    target: &str,
+    session_key: Option<&str>,
+    reason_code: &str,
+) -> bool {
+    result.unwrap_or_else(|error| {
+        warn_lifecycle_enqueue_failure("postgres", target, session_key, reason_code, error);
+        false
+    })
 }
 
 async fn find_duplicate_outbox_message_pg(

@@ -1,27 +1,136 @@
 //! Compares the `agents` table with the YAML roster and syncs it when asked.
 
 use super::*;
+use sqlx::PgPool;
+use std::sync::Arc;
+use std::time::Instant;
+use tokio::sync::Mutex;
 
-pub(super) fn audit_db_agents(
+fn skip_roster(report: &mut ConfigAuditReport) {
+    report
+        .actions
+        .push("skipped DB agent audit because PostgreSQL is not enabled".to_string());
+}
+
+pub(super) fn audit_db_agents(config: &Config, report: &mut ConfigAuditReport) {
+    if !crate::db::postgres::database_enabled(config) {
+        return skip_roster(report);
+    }
+    let deadline = crate::utils::bridge_deadline::current();
+    if deadline.is_some_and(|limit| Instant::now() >= limit) {
+        return load_failed(
+            report,
+            "bridge deadline passed before async bridge started".to_owned(),
+        );
+    }
+
+    let warnings_before = report.warnings.len();
+    let config = config.clone();
+    let saved = Arc::new(Mutex::new(std::mem::take(report)));
+    let working = Arc::clone(&saved);
+    let result = crate::utils::async_bridge::block_on_result(
+        async move {
+            let mut report = working.lock().await;
+            audit_db_agents_with(&config, &mut report, deadline, || {
+                crate::db::postgres::connect(&config)
+            })
+            .await;
+            Ok(())
+        },
+        |error| error,
+    );
+    *report = Arc::into_inner(saved)
+        .expect("the roster bridge releases its report on return")
+        .into_inner();
+
+    if let Err(error) = result
+        && report.warnings.len() == warnings_before
+    {
+        if report.storage.synced_agents.is_some() {
+            verify_failed(report, error);
+        } else {
+            load_failed(report, error);
+        }
+    }
+}
+
+async fn before<T>(
+    deadline: Option<Instant>,
+    operation: impl Future<Output = Result<T, String>>,
+) -> Result<T, String> {
+    let Some(limit) = deadline else {
+        return operation.await;
+    };
+    if Instant::now() < limit
+        && let Ok(result) = tokio::time::timeout_at(limit.into(), operation).await
+        && Instant::now() < limit
+    {
+        return result;
+    }
+    Err("bridge deadline exceeded during async bridge operation".to_owned())
+}
+
+fn load_failed(report: &mut ConfigAuditReport, error: String) {
+    report.warnings.push(format!(
+        "Failed to load agents from PostgreSQL during config audit: {error}; legacy fallback disabled"
+    ));
+}
+
+fn verify_failed(report: &mut ConfigAuditReport, error: String) {
+    report.warnings.push(format!(
+        "Failed to verify PostgreSQL agents after config sync: {error}"
+    ));
+}
+
+pub(super) async fn audit_db_agents_with<F>(
     config: &Config,
-    yaml_present: bool,
-    dry_run: bool,
     report: &mut ConfigAuditReport,
-) -> Result<(), String> {
-    let db_agents = match load_db_agents_pg(config) {
-        Ok(Some(agents)) => agents,
-        Ok(None) => {
-            report
-                .actions
-                .push("skipped DB agent audit because PostgreSQL is not enabled".to_string());
-            return Ok(());
+    deadline: Option<Instant>,
+    connect: impl FnOnce() -> F,
+) where
+    F: Future<Output = Result<Option<PgPool>, String>>,
+{
+    if !crate::db::postgres::database_enabled(config) {
+        return skip_roster(report);
+    }
+    match before(deadline, connect()).await {
+        Ok(Some(pool)) => {
+            audit_roster(config, report, &pool, deadline).await;
+            let _ = before(deadline, async {
+                pool.close().await;
+                Ok(())
+            })
+            .await;
         }
-        Err(error) => {
-            report.warnings.push(format!(
-                "Failed to load agents from PostgreSQL during config audit: {error}; legacy fallback disabled"
-            ));
-            return Ok(());
-        }
+        Ok(None) => skip_roster(report),
+        Err(error) => load_failed(report, error),
+    }
+}
+
+pub(super) async fn audit_with_pool(audit: &mut AuditRunOutcome, pool: &PgPool) {
+    if !crate::db::postgres::database_enabled(&audit.config) {
+        return skip_roster(&mut audit.report);
+    }
+    audit_roster(
+        &audit.config,
+        &mut audit.report,
+        pool,
+        crate::utils::bridge_deadline::current(),
+    )
+    .await;
+}
+
+async fn audit_roster(
+    config: &Config,
+    report: &mut ConfigAuditReport,
+    pool: &PgPool,
+    deadline: Option<Instant>,
+) {
+    let yaml_present = report.sources.yaml_present;
+    let dry_run = report.dry_run;
+    let db_agents = match before(deadline, load_db_agents_pg(pool)).await {
+        Ok(agents) => agents,
+        Err(error) => return load_failed(report, error),
     };
     let yaml_agents = config
         .agents
@@ -33,7 +142,7 @@ pub(super) fn audit_db_agents(
 
     if dry_run || !yaml_present {
         apply_db_agent_drift(report, pre_sync_drift);
-        return Ok(());
+        return;
     }
 
     // #3692: this config-audit sync runs before `startup_reseed`, so it needs the
@@ -48,40 +157,28 @@ pub(super) fn audit_db_agents(
                 .to_string(),
         );
         apply_db_agent_drift(report, pre_sync_drift.without_warnings());
-        return Ok(());
+        return;
     }
 
-    match sync_db_agents_pg(config, &config.agents) {
-        Ok(Some(count)) => {
+    let sync = crate::db::postgres::sync_agents_from_config_pg(pool, &config.agents);
+    match before(deadline, sync).await {
+        Ok(count) => {
             report.storage.synced_agents = Some(count);
             report.actions.push(format!(
                 "synced {} agent definitions from agentdesk.yaml into the PostgreSQL agents table",
                 count
             ));
-            match load_db_agents_pg(config) {
-                Ok(Some(post_sync_agents)) => {
+            match before(deadline, load_db_agents_pg(pool)).await {
+                Ok(post_sync_agents) => {
                     let post_sync_drift =
                         compute_db_agent_drift(&yaml_agents, &post_sync_agents, yaml_present);
                     apply_db_agent_drift(report, post_sync_drift);
                 }
-                Ok(None) => {
-                    apply_db_agent_drift(report, pre_sync_drift.without_warnings());
-                    report.warnings.push(
-                        "Unable to verify PostgreSQL agents after config sync because no database pool was returned"
-                            .to_string(),
-                    );
-                }
                 Err(error) => {
                     apply_db_agent_drift(report, pre_sync_drift.without_warnings());
-                    report.warnings.push(format!(
-                        "Failed to verify PostgreSQL agents after config sync: {error}"
-                    ));
+                    verify_failed(report, error);
                 }
             }
-            return Ok(());
-        }
-        Ok(None) => {
-            apply_db_agent_drift(report, pre_sync_drift);
         }
         Err(error) => {
             apply_db_agent_drift(report, pre_sync_drift);
@@ -90,9 +187,8 @@ pub(super) fn audit_db_agents(
             ));
         }
     }
-
-    Ok(())
 }
+
 pub(super) fn compute_db_agent_drift(
     yaml_agents: &BTreeMap<String, ComparableAgent>,
     db_agents: &BTreeMap<String, ComparableAgent>,
@@ -151,66 +247,25 @@ pub(super) fn apply_db_agent_drift(report: &mut ConfigAuditReport, drift: DbAgen
     report.warnings.extend(drift.warnings);
 }
 
-pub(super) fn sync_db_agents_pg(
-    config: &Config,
-    agents: &[AgentDef],
-) -> Result<Option<usize>, String> {
-    if !crate::db::postgres::database_enabled(config) {
-        return Ok(None);
+async fn load_db_agents_pg(pool: &PgPool) -> Result<BTreeMap<String, ComparableAgent>, String> {
+    let rows = crate::db::agents::load_all_agent_channel_bindings_pg(pool)
+        .await
+        .map_err(|error| format!("Failed to query postgres agent audit rows: {error}"))?;
+
+    let mut agents = BTreeMap::new();
+    for (id, bindings) in rows {
+        agents.insert(
+            id.clone(),
+            ComparableAgent {
+                id,
+                provider: normalize_provider(bindings.provider.as_deref())
+                    .unwrap_or_else(|| "claude".to_string()),
+                discord_channel_id: normalize_optional_string(bindings.discord_channel_id),
+                discord_channel_alt: normalize_optional_string(bindings.discord_channel_alt),
+                discord_channel_cc: normalize_optional_string(bindings.discord_channel_cc),
+                discord_channel_cdx: normalize_optional_string(bindings.discord_channel_cdx),
+            },
+        );
     }
-
-    let config = config.clone();
-    let agents = agents.to_vec();
-    crate::utils::async_bridge::block_on_result(
-        async move {
-            let Some(pool) = crate::db::postgres::connect(&config).await? else {
-                return Ok(None);
-            };
-            let count = crate::db::postgres::sync_agents_from_config_pg(&pool, &agents).await?;
-            Ok(Some(count))
-        },
-        |message| message,
-    )
-}
-
-pub(super) fn load_db_agents_pg(
-    config: &Config,
-) -> Result<Option<BTreeMap<String, ComparableAgent>>, String> {
-    if !crate::db::postgres::database_enabled(config) {
-        return Ok(None);
-    }
-
-    let config = config.clone();
-    crate::utils::async_bridge::block_on_result(
-        async move {
-            let Some(pool) = crate::db::postgres::connect(&config).await? else {
-                return Ok(None);
-            };
-            let rows = crate::db::agents::load_all_agent_channel_bindings_pg(&pool)
-                .await
-                .map_err(|error| format!("Failed to query postgres agent audit rows: {error}"))?;
-
-            let mut agents = BTreeMap::new();
-            for (id, bindings) in rows {
-                agents.insert(
-                    id.clone(),
-                    ComparableAgent {
-                        id,
-                        provider: normalize_provider(bindings.provider.as_deref())
-                            .unwrap_or_else(|| "claude".to_string()),
-                        discord_channel_id: normalize_optional_string(bindings.discord_channel_id),
-                        discord_channel_alt: normalize_optional_string(
-                            bindings.discord_channel_alt,
-                        ),
-                        discord_channel_cc: normalize_optional_string(bindings.discord_channel_cc),
-                        discord_channel_cdx: normalize_optional_string(
-                            bindings.discord_channel_cdx,
-                        ),
-                    },
-                );
-            }
-            Ok(Some(agents))
-        },
-        |message| message,
-    )
+    Ok(agents)
 }

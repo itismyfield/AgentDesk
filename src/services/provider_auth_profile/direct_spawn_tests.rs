@@ -149,6 +149,38 @@ impl Fixture {
 }
 
 #[test]
+fn managed_profile_root_respects_instance_and_injected_home_boundaries() {
+    use AuthProfileError::{Io, UserHomeUnavailable};
+
+    let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
+    let fixture = Fixture::new(&ProviderKind::Codex);
+    let root = fixture.root.path();
+    assert_eq!(
+        extra_accounts_root(),
+        Ok(root.join("user-home/.adk/profiles"))
+    );
+
+    let managed = root.join("instance/home/.adk/profiles");
+    let home = root.join("injected-home");
+    let profiles = home.join(".adk/profiles");
+    let error = "invalid manifest";
+    for (instance, fallback, expected, lookups) in [
+        (Ok(None), None, Err(UserHomeUnavailable), 1),
+        (Ok(Some(managed.clone())), None, Ok(managed), 0),
+        (Err(error.into()), None, Err(Io(error.into())), 0),
+        (Ok(None), Some(home), Ok(profiles), 1),
+    ] {
+        let mut calls = 0;
+        let result = profile_root::resolve(instance, || {
+            calls += 1;
+            fallback
+        });
+        assert_eq!(result, expected);
+        assert_eq!(calls, lookups);
+    }
+}
+
+#[test]
 fn direct_process_preserves_default_and_named_auth_profiles_in_actual_child() {
     let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
     for provider in [ProviderKind::Claude, ProviderKind::Codex] {
