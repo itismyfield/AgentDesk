@@ -52,6 +52,7 @@ def prepare(item):
     needed = production and (scan or parent or re.search(r"\b(?:const|static|use)\s", text))
     if not (parent or needed):
         return [], None, None
+    text = text.replace("\r\n", "\n")
     views = blank_segments(text, {COMMENT, LITERAL}, {COMMENT})
     declarations = _module_file_declarations(path, text, parent_requires_test=is_test_file(path),
                                              views=views) if parent else []

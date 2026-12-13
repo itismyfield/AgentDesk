@@ -94,6 +94,53 @@ class CfgItemEndTests(unittest.TestCase):
                 for start in (len(prefix), len(prefix + "#[cfg(test)]")):
                     self.assertEqual(source[cfg_item_end(source, start):], following)
 
+    def test_cast_comparisons_preserve_following_fields_and_blocks(self):
+        for expr in (
+            'flag as u8 & 1 < 2', 'n as usize * 2 < 10', 'ok as bool && a < b', 'x as u8 ^ 1 < 2',
+            'ok as bool && a < b && c < d', 'n as usize > 1 && a < b',
+        ):
+            for prefix, gated, following in (
+                ('Values { ', f'test_only: {expr},',
+                 ' production: row.try_get::<i32, _>("count").unwrap_or(0) > 0 }'),
+                ('fn f() { ', f'if {expr} {{ probe(); }}', ' if live { PROD; } }'),
+            ):
+                with self.subTest(gated=gated):
+                    source = prefix + '#[cfg(test)] ' + gated + following
+                    self.assertEqual(source[cfg_item_end(source, len(prefix)):], following)
+
+    def test_casts_keep_pointer_reference_and_function_type_arguments(self):
+        for cast in (
+            'value as *const *mut Pair<A, B>', 'value as &&Pair<A, B>', "value as &'a &'b Pair<A, B>",
+            "value as *const &'a mut &Pair<A, B>",
+            'value as unsafe extern "C" fn(&T) -> Option<*const Pair<A, B>>',
+            'value as fn() -> *const Pair<A, B> as usize & mask < limit',
+            'value as *const Pair<A, B> as usize & mask < limit',
+            'value as IntAlias<A, B> & mask < limit',
+        ):
+            with self.subTest(cast=cast):
+                source = f'sink(#[cfg(test)] {cast}, keep());'
+                self.assertEqual(source[cfg_item_end(source, len('sink(')):], ' keep());')
+
+    def test_extern_item_preserves_following_product_function(self):
+        for item in ('unsafe extern "C" { fn mock(); }', 'extern "C" { fn mock(); }',
+                     'unsafe extern "C" fn mock() {}', 'extern "C" fn mock() {}'):
+            with self.subTest(item=item):
+                source = f'#[cfg(test)] {item} fn prod() {{}}'
+                self.assertEqual(source[cfg_item_end(source, 0):], ' fn prod() {}')
+
+    def test_raw_identifiers_preserve_cfg_context(self):
+        for prefix, gated, following in (
+            ('enum E { r#type(', 'Pair<A, B>,', ' P), U }'),
+            ('fn r#match<T, U>(', 'value: Pair<T, U>,', ' prod: P) {}'),
+            ('r#thread_local! { ', 'static X: Cell<u8> = const { Cell::new(0) };', ' static Y: T = T; }'),
+        ):
+            with self.subTest(prefix=prefix):
+                source = prefix + '#[cfg(test)] ' + gated + following
+                self.assertEqual(source[cfg_item_end(source, len(prefix)):], following)
+        source = 'r#opaque!(#[cfg(test)] x: Pair<A, B>, keep);'
+        with self.assertRaisesRegex(rust_lex.ParseError, 'cfg boundary in macro fragment'):
+            cfg_item_end(source, source.index('#['))
+
     def test_nested_match_arrows_do_not_count_at_depth_zero(self):
         source = 'match k { K::T => match value { A => B, B => C }, _ => PROD }'
         self.assertEqual(source[cfg_item_end(source, source.index('K::T')):], ' _ => PROD }')

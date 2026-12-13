@@ -168,11 +168,11 @@ def _parent(values, reverse, index):
 def _cfg_context(values, reverse, parent):
     if parent is None:
         return "block"
-    if parent >= 2 and values[parent - 1] == "!" and values[parent - 2].isidentifier():
+    if parent >= 2 and values[parent - 1] == "!" and values[parent - 2].removeprefix("r#").isidentifier():
         return "macro"
     if values[parent] == "[":
         return "expression"
-    if parent >= 2 and values[parent - 1].isidentifier() and values[parent - 2] in {"{", ",", "]"}:
+    if parent >= 2 and values[parent - 1].removeprefix("r#").isidentifier() and values[parent - 2] in {"{", ",", "]"}:
         outer = _parent(values, reverse, parent)
         if outer is not None and values[outer] == "{" and _cfg_context(values, reverse, outer) == "enum":
             return "type"
@@ -187,7 +187,7 @@ def _cfg_context(values, reverse, parent):
         elif v in {"struct", "union"}:
             return "type"
         elif v == "fn" and values[parent] == "(":
-            args = cursor + 1 + values[cursor + 1].isidentifier()
+            args = cursor + 1 + values[cursor + 1].removeprefix("r#").isidentifier()
             if values[args] == "<":
                 args = type_arguments_end(values, args)
             if args == parent:
@@ -226,11 +226,13 @@ def cfg_item_end(source: str, start: int) -> int:
         raise ParseError(f"missing cfg item at offset {start}")
     keyword = values[head]
     if context == "macro":
-        if values[parent - 2] != "thread_local" or keyword != "static":
+        if values[parent - 2].removeprefix("r#") != "thread_local" or keyword != "static":
             raise ParseError("cfg boundary in macro fragment")
         context = "block"
     if context == "block":
         while head < stop and values[head] in {"const", "async", "unsafe", "default", "extern"}:
+            if values[head] == "extern":
+                keyword = "extern"
             head += 1
             if head < stop and values[head].startswith('"'):
                 head += 1
@@ -242,7 +244,8 @@ def cfg_item_end(source: str, start: int) -> int:
     arm = context == "match"
     unit = i
     body = None if arm else i
-    typed = context == "type" or item or keyword == "type"
+    type_context = context == "type" or item or keyword == "type"
+    typed = type_context
     while i < stop:
         v = values[i]
         prev = values[i - 1] if i else None
@@ -267,8 +270,14 @@ def cfg_item_end(source: str, start: int) -> int:
             continue
         if v in {"as", "->"} or semicolon and v == ":":
             typed = True
-        elif not (item or context == "type" or keyword == "type") and v in {"=", "+", "-", "/", "%", ".", "?", "|", "=>"}:
-            typed = False
+        elif typed and not type_context:
+            if v in {"=", "+", "-", "/", "%", ".", "?", "|", "^", ">", "=>"} or v[0].isdigit():
+                typed = False
+            elif v in {"&", "*"} and (
+                prev in {">", ")", "]"} or prev is not None and prev not in {"as", "const", "mut"}
+                and prev.removeprefix("r#").isidentifier() and values[i - 2:i - 1] != ["'"]
+            ):
+                typed = False
         if i not in matched:
             i += 1
             continue
