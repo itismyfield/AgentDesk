@@ -19,7 +19,7 @@ assert_eq() {
 
 # Reuse the rollback guard suite's extractor; heredoc braces do not end a function.
 extract_function() {
-    local function_name="$1" source_file="${2:-$DEPLOY_SH}"
+    local function_name="$1" source_file="${2:-${DEPLOY_SH%/*}/lib/deploy_rollback.sh}"
     awk -v start="^${function_name}[(][)] [{]$" '
         $0 ~ start { printing = 1 }
         printing { print }
@@ -43,7 +43,7 @@ POLICY_HELPER="$(dirname "$DEPLOY_SH")/_deploy_policy_generation.sh"
 if [ -f "$POLICY_HELPER" ]; then . "$POLICY_HELPER"; fi
 main_stop="$(awk '
     /^echo "▸ Stopping release[.][.][.]"$/ { printing = 1 }
-    printing && /^_post_deploy_smoke_log_identity_and_size[(][)] [{]$/ { exit }
+    printing && /^_capture_release_log_watermark$/ { exit }
     printing { print }
 ' "$DEPLOY_SH")"
 if [ -z "$main_stop" ] || ! bash -n <<<"$main_stop"; then

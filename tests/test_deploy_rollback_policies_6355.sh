@@ -57,7 +57,7 @@ extract_function() {
         printing && heredoc && /^PY$/ { heredoc = 0; next }
         printing && /<<.?PY.?$/ { heredoc = 1; next }
         printing && !heredoc && /^}$/ { exit }
-    ' "$DEPLOY_SH"
+    ' "$DEPLOY_SH" "${DEPLOY_SH%/*}/lib/deploy_rollback.sh" "${DEPLOY_SH%/*}/lib/deploy_assets.sh"
 }
 # $1 first line (inclusive), $2 line that ends the segment (exclusive).
 extract_segment() {
@@ -150,7 +150,8 @@ rm() {
     command rm "$@"
 }
 STUBS
-for fn in _rollback_release_binary _signal_release_lock_pid _wait_release_stopped _cleanup_on_exit; do
+for fn in _rollback_release_binary _signal_release_lock_pid _wait_release_stopped _cleanup_on_exit \
+    _backup_release_generation _ship_release_dsym _finish_release_assets; do
     body="$(extract_function "$fn")"
     require_code "$fn" "$body"
     printf '%s\n' "$body" >>"$CODE/lib.sh"
@@ -164,20 +165,13 @@ mkdir -p "$TMP_ROOT/scripts"
 ln -s "$REPO_ROOT/scripts/release_source.py" "$TMP_ROOT/scripts/release_source.py"
 # Promotion through the plist regeneration; the dashboard and skills swaps are not modelled.
 # shellcheck disable=SC2016  # Literal source lines, matched verbatim.
-PROMOTE_SEG="$(extract_segment 'REL_BINARY="$ADK_REL/bin/agentdesk"' \
-    '# Atomic swap: old → .old, staged → dist, cleanup')"
+PROMOTE_SEG="$(extract_segment '_backup_release_generation' '_swap_release_dashboard')"
 require_code "promotion block" "$PROMOTE_SEG"
 # Whatever sits between the skills swap and the policies.dir self-heal still runs in order.
-LATE_SEG="$(awk '
-    /^# #3288: self-heal policies[.]dir/ { exit }
-    printing { print }
-    after_skills && $0 == "rm -rf \"$ADK_REL/skills.old\"" { printing = 1 }
-    $0 == "mv \"$SKILLS_STAGED\" \"$ADK_REL/skills\"" { after_skills = 1 }
-' "$DEPLOY_SH")"
+LATE_SEG="$(extract_segment '_install_release_skills' '_sync_release_policy_directory' | sed '1d')"
 bash -n <<<"$LATE_SEG" || { fail "post-skills block cannot be extracted"; exit 1; }
 if ! grep -q POLICIES_STAGED <<<"$PROMOTE_SEG$LATE_SEG"; then fail "no policy swap found after promotion"; exit 1; fi
-HEALTH_SEG="$(extract_segment 'REL_HEALTHY=false' \
-    'if _health_json_unhealthy_only_no_provider_runtimes "${WAIT_FOR_HTTP_SERVICE_LAST_HEALTH_JSON:-}"; then')"
+HEALTH_SEG="$(extract_segment 'REL_HEALTHY=false' '_report_release_health')"
 require_code "health gate and success path" "$HEALTH_SEG"
 printf '%s\n' "$PROMOTE_SEG" >"$CODE/promote.sh"
 printf '%s\n' "$LATE_SEG" >"$CODE/late.sh"

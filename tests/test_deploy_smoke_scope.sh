@@ -4,7 +4,7 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
-eval "$(awk '/^_run_post_deploy_functional_smoke\(\) \{$/ {copy=1} copy {print} copy && /^}$/ {exit}' "$root/scripts/deploy-release.sh")"
+eval "$(awk '/^_run_post_deploy_functional_smoke\(\) \{$/ {copy=1} copy {print} copy && /^}$/ {exit}' "$root/scripts/lib/deploy_smoke_result.sh")"
 export ADK_REL="$scratch/runtime"
 export POST_DEPLOY_SMOKE_STAMP=fixture
 POST_DEPLOY_SMOKE_EVIDENCE="$scratch/evidence"
@@ -47,7 +47,7 @@ _run_post_deploy_functional_smoke
 test "$api_calls:$relay_calls:$durable_calls:$turn_calls" = 4:2:2:2
 echo 'PASS: API scope preserves API failures and full/default retain external probes'
 
-eval "$(awk '/^_post_deploy_smoke_optional_accounts_absent\(\) \{$/ {copy=1} copy {print} copy && /^}$/ {exit}' "$root/scripts/deploy-release.sh")"
+eval "$(awk '/^_post_deploy_smoke_optional_accounts_absent\(\) \{$/ {copy=1} copy {print} copy && /^}$/ {exit}' "$root/scripts/lib/deploy_smoke_core.sh")"
 POST_DEPLOY_SMOKE_HEALTH_DETAIL_BODY="$scratch/health.json"
 account_body="$scratch/accounts.json"
 printf '%s\n' '{"code":"not_installed"}' > "$account_body"

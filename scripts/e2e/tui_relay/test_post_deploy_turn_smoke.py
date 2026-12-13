@@ -10,6 +10,7 @@ from __future__ import annotations
 import copy
 import io
 import os
+import shlex
 import subprocess
 import threading
 import json
@@ -1190,12 +1191,9 @@ class CellResetTest(unittest.TestCase):
                 self.assertEqual(self.calls, [])
 
     def deploy_round_trip(self, *, run_all=False):
-        deploy = Path(os.environ.get("DEPLOY_SH_OVERRIDE", ROOT / "scripts/deploy-release.sh")).read_text()
-        names = ["_release_config_path", "_post_deploy_smoke_check_relay_round_trip",
-                 "_post_deploy_smoke_check_durable_record",
-                 "_post_deploy_smoke_run_turn_scenario", "_post_deploy_smoke_check_turn_scenarios"]
-        functions = "\n".join(name + "() {\n" + deploy.split(name + "() {\n", 1)[1].split("\n}\n", 1)[0]
-                              + "\n}" for name in names)
+        lib = Path(os.environ.get("DEPLOY_SH_OVERRIDE", ROOT / "scripts/deploy-release.sh")).parent / "lib"
+        functions = "\n".join(f". {shlex.quote(str(lib / name))}" for name in
+                              ("deploy_sign_config.sh", "deploy_smoke_e2e.sh")) + "\n"
         release = self.root / "release"
         (release / "config").mkdir(parents=True, exist_ok=True)
         (release / "config/agentdesk.yaml").write_bytes(self.config.read_bytes())
@@ -1236,6 +1234,7 @@ POST_DEPLOY_SMOKE_CODEX_TURNS_DEADLINE_S=150
 POST_DEPLOY_SMOKE_E35_DEADLINE_S=900; POST_DEPLOY_SMOKE_LOG_PATH=$ADK_REL/logs/dcserver.stdout.log
 POST_DEPLOY_SMOKE_LOG_FINGERPRINT_CAP=4096; POST_DEPLOY_SMOKE_TURN_COVERAGE=''
 POST_DEPLOY_SMOKE_GATEWAY_READY_S=120; POST_DEPLOY_SMOKE_RELAY_PATH=''
+""" + functions + """
 _post_deploy_smoke_note() { printf '%s\\n' "$1"; }
 _post_deploy_smoke_fail() { printf 'FAIL: %s\\n' "$1"; }
 _notify_channel() { printf 'NOTIFY: %s\\n' "$1"; }
@@ -1255,7 +1254,6 @@ python3() {
     esac
     command python3 "$@"
 }
-""" + functions + """
 rc=0
 _post_deploy_smoke_check_relay_round_trip || rc=1
 if [ "$4" = all ]; then

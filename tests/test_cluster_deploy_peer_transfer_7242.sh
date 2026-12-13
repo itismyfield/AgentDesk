@@ -16,11 +16,11 @@ extract_function() {
         $0 ~ start { printing=1 }
         printing { print }
         printing && /^}$/ { exit }
-    ' "$DEPLOY_SH"
+    ' "$DEPLOY_SH" "${DEPLOY_SH%/*}/lib/deploy_peers.sh" "${DEPLOY_SH%/*}/lib/deploy_lock.sh" "${DEPLOY_SH%/*}/lib/deploy_source.sh"
 }
 fail() { echo "FAIL: $*" >&2; exit 1; }
 for fn in _peer_binary_platform _peer_binary_platform_difference _peer_binary_signature _verify_peer_binary \
-    _prepare_peer_binary _select_peer_binary _cleanup_peer_binary _cleanup_peer_binary_on_peer \
+    _select_release_source _prepare_peer_binary _select_peer_binary _cleanup_peer_binary _cleanup_peer_binary_on_peer \
     _deploy_peer_env_prelude _deploy_to_one_peer _spawn_detached_helper \
     _emit_terminal_deploy_marker; do
     body="$(extract_function "$fn")"
@@ -172,8 +172,10 @@ import sys
 from pathlib import Path
 source = Path(sys.argv[1]).read_text()
 work = Path(sys.argv[2])
-build = source.split('# Build the release binary from HEAD by default;', 1)[1]
-build = '# Build the release binary from HEAD by default;' + build.split('# The binary itself reports its O ledger reader;', 1)[0]
+assert source.count('\n_select_release_source\n') == 1
+build = source.split('\n_select_release_source\n', 1)[1]
+assert build.count('# The binary itself reports its O ledger reader;') == 1
+build = '_select_release_source\n' + build.split('# The binary itself reports its O ledger reader;', 1)[0]
 (work / 'build-block').write_text(build)
 stage_start = 'STAGED_BINARY="$(_staged_deploy_binary_path)"'
 stage = stage_start + source.split(stage_start, 1)[1]
@@ -182,16 +184,19 @@ stage = stage_start + source.split(stage_start, 1)[1]
 promote_start = 'rm -f "$REL_BINARY.source.json"'
 promote = promote_start + source.split(promote_start, 1)[1]
 (work / 'leader-promote-block').write_text(promote.split('# Swap policies with nothing fallible', 1)[0])
-smoke = source.split('# >>> BEGIN smoke-disposition region', 1)[1].split('\n', 1)[1]
+lib = Path(sys.argv[1]).parent / 'lib'
+smoke = (lib / 'deploy_smoke_result.sh').read_text().split('# >>> BEGIN smoke-disposition region', 1)[1].split('\n', 1)[1]
 (work / 'smoke-block').write_text(smoke.split('# <<< END smoke-disposition region', 1)[0])
 # Retain the entry point and dispatch, but end before any actual local staging.
-prefix = source.split('# Stage agent prompt files', 1)[0]
+assert source.count('\n_stage_release_prompts\n') == 1
+prefix = source.split('\n_stage_release_prompts\n', 1)[0]
 entry = 'if _self_hosted_release_session; then'
 dry = 'if [ "$DEPLOY_TEST_MODE" = "1" ]; then'
-assert prefix.count(entry) == prefix.count(dry) == 1
+preflight = (lib / 'deploy_source.sh').read_text()
+assert prefix.count(entry) == preflight.count(dry) == 1
 prefix = prefix.replace(entry, '. "$WORK/entry-stubs.sh"\n' + entry)
 # Within this isolated prefix, fake work replaces activation and all resource probes.
-prefix = prefix.replace(dry, 'if false; then')
+(work / 'deploy_source.sh').write_text(preflight.replace(dry, 'if false; then'))
 (work / 'entry.sh').write_text(prefix + '''
 if [ "${FIXTURE_CLUSTER_ENTRY:-0}" = 1 ]; then
     STAGING_PHASE_STARTED="$SECONDS"
@@ -230,7 +235,8 @@ sys.exit(rc)
 PY
 cp "$ROOT/scripts/release_source.py" "$WORK/repo/scripts/"
 mkdir -p "$WORK/repo/scripts/lib" "$WORK/repo/skills" "$WORK/repo/policies" "$WORK/repo/dashboard"
-cp "$ROOT/scripts/lib/"*.sh "$WORK/repo/scripts/lib/"
+cp "${DEPLOY_SH%/*}/lib/"*.sh "$WORK/repo/scripts/lib/"
+cp "$WORK/deploy_source.sh" "$WORK/repo/scripts/lib/"
 cp "$ROOT/scripts/_deploy_policy_generation.sh" "$WORK/repo/scripts/"
 cp "$WORK/entry.sh" "$WORK/repo/scripts/entry.sh"
 cat >"$WORK/entry-stubs.sh" <<'STUB'
@@ -686,7 +692,7 @@ PYMANIFEST
             ;;
         *) fail "unknown entry case $scenario" ;;
     esac
-    (cd "$repo" && bash "$entry" "${args[@]}") >"$stdout" 2>&1 || rc=$?
+    (cd "$repo" && bash "$entry" ${args[@]+"${args[@]}"}) >"$stdout" 2>&1 || rc=$?
     if [[ "$scenario" == detached-root-* ]]; then
         [ "$rc" = 0 ] && [ -f "$WORK/entry-helper-path" ] || fail "$scenario did not create a fixture helper"
         helper="$(cat "$WORK/entry-helper-path")"

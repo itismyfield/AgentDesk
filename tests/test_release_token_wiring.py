@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import subprocess
@@ -11,7 +12,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from scripts.check_release_token_wiring import HELPERS, REPO, observe, prepare
+from scripts.check_release_token_wiring import DEPLOY_MODULES, HELPERS, REPO, observe, prepare
 from scripts import build_token as bt
 
 VARIANTS = {
@@ -53,6 +54,98 @@ class ReleaseTokenWiringTests(unittest.TestCase):
                                 '. "$SCRIPT_DIR/_defaults.sh"\n' + command, 1)
         (self.repo / "scripts" / script).write_text(source)
         return source
+
+    def test_deploy_modules_are_unique_silent_definitions_before_the_traps(self):
+        main = self.repo / "scripts/deploy-release.sh"
+        source = main.read_text()
+        imports = re.findall(r'^\. "\$SCRIPT_DIR/(lib/deploy_\w+\.sh)"$',
+                             source[:source.index('trap _cleanup_on_exit EXIT')], re.M)
+        self.assertEqual(imports, list(DEPLOY_MODULES))
+        self.assertEqual(source.count('echo "✗ DEPLOY_FAILED_PEER: $PEER_BINARY_FAILURE" >&2'), 1)
+        symbols = set()
+        for path in (main, *(main.parent / name for name in imports)):
+            with self.subTest(path=path.name):
+                result = subprocess.run(["/bin/bash", "-n", str(path)], env={}, text=True,
+                                        capture_output=True, timeout=5)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                for symbol in re.findall(r'^(\w+)\(\) \{', path.read_text(), re.M):
+                    self.assertNotIn(symbol, symbols)
+                    symbols.add(symbol)
+                if path != main:
+                    probe = """set -euo pipefail
+set -o functrace
+trap 'if [[ ${BASH_SOURCE[0]-} = "$1" ]]; then exit 72; fi' DEBUG
+. "$1"
+printf loaded
+"""
+                    result = subprocess.run(["/bin/bash", "-c", probe, "probe", str(path)],
+                                            cwd=self.repo, env={"PATH": ""}, text=True,
+                                            capture_output=True, timeout=5)
+                    self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "loaded", ""))
+
+    def test_missing_or_broken_deploy_module_stops_before_lock_and_build(self):
+        for name, missing in (("lib/deploy_pg_tunnel.sh", True), ("lib/deploy_smoke_result.sh", False)):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp).resolve()
+                env = prepare(root, self.repo, "deploy-release.sh")
+                module = root / "repo/scripts" / name
+                if missing:
+                    module.unlink()
+                else:
+                    module.write_text('broken() {\n')
+                result = subprocess.run(["/bin/bash", "scripts/deploy-release.sh"], cwd=root / "repo",
+                                        env=env, text=True, capture_output=True, timeout=10)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(name, result.stderr)
+                self.assertNotIn("Release deploy lock acquired", result.stdout)
+                self.assertFalse((root / "blocked").exists())
+                commands = {json.loads(line)["command"] for line in (root / "events.jsonl").read_text().splitlines()}
+                self.assertTrue(commands.isdisjoint({"launchctl", "cargo", "lockf", "flock", "ssh"}))
+
+    def test_deploy_lock_reexec_preserves_cli_arguments(self):
+        for backend, options in (("lockf", ["-k", "-t"]), ("flock", ["-w"])):
+            with self.subTest(backend=backend), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp).resolve()
+                env = prepare(root, self.repo, "deploy-release.sh")
+                env.pop("AGENTDESK_DEPLOY_LOCK_HELD")
+                if backend == "flock":
+                    (root / "bin/lockf").unlink()
+                capture = root / "bin/env"
+                capture.unlink()
+                capture.write_text('#!/bin/bash\nprintf "%s\\0" "${AGENTDESK_DEPLOY_PEERS:-}" '
+                                   '"${AGENTDESK_DEPLOY_FAST:-0}" "${AGENTDESK_DEPLOY_ALL_NODES:-0}" '
+                                   '"$@" > "$DRY_ROOT/lock-argv"\n')
+                capture.chmod(0o700)
+                script = str(root / "repo/scripts/deploy-release.sh")
+                lock = str(root / "deploy lock")
+                forward = ["--strict-prompts", "", "space 'quote'", "*"]
+                for args, flags, rest in (
+                    ([], ["", "0", "0"], []),
+                    (["--fast", "--cluster", "--peer", "a", "--peer", "b", *forward], ["a,b", "1", "1"], forward),
+                ):
+                    result = subprocess.run(["/bin/bash", script, *args], cwd=root / "repo",
+                                            env=dict(env, AGENTDESK_DEPLOY_LOCK_FILE=lock),
+                                            capture_output=True, text=True, timeout=10)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    actual = (root / "lock-argv").read_bytes().decode().split("\0")
+                    self.assertEqual(actual, [*flags, "AGENTDESK_DEPLOY_LOCK_HELD=1", backend,
+                                              *options, "1800", lock, script, *rest, ""])
+
+    def test_failed_dashboard_build_still_aborts_the_release_stage(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            env = prepare(root, self.repo, "deploy-release.sh")
+            npm = root / "bin/npm"
+            npm.unlink()
+            npm.write_text('#!/bin/bash\nexit 39\n')
+            npm.chmod(0o700)
+            result = subprocess.run(["/bin/bash", "scripts/deploy-release.sh"], cwd=root / "repo",
+                                    env=env, text=True, capture_output=True, timeout=30)
+            self.assertEqual(result.returncode, 39, result.stdout + result.stderr)
+            self.assertIn("Building dashboard...", result.stdout)
+            self.assertEqual(result.stdout.count("═══ DEPLOY FAILED (exit=39) ═══"), 1)
+            self.assertNotIn("Staging managed skills", result.stdout)
+            self.assertFalse((root / "completed").exists())
 
     def test_current_scripts_complete_all_cargo_phases_under_the_token(self):
         for script, profile in NATIVE_MATRIX:
@@ -169,8 +262,9 @@ class ReleaseTokenWiringTests(unittest.TestCase):
 
     def test_cleanup_soft_failure_and_forged_markers_cannot_hide_unheld_calls(self):
         path = self.repo / "scripts/deploy-release.sh"
-        source = path.read_text().replace(
-            'ADK_BUILD_TOKEN_WAIT_TIMEOUT_SECS=60 python3 scripts/build_token.py -- "${clean_cmd[@]}"',
+        clean_call = 'ADK_BUILD_TOKEN_WAIT_TIMEOUT_SECS=60 python3 scripts/build_token.py -- "${clean_cmd[@]}"'
+        self.assertEqual(path.read_text().count(clean_call), 1)
+        source = path.read_text().replace(clean_call,
             'ADK_BUILD_TOKEN_HOLDER=forged "${clean_cmd[@]}"; false')
         path.write_text(source)
         report = observe(self.repo, "deploy-release.sh", "release-fast")
@@ -277,7 +371,7 @@ raise SystemExit(bt.run(sys.argv[7:], path={str(self.root / 'token')!r}, release
             if script == "deploy-release.sh":
                 start = 'if [ -z "${AGENTDESK_DEPLOY_BINARY:-}" ] && [ "$PEER_BINARY_ACCEPTED" != 1 ]; then'
             end = ('echo "[2/3] Dashboard' if script == "build-release.sh" else
-                   '# Rebuild dashboard unless a newer deployed build is known.')
+                   '# The binary itself reports its O ledger reader;')
             self.assertEqual(source.count(start), 1)
             self.assertEqual(source.count(end), 1)
             fragment = source.split(start)[1].split(end)[0]

@@ -17,6 +17,15 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 DEPLOY = REPO_ROOT / "scripts/deploy-release.sh"
 WRAPPER = REPO_ROOT / "scripts/pg_tunnel.sh"
 
+PG_MODULE = DEPLOY.parent / "lib/deploy_pg_tunnel.sh"
+LOCK_MODULE = DEPLOY.parent / "lib/deploy_lock.sh"
+
+
+def deploy_sources() -> str:
+    main = DEPLOY.read_text(encoding="utf-8")
+    imports = re.findall(r'^\. "\$SCRIPT_DIR/(lib/deploy_\w+\.sh)"$', main, re.M)
+    return "\n".join([main, *((DEPLOY.parent / name).read_text(encoding="utf-8") for name in imports)])
+
 
 class WrapperSafetyTests(unittest.TestCase):
     def test_takeover_pattern_matches_only_exact_local_forward(self):
@@ -194,7 +203,7 @@ class WrapperSafetyTests(unittest.TestCase):
 
     def test_probe_cleanup_always_waits_after_term_and_kill(self):
         """Static contract: every owned-probe signal is followed by a reap."""
-        deploy = DEPLOY.read_text(encoding="utf-8")
+        deploy = PG_MODULE.read_text(encoding="utf-8")
         start = deploy.index("_cleanup_owned_pg_tunnel_preflight() {")
         end = deploy.index("_rollback_pg_tunnel_migration() {", start)
         cleanup = deploy[start:end]
@@ -233,7 +242,8 @@ class DeploymentWiringTests(unittest.TestCase):
         # The runtime PID snapshot now follows the reversible tunnel migration
         # and precedes the candidate database migration/restart boundary.
         end = deploy.index('LOCK_FILE="$ADK_REL/runtime/dcserver.lock"', start)
-        return deploy[start:end]
+        module = PG_MODULE.read_text(encoding="utf-8")
+        return module[module.index("_pg_xml_escape() {"):] + deploy[start:end]
 
     def test_signal_traps_match_exact_physical_line_contract(self):
         """Enforce the deliberately narrow static trap contract.
@@ -273,7 +283,7 @@ class DeploymentWiringTests(unittest.TestCase):
         also rejected by the exact contract.
         """
         deploy = self._strip_shell_comments(
-            DEPLOY.read_text(encoding="utf-8")
+            deploy_sources()
         )
         deploy_lines = deploy.splitlines()
 
@@ -450,7 +460,7 @@ class DeploymentWiringTests(unittest.TestCase):
     def test_trap_function_shadowing_is_absent(self):
         """Reject Bash ``trap`` function declarations, including spaced parens."""
         deploy = self._strip_shell_comments(
-            DEPLOY.read_text(encoding="utf-8")
+            deploy_sources()
         )
         definition_anchor = r"(?:^|[;&|]\s*)[ \t]*"
         shadow_patterns = (
@@ -481,7 +491,7 @@ class DeploymentWiringTests(unittest.TestCase):
         outside the declared static contract.
         """
         deploy = self._strip_shell_comments(
-            DEPLOY.read_text(encoding="utf-8")
+            deploy_sources()
         )
         boundary = "trap '_handle_cleanup_signal 143' TERM"
         tail = deploy[deploy.index(boundary) + len(boundary) :]
@@ -896,14 +906,14 @@ _launchd_domain() { printf '%s\\n' gui/999999; }
 
     @staticmethod
     def _cleanup_helpers() -> str:
-        deploy = DEPLOY.read_text(encoding="utf-8")
+        deploy = PG_MODULE.read_text(encoding="utf-8")
         start = deploy.index("_cleanup_owned_pg_tunnel_preflight() {")
-        end = deploy.index("_cleanup_on_exit() {", start)
+        end = deploy.index("_pg_xml_escape() {", start)
         return deploy[start:end]
 
     @staticmethod
     def _cleanup_sleep_literal() -> str:
-        deploy = DEPLOY.read_text(encoding="utf-8")
+        deploy = PG_MODULE.read_text(encoding="utf-8")
         start = deploy.index("_cleanup_owned_pg_tunnel_preflight() {")
         end = deploy.index("_reset_pg_tunnel_rollback_state() {", start)
         preflight = deploy[start:end]
@@ -1037,18 +1047,19 @@ _launchd_domain() { printf '%s\\n' gui/999999; }
             self.assertEqual(p.returncode, 0, p.stdout + p.stderr + events)
             self.assertEqual(events, f"scaled-sleep={cleanup_sleep}\n")
 
-    @staticmethod
-    def _production_cleanup_handlers() -> str:
+    def _production_cleanup_handlers(self) -> str:
         deploy = DEPLOY.read_text(encoding="utf-8")
         # _cleanup_on_exit calls _emit_terminal_deploy_marker (#5189: every deploy
         # exit must leave a greppable terminal marker). Pull in the real definition
         # instead of stubbing it, so this harness cannot silently drift from the
         # production exit path it claims to exercise.
-        marker_start = deploy.index("_emit_terminal_deploy_marker() {")
-        marker_end = deploy.index("_finalize_detached_helper() {", marker_start)
-        start = deploy.index("_cleanup_owned_pg_tunnel_preflight() {")
-        end = deploy.index("_self_hosted_release_session() {", start)
-        return deploy[marker_start:marker_end] + deploy[start:end]
+        lock = LOCK_MODULE.read_text(encoding="utf-8")
+        marker_start = lock.index("_emit_terminal_deploy_marker() {")
+        marker_end = lock.index("_finalize_detached_helper() {", marker_start)
+        start = deploy.index("_cleanup_on_exit() {")
+        terminator = "trap '_handle_cleanup_signal 143' TERM\n"
+        end = deploy.index(terminator, start) + len(terminator)
+        return lock[marker_start:marker_end] + self._cleanup_helpers() + deploy[start:end]
 
     def test_int_cleanup_reaps_probe_once_and_returns_130(self):
         status, events = self._run_signal_cleanup("INT")
@@ -1183,7 +1194,7 @@ _launchd_domain() { printf '%s\\n' gui/999999; }
                 encoding="utf-8",
             )
             psql.chmod(0o755)
-            deploy = DEPLOY.read_text(encoding="utf-8")
+            deploy = PG_MODULE.read_text(encoding="utf-8")
             start = deploy.index("_pg_write_probe_conninfo() {")
             end = deploy.index("_migrate_pg_tunnel_before_release_stop() {", start)
             helper = deploy[start:end]
@@ -1215,11 +1226,13 @@ _launchd_domain() { printf '%s\\n' gui/999999; }
 
     def _run_psql_resolver(self, path_dir: Path, fallback: Path):
         deploy = DEPLOY.read_text(encoding="utf-8")
-        start = deploy.index("PG_PSQL_FALLBACK=")
-        end = deploy.index("_pg_sql_probe() {", start)
+        fallback_line = next(line for line in deploy.splitlines() if line.startswith("PG_PSQL_FALLBACK="))
+        module = PG_MODULE.read_text(encoding="utf-8")
+        start = module.index("_pg_psql_bin() {")
+        end = module.index("_pg_sql_probe() {", start)
         script = (
             "set -euo pipefail\n"
-            + deploy[start:end]
+            + fallback_line + "\n" + module[start:end]
             + f"PG_PSQL_FALLBACK={shlex.quote(str(fallback))}\n"
             + f"PATH={shlex.quote(str(path_dir))}\n"
             + "_pg_psql_bin\n"
@@ -1257,7 +1270,7 @@ _launchd_domain() { printf '%s\\n' gui/999999; }
             self.assertIn("psql not on PATH; using", p.stderr)
         self.assertIn(
             '"${psql_env[@]}" "$psql_bin" --no-psqlrc',
-            DEPLOY.read_text(encoding="utf-8"),
+            PG_MODULE.read_text(encoding="utf-8"),
         )
 
     def test_psql_resolver_fails_without_path_or_fallback(self):
@@ -1281,7 +1294,7 @@ _launchd_domain() { printf '%s\\n' gui/999999; }
             output_dir = root / "conninfo"
             output_dir.mkdir()
             password_file = root / "pgpass"
-            deploy = DEPLOY.read_text(encoding="utf-8")
+            deploy = PG_MODULE.read_text(encoding="utf-8")
             start = deploy.index("_pg_write_probe_conninfo() {")
             end = deploy.index("_pg_sql_probe() {", start)
             helper = deploy[start:end]
@@ -1331,7 +1344,7 @@ _launchd_domain() { printf '%s\\n' gui/999999; }
             output_dir.mkdir()
             password_file = root / "pgpass"
             password_file.touch(mode=0o600)
-            deploy = DEPLOY.read_text(encoding="utf-8")
+            deploy = PG_MODULE.read_text(encoding="utf-8")
             start = deploy.index("_pg_write_probe_conninfo() {")
             end = deploy.index("_pg_sql_probe() {", start)
             helper = deploy[start:end]

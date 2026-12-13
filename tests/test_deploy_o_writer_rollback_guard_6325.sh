@@ -38,7 +38,7 @@ extract_function() {
         printing && heredoc && /^PY$/ { heredoc = 0; next }
         printing && /<<.?PY.?$/ { heredoc = 1; next }
         printing && !heredoc && /^}$/ { exit }
-    ' "$DEPLOY_SH"
+    ' "$DEPLOY_SH" "${DEPLOY_SH%/*}/lib/deploy_rollback.sh" "${DEPLOY_SH%/*}/lib/deploy_source.sh"
 }
 
 for fn in _rollback_release_binary _cleanup_on_exit _signal_release_lock_pid _wait_release_stopped \
@@ -46,7 +46,7 @@ for fn in _rollback_release_binary _cleanup_on_exit _signal_release_lock_pid _wa
     _rollback_would_revert_o_ledger _binary_would_revert_o_ledger \
     _binary_would_revert_o_child_store _rollback_would_revert_o_child_store \
     _rollback_would_revert_o_writer _rollback_would_revert_o_spool _write_release_source_manifest \
-    _external_artifact_would_skip_o_writer; do
+    _external_artifact_would_skip_o_writer _select_release_source; do
     body="$(extract_function "$fn")"
     if [ -z "$body" ] || ! bash -n <<<"$body" 2>/dev/null; then
         fail "$fn is not defined in $DEPLOY_SH"
@@ -384,7 +384,7 @@ expect "unparseable build-info" refused
 echo "== switch on: only this source's own build is deployed =="
 # Buffer the bounded selection range so a missing boundary cannot include later deploy steps.
 selection="$(awk '
-    /^_check_repo_remote_freshness$/ { collecting = 1; next }
+    /^_select_release_source$/ { collecting = 1 }
     collecting && /^[[:space:]]+SOURCE_BINARY="\$\(_resolve_default_release_binary / {
         printf "%s%s\nfi\n", body, $0
         exit
@@ -395,17 +395,17 @@ if [ -z "$selection" ] || ! bash -n <<<"$selection" 2>/dev/null; then
     fail "the source floor and binary selection range is missing or invalid"
     exit 1
 fi
-if ! grep -qx "if _external_artifact_would_skip_o_writer; then" <<<"$selection"; then
+if ! grep -qx '    if _external_artifact_would_skip_o_writer; then' <<<"$(extract_function _select_release_source)"; then
     fail "the binary selection range does not run _external_artifact_would_skip_o_writer"
     exit 1
 fi
-if grep -qE '_source_o_|_source_would_revert|const O_TUI_WRITER|OPERATOR_RESUME_SUPPORTED|src/services/tui_o' "$DEPLOY_SH"; then
+if grep -qE '_source_o_|_source_would_revert|const O_TUI_WRITER|OPERATOR_RESUME_SUPPORTED|src/services/tui_o' "$DEPLOY_SH" "${DEPLOY_SH%/*}/lib/deploy_source.sh" "${DEPLOY_SH%/*}/lib/deploy_rollback.sh"; then
     fail "deploy-release.sh still reads Rust source for a build switch"
 fi
 # The floor check runs on the selected binary once it exists, before anything is staged.
 floor_check="$(awk '
     /^[[:space:]]*\[ -e "\$SOURCE_BINARY" \] && touch "\$SOURCE_BINARY"$/ { collecting = 1; next }
-    collecting && /^# Rebuild dashboard unless a newer deployed build is known\.$/ { print body; exit }
+    collecting && /^_stage_release_dashboard$/ { print body; exit }
     collecting { body = body $0 ORS }
 ' "$DEPLOY_SH")"
 if ! grep -qx 'if _binary_would_revert_o_ledger "$SOURCE_BINARY"; then' <<<"$floor_check" \
@@ -420,7 +420,8 @@ _resolve_default_release_binary() {
 run_selection() {
     AGENTDESK_DEPLOY_BINARY="$1" REPO="$REPO" ADK_REL="$ADK_REL" TMP_ROOT="$TMP_ROOT" \
         DEPLOY_BUILD_PROFILE=release bash -euo pipefail -c "$(declare -f _binary_build_flag \
-        _external_artifact_would_skip_o_writer _resolve_default_release_binary)
+        _external_artifact_would_skip_o_writer _resolve_default_release_binary _select_release_source)
+_check_repo_remote_freshness() { :; }
 DEPLOY_RUN_STARTED=\$SECONDS
 _schema_order_peers() { :; }
 _peer_binary_platform() { return 1; }
@@ -444,7 +445,7 @@ expect_binary() {
 }
 run_floor_check() {
     SOURCE_BINARY="$1" ADK_REL="$ADK_REL" bash -euo pipefail -c "$(declare -f _binary_build_flag \
-        _binary_would_revert_o_ledger)
+        _binary_would_revert_o_ledger _binary_would_revert_o_child_store)
 ${floor_check#fi}
 echo staged"
 }

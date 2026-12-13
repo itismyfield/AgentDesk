@@ -17,7 +17,7 @@ extract_function() {
         $0 ~ start { printing = 1 }
         printing { print }
         printing && /^}$/ { exit }
-    ' "$DEPLOY_SH"
+    ' "${DEPLOY_SH%/*}/lib/deploy_peers.sh"
 }
 
 prelude_body="$(extract_function _deploy_peer_env_prelude)"

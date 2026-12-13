@@ -114,7 +114,8 @@ INSTALL_COMMITTED=1
         cli_wrapper = (ROOT / "scripts" / "ensure-agentdesk-cli.sh").read_text(encoding="utf-8")
 
         self.assertIn('ADK_REL="${AGENTDESK_ROOT_DIR:-$HOME/.adk/release}"', deploy_release)
-        self.assertIn('remote_root="${AGENTDESK_ROOT_DIR:-$HOME/.adk/release}"', deploy_release)
+        peers = (ROOT / "scripts/lib/deploy_peers.sh").read_text(encoding="utf-8")
+        self.assertIn('remote_root="${AGENTDESK_ROOT_DIR:-$HOME/.adk/release}"', peers)
         self.assertIn('ADK_REL="${AGENTDESK_ROOT_DIR:-$HOME/.adk/release}"', deploy_dashboard)
         self.assertIn('runtime_root="\\${AGENTDESK_ROOT_DIR:-\\$home_dir/.adk/release}"', cli_wrapper)
         self.assertIn('"\\$runtime_root/bin/agentdesk"', cli_wrapper)
@@ -145,7 +146,7 @@ INSTALL_COMMITTED=1
 
     def test_dashboard_install_and_deploy_fail_closed_on_toolchain_drift(self):
         install = self.read_script()
-        deploy = (ROOT / "scripts" / "deploy-release.sh").read_text(encoding="utf-8")
+        deploy = (ROOT / "scripts" / "lib/deploy_source.sh").read_text(encoding="utf-8")
         verify = (ROOT / "scripts" / "verify-dashboard.sh").read_text(encoding="utf-8")
 
         guard_call = 'bash "$SCRIPT_DIR/check-dashboard-toolchain.sh" "$REPO"'

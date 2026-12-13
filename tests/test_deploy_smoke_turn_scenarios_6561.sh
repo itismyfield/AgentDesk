@@ -19,7 +19,7 @@ extract_function() {
         $0 ~ start { printing = 1 }
         printing { print }
         printing && /^}$/ { exit }
-    ' "$DEPLOY_SH"
+    ' "${DEPLOY_SH%/*}/lib/deploy_sign_config.sh" "${DEPLOY_SH%/*}/lib/deploy_smoke_core.sh" "${DEPLOY_SH%/*}/lib/deploy_smoke_e2e.sh" "${DEPLOY_SH%/*}/lib/deploy_smoke_result.sh"
 }
 for fn in _release_config_path _post_deploy_smoke_note _post_deploy_smoke_fail \
     _post_deploy_smoke_log_identity_and_size _post_deploy_smoke_log_head_fingerprint \
@@ -31,7 +31,7 @@ for fn in _release_config_path _post_deploy_smoke_note _post_deploy_smoke_fail \
     eval "$body"
 done
 
-DISPOSITION=$(sed -n '/^# >>> BEGIN smoke-disposition region/,/^# <<< END smoke-disposition region/p' "$DEPLOY_SH")
+DISPOSITION=$(sed -n '/^# >>> BEGIN smoke-disposition region/,/^# <<< END smoke-disposition region/p' "${DEPLOY_SH%/*}/lib/deploy_smoke_result.sh")
 
 FIXTURES="$REPO_ROOT/tests/e2e/tui_relay/fixtures/turn_smoke"
 FAKE_DRIVER="$TMP_ROOT/fake_driver.py"

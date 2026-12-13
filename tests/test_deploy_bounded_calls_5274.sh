@@ -6,7 +6,8 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-DEPLOY_SH="$REPO_ROOT/scripts/deploy-release.sh"
+NOTIFY_SH="$REPO_ROOT/scripts/lib/deploy_sign_config.sh"
+ISSUE_SH="$REPO_ROOT/scripts/lib/deploy_smoke_result.sh"
 RELAY_PY="$REPO_ROOT/scripts/e2e/run_tui_relay.py"
 MATRIX_PY="$REPO_ROOT/scripts/e2e/run_multi_provider_matrix.py"
 TMP_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/agentdesk-bounded-calls-5274.XXXXXX")
@@ -105,7 +106,7 @@ EOF
     chmod +x "$TMP_ROOT/bin/gh"
     {
         printf '%s\n' 'set -euo pipefail'
-        extract_function "$source_path" _notify_channel
+        extract_function "$NOTIFY_SH" _notify_channel
         extract_function "$source_path" _report_post_deploy_smoke_failure
         printf '%s\n' \
             "PATH=$TMP_ROOT/bin:\$PATH" \
@@ -157,7 +158,7 @@ EOF
     chmod +x "$bin/gh"
     {
         printf '%s\n' 'set -euo pipefail'
-        extract_function "$source_path" _notify_channel
+        extract_function "$NOTIFY_SH" _notify_channel
         extract_function "$source_path" _report_post_deploy_smoke_failure
         printf '%s\n' \
             "PATH=$bin:\$PATH" \
@@ -191,7 +192,7 @@ EOF
     chmod +x "$bin/gh"
     {
         printf '%s\n' 'set -euo pipefail'
-        extract_function "$source_path" _notify_channel
+        extract_function "$NOTIFY_SH" _notify_channel
         extract_function "$source_path" _report_post_deploy_smoke_failure
         printf '%s\n' \
             "PATH=$bin:\$PATH" \
@@ -432,7 +433,7 @@ EOF
     fi
     {
         printf '%s\n' 'set -euo pipefail'
-        extract_function "$source_path" _notify_channel
+        extract_function "$NOTIFY_SH" _notify_channel
         extract_function "$source_path" _report_post_deploy_smoke_failure
         printf '%s\n' \
             "PATH=$bin:\$PATH" \
@@ -507,12 +508,12 @@ run_issue_variant() {
 }
 
 run_notify_pair() {
-    run_notify_variant restored "$DEPLOY_SH" ok
+    run_notify_variant restored "$NOTIFY_SH" ok
     run_notify_variant removed "$MUTATED_NOTIFY" failed
 }
 
 run_issue_pair() {
-    run_issue_variant restored_issue "$DEPLOY_SH" ok
+    run_issue_variant restored_issue "$ISSUE_SH" ok
     run_issue_variant removed_issue "$MUTATED_ISSUE" failed
 }
 
@@ -640,12 +641,13 @@ MUTATED_ISSUE_TRUNCATION="$TMP_ROOT/deploy-no-stdout-truncation.sh"
 MUTATED_ISSUE_MERGE="$TMP_ROOT/deploy-merged-issue-streams.sh"
 MUTATED_ISSUE_EMPTY_GUARD="$TMP_ROOT/deploy-no-empty-stdout-guard.sh"
 MUTATED_ISSUE_RC_GATE="$TMP_ROOT/deploy-no-gh-rc-gate.sh"
-python3 - "$DEPLOY_SH" "$MUTATED_NOTIFY" "$MUTATED_ISSUE" <<'PY'
+python3 - "$ISSUE_SH" "$MUTATED_NOTIFY" "$MUTATED_ISSUE" "$NOTIFY_SH" <<'PY'
 import sys
 from pathlib import Path
 
 source = Path(sys.argv[1]).read_text()
-notify = source.replace(
+notify_source = Path(sys.argv[4]).read_text()
+notify = notify_source.replace(
     "curl -sf --connect-timeout 2 --max-time 15 -X POST",
     "curl -sf -X POST",
     1,
@@ -655,12 +657,12 @@ issue = source.replace(
     "gh issue create",
     1,
 )
-assert notify != source
+assert notify != notify_source
 assert issue != source
 Path(sys.argv[2]).write_text(notify)
 Path(sys.argv[3]).write_text(issue)
 PY
-python3 - "$DEPLOY_SH" "$MUTATED_ISSUE_PIPE" <<'PY'
+python3 - "$ISSUE_SH" "$MUTATED_ISSUE_PIPE" <<'PY'
 import sys
 from pathlib import Path
 
@@ -673,7 +675,7 @@ mutated = source.replace(
 assert mutated != source
 Path(sys.argv[2]).write_text(mutated)
 PY
-python3 - "$DEPLOY_SH" "$MUTATED_ISSUE_READ" <<'PY'
+python3 - "$ISSUE_SH" "$MUTATED_ISSUE_READ" <<'PY'
 import sys
 from pathlib import Path
 
@@ -689,7 +691,7 @@ mutated = mutated.replace(
 assert mutated != source
 Path(sys.argv[2]).write_text(mutated)
 PY
-python3 - "$DEPLOY_SH" "$MUTATED_ISSUE_VALUE" "$MUTATED_ISSUE_TRUNCATION" \
+python3 - "$ISSUE_SH" "$MUTATED_ISSUE_VALUE" "$MUTATED_ISSUE_TRUNCATION" \
     "$MUTATED_ISSUE_EMPTY_GUARD" "$MUTATED_ISSUE_RC_GATE" <<'PY'
 import sys
 from pathlib import Path
@@ -724,7 +726,7 @@ Path(sys.argv[3]).write_text(truncation)
 Path(sys.argv[4]).write_text(empty_guard)
 Path(sys.argv[5]).write_text(rc_gate)
 PY
-python3 - "$DEPLOY_SH" "$MUTATED_ISSUE_MERGE" <<'PY'
+python3 - "$ISSUE_SH" "$MUTATED_ISSUE_MERGE" <<'PY'
 import sys
 from pathlib import Path
 
@@ -738,7 +740,7 @@ assert mutated != source
 Path(sys.argv[2]).write_text(mutated)
 PY
 
-for syntax_path in "$DEPLOY_SH" "$MUTATED_NOTIFY" "$MUTATED_ISSUE" \
+for syntax_path in "$ISSUE_SH" "$NOTIFY_SH" "$MUTATED_NOTIFY" "$MUTATED_ISSUE" \
     "$MUTATED_ISSUE_PIPE" "$MUTATED_ISSUE_READ" "$MUTATED_ISSUE_VALUE" \
     "$MUTATED_ISSUE_TRUNCATION" "$MUTATED_ISSUE_MERGE" \
     "$MUTATED_ISSUE_EMPTY_GUARD" "$MUTATED_ISSUE_RC_GATE"; do
@@ -750,20 +752,20 @@ for syntax_path in "$DEPLOY_SH" "$MUTATED_NOTIFY" "$MUTATED_ISSUE" \
     fi
 done
 
-run_issue_output_variant restored_value "$DEPLOY_SH" valid value
+run_issue_output_variant restored_value "$ISSUE_SH" valid value
 run_issue_output_mutant mutant_value "$MUTATED_ISSUE_VALUE" valid value
 run_issue_output_mutant mutant_merge "$MUTATED_ISSUE_MERGE" valid merge
-run_issue_output_variant restored_exact "$DEPLOY_SH" exact exact
-run_issue_output_variant restored_truncation "$DEPLOY_SH" truncated truncation
+run_issue_output_variant restored_exact "$ISSUE_SH" exact exact
+run_issue_output_variant restored_truncation "$ISSUE_SH" truncated truncation
 run_issue_output_mutant mutant_truncation "$MUTATED_ISSUE_TRUNCATION" truncated truncation
-run_issue_output_variant restored_nul_unsupported "$DEPLOY_SH" nul nul_unsupported
-run_issue_output_variant restored_empty "$DEPLOY_SH" empty empty
+run_issue_output_variant restored_nul_unsupported "$ISSUE_SH" nul nul_unsupported
+run_issue_output_variant restored_empty "$ISSUE_SH" empty empty
 run_issue_output_mutant mutant_empty "$MUTATED_ISSUE_EMPTY_GUARD" empty empty
-run_issue_output_variant restored_partial "$DEPLOY_SH" partial invalid
-run_issue_output_variant restored_failure "$DEPLOY_SH" failure failure
+run_issue_output_variant restored_partial "$ISSUE_SH" partial invalid
+run_issue_output_variant restored_failure "$ISSUE_SH" failure failure
 run_issue_output_mutant mutant_rc "$MUTATED_ISSUE_RC_GATE" failure rc
-run_issue_stderr_variant restored_stderr "$DEPLOY_SH" ok 8192
-run_issue_stderr_variant restored_exact_stderr "$DEPLOY_SH" exact 4096
+run_issue_stderr_variant restored_stderr "$ISSUE_SH" ok 8192
+run_issue_stderr_variant restored_exact_stderr "$ISSUE_SH" exact 4096
 run_issue_stderr_variant removed_stderr "$MUTATED_ISSUE_READ" failed 8192
 
 TCP_LISTENER_AVAILABLE=1
@@ -779,13 +781,13 @@ if [ "$TCP_LISTENER_AVAILABLE" -eq 1 ]; then
     wait "${LISTENER_PIDS[${#LISTENER_PIDS[@]}-1]}" 2>/dev/null || true
     run_listener_pairs
 fi
-run_issue_leader_exit_variant restored_leader_exit "$DEPLOY_SH" ok
+run_issue_leader_exit_variant restored_leader_exit "$ISSUE_SH" ok
 run_issue_leader_exit_variant removed_leader_exit "$MUTATED_ISSUE_PIPE" failed
-run_issue_writer_variant restored_finite "$DEPLOY_SH" finite ok
+run_issue_writer_variant restored_finite "$ISSUE_SH" finite ok
 run_issue_writer_variant removed_finite "$MUTATED_ISSUE_READ" finite failed
-run_issue_writer_variant restored_persistent "$DEPLOY_SH" persistent ok
+run_issue_writer_variant restored_persistent "$ISSUE_SH" persistent ok
 run_issue_writer_variant removed_persistent "$MUTATED_ISSUE_READ" persistent failed
-run_issue_writer_variant restored_growth_window "$DEPLOY_SH" race ok
+run_issue_writer_variant restored_growth_window "$ISSUE_SH" race ok
 run_issue_writer_variant mutant_growth_window "$MUTATED_ISSUE_TRUNCATION" race truncation
 
 python3 - "$RELAY_PY" "$MATRIX_PY" <<'PY'

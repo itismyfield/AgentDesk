@@ -29,13 +29,14 @@ extract_function() {
         $0 ~ start { printing = 1 }
         printing { print }
         printing && /^}$/ { exit }
-    ' "$DEPLOY_SH"
+    ' "${DEPLOY_SH%/*}/lib/deploy_sign_config.sh" "${DEPLOY_SH%/*}/lib/deploy_smoke_core.sh" "${DEPLOY_SH%/*}/lib/deploy_smoke_e2e.sh"
 }
 
 # Exercise the production functions without executing the deploy script.
 eval "$(extract_function _release_config_path)"
 eval "$(extract_function _post_deploy_smoke_note)"
 eval "$(extract_function _post_deploy_smoke_fail)"
+eval "$(extract_function _post_deploy_smoke_resolve_health_module)"
 eval "$(extract_function _post_deploy_smoke_resolve_cluster_standby)"
 eval "$(extract_function _post_deploy_smoke_wait_for_startup_recovery)"
 eval "$(extract_function _post_deploy_smoke_check_relay_round_trip)"

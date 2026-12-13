@@ -20,7 +20,7 @@ extract_function() {
         $0 ~ start { printing = 1 }
         printing { print }
         printing && /^}$/ { exit }
-    ' "$DEPLOY_SH"
+    ' "${DEPLOY_SH%/*}/lib/deploy_sign_config.sh" "${DEPLOY_SH%/*}/lib/deploy_peers.sh" "${DEPLOY_SH%/*}/lib/deploy_lock.sh"
 }
 
 mkdir -p "$TMP_ROOT/stubs" "$TMP_ROOT/tools"

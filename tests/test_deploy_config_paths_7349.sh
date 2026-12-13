@@ -14,7 +14,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
-SOURCE = Path(sys.argv[1]).read_text()
+DEPLOY = Path(sys.argv[1])
+SOURCE = DEPLOY.read_text() + "\n".join(
+    (DEPLOY.parent / "lib" / f"deploy_{name}.sh").read_text()
+    for name in ("sign_config", "pg_tunnel", "assets", "smoke_e2e")
+)
 REPO_ROOT = Path(sys.argv[2])
 
 
@@ -30,7 +34,7 @@ def rust_database_default(name):
 
 
 def function(name):
-    match = re.search(r"^" + re.escape(name) + r"\(\) \{\n.*?^\}(?=\n\n)", SOURCE, re.M | re.S)
+    match = re.search(r"^" + re.escape(name) + r"\(\) \{\n.*?^\}(?=\n\n|\n\Z)", SOURCE, re.M | re.S)
     if not match:
         raise AssertionError(f"production function missing: {name}")
     return match.group()
@@ -115,10 +119,8 @@ class DeployConfigPaths(unittest.TestCase):
             self.assertEqual((output / field).read_text(), rust_database_default(name))
 
     def test_policy_rewrite_only_edits_the_selected_file(self):
-        start = SOURCE.index("\nAGENTDESK_YAML=")
-        end = SOURCE.index('\nif [ -n "${ROUTINES_STAGED:-}" ]', start)
         original = self.canonical.read_bytes()
-        result = self.run_shell(SOURCE[start:end])
+        result = self.run_shell(function("_sync_release_policy_directory") + "\n_sync_release_policy_directory\n")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(f"  dir: {self.root}/policies", self.selected.read_text())
         self.assertEqual(self.canonical.read_bytes(), original)

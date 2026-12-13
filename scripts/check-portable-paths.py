@@ -42,6 +42,7 @@ DEFAULT_PATTERNS = (
     "scripts/deploy.sh",
     "scripts/deploy-dashboard.sh",
     "scripts/deploy-release.sh",
+    "scripts/lib/deploy_*.sh",
     "scripts/ensure-agentdesk-cli.sh",
     "scripts/install.sh",
     "scripts/queue-stability-batch.sh",

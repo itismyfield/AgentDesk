@@ -13,10 +13,16 @@ import tempfile
 
 REPO = Path(__file__).resolve().parents[1]
 DEPLOY_END = "\n_clean_release_build_cache_after_staging\n"
+DEPLOY_MODULES = (
+    "lib/deploy_sign_config.sh", "lib/deploy_source.sh", "lib/deploy_rollback.sh",
+    "lib/deploy_pg_tunnel.sh", "lib/deploy_peers.sh", "lib/deploy_schema_order.sh",
+    "lib/deploy_lock.sh", "lib/deploy_assets.sh",
+    "lib/deploy_smoke_core.sh", "lib/deploy_smoke_e2e.sh", "lib/deploy_smoke_result.sh",
+)
 # Shell files deploy-release.sh sources, copied verbatim into the dry repo.
 HELPERS = ("_deploy_policy_generation.sh", "lib/deploy_allow_degraded.sh", "lib/deploy_preexisting_degraded.sh",
            "lib/deploy_peer_verdict.sh", "lib/deploy_runtime_guide.sh", "lib/dashboard_build_commit.sh",
-           "lib/deploy_routines.sh")
+           "lib/deploy_routines.sh", *DEPLOY_MODULES)
 DEFAULTS = """
 ADK_DEFAULT_PORT=1
 setup_sccache_env() { return 1; }
@@ -94,6 +100,8 @@ def observe(repo: Path, script: str, profile: str, *, evidence: Path | None = No
                 raise ValueError("legacy checkout fixture requires deploy-release.sh")
             tool_dir = root / "tools/scripts"
             shutil.copytree(script_dir, tool_dir)
+            for name in DEPLOY_MODULES:
+                (script_dir / name).unlink()
             script_dir = tool_dir
             env["AGENTDESK_REPO_DIR"] = str(root / "repo")
             legacy_token = root / "repo/scripts/build_token.py"

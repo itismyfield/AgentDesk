@@ -44,7 +44,7 @@ extract_function() {
         $0 ~ start { printing = 1 }
         printing { print }
         printing && /^}$/ { exit }
-    ' "$REPO_ROOT/scripts/deploy-release.sh"
+    ' "$REPO_ROOT/scripts/lib/deploy_rollback.sh"
 }
 for function_name in _capture_deploy_preexisting_reader_alarms _rollback_release_binary; do
     definition=$(extract_function "$function_name")

@@ -16,7 +16,7 @@ extract_function() {
         $0 ~ start { printing = 1 }
         printing { print }
         printing && /^}$/ { exit }
-    ' "$DEPLOY_SH"
+    ' "${DEPLOY_SH%/*}/lib/deploy_smoke_core.sh"
 }
 
 # Exercise the production functions without executing the deploy script.
