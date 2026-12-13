@@ -73,7 +73,7 @@ fn target(provider: &ProviderKind, state: &inflight::InflightTurnState, current:
         && !state.runtime_kind_unknown_on_disk
         && !(state.runtime_kind.is_none() && state.version > inflight::inflight_state_version())
         && recovery_tmux_session_name(provider, state)
-            .is_some_and(|name| super::turn_bridge::herdr_marked(&name))
+            .is_some_and(|name| super::turn_stop::herdr_marked(&name))
         && !inflight::before_start_receipt_present(provider, state.channel_id)
 }
 

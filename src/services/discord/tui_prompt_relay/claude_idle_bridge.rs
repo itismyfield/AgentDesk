@@ -1,4 +1,4 @@
-use super::super::turn_bridge::BridgeCompletionSignal;
+use super::super::turn_context::BridgeCompletionSignal;
 use super::*;
 
 #[cfg(unix)]

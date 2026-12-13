@@ -710,7 +710,7 @@ pub(super) fn read_codex_idle_completion(
     tmux: &str,
     own_turn: Option<String>,
 ) -> Result<claude_idle_bridge::IdleReaderCompletion, String> {
-    let generation = crate::services::discord::turn_bridge::tmux_generation_file_mtime_ns(tmux);
+    let generation = crate::services::discord::turn_stop::tmux_generation_file_mtime_ns(tmux);
     let binding = crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(tmux)
         .filter(|binding| {
             binding.runtime_kind == RuntimeHandoffKind::CodexTui

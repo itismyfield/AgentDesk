@@ -25,24 +25,6 @@ pub fn should_delegate_bridge_relay_to_watcher(
         && !recovery_retry
 }
 
-/// A watcher adopted only after Done resumes past the body O consumed, so it never ends the
-/// turn and the bridge keeps the terminal.
-pub fn o_body_needs_bridge_terminal(
-    watcher_adopted_after_done: bool,
-    full_response: &str,
-    channel_id: ChannelId,
-    inflight_state: &InflightTurnState,
-    can_deliver_directly: bool,
-) -> bool {
-    watcher_adopted_after_done
-        && !full_response.trim().is_empty()
-        && super::terminal_controller_cutover::bridge_o_body_peek_decision(
-            channel_id,
-            inflight_state,
-            can_deliver_directly,
-        ) == Ok(true)
-}
-
 /// A watcher owner adopted by the durable bridge-entry merge owns the whole
 /// turn, including detached bytes, only while that exact owner epoch remains
 /// current. Later handoff claims invalidate the epoch before owner-kind ABA.
@@ -118,7 +100,6 @@ pub(super) fn emit_bridge_empty_terminal_response_visibility(
     watcher_relay_available_for_turn: bool,
     standby_relay_owns_output: bool,
     rx_disconnected: bool,
-    tmux_handed_off: bool,
     response_sent_offset: usize,
     full_response_len: usize,
     tmux_last_offset: Option<u64>,
@@ -142,7 +123,6 @@ pub(super) fn emit_bridge_empty_terminal_response_visibility(
         ),
         "standby_relay_owns_output": standby_relay_owns_output,
         "rx_disconnected": rx_disconnected,
-        "tmux_handed_off": tmux_handed_off,
         "response_sent_offset": response_sent_offset,
         "full_response_len": full_response_len,
     });
