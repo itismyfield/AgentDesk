@@ -972,6 +972,72 @@ async fn unchanged_restored_receipt_is_submitted_once() {
 }
 
 #[tokio::test]
+async fn receipt_evidence_reopens_after_a_non_native_rival_is_abandoned() {
+    use crate::services::tui_input::human_frame::history::v2::Registry;
+    use serde_json::json;
+
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let (f, mut capture, port) = restored_receipt(&runtime.path().join("runtime"), 8926004).await;
+    let history = Registry::runtime().unwrap();
+    let ns = "native-fixture";
+    history.note_native_any_key(ns, &f.ticket).unwrap();
+    let mut rival = f.input.clone();
+    rival["attempt"]["nonce"] = json!("other-attempt");
+    history.prepare(ns, &rival).unwrap();
+    let view = || {
+        history
+            .native_classification_for_channel(f.ticket.channel_id)
+            .unwrap()
+    };
+    let revision = view().revision;
+    for _ in 0..3 {
+        poll(&mut capture, &port).await;
+    }
+    assert_eq!(
+        RECEIPT_SUBMISSIONS.take(),
+        [Err("native receipt ownership unresolved".into())]
+    );
+    assert!(view().registrations[0].receipts.is_empty());
+    history
+        .project(&json!({
+            "namespace": ns, "head_injection": f.input,
+            "refused_inputs": [{"input": rival}]
+        }))
+        .unwrap();
+    assert_eq!(view().revision, revision);
+    poll(&mut capture, &port).await;
+    assert_eq!(RECEIPT_SUBMISSIONS.take(), [Ok(())]);
+    assert_eq!(view().registrations[0].receipts, ["own"]);
+}
+
+#[tokio::test]
+async fn receipt_evidence_ignores_sidechain_growth_after_the_exact_row() {
+    use std::io::Write;
+
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let (f, mut capture, port) = restored_receipt(&runtime.path().join("runtime"), 8926005).await;
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&f.ticket.source.as_ref().unwrap().transcript)
+        .unwrap();
+    poll(&mut capture, &port).await;
+    for i in 0..3 {
+        let before = capture.sources.native_reductions();
+        let child = serde_json::json!({"type":"user", "uuid":format!("child-{i}"),
+            "sessionId":"native", "isSidechain":true, "message":{"content":"child"}});
+        writeln!(file, "{child}").unwrap();
+        poll(&mut capture, &port).await;
+        assert!(capture.sources.native_reductions() > before);
+    }
+    let calls = RECEIPT_SUBMISSIONS.take();
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert_eq!(
+        calls[0],
+        Err("native receipt identity/hash/key mismatch".into())
+    );
+}
+
+#[tokio::test]
 async fn restored_receipt_resubmits_once_when_its_key_arrives() {
     let runtime = crate::config::TestRuntimeRootGuard::new();
     let (f, mut capture, port) = restored_receipt(&runtime.path().join("runtime"), 8926002).await;
