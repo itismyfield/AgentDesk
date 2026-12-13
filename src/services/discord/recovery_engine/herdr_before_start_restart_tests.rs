@@ -5,7 +5,7 @@ use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::provider::cancel_token_claude_interrupt::HERDR_SETTLEMENT_OVERRIDE;
 use crate::services::session_host;
 
-const CHANNEL: u64 = 1_479_671_301_387_200_000;
+const CHANNEL: u64 = 900_000_000_084_769_003;
 const NONCE: &str = "nonce-before-start-restart";
 const CURRENT: u64 = 9;
 
