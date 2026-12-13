@@ -427,7 +427,7 @@ pub(in crate::services::discord::turn_bridge::terminal_outcome_delivery) async f
         }
 
         let resume_retry_queued = auto_retry.queued();
-        let mut delivery_response = terminal_delivery_response_after_offset(
+        let delivery_response = terminal_delivery_response_after_offset(
             &full_response,
             response_sent_offset,
             terminal_empty_response_notice.as_deref(),

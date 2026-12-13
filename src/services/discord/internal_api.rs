@@ -355,26 +355,6 @@ pub fn take_kv_value(key: &str) -> Result<Option<String>, String> {
     )
 }
 
-pub(crate) fn delete_kv_value(key: &str) -> Result<(), String> {
-    let ctx = load_context()?;
-    let Some(pool) = ctx.pg_pool.as_ref() else {
-        return Err("direct runtime pg context is unavailable".to_string());
-    };
-    let key = key.to_string();
-    crate::utils::async_bridge::block_on_pg_result(
-        pool,
-        move |bridge_pool| async move {
-            sqlx::query("DELETE FROM kv_meta WHERE key = $1")
-                .bind(&key)
-                .execute(&bridge_pool)
-                .await
-                .map_err(|err| format!("delete pg kv_meta {key}: {err}"))?;
-            Ok(())
-        },
-        |error| error,
-    )
-}
-
 pub fn clear_kv_prefix(prefix: &str) -> Result<(), String> {
     let ctx = load_context()?;
     let Some(pool) = ctx.pg_pool.as_ref() else {

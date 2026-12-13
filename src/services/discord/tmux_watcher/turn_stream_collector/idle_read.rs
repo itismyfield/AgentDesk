@@ -15,7 +15,6 @@ pub(super) struct IdleReadState<'a> {
     pub(super) cancel: &'a Arc<AtomicBool>,
     pub(super) jsonl_notify: &'a Arc<tokio::sync::Notify>,
     pub(super) dead_marker_notify: &'a Arc<tokio::sync::Notify>,
-    pub(super) watcher_thread_channel_id: Option<u64>,
     pub(super) data_start_offset: u64,
     pub(super) current_offset: &'a mut u64,
     pub(super) last_liveness_probe_at: &'a mut tokio::time::Instant,
@@ -44,7 +43,6 @@ pub(super) async fn process_idle_read(phase: IdleReadState<'_>, off: u64) -> Idl
         cancel,
         jsonl_notify,
         dead_marker_notify,
-        watcher_thread_channel_id,
         data_start_offset,
         current_offset,
         last_liveness_probe_at,
@@ -166,7 +164,6 @@ pub(super) async fn process_idle_read(phase: IdleReadState<'_>, off: u64) -> Idl
             crate::services::provider::ReadyForInputIdleState::PostWorkIdleTimeout => {
                 #[cfg(any(test, feature = "test-support"))]
                 o_test::post_work_idle(watcher_provider.clone(), channel_id);
-                let ts = chrono::Local::now().format("%H:%M:%S");
                 let stall_inflight_snapshot =
                     crate::services::discord::inflight::load_inflight_state(
                         watcher_provider,

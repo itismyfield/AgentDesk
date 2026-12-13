@@ -1,6 +1,5 @@
 //! Regression coverage for terminal delivery epilogue routing.
 
-use super::delivery_epilogue::*;
 use super::delivery_epilogue_test_support::*;
 use super::*;
 use crate::services::session_host;

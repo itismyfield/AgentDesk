@@ -21,7 +21,7 @@ use crate::services::tmux_diagnostics::{
     build_tmux_death_diagnostic, read_tmux_exit_reason, record_tmux_exit_reason,
 };
 
-use super::formatting::{ReplaceLongMessageOutcome, plan_streaming_rollover, truncate_str};
+use super::formatting::{ReplaceLongMessageOutcome, plan_streaming_rollover};
 use super::placeholder_cleanup::{PlaceholderCleanupOperation, PlaceholderCleanupOutcome};
 use super::settings::{
     channel_supports_provider, load_last_session_path, resolve_role_binding,

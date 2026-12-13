@@ -263,13 +263,11 @@ impl TerminalOutcomeDeliveryOutput {
 pub(super) struct DeliveryEpilogueContext<'a> {
     pub(super) shared_owned: &'a Arc<SharedData>,
     pub(super) gateway: &'a Arc<dyn TurnGateway>,
-    pub(super) cancel_token: &'a Arc<crate::services::provider::CancelToken>,
     pub(super) provider: &'a ProviderKind,
     pub(super) channel_id: ChannelId,
     pub(super) user_msg_id: Option<MessageId>,
     pub(super) current_msg_id: MessageId,
     pub(super) adk_session_key: &'a Option<String>,
-    pub(super) adk_cwd: &'a Option<String>,
     pub(super) dispatch_id: &'a Option<String>,
     pub(super) turn_id: &'a String,
     pub(super) full_response: &'a String,
@@ -278,8 +276,6 @@ pub(super) struct DeliveryEpilogueContext<'a> {
     pub(super) transport_error: bool,
     /// The turn ends on the bridge's provider failure notice (see `is_provider_failure_turn`).
     pub(super) provider_failure: bool,
-    pub(super) recovery_retry: bool,
-    pub(super) resume_failure_detected: bool,
     pub(super) claude_tui_followup_pre_submit_requeue_candidate: bool,
     pub(super) claude_tui_busy_requeue_pending: bool,
     pub(super) busy_attempt_cost: std::time::Duration,

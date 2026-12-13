@@ -7,7 +7,7 @@ use super::termination::session::Prepared;
 use crate::app_state::AppState;
 use crate::db::dispatched_sessions::hosted_execution::http_force::herdr_execution;
 use crate::services::provider::ProviderKind;
-use crate::services::turn_orchestrator::{Expected, HttpTerminate};
+use crate::services::turn_orchestrator::Expected;
 
 mod effects;
 use effects::{HERDR_TERMINATE, HerdrKillEffects, KillInput, herdr_force_kill_effects};

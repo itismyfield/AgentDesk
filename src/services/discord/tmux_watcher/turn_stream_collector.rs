@@ -686,7 +686,6 @@ async fn collect_turn_stream_body(
                             cancel: &cancel,
                             jsonl_notify: &jsonl_notify,
                             dead_marker_notify: &dead_marker_notify,
-                            watcher_thread_channel_id,
                             data_start_offset,
                             current_offset: &mut current_offset,
                             last_liveness_probe_at: &mut last_liveness_probe_at,

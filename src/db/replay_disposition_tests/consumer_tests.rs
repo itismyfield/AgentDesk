@@ -1,6 +1,5 @@
 use crate::db::intake_outbox::{self, FailedPreAcceptSweepOutcome};
 use crate::db::replay_disposition::tests::*;
-use crate::db::replay_disposition::*;
 use sqlx::PgPool;
 
 #[tokio::test]

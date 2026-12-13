@@ -1,6 +1,4 @@
 use std::sync::Arc;
-#[cfg(any(test, feature = "test-support"))]
-use std::time::Duration;
 
 use crate::services::provider::ProviderKind;
 
@@ -411,7 +409,7 @@ fn schedule_reaction_cleanup(shared: Arc<SharedData>, request: ReactionCleanupRe
 #[cfg(test)]
 async fn retry_once_after_backoff<F, Fut, E>(
     mut operation: F,
-    backoff: Duration,
+    backoff: std::time::Duration,
 ) -> Result<(), (E, E)>
 where
     F: FnMut() -> Fut,

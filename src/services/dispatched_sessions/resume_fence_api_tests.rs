@@ -28,7 +28,7 @@ async fn selector_get_hides_fenced_ids_and_returns_the_new_id_after_release_pg()
     .execute(&pool)
     .await
     .unwrap();
-    let mut config = crate::config::Config::default();
+    let config = crate::config::Config::default();
     let broadcast_tx = crate::eventbus::new_broadcast();
     let state = AppState::<()> {
         pg_pool: Some(pool.clone()),

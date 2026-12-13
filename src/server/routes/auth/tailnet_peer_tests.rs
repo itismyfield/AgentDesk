@@ -19,11 +19,8 @@ const NODE_PATHS: [(&str, Method); 2] = [
     ("/api/internal/node-probe", Method::GET),
     ("/api/internal/home-stop/v1", Method::POST),
 ];
-const OTHER_INTERNAL: [&str; 5] = [
-    "/api/internal/link-dispatch-thread",
-    "/api/internal/card-thread",
-    "/api/internal/pending-dispatch-for-thread",
-    "/api/internal/escalation/emit",
+const OTHER_INTERNAL: [&str; 2] = [
+    "/api/internal/node-probe/suffix",
     "/api/dispatched-sessions/webhook",
 ];
 const HOOK_TUI: [&str; 6] = [
@@ -85,10 +82,7 @@ fn protected(token: Option<&str>) -> (Router, tempfile::TempDir) {
         .map(|(p, _)| *p)
         .chain(OTHER_INTERNAL)
         .chain(HOOK_TUI.into_iter().filter(|p| p.starts_with("/api/")))
-        .chain([
-            "/api/sessions/example/tmux-output",
-            "/api/internal/node-probe/suffix",
-        ])
+        .chain(["/api/sessions/example/tmux-output"])
     {
         api = api.route(path.strip_prefix("/api").unwrap(), any(principal));
     }

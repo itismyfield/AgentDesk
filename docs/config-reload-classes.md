@@ -35,7 +35,7 @@ seconds with content comparison, independently of native filesystem notification
 | `discord.bots.*.provider` | restart | `src/services/discord/settings/read.rs` load_bot_settings (run_bot -> SharedData.settings) |
 | `discord.bots.*.agent` | restart | `src/services/discord/settings/read.rs` load_bot_settings (run_bot -> SharedData.settings) |
 | `discord.bots.*.auth` | restart | `src/services/discord/settings/read.rs` load_bot_settings (SharedData.settings at run_bot) |
-| `discord.guild_id` | restart | `src/services/auto_queue/fsm.rs` AutoQueueActivateDeps::from_state; `src/server/routes/agents.rs` agent_dispatched_sessions and `src/cli/direct.rs` resolve_guild_id (effective_guild_id with onboarding override) |
+| `discord.guild_id` | restart | `src/server/routes/agents.rs` agent_dispatched_sessions and `src/cli/direct.rs` resolve_guild_id (effective_guild_id with onboarding override) |
 | `discord.decisions` | live | `src/cli/discord_channel_create.rs` create_forum (config loaded per CLI run) |
 | `discord.dm_default_agent` | live | `src/services/discord/agentdesk_config.rs` resolve_dm_default_agent (validated snapshot per DM) |
 | `discord.message_read_channel_ids` | live | `src/server/routes/discord.rs` channel_messages (validated snapshot per request) |
@@ -97,13 +97,13 @@ seconds with content comparison, independently of native filesystem notification
 | `cluster.gateway_handback_breaker.suppress_secs` | live | `src/services/discord/runtime_bootstrap/gateway_handback_breaker.rs` GatewayHandbackBreaker::for_owner (config closure = config::snapshot per call) |
 | `cluster.labels` | restart | `src/services/cluster/node_registry.rs` bootstrap (labels JSON captured into spawn_heartbeat_loop) |
 | `cluster.capabilities` | restart | `src/services/cluster/node_registry.rs` bootstrap (base_capabilities captured into heartbeat) |
-| `cluster.nodes` | restart | `src/services/dispatches/wait_queue.rs` RUNTIME_CLUSTER_CONFIG (set once in server::run); forwarding trust from boot AppState |
-| `cluster.blackout_windows` | restart | `src/services/dispatches/wait_queue.rs` RUNTIME_CLUSTER_CONFIG (set once in server::run) and dispatch_outbox_loop |
-| `cluster.dispatch_routing.default_preferred_labels` | restart | `src/services/dispatches/wait_queue.rs` RUNTIME_CLUSTER_CONFIG (set once in server::run) + outbox_queue.rs:dispatch_outbox_loop + node_registry.rs:spawn_stale_claim_owner_reassignment_loop |
-| `cluster.dispatch_routing.opt_out_dispatch_types` | live | `src/dispatch/dispatch_create.rs` dispatch_required_capabilities (validated snapshot) |
-| `cluster.dispatch_routing.constraints` | restart | `src/services/dispatches/wait_queue.rs` RUNTIME_CLUSTER_CONFIG (set once in server::run) + outbox_queue.rs:dispatch_outbox_loop + node_registry.rs:spawn_stale_claim_owner_reassignment_loop |
-| `cluster.dispatch_routing.wait_timeout_secs` | restart | `src/services/dispatches/wait_queue.rs` wake_waiting_dispatch_outbox_pg (only invoked with boot copies) |
-| `cluster.dispatch_routing.wake_interval_secs` | restart | `src/services/dispatches/outbox_queue.rs` dispatch_outbox_loop |
+| `cluster.nodes` | restart | `src/services/cluster/node_registry.rs` bootstrap and forwarding trust from boot AppState |
+| `cluster.blackout_windows` | restart | `src/services/cluster/routing_constraint.rs` BlackoutWindowConstraint::from_config |
+| `cluster.dispatch_routing.default_preferred_labels` | restart | `src/config/cluster_types.rs` ClusterDispatchRoutingConfig (parsed only) |
+| `cluster.dispatch_routing.opt_out_dispatch_types` | live | `src/config/cluster_types.rs` ClusterDispatchRoutingConfig (parsed only) |
+| `cluster.dispatch_routing.constraints` | restart | `src/services/cluster/routing_constraint.rs` constraints_from_cluster_config |
+| `cluster.dispatch_routing.wait_timeout_secs` | restart | `src/config/cluster_types.rs` ClusterDispatchRoutingConfig (parsed only) |
+| `cluster.dispatch_routing.wake_interval_secs` | restart | `src/config/cluster_types.rs` ClusterDispatchRoutingConfig (parsed only) |
 | `cluster.intake_routing.capacity_aware` | live | `src/services/cluster/execution_capacity.rs` automatic_enabled (config::snapshot) |
 | `cluster.intake_routing.enabled` | restart | `src/services/discord/runtime_bootstrap/intake.rs` run_bot_maybe_spawn_intake_worker (worker consumer spawned only if effective mode != disabled at bot boot) |
 | `cluster.intake_routing.mode` | restart | `src/services/discord/runtime_bootstrap/intake.rs` run_bot_maybe_spawn_intake_worker |
@@ -164,7 +164,7 @@ seconds with content comparison, independently of native filesystem notification
 | `routines.failure_pause_auto_resume_secs` | restart | `src/server/routes/routines/handlers.rs` run_routine_now (AppState.config) |
 | `routines.startup_grace_secs` | live | `src/server/routine_runtime.rs` routine_runtime_loop (after_startup_grace with per-tick value) |
 | `routines.max_consecutive_failures` | restart | `src/server/routes/routines/handlers.rs` run_routine_now (AppState.config) |
-| `onboarding.guild_id` | restart | `src/services/auto_queue/fsm.rs` AutoQueueActivateDeps::from_state (AppState effective_guild_id) |
+| `onboarding.guild_id` | restart | `src/server/routes/agents.rs` agent_dispatched_sessions (effective_guild_id) |
 | `onboarding.default_categories` | live | `src/services/onboarding/channel.rs` apply_runtime_config_defaults (current() -> OnboardingConfig::resolve_category) |
 | `onboarding.provider_suffix_map` | live | `src/services/provider/runtime.rs` ProviderRuntimeExt::from_channel_suffix (current()) |
 | `onboarding.provider_options` | live | `src/config/onboarding.rs` OnboardingConfig::is_empty (no daemon reader) |

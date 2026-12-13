@@ -111,32 +111,6 @@ fn resolve_blocking(pool: &PgPool, session_key: &str) -> Result<LegacyTarget, De
     .unwrap_or_else(|error| Err(defer("lookup_failed", error)))
 }
 
-pub(crate) fn session_command_target(
-    pg_pool: Option<&PgPool>,
-    session_key: &str,
-    op: &str,
-) -> Result<String, String> {
-    let resolved = match pg_pool {
-        None => Err(defer("lookup_failed", "postgres backend is required")),
-        Some(pool) => resolve_blocking(pool, session_key.trim()),
-    };
-    let deferral = match resolved {
-        Ok(legacy) => match legacy.tmux_name() {
-            Some(name) => return Ok(name.to_string()),
-            None => defer("host_unknown", "no tmux name"),
-        },
-        Err(deferral) => deferral,
-    };
-    let (reason, error) = match deferral.reason {
-        "herdr" => (
-            "herdr_unsupported",
-            format!("session.{op} is not supported for herdr sessions"),
-        ),
-        reason => (reason, format!("session.{op} refused: {}", deferral.detail)),
-    };
-    Err(json!({ "ok": false, "refused": true, "reason": reason, "error": error }).to_string())
-}
-
 fn deferred(deferral: Deferral) -> Value {
     json!({ "state": "unknown", "reason": deferral.reason, "detail": deferral.detail })
 }

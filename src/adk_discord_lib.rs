@@ -372,7 +372,6 @@ pub mod services {
         pub use bot_runtime::advance_last_message_checkpoint;
         #[cfg(any(test, feature = "test-support"))]
         pub use bot_runtime::check_deferred_restart;
-        pub(crate) use bot_runtime::has_fresh_inflight_for_channel;
         #[cfg(any(test, feature = "test-support"))]
         pub use bot_runtime::increment_counter;
         pub(in crate::services::discord) use bot_runtime::increment_global_active;

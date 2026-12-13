@@ -74,7 +74,6 @@ const HOST_PROBES: &[(&str, &str)] = &[
     ("POST", "/tui/send"),
     ("POST", "/hooks/claude/Stop"),
     ("POST", "/api/hook/reset-status"),
-    ("GET", "/api/internal/card-thread"),
     ("GET", "/api/internal/node-probe"),
 ];
 

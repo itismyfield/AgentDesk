@@ -195,7 +195,6 @@ use self::post_stream_exit::*;
 use self::pre_emit_guard::*;
 use self::session_bound_ack::*;
 use self::single_message_footer::*;
-use self::stall_exit::*;
 use self::streaming_status_tick::*;
 use self::supervisor_relay::*;
 use self::terminal_abort_exits::*;

@@ -2605,7 +2605,7 @@ mod role_map_retirement_tests {
     #[test]
     fn completion_persists_yaml_without_role_map_and_ignores_leftovers() {
         let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
-        let mut config = crate::config::Config::default();
+        let config = crate::config::Config::default();
         let path = onboarding_config_path(root.path());
         crate::config::test_env::assert_test_config_write_within_root(root.path(), &path);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -2641,7 +2641,7 @@ mod role_map_retirement_tests {
             &channels,
         );
         let legacy = root.path().join("config/role_map.json");
-        let (report, _) = persist_complete_filesystem_artifacts(
+        let report = persist_complete_filesystem_artifacts(
             &ctx,
             root.path(),
             &body,
@@ -2662,7 +2662,7 @@ mod role_map_retirement_tests {
             Some("73490001")
         );
         std::fs::write(&legacy, "invalid JSON must stay untouched").unwrap();
-        let (report, _) = persist_complete_filesystem_artifacts(
+        let report = persist_complete_filesystem_artifacts(
             &ctx,
             root.path(),
             &body,
