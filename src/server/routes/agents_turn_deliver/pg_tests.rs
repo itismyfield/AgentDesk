@@ -184,7 +184,7 @@ async fn assert_origin_retry_audits_once(staging_failed: bool) {
     sqlx::query(restore).execute(&pool).await.unwrap();
 
     let retry = if staging_failed {
-        send().await
+        super::tests::retry_across_nodes(&_root, &pool, &pending, &probe, send, count_audits).await
     } else {
         let (retry, concurrent_retry) = tokio::join!(send(), send());
         assert_eq!(concurrent_retry, retry);
