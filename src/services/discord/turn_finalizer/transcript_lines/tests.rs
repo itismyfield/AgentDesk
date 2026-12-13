@@ -24,6 +24,67 @@ fn parse_lines(
 }
 
 #[test]
+fn native_claude_tool_parent_span_roundtrips() {
+    use serde_json::json;
+
+    let cases = [
+        (
+            "one",
+            json!({"parent_tool_use_id": " task-a "}),
+            Some("task-a"),
+        ),
+        ("top", json!({}), None),
+        ("two", json!({"parentToolUseId": "task-b"}), Some("task-b")),
+        ("blank", json!({"parent_tool_use_id": " \t "}), None),
+        ("root", json!({"parent_tool_use_id": null}), None),
+    ];
+    let mut buffer = String::new();
+    for (index, (id, metadata, _)) in cases.iter().enumerate() {
+        let mut record = metadata.clone();
+        record["type"] = json!("assistant");
+        record["timestamp"] = json!(format!("2026-12-05T03:00:00.{index:03}Z"));
+        record["message"] = json!({"role":"assistant", "content":[{
+            "type":"tool_use", "id":id, "name":"Bash", "input":{"command":"pwd"}
+        }]});
+        buffer.push_str(&format!("{record}\n"));
+    }
+    let (_, _, watcher, _) = parse_lines(&buffer);
+    let mut tools =
+        WatcherToolState::for_native_claude_run(Some("2026-12-05T03:00:00Z".parse().unwrap()));
+    process_watcher_lines_for_turn(
+        &mut buffer,
+        &mut StreamLineState::new(),
+        &mut String::new(),
+        &mut tools,
+        None,
+        None,
+    );
+
+    let events = serde_json::to_value(&tools.transcript_events).unwrap();
+    assert_eq!(events.as_array().unwrap().len(), cases.len());
+    for (index, (id, _, parent)) in cases.into_iter().enumerate() {
+        let event = &events[index];
+        assert_eq!(event["kind"], "tool_use");
+        assert_eq!(event["span_id"], id);
+        assert_eq!(event["offset_ms"], index);
+        assert_eq!(
+            event.get("parent_span_id").cloned(),
+            parent.map(|p| json!(p)),
+            "{id}"
+        );
+        assert_eq!(event["content"], r#"{"command":"pwd"}"#);
+        assert_eq!(event["status"], "running");
+        let ordinary = serde_json::to_value(&watcher.transcript_events[index]).unwrap();
+        assert!(ordinary.get("parent_span_id").is_none());
+    }
+    let decoded: Vec<SessionTranscriptEvent> = serde_json::from_value(events.clone()).unwrap();
+    assert_eq!(serde_json::to_value(decoded).unwrap(), events);
+    let legacy = json!({"kind":"tool_use","tool_name":"Bash","is_error":false});
+    let decoded: SessionTranscriptEvent = serde_json::from_value(legacy.clone()).unwrap();
+    assert_eq!(serde_json::to_value(decoded).unwrap(), legacy);
+}
+
+#[test]
 fn thinking_redaction_keeps_private_text_out_of_transcript_and_response() {
     let private = "private-thinking-8705";
     let start = serde_json::json!({

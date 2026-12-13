@@ -7,7 +7,7 @@ use super::settings::{
     load_last_session_path, resolve_role_binding,
     validate_bot_channel_routing_with_provider_channel,
 };
-use super::turn_bridge::stale_inflight_message;
+use super::turn_stop::stale_inflight_message;
 use super::turn_view_reconciler::note_intake_turn_completed as tv_done;
 use super::*;
 use crate::db::turns::TurnTokenUsage;

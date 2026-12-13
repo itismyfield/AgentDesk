@@ -5,82 +5,6 @@
 
 use super::super::super::*;
 
-#[cfg(any(test, feature = "test-support"))]
-std::thread_local! {
-    static TEST_ATOMIC_STAMP_FAILURE_COUNTDOWN: std::cell::Cell<Option<usize>> =
-        const { std::cell::Cell::new(None) };
-}
-
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub struct AtomicStampFailureGuard;
-
-#[cfg(all(any(test, feature = "test-support"), unix))]
-impl Drop for AtomicStampFailureGuard {
-    fn drop(&mut self) {
-        TEST_ATOMIC_STAMP_FAILURE_COUNTDOWN.set(None);
-    }
-}
-
-#[cfg(any(test, feature = "test-support"))]
-fn injected_atomic_stamp_failure() -> bool {
-    TEST_ATOMIC_STAMP_FAILURE_COUNTDOWN.with(|countdown| match countdown.get() {
-        Some(1) => {
-            countdown.set(None);
-            true
-        }
-        Some(remaining) => {
-            countdown.set(Some(remaining - 1));
-            false
-        }
-        None => false,
-    })
-}
-
-/// Identity-guarded replacement for the legacy tmux-wrapper `TmuxReady` blind
-/// `save_inflight_state`. The caller captures the expected 4-field identity
-/// (`user_msg_id`, `started_at`, `tmux_session_name`, `turn_start_offset`)
-/// before applying handoff mutations, so a decline means a concurrent turn
-/// re-owned the channel between the snapshot and the write — exactly the
-/// clobber this guard removes. `output_path` is NOT pinned
-/// (restamp variant): a warm follow-up legitimately re-points the row at the
-/// resolved legacy `/tmp` session path (`resolve_session_temp_path`;
-/// claude.rs/codex.rs follow-up arms), which differs from the intake
-/// seed (codex r1 on the strict variant).
-///
-/// A declined save (`RowAbsent` or any identity-mismatch variant) is surfaced
-/// #4218 `channel_id` log key (the gate also logs the skip internally) and the
-/// outcome is returned so the `TmuxReady` arm can keep its dirty marking
-/// consistent with row ownership (see
-/// [`tmux_ready_state_dirty_after_guarded_save`]).
-pub(super) fn guarded_runtime_handoff_save(
-    persisted_baseline: &InflightTurnState,
-    inflight_state: &mut InflightTurnState,
-    expected: &crate::services::discord::inflight::InflightTurnIdentity,
-    channel_id: ChannelId,
-    caller: &'static str,
-) -> crate::services::discord::inflight::GuardedSaveOutcome {
-    use crate::services::discord::inflight::{
-        GuardedSaveOutcome, stamp_runtime_handoff_if_matches_identity,
-    };
-    let outcome = stamp_runtime_handoff_if_matches_identity(
-        (persisted_baseline, &mut *inflight_state),
-        expected,
-        caller,
-    );
-    if outcome == GuardedSaveOutcome::IoError {
-        inflight_state.clone_from(persisted_baseline);
-    }
-    if outcome == GuardedSaveOutcome::RowAbsent || outcome.is_identity_mismatch_legacy() {
-        tracing::warn!(
-            channel_id = channel_id.get(),
-            caller,
-            ?outcome,
-            "inflight identity-guarded runtime-handoff save skipped; durable row no longer owned by this turn"
-        );
-    }
-    outcome
-}
-
 /// Identity-guarded atomic stamp for runtime handoffs that may first-populate
 /// `tmux_session_name`. The store validates the pre-mutation durable identity
 /// and authority under the sidecar lock, then patches only runtime/session/
@@ -96,11 +20,6 @@ pub(super) fn guarded_runtime_atomic_stamp(
     use crate::services::discord::inflight::{
         GuardedSaveOutcome, stamp_runtime_handoff_if_matches_identity,
     };
-    #[cfg(any(test, feature = "test-support"))]
-    if injected_atomic_stamp_failure() {
-        inflight_state.clone_from(persisted_baseline);
-        return GuardedSaveOutcome::IoError;
-    }
     let outcome = stamp_runtime_handoff_if_matches_identity(
         (persisted_baseline, &mut *inflight_state),
         expected,
@@ -123,6 +42,7 @@ pub(super) fn guarded_runtime_atomic_stamp(
 pub(super) struct RuntimeLocator {
     pub(super) kind: crate::services::agent_protocol::RuntimeHandoffKind,
     pub(super) output_path: String,
+    pub(super) input_fifo_path: Option<String>,
     pub(super) session_name: String,
     pub(super) session_id: Option<String>,
     pub(super) last_offset: u64,
@@ -130,12 +50,25 @@ pub(super) struct RuntimeLocator {
 }
 
 impl RuntimeLocator {
-    pub(super) fn from_handoff(
-        handoff: crate::services::agent_protocol::RuntimeHandoff,
-    ) -> Option<Self> {
+    pub(super) fn from_handoff(handoff: crate::services::agent_protocol::RuntimeHandoff) -> Self {
         use crate::services::agent_protocol::{RuntimeHandoff, RuntimeHandoffKind};
         let (kind, output_path, session_name, session_id, last_offset, caller) = match handoff {
-            RuntimeHandoff::LegacyTmuxWrapper { .. } => return None,
+            RuntimeHandoff::LegacyTmuxWrapper {
+                output_path,
+                input_fifo_path,
+                tmux_session_name,
+                last_offset,
+            } => {
+                return Self {
+                    kind: RuntimeHandoffKind::LegacyTmuxWrapper,
+                    output_path,
+                    input_fifo_path: (!input_fifo_path.is_empty()).then_some(input_fifo_path),
+                    session_name: tmux_session_name,
+                    session_id: None,
+                    last_offset,
+                    caller: "turn_bridge::runtime_handoff_loop::tmux_ready_admission",
+                };
+            }
             RuntimeHandoff::ClaudeTui {
                 transcript_path,
                 tmux_session_name,
@@ -175,14 +108,15 @@ impl RuntimeLocator {
                 "turn_bridge::runtime_handoff_loop::runtime_ready_process_backend",
             ),
         };
-        Some(Self {
+        Self {
+            input_fifo_path: None,
             kind,
             output_path,
             session_name,
             session_id,
             last_offset,
             caller,
-        })
+        }
     }
 
     pub(super) fn stamp(
@@ -200,7 +134,7 @@ impl RuntimeLocator {
         if self.session_id.is_some() {
             inflight_state.session_id = self.session_id;
         }
-        inflight_state.input_fifo_path = None;
+        inflight_state.input_fifo_path = self.input_fifo_path;
         inflight_state.last_offset = self.last_offset;
         guarded_runtime_atomic_stamp(
             &persisted_baseline,
@@ -298,12 +232,12 @@ mod tests {
 
         state.output_path = Some("/tmp/AgentDesk-codex-adk-4259.jsonl".to_string());
         state.last_offset = 4096;
-        let outcome = guarded_runtime_handoff_save(
+        let outcome = guarded_runtime_atomic_stamp(
             &baseline,
             &mut state,
             &expected,
             channel,
-            "turn_bridge::runtime_handoff_loop::tmux_ready_watcher_handoff",
+            "turn_bridge::runtime_handoff_loop::tmux_ready_admission",
         );
         assert_eq!(outcome, GuardedSaveOutcome::Saved);
 
@@ -339,7 +273,7 @@ mod tests {
 
         state.turn_start_offset = Some(4_096);
         state.last_offset = 4_096;
-        let outcome = guarded_runtime_handoff_save(
+        let outcome = guarded_runtime_atomic_stamp(
             &baseline,
             &mut state,
             &expected,
@@ -381,12 +315,12 @@ mod tests {
         concurrent.last_offset = 8192;
         save_inflight_state(&concurrent).expect("seed re-owned row");
 
-        let outcome = guarded_runtime_handoff_save(
+        let outcome = guarded_runtime_atomic_stamp(
             &baseline,
             &mut snapshot,
             &expected,
             channel,
-            "turn_bridge::runtime_handoff_loop::tmux_ready_watcher_handoff",
+            "turn_bridge::runtime_handoff_loop::tmux_ready_admission",
         );
         assert!(outcome.is_identity_mismatch_legacy());
 

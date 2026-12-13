@@ -65,7 +65,7 @@ pub(in crate::services::discord) async fn confirmed(
         let root = crate::services::tui_prompt_dedupe::binding_events::test_root();
         let terminal = tokio::task::spawn_blocking(move || {
             #[cfg(any(test, feature = "test-support"))]
-            let _scope = crate::services::discord::turn_bridge::tmux_runtime::codex_stop_delivery_hook_test_support::TestBindingRoot::enter(root.as_deref());
+            let _scope = crate::services::discord::turn_stop::codex_stop_delivery_hook_test_support::TestBindingRoot::enter(root.as_deref());
             observed_own_terminal(channel, &state.owner.logical_key, &provider, &state, &token)
         })
         .await

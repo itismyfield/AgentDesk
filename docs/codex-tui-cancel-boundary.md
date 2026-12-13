@@ -189,20 +189,19 @@ once.
 ## Foreground pane PID vs. wrapper child PID
 
 The provider-CLI PID resolver in
-`turn_bridge::tmux_runtime::select_provider_pid_in_pane` has two stable
+`turn_stop::process_table::select_provider_pid_in_pane` has two stable
 contracts that interrupt routing depends on:
 
 - **Direct TUI:** the provider CLI runs as the tmux pane foreground. The
   resolver returns `pane_pid` itself. SIGINT goes directly to the Codex
-  CLI. (Test: `select_provider_pid_returns_pane_pid_when_pane_is_claude_tui`.)
+  CLI. (Original test `select_provider_pid_returns_pane_pid_when_pane_is_claude_tui`.)
 - **Wrapper mode:** the pane foreground is the agentdesk wrapper; the
-  Codex CLI is a child. The resolver returns the child PID. (Test:
+  Codex CLI is a child. The resolver returns the child PID. (Original test
   `select_provider_pid_still_finds_wrapped_provider_descendant`.)
 
-Both behaviours are pinned by unit tests in `tmux_runtime.rs` and MUST
-NOT regress. The TUI-mode regression guard in
-`hard_stop_pid_for_unresponsive_provider` (line 436) also relies on
-this: if the candidate kill PID is `pane_pid`, the hard-stop is skipped
+Both behaviours are defined in `turn_stop/process_table.rs`. The TUI-mode
+guard in `turn_stop/mod.rs` (`hard_stop_pid_for_unresponsive_provider`)
+skips the hard stop if the candidate kill PID is `pane_pid`
 so SIGKILL never tears down the pane underneath a cooperatively
 stoppable Codex TUI.
 
@@ -236,20 +235,20 @@ When `/stop` is received while Codex TUI is running:
 
 ## Test coverage
 
-The contract above is pinned by:
+The original regression tests and the code paths they covered were
 
 - `relay_suppression_drops_post_cancel_output` (rollout_tail.rs) —
   appends a post-cancel assistant text to a live rollout and asserts no
   `Text` or `Done` frame is delivered downstream.
 - `select_provider_pid_returns_pane_pid_when_pane_is_claude_tui`
-  (tmux_runtime.rs, #1260 / #2163) — direct-TUI pane PID resolution
+  (turn_stop/process_table.rs, #1260 / #2163) — direct-TUI pane PID resolution
   (Claude).
 - `select_provider_pid_returns_pane_pid_when_pane_is_codex_tui`
-  (tmux_runtime.rs, #2172) — direct-TUI pane PID resolution (Codex).
+  (turn_stop/process_table.rs, #2172) — direct-TUI pane PID resolution (Codex).
 - `select_provider_pid_still_finds_wrapped_provider_descendant`
-  (tmux_runtime.rs) — wrapper child PID resolution.
+  (turn_stop/process_table.rs) — wrapper child PID resolution.
 - `stop_active_turn_runs_interrupt_before_cancel`
-  (tmux_runtime.rs, #1218) — interrupt-before-cancel ordering invariant.
+  (turn_stop/mod.rs, #1218) — interrupt-before-cancel ordering invariant.
 - `codex_stop_hook_emits_done_before_drain`
   (rollout_tail.rs, #2585) — stop hook fires as the primary completion
   signal and triggers immediate Done without waiting for heuristic drain.
