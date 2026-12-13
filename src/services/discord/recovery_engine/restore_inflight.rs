@@ -209,10 +209,7 @@ pub async fn restore_inflight_states(
         );
         let shadow = restart_notice::downtime_provider(provider, &state);
         let bound = shadow.is_some() && state.restart_attempt.is_some();
-        if bound
-            && (!state.prior_drain_restart()
-                || Some(state.born_generation) > state.restart_generation)
-        {
+        if bound && !state.resumable_downtime(super::runtime_store::process_generation()) {
             continue;
         }
         let restart_report = if shadow.is_none() || bound {

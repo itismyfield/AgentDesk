@@ -37,6 +37,26 @@ pub(super) fn downtime_provider(
     shadow_for(provider, row.own_channel_kind(row.channel_id))
 }
 
+impl inflight::InflightTurnState {
+    pub(in crate::services::discord) fn resumable_downtime(&self, current: u64) -> bool {
+        self.drain_before(current)
+            && self.born_generation != 0
+            && Some(self.born_generation) <= self.restart_generation
+            && self
+                .turn_nonce
+                .as_deref()
+                .is_some_and(|n| !n.trim().is_empty())
+            && self
+                .restart_attempt
+                .as_deref()
+                .is_some_and(|a| !a.is_empty())
+            && self
+                .provider_kind()
+                .and_then(|p| downtime_provider(&p, self))
+                .is_some()
+    }
+}
+
 pub(super) async fn schedule(
     http: &Arc<serenity::Http>,
     shared: &Arc<SharedData>,

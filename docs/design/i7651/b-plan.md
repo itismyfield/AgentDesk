@@ -294,7 +294,7 @@ D20 병합 전 예약을 반영한 모델을 TLC 2.19로 검사했다. 두 실�
 | DowntimeRestore | `restart_notice::downtime_provider`와 `completion_delivery::o_owns_recovery_body`에서 실행과 O 소유를 판독한다. `restart_notice::schedule`이 예약을 확인하지 못하면 행을 유지한다. |
 | DowntimeAttempt | `restart_notice::schedule`에서 새로 예약한 안내만 한 번 시도한다. 재부팅 뒤에는 기존 예약으로 다시 발송하지 않는다. |
 | DowntimeDispatch | `restore_inflight/downtime.rs`의 `complete_dispatch`에서 dispatch를 정산한다. `db/session_transcripts.rs`의 `persist_dispatch_evidence`는 새 근거만 비공개로 삽입하고 기존 공개 행을 보존한다. |
-| DowntimeRetry | 정산이 실패하면 행에 남은 시도 ID로 다음 부팅에서 복구한다. Gateway가 사용자 공지를 보낸 뒤 파일을 삭제해도 재개할 수 있다. |
+| DowntimeRetry | 정산이 실패하면 보존 기간 안에서 여러 번 재부팅해도 실행 nonce와 시도 ID가 남은 TUI DrainRestart 행을 복구한다. Gateway가 사용자 공지를 보낸 뒤 파일을 삭제해도 재개할 수 있다. |
 | DowntimeClose · CBCloseToken | `finish_recovered_turn_mailbox`에서 finalizer로 사서함을 정산한다. |
 | DowntimeClose · CBCloseRow | 비-O는 `receipt_settle::record`에서 실패 영수증을 확정한다. O는 `o_pending::capture`가 원본 ID를 보관하고 본문 전달이 증명되면 완료 영수증을 쓴다. `GuardedClearOutcome::for_downtime`은 잠금 안에서 세대·실행·시도 ID를 대조해 행을 제거한다. |
 | DowntimeClose · CBCloseBarrier | `clear_loaded_restart_report`가 같은 시도의 파일만 정리하고 `queue_io::input_owner::closed::closed`가 소유자를 깨운다. |

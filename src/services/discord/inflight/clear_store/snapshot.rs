@@ -30,10 +30,10 @@ impl GuardedClearOutcome {
         snapshot: &InflightTurnState,
     ) -> Self {
         Self::checked(provider, snapshot, true, |current| {
-            current.prior_drain_restart()
+            current
+                .resumable_downtime(crate::services::discord::runtime_store::process_generation())
                 && current.restart_generation == snapshot.restart_generation
                 && current.restart_attempt == snapshot.restart_attempt
-                && current.turn_nonce.as_deref().is_some_and(|n| !n.is_empty())
         })
         .0
     }
@@ -70,12 +70,15 @@ impl GuardedClearOutcome {
 }
 
 impl InflightTurnState {
-    pub(in crate::services::discord) fn prior_drain_restart(&self) -> bool {
+    fn prior_drain_restart(&self) -> bool {
+        self.drain_before(crate::services::discord::runtime_store::process_generation())
+    }
+
+    pub(in crate::services::discord) fn drain_before(&self, current: u64) -> bool {
         self.restart_mode == Some(InflightRestartMode::DrainRestart)
-            && self.restart_generation.is_some_and(|generation| {
-                generation != 0
-                    && generation < crate::services::discord::runtime_store::process_generation()
-            })
+            && self
+                .restart_generation
+                .is_some_and(|generation| generation != 0 && generation < current)
     }
 }
 

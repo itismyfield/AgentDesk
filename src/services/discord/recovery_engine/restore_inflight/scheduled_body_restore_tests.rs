@@ -489,6 +489,10 @@ async fn downtime_tui_interrupts_without_reposting_and_hands_off_the_original_on
                 .unwrap();
         }
         let _retry = next_boot(true);
+        let resumed = inflight::load_channel_inflight_for_probe(&provider, id)
+            .unwrap()
+            .expect("unsettled restart must survive the next boot");
+        assert_eq!(resumed.restart_attempt.as_deref(), Some(attempt.as_str()));
         restore_inflight_turns(&discord.http, &shared, &provider).await;
         if let Some(did) = row.dispatch_id.as_deref() {
             assert_eq!(dispatch_state(did).await, ("completed".into(), 1));
