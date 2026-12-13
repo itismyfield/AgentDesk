@@ -46,7 +46,7 @@ def queue_fixture(runtime, bindings=False):
                         file=[777888111, 777888222], offset=16, binding_watermark="private-watermark")
         pin = dict(binding_seq=1, session_id="private-session", transcript="/private-log", file=selected["file"],
                    offset=16, owner_root="/private-owner", secret_extra=777888333)
-        episode = dict(user_message_id=111222555, turn_nonce="private-turn", generation=5, secret_extra=777888333)
+        episode = dict(user_message_id=item["message_id"], turn_nonce="private-turn", generation=5, secret_extra=777888333)
         identity = dict(primary=item["message_id"], queued_generation=5, sources=item["source_message_queued_generations"])
         attempt = dict(provider="claude", nonce="private-attempt", target=target, source=dict(kind="pre_source",
                        expected_session_id="private-session", expected_transcript="/private-log"))
@@ -251,13 +251,14 @@ while not (root/"cooperative-stop").exists() and time.monotonic()<end: time.slee
     def measure(self, source, *, failure=None, cache="cold", scenario="activation-history-queue", before=None,
                 interrupt_ack=None, inspect_queue=False):
         self.instance_id = str(uuid.uuid4())
-        tree = self.worktree if failure else REPO
+        invalid_build = failure in ("unproven", "stale", "seal")
+        tree = self.worktree if invalid_build else REPO
         self.manifest = prepare(self.base, self.instance_id, tree, profile(), {})
         self.root = Path(self.manifest["root"])
         os.utime(self.root / "herdr-home/.config/herdr/config.toml", (time.time()-3, time.time()-3))
         binary = tree / "target/debug/agentdesk"
         capture = self.scratch / self.instance_id
-        if failure in ("unproven", "stale", "seal"):
+        if invalid_build:
             built = REPO / "target/debug/agentdesk"
             shutil.copy2(built, binary)
             if failure == "stale":
@@ -266,7 +267,8 @@ while not (root/"cooperative-stop").exists() and time.monotonic()<end: time.slee
                 release_source.write(release_source.sidecar(binary),
                                      release_source.record(binary, self.manifest["head"], "agentdesk"))
         elif failure:
-            binary.write_text(f'''#!{sys.executable}
+            fault = self.scratch / "fault"
+            fault.write_text(f'''#!{sys.executable}
 import json,os,sys,signal,socket,uuid
 from pathlib import Path
 with open({str(capture)!r},"a") as log: print(json.dumps([os.getpid(),*sys.argv[1:]]),file=log)
@@ -293,9 +295,7 @@ if {failure!r}=="probe":
 if {failure!r}=="timeout": signal.pause()
 sys.exit(18)
 ''')
-            binary.chmod(0o700)
-            release_source.write(release_source.sidecar(binary),
-                                 release_source.record(binary, self.manifest["head"], "fixture"))
+            fault.chmod(0o700)
         with binary.open("rb") as artifact:
             digest = hashlib.file_digest(artifact, "sha256").hexdigest()
         request = self.scratch / "request.json"
@@ -322,7 +322,17 @@ os.execv({spec["psql_bin"]!r},sys.argv)
             baseline = self.scratch / "baseline.json"
             baseline.write_text(json.dumps(before))
             args.extend(["--before", str(baseline)])
-        if interrupt_ack or inspect_queue:
+        if failure and not invalid_build:
+            args[3:5] = ["-c", f"""
+import functools, subprocess
+from scripts.dev_instance import __main__ as cli
+def spawn(command, **options):
+    options["executable"] = {str(fault)!r}
+    return subprocess.Popen(command, **options)
+cli.supervise = functools.partial(cli.supervise, spawn=spawn)
+raise SystemExit(cli.main())
+"""]
+        elif interrupt_ack or inspect_queue:
             args[3:5] = ["-c", f"""
 from scripts.dev_instance import keeper
 from scripts.dev_instance.__main__ import main
@@ -354,7 +364,7 @@ raise SystemExit(main())
         self.assertNotIn("private-", run.stdout + run.stderr)
         self.assertNotIn(str(self.scratch), run.stdout + run.stderr)
         result = json.loads(run.stdout.splitlines()[-1])
-        if failure in ("unproven", "stale", "seal"):
+        if invalid_build:
             self.assertEqual((run.returncode, result["status"]), (3, "UNEVALUABLE"))
             self.assertFalse((self.root / keeper.OWNER_FILE).exists())
             self.assertTrue(self._lease_free())
@@ -420,6 +430,7 @@ raise SystemExit(main())
             with self.subTest(interrupt_ack=sig):
                 result, output = self.measure(source, before=baseline, interrupt_ack=sig)
                 self.assertEqual((result["status"], result["probe"]), ("UNEVALUABLE", "reaped"))
+                self.assertEqual(result["phase"], "complete")
                 self.assertTrue(result["cancelled"])
                 self.assertNotIn("DEV_VERIFY", output)
         for failure in ("migration", "copy", "cancel", "probe", "timeout", "foreign"):
@@ -457,7 +468,7 @@ raise SystemExit(main())
             item, = snapshot["items"]
             ticket = bound["ticket"]
             self.assertEqual(ticket["channel_id"], item["channel_id"])
-            self.assertEqual(ticket["owning_episode"]["user_message_id"], item["source_message_ids"][1])
+            self.assertEqual(ticket["owning_episode"]["user_message_id"], item["message_id"])
             self.assertEqual(ticket["key"]["identity"]["primary"], item["message_id"])
             self.assertEqual(ticket["key"]["identity"]["sources"], item["source_message_queued_generations"])
         self.assertEqual(result["status"], "MEASURED", output)
@@ -471,7 +482,7 @@ raise SystemExit(main())
                                                    "notice_ns", "queue_ns"})
         after, paired = self.measure(source, before=result)
         self.assertEqual(after["status"], "MEASURED", paired)
-        print(paired, flush=True)
+        print(paired, end="", flush=True)
         for name, value in result["metrics"].items():
             self.assertIn(f"DEV_VERIFY i9064 {after['head'][:10]} OBSERVED metric={name} before={value} "
                           f"after={after['metrics'][name]} state=prod-copy", paired)

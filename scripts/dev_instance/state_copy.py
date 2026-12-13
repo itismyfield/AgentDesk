@@ -142,9 +142,26 @@ class Measurement:
         self.lease, self.deadline, self.spawn = lease, deadline, spawn
         self.root = Path(manifest["root"])
         self.probe_exit = None
+        self.cancelled = self.interruptible = False
         self.stop_end = None
         self.result = dict(status="UNEVALUABLE", head=manifest["head"], live_ready=False, evidence=[],
                            phase="resources", max_gateway=0)
+
+    def cancel(self, *_):
+        self.cancelled = True
+        if self.interruptible:
+            self.interruptible = False
+            raise KeyboardInterrupt
+
+    @contextmanager
+    def cancellable(self):
+        try:
+            self.interruptible = True
+            if self.cancelled:
+                raise KeyboardInterrupt
+            yield
+        finally:
+            self.interruptible = False
 
     def verify(self):
         try:
@@ -182,25 +199,32 @@ class Measurement:
             command = ["release-migrate-postgres"]
         fd = self.image.fileno()
         remaining(self.deadline)
+        if self.cancelled:
+            raise KeyboardInterrupt
         try:
             child = self.spawn([str(self.binary), *command], cwd=self.root, env=env, close_fds=True,
                                executable=f"/proc/self/fd/{fd}" if sys.platform.startswith("linux") else str(self.binary),
                                pass_fds=(self.lease.fd, fd), text=True, stdin=subprocess.PIPE,
                                stdout=subprocess.PIPE if probe else subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        except KeyboardInterrupt:
+        except (KeyboardInterrupt, Exception):
             raise CleanupPending(self.process) from None
         try:
-            output, _ = child.communicate(json.dumps(request) if probe else "", timeout=remaining(self.deadline))
+            with self.cancellable():
+                output, _ = child.communicate(json.dumps(request) if probe else "", timeout=remaining(self.deadline))
         finally:
             try:
                 if child.poll() is None:
                     self.stop_end = time.monotonic() + self.spec["stop_grace"]
                     child.kill()
                     child.wait(timeout=remaining(self.stop_end))
-            except (KeyboardInterrupt, OSError, subprocess.TimeoutExpired):
+                if type(child.returncode) is not int:
+                    raise CleanupPending(child)
+            except (KeyboardInterrupt, Exception):
                 raise CleanupPending(child) from None
             if probe:
                 self.probe_exit = child.returncode
+        if self.cancelled:
+            raise KeyboardInterrupt
         if child.returncode:
             raise InstanceError("measurement child failed")
         return json.loads(output) if probe else None
@@ -223,7 +247,8 @@ class Measurement:
                       provider=source["provider"], generation=source["generation"],
                       sessions=list(map(alias, source["sessions"])), origins=list(map(_origin, source["origins"])))
         target, data = self.verify()
-        with tempfile.TemporaryDirectory(dir=self.root / "tmp") as temporary, _copy_budget(self.deadline):
+        with (tempfile.TemporaryDirectory(dir=self.root / "tmp") as temporary,
+              _copy_budget(self.deadline), self.cancellable()):
             staging = Path(temporary)
             channels = {source["channel"]}
             _copy_runtime(source["runtime"], staging / "runtime", self.deadline, channels)
@@ -277,43 +302,47 @@ class Measurement:
 
     def execute(self, process, control, ready):
         self.process, self.ready = process, ready
-        self.root_stat = self.root.lstat()
-        running = ready["state"] == "RUNNING"
-        can_ack = True
         handlers = {}
         try:
-            if running:
-                for sig in (signal.SIGINT, signal.SIGTERM):
-                    handlers[sig] = signal.signal(sig, signal.default_int_handler)
-                self.measure()
-        except CleanupPending:
-            can_ack = False
-            raise
-        except (TimeoutError, subprocess.TimeoutExpired):
-            self.result["status"] = "TIMEOUT"
-        except KeyboardInterrupt:
-            self.result.update(status="UNEVALUABLE", cancelled=True)
-            self.result["evidence"].clear()
-        except (ValueError, KeyError, TypeError, OSError, AttributeError, RecursionError, OverflowError):
-            self.result["status"] = "UNEVALUABLE"
+            for sig in (signal.SIGINT, signal.SIGTERM):
+                handlers[sig] = signal.signal(sig, self.cancel)
+            self.root_stat = self.root.lstat()
+            try:
+                if ready["state"] == "RUNNING":
+                    self.measure()
+            except CleanupPending:
+                raise
+            except (TimeoutError, subprocess.TimeoutExpired):
+                self.result["status"] = "TIMEOUT"
+            except KeyboardInterrupt:
+                self.cancelled = True
+            except (ValueError, KeyError, TypeError, OSError, AttributeError, RecursionError, OverflowError):
+                self.result["status"] = "UNEVALUABLE"
+            self.close(process, control, ready)
         finally:
             for sig, previous in handlers.items():
                 signal.signal(sig, previous)
-            if can_ack:
-                self.close(process, control, ready)
+        if self.cancelled:
+            self.result.update(status="UNEVALUABLE", cancelled=True)
+            self.result["evidence"].clear()
         return self.result
 
     def close(self, process, control, ready):
         end = self.stop_end or time.monotonic() + self.spec["stop_grace"]
         try:
             self.lease.verify()
+            if ready["nonce"] != self.lease.nonce or ready["keeper_pid"] != process.pid:
+                raise CleanupPending(process)
             final = ready
             if ready["state"] == "RUNNING":
+                control.settimeout(remaining(end))
                 keeper.send(control, dict(nonce=self.lease.nonce, probe_exit=self.probe_exit, deadline=end))
                 control.settimeout(remaining(end))
                 final = keeper.receive(control)
-            if (process.wait(timeout=remaining(end)) != 0 or final.get("state") != "STOPPED"
+            expected = "not_started" if self.probe_exit is None else "reaped"
+            if (final.get("state") != "STOPPED" or final["probe"] != expected
                     or final["nonce"] != self.lease.nonce or final["keeper_pid"] != process.pid
+                    or process.wait(timeout=remaining(end)) != 0
                     or not os.path.samestat(self.root_stat, self.root.lstat())):
                 raise CleanupPending(process)
             down.remove(self.root.parent, self.root.name, {}, held=self.lease, until=end)
@@ -457,16 +486,64 @@ def _queue_item(item):
     return projected
 
 
+def _binding_source(value, *, pin=False):
+    if value is None and not pin:
+        return None
+    file = value.get("file") if pin else value["file"]
+    if file is not None or not pin:
+        if not isinstance(file, list) or len(file) != 2:
+            raise InstanceError("invalid source file identity")
+        for number in file:
+            _queue_number(number)
+        file = [0, 0]
+    if not all(isinstance(value[k], str) for k in ("session_id", "transcript", "owner_root" if pin else "provider")):
+        raise InstanceError("invalid source binding")
+    _queue_number(value["offset"])
+    projected = dict(session_id=alias(value["session_id"]), transcript="", file=file, offset=0)
+    if pin:
+        return dict(projected, owner_root="", binding_seq=_queue_number(value["binding_seq"]))
+    if not isinstance(value["target"], dict):
+        raise InstanceError("invalid source target")
+    return dict(projected, provider=alias(value["provider"]), target={},
+                binding_watermark=alias(value.get("binding_watermark")))
+
+
+def _binding(value):
+    ticket = value["ticket"]
+    identity = ticket["key"]["identity"]
+    if not isinstance(identity["sources"], list) or not isinstance(ticket["key"]["attempt"]["nonce"], str):
+        raise InstanceError("invalid source ticket key")
+    primary = _queue_id(identity["primary"])
+    sources = [dict(message_id=_queue_id(s["message_id"]), queued_generation=_queue_number(s["queued_generation"]))
+               for s in identity["sources"]]
+    key = dict(identity=dict(primary=primary, queued_generation=_queue_number(identity["queued_generation"]),
+                             sources=sources), attempt=dict(nonce=alias(ticket["key"]["attempt"]["nonce"])))
+    episode = ticket.get("owning_episode")
+    if episode is not None:
+        if not isinstance(episode["turn_nonce"], str):
+            raise InstanceError("invalid source episode")
+        episode = dict(user_message_id=_queue_id(episode["user_message_id"]), turn_nonce=alias(episode["turn_nonce"]),
+                       generation=_queue_number(episode["generation"]))
+    masked = dict(key=key, channel_id=_queue_id(ticket["channel_id"]), owning_episode=episode,
+                  source=_binding_source(ticket.get("source")))
+    return dict(ticket=masked, pin=_binding_source(value["pin"], pin=True),
+                selected=_binding_source(value.get("selected")))
+
+
 def _queue(value, path=()):
     if not path and (not isinstance(value, dict) or value.get("version") != 2):
         raise InstanceError("unsupported queue snapshot")
+    if path == ("source_bindings",):
+        if not isinstance(value, list):
+            raise InstanceError("invalid source bindings")
+        return [_binding(item) for item in value]
     if value is None:
         return None
     if path == ("admission_binds", "context"):
         return _queue_context(value)
     field = path[-1] if path else None
-    if (field in ("attribution", "resolved_source", "preparation_hold", "pin", "metadata")
-            or path == ("admission_binds", "at", "source")):
+    if (field in ("attribution", "resolved_source", "preparation_hold", "metadata")
+            or path in (("admission_binds", "at", "source"), ("unfinished_handoff", "pin"))):
         return None
     if isinstance(value, list):
         return [_queue(item, path) for item in value]

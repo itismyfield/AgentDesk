@@ -251,10 +251,21 @@ HEAD가 나중에 바뀌어도 정리할 수 있다. 오래된 RUNNING/HOLD rece
 비교할 각 worktree의 실제 HEAD와 그 빌드의 SHA256을 지정한다. 일반 `up`과 같은 자원 한도와
 lease를 사용하며 Gateway, intake·outbox 소비자, provider는 시작하지 않는다.
 
-빌드 시 `scripts/build_token.py --release-source`로 `target/debug/agentdesk.source.json`을
-함께 만든다. 측정은 이 기록의 `source_sha`와 `sha256`을 각각 깨끗한 작업 나무의 HEAD와
-열어 둔 실행 이미지에 대조한다. 기록이 없거나 이전 커밋의 산출물이면 기동 전에
-`UNEVALUABLE`로 종료한다.
+Unix에서는 깨끗한 작업 나무 루트에서 `python3 scripts/build_token.py --measure-source`로
+빌드한다. 허용하는 측정 시나리오는 `activation-history-queue` 하나다. 래퍼는 같은
+build-token을 보유한 채 이전 기록을 제거하고
+`cargo build --locked --bin agentdesk --message-format=json`을 실행한다.
+이번 Cargo 출력에 루트 Cargo.toml의 비시험 agentdesk bin 산출물이 정확히 한 건 있고
+`build-finished.success=true`와 종료 코드 0이 모두 확인되어야 한다. Cargo가 보고한
+실행 파일이 `target/debug/agentdesk`의 정규 파일과 일치하면 열린 파일의 SHA256을 구한다.
+빌드 전후 깨끗한 HEAD가 같을 때만 `target/debug/agentdesk.source.json`을 원자적으로 발급한다.
+이번 빌드가 확인한 `fresh=true`도 유효하다. 다른 target으로 빌드하면 기존 파일이 남아도
+발급하지 않는다.
+
+측정은 `cargo-bin-artifact-v1` 기록의 `source_sha`와 `sha256`을 각각 깨끗한 작업 나무의
+HEAD와 열린 실행 이미지에 대조한다. 기록 누락, 이전 형식, 일반 릴리스 seal, HEAD 또는
+해시 불일치는 자원 기동 전 `UNEVALUABLE`이다. 이 기록은 신뢰하는 로컬 Cargo와 작업 나무를
+전제로 해당 빌드가 확인한 바이트를 식별한다. 배포 서명이나 복원 권한을 제공하지 않는다.
 
 `--source`는 인스턴스 밖에 보관하는 비공개 JSON 파일이다. 아래 값은 격리 fixture 예시다.
 `runtime`에는 일관된 시점에 별도로 내보낸 `injected_frames.json`과
@@ -281,8 +292,15 @@ socket과 PG의 role, database, port, data directory를 확인한다. 측정용 
 custody lock도 시험 DB에서만 사용한다. migration, 복사, psql, 측정은 공통 wall deadline을 사용한다.
 대상 intake는 receipt와 참조 행을 같은 그룹에 넣어 최대 128그룹씩 커밋한다. 전체 적재와
 행 수 확인이 끝난 뒤에만 `STATE_COPY`를 출력할 수 있다. 큐의 사용자·메시지 번호는 가명화하고
-admission 문맥에서는 판정에 필요한 두 origin 경로만 남긴다. 복원할 수 없는 opaque bind는
-`UNEVALUABLE`이다. 복사 중 취소되면 자식 회수 여부를 확인해 같은 종료 절차로 정리한다.
+admission 문맥에서는 판정에 필요한 두 origin 경로만 남긴다. SnapshotV2의 `source_bindings`는
+필수 pin과 선택적 selected·file의 유무를 유지하고 Ticket의 식별자에도 같은 가명화를 적용한다.
+경로와 파일 식별자는 무력화하고 추가 필드와 `unfinished_handoff`의 불투명 pin은 버린다.
+필수 구조를 투영할 수 없거나 opaque admission bind가 있으면 게시 전 `UNEVALUABLE`이다.
+
+SIGINT·SIGTERM은 자식 생성과 원래 핸들 회수, 종료 처리 중에는 취소 요청으로 기록한다.
+실행 중인 keeper의 nonce를 확인하고 probe 종료 ACK를 한 번 보낸 뒤 `STOPPED` 수신,
+원래 keeper 핸들 회수, 인스턴스 삭제 순으로 끝낸다. 정리가 완료된 취소는 `UNEVALUABLE`이며
+`DEV_VERIFY`를 출력하지 않는다. 소유권이나 회수가 불명확하면 `HOLD`를 유지한다.
 
 ```sh
 scripts/dev-instance.sh measure --instance "$uuid" --head "$head" \

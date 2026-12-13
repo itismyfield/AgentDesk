@@ -18,8 +18,8 @@ import time
 from .files import InstanceError, _open_parent, safe_absolute, publish_runtime, instance_root, read_regular_text
 from . import identity
 from .lease import LEASE_ENV, LeaseBusy, acquire, open_candidate
-from .manifest import API_PORTS, PG_PORTS, check_port, child_environment, validate, worktree_identity
-from .profile import profile_spec
+from .manifest import API_PORTS, PG_PORTS, check_port, child_environment, read_json, validate, worktree_identity
+from .profile import profile_spec, same_json
 
 MAX_WALL_SECONDS = 600
 MAX_STOP_GRACE_SECONDS = 30
@@ -283,13 +283,13 @@ def supervise(base, instance_id, ambient, *, binary_sha256, head, wall_timeout,
         raise InstanceError("declared lane binary is unavailable")
     descriptor = os.open(binary, os.O_RDONLY | os.O_NOFOLLOW)
     with os.fdopen(descriptor, "rb") as source:
+        if hashlib.file_digest(source, "sha256").hexdigest() != binary_sha256:
+            raise InstanceError("declared lane binary SHA mismatch")
         if measurement is not None:
             from scripts import release_source
-            proof = release_source.verified(release_source.sidecar(binary), Path(f"/dev/fd/{descriptor}"))
-            if not proof or (proof["source_sha"], proof["sha256"]) != (head, binary_sha256):
+            proof = read_json(release_source.sidecar(binary))
+            if not same_json(proof, release_source.measurement_record(head, binary_sha256)):
                 raise InstanceError("measurement build source mismatch")
-        elif hashlib.file_digest(source, "sha256").hexdigest() != binary_sha256:
-            raise InstanceError("declared lane binary SHA mismatch")
         environment = child_environment(manifest, ambient)
         root = Path(manifest["root"])
         observed = identity.probe(root, admission, started+wall_timeout,

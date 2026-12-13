@@ -80,10 +80,10 @@ os.execv({cargo!r}, [{cargo!r}, *args])
             for name in ("ADK_RELEASE_CHECKOUT_SHA", "ADK_BUILD_TOKEN_HOLDER", "ADK_BUILD_TOKEN_LEASE"):
                 env.pop(name, None)
 
-            def run(*argv):
+            def run(*argv, expected=0):
                 result = subprocess.run(argv, cwd=repo, env=env, text=True,
                                         capture_output=True, timeout=30)
-                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
                 return result.stdout
 
             run("git", "init", "-q")
@@ -145,9 +145,9 @@ os.execv({cargo!r}, [{cargo!r}, *args])
 
             binary = repo / "target/debug/agentdesk"
             proof = binary.with_name("agentdesk.source.json")
-            measure = (sys.executable, "scripts/build_token.py", "--release-source", str(binary),
-                       str(proof), "agentdesk", "--", "cargo", "build", "--bin", "agentdesk")
+            measure = (sys.executable, "scripts/build_token.py", "--measure-source")
             self.assertFalse(fresh(run(*measure)))
+            self.assertEqual(json.loads(proof.read_text())["source_sha"], head)
             self.assertTrue(fresh(run(*measure)))
             previous = binary.read_bytes()
             self.assertEqual(json.loads(proof.read_text())["source_sha"], head)
@@ -156,16 +156,15 @@ os.execv({cargo!r}, [{cargo!r}, *args])
             head = run("git", "rev-parse", "HEAD").strip()
             env["CARGO_TARGET_DIR"] = str(root / "elsewhere")
             with self.subTest(output="redirected"):
-                run(*measure)
+                run(*measure, expected=1)
                 self.assertEqual(binary.read_bytes(), previous)
                 self.assertNotEqual((root / "elsewhere/debug/agentdesk").read_bytes(), previous)
-                self.assertFalse(proof.exists(), proof.read_text() if proof.exists() else "")
+                self.assertFalse(proof.exists())
             env["CARGO_TARGET_DIR"] = str(repo / "target")
             for mode in ("missing", "duplicate", "test", "foreign", "unfinished", "failed", "exit"):
                 with self.subTest(events=mode):
                     env["FIXTURE_EVENTS"] = mode
-                    child = subprocess.run(measure, cwd=repo, env=env, capture_output=True, timeout=30)
-                    self.assertEqual(child.returncode, 13 if mode == "exit" else 0, child.stderr)
+                    run(*measure, expected=13 if mode == "exit" else 1)
                     self.assertFalse(proof.exists())
             del env["FIXTURE_EVENTS"]
             self.assertTrue(fresh(run(*measure)))
