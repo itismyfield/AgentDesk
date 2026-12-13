@@ -2455,7 +2455,6 @@ Measured giant paths (planning metadata remains manual):
 - `src/pipeline.rs`
 - `src/receipt.rs`
 - `src/server/routes/agents_crud.rs`
-- `src/server/routes/health_api.rs`
 - `src/server/routes/kanban.rs`
 - `src/services/auto_queue.rs`
 - `src/services/auto_queue/activate_command.rs`
@@ -2470,7 +2469,6 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/discord/health.rs`
 - `src/services/discord/health/relay_state/lease.rs`
 - `src/services/discord/health/snapshot.rs`
-- `src/services/discord/outbound/turn_output_controller.rs`
 - `src/services/discord/recovery_engine/restore_inflight.rs`
 - `src/services/discord/router/intake_gate.rs`
 - `src/services/discord/router/message_handler/headless_turn.rs`
@@ -2487,7 +2485,6 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/discord/turn_presence/supervisor.rs`
 - `src/services/dispatches/discord_delivery/orchestration.rs`
 - `src/services/dispatches/outbox_route.rs`
-- `src/services/herdr_launch.rs`
 - `src/services/onboarding/mod.rs`
 - `src/services/platform/binary_resolver.rs`
 - `src/services/routines/agent_executor.rs`
