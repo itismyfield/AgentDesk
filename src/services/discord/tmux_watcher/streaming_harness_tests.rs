@@ -23,9 +23,6 @@ mod herdr_entry_host_tests;
 #[path = "n1a_turn_mode_tests.rs"]
 mod n1a_turn_mode_tests;
 
-#[path = "scheduled_watcher_harness_tests.rs"]
-mod scheduled_watcher_harness_tests;
-
 #[path = "o_tail_owned_close_tests.rs"]
 mod o_tail_owned_close_tests;
 

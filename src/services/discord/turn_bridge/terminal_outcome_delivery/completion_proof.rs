@@ -1,5 +1,15 @@
 use super::*;
 
+pub(in crate::services::discord::turn_bridge) fn terminal_error_event(
+    events: &[SessionTranscriptEvent],
+) -> bool {
+    events
+        .iter()
+        .rev()
+        .find(|event| event.kind != SessionTranscriptEventKind::System)
+        .is_some_and(|event| event.kind == SessionTranscriptEventKind::Error)
+}
+
 pub(super) async fn capture(_turn: (&ProviderKind, &InflightTurnState, &str)) {
     #[cfg(unix)]
     {

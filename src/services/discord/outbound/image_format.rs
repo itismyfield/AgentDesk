@@ -1,7 +1,4 @@
-//! Image checks shared by scheduled-message uploads and tool-result images: MIME, size and magic.
-
-/// Largest decoded image either path accepts; the scheduled-message store checks the same bound.
-pub const MAX_IMAGE_BYTES: usize = crate::db::scheduled_messages::MAX_IMAGE_BYTES;
+pub use crate::services::message_outbox::MAX_IMAGE_BYTES;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Rejected {

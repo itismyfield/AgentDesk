@@ -47,29 +47,15 @@ pub(crate) async fn cmd_release_migrate_postgres() -> Result<(), String> {
     Ok(())
 }
 
-fn extract_error_message(value: &Value) -> Option<String> {
-    value
-        .get("error")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|msg| !msg.is_empty())
-        .map(str::to_string)
-        .or_else(|| {
-            value
-                .get("message")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|msg| !msg.is_empty())
-                .map(str::to_string)
-        })
-}
-
 fn route_json(status: StatusCode, Json(value): Json<Value>) -> Result<Value, String> {
     if status.is_success() {
         Ok(value)
     } else {
-        Err(extract_error_message(&value)
-            .unwrap_or_else(|| format!("request failed ({})", status.as_u16())))
+        Err(super::utils::reply_error(
+            &value,
+            "request",
+            status.as_u16(),
+        ))
     }
 }
 
@@ -142,7 +128,7 @@ async fn build_app_state(with_health_registry: bool) -> Result<AppState, String>
                 .map_err(|e| format!("persist runtime config audit after pg migration: {e}"))?
                 .config;
             }
-            crate::services::settings::startup::startup_reseed_with_warmup_pool(pool, &config).await
+            Ok(())
         })
         .await?;
     }
@@ -208,87 +194,6 @@ where
     Ok(())
 }
 
-pub(crate) async fn cmd_send(
-    target: &str,
-    source: Option<&str>,
-    bot: Option<&str>,
-    content: &str,
-) -> Result<(), String> {
-    run_command(true, false, |state| async move {
-        use crate::services::discord::outbound::send_gate::send_message_with_backends;
-        let registry = state
-            .health_registry
-            .as_deref()
-            .ok_or_else(|| "Discord health registry not available".to_string())?;
-        let (status, response) = send_message_with_backends(
-            registry,
-            state.pg_pool_ref(),
-            target,
-            content,
-            source.unwrap_or("system"),
-            bot.unwrap_or(crate::domain::bot_role::UtilityBotRole::Announce.alias()),
-            None,
-        )
-        .await;
-        let response = response.to_string();
-        let value: Value =
-            serde_json::from_str(&response).unwrap_or_else(|_| json!({"error": response}));
-        let status = crate::utils::http_status::parse_health_status_code(status);
-        if status.is_success() {
-            Ok(value)
-        } else {
-            Err(extract_error_message(&value)
-                .unwrap_or_else(|| format!("send failed ({})", status.as_u16())))
-        }
-    })
-    .await
-}
-
-pub(crate) async fn cmd_send_to_agent(
-    request: crate::services::discord::agent_handoff::AgentAnnounceRequest<'_>,
-    start_turn: bool,
-) -> Result<(), String> {
-    run_command(true, false, |state| async move {
-        let registry = state
-            .health_registry
-            .as_ref()
-            .ok_or_else(|| "Discord health registry not available".to_string())?;
-        let pool = state
-            .pg_pool_ref()
-            .ok_or_else(|| "postgres pool unavailable".to_string())?;
-        // #3556 — --start-turn and the default announce post are mutually
-        // exclusive: we either reserve a turn or post a message, never both.
-        if start_turn {
-            let response = crate::services::discord::agent_handoff::start_agent_handoff_turn(
-                registry,
-                pool,
-                request.from_agent_id,
-                request.to_agent_id,
-                request.message,
-                request.channel_kind,
-                request.prefix,
-                request.expect_reply,
-                Some("cli:send-to-agent".to_string()),
-                None,
-                None,
-            )
-            .await
-            .map_err(|error| error.one_line())?;
-            return Ok(response.to_value());
-        }
-        let response = crate::services::discord::agent_handoff::send_agent_handoff(
-            registry,
-            pool,
-            request,
-            crate::services::discord::announce_audit::AnnounceActor::direct_cli(),
-        )
-        .await
-        .map_err(|error| error.one_line())?;
-        Ok(response.to_value())
-    })
-    .await
-}
-
 pub(crate) async fn cmd_docs(category: Option<&str>, flat: bool) -> Result<(), String> {
     let value = if let Some(category) = category.map(str::trim).filter(|value| !value.is_empty()) {
         let (status, body) =
@@ -304,21 +209,6 @@ pub(crate) async fn cmd_docs(category: Option<&str>, flat: bool) -> Result<(), S
     };
     print_json(&value);
     Ok(())
-}
-
-pub(crate) async fn cmd_force_kill(session_key: &str, retry: bool) -> Result<(), String> {
-    run_command(false, true, |state| async move {
-        let (status, body) =
-            crate::server::routes::dispatched_sessions::force_kill_session_impl_with_reason(
-                &state,
-                session_key,
-                retry,
-                "CLI force-kill 명령 실행",
-            )
-            .await;
-        route_json(status, body)
-    })
-    .await
 }
 
 /// Phase 5 of intake-node-routing: operator-facing "list recent rows"
