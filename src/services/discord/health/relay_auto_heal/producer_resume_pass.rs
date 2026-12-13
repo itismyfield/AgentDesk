@@ -2,7 +2,7 @@ use super::*;
 use crate::services::discord::health::tick_mailboxes::TickMailboxes;
 use crate::services::discord::turn_evidence;
 
-pub(in crate::services::discord::health) async fn run_orphan_token_auto_heal_pass(
+pub(in crate::services::discord::health) async fn run_producer_resume_pass(
     registry: &HealthRegistry,
     provider: &ProviderKind,
     tick: &TickMailboxes,
@@ -22,37 +22,11 @@ pub(in crate::services::discord::health) async fn run_orphan_token_auto_heal_pas
             if turn_evidence::o_owns(channel_id.get()) {
                 continue;
             }
-            // An actor that did not answer is unknown, not idle: no cleanup or redrive this tick.
-            let Some(mailbox) = mailbox
-                .as_ref()
-                .ok()
-                .filter(|_| !tick.is_unknown(channel_id))
-            else {
+            if mailbox.is_err() || tick.is_unknown(channel_id) {
                 continue;
-            };
-            if mailbox.cancel_token.is_some() {
-                match apply_orphan_pending_token_cleanup(
-                    registry,
-                    provider,
-                    shared.clone(),
-                    channel_id,
-                    RelayRecoveryApplySource::ProbeAutoHeal,
-                )
-                .await
-                {
-                    Ok(true) => applied += 1,
-                    Ok(false) => {}
-                    Err(RelayRecoveryError::SnapshotNotFound { .. }) => {}
-                    Err(error) => trace_orphan_auto_heal_error(provider, channel_id, &error),
-                }
             }
-
-            match redrive_undelivered_backlog(registry, provider, shared.clone(), channel_id).await
-            {
-                Ok(true) => applied += 1,
-                Ok(false) => {}
-                Err(RelayRecoveryError::SnapshotNotFound { .. }) => {}
-                Err(error) => trace_orphan_auto_heal_error(provider, channel_id, &error),
+            if redrive_undelivered_backlog(registry, provider, shared.clone(), channel_id).await {
+                applied += 1;
             }
         }
 
@@ -79,14 +53,10 @@ pub(in crate::services::discord::health) async fn run_orphan_token_auto_heal_pas
             if turn_evidence::o_owns(channel_id.get()) {
                 continue;
             }
-            match redrive_undelivered_backlog(registry, provider, shared.clone(), channel_id).await
-            {
-                Ok(true) => applied += 1,
-                Ok(false) => {}
-                Err(RelayRecoveryError::SnapshotNotFound { .. }) => {}
-                Err(error) => trace_orphan_auto_heal_error(provider, channel_id, &error),
+            if redrive_undelivered_backlog(registry, provider, shared.clone(), channel_id).await {
+                applied += 1;
             }
         }
     }
-    applied + relay_recovery::leaked_row_sweep::sweep_leaked_inflight_rows(registry, provider).await
+    applied
 }

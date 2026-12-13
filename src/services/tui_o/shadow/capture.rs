@@ -186,7 +186,7 @@ pub struct SourceCapture {
     halted: Option<SourceAnomaly>,
 }
 
-fn read_at(mut file: &File, offset: u64, len: u64) -> io::Result<Vec<u8>> {
+pub(crate) fn read_at(mut file: &File, offset: u64, len: u64) -> io::Result<Vec<u8>> {
     file.seek(SeekFrom::Start(offset))?;
     let mut bytes = Vec::new();
     file.take(len).read_to_end(&mut bytes)?;
@@ -210,7 +210,7 @@ fn hash_prefix(file: &File, len: u64) -> io::Result<(Sha256, Vec<u8>)> {
     hash_prefix_into(file, len, &mut ())
 }
 
-fn hash_prefix_into(
+pub(crate) fn hash_prefix_into(
     mut file: &File,
     len: u64,
     consumer: &mut dyn PrefixConsumer,
@@ -250,6 +250,46 @@ fn update_guard(guard: &mut Vec<u8>, chunk: &[u8]) {
     guard.extend_from_slice(chunk);
     let excess = guard.len().saturating_sub(TAIL_GUARD_BYTES as usize);
     guard.drain(..excess);
+}
+
+impl CapturedRecord {
+    pub(crate) fn physical(&self) -> bool {
+        self.end.checked_sub(self.start) == Some(self.line.len() as u64)
+    }
+
+    pub(crate) fn hash_into(&self, prefix: &mut Option<Sha256>, through: &mut u64) {
+        if *through != self.start {
+            *prefix = None;
+        }
+        if let Some(hash) = prefix {
+            hash.update(&self.line);
+            if !self.physical() {
+                hash.update(b"\n");
+            }
+        }
+        *through = self.end;
+    }
+}
+
+pub(super) fn take_tail(
+    file: &File,
+    start: &mut u64,
+    partial: &mut Vec<u8>,
+    snapshot: &Fingerprint,
+) -> io::Result<CapturedRecord> {
+    let end = *start + partial.len() as u64;
+    if partial.is_empty()
+        || end > snapshot.len
+        || read_at(file, *start, partial.len() as u64)? != *partial
+        || Fingerprint::of(&file.metadata()?)? != *snapshot
+    {
+        return Err(io::Error::other("physical transcript range changed"));
+    }
+    Ok(CapturedRecord {
+        start: std::mem::replace(start, end),
+        end,
+        line: std::mem::take(partial),
+    })
 }
 
 impl SourceCapture {
@@ -340,6 +380,18 @@ impl SourceCapture {
             guard,
             halted: None,
         })
+    }
+
+    pub(crate) fn take_tail(&mut self, snapshot: &Fingerprint) -> io::Result<CapturedRecord> {
+        let record = take_tail(
+            &self.file,
+            &mut self.captured_through,
+            &mut self.partial,
+            snapshot,
+        )?;
+        self.prefix.update(&record.line);
+        self.skip_torn_line = false;
+        Ok(record)
     }
 
     pub fn captured_through(&self) -> u64 {
