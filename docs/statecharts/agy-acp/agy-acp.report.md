@@ -370,3 +370,16 @@ covers an ignored cancel, a normal cancel acknowledgement and force teardown.
 | After, reply uses the current step when verified | rc 0, 2,439 distinct states and depth 18. Safety and both settling properties passed. |
 
 The Rust regression `only_the_current_acp_prompt_error_step_fails_its_turn` (①, ⑤) checks the failure record and one stream error for the first prompt, followed by a normal `Done` and success record on the same child with the earlier error still in its transcript.
+
+### Recorded handoff, live activity, and idle retirement
+
+| Action | Runtime boundary |
+|---|---|
+| `LegacyPost` / `Prepare` | `discord/router/message_handler/intake_turn.rs` transfers only an opted-in, original foreground human Discord turn before the bridge can start. `intake_turn/agy_recorded.rs::Candidate::prepare` requires the selected scope, settled legacy output, current gateway epoch, canonical PG placement and matching create witness. The saved marker rules out a later legacy bridge even if no relay exists yet. |
+| `Reserve` / `ProviderWrote` / `ExactTerminal` | `tui_o/writer/agy_delivery/producer.rs::produce_recorded` reserves the original in `agy-delivery` before the physical launch. `agy_acp/relay/recorded_turn.rs::prompt_recorded` binds the raw selector and writes one accepted prompt; `recorded_output.rs::recorded_prompt` requires its durable write and exact response. |
+| `PrepareCard` / `SendCard` / `ConfirmCard` | `tui_o/writer/agy_delivery/live.rs::LiveReplay::advance` records an immutable handoff before Discord POST/edit. Unknown is reconciled against exact evidence, never automatically resent. |
+| `Seal` / `Complete` | `LiveReplay::seal` freezes the first footer and terminal body. An unverified quota account contributes nothing; `Replay::advance` projects completion only after delivery evidence. |
+| `Boot` / `CustodyChecked` | `inflight/removal/boot_reaper/recorded_recovery.rs::recover_pending` discovers the bound source and exact runtime journal independently of the mailbox or inflight row; `agy_delivery/recovery.rs::recover_custody` can seal a verified terminal that was not sealed by the original controller. |
+| `SixHoursQuiet` / `Retire` | `session_idle_cleanup.rs::retire_idle_agy` (the channel transition lock and PG row CAS) and `agy_acp/relay/idle.rs::State::retire_idle` require no outstanding work and the matching quiet prefix. The existing selector, source, journal and queue stay durable. |
+
+The model abstracts the existing RPC protocol. TLC 1.7.4 explored 84 distinct states without error. Duplicating recorded publication via Legacy violated `ExclusivePublisher` after 6 distinct states; resending a card with an unknown outcome violated `OneCardPost` after 43. The normal configuration does not enable either mutation.

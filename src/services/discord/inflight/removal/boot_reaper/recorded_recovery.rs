@@ -6,7 +6,7 @@ use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 
-type Execution = (u64, String);
+type Execution = (u64, String, String);
 type SessionRow = ([Option<String>; 4], Value);
 
 #[derive(Debug, Default)]
@@ -46,24 +46,55 @@ pub(in super::super) fn verdict(
     provider: &ProviderKind,
     row: &InflightTurnState,
 ) -> RecordedVerdict {
-    let Some(nonce) = row.hosted_execution_nonce.as_deref() else {
-        return RecordedVerdict::Existing;
-    };
     if *provider != ProviderKind::Antigravity {
         return RecordedVerdict::Existing;
     }
+    let held = || {
+        if row.agy_recorded_output {
+            RecordedVerdict::Hold
+        } else {
+            RecordedVerdict::Existing
+        }
+    };
+    let Some(nonce) = row.hosted_execution_nonce.as_deref() else {
+        return held();
+    };
     let boot = match published(root, provider) {
         Some(boot) if !boot.failed => boot,
         _ => return RecordedVerdict::Hold,
     };
     let names = |execution: &Execution| execution.0 == row.channel_id && execution.1 == nonce;
     if boot.preserved.iter().any(names) {
+        #[cfg(unix)]
+        if row.agy_recorded_output && !owns_journal(row, nonce) {
+            return RecordedVerdict::Hold;
+        }
         RecordedVerdict::Preserve
     } else if boot.held.iter().any(names) {
         RecordedVerdict::Hold
     } else {
-        RecordedVerdict::Existing
+        held()
     }
+}
+
+#[cfg(unix)]
+fn owns_journal(row: &InflightTurnState, execution: &str) -> bool {
+    use crate::services::tui_o::store::agy_delivery::{TurnKey, holds_recorded};
+    use std::num::NonZeroU64;
+
+    let scope = || {
+        Some((
+            crate::config::runtime_root()?,
+            TurnKey {
+                destination: NonZeroU64::new(row.channel_id)?,
+                id: NonZeroU64::new(row.effective_finalizer_turn_id())?,
+                nonce: row.turn_nonce.as_deref()?.parse().ok()?,
+            },
+            uuid::Uuid::parse_str(execution).ok()?,
+        ))
+    };
+    scope()
+        .is_some_and(|(root, key, nonce)| holds_recorded(&root, key, nonce).is_ok_and(|held| held))
 }
 
 pub(in super::super) fn keeps(
@@ -113,6 +144,18 @@ pub(super) async fn discover_before_reap(
     }
     match discover(pool, provider).await {
         Ok(boot) => {
+            #[cfg(unix)]
+            if pool.is_some()
+                && let Some(runtime_root) = crate::config::runtime_root()
+            {
+                crate::services::tui_o::writer::agy_delivery::record_custody_scan(
+                    &runtime_root,
+                    boot.preserved
+                        .iter()
+                        .chain(&boot.held)
+                        .map(|execution| execution.0),
+                );
+            }
             publish(root, provider, boot);
             Ok(())
         }
@@ -131,6 +174,16 @@ async fn discover(
     pool: Option<&sqlx::PgPool>,
     provider: &ProviderKind,
 ) -> Result<RecordedBoot, String> {
+    let records = local_records(pool, provider).await?;
+    tokio::task::spawn_blocking(move || classify(records))
+        .await
+        .map_err(|error| format!("recorded ACP discovery: {error}"))
+}
+
+async fn local_records(
+    pool: Option<&sqlx::PgPool>,
+    provider: &ProviderKind,
+) -> Result<Vec<HostedExecution>, String> {
     let node = crate::config::session_hosts::local_node();
     let runtime = crate::config::runtime_root().map(|root| root.display().to_string());
     let local = |record: &HostedExecution| {
@@ -138,15 +191,12 @@ async fn discover(
             && node.as_deref() == Some(record.owner.owner_node.as_str())
             && runtime.as_deref() == Some(record.owner.runtime_root.as_str())
     };
-    let records: Vec<HostedExecution> = session_rows(pool, provider)
+    Ok(session_rows(pool, provider)
         .await?
         .iter()
         .filter_map(|(identity, raw)| herdr_execution(Some(raw), identity))
         .filter(local)
-        .collect();
-    tokio::task::spawn_blocking(move || classify(records))
-        .await
-        .map_err(|error| format!("recorded ACP discovery: {error}"))
+        .collect())
 }
 
 async fn session_rows(
@@ -218,13 +268,15 @@ fn classify(records: Vec<HostedExecution>) -> RecordedBoot {
             {
                 let live = recover(&record);
                 tracing::info!(destination, %nonce, %log_id, ?live, "recorded ACP execution kept before boot reap");
-                boot.preserved.push((destination, nonce));
+                boot.preserved
+                    .push((destination, nonce, record.owner.discord_token_hash));
             }
             Ok(_) => {}
             Err(error) if matches!(error.kind(), NotFound | InvalidData) => {}
             Err(error) => {
                 tracing::warn!(destination, %nonce, %error, "recorded ACP journal unreadable; row held");
-                boot.held.push((destination, nonce));
+                boot.held
+                    .push((destination, nonce, record.owner.discord_token_hash));
             }
         }
     }
@@ -267,5 +319,161 @@ pub(in crate::services::discord::inflight) mod test_rows {
 
     pub(super) fn take() -> Option<Rows> {
         ROWS.take()
+    }
+}
+
+#[cfg(unix)]
+pub(in crate::services::discord) async fn recover_pending(
+    http: &std::sync::Arc<crate::services::discord::serenity::Http>,
+    shared: &std::sync::Arc<crate::services::discord::SharedData>,
+) {
+    use crate::services::discord::outbound::o_writer_io::{
+        ChannelLeases, GatewayPort, agy::AgyProjection,
+    };
+    use crate::services::tui_o::{ownership, writer::agy_delivery::recover_custody};
+
+    let provider = &shared.provider;
+    if *provider != ProviderKind::Antigravity
+        || !shared
+            .restart
+            .reconcile_done
+            .load(std::sync::atomic::Ordering::Acquire)
+    {
+        return;
+    }
+    let (Some(inflight_root), Some(root), Some(pool)) = (
+        inflight_runtime_root(),
+        crate::config::runtime_root(),
+        shared.pg_pool.as_ref(),
+    ) else {
+        return;
+    };
+    if published(&inflight_root, provider).is_none_or(|boot| boot.failed) {
+        return;
+    }
+    let Some(selection) = crate::services::tui_o::cutover::boot_snapshot() else {
+        return;
+    };
+    let gate = ownership::gate(provider.as_str());
+    if gate.current().epoch().is_none() || selection.agy_channels().is_empty() {
+        return;
+    }
+    let records = match local_records(Some(pool), provider).await {
+        Ok(records) => records,
+        Err(error) => {
+            tracing::warn!(%error, "agy recorded rows could not be read");
+            return;
+        }
+    };
+    let lease = ChannelLeases::from_shared(shared.clone());
+    let projection = AgyProjection(shared.clone());
+    let mut transport = None;
+    for record in records {
+        let Some((channel, log_id, dir)) = relay_source(&record) else {
+            continue;
+        };
+        if record.owner.discord_token_hash != shared.token_hash
+            || selection.agy_target(channel).is_none()
+        {
+            continue;
+        }
+        let Ok(nonce) = uuid::Uuid::parse_str(&record.execution_nonce) else {
+            continue;
+        };
+        if crate::services::tui_o::writer::agy_delivery::idle_clear(&root, channel, nonce) {
+            continue;
+        }
+        let scope_root = root.clone();
+        let owner = record.owner.owner_node;
+        let candidate = tokio::task::spawn_blocking(move || {
+            let within = dir
+                .canonicalize()
+                .ok()?
+                .starts_with(scope_root.canonicalize().ok()?);
+            let header = crate::services::agy_acp::relay::Prefix::header(&dir, log_id).ok()?;
+            (within
+                && header.destination == channel
+                && header.execution_nonce == nonce
+                && header.owner_node.as_deref() == Some(owner.as_str()))
+            .then_some((dir, header))
+        })
+        .await
+        .ok()
+        .flatten();
+        let Some((dir, header)) = candidate else {
+            continue;
+        };
+        if transport.is_none() {
+            let Ok(Ok(bot)) =
+                tokio::time::timeout(std::time::Duration::from_secs(5), http.get_current_user())
+                    .await
+            else {
+                return;
+            };
+            transport = Some(
+                GatewayPort::new(http.clone(), bot.id.get()).with_owner_scope(
+                    crate::services::cluster::intake_router_hook::owner_record::output::Scope {
+                        pool: pool.clone(),
+                        provider: provider.as_str().to_owned(),
+                    },
+                ),
+            );
+        }
+        let Some(port) = transport.as_ref() else {
+            return;
+        };
+        if let Err(error) = recover_custody(
+            &root,
+            channel,
+            (&dir, &header),
+            &gate,
+            port,
+            &lease,
+            &projection,
+        )
+        .await
+        {
+            tracing::warn!(channel, ?error, "agy delivery custody recovery held");
+        }
+    }
+}
+
+#[cfg(test)]
+mod handoff_tests {
+    use super::*;
+
+    #[test]
+    fn recorded_publish_handoff_does_not_restore_legacy_before_relay_exists() {
+        let root = tempfile::tempdir().unwrap();
+        let provider = ProviderKind::Antigravity;
+        let mut row = InflightTurnState::new(
+            provider.clone(),
+            42,
+            None,
+            31,
+            55,
+            0,
+            "original".into(),
+            None,
+            None,
+            None,
+            None,
+            0,
+        );
+        publish(root.path().into(), &provider, RecordedBoot::default());
+        assert_eq!(
+            verdict(root.path(), &provider, &row),
+            RecordedVerdict::Existing
+        );
+
+        row.agy_recorded_output = true;
+        row.hosted_execution_nonce = Some(uuid::Uuid::new_v4().simple().to_string());
+        assert_eq!(verdict(root.path(), &provider, &row), RecordedVerdict::Hold);
+        row.hosted_execution_nonce = None;
+        assert_eq!(verdict(root.path(), &provider, &row), RecordedVerdict::Hold);
+        assert_eq!(
+            verdict(root.path(), &ProviderKind::Claude, &row),
+            RecordedVerdict::Existing
+        );
     }
 }

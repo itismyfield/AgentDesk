@@ -568,8 +568,8 @@ pub async fn bind_pg(
 }
 
 /// Retire the confirmed-ended execution of this nonce; any other nonce is refused.
-pub async fn retire_pg(
-    pool: &PgPool,
+pub async fn retire_pg<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
     observed: &HostedObservation,
     owner: &HostedOwner,
     execution_nonce: &str,
@@ -580,7 +580,7 @@ pub async fn retire_pg(
         execution_nonce,
         HostedState::Retired,
     )?;
-    compare_and_set_pg(pool, observed, &next).await
+    compare_and_set_pg(executor, observed, &next).await
 }
 
 fn plan_install(

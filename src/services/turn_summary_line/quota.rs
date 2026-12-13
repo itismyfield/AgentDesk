@@ -14,6 +14,7 @@ const MAX_AGE_SECONDS: i64 = 15 * 60;
 /// written just after the turn ended; a replay long after the turn still gets no model.
 const STATUSLINE_SETTLE: chrono::Duration = chrono::Duration::seconds(60);
 
+pub mod antigravity;
 mod statusline;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -161,23 +162,25 @@ fn fable_scoped(scoped: &Value, now: DateTime<Utc>) -> Option<Window> {
     )
 }
 
+fn bucket_window(buckets: &[Value], name: &str, now: DateTime<Utc>) -> Option<Window> {
+    let mut matching = buckets.iter().filter(|bucket| bucket["name"] == name);
+    let bucket = matching.next()?;
+    if matching.next().is_some() {
+        return None;
+    }
+    let limit = bucket.get("limit")?.as_f64()?;
+    let used = bucket.get("used")?.as_f64()?;
+    if !limit.is_finite() || limit <= 0.0 {
+        return None;
+    }
+    let reset = DateTime::from_timestamp(bucket.get("reset")?.as_i64()?, 0)?;
+    Window::new(used / limit * 100.0, reset, now)
+}
+
 fn buckets(data: &str, now: DateTime<Utc>, claude: bool) -> Option<Quota> {
     let value: Value = serde_json::from_str(data).ok()?;
     let buckets = value.get("buckets")?.as_array()?;
-    let window = |name: &str| {
-        let mut matching = buckets.iter().filter(|bucket| bucket["name"] == name);
-        let bucket = matching.next()?;
-        if matching.next().is_some() {
-            return None;
-        }
-        let limit = bucket.get("limit")?.as_f64()?;
-        let used = bucket.get("used")?.as_f64()?;
-        if !limit.is_finite() || limit <= 0.0 {
-            return None;
-        }
-        let reset = DateTime::from_timestamp(bucket.get("reset")?.as_i64()?, 0)?;
-        Window::new(used / limit * 100.0, reset, now)
-    };
+    let window = |name: &str| bucket_window(buckets, name, now);
     Quota {
         five_hour: window("5h"),
         seven_day: window("7d"),
@@ -191,6 +194,7 @@ fn buckets(data: &str, now: DateTime<Utc>, claude: bool) -> Option<Quota> {
 struct Cache {
     quotas: BTreeMap<(String, String), (DateTime<Utc>, Quota)>,
     profiles: BTreeMap<(String, u64), Selection>,
+    antigravity: Option<antigravity::Sample>,
 }
 
 struct Selection {

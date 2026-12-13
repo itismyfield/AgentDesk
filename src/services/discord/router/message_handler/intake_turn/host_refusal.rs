@@ -9,7 +9,7 @@ pub(super) async fn admitted_owner_uploads(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     (channel_id, original_channel_id, queued_drain): (ChannelId, ChannelId, bool),
-    owner: Option<&super::super::OwnerTurn>,
+    (owner, recorded): (Option<&super::super::OwnerTurn>, bool),
     (uploads, was_cleared): (PendingUploads, Option<bool>),
 ) -> Result<Option<PendingUploads>, Error> {
     let session_key = || build_adk_session_key(shared, channel_id, provider, None);
@@ -23,6 +23,14 @@ pub(super) async fn admitted_owner_uploads(
     let Some(refusal) = judged.await else {
         return Ok(Some(uploads));
     };
+    if recorded
+        && matches!(
+            refusal,
+            crate::services::turn_host::HerdrRefusal::ProviderUnsupported { .. }
+        )
+    {
+        return Ok(Some(uploads));
+    }
     #[cfg(unix)]
     if let Some(owner) = owner {
         owner.refused(refusal.clone());
@@ -82,5 +90,5 @@ pub(super) async fn admitted_uploads(
     target: (ChannelId, ChannelId, bool),
     input: (PendingUploads, Option<bool>),
 ) -> Result<Option<PendingUploads>, Error> {
-    admitted_owner_uploads(http, shared, provider, target, None, input).await
+    admitted_owner_uploads(http, shared, provider, target, (None, false), input).await
 }

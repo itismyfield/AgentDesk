@@ -1,0 +1,181 @@
+use std::path::Path;
+
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+use super::{SessionOutput, StopReason, TurnOutput};
+use crate::services::agy_acp::relay::{Direction, Header, Prefix, Record, invalid};
+use crate::services::agy_acp::{
+    rpc::{self, Inbound},
+    wire,
+};
+use crate::services::tui_o::store::agy_delivery::TurnKey;
+
+pub fn prompt_intent(key: TurnKey) -> Value {
+    json!({"kind": "foreground_prompt", "destination": key.destination, "id": key.id, "nonce": key.nonce})
+}
+
+pub fn prompt_action(key: TurnKey) -> String {
+    format!("foreground-prompt:{}", key.nonce)
+}
+
+pub enum RecordedTerminal {
+    Stop(StopReason),
+    Refused,
+}
+
+pub struct RecordedPrompt {
+    pub conversation: Uuid,
+    pub start: u64,
+    pub terminal: Option<(u64, RecordedTerminal)>,
+    pub output: TurnOutput,
+    key: TurnKey,
+    execution_nonce: Uuid,
+}
+
+impl RecordedPrompt {
+    pub(crate) fn ownership(&self) -> (TurnKey, Uuid) {
+        (self.key, self.execution_nonce)
+    }
+}
+
+pub fn recorded_prompt(
+    dir: &Path,
+    header: &Header,
+    key: TurnKey,
+) -> std::io::Result<Option<RecordedPrompt>> {
+    if key.destination.get() != header.destination || key.nonce.is_nil() {
+        return Err(invalid("agy prompt belongs to another destination"));
+    }
+    let mut cursor = Prefix::open(dir, header)?;
+    let end = cursor.durable_end()?;
+    let intent_body = prompt_intent(key);
+    let action_key = prompt_action(key);
+    let mut intent = None;
+    let mut admitted = None;
+    while let Some(entry) = cursor.next_until(end)? {
+        match entry.record {
+            Record::Intent { epoch, body } if body == intent_body => {
+                if intent.replace((entry.span.start, epoch)).is_some() {
+                    return Err(invalid("duplicate agy prompt intent"));
+                }
+            }
+            Record::Accepted { epoch, action } if Some((action.cause, epoch)) == intent => {
+                let Some(Inbound::Request { id, method, params }) = rpc::parse(&action.raw) else {
+                    return Err(invalid("invalid admitted agy prompt request"));
+                };
+                if action.key != action_key
+                    || action.direction != Direction::Request
+                    || action.rpc_id.as_ref() != Some(&id)
+                    || method != "session/prompt"
+                {
+                    return Err(invalid("invalid admitted agy prompt"));
+                }
+                let rpc_id = id
+                    .as_u64()
+                    .ok_or_else(|| invalid("invalid agy prompt id"))?;
+                let session = wire::parse_session_id(&params)
+                    .map_err(|_| invalid("invalid agy conversation"))?;
+                let conversation = Uuid::parse_str(&session)
+                    .ok()
+                    .filter(|value| !value.is_nil())
+                    .ok_or_else(|| invalid("invalid agy conversation id"))?;
+                if admitted
+                    .replace((entry.span.start, rpc_id, session, conversation))
+                    .is_some()
+                {
+                    return Err(invalid("duplicate admitted agy prompt"));
+                }
+            }
+            Record::Accepted { action, .. } if action.key == action_key => {
+                return Err(invalid("agy prompt lacks admission intent"));
+            }
+            Record::Exit { .. } if admitted.is_none() && intent.is_some() => {
+                return Err(invalid("agy exited before its admitted prompt"));
+            }
+            _ => {}
+        }
+    }
+    let Some((start, id, session, conversation)) = admitted else {
+        return Ok(None);
+    };
+
+    let mut cursor = Prefix::open(dir, header)?;
+    let mut session_output = SessionOutput::new(&session);
+    let mut written = false;
+    let mut terminal = None;
+    let mut active = false;
+    while let Some(entry) = cursor.next_until(end)? {
+        if entry.span.start == start {
+            active = true;
+        }
+        match &entry.record {
+            Record::WriteResult {
+                accepted_start,
+                complete,
+            } if *accepted_start == start => {
+                if written || !complete {
+                    return Err(invalid("agy prompt write not confirmed"));
+                }
+                written = true;
+            }
+            Record::Accepted { action, .. } if entry.span.start != start => {
+                if let Some(Inbound::Request {
+                    id: other_id,
+                    method,
+                    params,
+                }) = rpc::parse(&action.raw)
+                {
+                    if other_id.as_u64() == Some(id)
+                        || (active
+                            && terminal.is_none()
+                            && method == "session/prompt"
+                            && params["sessionId"] == session)
+                    {
+                        return Err(invalid("ambiguous agy prompt ownership"));
+                    }
+                    if method == "session/prompt" {
+                        continue;
+                    }
+                }
+            }
+            Record::Inbound { raw } => {
+                if let Some(Inbound::Response {
+                    id: response_id,
+                    outcome,
+                }) = rpc::parse(raw)
+                    && response_id == id
+                    && active
+                {
+                    let stop = match outcome {
+                        Ok(result) => RecordedTerminal::Stop(wire::parse_stop_reason(&result)),
+                        Err(_) => RecordedTerminal::Refused,
+                    };
+                    if terminal.replace((entry.span.end, stop)).is_some() {
+                        return Err(invalid("duplicate agy prompt response"));
+                    }
+                    session_output.observe(&entry);
+                    continue;
+                }
+            }
+            Record::Seal if terminal.is_none() => {
+                return Err(invalid("agy sealed without a terminal prompt response"));
+            }
+            _ => {}
+        }
+        if terminal.is_none() {
+            session_output.observe(&entry);
+        }
+    }
+    if !written {
+        return Ok(None);
+    }
+    Ok(Some(RecordedPrompt {
+        conversation,
+        start,
+        terminal,
+        output: session_output.turn,
+        key,
+        execution_nonce: header.execution_nonce,
+    }))
+}

@@ -242,19 +242,24 @@ impl AgySpool {
 
 /// A readable AGY namespace, with no other entries alongside it, leaves room for a pane init.
 pub(super) fn is_spool_only(channel: &Path) -> bool {
-    fn has_only_dir(path: &Path, name: &str) -> io::Result<bool> {
-        let mut entries = fs::read_dir(path)?;
-        let Some(entry) = entries.next().transpose()? else {
-            return Ok(false);
-        };
-        Ok(entry.file_name() == name && entry.file_type()?.is_dir() && entries.next().is_none())
-    }
-
-    let agy = channel.join(AGY_DIR);
     fs::symlink_metadata(channel).is_ok_and(|metadata| metadata.is_dir())
         && has_only_dir(channel, AGY_DIR).unwrap_or(false)
-        && has_only_dir(&agy, VERSION_DIR).unwrap_or(false)
-        && fs::read_dir(agy.join(VERSION_DIR)).is_ok_and(|mut entries| entries.all(|e| e.is_ok()))
+        && is_legacy_namespace(&channel.join(AGY_DIR))
+}
+
+pub(super) fn is_legacy_namespace(path: &Path) -> bool {
+    path.file_name().is_some_and(|name| name == AGY_DIR)
+        && fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_dir())
+        && has_only_dir(path, VERSION_DIR).unwrap_or(false)
+        && fs::read_dir(path.join(VERSION_DIR)).is_ok_and(|mut entries| entries.all(|e| e.is_ok()))
+}
+
+fn has_only_dir(path: &Path, name: &str) -> io::Result<bool> {
+    let mut entries = fs::read_dir(path)?;
+    let Some(entry) = entries.next().transpose()? else {
+        return Ok(false);
+    };
+    Ok(entry.file_name() == name && entry.file_type()?.is_dir() && entries.next().is_none())
 }
 
 fn ensure_version_dir(root: &Path, destination_id: u64) -> io::Result<PathBuf> {

@@ -20,9 +20,11 @@ const MAX_FRAME: usize = 64 << 20;
 enum Request {
     Attach(Header),
     Cancel(CancelExecution),
+    Retire { header: Header, end: u64 },
     Intent(Value),
     Accept(Action),
     Frontier,
+    After(u64),
 }
 
 #[derive(Deserialize, Serialize)]
@@ -30,6 +32,7 @@ enum Request {
 enum Reply {
     Attached(Grant),
     Cancelled(bool),
+    Retiring(bool),
     Recorded(Span),
     Frontier(u64),
     Held,
@@ -77,6 +80,12 @@ pub(super) async fn serve(mut socket: UnixStream, shared: Shared) -> io::Result<
         let sent = shared.with(move |state| state.cancel(execution)).await?;
         return write(&mut socket, &Reply::Cancelled(sent)).await;
     }
+    if let Request::Retire { header, end } = first {
+        let admitted = shared
+            .with(move |state| Ok(state.retire_idle(&header, end, std::time::Instant::now())))
+            .await?;
+        return write(&mut socket, &Reply::Retiring(admitted)).await;
+    }
     let Request::Attach(header) = first else {
         return Err(invalid("expected relay attach"));
     };
@@ -86,6 +95,26 @@ pub(super) async fn serve(mut socket: UnixStream, shared: Shared) -> io::Result<
         write(&mut socket, &Reply::Attached(grant)).await?;
         loop {
             let req = read(&mut socket).await?;
+            if let Request::After(end) = req {
+                let mut progress = shared
+                    .with(move |state| {
+                        state.check_epoch(epoch)?;
+                        if end > state.log.end() {
+                            return Err(invalid("agy relay reader has a foreign frontier"));
+                        }
+                        Ok(state.progress.subscribe())
+                    })
+                    .await?;
+                let next = *progress
+                    .wait_for(|frontier| frontier.end > end || frontier.exited || frontier.retiring)
+                    .await
+                    .map_err(|_| invalid("agy relay progress ended"))?;
+                if next.end <= end {
+                    return Err(invalid("agy relay has no later committed frame"));
+                }
+                write(&mut socket, &Reply::Frontier(next.end)).await?;
+                continue;
+            }
             let outcome = shared
                 .with(move |s| {
                     s.check_epoch(epoch)?;
@@ -93,9 +122,10 @@ pub(super) async fn serve(mut socket: UnixStream, shared: Shared) -> io::Result<
                         Request::Intent(body) => s.intent(epoch, body).map(Reply::Recorded),
                         Request::Accept(action) => s.accept(epoch, action).map(Reply::Recorded),
                         Request::Frontier => Ok(Reply::Frontier(s.log.end())),
-                        Request::Attach(_) | Request::Cancel(_) => {
-                            Err(invalid("connection already attached"))
-                        }
+                        Request::Attach(_)
+                        | Request::Cancel(_)
+                        | Request::Retire { .. }
+                        | Request::After(_) => Err(invalid("connection already attached")),
                     }
                 })
                 .await;
@@ -124,6 +154,20 @@ pub(crate) async fn cancel_execution(dir: &Path, execution: CancelExecution) -> 
         Reply::Cancelled(sent) => Ok(sent),
         _ => Err(invalid("unexpected relay cancel reply")),
     }
+}
+
+pub(crate) async fn retire_idle(dir: &Path, header: Header, end: u64) -> io::Result<bool> {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        check_socket(dir)?;
+        let mut socket = UnixStream::connect(dir.join(SOCKET)).await?;
+        same_user(&socket)?;
+        write(&mut socket, &Request::Retire { header, end }).await?;
+        match read(&mut socket).await? {
+            Reply::Retiring(admitted) => Ok(admitted),
+            _ => Err(invalid("unexpected relay retirement reply")),
+        }
+    })
+    .await?
 }
 
 pub struct Controller {
@@ -207,6 +251,16 @@ impl Controller {
             _ => {
                 self.socket = None;
                 Err(invalid("unexpected relay receipt"))
+            }
+        }
+    }
+
+    pub(crate) async fn after(&mut self, end: u64) -> io::Result<u64> {
+        match self.exchange(Request::After(end)).await? {
+            Reply::Frontier(next) if next > end && next >= self.barrier.end => Ok(next),
+            _ => {
+                self.socket = None;
+                Err(invalid("unexpected relay progress evidence"))
             }
         }
     }

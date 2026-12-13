@@ -1,6 +1,23 @@
 //! Delivery and terminal replay for a verified agy seal. The channel actor must opt in explicitly.
 
+#[cfg(unix)]
+mod live;
 pub(crate) mod plan;
+
+#[cfg(unix)]
+pub use live::{LiveReplay, LiveTransport};
+
+#[cfg(unix)]
+mod producer;
+#[cfg(unix)]
+pub use producer::{ApprovedTurn, Placement, prepare_recorded, produce_recorded};
+
+#[cfg(unix)]
+mod recovery;
+#[cfg(unix)]
+pub use recovery::{
+    finish_recorded, idle_clear, idle_scan_complete, record_custody_scan, recover_custody,
+};
 
 use std::future::{Future, poll_fn};
 use std::num::NonZeroU64;
@@ -117,11 +134,33 @@ impl<'a> Replay<'a> {
         plan: &'a Plan,
         lease: Option<TurnLease>,
     ) -> Result<Self, Error> {
+        Self::under_gate(gate, epoch, plan, || {
+            Journal::open(store, plan.stamp(), lease)
+        })
+    }
+
+    #[cfg(unix)]
+    pub(super) fn recover_recorded(
+        root: &std::path::Path,
+        gate: &'a OwnershipGate,
+        epoch: u64,
+        plan: &'a Plan,
+    ) -> Result<Self, Error> {
+        Self::under_gate(gate, epoch, plan, || {
+            Journal::open_recorded(root, plan.stamp())
+        })
+    }
+
+    fn under_gate(
+        gate: &'a OwnershipGate,
+        epoch: u64,
+        plan: &'a Plan,
+        open: impl FnOnce() -> Result<Journal<'a>, StoreError>,
+    ) -> Result<Self, Error> {
         let journal = gate
-            .admit(|current| (current == epoch).then(|| Journal::open(store, plan.stamp(), lease)))
+            .admit(|current| (current == epoch).then(open))
             .flatten()
-            .ok_or(Error::Authority)?;
-        let journal = journal?;
+            .ok_or(Error::Authority)??;
         Ok(Self {
             gate,
             epoch,
@@ -317,56 +356,10 @@ impl<'a> Replay<'a> {
                 false,
             ),
         };
-        let mut before = None;
-        let mut candidate = None;
-        loop {
-            let page = guarded(
-                self.gate,
-                self.epoch,
-                super::confirm::bounded(port.history_before(channel, before)),
-                || Ok(()),
-            )
-            .await?
-            .map_err(Error::Unconfirmed)?;
-            if let Some(before) = before
-                && page.iter().any(|evidence| evidence.id >= before)
-            {
-                return Err(Error::Unconfirmed("agy history did not advance".into()));
-            }
-            for evidence in page.iter().filter(|evidence| evidence.id.get() >= from) {
-                if evidence.channel != channel
-                    || evidence.bot != bot.get()
-                    || evidence.correlation.as_deref() != Some(piece.correlation.as_str())
-                {
-                    continue;
-                }
-                if hash(&evidence.content) != piece.payload_hash
-                    || candidate.is_some_and(|id| id != evidence.id)
-                {
-                    return Err(Error::Unconfirmed(
-                        "agy receipt correlation conflict".into(),
-                    ));
-                }
-                candidate = Some(evidence.id);
-            }
-            let oldest = page.iter().map(|evidence| evidence.id).min();
-            if page.len() < super::confirm::HISTORY_PAGE || oldest.is_some_and(|id| id.get() < from)
-            {
-                if anchored && page.is_empty() && candidate.is_some() {
-                    guarded(
-                        self.gate,
-                        self.epoch,
-                        super::confirm::bounded(port.check_history_access(channel)),
-                        || Ok(()),
-                    )
-                    .await?
-                    .map_err(Error::Unconfirmed)?;
-                }
-                return candidate
-                    .ok_or_else(|| Error::Unconfirmed("agy POST remains unconfirmed".into()));
-            }
-            before = oldest;
-        }
+        confirm_piece(
+            self.gate, self.epoch, port, channel, piece, bot, from, anchored,
+        )
+        .await
     }
 
     async fn project(
@@ -387,6 +380,67 @@ impl<'a> Replay<'a> {
             .flatten()
             .ok_or(Error::Authority)??;
         Ok(Progress::More)
+    }
+}
+
+async fn confirm_piece(
+    gate: &OwnershipGate,
+    epoch: u64,
+    port: &impl Transport,
+    channel: u64,
+    piece: &Piece,
+    bot: NonZeroU64,
+    from: u64,
+    anchored: bool,
+) -> Result<NonZeroU64, Error> {
+    let mut before = None;
+    let mut candidate = None;
+    loop {
+        let page = guarded(
+            gate,
+            epoch,
+            super::confirm::bounded(port.history_before(channel, before)),
+            || Ok(()),
+        )
+        .await?
+        .map_err(Error::Unconfirmed)?;
+        if let Some(before) = before
+            && page.iter().any(|evidence| evidence.id >= before)
+        {
+            return Err(Error::Unconfirmed("agy history did not advance".into()));
+        }
+        for evidence in page.iter().filter(|evidence| evidence.id.get() >= from) {
+            if evidence.channel != channel
+                || evidence.bot != bot.get()
+                || evidence.correlation.as_deref() != Some(piece.correlation.as_str())
+            {
+                continue;
+            }
+            if hash(&evidence.content) != piece.payload_hash
+                || candidate.is_some_and(|id| id != evidence.id)
+            {
+                return Err(Error::Unconfirmed(
+                    "agy receipt correlation conflict".into(),
+                ));
+            }
+            candidate = Some(evidence.id);
+        }
+        let oldest = page.iter().map(|evidence| evidence.id).min();
+        if page.len() < super::confirm::HISTORY_PAGE || oldest.is_some_and(|id| id.get() < from) {
+            if anchored && page.is_empty() && candidate.is_some() {
+                guarded(
+                    gate,
+                    epoch,
+                    super::confirm::bounded(port.check_history_access(channel)),
+                    || Ok(()),
+                )
+                .await?
+                .map_err(Error::Unconfirmed)?;
+            }
+            return candidate
+                .ok_or_else(|| Error::Unconfirmed("agy POST remains unconfirmed".into()));
+        }
+        before = oldest;
     }
 }
 

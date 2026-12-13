@@ -101,6 +101,7 @@ impl Fixture {
 struct Wire {
     messages: Mutex<Vec<Evidence>>,
     calls: AtomicUsize,
+    edits: AtomicUsize,
     history_access_denied: AtomicBool,
     next: Mutex<Option<Post>>,
     minted: Mutex<Option<NonZeroU64>>,
@@ -188,6 +189,50 @@ impl Transport for Wire {
         } else {
             Ok(())
         }
+    }
+}
+
+impl LiveTransport for Wire {
+    async fn activity(&self, channel: u64, id: NonZeroU64) -> Result<Option<Evidence>, String> {
+        Ok(self
+            .messages
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|item| item.channel == channel && item.id == id)
+            .map(|item| Evidence {
+                id: item.id,
+                channel: item.channel,
+                bot: item.bot,
+                content: item.content.clone(),
+                correlation: item.correlation.clone(),
+            }))
+    }
+
+    async fn edit_activity(
+        &self,
+        channel: u64,
+        id: NonZeroU64,
+        before: &Piece,
+        next: &Piece,
+    ) -> Post {
+        self.edits.fetch_add(1, Ordering::Relaxed);
+        let mut messages = self.messages.lock().unwrap();
+        let Some(message) = messages.iter_mut().find(|item| {
+            item.channel == channel
+                && item.id == id
+                && item.bot == 9
+                && item.correlation.as_deref() == Some(before.correlation.as_str())
+                && item.content == before.payload
+        }) else {
+            return Post::NotSent("mismatch".into());
+        };
+        message.content = next.payload.clone();
+        self.next
+            .lock()
+            .unwrap()
+            .take()
+            .unwrap_or(Post::Created(id))
     }
 }
 
@@ -460,6 +505,202 @@ async fn journal_reopens_only_the_recorded_delivery_plan() {
     assert_eq!(wire.calls.load(Ordering::Relaxed), 0);
     assert!(effects.calls.borrow().is_empty());
     assert_eq!(effects.wake_requests.get(), 0);
+}
+
+#[tokio::test]
+async fn recorded_activity_keeps_prepared_post_then_edits_its_single_message() {
+    use crate::services::agy_acp::relay::output::RenderedActivity;
+    use crate::services::tui_o::store::agy_delivery::{Journal, holds_recorded};
+
+    let root_dir = tempfile::tempdir().unwrap();
+    let root = root_dir.path();
+    let key = TurnKey {
+        destination: id(7),
+        id: id(100),
+        nonce: Uuid::new_v4(),
+    };
+    let lease = TurnLease {
+        key,
+        revision: id(1),
+    };
+    let gate = OwnershipGate::default();
+    let port = Wire::default();
+    let effects = Effects::default();
+    let revision = |text: &str| RenderedActivity {
+        ordinal: 0,
+        piece: 0,
+        body_offset: 0,
+        payload: text.to_owned(),
+    };
+    let execution = Uuid::new_v4();
+    let relay_dir = root.join("relay");
+    let header = crate::services::agy_acp::relay::Header::new(7, execution, "fixture".into());
+    assert!(matches!(
+        LiveReplay::reserve_recorded(root, &gate, 1, lease, execution, None),
+        Err(Error::Authority)
+    ));
+    assert!(!root.join("o_store").exists());
+    assert!(!holds_recorded(root, key, execution).unwrap());
+
+    let epoch = gate.acquired();
+    assert!(LiveReplay::open_recorded(root, &gate, epoch, lease, execution, None).is_err());
+    let mut live =
+        LiveReplay::reserve_recorded(root, &gate, epoch, lease, execution, None).unwrap();
+    assert!(holds_recorded(root, key, execution).unwrap());
+    assert!(!holds_recorded(root, key, Uuid::new_v4()).unwrap());
+    assert!(
+        !holds_recorded(
+            root,
+            TurnKey {
+                nonce: Uuid::new_v4(),
+                ..key
+            },
+            execution
+        )
+        .unwrap()
+    );
+    assert!(!root.join("o_store/o_era").exists());
+    assert!(!root.join("o_store/7/init").exists());
+    assert_eq!(live.queue(revision("thinking")).unwrap(), Progress::More);
+    *port.next.lock().unwrap() = Some(Post::Unknown);
+    assert!(matches!(
+        live.advance(0, &port, &Delivery).await.unwrap(),
+        Progress::Held(_)
+    ));
+    assert_eq!(live.queue(revision("final card")).unwrap(), Progress::More);
+    drop(live);
+    assert!(LiveReplay::reserve_recorded(root, &gate, epoch, lease, execution, None).is_err());
+    assert!(LiveReplay::open_recorded(root, &gate, epoch, lease, Uuid::new_v4(), None).is_err());
+    let mut live = LiveReplay::open_recorded(root, &gate, epoch, lease, execution, None).unwrap();
+    assert_eq!(
+        live.advance(0, &port, &Delivery).await.unwrap(),
+        Progress::More
+    );
+    *port.next.lock().unwrap() = Some(Post::Unknown);
+    assert!(matches!(
+        live.advance(0, &port, &Delivery).await.unwrap(),
+        Progress::Held(_)
+    ));
+    drop(live);
+    assert_eq!(port.calls.load(Ordering::Relaxed), 1);
+    assert_eq!(port.edits.load(Ordering::Relaxed), 1);
+    assert!(!idle_clear(root, 7, execution));
+
+    let plan = Plan::record(
+        Seal {
+            key,
+            last_seq: 51,
+            terminal: Terminal::Done {
+                conversation: key.nonce,
+                body: "final reply".into(),
+                sha256: hash("final reply"),
+                split_version: 1,
+            },
+        },
+        None,
+        Some("-# 완료".into()),
+    )
+    .unwrap();
+    Journal::live_recorded(root, lease, execution, None, false)
+        .unwrap()
+        .seal(plan.stamp())
+        .unwrap();
+    let path = root.join("o_store/7/agy-delivery/100.json");
+    let sealed = std::fs::read(&path).unwrap();
+    drop(Replay::recover_recorded(root, &gate, epoch, &plan).unwrap());
+    assert_eq!(std::fs::read(&path).unwrap(), sealed);
+
+    let pane = Fixture::new();
+    assert!(
+        LiveReplay::reserve_recorded(pane.root.path(), &gate, epoch, lease, execution, None)
+            .is_err()
+    );
+    assert!(!pane.dir().exists());
+
+    record_custody_scan(root, [7]);
+    assert!(!idle_clear(root, 7, execution));
+    assert!(
+        recover_custody(
+            root,
+            7,
+            (&relay_dir, &header),
+            &gate,
+            &port,
+            &Delivery,
+            &effects
+        )
+        .await
+        .unwrap()
+    );
+    assert!(idle_clear(root, 7, execution));
+    assert!(!idle_clear(root, 7, Uuid::new_v4()));
+    let messages = port.messages.lock().unwrap();
+    assert_eq!(messages.len(), 3);
+    assert_eq!(messages[0].content, "final card");
+    assert_eq!(messages[1].content, "final reply");
+    assert_eq!(messages[2].content, "-# 완료");
+    assert_eq!(port.edits.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
+async fn exact_replay_keeps_v4_footer_bytes_after_custody_is_reopened() {
+    let fixture = Fixture::new();
+    let output = "one recorded Antigravity answer";
+    let footer = "-# 완료 · Gemini · 5h 27%";
+    let plan = Plan::record(
+        Seal {
+            key: fixture.key,
+            last_seq: 80,
+            terminal: Terminal::Done {
+                conversation: fixture.key.nonce,
+                body: output.into(),
+                sha256: hash(output),
+                split_version: 1,
+            },
+        },
+        None,
+        Some(footer.into()),
+    )
+    .unwrap();
+    let mut store = fixture.open_store();
+    let wire = Wire::default();
+    let effects = Effects::default();
+    let mut replay = Replay::open(
+        &mut store,
+        &fixture.gate,
+        fixture.epoch(),
+        fixture.lease,
+        &plan,
+    )
+    .unwrap();
+    assert_eq!(
+        replay.advance(&wire, &Delivery, &effects).await.unwrap(),
+        Progress::More,
+    );
+    drop(replay);
+    let path = fixture.dir().join("100.json");
+    let first: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(first["version"], 4);
+    assert_eq!(first["recorded"]["footer"], footer);
+    let state = serde_json::from_value::<State>(first.clone()).unwrap();
+    let restored = state.restore_plan().unwrap();
+    assert_eq!(restored.footer.payload.as_bytes(), footer.as_bytes());
+    assert_eq!(restored.fingerprint, plan.fingerprint);
+    let mut altered = first;
+    altered["recorded"]["footer"] = "-# 완료 · Gemini · 5h 99%".into();
+    assert!(
+        serde_json::from_value::<State>(altered)
+            .unwrap()
+            .restore_plan()
+            .is_err()
+    );
+    let mut replay =
+        Replay::recover(&mut store, &fixture.gate, fixture.epoch(), &restored).unwrap();
+    finish(&mut replay, &wire, &effects).await;
+    let messages = wire.messages.lock().unwrap();
+    assert_eq!(messages.len(), 2);
+    assert_eq!(messages[0].content, output);
+    assert_eq!(messages[1].content, footer);
 }
 
 #[tokio::test]
