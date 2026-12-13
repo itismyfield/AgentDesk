@@ -2,7 +2,6 @@
 //! turn sends Discord nothing for it, and a TUI binding left out of the selection holds it.
 use super::*;
 use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
-use crate::services::session_host;
 
 const LISTED_CHANNEL_ID: u64 = DRIVER_CHANNEL_ID + 7;
 
@@ -212,10 +211,8 @@ async fn a_body_held_for_an_unadopted_thread_writer_is_undelivered_and_frees_the
     use crate::services::discord::inflight;
     use crate::services::observability::events::test_capture;
     use crate::services::session_host::surface_policy::VerifiedSurface;
-    use crate::services::tui_o::cutover::{BodyClaim, IdentityError, claude_thread, test_override};
-    use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
+    use crate::services::tui_o::cutover::{BodyClaim, IdentityError, test_override};
     const PARENT: u64 = DRIVER_CHANNEL_ID + 9;
-    const NATIVE: &str = "c1a0de00-0000-4000-8000-000000008118";
     let mut driver = TerminalDeliveryDriver::new(ReplaceBehaviour::Edited, 0);
     driver.inflight.runtime_kind = Some(ClaudeTui);
     crate::services::discord::inflight::save_inflight_state(&driver.inflight).unwrap();
@@ -223,7 +220,7 @@ async fn a_body_held_for_an_unadopted_thread_writer_is_undelivered_and_frees_the
         "server": {},
         "agents": [{"id": "p", "name": "P",
             "channels": {"claude": {"id": PARENT.to_string(), "runtime": "tui"}}}],
-        "tui_o": {"writer": {"channels": [PARENT], "late_adopt": true},
+        "tui_o": {"writer": {"channels": [PARENT]},
             "turn": {"channels": [PARENT]}}
     }))
     .unwrap();
@@ -245,28 +242,10 @@ async fn a_body_held_for_an_unadopted_thread_writer_is_undelivered_and_frees_the
     boot.reserve_boot_children(&[(DRIVER_CHANNEL_ID, PARENT)]);
     let surface = VerifiedSurface::from_discord_for_test(&thread, ClaudeTui).unwrap();
     assert!(boot.resolve_child_for_test(DRIVER_CHANNEL_ID, surface, false));
-    let candidate = boot.output_candidate_for_test(DRIVER_CHANNEL_ID).unwrap();
-    assert!(candidate.defer_for_test(DRIVER_CHANNEL_ID));
     let _boot = test_override::force_boot(boot);
-    // The thread's launch, as a reserved Claude thread's tmux launch records it.
-    let policy = claude_thread::launch_policy(DRIVER_CHANNEL_ID);
-    assert!(policy.is_some());
-    let launch = PreparedIncarnation::prepare_pinned(
-        "claude",
-        DRIVER_TMUX_SESSION,
-        Some(DRIVER_CHANNEL_ID),
-        Some(NATIVE),
-        false,
-        Some(driver._temp.path().to_owned()),
-        (None, policy),
-    )
-    .unwrap();
-    let marker = session_host::session_temp_path(DRIVER_TMUX_SESSION, "spawn_nonce");
-    std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
-    std::fs::write(&marker, &launch.context.execution_nonce).unwrap();
     assert_eq!(
         BodyClaim::tmux(DRIVER_CHANNEL_ID, Some(DRIVER_TMUX_SESSION)).peek(),
-        Err(IdentityError::ChildDeliveryHeld),
+        Err(IdentityError::WriterUnready),
         "the writer's reservation holds this body from Legacy"
     );
 

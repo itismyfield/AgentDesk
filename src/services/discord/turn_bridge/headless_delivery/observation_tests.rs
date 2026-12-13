@@ -823,7 +823,7 @@ async fn tui_long_terminal_body_skips_legacy_bridge_post_while_non_tui_delivers(
     };
     use crate::services::provider::ProviderKind::{Antigravity, Claude, Codex};
     use crate::services::tui_o::channel_policy::{
-        Adoption::{Deferred, Pending, Released},
+        Adoption::{Pending, Released},
         BootChannels,
     };
     use crate::services::tui_o::cutover::test_override::{force_boot, force_channels};
@@ -840,14 +840,6 @@ async fn tui_long_terminal_body_skips_legacy_bridge_post_while_non_tui_delivers(
         ),
         (Claude, Some(ClaudeTui), None, None, true, None),
         (Codex, Some(CodexTui), None, None, true, None),
-        (
-            Claude,
-            Some(ClaudeTui),
-            Some(128),
-            Some(Deferred),
-            true,
-            None,
-        ),
         (Claude, Some(ClaudeTui), None, Some(Pending), true, None),
         (
             Claude,
@@ -896,12 +888,11 @@ async fn tui_long_terminal_body_skips_legacy_bridge_post_while_non_tui_delivers(
             Some(st) => {
                 let cfg: crate::config::Config = serde_json::from_value(serde_json::json!({
                     "server": {}, "agents": [{"id": "d08", "name": "d08", "channels": {"claude": {"id": ch.to_string(), "runtime": "tui"}}}],
-                    "tui_o": {"writer": {"channels": [ch], "late_adopt": st == Deferred}}
+                    "tui_o": {"writer": {"channels": [ch]}}
                 })).unwrap();
-                let seed = if st == Deferred { Pending } else { st };
                 let boot = BootChannels::validate(&cfg)
                     .unwrap()
-                    .seeded_for_test(&cfg, |_, _| Ok([(ch, seed)].into()))
+                    .seeded_for_test(&cfg, |_, _| Ok([(ch, st)].into()))
                     .unwrap();
                 let cand = boot.candidate(ch).cloned();
                 assert_eq!(cand.as_ref().unwrap().peek(), st);

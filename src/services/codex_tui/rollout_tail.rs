@@ -112,7 +112,6 @@ pub struct RolloutTailOptions {
     terminal_range_eligible: bool,
     /// The Codex native turn a direct input's tail answers; its reply ends with that turn.
     own_turn: Option<String>,
-    launch_context: Option<crate::services::tui_prompt_dedupe::binding_context::BindingContext>,
 }
 
 pub fn tail_latest_rollout_for_cwd_with_handoff_for_tmux<L: Into<PaneLiveness>>(
@@ -145,39 +144,14 @@ pub(crate) fn tail_fresh_launch<L: Into<PaneLiveness>>(
     is_alive: impl FnMut() -> L,
     prompt: &str,
 ) -> Result<CodexTuiTailResult, String> {
-    let admitted = context.channel_id.is_some_and(|channel| {
-        crate::services::tui_o::cutover::boot_snapshot()
-            .and_then(|boot| boot.output_candidate(channel))
-            .is_some_and(|candidate| {
-                candidate.late_adopt_origin()
-                    && matches!(
-                        candidate.peek(),
-                        crate::services::tui_o::channel_policy::Adoption::Pending
-                            | crate::services::tui_o::channel_policy::Adoption::Deferred
-                    )
-                    && candidate.first_mark().is_some()
-            })
-    });
-    if context.launch_mode != "fresh" || !admitted {
-        return tail_latest_rollout_for_cwd_with_handoff_for_tmux(
-            cwd,
-            modified_since,
-            sender,
-            cancel_token,
-            is_alive,
-            &context.tmux_session,
-            Some(prompt),
-        );
-    }
-    let mut options = discord_handoff_tail_options(&context.tmux_session, Some(prompt));
-    options.launch_context = Some(context.clone());
-    tail_latest_rollout_for_cwd_with_handoff_options(
+    tail_latest_rollout_for_cwd_with_handoff_for_tmux(
         cwd,
         modified_since,
         sender,
         cancel_token,
         is_alive,
-        options,
+        &context.tmux_session,
+        Some(prompt),
     )
 }
 
@@ -1216,7 +1190,6 @@ mod tests {
                 pane_busy_veto_cap: Duration::from_secs(DEFAULT_PANE_BUSY_VETO_CAP_SECS),
                 terminal_range_eligible: false,
                 own_turn: None,
-                launch_context: None,
             },
         )
         .unwrap();

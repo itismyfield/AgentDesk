@@ -777,6 +777,3 @@ async fn fail_closed(
 #[cfg(test)]
 #[path = "claim_at_post_tests.rs"]
 mod claim_at_post_tests;
-#[cfg(test)]
-#[path = "send_stage_tests.rs"]
-mod send_stage_tests;

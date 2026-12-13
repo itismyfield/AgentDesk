@@ -303,7 +303,7 @@ impl TurnFacts {
         session: &super::session_enrichment::SessionEnrichment,
     ) -> Self {
         let channel_id = channel.get();
-        if o_owns(channel_id) {
+        if crate::services::tui_o::cutover::tui_output_channel(channel_id) {
             let turn = provider.and_then(|provider| Turn::current(channel, provider, mailbox));
             let observation = observe_o_turn(shared, channel, turn.as_ref()).await;
             return Self {
@@ -334,23 +334,24 @@ pub(super) async fn observe_o_turn(
     channel: ChannelId,
     turn: Option<&Turn<'_>>,
 ) -> OObservation {
-    let live = if let Some(turn) = turn {
-        match turn.hosted_live(shared).await {
-            Some(alive) => alive,
-            None => {
+    let (live, start) = if let Some(turn) = turn {
+        match turn.hosted_live(shared, channel).await {
+            Some(start) => (start.is_some(), start),
+            None => (
                 super::session_enrichment::SessionEnrichment::probe_tmux_session_alive(Some(
                     &turn.session,
                 ))
                 .await
-                    == Some(true)
-            }
+                    == Some(true),
+                None,
+            ),
         }
     } else {
-        false
+        (false, None)
     };
     let delivery = turn
         .filter(|_| live)
-        .and_then(|turn| turn.delivery(shared, channel));
+        .and_then(|turn| turn.delivery(shared, channel, start.as_ref()));
     let observed = OTurn {
         witness: o_witness::observe(channel.get(), delivery.as_ref()),
         turn_open: live,

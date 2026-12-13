@@ -265,3 +265,17 @@ Legacy 전달(`AllOLegacyDelivers`)과 새 세션(`AllONewSession`)에는 공정
 | `WriterAdoptionAllOAfter.cfg` | 늦은 예약도 stall 뒤 EOF 인계(Claude는 LateClearing 핀, Codex는 변하지 않은 rollout의 끝), 바인딩이 없으면 바로 init | GREEN | 유지: 미전달분은 stall 뒤 EOF 인계에서만 버린다 |
 
 코드 대응: `deferred.rs` EOF 인계와 `pin_late`, `late_adopt.rs` `unbound`, `host/first_init.rs` `prelaunch_once`, `late_adopt/codex/eof.rs`.
+
+## #8705 INF M3: 현행 실행 경계
+
+이 문서 앞부분과 기존 TLC 설정의 Deferred·frontier 인수 경로는 전환 당시의 기록이다. 이 변경 뒤에는 선택된 Claude/Codex TUI에 배포 후 구 응답 게시 경로가 없다.
+
+| 상황 | 현행 진입점과 결과 |
+|---|---|
+| 새 TUI 채널, 이전 전달 의무 없음 | [first_init.rs](../../../src/services/tui_o/writer/host/first_init.rs)의 `start`. PG 입력 펜스를 유지한 채 같은 gateway epoch에서 `init`을 기록한 뒤에만 writer가 입력과 출력을 받는다. |
+| 초기화 전 증거 부족, 이전 전사가 비어 있지 않음 | 같은 초기화 경로가 보류한다. [channel_gate.rs](../../../src/services/tui_o/cutover/channel_gate.rs)의 `decide_with_snapshot`가 Legacy 게시를 허용하지 않는다. |
+| 재시작, 이미 커밋된 store | [recover.rs](../../../src/services/tui_o/writer/host/recover.rs)의 `recover_boot`. 기존 cursor와 writer 원본을 읽고 다시 초기화하지 않는다. |
+| 커밋된 TUI의 정체·종결 | [watchdog_pass.rs](../../../src/services/discord/health/recovery/watchdog_pass.rs)가 O의 ledger와 계정·실행 증거를 사용한다. 기대한 Herdr 실행을 읽지 못한 사실은 실행이 끝났다는 증거가 아니다. |
+| 기존 routine process 결과, AGY, 기타 비 TUI | 검증된 routine child의 process transport 및 비 TUI 복구를 유지한다. TUI writer의 채택 상태나 전사 체크포인트를 이 경로의 전달 증거로 사용하지 않는다. |
+
+배포 전에는 현재 실제 Deferred인 채널만 기존 운영 절차로 초기화하고, 각 채널의 O store가 실제로 `Committed`됐는지 확인한다. 단순 `clear` 성공은 충분하지 않다. 정상 채널과 기존 커밋 store는 초기화하지 않는다. 명시적으로 남은 폐기 설정 `tui_o.writer.late_adopt`가 있다면 배포 전 제거한다. reader의 설정 검증은 느슨하게 만들지 않는다.

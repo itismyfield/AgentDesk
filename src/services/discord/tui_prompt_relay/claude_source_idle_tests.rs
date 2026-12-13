@@ -56,15 +56,6 @@ impl HostIo for LoggedHost {
     ) -> Result<host::Custody, String> {
         self.0.local_custody(channel, provider)
     }
-    fn legacy(&self) -> Arc<dyn crate::services::tui_o::writer::adoption::LegacyView> {
-        self.0.legacy()
-    }
-    async fn legacy_busy(&self, channel: u64) -> bool {
-        self.0.legacy_busy(channel).await
-    }
-    fn relaying(&self, channel: u64) -> bool {
-        self.0.relaying(channel)
-    }
 }
 
 struct Pane {

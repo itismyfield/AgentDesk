@@ -517,9 +517,6 @@ impl CancelToken {
             .cancellation_publication
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        if let Some(nonce) = self.turn_nonce() {
-            crate::services::tui_o::cutover::invalidate_codex_first(None, Some(nonce), None);
-        }
         self.set_cancel_source_locked(source);
         let _record = self.codex_owed_publication();
         self.cancelled.store(true, Ordering::Release);
@@ -530,9 +527,6 @@ impl CancelToken {
             .cancellation_publication
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        if let Some(nonce) = self.turn_nonce() {
-            crate::services::tui_o::cutover::invalidate_codex_first(None, Some(nonce), None);
-        }
         self.set_cancel_source_if_absent_locked(source);
         let _record = self.codex_owed_publication();
         self.cancelled.store(true, Ordering::Release);

@@ -521,17 +521,6 @@ impl crate::services::tui_o::writer::host::HostIo for LaunchedLog {
         Ok(crate::services::tui_o::writer::host::Custody::Free)
     }
 
-    fn legacy(&self) -> Arc<dyn crate::services::tui_o::writer::adoption::LegacyView> {
-        Arc::new(crate::services::tui_o::writer::adoption::NoLegacy)
-    }
-
-    fn legacy_busy(&self, _: u64) -> impl Future<Output = bool> + Send {
-        std::future::ready(false)
-    }
-
-    fn relaying(&self, _: u64) -> bool {
-        false
-    }
 }
 
 // A Herdr launch on a channel O owns: the writer posts its result, and after a stop with the next

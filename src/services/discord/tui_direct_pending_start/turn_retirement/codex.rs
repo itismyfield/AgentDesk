@@ -51,10 +51,7 @@ pub fn confirm_current(channel: u64, config: &TurnConfig) -> Confirmation {
     )) {
         return Confirmation::Unselected;
     }
-    let late = crate::services::tui_o::cutover::boot_ownership()
-        .into_iter()
-        .any(|(c, _, candidate)| c == channel && candidate.is_some_and(|c| c.late_adopt_origin()));
-    match takeover_source(channel, late) {
+    match takeover_source(channel) {
         Ok(takeover) => confirm_codex_channel(channel, Some(config), takeover.as_ref()),
         Err(detail) => Confirmation::Retry(detail),
     }
@@ -62,20 +59,16 @@ pub fn confirm_current(channel: u64, config: &TurnConfig) -> Confirmation {
 
 /// The one source a late takeover's init committed, whatever the binding log binds now; None for
 /// an init of another origin. After a restart only the init still records the takeover.
-fn takeover_source(channel: u64, late: bool) -> Result<Option<SourceBinding>, String> {
+fn takeover_source(channel: u64) -> Result<Option<SourceBinding>, String> {
     let store = crate::config::runtime_root().and_then(|root| OStore::existing(&root));
-    let missing = |detail: &str| match late {
-        true => Err(detail.to_owned()),
-        false => Ok(None),
-    };
     let Some(store) = store else {
-        return missing("no O store");
+        return Ok(None);
     };
     let init = store
         .read_init(channel)
         .map_err(|error| format!("{error:?}"))?;
     let Some(init) = init else {
-        return missing("no channel init");
+        return Ok(None);
     };
     let origin = store.read_init_origin(channel);
     if origin.map_err(|error| format!("{error:?}"))? != InitOrigin::LateCodexTakeover {

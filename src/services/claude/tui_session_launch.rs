@@ -1,29 +1,14 @@
 //! Tui session launch.
 
 #[cfg(unix)]
-pub(crate) mod first_writer_end;
-#[cfg(unix)]
 pub(super) mod prepared;
-#[cfg(unix)]
-pub(super) use first_writer_end::presence;
 
 use super::*;
 use crate::services::{session_host, tui_prompt_dedupe::binding_context::PreparedIncarnation};
 
-type ThreadLaunchPolicy = fn(u64) -> Option<String>;
-pub enum ResumePane<'a> {
-    Cold,
-    BeforeKey {
-        nonce: Option<&'a str>,
-        warm: bool,
-        selected: bool,
-    },
-}
-
 type ReserveThreadResume =
-    fn(u64, &str, &str, &std::path::Path, ResumePane<'_>) -> Result<(), String>;
-static THREAD_WRITER_POLICY: std::sync::OnceLock<(ThreadLaunchPolicy, ReserveThreadResume)> =
-    std::sync::OnceLock::new();
+    fn(u64, &str, &str, &std::path::Path, Option<&str>) -> Result<(), String>;
+static THREAD_WRITER_POLICY: std::sync::OnceLock<ReserveThreadResume> = std::sync::OnceLock::new();
 
 #[cfg(unix)]
 fn launch_code_mode(channel: Option<u64>, resume: Option<(&str, &std::path::Path)>) -> bool {
@@ -60,18 +45,15 @@ fn launch_code_mode(channel: Option<u64>, resume: Option<(&str, &std::path::Path
         .is_some_and(|(agent, _, _)| agent.claude.code_mode)
 }
 
-pub(crate) fn install_thread_writer_policy(
-    launch: ThreadLaunchPolicy,
-    reserve: ReserveThreadResume,
-) {
-    let _ = THREAD_WRITER_POLICY.set((launch, reserve));
+pub(crate) fn install_thread_writer_policy(reserve: ReserveThreadResume) {
+    let _ = THREAD_WRITER_POLICY.set(reserve);
 }
 
 /// The production Claude thread writer policy, for tests in crates that mount the writer.
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub fn install_claude_thread_writer_policy_for_test() {
     use crate::services::tui_o::cutover::claude_thread;
-    install_thread_writer_policy(claude_thread::launch_policy, claude_thread::reserve_resume);
+    install_thread_writer_policy(claude_thread::reserve_resume);
 }
 
 /// A cold launch with default settings for `channel_id`, for tests outside this module.
@@ -154,16 +136,6 @@ pub fn prepare_and_create_claude_tui_session(
     if herdr_configured_for_tui_launch(channel_id) {
         return Err(HERDR_NOT_ADMITTED.to_string());
     }
-    if resume && let Some((channel, reserve)) = thread_resume_for(channel_id) {
-        let path = transcript.ok_or("missing resolved Claude thread transcript")?;
-        reserve(
-            channel,
-            tmux_session_name,
-            resolved_session_id,
-            path,
-            ResumePane::Cold,
-        )?;
-    }
     let auth = crate::services::tmux_common::AuthMarkers::read(tmux_session_name);
     crate::services::tmux_common::cleanup_session_temp_files_under_fence(
         &fence,
@@ -231,33 +203,6 @@ pub fn prepare_and_create_claude_tui_session(
     }
     restore.0 = None;
     Ok((owner_path, incarnation, fence))
-}
-
-fn thread_resume_for(channel: Option<u64>) -> Option<(u64, ReserveThreadResume)> {
-    let channel = channel?;
-    let (launch, reserve) = THREAD_WRITER_POLICY.get()?;
-    launch(channel).map(|_| (channel, *reserve))
-}
-
-/// Registers a reserved thread's pane before first input so hooks can run and the writer has
-/// a verified source. Rehydration from the launch script handles already-bound panes.
-#[cfg(unix)]
-pub fn register_reserved_thread_launch(
-    channel: Option<u64>,
-    tmux_session_name: &str,
-    prepared: &PreparedIncarnation,
-    source: (&str, &std::path::Path),
-) -> bool {
-    let Some((channel, _)) = thread_resume_for(channel) else {
-        return false;
-    };
-    crate::services::tui_prompt_dedupe::pane_registration::register_judged_claude_pane(
-        tmux_session_name,
-        channel,
-        tmux_launch_binding(source),
-        Some(&prepared.path),
-        None,
-    )
 }
 
 /// Publishes the launch's expected source before the owner pins its first input.
@@ -334,24 +279,13 @@ pub fn reserve_thread_body_before_key(
 ) -> Result<(), String> {
     let channel = channel
         .or_else(|| crate::services::tui_prompt_dedupe::owner_channel_for_tmux_session(session));
-    let (Some(channel), Some((launch, reserve))) = (channel, THREAD_WRITER_POLICY.get()) else {
+    let (Some(channel), Some(reserve)) = (channel, THREAD_WRITER_POLICY.get()) else {
         return Ok(());
     };
-    let selected = launch(channel).is_some();
-    if warm && !selected {
+    if warm {
         return Ok(());
     }
-    reserve(
-        channel,
-        session,
-        native,
-        path,
-        ResumePane::BeforeKey {
-            nonce,
-            warm,
-            selected,
-        },
-    )
+    reserve(channel, session, native, path, nonce)
 }
 
 /// Restores the account markers read before a launch's cleanup unless the launch disarms it.

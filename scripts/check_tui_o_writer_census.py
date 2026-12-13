@@ -110,7 +110,7 @@ TURN_MARK_RES = {
 }
 TURN_ADMISSION_PATTERNS = {
     # Distinguish provider launch from the earlier follow-up readiness probe.
-    "provider_spawn": re.compile(r"\bspawn_blocking\s*\(\s*move\s*\|\|\s*\{\s*let\s+mut\s+first_admission\b"),
+    "provider_spawn": re.compile(r"\bspawn_blocking\s*\(\s*move\s*\|\|\s*\{\s*let\s+_original_registration\s*=\s*producer_registration\b"),
 }
 DEFN_RE = re.compile(r"\bfn\s+$")
 FN_RE = re.compile(r"\bfn\s+(\w+)")
@@ -518,33 +518,23 @@ EXPECTED_GATES: dict[str, tuple[str, ...]] = {
         "watcher_backstop_check:peek",
     ),
     "src/services/herdr_launch.rs": ("o_owns_seeded:peek",),
-    "src/services/tui_o/cutover.rs": (
-        "claim_for_placement:claim",
-    ),
     "src/services/tui_o/cutover/channel_gate.rs": (
         "claim_then_send:claim",
         "claim_then_send_at:claim",
-        "decide_with_snapshot:claim",
-        "decide_with_snapshot:claim",
     ),
 }
 # Functions where a raw claim may stand outside `claim_then_send`, keyed by file.
 RAW_CLAIM_SITES: dict[str, tuple[str, ...]] = {
     # The helper's own claim, and the adoption transition it reaches.
-    "src/services/tui_o/cutover/channel_gate.rs": ("reserve_body", "decide_with_snapshot"),
-    # The caller-location wrapper forwards to the same locked body claim and origin log.
-    "src/services/tui_o/channel_policy/adoption.rs": ("claim_body",),
-    # Re-exports; a placement releases a pending adoption by design, with no body.
-    "src/services/tui_o/cutover.rs": ("<module>", "claim_for_placement"),
+    "src/services/tui_o/cutover/channel_gate.rs": ("reserve_body",),
+    "src/services/tui_o/cutover.rs": ("<module>",),
     # The writer host's once-per-channel actor slot, not an adoption.
-    "src/services/tui_o/writer/host/managed_start.rs": ("claim",),
+    "src/services/tui_o/writer/host/managed_start.rs": ("start_managed",),
     # Claimed right before the first unconfirmed chunk's edit or post, across a resumable loop.
     "src/services/discord/health/recovery.rs": ("maybe_recover_completed_stale_leak",),
 }
 # The Candidate's send/seq capture is reachable only through local fresh-turn admission.
 TURN_MARK_SITES: dict[str, tuple[str, ...]] = {
-    "src/services/discord/router/message_handler/intake_turn.rs": ("handle_text_message:admit",),
-    "src/services/tui_o/cutover.rs": ("admit_codex_first:mark",),
     # Original input admission shares the method spelling and remains pinned.
     "src/services/discord/queue_io/input_owner/ingress.rs": ("admit_raw:mark",),
 }
@@ -552,15 +542,12 @@ TURN_MARK_SITES: dict[str, tuple[str, ...]] = {
 TURN_ADMISSION_ORDER: dict[str, dict[str, tuple[str, ...]]] = {
     "src/services/discord/router/message_handler/intake_turn.rs": {
         "handle_text_message": (
-            "log_session_strategy_diagnostic", "admit_codex_first", "provider_spawn",
+            "log_session_strategy_diagnostic", "provider_spawn",
             "provider_dispatch::execute", "spawn_turn_bridge",
         ),
     },
     "src/services/discord/router/turn_start.rs": {
         "log_session_strategy_diagnostic": ("spawn_blocking",),
-    },
-    "src/services/tui_o/cutover.rs": {
-        "admit_codex_first": ("with_live_admission", "with_channels", "output_candidate", "admit_first"),
     },
 }
 # Funnel -> tests that drive it with O owning the channel. Each must exist as a
@@ -716,7 +703,7 @@ TRANSPORT_PROBES = {
     'O_REPOST_CREATED_ACK': {'id': 'O_REPOST_CREATED_ACK', 'path': 'src/services/discord/outbound/o_writer_repost_io.rs', 'entrypoint': 'create', 'op': 'POST', 'guard': 'O_CREATED_ACK_ONCE'},
 }
 
-CLAIM_PROBES = {'CLAIM_GATE_REASON': {'id': 'CLAIM_GATE_REASON', 'path': 'src/services/tui_o/cutover/channel_gate.rs', 'entrypoint': 'decide_with_snapshot', 'guard': 'CLAIM_REASON_AT_DECISION'}, 'CLAIM_ADOPTION_REASON': {'id': 'CLAIM_ADOPTION_REASON', 'path': 'src/services/tui_o/channel_policy/adoption.rs', 'entrypoint': 'claim_body_from', 'guard': 'CLAIM_REASON_UNDER_STATE_LOCK'}, 'CLAIM_SITE_NONE_HELD': {'id': 'CLAIM_SITE_NONE_HELD', 'path': 'src/services/tui_o/cutover/channel_gate.rs', 'entrypoint': 'claim_then_send_at/claim_then_send_held_at', 'guard': 'SITE_NONE_HELD_INHERITED_ONLY'}}
+CLAIM_PROBES = {'CLAIM_GATE_REASON': {'id': 'CLAIM_GATE_REASON', 'path': 'src/services/tui_o/cutover/channel_gate.rs', 'entrypoint': 'decide_with_snapshot', 'guard': 'CLAIM_REASON_AT_DECISION'}, 'CLAIM_ADOPTION_REASON': {'id': 'CLAIM_ADOPTION_REASON', 'path': 'src/services/tui_o/channel_policy/adoption.rs', 'entrypoint': 'claim_process_body', 'guard': 'CLAIM_REASON_UNDER_STATE_LOCK'}, 'CLAIM_SITE_NONE_HELD': {'id': 'CLAIM_SITE_NONE_HELD', 'path': 'src/services/tui_o/cutover/channel_gate.rs', 'entrypoint': 'claim_then_send_at/claim_then_send_held_at', 'guard': 'SITE_NONE_HELD_INHERITED_ONLY'}}
 
 
 def _claim_guard_problems(root: Path, source) -> list[str]:
@@ -740,24 +727,24 @@ def _claim_guard_problems(root: Path, source) -> list[str]:
     if "CLAIM_GATE_REASON" in active and not all(token in decide for token in (
         "ifsnapshot.channels().is_empty(){returnoutside_selection(snapshot,channel_id,ClaimReason::EmptySelection);}",
         "if!snapshot.channels().contains(&channel_id){returnoutside_selection(snapshot,channel_id,ClaimReason::NonMember);}",
-        "letSome(candidate)=snapshot.candidate(channel_id)else{returnOk(legacy(ClaimReason::NoCandidate));};",
-        "execution.permit.is_err(){ClaimReason::OwnedHeld}",
-        "Some(origin)=>candidate.claim_body_from(channel_id,origin)",
+        ".ok_or(IdentityError::WriterUnready)?;",
+        "if!state.owned(){returnErr(IdentityError::WriterUnready);}",
+        "owned:true,send:None,reason:state.claim_reason()",
     )):
         problems.append("claim guard: gate reasons no longer follow the actual decision branches")
-    take = body(adoption_path, "take")
-    claim = body(adoption_path, "claim_body_from")
-    reason = body(adoption_path, "claim_reason")
-    locked = all(token in take for token in (
-        "letmutstate=self.lock();letreason=state.claim_reason();",
-        "if*state==Adoption::Pending{*state=Adoption::Released;", "(state,reason)",
-    )) and all(token in claim for token in (
-        "let(state,reason)=self.take(channel);letowned=state.owned();",
-        "self.sends.started.fetch_add(1,Ordering::SeqCst)",
-        "drop(state);BodyClaimed{owned,send,reason,}",
-    )) and all(f"Self::{state}=>ClaimReason::{value}" in reason for state, value in (
-        ("Pending", "PendingReleased"), ("Released", "Released"), ("Deferred", "Deferred"),
-        ("Committed", "OwnedByO"), ("Held", "OwnedHeld"),
+    claim = body(adoption_path, "claim_process_body")
+    process = body(adoption_path, "process_body_reason")
+    locked = all(token in claim for token in (
+        "letstate=self.lock();letreason=self.process_body_reason(*state)?;",
+        "letseq=self.sends.started.fetch_add(1,Ordering::SeqCst)+1;",
+        "letsend=self.begin_body_send(seq,origin);",
+        "self.record_body_claim(channel,origin,false,reason);",
+        "drop(state);Some(BodyClaimed{owned:false,send:Some(send),reason,})",
+    )) and all(token in process for token in (
+        "Adoption::Committed=>true",
+        "Adoption::Pending=>self.process_before_init",
+        "Adoption::Released=>false",
+        "Adoption::Held=>false",
     ))
     if "CLAIM_ADOPTION_REASON" in active and not locked:
         problems.append("claim guard: reason/send must be decided under the same adoption lock")

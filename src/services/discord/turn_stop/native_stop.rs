@@ -222,11 +222,6 @@ impl NativeStop {
             stop.finished = true;
             return Some(stop);
         }
-        crate::services::tui_o::cutover::invalidate_codex_first(
-            Some(channel.get()),
-            token.turn_nonce(),
-            None,
-        );
         if token.native_stop.receipt_sink().stop_before_key() == Some(true)
             && token.native_stop.handoff_idle(Arc::new(|| true))
         {

@@ -52,9 +52,6 @@ impl<I: HostIo> HostIo for Paused<I> {
     fn bindings(&self, channel: u64, provider: ShadowProvider) -> Arc<Self::Bindings> {
         self.io.bindings(channel, provider)
     }
-    fn late_adopt_enabled(&self) -> bool {
-        self.io.late_adopt_enabled()
-    }
     fn activation_facts(
         &self,
         channel: u64,
@@ -75,15 +72,6 @@ impl<I: HostIo> HostIo for Paused<I> {
         provider: ShadowProvider,
     ) -> Result<host::Custody, String> {
         self.io.local_custody(channel, provider)
-    }
-    fn legacy(&self) -> Arc<dyn LegacyView> {
-        self.io.legacy()
-    }
-    fn legacy_busy(&self, channel: u64) -> impl Future<Output = bool> + Send {
-        self.io.legacy_busy(channel)
-    }
-    fn relaying(&self, channel: u64) -> bool {
-        self.io.relaying(channel)
     }
     fn adopted(&self, channel: u64, provider: ShadowProvider) {
         self.io.adopted(channel, provider);

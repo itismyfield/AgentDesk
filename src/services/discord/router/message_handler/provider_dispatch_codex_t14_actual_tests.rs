@@ -639,15 +639,6 @@ impl HostIo for ActualIo {
     fn local_custody(&self, _: u64, _: ShadowProvider) -> Result<Custody, String> {
         Ok(Custody::Free)
     }
-    fn legacy(&self) -> Arc<dyn crate::services::tui_o::writer::adoption::LegacyView> {
-        Arc::new(crate::services::tui_o::writer::adoption::NoLegacy)
-    }
-    async fn legacy_busy(&self, _: u64) -> bool {
-        false
-    }
-    fn relaying(&self, _: u64) -> bool {
-        false
-    }
 }
 struct ActualWriter {
     handles: Vec<host::ManagedWriterHandle>,

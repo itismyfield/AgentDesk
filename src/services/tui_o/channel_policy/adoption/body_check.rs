@@ -1,14 +1,9 @@
 //! Test-only check that a claim which released a pending adoption was followed by the body it was
 //! taken for: a sink showing that body settles the release and must find it released already.
 
-use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
 use super::{Adoption, Candidate};
-
-pub(super) fn note_release(candidate: &Candidate) {
-    candidate.bodiless.store(true, Ordering::SeqCst);
-}
 
 /// The write that carried content to a sink.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,7 +36,6 @@ impl BodyCheck {
             !body.trim().is_empty(),
             "the watched body must be visible text"
         );
-        candidate.bodiless.store(false, Ordering::SeqCst);
         Self {
             channel,
             candidate,
@@ -66,10 +60,7 @@ impl BodyCheck {
             return;
         }
         let state = self.candidate.peek();
-        if state != Adoption::Released {
-            self.early.lock().unwrap().push(state);
-        }
-        self.candidate.bodiless.store(false, Ordering::SeqCst);
+        self.early.lock().unwrap().push(state);
     }
 
     /// An HTTP sink's request: the channel comes from its `/channels/{id}` path, and only a POST
@@ -86,11 +77,6 @@ impl BodyCheck {
         self.sink(channel.unwrap_or(0), op, content);
     }
 
-    /// Whether a claim released the adoption and no sink has shown the body since.
-    pub(crate) fn bodiless_release(&self) -> bool {
-        self.candidate.bodiless.load(Ordering::SeqCst)
-    }
-
     /// Scenario end: the body never left before its claim, and no claim released the adoption
     /// without the body following.
     pub fn assert_settled(&self) {
@@ -103,11 +89,6 @@ impl BodyCheck {
         assert!(
             misdirected.is_empty(),
             "the body went to another channel: {misdirected:?}"
-        );
-        assert!(
-            !self.bodiless_release(),
-            "a claim released a pending adoption and no body was shown (adoption {:?})",
-            self.adoption()
         );
     }
 }

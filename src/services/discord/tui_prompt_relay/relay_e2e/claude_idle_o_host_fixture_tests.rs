@@ -225,15 +225,6 @@ impl HostIo for HttpIo {
     fn local_custody(&self, c: u64, p: ShadowProvider) -> Result<host::Custody, String> {
         self.base.local_custody(c, p)
     }
-    fn legacy(&self) -> Arc<dyn crate::services::tui_o::writer::adoption::LegacyView> {
-        self.base.legacy()
-    }
-    async fn legacy_busy(&self, c: u64) -> bool {
-        self.base.legacy_busy(c).await
-    }
-    fn relaying(&self, c: u64) -> bool {
-        self.base.relaying(c)
-    }
 }
 impl Fixture {
     pub async fn new(root: &Path) -> Self {

@@ -11,9 +11,6 @@ pub(crate) mod admission_tests;
 #[cfg(unix)]
 #[path = "../tui_o/writer/canary_policy_tests.rs"]
 mod canary_policy;
-#[cfg(all(any(test, feature = "test-support"), unix))]
-#[path = "../tui_o/writer/deferred_fixture_test_support.rs"]
-pub mod host_deferred_support;
 #[cfg(test)]
 #[cfg(unix)]
 #[path = "../tui_o/writer/host_tests.rs"]

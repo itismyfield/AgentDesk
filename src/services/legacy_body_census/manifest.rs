@@ -161,7 +161,7 @@ pub(super) fn inspect_with_evidence(
             (
                 "CLAIM_ADOPTION_REASON",
                 "src/services/tui_o/channel_policy/adoption.rs",
-                "claim_body_from",
+                "claim_process_body",
                 "CLAIM_REASON_UNDER_STATE_LOCK",
             ),
             (

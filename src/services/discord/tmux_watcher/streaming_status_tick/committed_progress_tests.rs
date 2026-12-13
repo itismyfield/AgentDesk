@@ -272,9 +272,6 @@ fn active_silent_progress_is_durable() {
     });
 }
 
-#[path = "first_admission_tests.rs"]
-mod first_admission_tests;
-
 #[test]
 fn legacy_tick_with_legacy_ownership_emits_long_body() {
     const CHILD: &str = "AGENTDESK_N4D1B_LEGACY_TICK_CHILD";

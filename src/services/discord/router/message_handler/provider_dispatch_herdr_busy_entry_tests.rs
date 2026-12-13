@@ -11,7 +11,6 @@ use crate::services::tui_o::channel_policy::{Adoption, BootChannels};
 use crate::services::tui_o::cutover::{self, test_override};
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::shadow::{ShadowProvider, binding_reader::source_id_for};
-use crate::services::tui_o::writer::adoption::{LegacyCursor, LegacyView};
 use crate::services::tui_o::writer::host::{
     self, Custody, FencedFacts, HostIo, HostParts, ManagedWriterHandle,
     test_io::{Alarms, Posts, TestHost},
@@ -31,36 +30,6 @@ mod missing_input;
 const MESSAGE: u64 = 1_570_000_811_403_001_001;
 const INPUT: &str = "join the running Herdr turn now";
 const THREAD_PARENT_NAME: &str = "thread-http-parent";
-
-struct DeliveredLegacy {
-    logical: String,
-    path: PathBuf,
-    end: u64,
-}
-
-impl LegacyView for DeliveredLegacy {
-    fn started(&self) -> bool {
-        true
-    }
-    fn cursor(&self, logical: &str) -> LegacyCursor {
-        match logical == self.logical {
-            true => LegacyCursor::Bound {
-                path: self.path.clone(),
-                offset: self.end,
-            },
-            false => LegacyCursor::NoPane,
-        }
-    }
-    fn late_cursor(&self, logical: &str) -> Result<LegacyCursor, String> {
-        Ok(self.cursor(logical))
-    }
-    fn frontier(&self, channel: u64, logical: &str, eof: u64) -> Option<u64> {
-        (channel == CHANNEL && logical == self.logical && eof >= self.end).then_some(self.end)
-    }
-    fn tail_running(&self, _: &str) -> bool {
-        false
-    }
-}
 
 thread_local! {
     static WORKER_GUARDS: std::cell::RefCell<Vec<Box<dyn std::any::Any>>> = const { std::cell::RefCell::new(Vec::new()) };
@@ -129,15 +98,34 @@ impl HostIo for SourceHost {
     fn local_custody(&self, channel: u64, provider: ShadowProvider) -> Result<Custody, String> {
         self.io.local_custody(channel, provider)
     }
-    fn legacy(&self) -> Arc<dyn LegacyView> {
-        self.io.legacy()
-    }
-    fn legacy_busy(&self, channel: u64) -> impl std::future::Future<Output = bool> + Send {
-        self.io.legacy_busy(channel)
-    }
-    fn relaying(&self, channel: u64) -> bool {
-        self.io.relaying(channel)
-    }
+}
+
+fn seed_current_writer(
+    root: &std::path::Path,
+    source: &crate::services::tui_o::shadow::SourceId,
+    parent: Option<u64>,
+    surface: Option<&crate::services::session_host::surface_policy::VerifiedSurface>,
+) {
+    use crate::services::tui_o::store::{InitOrigin, InitSource, Initialized, OStore, StoreConfig};
+    use sha2::{Digest, Sha256};
+    let boot = cutover::boot_snapshot().unwrap();
+    let bytes = std::fs::read(&source.path).unwrap();
+    let init = Initialized {
+        channel: CHANNEL,
+        policy_parent: parent,
+        sources: vec![InitSource {
+            source_id: source.clone(),
+            delivery_start: bytes.len() as u64,
+            prefix_hash: hex::encode(Sha256::digest(&bytes)),
+        }],
+        initial_anchor: 0,
+        build_digest: "test".into(),
+        at: chrono::Utc::now(),
+        initial_binding_seq: None,
+    };
+    let store = OStore::open_if_enabled(&StoreConfig { enabled: true }, root).unwrap().unwrap();
+    store.begin_era_as_for_test(&init, InitOrigin::Fresh, &boot.init_scope_view_for_test(), surface).unwrap();
+    assert!(boot.output_candidate_for_test(CHANNEL).unwrap().confirm_store_for_test());
 }
 
 struct Intake {
@@ -455,14 +443,19 @@ impl Intake {
             mock.park_first_placeholder.store(false, Ordering::SeqCst);
             let (proxy, gateway, server) = discord_mock::start(mock.clone()).await;
             let ctx = discord_mock::serenity_context(proxy, gateway).await;
-            if thread_parent.is_some() {
+            let thread_surface = if thread_parent.is_some() {
                 let channel = ChannelId::new(CHANNEL).to_channel(&ctx.http).await.unwrap();
                 let poise::serenity_prelude::Channel::Guild(child) = channel else {
                     panic!("expected a Discord thread");
                 };
                 // The fixture has just created the Discord thread with no Legacy body offers.
                 assert!(cutover::record_thread_child(&child, true));
-            }
+                Some(crate::services::session_host::surface_policy::VerifiedSurface::from_discord_for_test(
+                    &child, RuntimeHandoffKind::ClaudeTui,
+                ).unwrap())
+            } else {
+                None
+            };
             let mut shared =
                 discord::make_shared_data_for_tests_with_storage(Some(fx.pool.clone()));
             let own = Arc::get_mut(&mut shared).unwrap();
@@ -504,12 +497,8 @@ impl Intake {
                 session_key(&fx.owner)
             };
             let source = source_id_for(&started.session, &started.path).unwrap();
+            seed_current_writer(&crate::config::runtime_root().unwrap(), &source, thread_parent, thread_surface.as_ref());
             let io = TestHost::new([(CHANNEL, source)]);
-            *io.legacy.lock().unwrap() = Some(Arc::new(DeliveredLegacy {
-                logical: fx.logical().into(),
-                path: started.path.clone(),
-                end: std::fs::metadata(&started.path).unwrap().len(),
-            }));
             io.sessions
                 .lock()
                 .unwrap()

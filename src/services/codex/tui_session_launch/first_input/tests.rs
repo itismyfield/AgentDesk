@@ -1,6 +1,3 @@
-#[path = "native_tests.rs"]
-mod native_tests;
-
 use crate::config::TestEnvVarGuard as Guard;
 use crate::services::codex::{
     CodexHerdrLaunchable, CodexLaunchOptions, CodexSourceMode, Create, SOURCE_MODE_TEST,

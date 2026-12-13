@@ -36,25 +36,6 @@ pub(super) fn prepare(
         claude_home,
         channel_id,
     } = input;
-    let mut policy = channel_id.filter(|_| !resume).and_then(|channel| {
-        THREAD_WRITER_POLICY
-            .get()
-            .and_then(|(launch, _)| launch(channel))
-    });
-    if policy.is_some() {
-        let candidates =
-            crate::services::claude_tui::transcript_tail::claude_transcript_path_candidates(
-                working_dir_path,
-                resolved_session_id,
-                claude_home,
-            )?;
-        for path in candidates {
-            if path.try_exists().map_err(|error| error.to_string())? {
-                policy = None;
-                break;
-            }
-        }
-    }
     let provider_root = claude_home
         .map(|home| home.join("projects"))
         .or_else(crate::services::claude_tui::hook_output_guard::configured_claude_projects_root);
@@ -65,7 +46,7 @@ pub(super) fn prepare(
         Some(resolved_session_id),
         resume,
         provider_root,
-        (None, policy),
+        (None, None),
     )?;
     mark_host();
     let exe =

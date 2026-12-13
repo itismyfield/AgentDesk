@@ -196,8 +196,6 @@ impl InflightTurnState {
         }
         let session = self.tmux_session_name.as_deref();
         BodyClaim::new(destination, self.body_runtime_kind_for(destination))
-            .for_turn(self.turn_nonce.as_deref())
-            .for_source(self.output_path.as_deref())
             .for_tmux_session(session)
     }
 

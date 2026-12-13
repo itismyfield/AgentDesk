@@ -139,15 +139,16 @@ async fn a_task_response_claims_its_channel_only_at_a_chunk_post() {
         let posts = sink.posts.load(Ordering::Acquire);
         let sent = transport.settle(sent);
         check.assert_settled();
+        if case == "sent" {
+            assert!(matches!(sent, Err(IdentityError::WriterUnready)));
+            assert_eq!((posts, check.adoption()), (0, Adoption::Pending));
+            continue;
+        }
         let result = match sent {
             Ok(BodySend::Sent(result)) => result,
-            other => panic!("{case}: Legacy owns a pending channel: {other:?}"),
+            other => panic!("{case}: a no-post journal outcome was not allowed: {other:?}"),
         };
         match case {
-            "sent" => {
-                assert_eq!((posts, check.adoption()), (1, Adoption::Released), "{case}");
-                assert_eq!(result.map(|ids| ids.len()).ok(), Some(1), "{case}");
-            }
             "confirmed" => {
                 assert_eq!((posts, check.adoption()), (0, Adoption::Pending), "{case}");
                 assert_eq!(result.ok(), Some(vec![MessageId::new(55)]), "{case}");

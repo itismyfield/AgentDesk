@@ -85,12 +85,12 @@ pub(in crate::services::discord) async fn observe_and_execute(
         }
         Some(ChannelRecoveryStatus::TakeoverPending | ChannelRecoveryStatus::RestorePending) => {}
         _ => {
-            let o_owned = crate::services::discord::turn_evidence::o_owns(health.channel_id);
+            let legacy = !crate::services::tui_o::cutover::tui_output_channel(health.channel_id);
             let turn = health
                 .mailbox_active_user_msg_id
                 .unwrap_or(health.channel_id)
                 .to_string();
-            let checkpoint = (!o_owned)
+            let checkpoint = legacy
                 .then(|| {
                     crate::services::discord::inflight::load_inflight_state_read_only(
                         &owner,
@@ -123,7 +123,7 @@ pub(in crate::services::discord) async fn observe_and_execute(
             } else {
                 None
             };
-            let spawned = !o_owned
+            let spawned = legacy
                 && agent_recovery::observe_with_checkpoint_durable(
                     ObserveInput {
                         channel_id: channel.clone(),

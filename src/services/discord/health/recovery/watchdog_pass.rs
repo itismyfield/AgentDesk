@@ -117,11 +117,13 @@ pub(crate) async fn run_stall_watchdog_pass(
         {
             continue;
         }
-        if binding_stall::o_owns(channel_id.get()) {
-            page_o_stall(&shared, provider, channel_id).await;
-            #[cfg(unix)]
-            if completed_idle::clear(&shared, provider, channel_id, &snapshot).await == Some(true) {
-                cleaned += 1;
+        if crate::services::tui_o::cutover::tui_output_channel(channel_id.get()) {
+            if binding_stall::o_owns(channel_id.get()) {
+                page_o_stall(&shared, provider, channel_id).await;
+                #[cfg(unix)]
+                if completed_idle::clear(&shared, provider, channel_id, &snapshot).await == Some(true) {
+                    cleaned += 1;
+                }
             }
             continue;
         }

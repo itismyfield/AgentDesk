@@ -4,7 +4,7 @@ use crate::services::tui_o::cutover::test_override;
 // A claimed Legacy body stays counted against its channel's adoption until its transport is done,
 // a held one until the caller drops it; O's channel, a peek and an unclaimed send count nothing.
 #[tokio::test(flavor = "current_thread")]
-async fn a_claimed_legacy_send_stays_counted_until_its_transport_is_done() {
+async fn an_unready_tui_body_cannot_start_a_legacy_send() {
     use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
     use crate::services::tui_o::channel_policy::{Adoption, Candidate};
     let claim = |channel| Some(BodyClaim::new(channel, Some(ClaudeTui)));
@@ -12,40 +12,15 @@ async fn a_claimed_legacy_send_stays_counted_until_its_transport_is_done() {
         test_override::with_channels(|boot| boot?.candidate(channel).cloned()).unwrap()
     };
     let _pending = test_override::force_candidates(&[(61, ClaudeTui), (62, ClaudeTui)]);
-    let (pending, deferred) = (candidate(61), candidate(62));
-    assert!(deferred.defer(62));
-    for (channel, adoption) in [(61, &pending), (62, &deferred)] {
-        let during = claim_then_send(claim(channel), || async { adoption.sends() }).await;
+    for channel in [61, 62] {
+        let pending = candidate(channel);
         assert_eq!(
-            during,
-            Ok(BodySend::Sent((1, 0))),
-            "{channel}: counted while it sends"
+            claim_then_send(claim(channel), || async { panic!("unready TUI sent over Legacy") }).await,
+            Err::<BodySend<()>, _>(IdentityError::WriterUnready)
         );
-        assert_eq!(adoption.sends(), (1, 1), "{channel}: done once the send is");
+        assert_eq!(pending.sends(), (0, 0));
+        assert_eq!(pending.peek(), Adoption::Pending);
     }
-    assert_eq!(
-        deferred.peek(),
-        Adoption::Deferred,
-        "a body leaves a deferral in place"
-    );
-    let held = claim_then_send_held(claim(62), || async { deferred.sends() }).await;
-    let (sent, held) = held.unwrap();
-    assert_eq!(sent, BodySend::Sent((2, 1)));
-    assert_eq!(
-        deferred.sends(),
-        (2, 1),
-        "still counted after its first step"
-    );
-    drop(held);
-    assert_eq!(deferred.sends(), (2, 2));
-    let unclaimed = claim_then_send(None, || async { deferred.sends() }).await;
-    assert_eq!(unclaimed, Ok(BodySend::Sent((2, 2))));
-    assert_eq!(
-        peek_o_owns_tui_output_for_channel(62, Some(ClaudeTui)),
-        Ok(false)
-    );
-    assert_eq!(deferred.sends(), (2, 2), "a peek sends nothing");
-
     let _owned = test_override::force_channels(&[(63, ClaudeTui)]);
     let owned = claim_then_send_held(claim(63), || async {}).await;
     assert!(matches!(owned, Ok((BodySend::OwnedByO, None))));
@@ -54,6 +29,43 @@ async fn a_claimed_legacy_send_stays_counted_until_its_transport_is_done() {
         (0, 0),
         "O's channel reserves no Legacy send"
     );
+}
+
+#[test]
+fn typed_tui_selection_does_not_take_antigravity_or_headless_recovery() {
+    use crate::services::tui_o::channel_policy::BootChannels;
+    let config = serde_json::from_value(serde_json::json!({
+        "server": {},
+        "agents": [{"id": "m3", "name": "mixed", "channels": {
+            "claude": {"id": "624801", "runtime": "tui"},
+            "codex": {"id": "624802", "runtime": "tui"},
+            "antigravity": {"id": "624803", "runtime": "process"}
+        }}]
+    })).unwrap();
+    let _boot = test_override::force_boot(BootChannels::validate(&config).unwrap());
+    assert!(super::super::tui_output_channel(624801));
+    assert!(super::super::tui_output_channel(624802));
+    assert!(!super::super::tui_output_channel(624803));
+    assert!(!super::super::tui_output_channel(624804));
+}
+
+#[test]
+fn only_the_verified_existing_process_child_can_send_while_the_writer_waits_for_init() {
+    use crate::services::tui_o::channel_policy::{Adoption, Candidate};
+    let existing = Candidate::existing_child();
+    let new = Candidate::new(Adoption::Pending);
+    let origin = std::panic::Location::caller();
+    assert!(new.claim_process_body(704, origin).is_none());
+    let claim = existing.claim_process_body(703, origin).unwrap();
+    assert_eq!(claim.reason, ClaimReason::ProcessBeforeInit);
+    assert!(!claim.owned && claim.send.is_some());
+    assert_eq!(existing.sends(), (1, 0));
+    assert_eq!(existing.peek(), Adoption::Pending);
+    drop(claim);
+    assert_eq!(existing.sends(), (1, 1));
+    assert!(existing.confirm_store());
+    let claim = existing.claim_process_body(703, origin).unwrap();
+    assert_eq!(claim.reason, ClaimReason::OwnedByO);
 }
 
 #[test]
@@ -69,108 +81,31 @@ fn claim_reason_follows_gate_returns_without_changing_ownership() {
                 Evidence::default(),
                 || Some(ClaudeTui),
             )
-            .unwrap()
         })
     };
     {
         let _empty = test_override::force_channels(&[]);
-        let answer = observed(0);
+        let answer = observed(0).unwrap();
         assert!(!answer.owned);
         assert!(format!("{answer:?}").contains("reason: EmptySelection"));
     }
     {
         let _owned = test_override::force_channels(&[(701, ClaudeTui)]);
-        let answer = observed(702);
+        let answer = observed(702).unwrap();
         assert!(!answer.owned);
         assert!(format!("{answer:?}").contains("reason: NonMember"));
-        let answer = observed(701);
+        let answer = observed(701).unwrap();
         assert!(answer.owned);
         assert!(format!("{answer:?}").contains("reason: OwnedByO"));
     }
     let _foreign = test_override::force_foreign(&[(701, ClaudeTui)], "other-node");
-    let answer = observed(701);
-    assert!(!answer.owned);
-    assert!(format!("{answer:?}").contains("reason: NoCandidate"));
-}
-
-#[test]
-fn claim_reason_distinguishes_adoption_transition_and_existing_states() {
-    use crate::services::tui_o::channel_policy::{Adoption, Candidate};
-    for (state, reason) in [
-        (Adoption::Pending, "PendingReleased"),
-        (Adoption::Released, "Released"),
-        (Adoption::Deferred, "Deferred"),
-        (Adoption::Committed, "OwnedByO"),
-        (Adoption::Held, "OwnedHeld"),
-    ] {
-        let candidate = Candidate::new(state);
-        let answer = candidate.claim_body(703);
-        assert_eq!(answer.owned, state.owned());
-        assert!(
-            format!("{answer:?}").contains(&format!("reason: {reason}")),
-            "{state:?}"
-        );
-        assert_eq!(candidate.sends(), (u64::from(!state.owned()), 0));
-        assert_eq!(
-            candidate.peek(),
-            if state == Adoption::Pending {
-                Adoption::Released
-            } else {
-                state
-            }
-        );
-        drop(answer);
-        assert_eq!(
-            candidate.sends(),
-            (u64::from(!state.owned()), u64::from(!state.owned()))
-        );
-        if !state.owned() {
-            let second = candidate.claim_body(703);
-            let expected = if state == Adoption::Deferred {
-                "Deferred"
-            } else {
-                "Released"
-            };
-            assert!(format!("{second:?}").contains(&format!("reason: {expected}")));
-        }
-    }
-}
-
-#[test]
-fn claim_reason_is_fixed_while_the_existing_adoption_lock_excludes_activation() {
-    use crate::services::tui_o::channel_policy::{Adoption, Candidate};
-    use crate::services::tui_o::writer::activation::test_hook::{self, Step};
-    use std::sync::{Arc, Barrier, mpsc};
-    let candidate = Candidate::new(Adoption::Pending);
-    let barrier = Arc::new(Barrier::new(2));
-    let (arrived, waiting) = mpsc::channel();
-    let paused = barrier.clone();
-    test_hook::set(9_765_102, Step::BeforeLegacyStarted, move || {
-        arrived.send(()).unwrap();
-        paused.wait();
-        Ok(())
-    });
-    let claiming = candidate.clone();
-    let worker = std::thread::spawn(move || claiming.claim_body(9_765_102));
-    waiting
-        .recv_timeout(std::time::Duration::from_secs(10))
-        .unwrap();
-    assert!(candidate.locked_for_test());
-    let activating = candidate.clone();
-    let activation = std::thread::spawn(move || activating.confirm_store());
-    barrier.wait();
-    let answer = worker.join().unwrap();
-    assert_eq!(answer.reason, ClaimReason::PendingReleased);
-    assert!(!activation.join().unwrap());
-    assert_eq!(candidate.sends(), (1, 0));
-    drop(answer);
-    assert_eq!(candidate.sends(), (1, 1));
+    assert_eq!(observed(701).unwrap_err(), IdentityError::WriterUnready);
 }
 
 // Cleanup reach is O only where O owns the channel or its transcript turns, unknown where ownership
 // is undecided, and Legacy for every released, deferred, pending or unselected channel.
 #[test]
-fn cleanup_reach_leaves_undecided_channels_unknown_and_released_ones_legacy() {
+fn cleanup_reach_leaves_unready_selected_channels_unknown() {
     use crate::services::agent_protocol::RuntimeHandoffKind::{ClaudeTui, CodexTui};
     use crate::services::tui_o::channel_policy::{Adoption, BootChannels};
     use CleanupReach::{Legacy, O, Unknown};
@@ -214,9 +149,8 @@ fn cleanup_reach_leaves_undecided_channels_unknown_and_released_ones_legacy() {
     ]);
     let candidate = |c| test_override::with_channels(|boot| boot?.candidate(c).cloned()).unwrap();
     candidate(8_480_021).release_for_test(8_480_021);
-    assert!(candidate(8_480_022).defer_for_test(8_480_022));
     for channel in [8_480_021, 8_480_022, 8_480_023] {
-        both(channel, Legacy);
+        both(channel, Unknown);
     }
     assert_eq!(
         candidate(8_480_023).peek(),

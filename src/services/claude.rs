@@ -1657,7 +1657,7 @@ fn execute_streaming_local_tui_tmux(
         crate::services::provider_auth_profile::overlay_shell_env_lines(&auth_overlay)?;
     // The account's own home holds its sessions; the selector and the launch context read it.
     let claude_home = auth_overlay.home.as_deref();
-    let session_exists = tui_session_launch::presence(tmux_session_name, report_channel_id)?;
+    let session_exists = host_gate::session_exists(tmux_session_name)?;
     let profile_matches = crate::services::tmux_common::tmux_session_auth_profile_matches(
         tmux_session_name,
         &auth_overlay.profile_id,
@@ -1772,12 +1772,6 @@ fn execute_streaming_local_tui_tmux(
         ),
     )?;
     drop(fence);
-    tui_session_launch::register_reserved_thread_launch(
-        report_channel_id,
-        tmux_session_name,
-        &prepared,
-        (&resolved_session_id, &transcript_path),
-    );
     if let Some(starts) = starts.as_mut() {
         let nonce = &prepared.context.execution_nonce;
         let cancel = cancel_token.as_deref();

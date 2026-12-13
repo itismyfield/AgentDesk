@@ -149,34 +149,25 @@ async fn a_gate_closed_before_the_held_write_creates_nothing_until_owned_again()
     let store_dir = harness._runtime.path().join("o_store");
     std::fs::remove_dir_all(store_dir.join(HELD.to_string())).unwrap();
     std::fs::remove_file(store_dir.join("o_era")).unwrap();
-    let closed = serde_json::json!({"type":"system", "subtype":"turn_duration", "durationMs":5});
-    let delivered = [row("m0", "delivered"), format!("{closed}\n").into_bytes()].concat();
     let path = harness._runtime.path().join("held.jsonl");
-    std::fs::write(&path, &delivered).unwrap();
+    std::fs::write(&path, b"").unwrap();
     let source = source_id_for("s1", &path).unwrap();
     let startup = p5_event(HELD, "claude", p5::BindingTarget::Source(source));
     p5_log(harness._runtime.path(), HELD, &startup);
     harness.gate.acquired();
     let _selected = test_override::force_candidates(&[(HELD, ClaudeTui)]);
     let (io, ready) = (TestIo::over(&harness), Arc::new(Readiness::default()));
-    let len = delivered.len() as u64;
-    let legacy = Cursor {
-        path,
-        cursor: len,
-        frontier: len,
-    };
-    *io.legacy.lock().unwrap() = Some(Arc::new(legacy));
     let closing = Arc::clone(&harness.gate);
     let reached = Arc::new(AtomicBool::new(false));
     let seen = Arc::clone(&reached);
-    test_hook::set(HELD, Step::Snapshot, move || {
+    test_hook::set(HELD, Step::BeforeAdmit, move || {
         closing.close();
         seen.store(true, Ordering::SeqCst);
         Ok(())
     });
     let tasks = hosted(&harness, &io, true, &ready);
     polls(3).await;
-    assert!(reached.load(Ordering::SeqCst), "the held activation pinned");
+    assert!(reached.load(Ordering::SeqCst), "activation reached the admission fence");
     assert!(
         !harness.store.has_channel_dir(HELD),
         "no init past a closed gate"
@@ -269,8 +260,50 @@ async fn a_transition_waits_while_its_activation_waits_on_the_serial_lock() {
     assert_eq!(harness.gate.current(), lost);
 }
 
-#[path = "host_codex_takeover_tests.rs"]
-mod codex_takeover;
-
-#[path = "host_claude_takeover_tests.rs"]
-mod claude_takeover;
+#[tokio::test(start_paused = true)]
+async fn a_fresh_tui_starts_only_after_init_and_an_unknown_predecessor_never_bypasses_it() {
+    use crate::services::tui_o::cutover::{BodyClaim, BodySend, IdentityError, claim_then_send};
+    for (channel, kind, provider, existing_output) in [
+        (61_817, ClaudeTui, ShadowProvider::Claude, false),
+        (61_818, CodexTui, ShadowProvider::Codex, false),
+        (61_819, ClaudeTui, ShadowProvider::Claude, true),
+    ] {
+        let harness = fresh_on(channel);
+        let _selected = test_override::force_candidates(&[(channel, kind)]);
+        let (io, ready) = (TestIo::over(&harness), Arc::new(Readiness::default()));
+        assert_eq!(
+            claim_then_send(Some(BodyClaim::new(channel, Some(kind))), || async {
+                panic!("an uninitialized TUI channel must not invoke a Legacy send")
+            }).await,
+            Err::<BodySend<()>, _>(IdentityError::WriterUnready)
+        );
+        if existing_output {
+            let path = harness._runtime.path().join("previous.jsonl");
+            std::fs::write(&path, row("prior", "unsettled")).unwrap();
+            let source = source_id_for("prior-launch", &path).unwrap();
+            let existing = p5_event(channel, "claude", p5::BindingTarget::Source(source));
+            p5_log(harness._runtime.path(), channel, &existing);
+        }
+        harness.gate.acquired();
+        let tasks = hosted_as(provider, &harness, &io, (true, &ready));
+        polls(3).await;
+        assert_eq!(harness.store.read_init(channel).unwrap().is_some(), !existing_output);
+        assert_eq!(ready.accepts(channel), !existing_output);
+        if existing_output {
+            assert_eq!(
+                claim_then_send(Some(BodyClaim::new(channel, Some(kind))), || async {
+                    panic!("unknown predecessor does not authorize Legacy output")
+                }).await,
+                Err::<BodySend<()>, _>(IdentityError::WriterUnready)
+            );
+        } else {
+            assert_eq!(
+                claim_then_send(Some(BodyClaim::new(channel, Some(kind))), || async {
+                    panic!("the committed store owns the TUI output")
+                }).await,
+                Ok(BodySend::<()>::OwnedByO)
+            );
+        }
+        abort(tasks);
+    }
+}

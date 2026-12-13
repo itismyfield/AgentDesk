@@ -13,14 +13,12 @@ use std::future::Future;
 use std::time::Duration;
 
 use crate::services::discord::outbound::o_writer_io::{ChannelLeases, GatewayPort};
-use crate::services::discord::outbound::o_writer_legacy::LegacyRelay;
 use crate::services::tui_o::alarm::AlarmRouter;
 use crate::services::tui_o::shadow::ShadowProvider;
 use crate::services::tui_o::shadow::tap::TuiOConfig;
 use crate::services::tui_o::turn_mode::TurnConfig;
 use crate::services::tui_o::writer::activation::ActivationFacts;
 use crate::services::tui_o::writer::actor::POLL_INTERVAL;
-use crate::services::tui_o::writer::adoption::LegacyView;
 use crate::services::tui_o::writer::binding::ChannelBindingLog;
 use crate::services::tui_o::writer::host::{self, Custody, FencedFacts, HostIo};
 
@@ -322,16 +320,6 @@ impl HostIo for GatewayHost {
         Arc::new(ChannelBindingLog::new(channel, provider))
     }
 
-    fn late_adopt_enabled(&self) -> bool {
-        crate::config_live_reload::current()
-            .map(|config| {
-                crate::services::tui_o::channel_policy::tui_o_of(&config)
-                    .writer
-                    .late_adopt()
-            })
-            .unwrap_or_else(|| self.boot.as_ref().is_some_and(|o| o.writer.late_adopt()))
-    }
-
     /// Open intake, sessions of other nodes and node overrides.
     fn activation_facts(
         &self,
@@ -387,27 +375,6 @@ impl HostIo for GatewayHost {
 
     fn local_custody(&self, channel: u64, provider: ShadowProvider) -> Result<Custody, String> {
         local_custody(channel, provider)
-    }
-
-    fn legacy(&self) -> Arc<dyn LegacyView> {
-        Arc::new(LegacyRelay::new(Arc::clone(&self.shared)))
-    }
-
-    /// An active turn, input either queue holds (a V2 front an attempt carries included) or a
-    /// dispatch not yet started.
-    fn legacy_busy(&self, channel: u64) -> impl Future<Output = bool> + Send {
-        let shared = Arc::clone(&self.shared);
-        async move {
-            let mailbox = super::super::mailbox_snapshot(&shared, ChannelId::new(channel)).await;
-            mailbox.cancel_token.is_some()
-                || mailbox.holds_input()
-                || mailbox.pending_user_dispatch.is_some()
-        }
-    }
-
-    fn relaying(&self, channel: u64) -> bool {
-        self.shared
-            .relay_emission_in_flight(ChannelId::new(channel))
     }
 
     /// The re-post transport is built only on its first enabled turn.
@@ -741,18 +708,6 @@ mod fence_tests {
             self.0.local_custody(channel, provider)
         }
 
-        fn legacy(&self) -> Arc<dyn LegacyView> {
-            self.0.legacy()
-        }
-
-        fn legacy_busy(&self, channel: u64) -> impl Future<Output = bool> + Send {
-            self.0.legacy_busy(channel)
-        }
-
-        fn relaying(&self, channel: u64) -> bool {
-            self.0.relaying(channel)
-        }
-
         fn adopted(&self, channel: u64, provider: ShadowProvider) {
             self.0.adopted(channel, provider);
         }
@@ -834,43 +789,6 @@ mod fence_tests {
 #[cfg(test)]
 #[path = "o_writer_host/tests/owner_execution.rs"]
 mod owner_execution_tests;
-
-#[cfg(test)]
-mod legacy_busy_tests {
-    use super::*;
-
-    // Input a V2 owner holds keeps Legacy busy: a waiting input, and a front an attempt carries.
-    #[tokio::test]
-    async fn legacy_busy_counts_input_the_v2_owner_holds() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
-        let shared = crate::services::discord::make_shared_data_for_tests();
-        let gateway = GatewayHost {
-            shared: Arc::clone(&shared),
-            alarms: Arc::new(AlarmRouter::for_process(None, None)),
-            self_id_wait: Duration::ZERO,
-            configured_id: None,
-            turn: TurnConfig::off(),
-            rest: None,
-            boot: None,
-            execution: BTreeMap::new(),
-        };
-        let seed = crate::services::discord::test_fixtures::v2_attempted_front;
-        for (channel, waiting) in [(7_998_601_u64, true), (7_998_602, false)] {
-            assert!(
-                !gateway.legacy_busy(channel).await,
-                "an empty mailbox is idle"
-            );
-            seed(
-                &shared,
-                &ProviderKind::Claude,
-                ChannelId::new(channel),
-                waiting,
-            )
-            .await;
-            assert!(gateway.legacy_busy(channel).await, "waiting={waiting}");
-        }
-    }
-}
 
 /// Non-gateway boots start only channels with a PG execution view.
 pub(super) fn spawn_execution(

@@ -18,8 +18,7 @@ mod adoption;
 mod agy;
 mod children;
 pub use adoption::{
-    Adoption, BodyClaimed, Candidate, ClaimReason, FirstAdmission, FirstPause, FirstProof,
-    LateBoundary, LegacyRun, LegacySend, SendStage, Site, first_nonce_id, first_prompt_digest,
+    Adoption, BodyClaimed, Candidate, ClaimReason, LegacySend, SendStage, Site, first_nonce_id, first_prompt_digest,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use adoption::{
@@ -40,8 +39,6 @@ pub struct BootChannels {
     /// Every TUI binding in the boot config, selected or not.
     tui_bindings: BTreeSet<u64>,
     dormant_channels: BTreeSet<u64>,
-    /// Initial reservations can only be installed before this snapshot is published.
-    late_adopt_capable: bool,
     /// The boot turn selection, which live reloads never change.
     turn: crate::services::tui_o::turn_mode::TurnConfig,
     kinds: BTreeMap<u64, RuntimeHandoffKind>,
@@ -281,7 +278,6 @@ impl BootChannels {
                 .flatten()
                 .collect(),
             dormant_channels,
-            late_adopt_capable: tui_o.writer.late_adopt(),
             turn: tui_o.turn.clone(),
             channels,
             kinds,
@@ -355,7 +351,7 @@ impl BootChannels {
                 }
                 self.kinds.extend(kinds);
                 self.channels.extend(kept);
-                let candidate = |(channel, state)| (channel, self.seed_candidate(channel, state));
+                let candidate = |(channel, state)| (channel, Candidate::new(state));
                 self.candidates = states.into_iter().map(candidate).collect();
             }
             Site::Foreign { home } => {
@@ -383,18 +379,6 @@ impl BootChannels {
         }
     }
 
-    fn seed_candidate(&self, channel: u64, state: Adoption) -> Candidate {
-        let reserve = self.late_adopt_capable
-            && self.selected.contains(&channel)
-            && self.kind(channel).is_some()
-            && state == Adoption::Pending;
-        if reserve {
-            Candidate::reserved_late()
-        } else {
-            Candidate::new(state)
-        }
-    }
-
     /// Every channel O may own here: the selection plus, on the home, its kept committed channels.
     pub fn channels(&self) -> &BTreeSet<u64> {
         &self.channels
@@ -419,9 +403,7 @@ impl BootChannels {
             .difference(&self.channels)
             .copied()
             .collect();
-        let setting = if writer.late_adopt == Some(false) && !self.tui_bindings.is_empty() {
-            Some("tui_o.writer.late_adopt: false")
-        } else if left.is_empty() || (writer.all_tui.is_none() && writer.channels.is_empty()) {
+        let setting = if left.is_empty() || (writer.all_tui.is_none() && writer.channels.is_empty()) {
             None
         } else if writer.channels.is_empty() {
             Some("tui_o.writer.all_tui: false")
@@ -431,13 +413,8 @@ impl BootChannels {
         let Some(setting) = setting else {
             return Ok(());
         };
-        let bound: Vec<u64> = if left.is_empty() {
-            self.tui_bindings.iter().copied().collect()
-        } else {
-            left
-        };
         anyhow::bail!(
-            "{setting} leaves TUI-bound channels {bound:?} without the O writer, and Legacy no \
+            "{setting} leaves TUI-bound channels {left:?} without the O writer, and Legacy no \
              longer posts TUI bodies; remove the setting"
         )
     }
@@ -445,10 +422,6 @@ impl BootChannels {
     /// Installed dormant policy, kept fixed across live config reloads.
     pub(crate) fn dormant_channels(&self) -> &BTreeSet<u64> {
         &self.dormant_channels
-    }
-
-    pub(crate) fn late_adopt_capable(&self) -> bool {
-        self.late_adopt_capable
     }
 
     pub fn turn(&self) -> &crate::services::tui_o::turn_mode::TurnConfig {
@@ -521,7 +494,6 @@ impl BootChannels {
             .map(|view| view.candidate)
             .or_else(|| self.candidate(channel).cloned())
             .or_else(|| Some(self.child(channel)?.ok()?.candidate))
-            .filter(|candidate| !candidate.child_parked())
             .map(|candidate| candidate.with_init_scope(self.init_scope_view()))
     }
 
@@ -620,7 +592,7 @@ impl BootChannels {
                         let selected = BTreeSet::from([channel]);
                         let root = crate::config::runtime_root();
                         let state = adoption::stored(root.as_deref(), &selected)[&channel];
-                        self.seed_candidate(channel, state)
+                        Candidate::new(state)
                     }
                 };
                 View {
@@ -794,8 +766,6 @@ fn site(config: &Config, selects: bool) -> Result<(Site, Option<String>)> {
 
 pub fn install(config: &Config) -> Result<()> {
     crate::services::session_host::surface_policy::install_relation(super::cutover::relation);
-    #[cfg(unix)]
-    super::cutover::install_first_claude_writer_end_policy();
     let candidate = BootChannels::validate(config)?;
     super::writer::host::install_fresh_start_checks();
     let installed = match BOOT.get() {

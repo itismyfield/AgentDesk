@@ -4,9 +4,8 @@ use std::sync::Arc;
 use chrono::{DateTime, Utc};
 use poise::serenity_prelude::ChannelId;
 
-#[cfg(unix)]
-use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedRecord, HostedState};
 use crate::services::agent_protocol::RuntimeHandoffKind;
+use crate::services::provider::cancel_token_claude_interrupt::HerdrTurnStart;
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::tui_o::writer::{deliver::posts_in_flight, progress};
 use crate::services::tui_o::{cutover, shadow::SourceId, shadow::capture::file_identity};
@@ -68,36 +67,32 @@ impl<'a> Turn<'a> {
     }
 
     #[cfg(unix)]
-    pub async fn hosted_live(&self, shared: &SharedData) -> Option<bool> {
-        let herdr = self.actor.herdr_interrupt_state()?;
-        let live = async {
-            let start = herdr.turn_start.get()?;
-            let pool = shared.pg_pool.as_ref()?;
-            let HostedLookup::Found(found) =
-                crate::services::claude::herdr_turn::load(pool, &herdr.owner).await
-            else {
-                return None;
-            };
-            let HostedRecord::Known(record) = found.record else {
-                return None;
-            };
-            if record.owner != herdr.owner
-                || record.execution_nonce != start.execution_nonce
-                || record.state != HostedState::Bound
-            {
-                return None;
-            }
-            let target = crate::services::session_host::herdr_endpoints().target(&record)?;
-            tokio::task::spawn_blocking(move || target.execution_alive())
-                .await
-                .ok()
-        };
-        Some(live.await.unwrap_or(false))
+    pub async fn hosted_live(
+        &self,
+        shared: &SharedData,
+        channel: ChannelId,
+    ) -> Option<Option<HerdrTurnStart>> {
+        let state = self.actor.herdr_interrupt_state()?;
+        Some(
+            super::host_liveness::herdr_turn_running(
+                shared,
+                self.provider,
+                channel.get(),
+                self.actor,
+                &state,
+                (&self.session, self.nonce),
+            )
+            .await,
+        )
     }
 
     #[cfg(not(unix))]
-    pub async fn hosted_live(&self, _: &SharedData) -> Option<bool> {
-        self.actor.herdr_interrupt_state().map(|_| false)
+    pub async fn hosted_live(
+        &self,
+        _: &SharedData,
+        _: ChannelId,
+    ) -> Option<Option<HerdrTurnStart>> {
+        self.actor.herdr_interrupt_state().map(|_| None)
     }
 
     pub fn still_current(&self, mailbox: &ChannelMailboxSnapshot) -> bool {
@@ -112,10 +107,15 @@ impl<'a> Turn<'a> {
             && self.actor.tmux_session_name().as_deref() == Some(&self.session)
     }
 
-    pub fn delivery(&self, shared: &SharedData, channel: ChannelId) -> Option<Delivery> {
+    pub fn delivery(
+        &self,
+        shared: &SharedData,
+        channel: ChannelId,
+        start: Option<&HerdrTurnStart>,
+    ) -> Option<Delivery> {
         let position = progress::read_position(channel.get())?;
         let (source, _) = position.source.as_ref()?;
-        let (since, offset) = self.source_floor(shared, channel, source)?;
+        let (since, offset) = self.source_floor(shared, channel, source, start)?;
         let path = &source.path;
         let before = std::fs::metadata(path).ok()?;
         if source.ino == 0
@@ -165,23 +165,19 @@ impl<'a> Turn<'a> {
         shared: &SharedData,
         channel: ChannelId,
         source: &SourceId,
+        start: Option<&HerdrTurnStart>,
     ) -> Option<(DateTime<Utc>, u64)> {
-        if let Some(herdr) = self.actor.herdr_interrupt_state() {
-            let start = herdr.turn_start.get()?;
-            return (herdr.owner.channel_id == channel.get().to_string()
-                && herdr.owner.discord_token_hash == shared.token_hash
-                && herdr.owner.provider == self.provider.as_str()
-                && herdr.owner.logical_key == self.session
-                && self.actor.turn_nonce() == self.nonce
-                && !start.execution_nonce.is_empty()
-                && start.source == source.path
-                && start
+        if let Some(start) = start {
+            return (start.source == source.path && start
                     .file
                     .is_none_or(|file| file == (source.dev, source.ino)))
             .then_some((
                 self.started.max(start.submitted_at.unwrap_or(self.started)),
                 start.offset,
             ));
+        }
+        if self.actor.herdr_interrupt_state().is_some() {
+            return None;
         }
         let watcher = shared.tmux_watchers.channel_binding(&channel)?;
         (watcher.owner_channel_id == channel

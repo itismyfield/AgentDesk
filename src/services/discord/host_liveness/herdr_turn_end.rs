@@ -1,11 +1,88 @@
 //! Read-only evidence for releasing a cancelled Herdr mailbox token.
 
 use super::{Arc, CancelToken, ProviderKind, SharedData};
-use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedRecord, HostedState};
+use crate::db::dispatched_sessions::hosted_execution::{
+    HostedExecution, HostedLookup, HostedRecord, HostedState,
+};
 use crate::services::discord::herdr_terminate::{ExecutionEnd, execution_end};
 use crate::services::discord::inflight::save_store::identity_gate::runtime_stamp::herdr_terminal_admission::observed_own_terminal;
-use crate::services::provider::cancel_token_claude_interrupt::HerdrSubmission;
+use crate::services::provider::cancel_token_claude_interrupt::{
+    HerdrInterruptState, HerdrSubmission, HerdrTurnStart,
+};
 use crate::services::session_host::herdr_endpoints;
+
+fn matches_owner(
+    shared: &SharedData,
+    provider: &ProviderKind,
+    channel: u64,
+    token: &CancelToken,
+    state: &HerdrInterruptState,
+    nonce: &str,
+) -> bool {
+    state.owner.provider == provider.as_str()
+        && state.owner.channel_id == channel.to_string()
+        && state.owner.discord_token_hash == shared.token_hash
+        && token.tmux_session_name().as_deref() == Some(state.owner.logical_key.as_str())
+        && token.turn_nonce() == Some(nonce)
+}
+
+async fn matching_execution(
+    shared: &SharedData,
+    state: &HerdrInterruptState,
+    nonce: &str,
+) -> Option<HostedExecution> {
+    let pool = shared.pg_pool.as_ref()?;
+    let HostedLookup::Found(found) =
+        crate::services::claude::herdr_turn::load(pool, &state.owner).await
+    else {
+        return None;
+    };
+    let HostedRecord::Known(record) = found.record else {
+        return None;
+    };
+    (record.owner == state.owner
+        && record.execution_nonce == nonce
+        && record.state != HostedState::Pending)
+        .then_some(record)
+}
+
+enum Witness {
+    Running,
+    Ended,
+}
+
+async fn read_witness(record: HostedExecution, witness: Witness) -> bool {
+    let Some(target) = herdr_endpoints().target(&record) else {
+        return false;
+    };
+    match witness {
+        Witness::Running => tokio::task::spawn_blocking(move || target.execution_alive())
+            .await
+            .unwrap_or(false),
+        Witness::Ended => execution_end(target, record).await == ExecutionEnd::Ended,
+    }
+}
+
+pub async fn running(
+    shared: &SharedData,
+    provider: &ProviderKind,
+    channel: u64,
+    token: &CancelToken,
+    state: &HerdrInterruptState,
+    (session, nonce): (&str, Option<&str>),
+) -> Option<HerdrTurnStart> {
+    let nonce = nonce?;
+    if state.owner.logical_key != session || !matches_owner(shared, provider, channel, token, state, nonce) {
+        return None;
+    }
+    let start = state.turn_start.get()?;
+    if start.execution_nonce.is_empty() {
+        return None;
+    }
+    let record = matching_execution(shared, state, &start.execution_nonce).await?;
+    (record.state == HostedState::Bound && read_witness(record, Witness::Running).await)
+        .then(|| start.clone())
+}
 
 pub(in crate::services::discord) async fn confirmed(
     shared: &SharedData,
@@ -14,13 +91,7 @@ pub(in crate::services::discord) async fn confirmed(
     token: &Arc<CancelToken>,
 ) -> Option<()> {
     let state = token.herdr_interrupt_state()?;
-    let owner = &state.owner;
-    if owner.provider != provider.as_str()
-        || owner.channel_id != channel.to_string()
-        || owner.discord_token_hash != shared.token_hash
-        || token.tmux_session_name().as_deref() != Some(owner.logical_key.as_str())
-        || token.turn_nonce().is_none()
-    {
+    if !matches_owner(shared, provider, channel, token, &state, token.turn_nonce()?) {
         return None;
     }
     let (execution, submitted) = {
@@ -44,20 +115,7 @@ pub(in crate::services::discord) async fn confirmed(
         .or(execution.as_deref())
         .filter(|nonce| !nonce.is_empty())?;
 
-    let pool = shared.pg_pool.as_ref()?;
-    let lookup = crate::services::claude::herdr_turn::load(pool, owner).await;
-    let HostedLookup::Found(found) = lookup else {
-        return None;
-    };
-    let HostedRecord::Known(record) = found.record else {
-        return None;
-    };
-    if record.owner != *owner
-        || record.execution_nonce != nonce
-        || record.state == HostedState::Pending
-    {
-        return None;
-    }
+    let record = matching_execution(shared, &state, nonce).await?;
 
     if submitted && start_nonce.is_some() {
         let (provider, token, state) = (provider.clone(), token.clone(), state.clone());
@@ -77,10 +135,7 @@ pub(in crate::services::discord) async fn confirmed(
 
     // The execution's exit is separate evidence from its transcript or composer.
     match record.state {
-        HostedState::Bound => {
-            let target = herdr_endpoints().target(&record)?;
-            (execution_end(target, record).await == ExecutionEnd::Ended).then_some(())
-        }
+        HostedState::Bound => read_witness(record, Witness::Ended).await.then_some(()),
         HostedState::Retired => {
             let probe = herdr_endpoints().retired_probe(&record)?;
             tokio::task::spawn_blocking(move || probe.observe().ok().map(|_| ()))
