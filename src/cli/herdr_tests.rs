@@ -20,7 +20,7 @@ use crate::services::session_host::herdr_socket_rig_tests::{
     HerdrRig, KEY, NODE, PANE, PROVIDER, SESSION, SHELL,
 };
 
-const CHANNEL: &str = "1479671301387059400";
+const CHANNEL: &str = "900000000084785000";
 const TOKEN: &str = "discord_0123456789abcdef";
 const NONCE: &str = "0123456789abcdef0123456789abcdef";
 const OTHER: &str = "fedcba9876543210fedcba9876543210";
@@ -325,6 +325,10 @@ fn a_retire_whose_cas_fails_keeps_the_hold_pg() {
 // changes nothing.
 #[test]
 fn status_shows_rows_panes_and_holds_without_paths_pg() {
+    let channel = CHANNEL.parse::<u64>().unwrap();
+    assert_ne!(channel, RACE_CHANNEL);
+    assert_eq!(channel / 1_000_000, 900_000_000_084);
+    assert_eq!(RACE_CHANNEL / 1_000_000, 900_000_000_084);
     let node = Node::new("status");
     let (at, other_at) = (hold(NONCE), hold(OTHER));
     let row = node.row();
@@ -419,7 +423,7 @@ fn a_hold_a_retire_left_is_shown_and_removed_by_the_next_retire_pg() {
     assert!(node.wrote_nothing());
 }
 
-const RACE_CHANNEL: u64 = 1_479_671_301_387_059_401;
+const RACE_CHANNEL: u64 = 900_000_000_084_794_002;
 
 // A manual retire inside the close-to-CAS window on the real CLI path: the service reports the
 // stale CAS and settles nothing, and the captured turn waits for the operator's lease release.

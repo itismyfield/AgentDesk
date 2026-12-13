@@ -100,6 +100,7 @@ fn pending_user_boundary_relays_fingerprint_collision_followup_4714() {
     let session = "AgentDesk-codex-adk-cdx-4714";
     let channel_id = poise::serenity_prelude::ChannelId::new(7_4714);
     let body = "identical answer body";
+    let message_id = 900_000_000_084_799_002;
     let gen_path = session_host::session_temp_path(session, "generation");
     std::fs::create_dir_all(std::path::Path::new(&gen_path).parent().unwrap()).unwrap();
     std::fs::write(&gen_path, b"1").unwrap();
@@ -114,7 +115,7 @@ fn pending_user_boundary_relays_fingerprint_collision_followup_4714() {
         provider.as_str(),
         session,
         channel_id.get(),
-        1_528_976_408_649_531_434,
+        message_id,
     );
 
     // #4714 core: identical fingerprint + no fresh in-range text + degenerate id-0
@@ -139,11 +140,10 @@ fn pending_user_boundary_relays_fingerprint_collision_followup_4714() {
         provider.as_str(),
         session,
         channel_id.get(),
-    );
-    assert!(
-        cleared.is_some(),
-        "the pending prompt anchor must clear on delivery"
-    );
+    )
+    .expect("the pending prompt anchor must clear on delivery");
+    assert_eq!(cleared.message_id, message_id);
+    assert_eq!(cleared.channel_id, channel_id.get());
     let repost_decision = watcher_direct_terminal_response_decision(
         &provider, channel_id, 33, session, None, 50, false, body,
     );
