@@ -194,7 +194,6 @@ pub mod services {
         pub(crate) use adk_engine::services::discord::internal_api;
         use adk_engine::services::discord::recovery_known_ids;
         use adk_engine::services::discord::synthetic_headless_message_id;
-        #[cfg(unix)]
         use adk_engine::services::discord::tmux_error_detect;
         pub(in crate::services::discord) use adk_runtime::domain::session_identity;
         pub(crate) use adk_runtime::services::discord::codex_absence;
@@ -512,7 +511,8 @@ pub mod services {
         };
         pub(crate) use settings::resolve_role_binding as resolve_channel_role_binding;
         use settings::{
-            RoleBinding, load_last_session_path, validate_bot_channel_routing_with_provider_channel,
+            RoleBinding, load_last_session_path_async,
+            validate_bot_channel_routing_with_provider_channel,
         };
         pub use settings::{
             load_discord_bot_launch_configs, resolve_discord_bot_provider,

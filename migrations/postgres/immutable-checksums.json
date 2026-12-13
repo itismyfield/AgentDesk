@@ -1115,6 +1115,11 @@
       "path": "migrations/postgres/0231_campaign_node_plans.sql",
       "sha256": "06defbbce5241a10cc60e827998108dd5ad2518233858852c869f637ee91abe5",
       "version": 231
+    },
+    {
+      "path": "migrations/postgres/0232_release_note_assets.sql",
+      "sha256": "d63722e021b37a1b3393353e0d5cee8d196a6ce7c60626ae0ee99253656030f7",
+      "version": 232
     }
   ],
   "version": 1

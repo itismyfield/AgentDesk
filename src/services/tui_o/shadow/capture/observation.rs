@@ -51,6 +51,15 @@ impl ObservationCapture {
             halted: None,
         })
     }
+    pub(crate) fn take_tail(&mut self, snapshot: &Fingerprint) -> io::Result<CapturedRecord> {
+        self.forward_bytes += self.partial.len() as u64;
+        super::take_tail(
+            &self.file,
+            &mut self.captured_through,
+            &mut self.partial,
+            snapshot,
+        )
+    }
     pub fn captured_through(&self) -> u64 {
         self.captured_through
     }

@@ -241,3 +241,61 @@ async fn plain_enqueue_stays_on_caller_tx_and_task_and_propagates_provider_error
     pool.close().await;
     db.drop().await;
 }
+
+#[tokio::test]
+async fn codex_lifecycle_fallback_respects_the_supplied_pool_pg() {
+    use crate::services::message_outbox::enqueue_lifecycle_notification_best_effort_async as enqueue;
+
+    let _isolation = Isolation::new(config("codex", false));
+    let (db, observer) = database("Codex notice fallback").await;
+    let closed = db.connect_and_migrate_with_max_connections(1).await;
+    closed.close().await;
+    let target = "channel:72280732";
+    let key = "codex/hash/node:AgentDesk-codex-72280732";
+    let reason = "codex_goal_clear";
+    let body = "목표를 지웠습니다.";
+    let queued_on_closed = enqueue(
+        Some(&closed),
+        target,
+        Some("closed"),
+        "codex_local_control",
+        body,
+    )
+    .await;
+    let closed_rows: i64 = sqlx::query_scalar("SELECT count(*) FROM message_outbox")
+        .fetch_one(&observer)
+        .await
+        .unwrap();
+    let queued = enqueue(Some(&observer), target, Some(key), reason, body).await;
+    let duplicate = enqueue(Some(&observer), target, Some(key), reason, "다른 본문").await;
+    let missing = enqueue(None, target, Some("no-pool"), reason, body).await;
+    let expired = {
+        let _deadline =
+            crate::utils::bridge_deadline::ScopedWorkDeadline::install(std::time::Instant::now());
+        enqueue(Some(&observer), target, Some("expired"), reason, body).await
+    };
+    let rows: Vec<(String, String, String, String, String)> = sqlx::query_as(
+        "SELECT target, session_key, reason_code, content, source FROM message_outbox",
+    )
+    .fetch_all(&observer)
+    .await
+    .unwrap();
+    observer.close().await;
+    db.drop().await;
+    eprintln!("Codex rows closed={closed_rows} total={}", rows.len());
+    assert_eq!((queued_on_closed, closed_rows), (false, 0));
+    assert!(queued);
+    assert!(!duplicate);
+    assert!(!missing);
+    assert!(!expired);
+    assert_eq!(
+        rows,
+        vec![(
+            target.to_owned(),
+            key.to_owned(),
+            reason.to_owned(),
+            body.to_owned(),
+            "lifecycle_notifier".to_owned(),
+        )]
+    );
+}

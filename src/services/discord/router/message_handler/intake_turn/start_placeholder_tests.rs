@@ -140,7 +140,7 @@ async fn blocked_host(channel: u64) -> Host {
     std::fs::create_dir_all(config_path.parent().unwrap()).unwrap();
     std::fs::write(
         &config_path,
-        "server: {}\ndata: {dir: data}\nagents: []\nproviders: {claude: {runtime: pipe}}\n",
+        "server: {}\ndata: {dir: data}\nagents: []\nproviders: {claude: {tui_hosting: false}}\n",
     )
     .unwrap();
     let config = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
@@ -156,7 +156,7 @@ async fn blocked_host(channel: u64) -> Host {
         "ADK_TEST_CODEX_PROMOTE_READY",
         "1".as_ref(),
     );
-    let boot = serde_json::from_value(serde_json::json!({"server": {}, "agents": [], "providers": {"claude": {"runtime": "pipe"}}})).unwrap();
+    let boot = serde_json::from_value(serde_json::json!({"server": {}, "agents": [], "providers": {"claude": {"tui_hosting": false}}})).unwrap();
     crate::services::tui_o::channel_policy::install(&boot).unwrap();
     crate::services::provider_hosting::install_provider_hosting_config(&boot);
     let blocker_anchor = channel + 90;

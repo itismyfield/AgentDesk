@@ -16,7 +16,7 @@ const CLAUDE: ProviderKind = ProviderKind::Claude;
 async fn derive_lookup_tries_every_registered_hash_by_exact_key_pg() {
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    let channel = |n: u64| 1_479_671_301_387_060_000 + n;
+    let channel = |n: u64| 900_000_000_084_784_000 + n;
     let hashes = |list: &[&str]| list.iter().map(|h| h.to_string()).collect::<Vec<_>>();
     let key = |hash: &str, provider: &ProviderKind, tmux: &str| {
         super::super::adk_session::build_namespaced_session_key(hash, provider, tmux)

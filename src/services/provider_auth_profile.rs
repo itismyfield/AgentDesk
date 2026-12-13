@@ -17,6 +17,7 @@ mod direct_spawn_tests;
 pub mod fallback;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub mod instance_env_tests;
+mod profile_root;
 
 use crate::domain::provider_auth_profile::ProfileOverrides;
 pub use crate::domain::provider_auth_profile::{
@@ -476,21 +477,10 @@ pub fn default_home_path(provider: &ProviderKind) -> Option<PathBuf> {
 }
 
 pub fn extra_accounts_root() -> Result<PathBuf, AuthProfileError> {
-    if let Some(root) = crate::config::test_instance::environment::managed_profiles_root()
-        .map_err(AuthProfileError::Io)?
-    {
-        return Ok(root);
-    }
-    // Test fixtures isolate managed homes through HOME, including on Windows.
-    #[cfg(any(test, feature = "test-support"))]
-    let home = std::env::var_os("HOME")
-        .filter(|home| !home.is_empty())
-        .map(PathBuf::from)
-        .or_else(dirs::home_dir);
-    #[cfg(not(any(test, feature = "test-support")))]
-    let home = dirs::home_dir();
-    home.map(|home| home.join(".adk").join("profiles"))
-        .ok_or(AuthProfileError::UserHomeUnavailable)
+    profile_root::resolve(
+        instance_env::managed_profiles_root(),
+        profile_root::home_dir,
+    )
 }
 
 pub fn extra_account_home(

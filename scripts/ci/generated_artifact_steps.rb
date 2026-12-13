@@ -27,10 +27,28 @@ module GeneratedArtifactSteps
   end
 
   def self.tail(shard, workflow, raw: false)
-    return [] unless shard == "contracts"
+    case shard
+    when "contracts"
+      steps = uploads(workflow, raw: raw)
+      steps << LANDING_CHECK if workflow == "main"
+      return steps
+    when "e2e"
+      return [] unless workflow == "pr"
+      label = "Upload landing regeneration diff"
+      artifact = {"name" => "landing-regeneration-${{ github.run_attempt }}", "path" => "target/landing-regen/", "if-no-files-found" => "error"}
+    when "contracts2"
+      label = "Upload maintainability audit artifact"
+      name = workflow == "main" ? "maintainability-audit-main" : "maintainability-audit"
+      artifact = {"name" => name, "path" => "target/maintainability-audit.yaml", "if-no-files-found" => "ignore"}
+    else
+      return []
+    end
 
-    steps = uploads(workflow, raw: raw)
-    steps << LANDING_CHECK if workflow == "main"
-    steps
+    step = {
+      "name" => label, "if" => "always()", "timeout-minutes" => raw ? "10" : 10,
+      "uses" => "actions/upload-artifact@v4", "with" => artifact.merge("retention-days" => raw ? "14" : 14),
+    }
+    step["continue-on-error"] = raw ? "true" : true if workflow == "pr"
+    [step]
   end
 end

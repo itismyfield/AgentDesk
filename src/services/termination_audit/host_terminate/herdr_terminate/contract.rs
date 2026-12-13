@@ -5,10 +5,10 @@ use crate::services::session_host::{HerdrGateRefusal, HerdrTarget, TerminationFe
 
 /// Explicit operator intent bound to one gate; a cancel warrant cannot convert into it.
 pub struct OperatorTerminateWarrant<'a> {
-    pub(super) proof: OperatorCloseProof<'a>,
+    pub(super) proof: HerdrCloseProof<'a>,
 }
 
-pub(crate) enum OperatorCloseProof<'a> {
+pub(crate) enum HerdrCloseProof<'a> {
     Recorded(HerdrTarget, Option<&'a TerminationFence>),
     Placed(Box<PlacedPendingClose>, &'a TerminationFence),
 }
@@ -29,7 +29,7 @@ pub enum HerdrTerminateResult {
 }
 
 impl<'a> OperatorTerminateWarrant<'a> {
-    pub(crate) fn into_proof(self) -> OperatorCloseProof<'a> {
+    pub(crate) fn into_proof(self) -> HerdrCloseProof<'a> {
         self.proof
     }
 }

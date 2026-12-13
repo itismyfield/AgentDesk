@@ -128,6 +128,7 @@ jobs:
         shell: bash
         env:
           BASH_ENV: /dev/null
+          GCP_RUST_BUILD: ${{ runner.environment == 'self-hosted' && vars.ADK_CI_BUILD_RUNNER != 'wsl' && vars.ADK_CI_BUILD_RUNNER != 'hosted' }}
         run: bash scripts/ci/runner-memory.sh start
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@master
@@ -214,6 +215,11 @@ jobs:
         env:
           BASH_ENV: /dev/null
         run: bash scripts/ci/runner-memory.sh end
+      - name: sccache stats
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 1
+        run: if command -v sccache >/dev/null; then sccache --show-stats; fi
       - name: Record cold build evidence
         if: always() && env.ADK_CI_COLD_BUILD == '1'
         timeout-minutes: 2
@@ -742,15 +748,6 @@ jobs:
         with:
           path: target/giant-file-progress/evidence.json
 
-      - name: Upload maintainability audit artifact
-        if: always()
-        timeout-minutes: 10
-        uses: actions/upload-artifact@v4
-        with:
-          name: maintainability-audit-main
-          path: target/maintainability-audit.yaml
-          if-no-files-found: ignore
-          retention-days: 14
       - name: Summarize runner memory
         if: always()
         continue-on-error: true
@@ -947,6 +944,15 @@ jobs:
           GFP_CANDIDATE_SHA: ${{ github.sha }}
           TEST_LANE_BASELINE_REF: HEAD^1
           SCRIPT_CHECK_SHARD: contracts2
+      - name: Upload maintainability audit artifact
+        if: always()
+        timeout-minutes: 10
+        uses: actions/upload-artifact@v4
+        with:
+          name: maintainability-audit-main
+          path: target/maintainability-audit.yaml
+          if-no-files-found: ignore
+          retention-days: 14
 
   scripts_contracts3:
     needs: reuse_pr_sweep

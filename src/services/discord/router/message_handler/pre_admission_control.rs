@@ -168,13 +168,14 @@ async fn send_pre_admission_notice(
         let target = format!("channel:{}", channel_id.get());
         let session_key =
             build_adk_session_key(shared, channel_id, &ProviderKind::Codex, None).await;
-        crate::services::message_outbox::enqueue_lifecycle_notification_best_effort(
+        crate::services::message_outbox::enqueue_lifecycle_notification_best_effort_async(
             shared.pg_pool.as_ref(),
             &target,
             session_key.as_deref(),
             reason_code,
             &notice,
-        );
+        )
+        .await;
     }
 }
 
