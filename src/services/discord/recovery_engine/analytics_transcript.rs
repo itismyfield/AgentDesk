@@ -65,23 +65,15 @@ pub fn recovered_transcript_turn_id(
     }
 }
 
-/// Records the execution's receipt and settles the scheduled delivery of the recovered answer
-/// the caller relayed. Callers run it before the visible completion, which may drop the row.
 pub(super) async fn settle_recovered_answer(
     pg_pool: Option<&sqlx::PgPool>,
     state: &inflight::InflightTurnState,
     relayed_answer: &str,
-) -> Option<crate::services::discord::scheduled_turn::Settlement> {
+) {
     let relayed_answer = relayed_answer.trim();
     // The recovered answer, empty or not, ends the execution; its receipt precedes the row's drop.
     let ended = super::receipt_settle::body_outcome(relayed_answer);
     super::receipt_settle::record(pg_pool, state, ended, chrono::Utc::now()).await;
-    if relayed_answer.is_empty() {
-        return None;
-    }
-    let outcome =
-        crate::services::discord::scheduled_turn::recovery_delivered_outcome(state, relayed_answer);
-    crate::services::discord::scheduled_turn::settle(pg_pool, state, outcome).await
 }
 
 pub(super) async fn persist_recovered_transcript(
@@ -95,17 +87,9 @@ pub(super) async fn persist_recovered_transcript(
     if assistant_message.is_empty() {
         return false;
     }
-    // Idempotent re-settle; an isolated turn's answer never becomes channel transcript context.
-    let settled = if crate::services::discord::scheduled_turn::fallback_settle_enabled() {
-        settle_recovered_answer(pg_pool, state, assistant_message).await
-    } else {
-        None
-    };
-    if crate::services::discord::scheduled_turn::channel_effects(pg_pool, &[Some(state)])
-        .await
-        .suppressed()
-    {
-        return settled == Some(crate::services::discord::scheduled_turn::Settlement::Evidence);
+    settle_recovered_answer(pg_pool, state, assistant_message).await;
+    if crate::services::discord::channel_effects::for_rows(&[Some(state)]).suppressed() {
+        return false;
     }
 
     let turn_id = recovered_transcript_turn_id(

@@ -18,7 +18,9 @@ Before의 복구 반례는 기한 만료 뒤 queued 원문을 남겨 둔 채 row
 
 ## 예약 fire의 미전송 정산 (#8526)
 
-#8710에서 예약 메시지 실행 워커를 제거했다. 이 절은 제거 전 모델과 구현의 검증 기록이다.
+<!-- doc-path-refs: removed src/db/scheduled_messages.rs src/db/scheduled_messages/agent.rs -->
+
+#8710에서 예약 메시지 실행 워커와 DB 모듈을 제거했다. 이 절은 제거 전 모델과 구현의 검증 기록이다.
 
 `ScheduledSpec`은 한 fire의 owner 증거와 DB claim을 따로 추적한다. 상한 보관, 시도 있는 영구 미전송 보관, 10초 준비 거절의 원본 단위와 시도를 대조한다. 미확인 판독, 제출된 시도, 다른 namespace·원본·ticket·context·fire·시도, 이전 claim을 각각 탐색한다. Owner 증거가 남아 있고 DB와 owner 판독이 다시 가능해지는 실행에서 공정한 poll과 정산을 가정한다.
 

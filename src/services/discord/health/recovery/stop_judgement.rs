@@ -1,5 +1,6 @@
 //! A provider channel's turn stop, judged before its first write and carried out on that verdict.
 
+use crate::db::dispatched_sessions::termination::KillExecution;
 use std::sync::Arc;
 
 use serenity::ChannelId;
@@ -118,9 +119,27 @@ pub(crate) async fn stop_channel_runtime(
     channel_id: ChannelId,
     reason: &str,
     cleanup_policy: crate::domain::tmux_cleanup::TmuxCleanupPolicy,
-    approved: Option<Option<&str>>,
+    (approved, execution): (Option<Option<&str>>, Option<&KillExecution>),
 ) -> RuntimeTurnStopResult {
     let stop = ChannelStop::judge(shared, provider, channel_id, approved, false).await;
+    if let Some(execution) = execution {
+        let inflight = discord::inflight::load_inflight_state_read_only(provider, channel_id.get());
+        let actor = stop.as_ref().ok().and_then(|stop| stop.as_ref());
+        let same = actor.zip(inflight).is_some_and(|(actor, row)| {
+            actor.token().turn_nonce() == execution.nonce.as_deref()
+                && actor.legacy_name() == approved.flatten()
+                && row.turn_nonce == execution.nonce
+                && row.dispatch_id == execution.dispatch
+                && row.tmux_session_name.as_deref() == actor.legacy_name()
+                && row
+                    .session_key
+                    .as_deref()
+                    .is_none_or(|key| key == execution.primary)
+        });
+        if !same {
+            return host_guard_preserved(shared, channel_id).await;
+        }
+    }
     let policy = cleanup_policy;
     let run = super::stop_judged_channel_runtime;
     run(shared, provider, channel_id, stop, reason, policy, approved).await
