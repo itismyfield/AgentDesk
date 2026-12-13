@@ -9,10 +9,10 @@ use std::task::Poll;
 pub use plan::{DONE_FOOTER, Piece, Plan, hash};
 
 use crate::services::tui_o::ownership::OwnershipGate;
-pub use crate::services::tui_o::store::agy_delivery::TurnLease;
 use crate::services::tui_o::store::agy_delivery::{
     Attempt, HistoryFloor, Journal, Receipt, Stage, State,
 };
+pub use crate::services::tui_o::store::agy_delivery::{QueueEvidence, TurnLease};
 use crate::services::tui_o::store::{ChannelStore, StoreError};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -66,11 +66,6 @@ pub trait Transport {
 pub enum Effect {
     ClearInflight,
     ReleaseLease,
-}
-
-pub enum QueueEvidence {
-    CheckedEmpty,
-    DurableHandoff,
 }
 
 pub trait Projection {
