@@ -33,6 +33,7 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
                 post(health_api::rebind_inflight_handler),
             )
             .route("/cluster/nodes", get(cluster::list_nodes))
+            .route("/cluster/join-command", get(cluster::join_command))
             .route(
                 "/cluster/nodes/{id}/probe",
                 post(cluster::readiness_probe::probe_node_readiness),

@@ -139,6 +139,104 @@ pub async fn list_nodes(
     }
 }
 
+pub async fn join_command(
+    State(state): State<AppState>,
+) -> AppResult<impl axum::response::IntoResponse> {
+    if !state.config.cluster.enabled {
+        return Err(join_unavailable());
+    }
+    let pool = pg_pool(&state)?;
+    let nodes = node_registry::list_worker_nodes(pool, state.config.cluster.lease_ttl_secs)
+        .await
+        .map_err(|_| join_unavailable())?;
+    let mut hubs = nodes.iter().filter(|node| {
+        node["status"] == "online"
+            && node["effective_role"]
+                .as_str()
+                .and_then(|role| role.parse::<crate::config::ClusterRole>().ok())
+                == Some(crate::config::ClusterRole::Hub)
+    });
+    let hub = hubs
+        .next()
+        .filter(|_| hubs.next().is_none())
+        .ok_or_else(join_unavailable)?;
+    let id = hub["instance_id"].as_str().ok_or_else(join_unavailable)?;
+    if state.cluster_instance_id.as_deref() != Some(id) {
+        return Err(join_unavailable());
+    }
+    let origin = hub["api_base_url"].as_str().ok_or_else(join_unavailable)?;
+    let command = join_recipe(origin, &pool.connect_options()).ok_or_else(join_unavailable)?;
+    crate::services::session_forwarding::build_trusted_target(
+        &state.config.cluster,
+        id,
+        origin,
+        "node_probe_v1",
+        &hub["capabilities"],
+    )
+    .await
+    .map_err(|_| join_unavailable())?;
+    Ok(([("cache-control", "no-store")], Json(command)))
+}
+
+fn join_unavailable() -> AppError {
+    AppError::new(
+        StatusCode::SERVICE_UNAVAILABLE,
+        ErrorCode::Config,
+        "join command requires one online hub with a trusted tailnet origin and a PostgreSQL network target",
+    )
+}
+
+fn join_recipe(
+    advertised_origin: &str,
+    pg: &sqlx::postgres::PgConnectOptions,
+) -> Option<serde_json::Value> {
+    let origin = url::Url::parse(advertised_origin).ok()?;
+    let ip = match origin.host()? {
+        url::Host::Ipv4(ip) => ip.into(),
+        url::Host::Ipv6(ip) => ip.into(),
+        url::Host::Domain(_) => return None,
+    };
+    let peer = std::net::SocketAddr::new(ip, origin.port_or_known_default()?);
+    if !super::auth::is_tailnet_peer(Some(peer))
+        || !matches!(origin.scheme(), "http" | "https")
+        || !origin.username().is_empty()
+        || origin.password().is_some()
+        || origin.path() != "/"
+        || origin.query().is_some()
+        || origin.fragment().is_some()
+    {
+        return None;
+    }
+    let host = pg.get_host();
+    let port = pg.get_port();
+    let database = pg.get_database()?;
+    let label = |value: &str, max| {
+        !value.is_empty()
+            && value.len() <= max
+            && value
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+    };
+    if pg.get_socket().is_some() || port == 0 || !label(database, 63) {
+        return None;
+    }
+    let pg_host = match host.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V6(ip)) => format!("[{ip}]"),
+        Ok(std::net::IpAddr::V4(ip)) => ip.to_string(),
+        Err(_) if label(host, 253) => host.to_owned(),
+        Err(_) => return None,
+    };
+    let leader_origin = origin.origin().ascii_serialization();
+    let command = format!(
+        "echo \"AgentDesk hub: {leader_origin}; PostgreSQL: {pg_host}:{port}/{database}\" && agentdesk dcserver"
+    );
+    Some(json!({
+        "command": command,
+        "leader_origin": leader_origin,
+        "postgres": {"host": host, "port": port, "database": database}
+    }))
+}
+
 pub async fn node_probe(State(state): State<AppState>) -> Json<serde_json::Value> {
     Json(json!({"protocol":1,"instance_id":state.cluster_instance_id}))
 }
@@ -505,4 +603,136 @@ pub async fn list_sessions(
         "sessions": sessions,
     });
     Ok((StatusCode::OK, Json(payload)))
+}
+
+#[cfg(test)]
+mod join_command_tests {
+    use super::*;
+
+    #[test]
+    fn join_recipe_keeps_credentials_in_local_configuration() {
+        let pg = sqlx::postgres::PgConnectOptions::new()
+            .host("100.66.0.9")
+            .port(5432)
+            .database("shared_db")
+            .username("fixture_private_role")
+            .password("fixture_private_value");
+        let recipe = join_recipe("https://100.66.0.8:8791", &pg).unwrap();
+        assert_eq!(recipe["leader_origin"], "https://100.66.0.8:8791");
+        assert_eq!(
+            recipe["postgres"],
+            json!({"host": "100.66.0.9", "port": 5432, "database": "shared_db"})
+        );
+        let command = recipe["command"].as_str().unwrap();
+        assert!(command.contains("https://100.66.0.8:8791"));
+        assert!(command.contains("100.66.0.9:5432/shared_db"));
+        assert!(command.ends_with(" && agentdesk dcserver"));
+        let serialized = recipe.to_string();
+        assert!(!serialized.contains("fixture_private"));
+        for origin in [
+            "https://fixture_private_role:fixture_private_value@100.66.0.8:8791",
+            "https://100.66.0.8:8791/?token=fixture_private_value",
+            "https://127.0.0.1:8791",
+            "https://100.128.0.8:8791",
+            "https://unverified.example.invalid",
+        ] {
+            assert!(join_recipe(origin, &pg).is_none());
+        }
+        assert!(
+            join_recipe(
+                "https://100.66.0.8:8791",
+                &pg.database(r#"unsafe" & echo altered"#)
+            )
+            .is_none()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn provisioned_runner_boot_registers_in_cluster_nodes_pg() {
+        use crate::services::discord::herdr_terminate::route_tests::{current_thread, in_child};
+        use crate::test_support::wait::{WAIT_CAP, await_within};
+        use axum::body::{Body, to_bytes};
+        use axum::http::Request;
+        use tower::ServiceExt;
+
+        if !in_child(concat!(
+            module_path!(),
+            "::provisioned_runner_boot_registers_in_cluster_nodes_pg"
+        )) {
+            return;
+        }
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let boot = current_thread();
+        let fixture = boot.block_on(async {
+            let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
+            let pool = fixture.connect_and_migrate().await;
+            assert!(
+                node_registry::list_worker_nodes(&pool, 60)
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
+            let mut config = crate::config::Config::default();
+            config.cluster.enabled = true;
+            config.cluster.instance_id = Some("join-fixture-runner".into());
+            config.cluster.role = crate::config::ClusterRole::Runner;
+            let runtime = node_registry::bootstrap(
+                &config,
+                Some(pool),
+                crate::services::dispatches::cluster_hooks::HOOKS,
+            )
+            .await;
+            assert_eq!(runtime.instance_id(), "join-fixture-runner");
+            fixture
+        });
+        drop(boot);
+        current_thread().block_on(async {
+            let pool = fixture.connect_and_migrate().await;
+            let mut state = super::super::api_transport_tests::pg_route_state(
+                pool.clone(),
+                Some("fixture-admin"),
+            );
+            std::sync::Arc::make_mut(&mut state.config).cluster.enabled = true;
+            state.cluster_instance_id = Some("join-fixture-runner".into());
+            let access = crate::server::dashboard_auth::DashboardAccess::new(&state.config);
+            let app = axum::Router::new().nest(
+                "/api",
+                super::super::api_router_with_dashboard_access(state, access),
+            );
+            let get = |path, authorized| {
+                let req = Request::builder().uri(path);
+                let req = if authorized {
+                    req.header("authorization", "Bearer fixture-admin")
+                } else {
+                    req
+                };
+                req.body(Body::empty()).unwrap()
+            };
+            for (authorized, expected) in [
+                (false, StatusCode::UNAUTHORIZED),
+                (true, StatusCode::SERVICE_UNAVAILABLE),
+            ] {
+                let response = app
+                    .clone()
+                    .oneshot(get("/api/cluster/join-command", authorized))
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), expected);
+            }
+            let after = app.oneshot(get("/api/cluster/nodes", true)).await.unwrap();
+            assert_eq!(after.status(), StatusCode::OK);
+            let after: serde_json::Value =
+                serde_json::from_slice(&to_bytes(after.into_body(), usize::MAX).await.unwrap())
+                    .unwrap();
+            let [node] = after["nodes"].as_array().unwrap().as_slice() else {
+                panic!("expected one registered runner: {after}");
+            };
+            assert_eq!(node["instance_id"], "join-fixture-runner");
+            assert_eq!(node["status"], "online");
+            assert_eq!(node["effective_role"], "worker");
+            await_within(pool.close(), WAIT_CAP).await;
+            await_within(fixture.drop(), WAIT_CAP).await;
+        });
+    }
 }

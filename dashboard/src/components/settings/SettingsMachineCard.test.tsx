@@ -161,3 +161,73 @@ it("rechecks only the selected device, keeps newer evidence, and recovers after 
     await browser.happyDOM.close();
   }
 });
+
+it("loads and copies a join command only on demand, without collecting a token", async () => {
+  const { Window } = await import("happy-dom");
+  const browser = new Window();
+  vi.stubGlobal("window", browser);
+  vi.stubGlobal("document", browser.document);
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal("navigator", { clipboard: { writeText } });
+  const { act } = await import("react");
+  const { createRoot } = await import("react-dom/client");
+  const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
+  const { default: ClusterNodesPanel } = await import("../cluster/ClusterNodesPanel");
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  const replies: Array<(response: Response) => void> = [];
+  const signals: AbortSignal[] = [];
+  const command = "agentdesk cluster join --leader http://100.64.0.21:8791 --pg-host 100.64.0.21";
+  const payload = {
+    command, leader_origin: "http://100.64.0.21:8791",
+    postgres: { host: "100.64.0.21", port: 5432, database: "agentdesk" },
+  };
+  vi.stubGlobal("fetch", vi.fn((url: string, init: RequestInit) => {
+    if (url === "/api/cluster/join-command") {
+      expect(init.method ?? "GET").toBe("GET");
+      expect(init.body).toBeUndefined();
+      signals.push(init.signal!);
+      return new Promise<Response>(resolve => replies.push(resolve));
+    }
+    return Promise.resolve(Response.json(url.endsWith("/nodes") ? { cluster: { enabled: true }, nodes: [] } : { sessions: [] }));
+  }));
+  const flush = () => new Promise(resolve => setTimeout(resolve, 20));
+  const button = (label: string) => [...container.querySelectorAll("button")].find(button => button.textContent?.trim() === label)!;
+  const click = (label: string) => act(async () => { button(label).click(); await flush(); });
+  const reply = (body: unknown, status = 200) => act(async () => { replies.shift()!(Response.json(body, { status })); await flush(); });
+  const panel = () => container.querySelector('[aria-label="Join a device"]');
+  try {
+    await act(async () => { root.render(<QueryClientProvider client={client}><ClusterNodesPanel isKo={false} /></QueryClientProvider>); });
+    await act(async () => { await flush(); });
+    expect(signals).toHaveLength(0);
+    expect(button("+ Add device").getAttribute("aria-expanded")).toBe("false");
+    await click("+ Add device");
+    expect(panel()?.textContent).toContain("Loading join command");
+    expect(panel()?.querySelector("input")).toBeNull();
+    await click("+ Add device");
+    expect(signals[0].aborted).toBe(true);
+    expect(panel()).toBeNull();
+    await reply(payload);
+    expect(panel()).toBeNull();
+
+    await click("+ Add device");
+    await reply({ code: "unavailable" }, 503);
+    expect(panel()?.querySelector('[role="alert"]')?.textContent).toContain("Could not load");
+    await click("Retry");
+    await reply(payload);
+    expect(panel()?.querySelector("code")?.textContent).toBe(command);
+    expect(panel()?.querySelector("input")).toBeNull();
+    expect(panel()?.textContent).toContain("requires no manual token entry");
+    await click("Copy command");
+    expect(writeText).toHaveBeenCalledExactlyOnceWith(command);
+    expect(panel()?.textContent).toContain("Command copied");
+  } finally {
+    await act(async () => { root.unmount(); });
+    client.clear();
+    vi.unstubAllGlobals();
+    await browser.happyDOM.close();
+  }
+});

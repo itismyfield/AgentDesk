@@ -67,6 +67,17 @@ export type NodeSession = z.infer<typeof sessionSchema>;
 export const getClusterNodes = (signal?: AbortSignal) => request("/api/cluster/nodes", {
   signal, cache: "no-store", suppressErrorToast: true, maxRetries: 0,
 }, nodesSchema);
+const joinCommandSchema = z.strictObject({
+  command: z.string().min(1).max(4096).regex(/^[^\x00-\x1f\x7f\u2028\u2029]+$/u),
+  leader_origin: z.string().url(),
+  postgres: z.strictObject({
+    host: z.string().min(1).max(255), port: z.number().int().min(1).max(65535),
+    database: z.string().min(1),
+  }),
+});
+export const getClusterJoinCommand = (signal: AbortSignal) => request("/api/cluster/join-command", {
+  signal, cache: "no-store", suppressErrorToast: true, maxRetries: 0,
+}, joinCommandSchema);
 export const probeNodeBoot = (node: ClusterNode) =>
   node.capabilities.running_build?.boot_id ?? node.capabilities.execution_readiness?.boot_id;
 export const probeClusterNode = (node: ClusterNode, signal: AbortSignal) => {

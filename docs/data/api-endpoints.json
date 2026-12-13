@@ -420,6 +420,27 @@
   },
   {
     "category": "ops",
+    "description": "Protected read-only startup command for an already provisioned Runner. The sole online leader returns its operator-verified literal tailnet origin, PostgreSQL host/port/database, and a one-line command without credentials. The command starts the existing dcserver and uses the Runner's preconfigured PostgreSQL and provider-bot credentials; only its normal registration and heartbeat publish the node. Returns 503 when usable leader or PostgreSQL metadata is absent.",
+    "example": {
+      "request": {},
+      "response": {
+        "command": "echo \"AgentDesk hub: https://100.66.0.8:8791; PostgreSQL: 100.66.0.9:5432/shared_db\" && agentdesk dcserver",
+        "leader_origin": "https://100.66.0.8:8791",
+        "postgres": {
+          "database": "shared_db",
+          "host": "100.66.0.9",
+          "port": 5432
+        }
+      },
+      "scenario": "happy",
+      "status": 200
+    },
+    "method": "GET",
+    "path": "/api/cluster/join-command",
+    "subcategory": "cluster"
+  },
+  {
+    "category": "ops",
     "description": "Protected, empty POST. Recheck the registered online node only; optional x-agentdesk-probe-boot fences a displayed boot. Returns observed_at_ms, expires_at_ms and per-provider CLI availability, sanitized version, credential presence and failure code. Does not authorize execution.",
     "method": "POST",
     "path": "/api/cluster/nodes/{id}/probe",

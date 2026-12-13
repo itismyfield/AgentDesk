@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { getClusterNodes, getNodeSessions, getNodeSessionOutput, nodeControlUnavailable, probeClusterNode, probeNodeBoot, stopNodeSession, type ClusterNode, type NodeSession, type ProviderObservation } from "../../api/clusterNodes";
+import { getClusterJoinCommand, getClusterNodes, getNodeSessions, getNodeSessionOutput, nodeControlUnavailable, probeClusterNode, probeNodeBoot, stopNodeSession, type ClusterNode, type NodeSession, type ProviderObservation } from "../../api/clusterNodes";
 import { ApiRequestError } from "../../api/httpClient";
 import { StatusBadge } from "../common/StatusBadge";
 import { FreshnessIndicator } from "../common/FreshnessIndicator";
@@ -113,11 +113,50 @@ function ProviderChecks({ node, now, stale, capacityAvailable, isKo }: {
   </div>;
 }
 
+function JoinCommand({ id, isKo }: { id: string; isKo: boolean }) {
+  const tr = (ko: string, en: string) => isKo ? ko : en;
+  const join = useQuery({
+    queryKey: ["cluster-join-command"], queryFn: ({ signal }) => getClusterJoinCommand(signal),
+    retry: false, gcTime: 0, refetchOnWindowFocus: false, refetchOnReconnect: false,
+  });
+  const [copyState, setCopyState] = useState<"copied" | "failed" | null>(null);
+  const command = join.data?.command;
+  async function copy() {
+    if (!command) return;
+    try {
+      await navigator.clipboard.writeText(command);
+      setCopyState("copied");
+    } catch {
+      setCopyState("failed");
+    }
+  }
+  return <section id={id} aria-label={tr("장비 합류", "Join a device")} className="space-y-2 rounded-md border border-th-border-subtle p-3 text-xs">
+    <p>{tr("이미 Tailnet에 연결되고 PostgreSQL 접근이 허용된 장비에서 실행하세요. Runner의 공급자 봇 자격은 agent-op 또는 로컬 환경에 미리 설정해야 합니다.",
+      "Run this on a device already on the tailnet with PostgreSQL access. Provision the Runner's provider bot credentials locally through agent-op or the local environment first.")}</p>
+    <p>{tr("이 명령에 비밀값은 없으며 토큰을 직접 입력하지 않습니다. Runner의 첫 heartbeat 이후 목록에 표시됩니다.",
+      "The command includes no secrets and requires no manual token entry. The device appears after the Runner's first heartbeat.")}</p>
+    <p>{tr("장비가 표시된 동일 PostgreSQL에 연결하는 Runner로 설정됐는지 먼저 확인하세요. 명령은 로컬 연결 설정을 바꾸지 않습니다.",
+      "Confirm the device is configured as a Runner for the PostgreSQL shown below. The command does not change local connection settings.")}</p>
+    {join.isFetching ? <p role="status">{tr("합류 명령 불러오는 중…", "Loading join command…")}</p> :
+      join.isError ? <div className="space-y-1">
+        <p role="alert">{tr("합류 명령을 불러오지 못했습니다. 리더 설정을 확인하세요.", "Could not load the join command. Check the leader configuration.")}</p>
+        <button type="button" onClick={() => void join.refetch()} className="min-h-11 rounded-md border border-th-border px-3">{tr("다시 시도", "Retry")}</button>
+      </div> : command && <>
+        <pre className="overflow-auto whitespace-pre-wrap break-all rounded-md bg-th-input-bg p-2"><code>{command}</code></pre>
+        <button type="button" onClick={copy} className="min-h-11 rounded-md border border-th-border px-3">{tr("명령 복사", "Copy command")}</button>
+        {copyState === "copied" && <p role="status">{tr("명령을 복사했습니다.", "Command copied.")}</p>}
+        {copyState === "failed" && <p role="alert">{tr("자동 복사에 실패했습니다. 위 명령을 선택해 복사하세요.", "Could not copy automatically. Select and copy the command above.")}</p>}
+      </>}
+  </section>;
+}
+
 export default function ClusterNodesPanel({ isKo }: { isKo: boolean }) {
   const tr = (ko: string, en: string) => isKo ? ko : en;
   const queryClient = useQueryClient();
   const nodes = useQuery({ queryKey: ["cluster-nodes"], queryFn: ({ signal }) => getClusterNodes(signal), refetchInterval: 5_000 });
   const sessions = useQuery({ queryKey: ["cluster-node-sessions"], queryFn: ({ signal }) => getNodeSessions(signal), refetchInterval: 5_000, enabled: Boolean(nodes.data?.cluster.enabled) });
+  const [joinOpen, setJoinOpen] = useState(false);
+  const joinId = useId();
   const [selected, setSelected] = useState<NodeSession | null>(null);
   const [confirmStop, setConfirmStop] = useState<string | null>(null);
   const now = useNow(1_000);
@@ -138,9 +177,16 @@ export default function ClusterNodesPanel({ isKo }: { isKo: boolean }) {
     <div className="flex flex-wrap items-center justify-between gap-3 border-b border-th-border-subtle px-4 py-4 sm:px-5">
       <div><h2 className="text-sm font-semibold text-th-text-primary">{tr("실행 장비", "Execution devices")}</h2>
         <p className="mt-1 text-xs text-th-text-muted">{tr("장비 연결과 실행 준비 상태를 따로 확인합니다. 5초마다 갱신합니다.", "Connectivity and execution readiness are separate. Refreshes every 5 seconds.")}</p></div>
-      <FreshnessIndicator timestamp={nodes.dataUpdatedAt || null} staleAfterSeconds={15} criticalAfterSeconds={30} compact />
+      <div className="flex flex-wrap items-center gap-2">
+        {nodes.data?.cluster.enabled && <button type="button" aria-expanded={joinOpen} aria-controls={joinOpen ? joinId : undefined}
+          className="min-h-11 rounded-md border border-th-border px-3 text-xs" onClick={() => setJoinOpen(open => !open)}>
+          {tr("+ 장비 추가", "+ Add device")}
+        </button>}
+        <FreshnessIndicator timestamp={nodes.dataUpdatedAt || null} staleAfterSeconds={15} criticalAfterSeconds={30} compact />
+      </div>
     </div>
     <div className="min-w-0 space-y-4 p-4 sm:p-5">
+      {joinOpen && nodes.data?.cluster.enabled && <JoinCommand id={joinId} isKo={isKo} />}
       {nodes.isPending && <p>{tr("노드 불러오는 중…", "Loading nodes…")}</p>}
       {nodes.isError && <p role="alert" className="text-[var(--th-badge-amber-text)]">{tr("노드 갱신 실패. 마지막 정보를 표시하며 제어를 잠시 중단합니다.", "Node refresh failed. Showing the last snapshot; controls are disabled.")}</p>}
       {nodes.data && !nodes.data.cluster.enabled && <p className="text-th-text-muted">{tr("이 컴퓨터 · 단독 운영", "This computer · Standalone")}</p>}

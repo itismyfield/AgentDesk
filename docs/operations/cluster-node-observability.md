@@ -51,6 +51,25 @@ probe and refuse new remote work until the required evidence is available.
 Existing session ownership is retained when a probe fails: failure does not
 authorize creating the same session on another node or killing an active turn.
 
+## Add an already provisioned runner
+
+In **Execution devices**, open **Add device** to copy a startup command. The
+protected `GET /api/cluster/join-command` is served by the sole online leader
+and requires its advertised literal tailnet address to match its configured
+`cluster.nodes.<id>.trusted_forward_origin`. It returns that origin and the
+PostgreSQL host, port, and database, never a username, password, DSN, or token.
+The command prints those connection details for comparison without changing
+the runner's database target or copying the hub's credentials.
+
+The device must already be on the tailnet and configured as a Runner with
+access to the same PostgreSQL database and locally provisioned provider bot
+credentials. Use existing agent-op or local environment configuration to
+supply credentials before running the command. It does not prompt for tokens,
+create enrollment rights, or change local configuration. The existing
+`agentdesk dcserver` startup registers the live Runner in `worker_nodes`; the
+next dashboard refresh shows it. Showing or copying the command does not
+register a node.
+
 ## Recheck CLI and credentials
 
 In **Execution devices**, choose **Recheck CLI & credentials** on one card.
