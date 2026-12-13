@@ -711,4 +711,7 @@ pub fn record_suppressed_discord_origin_prompt(
 }
 
 #[cfg(any(test, feature = "test-support"))]
-include!("tests/observation.rs");
+#[path = "tests/observation.rs"]
+mod fixtures;
+#[cfg(any(test, feature = "test-support"))]
+pub use fixtures::*;
