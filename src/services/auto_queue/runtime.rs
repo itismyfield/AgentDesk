@@ -624,7 +624,10 @@ async fn rotate_slot_threads_pg(
                 .collect::<Vec<_>>()
         };
         if authority(&observed) == authority(&now)
-            && now.iter().filter(|row| row.names(key)).all(RotationRow::can_rotate)
+            && now
+                .iter()
+                .filter(|row| row.names(key))
+                .all(RotationRow::can_rotate)
             && !crate::services::dispatches::thread_archive_defer::should_defer_thread_archive_pg(
                 Some(pool),
                 key,
