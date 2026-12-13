@@ -454,6 +454,7 @@ async fn front_origin(
 
 /// A front into the running turn whose inflight row names the pane; the grant is spent only for a
 /// live busy pane, and the drive waits for the input's settlement, not the AI turn.
+#[cfg(test)]
 pub(in crate::services::discord) async fn hand_busy(
     (mailbox, pool): (ChannelMailboxHandle, Option<sqlx::PgPool>),
     provider: ProviderKind,
@@ -1294,11 +1295,11 @@ pub(super) fn execute_owned(
     turn: StreamingTurn<'_>,
     sender: std::sync::mpsc::Sender<crate::services::agent_protocol::StreamMessage>,
     owner: OwnerTurn,
-) -> Result<(), String> {
+) -> InputResult {
     let recovery = owner.recovery.clone();
     let result = execute_owned_typed(turn, sender, owner);
     recovery.record_dispatch(result.as_ref().err().cloned());
-    result.map_err(Into::into)
+    result
 }
 
 fn execute_owned_typed(
@@ -1518,19 +1519,22 @@ fn register(channel: u64, registration: Registration) {
 }
 
 /// How dispatch goes on after the owner looked at the turn.
-pub(super) enum Taken<E = String, L = scope::LaunchGuard> {
+enum Taken {
     /// The owner ran or refused the input; no driver runs.
-    Done(Result<(), E>),
+    Done(InputResult),
     /// The driver runs its launch, and the owner writes the created execution's first prompt.
-    Launch(L),
+    Launch(cold_retry::OwnedLaunch),
 }
 
-type OwnedTaken = Taken<InputRefusal, cold_retry::OwnedLaunch>;
+type OwnedTaken = Taken;
 
 /// `None` leaves the turn to its driver: the channel is not registered, or its execution is not
 /// one the owner takes.
 #[cfg(any(test, feature = "test-support"))]
-pub(super) fn take(turn: &StreamingTurn<'_>) -> Option<Taken> {
+pub(super) fn take(
+    turn: &StreamingTurn<'_>,
+    drive: impl FnOnce() -> Result<(), String>,
+) -> Option<InputResult> {
     let registration = {
         let mut registered = REGISTERED.lock().unwrap_or_else(|e| e.into_inner());
         let at = registered
@@ -1539,8 +1543,8 @@ pub(super) fn take(turn: &StreamingTurn<'_>) -> Option<Taken> {
         registered.remove(at).1
     };
     take_owned(turn, None, registration, reply_once(None)).map(|taken| match taken {
-        Taken::Done(result) => Taken::Done(result.map_err(Into::into)),
-        Taken::Launch(launch) => Taken::Launch(launch.guard),
+        Taken::Done(result) => result,
+        Taken::Launch(launch) => launch.finish(drive()),
     })
 }
 

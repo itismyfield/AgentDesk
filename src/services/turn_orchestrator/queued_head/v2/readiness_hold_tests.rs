@@ -470,8 +470,10 @@ fn a_later_episode_times_its_notice_from_its_own_start() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let channel = 8_459_303;
     let _switch = force_pre_key_hold_for_test(channel);
+    type NoticeClaim = (u64, u8, Option<u64>);
+    type LaterEpisodeCase<'a> = (bool, u64, u64, &'a [NoticeClaim]);
     // (answered before the end, ended at, restarted at, the claims after the restart)
-    let rows: [(bool, u64, u64, &[(u64, u8, Option<u64>)]); 2] = [
+    let rows: [LaterEpisodeCase<'_>; 2] = [
         (true, 40_000, 150_000, &[(270_000, 2, Some(9_003))]),
         (false, 32_000, 36_000, &[(156_000, 2, Some(9_003))]),
     ];
@@ -541,8 +543,10 @@ fn a_cold_first_input_waits_the_grace_before_its_hold_notice() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let channel = 8_459_302;
     let _switch = force_pre_key_hold_for_test(channel);
+    type NoticeStage = (u64, u8);
+    type FirstInputCase<'a> = (bool, bool, Option<u64>, &'a [u64], &'a [NoticeStage]);
     // (restarted, warm, ready at, claim times, the (time, stage) of each notice claimed)
-    let rows: [(bool, bool, Option<u64>, &[u64], &[(u64, u8)]); 4] = [
+    let rows: [FirstInputCase<'_>; 4] = [
         (
             true,
             false,

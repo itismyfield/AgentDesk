@@ -19,7 +19,7 @@ use crate::services::{claude, claude_tui, codex};
 mod owner_input;
 #[cfg(unix)]
 pub(in crate::services::discord) mod start_failure;
-#[cfg(all(any(test, feature = "test-support"), unix))]
+#[cfg(all(test, unix))]
 pub(in crate::services::discord) use owner_input::hand_busy;
 #[cfg(unix)]
 pub(in crate::services::discord) use owner_input::{
@@ -340,17 +340,15 @@ fn execute_inner(
     }
     #[cfg(unix)]
     if let Some(owner) = owner {
-        return owner_input::execute_owned(turn, sender, owner);
+        return owner_input::execute_owned(turn, sender, owner).map_err(String::from);
     }
     #[cfg(not(unix))]
     if let Some(owner) = owner {
         match owner {}
     }
     #[cfg(all(any(test, feature = "test-support"), unix))]
-    match owner_input::take(&turn) {
-        Some(owner_input::Taken::Done(result)) => return result,
-        Some(owner_input::Taken::Launch(guard)) => return guard.finish(drive(turn, sender)),
-        None => {}
+    if let Some(result) = owner_input::take(&turn, || drive(turn.clone(), sender.clone())) {
+        return result.map_err(String::from);
     }
     drive(turn, sender)
 }
