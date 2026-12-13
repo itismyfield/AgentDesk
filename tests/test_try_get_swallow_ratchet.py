@@ -67,6 +67,10 @@ class TryGetSwallowRatchetTest(unittest.TestCase):
             ('pipeline::try_get().map(f).unwrap_or_default()', 0),
             ('row.r#try_get::<_, _>("a").inspect_err(f).unwrap_or_else(g)', 1),
             ('row.try_get("a").map(|_| row.try_get("b").ok()).ok()', 2),
+            ('!(row.try_get("a")).unwrap_or(false)', 1),
+            ('loop { break (row.try_get("a")).unwrap_or_default() }', 1),
+            ('factory((row.try_get("a"))).unwrap_or_default()', 0),
+            ('stringify!(row.try_get("a").ok())', 0),
         ]:
             with self.subTest(chain=chain):
                 self.source(chain)
@@ -87,7 +91,7 @@ class TryGetSwallowRatchetTest(unittest.TestCase):
     def test_cannot_raise_both(self):
         self.source(SWALLOW * 2)
         self.pin(2)
-        self.check(1, "base=1")
+        self.check(1, "baseline cannot increase")
         self.source(SWALLOW)
         self.pin(1)
         self.check(0, "PASS")
@@ -98,7 +102,7 @@ class TryGetSwallowRatchetTest(unittest.TestCase):
         self.commit()
         self.source(SWALLOW)
         self.pin(1)
-        self.check(1, "base=0")
+        self.check(1, "baseline cannot increase")
         self.source("")
         self.pin(0)
         self.check(0, "PASS")
@@ -120,6 +124,10 @@ class TryGetSwallowRatchetTest(unittest.TestCase):
         for text in ("mod missing;", "fn f() {", 'include!(unknown!());'):
             self.lib.write_text(text)
             self.check(1, "ERROR")
+        for text in ('fn f() {} /*', 'fn f() {} r#"unterminated', 'fn f() {} "unterminated'):
+            with self.subTest(text=text):
+                self.lib.write_text(text)
+                self.check(1, "unterminated Rust comment or string")
         self.lib.write_bytes(b"\xff")
         self.check(1, "ERROR")
         self.lib.unlink()
@@ -141,4 +149,12 @@ class TryGetSwallowRatchetTest(unittest.TestCase):
         self.check(1, "ERROR", "")
         self.check(1, "ERROR", "missing")
         self.check(1, "ERROR", GFP_EVENT_NAME="pull_request")
-        self.check(0, "PASS")
+        self.check(0, "base=initial")
+
+    def test_unreadable_base_blob_is_not_initial(self):
+        oid = "1" * len(self.git("rev-parse", "HEAD"))
+        self.git("update-index", "--add", "--info-only", "--cacheinfo", f"100644,{oid},{gate.BASELINE}")
+        tree = self.git("write-tree", "--missing-ok")
+        commit = self.git("commit-tree", tree, "-p", "HEAD", "-m", "Refs #9104")
+        self.git("update-ref", "refs/heads/main", commit)
+        self.check(1, "git could not read")

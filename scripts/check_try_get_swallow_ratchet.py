@@ -11,7 +11,9 @@ if str(ROOT / "scripts") not in sys.path:
     sys.path.insert(0, str(ROOT / "scripts"))
 
 from audit_maintainability.rust_accessor_scan import call_arguments, pairs, production_walk, tokens
+from ci.rust_test_sources import INERT_MACROS
 from ratchet_admission import _git_text, comparison_base
+from rust_lex import StripState, lex_segments
 
 BASELINE = "scripts/try_get_swallow_baseline.json"
 SWALLOWS = {"ok", "unwrap_or", "unwrap_or_default", "unwrap_or_else"}
@@ -19,7 +21,22 @@ TERMINALS = {
     "err", "expect", "expect_err", "unwrap", "unwrap_err", "unwrap_unchecked", "unwrap_err_unchecked",
     "map_or", "map_or_else", "map_or_default", "transpose", "into_iter", "iter", "iter_mut",
 }
-GROUP_AFTER = {"(", "[", "{", ";", ",", "=", "=>", "return", "if", "match", "while", "|", "&"}
+GROUP_KEYWORDS = {"if", "while", "match", "return", "break", "in", "yield"}
+
+
+def group_ends(values, matched, inert):
+    calls = set()
+    for i, value in enumerate(values):
+        if i in inert:
+            continue
+        if value.isidentifier() and value not in GROUP_KEYWORDS:
+            if values[i + 1:i + 2] == ["!"]:
+                calls.add(i + 2)
+            elif (opening := call_arguments(values, i)) is not None:
+                calls.add(opening)
+        elif value in {")", "]", "}", "?"}:
+            calls.add(i + 1)
+    return {end for start, end in matched.items() if values[start] == "(" and start not in calls}
 
 
 def swallows(values, matched, groups, index):
@@ -46,20 +63,27 @@ def swallows(values, matched, groups, index):
 
 
 def sites(text, production):
+    state = StripState()
+    for line in text.splitlines(keepends=True):
+        lex_segments(line, state)
+    if state.in_string or state.raw_hashes is not None or state.block_depth:
+        raise ValueError("unterminated Rust comment or string")
     offsets = {t.start for t in production if t.kind == "ident" and t.value == "try_get"}
     if not offsets:
         pairs([t for t in production if t.kind == "punct"])
         return []
     ts = tokens(text)
+    candidates = {t.start: i for i, t in enumerate(ts) if t.kind == "code" and t.value == "try_get"}
+    if offsets - candidates.keys():
+        raise ValueError("unmatched production try_get offset")
     matched = pairs(ts)
     values = [t.value for t in ts]
-    groups = {end for start, end in matched.items()
-              if values[start] == "(" and (not start or values[start - 1] in GROUP_AFTER)}
-    return [
-        t.line for i, t in enumerate(ts)
-        if t.start in offsets and t.kind == "code" and t.value == "try_get"
-        and swallows(values, matched, groups, i)
-    ]
+    inert = {i for start, name in enumerate(values)
+             if name in INERT_MACROS and values[start + 1:start + 2] == ["!"] and start + 2 in matched
+             for i in range(start, matched[start + 2] + 1)}
+    groups = group_ends(values, matched, inert)
+    return [ts[i].line for start, i in candidates.items()
+            if start in offsets and i not in inert and swallows(values, matched, groups, i)]
 
 
 def collect(root: Path = ROOT) -> dict[str, list[int]]:
