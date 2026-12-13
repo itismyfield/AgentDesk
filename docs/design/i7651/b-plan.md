@@ -204,7 +204,7 @@ stateDiagram-v2
 | HTTP | `src/server/routes/agents_turn_target.rs:237` → `src/services/discord/router/message_handler/headless_turn.rs:1275` | 같은 provider 생산자와 같은 합류. |
 | 루틴 | `src/services/discord/health/turn_deliver.rs:453` → `src/services/discord/router/message_handler/headless_turn.rs:1275` | 같은 생산자와 같은 합류. |
 | 직접 TUI | bridge와 `RuntimeReady`가 없다. 본문은 tui_o가 맡는다. | 해당 없음. |
-| 부팅 | `src/services/discord/recovery_engine/restore_inflight.rs:2292`의 복원 bridge, 생산 `src/services/discord/recovery_engine/restore_inflight.rs:2423` | 같은 합류. 복원된 TUI 턴도 watcher 없이 bridge가 정산한다. 부팅 watcher 복원 자체는 범위 밖. |
+| 부팅 | `src/services/discord/recovery_engine/restore_inflight.rs`의 `restore_inflight_states`가 `spawn_turn_bridge`를 호출하고 `RestoredOutput::stream`이 `RuntimeReady`를 보낸다. | 같은 합류. 복원된 TUI 턴도 watcher 없이 bridge가 정산한다. 부팅 watcher 복원 자체는 범위 밖. |
 
 ### W35 확정 완료 행
 
