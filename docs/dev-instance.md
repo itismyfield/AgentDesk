@@ -243,3 +243,64 @@ Rust warmup 계산식과 Python 식의 일치는 소스 계약 시험으로 확�
 HEAD가 나중에 바뀌어도 정리할 수 있다. 오래된 RUNNING/HOLD receipt는 canonical nonce,
 자원 종류(PG·Herdr와 선택적 tmux), keeper와 기록 자식 PID의 부재를 확인하고 pool lease를 획득한
 경우에만 회수한다. 살아 있거나 소유 증거가 부족한 기록은 계속 HOLD다.
+
+## 운영 크기 사본에서 조회 비용 측정
+
+`measure`는 자격증명과 로그인 선언이 없는 새 `tui-live` 인스턴스를 한 번 사용한다.
+측정이 끝나면 사본을 포함한 인스턴스 전체를 삭제한다. 전후 측정마다 `prepare`로 새 UUID를 만든다.
+비교할 각 worktree의 실제 HEAD와 그 빌드의 SHA256을 지정한다. 일반 `up`과 같은 자원 한도와
+lease를 사용하며 Gateway, intake·outbox 소비자, provider는 시작하지 않는다.
+
+`--source`는 인스턴스 밖에 보관하는 비공개 JSON 파일이다. 아래 값은 격리 fixture 예시다.
+`runtime`에는 일관된 시점에 별도로 내보낸 `injected_frames.json`과
+`discord_pending_queue/<provider>/[<token>/]<channel>.json`을 둔다.
+원본 DB와 파일 사이의 동시성은 내보내는 쪽에서 관리한다. 운영 서비스를 정지하지 않는다.
+
+```json
+{
+  "host": "/absolute/fixture-socket", "port": 25431,
+  "database": "fixture", "role": "reader", "runtime": "/absolute/runtime-export",
+  "local_instance": "gateway", "provider": "claude", "channel": "7", "generation": 4,
+  "sessions": ["session-a"], "origins": ["a", "b", "absent"]
+}
+```
+
+원본에 SELECT 권한만 있는 계정을 사용한다. 필요하면 `passfile`과 `sslrootcert`의 절대경로를
+지정한다. 원격 호스트는 `sslrootcert`와 `verify-full`이 필수다. 원본 연결에는
+`default_transaction_read_only=on`을 적용하고 모든 테이블을 하나의
+`BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY` 안에서 읽는다. keeper가 소유한 Unix
+socket과 PG의 role, database, port, data directory를 확인한 뒤 시험 DB에만
+`release-migrate-postgres`를 적용하고 사본을 적재한다. SHARE fence와 custody lock도
+시험 DB에서만 사용한다. migration, 복사, psql, 측정은 공통 wall deadline을 사용한다.
+
+```sh
+scripts/dev-instance.sh measure --instance "$uuid" --head "$head" \
+  --binary-sha256 "$sha256" --wall-timeout 420 --stop-grace 20 \
+  --resources /absolute/resources.json --source /absolute/source.json \
+  --key i9064 --scenario activation-history-queue --cache cold
+```
+
+마지막 JSON 한 줄을 별도 파일에 보관하고 다음 실행에 `--before /absolute/before.json`을 추가한다.
+`cold`는 새 측정 프로세스의 첫 조회다. `warm`은 같은 프로세스에서 동일한 조회를 한 번 먼저
+수행한다. OS 파일 캐시와 PG 버퍼 캐시는 비우지 않는다. 입력 식별값은 가명화된 테이블과
+runtime 파일의 내용·상대 위치, 조회 인자를 합친 SHA256이다. 원본 시각은 비교 키에서 제외한다.
+
+* `STATE_COPY rows=… tables=… source_at=…`는 적재가 끝났다는 뜻이다. 이후 측정은 실패할 수 있다.
+* `MEASURED`의 `activation_ns`는 일반 조회, 일반·선점 전 fence, owner facts와 해제 시간을 합친다.
+  `facts.activation`은 이 순서로 열린 intake와 외부 세션 수를 기록하고 fence가 있는 세 행에는
+  대기 본문 수도 기록한다. 지정한 세대의 active owner가 필요하다.
+* `decode_ns`는 known을 통한 최초 디코딩 또는 캐시 조회와 탐색, `owned_ns`와 `append_ns`는
+  두 store 복제, `notice_ns`는 세션별 선택 시간이다. `facts.history`에는 owned, append, receipt,
+  event 수와 세션별 notice 수가 담긴다. passive만 남기고 실제 경로와 파일 식별자는 무력화한다.
+* `queue_ns`는 일반·빈 토큰 경로의 제품 reader 조회 시간이다. `facts.queue`는 요청 순서대로
+  `Accepted`, `Owed`, `None`을 담는다. 판독 오류는 `UNEVALUABLE`이다.
+* 키, 시나리오, 입력 식별값과 캐시 조건이 같은 성공 결과 쌍에만 `SCENARIO`와 지표별
+  `DEV_VERIFY i9064 <head10> OBSERVED metric=activation_ns before=<값> after=<값> state=prod-copy`
+  형식의 줄을 출력한다. 비교 파일은 신뢰하는 실행의 마지막 JSON을 그대로 사용한다.
+
+사본 밖 receipt 참조, 다른 입력·캐시 조건, `--scenario replay` 등은 `UNEVALUABLE`이다.
+기한 초과는 `TIMEOUT`, 소유권이나 회수가 불명확한 경우는 `HOLD`로 남긴다.
+어느 경우에도 성공 증거를 내지 않는다. `probe=not_started`는 측정 자식을 시작하지 않은 경우,
+`probe=reaped`는 원래 handle로 회수한 경우다. 두 경우 모두 `gateway_exit_confirmed=false`다.
+이 측정의 범위에는 replay·retry 계보, native 재시작, transcript I/O, notice 성공 귀속,
+채널 입력부터 게시까지의 전달, live readiness가 포함되지 않는다.

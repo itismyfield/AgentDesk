@@ -43,7 +43,7 @@ def install_history_fixture():
     queue_fixture(stage / "runtime")
     files = stage / "files"
     files.mkdir()
-    state_copy._copy_runtime(stage / "runtime", files / "runtime")
+    state_copy._copy_runtime(stage / "runtime", files / "runtime", time.monotonic()+30, set())
     with state_copy._install_runtime(root, files):
         print(json.dumps(dict(sessions=[state_copy.alias(f"private-session-{i}") for i in range(5)])))
 
@@ -60,8 +60,8 @@ def import_activation_fixture():
         password.chmod(0o600)
         source["passfile"] = str(password)
     target = dict(host=str(stage), role="postgres", port=25432, database="postgres")
-    state_copy._copy_tables(source, target, str(stage / "data"), stage, contextlib.nullcontext)
-    print(json.dumps([[state_copy.alias(channel), state_copy.alias("gateway")] for channel in ("7", "8")]))
+    state_copy._copy_tables(source, target, str(stage / "data"), stage, contextlib.nullcontext, time.monotonic()+30, set())
+    print(json.dumps([[state_copy.channel_alias(channel), state_copy.alias("gateway")] for channel in ("7", "8")]))
 
 
 class RealKeeperTests(ResourceFixture):
@@ -231,11 +231,19 @@ while not (root/"cooperative-stop").exists() and time.monotonic()<end: time.slee
         capture = self.scratch / self.instance_id
         if failure:
             binary.write_text(f'''#!{sys.executable}
-import json,os,sys,signal
+import json,os,sys,signal,socket,uuid
 from pathlib import Path
 with open({str(capture)!r},"a") as log: print(json.dumps([os.getpid(),*sys.argv[1:]]),file=log)
 if sys.argv[1:]==["release-migrate-postgres"]:
-    if {failure!r}=="migration": sys.exit(17)
+    if {failure!r}=="migration":
+        root=os.environ["AGENTDESK_ROOT_DIR"]
+        with socket.socket(socket.AF_UNIX) as client:
+            client.settimeout(2)
+            client.connect(str(Path(root)/"runtime/keeper.sock"))
+            client.sendall((json.dumps(dict(root=root,nonce=str(uuid.uuid4()),action="down"))+chr(10)).encode())
+            with open({str(capture)!r}+".nonce","w") as log:
+                log.write(json.loads(client.makefile().readline())["state"])
+        sys.exit(17)
     os.execv({str(REPO / "target/debug/agentdesk")!r},sys.argv)
 if {failure!r}=="timeout": signal.pause()
 sys.exit(18)
@@ -262,6 +270,7 @@ sys.exit(18)
         result = json.loads(run.stdout.splitlines()[-1])
         self.assertIn(result["status"], ("MEASURED", "UNEVALUABLE", "TIMEOUT"), run.stdout)
         self.assertEqual(run.returncode == 0, result["status"] == "MEASURED")
+        self.assertEqual(result["max_gateway"], 0)
         self.assertFalse(result["gateway_exit_confirmed"])
         self.assertFalse(result["live_ready"])
         self.assertTrue(result["known_resources_closed"])
@@ -269,9 +278,12 @@ sys.exit(18)
         self.assertFalse(self.root.exists())
         self.assertFalse((self.base / keeper.MARKER_NAME).exists())
         self.assertTrue(self._lease_free())
-        self.assertFalse(Path(f"/proc/{result['keeper_pid']}").exists())
+        with self.assertRaises(ProcessLookupError):
+            os.kill(result["keeper_pid"], 0)
         if failure:
             commands = [json.loads(line) for line in capture.read_text().splitlines()]
+            if failure == "migration":
+                self.assertEqual(Path(str(capture)+".nonce").read_text(), "HOLD")
             expected = [["release-migrate-postgres"]]
             if failure in ("probe", "timeout"):
                 expected.append(["dev-instance", "state-measure"])
@@ -298,6 +310,7 @@ sys.exit(18)
         result, output = self.measure(source)
         self.assertEqual(result["status"], "MEASURED", output)
         self.assertNotIn("DEV_VERIFY", output)
+        self.assertRegex(output, r"^STATE_COPY rows=4 tables=5 source_at=\d{4}-")
         self.assertEqual(result["head"], self.manifest["head"])
         self.assertEqual(result["facts"]["activation"], [[1, 1], [1, 1, 1], [0, 1, 1], [1, 0, 1]])
         self.assertEqual(result["facts"]["history"], [6816, 3408, 1704, 3408, [3408]])
@@ -309,12 +322,20 @@ sys.exit(18)
         for name, value in result["metrics"].items():
             self.assertIn(f"DEV_VERIFY i9064 {after['head'][:10]} OBSERVED metric={name} before={value} "
                           f"after={after['metrics'][name]} state=prod-copy", paired)
+        warmed, output = self.measure(source, cache="warm")
+        self.assertEqual(warmed["facts"], result["facts"], output)
+        self.assertNotIn("DEV_VERIFY", output)
         for variation in (dict(cache="warm"), dict(scenario="replay"),
                           dict(source=dict(source, origins=["missing"]))):
             with self.subTest(variation=variation):
-                mismatch, output = self.measure(**{ "source": source, "before": result, **variation})
+                mismatch, output = self.measure(**{"source": source, "before": result, **variation})
                 self.assertEqual(mismatch["status"], "UNEVALUABLE")
                 self.assertNotIn("DEV_VERIFY", output)
+        unreadable = Path(source["runtime"]) / "discord_pending_queue/claude/7.json"
+        unreadable.write_text('{"version":2,"items":"malformed"}')
+        failed, output = self.measure(source)
+        self.assertEqual((failed["status"], failed["phase"]), ("UNEVALUABLE", "probe"))
+        self.assertNotIn("DEV_VERIFY", output)
 
     def test_actual_caller_down_reaps_in_reverse_order_and_refuses_foreign_nonce(self):
         self.run_wrapper()

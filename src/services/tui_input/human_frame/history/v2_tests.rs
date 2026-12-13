@@ -769,7 +769,10 @@ fn history_v2_state_copy_preserves_passive_reads() -> Result<(), Box<dyn std::er
     let root = TestRuntimeRootGuard::new();
     let (stage, transcript, history) = setup();
     let runtime = stage.path().join("runtime");
-    std::fs::create_dir_all(root.path().join("runtime"))?;
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(root.path().join("runtime"))?;
     std::fs::create_dir(&runtime)?;
     let raw = runtime.join("injected_frames.json");
     let mut passive = Slots::default();
@@ -922,10 +925,9 @@ fn history_v2_state_copy_preserves_passive_reads() -> Result<(), Box<dyn std::er
                 .or_else(|| p.registration.as_ref().map(|r| r.frame.class_hash.clone()))
                 .ok_or("missing frame")
         };
-        assert_eq!(
-            reader::known(path, &[class(&copy.passive[i])?]),
-            reader::known(&raw, &[class(&snapshot.passive[i])?])
-        );
+        let hash = class(&snapshot.passive[i])?;
+        assert_eq!(reader::known(&raw, std::slice::from_ref(&hash)), Some(true));
+        assert_eq!(reader::known(path, &[hash]), Some(true));
     }
     let e = copy.passive[2].entry.as_ref().ok_or("missing append")?;
     assert!(append::projection(&e.provider, &e.session, &e.id).is_none());
