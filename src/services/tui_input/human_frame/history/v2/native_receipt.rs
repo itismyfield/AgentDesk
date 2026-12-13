@@ -53,7 +53,7 @@ impl Blocker {
                 )
                 .any(check),
             Self::Passive(hint, id, path, file) => {
-                let identify = |at| {
+                let identify = |at: usize| {
                     let p = state.passive.get(at)?;
                     let e = p.entry.as_ref()?;
                     (p.registration.is_none() && e.id == *id && e.path == *path && e.file == *file)
