@@ -396,7 +396,8 @@ class ScriptCheckInputSelection(unittest.TestCase):
         self.assertEqual(calls.count('"$PYTHON" -m unittest tests.test_check_tui_o_writer_census'), 1)
         self.assertEqual(calls.count('"$PYTHON" -m unittest tests.test_terminal_notice_census'), 1)
         self.assertEqual(aggregate.count("Legacy restart replay activation validator (#5925)"), 0)
-        self.assertEqual(aggregate.count("p5925_activation"), 0)
+        self.assertEqual(calls.count('"$PYTHON" -m unittest tests.test_check_p5925_activation'), 1)
+        self.assertEqual(aggregate.count("p5925_activation"), 1)
         self.assertEqual([call for call in calls if "legacy_body_gate" in call], [])
 
     def test_isolated_guards_execute_real_declarations_without_rust_tools(self) -> None:
@@ -472,6 +473,8 @@ class ScriptCheckInputSelection(unittest.TestCase):
             "crates/adk-base/Cargo.toml": "Dependency crate test-only cfg ratchet",
             "scripts/config_snapshot_reader_exceptions.json": "Config snapshot disk-reader zero guard",
             "scripts/tui_o_body_probes.json": "TUI O writer census: Legacy send sites and cutover gates",
+            "scripts/check_p5925_activation.py": "TUI O writer census: Legacy send sites and cutover gates",
+            "tests/test_check_p5925_activation.py": "TUI O writer census: Legacy send sites and cutover gates",
             "policies/lib/auto-queue-log.js": "Run-owner raw owner-write allowlist",
             "scripts/ci/test_wait_allowlist.txt": "Rust test source wiring and PG classification",
             "tests/runtime_root.rs": "Rust test source wiring and PG classification",
