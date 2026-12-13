@@ -130,7 +130,17 @@ describe("ReleaseNoteSurface", () => {
     });
     const capture = { issue: 8679, caption: "모바일에서 펼친 화면", assetName: "2026-12-03-8679-모바일 화면.webp" };
     const block = { id: "probe", component: "VerificationCapture", capture: { "@path": "/captures/0" } };
-    const view = await draw(note({ ...model(26), captures: [capture] }, [...BLOCKS, block]));
+    const missing = { ...capture, caption: "누락된 화면", assetName: "2026-12-03-8679-missing.png" };
+    const view = await draw(note({ ...model(26), captures: [missing] }, [...BLOCKS, block]));
+    await vi.waitFor(() => expect(view.textContent).toContain(missing.caption));
+    const pending = view.querySelector("img")!;
+    const pendingTrigger = pending.closest("button")!;
+    await act(async () => pendingTrigger.click());
+    act(() => { pending.dispatchEvent(new Event("error")); });
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(view.querySelector('[role="status"]')).not.toBeNull();
+
+    await draw(note({ ...model(26), captures: [capture] }, [...BLOCKS, block]));
     await vi.waitFor(() => expect(view.textContent).toContain(capture.caption));
     expect(view.textContent).toContain("#8679");
     const image = view.querySelector("img")!;
@@ -138,6 +148,7 @@ describe("ReleaseNoteSurface", () => {
     expect(image.getAttribute("src")).toBe(url);
     expect(image.alt).toContain(capture.caption);
     const trigger = image.closest("button")!;
+    expect(trigger.disabled).toBe(true);
     const toggle = () => view.querySelector<HTMLButtonElement>("button[aria-expanded]");
     const bounds = vi.spyOn(image, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 358, 716));
     act(() => { image.dispatchEvent(new Event("load")); });

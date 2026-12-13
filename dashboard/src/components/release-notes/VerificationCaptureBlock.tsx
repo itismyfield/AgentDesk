@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useId, useLayoutEffect, useRef, useState } from "react";
 import { ZoomIn } from "lucide-react";
 import { z } from "zod";
 import { useI18n } from "../../i18n";
@@ -33,33 +33,31 @@ function Capture({ issue, caption, assetName }: z.infer<typeof captureSchema>) {
   const [tall, setTall] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [open, setOpen] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const [status, setStatus] = useState<"loading" | "ready" | "failed">("loading");
 
-  function measure() {
-    const height = image.current?.getBoundingClientRect().height ?? 0;
-    setTall(height > PREVIEW_HEIGHT);
-  }
-
-  useEffect(() => {
-    if (!image.current) return;
+  useLayoutEffect(() => {
+    const target = image.current;
+    if (status !== "ready" || !target) return;
+    const measure = () => setTall(target.getBoundingClientRect().height > PREVIEW_HEIGHT);
+    measure();
     const observer = new ResizeObserver(measure);
-    observer.observe(image.current);
+    observer.observe(target);
     return () => observer.disconnect();
-  }, [failed]);
+  }, [status]);
 
   return (
     <figure className="m-0! w-full min-w-0 max-w-full">
       <figcaption className="mb-2! flex flex-wrap items-center gap-2 text-sm text-[var(--fg)] [overflow-wrap:anywhere]">
         <span className="font-semibold text-[var(--accent)]">#{issue}</span>
         <span className="min-w-0 flex-1">{caption}</span>
-        {!failed && (
+        {status === "ready" && (
           <label htmlFor={previewId} className="inline-flex cursor-zoom-in items-center gap-1 text-xs text-[var(--fg-muted)]">
             <ZoomIn size={14} aria-hidden="true" />
             {original}
           </label>
         )}
       </figcaption>
-      {failed ? (
+      {status === "failed" ? (
         <p role="status" className="text-sm text-[var(--fg-muted)]">
           {t({ ko: "캡처를 불러오지 못했어요.", en: "Could not load the capture." })}
         </p>
@@ -67,19 +65,21 @@ function Capture({ issue, caption, assetName }: z.infer<typeof captureSchema>) {
         <button
           id={previewId}
           type="button"
+          disabled={status !== "ready"}
           aria-label={`${original}: ${alt}`}
           aria-haspopup="dialog"
-          className="block w-full min-w-0 cursor-zoom-in overflow-hidden bg-[var(--bg-1)]"
+          className="block w-full min-w-0 enabled:cursor-zoom-in overflow-hidden bg-[var(--bg-1)]"
           style={{ maxHeight: tall && !expanded ? PREVIEW_HEIGHT : undefined }}
           onClick={(event) => {
             event.currentTarget.focus({ preventScroll: true });
             setOpen(true);
           }}
         >
-          <img ref={image} className="block h-auto w-full" src={src} alt={alt} onLoad={measure} onError={() => setFailed(true)} />
+          <img ref={image} className="block h-auto w-full" src={src} alt={alt}
+            onLoad={() => setStatus("ready")} onError={() => setStatus("failed")} />
         </button>
       )}
-      {tall && !failed && (
+      {tall && status === "ready" && (
         <button
           type="button"
           className="min-h-11 w-full text-sm font-medium text-[var(--accent)]"
