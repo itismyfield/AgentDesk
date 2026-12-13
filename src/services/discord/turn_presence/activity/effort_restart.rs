@@ -63,8 +63,11 @@ pub(super) fn install(facts: &mut InputFacts, ports: &dyn Ports, key: &Key) -> R
         return Ok(());
     }
     let history = ports.binding_events(key.channel, key.provider)?;
-    let checked =
-        crate::services::tui_o::writer::restart_end::validated(ends, &history, facts.binding())?;
+    let checked = crate::services::tui_o::writer::restart_end::validated_durable(
+        ends,
+        &history,
+        facts.binding(),
+    )?;
     facts.set_restart_ends(checked);
     Ok(())
 }

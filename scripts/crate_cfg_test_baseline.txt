@@ -268,8 +268,6 @@
 ["src/services/tui_o/writer/owed.rs", "cfg-test-statement", "# [ cfg ( test ) ] replay_metadata : Option < ReplayMetadata > ,", "site", 1]
 ["src/services/tui_o/writer/owed.rs", "cfg-test-statement", "# [ cfg ( test ) ] thread_local ! { pub ( crate ) static PROBES : std : : cell : : Cell < usize > = const { std : : cell : : Cell : : new ( 0 ) } ; }", "site", 1]
 ["src/services/tui_o/writer/owed.rs", "cfg-test-statement", "# [ cfg ( test ) ] { self . replay_metadata = Some ( ReplayMetadata { associations : self . associations . clone ( ) , cards : self . card_members . clone ( ) , pending : self . pending_card_members . clone ( ) , } ) ; }", "site", 1]
-["src/services/tui_o/writer/restart_end.rs", "cfg-test-statement", "# [ cfg ( test ) ] AFTER_HASH . with_borrow_mut ( | hook | { if let Some ( hook ) = hook . take ( ) { hook ( ) ; } } ) ;", "site", 1]
-["src/services/tui_o/writer/restart_end.rs", "cfg-test-statement", "# [ cfg ( test ) ] thread_local ! { static AFTER_HASH : std : : cell : : RefCell < Option < Box < dyn FnOnce ( ) > > > = const { std : : cell : : RefCell : : new ( None ) } ; }", "site", 1]
 ["src/services/tui_o/writer/rotation/archive_eof.rs", "cfg-test-item", "# [ cfg ( test ) ] enum TestPoint", "site", 1]
 ["src/services/tui_o/writer/rotation/archive_eof.rs", "cfg-test-item", "# [ cfg ( test ) ] fn test_point ( point : TestPoint )", "site", 1]
 ["src/services/tui_o/writer/rotation/archive_eof.rs", "cfg-test-item", "# [ cfg ( test ) ] type TestHook = Box < dyn FnMut ( TestPoint ) > ;", "site", 1]
