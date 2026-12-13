@@ -1,5 +1,7 @@
 //! Outbound response sanitizer for AgentDesk-owned hidden context.
 
+mod memory_guidance;
+
 #[path = "subagent_notification_card.rs"]
 pub mod subagent_notification_card;
 
@@ -16,11 +18,8 @@ const HIDDEN_HEADERS: &[&str] = &[
     "[Shared Agent Rules]",
     "[AgentDesk Runtime Guide]",
     "[Channel Role Binding]",
-    "[ADK API Usage]",
     "[Agent Performance", // Existing sessions can still echo the retired prompt block.
-    "[Peer Agent Directory]",
     "[Secretary Delegation]",
-    "[Proactive Memory Guidance]",
     "[Memory Recall Ownership]",
     "[Queued Turn Rules]",
     "[User Request]",
@@ -51,6 +50,48 @@ const HIDDEN_LINE_PREFIXES: &[&str] = &[
     "These instructions are authoritative for this turn.",
 ];
 
+#[derive(Clone, Copy)]
+pub enum PromptSection {
+    Base,
+    Compression,
+    Rules,
+    Api,
+    Memory,
+    Peers,
+}
+
+impl PromptSection {
+    fn boundary(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Base => ("<adk:base>", "</adk:base>"),
+            Self::Compression => ("<adk:compression>", "</adk:compression>"),
+            Self::Rules => ("<adk:rules>", "</adk:rules>"),
+            Self::Api => ("<adk:api>", "</adk:api>"),
+            Self::Memory => memory_guidance::BOUNDARY,
+            Self::Peers => ("<adk:peers>", "</adk:peers>"),
+        }
+    }
+
+    pub fn frame(self, body: &str) -> String {
+        let (open, close) = self.boundary();
+        format!("{open}\n{body}\n{close}")
+    }
+
+    fn closing_marker(line: &str) -> Option<&'static str> {
+        [
+            Self::Base,
+            Self::Compression,
+            Self::Rules,
+            Self::Api,
+            Self::Memory,
+            Self::Peers,
+        ]
+        .into_iter()
+        .map(Self::boundary)
+        .find_map(|(open, close)| (line == open).then_some(close))
+    }
+}
+
 pub fn sanitize_hidden_context(input: &str) -> String {
     if let Some(card) =
         subagent_notification_card::sanitize_start_anchored_subagent_notification(input)
@@ -59,27 +100,47 @@ pub fn sanitize_hidden_context(input: &str) -> String {
     }
 
     let mut out = Vec::new();
-    let mut in_code_block = false;
+    let mut code_fence: Option<(char, usize)> = None;
     let mut dropping_block = false;
     let mut saw_blank_in_block = false;
+    let mut memory_block = false;
+    let mut lines = input.lines();
 
-    for line in input.lines() {
-        if line.trim_start().starts_with("```") {
-            in_code_block = !in_code_block;
+    while let Some(line) = lines.next() {
+        let trimmed = line.trim();
+        if let Some((mark, count)) = code_fence {
+            if trimmed.len() >= count && trimmed.chars().all(|c| c == mark) {
+                code_fence = None;
+            }
             if !dropping_block {
                 out.push(line.to_string());
             }
             continue;
         }
-
-        if in_code_block {
-            out.push(line.to_string());
-            continue;
+        if let Some(mark) = trimmed.chars().next().filter(|&c| matches!(c, '`' | '~')) {
+            let count = trimmed.chars().take_while(|&c| c == mark).count();
+            if count >= 3 {
+                code_fence = Some((mark, count));
+                if memory_block && saw_blank_in_block {
+                    dropping_block = false;
+                }
+                if !dropping_block {
+                    out.push(line.to_string());
+                }
+                continue;
+            }
         }
-
-        let trimmed = line.trim();
+        if let Some(close) = PromptSection::closing_marker(trimmed) {
+            let mut tail = lines.clone();
+            if tail.any(|candidate| candidate.trim() == close) {
+                lines = tail;
+                dropping_block = false;
+                continue;
+            }
+        }
         if is_hidden_header(trimmed) {
             dropping_block = true;
+            memory_block = memory_guidance::legacy_header(trimmed);
             saw_blank_in_block = false;
             continue;
         }
@@ -90,8 +151,8 @@ pub fn sanitize_hidden_context(input: &str) -> String {
                 continue;
             }
             if saw_blank_in_block
-                && !is_hidden_line(trimmed)
-                && !looks_like_hidden_continuation(trimmed)
+                && (memory_block
+                    || !is_hidden_line(trimmed) && !looks_like_hidden_continuation(trimmed))
             {
                 dropping_block = false;
                 saw_blank_in_block = false;
@@ -187,6 +248,8 @@ fn leading_tui_chrome_prefix_matches(trimmed: &str, prefix: &str) -> bool {
 
 fn is_hidden_header(trimmed: &str) -> bool {
     PRELUDE_HEADER_LINES.contains(&trimmed)
+        || memory_guidance::legacy_header(trimmed)
+        || matches!(trimmed, "[Peer Agent Directory]" | "[ADK API Usage]")
         || HIDDEN_HEADERS
             .iter()
             .any(|prefix| trimmed.starts_with(prefix))

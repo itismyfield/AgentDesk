@@ -825,9 +825,7 @@ const TOOL_TEMPLATE: &str = "prompts/tool-output-efficiency.md";
 
 fn runtime_with_tool_output_template() -> crate::config::TestRuntimeRootGuard {
     let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
-    let source = std::path::Path::new(crate::runtime_layout::REPO_ROOT).join(TOOL_TEMPLATE);
-    std::fs::create_dir_all(root.path().join("prompts")).unwrap();
-    std::fs::copy(source, root.path().join(TOOL_TEMPLATE)).unwrap();
+    memory_scope_tests::install_prompt_templates(root.path());
     root
 }
 
@@ -887,13 +885,15 @@ fn tool_output_efficiency_reads_runtime_template() {
     for (prompt, manifest) in &original {
         println!(
             "{} bytes={} sha256={}",
-            prompt.lines().nth(1).unwrap(),
+            prompt.lines().nth(2).unwrap(),
             manifest.total_input_bytes,
             prompt_manifest_content_sha256(prompt)
         );
         assert_eq!(manifest.layers[1].layer_name, "tool_output_efficiency");
         assert_eq!(manifest.layers[1].full_content.as_deref(), Some(section));
-        assert!(prompt.contains(&format!("\n\n{section}\n\n[Context Compression]")));
+        assert!(prompt.contains(&format!(
+            "\n\n{section}\n\n<adk:compression>\n[Context Compression]"
+        )));
     }
 
     let updated = "[Tool Output Efficiency]\n출력 범위를 먼저 정한다.";

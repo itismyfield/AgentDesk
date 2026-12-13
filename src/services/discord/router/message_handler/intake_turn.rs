@@ -1359,8 +1359,9 @@ pub(super) async fn handle_text_message(
             build_system_discord_context(
                 session.and_then(|s| s.channel_name.as_deref()),
                 session.and_then(|s| s.category_name.as_deref()),
-                channel_id,
-                false,
+                &provider,
+                is_dm_channel && channel_id == original_channel_id,
+                final_thread_parent.is_some(),
             )
         };
         // Claude keeps SAK in the system prompt for prefix-cache stability.
@@ -1378,7 +1379,7 @@ pub(super) async fn handle_text_message(
                     audit_record: context.audit_record.as_ref(),
                 });
         let built_system_prompt = build_system_prompt_with_manifest(
-            &discord_context,
+            discord_context,
             &shared.channel_roster(channel_id, request_owner, request_owner_name),
             &current_path,
             channel_id,
