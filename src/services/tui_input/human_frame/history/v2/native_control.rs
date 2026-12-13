@@ -395,8 +395,22 @@ impl Registry {
         check: impl FnOnce(&Snapshot) -> Result<C, String>,
         apply: impl FnOnce(&mut Snapshot, C) -> Result<T, String>,
     ) -> Result<T, String> {
+        self.try_control_transaction_at_cache(
+            ticket,
+            |cache| check(cache.state().ok_or("history cache unavailable")?),
+            apply,
+        )
+    }
+
+    #[track_caller]
+    pub(super) fn try_control_transaction_at_cache<T, C>(
+        &self,
+        ticket: &Ticket,
+        check: impl FnOnce(&mut read_stamp::Cache) -> Result<C, String>,
+        apply: impl FnOnce(&mut Snapshot, C) -> Result<T, String>,
+    ) -> Result<T, String> {
         self.try_with_transaction_cache(ticket, |cached, pending| {
-            let checked = check(cached.state().ok_or("history cache unavailable")?)?;
+            let checked = check(cached)?;
             let context = AtomicWriteContext::new("injected_frames_v2");
             let state = cached.state_mut().ok_or("history cache unavailable")?;
             let applied = apply(state, checked).and_then(|result| {

@@ -1,4 +1,4 @@
-if run_check cargo "Maintainability audit"; then
+if run_check contracts2 "Maintainability audit"; then
 mkdir -p target
 # The default stdout format is the YAML artifact; --check findings go to stderr.
 "$PYTHON" scripts/audit_maintainability.py --check > target/maintainability-audit.yaml
