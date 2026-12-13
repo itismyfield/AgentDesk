@@ -805,7 +805,12 @@ fn index_work_is_lazy_unless_a_different_writer_is_observed() {
     });
     let index = measured.index.unwrap();
     assert_eq!(
-        (index.rebuilds, index.visits, index.reencoded, index.digest_inputs),
+        (
+            index.rebuilds,
+            index.visits,
+            index.reencoded,
+            index.digest_inputs
+        ),
         (1, 1, 1, 3)
     );
     work.visit(7, reencoded);
