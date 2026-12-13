@@ -3,6 +3,7 @@ use std::time::{Duration, Instant};
 
 use poise::serenity_prelude as serenity;
 
+use super::super::e2e_control::is_e2e_channel;
 use super::super::model_catalog::{
     SOURCE_DISPATCH_ROLE, SOURCE_PROVIDER_DEFAULT, SOURCE_ROLE_MAP, SOURCE_RUNTIME_OVERRIDE,
     is_default_picker_value,
@@ -83,19 +84,6 @@ fn resolve_effective_model(
     if let Some(model) = override_model {
         (model.to_string(), RUNTIME_OVERRIDE_SOURCE)
     } else if let Some(model) = dispatch_role_model {
-        (model.to_string(), DISPATCH_ROLE_OVERRIDE_SOURCE)
-    } else if let Some(model) = role_model {
-        (model.to_string(), ROLE_MAP_SOURCE)
-    } else {
-        ("default".to_string(), PROVIDER_DEFAULT_SOURCE)
-    }
-}
-
-fn resolve_default_model(
-    dispatch_role_model: Option<&str>,
-    role_model: Option<&str>,
-) -> (String, &'static str) {
-    if let Some(model) = dispatch_role_model {
         (model.to_string(), DISPATCH_ROLE_OVERRIDE_SOURCE)
     } else if let Some(model) = role_model {
         (model.to_string(), ROLE_MAP_SOURCE)
@@ -229,29 +217,45 @@ pub(in crate::services::discord) async fn effective_model_snapshot(
     shared: &Arc<SharedData>,
     channel_id: serenity::ChannelId,
 ) -> EffectiveModelSnapshot {
-    let override_model = shared
-        .overrides
-        .model_overrides
-        .get(&channel_id)
-        .map(|value| value.clone());
-    let dispatch_role_model = resolve_dispatch_role_model(shared, channel_id);
-    let channel_name = {
-        let data = shared.core.lock().await;
-        data.sessions
-            .get(&channel_id)
-            .and_then(|session| session.channel_name.clone())
+    channel_launch_settings(shared, channel_id).await.model
+}
+
+struct ChannelLaunchSettings {
+    model: EffectiveModelSnapshot,
+    saved_effort: Option<String>,
+    yaml_effort: Option<String>,
+    cwd: Option<std::path::PathBuf>,
+}
+
+async fn channel_launch_settings(
+    shared: &Arc<SharedData>,
+    channel_id: serenity::ChannelId,
+) -> ChannelLaunchSettings {
+    let (name, cwd) = effort::session_facts(shared, channel_id).await;
+    let (role_model, yaml_effort) = resolve_role_binding(channel_id, name.as_deref())
+        .map(|role| (role.model, role.reasoning_effort))
+        .unwrap_or_default();
+    let (override_model, dispatch_role_model, saved_effort) = if is_e2e_channel(channel_id) {
+        (None, None, None)
+    } else {
+        let settings = shared.settings.read().await;
+        let models = &shared.overrides.model_overrides;
+        let saved = models.get(&channel_id).map(|v| v.clone());
+        let levels = &settings.channel_effort_levels;
+        let level = levels.get(&channel_id.to_string()).cloned();
+        drop(settings);
+        let dispatch = resolve_dispatch_role_model(shared, channel_id);
+        (saved, dispatch, level)
     };
-    let role_model =
-        resolve_role_binding(channel_id, channel_name.as_deref()).and_then(|binding| binding.model);
     let (effective, source) = resolve_effective_model(
         override_model.as_deref(),
         dispatch_role_model.as_deref(),
         role_model.as_deref(),
     );
     let (default_model, default_source) =
-        resolve_default_model(dispatch_role_model.as_deref(), role_model.as_deref());
+        resolve_effective_model(None, dispatch_role_model.as_deref(), role_model.as_deref());
 
-    EffectiveModelSnapshot {
+    let model = EffectiveModelSnapshot {
         override_model,
         dispatch_role_model,
         role_model,
@@ -259,6 +263,12 @@ pub(in crate::services::discord) async fn effective_model_snapshot(
         source,
         default_model,
         default_source,
+    };
+    ChannelLaunchSettings {
+        model,
+        saved_effort,
+        yaml_effort,
+        cwd,
     }
 }
 

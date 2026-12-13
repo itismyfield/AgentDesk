@@ -435,6 +435,8 @@ fn a_launch_drops_a_saved_level_the_current_model_lacks() {
                 None,
                 "luna lists its levels without ultra"
             );
+            codex_channel(channel);
+            assert_eq!(launched().await.as_deref(), Some("low"));
             model("unlisted-model");
             assert_eq!(launched().await.as_deref(), Some("ultra"));
             model(ASTRA);
