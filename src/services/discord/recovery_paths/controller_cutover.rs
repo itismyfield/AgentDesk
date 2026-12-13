@@ -219,23 +219,14 @@ where
                 },
             },
             body,
-            // Recovery has no offsets and never commits (NoLease) — inert range.
             send_range: (0, 0),
-            // `Replace { Active }` → non-terminal → `post_send_finalize` no-ops,
-            // matching the legacy edit-in-place `replace_long_message_raw`.
             plan: toc::OutputPlan::Replace {
                 lifecycle: PlaceholderLifecycle::Active,
             },
-            // #2757: never delete the original on edit-fail fallback (legacy
-            // recovery `replace_long_message_raw` never deletes).
             edit_fail_policy: toc::EditFailPlaceholderPolicy::PreserveAlways,
-            // Legacy maps `SentFallbackAfterEditFailure` → `Ok(())` → Delivered.
             fallback_commit_policy: toc::FallbackCommitPolicy::CommitOnFallback,
-            // Transport-only: a (failed) acquire still POSTs, markerless.
             acquire_failure_mode: toc::AcquireFailureMode::ProceedMarkerless,
-            // No offset authority → unconditional advance (A1 semantics).
             advance: None,
-            // No heartbeat (no lease to renew).
             heartbeat: None,
             body_claim,
         },

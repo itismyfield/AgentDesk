@@ -254,7 +254,6 @@ impl BoundedTransport for RepostHttp {
                 };
                 let route = Route::ChannelMessages { channel_id };
                 let request = Request::new(route, LightMethod::Post).body(Some(body));
-                // Serenity's global 429 lock is private, so only route buckets are shared with Legacy.
                 let bucket = Arc::clone(
                     limiter
                         .routes()

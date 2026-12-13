@@ -296,26 +296,17 @@ pub(super) async fn deliver_short_replace_via_controller(
                 message_id: msg_id,
                 key: PlaceholderKey {
                     provider: provider.clone(),
-                    // The placeholder card lives in the delivery `channel_id`.
                     channel_id,
                     message_id: msg_id,
                 },
             },
             body: relay_text,
             send_range: (start, end),
-            // `Replace { Active }` → non-terminal → `post_send_finalize` no-ops,
-            // matching the legacy edit-in-place (no terminal transition).
             plan: toc::OutputPlan::Replace {
                 lifecycle: PlaceholderLifecycle::Active,
             },
-            // #2757: the bridge short-replace NEVER deletes the original on
-            // edit-fail fallback (only the separate long-chunk site deletes).
             edit_fail_policy: toc::EditFailPlaceholderPolicy::PreserveAlways,
-            // The bridge's distinguishing policy: a fallback edit failure does NOT
-            // commit → leave the offset un-advanced (terminal_delivery.rs:143).
             fallback_commit_policy: toc::FallbackCommitPolicy::NoCommitOnFallback,
-            // B2 (single-holder): a lost acquire is another holder's range → do
-            // NOT re-send. Mirrors the legacy site-5 B2-skip arm.
             acquire_failure_mode: toc::AcquireFailureMode::Transient,
             advance: Some(&advance),
             heartbeat: Some(&heartbeat),

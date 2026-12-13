@@ -255,18 +255,11 @@ pub(in crate::services::discord) async fn deliver_short_replace_via_controller<
             },
             body: relay_text,
             send_range: (start, end),
-            // `Replace { Active }` → non-terminal → `post_send_finalize` no-ops (no
-            // placeholder transition), matching the legacy edit-in-place.
             plan: toc::OutputPlan::Replace {
                 lifecycle: PlaceholderLifecycle::Active,
             },
-            // #2757: the watcher NEVER deletes the original on edit-fail fallback
-            // (the conditional-delete predicate is const-false). PreserveAlways is
-            // byte-identical; `DeleteIfProvenStale` stays dormant.
             edit_fail_policy: toc::EditFailPlaceholderPolicy::PreserveAlways,
             fallback_commit_policy: toc::FallbackCommitPolicy::CommitOnFallback,
-            // B2 (single-holder, §5.2): a lost acquire is another holder's range → do
-            // NOT re-send. Mirrors the legacy `watcher_lease_b2_skip` arm.
             acquire_failure_mode: toc::AcquireFailureMode::Transient,
             advance: Some(&advance),
             heartbeat: Some(&heartbeat),
