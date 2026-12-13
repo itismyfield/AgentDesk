@@ -749,6 +749,18 @@ mod tests {
         let (status, summary) =
             request(&app, Method::GET, "/campaigns?view=summary", None, true).await;
         assert_eq!(status, StatusCode::OK);
+        crate::server::dashboard_contract_tests::check(
+            "campaign_summary",
+            Some(status.as_u16()),
+            &summary,
+        );
+        let (detail_status, detail) =
+            request(&app, Method::GET, "/campaigns/summary", None, true).await;
+        crate::server::dashboard_contract_tests::check(
+            "campaign_detail",
+            Some(detail_status.as_u16()),
+            &detail,
+        );
         let listed = &summary["campaigns"][0];
         assert_eq!(listed["nodes_partial"], true);
         let node = listed["nodes"][0].as_object().unwrap();

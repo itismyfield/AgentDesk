@@ -331,6 +331,17 @@ mod tests {
         assert_eq!(full["title"], json!("second"));
         assert_eq!(full["period_start"], json!(start));
         assert_eq!(full["messages"], second["messages"]);
+        crate::server::dashboard_contract_tests::check(
+            "release_note_detail",
+            Some(status.as_u16()),
+            &full,
+        );
+        let (status, list) = send(&app, Method::GET, "/release-notes", None).await;
+        crate::server::dashboard_contract_tests::check(
+            "release_note_list",
+            Some(status.as_u16()),
+            &list,
+        );
         assert_eq!(full["data_model"], json!({"deploys": 5}));
         for missing in ["/release-notes/999999", "/release-notes/not-a-number"] {
             assert_eq!(

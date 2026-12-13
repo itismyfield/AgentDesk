@@ -118,6 +118,7 @@ fn prompt_audit_disconnected_memento_keeps_structured_session_copy() {
         })
     );
     assert_eq!(response["anchors"][1]["masked_count"], 1);
+    crate::server::dashboard_contract_tests::check("anchors", Some(200), &response);
     assert!(!response.to_string().contains("fixture-anchor-password"));
 }
 
@@ -257,6 +258,11 @@ async fn prompt_audit_http_reuses_system_prompt_redaction_and_checks_binding_pg(
     })
     .collect();
     assert_eq!(response["sections"], json!(expected));
+    crate::server::dashboard_contract_tests::check(
+        "prompt_audit",
+        Some(status.as_u16()),
+        &response,
+    );
 
     let anchor_uri = "/api/agents/audit-fixture/anchors";
     let (status, bytes) = get(&router, anchor_uri, true).await;

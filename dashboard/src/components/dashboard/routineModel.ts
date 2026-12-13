@@ -328,7 +328,7 @@ function humanizeRoutineName(name: string): string {
 }
 
 export function describeRoutinePurpose(routine: RoutineRecord, t: TFunction): string {
-  const haystack = `${routine.name} ${routine.script_ref}`.toLowerCase();
+  const haystack = `${routine.name} ${routine.script_ref ?? ""}`.toLowerCase();
   if (includesAny(haystack, ["family-morning-briefing"])) {
     return t({
       ko: "날씨, 캘린더, 리마인더를 모아 가족 아침 브리핑을 보냅니다.",
@@ -459,7 +459,7 @@ export function describeRoutinePurpose(routine: RoutineRecord, t: TFunction): st
   }
 
   const owner = routine.agent_id ?? routine.fallback_agent_id;
-  const readableName = humanizeRoutineName(routine.name || routine.script_ref);
+  const readableName = humanizeRoutineName(routine.name || routine.script_ref || routine.id);
   return owner
     ? t({
         ko: `${readableName} 작업을 ${owner}가 정해진 시간에 실행합니다.`,

@@ -186,6 +186,7 @@ async fn setup_dry_run_returns_ordered_plan_without_writing_pg() {
             "planned": planned, "transaction": {"audit_log": null},
         })
     );
+    crate::server::dashboard_contract_tests::check("setup_plan", Some(status.as_u16()), &body);
     assert!(!Path::new(&steps[0].target).exists());
     assert!(!Path::new(&steps[2].target).exists());
     assert!(!root.path().join("skills/manifest.json").exists());
@@ -282,8 +283,15 @@ async fn setup_failures_report_created_skipped_and_rollback_order_pg() {
             _ => unreachable!(),
         };
         let report = await_within(execute_setup(&apply_state, ctx, plan.records), WAIT_CAP).await;
-        let Json(body) =
-            setup_json_response(StatusCode::INTERNAL_SERVER_ERROR, false, false, report).1;
+        let (status, Json(body)) =
+            setup_json_response(StatusCode::INTERNAL_SERVER_ERROR, false, false, report);
+        if failed == 2 {
+            crate::server::dashboard_contract_tests::check(
+                "setup_rollback",
+                Some(status.as_u16()),
+                &body,
+            );
+        }
         let records = |indices: &[usize], status, validation: Option<&str>| {
             Value::Array(
                 indices
@@ -391,6 +399,14 @@ async fn agents_read_omits_retired_departments_pg() {
     };
     let list = await_within(fetch("/api/agents"), WAIT_CAP).await;
     let mut detail = await_within(fetch("/api/agents/dept-agent"), WAIT_CAP).await;
+    use crate::server::dashboard_contract_tests::check;
+    check("agent_list", Some(200), &list);
+    check("agent_detail", Some(200), &detail);
+    check(
+        "agent_detail_error",
+        Some(200),
+        &await_within(fetch("/api/agents/missing"), WAIT_CAP).await,
+    );
     for agent in [&list["agents"][0], &detail["agent"]] {
         assert_eq!(agent["id"], "dept-agent");
         assert_eq!(agent["name"], "Dept Agent");
@@ -443,6 +459,57 @@ async fn agents_read_omits_retired_departments_pg() {
     ] {
         assert_eq!(agent.get(key), Some(&Value::Null), "{key}");
     }
+    let send = |method, uri, body: Value| {
+        let app = app.clone();
+        async move {
+            let response = app
+                .oneshot(
+                    axum::http::Request::builder()
+                        .method(method)
+                        .uri(uri)
+                        .header("content-type", "application/json")
+                        .body(axum::body::Body::from(body.to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let status = response.status().as_u16();
+            let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            (status, serde_json::from_slice::<Value>(&bytes).unwrap())
+        }
+    };
+    use axum::http::Method;
+    let (status, value) = send(
+        Method::POST,
+        "/api/agents",
+        json!({"id":"new-agent","name":"New Agent","provider":"codex"}),
+    )
+    .await;
+    check("agent_create", Some(status), &value);
+    let (status, value) = send(
+        Method::PATCH,
+        "/api/agents/new-agent",
+        json!({"name":"Updated"}),
+    )
+    .await;
+    check("agent_update", Some(status), &value);
+    let duplicate = |dry_run| json!({"new_agent_id":"duplicate-fixture","channel_id":"123456789012345679","provider":"codex","dry_run":dry_run});
+    let (status, value) = send(
+        Method::POST,
+        "/api/agents/dept-agent/duplicate",
+        duplicate(true),
+    )
+    .await;
+    check("duplicate_plan", Some(status), &value);
+    let (status, value) = send(
+        Method::POST,
+        "/api/agents/dept-agent/duplicate",
+        duplicate(false),
+    )
+    .await;
+    check("duplicate_success", Some(status), &value);
     await_within(pool.close(), WAIT_CAP).await;
     await_within(db.drop(), WAIT_CAP).await;
 }

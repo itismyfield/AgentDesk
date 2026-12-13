@@ -394,6 +394,12 @@ async fn health_e2e_cell_alarms_stay_out_of_operational_ok() {
             "{label}: {detail}"
         );
         if ok {
+            crate::server::dashboard_contract_tests::check("health_public", Some(status), &public);
+            crate::server::dashboard_contract_tests::check(
+                "health_detail",
+                Some(detail_status),
+                &detail,
+            );
             assert!(reasons(&public).is_empty(), "{label}: {public}");
             assert!(reasons(&detail).is_empty(), "{label}: {detail}");
             assert_eq!(
@@ -781,6 +787,11 @@ async fn health_handler_select1_timeout_is_unhealthy() {
     let addr = serve(app(&db.pool, None, Default::default())).await;
     let (status, body, elapsed) = http_get(addr, "/health").await;
     check(status, &body, elapsed);
+    crate::server::dashboard_contract_tests::check(
+        "health_public_unavailable",
+        Some(status),
+        &body,
+    );
 
     let healthy =
         serde_json::json!({"status": "healthy", "degraded_reasons": [], "fully_recovered": true});

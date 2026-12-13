@@ -1,15 +1,23 @@
+import { z } from "zod";
 import { useEffect, useRef, useState } from "react";
 import type { WSEvent } from "../types";
 import { credentialScope, onCredentialChange } from "../api/authState";
 import { getDashboardSocketTicket } from "../api/dashboardAuth";
 
-type RawDashboardSocketEvent = Partial<WSEvent> & {
-  type?: unknown;
-  payload?: unknown;
-  data?: unknown;
-  ts?: unknown;
-  id?: unknown;
-};
+import { agentStatusWire } from "../api/agentContracts";
+import { sessionDisconnect, sessionPatchWire, sessionWire } from "../api/sessionContracts";
+
+const socketEnvelope = z.object({
+  type: z.string().min(1), id: z.union([z.string(), z.int().nonnegative()]).optional(),
+  data: z.unknown().optional(), payload: z.unknown().optional(), ts: z.unknown().optional(),
+});
+const payloadContracts = new Map<string, z.ZodType>([
+  ["agent_status", agentStatusWire],
+  ["agent_created", sessionDisconnect], ["agent_deleted", sessionDisconnect],
+  ["dispatched_session_new", sessionWire],
+  ["dispatched_session_update", sessionPatchWire],
+  ["dispatched_session_disconnect", sessionDisconnect],
+]);
 
 // Envelope id (`<incarnation>-<seq>` assigned by BroadcastBus on the server). Tracked so
 // we can ask the server to replay any events that were emitted while we were
@@ -20,21 +28,12 @@ export interface WSEventWithId extends WSEvent {
 }
 
 export function normalizeDashboardSocketEvent(raw: unknown): WSEventWithId | null {
-  if (!raw || typeof raw !== "object") return null;
-  const event = raw as RawDashboardSocketEvent;
-  if (typeof event.type !== "string") return null;
-  const id =
-    typeof event.id === "string"
-      ? event.id
-      : typeof event.id === "number"
-        ? String(event.id)
-        : undefined;
-  return {
-    type: event.type as WSEvent["type"],
-    payload: event.payload ?? event.data ?? null,
-    ts: typeof event.ts === "number" ? event.ts : undefined,
-    id,
-  };
+  const parsed = socketEnvelope.safeParse(raw);
+  if (!parsed.success) return null;
+  const { type, id, data, payload: legacy, ts } = parsed.data;
+  const payload = legacy ?? data ?? null;
+  if (payloadContracts.get(type)?.safeParse(payload).success === false) return null;
+  return { type, id: id === undefined ? undefined : String(id), payload, ts: typeof ts === "number" ? ts : undefined };
 }
 
 const LAST_EVENT_ID_STORAGE_KEY = "adk:ws:last-event-id";

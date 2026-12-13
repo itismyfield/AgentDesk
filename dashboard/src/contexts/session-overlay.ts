@@ -1,3 +1,4 @@
+import { agentStatus, knownProvider, type AgentStatusPatch } from "../api/agentContracts";
 import { parseChannelNameFromSessionKey } from "../components/agent-manager/discord-routing";
 import { coerceTimestampMs } from "../components/agent-manager/kanban-utils";
 import type { Agent, DispatchedSession } from "../types";
@@ -474,8 +475,14 @@ export function deriveDispatchedAsAgents(_sessions: DispatchedSession[]): Agent[
 
 /** The server sends agent_status after each of the agent's session changes, without its visual status, so the
  * agent list's snapshot of that status is dropped rather than kept stale. */
-export function mergeAgentStatus(agents: Agent[], update: Agent): Agent[] {
-  return agents.map((agent) => (agent.id === update.id ? { ...agent, ...update, visual_status_code: undefined } : agent));
+export function mergeAgentStatus(agents: Agent[], update: AgentStatusPatch): Agent[] {
+  const { status, name_ko, avatar_emoji, cli_provider, ...patch } = update;
+  return agents.map((agent) => agent.id !== patch.id ? agent : {
+    ...agent, ...patch, status: agentStatus(status), visual_status_code: undefined,
+    ...(name_ko !== undefined ? { name_ko: name_ko ?? patch.name ?? agent.name } : {}),
+    ...(avatar_emoji !== undefined ? { avatar_emoji: avatar_emoji ?? "" } : {}),
+    ...(cli_provider !== undefined ? { cli_provider: knownProvider(cli_provider) } : {}),
+  });
 }
 
 export function applySessionOverlay(baseAgents: Agent[], sessions: DispatchedSession[]): Agent[] {

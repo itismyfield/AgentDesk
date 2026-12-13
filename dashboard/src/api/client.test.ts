@@ -67,7 +67,7 @@ afterEach(() => {
 
 const unparsedRequestBaseline = {
   files: {
-    "agentActivity.ts": 15,
+    "agentActivity.ts": 10,
     "analytics.ts": 1,
     "clusterNodes.ts": 1,
     "communication.ts": 3,
@@ -75,12 +75,12 @@ const unparsedRequestBaseline = {
     "kanban.ts": 21,
     "pipelineConfig.ts": 6,
     "providers.ts": 5,
-    "routines.ts": 5,
-    "sessionOfficeAgents.ts": 8,
+    "routines.ts": 4,
+    "sessionOfficeAgents.ts": 2,
     "settingsRuntime.ts": 14,
     "stats.ts": 3,
   },
-  total: 83,
+  total: 71,
 };
 
 type RequestValue = "Request" | "Other" | "Unresolved";

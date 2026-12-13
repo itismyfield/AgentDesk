@@ -3,7 +3,7 @@ import { createContext, createElement, useContext, useEffect, useMemo, useRef, u
 import { getCampaigns } from "../../api/campaigns";
 import { healthDetailBlocked, noteHealthDetailError } from "../../api/healthDetailAccess";
 import { ApiRequestError, request } from "../../api/httpClient";
-import type { RoutineRecord } from "../../api/routines";
+import { routinesList, type RoutineRecord } from "../../api/routines";
 import {
   getServerCampaign,
   getServerCampaignSummaries,
@@ -142,8 +142,8 @@ export async function loadHealthDetailOnDemand(): Promise<HomeHealth> {
 }
 
 export async function loadHomeRoutines(): Promise<RoutineRecord[]> {
-  const data = await request<{ routines?: RoutineRecord[] }>("/api/routines", { suppressErrorToast: true });
-  return data.routines ?? [];
+  const data = await request("/api/routines", { suppressErrorToast: true }, routinesList);
+  return data.routines;
 }
 
 export async function loadHomeUsage(): Promise<RawUsageProvider[]> {

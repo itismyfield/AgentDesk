@@ -482,6 +482,7 @@ fn claude_accounts_public_response_omits_raw_identity() {
     );
 
     let [fresh, stale, failure] = responses;
+    crate::server::dashboard_contract_tests::check("claude_accounts", Some(200), &fresh);
     for body in [&fresh, &stale] {
         let account = &body["accounts"][0];
         assert_eq!(body["activeAccountNumber"], 2);
@@ -536,6 +537,11 @@ fn claude_accounts_public_response_omits_raw_identity() {
     }
     assert_eq!(missing_status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(missing["code"], "not_installed");
+    crate::server::dashboard_contract_tests::check(
+        "claude_accounts_uninstalled",
+        Some(missing_status.as_u16()),
+        &missing,
+    );
     assert_eq!(switch_status, StatusCode::OK);
     assert_eq!(switch["switched"], true);
     assert!(switch["from"].is_null());

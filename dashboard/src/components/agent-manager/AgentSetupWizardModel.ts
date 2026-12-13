@@ -1,3 +1,5 @@
+import { setupFailure } from "../../api/agentContracts";
+import { ApiRequestError } from "../../api/httpClient";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Agent, CliProvider } from "../../types";
 import type { DetailPending } from "./AgentOverlay";
@@ -220,7 +222,7 @@ export function useAgentSetupWizardState({
           ? await api.duplicateAgent(sourceAgent.id, buildDuplicateBody(draft, true))
           : await api.setupAgent(buildSetupBody(draft, true));
       setPreview(result);
-      if (result.rollback) setRollback(result.rollback);
+      if (result.rolled_back.length) setRollback(result);
     } catch (caught) {
       setPreview(null);
       setError(caught instanceof Error ? caught.message : String(caught));
@@ -239,7 +241,7 @@ export function useAgentSetupWizardState({
           sourceAgent.id,
           buildDuplicateBody(draft, false),
         );
-        if (result.rollback) setRollback(result.rollback);
+        if (result.rolled_back.length) setRollback(result);
         if (draft.promptContent.trim()) {
           await api.updateAgent(draft.agentId.trim(), {
             prompt_content: draft.promptContent,
@@ -248,7 +250,7 @@ export function useAgentSetupWizardState({
         }
       } else {
         const result = await api.setupAgent(buildSetupBody(draft, false));
-        if (result.rollback) setRollback(result.rollback);
+        if (result.rolled_back.length) setRollback(result);
         await api.updateAgent(draft.agentId.trim(), {
           name: draft.name.trim(),
           name_ko: draft.nameKo.trim() || draft.name.trim(),
@@ -260,11 +262,8 @@ export function useAgentSetupWizardState({
       onDone();
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught));
-      const maybeDetails = (caught as { details?: unknown } | null)?.details;
-      if (maybeDetails && typeof maybeDetails === "object") {
-        const rb = (maybeDetails as { rollback?: unknown }).rollback;
-        if (rb) setRollback(rb);
-      }
+      const report = caught instanceof ApiRequestError ? setupFailure(caught.body) : undefined;
+      if (report?.rolled_back.length) setRollback(report);
     } finally {
       setBusy(false);
     }

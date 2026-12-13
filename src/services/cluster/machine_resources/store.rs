@@ -199,6 +199,10 @@ pub fn history_response(instance_id: &str, samples: Vec<Value>) -> Value {
 mod tests {
     use super::*;
 
+    mod contract {
+        include!("../../../server/dashboard_contract_tests.rs");
+    }
+
     #[tokio::test]
     async fn postgres_machine_history_is_durable_ordered_deduplicated_and_retained() {
         let days = {
@@ -216,8 +220,23 @@ mod tests {
         let pool = db.connect_and_migrate_with_max_connections(12).await;
         let now = chrono::Utc::now().timestamp_millis();
         let sample = |at| {
-            json!({"observed_at_ms": at, "expires_at_ms": at + 30_000,
-            "cpu": {"usage_percent": null}, "network": null})
+            use super::super::{CpuResources, MachineResources};
+            json!(MachineResources {
+                schema: 1,
+                observed_at_ms: at,
+                expires_at_ms: at + 30_000,
+                sample_interval_ms: 5000,
+                cpu: CpuResources {
+                    model: "fixture".into(),
+                    physical_cores: Some(4),
+                    logical_cores: 8,
+                    usage_percent: Some(12.5),
+                },
+                memory: None,
+                disks: Vec::new(),
+                gpus: Vec::new(),
+                network: None,
+            })
         };
         for at in [now, now - 10_000, now - 20_000, now] {
             record(&pool, "runner-a", &sample(at)).await.unwrap();
@@ -228,6 +247,11 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(rows, vec![sample(now - 10_000), sample(now)]);
+        contract::check(
+            "machine_history",
+            Some(200),
+            &history_response("runner-a", rows),
+        );
         assert_eq!(
             history(&pool, "runner-a", now - 30_000, now, 10)
                 .await

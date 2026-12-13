@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState, type CSSProperties, type FormEvent, type 
 import { CalendarClock, Hash, Layers, Play, Settings, Terminal } from "lucide-react";
 import { getCampaigns, type Campaign } from "../api/campaigns";
 import { request } from "../api/httpClient";
-import type { RoutineRecord } from "../api/routines";
+import { routinesList, type RoutineRecord } from "../api/routines";
 import { getServerCampaignSummaries, type ServerCampaignSummary } from "../api/serverCampaigns";
 import { getSettingsConfig } from "../api/settingsRuntime";
 import type { Agent, DispatchedSession, KanbanCard } from "../types";
@@ -135,8 +135,8 @@ export default function CommandPalette({
         .catch(() => {});
     }
     if (!suppliedRoutines) {
-      request<{ routines?: RoutineRecord[] }>("/api/routines", { suppressErrorToast: true })
-        .then((res) => { if (active) setFetchedRoutines(res.routines ?? []); })
+      request("/api/routines", { suppressErrorToast: true }, routinesList)
+        .then((res) => { if (active) setFetchedRoutines(res.routines); })
         .catch(() => {});
     }
     if (!suppliedConfigEntries) {

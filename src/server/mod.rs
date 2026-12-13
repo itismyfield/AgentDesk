@@ -1,6 +1,8 @@
 mod bind_security_diagnostics;
 pub(crate) mod cron_catalog;
 mod dashboard_auth;
+#[cfg(test)]
+pub(crate) mod dashboard_contract_tests;
 mod dashboard_provision;
 #[cfg(test)]
 mod database_fixture_invariant_tests;

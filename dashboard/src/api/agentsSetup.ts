@@ -11,12 +11,9 @@
  *   dryRunDuplicateAgent(...)    - forces `dry_run: true`
  *   executeDuplicateAgent(...)   - forces `dry_run: false`
  *
- * These helpers return the same `AgentSetupResponse` shape as the underlying
- * endpoint, so callers can inspect `steps`, `errors`, `warnings`, and
- * `rollback` uniformly.
  */
 
-import type { Agent } from "../types";
+import type { DuplicateAgentResponse } from "./agentContracts";
 import {
   duplicateAgent,
   setupAgent,
@@ -42,14 +39,14 @@ export async function executeSetupAgent(
 export async function dryRunDuplicateAgent(
   sourceAgentId: string,
   body: Omit<DuplicateAgentRequest, "dry_run">,
-): Promise<AgentSetupResponse & { agent?: Agent }> {
+): Promise<DuplicateAgentResponse> {
   return duplicateAgent(sourceAgentId, { ...body, dry_run: true });
 }
 
 export async function executeDuplicateAgent(
   sourceAgentId: string,
   body: Omit<DuplicateAgentRequest, "dry_run">,
-): Promise<AgentSetupResponse & { agent?: Agent }> {
+): Promise<DuplicateAgentResponse> {
   return duplicateAgent(sourceAgentId, { ...body, dry_run: false });
 }
 

@@ -220,7 +220,7 @@ export function buildHomeAgents(
         id: `dispatched:${session.id}`,
         name: title,
         name_ko: title,
-        cli_provider: session.provider,
+        cli_provider: session.provider ?? undefined,
         avatar_emoji: session.avatar_emoji || "📡",
         personality: null,
         status: working ? "working" : "idle",

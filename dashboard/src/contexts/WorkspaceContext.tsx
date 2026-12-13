@@ -10,6 +10,8 @@ import {
 } from "react";
 import type { Agent, DispatchedSession, WSEvent } from "../types";
 import * as api from "../api/client";
+import { agentStatus, agentStatusWire } from "../api/agentContracts";
+import { applySessionPatch, sessionDisconnect, sessionFromWire, sessionPatch, sessionWire } from "../api/sessionContracts";
 import { localeName, useI18n, type UiLanguage } from "../i18n";
 import { pollWhileVisible } from "../lib/pollWhileVisible";
 import { applySessionOverlay, mergeAgentStatus } from "./session-overlay";
@@ -104,15 +106,18 @@ export function WorkspaceProvider({
       const event = (e as CustomEvent<WSEvent>).detail;
       switch (event.type) {
         case "agent_status": {
-          const a = event.payload as Agent;
+          const parsed = agentStatusWire.safeParse(event.payload);
+          if (!parsed.success) return;
+          const a = parsed.data;
+          const status = agentStatus(a.status);
           const previous = agentsRef.current.find((agent) => agent.id === a.id);
           const curLang = langRef.current;
           const label =
             (a.name || a.name_ko || a.alias
               ? localeName(curLang, { ...a, name: a.name || a.name_ko || "agent" })
               : "") || "agent";
-          if (previous?.status !== a.status) {
-            if (a.status === "working") {
+          if (previous?.status !== status) {
+            if (status === "working") {
               const msg =
                 curLang === "ko"
                   ? `${label} 작업 시작`
@@ -122,7 +127,7 @@ export function WorkspaceProvider({
                       ? `${label} 开始工作`
                       : `${label} started working`;
               pushNotificationRef.current(msg, "info");
-            } else if (a.status === "idle" && previous?.status === "working") {
+            } else if (status === "idle" && previous?.status === "working") {
               const msg =
                 curLang === "ko"
                   ? `${label} 작업 완료`
@@ -142,17 +147,21 @@ export function WorkspaceProvider({
           refreshAgents();
           break;
         case "dispatched_session_new": {
-          const s = event.payload as DispatchedSession;
+          const parsed = sessionWire.safeParse(event.payload);
+          if (!parsed.success) return;
+          const s = sessionFromWire(parsed.data);
           setSessions((prev) => [s, ...prev.filter((p) => p.id !== s.id)]);
           break;
         }
         case "dispatched_session_update": {
-          const s = event.payload as DispatchedSession;
-          setSessions((prev) => prev.map((p) => (p.id === s.id ? s : p)));
+          const patch = sessionPatch(event.payload);
+          if (patch) setSessions((prev) => applySessionPatch(prev, patch));
           break;
         }
         case "dispatched_session_disconnect": {
-          const id = (event.payload as { id: string }).id;
+          const parsed = sessionDisconnect.safeParse(event.payload);
+          if (!parsed.success) return;
+          const { id } = parsed.data;
           setSessions((prev) =>
             prev.map((p) => (p.id === id ? { ...p, status: "disconnected" as const } : p)),
           );

@@ -18,6 +18,24 @@ use crate::services::dispatched_sessions::{
 };
 use crate::services::session_activity::SessionActivityResolver;
 
+use crate::server::dashboard_contract_tests as contract;
+
+fn ws_contract(case: &str, event: &crate::eventbus::BroadcastEvent) {
+    let body = serde_json::from_str(&event.as_ws_message()).unwrap();
+    contract::check(case, None, &body);
+}
+
+fn broadcast_payload(event: &str, payload: Value) -> crate::eventbus::BroadcastEvent {
+    let bus = crate::eventbus::new_broadcast();
+    let mut live = bus.subscribe();
+    crate::eventbus::emit_event(&bus, event, payload);
+    let live = live.try_recv().unwrap();
+    let replayed = bus.replay_since("other-incarnation-0");
+    assert_eq!(replayed.len(), 1);
+    assert_eq!(live.as_ws_message(), replayed[0].as_ws_message());
+    live
+}
+
 const REMOVED_DEPARTMENT_FIELDS: [&str; 4] = [
     "department_id",
     "department_name",
@@ -630,6 +648,14 @@ async fn session_event_payload_omits_departments_pg() {
     assert_eq!(payload["active_dispatch_id"], "listing-dispatch");
     assert_eq!(payload["sprite_number"], 17);
     assert_eq!(payload["avatar_emoji"], "🦊");
+    ws_contract(
+        "ws_session_new",
+        &broadcast_payload("dispatched_session_new", payload.clone()),
+    );
+    ws_contract(
+        "ws_session_update_full",
+        &broadcast_payload("dispatched_session_update", payload),
+    );
     pool.close().await;
     database.drop().await;
 }
@@ -675,6 +701,12 @@ async fn agent_status_event_payload_omits_department_pg() {
         assert_eq!(payload["discord_channel_cc"], "123456789012347");
         assert_eq!(payload["discord_channel_cdx"], "123456789012348");
         assert_eq!(payload["discord_channel_id_codex"], "123456789012348");
+        if session_key == key {
+            ws_contract(
+                "ws_agent_status",
+                &broadcast_payload("agent_status", payload),
+            );
+        }
     }
     pool.close().await;
     database.drop().await;
@@ -812,12 +844,14 @@ async fn listing_get_and_cluster_owner_summary_consume_the_same_projection_pg() 
         )
         .await
         .unwrap();
-        assert_eq!(status, axum::http::StatusCode::OK);
+        contract::check("session_list", Some(status.as_u16()), &body.0);
         assert_eq!(
             serde_json::to_vec(&body.0).unwrap(),
             serde_json::to_vec(&json!({"sessions": expected})).unwrap()
         );
     }
+    sqlx::query("INSERT INTO worker_nodes (instance_id, hostname, last_heartbeat_at) VALUES ('listing-node','fixture-node',NOW())")
+        .execute(&pool).await.unwrap();
     let (status, body) = crate::server::routes::cluster::list_nodes(State(state.clone()))
         .await
         .unwrap();
@@ -825,8 +859,49 @@ async fn listing_get_and_cluster_owner_summary_consume_the_same_projection_pg() 
     assert_eq!(body.0["session_owners"]["total_active_sessions"], 1);
     assert_eq!(body.0["session_owners"]["local"], 1);
     assert_eq!(body.0["session_owner_error"], Value::Null);
+    contract::check("cluster_nodes", Some(status.as_u16()), &body.0);
     assert_eq!(session_rows(&pool).await, before);
     assert!(tmux.take_calls().is_empty());
+
+    use crate::server::routes::dispatched_sessions::{delete_session, update_dispatched_session};
+    use axum::extract::Path;
+    let id: i64 = sqlx::query_scalar(
+        "SELECT id FROM sessions WHERE session_key = 's410-remote:AgentDesk-claude-handler-live'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let mut live = state.broadcast_tx.subscribe();
+    let (status, body) = update_dispatched_session(
+        State(state.clone()),
+        Path(id),
+        axum::Json(serde_json::from_value(json!({"tokens": 51})).unwrap()),
+    )
+    .await
+    .unwrap();
+    contract::check("session_patch_ack", Some(status.as_u16()), &body.0);
+    let wait = crate::test_support::wait::WAIT_CAP;
+    let update = tokio::time::timeout(wait, live.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    ws_contract("ws_session_update", &update);
+    sqlx::query("INSERT INTO sessions (session_key, status, tokens) VALUES ('contract-disconnect', 'disconnected', 0)")
+        .execute(&pool).await.unwrap();
+    delete_session(
+        State(state.clone()),
+        Query(serde_json::from_value(json!({"session_key":"contract-disconnect"})).unwrap()),
+    )
+    .await
+    .unwrap();
+    let disconnect = tokio::time::timeout(wait, live.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    ws_contract("ws_session_disconnect", &disconnect);
+    let replay = state.broadcast_tx.replay_since(&update.id);
+    assert_eq!(replay.len(), 1);
+    assert_eq!(replay[0].as_ws_message(), disconnect.as_ws_message());
     drop(state);
     pool.close().await;
     database.drop().await;

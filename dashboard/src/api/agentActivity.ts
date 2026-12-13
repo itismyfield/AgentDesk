@@ -1,3 +1,5 @@
+import { z } from "zod";
+import { agentSessions, sessionAck, sessionList } from "./sessionContracts";
 import type { DispatchedSession, DispatchDeliveryEvent, TaskDispatch } from "../types";
 import { readCachedSnapshot, request, type CachedApiSnapshot, type RequestOptions } from "./httpClient";
 
@@ -49,21 +51,18 @@ export async function getDispatchedSessions(
   opts?: Pick<RequestOptions, "suppressErrorToast" | "maxRetries" | "signal" | "shareInflight">,
 ): Promise<DispatchedSession[]> {
   const q = view === "live" ? "?view=live" : view ? "?includeMerged=1" : "";
-  const data = await request<{ sessions: DispatchedSession[] }>(
-    `/api/dispatched-sessions${q}`,
-    opts,
-  );
+  const data = await request(`/api/dispatched-sessions${q}`, opts, sessionList);
   return data.sessions;
 }
 
 export async function assignDispatchedSession(
   id: string,
   patch: Partial<DispatchedSession>,
-): Promise<DispatchedSession> {
+): Promise<z.output<typeof sessionAck>> {
   return request(`/api/dispatched-sessions/${id}`, {
     method: "PATCH",
     body: JSON.stringify(patch),
-  });
+  }, sessionAck);
 }
 
 // ── Agent Cron Jobs ──
@@ -102,10 +101,7 @@ export async function getAgentDispatchedSessions(
   agentId: string,
   opts?: Pick<RequestOptions, "suppressErrorToast" | "maxRetries" | "signal" | "shareInflight">,
 ): Promise<DispatchedSession[]> {
-  const data = await request<{ sessions: DispatchedSession[] }>(
-    `/api/agents/${agentId}/dispatched-sessions`,
-    opts,
-  );
+  const data = await request(`/api/agents/${agentId}/dispatched-sessions`, opts, agentSessions);
   return data.sessions;
 }
 
@@ -207,32 +203,30 @@ export interface AgentSkillsResponse {
   totalCount: number;
 }
 
+const skillWire = z.object({ id: z.string(), name: z.string().nullable(), description: z.string().nullable() });
+const skillsWire = z.object({ skills: z.array(skillWire), sharedSkills: z.array(skillWire), totalCount: z.number() });
+
 export async function getAgentSkills(
   agentId: string,
 ): Promise<AgentSkillsResponse> {
-  return request(`/api/agents/${agentId}/skills`);
+  const data = await request(`/api/agents/${agentId}/skills`, undefined, skillsWire);
+  const skill = (row: z.output<typeof skillWire>, shared: boolean): AgentSkill =>
+    ({ name: row.name ?? row.id, description: row.description ?? "", shared });
+  return { skills: data.skills.map((row) => skill(row, false)),
+    sharedSkills: data.sharedSkills.map((row) => skill(row, true)), totalCount: data.totalCount };
 }
 
 // ── Agent Timeline ──
 
-export interface TimelineEvent {
-  id: string;
-  source: "dispatch" | "session" | "kanban";
-  type: string;
-  title: string;
-  status: string;
-  timestamp: number;
-  duration_ms: number | null;
-  detail?: Record<string, unknown>;
-}
+const timeline = z.object({ events: z.array(z.object({
+  id: z.string(), source: z.enum(["dispatch", "session", "kanban"]), type: z.string(),
+  title: z.string().nullable(), status: z.string().nullable(), timestamp: z.number().nullable(),
+  duration_ms: z.number().nullable(), detail: z.record(z.string(), z.unknown()).optional(),
+})) });
+export type TimelineEvent = z.output<typeof timeline>["events"][number];
 
-export async function getAgentTimeline(
-  agentId: string,
-  limit = 30,
-): Promise<TimelineEvent[]> {
-  const data = await request<{ events: TimelineEvent[] }>(
-    `/api/agents/${agentId}/timeline?limit=${limit}`,
-  );
+export async function getAgentTimeline(agentId: string, limit = 30): Promise<TimelineEvent[]> {
+  const data = await request(`/api/agents/${agentId}/timeline?limit=${limit}`, undefined, timeline);
   return data.events;
 }
 

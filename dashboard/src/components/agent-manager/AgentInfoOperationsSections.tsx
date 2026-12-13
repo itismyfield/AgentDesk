@@ -86,7 +86,7 @@ export function buildTimelineTimeSlices(events: api.TimelineEvent[], tr: Transla
 export function buildTimelineLatencyPoints(events: api.TimelineEvent[]): LatencyPoint[] {
   const timed = events
     .filter(
-      (ev): ev is api.TimelineEvent & { duration_ms: number } =>
+      (ev): ev is api.TimelineEvent & { duration_ms: number; timestamp: number } =>
         isExecutionDurationEvent(ev) &&
         typeof ev.timestamp === "number" &&
         Number.isFinite(ev.timestamp) &&
@@ -366,9 +366,9 @@ export function AgentActivitySection({ tr, isKo, fold, timeline, audit, onRetryT
                 <li key={`${event.source}-${event.id}`} className="flex items-start gap-2 text-xs">
                   <span aria-hidden className="mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full text-[10px] font-bold" style={{ background: `color-mix(in oklch, ${source.color} 18%, transparent)`, color: source.color }}>{source.letter}</span>
                   <div className="min-w-0 flex-1">
-                    <div className="text-[13px] leading-5 text-(--fg) [overflow-wrap:anywhere]">{event.title}</div>
+                    <div className="text-[13px] leading-5 text-(--fg) [overflow-wrap:anywhere]">{event.title ?? event.type}</div>
                     <div className="flex flex-wrap gap-x-2 text-(--fg-muted)">
-                      <span className="tabular-nums">{timeAgo(event.timestamp, isKo)}</span>
+                      <span className="tabular-nums">{event.timestamp !== null ? timeAgo(event.timestamp, isKo) : "-"}</span>
                       <span>{formatEventStatus(event.status, tr) ?? ""}</span>
                       {duration ? <span className="tabular-nums">{duration}</span> : null}
                       {event.detail && "issue" in event.detail ? <span>#{String(event.detail.issue)}</span> : null}

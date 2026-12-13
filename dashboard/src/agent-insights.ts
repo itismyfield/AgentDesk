@@ -48,8 +48,9 @@ export function getAgentWorkElapsedMs(
   linkedSessions: DispatchedSession[] = [],
 ): number | null {
   const active = linkedSessions.filter((session) => session.status === "working");
-  if (active.length === 0) return null;
-  const startAt = Math.min(...active.map((session) => session.connected_at || Date.now()));
+  const starts = active.flatMap(({ connected_at }) => connected_at === null ? [] : [connected_at]);
+  if (starts.length === 0) return null;
+  const startAt = Math.min(...starts);
   return Math.max(0, Date.now() - startAt);
 }
 

@@ -85,6 +85,19 @@ function limitLabels(t: TFunction, pausePct: number | null): Partial<UsageMeterL
   };
 }
 
+export async function loadClaudeAccounts(signal: AbortSignal): Promise<Omit<Load, "data"> & { data?: ClaudeAccountsResponse }> {
+  try {
+    const data = await request<ClaudeAccountsResponse>("/api/claude-accounts", {
+      signal, timeoutMs: TIMEOUT_MS, maxRetries: 0, suppressErrorToast: true,
+    });
+    return { status: "ready", data, error: null, hint: null };
+  } catch (error) {
+    const body = (error instanceof ApiRequestError && typeof error.body === "object" && error.body ? error.body : {}) as { status?: string; error?: string; install?: { command?: string } };
+    const reason = body.error ?? (error instanceof ApiRequestError ? `HTTP ${error.status}` : String(error));
+    return { status: body.status === "not_installed" ? "notInstalled" : "failed", error: reason, hint: body.install?.command ?? null };
+  }
+}
+
 export function StatsAccountLimits({ t, locale, allowSwitch = false, className }: { t: TFunction; locale: string; allowSwitch?: boolean; className?: string }) {
   const [load, setLoad] = useState<Load>({ status: "loading", data: null, error: null, hint: null });
   const [busy, setBusy] = useState(true);
@@ -103,13 +116,8 @@ export function StatsAccountLimits({ t, locale, allowSwitch = false, className }
       controller = current;
       setBusy(true);
       try {
-        const data = await request<ClaudeAccountsResponse>("/api/claude-accounts", { signal: current.signal, timeoutMs: TIMEOUT_MS, maxRetries: 0, suppressErrorToast: true });
-        if (!current.signal.aborted) setLoad({ status: "ready", data, error: null, hint: null });
-      } catch (error) {
-        if (current.signal.aborted) return;
-        const body = (error instanceof ApiRequestError && typeof error.body === "object" && error.body ? error.body : {}) as { status?: string; error?: string; install?: { command?: string } };
-        const reason = body.error ?? (error instanceof ApiRequestError ? `HTTP ${error.status}` : String(error));
-        setLoad((prev) => ({ ...prev, status: body.status === "not_installed" ? "notInstalled" : "failed", error: reason, hint: body.install?.command ?? null }));
+        const result = await loadClaudeAccounts(current.signal);
+        if (!current.signal.aborted) setLoad((prev) => ({ ...prev, ...result }));
       } finally { if (!current.signal.aborted) setBusy(false); }
     };
     void read();

@@ -15,7 +15,7 @@ export interface RoutineRecord {
   agent_id: string | null;
   fallback_agent_id?: string | null;
   max_retries?: number;
-  script_ref: string;
+  script_ref: string | null;
   name: string;
   status: RoutineStatus | string;
   execution_strategy: "fresh" | "persistent" | string;
@@ -77,6 +77,27 @@ export interface RoutineMetrics {
   avg_latency_ms: number | null;
 }
 
+const routineText = z.string().nullable();
+const runPlacement = z.object({
+  requested_node: routineText.optional(), execution_instance_id: routineText.optional(),
+  fallback_reason: routineText.optional(),
+});
+const runSchema = z.object({
+  id: z.string(), routine_id: z.string(), status: z.string(), action: routineText, turn_id: routineText,
+  lease_expires_at: routineText, result_json: z.unknown(), error: routineText,
+  discord_log_status: routineText, discord_log_error: routineText, discord_message_id: routineText,
+  discord_log_sections: z.unknown(), run_spec: z.object({ placement: runPlacement.nullish() }).nullish(),
+  started_at: z.string(), finished_at: routineText, created_at: z.string(), updated_at: z.string(),
+}).passthrough();
+export const routinesList = z.object({ routines: z.array(z.object({
+  id: z.string(), agent_id: routineText, fallback_agent_id: routineText.optional(),
+  max_retries: z.number().optional(), script_ref: routineText, name: z.string(), status: z.string(),
+  execution_strategy: z.string(), execution_node: routineText.optional(), schedule: routineText,
+  next_due_at: routineText, last_run_at: routineText, last_result: routineText, checkpoint: z.unknown(),
+  discord_thread_id: routineText, timeout_secs: z.number().nullable(), in_flight_run_id: routineText,
+  pause_reason: routineText.optional(), last_run: runSchema.nullish(), created_at: z.string(), updated_at: z.string(),
+}).passthrough()) });
+
 export async function getRoutines(filters?: {
   agentId?: string;
   status?: RoutineStatus;
@@ -85,9 +106,10 @@ export async function getRoutines(filters?: {
   if (filters?.agentId) params.set("agent_id", filters.agentId);
   if (filters?.status) params.set("status", filters.status);
   const query = params.toString();
-  const data = await request<{ routines: RoutineRecord[] }>(
+  const data = await request(
     `/api/routines${query ? `?${query}` : ""}`,
     { cache: "no-store", shareInflight: false },
+    routinesList,
   );
   return data.routines;
 }

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as api from "../../api";
 import type { AgentSkill, DiscordBinding } from "../../api/client";
 import { ApiRequestError } from "../../api/httpClient";
+import { sessionDisconnect, sessionFromWire, sessionPatch, sessionWire, type SessionPatch } from "../../api/sessionContracts";
 import { getProviderAuthProfiles } from "../../api/providers";
 import { mergeRawSessions, withInferredLinkedAgents, type RawSessionInput } from "../../contexts/session-overlay";
 import { pollWhileVisible } from "../../lib/pollWhileVisible";
@@ -22,13 +23,11 @@ interface RestSessionSnapshot {
   globalSessions: DispatchedSession[];
 }
 
-interface WsOverlayEntry {
-  seq: number;
-  eventType: "dispatched_session_new" | "dispatched_session_update" | "dispatched_session_disconnect";
-  id: string | null;
-  sessionKey: string | null;
-  session?: DispatchedSession;
-}
+type WsOverlayEntry = { seq: number; id: string; sessionKey: string | null } & (
+  | { eventType: "dispatched_session_new" | "dispatched_session_update"; full: true; session: DispatchedSession }
+  | { eventType: "dispatched_session_update"; full: false; session: SessionPatch }
+  | { eventType: "dispatched_session_disconnect" }
+);
 
 const trimOrNull = (value: unknown): string | null => {
   if (typeof value === "string") {
@@ -197,37 +196,31 @@ export function useAgentDetailData(agentId: string, bindings?: Read<DiscordBindi
       const detail = (e as CustomEvent<WSEvent>).detail;
       if (!detail) return;
       if (detail.type === "dispatched_session_new" || detail.type === "dispatched_session_update") {
-        const raw = detail.payload as DispatchedSession | undefined;
-        const id = trimOrNull(raw?.id);
-        const sessionKey = trimOrNull(raw?.session_key);
-        if (!raw || (!id && !sessionKey)) return;
+        const parsed = sessionWire.safeParse(detail.payload);
+        if (parsed.success) {
+          const session = sessionFromWire(parsed.data);
+          const seq = ++mutationSeqRef.current;
+          wsOverlayRef.current.set(seq, { seq, eventType: detail.type, id: session.id,
+            sessionKey: session.session_key, full: true, session });
+        } else if (detail.type === "dispatched_session_update") {
+          const session = sessionPatch(detail.payload);
+          if (!session) return;
+          const seq = ++mutationSeqRef.current;
+          wsOverlayRef.current.set(seq, { seq, eventType: detail.type, id: session.id,
+            sessionKey: session.session_key ?? null, full: false, session });
+        } else {
+          return;
+        }
+      } else if (detail.type === "dispatched_session_disconnect") {
+        const parsed = sessionDisconnect.safeParse(detail.payload);
+        if (!parsed.success) return;
         const seq = ++mutationSeqRef.current;
-        wsOverlayRef.current.set(seq, {
-          seq,
-          eventType: detail.type,
-          id,
-          sessionKey,
-          session: raw,
-        });
-        trimOverlayCap();
-        setOverlayTick((n) => n + 1);
+        wsOverlayRef.current.set(seq, { seq, eventType: detail.type, id: parsed.data.id, sessionKey: parsed.data.session_key ?? null });
+      } else {
         return;
       }
-      if (detail.type === "dispatched_session_disconnect") {
-        const payload = detail.payload as { id?: string | number; session_key?: string } | undefined;
-        const id = trimOrNull(payload?.id);
-        const sessionKey = trimOrNull(payload?.session_key);
-        if (!payload || (!id && !sessionKey)) return;
-        const seq = ++mutationSeqRef.current;
-        wsOverlayRef.current.set(seq, {
-          seq,
-          eventType: "dispatched_session_disconnect",
-          id,
-          sessionKey,
-        });
-        trimOverlayCap();
-        setOverlayTick((n) => n + 1);
-      }
+      trimOverlayCap();
+      setOverlayTick((n) => n + 1);
     };
     window.addEventListener("pcd-ws-event", onWs);
     return () => window.removeEventListener("pcd-ws-event", onWs);
@@ -267,18 +260,21 @@ export function useAgentDetailData(agentId: string, bindings?: Read<DiscordBindi
     }));
 
     const overlayEntries = Array.from(wsOverlayRef.current.values());
-    const upsertEntries = overlayEntries.filter(
-      (entry): entry is WsOverlayEntry & { session: DispatchedSession } =>
-        entry.eventType !== "dispatched_session_disconnect" && entry.session !== undefined,
-    );
-    const wsUpserts: RawSessionInput[] = upsertEntries.map((entry) => ({
-      ...entry.session,
-      id: trimOrNull(entry.session.id) ?? trimOrNull(entry.session.session_key) ?? "",
-      inferred_linked_agent: false,
-      __authoritySeq: entry.seq,
-    }));
+    const upsertEntries = overlayEntries.filter((entry) => entry.eventType !== "dispatched_session_disconnect");
+    const fullEntries = upsertEntries.filter((entry) => entry.full);
+    const wsNew: RawSessionInput[] = fullEntries.map(({ session, seq }) =>
+      ({ ...session, inferred_linked_agent: false, __authoritySeq: seq }));
 
-    let mergedRaw = mergeRawSessions([...rawAgent, ...rawGlobal, ...wsUpserts]);
+    let mergedRaw = mergeRawSessions([...rawAgent, ...rawGlobal, ...wsNew]);
+    const changes = upsertEntries.filter((entry) => entry.eventType === "dispatched_session_update");
+    if (changes.length > 0) {
+      mergedRaw = mergedRaw.map((row) => {
+        const target = (entry: WsOverlayEntry) => matchesSessionTarget(row, { id: entry.id, session_key: entry.sessionKey });
+        const newestFull = fullEntries.reduce((seq, entry) => target(entry) ? entry.seq : seq, 0);
+        return changes.reduce((session, entry) =>
+          entry.seq >= newestFull && target(entry) ? { ...session, ...entry.session, id: session.id } : session, row);
+      });
+    }
 
     const disconnects = overlayEntries.filter((entry) => entry.eventType === "dispatched_session_disconnect");
     if (disconnects.length > 0) {

@@ -241,6 +241,42 @@ class ScriptCheckInputSelection(unittest.TestCase):
                              "${{ needs.changes.outputs.script_check_files }}")
             self.assertNotIn("SCRIPT_CHECK_SELF_TESTS_ONLY", run["env"])
 
+    def test_dashboard_contract_paths_select_both_sides(self) -> None:
+        from tests.test_high_risk_recovery_path_filter import select
+
+        jobs = yaml.safe_load((ROOT / ".github/workflows/ci-pr.yml").read_text())["jobs"]
+        step = next(step for step in jobs["changes"]["steps"] if step.get("id") == "filter")
+        filters = yaml.safe_load(step["with"]["filters"])
+        sources = (
+            "src/server/routes/agents_crud/agent_read.rs", "src/server/dto/agents.rs",
+            "src/server/dashboard_auth/tests.rs", "src/server/ws.rs", "src/eventbus.rs",
+            "src/db/dispatched_sessions.rs", "src/services/dispatched_sessions/listing.rs",
+            "src/services/cluster/machine_resources/store.rs", "src/services/routines/store/records.rs",
+            "tests/fixtures/dashboard-api/contracts.json",
+        )
+        for path in sources:
+            with self.subTest(path=path):
+                self.assertTrue({"dashboard", "rust_or_policy", "rust_compile"} <= set(select(filters, [path])))
+        path = "dashboard/src/api/sessionContracts.ts"
+        self.assertIn("dashboard", select(filters, [path]))
+        self.assertNotIn("rust_compile", select(filters, [path]))
+
+    def test_dashboard_contract_cases_have_a_rust_producer(self) -> None:
+        directory = ROOT / "tests/fixtures/dashboard-api"
+        cases = json.loads((directory / "contracts.json").read_text())
+        result = subprocess.run(
+            ["git", "grep", "-lzE", "dashboard_contract_tests|ws_contract", "--", "src"],
+            cwd=ROOT, capture_output=True, text=True, check=True,
+        )
+        registered = set()
+        for name in filter(None, result.stdout.split("\0")):
+            code = (ROOT / name).read_text()
+            invocation = r"(?:dashboard_contract_tests::check|contract::check|ws_contract)"
+            if "use crate::server::dashboard_contract_tests::check;" in code:
+                invocation = r"(?:" + invocation + r"|(?<![\w:])check)"
+            registered.update(re.findall(invocation + r'\(\s*"([a-z][a-z_]+)"', code))
+        self.assertEqual(registered, set(cases))
+
     def test_main_and_nightly_call_every_self_test_without_pr_path_inputs(self) -> None:
         for name in ("ci-main.yml", "ci-nightly.yml"):
             jobs = yaml.safe_load((ROOT / ".github/workflows" / name).read_text())["jobs"]

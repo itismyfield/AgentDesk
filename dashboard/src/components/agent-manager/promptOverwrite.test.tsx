@@ -2,6 +2,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { beforeEach, expect, it, vi } from "vitest";
+import fixtures from "../../../../tests/fixtures/dashboard-api/contracts.json";
 import type { Agent } from "../../types";
 
 const api = vi.hoisted(() => ({
@@ -32,7 +33,7 @@ function renderHookOnce<T>(useHook: () => T): { current: T } {
 
 beforeEach(() => {
   Object.values(api).forEach((fn) => fn.mockReset());
-  api.setupAgent.mockResolvedValue({ ok: true });
+  api.setupAgent.mockResolvedValue(fixtures.duplicate_success.body.setup);
   api.updateAgent.mockResolvedValue(agent);
   api.getDiscordChannel.mockRejectedValue(new Error("none"));
 });

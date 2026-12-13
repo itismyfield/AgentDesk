@@ -2,6 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import fixtures from "../../../../tests/fixtures/dashboard-api/contracts.json";
 import type { DispatchedSession } from "../../types";
 
 const mocks = vi.hoisted(() => ({ setup: vi.fn(), reconcile: vi.fn(), cleanup: vi.fn() }));
@@ -80,7 +81,7 @@ describe("unlinked sessions after a cleanup", () => {
 });
 
 it("lists a create dry-run conflict instead of failing to render", async () => {
-  mocks.setup.mockResolvedValue({ ok: false, dry_run: true, errors: [{ step: "prompt", message: "template not found", kind: "conflict" }] });
+  mocks.setup.mockResolvedValue({ ...fixtures.setup_plan.body, ok: false, errors: [{ step: "prompt", message: "template not found", kind: "conflict" }] });
   await act(async () => root.render(<AgentSetupWizard open mode="create" locale="ko" tr={ko} onClose={() => undefined} onDone={() => undefined} />));
   const wizard = () => document.querySelector<HTMLElement>('[data-testid="agent-setup-wizard"]')!;
   const click = (label: string) =>

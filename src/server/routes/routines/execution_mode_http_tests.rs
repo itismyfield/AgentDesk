@@ -1156,6 +1156,16 @@ async fn command_runner_row_stores_null_script_ref_and_returns_its_runner_on_get
 
     let view = get_view(&state, &attached.id).await;
     assert_eq!(view["script_ref"], Value::Null, "{view}");
+    let Json(list) = super::list_routines(
+        State(state.clone()),
+        axum::extract::Query(super::ListRoutinesQuery {
+            agent_id: None,
+            status: None,
+        }),
+    )
+    .await
+    .unwrap();
+    crate::server::dashboard_contract_tests::check("routine_command", Some(200), &list);
     assert_eq!(view["execution_mode"], "script");
     assert_eq!(
         view["runner"],

@@ -147,6 +147,13 @@ async fn dashboard_session_probe_and_ticket_route_require_real_credentials_for_r
                     serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap())
                         .unwrap();
                 assert_eq!(body["authenticated"], expected);
+                if expected {
+                    crate::server::dashboard_contract_tests::check(
+                        "auth_session",
+                        Some(200),
+                        &body,
+                    );
+                }
             } else {
                 assert_eq!(
                     response.status(),
@@ -156,6 +163,18 @@ async fn dashboard_session_probe_and_ticket_route_require_real_credentials_for_r
                         StatusCode::UNAUTHORIZED
                     }
                 );
+                if expected {
+                    let response_status = response.status().as_u16();
+                    let body = serde_json::from_slice(
+                        &to_bytes(response.into_body(), 4096).await.unwrap(),
+                    )
+                    .unwrap();
+                    crate::server::dashboard_contract_tests::check(
+                        "auth_ticket",
+                        Some(response_status),
+                        &body,
+                    );
+                }
             }
         }
     }
@@ -207,7 +226,28 @@ async fn dashboard_websocket_handshake_uses_ticket_or_bearer_never_query_token()
         if let Some(bearer) = bearer {
             request = request.bearer_auth(bearer);
         }
-        assert_eq!(request.send().await.unwrap().status(), expected);
+        let response = request.send().await.unwrap();
+        assert_eq!(response.status(), expected);
+        if expected == StatusCode::SWITCHING_PROTOCOLS {
+            use crate::test_support::wait::{WAIT_CAP, await_within};
+            use tokio::io::AsyncReadExt;
+            let bytes = await_within(
+                async {
+                    let mut socket = response.upgrade().await.unwrap();
+                    let mut header = [0; 2];
+                    socket.read_exact(&mut header).await.unwrap();
+                    assert_eq!(header[0], 0x81);
+                    assert!(header[1] < 126);
+                    let mut bytes = vec![0; usize::from(header[1])];
+                    socket.read_exact(&mut bytes).await.unwrap();
+                    bytes
+                },
+                WAIT_CAP,
+            )
+            .await;
+            let body = serde_json::from_slice(&bytes).unwrap();
+            crate::server::dashboard_contract_tests::check("ws_connected", None, &body);
+        }
     }
     server.abort();
     let _ = server.await;

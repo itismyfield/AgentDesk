@@ -44,7 +44,7 @@ export interface Agent {
   discord_channel_cc?: string | null;
   discord_channel_cdx?: string | null;
   discord_channel_alt?: string | null;
-  created_at: number;
+  created_at: number | null;
 }
 
 // Task
@@ -204,7 +204,7 @@ export type WSEventType =
   | "connected";
 
 export interface WSEvent {
-  type: WSEventType;
+  type: string;
   payload: unknown;
   ts?: number;
 }
@@ -298,14 +298,14 @@ export interface DispatchedSession {
   linked_agent_id: string | null;
   agent_id?: string | null;
   inferred_linked_agent?: boolean;
-  provider: CliProvider;
+  provider: CliProvider | null;
   model: string | null;
   status: DispatchedSessionStatus;
   active_dispatch_id?: string | null;
   session_info: string | null;
   avatar_emoji: string;
   tokens: number;
-  connected_at: number;
+  connected_at: number | null;
   last_seen_at: number | null;
   thread_channel_id?: string | null;
   resolved_thread_channel_id?: string | null;

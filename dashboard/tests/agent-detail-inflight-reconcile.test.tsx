@@ -82,6 +82,15 @@ function makeSession(overrides: Partial<DispatchedSession> & Pick<DispatchedSess
   };
 }
 
+function agentView(session: DispatchedSession) {
+  return {
+    id: Number(session.id), session_key: session.session_key, agent_id: session.linked_agent_id,
+    provider: session.provider, status: session.status, tokens: session.tokens, model: session.model,
+    last_heartbeat: session.last_seen_at === null ? null : new Date(session.last_seen_at).toISOString(),
+    thread_channel_id: session.thread_channel_id,
+  };
+}
+
 function jsonResponse(payload: unknown): Response {
   return new Response(JSON.stringify(payload), {
     status: 200,
@@ -117,7 +126,7 @@ function installControlledFetch() {
       });
     }
     if (url.endsWith("/skills")) {
-      return Promise.resolve(jsonResponse({ skills: [], sharedSkills: [] }));
+      return Promise.resolve(jsonResponse({ skills: [], sharedSkills: [], totalCount: 0 }));
     }
     if (url.startsWith("/api/discord-bindings")) {
       return Promise.resolve(jsonResponse({ bindings: [] }));
@@ -208,13 +217,13 @@ describe("Real httpClient + useAgentDetailData in-flight GET reconciliation race
     // Resolve initial mount R1 with only idle parent session so restSnapshot is initialized,
     // then start a slow background R1b before WS arrives.
     const parentIdle = makeSession({
-      id: "parent-1",
+      id: "41",
       session_key: ALPHA_MAIN_KEY,
       linked_agent_id: "agent-alpha",
       status: "idle",
     });
     await act(async () => {
-      net.pendingFor(ALPHA_URL)[0].resolveJson({ sessions: [parentIdle] });
+      net.pendingFor(ALPHA_URL)[0].resolveJson({ sessions: [agentView(parentIdle)] });
       net.pendingFor(GLOBAL_URL)[1].resolveJson({ sessions: [parentIdle] });
     });
     await flush();
@@ -228,7 +237,7 @@ describe("Real httpClient + useAgentDetailData in-flight GET reconciliation race
 
     // WS mutation arrives while R1b (and externalPollPromise) are still in-flight (mutationSeq = 1).
     const wsNewThread = makeSession({
-      id: "thread-new-1",
+      id: "42",
       session_key: ALPHA_THREAD_KEY,
       linked_agent_id: null,
       thread_channel_id: "1000000000000000002",
@@ -259,7 +268,7 @@ describe("Real httpClient + useAgentDetailData in-flight GET reconciliation race
     await act(async () => {
       net.pendingFor(GLOBAL_URL)[0].resolveJson({ sessions: [parentIdle] });
       await externalPollPromise;
-      net.pendingFor(ALPHA_URL)[1].resolveJson({ sessions: [parentIdle] });
+      net.pendingFor(ALPHA_URL)[1].resolveJson({ sessions: [agentView(parentIdle)] });
       net.pendingFor(GLOBAL_URL)[2].resolveJson({ sessions: [parentIdle] });
     });
     await flush();
@@ -270,7 +279,7 @@ describe("Real httpClient + useAgentDetailData in-flight GET reconciliation race
 
     // Finally R2 resolves with post-WS server state -> wsNewThread stays rendered cleanly.
     await act(async () => {
-      net.pendingFor(ALPHA_URL)[2].resolveJson({ sessions: [parentIdle] });
+      net.pendingFor(ALPHA_URL)[2].resolveJson({ sessions: [agentView(parentIdle)] });
       net.pendingFor(GLOBAL_URL)[3].resolveJson({ sessions: [parentIdle, wsNewThread] });
     });
     await flush();
@@ -282,7 +291,7 @@ describe("Real httpClient + useAgentDetailData in-flight GET reconciliation race
     const net = installControlledFetch();
 
     const sessionOnAlpha = makeSession({
-      id: "move-99",
+      id: "99",
       session_key: ALPHA_THREAD_KEY,
       linked_agent_id: "agent-alpha",
       thread_channel_id: "1000000000000000002",
@@ -313,7 +322,7 @@ describe("Real httpClient + useAgentDetailData in-flight GET reconciliation race
       );
     });
     await act(async () => {
-      net.pendingFor(ALPHA_URL)[0].resolveJson({ sessions: [sessionOnAlpha] });
+      net.pendingFor(ALPHA_URL)[0].resolveJson({ sessions: [agentView(sessionOnAlpha)] });
       net.pendingFor(BETA_URL)[0].resolveJson({ sessions: [] });
       net.pendingFor(GLOBAL_URL)[0].resolveJson({ sessions: [sessionOnAlpha] });
       net.pendingFor(GLOBAL_URL)[1].resolveJson({ sessions: [sessionOnAlpha] });
@@ -337,7 +346,10 @@ describe("Real httpClient + useAgentDetailData in-flight GET reconciliation race
     act(() => {
       window.dispatchEvent(
         new CustomEvent("pcd-ws-event", {
-          detail: { type: "dispatched_session_update", payload: sessionOnBeta },
+          detail: { type: "dispatched_session_update", payload: {
+            id: sessionOnBeta.id, agent_id: sessionOnBeta.linked_agent_id,
+            session_info: sessionOnBeta.session_info, last_heartbeat: agentView(sessionOnBeta).last_heartbeat,
+          } },
         }),
       );
     });
@@ -356,7 +368,7 @@ describe("Real httpClient + useAgentDetailData in-flight GET reconciliation race
     // R2 resolves FIRST with post-reassignment state, then stale R1 resolves LATE with sessionOnAlpha!
     await act(async () => {
       net.pendingFor(ALPHA_URL)[2].resolveJson({ sessions: [] });
-      net.pendingFor(BETA_URL)[2].resolveJson({ sessions: [sessionOnBeta] });
+      net.pendingFor(BETA_URL)[2].resolveJson({ sessions: [agentView(sessionOnBeta)] });
       net.pendingFor(GLOBAL_URL)[4].resolveJson({ sessions: [sessionOnBeta] });
       net.pendingFor(GLOBAL_URL)[5].resolveJson({ sessions: [sessionOnBeta] });
     });
@@ -366,7 +378,7 @@ describe("Real httpClient + useAgentDetailData in-flight GET reconciliation race
 
     // Late stale R1 arrives with sessionOnAlpha -> must be discarded without resurrecting on Alpha!
     await act(async () => {
-      net.pendingFor(ALPHA_URL)[1].resolveJson({ sessions: [sessionOnAlpha] });
+      net.pendingFor(ALPHA_URL)[1].resolveJson({ sessions: [agentView(sessionOnAlpha)] });
       net.pendingFor(BETA_URL)[1].resolveJson({ sessions: [] });
       net.pendingFor(GLOBAL_URL)[2].resolveJson({ sessions: [sessionOnAlpha] });
       net.pendingFor(GLOBAL_URL)[3].resolveJson({ sessions: [sessionOnAlpha] });
@@ -403,7 +415,7 @@ describe("Real httpClient + useAgentDetailData in-flight GET reconciliation race
     // Stale R3 resolves BEFORE R4 -> without shareInflight: false, R4 would share R3 and prune WS B->A!
     await act(async () => {
       net.pendingFor(ALPHA_URL)[3].resolveJson({ sessions: [] });
-      net.pendingFor(BETA_URL)[3].resolveJson({ sessions: [sessionOnBeta] });
+      net.pendingFor(BETA_URL)[3].resolveJson({ sessions: [agentView(sessionOnBeta)] });
       net.pendingFor(GLOBAL_URL)[6].resolveJson({ sessions: [sessionOnBeta] });
       net.pendingFor(GLOBAL_URL)[7].resolveJson({ sessions: [sessionOnBeta] });
     });
@@ -412,7 +424,7 @@ describe("Real httpClient + useAgentDetailData in-flight GET reconciliation race
     expect(betaPane.querySelectorAll('[data-testid="agent-now-session-row"]')).toHaveLength(0);
 
     await act(async () => {
-      net.pendingFor(ALPHA_URL)[4].resolveJson({ sessions: [sessionBackOnAlpha] });
+      net.pendingFor(ALPHA_URL)[4].resolveJson({ sessions: [agentView(sessionBackOnAlpha)] });
       net.pendingFor(BETA_URL)[4].resolveJson({ sessions: [] });
       net.pendingFor(GLOBAL_URL)[8].resolveJson({ sessions: [sessionBackOnAlpha] });
       net.pendingFor(GLOBAL_URL)[9].resolveJson({ sessions: [sessionBackOnAlpha] });
@@ -442,7 +454,7 @@ describe("Real httpClient + useAgentDetailData in-flight GET reconciliation race
       );
     });
     await act(async () => {
-      net.pendingFor(ALPHA_URL)[0].resolveJson({ sessions: [activeThread] });
+      net.pendingFor(ALPHA_URL)[0].resolveJson({ sessions: [agentView(activeThread)] });
       net.pendingFor(GLOBAL_URL)[0].resolveJson({ sessions: [activeThread] });
     });
     await flush();
@@ -477,25 +489,20 @@ describe("Real httpClient + useAgentDetailData in-flight GET reconciliation race
 
     // Stale R1 resolves first with activeThread still turn_active -> MUST NOT resurrect!
     await act(async () => {
-      net.pendingFor(ALPHA_URL)[1].resolveJson({ sessions: [activeThread] });
+      net.pendingFor(ALPHA_URL)[1].resolveJson({ sessions: [agentView(activeThread)] });
       net.pendingFor(GLOBAL_URL)[1].resolveJson({ sessions: [activeThread] });
     });
     await flush();
     expect(container.querySelectorAll('[data-testid="agent-now-session-row"]')).toHaveLength(0);
     expect(container.querySelector('[data-testid="agent-detail-now"] dd')?.textContent).toContain("Idle");
 
-    // Before R2 resolves, suppose a newer WS reconnect update arrives keyed by session_key only:
-    // sequence-aware disconnect handling (disc.seq < upsert.seq) must allow the reconnect to surface!
     act(() => {
       window.dispatchEvent(
         new CustomEvent("pcd-ws-event", {
           detail: {
             type: "dispatched_session_update",
             payload: {
-              session_key: ALPHA_THREAD_KEY,
-              linked_agent_id: "agent-alpha",
-              thread_channel_id: "1000000000000000002",
-              status: "turn_active",
+              ...activeThread,
               session_info: "Reconnected synthetic turn",
               last_seen_at: NOW + 5_000,
             },

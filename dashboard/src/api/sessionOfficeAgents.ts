@@ -1,14 +1,9 @@
 import type { Agent, AuditLogEntry } from "../types";
 import { getDashboardSession } from "./dashboardAuth";
-import { readCachedSnapshot, request, type CachedApiSnapshot, type RequestOptions } from "./httpClient";
+import { agentDetail, agentResult, agents, duplicateResult, setupResult, type AgentSetupResponse, type DuplicateAgentResponse } from "./agentContracts";
+import { ApiRequestError, readCachedSnapshot, request, type CachedApiSnapshot, type RequestOptions } from "./httpClient";
 
-function normalizeAgent(agent: Agent): Agent {
-  return {
-    ...agent,
-    name_ko: agent.name_ko ?? agent.name,
-    avatar_emoji: agent.avatar_emoji ?? "",
-  };
-}
+export type { AgentSetupResponse };
 
 // Auth
 export async function getSession(): Promise<{
@@ -24,26 +19,29 @@ export function getCachedAgents(): CachedApiSnapshot<Agent[]> | null {
   const cached = readCachedSnapshot<{ agents: Agent[] }>("/api/agents");
   if (!cached) return null;
   return {
-    data: cached.data.agents.map(normalizeAgent),
+    data: cached.data.agents,
     fetchedAt: cached.fetchedAt,
   };
 }
 
 export async function getAgents(opts?: RequestOptions): Promise<Agent[]> {
-  const data = await request<{ agents: Agent[] }>("/api/agents", opts);
-  return data.agents.map(normalizeAgent);
+  return (await request("/api/agents", opts, agents)).agents;
 }
 
 export async function getAgent(id: string): Promise<Agent> {
-  const data = await request<{ agent: Agent }>(`/api/agents/${id}`);
-  return normalizeAgent(data.agent);
+  const data = await request(`/api/agents/${id}`, undefined, agentDetail);
+  if ("error" in data) {
+    throw new ApiRequestError(data.error, { status: 200, serverCode: data.code, body: data });
+  }
+  return data.agent;
 }
 
 export async function createAgent(agent: Partial<Agent>): Promise<Agent> {
-  return request("/api/agents", {
+  const data = await request("/api/agents", {
     method: "POST",
     body: JSON.stringify(agent),
-  });
+  }, agentResult);
+  return data.agent;
 }
 
 export async function updateAgent(
@@ -55,11 +53,11 @@ export async function updateAgent(
     auth_profile?: string | null;
   },
 ): Promise<Agent> {
-  const data = await request<{ agent: Agent } | Agent>(`/api/agents/${id}`, {
+  const data = await request(`/api/agents/${id}`, {
     method: "PATCH",
     body: JSON.stringify(patch),
-  });
-  return normalizeAgent("agent" in data ? data.agent : data);
+  }, agentResult);
+  return data.agent;
 }
 
 export async function deleteAgent(id: string): Promise<void> {
@@ -75,19 +73,6 @@ export interface AgentSetupRequest {
   dry_run?: boolean;
 }
 
-export interface AgentSetupResponse {
-  ok?: boolean;
-  dry_run?: boolean;
-  agent_id?: string;
-  role_id?: string;
-  channel_id?: string;
-  provider?: string;
-  steps?: Array<{ name?: string; status?: string; detail?: string }>;
-  errors?: Array<{ step?: string; message: string; kind?: string }>;
-  warnings?: string[];
-  rollback?: unknown;
-}
-
 export async function setupAgent(
   body: AgentSetupRequest,
 ): Promise<AgentSetupResponse> {
@@ -95,7 +80,7 @@ export async function setupAgent(
     method: "POST",
     body: JSON.stringify(body),
     timeoutMs: 60_000,
-  });
+  }, setupResult);
 }
 
 export interface DuplicateAgentRequest {
@@ -111,19 +96,13 @@ export interface DuplicateAgentRequest {
 export async function duplicateAgent(
   id: string,
   body: DuplicateAgentRequest,
-): Promise<AgentSetupResponse & { agent?: Agent }> {
-  const data = await request<AgentSetupResponse & { agent?: Agent }>(
-    `/api/agents/${id}/duplicate`,
-    {
-      method: "POST",
-      body: JSON.stringify(body),
-      timeoutMs: 60_000,
-    },
-  );
-  if (data.agent) {
-    return { ...data, agent: normalizeAgent(data.agent) };
-  }
-  return data;
+): Promise<DuplicateAgentResponse> {
+  const data = await request(`/api/agents/${id}/duplicate`, {
+    method: "POST",
+    body: JSON.stringify(body),
+    timeoutMs: 60_000,
+  }, duplicateResult);
+  return { ...data.setup, agent: data.agent, new_agent_id: data.new_agent_id };
 }
 
 // ── Audit Logs ──

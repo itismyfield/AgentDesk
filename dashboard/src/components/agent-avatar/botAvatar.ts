@@ -84,7 +84,7 @@ function look(agentId: string, colorStep = 0): BotAvatar {
 }
 
 const rosters = new WeakMap<readonly RosterAgent[], Map<string, BotAvatar>>();
-type RosterAgent = { id: string; created_at: number };
+type RosterAgent = { id: string; created_at: number | null };
 
 /**
  * Looks for a whole roster: shape and color come from the id, and an agent whose look an older
@@ -95,7 +95,7 @@ export function avatarRoster(agents: readonly RosterAgent[]): Map<string, BotAva
   if (roster) return roster;
   roster = new Map();
   const taken = new Set<string>();
-  const ordered = [...agents].sort((a, b) => a.created_at - b.created_at || a.id.localeCompare(b.id));
+  const ordered = [...agents].sort((a, b) => (a.created_at ?? 0) - (b.created_at ?? 0) || a.id.localeCompare(b.id));
   for (const { id } of ordered) {
     let avatar = look(id);
     for (let step = 1; taken.has(`${avatar.definition.id}|${avatar.color}`) && step < AVATAR_PALETTE.length; step += 1) avatar = look(id, step);
