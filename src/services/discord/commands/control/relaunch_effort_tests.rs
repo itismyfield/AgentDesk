@@ -46,6 +46,49 @@ impl Fixture {
     }
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn e2e_channel_yaml_overrides_restored_claude_launch_settings_pg() {
+    let test = "services::discord::commands::control::relaunch_tests::effort_tests::e2e_channel_yaml_overrides_restored_claude_launch_settings_pg";
+    if !api_child(test) {
+        return;
+    }
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let path = root.path().join("claude-fixture.yaml");
+    let _config = TestEnvVarGuard::set_path_after_shared_test_env_lock("AGENTDESK_CONFIG", &path);
+    let fx = Fixture::new(9239, RuntimeHandoffKind::ClaudeTui).await;
+    let _idle = crate::services::discord::router::set_hosted_tui_promote_busy_for_tests(false);
+    let said = fx.save_effort("high").await;
+    assert!(said.contains("effort를 `high`로 저장했습니다"), "{said}");
+    fx.save_model(Some("sonnet")).await;
+    let yaml = format!(
+        "server: {{}}\nagents:\n  - id: lane\n    name: Lane\n    provider: claude\n    channels:\n      claude: {{id: '{}', model: haiku, reasoning_effort: low}}\n",
+        fx.channel
+    );
+    std::fs::write(path, yaml).unwrap();
+    let _e2e =
+        crate::services::discord::e2e_control::TestControlGuard::set(false, [fx.channel.get()]);
+    fx.restart().await;
+    let stored = crate::services::discord::settings::load_bot_settings(TOKEN);
+    let key = fx.channel.to_string();
+    assert_eq!(stored.channel_model_overrides[&key], "sonnet");
+    assert_eq!(stored.channel_effort_levels[&key], "high");
+    let model = fx.requested_model().await;
+    let effort = fx.effort().await;
+    let (args, _, _) = fx.launch_with(
+        fx.channel,
+        &fx.name,
+        SESSION,
+        model.as_deref(),
+        effort.as_deref(),
+    );
+    tc::cleanup_session_temp_files(&fx.name);
+    assert!(
+        args.windows(2).any(|pair| pair == ["--model", "haiku"])
+            && args.windows(2).any(|pair| pair == ["--effort", "low"]),
+        "{args:?}"
+    );
+}
+
 // A saved level ends the idle TUI at once and survives a server restart; the next launch resumes
 // its session with `--effort` over an inherited effort variable, and no relaunch is left over.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -95,14 +95,60 @@ fn capability_false_or_unknown_has_zero_save_stop() {
     });
 }
 
+fn codex_channel(channel: serenity::ChannelId) {
+    let yaml = format!(
+        "server: {{}}\nagents:\n  - id: lane\n    name: Lane\n    provider: codex\n    channels:\n      codex: {{id: '{channel}', model: {LUNA}, reasoning_effort: low}}\n"
+    );
+    std::fs::write(crate::config::resolved_config_path(), yaml).unwrap();
+}
+
+#[test]
+fn codex_channel_yaml_effort_reaches_launch_without_a_saved_level() {
+    use crate::services::codex::{CodexLaunchOptions, build_codex_tui_args};
+
+    fixture(|shared, channel, _| {
+        codex_channel(channel);
+        runtime().block_on(async {
+            let provider = ProviderKind::Codex;
+            let model = resolve_model_for_turn(shared, channel, &provider).await;
+            let effort = channel_effort_level(shared, &provider, channel).await;
+            let options = CodexLaunchOptions::new("hello")
+                .with_model(model.as_deref())
+                .with_reasoning_effort(effort.as_deref());
+            let args = build_codex_tui_args(&options);
+            assert!(args.windows(2).any(|pair| pair == ["-m", LUNA]), "{args:?}");
+            assert!(
+                args.windows(2)
+                    .any(|pair| pair == ["-c", "model_reasoning_effort=\"low\""]),
+                "{args:?}"
+            );
+        })
+    });
+}
+
 #[test]
 fn codex_effort_persists_and_restores_on_its_channel() {
     fixture(|shared, channel, _| {
+        codex_channel(channel);
         runtime().block_on(async {
-            shared
-                .overrides
-                .model_overrides
-                .insert(channel, ASTRA.into());
+            let provider = ProviderKind::Codex;
+            assert!(
+                update_channel_model_override(
+                    shared,
+                    TOKEN,
+                    channel,
+                    &provider,
+                    Some(ASTRA.into())
+                )
+                .await
+                .unwrap()
+            );
+            assert_eq!(
+                resolve_model_for_turn(shared, channel, &provider)
+                    .await
+                    .as_deref(),
+                Some(ASTRA)
+            );
             assert!(
                 update_channel_effort(shared, TOKEN, channel, &ProviderKind::Codex, "ultra")
                     .await
