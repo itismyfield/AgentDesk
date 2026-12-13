@@ -163,7 +163,7 @@ EXPECTED_PRIMITIVES: dict[str, dict[str, int]] = {
     "commands/receipt.rs": {"send_long_message*": 1},
     "commands/restart.rs": {".say": 1, "send_channel_message*": 1},
     "commands/session.rs": {".say": 5, "send_long_message*": 1},
-    "commands/skill.rs": {".say": 7, "send_long_message*": 3},
+    "commands/skill.rs": {".say": 7, "send_long_message*": 2},
     "commands/system_prompt.rs": {".say": 3},
     "commands/tui_passthrough.rs": {".say": 4},
     "commands/tool_call.rs": {".say": 1},
