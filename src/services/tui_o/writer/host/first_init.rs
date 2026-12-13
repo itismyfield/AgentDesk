@@ -74,6 +74,15 @@ pub(super) async fn start<I: HostIo>(
         }
     } else if provider == ShadowProvider::Claude && adoption::holds_output(&*log, channel) {
         if !candidate.defer(channel) {
+            stop(
+                candidate,
+                &alarms,
+                channel,
+                &format!(
+                    "first activation: adoption is already {:?}",
+                    candidate.peek()
+                ),
+            );
             return None;
         }
         let waiting = deferred::Waiting {

@@ -431,7 +431,7 @@ impl Snapshot {
             || events
                 .iter()
                 .rev()
-                .find(|event| event_binds(event, &current.source))
+                .find(|event| bound_source(event) == Some(&current.source))
                 != Some(&self.binding)
         {
             return Err(Refused::new(
@@ -448,17 +448,6 @@ impl Snapshot {
                 .map_err(|detail| Refused::new(Hold::Final, detail))?;
         }
         Ok(self.pinned.iter().map(Pinned::init).collect())
-    }
-}
-
-fn event_binds(event: &BindingEvent, source: &SourceId) -> bool {
-    match &event.record {
-        BindingRecord::Bound {
-            new: BindingTarget::Source(bound),
-            ..
-        }
-        | BindingRecord::Resolved { source: bound, .. } => bound == source,
-        _ => false,
     }
 }
 
