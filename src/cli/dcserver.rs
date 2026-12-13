@@ -1024,25 +1024,25 @@ pub fn handle_dcserver(token: Option<String>) {
         // Start axum HTTP server (background task) — now serves all API
         // endpoints including /api/discord/send, /api/discord/send-dm, /api/health
         let http_port = ad_config.server.port;
-        crate::services::discord::health::runtime_registry::publish_runtime_registry(&health_registry);
-        let http_config = ad_config.clone();
-        let registry_for_http = health_registry.clone();
-        let http_pg_pool = Some(discord_pg_pool.clone());
-        tokio::spawn(async move {
-            if let Err(e) = server::run(
-                http_config,
-                Some(registry_for_http),
-                http_pg_pool,
-            )
-            .await
-            {
-                eprintln!("  ⚠ HTTP server error: {e}");
-            }
-        });
-        println!(
-            "  ▸ HTTP    : listening on {}:{} (unified API + health)",
-            ad_config.server.host, http_port
-        );
+                crate::services::discord::health::runtime_registry::publish_runtime_registry(&health_registry);
+                let http_config = ad_config.clone();
+                let registry_for_http = health_registry.clone();
+                let http_pg_pool = Some(discord_pg_pool.clone());
+                tokio::spawn(async move {
+                    if let Err(e) = server::run(
+                        http_config,
+                        Some(registry_for_http),
+                        http_pg_pool,
+                    )
+                    .await
+                    {
+                        eprintln!("  ⚠ HTTP server error: {e}");
+                    }
+                });
+                println!(
+                    "  ▸ HTTP    : listening on {}:{} (unified API + health)",
+                    ad_config.server.host, http_port
+                );
         // HTTP API port for self-referencing requests (dcserver → own HTTP server)
         let api_port = ad_config.server.port;
         // #3805 P2: two-message panel rollout gate (default OFF). Scaffolding —
