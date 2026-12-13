@@ -165,8 +165,9 @@ pub fn audit_and_reconcile_config_only(
     yaml_present: bool,
     dry_run: bool,
 ) -> Result<AuditRunOutcome, String> {
-    let audit = prepare_audit(root, config, yaml_path, yaml_present, dry_run)?;
-    Ok(finish_audit(audit_db_agents(audit)?))
+    let mut audit = prepare_audit(root, config, yaml_path, yaml_present, dry_run)?;
+    audit_db_agents(&audit.config, &mut audit.report);
+    Ok(finish_audit(audit))
 }
 
 pub async fn audit_and_reconcile_config_with_pool(
@@ -411,6 +412,33 @@ mod db_agent_drift_tests {
             memory_group: None,
             claude: Default::default(),
         }
+    }
+
+    #[test]
+    fn expired_roster_deadline_returns_a_completed_audit_warning() {
+        let root = tempfile::tempdir().unwrap();
+        let mut config = Config::default();
+        config.database.enabled = true;
+        let _deadline =
+            crate::utils::bridge_deadline::ScopedBridgeDeadline::install(std::time::Instant::now());
+        let outcome = audit_and_reconcile_config_only(
+            root.path(),
+            config,
+            runtime_layout::config_file_path(root.path()),
+            true,
+            true,
+        )
+        .expect("a roster deadline must not abort the config audit");
+        assert!(outcome.config.database.enabled);
+        assert_eq!(outcome.report.status, "warn");
+        assert_eq!(outcome.report.storage.synced_agents, None);
+        assert_eq!(outcome.report.warnings_count, 1);
+        assert_eq!(
+            outcome.report.warnings,
+            [
+                "Failed to load agents from PostgreSQL during config audit: bridge deadline passed before async bridge started; legacy fallback disabled"
+            ]
+        );
     }
 
     #[tokio::test]

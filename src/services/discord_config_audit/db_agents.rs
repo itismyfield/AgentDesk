@@ -2,7 +2,9 @@
 
 use super::*;
 use sqlx::PgPool;
+use std::sync::Arc;
 use std::time::Instant;
+use tokio::sync::Mutex;
 
 fn skip_roster(report: &mut ConfigAuditReport) {
     report
@@ -10,22 +12,46 @@ fn skip_roster(report: &mut ConfigAuditReport) {
         .push("skipped DB agent audit because PostgreSQL is not enabled".to_string());
 }
 
-pub(super) fn audit_db_agents(mut audit: AuditRunOutcome) -> Result<AuditRunOutcome, String> {
-    if !crate::db::postgres::database_enabled(&audit.config) {
-        skip_roster(&mut audit.report);
-        return Ok(audit);
+pub(super) fn audit_db_agents(config: &Config, report: &mut ConfigAuditReport) {
+    if !crate::db::postgres::database_enabled(config) {
+        return skip_roster(report);
     }
     let deadline = crate::utils::bridge_deadline::current();
-    crate::utils::async_bridge::block_on_result(
+    if deadline.is_some_and(|limit| Instant::now() >= limit) {
+        return load_failed(
+            report,
+            "bridge deadline passed before async bridge started".to_owned(),
+        );
+    }
+
+    let warnings_before = report.warnings.len();
+    let config = config.clone();
+    let saved = Arc::new(Mutex::new(std::mem::take(report)));
+    let working = Arc::clone(&saved);
+    let result = crate::utils::async_bridge::block_on_result(
         async move {
-            audit_db_agents_with(&audit.config, &mut audit.report, deadline, || {
-                crate::db::postgres::connect(&audit.config)
+            let mut report = working.lock().await;
+            audit_db_agents_with(&config, &mut report, deadline, || {
+                crate::db::postgres::connect(&config)
             })
             .await;
-            Ok(audit)
+            Ok(())
         },
         |error| error,
-    )
+    );
+    *report = Arc::into_inner(saved)
+        .expect("the roster bridge releases its report on return")
+        .into_inner();
+
+    if let Err(error) = result
+        && report.warnings.len() == warnings_before
+    {
+        if report.storage.synced_agents.is_some() {
+            verify_failed(report, error);
+        } else {
+            load_failed(report, error);
+        }
+    }
 }
 
 async fn before<T>(
@@ -50,6 +76,12 @@ fn load_failed(report: &mut ConfigAuditReport, error: String) {
     ));
 }
 
+fn verify_failed(report: &mut ConfigAuditReport, error: String) {
+    report.warnings.push(format!(
+        "Failed to verify PostgreSQL agents after config sync: {error}"
+    ));
+}
+
 pub(super) async fn audit_db_agents_with<F>(
     config: &Config,
     report: &mut ConfigAuditReport,
@@ -64,7 +96,11 @@ pub(super) async fn audit_db_agents_with<F>(
     match before(deadline, connect()).await {
         Ok(Some(pool)) => {
             audit_roster(config, report, &pool, deadline).await;
-            pool.close().await;
+            let _ = before(deadline, async {
+                pool.close().await;
+                Ok(())
+            })
+            .await;
         }
         Ok(None) => skip_roster(report),
         Err(error) => load_failed(report, error),
@@ -140,9 +176,7 @@ async fn audit_roster(
                 }
                 Err(error) => {
                     apply_db_agent_drift(report, pre_sync_drift.without_warnings());
-                    report.warnings.push(format!(
-                        "Failed to verify PostgreSQL agents after config sync: {error}"
-                    ));
+                    verify_failed(report, error);
                 }
             }
         }
