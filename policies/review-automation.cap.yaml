@@ -23,8 +23,8 @@ db:
     markers_required: false
     rationale: broad legacy review lifecycle DB access pinned by no-silent-growth baseline
     no_silent_growth:
-      callsites: 22
-      fingerprint: sha256:876333d21353151807a8c5ed6dbe19f4f964cecb4315ad33f35f8526bf5bcd94
+      callsites: 21
+      fingerprint: sha256:db96ef330a6628ff10e5302616f5ebccc22b93e8d7ce605d518363c7fe6b39f5
 exec:
   allow:
     - git

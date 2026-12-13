@@ -451,9 +451,10 @@ async fn resume_plan_handoff(pool: &PgPool, drift: ResumeDrift) -> SourceId {
             }
             ResumeDrift::Clear => {
                 run(
-                    crate::db::session_transcripts::record_channel_clear_boundary(
+                    crate::db::session_transcripts::record_recent_context_boundary(
                         Some(&drift_pool),
                         CHANNEL,
+                        &crate::db::session_transcripts::clear_fence_pg_tests::CLEARED,
                     ),
                 )
                 .unwrap();
