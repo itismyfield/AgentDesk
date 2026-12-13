@@ -491,6 +491,7 @@ mod tests {
                 "--exact",
                 std::thread::current().name().unwrap(),
                 "--nocapture",
+                "--quiet",
             ])
             .env_clear()
             .env("HOME", root.path())
@@ -505,6 +506,10 @@ mod tests {
             .unwrap()
     }
 
+    fn invoke(base: &str, command: &str) -> std::process::Output {
+        isolated_cli(base, &command.split_whitespace().collect::<Vec<_>>())
+    }
+
     fn isolated_api(
         profile: &'static str,
     ) -> (
@@ -514,7 +519,8 @@ mod tests {
     ) {
         use axum::{
             Json, Router,
-            http::{HeaderMap, Uri},
+            body::Bytes,
+            http::{HeaderMap, StatusCode, Uri},
             routing::post,
         };
         use serde_json::{Value, json};
@@ -524,15 +530,21 @@ mod tests {
             .build()
             .unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
-        let app = Router::new()
-            .fallback(post(move |uri: Uri, headers: HeaderMap, Json(body): Json<Value>| async move {
-                tx.send(json!({"path":uri.path(), "body":body, "source_header":headers.contains_key("x-agentdesk-source")})).unwrap();
-                if profile == "runner" {
-                    (axum::http::StatusCode::FORBIDDEN, r#"{"error":"loopback Full server required"}"#)
-                } else {
-                    (axum::http::StatusCode::OK, if body["content"] == "truncated" { "" } else { r#"{"ok":true}"# })
-                }
-            }));
+        let app = Router::new().fallback(post(move |uri: Uri, headers: HeaderMap, data: Bytes| async move {
+            let body: Value = serde_json::from_slice(&data).unwrap();
+            tx.send(json!({"path":uri.path(), "body":body, "source_header":headers.contains_key("x-agentdesk-source"),"media":headers["content-type"].to_str().unwrap()})).unwrap();
+            match profile {
+                "runner" => (StatusCode::FORBIDDEN, r#"{"error":"loopback Full server required"}"#),
+                error if error.starts_with('{') => (StatusCode::BAD_REQUEST, error),
+                _ if body["content"] == "truncated" => (StatusCode::OK, ""),
+                _ => (StatusCode::OK, r#"{"ok":true}"#),
+            }
+        }));
+        let app = if profile == "old" {
+            Router::new().fallback(post(|_: Json<Value>| async { Json(json!({"ok":true})) }))
+        } else {
+            app
+        };
         let listener = runtime
             .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
             .unwrap();
@@ -542,14 +554,51 @@ mod tests {
     }
 
     fn assert_cli_success(output: std::process::Output) {
-        assert_eq!(
-            output.status.code(),
-            Some(0),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        assert!(output.status.success(), "{:?}", output.stderr);
         let text = String::from_utf8(output.stdout).unwrap();
         assert!(text.ends_with("{\n  \"ok\": true\n}\n"), "{text}");
+    }
+
+    fn cli_error(output: std::process::Output) -> String {
+        assert_eq!(output.status.code(), Some(1));
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(
+            stdout.strip_prefix("\nrunning 1 test\n").unwrap_or(&stdout),
+            ""
+        );
+        String::from_utf8(output.stderr).unwrap()
+    }
+
+    #[test]
+    fn send_to_agent_preserves_structured_errors() {
+        let mut actual = Vec::new();
+        let mut expected = Vec::new();
+        for (body, line) in [
+            (
+                r#"{"error":"agent not found","to_agent_id":"b"}"#,
+                "agent not found: b",
+            ),
+            (
+                r#"{"error":"channel_kind unset","channel_kind":"cc","available_kinds":["cdx"]}"#,
+                "channel_kind unset: cc; available_kinds=[cdx]",
+            ),
+            (
+                r#"{"error":"Discord send failed","detail":"403 Missing Permissions","token":"secret"}"#,
+                "Discord send failed: 403 Missing Permissions",
+            ),
+            (r#"{"message":"denied","detail":"secret"}"#, "denied"),
+        ] {
+            let (_server, base, requests) = isolated_api(body);
+            for flag in ["", "--start-turn"] {
+                let command = format!(
+                    "agentdesk send-to-agent --from a --to b --message hi --expect-reply false {flag}"
+                );
+                actual.push(cli_error(invoke(&base, &command)));
+                expected.push(format!("Error: {line}\n"));
+            }
+            assert_eq!(requests.try_iter().count(), 2);
+        }
+        assert_eq!(actual, expected);
     }
 
     #[test]
@@ -557,14 +606,8 @@ mod tests {
         let (_server, base, requests) = isolated_api("full");
         let content = "가".repeat(2001);
         let send = |body: &str, flags: &[&str]| {
-            let mut args = vec![
-                "agentdesk",
-                "send",
-                "--target",
-                "channel:123",
-                "--content",
-                body,
-            ];
+            let mut args = vec!["agentdesk", "send", "--target", "channel:123"];
+            args.extend(["--content", body]);
             args.extend_from_slice(flags);
             isolated_cli(&base, &args)
         };
@@ -608,67 +651,47 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         drop(listener);
-        let output = isolated_cli(
+        let error = cli_error(invoke(
             &base,
-            &[
-                "agentdesk",
-                "send",
-                "--target",
-                "channel:123",
-                "--content",
-                "offline",
-            ],
-        );
-        let error = String::from_utf8(output.stderr).unwrap();
-        assert_eq!(output.status.code(), Some(1), "{error}");
+            "agentdesk send --target channel:123 --content offline",
+        ));
         assert_eq!(error.lines().count(), 1, "{error}");
         assert!(error.contains("장애 알림은 discord-sendmessage"), "{error}");
     }
 
     #[test]
     fn force_kill_loopback_requires_full_and_encodes_session_as_one_segment() {
-        let args = [
-            "agentdesk",
-            "--json",
-            "force-kill",
-            "--session-key",
-            "codex/h/host:fixture",
-            "--retry",
-        ];
+        let args = "agentdesk --json force-kill --session-key codex/h/host:fixture --retry";
         let (_runner, base, requests) = isolated_api("runner");
-        assert_eq!(isolated_cli(&base, &args).status.code(), Some(1));
         assert_eq!(
-            requests.try_recv().unwrap()["body"]["cli_legacy_only"],
-            true
+            cli_error(invoke(&base, args)),
+            "Error: loopback Full server required\n"
         );
+        let rejected = requests.try_recv().unwrap();
+        let (_old, base, _requests) = isolated_api("old");
+        cli_error(invoke(&base, args));
         let (_full, base, requests) = isolated_api("full");
-        assert_cli_success(isolated_cli(&base, &args));
+        assert_cli_success(invoke(&base, args));
         let post = requests.try_recv().unwrap();
+        assert_eq!(rejected, post);
+        assert_eq!(post["media"], "application/vnd.agentdesk.force-kill.v1");
         assert_eq!(
             post["path"],
             "/api/sessions/codex%2Fh%2Fhost%3Afixture/force-kill"
         );
         assert_eq!(
             post["body"],
-            serde_json::json!({"retry":true,"reason":"CLI force-kill 명령 실행","cli_legacy_only":true})
+            serde_json::json!({"retry":true,"reason":"CLI force-kill 명령 실행"})
         );
         assert!(requests.try_recv().is_err());
     }
 
     #[test]
     fn force_kill_rejects_remote_api_without_direct_execution() {
-        let output = isolated_cli(
+        let error = cli_error(invoke(
             "http://192.0.2.1:1",
-            &[
-                "agentdesk",
-                "force-kill",
-                "--session-key",
-                "host:fixture",
-                "--retry",
-            ],
-        );
-        let error = String::from_utf8(output.stderr).unwrap();
-        assert_eq!(output.status.code(), Some(1), "{error}");
+            "agentdesk force-kill --session-key host:fixture --retry",
+        ));
         assert!(error.contains("loopback"), "{error}");
     }
 
@@ -1121,20 +1144,9 @@ mod tests {
     #[test]
     fn send_to_agent_parses_expect_reply_true() {
         let (_server, base, requests) = isolated_api("full");
-        assert_cli_success(isolated_cli(
+        assert_cli_success(invoke(
             &base,
-            &[
-                "agentdesk",
-                "send-to-agent",
-                "--from",
-                "a",
-                "--to",
-                "b/c",
-                "--message",
-                "hi",
-                "--expect-reply",
-                "true",
-            ],
+            "agentdesk send-to-agent --from a --to b/c --message hi --expect-reply true",
         ));
         let post = requests.try_recv().unwrap();
         assert_eq!(post["path"], "/api/agents/b%2Fc/message");
@@ -1150,24 +1162,9 @@ mod tests {
     #[test]
     fn send_to_agent_parses_expect_reply_false() {
         let (_server, base, requests) = isolated_api("full");
-        assert_cli_success(isolated_cli(
+        assert_cli_success(invoke(
             &base,
-            &[
-                "agentdesk",
-                "send-to-agent",
-                "--from",
-                "a",
-                "--to",
-                "b",
-                "--message",
-                "hi",
-                "--expect-reply",
-                "false",
-                "--start-turn",
-                "--no-prefix",
-                "--channel-kind",
-                "cdx",
-            ],
+            "agentdesk send-to-agent --from a --to b --message hi --expect-reply false --start-turn --no-prefix --channel-kind cdx",
         ));
         let post = requests.try_recv().unwrap();
         assert_eq!(post["path"], "/api/agents/b/handoff");

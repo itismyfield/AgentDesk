@@ -29,8 +29,8 @@ async fn worker_profile_routes_preserve_execution_auth_and_remove_admin_methods(
     std::fs::create_dir_all(&config.policies.dir).unwrap();
     let engine = crate::ke_engine_test_host::policy_engine(&config).unwrap();
     for profile in [
-        crate::config::RuntimeProfile::Full,
         crate::config::RuntimeProfile::Runner,
+        crate::config::RuntimeProfile::Full,
     ] {
         config.cluster.runtime_profile = profile;
         let state = AppState {
@@ -43,19 +43,34 @@ async fn worker_profile_routes_preserve_execution_auth_and_remove_admin_methods(
             cluster_instance_id: None,
         };
         let app = compose_api_router(state.clone()).with_state(state);
-        let mut cli = request("POST", "/sessions/host:fixture/force-kill", true);
-        cli.headers_mut()
+        let kill = "/sessions/host:fixture/force-kill";
+        let mut ordinary = request("POST", kill, true);
+        ordinary
+            .headers_mut()
             .insert("content-type", "application/json".parse().unwrap());
-        *cli.body_mut() = Body::from(r#"{"cli_legacy_only":true}"#);
-        let response = app.clone().oneshot(cli).await.unwrap();
+        *ordinary.body_mut() = Body::from(r#"{"retry":true}"#);
         assert_eq!(
-            response.status(),
-            if profile.is_full() {
-                StatusCode::INTERNAL_SERVER_ERROR
-            } else {
-                StatusCode::FORBIDDEN
-            }
+            app.clone().oneshot(ordinary).await.unwrap().status(),
+            StatusCode::INTERNAL_SERVER_ERROR
         );
+        for forwarded in [true, false] {
+            let mut cli = request("POST", kill, true);
+            cli.headers_mut()
+                .insert("content-type", "application/json".parse().unwrap());
+            *cli.body_mut() = Body::from(r#"{"cli_legacy_only":true,"retry":true}"#);
+            if forwarded {
+                cli.headers_mut()
+                    .insert("x-agentdesk-forwarded-by", "full".parse().unwrap());
+                cli.headers_mut()
+                    .insert("x-agentdesk-session-owner", "owner".parse().unwrap());
+            }
+            let response = app.clone().oneshot(cli).await.unwrap();
+            assert_eq!(
+                response.status(),
+                StatusCode::FORBIDDEN,
+                "{profile:?} forwarded={forwarded}"
+            );
+        }
         for (method, path) in [
             ("GET", "/health/detail"),
             ("GET", "/quotas/local"),

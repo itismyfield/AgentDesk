@@ -74,6 +74,28 @@ fn path(key: &str) -> String {
     format!("/sessions/{key}/force-kill")
 }
 
+async fn cli_kill(app: axum::Router, key: &str, peer: &str) -> (StatusCode, Value) {
+    use axum::body::{Body, to_bytes};
+    use tower::ServiceExt;
+
+    let peer = peer.parse::<std::net::SocketAddr>().unwrap();
+    let request = axum::http::Request::post(path(key))
+        .extension(axum::extract::ConnectInfo(peer))
+        .header("authorization", format!("Bearer {AUTH}"))
+        .header("content-type", "application/json")
+        .body(Body::from(
+            r#"{"cli_legacy_only":true,"retry":true,"reason":"e08 test"}"#,
+        ))
+        .unwrap();
+    let reply = app.oneshot(request).await.unwrap();
+    let status = reply.status();
+    let bytes = to_bytes(reply.into_body(), 1 << 20).await.unwrap();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
 impl Node {
     /// The bound execution as the agent's session on its dispatched card, and an active auto-queue
     /// run of the agent whose only entry already failed, so an activation completes the run.
@@ -193,7 +215,10 @@ fn e08_force_kill_retires_then_applies_effects_once_pg() {
         node.start(51, "turn-a", Some(DISPATCH)).await;
         test_queue::queue_original(&node.shared, channel()).await;
         let untouched = node.killed(&rig).await;
-        let (status, reply) = node.post(&path(&node.key), json!({"cli_legacy_only": true})).await;
+        let (status, reply) = cli_kill(node.app(), &node.key, "192.0.2.1:1234").await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{reply}");
+        assert_eq!(node.killed(&rig).await, untouched);
+        let (status, reply) = cli_kill(node.app(), &node.key, "127.0.0.1:1234").await;
         assert_eq!(status, StatusCode::CONFLICT, "{reply}");
         assert_eq!(node.killed(&rig).await, untouched);
         let before = cancelled_events();

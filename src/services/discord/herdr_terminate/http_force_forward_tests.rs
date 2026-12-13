@@ -311,6 +311,19 @@ fn e08_non_owner_real_forward_once_pg() {
     runtime.block_on(async {
         let mut rows_ran = 0;
         let mut node = Node::bind_e08(&rig, herdr::HostedState::Bound).await;
+        let old = Forwarding::start(&node, PLAIN).await;
+        node.start(51, "turn-a", Some(DISPATCH)).await;
+        let before = node.killed(&rig).await;
+        let (status, reply) = cli_kill(old.origin.clone(), &node.key, "127.0.0.1:1234").await;
+        assert_eq!(
+            old.received().len(),
+            0,
+            "old owner must receive no CLI request"
+        );
+        assert!(!status.is_success(), "{reply}");
+        assert_eq!(node.killed(&rig).await, before);
+        runs(&node, "turn-a").await;
+        drop(old);
         for name in E08_ROWS {
             let mut body = json!({"retry": true, "reason": "e08 test"});
             if name == "cli-keeps-herdr" {
