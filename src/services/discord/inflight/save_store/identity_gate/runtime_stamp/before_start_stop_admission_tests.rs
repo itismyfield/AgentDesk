@@ -3,7 +3,7 @@
 use super::*;
 use crate::domain::lifecycle::InflightRestartMode;
 use crate::services::discord::inflight::{self};
-const CHANNEL: u64 = 1_479_671_301_387_190_000;
+const CHANNEL: u64 = 900_000_000_084_782_100;
 const NONCE: &str = "nonce-before-start";
 const ADMITTED: u64 = 5;
 
