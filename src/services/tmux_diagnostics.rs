@@ -252,36 +252,6 @@ fn read_recent_output_hint(output_path: &str) -> Option<String> {
     ))
 }
 
-/// Whether a follow-up FIFO error indicates the session should be killed and
-/// recreated.  Returns `true` for infrastructure failures (broken pipe, file
-/// not found, bad descriptor) but *not* for permission errors or unrelated I/O
-/// failures — those indicate a deeper issue that blind retry won't fix.
-pub fn should_recreate_session_after_followup_fifo_error(err: &str) -> bool {
-    if err.is_empty() {
-        return false;
-    }
-    // Broken pipe on write/flush — process on the other end is dead
-    if err.contains("Broken pipe") {
-        return true;
-    }
-    // FIFO file was deleted or doesn't exist
-    if err.contains("No such file or directory") || err.contains("entity not found") {
-        return true;
-    }
-    // Bad file descriptor — FIFO was closed or became invalid
-    if err.contains("Bad file descriptor") {
-        return true;
-    }
-    // No such device — FIFO target disappeared
-    if err.contains("No such device") {
-        return true;
-    }
-    false
-}
-
-/// #170: Classify ProcessBackend stdin pipe errors as recoverable (session recreation)
-/// or unrecoverable. Similar to `should_recreate_session_after_followup_fifo_error`
-/// but for stdin pipe errors instead of FIFO errors.
 pub fn should_recreate_session_after_stdin_error(err: &str) -> bool {
     if err.is_empty() {
         return false;

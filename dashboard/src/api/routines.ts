@@ -19,6 +19,7 @@ export interface RoutineRecord {
   name: string;
   status: RoutineStatus | string;
   execution_strategy: "fresh" | "persistent" | string;
+  execution_node?: string | null;
   schedule: string | null;
   next_due_at: string | null;
   last_run_at: string | null;
@@ -34,6 +35,12 @@ export interface RoutineRecord {
   updated_at: string;
 }
 
+export interface RoutineRunPlacement {
+  requested_node?: string | null;
+  execution_instance_id?: string | null;
+  fallback_reason?: string | null;
+}
+
 export interface RoutineRunRecord {
   id: string;
   routine_id: string;
@@ -42,6 +49,7 @@ export interface RoutineRunRecord {
   turn_id: string | null;
   lease_expires_at: string | null;
   result_json: unknown | null;
+  run_spec?: { placement?: RoutineRunPlacement | null } | null;
   error: string | null;
   discord_log_status: string | null;
   discord_log_error: string | null;
@@ -79,6 +87,7 @@ export async function getRoutines(filters?: {
   const query = params.toString();
   const data = await request<{ routines: RoutineRecord[] }>(
     `/api/routines${query ? `?${query}` : ""}`,
+    { cache: "no-store", shareInflight: false },
   );
   return data.routines;
 }
@@ -165,6 +174,19 @@ export async function resumeRoutine(routineId: string): Promise<RoutineLifecycle
     `/api/routines/${encodeURIComponent(routineId)}/resume`,
     { ...ROUTINE_MUTATION, body: "{}" },
   );
+}
+
+const executionNodePatch = z.object({
+  routine: z.object({ id: z.string().min(1), execution_node: z.string().nullable() }),
+});
+
+export async function patchRoutineExecutionNode(routineId: string, executionNode: string | null) {
+  const { routine } = await request(
+    `/api/routines/${encodeURIComponent(routineId)}`,
+    { ...ROUTINE_MUTATION, method: "PATCH", body: JSON.stringify({ execution_node: executionNode }) },
+    executionNodePatch.refine((data) => data.routine.id === routineId),
+  );
+  return routine;
 }
 
 export async function getRoutineMetrics(filters?: {
