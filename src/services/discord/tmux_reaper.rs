@@ -354,8 +354,6 @@ pub(super) async fn reap_dead_tmux_sessions(shared: &Arc<SharedData>) {
     // When a unified-thread run completes, the JS policy writes a kv_meta flag
     // for us to pick up and kill the shared tmux session.
     process_unified_thread_kill_signals(shared).await;
-
-    reap_orphan_tmux_wrapper_processes().await;
 }
 
 /// Reaps the dead sessions among `output`: the host guard reads the rows as stored before
@@ -673,151 +671,11 @@ async fn reap_fresh_routine_orphan(
     killed
 }
 
-#[cfg(unix)]
-async fn reap_orphan_tmux_wrapper_processes() {
-    let wrappers = tokio::time::timeout(
-        std::time::Duration::from_secs(10),
-        tokio::task::spawn_blocking(list_orphan_tmux_wrapper_processes),
-    )
-    .await
-    .ok()
-    .and_then(Result::ok)
-    .unwrap_or_default();
-
-    if wrappers.is_empty() {
-        return;
-    }
-
-    let count = wrappers.len();
-    let killed = tokio::task::spawn_blocking(move || {
-        let mut killed = 0u32;
-        for wrapper in wrappers {
-            if wrapper.pid <= 0 || wrapper.pid as u32 == std::process::id() {
-                continue;
-            }
-            let ts = chrono::Local::now().format("%H:%M:%S");
-            tracing::info!(
-                "  [{ts}] 🧹 killing orphan {} wrapper pid={} session={}",
-                wrapper.provider.as_str(),
-                wrapper.pid,
-                wrapper.tmux_session_name.as_deref().unwrap_or("unknown")
-            );
-            crate::services::process::kill_pid_tree(wrapper.pid as u32);
-            killed += 1;
-        }
-        killed
-    })
-    .await
-    .unwrap_or(0);
-
-    if killed > 0 {
-        let ts = chrono::Local::now().format("%H:%M:%S");
-        tracing::info!("  [{ts}] 🧹 Reaped {killed}/{count} orphan tmux wrapper process(es)");
-    }
-}
-
-#[cfg(unix)]
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct OrphanTmuxWrapperProcess {
-    pid: i32,
-    provider: ProviderKind,
-    tmux_session_name: Option<String>,
-}
-
-#[cfg(unix)]
-fn list_orphan_tmux_wrapper_processes() -> Vec<OrphanTmuxWrapperProcess> {
-    let output = match std::process::Command::new("ps")
-        .args(["-axo", "pid=,ppid=,command="])
-        .output()
-    {
-        Ok(output) if output.status.success() => output,
-        _ => return Vec::new(),
-    };
-
-    String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .filter_map(parse_orphan_tmux_wrapper_process_line)
-        .collect()
-}
-
-#[cfg(unix)]
-fn parse_orphan_tmux_wrapper_process_line(line: &str) -> Option<OrphanTmuxWrapperProcess> {
-    let trimmed = line.trim_start();
-    let first_end = trimmed.find(char::is_whitespace)?;
-    let pid = trimmed[..first_end].parse::<i32>().ok()?;
-    let rest = trimmed[first_end..].trim_start();
-    let second_end = rest.find(char::is_whitespace)?;
-    let ppid = rest[..second_end].parse::<i32>().ok()?;
-    let command = rest[second_end..].trim_start();
-
-    if ppid != 1 {
-        return None;
-    }
-
-    let argv: Vec<&str> = command.split_whitespace().collect();
-    if !command_invokes_agentdesk_binary(&argv) {
-        return None;
-    }
-    let provider = argv
-        .iter()
-        .find_map(|token| provider_for_managed_tmux_wrapper_subcommand(token))?;
-
-    if extract_arg_value(&argv, "--output-file").is_none() {
-        return None;
-    }
-
-    let has_input_fifo = extract_arg_value(&argv, "--input-fifo").is_some();
-    let has_pipe_input_mode = extract_arg_value(&argv, "--input-mode") == Some("pipe");
-    if !has_input_fifo && !has_pipe_input_mode {
-        return None;
-    }
-
-    Some(OrphanTmuxWrapperProcess {
-        pid,
-        provider,
-        tmux_session_name: extract_tmux_session_name_from_wrapper_command(command),
-    })
-}
-
-#[cfg(unix)]
-fn command_invokes_agentdesk_binary(argv: &[&str]) -> bool {
-    argv.first()
-        .and_then(|exe| std::path::Path::new(exe).file_name())
-        .and_then(|basename| basename.to_str())
-        == Some("agentdesk")
-}
-
-#[cfg(unix)]
-fn provider_for_managed_tmux_wrapper_subcommand(token: &str) -> Option<ProviderKind> {
-    crate::services::provider::provider_registry()
-        .iter()
-        .filter(|entry| entry.managed_tmux_backend)
-        .find(|entry| entry.managed_tmux_wrapper_subcommand == Some(token))
-        .and_then(|entry| ProviderKind::from_str(entry.id))
-}
-
-#[cfg(unix)]
-fn extract_arg_value<'a>(argv: &'a [&str], flag: &str) -> Option<&'a str> {
-    argv.windows(2)
-        .find_map(|window| (window[0] == flag).then_some(window[1]))
-}
-
-#[cfg(unix)]
-fn extract_tmux_session_name_from_wrapper_command(command: &str) -> Option<String> {
-    let argv: Vec<&str> = command.split_whitespace().collect();
-    let output_path = extract_arg_value(&argv, "--output-file")?;
-    let basename = std::path::Path::new(output_path).file_name()?.to_str()?;
-    let stem = basename.strip_suffix(".jsonl").unwrap_or(basename);
-    let pos = stem.find("AgentDesk-")?;
-    Some(stem[pos..].to_string())
-}
-
 #[cfg(all(test, unix))]
 mod tests {
     use super::{
-        extract_tmux_session_name_from_wrapper_command, finalize_stale_busy_turn,
-        parse_orphan_tmux_wrapper_process_line, provider_for_managed_tmux_wrapper_subcommand,
-        reap_stale_busy_mailboxes_with_probe, stale_busy_turn_is_still_reapable,
+        finalize_stale_busy_turn, reap_stale_busy_mailboxes_with_probe,
+        stale_busy_turn_is_still_reapable,
     };
     use crate::services::provider::{CancelToken, ProviderKind};
     use futures::future::BoxFuture;
@@ -1327,90 +1185,6 @@ agents:
             Some(user_msg_id),
             "the turn must retain mailbox ownership on skip"
         );
-    }
-
-    #[test]
-    fn extracts_tmux_session_name_from_legacy_output_path() {
-        let command = "/Users/me/.adk/release/bin/agentdesk codex-tmux-wrapper \
-            --output-file /var/folders/x/agentdesk-AgentDesk-codex-adk-cdx.jsonl \
-            --input-fifo /var/folders/x/agentdesk-AgentDesk-codex-adk-cdx.unused-fifo";
-
-        assert_eq!(
-            extract_tmux_session_name_from_wrapper_command(command).as_deref(),
-            Some("AgentDesk-codex-adk-cdx")
-        );
-    }
-
-    #[test]
-    fn parses_ppid_one_managed_provider_wrappers() {
-        let claude_line = " 6259     1 /Users/me/.adk/release/bin/agentdesk tmux-wrapper --output-file /var/folders/x/agentdesk-AgentDesk-claude-adk-cc.jsonl --input-fifo /var/folders/x/agentdesk-AgentDesk-claude-adk-cc.unused-fifo";
-        let claude = parse_orphan_tmux_wrapper_process_line(claude_line).unwrap();
-        assert_eq!(claude.pid, 6259);
-        assert_eq!(claude.provider, ProviderKind::Claude);
-        assert_eq!(
-            claude.tmux_session_name.as_deref(),
-            Some("AgentDesk-claude-adk-cc")
-        );
-
-        let line = " 6260     1 /Users/me/.adk/release/bin/agentdesk codex-tmux-wrapper --output-file /var/folders/x/agentdesk-AgentDesk-codex-adk-cdx.jsonl --input-mode pipe";
-        let parsed = parse_orphan_tmux_wrapper_process_line(line).unwrap();
-        assert_eq!(parsed.pid, 6260);
-        assert_eq!(parsed.provider, ProviderKind::Codex);
-        assert_eq!(
-            parsed.tmux_session_name.as_deref(),
-            Some("AgentDesk-codex-adk-cdx")
-        );
-    }
-
-    #[test]
-    fn rejects_live_parent_wrappers() {
-        let live_line = " 6261  6988 /Users/me/.adk/release/bin/agentdesk codex-tmux-wrapper --output-file /Users/me/.adk/release/runtime/sessions/host-AgentDesk-codex-adk-cdx.jsonl";
-        assert!(parse_orphan_tmux_wrapper_process_line(live_line).is_none());
-    }
-
-    #[test]
-    fn rejects_partial_substring_matches() {
-        let line = " 6260     1 /Users/me/.adk/release/bin/agentdesk not-codex-tmux-wrapper --output-file /var/folders/x/agentdesk-AgentDesk-codex-adk-cdx.jsonl --input-mode pipe";
-        assert!(parse_orphan_tmux_wrapper_process_line(line).is_none());
-
-        let flag_line = " 6260     1 /Users/me/.adk/release/bin/agentdesk codex-tmux-wrapper --not-output-file /var/folders/x/agentdesk-AgentDesk-codex-adk-cdx.jsonl --input-mode pipe";
-        assert!(parse_orphan_tmux_wrapper_process_line(flag_line).is_none());
-    }
-
-    #[test]
-    fn rejects_non_agentdesk_commands_with_wrapper_tokens() {
-        let line = " 6260     1 /usr/bin/python3 codex-tmux-wrapper --output-file /var/folders/x/agentdesk-AgentDesk-codex-adk-cdx.jsonl --input-mode pipe";
-        assert!(parse_orphan_tmux_wrapper_process_line(line).is_none());
-    }
-
-    #[test]
-    fn accepts_persistent_runtime_session_paths() {
-        let line = " 6260     1 /Users/me/.adk/release/bin/agentdesk codex-tmux-wrapper --output-file /Users/me/.adk/release/runtime/sessions/host-AgentDesk-codex-adk-cdx.jsonl --input-mode pipe";
-        let parsed = parse_orphan_tmux_wrapper_process_line(line).unwrap();
-        assert_eq!(parsed.provider, ProviderKind::Codex);
-        assert_eq!(
-            parsed.tmux_session_name.as_deref(),
-            Some("AgentDesk-codex-adk-cdx")
-        );
-    }
-
-    #[test]
-    fn rejects_wrappers_without_required_input_flags() {
-        let line = " 6260     1 /Users/me/.adk/release/bin/agentdesk codex-tmux-wrapper --output-file /var/folders/x/agentdesk-AgentDesk-codex-adk-cdx.jsonl";
-        assert!(parse_orphan_tmux_wrapper_process_line(line).is_none());
-    }
-
-    #[test]
-    fn provider_helper_maps_only_managed_wrapper_subcommands() {
-        assert_eq!(
-            provider_for_managed_tmux_wrapper_subcommand("tmux-wrapper"),
-            Some(ProviderKind::Claude)
-        );
-        assert_eq!(
-            provider_for_managed_tmux_wrapper_subcommand("codex-tmux-wrapper"),
-            Some(ProviderKind::Codex)
-        );
-        assert_eq!(provider_for_managed_tmux_wrapper_subcommand("gemini"), None);
     }
 
     /// Seeds a busy Claude channel whose recorded tmux session the probe will call dead.
