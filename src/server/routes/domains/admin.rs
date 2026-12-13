@@ -93,6 +93,16 @@ fn release_notes_router() -> ApiRouter {
         )
         .route("/release-notes/{id}", get(release_notes::get))
         .layer(DefaultBodyLimit::max(release_notes::BODY_LIMIT_BYTES))
+        .route(
+            "/release-notes/assets/{name}",
+            put(release_notes::assets::put).layer(DefaultBodyLimit::max(
+                release_notes::assets::BODY_LIMIT_BYTES,
+            )),
+        )
+        .route(
+            "/release-notes/assets/{name}",
+            get(release_notes::assets::get),
+        )
 }
 
 pub(crate) fn router(state: AppState) -> ApiRouter {
