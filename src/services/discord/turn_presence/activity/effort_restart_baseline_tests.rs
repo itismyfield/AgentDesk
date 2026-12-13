@@ -141,8 +141,17 @@ pub(super) fn append(path: &Path, records: &[Value]) -> u64 {
     file.metadata().unwrap().len()
 }
 
-#[test]
-fn same_source_open_without_closer_progresses_after_exact_end() {
+#[tokio::test(start_paused = true)]
+async fn same_source_open_without_closer_progresses_after_exact_end() {
+    use crate::services::tui_o::store::InitSource;
+    use crate::services::tui_o::writer::{
+        actor::Actor,
+        input_facts::Ordered,
+        pieces::UnitDeriver,
+        progress::Publisher,
+        rotation::Sources,
+        test_support::{FakeBindings, Harness, row},
+    };
     {
         let fixture = Fixture::new(8_109_220_001, &[prompt("old")]);
         let cutoff = std::fs::metadata(&fixture.binding.source.path)
@@ -165,5 +174,156 @@ fn same_source_open_without_closer_progresses_after_exact_end() {
         let closed = stamp.unwrap().closed.unwrap();
         assert_eq!(closed.source, fixture.binding.source.path);
         assert!(!closed.aborted);
+    }
+    let body = row("physical-body", "last complete assistant output");
+    let opener = prompt("old").to_string();
+    for (index, (starts_open, tail, expected)) in [
+        (
+            true,
+            &body[..body.len() - 1],
+            &["last complete assistant output"][..],
+        ),
+        (true, &b"{\"type\":\"assistant\""[..], &[][..]),
+        (false, opener.as_bytes(), &[][..]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let channel = 8_109_220_003 + index as u64;
+        let initial = if starts_open {
+            vec![prompt("old")]
+        } else {
+            Vec::new()
+        };
+        let fixture = Fixture::new(channel, &initial);
+        let path = &fixture.binding.source.path;
+        let start = std::fs::metadata(path).unwrap().len();
+        let write = |bytes: &[u8]| {
+            std::fs::OpenOptions::new()
+                .append(true)
+                .open(path)
+                .unwrap()
+                .write_all(bytes)
+                .unwrap();
+        };
+        write(tail);
+        let eof = start + tail.len() as u64;
+        let witness = fixture.end("old", if starts_open { start } else { eof }, eof);
+        assert_eq!(
+            witness.prefix_hash,
+            hex::encode(Sha256::digest(std::fs::read(path).unwrap()))
+        );
+
+        let mut readers = [
+            InputFacts::open(fixture.binding.clone()).unwrap(),
+            InputFacts::open_observation_at(fixture.binding.clone(), 0).unwrap(),
+        ];
+        for (index, facts) in readers.iter_mut().enumerate() {
+            if index == 0 {
+                facts.poll(u64::MAX).unwrap();
+            } else {
+                facts.poll_observation_until(eof, eof, eof).unwrap();
+            }
+            assert!(!facts.caught_up().unwrap());
+        }
+        fixture.store_end(&witness);
+        let history = fixture
+            .live()
+            .binding_events(channel, ShadowProvider::Claude)
+            .unwrap();
+        let install = |facts: &mut InputFacts| {
+            let ends = restart_end::read_durable(fixture.root.path(), channel).unwrap();
+            facts.set_restart_ends(
+                crate::services::tui_o::writer::restart_end::validated(
+                    ends,
+                    &history,
+                    &fixture.binding,
+                )
+                .unwrap(),
+            );
+        };
+        for (index, facts) in readers.iter_mut().enumerate() {
+            install(facts);
+            let outcome = if index == 0 {
+                facts.poll(u64::MAX)
+            } else {
+                facts.poll_observation_until(eof, eof, eof)
+            }
+            .unwrap();
+            assert_eq!((outcome.through, outcome.state), (eof, TurnState::Idle));
+            assert!(facts.caught_up().unwrap() && facts.restart_ended());
+            assert!(
+                !facts
+                    .events()
+                    .iter()
+                    .any(|event| matches!(event, Ordered::Closed { .. }))
+            );
+            assert_eq!(facts.last_closed_range(), None);
+        }
+
+        let harness = Harness::build_channel(channel, |_| {
+            vec![InitSource {
+                source_id: fixture.binding.source.clone(),
+                delivery_start: 0,
+                prefix_hash: hex::encode(Sha256::digest(b"")),
+            }]
+        });
+        harness.gate.acquired();
+        restart_end::append(harness._runtime.path(), &witness).unwrap();
+        let bindings = Arc::new(FakeBindings::new());
+        for event in history.iter().cloned() {
+            bindings.commit(event);
+        }
+        let actor = || {
+            Actor::new_for_test(
+                harness.writer(),
+                UnitDeriver::new(channel, ShadowProvider::Claude),
+                Sources::new(channel, ShadowProvider::Claude, bindings.clone()),
+                bindings.clone(),
+            )
+        };
+        let progress = Publisher::new(channel);
+        let mut writer = actor();
+        writer
+            .refresh_for_test(ShadowProvider::Claude)
+            .await
+            .unwrap();
+        writer.resume_sources_for_test().unwrap();
+        writer.read_sources_for_test();
+        writer.deliver_owed_for_test(&progress).await;
+        assert_eq!(harness.port.posts(), expected);
+        write(b"\n");
+        append(path, &[prompt("new")]);
+        for facts in &mut readers {
+            install(facts);
+            assert_eq!(
+                facts.poll(u64::MAX).unwrap().state,
+                TurnState::Open {
+                    native_turn_id: Some("new".into())
+                }
+            );
+            assert!(facts.caught_up().unwrap());
+        }
+        let mut rebuilt = InputFacts::open(fixture.binding.clone()).unwrap();
+        install(&mut rebuilt);
+        rebuilt.poll(u64::MAX).unwrap();
+        assert_eq!(
+            rebuilt.poll(u64::MAX).unwrap().state,
+            TurnState::Open {
+                native_turn_id: Some("new".into())
+            }
+        );
+        writer.read_sources_for_test();
+        writer.deliver_owed_for_test(&progress).await;
+        drop(writer);
+        let mut writer = actor();
+        writer
+            .refresh_for_test(ShadowProvider::Claude)
+            .await
+            .unwrap();
+        writer.resume_sources_for_test().unwrap();
+        writer.read_sources_for_test();
+        writer.deliver_owed_for_test(&progress).await;
+        assert_eq!(harness.port.posts(), expected);
     }
 }
