@@ -207,17 +207,7 @@ pub async fn activate<I: HostIo>(
                 continue;
             }
             short = 0;
-            if let Ok((bound, _)) = adoption::logged(&events)
-                && let Some(source) = bound.last()
-                && events
-                    .iter()
-                    .rev()
-                    .find(|event| {
-                        crate::services::tui_o::writer::rotation::bound_source(event)
-                            == Some(*source)
-                    })
-                    .is_some_and(|event| event.seq <= boundary.takeover_after)
-            {
+            let Some(refused) = adoption::logged(&events).err() else {
                 let waiting = Waiting {
                     io,
                     channel,
@@ -229,8 +219,7 @@ pub async fn activate<I: HostIo>(
                 };
                 match deferred::attempt(&waiting, events).await {
                     Ok(()) => return true,
-                    Err(refused) if refused.hold == Hold::Final => {
-                        release(candidate, &alarms, channel, &refused.to_string());
+                    Err(refused) if deferred::stop_after_refusal(&waiting, &alarms, &refused) => {
                         return false;
                     }
                     Err(refused) => {
@@ -242,7 +231,7 @@ pub async fn activate<I: HostIo>(
                 }
                 wake.wait().await;
                 continue;
-            }
+            };
             let no_bound_source = first_bound(&events).is_none()
                 && !events.iter().any(|event| {
                     matches!(
@@ -253,17 +242,11 @@ pub async fn activate<I: HostIo>(
                         }
                     )
                 });
-            match adoption::logged(&events) {
-                Err(refused) if refused.hold == Hold::Binding => {}
-                Err(_) if no_bound_source => {}
-                Err(refused) => {
-                    candidate.observe_late_adoption_reason(
-                        "binding log did not prove an adoptable source",
-                    );
-                    release(candidate, &alarms, channel, &refused.to_string());
-                    return false;
-                }
-                Ok(_) => {}
+            if refused.hold != Hold::Binding && !no_bound_source {
+                candidate
+                    .observe_late_adoption_reason("binding log did not prove an adoptable source");
+                release(candidate, &alarms, channel, &refused.to_string());
+                return false;
             }
         }
         wake.wait().await;

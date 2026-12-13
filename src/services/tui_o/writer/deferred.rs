@@ -1,7 +1,7 @@
 use super::activation;
 use super::adoption::{self, Hold, Refused, Snapshot};
 use super::binding::{BindingEvent, BindingEvents};
-use super::host::{FencedFacts, HostIo, release, until_owned};
+use super::host::{FencedFacts, HostIo, release, stop, until_owned};
 use super::late_adopt::Wake;
 use crate::services::tui_o::channel_policy::{Adoption, Candidate};
 use crate::services::tui_o::ownership::OwnershipGate;
@@ -54,10 +54,7 @@ pub(super) async fn retry<I: HostIo>(waiting: Waiting<'_, I>) -> bool {
         };
         match result {
             Ok(()) => return true,
-            Err(refused) if refused.hold == Hold::Final => {
-                release(candidate, &alarms, channel, &refused.to_string());
-                return false;
-            }
+            Err(refused) if stop_after_refusal(&waiting, &alarms, &refused) => return false,
             Err(refused) => {
                 let detail = refused.to_string();
                 if logged.replace(detail.clone()) != Some(detail.clone()) {
@@ -68,6 +65,27 @@ pub(super) async fn retry<I: HostIo>(waiting: Waiting<'_, I>) -> bool {
         wake.wait().await;
     }
     false
+}
+
+pub(super) fn stop_after_refusal<I: HostIo>(
+    waiting: &Waiting<'_, I>,
+    alarms: &I::Alarms,
+    refused: &Refused,
+) -> bool {
+    let (candidate, channel) = (waiting.candidate, waiting.channel);
+    if candidate.peek() != Adoption::Deferred {
+        stop(
+            candidate,
+            alarms,
+            channel,
+            &format!("first activation: {refused}"),
+        );
+    } else if refused.hold == Hold::Final {
+        release(candidate, alarms, channel, &refused.to_string());
+    } else {
+        return false;
+    }
+    true
 }
 
 pub(super) async fn attempt<I: HostIo>(
@@ -111,11 +129,16 @@ pub(super) async fn attempt<I: HostIo>(
         if queued_bodies != 0 {
             return Err(Refused::retry(format!("{queued_bodies} queued bodies")));
         }
+        let mut rechecked = None;
         let sources = || {
             if waiting.candidate.sends() != fence_sends {
                 return Err("a body send changed while O fenced activation".into());
             }
-            snapshot.recheck(waiting.log, channel).map_err(String::from)
+            snapshot.recheck(waiting.log, channel).map_err(|refused| {
+                let detail = refused.to_string();
+                rechecked = Some(refused);
+                detail
+            })
         };
         let local = || Ok(io.local_custody(channel, provider)?.active() || io.relaying(channel));
         waiting
@@ -134,7 +157,7 @@ pub(super) async fn attempt<I: HostIo>(
             })
             .flatten()
             .ok_or_else(|| Refused::retry("gateway ownership changed before O activation"))?
-            .map_err(Refused::retry)
+            .map_err(|detail| rechecked.unwrap_or_else(|| Refused::retry(detail)))
     })();
     if let Err(error) = hold.release().await {
         tracing::warn!(channel, %error, "[tui_o] intake fence rollback failed");

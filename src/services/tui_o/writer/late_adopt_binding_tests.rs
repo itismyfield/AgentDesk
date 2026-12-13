@@ -266,3 +266,170 @@ async fn late_adopt_rotation_at_the_stalled_commit_keeps_the_reservation() {
     assert!(f.harness.store.read_init(CHANNEL).unwrap().is_none());
     handle.stop_and_join().await.unwrap();
 }
+
+#[tokio::test(start_paused = true)]
+async fn late_adopt_rotated_closed_sources_commit_at_eof() {
+    use crate::services::tui_o::writer::late_adopt;
+    use std::time::Duration;
+
+    if !test_override::isolated_binding_case(concat!(
+        module_path!(),
+        "::late_adopt_rotated_closed_sources_commit_at_eof"
+    )) {
+        return;
+    }
+    for newest in [2, 3] {
+        let f = Fixture::new();
+        let candidate =
+            test_override::with_channels(|boot| boot.unwrap().candidate(CHANNEL).unwrap().clone());
+        f.io.base.busy.store(true, Ordering::SeqCst);
+        append(&f.path, &[row("old", "old answer"), closed()].concat());
+        let mut events = vec![bound(1, source_id_for("s1", &f.path).unwrap())];
+        f.io.log.replace(events.clone());
+
+        let activation = late_adopt::activate(
+            &*f.io,
+            CHANNEL,
+            ShadowProvider::Claude,
+            &f.harness.store,
+            &*f.io.log,
+            &candidate,
+            &f.harness.gate,
+        );
+        tokio::pin!(activation);
+        assert!(futures::poll!(activation.as_mut()).is_pending());
+        assert_eq!(
+            candidate.late_adoption_reason(),
+            Some("no unique transcript bound since the floor")
+        );
+
+        let transcript = |seq| root(&f.harness).join(format!("rotated-{seq}.jsonl"));
+        for seq in 2..=newest {
+            let path = transcript(seq);
+            let session = format!("s{seq}");
+            let mut answer: serde_json::Value =
+                serde_json::from_slice(&row("rotated", "already relayed")).unwrap();
+            answer["sessionId"] = serde_json::json!(&session);
+            std::fs::write(&path, format!("{answer}\n")).unwrap();
+            if seq < newest {
+                append(&path, &closed());
+            }
+            events.push(bound(seq, source_id_for(&session, &path).unwrap()));
+            f.io.log.replace(events.clone());
+            assert!(futures::poll!(activation.as_mut()).is_pending());
+        }
+        assert_eq!(candidate.peek(), Adoption::Deferred);
+        assert!(f.harness.store.read_init(CHANNEL).unwrap().is_none());
+
+        f.io.base.busy.store(false, Ordering::SeqCst);
+        f.io.log.notice.send_replace(newest);
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), activation.as_mut())
+                .await
+                .is_err()
+        );
+        assert_eq!(candidate.peek(), Adoption::Deferred);
+        assert!(f.harness.store.read_init(CHANNEL).unwrap().is_none());
+
+        let current = transcript(newest);
+        append(&current, &closed());
+        assert!(
+            tokio::time::timeout(Duration::from_secs(6), activation)
+                .await
+                .expect("a closed rotated source must commit on the next retry")
+        );
+        assert_eq!(candidate.peek(), Adoption::Committed);
+        let init = f.harness.store.read_init(CHANNEL).unwrap().unwrap();
+        assert_eq!(
+            init.sources[0].source_id,
+            source_id_for(&format!("s{newest}"), &current).unwrap()
+        );
+        assert_eq!(
+            init.sources[0].delivery_start,
+            std::fs::metadata(&current).unwrap().len()
+        );
+        assert!(f.io.base.alarms.0.lock().unwrap().is_empty());
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn late_eof_final_and_held_refusals_stop_before_retry_wait() {
+    use crate::services::tui_o::store::{ERA_FILE, STORE_DIR_NAME, fault};
+    use crate::services::tui_o::writer::activation::test_hook::{self, Step};
+    use crate::services::tui_o::writer::late_adopt;
+    use std::time::Duration;
+
+    if !test_override::isolated_binding_case(concat!(
+        module_path!(),
+        "::late_eof_final_and_held_refusals_stop_before_retry_wait"
+    )) {
+        return;
+    }
+    for held in [true, false] {
+        let f = Fixture::new();
+        let candidate =
+            test_override::with_channels(|boot| boot.unwrap().candidate(CHANNEL).unwrap().clone());
+        append(&f.path, &[row("old", "old answer"), closed()].concat());
+        let mut first = bound(1, source_id_for("s1", &f.path).unwrap());
+        let era = root(&f.harness).join(STORE_DIR_NAME).join(ERA_FILE);
+        let failure = held.then(|| {
+            fault::plant(
+                &era,
+                fault::Step::Write,
+                std::io::ErrorKind::StorageFull,
+                Some(1),
+            )
+        });
+        if !held {
+            let other = root(&f.harness).join("named.jsonl");
+            std::fs::write(&other, b"").unwrap();
+            let BindingRecord::Bound { parent_hint, .. } = &mut first.record else {
+                unreachable!()
+            };
+            *parent_hint = Some(source_id_for("named", &other).unwrap());
+            test_hook::set(CHANNEL, Step::AfterFence, move || {
+                append(
+                    &other,
+                    &row("grew", "a named-only source is no longer empty"),
+                );
+                Ok(())
+            });
+        }
+        f.io.log.replace(vec![first]);
+        let activation = late_adopt::activate(
+            &*f.io,
+            CHANNEL,
+            ShadowProvider::Claude,
+            &f.harness.store,
+            &*f.io.log,
+            &candidate,
+            &f.harness.gate,
+        );
+        assert!(
+            !tokio::time::timeout(Duration::from_secs(1), activation)
+                .await
+                .expect("terminal refusal must return before the five-second wake")
+        );
+        assert_eq!(
+            candidate.peek(),
+            if held {
+                Adoption::Held
+            } else {
+                Adoption::Released
+            }
+        );
+        assert!(f.harness.store.read_era().unwrap().is_none());
+        assert_eq!(f.harness.store.read_init(CHANNEL).unwrap().is_some(), held);
+        let alarms = f.io.base.alarms.0.lock().unwrap();
+        match (held, alarms.as_slice()) {
+            (true, [(CHANNEL, WriterAlarm::Halted { detail })]) => {
+                assert!(detail.contains("first activation: init:"), "{detail}");
+            }
+            (false, [(CHANNEL, WriterAlarm::Released { detail })]) => {
+                assert!(detail.contains("already holds"), "{detail}");
+            }
+            _ => panic!("unexpected terminal alarms: {alarms:?}"),
+        }
+        drop(failure);
+    }
+}
