@@ -39,33 +39,20 @@ pub(in crate::services::discord) use o_witness::{OWitness, classify_relay_stall}
 use poise::serenity_prelude::ChannelId;
 pub(in crate::services::discord) use transition_log::{Transition, TransitionLog};
 
-#[cfg(not(test))]
 static STALL_LOG: std::sync::LazyLock<TransitionLog> =
     std::sync::LazyLock::new(TransitionLog::default);
-// Tests keep one log per thread so one fixture's alert never reaches another's health.
-#[cfg(test)]
-thread_local! {
-    static STALL_LOG: TransitionLog = TransitionLog::default();
-}
 
-fn with_stall_log<R>(read: impl FnOnce(&TransitionLog) -> R) -> R {
-    #[cfg(not(test))]
-    return read(&STALL_LOG);
-    #[cfg(test)]
-    STALL_LOG.with(read)
-}
-
-/// Health reasons for the O channels whose delivery verdict is alerting now.
-pub(in crate::services::discord) fn health_reasons() -> Vec<String> {
-    with_stall_log(|log| log.reasons(ALERT_REASON_FRESH, tokio::time::Instant::now()))
+pub(super) fn process_stall_log() -> &'static TransitionLog {
+    &STALL_LOG
 }
 
 /// Degrades `/api/health` and its detail while an O channel's delivery verdict alerts.
-pub(crate) fn attach_o_stall_reasons(
+pub(super) fn attach_o_stall_reasons(
+    log: &TransitionLog,
     status: &mut super::HealthStatus,
     reasons: &mut Vec<serde_json::Value>,
 ) {
-    for reason in health_reasons() {
+    for reason in log.reasons(ALERT_REASON_FRESH, tokio::time::Instant::now()) {
         *status = status.worsen(super::HealthStatus::Degraded);
         reasons.push(serde_json::Value::String(reason));
     }
@@ -389,15 +376,16 @@ pub(in crate::services::discord) fn turn_age_secs(
 /// concern as [`resolve_bound_selector`] above — what transcript is delivery
 /// bound to, and is that transcript still alive — and because `snapshot.rs` sits
 /// against the 1000-line giant-file threshold.
-pub(in crate::services::discord) fn resolve_transcript_binding_stall(
+pub(super) fn resolve_transcript_binding_stall(
+    log: &TransitionLog,
     provider_name: &str,
     tmux_session: Option<&str>,
-    bound_output_path: Option<&str>,
-    bound_session_id: Option<&str>,
+    bound_selector: (Option<&str>, Option<&str>),
     relay_attached: bool,
     tmux_session_alive: Option<bool>,
     turn: TurnFacts,
 ) -> TranscriptBindingStall {
+    let (bound_output_path, bound_session_id) = bound_selector;
     let hook_adopted_session_id =
         tmux_session.and_then(crate::services::tui_prompt_dedupe::hook_adopted_claude_session_id);
     let binding_session_is_superseded = match (
@@ -453,7 +441,7 @@ pub(in crate::services::discord) fn resolve_transcript_binding_stall(
         });
         (stall.as_str(), reason)
     });
-    let transition = with_stall_log(|log| log.record(&key, state, tokio::time::Instant::now()));
+    let transition = log.record(&key, state, tokio::time::Instant::now());
     if transition.warns() {
         let previous = match transition {
             Transition::Changed(previous) => previous,

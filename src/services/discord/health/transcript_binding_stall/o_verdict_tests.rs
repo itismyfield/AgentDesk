@@ -1,4 +1,8 @@
+use std::sync::Arc;
+
 use crate::services::discord::health::test_support::LogSink as Captured;
+use crate::services::discord::health::{HealthRegistry, HealthStatus};
+use crate::test_support::wait::{WAIT_CAP, join_within};
 
 use super::*;
 use crate::services::agent_protocol::RuntimeHandoffKind;
@@ -53,12 +57,13 @@ fn old_transcript() -> tempfile::NamedTempFile {
 fn a_continuing_stall_warns_once_across_consumers_and_ticks() {
     let transcript = old_transcript();
     let path = transcript.path().to_string_lossy().into_owned();
+    let log = TransitionLog::default();
     let read = |turn_age_secs| {
         resolve_transcript_binding_stall(
+            &log,
             "codex",
             Some("AgentDesk-codex-7333-warn-once"),
-            Some(&path),
-            None,
+            (Some(&path), None),
             true,
             Some(true),
             TurnFacts {
@@ -93,6 +98,8 @@ fn a_continuing_stall_warns_once_across_consumers_and_ticks() {
 #[tokio::test]
 async fn an_o_delivery_stall_reaches_health_and_leaves_when_o_moves() {
     let channel = 7_333_301;
+    let registry = Arc::new(HealthRegistry::new());
+    let isolated = HealthRegistry::new();
     let _owned = crate::services::tui_o::cutover::test_override::force_channels(&[(
         channel,
         RuntimeHandoffKind::CodexTui,
@@ -116,10 +123,10 @@ async fn an_o_delivery_stall_reaches_health_and_leaves_when_o_moves() {
             witness,
         };
         resolve_transcript_binding_stall(
+            registry.o_stall_log(),
             "codex",
             Some("AgentDesk-codex-7333-o-health"),
-            None,
-            None,
+            (None, None),
             false,
             Some(true),
             TurnFacts {
@@ -134,16 +141,36 @@ async fn an_o_delivery_stall_reaches_health_and_leaves_when_o_moves() {
             },
         )
     };
-    let reason = format!("o_stall:o_delivery_stalled:codex:{channel}");
+    let health = |registry: &HealthRegistry| {
+        let mut status = HealthStatus::Healthy;
+        let mut reasons = Vec::new();
+        registry.attach_o_stall_reasons(&mut status, &mut reasons);
+        (status, reasons)
+    };
+    let peer_health = || {
+        let registry = Arc::clone(&registry);
+        join_within(std::thread::spawn(move || health(&registry)), WAIT_CAP)
+    };
+    let healthy = (HealthStatus::Healthy, Vec::new());
+    let stalled = (
+        HealthStatus::Degraded,
+        vec![serde_json::json!(format!(
+            "o_stall:o_delivery_stalled:codex:{channel}"
+        ))],
+    );
     assert_eq!(
         read(),
         TranscriptBindingStall::None,
         "a process that just started has not seen the ledger stand still"
     );
+    assert_eq!(peer_health(), healthy);
     o_witness::backdate_for_tests(channel, 10, T + 100);
     assert_eq!(read(), TranscriptBindingStall::ODeliveryStalled);
-    assert!(health_reasons().contains(&reason), "{:?}", health_reasons());
+    assert_eq!(health(&registry), stalled);
+    assert_eq!(peer_health(), stalled);
+    assert_eq!(health(&isolated), healthy);
     actor.publish(at(11));
     assert_eq!(read(), TranscriptBindingStall::None);
-    assert!(!health_reasons().contains(&reason));
+    assert_eq!(health(&registry), healthy);
+    assert_eq!(peer_health(), healthy);
 }

@@ -141,7 +141,6 @@ pub use headless_turn::{
 };
 pub use mailbox::purge_idle_channel_mailbox_registry_entry;
 pub(crate) use presence_unknown::attach_turn_presence_unknown;
-pub(crate) use transcript_binding_stall::attach_o_stall_reasons;
 #[cfg(all(test, unix))]
 pub(crate) use transcript_binding_stall::o_verdict_for_tests;
 pub(in crate::services::discord) use turn_deliver::CodexLedger;
@@ -360,6 +359,7 @@ pub(in crate::services::discord) fn startup_doctor_saw_empty_registry() -> bool 
 /// Registry that providers register with so the unified axum API can query all of them.
 /// Also holds Discord HTTP clients for agent-to-agent message routing.
 pub struct HealthRegistry {
+    o_stall_log: Option<transcript_binding_stall::TransitionLog>,
     channel_home_seed_issues: tokio::sync::Mutex<Vec<channel_home_seed::Issue>>,
     providers: tokio::sync::Mutex<Vec<ProviderEntry>>,
     /// Monotonic count of accepted provider registrations. `providers` has no
@@ -431,7 +431,16 @@ impl HealthRegistry {
     pub(in crate::services::discord) fn age_for_tests(&mut self, seconds: i64) {
         self.started_at_unix = chrono::Utc::now().timestamp() - seconds;
     }
+    #[cfg(test)]
     pub fn new() -> Self {
+        Self::with_o_stall_log(Some(transcript_binding_stall::TransitionLog::default()))
+    }
+
+    pub(crate) fn new_process() -> Self {
+        Self::with_o_stall_log(None)
+    }
+
+    fn with_o_stall_log(o_stall_log: Option<transcript_binding_stall::TransitionLog>) -> Self {
         runtime_registry::install_owner_actor();
         // A live registry implies the observer hook, so every registry install path publishes.
         super::tui_prompt_relay::install_observer_publication();
@@ -442,6 +451,7 @@ impl HealthRegistry {
         #[cfg(unix)]
         super::delivery_journal::install_exact_append();
         Self {
+            o_stall_log,
             channel_home_seed_issues: tokio::sync::Mutex::new(Vec::new()),
             providers: tokio::sync::Mutex::new(Vec::new()),
             registrations: AtomicU64::new(0),
@@ -450,6 +460,20 @@ impl HealthRegistry {
             discord_http: tokio::sync::Mutex::new(Vec::new()),
             utility_bots: UtilityBotRole::ALL.map(UtilityBotRuntime::new),
         }
+    }
+
+    fn o_stall_log(&self) -> &transcript_binding_stall::TransitionLog {
+        self.o_stall_log
+            .as_ref()
+            .unwrap_or_else(|| transcript_binding_stall::process_stall_log())
+    }
+
+    pub(crate) fn attach_o_stall_reasons(
+        &self,
+        status: &mut HealthStatus,
+        reasons: &mut Vec<serde_json::Value>,
+    ) {
+        transcript_binding_stall::attach_o_stall_reasons(self.o_stall_log(), status, reasons);
     }
 
     /// Wall-clock Unix seconds at which this dcserver process booted. Used by

@@ -431,6 +431,7 @@ impl HealthRegistry {
                     shared,
                     channel,
                     self.started_at_unix(),
+                    self.o_stall_log(),
                 )
                 .await;
             }
@@ -467,6 +468,7 @@ impl HealthRegistry {
             shared,
             ChannelId::new(channel_id),
             self.started_at_unix(),
+            self.o_stall_log(),
         )
         .await
     }
@@ -493,6 +495,7 @@ impl HealthRegistry {
                 entry.shared.clone(),
                 channel,
                 self.started_at_unix(),
+                self.o_stall_log(),
             )
             .await
             {
@@ -508,6 +511,7 @@ async fn watcher_state_snapshot_for_shared(
     shared: std::sync::Arc<SharedData>,
     channel: ChannelId,
     process_started_at_unix: i64,
+    o_stall_log: &transcript_binding_stall::TransitionLog,
 ) -> Option<WatcherStateSnapshot> {
     let provider_kind = ProviderKind::from_str(provider_name);
     let session = SessionEnrichment::load(&shared, provider_kind.as_ref(), channel).await;
@@ -618,10 +622,10 @@ async fn watcher_state_snapshot_for_shared(
         tmux_runtime_binding.as_ref(),
     );
     let transcript_binding_stall = transcript_binding_stall::resolve_transcript_binding_stall(
+        o_stall_log,
         provider_name,
         authoritative_tmux_session.as_deref(),
-        bound_output_path.as_deref(),
-        bound_session_id.as_deref(),
+        (bound_output_path.as_deref(), bound_session_id.as_deref()),
         session.attached,
         tmux_session_alive,
         transcript_binding_stall::TurnFacts::new(

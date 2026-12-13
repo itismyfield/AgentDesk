@@ -922,7 +922,7 @@ pub fn handle_dcserver(token: Option<String>) {
         let global_finalizing = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
 
         // Health registry (shared across all providers, passed to axum server)
-        let health_registry = std::sync::Arc::new(services::discord::health::HealthRegistry::new());
+        let health_registry = std::sync::Arc::new(services::discord::health::HealthRegistry::new_process());
         health_registry.init_bot_tokens().await;
         let launch_configs = services::discord::load_discord_bot_launch_configs();
         let onboarding_mode =
