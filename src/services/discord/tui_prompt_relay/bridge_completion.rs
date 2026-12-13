@@ -87,7 +87,7 @@ mod tests {
     #[test]
     fn tui_direct_bridge_completion_rejects_uncommitted_matching_inflight() {
         use crate::services::discord::gateway::HeadlessGateway;
-        use crate::services::discord::turn_bridge::BridgeCompletionSignal;
+        use crate::services::discord::turn_context::BridgeCompletionSignal;
         use crate::services::tui_prompt_dedupe::{
             prompt_anchor_for_response, record_prompt_anchor,
         };

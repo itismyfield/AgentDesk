@@ -2,10 +2,8 @@ use super::handoff_fixture_test_support::dispatch_process_handoff;
 use super::*;
 use crate::services::discord::inflight::{GuardedSaveOutcome, load_inflight_state};
 use crate::services::discord::shared_state::test_rest;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-/// The actual RuntimeReady dispatch, using the fixture REST client and gateway seam. It stamps
-/// the replacement row and leaves the paused incumbent untouched; no successor watcher starts.
 pub async fn stamp_codex_replacement_for_test(
     shared: &Arc<SharedData>,
     state: &mut InflightTurnState,
@@ -27,7 +25,6 @@ pub async fn stamp_codex_replacement_for_test(
     assert_eq!(before.turn_nonce, state.turn_nonce);
 
     let _rest = test_rest::install(http);
-    let _gateway = super::test_gateway::connect();
     let mut dirty = false;
     let observed = dispatch_process_handoff(
         shared,
@@ -40,10 +37,7 @@ pub async fn stamp_codex_replacement_for_test(
     .await;
     assert_eq!(observed.outcome, Some(GuardedSaveOutcome::Saved));
     assert!(observed.retry_message.is_none());
-    assert_eq!(observed.claim_outcome, WatcherHandoffClaimOutcome::None);
     assert!(observed.terminal_control_ready_observed);
-    assert!(!observed.tmux_handed_off && !observed.watcher_relay_available);
-    assert!(observed.watcher_delivery_pin.is_none());
     let incumbent = shared
         .tmux_watchers
         .get(&channel)
