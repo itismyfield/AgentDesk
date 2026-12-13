@@ -133,8 +133,8 @@ Paths in this table start at `src/services/`. The phase file is
 
 | Transition | Rust implementation |
 |---|---|
-| `Receipt` → `Receipted` | `turn_orchestrator/native_settlement.rs:317–339,359–362` checks and records the row owner. `phase.rs:479–494` retains the membership receipt. |
-| `RecordBarrier` → `Barriered` | `native_barrier.rs:105–174` selects live or stored source validation and verifies the interrupt claim. `phase.rs:75–132` constructs the witness and checks ownership at `turn_orchestrator/native_settlement.rs:340`. `phase.rs:495–507` captures the barrier. |
+| `Receipt` → `Receipted` | `turn_orchestrator/native_settlement.rs:315–337,357–360` checks and records the row owner. `phase.rs:479–494` retains the membership receipt. |
+| `RecordBarrier` → `Barriered` | `native_barrier.rs:105–174` selects live or stored source validation and verifies the interrupt claim. `phase.rs:75–132` constructs the witness and checks ownership at `turn_orchestrator/native_settlement.rs:338`. `phase.rs:495–507` captures the barrier. |
 | `CommitSuperseded` → `OutcomeCommitted` | `phase.rs:289–300,400–449` requires the captured proof, checks the foreign span and records the supplied range and barrier. |
 | `AckCleanup` → `CleanupDone` | `phase.rs:527–537` carries the receipts, barrier and outcome into the cleaned snapshot. |
 

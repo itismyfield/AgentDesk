@@ -1,5 +1,9 @@
 use super::*;
 
+#[cfg(unix)]
+#[path = "tests/evidence_contract.rs"]
+mod evidence_contract;
+
 const CHANNEL: u64 = 7;
 const EPOCH: u64 = 1;
 
