@@ -1,5 +1,4 @@
 use super::*;
-use crate::services::scheduled_messages::turn_completion::ScheduledTurnOutcome;
 use crate::services::turn_orchestrator::captured_ready_delivery::CapturedReadyDeliveryWrite;
 use tokio::sync::oneshot;
 
@@ -43,20 +42,12 @@ impl CapturedReadyDeliveryCommit {
                 if !self.state.failed_notice_ack() {
                     return None;
                 }
-                self.state
-                    .scheduled
-                    .set_outcome(Some(ScheduledTurnOutcome::ProviderError));
             } else {
                 self.state.terminal_receipt.get_or_insert(stamp);
             }
         } else if delivered {
             self.state.terminal_delivery_committed = true;
             self.state.response_sent_offset = self.state.full_response.len();
-            let outcome = crate::services::discord::scheduled_turn::recovery_delivered_outcome(
-                &self.state,
-                &self.state.full_response,
-            );
-            self.state.scheduled.set_outcome(outcome);
         } else {
             self.state.recovery_relay_attempts =
                 self.state.recovery_relay_attempts.saturating_add(1);

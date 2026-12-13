@@ -103,7 +103,6 @@ pub(super) async fn handle_delivery_epilogue(
     let (dispatch_id, turn_id) = (ctx.dispatch_id, ctx.turn_id);
     let full_response = ctx.full_response.clone();
     let delivery_response = ctx.delivery_response.clone();
-    let cancelled = ctx.cancelled;
     let transport_error = ctx.transport_error;
     let recovery_retry = ctx.recovery_retry;
     let resume_failure_detected = ctx.resume_failure_detected;
@@ -156,12 +155,6 @@ pub(super) async fn handle_delivery_epilogue(
                 inflight_state.response_sent_offset = response_sent_offset;
                 inflight_state.terminal_delivery_committed = true;
                 inflight_state.full_response = full_response.clone();
-                let scheduled_outcome = crate::services::scheduled_messages::turn_completion::classify(
-                    &full_response,
-                    ctx.transcript_terminal_error,
-                    ctx.provider_failure,
-                );
-                inflight_state.scheduled.set_outcome(scheduled_outcome.filter(|_| !cancelled));
             }
             let mirror_outcome =
                 crate::services::discord::inflight::save_inflight_state_if_identity_unchanged(

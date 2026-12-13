@@ -688,11 +688,8 @@ pub async fn restore_inflight_states(
                     continue;
                 };
                 {
-                    let seed = crate::services::discord::scheduled_turn::channel_session_seed(
-                        shared.pg_pool.as_ref(),
-                        &state,
-                    )
-                    .await;
+                    let seed =
+                        crate::services::discord::channel_effects::channel_session_seed(&state);
                     let mut data = shared.core.lock().await;
                     let session =
                         data.sessions
@@ -1791,11 +1788,7 @@ pub async fn restore_inflight_states(
                         continue;
                     }
                 };
-                let seed = crate::services::discord::scheduled_turn::channel_session_seed(
-                    shared.pg_pool.as_ref(),
-                    &state,
-                )
-                .await;
+                let seed = crate::services::discord::channel_effects::channel_session_seed(&state);
                 let mut data = shared.core.lock().await;
                 let session = data
                     .sessions
@@ -2077,11 +2070,7 @@ pub async fn restore_inflight_states(
         super::inflight::restore_native_stop_pin(&state, &cancel_token);
 
         {
-            let seed = crate::services::discord::scheduled_turn::channel_session_seed(
-                shared.pg_pool.as_ref(),
-                &state,
-            )
-            .await;
+            let seed = crate::services::discord::channel_effects::channel_session_seed(&state);
             let mut data = shared.core.lock().await;
             let session = data
                 .sessions
@@ -2205,8 +2194,7 @@ pub async fn restore_inflight_states(
             http.clone(),
             provider,
             &state,
-        )
-        .await;
+        );
         spawn_turn_bridge(
             shared.clone(),
             cancel_token,

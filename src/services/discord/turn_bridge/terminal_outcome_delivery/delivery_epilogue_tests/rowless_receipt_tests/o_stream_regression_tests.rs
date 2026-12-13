@@ -924,8 +924,6 @@ async fn terminal_error_live_notice_survives_mirror_and_settles_failed_pg() {
         run, run_postlude,
     };
 
-    use crate::services::discord::scheduled_turn::ScheduledTurnMark;
-    use crate::services::scheduled_messages::turn_completion::{ScheduledTurnOutcome, tests::{launch_agent_delivery, stored_outcome}};
     use crate::services::discord::turn_bridge::terminal_outcome_delivery::delivery_epilogue_test_support::DriverCall;
 
     let provider = ProviderKind::Codex;
@@ -985,14 +983,6 @@ async fn terminal_error_live_notice_survives_mirror_and_settles_failed_pg() {
         let row = &mut state.inflight_state;
         row.user_msg_id = user.get();
         row.input_origin_ids = vec![origin.clone()];
-        if i == 1 {
-            launch_agent_delivery(&pool, "quota-agent", &origin, false, "fail").await;
-            row.scheduled = ScheduledTurnMark::Scheduled {
-                turn_id: origin.clone(),
-                isolated: false,
-                outcome: None,
-            };
-        }
         row.anchorless_turn_mode = anchor == 0;
         row.turn_nonce = Some(origin.clone());
         row.tui_terminal_kind = Some(NativeTerminalKind::Completed);
@@ -1055,12 +1045,6 @@ async fn terminal_error_live_notice_survives_mirror_and_settles_failed_pg() {
                     .unwrap();
             assert_eq!(status, "failed");
         }
-        if i == 1 {
-            assert_eq!(
-                output.scheduled_outcome(),
-                Some(ScheduledTurnOutcome::ProviderError)
-            );
-        }
         let durable = load().expect("notice ACK before postlude");
         assert_eq!(
             durable
@@ -1089,12 +1073,6 @@ async fn terminal_error_live_notice_survives_mirror_and_settles_failed_pg() {
         );
         assert!(!durable.terminal_delivery_committed);
         run_postlude(&driver, output, false, false).await;
-        if i == 1 {
-            assert_eq!(
-                stored_outcome(&pool, &origin).await.as_deref(),
-                Some("provider_error")
-            );
-        }
         let edits = driver
             .observations()
             .into_iter()

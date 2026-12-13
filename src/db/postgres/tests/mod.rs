@@ -1518,60 +1518,6 @@ async fn agent_ids_after_sync(pool: &PgPool) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn agent_sync_keeps_a_removed_agent_that_an_agent_scheduled_message_needs() {
-    let test_db = TestDatabase::create().await;
-    let config = postgres_test_config(&test_db);
-    let pool = connect_test_pool_and_migrate_config(&config, "db::postgres smsg fk test pool")
-        .await
-        .expect("connect and migrate postgres")
-        .expect("postgres pool");
-    insert_stale_agent_for_sync(&pool, "gone-agent").await;
-    insert_stale_agent_for_sync(&pool, "gone-push").await;
-    for (id, kind, agent) in [
-        ("m-agent", "agent", "gone-agent"),
-        ("m-push", "push", "gone-push"),
-    ] {
-        sqlx::query(
-            "INSERT INTO scheduled_messages
-                     (id, content, target_channel_id, delivery_kind, agent_id, scheduled_at)
-                 VALUES ($1, 'hi', '123', $2, $3, NOW() + INTERVAL '1 day')",
-        )
-        .bind(id)
-        .bind(kind)
-        .bind(agent)
-        .execute(&pool)
-        .await
-        .expect("insert scheduled message");
-    }
-
-    sync_agents_from_config_pg(&pool, &config.agents)
-        .await
-        .expect("an agent-kind scheduled message must not fail the boot sync");
-
-    assert_eq!(
-        agent_ids_after_sync(&pool).await,
-        ["gone-agent", "pg-agent"]
-    );
-    let refs: Vec<(String, Option<String>)> =
-        sqlx::query_as("SELECT id, agent_id FROM scheduled_messages ORDER BY id")
-            .fetch_all(&pool)
-            .await
-            .expect("list scheduled messages");
-    assert_eq!(
-        refs,
-        [
-            ("m-agent".to_string(), Some("gone-agent".to_string())),
-            ("m-push".to_string(), None),
-        ]
-    );
-
-    close_test_pool(pool, "db::postgres smsg fk test pool")
-        .await
-        .expect("close postgres pool");
-    test_db.drop().await;
-}
-
-#[tokio::test]
 async fn a_failed_agent_sync_leaves_no_partial_roster() {
     let test_db = TestDatabase::create().await;
     let config = postgres_test_config(&test_db);

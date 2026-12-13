@@ -1,68 +1,6 @@
-//! #4658 F1 and #5464 T5 completion-side channel-effect isolation.
-//!
-//! The scheduled-snapshot turn START path already cold-starts an isolated
-//! session (isolated `session_key`, no channel severance). The COMPLETION path
-//! must be isolated too: at turn end `run_completion_postlude` writes the turn's
-//! provider `session_id` and its user/assistant history back into the channel's
-//! shared in-memory session (`data.sessions[channel_id]`). For a suppressed turn
-//! that writeback would leak the snapshot session into the live channel, so the
-//! next live user turn would silently RESUME the snapshot session instead of the
-//! real conversation (the #4634 bug class, completion side).
-//!
-//! [`apply_channel_turn_writeback`] performs that writeback for a normal turn
-//! and SKIPS every channel-session mutation for a suppressed turn, leaving both
-//! `.history` and the provider `session_id` byte-for-byte unchanged.
-//!
-//! # Isolation invariant (single source of truth)
-//!
-//! `run_completion_postlude` combines scheduled-snapshot isolation and the per-run
-//! pin of a headless routine run with a fresh `ChannelEpisodeScope` decision. A turn whose session key is isolated, whose
-//! mailbox is foreign, whose ownership is unprovable, or whose protected request
-//! is held or unclassified by the replay policy must produce ZERO
-//! channel-scoped side-effects that a LATER LIVE TURN can observe. Every such
-//! effect is gated on the combined `channel_effects_suppressed` predicate:
-//!   1. sessions-map writeback — provider `session_id` + history into
-//!      `data.sessions[channel_id]` (live intake resumes it). Guarded inside
-//!      [`apply_channel_turn_writeback`].
-//!   2. legacy memento reflect request creation. The Memento backend currently
-//!      rejects automatic transcript-derived persistence; the isolation gate
-//!      still prevents even constructing the cross-session request.
-//!   3. memory capture scheduling. Raw-turn capture is disabled for Memento and
-//!      retained only for the file backend.
-//!   4. api-friction memory — `record_api_friction_reports` calls
-//!      `backend.remember(..)`, landing in the agent's memento memory that a live
-//!      turn's recall can surface.
-//!   5. turn-end WIP warning stash — a provider/channel KV consumed by next intake.
-//!
-//! Final session status, watcher resume, turn-start removal, restart-report clear,
-//! and mailbox recovery-marker clear use fresh ownership conjuncts at their own
-//! effect groups rather than this helper predicate.
-//!
-//! Turn-OWN or observability-only effects are intentionally NOT gated: transcript,
-//! analytics, quality and metric emits (dashboards, never read back into a live
-//! prompt), plus identity-guarded inflight lifecycle and queued-turn drain. Provider
-//! session clear is destructive state under `adk_session_key`; key separation does
-//! not prove ownership for `Foreign`/`Unprovable`, so it uses the combined suppression
-//! predicate. Provider session save already requires unsuppressed writeback output.
-//!
-//! # F-2 (documented limitation, non-blocking)
-//!
-//! The scheduled-snapshot operand of `channel_effects_suppressed` is RECOMPUTED
-//! at completion rather than threading a start-time boolean (which would require a hotfile
-//! `turn_bridge/mod.rs` logic change). If `session.channel_name` changes
-//! mid-turn — a manual rebind (`recovery_engine/manual_rebind/episode_handoff.rs`)
-//! or a `/session` rename (`commands/session.rs`) concurrent with a channel
-//! rename — a NORMAL turn's recomputed canonical key could differ from its
-//! start-time `adk_session_key` and be wrongly treated as isolated, skipping its
-//! channel writeback. The window is extremely narrow and skip-in-rebind is safe
-//! (no corruption, only a dropped writeback that self-heals next turn), so it is
-//! recorded here, not re-architected.
-
 use super::super::super::DiscordSession;
 use super::super::memory_lifecycle::TurnEndMemoryPlan;
-use crate::db::session_transcripts::SessionTranscriptEvent;
-use crate::services::discord::scheduled_turn;
-use crate::services::scheduled_messages::turn_completion::{self, ScheduledTurnOutcome};
+use crate::services::discord::channel_effects;
 use crate::ui::ai_screen::{HistoryItem, HistoryType};
 
 /// A held or unclassified protected request keeps its session and takes no ordinary outcome.
@@ -77,8 +15,6 @@ pub(super) async fn replay_withheld(
 
 /// Re-admission authorizes only the isolated attempt's own transcript;
 /// it grants no channel effects and the postlude also rejects cancelled turns.
-/// A scheduled snapshot turn is isolated by its launch mark as well, so a
-/// renamed channel or a restart kickoff cannot re-admit its channel writeback.
 pub(in crate::services::discord) async fn resolve_completion_scope(
     shared: &std::sync::Arc<super::super::super::SharedData>,
     channel_id: poise::serenity_prelude::ChannelId,
@@ -137,10 +73,7 @@ async fn completion_scope(
     inflight: &crate::services::discord::inflight::InflightTurnState,
     key_isolated: bool,
 ) -> (bool, bool) {
-    let isolated = key_isolated
-        || scheduled_turn::channel_effects(shared.pg_pool.as_ref(), &[Some(inflight)])
-            .await
-            .suppressed();
+    let isolated = key_isolated || channel_effects::for_rows(&[Some(inflight)]).suppressed();
     let routine = isolated
         && crate::db::session_transcripts::routine_attempt_owns_turn_pg(
             shared.pg_pool.as_ref(),
@@ -198,64 +131,6 @@ pub(super) async fn close_isolated_run_session(
     if let Err(error) = super::super::super::internal_api::delete_session(session_key).await {
         tracing::warn!(channel_id = channel_id.get(), %error, "isolated run session row not removed");
     }
-}
-
-/// What this completion proved about its turn, for the scheduled delivery.
-pub(in crate::services::discord::turn_bridge) struct ScheduledCompletion<'a> {
-    /// The final answer was committed and recorded (not cancelled).
-    pub(in crate::services::discord::turn_bridge) answer_committed: bool,
-    pub(in crate::services::discord::turn_bridge) empty_response: bool,
-    pub(in crate::services::discord::turn_bridge) full_response: &'a str,
-    pub(in crate::services::discord::turn_bridge) transcript_events: &'a [SessionTranscriptEvent],
-    pub(in crate::services::discord::turn_bridge) provider_failure: bool,
-}
-
-impl ScheduledCompletion<'_> {
-    /// The outcome mirrored with the delivery commit wins, so this completion and a
-    /// restart recovery of the same row settle identically.
-    fn outcome(
-        &self,
-        inflight: &crate::services::discord::inflight::InflightTurnState,
-    ) -> Option<ScheduledTurnOutcome> {
-        if self.empty_response {
-            return Some(ScheduledTurnOutcome::EmptyResponse);
-        }
-        if !self.answer_committed {
-            return None;
-        }
-        if self.provider_failure && inflight.failed_notice_ack() {
-            return Some(ScheduledTurnOutcome::ProviderError);
-        }
-        inflight.scheduled.outcome().or_else(|| {
-            turn_completion::classify(
-                self.full_response,
-                turn_completion::terminal_error_event(self.transcript_events),
-                self.provider_failure,
-            )
-        })
-    }
-}
-
-/// Settle this turn's scheduled delivery before the inflight row is
-/// dropped. A cancelled or replay-withheld turn takes no ordinary outcome.
-pub(in crate::services::discord::turn_bridge) async fn record_scheduled_completion(
-    shared: &super::super::super::SharedData,
-    token: &crate::services::provider::CancelToken,
-    inflight: &crate::services::discord::inflight::InflightTurnState,
-    completion: ScheduledCompletion<'_>,
-) {
-    if !inflight.scheduled.may_settle()
-        || super::super::should_suppress_headless_delivery_for_cancel(Some(token))
-    {
-        return;
-    }
-    let Some(outcome) = completion.outcome(inflight) else {
-        return;
-    };
-    if replay_withheld(shared, token, inflight).await {
-        return;
-    }
-    scheduled_turn::settle(shared.pg_pool.as_ref(), inflight, Some(outcome)).await;
 }
 
 /// Outcome of the end-of-turn channel-session writeback.

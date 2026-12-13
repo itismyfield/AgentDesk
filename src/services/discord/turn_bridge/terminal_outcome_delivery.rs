@@ -42,7 +42,7 @@ pub(super) use stream_loop::types::PinnedTerminalTransport;
 
 mod busy_followup_retry;
 mod cancel_prompt_replace;
-mod completion_proof;
+pub(super) mod completion_proof;
 mod contracts;
 mod delivery_epilogue;
 pub use delivery_epilogue::NoVisibleResultLease;
@@ -979,7 +979,6 @@ pub async fn run_terminal_outcome_delivery(
                 turn_id: &turn_id,
                 full_response: &full_response,
                 delivery_response: &delivery_response,
-                cancelled,
                 transport_error,
                 provider_failure,
                 recovery_retry,
@@ -999,7 +998,6 @@ pub async fn run_terminal_outcome_delivery(
                 bridge_relay_delegated_to_watcher,
                 watcher_delivery_pin: ctx.watcher_delivery_pin.as_ref(),
                 inflight_generation,
-                transcript_terminal_error: ctx.transcript_terminal_error,
             },
             DeliveryEpilogueState {
                 input_marked: &mut input_marked,

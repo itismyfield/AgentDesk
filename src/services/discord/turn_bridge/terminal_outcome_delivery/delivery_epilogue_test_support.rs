@@ -700,11 +700,6 @@ impl TerminalOutcomeDeliveryOutput {
     pub fn bridge_should_emit_completion(&self) -> bool {
         self.bridge_should_emit_completion
     }
-    pub fn scheduled_outcome(
-        &self,
-    ) -> Option<crate::services::scheduled_messages::turn_completion::ScheduledTurnOutcome> {
-        self.inflight_state.scheduled.outcome()
-    }
 }
 
 /// One real bridge stream tick over `inflight`'s body; returns the tick's offset and row.
