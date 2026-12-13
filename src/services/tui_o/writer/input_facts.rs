@@ -11,7 +11,7 @@ use crate::services::tui_o::shadow::capture::{
 use crate::services::tui_o::shadow::identity::{RecordFact, classify, row_key};
 use crate::services::tui_o::shadow::seal::{TurnEvent, TurnTracker};
 use crate::services::tui_o::shadow::{
-    CaptureOutcome, CaptureSource, ShadowProvider, SourceBinding,
+    CaptureOutcome, CaptureSource, CapturedRecord, ShadowProvider, SourceBinding,
 };
 use crate::services::tui_turn_state::TuiTurnState;
 
@@ -417,6 +417,62 @@ impl InputFacts {
         }
     }
 
+    pub fn record_physical_end(
+        mut self,
+        root: &std::path::Path,
+        end_id: String,
+        event: &super::binding::BindingEvent,
+    ) -> Result<bool, String> {
+        use crate::services::tui_o::store::restart_end::{self, RestartEnd};
+        let snapshot = Fingerprint::path(&self.binding.source).map_err(|(_, e)| e)?;
+        while self.observation_progress().0 < snapshot.len {
+            let before = self.observation_progress().0;
+            self.poll(8 * 1024 * 1024)?;
+            if self.restart_stale || self.observation_progress().0 <= before {
+                return Err("physical end changed during capture".into());
+            }
+        }
+        let mut opener = self.open_window();
+        if !self.caught_up()? {
+            let record = self.capture.take_tail(&snapshot)?;
+            self.fold(vec![record], Some(&snapshot))?;
+            opener = self.open_window().or(opener);
+        }
+        let Capture::Full(capture) = &self.capture else {
+            return Err("physical end requires full capture".into());
+        };
+        let prefix_hash = hex::encode(self.prefix.ok_or("incomplete physical prefix")?.finalize());
+        if self.prefix_through != snapshot.len
+            || capture
+                .verify_eof(snapshot.len, &prefix_hash)
+                .map_err(|e| e.to_string())?
+                != snapshot
+        {
+            return Err("transcript changed during physical end".into());
+        }
+        let Some((open_after, native_turn_id)) = opener else {
+            return Ok(false);
+        };
+        let end = RestartEnd {
+            end_id,
+            channel: self.binding.channel_id,
+            provider: self.binding.provider,
+            source: self.binding.source.clone(),
+            tmux_session: event.tmux_session.clone(),
+            execution_nonce: event.execution_nonce.clone(),
+            binding_seq: event.seq,
+            cutoff: snapshot.len,
+            prefix_hash,
+            open_after,
+            native_turn_id,
+        };
+        if !super::restart_end::scope_matches(&end, event, &self.binding) {
+            return Err("restart binding changed".into());
+        }
+        restart_end::append_observed(root, &end, Some(&snapshot))
+            .map(|_| matches!(self.state, TurnState::Open { .. }))
+    }
+
     fn poll_inner(
         &mut self,
         max_bytes: u64,
@@ -428,42 +484,82 @@ impl InputFacts {
             strict_parent_session(&self.binding.source.path, &self.binding.source.session_id)
                 .map_err(|e| e.to_string())?;
         }
-        if self.restart_ends.iter().any(|end| {
-            end.channel == self.binding.channel_id
-                && end.provider == self.binding.provider
-                && end.source == self.binding.source
-                && Some(&end.end_id) != self.physical_end_id.as_ref()
-                && end.cutoff >= self.capture.captured_through()
-                && !end.native_current(&self.binding.source)
-        }) {
-            self.restart_stale = true;
-        }
+        let start = self.capture.captured_through();
+        let read = self.observation_progress().0;
         let snapshot = if self.restart_ends.is_empty() {
             None
         } else {
             Some(Fingerprint::path(&self.binding.source).map_err(|(_, error)| error)?)
         };
-        let batch = match self.capture.poll(max_bytes, end) {
+        let boundary = self
+            .restart_ends
+            .iter()
+            .filter(|e| {
+                e.source == self.binding.source
+                    && e.channel == self.binding.channel_id
+                    && e.provider == self.binding.provider
+            })
+            .find(|e| {
+                (e.cutoff > start
+                    || (e.cutoff == start && Some(&e.end_id) != self.physical_end_id.as_ref()))
+                    && (e.native_snapshot() != snapshot.as_ref()
+                        || (e.tail.is_some() && e.cutoff > start))
+            });
+        let limit = boundary.map_or(max_bytes, |e| max_bytes.min(e.cutoff.saturating_sub(read)));
+        let mut batch = match self.capture.poll(limit, end) {
             CaptureOutcome::Batch(batch) => batch,
             CaptureOutcome::Anomaly(anomaly) => return Err(anomaly.detail),
         };
-        for record in batch.records {
-            self.apply_restart_ends(record.start, snapshot.as_ref());
-            // Only contiguous raw records from byte zero authenticate a durable prefix.
-            if self.prefix_through != record.start
-                || record.end - record.start != record.line.len() as u64 + 1
+        if let Some(e) = boundary {
+            let through = self.observation_progress().0;
+            if e.native_snapshot() != snapshot.as_ref() || !e.native_current(&self.binding.source) {
+                self.restart_stale = true;
+            } else if let Some(tail) = &e.tail
+                && through == e.cutoff
+                && batch.captured_through == tail.start
             {
-                self.prefix = None;
+                let record = self
+                    .capture
+                    .take_tail(snapshot.as_ref().ok_or("missing physical snapshot")?)?;
+                if &record != tail.as_ref() {
+                    return Err("restart bytes differ from verified range".into());
+                }
+                batch.records.push(record);
             }
-            if let Some(hash) = &mut self.prefix {
-                hash.update(&record.line);
-                hash.update(b"\n");
-            }
-            self.prefix_through = record.end;
+        }
+        self.fold(batch.records, snapshot.as_ref())?;
+        let through = self.capture.captured_through();
+        self.apply_restart_ends(through, snapshot.as_ref());
+        let complete = self.caught_up()?;
+        let state = if !complete && self.state == TurnState::Idle {
+            TurnState::Unknown
+        } else {
+            self.state.clone()
+        };
+        Ok(ChannelFact {
+            binding: self.binding.clone(),
+            through,
+            local: self.local && matches!(state, TurnState::Open { .. }),
+            state,
+        })
+    }
+
+    fn fold(
+        &mut self,
+        records: Vec<CapturedRecord>,
+        snapshot: Option<&Fingerprint>,
+    ) -> Result<(), String> {
+        for record in records {
+            self.apply_restart_ends(record.start, snapshot);
+            record.hash_into(&mut self.prefix, &mut self.prefix_through);
             if record.line.iter().all(u8::is_ascii_whitespace) {
                 continue;
             }
-            let value: Value = serde_json::from_slice(&record.line).map_err(|e| e.to_string())?;
+            let value: Value = match serde_json::from_slice(&record.line) {
+                Ok(value) => value,
+                Err(error) if record.physical() && error.is_eof() => continue,
+                Err(error) => return Err(error.to_string()),
+            };
             if value.get("isSidechain") == Some(&Value::Bool(true)) {
                 return Err("sidechain record in parent transcript".into());
             }
@@ -567,20 +663,7 @@ impl InputFacts {
                 });
             }
         }
-        let through = self.capture.captured_through();
-        self.apply_restart_ends(through, snapshot.as_ref());
-        let complete = self.capture.caught_up().map_err(|e| e.to_string())?;
-        let state = if !complete && self.state == TurnState::Idle {
-            TurnState::Unknown
-        } else {
-            self.state.clone()
-        };
-        Ok(ChannelFact {
-            binding: self.binding.clone(),
-            through,
-            local: self.local && matches!(state, TurnState::Open { .. }),
-            state,
-        })
+        Ok(())
     }
 
     #[cfg(all(any(test, feature = "test-support"), unix))]
@@ -716,6 +799,13 @@ enum Capture {
     Observation(ObservationCapture),
 }
 impl Capture {
+    fn take_tail(&mut self, snapshot: &Fingerprint) -> Result<CapturedRecord, String> {
+        match self {
+            Self::Full(c) => c.take_tail(snapshot),
+            Self::Observation(c) => c.take_tail(snapshot),
+        }
+        .map_err(|e| e.to_string())
+    }
     fn captured_through(&self) -> u64 {
         match self {
             Self::Full(c) => c.captured_through(),
