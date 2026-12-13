@@ -5,6 +5,12 @@ fn a2_release_changes_only_live_sources_held_on_the_observed_session() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let provider = ProviderKind::Claude;
     let channel = 7_314_502;
+    let live_ids = std::collections::HashSet::from([101, 102]);
+    {
+        let _faults = fail_release_steps_for_tests(&[false, true]);
+        let empty = release_draft_holds(&provider, channel, "pane-a", &live_ids);
+        assert_eq!((empty.released, empty.retry), (0, false));
+    }
     for (input, session) in [(101, "pane-a"), (102, "pane-b"), (103, "pane-a")] {
         bind_notice_if_absent(&provider, channel, input, 700 + input).unwrap();
         record_attempt(
@@ -16,14 +22,10 @@ fn a2_release_changes_only_live_sources_held_on_the_observed_session() {
         )
         .unwrap();
     }
-    let pass = release_draft_holds(
-        &provider,
-        channel,
-        "pane-a",
-        &std::collections::HashSet::from([101, 102]),
-    );
+    let pass = release_draft_holds(&provider, channel, "pane-a", &live_ids);
     assert_eq!(
-        pass.released, 1,
+        (pass.released, pass.retry),
+        (1, false),
         "neither another pane's source nor a cancelled source is released"
     );
     assert!(!load(&provider, channel, 101).unwrap().draft_hold);

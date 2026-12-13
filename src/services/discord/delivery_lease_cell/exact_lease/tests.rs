@@ -2,6 +2,7 @@ use std::sync::{Arc, Barrier};
 
 use poise::serenity_prelude::ChannelId;
 
+use super::super::LeaseSnapshot;
 use super::*;
 
 fn key(channel: u64, generation: u64, message: u64) -> DeliveryLeaseKey {
@@ -25,7 +26,7 @@ fn snapshot(cell: &DeliveryLeaseCell) -> String {
 }
 
 fn assert_unleased(cell: &DeliveryLeaseCell) {
-    assert!(matches!(cell.read(), super::super::LeaseSnapshot::Unleased));
+    assert!(matches!(cell.read(), LeaseSnapshot::Unleased));
 }
 
 #[test]
@@ -67,7 +68,7 @@ fn transitions_are_single_lock_raii_and_keep_owned_identity() {
     assert_eq!(committed.key_for_tests(), &lease_key);
     assert!(matches!(
         cell.read(),
-        super::super::LeaseSnapshot::Committed {
+        LeaseSnapshot::Committed {
             holder: LeaseHolder::Sink,
             outcome: LeaseOutcome::Delivered,
             start: 41,
@@ -342,4 +343,50 @@ fn ordered_stale_legacy_heartbeat_cannot_renew_replacement() {
     barrier.wait();
     assert!(!heartbeat.join().expect("heartbeat"));
     assert!(replacement.matches());
+}
+
+#[test]
+fn id0_turns_with_distinct_start_offsets_have_distinct_lease_identities() {
+    let ch = ChannelId::new(42);
+    let holder = LeaseHolder::Sink;
+    let started = Some("2026-07-03 06:00:00");
+    let turn_a = DeliveryLeaseKey::new(ch, 0, 0, started, Some(0));
+    let turn_b = DeliveryLeaseKey::new(ch, 0, 0, started, Some(128));
+    assert_ne!(turn_a, turn_b);
+
+    let c = cell(ch.get());
+    assert!(c.try_acquire(turn_a.clone(), holder, 0, 64, 10));
+    assert!(c.reclaim_if_expired(10));
+    assert!(c.try_acquire(turn_b.clone(), holder, 0, 64, 1_000));
+
+    assert!(!c.commit(holder, turn_a.clone(), 0, 64, LeaseOutcome::Delivered));
+    assert!(!c.release(holder, turn_a, 0, 64));
+    assert!(matches!(
+        c.read(),
+        LeaseSnapshot::Leased { key, .. } if key == turn_b
+    ));
+    assert!(c.commit(holder, turn_b.clone(), 0, 64, LeaseOutcome::Delivered));
+    assert!(c.release(holder, turn_b, 0, 64));
+}
+
+#[test]
+fn same_key_range_stale_bridge_attempt_cannot_touch_successor() {
+    let c = cell(7);
+    let t = key(7, 0, 400);
+    let stale = LeaseHolder::Bridge { attempt_id: 41 };
+    let successor = LeaseHolder::Bridge { attempt_id: 42 };
+    assert!(c.try_acquire(t.clone(), stale, 0, 12, 10));
+    assert!(c.reclaim_if_expired(10));
+    assert!(c.try_acquire(t.clone(), successor, 0, 12, 1_000));
+    assert!(!c.renew(stale, t.clone(), 2_000));
+    assert!(!c.commit(stale, t.clone(), 0, 12, LeaseOutcome::Delivered));
+    assert!(!c.release(stale, t.clone(), 0, 12));
+    assert!(matches!(
+        c.read(),
+        LeaseSnapshot::Leased { holder, key, start: 0, end: 12, .. } if holder == successor && key == t
+    ));
+    assert!(c.renew(successor, t.clone(), 2_000));
+    assert!(c.commit(successor, t.clone(), 0, 12, LeaseOutcome::Delivered));
+    assert!(c.release(successor, t, 0, 12));
+    assert_unleased(&c);
 }

@@ -48,11 +48,6 @@
       "count": 1
     },
     {
-      "path": "src/db/scheduled_messages.rs",
-      "lint": "too_many_arguments",
-      "count": 2
-    },
-    {
       "path": "src/dispatch/dispatch_create.rs",
       "lint": "too_many_arguments",
       "count": 6
@@ -653,11 +648,6 @@
       "count": 1
     },
     {
-      "path": "src/services/discord/turn_finalizer/delivery_lease.rs",
-      "lint": "too_many_arguments",
-      "count": 1
-    },
-    {
       "path": "src/services/discord/turn_view_reconciler/apply.rs",
       "lint": "too_many_arguments",
       "count": 1
@@ -775,11 +765,6 @@
     {
       "path": "src/services/routines/store.rs",
       "lint": "type_complexity",
-      "count": 1
-    },
-    {
-      "path": "src/services/scheduled_messages.rs",
-      "lint": "too_many_arguments",
       "count": 1
     },
     {

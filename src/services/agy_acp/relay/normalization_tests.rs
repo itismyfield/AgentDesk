@@ -225,3 +225,111 @@ fn acp_usage_is_scoped_to_current_turn_and_not_terminal() {
     assert!(next.responses[&2].1.is_none());
     assert_eq!(next.model.as_ref().unwrap().id, "two");
 }
+
+#[test]
+fn agy_completed_footer_matches_shared_tui_format() {
+    use super::output::ContextUsage;
+    use crate::services::turn_summary_line::{Footer, Model, Outcome, render};
+
+    let model = |id: &str| {
+        update(
+            json!({"sessionUpdate":"config_option_update","configOptions":[{
+                "id":"model","type":"select","currentValue":id,
+                "options":[{"value":"one","name":"First"}]
+            }]}),
+        )
+    };
+    let usage = |used: u64, size: u64| {
+        update(json!({"sessionUpdate":"usage_update","used":used,"size":size}))
+    };
+    let mut log = Recording::new();
+    let turn = log.append(&[
+        prompt(1),
+        model("one"),
+        chunk("agent_message_chunk", "answer"),
+        usage(1, 100),
+        usage(2, 3),
+        usage(90, 0),
+        update(json!({"sessionUpdate":"usage_update","used":-1,"size":100})),
+        rpc::notification(
+            "session/update",
+            json!({"sessionId":"other",
+            "update":{"sessionUpdate":"usage_update","used":99,"size":100}}),
+        ),
+        done(1),
+        model("two"),
+        usage(77, 100),
+    ]);
+    let started = Some("2026-12-31T14:59:59Z".parse().unwrap());
+    let ended = Some("2026-12-31T15:00:01Z".parse().unwrap());
+    let expected = render(
+        Outcome::Completed,
+        Footer {
+            elapsed_ms: Some(2000),
+            started,
+            ended,
+            model: Model {
+                name: Some("First"),
+                ..Model::default()
+            },
+            context_pct: Some(66),
+            ..Footer::default()
+        },
+    );
+    assert_eq!(expected, "-# ⏱️ 2초 (01/01 00:00) · First · 📦 66%");
+    assert_eq!(turn.model.as_ref().unwrap().id, "one");
+    let context = turn.usage.as_ref().unwrap();
+    assert_eq!((context.used, context.size), (2, 3));
+    assert_eq!(turn.completed_footer(Some(2000), started, ended), expected);
+
+    let end = log.prefix.position();
+    let first = std::mem::take(&mut log.output.turn);
+    let second = log.append(&[
+        prompt(2),
+        usage(10, 0),
+        rpc::response(
+            &json!(2),
+            json!({"stopReason":"end_turn",
+            "usage":{"inputTokens":4,"outputTokens":5,"totalTokens":9}}),
+        ),
+    ]);
+    assert!(second.responses[&2].1.is_some());
+    let second = std::mem::take(&mut log.output.turn);
+
+    let mut prefix = Prefix::open(&log.relay.dir, &log.relay.header).unwrap();
+    let mut replay = SessionOutput::new("s");
+    while let Some(entry) = prefix.next_until(end).unwrap() {
+        replay.observe(&entry);
+    }
+    let unsafe_id = log.append(&[prompt(3), model("other\n-# injected"), done(3)]);
+    let with_usage = |used, size| TurnOutput {
+        usage: Some(ContextUsage {
+            used,
+            size,
+            cost: None,
+        }),
+        ..TurnOutput::default()
+    };
+    let empty = TurnOutput::default();
+    let timed = (Some(2000), started, ended);
+    let untimed = (None, None, None);
+    for (snapshot, (elapsed_ms, start, end), line) in [
+        (&first, timed, expected.as_str()),
+        (&replay.turn, timed, expected.as_str()),
+        (&second, untimed, "-# ✅ · two"),
+        (unsafe_id, untimed, "-# ✅ 완료"),
+        (&with_usage(1, 0), untimed, "-# ✅ 완료"),
+        (&with_usage(0, 10), untimed, "-# ✅ · 📦 0%"),
+        (
+            &with_usage(u64::MAX - 1, u64::MAX),
+            untimed,
+            "-# ✅ · 📦 99%",
+        ),
+        (&with_usage(u64::MAX, 1), untimed, "-# ✅ · 📦 100%"),
+        (&empty, untimed, "-# ✅ 완료"),
+        (&empty, (None, None, ended), "-# ✅ 완료 (00:00)"),
+        (&empty, (Some(2000), None, None), "-# ⏱️ 2초"),
+    ] {
+        assert_eq!(snapshot.completed_footer(elapsed_ms, start, end), line);
+    }
+}

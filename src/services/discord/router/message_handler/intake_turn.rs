@@ -2,6 +2,7 @@ use super::super::super::queue_marker;
 use super::super::super::turn_view_reconciler::note_intake_turn_started_current_with_attempt as tv_start_current_with_attempt;
 use super::provider_dispatch::producer_panic;
 use super::*;
+use crate::domain::dispatch_route::session_policy;
 use crate::services::provider::ProviderRuntimeExt;
 use crate::services::provider::session_prompt;
 
@@ -695,7 +696,7 @@ pub(super) async fn handle_text_message(
                         active_worktree_path
                     );
                     session.current_path = Some(active_worktree_path.to_string());
-                    if crate::dispatch::dispatch_type_requires_fresh_worktree(
+                    if session_policy::dispatch_type_requires_fresh_worktree(
                         dispatch_type_str.as_deref(),
                     ) {
                         session.worktree = Some(WorktreeInfo {

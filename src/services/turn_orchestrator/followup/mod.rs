@@ -1090,7 +1090,7 @@ mod tests {
                         .enqueued
                 );
             }
-            retries::fail_release_steps_for_tests(faults);
+            let _faults = retries::fail_release_steps_for_tests(faults);
             watch_draft_release(shared.clone(), provider.clone(), channel, session.clone());
             let watch = (channel.get(), session.clone());
             let poll = DRAFT_RELEASE_POLL + std::time::Duration::from_millis(1);
