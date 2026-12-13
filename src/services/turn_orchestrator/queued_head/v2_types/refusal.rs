@@ -37,7 +37,7 @@ pub struct Refusal {
 }
 
 impl Refusal {
-    pub(super) const fn unsent(tag: Tag) -> Self {
+    pub(in crate::services::turn_orchestrator::queued_head) const fn unsent(tag: Tag) -> Self {
         let hold = match tag {
             Tag::EffortContinuationBarrier | Tag::HandoffNotReady => None,
             Tag::FrontNotGranted => Some(Hold::OwnerChange),

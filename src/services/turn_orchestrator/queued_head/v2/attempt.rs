@@ -1,4 +1,4 @@
-use super::refusal::{OwnerError, Refusal, Tag};
+use super::super::v2_types::refusal::{OwnerError, Refusal, Tag};
 use super::*;
 use crate::domain::session_identity::PaneEpoch;
 use std::collections::HashMap;

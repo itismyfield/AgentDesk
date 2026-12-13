@@ -197,7 +197,7 @@ pub(super) async fn run_typed(
         }
         if let Some(refused) = outcome.writer_refusal {
             return Ok(Completion::NotSent(InputRefusal::from(
-                crate::services::turn_orchestrator::queued_head::v2::refusal::OwnerError::Refused(
+                crate::services::turn_orchestrator::queued_head::v2_types::refusal::OwnerError::Refused(
                     refused,
                 ),
             )));

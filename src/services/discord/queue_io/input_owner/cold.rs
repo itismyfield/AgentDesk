@@ -1,7 +1,7 @@
 //! Runs a reserved cold attempt under the owner's writer and input scope.
 use crate::services::tui_input::human_frame::history::v2 as history;
 use crate::services::turn_orchestrator::ChannelMailboxHandle;
-use crate::services::turn_orchestrator::queued_head::v2::refusal::{OwnerError, Refusal};
+use crate::services::turn_orchestrator::queued_head::v2_types::refusal::{OwnerError, Refusal};
 
 pub struct ColdOutcome<O, E = String> {
     pub result: Result<O, E>,

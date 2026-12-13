@@ -1,6 +1,6 @@
 use std::fmt;
 
-use crate::services::turn_orchestrator::queued_head::v2::refusal as engine;
+use crate::services::turn_orchestrator::queued_head::v2_types::refusal as engine;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
