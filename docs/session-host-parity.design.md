@@ -99,7 +99,7 @@ Discord의 실제 Public/Private/NewsThread만 parent로 인정한다. category 
 
 ### O-b 활성화 분할(b3a·b3b)
 
-b1(기록된 child 복원)·b2(child store 은퇴)에 이어 활성화를 두 리뷰 단위로 나누고 넷을 함께 착지한다. **b3a(무효과 기반)**: 부모 정책 상속(dormant reader·Codex turn 선택을 `policy_channel()`로), 롤백 중단 뒤 재확인, 상태 차트 E. capability는 false 그대로이고 child는 생산되지 않는다. **b3b(활성화)**: 생산자(입력 placement·thread session 생성)의 checked 부모 기록과 production `VerifiedSurface` 생성자, 첫 child init(floor→init.policy_parent), 부팅 late 예약 수집, 인계 대기, census site×child fixture, capability true. production `VerifiedSurface`·checked 해소는 placement 생산자 외에 호출자가 없어 b3b에 둔다(휴면 코드 금지).
+b1(기록된 child 복원)·b2(child store 은퇴)에 이어 활성화를 두 리뷰 단위로 나누고 넷을 함께 착지한다. **b3a(무효과 기반)**: 부모 정책 상속(dormant reader·Codex turn 선택을 `policy_channel()`로), 롤백 중단 뒤 재확인, 상태 차트 E. capability는 false 그대로이고 child는 생산되지 않는다. **b3b(활성화)**: 생산자(입력 placement·thread session 생성)의 checked 부모 기록과 production `VerifiedSurface` 생성자, 첫 child init(floor→init.policy_parent), 부팅 late 예약 수집, 인계 대기, 현역 출력 소비 지점×child fixture, capability true. production `VerifiedSurface`·checked 해소는 placement 생산자 외에 호출자가 없어 b3b에 둔다(휴면 코드 금지).
 
 ### 첫 child init과 롤백 하한
 
@@ -217,7 +217,7 @@ absence는 `resolve_session_target`(`session_host/resolve.rs:239`) 경계가 읽
 
 ### #8122 A·B 검사 설계
 
-A는 저수준 접근자의 **site multiset**을 감소만 가능한 기준선으로 고정한다. rule별 `accessor token, owned_paths, path, enclosing_fn, normalized token hash, count`를 공식 generator로 저장하고 line은 진단용으로 둔다. 총수만 비교하면 ‘old 1개 삭제+new 1개 추가’가 통과하므로 새 site·site count 증가는 severity=error다. A rule은 기존 herdr_endpoint·명명/반응 접근자 외에 **configured_channel_ids·with_boot**를 포함한다. 경계 내부 config/registry/maintenance/진단 inventory owner는 허용 범위로 명시하고 외부 child 판정 복사는 잡는다. output 쪽 A는 기존 census 스크립트로 대신한다. 공통 helper 호출 반복은 검사 대상이 아니다. use alias·qualified/method 호출을 판별하고 주석·문자열·시험 파일·inline `#[cfg(test)]`를 제외한다. 무조건 파일명 필터/regex comment stripping을 쓰면 현재 전례도 오탐한다(`scripts/audit_maintainability/common.py:42,105`). 필요한 최소 lexical 보완은 A 범위다. 의미상 같은 식 전체를 증명하는 AST 프레임워크는 새로 만들지 않는다.
+A는 저수준 접근자의 **site multiset**을 감소만 가능한 기준선으로 고정한다. rule별 `accessor token, owned_paths, path, enclosing_fn, normalized token hash, count`를 공식 generator로 저장하고 line은 진단용으로 둔다. 총수만 비교하면 ‘old 1개 삭제+new 1개 추가’가 통과하므로 새 site·site count 증가는 severity=error다. A rule은 기존 herdr_endpoint·명명/반응 접근자 외에 **configured_channel_ids·with_boot**를 포함한다. 경계 내부 config/registry/maintenance/진단 inventory owner는 허용 범위로 명시하고 외부 child 판정 복사는 잡는다. 과거 출력 소비 지점은 은퇴한 census의 조사 자료로만 남긴다. 현역 출력은 O gate fixture에서, 생산자 실행 전 인가·직접 claim 금지는 0320에서 각각 검증한다. 공통 helper 호출 반복은 검사 대상이 아니다. use alias·qualified/method 호출을 판별하고 주석·문자열·시험 파일·inline `#[cfg(test)]`를 제외한다. 무조건 파일명 필터/regex comment stripping을 쓰면 현재 전례도 오탐한다(`scripts/audit_maintainability/common.py:42,105`). 필요한 최소 lexical 보완은 A 범위다. 의미상 같은 식 전체를 증명하는 AST 프레임워크는 새로 만들지 않는다.
 
 baseline은 rule별 generated file로 나누고 최초 등록은 승인된 corpus로 한 번, 이후 `--reduce`는 삭제·감소만 허용한다. 일반 실행에서 baseline 자동 증가/allow 예외를 만들지 않는다. `--check-baseline`은 재생성 차이를 검증한다. 검사 등록은 `scripts/audit_maintainability.py:37-53`, 실제 실패는 `:429-438`의 **severity=error**다. hard_gate=True만 넣고 CI 연결됐다고 보고하지 않는다. 기존 prepush runner와 `scripts/ci/checks.d/0950-maintainability-audit.sh` 양쪽에 fixture·검사 실패가 전달되는지 원인 제거 뮤턴트로 확인한다.
 
@@ -516,7 +516,7 @@ src/services/turn_host.rs:186:    session_hosts::herdr_endpoint(channel_id)?;
 
 ### 부록 A2 — r2 추가 접근자·출력 소비·thread GC
 
-r1의 네 패턴 254줄은 바이트 동일하게 보존한다. 아래 첫 블록은 같은 소스 SHA의 `git grep -n -E 'configured_channel_ids\(|with_boot\(|boot\.channels\(' -- '*.rs'` 추가 원시 검색이다. 정의·시험도 포함하며 production baseline 수치가 아니다. boot endpoint inventory를 읽는 내부 owner와 child 정책 소비자를 §2에서 구별했다. with_boot 전체를 ‘5파일’로 잘라 세지 않는다. **5파일은 두 번째 블록의 O snapshot.channels() 직접 소비자**이며 모두 shared child view 이관 대상이다. 출력 판정 전수는 기존 census CENSUS/EXPECTED_GATES를 정본으로 사용한다. 마지막 블록은 별도 thread_gc 경계다.
+r1의 네 패턴 254줄은 바이트 동일하게 보존한다. 아래 첫 블록은 같은 소스 SHA의 `git grep -n -E 'configured_channel_ids\(|with_boot\(|boot\.channels\(' -- '*.rs'` 추가 원시 검색이다. 정의·시험도 포함하며 production baseline 수치가 아니다. boot endpoint inventory를 읽는 내부 owner와 child 정책 소비자를 §2에서 구별했다. with_boot 전체를 ‘5파일’로 잘라 세지 않는다. **5파일은 두 번째 블록의 O snapshot.channels() 직접 소비자**이며 모두 shared child view 이관 대상이다. 당시 출력 판정 전수는 역사 자료인 census CENSUS/EXPECTED_GATES에 보존한다. 마지막 블록은 별도 thread_gc 경계다.
 
 추가 host/boot 접근자 (`logs/r2-extra-host-accessors.txt`):
 
