@@ -1637,7 +1637,12 @@ mod native_redesign_red {
                 }
                 assert_eq!(receipt.calls().submissions, 0);
                 r3_keyed(&shared, channel, &id, &key).await;
-                let queue = pending_queue_file_path(&ProviderKind::Claude, &shared.token_hash, ChannelId::new(channel)).unwrap();
+                let queue = pending_queue_file_path(
+                    &ProviderKind::Claude,
+                    &shared.token_hash,
+                    ChannelId::new(channel),
+                )
+                .unwrap();
                 let original = std::fs::read(&queue).unwrap();
                 let path = root.join(format!(
                     "runtime/native-settlement/claude~{}/{channel}.json",
