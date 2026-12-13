@@ -1,9 +1,5 @@
-//! tui_o relays pinned native TUI episodes. The watchdog retires their legacy watcher retries.
-//! An unset runtime kind, a changed row or a failed lock leaves the legacy retry path in place.
 use super::*;
 
-/// Clears the absence entry and returns `true` to skip legacy respawn when `pin` matches the
-/// current row and it explicitly records a Claude or Codex TUI runtime. Leaves the row intact.
 pub(super) fn retires(
     provider: &ProviderKind,
     channel_id: ChannelId,
