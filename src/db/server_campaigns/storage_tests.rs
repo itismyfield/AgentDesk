@@ -1127,6 +1127,7 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
                 "trigger:message_outbox:trg_outbox_image_consumer_v1",
             ],
         ),
+        (231, &["constraint:campaigns_node_plans"]),
         (
             232,
             &[

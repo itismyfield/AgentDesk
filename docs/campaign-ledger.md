@@ -188,10 +188,12 @@ change, are read by number together with the closing event.
   request or commit, or the person who closed it by hand) and when. Nodes with
   `post_merge_hold` or `phase: deploy_check`, and nodes already completed or
   skipped, are left alone.
-- The previous status, stage and time go to `auto_closed_from`. Reopening the
-  issue puts them back on the next sync, unless a person changed the node's status
-  or stage after the automatic close (even back to the same values); then the node
-  is kept and reported in `issue_drift` as `changed_after_auto_close`. A node a
+- `auto_closed_from` records the previous status, stage, time, wait and deadline.
+  On reopen, the next sync restores the status and stage. A blocked node also
+  gets its original wait and deadline back, even if the deadline was cleared
+  during the close. If a person changed the status or stage after the automatic
+  close (even back to the same values), sync keeps the edit and reports
+  `changed_after_auto_close` in `issue_drift`. A node a
   person reopened is not closed again for the same closing.
 - `auto_closed_from` and `issue_drift` are owned by the server: PUT and POST
   ignore them and keep the stored values, and both are dropped when the node's
@@ -210,6 +212,13 @@ change, are read by number together with the closing event.
   and counts the cycle as failed. `deferred_nodes` alone is not a failure.
 
 ## Wait, due_at, checks and stale (설계: #9061)
+
+Apply migration `0231_campaign_node_plans.sql` on the shared database before
+writing plans. It leaves existing documents readable and requires every node
+in a new or rewritten document to include `wait`, `due_at` and `checks`.
+Automatic close records must also include `due_at`. During a rolling upgrade,
+PostgreSQL rejects writes from older HTTP or GitHub sync processes that omit
+these keys. Upgrade both hosts before resuming campaign edits and sync.
 
 The contract is
 [docs/design/9061-issue-state-single-node.md](design/9061-issue-state-single-node.md).

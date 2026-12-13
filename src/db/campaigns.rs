@@ -185,6 +185,8 @@ pub struct AutoClosedFrom {
     pub manually_changed: bool,
     #[serde(default)]
     pub wait: Option<NodeWait>,
+    #[serde(default)]
+    pub due_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -463,10 +465,11 @@ fn carry_server_fields(
     if !old.input.same_issue(input) {
         return (None, None);
     }
-    let auto_closed_from = old.auto_closed_from.clone().map(|mut auto| {
-        auto.manually_changed |= old.input.status != input.status || old.input.stage != input.stage;
-        auto
-    });
+    let mut auto_closed_from = old.auto_closed_from.clone();
+    if let Some(auto) = &mut auto_closed_from {
+        auto.manually_changed = !auto.can_restore(input);
+        auto.due_at = auto.due_at.or(old.input.due_at);
+    }
     let issue_drift = old
         .issue_drift
         .clone()
