@@ -42,7 +42,10 @@ def workflow_shards(jobs: dict) -> dict[str, str]:
     shards: dict[str, str] = {}
     for job_id, job in jobs.items():
         for step in job.get("steps", []):
-            if "scripts/ci-script-checks.sh" in str(step.get("run", "")):
+            run = str(step.get("run", ""))
+            if re.fullmatch(r'\./scripts/ci-script-checks\.sh --check "[^"\n]+"', run):
+                continue
+            if "scripts/ci-script-checks.sh" in run:
                 if job_id in shards:
                     raise AssertionError(f"multiple script check steps in {job_id}")
                 env = {**job.get("env", {}), **step.get("env", {})}
@@ -108,7 +111,7 @@ class ScriptCheckShardOwnership(unittest.TestCase):
                     self.assertEqual(sites, [])
                     self.assertIn({"name": "Policy JS unit tests", "run": "npm run test:policies"}, jobs["lint"]["steps"])
                 else:
-                    self.assertEqual(sites, [owner])
+                    self.assertEqual(sites, [owner, "aggregate"] if owner == JUDGE_JOB else [owner])
 
     def assert_shards_cover_every_check_once(self, workflow: Path) -> None:
         shards = workflow_shards(load_jobs(workflow))

@@ -42,7 +42,7 @@ capture_script_check_stderr() {
   return "${stages[1]}"
 }
 
-if [ "${SCRIPT_CHECK_CAPTURE_PARENT:-}" != "$PPID" ]; then
+if [[ ${SCRIPT_CHECK_CAPTURE_PARENT:-} != "$PPID" && ${1:-} != --gate ]]; then
   capture_script_check_stderr "$@" 3>&1
   exit
 fi
@@ -145,6 +145,10 @@ require_python_probe_marker "-m module" "$module_probe_marker" "$module_probe_ou
 cleanup_python_probe
 trap - EXIT
 
+if [[ $# == 1 && $1 == --gate ]]; then
+  exec "$PYTHON" scripts/ci/script_check_gate.py
+fi
+
 CURRENT_CHECK=""
 # PR and main CI run one shard per job; an unset SCRIPT_CHECK_SHARD runs every check.
 check_files=(scripts/ci/checks.d/*.sh)
@@ -153,9 +157,14 @@ if [ -f "${check_files[0]}" ]; then
   SCRIPT_CHECK_SHARDS=$(awk 'FNR == 1 && /^if run_check [a-z][a-z0-9]* ".*"; then$/ && !seen[$3]++ {print $3}' "${check_files[@]}")
 fi
 SCRIPT_CHECK_SHARD="${SCRIPT_CHECK_SHARD:-}"
-if [ "$#" -gt 0 ]; then
+script_check_title=""
+if [[ $# == 2 && $1 == --check && -n $2 ]]; then
+  script_check_title="$2"
+  SCRIPT_CHECK_SHARD=""
+  unset SCRIPT_CHECK_LIST SCRIPT_CHECK_SELF_TESTS_ONLY
+elif [ "$#" -gt 0 ]; then
   if [ "$#" -ne 2 ] || [ "$1" != --shard ] || [ -z "$2" ]; then
-    echo "Usage: $0 [--shard <${SCRIPT_CHECK_SHARDS//$'\n'/|}>]" >&2
+    echo "Usage: $0 [--gate | --check <title> | --shard <${SCRIPT_CHECK_SHARDS//$'\n'/|}>]" >&2
     exit 2
   fi
   SCRIPT_CHECK_SHARD="$2"
@@ -214,12 +223,13 @@ run_check() {
   fi
   script_check_timing_end 0
   script_check_active=""
+  [ -z "$script_check_title" ] || [ "$script_check_title" = "$2" ] || return 1
   [ -z "$SCRIPT_CHECK_SHARD" ] || [ "$SCRIPT_CHECK_SHARD" = "$1" ] || return 1
   if [ -n "$SCRIPT_CHECK_LIST" ]; then
     printf '%s\t%s\n' "$1" "$2"
     return 1
   fi
-  load_script_check_inputs
+  [ -n "$script_check_title" ] || load_script_check_inputs
   local title inputs
   if [ -n "$script_check_self_tests_only" ] && ! script_check_contains "$2" "$script_check_self_tests"; then
     printf 'skipped: current-source check in self-test-only run (%s)\n' "$2"
@@ -310,5 +320,9 @@ run_registered_checks() {
     # shellcheck source=/dev/null
     source "$check_file"
   done
+  if [[ -n "$script_check_title" && "$CURRENT_CHECK" != "$script_check_title" ]]; then
+    echo "ERROR: unknown check '$script_check_title'" >&2
+    exit 1
+  fi
 }
 run_registered_checks
