@@ -98,6 +98,7 @@ impl SourceFence {
 
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
+    pub static RECEIPT_SUBMISSIONS: std::cell::RefCell<Vec<Result<(), String>>> = const { std::cell::RefCell::new(Vec::new()) };
     pub static BOOT_RECORDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -187,18 +188,31 @@ fn check_origin(
     Ok(())
 }
 
-impl Port {
-    async fn histories(&self) -> Result<Vec<Registry>, String> {
-        let (live, boot) = self.custody().await?;
-        native_resubmit::registries_of(&live, !boot.is_empty())
-    }
+fn receipt_registry(
+    (live, boot): &Custody,
+    namespace: &str,
+    runtime: impl FnOnce() -> Option<Registry>,
+) -> Option<Registry> {
+    live.iter()
+        .find(|p| p.namespace == namespace)
+        .map(|p| p.history.clone())
+        .or_else(|| {
+            boot.iter()
+                .any(|p| p.identity().0 == namespace)
+                .then(runtime)
+                .flatten()
+        })
+}
 
+impl Port {
     async fn changed_snapshot(
         &self,
         origin: NoticeOrigin,
         known: Option<&[u64]>,
+        check_receipt: bool,
     ) -> Result<Option<Snapshot>, String> {
-        let histories = self.histories().await?;
+        let custody = self.custody().await?;
+        let (histories, boot) = native_resubmit::registries_of(&custody.0, !custody.1.is_empty())?;
         if let Some(known) = known.filter(|known| known.len() == histories.len()) {
             let mut same = true;
             for (history, known) in histories.iter().zip(known) {
@@ -212,15 +226,31 @@ impl Port {
             }
         }
         self.origin(&origin)?;
+        let receipt = check_receipt
+            .then(|| self.offered.receipt_probe(&origin.record.source))
+            .flatten();
+        let receipt = receipt.and_then(|memo| {
+            receipt_registry(&custody, memo.receipt.identity().0, || boot)
+                .map(|history| (memo, history))
+        });
         let mut snapshot = Snapshot {
             generation: self.shared.restart.current_generation,
             registrations: Vec::new(),
             registry_revisions: Vec::with_capacity(histories.len()),
+            receipt_decision: None,
             has_open_barrier: false,
         };
         for history in histories {
-            let viewed = history.native_classification_for_channel(self.channel)?;
+            let receipt = receipt
+                .as_ref()
+                .filter(|(_, owner)| owner.same_control_registry(&history))
+                .map(|(memo, _)| memo);
+            let viewed = history
+                .native_classification_with_receipt(self.channel, receipt.map(|r| r.probe()))?;
             snapshot.registry_revisions.push(viewed.revision);
+            if let Some(receipt) = receipt.filter(|_| viewed.receipt_checked) {
+                snapshot.receipt_decision = Some(receipt.clone());
+            }
             snapshot.registrations.extend(viewed.registrations);
             snapshot.has_open_barrier |= viewed.has_open_barrier;
         }
@@ -268,7 +298,6 @@ impl Port {
         &self,
         observed: Observation,
         current: Observation,
-        index: usize,
         origin: NoticeOrigin,
     ) -> Result<(), String> {
         self.origin(&origin)?;
@@ -282,7 +311,7 @@ impl Port {
         }
         let receipt = current
             .receipts
-            .get(index)
+            .first()
             .ok_or("native receipt offer missing")?
             .clone();
         let (namespace, ticket) = receipt.identity();
@@ -294,22 +323,13 @@ impl Port {
         if !ticket.matches_binding(&current.binding, &current.devices) {
             return Err("native receipt source differs".into());
         }
-        let (live, boot) = self.custody().await?;
-        // Custody carries the queue owner's actual provider/token namespace, including old debt.
-        let history = live
-            .iter()
-            .find(|p| p.namespace == namespace)
-            .map(|p| p.history.clone())
-            .or_else(|| {
-                boot.iter()
-                    .any(|p| p.identity().0 == namespace)
-                    .then(Registry::runtime)
-                    .and_then(Result::ok)
-            })
+        let custody = self.custody().await?;
+        let history = receipt_registry(&custody, namespace, || Registry::runtime().ok())
             .ok_or("native receipt domain custody missing")?;
-        let fence = self.fence(origin);
-        tokio::task::spawn_blocking(move || {
-            fence.commit(|| {
+        let fence = self.fence(origin.clone());
+        let (result, decision) = tokio::task::spawn_blocking(move || {
+            let mut decision = None;
+            let result = fence.commit(|| {
                 let (namespace, ticket) = receipt.identity();
                 let (kind, row, range, hash) = receipt.record();
                 history.try_scoped_native_receipt(
@@ -317,11 +337,20 @@ impl Port {
                     ticket,
                     (kind, row, range, current.through, hash),
                     (&current.registrations_fingerprint, &current.devices),
+                    &mut decision,
                 )
-            })
+            });
+            (result, decision)
         })
         .await
-        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+        #[cfg(any(test, feature = "test-support"))]
+        RECEIPT_SUBMISSIONS.with_borrow_mut(|calls| calls.push(result.clone()));
+        if let Some(decision) = decision {
+            self.offered
+                .record_receipt(observed, origin, decision, &custody);
+        }
+        result
     }
     async fn submit(&self, id: &str, job: Job) -> Result<bool, String> {
         let done = match job {
@@ -708,7 +737,7 @@ impl EvidencePort for Port {
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Snapshot, String>> + Send + '_>>
     {
         Box::pin(async move {
-            self.changed_snapshot(origin, None)
+            self.changed_snapshot(origin, None, false)
                 .await?
                 .ok_or("native snapshot missing".into())
         })
@@ -720,7 +749,7 @@ impl EvidencePort for Port {
     ) -> std::pin::Pin<
         Box<dyn std::future::Future<Output = Result<Option<Snapshot>, String>> + Send + 'a>,
     > {
-        Box::pin(self.changed_snapshot(origin, known))
+        Box::pin(self.changed_snapshot(origin, known, true))
     }
     fn offer(
         &self,
@@ -749,10 +778,9 @@ impl EvidencePort for Port {
         &self,
         observed: Observation,
         current: Observation,
-        index: usize,
         origin: NoticeOrigin,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + '_>> {
-        Box::pin(self.receipt_input(observed, current, index, origin))
+        Box::pin(self.receipt_input(observed, current, origin))
     }
     fn terminal(
         &self,

@@ -40,6 +40,7 @@ struct Fixture {
     backend: Arc<AtomicUsize>,
     enqueue: Arc<AtomicUsize>,
     discord_posts: Arc<AtomicUsize>,
+    dm_creations: Arc<AtomicUsize>,
     fail_posts: Arc<AtomicBool>,
     failed_post_started: Arc<Notify>,
     release_failed_post: Arc<Semaphore>,
@@ -122,10 +123,12 @@ impl Fixture {
         let registry = Arc::new(HealthRegistry::new());
         let shared = register_inject_runtime(&registry, &[channel], Some(pool.clone())).await;
         let discord_posts = Arc::new(AtomicUsize::new(0));
+        let dm_creations = Arc::new(AtomicUsize::new(0));
         let fail_posts = Arc::new(AtomicBool::new(false));
         let failed_post_started = Arc::new(Notify::new());
         let release_failed_post = Arc::new(Semaphore::new(0));
         let posts = discord_posts.clone();
+        let dm = dm_creations.clone();
         let fail = fail_posts.clone();
         let started = failed_post_started.clone();
         let release = release_failed_post.clone();
@@ -134,6 +137,7 @@ impl Fixture {
                 ws.on_upgrade(|mut socket| async move { while socket.recv().await.is_some() {} })
             })).fallback(axum::routing::any(move |method: axum::http::Method, uri: axum::http::Uri| {
                 let posts = posts.clone();
+                let dm = dm.clone();
                 let fail = fail.clone();
                 let started = started.clone();
                 let release = release.clone();
@@ -144,6 +148,7 @@ impl Fixture {
                     return axum::Json(json!({"user":user(id),"nick":"notice-user","roles":[],"deaf":false,"mute":false,"flags":0})).into_response();
                 }
                 if method == axum::http::Method::POST && uri.path().ends_with("/users/@me/channels") {
+                    dm.fetch_add(1, Ordering::SeqCst);
                     return axum::Json(json!({"id":(channel+1000).to_string(),"type":1,"recipients":[user("200")]})).into_response();
                 }
                 if method == axum::http::Method::POST && uri.path().ends_with("/messages") {
@@ -211,6 +216,7 @@ impl Fixture {
             backend: Arc::new(AtomicUsize::new(0)),
             enqueue: Arc::new(AtomicUsize::new(0)),
             discord_posts,
+            dm_creations,
             fail_posts,
             failed_post_started,
             release_failed_post,
@@ -228,6 +234,21 @@ impl Fixture {
         obligations: bool,
         inherited: bool,
     ) -> (StatusCode, Value) {
+        let response = self
+            .request_with_probe(suffix, body, obligations, inherited)
+            .await;
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    async fn request_with_probe(
+        &self,
+        suffix: &str,
+        body: &Value,
+        obligations: bool,
+        inherited: bool,
+    ) -> axum::response::Response {
         let request = Request::builder()
             .method("POST")
             .uri(format!("/agents/imessage-notice-agent/{suffix}"))
@@ -239,7 +260,7 @@ impl Fixture {
             calls: self.backend.clone(),
             ..Default::default()
         };
-        let response = ADOPTS
+        ADOPTS
             .scope(
                 true,
                 ADMISSION_ENABLED_FOR_TEST.scope(
@@ -256,10 +277,7 @@ impl Fixture {
                 ),
             )
             .await
-            .unwrap();
-        let status = response.status();
-        let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
-        (status, serde_json::from_slice(&bytes).unwrap())
+            .unwrap()
     }
 
     async fn notices(&self) -> Vec<(String, String, String, Option<String>, Option<String>, bool)> {
@@ -578,16 +596,18 @@ async fn announce_audit_pre_post_intent_recovers_on_crash_and_clears_on_failure_
 #[tokio::test(flavor = "current_thread")]
 async fn imessage_start_echoes_one_input_notice_line_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    for (channel, busy) in [(7_811_301, false), (7_811_302, true)] {
+    for (channel, busy, explicit_null) in [
+        (7_811_301, false, false),
+        (7_811_302, true, false),
+        (7_811_303, false, true),
+    ] {
         let f = Fixture::new(channel, false).await;
         let pane = busy.then(|| InjectPane::new(channel, "external"));
-        let (status, body) = f
-            .call(
-                "turn/start",
-                &json!({"prompt":ENVELOPE,"source":"imessage"}),
-                false,
-            )
-            .await;
+        let mut request = json!({"prompt":ENVELOPE,"source":"imessage"});
+        if explicit_null {
+            request["dm_user_id"] = Value::Null;
+        }
+        let (status, body) = f.call("turn/start", &request, false).await;
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(body["status"], "accepted", "{body}");
         assert!(
@@ -597,11 +617,89 @@ async fn imessage_start_echoes_one_input_notice_line_pg() {
             .await
             .unwrap()
         );
+        assert_eq!(f.enqueue.load(Ordering::SeqCst), 1);
+        assert_eq!(f.dm_creations.load(Ordering::SeqCst), 0);
         f.one("-# ⌨️ tui direct input\n```\n시험: 요청 본문\n```")
             .await;
         drop(pane);
         f.close().await;
     }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn imessage_start_rejects_nonnull_dm_user_id_without_effects_pg() {
+    use crate::services::discord::{
+        health::{inflight_rows_for_tests, queue_texts},
+        input_mailbox_for_test, input_owner_installed_for_test, input_queue_path_for_test,
+    };
+
+    let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let f = Fixture::new(7_811_305, false).await;
+    let mailbox = input_mailbox_for_test(&f.shared, f.channel);
+    assert_eq!(input_owner_installed_for_test(&mailbox).await, Ok(false));
+    let reject = async |request: Value, error: &str| {
+        let response = f
+            .request_with_probe("turn/start", &request, false, false)
+            .await;
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+        let raw = String::from_utf8_lossy(&bytes);
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{request}: {raw}");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&bytes).ok(),
+            Some(json!({"ok":false,"error":error})),
+            "{request}: {raw}"
+        );
+    };
+    let target = f.channel.to_string();
+    for recipient in [
+        json!("100000000000000001"),
+        json!(""),
+        json!("  "),
+        json!(200),
+        json!(false),
+        json!([]),
+        json!({}),
+    ] {
+        for (provider, channel) in [
+            (None, None),
+            (Some("claude"), None),
+            (None, Some(target.as_str())),
+            (Some("claude"), Some(target.as_str())),
+            (Some("codex"), Some("unbound-channel")),
+        ] {
+            let mut request = json!({"prompt":ENVELOPE,"source":"imessage","dm_user_id":recipient});
+            if let Some(provider) = provider {
+                request["provider"] = json!(provider);
+            }
+            if let Some(channel) = channel {
+                request["channel_id"] = json!(channel);
+            }
+            reject(request, "unsupported dm_user_id").await;
+        }
+    }
+    reject(
+        json!({"prompt":"  ","source":"imessage","dm_user_id":"100000000000000001"}),
+        "prompt is required",
+    )
+    .await;
+
+    assert_eq!(input_owner_installed_for_test(&mailbox).await, Ok(false));
+    let channels = [f.channel, f.channel + 1000];
+    for channel in channels {
+        assert!(queue_texts(&f.shared, channel).await.is_empty());
+        assert!(
+            !input_queue_path_for_test(&f.shared, channel)
+                .try_exists()
+                .unwrap()
+        );
+    }
+    assert_eq!(inflight_rows_for_tests(&ProviderKind::Claude, &channels), 0);
+    assert_eq!(f.dm_creations.load(Ordering::SeqCst), 0);
+    assert_eq!(f.discord_posts.load(Ordering::SeqCst), 0);
+    assert_eq!(f.enqueue.load(Ordering::SeqCst), 0);
+    assert!(f.notices().await.is_empty());
+    f.close().await;
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -618,6 +716,7 @@ async fn imessage_start_conflict_echoes_nothing_pg() {
         .await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert_eq!(f.enqueue.load(Ordering::SeqCst), 0);
+    assert_eq!(f.dm_creations.load(Ordering::SeqCst), 0);
     assert!(pane.keys().is_empty());
     assert!(f.notices().await.is_empty());
     drop(pane);
