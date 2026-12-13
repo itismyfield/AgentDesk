@@ -70,7 +70,7 @@ fn resumed_session(
         return Err("resume transcript differs from the approved target".into());
     }
     let Some(offset) = session_handoff::resume_offset(turn.channel_id, &source)? else {
-        announce(pool, channel, session, Lost::Unresumable);
+        announce_herdr(runtime, target, session, Lost::Unresumable);
         return Ok(None);
     };
     if !std::fs::metadata(&source.path).is_ok_and(|meta| {
