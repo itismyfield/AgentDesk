@@ -298,11 +298,8 @@ async fn health_never_probes_tmux_by_name_without_a_stored_execution_pg() {
 async fn status_never_probes_tmux_by_name_without_a_stored_execution_pg() {
     use crate::services::discord::Data;
     use crate::services::discord::admin_host_guard::tests::Recorder;
-    use crate::services::discord::commands::cancel_backstop_tests::invoke_real_slash_action;
     use crate::services::discord::host_defer_gate::tests::{ScriptedTmux, map_channel, postgres};
     use crate::services::discord::host_teardown_fixture_test_host::shared_on;
-    use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
-    use poise::serenity_prelude::UserId;
 
     let _root = crate::config::TestRuntimeRootGuard::new();
     let tmux = ScriptedTmux::install();
@@ -316,31 +313,16 @@ async fn status_never_probes_tmux_by_name_without_a_stored_execution_pg() {
     tmux.live(&provider.build_tmux_session_name(channel_name));
     tmux.cwd(std::path::Path::new("/live-tmux-workspace"));
     let api = Recorder::start().await;
-    let (_, gateway_url, gateway) =
-        discord_mock::start(discord_mock::DiscordMockState::new()).await;
-    let ctx =
-        discord_mock::serenity_context(format!("http://127.0.0.1:{}", api.port), gateway_url).await;
     let data = Data {
         shared,
         token: "status-test".into(),
         provider,
     };
     tmux.take_calls();
-    assert!(
-        invoke_real_slash_action(&ctx, &data, channel, UserId::new(1), cmd_status(), "status")
-            .await
-    );
-    let reply: serde_json::Value = api
-        .take()
-        .iter()
-        .find_map(|call| call.split_once("/callback "))
-        .map(|(_, body)| serde_json::from_str(body).unwrap())
-        .expect("status interaction response");
-    let status = reply["data"]["content"].as_str().expect("status text");
+    let status = deferred_status(&api, &data, channel, false).await;
     assert!(status.contains("- tmux: `unsupported-host`"), "{status}");
     assert!(status.contains("- cwd: `없음`"), "{status}");
     assert_eq!(tmux.take_calls(), Vec::<String>::new());
-    gateway.abort();
     db.drop().await;
 }
 
