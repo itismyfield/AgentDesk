@@ -1,8 +1,6 @@
 use super::*;
 use crate::services::discord::session_runtime::reconstruct_managed_worktree_metadata;
-use crate::services::session_host::{
-    self, TmuxSourceAuthority, resolve_session_temp_path, with_tmux_source_authority,
-};
+use crate::services::session_host::{self, TmuxSourceAuthority, with_tmux_source_authority};
 
 pub(super) const ROUTINE_EXECUTION_MODE: &str = "scheduled_routine";
 
@@ -123,10 +121,10 @@ pub(super) fn prelaunch_runtime_kind_for_managed_session(
                 Some(RuntimeHandoffKind::ClaudeTui)
             }
             ProviderKind::Codex => Some(RuntimeHandoffKind::CodexTui),
-            _ => Some(RuntimeHandoffKind::LegacyTmuxWrapper),
+            _ => None,
         };
     }
-    Some(RuntimeHandoffKind::LegacyTmuxWrapper)
+    None
 }
 
 #[cfg(not(unix))]
@@ -146,7 +144,6 @@ pub(super) type RuntimeSeed = (Option<String>, Option<String>, Option<String>, u
 fn prelaunch_inflight_runtime_seed_from_paths(
     tmux_name: &str,
     output_path: String,
-    input_fifo_path: String,
     session_exists: bool,
     prelaunch_runtime_kind: Option<RuntimeHandoffKind>,
     codex_raw_seed: Option<(String, u64)>,
@@ -170,7 +167,7 @@ fn prelaunch_inflight_runtime_seed_from_paths(
         return (
             Some(tmux_name.to_string()),
             session_exists.then_some(path),
-            Some(input_fifo_path),
+            None,
             end,
         );
     }
@@ -185,7 +182,7 @@ fn prelaunch_inflight_runtime_seed_from_paths(
     (
         Some(tmux_name.to_string()),
         (!is_claude_tui && session_exists).then_some(output_path),
-        Some(input_fifo_path),
+        None,
         session_exists.then_some(last_offset).unwrap_or(0),
     )
 }
@@ -290,11 +287,10 @@ pub(super) fn save_intake_inflight(
 }
 
 fn fall_back_to_wrapper_end(state: &mut InflightTurnState, seed: &CodexRawSeed) {
-    let (output_path, input_fifo_path) = tmux_runtime_paths(&seed.tmux);
+    let output_path = tmux_runtime_paths(&seed.tmux).0;
     let (_, path, _, end) = prelaunch_inflight_runtime_seed_from_paths(
         &seed.tmux,
         output_path,
-        input_fifo_path,
         true,
         Some(RuntimeHandoffKind::CodexTui),
         None,
@@ -351,7 +347,7 @@ fn seed_runtime(
             && claude::is_tmux_available()
             && let Some(tmux_name) = tmux_session_name
         {
-            let (output_path, input_fifo_path) = tmux_runtime_paths(tmux_name);
+            let output_path = tmux_runtime_paths(tmux_name).0;
             let session_exists =
                 crate::services::tmux_diagnostics::tmux_session_has_live_pane(tmux_name);
             let codex_raw_seed = (allow_codex_raw
@@ -362,7 +358,6 @@ fn seed_runtime(
             let seed = prelaunch_inflight_runtime_seed_from_paths(
                 tmux_name,
                 output_path,
-                input_fifo_path,
                 session_exists,
                 prelaunch_runtime_kind,
                 codex_raw_seed
@@ -398,9 +393,6 @@ pub(super) fn observed_runtime_kind_for_managed_tmux(
         crate::services::tmux_common::resolve_tmux_runtime_kind_marker(tmux_session_name)
     {
         return Some(marker);
-    }
-    if resolve_session_temp_path(tmux_session_name, "input").is_some() {
-        return Some(RuntimeHandoffKind::LegacyTmuxWrapper);
     }
     match provider {
         ProviderKind::Claude => Some(RuntimeHandoffKind::ClaudeTui),
@@ -594,20 +586,7 @@ pub(super) fn apply_prelaunch_runtime_kind(
 ) {
     if let Some(kind) = runtime_kind {
         state.runtime_kind = Some(kind);
-        // #2235 compat window (one release): keep the synthesized
-        // `input_fifo_path` populated when stamping ClaudeTui so that an old
-        // (pre-#2213) binary rolling back over inflight rows written by this
-        // binary can still satisfy its FIFO-required recovery branch. The new
-        // recovery path treats the FIFO as optional for ClaudeTui, so leaving
-        // it set has no behavioural cost on the new code. For CodexTui and
-        // ProcessBackend we still clear, since neither legacy nor current
-        // recovery uses a FIFO for those backends.
-        match kind {
-            RuntimeHandoffKind::ClaudeTui | RuntimeHandoffKind::LegacyTmuxWrapper => {}
-            RuntimeHandoffKind::CodexTui | RuntimeHandoffKind::ProcessBackend => {
-                state.input_fifo_path = None;
-            }
-        }
+        state.input_fifo_path = None;
     }
 }
 
@@ -882,11 +861,10 @@ mod thread_role_inheritance_tests {
     use super::*;
 
     #[test]
-    fn prelaunch_claude_tui_seed_omits_wrapper_output_but_preserves_fifo() {
+    fn prelaunch_claude_tui_seed_omits_wrapper_output_and_fifo() {
         let seed = prelaunch_inflight_runtime_seed_from_paths(
             "AgentDesk-claude-seed",
             "/runtime/wrapper-stream.log".to_string(),
-            "/runtime/input.fifo".to_string(),
             true,
             Some(RuntimeHandoffKind::ClaudeTui),
             None,
@@ -896,7 +874,7 @@ mod thread_role_inheritance_tests {
             seed.1, None,
             "ClaudeTui must wait for RuntimeReady transcript binding"
         );
-        assert_eq!(seed.2.as_deref(), Some("/runtime/input.fifo"));
+        assert!(seed.2.is_none());
         assert_eq!(seed.3, 0);
     }
 
@@ -921,7 +899,6 @@ mod thread_role_inheritance_tests {
             prelaunch_inflight_runtime_seed_from_paths(
                 session,
                 wrapper_path.clone(),
-                "/runtime/input".into(),
                 session_exists,
                 Some(RuntimeHandoffKind::CodexTui),
                 None,

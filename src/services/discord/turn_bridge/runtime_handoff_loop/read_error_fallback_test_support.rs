@@ -9,7 +9,7 @@ pub async fn stamp_failed_followup_read_for_test(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     state: &mut InflightTurnState,
-    (tmux_session_name, output_path, input_fifo_path): (&str, &str, &str),
+    (tmux_session_name, output_path): (&str, &str),
     (start_offset, failed_at): (u64, u64),
     incumbent_cancel: &Arc<AtomicBool>,
 ) {
@@ -34,7 +34,6 @@ pub async fn stamp_failed_followup_read_for_test(
             crate::services::tmux_diagnostics::tmux_session_has_live_pane(tmux_session_name),
             false,
             std::fs::metadata(output_path).is_ok(),
-            std::fs::metadata(input_fifo_path).is_ok(),
         )
         .expect("a live session keeps the watcher fallback");
         assert!(!fallback.emit_synthetic_done, "the run is still going");
@@ -44,11 +43,13 @@ pub async fn stamp_failed_followup_read_for_test(
     assert_eq!(recovered, Ok(FollowupResult::Delivered));
     let last_offset = handed.expect("the fallback chose a resume offset");
     assert_eq!(last_offset, failed_at, "resumed where the read failed");
-    let message = RuntimeHandoffLoopMessage::TmuxReady {
-        output_path: output_path.to_string(),
-        input_fifo_path: input_fifo_path.to_string(),
-        tmux_session_name: tmux_session_name.to_string(),
-        last_offset,
+    let message = RuntimeHandoffLoopMessage::RuntimeReady {
+        handoff: RuntimeHandoff::ClaudeTui {
+            transcript_path: output_path.to_string(),
+            tmux_session_name: tmux_session_name.to_string(),
+            last_offset,
+            turn_read: None,
+        },
     };
     let mut dirty = false;
     let observed =

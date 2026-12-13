@@ -1,56 +1,21 @@
 //! Runtime handoff stream-loop arms for `turn_bridge::spawn_turn_bridge`.
 
 use super::*;
-use crate::services::agent_protocol::{RuntimeHandoff, RuntimeHandoffKind};
+use crate::services::agent_protocol::RuntimeHandoff;
 use crate::services::discord::inflight::GuardedSaveOutcome;
 use guarded_save::{RuntimeLocator, tmux_ready_state_dirty_after_guarded_save};
 use std::sync::Arc;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RuntimeHandoffLoopMessage {
-    TmuxReady {
-        output_path: String,
-        input_fifo_path: String,
-        tmux_session_name: String,
-        last_offset: u64,
-    },
-    RuntimeReady {
-        handoff: RuntimeHandoff,
-    },
-    ProcessReady {
-        output_path: String,
-        session_name: String,
-        last_offset: u64,
-    },
-    OutputOffset {
-        offset: u64,
-    },
+    RuntimeReady { handoff: RuntimeHandoff },
+    OutputOffset { offset: u64 },
 }
 
 impl RuntimeHandoffLoopMessage {
     pub(super) fn into_stream_message(self) -> StreamMessage {
         match self {
-            Self::TmuxReady {
-                output_path,
-                input_fifo_path,
-                tmux_session_name,
-                last_offset,
-            } => StreamMessage::TmuxReady {
-                output_path,
-                input_fifo_path,
-                tmux_session_name,
-                last_offset,
-            },
             Self::RuntimeReady { handoff } => StreamMessage::RuntimeReady { handoff },
-            Self::ProcessReady {
-                output_path,
-                session_name,
-                last_offset,
-            } => StreamMessage::ProcessReady {
-                output_path,
-                session_name,
-                last_offset,
-            },
             Self::OutputOffset { offset } => StreamMessage::OutputOffset { offset },
         }
     }
@@ -116,33 +81,9 @@ pub async fn handle_runtime_handoff_loop_message(
                 retry_message: None,
             };
         }
-        RuntimeHandoffLoopMessage::TmuxReady {
-            output_path,
-            input_fifo_path,
-            tmux_session_name,
-            last_offset,
-        } => RuntimeLocator::from_handoff(RuntimeHandoff::LegacyTmuxWrapper {
-            output_path: output_path.clone(),
-            input_fifo_path: input_fifo_path.clone(),
-            tmux_session_name: tmux_session_name.clone(),
-            last_offset: *last_offset,
-        }),
         RuntimeHandoffLoopMessage::RuntimeReady { handoff } => {
             RuntimeLocator::from_handoff(handoff.clone())
         }
-        RuntimeHandoffLoopMessage::ProcessReady {
-            output_path,
-            session_name,
-            last_offset,
-        } => RuntimeLocator {
-            kind: RuntimeHandoffKind::ProcessBackend,
-            output_path: output_path.clone(),
-            input_fifo_path: None,
-            session_name: session_name.clone(),
-            session_id: None,
-            last_offset: *last_offset,
-            caller: "turn_bridge::runtime_handoff_loop::process_ready",
-        },
     };
     let last_offset = locator.last_offset;
     let outcome = locator.stamp(inflight, ctx.channel_id);

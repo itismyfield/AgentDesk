@@ -13,6 +13,113 @@ fn ready_fixture(channel: u64) -> Fixture {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn restore_tmux_tui_row_without_kind_not_settled_as_legacy() {
+    use RecoveryRelayOutcome::{Delivered, TransientFailure};
+    use RuntimeHandoffKind::{ClaudeTui, LegacyTmuxWrapper, ProcessBackend};
+    let _guard = crate::config::test_env_lock::acquire_shared_test_env_lock();
+    for (index, (provider, persisted_kind, marker, outcome, expected_kind, retired)) in [
+        (
+            ProviderKind::Claude,
+            Some(LegacyTmuxWrapper),
+            Some(ClaudeTui),
+            Delivered,
+            None,
+            true,
+        ),
+        (
+            ProviderKind::Claude,
+            Some(LegacyTmuxWrapper),
+            Some(ClaudeTui),
+            TransientFailure,
+            None,
+            false,
+        ),
+        (
+            ProviderKind::Claude,
+            None,
+            Some(ClaudeTui),
+            Delivered,
+            Some(ClaudeTui),
+            false,
+        ),
+        (ProviderKind::Claude, None, None, Delivered, None, false),
+        (
+            ProviderKind::Claude,
+            None,
+            Some(LegacyTmuxWrapper),
+            Delivered,
+            None,
+            false,
+        ),
+        (
+            ProviderKind::Antigravity,
+            Some(ProcessBackend),
+            None,
+            Delivered,
+            Some(ProcessBackend),
+            false,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut f = ready_fixture(5_071_840 + index as u64);
+        let state = &mut f.state;
+        state.provider = provider.as_str().into();
+        state.runtime_kind = persisted_kind;
+        state.input_fifo_path = Some("/fixture/legacy-input.fifo".into());
+        let output = std::path::Path::new(state.output_path.as_deref().unwrap());
+        let session_id = "64d65509-f375-4fb6-ad4e-aa1a845ca81b";
+        let transcript = output.with_file_name(format!("{session_id}.jsonl"));
+        std::fs::rename(output, &transcript).unwrap();
+        state.output_path = Some(transcript.to_string_lossy().into_owned());
+        state.session_id = Some(session_id.into());
+        if let Some(marker) = marker {
+            crate::services::tmux_common::write_tmux_runtime_kind_marker(
+                state.tmux_session_name.as_deref().unwrap(),
+                marker,
+            )
+            .unwrap();
+        }
+        f.persist();
+        let state = f.load().unwrap();
+        let channel = ChannelId::new(state.channel_id);
+        let selected = runtime_kind_for_restore(&provider, &state);
+        assert_eq!(selected, expected_kind);
+        let handoff = selected.and_then(|kind| {
+            runtime_handoff_for_recovery(
+                kind,
+                state.output_path.clone().unwrap(),
+                state.tmux_session_name.clone().unwrap(),
+                state.session_id.clone(),
+                state.last_offset,
+            )
+        });
+        assert_eq!(handoff.is_some(), expected_kind.is_some());
+        if expected_kind == Some(ProcessBackend) {
+            assert!(matches!(
+                handoff,
+                Some(RuntimeHandoff::ProcessBackend { .. })
+            ));
+        }
+        let relays = std::cell::Cell::new(0);
+        settle_retired_runtime(&f.shared, &provider, &state, channel, |notice| {
+            assert!(f.load().is_some());
+            assert_eq!(notice, interrupted_recovery_message(&state, ""));
+            assert!(!super::super::carries_body(&state, &notice));
+            relays.set(relays.get() + 1);
+            std::future::ready(outcome.into())
+        })
+        .await;
+        assert_eq!(
+            relays.get(),
+            usize::from(persisted_kind == Some(LegacyTmuxWrapper))
+        );
+        assert_eq!(f.load().is_none(), retired);
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn partial_eof_delivers_only_unposted_response_and_releases_for_next_input() {
     let _guard = crate::config::test_env_lock::acquire_shared_test_env_lock();
     for watcher_offset in [None, Some(19)] {

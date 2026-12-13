@@ -33,10 +33,6 @@ use super::herdr_row_end::held_at_restore;
 #[path = "restore_inflight/kickoff_identity.rs"]
 pub mod kickoff_identity;
 pub use kickoff_identity::finish_recovered_turn_mailbox;
-#[path = "restore_inflight/output_paths.rs"]
-mod output_paths;
-#[cfg(unix)]
-pub(super) use output_paths::detect_live_tmux_output_path;
 #[path = "restore_inflight/replay_hold.rs"]
 mod replay_hold;
 #[path = "restore_inflight/routine_presentation.rs"]
@@ -230,7 +226,12 @@ pub async fn restore_inflight_states(
             || (state.runtime_kind.is_none()
                 && state.version > super::inflight::inflight_state_version());
         if runtime_kind_skew_detected {
-            runtime_kind_skip::settle(shared, provider, &state, SkipReason::Unknown).await;
+            let reason = if state.runtime_kind_unknown_on_disk {
+                SkipReason::Unknown
+            } else {
+                SkipReason::Missing
+            };
+            runtime_kind_skip::settle(shared, provider, &state, reason).await;
             super::inflight::clear_inflight_state_for_reconcile(provider, &state);
             continue;
         }
@@ -297,6 +298,37 @@ pub async fn restore_inflight_states(
             }
             continue;
         }
+        if state.runtime_kind == Some(RuntimeHandoffKind::LegacyTmuxWrapper) {
+            let name = restore_tmux_session_name(provider, &state);
+            if route
+                .channel_name(&state, name.as_deref(), true)
+                .await
+                .is_ok()
+            {
+                let captured = &state;
+                settle_retired_runtime(
+                    shared,
+                    provider,
+                    captured,
+                    channel_id,
+                    |notice| async move {
+                        relay_captured_recovery_terminal_notice(
+                            http, shared, provider, captured, &notice,
+                        )
+                        .await
+                    },
+                )
+                .await;
+            }
+            continue;
+        }
+        let Some(runtime_kind) = runtime_kind_for_restore(provider, &state) else {
+            tracing::info!(
+                channel_id = state.channel_id,
+                "recovery awaiting a confirmed runtime binding"
+            );
+            continue;
+        };
         if restart_report_exists {
             let output_path_for_check = restart_report_output_path(provider, &state);
             let restart_tmux_name = recovery_tmux_session_name(provider, &state);
@@ -866,27 +898,11 @@ pub async fn restore_inflight_states(
         else {
             continue;
         };
-        let (fallback_output, fallback_input) = tmux_session_name
+        let fallback_output = tmux_session_name
             .as_deref()
-            .map(tmux_runtime_paths)
-            .unwrap_or_else(|| (String::new(), String::new()));
-        let runtime_kind = state.runtime_kind_for_recovery();
+            .map(|name| tmux_runtime_paths(name).0)
+            .unwrap_or_default();
         let output_path = recovery_output_path_with_tmux_fallback(&state, fallback_output);
-        let input_fifo_path = if runtime_kind.requires_input_fifo() {
-            state
-                .input_fifo_path
-                .clone()
-                .filter(|s| !s.is_empty())
-                .or_else(|| {
-                    if !fallback_input.is_empty() {
-                        Some(fallback_input.clone())
-                    } else {
-                        None
-                    }
-                })
-        } else {
-            state.input_fifo_path.clone().filter(|s| !s.is_empty())
-        };
         // Check exit reason file for post-mortem diagnostics
         if let Some(ref op) = output_path {
             let exit_reason_path = format!("{}.exit_reason", op);
@@ -1596,49 +1612,6 @@ pub async fn restore_inflight_states(
             .await;
             continue;
         };
-        let input_fifo_path = match recovery_input_fifo_for_runtime(runtime_kind, input_fifo_path) {
-            Ok(path) => path,
-            Err(reason) => {
-                // #2235: when the inflight row was written without a stamped
-                // `runtime_kind` (legacy pre-v8 row, hook-endpoint race, or a
-                // future variant this binary doesn't recognize),
-                // `runtime_kind_for_recovery` had to guess. If the guess
-                // requires a FIFO that the row never carried, surfacing a
-                // user-visible "input fifo path missing" notice misleads the
-                // operator. Skip with a runtime-format notice and let the next
-                // turn re-establish state from scratch.
-                let runtime_kind_was_inferred = state.runtime_kind.is_none();
-                if runtime_kind_was_inferred {
-                    runtime_kind_skip::settle(shared, provider, &state, SkipReason::Missing).await;
-                    super::inflight::clear_inflight_state_for_reconcile(provider, &state);
-                    continue;
-                }
-                let ts = chrono::Local::now().format("%H:%M:%S");
-                tracing::info!(
-                    "  [{ts}] ⚠ clearing inflight turn for channel {}: input fifo path missing (runtime={})",
-                    state.channel_id,
-                    runtime_kind.as_str()
-                );
-                let text = stale_inflight_message(reason);
-                let outcome =
-                    relay_recovery_terminal_notice(http, shared, provider, &state, &text).await;
-                // #3297 finding 4: tmux existence already confirmed —
-                // tmux_alive=true (budget clear forbidden; permanent only).
-                dispose_recovery_relay_outcome(
-                    shared,
-                    provider,
-                    &state,
-                    outcome,
-                    true,
-                    "recovery_missing_input_fifo",
-                    "missing_input_fifo",
-                    &state.full_response,
-                    false,
-                )
-                .await;
-                continue;
-            }
-        };
 
         if recovery_terminal_delivery_already_committed(&state) {
             // #3610 PR-2: the #3607 backstop — this row's terminal answer WAS
@@ -2162,7 +2135,6 @@ pub async fn restore_inflight_states(
             provider: provider.clone(),
             runtime_kind,
             output_path: output_path.clone(),
-            input_fifo_path: input_fifo_path.clone(),
             session_name: tmux_session_name.clone(),
             session_id: state.session_id.clone(),
         };
@@ -2246,7 +2218,6 @@ struct RestoredOutput {
     provider: ProviderKind,
     runtime_kind: RuntimeHandoffKind,
     output_path: String,
-    input_fifo_path: Option<String>,
     session_name: String,
     session_id: Option<String>,
 }
@@ -2329,17 +2300,16 @@ impl RestoredOutput {
             };
             break handoff;
         };
-        if let Some(offset) = handoff_offset {
-            let _ = tx.send(StreamMessage::RuntimeReady {
-                handoff: runtime_handoff_for_recovery(
-                    self.runtime_kind,
-                    self.output_path,
-                    self.input_fifo_path,
-                    self.session_name,
-                    self.session_id,
-                    offset,
-                ),
-            });
+        if let Some(offset) = handoff_offset
+            && let Some(handoff) = runtime_handoff_for_recovery(
+                self.runtime_kind,
+                self.output_path,
+                self.session_name,
+                self.session_id,
+                offset,
+            )
+        {
+            let _ = tx.send(StreamMessage::RuntimeReady { handoff });
         }
     }
 }
@@ -2406,7 +2376,6 @@ mod tests {
                 provider: ProviderKind::Claude,
                 runtime_kind: RuntimeHandoffKind::ClaudeTui,
                 output_path: path.display().to_string(),
-                input_fifo_path: None,
                 session_name: "restored-reader".into(),
                 session_id: None,
             };
@@ -2490,7 +2459,6 @@ mod tests {
             provider: ProviderKind::Claude,
             runtime_kind: RuntimeHandoffKind::ClaudeTui,
             output_path: path.display().to_string(),
-            input_fifo_path: None,
             session_name: "restored-reader-error".into(),
             session_id: None,
         };
@@ -2557,14 +2525,14 @@ mod tests {
             handoff: super::super::runtime_handoff_for_recovery(
                 runtime_state.runtime_kind.expect("runtime kind"),
                 runtime_state.output_path.clone().expect("output path"),
-                runtime_state.input_fifo_path.clone(),
                 runtime_state
                     .tmux_session_name
                     .clone()
                     .expect("tmux session"),
                 runtime_state.session_id.clone(),
                 runtime_state.last_offset,
-            ),
+            )
+            .expect("live runtime handoff"),
         })
         .expect("publish RuntimeReady after readoption");
         assert!(

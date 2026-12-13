@@ -92,11 +92,13 @@ mod ready_drain_unit_tests {
     async fn stream_receiver_adapter_wakes_on_ready_frame() {
         let (tx, rx) = std::sync::mpsc::channel();
         let mut async_rx = spawn_stream_message_receiver_adapter(rx);
-        tx.send(StreamMessage::TmuxReady {
-            output_path: "/tmp/out.jsonl".to_string(),
-            input_fifo_path: "/tmp/in.fifo".to_string(),
-            tmux_session_name: "adk-test".to_string(),
-            last_offset: 12,
+        tx.send(StreamMessage::RuntimeReady {
+            handoff: crate::services::agent_protocol::RuntimeHandoff::ClaudeTui {
+                transcript_path: "/tmp/out.jsonl".to_string(),
+                tmux_session_name: "adk-test".to_string(),
+                last_offset: 12,
+                turn_read: None,
+            },
         })
         .expect("send ready frame");
 
@@ -105,6 +107,6 @@ mod ready_drain_unit_tests {
             .expect("ready frame should wake without a poll tick")
             .expect("adapter should forward ready frame");
 
-        assert!(matches!(received, StreamMessage::TmuxReady { .. }));
+        assert!(matches!(received, StreamMessage::RuntimeReady { .. }));
     }
 }

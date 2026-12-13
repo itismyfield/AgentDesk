@@ -627,29 +627,9 @@ pub(super) async fn run_stream_loop(
                             .await;
                             stop_on_tool_authority_loss!(outcome, loop_outcome, 'outer);
                         }
-                        StreamMessage::TmuxReady {
-                            output_path,
-                            input_fifo_path,
-                            tmux_session_name,
-                            last_offset,
-                        } => stamp_runtime!(RuntimeHandoffLoopMessage::TmuxReady {
-                            output_path,
-                            input_fifo_path,
-                            tmux_session_name,
-                            last_offset,
-                        }),
                         StreamMessage::RuntimeReady { handoff } => {
                             stamp_runtime!(RuntimeHandoffLoopMessage::RuntimeReady { handoff });
                         }
-                        StreamMessage::ProcessReady {
-                            output_path,
-                            session_name,
-                            last_offset,
-                        } => stamp_runtime!(RuntimeHandoffLoopMessage::ProcessReady {
-                            output_path,
-                            session_name,
-                            last_offset,
-                        }),
                         StreamMessage::OutputOffset { offset } => {
                             stamp_runtime!(RuntimeHandoffLoopMessage::OutputOffset { offset });
                         }

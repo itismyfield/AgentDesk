@@ -1,8 +1,3 @@
-//! #4259 PR-2a: identity-guarded save + outcome-conditional dirty policy for
-//! the runtime-handoff loop's legacy tmux-wrapper `TmuxReady` stamp sites.
-//! Split out of `runtime_handoff_loop.rs` so the parent stays below the giant
-//! (>= 1000 prod LoC) threshold (codex r1).
-
 use super::super::super::*;
 
 /// Identity-guarded atomic stamp for runtime handoffs that may first-populate
@@ -42,7 +37,6 @@ pub(super) fn guarded_runtime_atomic_stamp(
 pub(super) struct RuntimeLocator {
     pub(super) kind: crate::services::agent_protocol::RuntimeHandoffKind,
     pub(super) output_path: String,
-    pub(super) input_fifo_path: Option<String>,
     pub(super) session_name: String,
     pub(super) session_id: Option<String>,
     pub(super) last_offset: u64,
@@ -53,22 +47,6 @@ impl RuntimeLocator {
     pub(super) fn from_handoff(handoff: crate::services::agent_protocol::RuntimeHandoff) -> Self {
         use crate::services::agent_protocol::{RuntimeHandoff, RuntimeHandoffKind};
         let (kind, output_path, session_name, session_id, last_offset, caller) = match handoff {
-            RuntimeHandoff::LegacyTmuxWrapper {
-                output_path,
-                input_fifo_path,
-                tmux_session_name,
-                last_offset,
-            } => {
-                return Self {
-                    kind: RuntimeHandoffKind::LegacyTmuxWrapper,
-                    output_path,
-                    input_fifo_path: (!input_fifo_path.is_empty()).then_some(input_fifo_path),
-                    session_name: tmux_session_name,
-                    session_id: None,
-                    last_offset,
-                    caller: "turn_bridge::runtime_handoff_loop::tmux_ready_admission",
-                };
-            }
             RuntimeHandoff::ClaudeTui {
                 transcript_path,
                 tmux_session_name,
@@ -109,7 +87,6 @@ impl RuntimeLocator {
             ),
         };
         Self {
-            input_fifo_path: None,
             kind,
             output_path,
             session_name,
@@ -134,7 +111,7 @@ impl RuntimeLocator {
         if self.session_id.is_some() {
             inflight_state.session_id = self.session_id;
         }
-        inflight_state.input_fifo_path = self.input_fifo_path;
+        inflight_state.input_fifo_path = None;
         inflight_state.last_offset = self.last_offset;
         guarded_runtime_atomic_stamp(
             &persisted_baseline,
@@ -146,24 +123,6 @@ impl RuntimeLocator {
     }
 }
 
-/// #4259 PR-2a (codex r1): the `TmuxReady` arm's dirty marking, made
-/// conditional on the guarded-save outcome. The arm used to end with an
-/// unconditional `state_dirty = true`, which re-queued the arm's mutations for
-/// the stream loop's periodic BLIND dirty flush (`stream_tick.rs`
-/// `save_inflight_state` tail) — so a skipped guarded save was immediately
-/// undone by the flush clobbering the re-owned row with the stale snapshot,
-/// reducing the guard to decoration.
-///
-/// - `Saved` → mark dirty (legacy behavior; later mutations still flush).
-/// - `IoError` → preserve the pre-existing dirty bit. The handoff request is
-///   requeued by the runtime loop; a generic stream flush must never retry its
-///   identity-mutated local projection.
-/// - `RowAbsent` / any identity mismatch → this turn no longer owns the row; do
-///   newly mark the arm's mutations dirty (a pre-existing dirty flag from
-///   earlier loop work is preserved — clearing it could drop an unrelated
-///   pending flush).
-/// - `None` (no guarded save ran on this pass: non-unix, no-Http, standby
-///   without Http) → mark dirty (legacy behavior).
 pub(super) fn tmux_ready_state_dirty_after_guarded_save(
     previous_state_dirty: bool,
     outcome: Option<crate::services::discord::inflight::GuardedSaveOutcome>,
@@ -186,10 +145,6 @@ mod tests {
     use super::*;
     use crate::services::discord::inflight::{GuardedSaveOutcome, load_inflight_state};
 
-    /// Mirrors the legacy tmux-wrapper `TmuxReady` stamp: a real (non-id-0)
-    /// Discord turn whose durable row carries the intake-seeded
-    /// `tmux_session_name` + `output_path`. The handoff re-persists the same
-    /// identity, possibly restamping `output_path` (warm follow-up).
     fn tmux_ready_owner_state(channel_id: u64, user_msg_id: u64) -> InflightTurnState {
         let tmux = "AgentDesk-codex-adk-4259";
         let mut state = InflightTurnState::new(
@@ -237,7 +192,7 @@ mod tests {
             &mut state,
             &expected,
             channel,
-            "turn_bridge::runtime_handoff_loop::tmux_ready_admission",
+            "turn_bridge::runtime_handoff_loop::runtime_ready_codex_tui",
         );
         assert_eq!(outcome, GuardedSaveOutcome::Saved);
 
@@ -320,7 +275,7 @@ mod tests {
             &mut snapshot,
             &expected,
             channel,
-            "turn_bridge::runtime_handoff_loop::tmux_ready_admission",
+            "turn_bridge::runtime_handoff_loop::runtime_ready_codex_tui",
         );
         assert!(outcome.is_identity_mismatch_legacy());
 

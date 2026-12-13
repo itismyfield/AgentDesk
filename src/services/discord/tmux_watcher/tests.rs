@@ -6,7 +6,6 @@ use super::{
     mark_watcher_terminal_delivery_committed, merge_persisted_rollover_frozen_msg_ids,
     reacquire_watcher_inflight_for_active_stream, refresh_watcher_turn_identity,
     terminal_relay_decision, watcher_batch_contains_assistant_event,
-    watcher_batch_contains_relayable_response,
     watcher_fallback_edit_failure_can_delete_original_placeholder,
     watcher_fresh_idle_session_bound_retry_plan, watcher_handle_no_dispatch_post_work_idle_body,
     watcher_relay_emission_timeout_failure_plan, watcher_relay_emission_with_timeout,
@@ -2129,16 +2128,6 @@ mod s2a1_frontier_tests {
         );
         tc::cleanup_session_temp_files(session);
     }
-}
-
-#[test]
-fn legacy_wrapper_prompt_observation_accepts_spaced_json_type_forms() {
-    assert!(watcher_batch_contains_relayable_response(
-        br#"{"type": "assistant","message":{"content":[{"text":"ok"}]}}"#
-    ));
-    assert!(watcher_batch_contains_relayable_response(
-        br#"{"type": "result","result":"ok"}"#
-    ));
 }
 
 #[test]

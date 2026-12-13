@@ -946,13 +946,9 @@ pub fn execute_command_streaming(
                             "  >>> ActiveUsageSnapshot: model={model:?}, input={input_tokens}, cache_create={cache_create_tokens}, cache_read={cache_read_tokens}"
                         ));
                     }
-                    StreamMessage::TmuxReady { .. }
-                    | StreamMessage::RuntimeReady { .. }
-                    | StreamMessage::ProviderProcessResumed { .. }
-                    | StreamMessage::ProcessReady { .. } => {
-                        debug_log(
-                            "  >>> TmuxReady/RuntimeReady/ProcessReady (ignored in direct execution)",
-                        );
+                    StreamMessage::RuntimeReady { .. }
+                    | StreamMessage::ProviderProcessResumed { .. } => {
+                        debug_log("  >>> RuntimeReady (ignored in direct execution)");
                     }
                     StreamMessage::OutputOffset { offset } => {
                         debug_log(&format!("  >>> OutputOffset: {offset}"));

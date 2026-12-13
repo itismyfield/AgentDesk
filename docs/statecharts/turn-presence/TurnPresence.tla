@@ -423,10 +423,10 @@ NewInputEventuallyStarts == history.input ~> history.started
 \*   W3 watcher_respawn.rs:659 respawn_watcher_after_force_clean -> health.rs:747 rebind (legacy_rebind_enter :364)
 \* Kinds are the row's explicit runtime_kind; the successor episode keeps the run's kind.
 WatchdogNative == {"claude_tui", "codex_tui"}
-WatchdogInit ==
+WatchdogInit(mode) ==
     /\ CoreInit
     /\ \E kind \in WatchdogNative \cup {"legacy_tmux_wrapper"}:
-        history = [kind |-> kind, row |-> 1, pin |-> 0, step |-> "idle", absence |-> TRUE,
+        history = [kind |-> kind, mode |-> mode, row |-> 1, pin |-> 0, step |-> "idle", absence |-> TRUE,
                    up |-> TRUE, restarted |-> FALSE, successor |-> FALSE,
                    entered |-> FALSE, verifiedNativeEntry |-> FALSE, attached |-> FALSE,
                    touchedOther |-> FALSE, settled |-> FALSE, input |-> FALSE, started |-> FALSE]
@@ -438,20 +438,18 @@ WatchdogPin ==
 WatchdogSuccessor ==
     /\ history.up /\ ~history.successor /\ ~history.started
     /\ history' = [history EXCEPT !.row = 2, !.successor = TRUE, !.settled = FALSE]
-\* fixed: native_tui_retire.rs:18 lock_inflight_episode exact pin, :22 explicit kind, :31 retire.
-\* Otherwise watcher_respawn.rs:659 enters the rebind; health.rs:747 refuses a mismatched pin,
-\* so only a verified pin attaches. Retiring clears only this channel's absence entry; a retire
-\* without the exact pin would drop the successor's retry (touchedOther).
 WatchdogDecide(mode) ==
     /\ history.up /\ history.step = "pinned"
     /\ LET verified == history.pin = history.row
            native == history.kind \in WatchdogNative
-           retire == mode = "fixed" /\ verified /\ native
+           retire == mode = "fixed" /\ verified
+           enter == mode = "before"
        IN history' = [history EXCEPT !.step = "idle",
             !.absence = IF retire THEN FALSE ELSE @,
-            !.entered = @ \/ ~retire,
-            !.verifiedNativeEntry = @ \/ (~retire /\ verified /\ native),
-            !.attached = @ \/ (~retire /\ verified),
+            !.entered = @ \/ enter,
+            !.verifiedNativeEntry = @ \/ (enter /\ verified /\ native),
+            !.attached = @ \/ (enter /\ verified),
+            !.settled = @ \/ (retire /\ ~native),
             !.touchedOther = @ \/ (retire /\ history.pin # history.row)]
 \* tui_o row end settles the native owner (claude_idle_runtime.rs:8-50, herdr_row_end.rs:34-72);
 \* a legacy watcher holding the native channel suppresses it. A legacy-wrapper episode settles
@@ -487,12 +485,14 @@ WatchdogNext(mode) == /\ UNCHANGED coreVars
 WatchdogFair(mode) == WF_history(WatchdogPin) /\ WF_history(WatchdogDecide(mode))
     /\ WF_history(WatchdogOwnerSettle) /\ WF_history(WatchdogNewInput)
     /\ WF_history(WatchdogStart) /\ WF_history(WatchdogBoot) /\ WF_history(WatchdogSweep)
-WatchdogBeforeSpec == WatchdogInit /\ [][WatchdogNext("before")]_vars /\ WatchdogFair("before")
-WatchdogFixedSpec == WatchdogInit /\ [][WatchdogNext("fixed")]_vars /\ WatchdogFair("fixed")
+WatchdogBeforeSpec == WatchdogInit("before") /\ [][WatchdogNext("before")]_vars /\ WatchdogFair("before")
+WatchdogFixedSpec == WatchdogInit("fixed") /\ [][WatchdogNext("fixed")]_vars /\ WatchdogFair("fixed")
 WatchdogNoNativeLegacyRebind == ~history.verifiedNativeEntry
 WatchdogNoOtherEpisodeChange == ~history.touchedOther
 WatchdogLegacyControlReaches ==
-    history.kind = "legacy_tmux_wrapper" => <>history.entered
+    history.kind = "legacy_tmux_wrapper" =>
+        IF history.mode = "before" THEN <>history.entered
+        ELSE <>(history.settled /\ ~history.entered /\ ~history.attached)
 WatchdogNextInputStarts == history.input ~> history.started
 
 \* Restart presence observes durable evidence twice before publishing. A single change

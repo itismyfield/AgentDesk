@@ -1023,13 +1023,6 @@ impl InflightTurnState {
         if let Some(kind) = self.runtime_kind {
             return kind;
         }
-        if self
-            .input_fifo_path
-            .as_deref()
-            .is_some_and(|path| !path.is_empty())
-        {
-            return RuntimeHandoffKind::LegacyTmuxWrapper;
-        }
         if self.provider == ProviderKind::Claude.as_str()
             && self
                 .tmux_session_name
@@ -1077,10 +1070,6 @@ impl InflightTurnState {
                 born_generation,
             )
         };
-        let runtime_kind = input_fifo_path
-            .as_deref()
-            .filter(|path| !path.is_empty())
-            .map(|_| RuntimeHandoffKind::LegacyTmuxWrapper);
         Self {
             version: INFLIGHT_STATE_VERSION,
             provider: provider_name,
@@ -1112,7 +1101,7 @@ impl InflightTurnState {
             tmux_session_name,
             output_path,
             input_fifo_path,
-            runtime_kind,
+            runtime_kind: None,
             runtime_kind_unknown_on_disk: false,
             host_locator: None,
             hosted_record_id: None,

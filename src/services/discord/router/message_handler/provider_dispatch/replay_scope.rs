@@ -38,12 +38,12 @@ pub(in crate::services::discord::router::message_handler) fn selected(
     }
     let runtime = if tmux.is_none() {
         "owned_direct"
-    } else if !capable {
-        "process_backend"
     } else if driver == ProviderSessionDriver::TuiHosting {
         "tui"
+    } else if provider.uses_managed_tmux_backend() {
+        "retired"
     } else {
-        "legacy_tmux_wrapper"
+        "process_backend"
     };
     Scope { driver, runtime }
 }

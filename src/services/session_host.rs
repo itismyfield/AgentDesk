@@ -62,8 +62,6 @@ mod source_fence;
 mod submit;
 #[cfg(test)]
 pub(crate) use submit::SubmitSpy;
-#[cfg(unix)]
-pub use submit::WrapperFrame;
 mod termination;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;

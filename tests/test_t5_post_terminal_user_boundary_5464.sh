@@ -16,8 +16,7 @@ policy = (root / "src/services/discord/watchers/lifecycle/output_policy.rs").rea
 marker = "pub(super) fn watcher_batch_contains_assistant_event(data: &[u8]) -> bool {"
 start = prompt.find(marker)
 assert start >= 0, "missing watcher_batch_contains_assistant_event"
-end = prompt.find("\npub(super) fn ", start + len(marker))
-assert end >= 0, "cannot bound continuation helper body"
+end = prompt.index("\n}", start) + len("\n}")
 helper = prompt[start:end]
 
 for needle in (

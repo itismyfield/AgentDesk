@@ -78,52 +78,6 @@ pub(super) fn provider_cli_pid_for_process_backend(
 }
 
 #[cfg(unix)]
-pub(super) fn pane_foreground_is_provider_wrapper(tmux_session_name: &str) -> bool {
-    let Some(pane_pid) = crate::services::platform::tmux::pane_pid(tmux_session_name) else {
-        return false;
-    };
-    let rows = process_table();
-    rows.iter()
-        .find(|row| row.pid == pane_pid)
-        .map(|row| command_is_agentdesk_provider_wrapper(&row.command))
-        .unwrap_or(false)
-}
-
-#[cfg(not(unix))]
-pub(super) fn pane_foreground_is_provider_wrapper(_tmux_session_name: &str) -> bool {
-    false
-}
-
-#[cfg(unix)]
-pub(super) fn write_line_to_wrapper_fifo(input_fifo_path: &str, line: &str) -> Result<(), String> {
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(input_fifo_path)
-        .map_err(|error| format!("open input fifo {input_fifo_path}: {error}"))?;
-    file.write_all(line.as_bytes())
-        .and_then(|()| {
-            if line.ends_with('\n') {
-                Ok(())
-            } else {
-                file.write_all(b"\n")
-            }
-        })
-        .and_then(|()| file.flush())
-        .map_err(|error| format!("write input fifo {input_fifo_path}: {error}"))
-}
-
-#[cfg(not(unix))]
-pub(super) fn write_line_to_wrapper_fifo(
-    _input_fifo_path: &str,
-    _line: &str,
-) -> Result<(), String> {
-    Err("wrapper FIFO interrupt is only supported on Unix".to_string())
-}
-
-#[cfg(unix)]
 fn select_provider_pid_in_pane(
     pane_pid: u32,
     rows: &[ProcessRow],

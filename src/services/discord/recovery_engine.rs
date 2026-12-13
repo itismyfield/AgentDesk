@@ -14,10 +14,6 @@ use crate::db::turns::TurnTokenUsage;
 use crate::services::agent_protocol::{RuntimeHandoff, RuntimeHandoffKind, StreamMessage};
 use crate::services::git::GitCommand;
 #[cfg(unix)]
-use crate::services::platform::binary_resolver;
-#[cfg(unix)]
-use crate::services::tmux_common::tmux_exact_target;
-#[cfg(unix)]
 use crate::services::tmux_diagnostics::build_tmux_death_diagnostic;
 use crate::utils::format::tail_with_ellipsis;
 #[cfg(unix)]
@@ -47,8 +43,6 @@ mod legacy_restart_replay_tests;
 // #3479 r8: behavior-preserving extraction of pure clusters into leaf modules.
 #[path = "recovery_engine/jsonl_extract.rs"]
 mod jsonl_extract;
-#[path = "recovery_engine/output_path_detect.rs"]
-mod output_path_detect;
 #[path = "recovery_engine/phase_policy.rs"]
 mod phase_policy;
 // #3479 item-2: behavior-preserving extraction of the terminal-success watcher /
@@ -167,11 +161,6 @@ pub(in crate::services::discord) use self::crash_resume_guard::{
 
 // Re-import moved items so existing call sites stay byte-identical.
 use self::jsonl_extract::extract_response_from_output;
-#[cfg(unix)]
-use self::output_path_detect::{
-    DetectedRebindOutputPath, StaleOutputCandidate, detect_rebind_output_path_from_candidates,
-    parse_lsof_output_candidates,
-};
 use self::phase_policy::{
     can_fast_path_captured_full_response, recovery_has_post_work_ready_evidence,
     recovery_phase_for_existing_inflight_rebind, recovery_ready_without_output_already_delivered,
@@ -234,10 +223,6 @@ use self::completion_delivery::{
 pub(in crate::services::discord) use self::completion_delivery::{
     carries_body, relay_recovered_body_to_placeholder, relay_recovered_terminal_text_to_placeholder,
 };
-// `detect_live_tmux_output_path` exists only under `#[cfg(unix)]` in the child;
-// a by-name import of a cfg'd-out item is a hard E0432 on non-unix targets.
-#[cfg(unix)]
-use self::restore_inflight::detect_live_tmux_output_path;
 pub use self::restore_inflight::{finish_recovered_turn_mailbox, restore_inflight_turns};
 use self::restore_persist_outcome::{RestorePersistOutcome, restore_codex_rollout_output_path};
 pub use self::runtime::reregister_active_turn_from_inflight;
@@ -437,35 +422,149 @@ fn observe_liveness_with_retry(name: &str) -> SessionLiveness {
     retry_liveness(|| host_liveness::observe_liveness(name, None))
 }
 
-fn recovery_input_fifo_for_runtime(
-    runtime_kind: RuntimeHandoffKind,
-    input_fifo_path: Option<String>,
-) -> Result<Option<String>, &'static str> {
-    if runtime_kind.requires_input_fifo() {
-        input_fifo_path
-            .filter(|path| !path.is_empty())
-            .map(Some)
-            .ok_or("input fifo path missing during recovery")
-    } else {
-        Ok(input_fifo_path.filter(|path| !path.is_empty()))
+async fn settle_retired_runtime<F, Fut>(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    state: &inflight::InflightTurnState,
+    channel_id: ChannelId,
+    relay: F,
+) where
+    F: FnOnce(String) -> Fut,
+    Fut: std::future::Future<Output = CapturedRecoveryDelivery>,
+{
+    if state.runtime_kind != Some(RuntimeHandoffKind::LegacyTmuxWrapper)
+        || inflight::row_is_current_generation(state, shared.restart.current_generation)
+    {
+        return;
     }
+    let actor = super::mailbox_snapshot(shared, channel_id).await;
+    let pin = inflight::InflightEpisodePin::from_state(state);
+    if actor.cancel_token.as_ref().is_some_and(|token| {
+        actor.active_user_message_id.map(|id| id.get()) != Some(state.effective_finalizer_turn_id())
+            || token.turn_nonce() != state.turn_nonce.as_deref()
+            || crate::services::provider::cancel_requested(Some(token))
+    }) || inflight::load_inflight_state(provider, state.channel_id).is_none_or(|current| {
+        !pin.matches_state(&current) || current.save_generation != state.save_generation
+    }) {
+        return;
+    }
+    let committed = if state.terminal_delivery_completed() || state.terminal_receipt.is_some() {
+        state.clone()
+    } else {
+        let mut delivery = relay(interrupted_recovery_message(state, "")).await;
+        if !matches!(
+            delivery.outcome,
+            RecoveryRelayOutcome::Delivered | RecoveryRelayOutcome::NoticeOnly
+        ) {
+            return;
+        }
+        delivery.body_withheld = true;
+        let Some(committed) = completion_delivery::commit_captured_ready_delivery(
+            &shared.mailbox(channel_id),
+            completion_delivery::CapturedReadyDeliveryCommit {
+                shared: shared.clone(),
+                state: state.clone(),
+                actor: actor.cancel_token.clone(),
+                quiet_restart_generation: None,
+                delivery,
+            },
+        )
+        .await
+        else {
+            return;
+        };
+        committed.state
+    };
+    let mut claim = super::turn_finalizer::SyntheticClaimSnapshot::from_row(&committed);
+    claim.recovery_actor = actor.cancel_token.as_ref().map(Arc::downgrade);
+    idle_captured_response::retire_captured_ready_response(
+        shared,
+        provider,
+        &committed,
+        claim,
+        |snapshot| {
+            idle_captured_response::finish_recovered_turn_mailbox_for_captured_state(
+                shared, provider, &committed, snapshot,
+            )
+        },
+    )
+    .await;
+}
+
+fn runtime_kind_for_restore(
+    provider: &ProviderKind,
+    state: &inflight::InflightTurnState,
+) -> Option<RuntimeHandoffKind> {
+    match state.runtime_kind {
+        Some(RuntimeHandoffKind::LegacyTmuxWrapper) => return None,
+        Some(RuntimeHandoffKind::ClaudeTui) if *provider != ProviderKind::Claude => return None,
+        Some(RuntimeHandoffKind::CodexTui) if *provider != ProviderKind::Codex => return None,
+        Some(kind) => return Some(kind),
+        None => {}
+    }
+    if !provider.uses_managed_tmux_backend() {
+        return Some(RuntimeHandoffKind::ProcessBackend);
+    }
+    let session = state.tmux_session_name.as_deref()?;
+    let path = state.output_path.as_deref()?;
+    let kind = match provider {
+        ProviderKind::Claude => RuntimeHandoffKind::ClaudeTui,
+        ProviderKind::Codex => RuntimeHandoffKind::CodexTui,
+        _ => return None,
+    };
+    let runtime_marker = crate::services::tmux_common::resolve_tmux_runtime_kind_marker(session);
+    let binding = crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(session);
+    if runtime_marker.is_some_and(|observed| observed != kind)
+        || binding
+            .as_ref()
+            .is_some_and(|binding| binding.runtime_kind != kind)
+    {
+        return None;
+    }
+    let matching_binding = binding.is_some_and(|binding| {
+        binding.output_path == path
+            && state
+                .session_id
+                .as_deref()
+                .is_none_or(|id| binding.session_id.as_deref() == Some(id))
+    });
+    let matching_marker = runtime_marker == Some(kind)
+        && match provider {
+            ProviderKind::Claude => {
+                rebind_runtime::claude_rebind_transcript_path(path).is_some()
+                    && state.session_id.as_deref().is_none_or(|id| {
+                        std::path::Path::new(path)
+                            .file_stem()
+                            .and_then(|name| name.to_str())
+                            == Some(id)
+                    })
+            }
+            ProviderKind::Codex => {
+                crate::services::codex_tui::session::read_codex_tui_rollout_marker(session)
+                    .is_some_and(|rollout| {
+                        crate::services::codex_tui::session::codex_tui_rollout_paths_same(
+                            &rollout.rollout_path,
+                            std::path::Path::new(path),
+                        ) && state
+                            .session_id
+                            .as_deref()
+                            .is_none_or(|id| rollout.session_id.as_deref() == Some(id))
+                    })
+            }
+            _ => false,
+        };
+    ((matching_binding || matching_marker) && std::path::Path::new(path).is_file()).then_some(kind)
 }
 
 fn runtime_handoff_for_recovery(
     runtime_kind: RuntimeHandoffKind,
     output_path: String,
-    input_fifo_path: Option<String>,
     tmux_session_name: String,
     session_id: Option<String>,
     last_offset: u64,
-) -> RuntimeHandoff {
-    match runtime_kind {
-        RuntimeHandoffKind::LegacyTmuxWrapper => RuntimeHandoff::LegacyTmuxWrapper {
-            output_path,
-            input_fifo_path: input_fifo_path.unwrap_or_default(),
-            tmux_session_name,
-            last_offset,
-        },
+) -> Option<RuntimeHandoff> {
+    Some(match runtime_kind {
+        RuntimeHandoffKind::LegacyTmuxWrapper => return None,
         RuntimeHandoffKind::ClaudeTui => RuntimeHandoff::ClaudeTui {
             transcript_path: output_path,
             tmux_session_name,
@@ -483,7 +582,7 @@ fn runtime_handoff_for_recovery(
             session_name: tmux_session_name,
             last_offset,
         },
-    }
+    })
 }
 
 fn emit_recovery_quality_event(

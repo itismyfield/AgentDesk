@@ -2,70 +2,6 @@ use super::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[test]
-fn wrapper_followup_publishes_then_writes_then_marks_pending() {
-    let session = "AgentDesk-claude-wrapper-followup-submit-order";
-    let stale = CancelToken::new();
-    let current = CancelToken::new();
-    stale.bind_claude_tmux_session(session);
-    let write_observed = AtomicUsize::new(0);
-
-    submit_claude_wrapper_followup(Some(&current), session, || {
-        assert!(
-            stale
-                .lock_current_claude_interrupt_session(session)
-                .is_none(),
-            "current generation must publish before FIFO write"
-        );
-        assert!(
-            !current.claude_interrupt_submit_pending(),
-            "submit-pending must remain false until FIFO flush succeeds"
-        );
-        write_observed.store(1, Ordering::Release);
-        Ok(())
-    })
-    .unwrap();
-
-    assert_eq!(write_observed.load(Ordering::Acquire), 1);
-    assert!(current.claude_interrupt_submit_pending());
-}
-
-#[test]
-fn wrapper_followup_write_failure_does_not_mark_submit_pending() {
-    let token = CancelToken::new();
-    assert!(
-        submit_claude_wrapper_followup(
-            Some(&token),
-            "AgentDesk-claude-wrapper-write-failure",
-            || { Err("write failed".to_string()) }
-        )
-        .is_err()
-    );
-    assert!(!token.claude_interrupt_submit_pending());
-}
-
-#[test]
-fn wrapper_followup_read_end_clears_submit_pending() {
-    for expected_ok in [true, false] {
-        let token = CancelToken::new();
-        token.mark_claude_interrupt_submit_pending();
-
-        let observed = observe_claude_wrapper_followup(Some(&token), || {
-            if expected_ok {
-                Ok("completed")
-            } else {
-                Err("read failed".to_string())
-            }
-        });
-
-        assert_eq!(observed.is_ok(), expected_ok);
-        assert!(
-            !token.claude_interrupt_submit_pending(),
-            "terminal and error read exits must close the submitted window"
-        );
-    }
-}
-
-#[test]
 fn session_generation_advance_blocks_stale_stop_operation() {
     let session = "AgentDesk-claude-session-generation-advance";
     let stale = CancelToken::new();
@@ -121,16 +57,15 @@ fn stale_pending_stop_is_rejected_after_next_generation_publishes() {
     let stale = CancelToken::new();
     let current = CancelToken::new();
     stale.bind_claude_tmux_session(session);
-    stale.mark_claude_interrupt_submit_pending();
+    assert!(stale.claim_claude_interrupt());
 
     current.bind_claude_tmux_session(session);
 
-    assert!(stale.claude_interrupt_submit_pending());
     assert!(
         stale
             .lock_current_claude_interrupt_session(session)
             .is_none(),
-        "pending state must never bypass a newer generation publication"
+        "a reserved stop must never bypass a newer generation publication"
     );
     assert!(
         current
@@ -157,23 +92,6 @@ fn unmanaged_binding_stores_name_without_registry_authority() {
         authority::authorize(binding.as_ref()),
         KillAuthorization::Unregistered
     ));
-}
-
-#[test]
-fn submitted_window_clears_when_delivery_commits() {
-    let session = "AgentDesk-claude-session-pending-commit";
-    let token = CancelToken::new();
-    token.bind_claude_tmux_session(session);
-    token.mark_claude_interrupt_submit_pending();
-    assert!(token.claim_claude_interrupt());
-
-    token
-        .lock_current_claude_interrupt_session(session)
-        .unwrap()
-        .commit_success(Ok::<(), ()>(()))
-        .unwrap();
-
-    assert!(!token.claude_interrupt_submit_pending());
 }
 
 #[test]

@@ -97,7 +97,7 @@ Samples == {
 
 ForegroundInit ==
     /\ HistoryInit
-    /\ \E host \in {"tmux", "herdr"}, sample \in Samples:
+    /\ \E host \in {"tmux", "herdr", "legacy_wrapper"}, sample \in Samples:
         stop = [host |-> host, phase |-> "initial", activity |-> sample[1],
                 pane |-> sample[2], hidden |-> FALSE, sameExecution |-> TRUE, admitted |-> FALSE]
 
@@ -115,7 +115,7 @@ Permit ==
 
 BeginStop ==
     /\ stop.phase = "initial"
-    /\ LET admitted == stop.host = "herdr" \/ Permit
+    /\ LET admitted == stop.host # "legacy_wrapper" /\ (stop.host = "herdr" \/ Permit)
        IN stop' = [stop EXCEPT !.phase = IF admitted THEN "checking" ELSE "refused",
                                !.admitted = admitted]
     /\ UNCHANGED vars
@@ -156,11 +156,11 @@ ForegroundNext ==
     \/ DecideEscape \/ StopDecided
 
 ForegroundStops ==
-    (stop.phase \in {"sent", "refused"} /\ stop.sameExecution /\ LiveForeground /\ ~Unread
+    (stop.phase \in {"sent", "refused"} /\ stop.host # "legacy_wrapper" /\ stop.sameExecution /\ LiveForeground /\ ~Unread
      /\ ~ScreenVeto)
     => stop.phase = "sent"
 
 EscapeNeedsForeground == stop.phase = "sent" => LiveForeground
 EscapeRespectsInput == stop.phase = "sent" => ~ProtectedInput
-EscapeStaysInExecution == stop.phase = "sent" => stop.sameExecution
+EscapeStaysInExecution == stop.phase = "sent" => (stop.sameExecution /\ stop.host # "legacy_wrapper")
 =============================================================================

@@ -72,10 +72,7 @@ async fn a_read_error_fallback_stamps_the_cursor_without_replacing_the_paused_wa
             h.append(format!("{}{}", user("T1"), said(READ)).as_bytes());
         }
         let failed_at = h.transcript_len();
-        let root = std::env::var("AGENTDESK_ROOT_DIR").unwrap();
-        let fifo = format!("{root}/input-{case}");
-        std::fs::write(&fifo, "").unwrap();
-        let paths = (h.tmux.as_str(), h.path.as_str(), fifo.as_str());
+        let paths = (h.tmux.as_str(), h.path.as_str());
         let offsets = (start, failed_at);
         let owner = next.effective_relay_owner_kind();
         crate::services::discord::turn_bridge::stamp_failed_followup_read_for_test(
@@ -86,7 +83,11 @@ async fn a_read_error_fallback_stamps_the_cursor_without_replacing_the_paused_wa
         assert_eq!(row.turn_nonce, next.turn_nonce);
         assert_eq!(row.effective_relay_owner_kind(), owner);
         assert_eq!(row.last_offset, failed_at);
-        assert_eq!(row.input_fifo_path.as_deref(), Some(fifo.as_str()));
+        assert!(row.input_fifo_path.is_none());
+        assert_eq!(
+            row.runtime_kind,
+            Some(crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui)
+        );
         assert!(
             h.shared
                 .mailbox(h.channel)

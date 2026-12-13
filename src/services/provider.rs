@@ -99,22 +99,6 @@ mod prompt_reuse_tests {
     };
 
     #[test]
-    fn provider_registry_exposes_managed_tmux_wrapper_subcommands() {
-        assert_eq!(
-            ProviderKind::Claude.managed_tmux_wrapper_subcommand(),
-            Some("tmux-wrapper")
-        );
-        assert_eq!(
-            ProviderKind::Codex.managed_tmux_wrapper_subcommand(),
-            Some("codex-tmux-wrapper")
-        );
-        assert_eq!(
-            ProviderKind::Antigravity.managed_tmux_wrapper_subcommand(),
-            None
-        );
-    }
-
-    #[test]
     fn codex_resume_omits_repeated_system_prompt() {
         assert!(should_omit_repeated_system_prompt(
             &ProviderKind::Codex,
@@ -241,9 +225,6 @@ pub struct CancelToken {
     /// Durable episode identity shared with the Discord mailbox actor and inflight row.
     /// `None` is reserved for explicitly restored legacy rows.
     turn_nonce: Option<String>,
-    /// Wrapper prompt handoff completed before its JSONL user envelope appeared.
-    /// The stop path must treat this window as submitted, not as prior-turn idle.
-    claude_interrupt_submit_pending: AtomicBool,
     /// Herdr-only input observation and user-stop intent; absent on all existing paths.
     herdr_interrupt:
         Mutex<Option<std::sync::Arc<cancel_token_claude_interrupt::HerdrInterruptState>>>,
@@ -299,7 +280,6 @@ impl CancelToken {
             claude_interrupt_generation: NEXT_CLAUDE_INTERRUPT_GENERATION
                 .fetch_add(1, Ordering::Relaxed),
             turn_nonce,
-            claude_interrupt_submit_pending: AtomicBool::new(false),
             herdr_interrupt: Mutex::new(None),
             replay_attempt: std::sync::OnceLock::new(),
             native_stop: Default::default(),
@@ -637,9 +617,8 @@ pub fn tmux_followup_fallback_after_read_error(
     session_alive: bool,
     ready_for_input: bool,
     output_path_exists: bool,
-    input_path_exists: bool,
 ) -> Option<TmuxFollowupFallback> {
-    if !session_alive || !output_path_exists || !input_path_exists {
+    if !session_alive || !output_path_exists {
         return None;
     }
 

@@ -97,12 +97,6 @@ impl RuntimeHandoffKind {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RuntimeHandoff {
-    LegacyTmuxWrapper {
-        output_path: String,
-        input_fifo_path: String,
-        tmux_session_name: String,
-        last_offset: u64,
-    },
     ClaudeTui {
         transcript_path: String,
         tmux_session_name: String,
@@ -301,22 +295,9 @@ pub enum StreamMessage {
         cache_create_tokens: u64,
         cache_read_tokens: u64,
     },
-    /// tmux session is ready for background monitoring or watcher-owned relay.
-    TmuxReady {
-        output_path: String,
-        input_fifo_path: String,
-        tmux_session_name: String,
-        last_offset: u64,
-    },
     /// Provider runtime is ready for bridge handoff without overloading
     /// wrapper-only fields such as the tmux input FIFO.
     RuntimeReady { handoff: RuntimeHandoff },
-    /// ProcessBackend session completed first turn (no tmux watcher needed)
-    ProcessReady {
-        output_path: String,
-        session_name: String,
-        last_offset: u64,
-    },
     /// Latest read offset in a growing tmux output file
     OutputOffset { offset: u64 },
 }

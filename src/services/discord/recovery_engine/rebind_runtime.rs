@@ -245,41 +245,15 @@ pub(super) fn resolve_rebind_runtime_state(
                 rebase_existing_offsets_to_output: false,
             });
         }
-
-        // A Claude TUI pane never writes the wrapper jsonl; retry once the transcript binds.
-        let (wrapper_output_path, _) = tmux_runtime_paths(tmux_session_name);
-        if existing_saved_output_path.is_none_or(|saved| saved == wrapper_output_path) {
-            return Err(RebindError::RuntimeBindingUnavailable {
-                tmux_session: tmux_session_name.to_string(),
-                runtime_kind: RuntimeHandoffKind::ClaudeTui,
-            });
-        }
     }
 
-    let (default_output_path, default_input_fifo) = tmux_runtime_paths(tmux_session_name);
-    let input_fifo_path = Some(default_input_fifo);
-    let runtime_kind = observed_runtime_kind;
-    let session_id = existing_session_id;
-    let fallback_output_path = existing_saved_output_path
-        .map(ToOwned::to_owned)
-        .unwrap_or_else(|| default_output_path.clone());
-    let (output_path, synthetic_initial_offset) = resolve_output_path_for_rebind(
-        tmux_session_name,
-        &default_output_path,
-        &fallback_output_path,
-    )?;
-
-    Ok(RebindRuntimeState {
-        output_path,
-        synthetic_initial_offset,
-        input_fifo_path,
-        runtime_kind,
-        session_id,
-        codex_rollout_path: None,
-        codex_rollout_resume_offset: None,
-        codex_rollout_resume_offset_from_marker: false,
-        force_initial_offset: None,
-        rebase_existing_offsets_to_output: false,
+    Err(RebindError::RuntimeBindingUnavailable {
+        tmux_session: tmux_session_name.to_string(),
+        runtime_kind: observed_runtime_kind.unwrap_or(match provider {
+            ProviderKind::Claude => RuntimeHandoffKind::ClaudeTui,
+            ProviderKind::Codex => RuntimeHandoffKind::CodexTui,
+            _ => RuntimeHandoffKind::ProcessBackend,
+        }),
     })
 }
 
@@ -767,9 +741,7 @@ pub(super) fn codex_rebind_stream_message_json(
         crate::services::agent_protocol::StreamMessage::ActiveUsageSnapshot { .. }
         | crate::services::agent_protocol::StreamMessage::ProviderProcessResumed { .. }
         | crate::services::agent_protocol::StreamMessage::StatusEvents { .. }
-        | crate::services::agent_protocol::StreamMessage::TmuxReady { .. }
         | crate::services::agent_protocol::StreamMessage::RuntimeReady { .. }
-        | crate::services::agent_protocol::StreamMessage::ProcessReady { .. }
         | crate::services::agent_protocol::StreamMessage::OutputOffset { .. } => None,
     }
 }
@@ -777,51 +749,6 @@ pub(super) fn codex_rebind_stream_message_json(
 fn codex_rebind_tool_input_value(input: String) -> serde_json::Value {
     serde_json::from_str::<serde_json::Value>(&input)
         .unwrap_or_else(|_| serde_json::Value::String(input))
-}
-
-fn resolve_output_path_for_rebind(
-    tmux_session_name: &str,
-    default_output_path: &str,
-    fallback_output_path: &str,
-) -> Result<(String, u64), RebindError> {
-    #[cfg(unix)]
-    {
-        match detect_live_tmux_output_path(tmux_session_name, fallback_output_path) {
-            Ok(Some(detected)) => {
-                let ts = chrono::Local::now().format("%H:%M:%S");
-                tracing::info!(
-                    "  [{ts}] ♻ rebind adopted live tmux output path for {}: {} -> {} (offset {})",
-                    tmux_session_name,
-                    default_output_path,
-                    detected.path,
-                    detected.initial_offset
-                );
-                Ok((detected.path, detected.initial_offset))
-            }
-            Ok(None) => Ok((
-                fallback_output_path.to_string(),
-                std::fs::metadata(fallback_output_path)
-                    .map(|m| m.len())
-                    .unwrap_or(0),
-            )),
-            Err(stale) => Err(RebindError::StaleOutputPath {
-                tmux_session: tmux_session_name.to_string(),
-                output_path: fallback_output_path.to_string(),
-                live_fd: stale.fd,
-                live_inode: stale.inode,
-                live_path: stale.raw_path,
-            }),
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        Ok((
-            fallback_output_path.to_string(),
-            std::fs::metadata(fallback_output_path)
-                .map(|m| m.len())
-                .unwrap_or(0),
-        ))
-    }
 }
 
 #[cfg(test)]
@@ -953,16 +880,28 @@ mod tests {
             );
         }
 
-        // A row that recorded its own output file keeps the existing fallback.
-        let recorded = tmp.path().join("recorded-output.jsonl");
-        std::fs::write(&recorded, b"0123456789").expect("write recorded output");
+        let unknown = tmp.path().join("recorded-output.jsonl");
+        std::fs::write(&unknown, b"0123456789").expect("write unbound output");
+        assert!(matches!(
+            resolve_rebind_runtime_state(
+                &ProviderKind::Claude,
+                tmux_session_name,
+                unknown.to_str(),
+                None,
+            ),
+            Err(RebindError::RuntimeBindingUnavailable { .. })
+        ));
+        let recorded = tmp
+            .path()
+            .join("c62c2dc8-0000-4000-8000-000000000000.jsonl");
+        std::fs::write(&recorded, b"0123456789").expect("write native transcript");
         let result = resolve_rebind_runtime_state(
             &ProviderKind::Claude,
             tmux_session_name,
             recorded.to_str(),
             Some("c62c2dc8-0000-4000-8000-000000000000".to_string()),
         )
-        .expect("a recorded output path still rebinds");
+        .expect("the recorded Claude transcript still rebinds");
         assert_eq!(result.output_path, recorded.display().to_string());
         assert_eq!(result.synthetic_initial_offset, 10);
     }
