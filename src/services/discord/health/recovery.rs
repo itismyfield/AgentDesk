@@ -269,7 +269,7 @@ pub async fn clear_provider_channel_runtime(
         return Some(ManagedReset::Refused(reason));
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     discord::admin_host_guard::run_before_verified_clear_recheck_for_tests(channel_id.get());
     if let Some(reason) = discord::commands::control::verified_codex_reset_refusal_for_target(
         &shared,

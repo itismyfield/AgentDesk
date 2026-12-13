@@ -370,10 +370,7 @@ pub(crate) mod tests;
 #[path = "admin_host_guard_verified_reset_tests.rs"]
 pub(crate) mod verified_reset_tests;
 
-#[cfg(test)]
-#[path = "verified_clear_probe_tests.rs"]
-mod verified_clear_probe_tests;
-#[cfg(test)]
-pub(crate) use verified_clear_probe_tests::{
+#[cfg(all(test, unix))]
+pub(crate) use tests::{
     before_verified_clear_recheck_for_tests, run_before_verified_clear_recheck_for_tests,
 };
