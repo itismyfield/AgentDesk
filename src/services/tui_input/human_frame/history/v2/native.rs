@@ -264,11 +264,7 @@ pub(super) fn boot_records_in(snapshot: &Snapshot, provider: &str) -> Result<Vec
 use super::channel_views::{evidence_item, settlement_items};
 
 #[cfg(unix)]
-pub struct ChannelClassification {
-    pub revision: u64,
-    pub has_open_barrier: bool,
-    pub registrations: Vec<Shared>,
-}
+pub use receipt::{ChannelClassification, ReceiptDecision, ReceiptProbe};
 
 impl Registry {
     #[cfg(unix)]
@@ -516,21 +512,6 @@ impl Registry {
     #[track_caller]
     pub fn native_classification_revision_for_channel(&self, channel: u64) -> Result<u64, String> {
         self.inspect_cache(|cache| cache.channel_revision(channel))
-    }
-
-    #[cfg(unix)]
-    #[track_caller]
-    pub fn native_classification_for_channel(
-        &self,
-        channel: u64,
-    ) -> Result<ChannelClassification, String> {
-        self.inspect_cache(|cache| {
-            Ok(ChannelClassification {
-                revision: cache.channel_revision(channel)?,
-                has_open_barrier: cache.has_open_barrier(channel)?,
-                registrations: cache.evidence(true, Some(channel))?,
-            })
-        })
     }
 
     /// The cold effect calls this before arming only when its payload carries explicit intent.
