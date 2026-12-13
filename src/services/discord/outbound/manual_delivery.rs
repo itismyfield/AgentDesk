@@ -293,38 +293,22 @@ async fn deliver_manual_notification<C: ManualOutboundClient>(
 
     if let Some(attachment) = attachment {
         let result = image_delivery::deliver(client, notification, attachment).await;
-        record_manual_delivery_success(dedup, reservation, dedup_key.as_deref(), &result);
-        return result;
+        return finish_manual_delivery(reservation, result);
     }
 
     let content_len = crate::services::discord::formatting::discord_message_units(content);
     if content_len > DISCORD_HARD_LIMIT_CHARS {
-        // Compatibility shim: v3 text delivery does not yet own attachment
-        // upload or manual chunk-posting for over-2k `/api/discord/send` payloads.
-        let result = match if UtilityBotRole::from_alias(bot)
-            .is_some_and(UtilityBotRole::uses_attachment_for_oversize)
-        {
-            client
-                .post_text_attachment(channel_id, content, summary)
-                .await
-                .map(|message_id| ManualDeliveryOutcome::Sent {
-                    message_id,
-                    delivery: Some("summary+txt"),
-                })
-        } else {
-            deliver_chunked_manual_notification(client, channel_id, content).await
-        } {
-            Ok(outcome) => outcome,
-            Err(error) => ManualDeliveryOutcome::Failed {
-                detail: error.to_string(),
-            },
-        };
-        if let ManualDeliveryOutcome::Sent { message_id, .. } = &result {
-            if let Some(mut reservation) = reservation {
-                reservation.record(message_id);
-            }
-        }
-        return result;
+        let result = deliver_oversize(
+            client,
+            dedup,
+            dedup_key.as_deref(),
+            channel_id,
+            bot,
+            content,
+            summary,
+        )
+        .await;
+        return finish_manual_delivery(reservation, result);
     }
 
     let target_channel = match parse_channel_id_for_manual(channel_id) {
@@ -345,8 +329,7 @@ async fn deliver_manual_notification<C: ManualOutboundClient>(
         content_len > DISCORD_SAFE_LIMIT_CHARS,
     )
     .await;
-    record_manual_delivery_success(dedup, reservation, dedup_key.as_deref(), &result);
-    result
+    finish_manual_delivery(reservation, result)
 }
 
 pub(super) async fn deliver_manual_dm_notification<C: ManualOutboundClient>(
@@ -381,26 +364,17 @@ pub(super) async fn deliver_manual_dm_notification<C: ManualOutboundClient>(
                 };
             }
         };
-        let result = match if UtilityBotRole::from_alias(bot)
-            .is_some_and(UtilityBotRole::uses_attachment_for_oversize)
-        {
-            client
-                .post_text_attachment(&dm_channel, content, summary)
-                .await
-                .map(|message_id| ManualDeliveryOutcome::Sent {
-                    message_id,
-                    delivery: Some("summary+txt"),
-                })
-        } else {
-            deliver_chunked_manual_notification(client, &dm_channel, content).await
-        } {
-            Ok(outcome) => outcome,
-            Err(error) => ManualDeliveryOutcome::Failed {
-                detail: error.to_string(),
-            },
-        };
-        record_manual_delivery_success(dedup, reservation, dedup_key.as_deref(), &result);
-        return result;
+        let result = deliver_oversize(
+            client,
+            dedup,
+            dedup_key.as_deref(),
+            &dm_channel,
+            bot,
+            content,
+            summary,
+        )
+        .await;
+        return finish_manual_delivery(reservation, result);
     }
 
     let result = deliver_manual_v3_text(
@@ -417,8 +391,7 @@ pub(super) async fn deliver_manual_dm_notification<C: ManualOutboundClient>(
         content_len > DISCORD_SAFE_LIMIT_CHARS,
     )
     .await;
-    record_manual_delivery_success(dedup, reservation, dedup_key.as_deref(), &result);
-    result
+    finish_manual_delivery(reservation, result)
 }
 
 async fn reserve_manual_delivery(
@@ -428,7 +401,7 @@ async fn reserve_manual_delivery(
     let Some(key) = key else {
         return Continue(None);
     };
-    let (message_id, delivery) = loop {
+    let message_id = loop {
         let status = match dedup.reserve(key) {
             OutboundDedupClaim::Reserved(reservation) => return Continue(Some(reservation)),
             OutboundDedupClaim::Duplicate(message_id) => OutboundDedupWait::Delivered(message_id),
@@ -437,14 +410,18 @@ async fn reserve_manual_delivery(
             }
         };
         match status {
-            OutboundDedupWait::Delivered(message_id) => break (message_id, "duplicate"),
+            OutboundDedupWait::Delivered(message_id) => break message_id,
             OutboundDedupWait::Released => continue,
-            OutboundDedupWait::TimedOut => break (String::new(), "in_flight"),
+            OutboundDedupWait::TimedOut => {
+                return Break(ManualDeliveryOutcome::Failed {
+                    detail: "delivery in_flight without a confirmed receipt".into(),
+                });
+            }
         }
     };
     Break(ManualDeliveryOutcome::Sent {
         message_id,
-        delivery: Some(delivery),
+        delivery: Some("duplicate"),
     })
 }
 
@@ -562,11 +539,7 @@ async fn deliver_manual_v3_text<C: DiscordOutboundClient>(
             message_id: first_raw_message_id(&existing_messages).unwrap_or_default(),
             delivery: Some("duplicate"),
         },
-        DeliveryResult::Skip { .. } => ManualDeliveryOutcome::Sent {
-            message_id: String::new(),
-            delivery: Some("skipped"),
-        },
-        DeliveryResult::TransientFailure { reason } => {
+        DeliveryResult::Skip { reason } | DeliveryResult::TransientFailure { reason } => {
             ManualDeliveryOutcome::Failed { detail: reason }
         }
         DeliveryResult::PermanentFailure { reason }
@@ -576,39 +549,21 @@ async fn deliver_manual_v3_text<C: DiscordOutboundClient>(
     }
 }
 
-fn record_manual_delivery_success(
-    dedup: &OutboundDeduper,
+fn finish_manual_delivery(
     reservation: Option<OutboundDedupReservation>,
-    dedup_key: Option<&str>,
-    result: &ManualDeliveryOutcome,
-) {
-    let mut reservation = reservation;
-    let ManualDeliveryOutcome::Sent {
-        message_id,
-        delivery,
-    } = result
-    else {
-        return;
-    };
-    if message_id.is_empty() {
-        return;
-    }
-    // Don't overwrite the stored entry when we're just replaying a known
-    // duplicate — `dedup.record` would re-insert the same id but at a
-    // refreshed timestamp on backends that gain TTLs later.
-    if matches!(delivery, Some("duplicate")) {
-        if let Some(reservation) = reservation.as_mut() {
+    result: ManualDeliveryOutcome,
+) -> ManualDeliveryOutcome {
+    if let ManualDeliveryOutcome::Sent { message_id, .. } = &result {
+        if message_id.is_empty() {
+            return ManualDeliveryOutcome::Failed {
+                detail: "missing Discord receipt".into(),
+            };
+        }
+        if let Some(mut reservation) = reservation {
             reservation.record(message_id);
         }
-        return;
     }
-    if let Some(key) = dedup_key {
-        if let Some(reservation) = reservation.as_mut() {
-            reservation.record(message_id);
-        } else {
-            dedup.record(key, message_id);
-        }
-    }
+    result
 }
 
 /// Build a manual-delivery dedupe key scoped to the producer bot and the
@@ -638,20 +593,52 @@ fn parse_channel_id_for_manual(channel_id: &str) -> Result<ChannelId, ManualDeli
         })
 }
 
-async fn deliver_chunked_manual_notification<C: ManualOutboundClient>(
+async fn deliver_oversize<C: ManualOutboundClient>(
     client: &C,
+    dedup: &OutboundDeduper,
+    key: Option<&str>,
     channel_id: &str,
+    bot: &str,
     content: &str,
-) -> Result<ManualDeliveryOutcome, DispatchMessagePostError> {
-    let mut last_message_id = None;
-    for chunk in split_message(content) {
-        let message_id = client.post_message(channel_id, &chunk).await?;
-        last_message_id = Some(message_id);
+    summary: Option<&str>,
+) -> ManualDeliveryOutcome {
+    let failed = |error: DispatchMessagePostError| ManualDeliveryOutcome::Failed {
+        detail: error.to_string(),
+    };
+    if UtilityBotRole::from_alias(bot).is_some_and(UtilityBotRole::uses_attachment_for_oversize) {
+        return client
+            .post_text_attachment(channel_id, content, summary)
+            .await
+            .map(|message_id| ManualDeliveryOutcome::Sent {
+                message_id,
+                delivery: Some("summary+txt"),
+            })
+            .unwrap_or_else(failed);
     }
-    Ok(ManualDeliveryOutcome::Sent {
-        message_id: last_message_id.unwrap_or_default(),
+    let mut message_id = String::new();
+    for (index, chunk) in split_message(content).into_iter().enumerate() {
+        let part = key.map(|key| format!("manual-chunk:{index}:{key}"));
+        if let Some(confirmed) = part.as_deref().and_then(|key| dedup.lookup(key)) {
+            message_id = confirmed;
+            continue;
+        }
+        message_id = match client.post_message(channel_id, &chunk).await {
+            Ok(id) if !id.is_empty() => id,
+            Ok(_) => {
+                return ManualDeliveryOutcome::Failed {
+                    detail: "missing Discord receipt".into(),
+                };
+            }
+            Err(error) => return failed(error),
+        };
+        if let Some(part) = part {
+            dedup.record(&part, &message_id);
+        }
+    }
+    ManualDeliveryOutcome::Sent {
+        message_id,
         delivery: Some("chunked"),
-    })
+    }
 }
 
 #[cfg(test)]

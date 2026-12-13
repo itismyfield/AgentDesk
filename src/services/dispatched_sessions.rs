@@ -372,6 +372,8 @@ pub async fn update_dispatched_session<R>(
 
 #[derive(Deserialize)]
 pub struct ForceKillOptions {
+    #[serde(default)]
+    pub cli_legacy_only: bool,
     /// If true, mark the dispatch as 'failed' and create a retry dispatch.
     #[serde(default)]
     pub retry: bool,
@@ -428,8 +430,16 @@ pub async fn force_kill_session<R: ForceKillRegistry>(
     Path(session_key): Path<String>,
     Json(body): Json<ForceKillOptions>,
 ) -> (StatusCode, Json<serde_json::Value>) {
-    let reason = body.reason.as_deref().unwrap_or("force-kill API invoked");
-    termination::session::run(&state, &headers, &session_key, body.retry, reason).await
+    if body.cli_legacy_only
+        && !state.config.cluster.runtime_profile.is_full()
+        && !crate::services::session_forwarding::is_forwarded_request(&headers)
+    {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({"error": "loopback Full server required"})),
+        );
+    }
+    termination::session::run(&state, &headers, &session_key, body).await
 }
 
 #[derive(Deserialize)]

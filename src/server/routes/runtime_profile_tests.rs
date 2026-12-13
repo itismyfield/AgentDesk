@@ -43,6 +43,19 @@ async fn worker_profile_routes_preserve_execution_auth_and_remove_admin_methods(
             cluster_instance_id: None,
         };
         let app = compose_api_router(state.clone()).with_state(state);
+        let mut cli = request("POST", "/sessions/host:fixture/force-kill", true);
+        cli.headers_mut()
+            .insert("content-type", "application/json".parse().unwrap());
+        *cli.body_mut() = Body::from(r#"{"cli_legacy_only":true}"#);
+        let response = app.clone().oneshot(cli).await.unwrap();
+        assert_eq!(
+            response.status(),
+            if profile.is_full() {
+                StatusCode::INTERNAL_SERVER_ERROR
+            } else {
+                StatusCode::FORBIDDEN
+            }
+        );
         for (method, path) in [
             ("GET", "/health/detail"),
             ("GET", "/quotas/local"),

@@ -32,10 +32,14 @@ pub(in super::super) async fn run<R: ForceKillRegistry>(
     state: &AppState<R>,
     headers: &HeaderMap,
     session_key: &str,
-    retry: bool,
-    reason: &str,
+    options: ForceKillOptions,
 ) -> Reply {
-    let prepared = match prepare(state, headers, session_key, retry, reason).await {
+    let retry = options.retry;
+    let reason = options
+        .reason
+        .as_deref()
+        .unwrap_or("force-kill API invoked");
+    let prepared = match prepare(state, headers, session_key, &options, reason).await {
         Ok(prepared) => prepared,
         Err(reply) => return reply,
     };
@@ -52,7 +56,7 @@ async fn prepare<'a, R>(
     state: &'a AppState<R>,
     headers: &HeaderMap,
     session_key: &'a str,
-    retry: bool,
+    options: &ForceKillOptions,
     reason: &str,
 ) -> Result<Prepared<'a>, Reply> {
     let malformed = || {
@@ -72,7 +76,9 @@ async fn prepare<'a, R>(
         ));
     };
     #[cfg(unix)]
-    let loaded = if crate::services::session_host::operation_policy::terminate_enabled() {
+    let loaded = if !options.cli_legacy_only
+        && crate::services::session_host::operation_policy::terminate_enabled()
+    {
         termination_db::load_force_kill_session_hosted_pg(pool, requested_key)
             .await
             .map(|row| {
@@ -131,8 +137,9 @@ async fn prepare<'a, R>(
                     &forward_context,
                     &target,
                     &session_key,
-                    retry,
+                    options.retry,
                     reason,
+                    options.cli_legacy_only,
                 )
                 .await);
             }

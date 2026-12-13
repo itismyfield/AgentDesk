@@ -291,7 +291,8 @@ async fn owner_root(node: &Node) -> String {
         .unwrap()
 }
 
-const E08_ROWS: [&str; 5] = [
+const E08_ROWS: [&str; 6] = [
+    "cli-keeps-herdr",
     "forward-retires",
     "identity-after-owner-selection",
     "identity-before-owner-read",
@@ -308,10 +309,13 @@ fn e08_non_owner_real_forward_once_pg() {
     };
     let _root = crate::config::TestRuntimeRootGuard::new();
     runtime.block_on(async {
-        let body = json!({"retry": true, "reason": "e08 test"});
         let mut rows_ran = 0;
         let mut node = Node::bind_e08(&rig, herdr::HostedState::Bound).await;
         for name in E08_ROWS {
+            let mut body = json!({"retry": true, "reason": "e08 test"});
+            if name == "cli-keeps-herdr" {
+                body["cli_legacy_only"] = true.into();
+            }
             node = Node::again_e08(node, &rig).await;
             let wire = match name {
                 "identity-before-owner-read" => Wire {
@@ -337,7 +341,7 @@ fn e08_non_owner_real_forward_once_pg() {
                     let edit = Some((&node, OWNER_MOVE));
                     probe_before_selection(forwarding.inside_owner(selection.clone(), edit));
                 }
-                "receiver-fence-owner-moved" => {}
+                "receiver-fence-owner-moved" | "cli-keeps-herdr" => {}
                 _ => probe_before_postlude(forwarding.inside_owner(effects.clone(), None)),
             }
             let (status, reply) = forwarding.post(&path(&node.key), body.clone()).await;
@@ -367,6 +371,11 @@ fn e08_non_owner_real_forward_once_pg() {
                 );
             };
             match name {
+                "cli-keeps-herdr" => {
+                    assert_eq!(status, StatusCode::CONFLICT, "{reply}");
+                    assert_eq!(after, untouched);
+                    runs(&node, "turn-a").await;
+                }
                 "forward-retires" | "identity-before-owner-read" => {
                     assert_eq!(
                         (status, reply.clone()),

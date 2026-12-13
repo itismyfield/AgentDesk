@@ -271,3 +271,56 @@ async fn manual_same_delivery_id_different_bot_does_not_dedupe() {
     );
     assert_eq!(client.posts.lock().unwrap().len(), 2);
 }
+
+#[tokio::test(start_paused = true)]
+async fn manual_chunk_retry_requires_receipts_and_resumes_after_last_ack() {
+    let client = MockManualOutboundClient {
+        stall_and_fail_second: true,
+        ..Default::default()
+    };
+    let dedup = OutboundDeduper::new();
+    let content = "x".repeat(DISCORD_HARD_LIMIT_CHARS + 1);
+    let send = || {
+        send_resolved_manual_message(
+            &client,
+            &dedup,
+            ResolvedManualMessage {
+                channel_id_raw: 123,
+                target: "channel:123",
+                notification: ManualNotification {
+                    channel_id: "123",
+                    content: &content,
+                    bot: "notify",
+                    source: "system",
+                    summary: None,
+                    delivery_id: Some(ManualOutboundDeliveryId {
+                        correlation_id: "cli:send",
+                        semantic_event_id: "notice",
+                    }),
+                    headless_nonce_enabled: false,
+                    attachment: None,
+                },
+                pg_pool: None,
+                record_transcript: false,
+                transcript_source_label: None,
+            },
+        )
+    };
+    let (original, concurrent) = tokio::join!(biased; send(), send());
+    assert_eq!(original.0, "500 Internal Server Error");
+    assert!(original.1.contains("second post failed"));
+    assert_eq!(concurrent.0, "500 Internal Server Error");
+    assert!(concurrent.1.contains("in_flight"));
+    for _ in 0..2 {
+        let (status, body) = send().await;
+        assert_eq!(status, "200 OK", "{body}");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&body).unwrap()["message_id"],
+            "message-3"
+        );
+    }
+    let posts = client.posts.lock().unwrap();
+    assert_eq!(posts.len(), 3);
+    assert_eq!(posts[1], posts[2]);
+    assert_eq!(format!("{}{}", posts[0], posts[2]), content);
+}

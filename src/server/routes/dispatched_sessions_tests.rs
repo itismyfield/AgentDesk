@@ -1254,6 +1254,7 @@ async fn force_kill_entry(
             Default::default(),
             Path(key.to_string()),
             Json(super::ForceKillOptions {
+                cli_legacy_only: true,
                 retry: false,
                 reason: Some(reason.into()),
             }),
@@ -2333,6 +2334,7 @@ async fn force_kill_of_a_channelless_row_leaves_a_runtime_holding_its_name_pg() 
             Default::default(),
             Path(key.to_string()),
             Json(super::ForceKillOptions {
+                cli_legacy_only: true,
                 retry: false,
                 reason: Some("operator".into()),
             }),

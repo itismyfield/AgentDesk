@@ -515,7 +515,7 @@ mod tests {
         use axum::{
             Json, Router,
             http::{HeaderMap, Uri},
-            routing::{get, post},
+            routing::post,
         };
         use serde_json::{Value, json};
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -525,10 +525,13 @@ mod tests {
             .unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
         let app = Router::new()
-            .route("/api/health", get(move || async move { Json(json!({"runtime_profile":profile})) }))
             .fallback(post(move |uri: Uri, headers: HeaderMap, Json(body): Json<Value>| async move {
                 tx.send(json!({"path":uri.path(), "body":body, "source_header":headers.contains_key("x-agentdesk-source")})).unwrap();
-                if body["content"] == "truncated" { "" } else { r#"{"ok":true}"# }
+                if profile == "runner" {
+                    (axum::http::StatusCode::FORBIDDEN, r#"{"error":"loopback Full server required"}"#)
+                } else {
+                    (axum::http::StatusCode::OK, if body["content"] == "truncated" { "" } else { r#"{"ok":true}"# })
+                }
             }));
         let listener = runtime
             .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
@@ -581,6 +584,12 @@ mod tests {
             &content,
             &["--json", "--source", "system", "--bot", "announce"],
         ));
+        let next = requests.try_recv().unwrap();
+        assert_ne!(next["body"]["semantic_event_id"], body["semantic_event_id"]);
+        assert_cli_success(send(
+            &content,
+            &["--delivery-id", body["semantic_event_id"].as_str().unwrap()],
+        ));
         assert_eq!(requests.try_recv().unwrap(), first);
         assert_cli_success(send(&content, &["--source", "pipeline", "--bot", "notify"]));
         let changed = requests.try_recv().unwrap();
@@ -628,7 +637,10 @@ mod tests {
         ];
         let (_runner, base, requests) = isolated_api("runner");
         assert_eq!(isolated_cli(&base, &args).status.code(), Some(1));
-        assert!(requests.try_recv().is_err());
+        assert_eq!(
+            requests.try_recv().unwrap()["body"]["cli_legacy_only"],
+            true
+        );
         let (_full, base, requests) = isolated_api("full");
         assert_cli_success(isolated_cli(&base, &args));
         let post = requests.try_recv().unwrap();
@@ -638,7 +650,7 @@ mod tests {
         );
         assert_eq!(
             post["body"],
-            serde_json::json!({"retry":true,"reason":"CLI force-kill 명령 실행"})
+            serde_json::json!({"retry":true,"reason":"CLI force-kill 명령 실행","cli_legacy_only":true})
         );
         assert!(requests.try_recv().is_err());
     }
@@ -1108,46 +1120,64 @@ mod tests {
 
     #[test]
     fn send_to_agent_parses_expect_reply_true() {
-        let cli = Cli::try_parse_from([
-            "agentdesk",
-            "send-to-agent",
-            "--from",
-            "a",
-            "--to",
-            "b",
-            "--message",
-            "hi",
-            "--expect-reply",
-            "true",
-        ])
-        .expect("send-to-agent with --expect-reply true should parse");
-
-        match cli.command.expect("subcommand") {
-            Commands::SendToAgent(SendToAgentArgs { expect_reply, .. }) => assert!(expect_reply),
-            _ => panic!("unexpected command"),
-        }
+        let (_server, base, requests) = isolated_api("full");
+        assert_cli_success(isolated_cli(
+            &base,
+            &[
+                "agentdesk",
+                "send-to-agent",
+                "--from",
+                "a",
+                "--to",
+                "b/c",
+                "--message",
+                "hi",
+                "--expect-reply",
+                "true",
+            ],
+        ));
+        let post = requests.try_recv().unwrap();
+        assert_eq!(post["path"], "/api/agents/b%2Fc/message");
+        assert_eq!(
+            post["body"],
+            serde_json::json!({
+                "from_agent_id":"a","message":"hi","channel_kind":"cc","prefix":true,"expect_reply":true
+            })
+        );
+        assert!(requests.try_recv().is_err());
     }
 
     #[test]
     fn send_to_agent_parses_expect_reply_false() {
-        let cli = Cli::try_parse_from([
-            "agentdesk",
-            "send-to-agent",
-            "--from",
-            "a",
-            "--to",
-            "b",
-            "--message",
-            "hi",
-            "--expect-reply",
-            "false",
-        ])
-        .expect("send-to-agent with --expect-reply false should parse");
-
-        match cli.command.expect("subcommand") {
-            Commands::SendToAgent(SendToAgentArgs { expect_reply, .. }) => assert!(!expect_reply),
-            _ => panic!("unexpected command"),
-        }
+        let (_server, base, requests) = isolated_api("full");
+        assert_cli_success(isolated_cli(
+            &base,
+            &[
+                "agentdesk",
+                "send-to-agent",
+                "--from",
+                "a",
+                "--to",
+                "b",
+                "--message",
+                "hi",
+                "--expect-reply",
+                "false",
+                "--start-turn",
+                "--no-prefix",
+                "--channel-kind",
+                "cdx",
+            ],
+        ));
+        let post = requests.try_recv().unwrap();
+        assert_eq!(post["path"], "/api/agents/b/handoff");
+        assert_eq!(
+            post["body"],
+            serde_json::json!({
+                "from_agent_id":"a","prompt":"hi","channel_kind":"cdx","prefix":false,"expect_reply":false,"source":"cli:send-to-agent"
+            })
+        );
+        assert!(requests.try_recv().is_err());
     }
 
     #[test]

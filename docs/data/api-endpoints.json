@@ -5759,7 +5759,7 @@
   },
   {
     "category": "dispatches",
-    "description": "Force-kill session and optionally retry. With the P11 terminate switch on, a Claude/Codex Herdr execution the session row owns is retired through the terminate service instead of the tmux kill; only then are the session disconnected and the dispatch failed or retried, and the reply adds `termination` with `lifecycle_path: herdr-terminate`.",
+    "description": "Force-kill session and optionally retry. The optional cli_legacy_only flag restricts the initial POST to the Full profile and keeps Herdr executions intact across forwarding. Otherwise, with the P11 terminate switch on, a Claude/Codex Herdr execution the session row owns is retired through the terminate service instead of the tmux kill; only then are the session disconnected and the dispatch failed or retried, and the reply adds `termination` with `lifecycle_path: herdr-terminate`.",
     "example": {
       "request": {
         "body": {

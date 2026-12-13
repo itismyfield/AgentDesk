@@ -243,6 +243,7 @@ Usage: `agentdesk send [OPTIONS]`
 | `--source <SOURCE>` | `String` |  | Source label recorded in the send envelope |
 | `--bot <BOT>` | `String` |  | Preferred Discord bot name |
 | `--content <CONTENT>` (required) | `String` |  | Message body |
+| `--delivery-id <DELIVERY_ID>` | `String` |  | Operation ID to reuse only when retrying the same send |
 
 > If the server is unavailable, use discord-sendmessage for emergency alerts. Check delivery before repeating a send after a lost response.
 

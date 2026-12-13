@@ -19,15 +19,20 @@ fn agent_handoff_channel_kind(value: AgentHandoffChannelKindArg) -> AgentHandoff
 
 fn send(args: SendArgs) -> Result<(), String> {
     use crate::domain::bot_role::UtilityBotRole;
-    use sha2::{Digest, Sha256};
-    let mut body = serde_json::json!({
+    let event = args
+        .delivery_id
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    if event.trim().is_empty() {
+        return Err("--delivery-id must not be blank".into());
+    }
+    let body = serde_json::json!({
         "target": args.target,
+        "semantic_event_id": event,
+        "correlation_id": "cli:send",
         "content": args.content,
         "source": args.source.as_deref().unwrap_or("system"),
         "bot": args.bot.as_deref().unwrap_or(UtilityBotRole::Announce.alias()),
     });
-    body["semantic_event_id"] = hex::encode(Sha256::digest(body.to_string())).into();
-    body["correlation_id"] = "cli:send".into();
     super::client::post_full("/api/discord/send", body, "send")
 }
 
@@ -193,17 +198,28 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
             no_prefix,
             expect_reply,
             start_turn,
-        }) => exit_for_cli(super::direct::run_async(super::direct::cmd_send_to_agent(
-            crate::services::discord::agent_handoff::AgentAnnounceRequest {
-                from_agent_id: &from_agent_id,
-                to_agent_id: &to_agent_id,
-                message: &message,
-                channel_kind: agent_handoff_channel_kind(channel_kind),
-                prefix: !no_prefix,
-                expect_reply: Some(expect_reply),
-            },
-            start_turn,
-        ))),
+        }) => {
+            let id = super::utils::encode_url_component(&to_agent_id);
+            let mut body = serde_json::json!({
+                "from_agent_id": from_agent_id,
+                "channel_kind": agent_handoff_channel_kind(channel_kind).as_str(),
+                "prefix": !no_prefix,
+                "expect_reply": expect_reply,
+            });
+            let endpoint = if start_turn {
+                body["source"] = "cli:send-to-agent".into();
+                body["prompt"] = message.into();
+                "handoff"
+            } else {
+                body["message"] = message.into();
+                "message"
+            };
+            exit_for_cli(super::client::post_full(
+                &format!("/api/agents/{id}/{endpoint}"),
+                body,
+                "send-to-agent",
+            ))
+        }
         Commands::Docs(DocsArgs { category, flat }) => exit_for_cli(super::direct::run_async(
             super::direct::cmd_docs(category.as_deref(), flat),
         )),
@@ -212,7 +228,7 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
             let key = super::utils::encode_url_component(&session_key);
             exit_for_cli(super::client::post_full(
                 &format!("/api/sessions/{key}/force-kill"),
-                serde_json::json!({"retry": retry, "reason": "CLI force-kill 명령 실행"}),
+                serde_json::json!({"retry": retry, "reason": "CLI force-kill 명령 실행", "cli_legacy_only": true}),
                 "request",
             ))
         }

@@ -192,6 +192,10 @@ fn e08_force_kill_retires_then_applies_effects_once_pg() {
         assert_eq!(node.killed(&rig).await.session, kept("turn_active", Some(DISPATCH)));
         node.start(51, "turn-a", Some(DISPATCH)).await;
         test_queue::queue_original(&node.shared, channel()).await;
+        let untouched = node.killed(&rig).await;
+        let (status, reply) = node.post(&path(&node.key), json!({"cli_legacy_only": true})).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{reply}");
+        assert_eq!(node.killed(&rig).await, untouched);
         let before = cancelled_events();
         let (held_flag, free_flag) = (ran(), ran());
         let (shared, probe_flag) = (node.shared.clone(), held_flag.clone());

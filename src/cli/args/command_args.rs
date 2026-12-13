@@ -81,6 +81,8 @@ pub(crate) struct SendArgs {
     /// Message body
     #[arg(long)]
     pub(crate) content: String,
+    #[arg(long, help = "Operation ID to reuse only when retrying the same send")]
+    pub(crate) delivery_id: Option<String>,
 }
 
 #[derive(Args)]

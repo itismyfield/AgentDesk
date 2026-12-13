@@ -312,13 +312,18 @@ pub async fn forward_force_kill(
     session_key: &str,
     retry: bool,
     reason: &str,
+    cli_legacy_only: bool,
 ) -> (StatusCode, Json<Value>) {
     let endpoint = format!(
         "/api/sessions/{}/force-kill",
         encode_path_segment(session_key)
     );
+    let mut body = json!({ "retry": retry, "reason": reason });
+    if cli_legacy_only {
+        body["cli_legacy_only"] = true.into();
+    }
     let request = match trusted_request(state, target, reqwest::Method::POST, &endpoint) {
-        Ok(request) => request.json(&json!({ "retry": retry, "reason": reason })),
+        Ok(request) => request.json(&body),
         Err(response) => return response,
     };
     forward_json_response(request, "force-kill", target).await
@@ -1124,7 +1129,9 @@ mod tests {
         let key = "host:AgentDesk-claude-a";
         match operation {
             "tmux-output" => super::forward_tmux_output(state, target, 7, 20).await,
-            "force-kill" => super::forward_force_kill(state, target, key, false, "test").await,
+            "force-kill" => {
+                super::forward_force_kill(state, target, key, false, "test", false).await
+            }
             "kill-tmux" => super::forward_kill_tmux(state, target, key, "test", None).await,
             "resume-candidates" => super::forward_resume_candidates(state, target, key).await,
             "resume-previous" => {

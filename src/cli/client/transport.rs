@@ -134,11 +134,6 @@ pub(crate) fn post_full(path: &str, body: Value, action: &str) -> Result<(), Str
             "Full 서버 응답을 확인할 수 없습니다. 장애 알림은 discord-sendmessage"
         }
     };
-    let (status, health) =
-        local_request(&base, "/api/health", None, LOCAL_POST_READ, None).map_err(failure)?;
-    if !matches!(status, 200 | 503) || health["runtime_profile"] != "full" {
-        return Err("loopback Full server required".into());
-    }
     let (status, reply) = post_json_local_at(&base, path, &body).map_err(failure)?;
     if !(200..300).contains(&status) {
         return Err(crate::cli::utils::reply_error(&reply, action, status));
