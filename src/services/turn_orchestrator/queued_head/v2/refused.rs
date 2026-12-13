@@ -18,8 +18,6 @@ impl Owner {
         let mut next = self.snapshot.clone();
         let head = next.head_injection.take_if(|head| key.matches(head));
         let input = head.ok_or("stale refused attempt")?;
-        let scheduled_receipts =
-            next.scheduled_refusal_receipts(input.members(), Some(&key.attempt));
         retained::remove_members(&mut next, &input)?;
         let now = origin::now_ms();
         next.owe_attempt(&input, TerminalOutcome::Failed, now);
@@ -32,7 +30,6 @@ impl Owner {
         next.refused_inputs.push(RefusedInput {
             input: key.clone(),
             members: members.iter().map(refused_member).collect(),
-            scheduled_receipts,
             reason,
             notice: NoticeIntent {
                 kind: READINESS_UNPROVEN.into(),

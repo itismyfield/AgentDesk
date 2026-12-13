@@ -153,7 +153,6 @@ mod finalize_queue_tests {
             64,
             Some(7),
             128,
-            None,
         ));
 
         let side_effects = watcher_terminal_commit_side_effects_for_test(
