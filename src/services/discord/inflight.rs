@@ -1400,7 +1400,6 @@ mod stall_recovery_tests {
                 last_offset: 256,
                 last_watcher_relayed_offset: Some(64),
                 last_watcher_relayed_generation_mtime_ns: Some(9),
-                scheduled_outcome: None,
                 ends_turn: true,
             },
         );

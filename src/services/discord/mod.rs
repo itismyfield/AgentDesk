@@ -102,8 +102,6 @@ use adk_discord::services::discord::recovery_engine;
 #[cfg(test)]
 use adk_discord::services::discord::recovery_paths;
 mod restart_mode;
-// Scheduled-delivery isolation mark and outcome settlement for inflight turns.
-use adk_discord::services::discord::scheduled_turn;
 // Execution receipts of every row-removing ending, and settlement of rows kept marked.
 use adk_discord::services::discord::receipt_settle;
 #[cfg(test)]

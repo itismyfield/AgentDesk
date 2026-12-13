@@ -6,7 +6,7 @@ use poise::serenity_prelude::{ChannelId, Http};
 
 use super::spawn_native_typing_indicator;
 use crate::services::agent_protocol::RuntimeHandoffKind;
-use crate::services::discord::{SharedData, inflight::InflightTurnState, scheduled_turn};
+use crate::services::discord::{SharedData, channel_effects, inflight::InflightTurnState};
 use crate::services::provider::ProviderKind;
 use crate::services::turn_host::TurnHost;
 
@@ -31,7 +31,7 @@ pub fn start_launched_turn(
     start(shared, http, provider, state, channel_execution && tui);
 }
 
-pub(in crate::services::discord) async fn start_restored_turn(
+pub(in crate::services::discord) fn start_restored_turn(
     shared: &Arc<SharedData>,
     http: Arc<Http>,
     provider: &ProviderKind,
@@ -41,9 +41,7 @@ pub(in crate::services::discord) async fn start_restored_turn(
         return;
     }
     let channel_tui = provider_tui(provider, state.runtime_kind_for_recovery())
-        && !scheduled_turn::channel_effects(shared.pg_pool.as_ref(), &[Some(state)])
-            .await
-            .suppressed();
+        && !channel_effects::for_rows(&[Some(state)]).suppressed();
     start(shared, http, provider, state, channel_tui);
 }
 

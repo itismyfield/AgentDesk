@@ -81,7 +81,7 @@ async fn commit(
     inflight_state: &Option<InflightTurnState>,
     (data_start_offset, current_offset): (u64, u64),
     (channel_effects, native_held): (
-        crate::services::discord::scheduled_turn::ChannelEffects,
+        crate::services::discord::channel_effects::ChannelEffects,
         (bool, bool),
     ),
 ) {
@@ -220,7 +220,7 @@ fn run(late_row: LateRow, snapshot_has_row: bool) -> (bool, Option<serenity::Mes
                 &late,
                 (data_start_offset, current_offset),
                 (
-                    crate::services::discord::scheduled_turn::ChannelEffects::Allowed,
+                    crate::services::discord::channel_effects::ChannelEffects::Allowed,
                     (
                         late_row == LateRow::LegacyAfterNative
                             || (snapshot_has_row && late_row == LateRow::NativeHeld),
@@ -305,7 +305,7 @@ fn newer_late_row_keeps_its_row_and_mailbox() {
 /// in-memory history; an ordinary turn still pushes its pair.
 #[test]
 fn an_isolated_scheduled_commit_adds_nothing_to_the_channel_history() {
-    use crate::services::discord::scheduled_turn::ChannelEffects;
+    use crate::services::discord::channel_effects::ChannelEffects;
     for (effects, pushed) in [
         (ChannelEffects::Allowed, 2),
         (ChannelEffects::Suppressed, 0),
@@ -447,10 +447,9 @@ fn herdr_row_path_b_clear_waits_for_its_own_proven_end_pg() {
                 start + 1,
                 None,
                 start + 64,
-                None,
             );
             let row = Some(row);
-            let effects = crate::services::discord::scheduled_turn::ChannelEffects::Allowed;
+            let effects = crate::services::discord::channel_effects::ChannelEffects::Allowed;
             let offsets = (start + 1, start + 64);
             let path = output.to_str().unwrap();
             commit(

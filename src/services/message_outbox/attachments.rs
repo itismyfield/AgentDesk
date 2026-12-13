@@ -1,8 +1,9 @@
 //! Binary payloads share the existing durable outbox identity and lease.
 
-use crate::db::scheduled_messages::MAX_IMAGE_BYTES;
 use sqlx::Row;
 use std::{fmt, sync::Arc};
+
+pub const MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Clone, Copy)]
 pub struct OutboxAttachment<'a> {
