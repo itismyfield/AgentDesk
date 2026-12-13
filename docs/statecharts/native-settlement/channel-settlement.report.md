@@ -243,30 +243,29 @@ transaction failures within normalization or the callback count.
 
 ### Transition and entry point inventory
 
-Paths start at `src/services/`. In the table, N denotes
-`turn_orchestrator/native_settlement.rs`, its child files are relative to
-`turn_orchestrator/native_settlement/`, Q denotes `turn_orchestrator/queued_head/`,
-H denotes `tui_input/human_frame/history/` and D denotes `discord/`.
+Paths are relative to `src/services/`. The settlement module is
+`turn_orchestrator/native_settlement.rs`. Bare child filenames refer to
+`turn_orchestrator/native_settlement/`.
 
 | Model action or entry point | Code and observable contract |
 |---|---|
-| Init, Arrive, FollowArrive | N:164–185,187–203 and store.rs:68–119 open one channel, read the epoch and accept an event. |
-| Lock, FollowLock, StallIo, Publish, FollowPublish | H/v2.rs:337–427 holds the legacy lock. N:187–250 and store.rs:118–183,194–221 admit one pending candidate per channel and wait for its own worker. |
-| ClearTry, ClearAdmit, ClearBusy | D/queue_io.rs:149–276 handles the existing clear result. P6 owns live cutover. |
-| Submit, Take, StallDb, DbDone | D/turn_finalizer/actor_state.rs:313–408 and D/turn_finalizer/terminal_handler.rs:573–590,816–818 submit and consume the live terminal work. |
-| Plan, FirstKeyForPlan, FirstKey, ReplaceReservation | evidence.rs:14–101,105–166, N:295–323,416–474, Q/v2.rs:324–352,449–476, Q/v2/attempt.rs:83–116 and Q/v2/readiness_hold.rs:508–530 check source IDs, input fence, prior send, reservation and durable intent before the callback. |
-| Notice, input_not_sent | N:276–282,440–474 combines retained primary counters and live secondary attempts. D/inflight/removal/custody_notice/input_evidence.rs:33–59 is the legacy consumer. |
-| HistoryRecord::new, ChannelStore::restore_history | evidence.rs:216–300,493–528 and N:187–230 check namespace, channel, identity, original evidence and duplicates before replay. The original record digest stays with the attempt for retries across reopen. |
-| Plan → Planned, BindSource → Bound or late Keyed binding | evidence.rs:302–343,529–550, H/v2/native_validation.rs:13–48, N:295–343 and phase.rs:453–479 compare source expectations and frame. |
+| Init, Arrive, FollowArrive | native_settlement.rs:164–185,187–203 and store.rs:68–119 open one channel, read the epoch and accept an event. |
+| Lock, FollowLock, StallIo, Publish, FollowPublish | tui_input/human_frame/history/v2.rs:337–427 holds the legacy lock. native_settlement.rs:187–250 and store.rs:118–183,194–221 admit one pending candidate per channel and wait for its own worker. |
+| ClearTry, ClearAdmit, ClearBusy | discord/queue_io.rs:149–276 handles the existing clear result. P6 owns live cutover. |
+| Submit, Take, StallDb, DbDone | discord/turn_finalizer/actor_state.rs:313–408 and discord/turn_finalizer/terminal_handler.rs:573–590,816–818 submit and consume the live terminal work. |
+| Plan, FirstKeyForPlan, FirstKey, ReplaceReservation | evidence.rs:14–101,105–166, native_settlement.rs:295–323,416–474, turn_orchestrator/queued_head/v2.rs:324–352,449–476, turn_orchestrator/queued_head/v2/attempt.rs:83–116 and turn_orchestrator/queued_head/v2/readiness_hold.rs:508–530 check source IDs, input fence, prior send, reservation and durable intent before the callback. |
+| Notice, input_not_sent | native_settlement.rs:276–282,440–474 combines retained primary counters and live secondary attempts. discord/inflight/removal/custody_notice/input_evidence.rs:33–59 is the legacy consumer. |
+| HistoryRecord::new, ChannelStore::restore_history | evidence.rs:216–300,493–528 and native_settlement.rs:187–230 check namespace, channel, identity, original evidence and duplicates before replay. The original record digest stays with the attempt for retries across reopen. |
+| Plan → Planned, BindSource → Bound or late Keyed binding | evidence.rs:302–343,529–550, tui_input/human_frame/history/v2/native_validation.rs:13–48, native_settlement.rs:295–343 and phase.rs:453–479 compare source expectations and frame. |
 | Planned/Bound → NotSent, Abandoned, Keyed | evidence.rs:352–382, phase.rs:457–469. Exact no-key or matching pre-key discard permits the corresponding no-key state. Unknown, MayHaveSent and unresolved Reserved become Keyed even without any_key. Missing key history cannot authorize a receipt or terminal. |
-| Receipt → Receipted, provenance | evidence.rs:344–350,551–555, N:284–293,344–393,491–508 and phase.rs:480–495. Only history membership skips live rival inference. Ownership, generation, source, range and floor still apply. |
-| RecordBarrier → Barriered | evidence.rs:260–285,556–561, H/v2/native_barrier.rs:105–174 and phase.rs:75–133,496–510 validate stored witnesses and owners after all memberships. An unconfirmed foreign prompt stays Barriered. |
+| Receipt → Receipted, provenance | evidence.rs:344–350,551–555, native_settlement.rs:284–293,344–393,491–508 and phase.rs:480–495. Only history membership skips live rival inference. Ownership, generation, source, range and floor still apply. |
+| RecordBarrier → Barriered | evidence.rs:260–285,556–561, tui_input/human_frame/history/v2/native_barrier.rs:105–174 and phase.rs:75–133,496–510 validate stored witnesses and owners after all memberships. An unconfirmed foreign prompt stays Barriered. |
 | CommitSuperseded, CommitOutcome, CommitControl → OutcomeCommitted | evidence.rs:384–489,562–564 and phase.rs:290–301,394–451 dispatch by proof. For a foreign interrupt the result starts at membership end and ends at closer end. A normal cancellation may also carry a range. |
 | AckWithdrawalNotice, AckCleanup → CleanupDone | evidence.rs:565–572 and phase.rs:511–541 replay saved acknowledgements only. Replay never retires an attempt. |
-| Issue, Rename, FailRename, SyncFail | N:232–274 and store.rs:118–183,194–221,263–305 stage once, publish once, commit on matching acknowledgement, discard on confirmed failure and hold an uncertain write. |
+| Issue, Rename, FailRename, SyncFail | native_settlement.rs:232–274 and store.rs:118–183,194–221,263–305 stage once, publish once, commit on matching acknowledgement, discard on confirmed failure and hold an uncertain write. |
 | Close, Crash, Reopen | store.rs:45–49,68–113,187–192,240–261,307–340 join the worker and reconstruct the next epoch from the confirmed file. |
-| DrainInit, DrainSettle, DrainBind | N:103–150,325–411, store.rs:240–261, retention.rs:103–159 freeze and enforce existing drain rights. A history batch cannot bypass a frozen drain. |
-| Stage, Finish, DrainPublish, DrainRestart | N:187–274, store.rs:118–183,240–340 stage and publish quota changes in the same revision and reload them on reopen. |
+| DrainInit, DrainSettle, DrainBind | native_settlement.rs:103–150,325–411, store.rs:240–261, retention.rs:103–159 freeze and enforce existing drain rights. A history batch cannot bypass a frozen drain. |
+| Stage, Finish, DrainPublish, DrainRestart | native_settlement.rs:187–274, store.rs:118–183,240–340 stage and publish quota changes in the same revision and reload them on reopen. |
 
 ### Behavioral evidence
 
@@ -274,7 +273,7 @@ RED commit `bacec6aece036a5d06e4ce63c7c9e7b5dbc47a72` passed workspace check.
 Three selected tests failed their behavior assertions, exit 101. The partial
 publication baseline used successive durable events because S1 had no batch API.
 
-| New test in tests/evidence_contract.rs | Test policy | RED observation and acceptance assertion |
+| New test in native_settlement/tests/evidence_contract.rs | Test policy | RED observation and acceptance assertion |
 |---|---|---|
 | p4_originals_share_first_key_and_delivery_ownership | ② | Two callbacks instead of zero. Check the split and merged reservations, generation 5, episode 91 and extra fields, secondary floor and rejected ownership transfer. |
 | p4_uncertain_reservation_cannot_be_reissued_without_key_history | ② | One callback instead of zero after queue adoption. Check send classifications and reject mismatched nonce, identity, discard, frame and no-key evidence. |
@@ -282,6 +281,6 @@ publication baseline used successive durable events because S1 had no batch API.
 
 The historical receipt UUID and its authenticated byte interval are inputs from
 P3b2. This layer checks their consistency with the registration and proof.
-The live PostgreSQL comparison is D/turn_finalizer/native_terminal_tests.rs:20–94.
+The live PostgreSQL comparison is discord/turn_finalizer/native_terminal_tests.rs:20–94.
 P3b2 still owns file ingestion and prefix authentication. P6 still owns host
 integration and the other-channel cost acceptance test.
