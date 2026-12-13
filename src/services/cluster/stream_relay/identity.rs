@@ -40,28 +40,19 @@ pub enum SourceFileIdentity {
 }
 
 impl SourceFileIdentity {
+    #[cfg(unix)]
+    pub(crate) fn from_metadata(metadata: &std::fs::Metadata) -> Self {
+        let (dev, ino) = crate::services::tui_o::shadow::capture::file_identity(metadata);
+        Self::Unix { dev, ino }
+    }
+
     pub fn from_open_file(file: &std::fs::File) -> Self {
         #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            file.metadata()
-                .map(|metadata| Self::Unix {
-                    #[cfg(any(test, feature = "test-support"))]
-                    dev: crate::services::tui_o::shadow::capture::renumber::dev(
-                        metadata.dev(),
-                        metadata.ino(),
-                    ),
-                    #[cfg(not(any(test, feature = "test-support")))]
-                    dev: metadata.dev(),
-                    ino: metadata.ino(),
-                })
-                .unwrap_or(Self::Unavailable)
+        if let Ok(metadata) = file.metadata() {
+            return Self::from_metadata(&metadata);
         }
-        #[cfg(not(unix))]
-        {
-            let _ = file;
-            Self::Unavailable
-        }
+        let _ = file;
+        Self::Unavailable
     }
 }
 
