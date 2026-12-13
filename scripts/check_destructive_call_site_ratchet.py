@@ -352,9 +352,6 @@ HOST_TERMINATE_IDENT_PATTERN = re.compile(
     r"close_?(?:pane|workspace|tab|group|worktree_?group)|stop_?server)"
     r"(?:(?<=[a-z])(?![a-z])|(?<=[A-Z])(?![A-Za-z]))"
 )
-_ESCAPE = re.compile(
-    r"\\(?:x([0-9A-Fa-f]{2})|u\{([0-9A-Fa-f_]+)\}|\n\s*|(.))", re.S
-)
 _CODE_TOKEN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*|\S")
 _CONCAT_MACROS = frozenset({"concat", "concat_bytes"})
 # Macros whose first argument (after the writer for `write*!`) is a format string.
@@ -364,7 +361,6 @@ _FORMAT_MACROS = frozenset(
 _WRITE_MACROS = frozenset({"write", "writeln"})
 # `lit.to_owned()` and friends keep a literal's value inside a `+` chain.
 _STRING_CONVERSIONS = frozenset({"to_owned", "to_string", "into", "as_str", "clone"})
-_SIMPLE_ESCAPES = {"n": "\n", "r": "\r", "t": "\t", "0": "\0"}
 
 
 class RatchetError(RuntimeError):
@@ -406,30 +402,6 @@ def _stripped_text(text: str) -> str:
     )
 
 
-def _literal_content(token: str) -> str:
-    """Decoded text of one complete string or char literal token."""
-    raw = re.fullmatch(r'b?r(#*)"(.*)"\1', token, flags=re.S)
-    if raw:
-        return raw.group(2)
-    quoted = re.fullmatch(r"b?([\"'])(.*)\1", token, flags=re.S)
-    body = quoted.group(2) if quoted else token
-
-    def decode(match: re.Match[str]) -> str:
-        hex_byte, unicode, simple = match.groups()
-        if hex_byte:
-            return chr(int(hex_byte, 16))
-        if unicode is not None:
-            digits = unicode.replace("_", "")
-            if not digits or int(digits, 16) > 0x10FFFF:
-                return "\0"
-            return chr(int(digits, 16))
-        if simple is None:
-            return ""
-        return _SIMPLE_ESCAPES.get(simple, simple)
-
-    return _ESCAPE.sub(decode, body)
-
-
 def _host_terminate_tokens(text: str) -> tuple[str, list[tuple[str, str]]]:
     """Comment-free code text plus a token stream of decoded literals and code."""
     state = RUST_LEX.StripState()
@@ -439,7 +411,7 @@ def _host_terminate_tokens(text: str) -> tuple[str, list[tuple[str, str]]]:
 
     def close_literal() -> None:
         nonlocal open_literal
-        tokens.append(("lit", _literal_content("\n".join(open_literal))))
+        tokens.append(("lit", RUST_LEX.literal_content("\n".join(open_literal))))
         open_literal = None
 
     for line in text.splitlines():
