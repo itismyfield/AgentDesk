@@ -975,7 +975,10 @@ thread_local! {
         Default::default();
 }
 
-pub(crate) fn before_verified_clear_recheck_for_tests(channel: u64, action: impl FnOnce() + 'static) {
+pub(crate) fn before_verified_clear_recheck_for_tests(
+    channel: u64,
+    action: impl FnOnce() + 'static,
+) {
     BEFORE_VERIFIED_CLEAR_RECHECK
         .with(|cell| *cell.borrow_mut() = Some((channel, Box::new(action))));
 }
