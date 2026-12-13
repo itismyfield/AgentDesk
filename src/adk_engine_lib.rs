@@ -233,8 +233,6 @@ pub mod services {
         mod dispatched_sessions_authority_tests;
         #[path = "../db/server_campaigns/storage_tests.rs"]
         mod server_campaigns_storage;
-        #[path = "../db/server_campaigns/storage_tests.rs"]
-        mod server_campaigns_storage;
     }
 
     #[cfg(all(test, unix))]
