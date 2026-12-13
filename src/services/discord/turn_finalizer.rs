@@ -48,7 +48,6 @@ mod guarded_finish_residue;
 pub mod operator_release;
 pub mod reconcile;
 pub mod terminal_handler;
-#[cfg(unix)]
 pub(in crate::services::discord) mod transcript_lines;
 pub mod watcher_backstop;
 

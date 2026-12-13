@@ -195,7 +195,6 @@ pub mod services {
         pub(crate) use adk_engine::services::discord::internal_api;
         use adk_engine::services::discord::recovery_known_ids;
         use adk_engine::services::discord::synthetic_headless_message_id;
-        #[cfg(unix)]
         use adk_engine::services::discord::tmux_error_detect;
         pub(in crate::services::discord) use adk_runtime::domain::session_identity;
         pub(crate) use adk_runtime::services::discord::codex_absence;

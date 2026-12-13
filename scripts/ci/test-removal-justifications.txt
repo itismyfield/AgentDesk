@@ -3151,6 +3151,7 @@ adk-runtime services::tui_o::writer::tool_cards::codex_result_tests::eight_unkno
 adk-runtime services::tui_o::writer::tool_cards::codex_result_tests::folding_never_combines_success_unknown_pending_or_failed_statuses | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-runtime services::tui_o::writer::tool_cards::codex_result_tests::rollout_shaped_codex_outputs_never_claim_success_or_leak_result_text | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-runtime services::tui_o::writer::tool_cards::known_tests::panel_disposition_enters_live_known_before_another_tool | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
+adk-runtime services::tui_o::writer::tool_cards::known_tests::posted_tool_card_records_each_member_key | removed | [platform=windows] #8705: Enabled OStore requires durable directory fsync, which Windows cannot provide; the receipt test remains on Unix.
 adk-runtime services::tui_o::writer::tool_images::kind_tests::tool_image_kind_not_postable_and_progress | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-runtime services::tui_o::writer::tool_images::turns_tests::closed_span_end_offset_applied_before_prompt | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-runtime services::tui_o::writer::tool_images::turns_tests::closed_span_releases_opener | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
