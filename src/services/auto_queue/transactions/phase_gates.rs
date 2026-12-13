@@ -1,16 +1,17 @@
 //! Phase-gate reconcile for terminal dispatches (status writer, dispatch route, runtime) and the
 //! operator run repair. A cleared gate attempts run completion on the same tx.
 
-use super::completion::maybe_finalize_run_if_ready_pg;
+use super::completion::finalize_run_if_ready_on_pg_tx;
 use crate::db::auto_queue::phase_gates::normalize_optional_text;
 use crate::db::auto_queue::phase_gates::reconcile_write::{
     load_phase_gate_repair_remainder_on_pg_tx, lock_phase_gate_repair_candidates_on_pg_tx,
 };
 use crate::db::auto_queue::{
     PhaseGateReconciliation, PhaseGateRepairError, PhaseGateRepairOptions, PhaseGateRepairOutcome,
-    PhaseGateRepairSummary, write_phase_gate_reconcile_on_pg_tx,
+    PhaseGateRepairSummary, RunCompletionOutcome, parse_phase_gate_context,
+    write_phase_gate_reconcile_on_pg_tx,
 };
-use sqlx::PgPool;
+use sqlx::{PgPool, Postgres, Row, Transaction, postgres::PgRow};
 
 /// #1980: durable reconciliation for phase-gate sidecar dispatches.
 ///
@@ -31,7 +32,7 @@ use sqlx::PgPool;
 /// `dispatch_context_json` and `dispatch_result_json` are the raw JSONB text
 /// columns — the function tolerates `None`/empty/malformed inputs.
 pub async fn reconcile_phase_gate_for_terminal_dispatch_on_pg_tx(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tx: &mut Transaction<'_, Postgres>,
     dispatch_id: &str,
     dispatch_status: &str,
     dispatch_context_json: Option<&str>,
@@ -49,7 +50,7 @@ pub async fn reconcile_phase_gate_for_terminal_dispatch_on_pg_tx(
 }
 
 async fn reconcile_terminal_dispatch(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    tx: &mut Transaction<'_, Postgres>,
     dispatch_id: &str,
     dispatch_status: &str,
     dispatch_context_json: Option<&str>,
@@ -67,11 +68,16 @@ async fn reconcile_terminal_dispatch(
     .await?;
     if let PhaseGateReconciliation::Cleared {
         run_id,
+        final_phase,
         run_finalized,
         ..
     } = &mut reconciliation
     {
-        *run_finalized = maybe_finalize_run_if_ready_pg(tx, run_id).await?;
+        *run_finalized = match finalize_run_if_ready_on_pg_tx(tx, run_id).await? {
+            RunCompletionOutcome::Completed => true,
+            RunCompletionOutcome::AlreadyTerminal => *final_phase,
+            RunCompletionOutcome::Blocked(_) => false,
+        };
     }
     Ok(reconciliation)
 }
@@ -222,4 +228,165 @@ pub async fn repair_phase_gates_for_run_on_pg(
     }
 
     Ok(summary)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+#[must_use]
+pub enum CompletionEffect {
+    NotClaimed,
+    CompatibilityPending,
+    NativeFinalized,
+    Obsolete,
+}
+
+impl CompletionEffect {
+    async fn finish(
+        self,
+        mut tx: Transaction<'_, Postgres>,
+        dispatch_id: &str,
+    ) -> anyhow::Result<Self> {
+        match self {
+            Self::NotClaimed | Self::CompatibilityPending => tx.rollback().await?,
+            Self::NativeFinalized | Self::Obsolete => {
+                sqlx::query(
+                    "DELETE FROM kv_meta
+                     WHERE key = 'reconcile_dispatch:' || $1 AND value = $1 RETURNING key",
+                )
+                .bind(dispatch_id)
+                .fetch_one(&mut *tx)
+                .await?;
+                tx.commit().await?;
+            }
+        }
+        Ok(self)
+    }
+}
+
+async fn claim_completion_marker(
+    tx: &mut Transaction<'_, Postgres>,
+    dispatch_id: &str,
+) -> Result<bool, sqlx::Error> {
+    Ok(sqlx::query(
+        "SELECT key FROM kv_meta WHERE key = 'reconcile_dispatch:' || $1 AND value = $1
+         FOR UPDATE SKIP LOCKED",
+    )
+    .bind(dispatch_id)
+    .fetch_optional(&mut **tx)
+    .await?
+    .is_some())
+}
+
+pub async fn consume_native_dispatch_completion_pg(
+    pool: &PgPool,
+    dispatch_id: &str,
+) -> anyhow::Result<CompletionEffect> {
+    use CompletionEffect::{CompatibilityPending, NotClaimed, Obsolete};
+
+    let mut tx = pool.begin().await?;
+    let dispatch = sqlx::query(
+        "SELECT status, dispatch_type, context::text, result::text, kanban_card_id
+         FROM task_dispatches WHERE id = $1 FOR UPDATE SKIP LOCKED",
+    )
+    .bind(dispatch_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if !claim_completion_marker(&mut tx, dispatch_id).await? {
+        return NotClaimed.finish(tx, dispatch_id).await;
+    }
+
+    let effect = match dispatch {
+        None => {
+            let exists: bool =
+                sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM task_dispatches WHERE id = $1)")
+                    .bind(dispatch_id)
+                    .fetch_one(&mut *tx)
+                    .await?;
+            if exists { NotClaimed } else { Obsolete }
+        }
+        Some(row) => match row.try_get::<Option<&str>, _>("status")? {
+            Some("failed" | "cancelled") => Obsolete,
+            Some("completed") => settle_completed_gate(&mut tx, dispatch_id, &row).await?,
+            _ => CompatibilityPending,
+        },
+    };
+    effect.finish(tx, dispatch_id).await
+}
+
+async fn settle_completed_gate(
+    tx: &mut Transaction<'_, Postgres>,
+    dispatch_id: &str,
+    dispatch: &PgRow,
+) -> anyhow::Result<CompletionEffect> {
+    use CompletionEffect::{CompatibilityPending, NativeFinalized, Obsolete};
+
+    let kind = dispatch
+        .try_get::<Option<&str>, _>("dispatch_type")?
+        .map(str::trim);
+    if crate::dispatch::dispatch_is_side_path(kind)
+        || matches!(
+            kind,
+            None | Some("" | "review" | "review-decision" | "implementation" | "rework")
+        )
+    {
+        return Ok(CompatibilityPending);
+    }
+    let context: Option<&str> = dispatch.try_get("context")?;
+    let Some(gate) = parse_phase_gate_context(context) else {
+        return Ok(CompatibilityPending);
+    };
+    let anchor = sqlx::query_scalar::<_, Option<String>>(
+        "SELECT anchor_card_id FROM auto_queue_phase_gates
+         WHERE run_id = $1 AND phase = $2 AND dispatch_id = $3",
+    )
+    .bind(&gate.run_id)
+    .bind(gate.phase)
+    .bind(dispatch_id)
+    .fetch_optional(&mut **tx)
+    .await?
+    .flatten();
+    let reconciliation = reconcile_phase_gate_for_terminal_dispatch_on_pg_tx(
+        tx,
+        dispatch_id,
+        "completed",
+        context,
+        dispatch.try_get("result")?,
+    )
+    .await
+    .map_err(anyhow::Error::msg)?;
+    match reconciliation {
+        PhaseGateReconciliation::Cleared {
+            final_phase: true,
+            run_finalized: true,
+            ..
+        } => {}
+        PhaseGateReconciliation::StaleRow => {
+            let settled = sqlx::query(
+                "SELECT id FROM auto_queue_runs
+                 WHERE id = $1 AND status IN ('completed', 'cancelled')
+                   AND NOT EXISTS (
+                       SELECT 1 FROM auto_queue_phase_gates
+                       WHERE (run_id = $1 AND phase = $2) OR dispatch_id = $3
+                   )
+                 FOR UPDATE",
+            )
+            .bind(&gate.run_id)
+            .bind(gate.phase)
+            .bind(dispatch_id)
+            .fetch_optional(&mut **tx)
+            .await?;
+            return Ok(if settled.is_some() {
+                Obsolete
+            } else {
+                CompatibilityPending
+            });
+        }
+        _ => return Ok(CompatibilityPending),
+    }
+    if let Some(card_id) = anchor.as_deref().or(dispatch.try_get("kanban_card_id")?) {
+        sqlx::query("DELETE FROM kv_meta WHERE key = $1")
+            .bind(format!("phase_gate_failure:{card_id}:{}", gate.phase))
+            .execute(&mut **tx)
+            .await?;
+    }
+    Ok(NativeFinalized)
 }
