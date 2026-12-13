@@ -1950,7 +1950,7 @@ fn handoff_claude_tui_watcher(
     let last_offset = std::fs::metadata(transcript_path)
         .map(|meta| meta.len())
         .unwrap_or(0);
-    crate::services::tui_prompt_dedupe::register_launched_tmux_runtime_binding(
+    crate::services::tui_prompt_dedupe::pending::handoff_claude_pane(
         tmux_session_name,
         crate::services::tui_prompt_dedupe::TuiRuntimeBinding {
             runtime_kind: crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,

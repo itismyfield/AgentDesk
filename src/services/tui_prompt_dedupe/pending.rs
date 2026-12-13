@@ -530,6 +530,50 @@ pub fn awaits_exact_path(tmux_session: &str, binding: &TuiRuntimeBinding) -> boo
     )
 }
 
+fn thread_launch(tmux: &str, path: &str) -> Option<(u64, LaunchTranscript)> {
+    let SpawnNonceMarker::Known(nonce) = observe_spawn_nonce_marker(tmux) else {
+        return None;
+    };
+    let ctx = super::binding_context::pane_context(tmux, &nonce)?;
+    ctx.claude_thread_writer_parent()?;
+    let launch = LaunchTranscript {
+        session_id: ctx.expected_native_session_id?,
+        transcript: path.into(),
+    };
+    (ctx.owner_runtime_root == crate::services::session_host::current_tmux_owner_marker()
+        && is_top_level_transcript(
+            ctx.provider_root.as_deref()?,
+            &launch.transcript,
+            &launch.session_id,
+        ))
+    .then_some((ctx.channel_id?, launch))
+}
+
+pub(crate) fn handoff_claude_pane(tmux: &str, binding: TuiRuntimeBinding) {
+    with_tmux_source_authority(tmux, |authority| {
+        if let Some((channel, launch)) = thread_launch(tmux, &binding.output_path)
+            && super::binding_events::pending_seq(channel, tmux, &launch.session_id).is_some()
+        {
+            restore_under_source_authority(authority, channel, Some(launch), |id, path| {
+                TuiRuntimeBinding {
+                    session_id: Some(id.to_owned()),
+                    output_path: path.display().to_string(),
+                    ..binding.clone()
+                }
+            });
+            super::advance_tmux_runtime_binding_offset_under_source_authority(
+                authority,
+                &binding.output_path,
+                binding.last_offset,
+            );
+        } else {
+            super::register_launched_tmux_runtime_binding_under_source_authority(
+                authority, binding,
+            );
+        }
+    });
+}
+
 /// Restores `tmux_session`'s durable Pending before the rehydrate pass judges its binding; `None`
 /// is a bound pane whose restore already settled. `bind` builds a transcript's binding.
 pub fn restore_claude_pane(
@@ -538,22 +582,17 @@ pub fn restore_claude_pane(
     launch: Option<LaunchTranscript>,
     bind: impl Fn(&str, &Path) -> TuiRuntimeBinding,
 ) -> Option<PendingRestore> {
-    let restored = restore_pane(tmux_session, channel_id, launch, bind);
+    let restored = with_tmux_source_authority(tmux_session, |authority| {
+        let settled = last_restore_outcome(tmux_session).filter(PendingRestore::memo);
+        if settled.is_some_and(|o| !matches!(o, PendingRestore::BoundFromLedger { .. }))
+            && runtime_binding_for_tmux_session_under_source_authority(authority).is_some()
+        {
+            return None;
+        }
+        restore_under_source_authority(authority, channel_id, launch, bind)
+    });
     keep_channel(tmux_session, channel_id);
     restored
-}
-
-/// Reads the log, judges it and registers, seeds and memoizes the result in one hold of the pane's
-/// source authority, so a hook adoption lands wholly before the judgment or after its registration.
-fn restore_pane(
-    tmux_session: &str,
-    channel_id: u64,
-    launch: Option<LaunchTranscript>,
-    bind: impl Fn(&str, &Path) -> TuiRuntimeBinding,
-) -> Option<PendingRestore> {
-    with_tmux_source_authority(tmux_session, |authority| {
-        restore_under_source_authority(authority, channel_id, launch, bind)
-    })
 }
 
 fn restore_under_source_authority(
@@ -565,12 +604,6 @@ fn restore_under_source_authority(
     let tmux_session = authority.session();
     let runtime = || runtime_binding_for_tmux_session_under_source_authority(authority);
     let bound = runtime().is_some();
-    let settled = last_restore_outcome(tmux_session).filter(PendingRestore::memo);
-    // A binding restored from the log keeps the launch refresh off until the log or nonce moves on.
-    let protected = |o: &PendingRestore| matches!(o, PendingRestore::BoundFromLedger { .. });
-    if bound && settled.is_some_and(|o| !protected(&o)) {
-        return None;
-    }
     let marker = observe_spawn_nonce_marker(tmux_session);
     let nonce = match &marker {
         SpawnNonceMarker::Known(nonce) => Some(nonce.clone()),
