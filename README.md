@@ -680,6 +680,21 @@ agentdesk api GET /api/health                    # Call any API endpoint
 agentdesk deploy                                 # Build workspace + promote to release
 ```
 
+`agentdesk send` requires the local Full server. It uses the configured loopback
+port or a loopback `AGENTDESK_API_URL`. The default source is `system` and the
+default bot is `announce`. Each invocation gets a new delivery ID. To retry a
+specific operation, supply the same `--delivery-id <ID>` on the first attempt
+and every retry with the same payload. While the server process retains its
+receipts, retries skip confirmed chunks. Check delivery after a lost response
+or server restart. The CLI never resends automatically. For outage alerts use
+`discord-sendmessage`. For file attachments use `discord-sendfile`.
+
+`agentdesk send-to-agent` posts through the local Full server. With
+`--start-turn` it requests a handoff turn without posting an announcement.
+`agentdesk force-kill --session-key <KEY> [--retry]` requires the same server
+and preserves Herdr executions. All three commands exit with status 1 when
+the server cannot be reached.
+
 ## API Overview
 
 AgentDesk exposes 270 REST API endpoints. Key groups:

@@ -198,6 +198,7 @@ pub async fn handle_senddm(
             ("200 OK", response.to_string())
         }
         ManualDeliveryOutcome::Failed { ref detail }
+        | ManualDeliveryOutcome::Conflict { ref detail }
         | ManualDeliveryOutcome::Refused { ref detail } => {
             let ts = chrono::Local::now().format("%H:%M:%S");
             tracing::warn!(

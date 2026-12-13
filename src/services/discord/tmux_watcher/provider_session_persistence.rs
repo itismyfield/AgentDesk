@@ -36,13 +36,11 @@ pub(super) async fn persist_watcher_provider_session_id(
     provider: &ProviderKind,
     tmux_session_name: &str,
     session_id: Option<&str>,
-    effects: crate::services::discord::scheduled_turn::ChannelEffects,
+    effects: crate::services::discord::channel_effects::ChannelEffects,
 ) -> Option<String> {
     // #3095: when the TUI did not re-emit a session id this turn, fall back to
     // the durable in-memory selector so the DB row is refreshed on every
     // committed turn — not only on the rare turns that print the id.
-    // An isolated scheduled turn never reads or writes the channel's
-    // session; only its own observed id reaches its own tmux key.
     let isolated = effects.suppressed();
     let session_id = {
         let mut data = shared.core.lock().await;

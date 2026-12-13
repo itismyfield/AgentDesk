@@ -50,9 +50,7 @@ pub mod herdr_probe_tests;
 mod hook;
 mod termination;
 pub use hook::{HookSessionQuery, hook_session_with_query};
-use termination::session::{
-    Entry, ForceKillRegistry, force_kill_session_impl_with_reason_and_forwarding,
-};
+use termination::session::ForceKillRegistry;
 
 fn spawn_auto_queue_activate_for_agent<R: ManagedResetPort>(state: AppState<R>, agent_id: String) {
     tokio::spawn(async move {
@@ -372,33 +370,8 @@ pub async fn update_dispatched_session<R>(
     Err(AppError::internal("postgres pool unavailable").with_code(ErrorCode::Database))
 }
 
-#[derive(Deserialize)]
-pub struct ForceKillOptions {
-    /// If true, mark the dispatch as 'failed' and create a retry dispatch.
-    #[serde(default)]
-    pub retry: bool,
-    /// Human-readable reason for the kill (e.g. "idle timeout", "slot reclaim").
-    #[serde(default)]
-    pub reason: Option<String>,
-}
-
-pub async fn force_kill_session_impl_with_reason<R: ForceKillRegistry>(
-    state: &AppState<R>,
-    session_key: &str,
-    retry: bool,
-    reason: &str,
-) -> (StatusCode, Json<serde_json::Value>) {
-    let headers = HeaderMap::new();
-    force_kill_session_impl_with_reason_and_forwarding(
-        state,
-        &headers,
-        session_key,
-        retry,
-        reason,
-        Entry::Direct,
-    )
-    .await
-}
+pub use crate::services::cluster::node_registry::force_kill::ForceKillOptions;
+pub use termination::session::force_kill_cli;
 
 fn classify_session_termination_reason(reason: &str) -> &'static str {
     // #2045 Finding 16 (P3): honor an explicit `auto:` / `manual:` prefix
@@ -448,17 +421,7 @@ pub async fn force_kill_session<R: ForceKillRegistry>(
     Path(session_key): Path<String>,
     Json(body): Json<ForceKillOptions>,
 ) -> (StatusCode, Json<serde_json::Value>) {
-    let reason = body.reason.as_deref().unwrap_or("force-kill API invoked");
-    let (key, retry) = (&session_key, body.retry);
-    force_kill_session_impl_with_reason_and_forwarding(
-        &state,
-        &headers,
-        key,
-        retry,
-        reason,
-        Entry::Http,
-    )
-    .await
+    termination::session::run(&state, &headers, &session_key, &body, None).await
 }
 
 #[derive(Deserialize)]
