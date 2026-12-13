@@ -16,6 +16,7 @@ pub(crate) type UnrecordedClose =
 pub(crate) type RetireBound = for<'a> fn(
     &'a sqlx::PgPool,
     &'a crate::db::dispatched_sessions::hosted_execution::HostedObservation,
+    crate::services::termination_audit::host_terminate::CloseAuthority,
 ) -> BoxFuture<'a, Result<(), String>>;
 
 /// The owner runtime's side of a launch; the runtime that owns the channel supplies it.

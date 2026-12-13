@@ -89,6 +89,7 @@ impl HerdrLaunchHost for Launcher {
 /// whether SessionStart was sent as it began, and may first let O post what it owes.
 struct Ports<'a> {
     boot: BootPorts<'a>,
+    endpoint: HerdrLaunchEndpoint,
     launcher: Arc<Launcher>,
     rig: &'a HerdrRig,
     started: &'a AtomicBool,
@@ -261,6 +262,7 @@ impl Fixture {
         let mut config = crate::config_live_reload::current()
             .map(|config| (*config).clone())
             .unwrap_or_default();
+        config.runtime.herdr_codex_turn_enabled = Some(true);
         config.runtime.herdr_terminate_enabled = terminate;
         crate::config_live_reload::install(config);
         (
@@ -283,6 +285,12 @@ impl Fixture {
 
     fn ports<'a>(&'a self, launcher: &Arc<Launcher>) -> Ports<'a> {
         Ports {
+            endpoint: HerdrLaunchEndpoint {
+                execution_node: NODE.into(),
+                config_key: KEY.into(),
+                socket_addr: self.rig.socket().display().to_string(),
+                herdr_session: SESSION.into(),
+            },
             boot: BootPorts {
                 pool: &self.pool,
                 channel_id: CHANNEL,
@@ -390,12 +398,7 @@ impl Fixture {
         crate::services::discord::health::test_support::install_runtime_ports_for_tests();
         let (rt, rig, pool) = (&self.rt, &self.rig, &self.pool);
         let (owner, cwd) = (self.owner.clone(), self.cwd.clone());
-        let endpoint = HerdrLaunchEndpoint {
-            execution_node: NODE.into(),
-            config_key: KEY.into(),
-            socket_addr: self.rig.socket().display().to_string(),
-            herdr_session: SESSION.into(),
-        };
+        let endpoint = ports.endpoint.clone();
         let finished = &self.finished;
         finished.store(false, Ordering::SeqCst);
         let log_root = crate::services::tui_prompt_dedupe::binding_events::test_root();

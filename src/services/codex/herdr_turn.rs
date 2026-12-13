@@ -6,6 +6,7 @@
 pub mod busy;
 mod first_input;
 mod replacement;
+pub use replacement::ChangedOptions;
 #[cfg(unix)]
 pub mod restart_intent;
 #[cfg(any(test, feature = "test-support"))]
@@ -174,11 +175,11 @@ pub fn execute(
                 let target = gate(record)?;
                 ports.confirm_bound(&turn.owner, record, &target)?;
                 let plan = plan_prompt_submit(turn.prompt)?;
-                if !replacement::required(&turn, &record.execution_nonce)? {
+                let Some(previous) = replacement::required(&turn, record)? else {
                     attempt.finish_spawn();
                     return followup(&turn, &target, record, plan, sender);
-                }
-                let nonce = fresh_launch(&turn, &runtime, ports, Some(record))?;
+                };
+                let nonce = fresh_launch(&turn, &runtime, ports, Some(previous))?;
                 let previous_nonce = record.execution_nonce.clone();
                 (nonce, Lineage::Replaced { previous_nonce })
             }
@@ -257,7 +258,7 @@ fn fresh_launch(
     turn: &CodexHerdrTurn<'_>,
     runtime: &Handle,
     ports: &dyn CodexHerdrPorts,
-    previous: Option<&HostedExecution>,
+    previous: Option<replacement::Replacement<'_>>,
 ) -> Result<String, String> {
     let launchable = codex_herdr_launch_admissible()
         .map_err(|refused| format!("codex herdr launch refused: {refused:?}"))?;
@@ -282,7 +283,7 @@ fn fresh_launch(
     };
     let launch = launch_of(turn, Some(&home), ports, ports.owner_port())?;
     let _lease = previous
-        .map(|record| replacement::retire(turn, runtime, ports, record))
+        .map(|previous| replacement::retire(turn, runtime, ports, previous))
         .transpose()?;
     launched(runtime.block_on(launch_herdr_session(turn.pool, launch, prepare, host)))
 }

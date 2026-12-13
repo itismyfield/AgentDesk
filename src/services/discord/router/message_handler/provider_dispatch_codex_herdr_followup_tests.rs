@@ -142,6 +142,48 @@ fn replace(fx: &Fixture, ports: &Ports<'_>) -> Result<PathBuf, String> {
     Ok(rollout.unwrap())
 }
 
+fn blocked(fx: &Fixture, ports: &Ports<'_>, observed: &HostedRecord, why: &str, closes: usize) {
+    let bound = fx.record();
+    let sends = fx.rig.sends();
+    let start = fx.rig.requests().len();
+    let launched = ports.launcher.nonces.lock().unwrap().len();
+    let (result, _) = fx.drive(observed, ports, true, || {});
+    let error = result.unwrap_err();
+    assert!(error.contains(why), "{error}");
+    assert_eq!(fx.record(), bound);
+    assert_eq!(fx.rig.sends(), sends);
+    assert_eq!(ports.launcher.creates.load(Ordering::SeqCst), launched);
+    assert_eq!(ports.launcher.nonces.lock().unwrap().len(), launched);
+    assert_eq!(
+        fx.rig.requests()[start..]
+            .iter()
+            .filter(|r| r["method"] == SINGLE_PANE_TERMINATION)
+            .count(),
+        closes
+    );
+}
+
+fn before_replacement(fx: &Fixture, ports: &mut Ports<'_>) {
+    use crate::services::herdr_launch::clear_epoch::{
+        begin_clear,
+        test_support::{Point, watch},
+    };
+    let bound = fx.record();
+    let mut stale = bound.clone();
+    let HostedRecord::Known(record) = &mut stale else {
+        panic!("expected Bound")
+    };
+    record.source_ref.initial_source = Some("stale-source".into());
+    blocked(fx, ports, &stale, "bound execution changed", 0);
+    ports.endpoint.config_key = "different".into();
+    blocked(fx, ports, &bound, "endpoint changed", 0);
+    ports.endpoint.config_key = KEY.into();
+    let _watch = watch(&fx.owner, Point::Checked, || {
+        drop(begin_clear("codex", TOKEN, CHANNEL));
+    });
+    blocked(fx, ports, &bound, "clear changed the launch epoch", 0);
+}
+
 #[test]
 fn model_selection_replaces_bound_once_and_delivers_both_inputs_pg() {
     let results = [None, Some(false), Some(true)].map(|terminate| {
@@ -201,7 +243,22 @@ fn model_selection(terminate: Option<bool>) -> Result<(), String> {
         }
     });
     assert_eq!(first, Ok(()));
+    let files =
+        crate::services::codex_tui::session::CodexTuiSessionFiles::for_tmux_session(fx.logical());
+    let fingerprint = files.launch_options_fingerprint_path;
+    let prior = std::fs::read(&fingerprint).unwrap();
+    let snapshot = std::fs::read(&files.launch_options_snapshot_path).unwrap();
     select("gpt-6-sol");
+    if terminate == Some(false) {
+        before_replacement(&fx, &mut ports);
+    }
+    if terminate == Some(true) {
+        let _restore = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
+        let mut live = (*crate::config_live_reload::current().unwrap()).clone();
+        live.runtime.herdr_codex_turn_enabled = Some(false);
+        crate::config_live_reload::install(live);
+        blocked(&fx, &ports, &fx.record(), "Disabled", 0);
+    }
     let log = tempfile::NamedTempFile::new().unwrap();
     crate::logging::test_capture::pin_callsite_interest();
     let subscriber = tracing_subscriber::fmt()
@@ -246,9 +303,13 @@ gpt-5.4 xhigh · /tmp",
         ),
     );
     replace(&fx, &ports)?;
-    let files =
-        crate::services::codex_tui::session::CodexTuiSessionFiles::for_tmux_session(fx.logical());
-    let fingerprint = files.launch_options_fingerprint_path;
+    if terminate.is_none() {
+        std::fs::write(&files.launch_options_snapshot_path, snapshot).unwrap();
+        cache_window(350000);
+        replace(&fx, &ports)?;
+    }
+    std::fs::write(&fingerprint, prior).unwrap();
+    blocked(&fx, &ports, &fx.record(), "LaunchOptionsChanged", 0);
     std::fs::rename(&fingerprint, fingerprint.with_extension("absent")).unwrap();
     let recover = || match terminate {
         Some(true) => replace(&fx, &ports).map(drop),
@@ -265,12 +326,25 @@ gpt-5.4 xhigh · /tmp",
         .lines()
         .filter(|line| line.contains("launch_options_mismatch"))
         .collect();
-    assert_eq!(changes.len(), 5);
+    let recovery = if terminate.is_none() {
+        assert!(changes[3].contains("snapshot describes another fingerprint"));
+        assert!(changes[3].contains("unknown"));
+        assert!(!changes[3].contains("model:"));
+        4
+    } else {
+        3
+    };
+    assert_eq!(changes.len(), recovery + 3);
     assert!(changes[2].contains("reasoning_effort: medium -> high"));
-    assert!(changes[3].contains("missing"));
-    assert!(changes[4].contains("unreadable"));
+    assert!(changes[recovery].contains("foreign"));
+    assert!(changes[recovery + 1].contains("missing"));
+    assert!(changes[recovery + 2].contains("unreadable"));
     assert!(changes[0].contains("model: gpt-6-luna -> gpt-6-sol"));
     assert!(changes[1].contains("compact_token_limit: 217600 -> 272000"));
     assert!(!changes[1].contains("model:"));
+    if terminate == Some(true) {
+        select("gpt-6-luna");
+        blocked(&fx, &ports, &fx.record(), "Indeterminate", 1);
+    }
     Ok(())
 }
