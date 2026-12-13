@@ -643,17 +643,15 @@ fn sent_close(
     Ok(())
 }
 
-/// Closes the pane of `orphan`, an execution no row records, if `holds` still reads true once its
-/// fence is shut; `Ok` only when its pane and provider are gone. Nothing is retired or settled.
-pub(crate) async fn close_unrecorded(
-    orphan: &HostedExecution,
+pub(crate) async fn close_execution(
+    record: &HostedExecution,
     holds: impl std::future::Future<Output = bool>,
-) -> Result<(), TerminationResult> {
+) -> Result<Arc<TerminationFence>, TerminationResult> {
     use TerminationResult::Refused;
     if !terminate_enabled() {
         return Err(TerminationResult::Disabled);
     }
-    let Some(target) = herdr_endpoints().target(orphan) else {
+    let Some(target) = herdr_endpoints().target(record) else {
         return Err(Refused("missing launch evidence".into()));
     };
     let fence = match target.termination_fence() {
@@ -671,7 +669,8 @@ pub(crate) async fn close_unrecorded(
     }
     unsent.disarm();
     close_fenced(&target, &fence).await?;
-    read_end(target, orphan.clone()).await
+    read_end(target, record.clone()).await?;
+    Ok(fence)
 }
 pub async fn load(pool: &PgPool, key: &str) -> Result<HostedObservation, TerminationResult> {
     match hosted_execution::load_hosted_execution_pg(pool, HostedLookupKey::SessionKey(key)).await {

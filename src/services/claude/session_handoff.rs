@@ -65,13 +65,13 @@ pub(crate) fn end_by_exit(
 ) -> Result<Ended, String> {
     match earlier.liveness() {
         Liveness::Ended => return Ok(Ended::Already),
-        Liveness::Unknown(why) => return Err(format!("earlier provider unobserved: {why}")),
+        Liveness::Unknown(why) => return Err(format!("earlier claude unobserved: {why}")),
         Liveness::Running => {}
     }
     match earlier.send_exit() {
         ExitSend::Sent => {}
-        ExitSend::Untouched(why) => return Err(format!("earlier provider kept running: {why}")),
-        ExitSend::Unclear(why) => return Err(format!("earlier provider exit unclear: {why}")),
+        ExitSend::Untouched(why) => return Err(format!("earlier claude kept running: {why}")),
+        ExitSend::Unclear(why) => return Err(format!("earlier claude exit unclear: {why}")),
     }
     let deadline = Instant::now() + wait;
     loop {
@@ -79,7 +79,7 @@ pub(crate) fn end_by_exit(
             return Ok(Ended::ByExit);
         }
         if Instant::now() >= deadline {
-            return Err(format!("earlier provider did not exit within {wait:?}"));
+            return Err(format!("earlier claude did not exit within {wait:?}"));
         }
         std::thread::sleep(EXIT_POLL.min(wait));
     }

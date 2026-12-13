@@ -148,7 +148,7 @@ struct Fixture {
     db: Option<crate::db::test_postgres_db::TestPostgresDb>,
     pool: PgPool,
     owner: HostedOwner,
-    rig: HerdrRig,
+    rig: Arc<HerdrRig>,
     cwd: PathBuf,
     home: PathBuf,
     started: AtomicBool,
@@ -232,7 +232,7 @@ impl Fixture {
             db: Some(db),
             pool,
             owner,
-            rig: HerdrRig::start(),
+            rig: Arc::new(HerdrRig::start()),
             cwd: cwd.path().canonicalize().unwrap(),
             home,
             started: AtomicBool::new(false),
@@ -253,10 +253,13 @@ impl Fixture {
         Self::new(tag, "--dangerously-bypass-hook-trust --no-daemon")
     }
 
-    fn model_selection_env(&self) -> (Guard, Guard) {
+    fn model_selection_env(&self) -> (Guard, Guard, crate::config_live_reload::TestLiveGuard) {
+        let live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
+        crate::services::discord::herdr_terminate::route_tests::switch(true);
         (
             Guard::remove_after_shared_test_env_lock("AGENTDESK_CONFIG"),
             Guard::set_path_after_shared_test_env_lock("HOME", &self.home),
+            live,
         )
     }
 

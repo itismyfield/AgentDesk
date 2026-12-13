@@ -178,7 +178,7 @@ pub fn execute(
                     attempt.finish_spawn();
                     return followup(&turn, &target, record, plan, sender);
                 }
-                let nonce = fresh_launch(&turn, &runtime, ports, Some((record, &target)))?;
+                let nonce = fresh_launch(&turn, &runtime, ports, Some(record))?;
                 let previous_nonce = record.execution_nonce.clone();
                 (nonce, Lineage::Replaced { previous_nonce })
             }
@@ -257,7 +257,7 @@ fn fresh_launch(
     turn: &CodexHerdrTurn<'_>,
     runtime: &Handle,
     ports: &dyn CodexHerdrPorts,
-    previous: Option<(&HostedExecution, &HerdrTarget)>,
+    previous: Option<&HostedExecution>,
 ) -> Result<String, String> {
     let launchable = codex_herdr_launch_admissible()
         .map_err(|refused| format!("codex herdr launch refused: {refused:?}"))?;
@@ -282,7 +282,7 @@ fn fresh_launch(
     };
     let launch = launch_of(turn, Some(&home), ports, ports.owner_port())?;
     let _lease = previous
-        .map(|(record, target)| replacement::retire(turn, runtime, ports, record, target))
+        .map(|record| replacement::retire(turn, runtime, ports, record))
         .transpose()?;
     launched(runtime.block_on(launch_herdr_session(turn.pool, launch, prepare, host)))
 }

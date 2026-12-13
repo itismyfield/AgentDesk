@@ -67,25 +67,25 @@ pub(super) fn replacement_owner(
 }
 
 fn replace(fx: &Fixture, ports: &Ports<'_>) -> PathBuf {
+    use session_host::herdr_socket_rig_tests::HerdrRequest;
     let launcher = &ports.launcher;
     let launched = launcher.nonces.lock().unwrap().len();
     let before = fx.rig.sends().len();
     let old = launcher.nonces.lock().unwrap()[launched - 1].clone();
     let mut rollout = None;
-    fx.rig.answer_after_key("enter", "pane.read", Value::Null);
-    let (result, messages) = fx.drive(&fx.record(), ports, true, || {
-        if !wait_for(&fx.finished, "exit", || fx.rig.sends().len() >= before + 2) {
-            return;
+    let rig = Arc::downgrade(&fx.rig);
+    let context = context_of(&old);
+    let request_start = fx.rig.requests().len();
+    fx.rig.on_reply(move |call| {
+        if let HerdrRequest::PaneClose { pane_id } = &call.request {
+            assert_eq!(pane_id, PANE);
+            let rig = rig.upgrade().unwrap();
+            rig.provider_seen(&context, false);
+            rig.show_panes(&[]);
+            rig.answer("pane.read", Value::Null);
         }
-        assert_eq!(
-            fx.rig.sends()[before..],
-            [
-                json!({"pane_id": PANE, "text": "/exit"}),
-                json!({"pane_id": PANE, "keys": ["enter"]}),
-            ]
-        );
-        fx.rig.provider_seen(&context_of(&old), false);
-        fx.rig.show_panes(&[]);
+    });
+    let (result, messages) = fx.drive(&fx.record(), ports, true, || {
         if !wait_for(&fx.finished, "replacement", || {
             launcher.nonces.lock().unwrap().len() > launched
         }) {
@@ -93,11 +93,26 @@ fn replace(fx: &Fixture, ports: &Ports<'_>) -> PathBuf {
         }
         let nonce = launcher.nonces.lock().unwrap()[launched].clone();
         assert_ne!(nonce, old);
+        assert_eq!(fx.rig.sends().len(), before);
+        let requests = fx.rig.requests();
+        let previous = &requests[request_start..];
+        let closes: Vec<_> = previous
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r["method"] == "pane.close")
+            .collect();
+        assert_eq!(closes.len(), 1);
+        assert!(
+            previous[..closes[0].0]
+                .iter()
+                .all(|r| r["method"] != "pane.read")
+        );
+
         fx.rig.run_provider(&context_of(&nonce), false);
         fx.rig.show_panes(&[PANE]);
         fx.rig.answer("pane.read", screen(READY));
         if wait_for(&fx.finished, "first prompt", || {
-            fx.rig.sends().len() >= before + 4
+            fx.rig.sends().len() >= before + 2
         }) {
             let id = uuid::Uuid::new_v4().to_string();
             let path = fx.rollout(&id);
@@ -106,9 +121,10 @@ fn replace(fx: &Fixture, ports: &Ports<'_>) -> PathBuf {
             rollout = Some(path);
         }
     });
+    fx.rig.on_reply(|_| {});
     assert_eq!(result, Ok(()), "replacing execution {launched}");
     assert_eq!(texts(&messages), ["답"]);
-    assert_eq!(fx.rig.sends()[before + 2..], prompt_sends());
+    assert_eq!(fx.rig.sends()[before..], prompt_sends());
     assert_eq!(fx.row(), Some(HostedState::Bound));
     rollout.unwrap()
 }
@@ -116,7 +132,7 @@ fn replace(fx: &Fixture, ports: &Ports<'_>) -> PathBuf {
 #[test]
 fn model_selection_replaces_bound_once_and_delivers_both_inputs_pg() {
     let fx = Fixture::admitted("model-change");
-    let (_config, _home) = fx.model_selection_env();
+    let (_config, _home, _live) = fx.model_selection_env();
     let _effort = fx.reasoning_effort("medium");
     let cache = fx.home.join(".codex/models_cache.json");
     std::fs::create_dir_all(cache.parent().unwrap()).unwrap();
@@ -179,12 +195,13 @@ fn model_selection_replaces_bound_once_and_delivers_both_inputs_pg() {
             .lines()
             .any(|line| line.starts_with("exec ") && line.contains("gpt-6-sol"))
     );
-    let (next, messages) = fx.turn(&fx.record(), &ports, || reply(&fx, &path, 8, "t2", "후속"));
+    let (next, messages) = fx.turn(&fx.record(), &ports, || reply(&fx, &path, 6, "t2", "후속"));
     assert_eq!(next, Ok(()));
     assert_eq!(texts(&messages), ["후속"]);
-    assert_eq!(fx.rig.sends()[6..], prompt_sends());
+    assert_eq!(fx.rig.sends()[4..], prompt_sends());
     assert_eq!(launcher.creates.load(Ordering::SeqCst), 2);
     cache_window(340000);
+    fx.rig.answer("pane.read", Value::Null);
     replace(&fx, &ports);
     let _next_effort = fx.reasoning_effort("high");
     fx.rig.answer(
@@ -195,12 +212,6 @@ fn model_selection_replaces_bound_once_and_delivers_both_inputs_pg() {
 gpt-5.4 xhigh · /tmp",
         ),
     );
-    let before = fx.rig.sends();
-    let (held, _) = fx.turn(&fx.record(), &ports, || {});
-    assert!(held.is_err());
-    assert_eq!(fx.rig.sends(), before);
-    assert_eq!(fx.row(), Some(HostedState::Bound));
-    fx.rig.answer("pane.read", screen(READY));
     replace(&fx, &ports);
     let files =
         crate::services::codex_tui::session::CodexTuiSessionFiles::for_tmux_session(fx.logical());
@@ -214,14 +225,10 @@ gpt-5.4 xhigh · /tmp",
         .lines()
         .filter(|line| line.contains("launch_options_mismatch"))
         .collect();
-    assert_eq!(changes.len(), 6);
-    assert!(
-        changes[2..4]
-            .iter()
-            .all(|line| line.contains("reasoning_effort: medium -> high"))
-    );
-    assert!(changes[4].contains("missing"));
-    assert!(changes[5].contains("unreadable"));
+    assert_eq!(changes.len(), 5);
+    assert!(changes[2].contains("reasoning_effort: medium -> high"));
+    assert!(changes[3].contains("missing"));
+    assert!(changes[4].contains("unreadable"));
     assert!(changes[0].contains("model: gpt-6-luna -> gpt-6-sol"));
     assert!(changes[1].contains("compact_token_limit: 217600 -> 272000"));
     assert!(!changes[1].contains("model:"));
