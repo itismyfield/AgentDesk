@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, btree_map};
 
+use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -11,6 +12,7 @@ use crate::services::agy_acp::{
     wire::{self, SessionUpdate},
 };
 pub use crate::services::agy_acp::{model::SelectedModel, wire::StopReason};
+use crate::services::turn_summary_line::{self, Footer, Model, Outcome};
 
 #[derive(Debug, Deserialize)]
 pub struct Cost {
@@ -110,6 +112,40 @@ pub struct TurnOutput {
 }
 
 impl TurnOutput {
+    pub fn completed_footer(
+        &self,
+        elapsed_ms: Option<u64>,
+        started: Option<DateTime<Utc>>,
+        ended: Option<DateTime<Utc>>,
+    ) -> String {
+        let name = self.model.as_ref().map(|model| {
+            model
+                .name
+                .as_deref()
+                .filter(|name| !name.trim().is_empty())
+                .unwrap_or(&model.id)
+        });
+        let context_pct = self.usage.as_ref().and_then(|usage| {
+            (u128::from(usage.used) * 100)
+                .checked_div(u128::from(usage.size))
+                .map(|pct| pct.min(100) as u8)
+        });
+        turn_summary_line::render(
+            Outcome::Completed,
+            Footer {
+                elapsed_ms,
+                started,
+                ended,
+                model: Model {
+                    name,
+                    ..Model::default()
+                },
+                context_pct,
+                ..Footer::default()
+            },
+        )
+    }
+
     fn update(&mut self, update: SessionUpdate<'_>) {
         match update {
             SessionUpdate::Text(text) => self.body.push_str(&text),

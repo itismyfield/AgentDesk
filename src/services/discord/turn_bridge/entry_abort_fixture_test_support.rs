@@ -1,6 +1,6 @@
 use crate::services::discord::gateway::TurnGateway;
 use crate::services::discord::inflight::InflightTurnState;
-use crate::services::discord::turn_bridge::TurnBridgeContext;
+use crate::services::discord::turn_context::TurnBridgeContext;
 #[cfg(unix)]
 use crate::services::discord::{
     self, formatting::ReplaceLongMessageOutcome, gateway::GatewayFuture,

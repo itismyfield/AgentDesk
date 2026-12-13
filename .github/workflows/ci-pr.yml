@@ -463,6 +463,7 @@ jobs:
               - 'src/services/discord/turn_presence/supervisor_injected_tests.rs'
               - 'src/services/discord/turn_presence/supervisor_tests.rs'
               - 'src/services/discord/turn_presence/unknown_notice.rs'
+              - 'src/services/discord/turn_stop/**'
               - 'src/services/discord/turn_view_reconciler.rs'
               - 'src/services/discord/turn_view_reconciler/**'
               - 'src/services/discord/zombie_foreground_release.rs'
@@ -1288,8 +1289,8 @@ jobs:
               exit 1
             fi
           }
-          pin scripts/ci/nextest_required.py 781e96376e2f99f9d4d9b7bd4c422b4a81198520b019fe61d1e107fdc19961f1
-          pin scripts/check-ci-runner-hardening.sh a4fe1c77b2ea3e7a7c82427673ff2df6c5d33cf6aa324dfb1352684c9c2ffdaf
+          pin scripts/ci/nextest_required.py 34595a04fbcce98fddcc37decacb909c1e7d84ce201a3c42d32a691f4c73c1ad
+          pin scripts/check-ci-runner-hardening.sh 15ea8068a2ec3d1002b488a0f9c99558e380503240d43fa1107cff024164c9c2
           scripts/check-ci-runner-hardening.sh
           python3 scripts/check_writer_gate_ci_wiring.py
       - name: Mark cancelled run

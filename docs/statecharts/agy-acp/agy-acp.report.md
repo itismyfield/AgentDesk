@@ -149,7 +149,7 @@ Coordinates at this slice's head. "Not in slice 1" marks a design step that a la
 | `WatchdogKill` | Historical slice 1 transition and coordinates. S3b maps its replacement below. |
 | `ZombieResponse` | incarnation fence `actor.rs:181`, `:223` `owns` |
 | `UserStop`, `SendCancel` | `src/services/discord/health/recovery/runtime_stop.rs:120` → `turn.rs:26` `drive` → `actor.rs:421` (`session/cancel` `:431`) |
-| `ForceStop` | `runtime_stop.rs:118`, `turn_bridge/tmux_runtime/judged_stop.rs:172`, `provider/cancel_token_cleanup/executor.rs:88` |
+| `ForceStop` | `runtime_stop.rs:118`, `turn_stop/judged_stop.rs:156`, `provider/cancel_token_cleanup/executor.rs:88` |
 | `ForceIntent` | Mutant only (`ForceOrder = "cancel_first"`) |
 | `SendTerminate` | `turn.rs:45`, `:62` → `actor.rs:192`, `:196` → `actor.rs:440` `stop_child` → `child.rs:31` |
 | `ExitReported` | `actor.rs:181` → `child.rs:122` `forget` |

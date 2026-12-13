@@ -1,25 +1,4 @@
-//! Watcher-orphan spinner-card cleanup decision + retry-spawn helpers for the
-//! turn bridge.
-//!
-//! #3479 Phase-1 rank-4 extraction: byte-identical helpers the bridge consults
-//! when a reused tmux watcher leaves the bridge-created response placeholder
-//! orphaned — the delete-eligibility predicate, the lifecycle-failure retry
-//! predicate, the cleanup-outcome recorder, and the bounded retry-spawn. The
-//! retry-spawn takes every dependency by value (no ambient `shared`/`http`
-//! capture) and routes through `super::task_supervisor` /
-//! `super::placeholder_cleanup`, so it moves as a free fn. Moved verbatim from
-//! `turn_bridge/mod.rs` and re-exported there so call sites stay identical.
-
 use super::*;
-
-pub(in crate::services::discord) fn should_delete_bridge_created_watcher_orphan_response(
-    watcher_handoff_claim_outcome: WatcherHandoffClaimOutcome,
-    bridge_created_response_placeholder_msg_id: Option<MessageId>,
-    current_msg_id: MessageId,
-) -> bool {
-    watcher_handoff_claim_outcome == WatcherHandoffClaimOutcome::ReusedExisting
-        && bridge_created_response_placeholder_msg_id == Some(current_msg_id)
-}
 
 pub(in crate::services::discord) fn should_retry_watcher_orphan_spinner_cleanup(
     outcome: &super::placeholder_cleanup::PlaceholderCleanupOutcome,
@@ -86,21 +65,6 @@ pub(in crate::services::discord) fn record_watcher_orphan_spinner_cleanup(
         });
 }
 
-/// #3607: full orphan-spinner cleanup, lifted out of the `turn_bridge/mod.rs`
-/// hot file. When a reused watcher leaves the bridge-created response
-/// placeholder orphaned the bridge calls this once.
-///
-/// First the terminal-anchor guard: if `current_msg_id` is a committed terminal
-/// anchor (the accident #3607 fixes — a finished turn's retired message that a
-/// generic janitor is about to wrongly delete) the delete is SKIPPED and a
-/// `skipped_committed_terminal` delete event is emitted. Otherwise this is a
-/// genuine non-terminal orphan: delete it, record the cleanup outcome (which
-/// also emits the durable `committed | already_gone | failed` delete event via
-/// [`record_watcher_orphan_spinner_cleanup`]), and on a retryable lifecycle
-/// failure spawn the bounded retry.
-///
-/// Behaviour for the non-guarded path is byte-identical to the prior inline
-/// block; only the guard + observability are new.
 pub(in crate::services::discord) async fn cleanup_or_preserve_watcher_orphan_spinner(
     shared: Arc<SharedData>,
     provider: &ProviderKind,
@@ -232,32 +196,6 @@ pub(in crate::services::discord) fn spawn_watcher_orphan_spinner_cleanup_retry(
 #[cfg(test)]
 mod watcher_orphan_cleanup_tests {
     use super::*;
-
-    #[test]
-    fn watcher_reuse_deletes_only_bridge_created_response_placeholder() {
-        let bridge_placeholder = MessageId::new(20);
-
-        assert!(should_delete_bridge_created_watcher_orphan_response(
-            WatcherHandoffClaimOutcome::ReusedExisting,
-            Some(bridge_placeholder),
-            bridge_placeholder,
-        ));
-        assert!(!should_delete_bridge_created_watcher_orphan_response(
-            WatcherHandoffClaimOutcome::Spawned,
-            Some(bridge_placeholder),
-            bridge_placeholder,
-        ));
-        assert!(!should_delete_bridge_created_watcher_orphan_response(
-            WatcherHandoffClaimOutcome::ReusedExisting,
-            Some(bridge_placeholder),
-            MessageId::new(10),
-        ));
-        assert!(!should_delete_bridge_created_watcher_orphan_response(
-            WatcherHandoffClaimOutcome::None,
-            Some(bridge_placeholder),
-            bridge_placeholder,
-        ));
-    }
 
     #[test]
     fn watcher_orphan_spinner_cleanup_retries_only_lifecycle_failures() {
