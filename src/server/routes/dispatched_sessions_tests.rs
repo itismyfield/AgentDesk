@@ -1249,7 +1249,15 @@ async fn force_kill_entry(
 ) -> (StatusCode, String) {
     if entry == "route" {
         let reason = "operator cleanup";
-        let kill = super::force_kill_session_impl_with_reason(state, key, false, reason);
+        let kill = crate::services::dispatched_sessions::force_kill_session(
+            State(state.clone()),
+            Default::default(),
+            Path(key.to_string()),
+            Json(super::ForceKillOptions {
+                retry: false,
+                reason: Some(reason.into()),
+            }),
+        );
         let (status, Json(body)) = kill.await;
         return (status, body.to_string());
     }
@@ -2320,7 +2328,15 @@ async fn force_kill_of_a_channelless_row_leaves_a_runtime_holding_its_name_pg() 
         let channel = poise::serenity_prelude::ChannelId::new(channel);
         host::running_session(&shared, &pool, channel, &name, true, Some(&name)).await;
         let before = untouched(&pool, &shared, channel, &name, &[]).await;
-        let kill = super::force_kill_session_impl_with_reason(&state, &key, false, "operator");
+        let kill = crate::services::dispatched_sessions::force_kill_session(
+            State(state.clone()),
+            Default::default(),
+            Path(key.to_string()),
+            Json(super::ForceKillOptions {
+                retry: false,
+                reason: Some("operator".into()),
+            }),
+        );
         let (status, Json(body)) = kill.await;
         let case = format!("{condition:?}: {status} {body}");
         let after = untouched(&pool, &shared, channel, &name, &[]).await;
