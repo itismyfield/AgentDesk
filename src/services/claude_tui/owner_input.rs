@@ -501,16 +501,22 @@ pub(crate) fn record_successor(nonce: &str) -> Result<(), String> {
     })
 }
 #[cfg(unix)]
+pub enum LaunchFinishError {
+    NotOwned,
+    Driver(String),
+}
+
+#[cfg(unix)]
 pub struct LaunchGuard;
 #[cfg(unix)]
 impl LaunchGuard {
     /// A driver that ended well without handing its first prompt over wrote nothing owned.
-    pub fn finish(self, driven: Result<(), String>) -> Result<(), String> {
+    pub fn finish(self, driven: Result<(), String>) -> Result<(), LaunchFinishError> {
         match driven {
             Ok(()) if LAUNCH.with(|hook| hook.borrow().is_some()) => {
-                Err("NotSent(\"launch_not_owned\")".into())
+                Err(LaunchFinishError::NotOwned)
             }
-            other => other,
+            other => other.map_err(LaunchFinishError::Driver),
         }
     }
 }

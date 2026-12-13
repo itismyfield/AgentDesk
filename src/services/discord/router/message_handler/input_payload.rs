@@ -8,6 +8,7 @@ pub(in crate::services::discord) use super::intake_turn::session_preparation::{
 pub(in crate::services::discord) use super::turn_context::TurnContext;
 use super::*;
 use crate::services::cluster::attachment_transfer::{materialize, uploads::Upload};
+use crate::services::discord::queue_io::input_owner::refusal::{InputRefusal, Tag};
 use crate::services::turn_orchestrator::retry_prompt_codec::RetryPromptContext;
 
 pub(in crate::services::discord) fn render_turn(input: TurnContext<'_>) -> String {
@@ -115,9 +116,12 @@ pub(in crate::services::discord) async fn busy_body(
     channel: u64,
     item: &crate::services::turn_orchestrator::PendingQueueItem,
     pool: Option<&sqlx::PgPool>,
-) -> Result<String, String> {
-    let uploads = prepare_busy_uploads(ChannelId::new(channel), &item.pending_uploads, pool).await;
-    let uploads = uploads.map_err(|_| "NotSent(\"upload_materialization_failed\")".to_string())?;
+) -> Result<String, InputRefusal> {
+    let uploads = prepare_busy_uploads(ChannelId::new(channel), &item.pending_uploads, pool)
+        .await
+        .map_err(|_| {
+            InputRefusal::not_sent(Tag::UploadMaterialization, "upload_materialization_failed")
+        })?;
     Ok(member_body(item, &uploads))
 }
 

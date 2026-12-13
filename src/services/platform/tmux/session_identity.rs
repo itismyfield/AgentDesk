@@ -4,6 +4,22 @@ use super::*;
 use crate::domain::session_identity::managed::{IDENTITY_ENV, ManagedIdentity};
 use std::path::Path;
 
+#[derive(Debug)]
+pub enum SessionOwnerError {
+    UnverifiedOwner(String),
+    OwnerScope(String),
+    InvalidTarget(String),
+}
+
+impl SessionOwnerError {
+    pub(crate) fn into_legacy(self) -> String {
+        match self {
+            Self::UnverifiedOwner(diagnostic) => format!("NotSent(\"{diagnostic}\")"),
+            Self::OwnerScope(diagnostic) | Self::InvalidTarget(diagnostic) => diagnostic,
+        }
+    }
+}
+
 pub(crate) fn require_managed(session: &str) -> Result<(), String> {
     require_managed_with_program(session, Path::new("tmux"), Duration::from_secs(3))
 }
@@ -13,7 +29,15 @@ pub(crate) fn require_managed_with_program(
     program: &Path,
     budget: Duration,
 ) -> Result<(), String> {
-    validate_target(session).map_err(|e| e.to_string())?;
+    verify_managed_with_program(session, program, budget).map_err(SessionOwnerError::into_legacy)
+}
+
+pub(crate) fn verify_managed_with_program(
+    session: &str,
+    program: &Path,
+    budget: Duration,
+) -> Result<(), SessionOwnerError> {
+    validate_target(session).map_err(|e| SessionOwnerError::InvalidTarget(e.to_string()))?;
     if session.starts_with("AgentDesk-") {
         return Ok(());
     }
@@ -24,14 +48,16 @@ pub(crate) fn require_managed_with_program(
 pub(crate) fn managed_identity(session: &str) -> Result<ManagedIdentity, String> {
     validate_target(session).map_err(|e| e.to_string())?;
     managed_identity_with_program(session, Path::new("tmux"), Duration::from_secs(3))
+        .map_err(SessionOwnerError::into_legacy)
 }
 
 fn managed_identity_with_program(
     session: &str,
     program: &Path,
     budget: Duration,
-) -> Result<ManagedIdentity, String> {
-    let refused = || format!("NotSent(\"unverified tmux session owner: {session}\")");
+) -> Result<ManagedIdentity, SessionOwnerError> {
+    let refused =
+        || SessionOwnerError::UnverifiedOwner(format!("unverified tmux session owner: {session}"));
     if session.trim().is_empty() {
         return Err(refused());
     }
@@ -53,7 +79,8 @@ fn managed_identity_with_program(
         .flatten()
         .and_then(ManagedIdentity::decode_environment)
         .ok_or_else(refused)?;
-    let scope = crate::services::session_identity_metadata::current_owner_scope()?;
+    let scope = crate::services::session_identity_metadata::current_owner_scope()
+        .map_err(SessionOwnerError::OwnerScope)?;
     if identity.owner_scope != scope {
         return Err(refused());
     }

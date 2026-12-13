@@ -29,16 +29,15 @@ impl OwnedLaunch {
     }
 
     pub(super) fn finish(self, driven: Result<(), String>) -> InputResult {
-        let ended = driven.is_ok();
-        self.guard.finish(driven).map_err(|diagnostic| {
-            self.refusal.borrow_mut().take().unwrap_or_else(|| {
-                let tag = if ended {
-                    Tag::LaunchNotOwned
-                } else {
-                    Tag::Unknown
-                };
-                InputRefusal::classified(Kind::Unknown, tag, diagnostic)
-            })
+        self.guard.finish(driven).map_err(|error| match error {
+            scope::LaunchFinishError::NotOwned => {
+                InputRefusal::not_sent(Tag::LaunchNotOwned, "launch_not_owned")
+            }
+            scope::LaunchFinishError::Driver(diagnostic) => self
+                .refusal
+                .borrow_mut()
+                .take()
+                .unwrap_or_else(|| InputRefusal::unknown(diagnostic)),
         })
     }
 }
@@ -69,7 +68,7 @@ pub(super) fn take(
     }
 }
 
-fn resume(
+pub(super) fn resume(
     turn: &StreamingTurn<'_>,
     sender: &std::sync::mpsc::Sender<StreamMessage>,
     claim: FrontClaim,
@@ -110,7 +109,8 @@ fn resume(
         turn.provider.as_str(),
         turn.channel_id,
         cancel.clone(),
-    )?;
+    )
+    .map_err(|refused| InputRefusal::not_sent(Tag::Unknown, refused))?;
     let session = held.attempt.target.owner.as_str();
     cancel.bind_claude_tmux_session(session);
     let at = (session.to_owned(), sid.clone(), transcript.clone());

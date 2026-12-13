@@ -582,7 +582,7 @@ async fn paste_busy(
         match super::super::input_payload::busy_body(channel, item, pool.as_ref()).await {
             Ok(body) => bodies.push(body),
             Err(error) => {
-                let _ = settled.send(Err(error.into()));
+                let _ = settled.send(Err(error));
                 return None;
             }
         }
@@ -1776,6 +1776,14 @@ fn codex_herdr_frame(prompt: &str) -> Result<String, String> {
     Ok(typed.collect())
 }
 
+fn pane_setup_refusal(error: busy_inject::SessionOwnerError) -> InputRefusal {
+    use busy_inject::SessionOwnerError::{InvalidTarget, OwnerScope, UnverifiedOwner};
+    match error {
+        UnverifiedOwner(diagnostic) => InputRefusal::not_sent(Tag::Unknown, diagnostic),
+        OwnerScope(diagnostic) | InvalidTarget(diagnostic) => InputRefusal::unknown(diagnostic),
+    }
+}
+
 /// Writes the prepared input on `route`; `declared` says a reader set up before the write answers it.
 fn run(
     turn: &StreamingTurn<'_>,
@@ -1787,6 +1795,9 @@ fn run(
     let session = || {
         turn.tmux_session_name
             .ok_or_else(|| InputRefusal::not_sent(Tag::Unknown, "owner input without a pane"))
+    };
+    let pane = |program| {
+        busy_inject::Pane::with_checked_program(session()?, program).map_err(pane_setup_refusal)
     };
     let (frame, leaf) = match route {
         // The busy frame carries main's header, so the prepared bytes are the ones pasted.
@@ -1821,7 +1832,7 @@ fn run(
                         turn.cancel.clone(),
                     ),
                 }
-                .map_err(InputRefusal::unknown)?,
+                .map_err(pane_setup_refusal)?,
                 session: session()?.into(),
                 transcript: r.transcript,
                 channel: turn.channel_id,
@@ -1837,7 +1848,7 @@ fn run(
         target::Route::ClaudeIdle => (
             turn.prompt.into(),
             effect::idle_claude(
-                busy_inject::Pane::with_program(session()?, r.program)?,
+                pane(r.program)?,
                 session()?.into(),
                 turn.channel_id,
                 turn.cancel.clone(),
@@ -1845,11 +1856,7 @@ fn run(
         ),
         target::Route::CodexIdle => (
             codex_herdr_frame(turn.prompt).map_err(InputRefusal::invalid_prompt)?,
-            effect::idle_codex(
-                busy_inject::Pane::with_program(session()?, r.program)?,
-                session()?.into(),
-                turn.channel_id,
-            ),
+            effect::idle_codex(pane(r.program)?, session()?.into(), turn.channel_id),
         ),
         target::Route::CodexBusy | target::Route::CodexHerdrBusy => {
             // A readable rollout supplies a diagnostic turn, not permission to deliver.
@@ -1879,7 +1886,7 @@ fn run(
             };
             let leaf = match (route, r.herdr) {
                 (target::Route::CodexBusy, _) => BusyCodex {
-                    pane: busy_inject::Pane::with_program(session()?, r.program)?,
+                    pane: pane(r.program)?,
                     timing: &TIMING,
                     input,
                 }

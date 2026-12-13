@@ -11,6 +11,7 @@ pub use ownership::{
 };
 mod receipt;
 mod submit;
+pub use crate::services::platform::tmux::session_identity::SessionOwnerError;
 #[cfg(test)]
 pub(crate) use submit::inject;
 #[cfg(unix)]
@@ -314,7 +315,14 @@ pub struct Pane {
 
 impl Pane {
     pub fn with_program(session: &str, program: PathBuf) -> Result<Self, String> {
-        crate::services::platform::tmux::session_identity::require_managed_with_program(
+        Self::with_checked_program(session, program).map_err(SessionOwnerError::into_legacy)
+    }
+
+    pub fn with_checked_program(
+        session: &str,
+        program: PathBuf,
+    ) -> Result<Self, SessionOwnerError> {
+        crate::services::platform::tmux::session_identity::verify_managed_with_program(
             session,
             &program,
             Duration::from_secs(3),

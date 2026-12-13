@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::{InputRefusal, InputTarget};
-use crate::services::claude_tui::busy_inject::{self, Request, Screen, Veto};
+use crate::services::claude_tui::busy_inject::{self, Request, Screen, SessionOwnerError, Veto};
 use crate::services::provider::CancelToken;
 use crate::services::session_host::HerdrTarget;
 
@@ -102,7 +102,7 @@ impl BusyOperation {
         timing: &'static busy_inject::Timing,
         declared: bool,
         cancel: Arc<CancelToken>,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, SessionOwnerError> {
         let (target, writer) = herdr.map_or_else(
             || (InputTarget::Tmux(session.into()), None),
             |(target, writer)| (InputTarget::Herdr(target), Some(writer)),
@@ -120,6 +120,7 @@ impl BusyOperation {
         writer: Option<String>,
     ) -> Result<Self, String> {
         Self::new(target, program, timing, declared, cancel, writer)
+            .map_err(SessionOwnerError::into_legacy)
     }
 
     pub(crate) fn new(
@@ -129,11 +130,11 @@ impl BusyOperation {
         declared: bool,
         cancel: Arc<CancelToken>,
         writer: Option<String>,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, SessionOwnerError> {
         let (submit, host_tag): (BusySubmit, Option<&'static str>) = match target {
             InputTarget::Tmux(session) => {
                 let adapter = tmux::Adapter {
-                    pane: busy_inject::Pane::with_program(&session, program)?,
+                    pane: busy_inject::Pane::with_checked_program(&session, program)?,
                     timing,
                     declared,
                     cancel,
