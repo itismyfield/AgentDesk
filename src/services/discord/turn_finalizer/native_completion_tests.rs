@@ -96,6 +96,15 @@ async fn during_registry_lock<T>(path: &Path, action: impl Future<Output = T>) -
 }
 
 fn proof(f: &Fixture, body: Option<&str>, disposition: Disposition) -> Evidence {
+    proof_in(f, NS, body, disposition)
+}
+
+pub(super) fn proof_in(
+    f: &Fixture,
+    namespace: &str,
+    body: Option<&str>,
+    disposition: Disposition,
+) -> Evidence {
     let assistant = |id: &str, text: &str| {
         format!(
             "{}\n",
@@ -129,7 +138,7 @@ fn proof(f: &Fixture, body: Option<&str>, disposition: Disposition) -> Evidence 
     let end = text.len() as u64;
     std::fs::write(&f.ticket.source.as_ref().unwrap().transcript, text).unwrap();
     Evidence::completed_for_test(
-        NS.into(),
+        namespace.into(),
         f.ticket.clone(),
         start,
         (opening_end, closer_start, end),

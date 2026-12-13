@@ -338,6 +338,8 @@ pub enum Refusal {
     ForeignSource,
     Unbound,
     InvalidOutcome,
+    EffectMismatch,
+    ControlMismatch,
     OutcomeFixed,
     ReceiptConflict,
     BelowFloor,
@@ -384,7 +386,7 @@ impl Command {
         }
     }
 
-    fn outcome(&self) -> Option<Outcome> {
+    pub(super) fn outcome(&self) -> Option<Outcome> {
         let (disposition, range) = match self {
             Self::CommitOutcome(outcome) => return Some(*outcome),
             Self::CommitControl(Control::Cancelled { .. }) => (Disposition::Cancelled, None),

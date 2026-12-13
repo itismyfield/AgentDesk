@@ -601,8 +601,36 @@ pub struct NativeCleanup {
 
 #[cfg(unix)]
 impl NativeCleanup {
+    pub(super) fn effect_parts(
+        &self,
+    ) -> (
+        &NativeAdmission,
+        Option<&super::super::inflight::InflightTurnState>,
+    ) {
+        (&self.admission, self.row.as_ref())
+    }
+
     pub(super) fn primary_key(&self) -> Option<TurnKey> {
         self.admission.cleanup.as_ref().map(|(key, _)| *key)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn effect_fixture(
+        evidence: crate::services::tui_o::writer::input_facts::native::Evidence,
+        key: TurnKey,
+        actor: Arc<CancelToken>,
+        row: super::super::inflight::InflightTurnState,
+    ) -> Result<Self, String> {
+        Self::capture(
+            NativeAdmission {
+                evidence,
+                registrations_fingerprint: String::new(),
+                devices: Vec::new(),
+                cleanup: Some((key, actor)),
+            },
+            Some(row),
+            std::time::Instant::now(),
+        )
     }
 
     fn capture(

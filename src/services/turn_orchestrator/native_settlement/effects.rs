@@ -1,0 +1,430 @@
+use super::*;
+use crate::domain::human_input::native_source::Episode;
+use chrono::{DateTime, Utc};
+use serde_json::Value;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EffectReason {
+    Outcome,
+    ClassifierRefused { notice_key: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EffectCapture {
+    pub row: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proof: Option<Value>,
+    pub origins: Vec<String>,
+    pub confirmed_at: DateTime<Utc>,
+    pub reason: EffectReason,
+}
+
+impl EffectCapture {
+    fn validate(&self, channel: u64, input: &Attempt, outcome: Outcome) -> Result<(), Refusal> {
+        let attribution = input.attribution.as_ref().ok_or(Refusal::EffectMismatch)?;
+        match (&attribution.owning_episode, &self.row) {
+            (Some(episode), Some(row)) => {
+                let target = &attribution.key.attempt.target;
+                if target.execution_nonce.is_empty()
+                    || row["provider"].as_str() != Some(attribution.key.attempt.provider.as_str())
+                    || row["channel_id"].as_u64() != Some(channel)
+                    || row["user_msg_id"].as_u64() != Some(episode.user_message_id)
+                    || row["born_generation"].as_u64() != Some(episode.generation)
+                    || row["turn_nonce"].as_str() != Some(episode.turn_nonce.as_str())
+                    || row["hosted_execution_nonce"].as_str()
+                        != Some(target.execution_nonce.as_str())
+                    || row["save_generation"].as_u64().is_none()
+                    || row["updated_at"].as_str().is_none_or(str::is_empty)
+                {
+                    return Err(Refusal::EffectMismatch);
+                }
+            }
+            (None, None) if self.origins.is_empty() => {}
+            _ => return Err(Refusal::EffectMismatch),
+        }
+        if let EffectReason::ClassifierRefused { notice_key } = &self.reason
+            && (attribution.key.attempt.provider != "claude"
+                || outcome.disposition != Disposition::Cancelled
+                || notice_key
+                    .strip_suffix("#safety_classifier")
+                    .is_none_or(str::is_empty))
+        {
+            return Err(Refusal::EffectMismatch);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EffectStep {
+    WithdrawalNotice,
+    CloseRefusal,
+    TerminalReceipt,
+    Projection,
+    ReleaseLease,
+    QueueEligible,
+    ObserveAck,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EffectConfirmation {
+    Done,
+    ProjectionRetired,
+    ProjectionSuperseded,
+    LeaseReleased,
+    LeaseSuperseded,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Stamp {
+    epoch: u64,
+    revision: u64,
+    digest: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EffectClaim {
+    attempt: AttemptId,
+    channel: u64,
+    episode: Option<Episode>,
+    execution_nonce: String,
+    step: EffectStep,
+    outcome: Outcome,
+    capture: EffectCapture,
+    outcome_revision: u64,
+    stamp: Stamp,
+}
+
+impl EffectClaim {
+    pub fn attempt(&self) -> &AttemptId {
+        &self.attempt
+    }
+
+    pub fn channel(&self) -> u64 {
+        self.channel
+    }
+
+    pub fn episode(&self) -> Option<&Episode> {
+        self.episode.as_ref()
+    }
+
+    pub fn execution_nonce(&self) -> &str {
+        &self.execution_nonce
+    }
+
+    pub fn capture(&self) -> &EffectCapture {
+        &self.capture
+    }
+
+    pub fn outcome(&self) -> Outcome {
+        self.outcome
+    }
+
+    pub fn step(&self) -> EffectStep {
+        self.step
+    }
+
+    pub fn withdrawal_key(&self) -> String {
+        format!("native-withdrawal:{}", self.stamp.digest)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EffectDebt {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    capture: Option<EffectCapture>,
+    capture_digest: String,
+    reason: EffectReason,
+    primary: bool,
+    outcome: Outcome,
+    outcome_revision: u64,
+    next: Option<EffectStep>,
+    claim: Option<Stamp>,
+    superseded: bool,
+}
+
+impl EffectDebt {
+    pub fn next(&self) -> Option<EffectStep> {
+        self.next
+    }
+
+    fn digest(&self, id: &AttemptId, channel: u64, attempt: &Attempt) -> Result<String, Refusal> {
+        let bytes = serde_json::to_vec(&(
+            id,
+            channel,
+            &attempt.attribution,
+            self.outcome,
+            self.outcome_revision,
+            &self.capture_digest,
+        ))
+        .map_err(|_| Refusal::EffectMismatch)?;
+        Ok(blake3::hash(&bytes).to_hex().to_string())
+    }
+}
+
+fn capture_digest(capture: &EffectCapture) -> Result<String, Refusal> {
+    let bytes = serde_json::to_vec(capture).map_err(|_| Refusal::EffectMismatch)?;
+    Ok(blake3::hash(&bytes).to_hex().to_string())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EffectEvent {
+    Outcome {
+        attempt: AttemptId,
+        command: Command,
+        capture: Box<EffectCapture>,
+    },
+    Claim(AttemptId),
+    Ack(Box<EffectClaim>, EffectConfirmation),
+}
+
+impl EffectEvent {
+    pub(super) fn attempt(&self) -> &AttemptId {
+        match self {
+            Self::Outcome { attempt, .. } | Self::Claim(attempt) => attempt,
+            Self::Ack(claim, _) => claim.attempt(),
+        }
+    }
+}
+
+impl ChannelSettlement {
+    pub fn pending_effects(&self) -> impl Iterator<Item = (&AttemptId, &EffectDebt)> {
+        self.committed
+            .effects
+            .iter()
+            .filter(|(_, debt)| debt.next.is_some())
+    }
+
+    pub(super) fn apply_effect(
+        &self,
+        next: &mut State,
+        event: EffectEvent,
+    ) -> Result<bool, Refusal> {
+        let revision = self.issued.checked_add(1).ok_or(Refusal::OverBudget)?;
+        match event {
+            EffectEvent::Outcome {
+                attempt,
+                command,
+                capture,
+            } => {
+                let outcome = command.outcome().ok_or(Refusal::InvalidOutcome)?;
+                if let Some(existing) = next.effects.get(&attempt) {
+                    if existing.capture_digest != capture_digest(&capture)?
+                        || existing.outcome != outcome
+                    {
+                        return Err(Refusal::EffectMismatch);
+                    }
+                    self.transition(next, &attempt, &command, Origin::Live)?;
+                    return Ok(false);
+                }
+                if let Some(clear) = &next.clear
+                    && clear.cancellation_won(&attempt)
+                    && outcome.disposition != Disposition::Cancelled
+                {
+                    return Err(Refusal::OutcomeFixed);
+                }
+                self.transition(next, &attempt, &command, Origin::Live)?;
+                self.capture_effect(next, attempt, *capture, outcome, revision)?;
+                Ok(true)
+            }
+            EffectEvent::Claim(attempt) => {
+                let debt = next
+                    .effects
+                    .get_mut(&attempt)
+                    .ok_or(Refusal::EffectMismatch)?;
+                if debt.next.is_none()
+                    || debt
+                        .claim
+                        .as_ref()
+                        .is_some_and(|claim| claim.epoch == self.epoch)
+                {
+                    return Ok(false);
+                }
+                let input = next.attempts.get(&attempt).ok_or(Refusal::UnknownAttempt)?;
+                debt.claim = Some(Stamp {
+                    epoch: self.epoch,
+                    revision,
+                    digest: debt.digest(&attempt, self.channel, input)?,
+                });
+                Ok(true)
+            }
+            EffectEvent::Ack(claim, confirmation) => {
+                let id = &claim.attempt;
+                if self.effect_claim(id).as_ref() != Some(claim.as_ref()) {
+                    return Err(Refusal::EffectMismatch);
+                }
+                let debt = next.effects.get_mut(id).ok_or(Refusal::EffectMismatch)?;
+                use EffectConfirmation::*;
+                use EffectStep::*;
+                debt.next = match (claim.step, confirmation) {
+                    (ObserveAck, Done) => None,
+                    (QueueEligible, Done) => {
+                        debt.superseded |= next
+                            .clear
+                            .as_ref()
+                            .is_some_and(|clear| clear.withholds_wake(id));
+                        None
+                    }
+                    (WithdrawalNotice | CloseRefusal, Done) => {
+                        debt.primary.then_some(TerminalReceipt)
+                    }
+                    (TerminalReceipt, Done) => Some(Projection),
+                    (Projection, ProjectionRetired | ProjectionSuperseded) => {
+                        debt.superseded = confirmation == ProjectionSuperseded;
+                        Some(ReleaseLease)
+                    }
+                    (ReleaseLease, LeaseReleased | LeaseSuperseded) => {
+                        debt.superseded |= confirmation == LeaseSuperseded;
+                        (!debt.superseded
+                            && next
+                                .clear
+                                .as_ref()
+                                .is_none_or(|clear| !clear.withholds_wake(id)))
+                        .then_some(QueueEligible)
+                    }
+                    _ => return Err(Refusal::EffectMismatch),
+                };
+                debt.claim = None;
+                let done = debt.next.is_none();
+                if done {
+                    debt.capture = None;
+                }
+                if claim.step == WithdrawalNotice {
+                    self.transition(next, id, &Command::AckWithdrawalNotice, Origin::Effect)?;
+                }
+                if done {
+                    self.transition(next, id, &Command::AckCleanup, Origin::Effect)?;
+                }
+                Ok(true)
+            }
+        }
+    }
+
+    pub(super) fn capture_effect(
+        &self,
+        next: &mut State,
+        attempt: AttemptId,
+        capture: EffectCapture,
+        outcome: Outcome,
+        revision: u64,
+    ) -> Result<(), Refusal> {
+        let input = next.attempts.get(&attempt).ok_or(Refusal::UnknownAttempt)?;
+        capture.validate(self.channel, input, outcome)?;
+        let AttemptPhase::OutcomeCommitted {
+            outcome: saved,
+            withdrawal_notice_acked,
+            ..
+        } = input.phase
+        else {
+            return Err(Refusal::OutcomeFixed);
+        };
+        if saved != outcome || next.effects.contains_key(&attempt) {
+            return Err(Refusal::EffectMismatch);
+        }
+        let first = match (&capture.reason, outcome.disposition, capture.row.is_some()) {
+            (EffectReason::ClassifierRefused { .. }, _, _) => EffectStep::CloseRefusal,
+            (_, Disposition::Withdrawn, _) if !withdrawal_notice_acked => {
+                EffectStep::WithdrawalNotice
+            }
+            (_, _, true) => EffectStep::TerminalReceipt,
+            _ => EffectStep::ObserveAck,
+        };
+        next.effects.insert(
+            attempt,
+            EffectDebt {
+                capture_digest: capture_digest(&capture)?,
+                reason: capture.reason.clone(),
+                primary: capture.row.is_some(),
+                capture: Some(capture),
+                outcome,
+                outcome_revision: revision,
+                next: Some(first),
+                claim: None,
+                superseded: false,
+            },
+        );
+        Ok(())
+    }
+
+    pub fn effect_claim(&self, id: &AttemptId) -> Option<EffectClaim> {
+        let debt = self.committed.effects.get(id)?;
+        let stamp = debt.claim.as_ref()?;
+        let step = debt.next?;
+        let input = self.committed.attempts.get(id)?;
+        let attribution = input.attribution.as_ref()?;
+        let capture = debt.capture.as_ref()?;
+        (stamp.epoch == self.epoch
+            && stamp.revision <= self.revision()
+            && debt.digest(id, self.channel, input).ok().as_ref() == Some(&stamp.digest))
+        .then(|| EffectClaim {
+            attempt: id.clone(),
+            channel: self.channel,
+            episode: attribution.owning_episode.clone(),
+            execution_nonce: attribution.key.attempt.target.execution_nonce.clone(),
+            step,
+            outcome: debt.outcome,
+            capture: capture.clone(),
+            outcome_revision: debt.outcome_revision,
+            stamp: stamp.clone(),
+        })
+    }
+
+    pub fn eligible_wakes(&self) -> impl Iterator<Item = &AttemptId> {
+        self.committed
+            .effects
+            .keys()
+            .filter(|attempt| self.queue_eligible(attempt))
+    }
+
+    pub fn queue_eligible(&self, attempt: &AttemptId) -> bool {
+        self.committed.effects.get(attempt).is_some_and(|debt| {
+            debt.next.is_none()
+                && debt.primary
+                && !debt.superseded
+                && self
+                    .committed
+                    .clear
+                    .as_ref()
+                    .is_none_or(|clear| !clear.withholds_wake(attempt))
+        })
+    }
+}
+
+impl ChannelStore {
+    pub async fn publish_effect(
+        &mut self,
+        attempt: AttemptId,
+        command: Command,
+        capture: EffectCapture,
+    ) -> Result<(), StoreError> {
+        let event = EffectEvent::Outcome {
+            attempt,
+            command,
+            capture: Box::new(capture),
+        };
+        self.commit_event(SettlementEvent::Effect(event)).await?;
+        Ok(())
+    }
+
+    pub async fn claim_effect(
+        &mut self,
+        attempt: &AttemptId,
+    ) -> Result<Option<EffectClaim>, StoreError> {
+        self.commit_event(SettlementEvent::Effect(EffectEvent::Claim(attempt.clone())))
+            .await?;
+        Ok(self.settlement().effect_claim(attempt))
+    }
+
+    pub async fn ack_effect(
+        &mut self,
+        claim: EffectClaim,
+        confirmation: EffectConfirmation,
+    ) -> Result<(), StoreError> {
+        self.commit_event(SettlementEvent::Effect(EffectEvent::Ack(
+            Box::new(claim),
+            confirmation,
+        )))
+        .await?;
+        Ok(())
+    }
+}

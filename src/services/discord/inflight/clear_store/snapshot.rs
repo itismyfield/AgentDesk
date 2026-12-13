@@ -61,6 +61,136 @@ impl GuardedClearOutcome {
     }
 }
 
+#[cfg(unix)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::services::discord) enum NativeProjectionRetirement {
+    Retired,
+    Superseded,
+    Unconfirmed,
+}
+
+#[cfg(unix)]
+impl InflightTurnState {
+    pub(in crate::services::discord) fn retire_native_projection(
+        &self,
+        runtime_base: &std::path::Path,
+        provider: &ProviderKind,
+        receipt: &crate::services::discord::receipt_settle::NativeReceiptCommitted,
+    ) -> Result<NativeProjectionRetirement, String> {
+        use crate::services::discord::runtime_store::durable_publish::{
+            FlushStatus, flush_chain_before_publish,
+        };
+        use NativeProjectionRetirement::{Retired, Superseded, Unconfirmed};
+        use std::{io::Read, os::unix::fs::OpenOptionsExt};
+
+        if self.provider_kind().as_ref() != Some(provider)
+            || !native_projection_identity(self)
+            || !receipt.matches(self)
+        {
+            return Ok(Unconfirmed);
+        }
+        let root = runtime_base.join("runtime/discord_inflight");
+        let path = inflight_state_path(&root, provider, self.channel_id);
+        let parent = path.parent().ok_or("native projection directory missing")?;
+        match parent.canonicalize() {
+            Ok(actual) if actual != parent => {
+                return Err("native projection path escaped its root".into());
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Unconfirmed),
+            Err(error) => return Err(format!("resolve native projection directory: {error}")),
+        }
+        let _lock = lock_inflight_state_path(&path)?;
+        let mut projection = match fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(&path)
+        {
+            Ok(projection) => projection,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Unconfirmed),
+            Err(error) => return Err(format!("open native projection: {error}")),
+        };
+        if !projection
+            .metadata()
+            .map_err(|error| error.to_string())?
+            .is_file()
+        {
+            return Err("native projection is not a regular file".into());
+        }
+        let mut data = String::new();
+        projection
+            .read_to_string(&mut data)
+            .map_err(|error| format!("read native projection: {error}"))?;
+        let current = super::super::finalizer_identity::parse_inflight_state_content(&data)
+            .map_err(|error| format!("decode native projection: {error}"))?;
+        if !native_projection_identity(&current)
+            || current.provider != self.provider
+            || current.channel_id != self.channel_id
+            || current.request_owner_user_id != self.request_owner_user_id
+            || current.session_key != self.session_key
+            || current.rebind_origin
+            || super::super::raw_before_start_receipt(&data)
+        {
+            return Ok(Unconfirmed);
+        }
+        if self.turn_nonce != current.turn_nonce {
+            let successor = current.save_generation > self.save_generation
+                && current.born_generation >= self.born_generation
+                && current.started_at >= self.started_at;
+            if !successor {
+                return Ok(Unconfirmed);
+            }
+            projection
+                .sync_all()
+                .map_err(|error| format!("sync native successor projection: {error}"))?;
+            return match flush_chain_before_publish(runtime_base, &path) {
+                FlushStatus::Flushed => Ok(Superseded),
+                status => Err(format!(
+                    "native successor projection durability: {status:?}"
+                )),
+            };
+        }
+        if !super::super::InflightEpisodePin::from_state(self).matches_state(&current)
+            || self.hosted_execution_nonce != current.hosted_execution_nonce
+            || self.hosted_record_id != current.hosted_record_id
+            || self.host_locator != current.host_locator
+            || self.save_generation != current.save_generation
+            || self.updated_at != current.updated_at
+            || !current.pending_circuit_evidence.is_empty()
+            || (current.restart_mode.is_some() && !prior_drain_restart(&current))
+        {
+            return Ok(Unconfirmed);
+        }
+        match fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Unconfirmed),
+            Err(error) => return Err(format!("retire native projection: {error}")),
+        }
+        match flush_chain_before_publish(runtime_base, &path) {
+            FlushStatus::Flushed => Ok(Retired),
+            status => Err(format!("native projection removal durability: {status:?}")),
+        }
+    }
+}
+
+#[cfg(unix)]
+fn native_projection_identity(row: &InflightTurnState) -> bool {
+    row.channel_id != 0
+        && row.effective_finalizer_turn_id() != 0
+        && row.born_generation != 0
+        && row.save_generation != 0
+        && !row.started_at.is_empty()
+        && !row.updated_at.is_empty()
+        && !row.runtime_kind_unknown_on_disk
+        && !matches!(
+            row.host_locator,
+            Some(super::super::host_locator::PersistedHostLocator::Unknown(_))
+        )
+        && [&row.turn_nonce, &row.hosted_execution_nonce]
+            .into_iter()
+            .all(|nonce| nonce.as_ref().is_some_and(|value| !value.trim().is_empty()))
+}
+
 fn prior_drain_restart(state: &InflightTurnState) -> bool {
     state.restart_mode == Some(InflightRestartMode::DrainRestart)
         && state.restart_generation.is_some_and(|generation| {

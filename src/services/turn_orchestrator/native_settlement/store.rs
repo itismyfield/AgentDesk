@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::thread::JoinHandle;
 
 use serde::{Deserialize, Serialize};
@@ -61,7 +61,7 @@ pub struct ChannelStore {
     settlement: ChannelSettlement,
     flight: Option<(u64, usize, Worker)>,
     size: usize,
-    slot: Slot,
+    slot: Arc<Slot>,
 }
 
 impl ChannelStore {
@@ -96,7 +96,7 @@ impl ChannelStore {
             return Err(StoreError::PredecessorLive);
         }
         drop(open);
-        let slot = Slot(path);
+        let slot = Arc::new(Slot(path));
         let mut settlement = load(&slot.0, namespace, channel, budget)?;
         let bytes = opening_snapshot(namespace, &mut settlement)?;
         confirmed(write(&runtime, &slot.0, &bytes))?;
@@ -111,18 +111,47 @@ impl ChannelStore {
         })
     }
 
+    pub fn effect_io<R: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> R + Send + 'static,
+    ) -> tokio::task::JoinHandle<R> {
+        let held = (self._root.clone(), Arc::clone(&self.slot));
+        tokio::task::spawn_blocking(move || {
+            let _held = held;
+            work()
+        })
+    }
+
+    pub fn runtime_base(&self) -> &Path {
+        &self.runtime
+    }
+
+    pub fn namespace(&self) -> &str {
+        &self.namespace
+    }
+
     pub fn settlement(&self) -> &ChannelSettlement {
         &self.settlement
     }
 
     pub fn apply(&mut self, epoch: u64, event: SettlementEvent) -> Result<Option<u64>, StoreError> {
+        #[cfg(unix)]
+        let initial_import =
+            self.settlement.revision() == 0 && matches!(event, SettlementEvent::Restore(_));
+        #[cfg(not(unix))]
+        let initial_import = false;
         let Some(revision) = (self.settlement)
             .apply(epoch, event)
             .map_err(StoreError::Refused)?
         else {
             return Ok(None);
         };
-        let encoded = candidate(&self.namespace, &mut self.settlement, self.size);
+        let encoded = candidate(
+            &self.namespace,
+            &mut self.settlement,
+            self.size,
+            initial_import,
+        );
         let (root, path) = (self.runtime.clone(), self.slot.0.clone());
         let refused = match encoded {
             Ok(bytes) => {
@@ -146,9 +175,27 @@ impl ChannelStore {
         epoch: u64,
         event: SettlementEvent,
     ) -> Result<(), StoreError> {
-        let revision = self
-            .apply(epoch, event)?
+        self.commit_event_at(epoch, event)
+            .await?
             .ok_or(StoreError::Refused(Refusal::AttemptExists))?;
+        Ok(())
+    }
+
+    pub(super) async fn commit_event(
+        &mut self,
+        event: SettlementEvent,
+    ) -> Result<Option<u64>, StoreError> {
+        self.commit_event_at(self.settlement.epoch(), event).await
+    }
+
+    async fn commit_event_at(
+        &mut self,
+        epoch: u64,
+        event: SettlementEvent,
+    ) -> Result<Option<u64>, StoreError> {
+        let Some(revision) = self.apply(epoch, event)? else {
+            return Ok(None);
+        };
         if let Some((_, _, worker)) = &mut self.flight {
             let _ = (&mut worker.done).await;
         }
@@ -160,7 +207,7 @@ impl ChannelStore {
                 "stale commit acknowledgement".into(),
             ));
         }
-        Ok(())
+        Ok(Some(revision))
     }
 
     pub fn wait_commit(&mut self) -> Result<Option<u64>, StoreError> {
@@ -170,16 +217,21 @@ impl ChannelStore {
         let Ok(written) = worker.thread.join() else {
             return Err(StoreError::Unconfirmed("store worker panicked".into()));
         };
-        let result = confirmed(written);
-        match &result {
-            Ok(()) => {
+        match confirmed(written) {
+            Ok(()) if self.settlement.commit_ack(revision) => {
                 self.size = len;
-                self.settlement.commit_ack(revision)
+                Ok(Some(revision))
             }
-            Err(StoreError::PublishFailed(_)) => self.settlement.commit_failed(revision),
-            Err(_) => false,
-        };
-        result.map(|()| Some(revision))
+            Ok(()) => Err(StoreError::Unconfirmed(
+                "store acknowledgement was not promoted".into(),
+            )),
+            Err(error) => {
+                if matches!(error, StoreError::PublishFailed(_)) {
+                    self.settlement.commit_failed(revision);
+                }
+                Err(error)
+            }
+        }
     }
 }
 
@@ -264,6 +316,7 @@ fn candidate(
     namespace: &str,
     settlement: &mut ChannelSettlement,
     size: usize,
+    initial_import: bool,
 ) -> Result<String, StoreError> {
     let (channel, epoch, budget) = (settlement.channel, settlement.epoch, settlement.budget);
     let state = settlement
@@ -272,6 +325,22 @@ fn candidate(
         .ok_or_else(|| StoreError::PublishFailed("candidate missing".into()))?;
     let snapshot =
         |state: &State| encode(namespace, channel, epoch, state).map_err(StoreError::PublishFailed);
+    if initial_import && state.migration_drain.is_none() {
+        let bytes = snapshot(state)?;
+        if budget.normal(state, bytes.len() as u128) {
+            return Ok(bytes);
+        }
+        let frozen =
+            MigrationDrain::freeze(state, bytes.len()).map_err(StoreError::PublishFailed)?;
+        let quota = frozen.quota;
+        state.migration_drain = Some(frozen);
+        let bytes = snapshot(state)?;
+        return if bytes.len() as u64 <= quota {
+            Ok(bytes)
+        } else {
+            Err(StoreError::Refused(Refusal::OverBudget))
+        };
+    }
     let limit = if let Some(drain) = state.migration_drain.take() {
         let mut bytes = snapshot(state)?;
         let epoch_room = (u64::MAX.ilog10() - epoch.ilog10()) as usize;

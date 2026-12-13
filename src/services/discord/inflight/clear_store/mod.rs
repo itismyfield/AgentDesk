@@ -19,6 +19,8 @@ mod snapshot;
 #[cfg(unix)]
 pub(in crate::services::discord) use identity::clear_admitted_restart_terminal;
 pub use identity::clear_inflight_state_for_captured_episode;
+#[cfg(unix)]
+pub(in crate::services::discord) use snapshot::NativeProjectionRetirement;
 
 pub use self::abandon::request_inflight_abandon_for_captured_episode;
 pub use self::abandon::request_inflight_abandon_if_matches;

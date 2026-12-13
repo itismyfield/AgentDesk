@@ -766,6 +766,15 @@ pub(super) async fn under_terminal_latch<W>(
     work: Vec<(TurnKey, W)>,
     submit: impl Fn(W) -> tokio::task::JoinHandle<Result<bool, String>>,
 ) -> Result<(), String> {
+    under_terminal_latch_after(pool, work, submit, || async {}).await
+}
+
+async fn under_terminal_latch_after<W, F: Future<Output = ()>>(
+    pool: &sqlx::PgPool,
+    work: Vec<(TurnKey, W)>,
+    submit: impl Fn(W) -> tokio::task::JoinHandle<Result<bool, String>>,
+    at_latch: impl FnOnce() -> F,
+) -> Result<(), String> {
     use adk_test_support::test_support::wait::{WAIT_CAP, await_within, poll_within};
     let turn =
         |key: &TurnKey| crate::db::turns::discord_turn_id(key.channel_id.get(), key.user_msg_id);
@@ -798,6 +807,7 @@ pub(super) async fn under_terminal_latch<W>(
     )
     .await
     .unwrap();
+    at_latch().await;
     let others: Vec<_> = work.map(|(key, cleanup)| (key, submit(cleanup))).collect();
     let held = poll_within(
         async || {
@@ -849,51 +859,337 @@ pub(super) async fn under_terminal_latch<W>(
     ))
 }
 
+pub(super) const EFFECT_NAMESPACE: &str = "claude/native-fixture";
+
+pub(super) fn effect_fixture_at(path: &Path, channel: u64) -> Fixture {
+    use crate::services::tui_input::human_frame::history::v2::Registry;
+    use serde_json::json;
+    let mut f = Fixture::at_target(
+        path.with_extension("layout"),
+        channel,
+        true,
+        json!({"host":"herdr","owner":"fixture-pane","root":path.parent().unwrap(),"execution_nonce":"incarnation-1"}),
+    );
+    f.ticket.key["identity"]["queued_generation"] = 1.into();
+    f.input["identity"] = f.ticket.key["identity"].clone();
+    f.history = Registry::at(path.to_path_buf());
+    f.history.prepare(EFFECT_NAMESPACE, &f.input).unwrap();
+    f.history
+        .prepare_native(EFFECT_NAMESPACE, &f.ticket)
+        .unwrap();
+    f
+}
+
+pub(super) fn effect_store(
+    root: &crate::domain::replay_evidence::recovery::root::OwnedRuntimeRoot,
+    runtime: &Path,
+    f: &Fixture,
+    evidence: &crate::services::tui_o::writer::input_facts::native::Evidence,
+) -> (
+    crate::services::turn_orchestrator::native_settlement::ChannelStore,
+    crate::services::turn_orchestrator::native_settlement::AttemptId,
+) {
+    use crate::services::turn_orchestrator::native_settlement as owner;
+    use sha2::{Digest, Sha256};
+    let ns = EFFECT_NAMESPACE;
+    let id = owner::AttemptId {
+        namespace: ns.into(),
+        key: f.ticket.key["attempt"]["nonce"].as_str().unwrap().into(),
+    };
+    let mut store =
+        owner::ChannelStore::open(root, runtime, ns, f.ticket.channel_id, Default::default())
+            .unwrap();
+    let source = f.ticket.source.as_ref().unwrap();
+    let file = owner::SourceId {
+        path: source.transcript.to_str().unwrap().into(),
+        ino: source.file[1],
+    };
+    let attribution = serde_json::from_value(serde_json::json!({
+        "key": &f.ticket.key, "owning_episode": &f.ticket.owning_episode,
+    }))
+    .unwrap();
+    let primary = f.ticket.key["identity"]["primary"].as_u64().unwrap();
+    let mut persist = |event| {
+        let revision = store.apply(store.settlement().epoch(), event).unwrap();
+        assert_eq!(store.wait_commit().unwrap(), revision);
+    };
+    persist(owner::SettlementEvent::Plan {
+        attempt: id.clone(),
+        ticket: owner::Ticket {
+            input: primary,
+            generation: 1,
+        },
+        frame: owner::Frame {
+            hash: owner::FrameHash::Sha256(
+                Sha256::digest(f.input["payload"]["frame"].as_str().unwrap()).into(),
+            ),
+            offset: 0,
+        },
+        attribution: Some(Box::new(attribution)),
+    });
+    let (row, end) = evidence.membership_range.unwrap();
+    for command in [
+        owner::Command::BindSource(owner::SourceHandle {
+            owner: f.ticket.channel_id,
+            source: file.clone(),
+            generation: 1,
+            range: [0, evidence.range.1],
+            ordinal: 1,
+        }),
+        owner::Command::MarkKeyed,
+        owner::Command::RecordReceipt(owner::Receipt {
+            source: file,
+            generation: 1,
+            kind: owner::ReceiptKind::User,
+            row,
+            end,
+        }),
+    ] {
+        persist(owner::SettlementEvent::Attempt {
+            attempt: id.clone(),
+            command,
+        });
+    }
+    (store, id)
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn native_effects_db_wait_and_late_ack_isolated_pg() {
+    use crate::db::dispatched_sessions::{
+        hosted_execution::{HostedExecution, HostedOwner, SourceRef},
+        rotation_selector::{SelectorClear, capture_selector_pg, clear_selector_pg},
+    };
+    use crate::services::discord::{
+        inflight,
+        turn_finalizer::native_effects::{NativeEffectPorts, capture_result},
+    };
+    use crate::services::turn_orchestrator::{
+        Intervention, InterventionMode, QueuePersistenceContext,
+        native_settlement::{AttemptPhase, ChannelStore, EffectConfirmation, Refusal, StoreError},
+    };
     let runtime = crate::config::TestRuntimeRootGuard::new();
     let root = runtime.path().join("runtime");
+    let authority =
+        adk_runtime::services::dcserver_singleton::acquire_for_tests(runtime.path()).unwrap();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let shared = b2b_shared(Some(pool.clone()));
+    let initial_channel = 9054200;
+    let channel_id = initial_channel.to_string();
+    let logical = format!("claude/{}/{channel_id}", shared.token_hash);
+    let owner = HostedOwner {
+        provider: "claude".into(),
+        discord_token_hash: shared.token_hash.clone(),
+        channel_id: channel_id.clone(),
+        logical_key: logical.clone(),
+        owner_node: "fixture-node".into(),
+        runtime_root: runtime.path().display().to_string(),
+    };
+    let hosted = |nonce: &str| {
+        serde_json::to_value(HostedExecution::pending(
+            owner.clone(),
+            nonce.into(),
+            SourceRef {
+                runtime_root: owner.runtime_root.clone(),
+                channel: owner.channel_id.clone(),
+                provider: owner.provider.clone(),
+                logical_key: owner.logical_key.clone(),
+                execution_nonce: nonce.into(),
+                initial_source: None,
+                baseline_event_seq: None,
+            },
+        ))
+        .unwrap()
+    };
+    let selector_row: i64 = sqlx::query_scalar(
+        "INSERT INTO sessions (session_key, provider, status, identity_kind, discord_token_hash,
+          channel_id, hosted_execution, claude_session_id, raw_provider_session_id, claude_session_id_recorded_at)
+         VALUES ($1, 'claude', 'idle', 'discord_channel', $2, $3, $4, 'original-selector', 'original-selector', NOW()) RETURNING id",
+    )
+    .bind(&logical)
+    .bind(&shared.token_hash)
+    .bind(&channel_id)
+    .bind(hosted("incarnation-1"))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let selector = capture_selector_pg(
+        &pool,
+        selector_row,
+        "claude",
+        &shared.token_hash,
+        &channel_id,
+        Some("incarnation-1"),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let queued_id = serenity::model::id::MessageId::new(initial_channel + 10);
+    let mut before = shared.turn_completion_events.subscribe();
     let mut work = Vec::new();
-    for channel in 9054200..9054203 {
-        let f = Fixture::at(root.join(format!("{channel}.json")), channel, true);
+    for channel in initial_channel..initial_channel + 3 {
+        let f = effect_fixture_at(&root.join(format!("{channel}.json")), channel);
         let (key, actor) = b2b_active(&f, &shared).await;
-        b2b_row(&f);
-        let prepared = NativePrepared::capture(
-            &f.history,
-            "native-fixture",
-            f.ticket.clone(),
-            key,
-            Some(actor),
-            &shared,
+        let row = b2b_row(&f);
+        let evidence = super::completion::proof_in(
+            &f,
+            EFFECT_NAMESPACE,
+            Some("original reply"),
+            Disposition::Executed,
+        );
+        let (store, id) = effect_store(&authority, runtime.path(), &f, &evidence);
+        let cleanup = NativeCleanup::effect_fixture(evidence, key, actor, row).unwrap();
+        work.push((key, (store, id, cleanup, channel)));
+    }
+    let successor = Arc::new(CancelToken::from_persisted_turn_nonce(Some(
+        "successor".into(),
+    )));
+    let run = |(mut store, id, cleanup, channel): (ChannelStore, _, NativeCleanup, u64)| {
+        let (shared, root, path) = (
+            shared.clone(),
+            authority.clone(),
+            runtime.path().to_path_buf(),
+        );
+        tokio::spawn(async move {
+            let (command, capture) = capture_result(store.settlement(), &id, &cleanup)?;
+            store
+                .publish_effect(id.clone(), command, capture)
+                .await
+                .map_err(|e| format!("{e:?}"))?;
+            let old_ack = store
+                .claim_effect(&id)
+                .await
+                .map_err(|error| format!("{error:?}"))?
+                .ok_or("missing committed receipt claim")?;
+            let port = NativeEffectPorts::new(&shared, Some(&cleanup));
+            while port.dispatch(&mut store, &id).await?.is_some() {}
+            let revision = store.settlement().revision();
+            assert_eq!(
+                store.ack_effect(old_ack, EffectConfirmation::Done).await,
+                Err(StoreError::Refused(Refusal::EffectMismatch))
+            );
+            assert_eq!(store.settlement().revision(), revision);
+            drop(store);
+            let reopened =
+                ChannelStore::open(&root, &path, EFFECT_NAMESPACE, channel, Default::default())
+                    .map_err(|e| format!("{e:?}"))?;
+            Ok(reopened.settlement().pending_effects().next().is_none()
+                && reopened.settlement().attempt(&id).is_some_and(|attempt| {
+                    matches!(attempt.phase, AttemptPhase::CleanupDone { .. })
+                }))
+        })
+    };
+    let blocked_events = &mut before;
+    let at_latch_pool = &pool;
+    let at_latch_shared = &shared;
+    let at_latch_actor = successor.clone();
+    let successor_host = hosted("successor-execution");
+    let isolated = under_terminal_latch_after(&pool, work, run, || async move {
+        assert!(
+            blocked_events.try_recv().is_err(),
+            "no early logical wake while A's receipt is pending"
+        );
+        let mut next =
+            inflight::load_inflight_state(&ProviderKind::Claude, initial_channel).unwrap();
+        next.turn_nonce = Some("successor".into());
+        next.hosted_execution_nonce = Some("successor-execution".into());
+        inflight::save_inflight_state(&next).unwrap();
+        sqlx::query(
+            "UPDATE sessions SET hosted_execution = $2, claude_session_id = 'successor-selector',
+             raw_provider_session_id = 'successor-selector', claude_session_id_recorded_at = NOW()
+             WHERE id = $1",
         )
+        .bind(selector_row)
+        .bind(successor_host)
+        .execute(at_latch_pool)
         .await
         .unwrap();
-        prepared.any_key(&f.history).unwrap();
-        let batch = b2b_batch(&f);
-        let target = &f.ticket.source.as_ref().unwrap().target;
-        let cleanup = prepared
-            .admit(&batch, &batch, 0, target, &f.history, &shared)
-            .await
-            .unwrap();
-        work.push((key, (cleanup, f)));
-    }
-    let isolated = under_terminal_latch(&pool, work, |(cleanup, f)| {
-        let shared = shared.clone();
-        tokio::spawn(async move {
-            let done = shared
-                .turn_finalizer
-                .submit_native(cleanup, f.history.clone(), shared.clone())
-                .await?;
-            let saved = f
-                .history
-                .try_native_settlement("native-fixture", &f.ticket)?;
-            Ok(done && saved.cleanup_complete && saved.outcome.is_some())
-        })
+        let mailbox = at_latch_shared.mailbox(ChannelId::new(initial_channel));
+        mailbox
+            .restore_active_turn(
+                at_latch_actor,
+                serenity::model::id::UserId::new(7),
+                serenity::model::id::MessageId::new(next.user_msg_id),
+            )
+            .await;
+        let result = mailbox
+            .enqueue(
+                Intervention {
+                    author_id: serenity::model::id::UserId::new(7),
+                    author_is_bot: false,
+                    message_id: queued_id,
+                    queued_generation: crate::services::discord::runtime_store::process_generation(
+                    ),
+                    source_message_ids: vec![queued_id],
+                    source_message_queued_generations: Vec::new(),
+                    source_text_segments: Vec::new(),
+                    text: "successor input remains queued".into(),
+                    mode: InterventionMode::Soft,
+                    created_at: std::time::Instant::now(),
+                    reply_context: None,
+                    has_reply_boundary: false,
+                    merge_consecutive: false,
+                    pending_uploads: Vec::new(),
+                },
+                QueuePersistenceContext::new(
+                    &ProviderKind::Claude,
+                    &at_latch_shared.token_hash,
+                    None,
+                ),
+            )
+            .await;
+        assert!(result.enqueued && result.persistence_error.is_none());
     })
     .await;
+    let row =
+        inflight::load_inflight_state_read_only(&ProviderKind::Claude, initial_channel).unwrap();
+    assert_eq!(row.turn_nonce.as_deref(), Some("successor"));
+    assert_eq!(row.user_msg_id, initial_channel + 1);
+    assert_eq!(
+        row.hosted_execution_nonce.as_deref(),
+        Some("successor-execution")
+    );
+    let snapshot = shared
+        .mailbox(ChannelId::new(initial_channel))
+        .snapshot()
+        .await;
+    assert!(Arc::ptr_eq(
+        &successor,
+        snapshot.cancel_token.as_ref().unwrap()
+    ));
+    assert_eq!(
+        snapshot
+            .intervention_queue
+            .iter()
+            .map(|item| item.message_id)
+            .collect::<Vec<_>>(),
+        [queued_id]
+    );
+    let read_selector = || {
+        sqlx::query_scalar::<_, serde_json::Value>(
+            "SELECT jsonb_build_array(claude_session_id, raw_provider_session_id,
+          claude_session_id_recorded_at, provider_resume_fence, hosted_execution)
+         FROM sessions WHERE id = $1",
+        )
+        .bind(selector_row)
+        .fetch_one(&pool)
+    };
+    let before_clear = read_selector().await.unwrap();
+    assert_eq!(before_clear[0], "successor-selector");
+    assert_eq!(before_clear[4]["execution_nonce"], "successor-execution");
+    assert_eq!(
+        clear_selector_pg(&pool, &selector, uuid::Uuid::new_v4())
+            .await
+            .unwrap(),
+        SelectorClear::Superseded,
+    );
+    assert_eq!(read_selector().await.unwrap(), before_clear);
+    let mut wakes: Vec<_> = std::iter::from_fn(|| before.try_recv().ok())
+        .filter(|event| event.queue_is_eligible())
+        .map(|event| event.channel_id.get())
+        .collect();
+    wakes.sort_unstable();
+    assert_eq!(wakes, [initial_channel + 1, initial_channel + 2]);
     pool.close().await;
     db.drop().await;
     isolated.unwrap();

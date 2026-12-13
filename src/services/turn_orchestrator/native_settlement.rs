@@ -1,3 +1,5 @@
+mod control;
+mod effects;
 mod evidence;
 mod phase;
 mod retention;
@@ -9,6 +11,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
+pub use control::{
+    ClearAck, ClearEpisode, ClearEvent, ClearFence, ClearHostResult, ClearPermit, ClearProgress,
+    ClearTargets, SelectorExpectation, SelectorResult,
+};
+pub use effects::{
+    EffectCapture, EffectClaim, EffectConfirmation, EffectDebt, EffectEvent, EffectReason,
+    EffectStep,
+};
 pub use evidence::Attribution;
 #[cfg(unix)]
 pub use evidence::{HistoryRecord, Membership};
@@ -57,6 +67,8 @@ pub enum SettlementEvent {
     CloseSource {
         ordinal: u64,
     },
+    Effect(EffectEvent),
+    Clear(ClearEvent),
     CompactDrain,
 }
 
@@ -87,6 +99,14 @@ struct State {
     floor: retention::Floor,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     migration_drain: Option<MigrationDrain>,
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        with = "store::pairs"
+    )]
+    effects: BTreeMap<AttemptId, EffectDebt>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    clear: Option<ClearProgress>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -143,6 +163,8 @@ impl MigrationDrain {
                 })
             }
             SettlementEvent::CloseSource { ordinal } => self.sources.values().any(|n| n == ordinal),
+            SettlementEvent::Effect(event) => self.attempts.contains(event.attempt()),
+            SettlementEvent::Clear(_) => true,
             SettlementEvent::CompactDrain => true,
             #[cfg(unix)]
             SettlementEvent::Restore(_) => false,
@@ -170,6 +192,10 @@ impl ChannelSettlement {
             committed: State::default(),
             pending: None,
         }
+    }
+
+    pub fn channel(&self) -> u64 {
+        self.channel
     }
 
     pub fn epoch(&self) -> u64 {
@@ -200,6 +226,11 @@ impl ChannelSettlement {
             return Err(Refusal::AdmissionHeld);
         }
         let compact = matches!(event, SettlementEvent::CompactDrain);
+        #[cfg(unix)]
+        let initial_import =
+            self.committed.revision == 0 && matches!(event, SettlementEvent::Restore(_));
+        #[cfg(not(unix))]
+        let initial_import = false;
         let mut next = self.committed.clone();
         let changed = match event {
             SettlementEvent::Plan {
@@ -219,7 +250,7 @@ impl ChannelSettlement {
                 if !self.restore(&mut next, records)? {
                     return Ok(None);
                 }
-                if !self.budget.normal(&next, 0) {
+                if !initial_import && !self.budget.normal(&next, 0) {
                     return Err(Refusal::AdmissionHeld);
                 }
                 true
@@ -228,6 +259,8 @@ impl ChannelSettlement {
                 self.transition(&mut next, &attempt, &command, Origin::Live)?
             }
             SettlementEvent::CloseSource { ordinal } => close_source(&mut next, ordinal)?,
+            SettlementEvent::Effect(event) => self.apply_effect(&mut next, event)?,
+            SettlementEvent::Clear(event) => self.apply_clear(&mut next, event)?,
             SettlementEvent::CompactDrain => {
                 next.migration_drain.is_some()
                     && next.attempts.values().any(|a| {
@@ -238,11 +271,13 @@ impl ChannelSettlement {
         if !changed {
             return Ok(None);
         }
-        self.budget.prune(&mut next, 0);
+        if !initial_import {
+            self.budget.prune(&mut next, 0);
+        }
         if compact && next == self.committed && !self.budget.admits(&next) {
             return Ok(None);
         }
-        self.issued += 1;
+        self.issued = self.issued.checked_add(1).ok_or(Refusal::OverBudget)?;
         next.revision = self.issued;
         let revision = next.revision;
         self.pending = Some(next);
@@ -333,6 +368,18 @@ impl ChannelSettlement {
     ) -> Result<bool, Refusal> {
         let attempt = next.attempts.get(id).ok_or(Refusal::UnknownAttempt)?;
         let current = attempt.phase.clone();
+        if origin != Origin::Effect
+            && next
+                .effects
+                .get(id)
+                .is_some_and(|debt| debt.next().is_some())
+            && matches!(
+                command,
+                Command::AckCleanup | Command::AckWithdrawalNotice | Command::Retire
+            )
+        {
+            return Err(Refusal::EffectMismatch);
+        }
         match command {
             Command::BindSource(handle) => {
                 if handle.owner != self.channel {
@@ -437,6 +484,9 @@ impl ChannelSettlement {
                 _ => {}
             }
         }
+        if matches!(phase, AttemptPhase::Retired { .. }) {
+            next.effects.remove(id);
+        }
         if let Some(attempt) = next.attempts.get_mut(id) {
             attempt.phase = phase;
         }
@@ -447,6 +497,7 @@ impl ChannelSettlement {
 #[derive(PartialEq, Eq)]
 enum Origin {
     Live,
+    Effect,
     #[cfg(unix)]
     VerifiedHistory,
 }
@@ -464,7 +515,12 @@ impl Attempt {
 
 impl State {
     fn check_floor(&self, input: u64) -> Result<(), Refusal> {
-        if input <= self.input_fence && !self.inputs.contains_key(&input) {
+        if self
+            .clear
+            .as_ref()
+            .is_some_and(|clear| clear.protects_input(input))
+            || input <= self.input_fence && !self.inputs.contains_key(&input)
+        {
             return Err(Refusal::BelowFloor);
         }
         Ok(())

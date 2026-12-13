@@ -201,7 +201,10 @@ mod history {
     }
 
     #[derive(Clone, Debug, PartialEq, Eq)]
-    pub struct HistoryBatch(Vec<HistoryRecord>);
+    pub struct HistoryBatch {
+        records: Vec<HistoryRecord>,
+        captured: Option<BTreeMap<AttemptId, EffectCapture>>,
+    }
 
     struct Normalized<'a> {
         record: &'a HistoryRecord,
@@ -528,8 +531,28 @@ mod history {
         pub fn restore_history(
             &mut self,
             epoch: u64,
+            records: Vec<HistoryRecord>,
+            snapshot: &SnapshotV2,
+        ) -> Result<Option<u64>, StoreError> {
+            self.restore_history_inner(epoch, records, snapshot, None)
+        }
+
+        pub fn restore_history_and_effects(
+            &mut self,
+            epoch: u64,
+            records: Vec<HistoryRecord>,
+            snapshot: &SnapshotV2,
+            captured: BTreeMap<AttemptId, EffectCapture>,
+        ) -> Result<Option<u64>, StoreError> {
+            self.restore_history_inner(epoch, records, snapshot, Some(captured))
+        }
+
+        fn restore_history_inner(
+            &mut self,
+            epoch: u64,
             mut records: Vec<HistoryRecord>,
             snapshot: &SnapshotV2,
+            captured: Option<BTreeMap<AttemptId, EffectCapture>>,
         ) -> Result<Option<u64>, StoreError> {
             for record in &mut records {
                 if record.namespace != self.namespace {
@@ -548,7 +571,10 @@ mod history {
                 record.queue = Some((key, phase));
                 record.followers = followers;
             }
-            self.apply(epoch, SettlementEvent::Restore(HistoryBatch(records)))
+            self.apply(
+                epoch,
+                SettlementEvent::Restore(HistoryBatch { records, captured }),
+            )
         }
     }
 
@@ -556,10 +582,10 @@ mod history {
         pub(in super::super) fn restore(
             &self,
             next: &mut State,
-            batch: HistoryBatch,
+            mut batch: HistoryBatch,
         ) -> Result<bool, Refusal> {
             let mut unique = BTreeMap::new();
-            for record in &batch.0 {
+            for record in &batch.records {
                 let (id, normalized) = record.normalize(self.channel)?;
                 if let Some(old) = next.attempts.get(&id)
                     && !normalized.resumes(old)?
@@ -625,6 +651,24 @@ mod history {
                 }
                 if saved.cleanup_complete {
                     replay(next, id, &Command::AckCleanup)?;
+                }
+            }
+            if let Some(mut captured) = batch.captured.take() {
+                let revision = self.issued.checked_add(1).ok_or(ImportBlocked)?;
+                for (id, item) in &unique {
+                    let phase = &next.attempts.get(id).ok_or(ImportBlocked)?.phase;
+                    if matches!(phase, AttemptPhase::OutcomeCommitted { .. }) {
+                        let outcome = phase.outcome().ok_or(ImportBlocked)?;
+                        let capture = captured.remove(id).ok_or(ImportBlocked)?;
+                        if item.record.saved.cleanup_complete {
+                            return Err(ImportBlocked);
+                        }
+                        self.capture_effect(next, id.clone(), capture, outcome, revision)
+                            .map_err(|_| ImportBlocked)?;
+                    }
+                }
+                if !captured.is_empty() {
+                    return Err(ImportBlocked);
                 }
             }
             Ok(!unique.is_empty())

@@ -90,6 +90,90 @@ async fn commit_terminal(
     Some(commit(pool, &receipt).await)
 }
 
+#[cfg(unix)]
+pub(in crate::services::discord) struct NativeReceiptCommitted {
+    episode: inflight::InflightEpisodePin,
+    execution_nonce: String,
+    updated_at: String,
+    save_generation: u64,
+}
+
+#[cfg(unix)]
+impl NativeReceiptCommitted {
+    fn exact(row: &InflightTurnState) -> Option<Self> {
+        let execution_nonce = row
+            .hosted_execution_nonce
+            .as_ref()
+            .filter(|nonce| !nonce.is_empty())?;
+        Some(Self {
+            episode: inflight::InflightEpisodePin::from_state(row),
+            execution_nonce: execution_nonce.clone(),
+            updated_at: row.updated_at.clone(),
+            save_generation: row.save_generation,
+        })
+    }
+
+    pub(in crate::services::discord) fn from_ack(
+        claim: &crate::services::turn_orchestrator::native_settlement::EffectClaim,
+        row: &InflightTurnState,
+    ) -> Option<Self> {
+        use crate::services::turn_orchestrator::native_settlement::EffectStep;
+        if claim.step() != EffectStep::Projection
+            || claim.capture().row.as_ref() != serde_json::to_value(row).ok().as_ref()
+        {
+            return None;
+        }
+        Self::exact(row)
+    }
+
+    pub(in crate::services::discord) fn matches(&self, row: &InflightTurnState) -> bool {
+        self.episode.matches_state(row)
+            && row.hosted_execution_nonce.as_deref() == Some(self.execution_nonce.as_str())
+            && row.updated_at == self.updated_at
+            && row.save_generation == self.save_generation
+    }
+}
+
+#[cfg(unix)]
+pub(in crate::services::discord) async fn commit_native_receipt(
+    pool: &PgPool,
+    row: &InflightTurnState,
+    origins: &[String],
+    confirmed_at: DateTime<Utc>,
+    outcome: TerminalOutcome,
+) -> Result<NativeReceiptCommitted, String> {
+    let provider = row
+        .provider_kind()
+        .ok_or("unknown native receipt provider")?;
+    let committed =
+        NativeReceiptCommitted::exact(row).ok_or("native receipt has no execution nonce")?;
+    if row.user_msg_id == 0
+        || row.channel_id == 0
+        || row.turn_nonce.as_deref().is_none_or(str::is_empty)
+        || row
+            .terminal_receipt
+            .is_some_and(|stamp| stamp.outcome != outcome)
+    {
+        return Err("native receipt episode or outcome mismatch".into());
+    }
+    let (turn_id, channel) = execution_key(row);
+    let receipt = TurnReceipt {
+        turn_id: &turn_id,
+        channel_id: &channel,
+        agent_id: None,
+        provider: provider.as_str(),
+        session_key: row.session_key.as_deref(),
+        started_at: Some(row.started_at.as_str()),
+        consumed_origin_ids: origins,
+        outcome,
+        confirmed_at,
+    };
+    record_turn_receipt(pool, &receipt)
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok(committed)
+}
+
 fn execution_key(state: &InflightTurnState) -> (String, String) {
     let turn_id = crate::db::turns::discord_turn_id(state.channel_id, state.user_msg_id);
     let channel = state.logical_channel_id.unwrap_or(state.channel_id);

@@ -86,17 +86,91 @@ async fn clear_reply_counts_each_waiting_source_once() {
         "대기 메시지 4건을 비웠어요.",
         "the clear command itself was never waiting"
     );
-    let removal = crate::services::turn_orchestrator::ClearChannelResult {
-        discarded_message_ids: report.discarded.unwrap().into_iter().collect(),
+    let ids = report
+        .discarded
+        .unwrap()
+        .into_iter()
+        .map(|id| id.get())
+        .collect();
+    let mut owner = crate::services::turn_orchestrator::native_settlement::ChannelSettlement::new(
+        channel.get(),
+        1,
+        Default::default(),
+    );
+    use crate::services::turn_orchestrator::native_settlement::{
+        ClearAck, ClearEvent, ClearFence, ClearHostResult, ClearTargets, SelectorExpectation,
+        SelectorResult, SettlementEvent,
+    };
+    let target = ClearTargets {
+        originals: ids,
         ..Default::default()
     };
-    let mut awaiting_host = ClearReport::default();
-    awaiting_host.absorb(&removal);
+    let request = uuid::Uuid::new_v4();
+    let fence = ClearFence {
+        request,
+        epoch: 1,
+        revision: 0,
+        episode: None,
+        targets: target.clone(),
+        selector: SelectorExpectation::VerifiedAbsent,
+    };
+    let confirm =
+        |owner: &mut crate::services::turn_orchestrator::native_settlement::ChannelSettlement,
+         candidate| {
+            let revision = owner.apply(owner.epoch(), candidate).unwrap().unwrap();
+            assert!(owner.commit_ack(revision));
+        };
+    let candidate = SettlementEvent::Clear(ClearEvent::Fence(Box::new(fence)));
+    let first = owner.apply(1, candidate.clone()).unwrap().unwrap();
+    assert!(owner.clear_permit().is_none());
+    assert!(owner.commit_failed(first));
+    confirm(&mut owner, candidate);
+    let permit = owner.clear_permit().unwrap();
+    let unconfirmed = ClearReport::from_native(owner.clear_fence().unwrap());
+    assert_eq!(unconfirmed.discarded_count(), None);
+    assert!(!unconfirmed.confirmed());
+    assert!(
+        !unconfirmed
+            .reply()
+            .contains(crate::services::discord::commands::SESSION_CLEARED_RESPONSE)
+    );
+    assert!(
+        owner
+            .apply(
+                1,
+                SettlementEvent::Clear(ClearEvent::Ack(
+                    permit,
+                    ClearAck::Removed(ClearTargets::default())
+                ))
+            )
+            .is_err()
+    );
+    confirm(
+        &mut owner,
+        SettlementEvent::Clear(ClearEvent::Ack(permit, ClearAck::Removed(target))),
+    );
+    let awaiting_host = ClearReport::from_native(owner.clear_fence().unwrap());
     assert_eq!(awaiting_host.discarded_count(), Some(4));
     assert!(
         !awaiting_host.confirmed(),
         "the removal count is not a host ACK"
     );
+    confirm(
+        &mut owner,
+        SettlementEvent::Clear(ClearEvent::Ack(
+            permit,
+            ClearAck::Selector(SelectorResult::VerifiedAbsent),
+        )),
+    );
+    assert!(!ClearReport::from_native(owner.clear_fence().unwrap()).confirmed());
+    confirm(
+        &mut owner,
+        SettlementEvent::Clear(ClearEvent::Ack(
+            permit,
+            ClearAck::Host(ClearHostResult::VerifiedAbsent),
+        )),
+    );
+    assert!(ClearReport::from_native(owner.clear_fence().unwrap()).confirmed());
 }
 
 /// Two merged inputs started as one turn whose claim left the dispatch marker on disk: the clear
