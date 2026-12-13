@@ -727,7 +727,7 @@ class RequiredPath(unittest.TestCase):
         self.assertNotIn("Maintainability audit", inputs.skipped_checks(env))
         self.assertNotIn("Maintainability audit", inputs.SELF_TEST_INPUTS)
         text = registry_text(ROOT)
-        self.assertIn('run_check cargo "Maintainability audit"', text)
+        self.assertIn('run_check contracts2 "Maintainability audit"', text)
         self.assertIn('"$PYTHON" scripts/audit_maintainability.py --check', text)
         self.assertIn("tests.test_module_layer_gate", text)
 
