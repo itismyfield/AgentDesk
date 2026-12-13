@@ -97,30 +97,24 @@ pub(super) fn make_intervention(
 }
 
 pub(super) enum TurnFixture {
-    Rebind {
-        token: Arc<CancelToken>,
-        owner: UserId,
-        message: MessageId,
-        kind: ActiveTurnKind,
-        reply: oneshot::Sender<()>,
-    },
+    Rebind(
+        Arc<CancelToken>,
+        UserId,
+        MessageId,
+        ActiveTurnKind,
+        oneshot::Sender<()>,
+    ),
     #[cfg(test)]
-    CancelWithoutReason {
-        expected: Arc<CancelToken>,
-        reply: oneshot::Sender<super::CancelActiveTurnResult>,
-    },
+    CancelWithoutReason(
+        Arc<CancelToken>,
+        oneshot::Sender<super::CancelActiveTurnResult>,
+    ),
 }
 
 impl TurnFixture {
     pub(super) fn apply(self, state: &mut ChannelMailboxState, channel: ChannelId) {
         match self {
-            Self::Rebind {
-                token,
-                owner,
-                message,
-                kind,
-                reply,
-            } => {
+            Self::Rebind(token, owner, message, kind, reply) => {
                 if !state.remint_fence.refuses_discarded(&[message]) {
                     reset_turn_finished_signal(channel);
                     let was_idle = state.cancel_token.is_none();
@@ -143,7 +137,7 @@ impl TurnFixture {
                 let _ = reply.send(());
             }
             #[cfg(test)]
-            Self::CancelWithoutReason { expected, reply } => {
+            Self::CancelWithoutReason(expected, reply) => {
                 use std::sync::atomic::Ordering::Relaxed;
                 let token = super::matching_cancel_token(state, &expected);
                 let already_stopping = token.as_ref().is_some_and(|t| t.cancelled.load(Relaxed));
@@ -210,13 +204,9 @@ impl ChannelMailboxHandle {
     ) {
         let _ = self
             .request(|reply| {
-                ChannelMailboxMsg::TurnFixture(TurnFixture::Rebind {
-                    token,
-                    owner,
-                    message,
-                    kind,
-                    reply,
-                })
+                ChannelMailboxMsg::TurnFixture(TurnFixture::Rebind(
+                    token, owner, message, kind, reply,
+                ))
             })
             .await;
     }
@@ -227,7 +217,7 @@ impl ChannelMailboxHandle {
         expected: Arc<CancelToken>,
     ) -> super::CancelActiveTurnResult {
         self.request(|reply| {
-            ChannelMailboxMsg::TurnFixture(TurnFixture::CancelWithoutReason { expected, reply })
+            ChannelMailboxMsg::TurnFixture(TurnFixture::CancelWithoutReason(expected, reply))
         })
         .await
         .unwrap_or(super::CancelActiveTurnResult {

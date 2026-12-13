@@ -3944,49 +3944,34 @@ mod active_turn_kind_tests {
         let registry = ChannelMailboxRegistry::default();
         let handle = registry.handle(ChannelId::new(3_167_004));
 
-        let original = Arc::new(CancelToken::new());
+        let owner = UserId::new(4);
+        let message = MessageId::new(44);
+        let first = Arc::new(CancelToken::new());
+        let next = Arc::new(CancelToken::new());
+        let kind = ActiveTurnKind::Background;
         assert!(
             handle
-                .try_start_turn(original.clone(), UserId::new(3), MessageId::new(33))
+                .try_start_turn(first.clone(), UserId::new(3), MessageId::new(33))
                 .await
         );
         let before = handle.try_snapshot().await.unwrap();
-        let replacement = Arc::new(CancelToken::new());
-        let owner = UserId::new(4);
-        let message = MessageId::new(44);
-        assert_eq!(
-            handle
-                .recovery_kickoff(replacement.clone(), owner, Some(message))
-                .await,
-            RecoveryKickoffResult::OccupiedDifferentEpisode
-        );
-        assert!(Arc::ptr_eq(
-            &handle.cancel_token().await.unwrap().unwrap(),
-            &original
-        ));
+        let kickoff = handle
+            .recovery_kickoff(next.clone(), owner, Some(message))
+            .await;
+        assert_eq!(kickoff, RecoveryKickoffResult::OccupiedDifferentEpisode);
+        let occupant = handle.cancel_token().await.unwrap().unwrap();
+        assert!(Arc::ptr_eq(&occupant, &first));
 
         handle
-            .restore_active_turn_kinded(
-                replacement.clone(),
-                owner,
-                message,
-                ActiveTurnKind::Background,
-            )
+            .restore_active_turn_kinded(next.clone(), owner, message, kind)
             .await;
-
         let restored = handle.try_snapshot().await.unwrap();
-        assert!(Arc::ptr_eq(
-            restored.cancel_token.as_ref().unwrap(),
-            &replacement
-        ));
+        assert!(Arc::ptr_eq(&restored.cancel_token.unwrap(), &next));
         assert_eq!(restored.active_request_owner, Some(owner));
         assert_eq!(restored.active_user_message_id, Some(message));
-        assert_eq!(
-            restored.active_turn_nonce.as_deref(),
-            replacement.turn_nonce()
-        );
+        assert_eq!(restored.active_turn_nonce.as_deref(), next.turn_nonce());
         assert_eq!(restored.turn_started_at, before.turn_started_at);
-        assert_eq!(restored.active_turn_kind, ActiveTurnKind::Background);
+        assert_eq!(restored.active_turn_kind, kind);
         assert!(handle.has_active_turn().await.unwrap());
         assert!(
             !handle.has_blocking_active_turn().await.unwrap(),
