@@ -479,13 +479,14 @@ pub(super) fn restored_worktree_info(
 /// safety filters: the path must be an AgentDesk-managed linked worktree on disk
 /// that belongs to the requested parent repo, with a recoverable branch.
 /// Returns `None` when there is no reusable worktree (genuine fresh start).
-pub fn resolve_reusable_worktree(
+pub async fn resolve_reusable_worktree(
     pg_pool: Option<&sqlx::PgPool>,
     token_hash: &str,
     provider: &ProviderKind,
     channel_name: &str,
     channel_id: u64,
     parent_path: &str,
+    deadline: Option<std::time::Instant>,
 ) -> Option<WorktreeInfo> {
     let restored = restore_thread_worktree_path_from_db(
         pg_pool,
@@ -493,7 +494,9 @@ pub fn resolve_reusable_worktree(
         provider,
         channel_name,
         channel_id,
+        deadline,
     )
+    .await
     .filter(|path| is_managed_worktree_path(path))
     .filter(|path| restored_worktree_belongs_to_parent(parent_path, path))?;
     restored_worktree_info(parent_path, &restored)

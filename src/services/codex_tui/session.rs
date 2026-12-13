@@ -76,14 +76,10 @@ pub fn write_codex_tui_launch_options_fingerprint(
 }
 
 pub fn read_codex_tui_launch_options_fingerprint(tmux_session_name: &str) -> Option<String> {
-    let path = resolve_session_temp_path(
-        tmux_session_name,
-        CODEX_TUI_LAUNCH_OPTIONS_FINGERPRINT_TEMP_EXT,
-    )?;
-    std::fs::read_to_string(path)
-        .ok()
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
+    match read_codex_tui_launch_options_fingerprint_file(tmux_session_name) {
+        LaunchEvidenceFile::Present(value) => Some(value),
+        LaunchEvidenceFile::Missing | LaunchEvidenceFile::Unreadable(_) => None,
+    }
 }
 
 /// One launch-evidence file as read back: absent, present but unusable, or its trimmed text.

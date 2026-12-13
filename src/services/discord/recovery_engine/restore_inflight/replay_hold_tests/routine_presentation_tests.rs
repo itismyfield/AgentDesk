@@ -50,7 +50,7 @@ fn restored(
             0
         };
         let provider = ProviderKind::Claude;
-        let channel = 1_479_811_700_000_100_000;
+        let channel = 900_000_000_084_783_100;
         let name = provider.build_tmux_session_name("routine-restart");
         seed(
             &pool,

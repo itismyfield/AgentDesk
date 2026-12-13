@@ -433,7 +433,7 @@ async fn host_with(channels: &[ChannelId], answer: Answer) -> Host {
 
 async fn host_using(channels: &[ChannelId], api: Recorder) -> Host {
     let root = crate::config::TestRuntimeRootGuard::new();
-    let boot = serde_json::from_value(serde_json::json!({"server": {}, "agents": [], "providers": {"claude": {"runtime": "pipe"}}})).unwrap();
+    let boot = serde_json::from_value(serde_json::json!({"server": {}, "agents": [], "providers": {"claude": {"tui_hosting": false}}})).unwrap();
     crate::services::tui_o::channel_policy::install(&boot).unwrap();
     crate::services::provider_hosting::install_provider_hosting_config(&boot);
     let db = TestPostgresDb::create().await;
