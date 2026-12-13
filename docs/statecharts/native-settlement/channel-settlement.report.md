@@ -255,13 +255,13 @@ Paths are relative to `src/services/`. The settlement module is
 | Submit, Take, StallDb, DbDone | discord/turn_finalizer/actor_state.rs:313–408 and discord/turn_finalizer/terminal_handler.rs:573–590,816–818 submit and consume the live terminal work. |
 | Plan, FirstKeyForPlan, FirstKey, ReplaceReservation | evidence.rs:16–169, native_settlement.rs:297–325,454–488, turn_orchestrator/queued_head/v2.rs:332–374,471–498,839–845, turn_orchestrator/queued_head/v2/actor.rs:100–112, turn_orchestrator/queued_head/v2/attempt.rs:83–116 and turn_orchestrator/queued_head/v2/readiness_hold.rs:508–530 check the head and ordered followers, every source ID, input fence, prior send, reservation stamp and durable intent before the callback. |
 | Notice, input_not_sent | native_settlement.rs:276–284,319–324,424–444 updates and queries one durable record per original. retention.rs:172–213 keeps all live members and advances the input fence when the last attempt leaves. discord/inflight/removal/custody_notice/input_evidence.rs:33–59 is the legacy consumer. |
-| HistoryRecord::new, ChannelStore::restore_history | evidence.rs:217–331,530–580 and native_settlement.rs:187–230 check registration, channel and duplicates. turn_orchestrator/queued_head/v2.rs:799–845,875–890 obtains phase and ordered members from the exact head or retained attempt in one pre-recovery snapshot. The head must match the front. The snapshot itself stays outside the digest. The original record digest stays with the attempt for retries across reopen. |
-| Plan → Planned, BindSource → Bound or late Keyed binding | evidence.rs:333–375,581–606, tui_input/human_frame/history/v2/native_validation.rs:13–48, native_settlement.rs:297–345 and phase.rs:577–603 compare source expectations and frame. New reservations and recovered registrations use the exact SHA-256 digest. The numeric v4 hash has its own variant in phase.rs:24–45. |
-| Planned/Bound → NotSent, Abandoned, Keyed | evidence.rs:386–416, phase.rs:581–596. Exact no-key or matching pre-key discard permits the corresponding no-key state. Unknown, MayHaveSent and unresolved Reserved become Keyed even without any_key. Missing key history cannot authorize a receipt or terminal. |
-| Receipt → Receipted, provenance | evidence.rs:333–384,607–616, native_settlement.rs:345–388,503–523 and phase.rs:31–39,63–80,604–620. Incomparable hashes retain eligible live rivals. Only verified history may complete a missing end on the same owned row. It preserves the delivery owner and input counts. |
-| RecordBarrier → Barriered | evidence.rs:290–316,617–621, tui_input/human_frame/history/v2/native_barrier.rs:105–174 and phase.rs:117–218,621–635 validate stored witnesses and owners after all memberships. An unconfirmed foreign prompt stays Barriered. |
-| CommitSuperseded, CommitOutcome, CommitControl → OutcomeCommitted | evidence.rs:418–526,622–624, tui_input/human_frame/history/v2/native_proof.rs:10–65 and phase.rs:387–400,502–574 dispatch by proof. Both supersession kinds require a range from membership end to closer end. native_settlement.rs:389–407 invokes phase.rs:157–197 at capture and commit to check provider, full target including execution nonce, row owners, source and generation. Control retains the verified row and notice UUID through cleanup. A normal cancellation may also carry a range. |
-| AckWithdrawalNotice, AckCleanup → CleanupDone | evidence.rs:625–630 and phase.rs:636–666 replay saved acknowledgements only. Replay never retires an attempt. |
+| HistoryRecord::new, ChannelStore::restore_history | evidence.rs:217–329,528–578 and native_settlement.rs:187–230 check registration, channel and duplicates. turn_orchestrator/queued_head/v2.rs:799–845,875–890 obtains phase and ordered members from the exact head or retained attempt in one pre-recovery snapshot. The head must match the front. The snapshot itself stays outside the digest. The original record digest stays with the attempt for retries across reopen. |
+| Plan → Planned, BindSource → Bound or late Keyed binding | evidence.rs:331–373,579–604, tui_input/human_frame/history/v2/native_validation.rs:13–48, native_settlement.rs:297–345 and phase.rs:577–603 compare source expectations and frame. New reservations and recovered registrations use the exact SHA-256 digest. The numeric v4 hash has its own variant in phase.rs:24–45. |
+| Planned/Bound → NotSent, Abandoned, Keyed | evidence.rs:384–414, phase.rs:581–596. Exact no-key or matching pre-key discard permits the corresponding no-key state. Unknown, MayHaveSent and unresolved Reserved become Keyed even without any_key. Missing key history cannot authorize a receipt or terminal. |
+| Receipt → Receipted, provenance | evidence.rs:331–382,605–614, native_settlement.rs:345–388,503–523 and phase.rs:31–39,63–80,604–620. Incomparable hashes retain eligible live rivals. Only verified history may complete a missing end on the same owned row. It preserves the delivery owner and input counts. |
+| RecordBarrier → Barriered | evidence.rs:288–314,615–619, tui_input/human_frame/history/v2/native_barrier.rs:105–174 and phase.rs:117–218,621–635 validate stored witnesses and owners after all memberships. An unconfirmed foreign prompt stays Barriered. |
+| CommitSuperseded, CommitOutcome, CommitControl → OutcomeCommitted | evidence.rs:416–524,620–622, tui_input/human_frame/history/v2/native_proof.rs:10–65 and phase.rs:387–400,502–574 dispatch by proof. Both supersession kinds require a range from membership end to closer end. native_settlement.rs:389–407 invokes phase.rs:157–197 at capture and commit to check provider, full target including execution nonce, row owners, source and generation. Control retains the verified row and notice UUID through cleanup. A normal cancellation may also carry a range. |
+| AckWithdrawalNotice, AckCleanup → CleanupDone | evidence.rs:623–628 and phase.rs:636–666 replay saved acknowledgements only. Replay never retires an attempt. |
 | Issue, Rename, FailRename, SyncFail | native_settlement.rs:232–274 and store.rs:118–183,194–221,263–305 stage once, publish once, commit on matching acknowledgement, discard on confirmed failure and hold an uncertain write. |
 | Close, Crash, Reopen | store.rs:45–49,68–113,187–192,240–261,307–340 join the worker and reconstruct the next epoch from the confirmed file. |
 | DrainInit, DrainSettle, DrainBind | native_settlement.rs:103–150,327–445, store.rs:240–261, retention.rs:103–159 freeze and enforce existing drain rights. A history batch cannot bypass a frozen drain. |
@@ -339,3 +339,20 @@ owner and interval matching across restart and validate the execution again
 at commit. All four changes use the existing candidate and publication path.
 
 TEST_OVER_PROD: The four category ① regressions need a serialized v4 fixture, real queue transitions, negative evidence controls and callback counts across reopen. Consolidating shared fixtures also changed existing test lines. The repair added 556 test lines against 248 changed production lines. The full branch added 1131 against 1125. No test file or test case was added.
+
+### P4 bundle A regression for stored ranges
+
+At `aea283bd01301c255c8bb123d43d078b7571f7cc`, GCP job
+`i9054-bundle-a-p4-red` passed the workspace check. The single regression
+`p4_legacy_interrupt_supersession_preserves_barrier_and_cancelled_range`
+failed at `tests/evidence_contract.rs:988` with `ImportBlocked` instead of
+revision 2 (exit 101). Both cases remove the v4 execution attribution.
+The second retains the ends of the two receipts and the stored barrier.
+
+`evidence.rs:217–245` checks for a missing identity independently of a missing
+end on unresolved rows. The same batch must prove the registration and every
+owned membership before the barrier and outcome can advance. The two cases
+share the checks for an absent closer, a conflicting end, unchanged input and
+row ownership, cancellation over [30,40) and idempotent replay after reopen.
+The model's `Verified` predicate at capture and commit still requires the same
+execution. The Rust fixture covers the two wire representations.

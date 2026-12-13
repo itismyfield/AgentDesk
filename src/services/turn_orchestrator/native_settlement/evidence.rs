@@ -217,10 +217,10 @@ mod history {
         fn resumes(&self, old: &Attempt) -> Result<bool, Refusal> {
             let phase = &old.phase;
             let exact = old.attribution.as_ref() == Some(&self.attribution);
-            let incomplete = phase
-                .receipts()
-                .is_some_and(|rows| rows.values().any(|row| row.end == 0))
-                || matches!(phase.barrier(), Some(Barrier::Superseded(Supersession::NativeReceipt { receipt, .. })) if receipt.end == 0);
+            let receipts = phase.receipts();
+            let incomplete = receipts.is_some_and(|rows| {
+                (old.attribution.is_none() && !rows.is_empty()) || rows.values().any(|r| r.end == 0)
+            }) || matches!(phase.barrier(), Some(Barrier::Superseded(Supersession::NativeReceipt { receipt, .. })) if receipt.end == 0);
             if !incomplete || !phase.unresolved() {
                 return exact.then_some(false).ok_or(ImportBlocked);
             }
@@ -237,9 +237,7 @@ mod history {
                 || frame.offset != self.frame.offset
                 || !frame.hash.could_match(self.frame.hash)
                 || phase.source() != self.record.source.as_ref()
-                || phase
-                    .receipts()
-                    .is_none_or(|rows| rows.len() != self.record.membership.len())
+                || receipts.is_none_or(|rows| rows.len() != self.record.membership.len())
                 || phase.barrier().is_some() && self.barrier.is_none()
             {
                 return Err(ImportBlocked);
