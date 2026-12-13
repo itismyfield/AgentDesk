@@ -399,8 +399,7 @@ pub(super) async fn relay_recovery_body_notice(
         && let Some(shadow) = restart_notice::confirmed_provider(provider, state)
     {
         let owner = matches!(owned, Ok(true)).then_some(provider);
-        restart_notice::schedule(http, shared, state, channel, shadow, text, owner).await;
-        return RecoveryRelayOutcome::NoticeOnly;
+        return restart_notice::interrupt(http, shared, state, channel, shadow, text, owner).await;
     }
     let channel_id = match (owned, channel_id) {
         (Ok(true), Some(channel_id)) => channel_id,

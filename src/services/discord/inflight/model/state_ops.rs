@@ -16,6 +16,9 @@ impl InflightTurnState {
     }
 
     pub fn set_restart_mode(&mut self, restart_mode: InflightRestartMode) {
+        if self.restart_attempt.is_some() {
+            return;
+        }
         self.restart_mode = Some(restart_mode);
         self.restart_generation = Some(super::super::super::runtime_store::process_generation());
     }

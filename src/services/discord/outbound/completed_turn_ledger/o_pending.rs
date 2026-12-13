@@ -11,6 +11,8 @@ use crate::services::tui_o::{cutover, shadow::IDENTITY_VERSION, store::delivery_
 use std::sync::Arc;
 use tokio::time::Instant;
 
+const PENDING_BYTES: usize = 8 * 1024 * 1024;
+
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Pending {
     version: u8,
@@ -43,7 +45,7 @@ fn read(path: &Path) -> Option<Vec<Pending>> {
     if !path.exists() {
         return Some(Vec::new());
     }
-    let pending: Vec<Pending> = delivery_evidence::json(path, 8 * 1024 * 1024)?;
+    let pending: Vec<Pending> = delivery_evidence::json(path, PENDING_BYTES as u64)?;
     pending.iter().all(|p| p.version == 1).then_some(pending)
 }
 
@@ -60,19 +62,25 @@ fn load(path: &Path) -> Option<Vec<Pending>> {
     })
 }
 
-fn publish(path: &Path, mut pending: Vec<Pending>) -> Option<()> {
-    while serde_json::to_vec(&pending).ok()?.len() > 8 * 1024 * 1024 {
-        if pending.len() <= 1 {
-            return None;
-        }
-        pending.remove(0);
+fn publish(path: &Path, mut pending: Vec<Pending>, captured: Pending) -> Option<()> {
+    let now = now_epoch_ms();
+    pending.retain(|p| {
+        !p.origins.is_empty() || now.saturating_sub(p.captured_ms) <= LEDGER_RETENTION_MS
+    });
+    pending.push(captured);
+    let mut bytes = serde_json::to_vec(&pending).ok()?.len();
+    while pending.len() > LEDGER_ENTRY_CAP || bytes > PENDING_BYTES {
+        let oldest = pending[..pending.len() - 1]
+            .iter()
+            .position(|entry| entry.origins.is_empty())?;
+        bytes -= serde_json::to_vec(&pending.remove(oldest)).ok()?.len() + 1;
     }
     save(path, &pending)
 }
 
 fn save(path: &Path, pending: &[Pending]) -> Option<()> {
     let data = serde_json::to_string(pending).ok()?;
-    if data.len() > 8 * 1024 * 1024 {
+    if data.len() > PENDING_BYTES {
         return None;
     }
     runtime_store::atomic_write(path, &data).ok()?;
@@ -210,16 +218,18 @@ fn capture_blocking(provider: &ProviderKind, row: &InflightTurnState, deadline: 
         fs::create_dir_all(path.parent()?).ok()?;
         let _lock = delivery_record::lock_record_path(&path).ok()?;
         let mut pending = load(&path)?;
-        pending.retain(|p| now_epoch_ms().saturating_sub(p.captured_ms) <= LEDGER_RETENTION_MS);
         if let Some(index) = pending
             .iter()
             .position(|p| p.id == captured.id && p.nonce == captured.nonce)
         {
             let mut old = pending.remove(index);
-            if old.path != captured.path
+            if old.session != captured.session
+                || old.body != captured.body
+                || old.path != captured.path
                 || old.file != captured.file
                 || old.start != captured.start
                 || old.input != captured.input
+                || matches!((&old.manifest, &captured.manifest), (Some(a), Some(b)) if a != b)
             {
                 return None;
             }
@@ -232,11 +242,7 @@ fn capture_blocking(provider: &ProviderKind, row: &InflightTurnState, deadline: 
             old.origins.dedup();
             captured = old;
         }
-        pending.push(captured);
-        if pending.len() > LEDGER_ENTRY_CAP {
-            pending.drain(..pending.len() - LEDGER_ENTRY_CAP);
-        }
-        publish(&path, pending)
+        publish(&path, pending, captured)
     };
     if publish().is_none() {
         tracing::warn!(

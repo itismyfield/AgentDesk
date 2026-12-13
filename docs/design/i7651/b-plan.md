@@ -265,40 +265,53 @@ D20 병합 전 예약을 반영한 모델을 TLC 2.19로 검사했다. 두 실�
 
 ### D16 재시작 보고서와 배수가 끝난 결과
 
-`I7651Restart.tla:290–334`은 한 채널에서 보고서와 성공 결과가 남은 Claude·Codex TUI 턴 하나, 대기 원본 하나, 재부팅 최대 한 번을 다룬다. 이전 버전은 O가 인수한 경우 표식, 미인수인 경우 구 본문 전송에 성공한 실행을 모델링한다. 수정 후에는 같은 episode의 안내를 먼저 예약한다. 예약 뒤 발송 전에 재부팅하면 발송 권한을 잃고 미확정 상태로 끝난다. 발송 결과는 성공, 응답 유실 후 도착, 응답 유실 후 미도착으로 나뉜다. 큐를 깨우는 조건에 안내 응답은 들어가지 않는다. dispatch가 있으면 첫 정산이 실패할 수 있다. 이때 다음 부팅이 일어나고 재정산이 성공한다고 가정한다. 실행 증명과 소유권을 읽을 수 있고, 행 제거가 성공하며, 활성화된 큐 처리 단계가 결국 실행된다고 가정한다.
+`I7651Restart.tla:291–386`은 요청 α가 준비된 뒤 그대로 커밋되거나, 최종 rename 실패로 취소된 다음 같은 프로세스에서 별도 채널의 β가 커밋되는 경우를 다룬다. `request`는 복원기가 현재 검사하는 행이고 `proof`는 실제 커밋된 요청이다. `DowntimeReject`는 α를 그대로 두고 검사 대상을 β로 옮긴다. 큐의 대기 입력과 진행성은 커밋된 채널 한 곳을 추적한다.
 
-| TLC 1.7.4 설정 | 생성 / 고유 | NoticeAtMostOnce | NoInputLoss | NextInputEventuallyProcessed | CBDeliverOnce | NoDowntimeBodyPost |
-|---|---:|---|---|---|---|---|
-| I7651RestartD16Before.cfg | 121 / 64 | 통과 | 통과 | 통과 | 통과 | 별도 검사에서 위반 |
-| I7651RestartD16After.cfg | 296 / 118 | 통과 | 통과 | 통과 | 통과 | 통과 |
+소유 봇은 같은 episode에 한 번만 발송을 예약한다. 예약 직후 재부팅하거나 응답을 잃으면 안내 상태는 `unknown`이다. 응답을 잃은 POST는 도착했을 수도 있고 누락됐을 수도 있다. 안내의 성공 응답은 큐 진행 조건에 포함되지 않는다. 원본이 있는 O 항목은 전체 전달 증명과 PG 영수증이 확보될 때까지 보존한다. 이전 원본이 남아 용량이 부족하면 현재 행도 남는다.
 
-이전 설정의 INVARIANTS에 `NoDowntimeBodyPost`를 추가하면 초기 상태 → `CBNativeEnds` → `DowntimeRestore`에서 미인수 본문의 `partialPosted`가 참이 된다. 두 설정에서 `DispatchKeepsRecovery`가 통과했다. 정산 전에는 사서함 토큰과 시도 ID를 담은 실행 행이 남는다. Gateway 공지 파일의 수명은 이 의무와 독립적이다. 수정 후에는 `ClosedNoticeWasDelivered`와 `NoticesEventuallySettled`도 통과한다.
+진행성은 소유 봇이 결국 복원을 실행하고, 안내 저장이 가능하며, 필요한 전달 증명과 PG가 복구되고, 보존 기간 안에 다음 복원에서 정산과 잠금 안 행 제거가 성공한다는 전제에 따른다. 재부팅은 최대 한 번이고 활성화된 큐 처리에는 약한 공정성을 둔다.
+
+| TLC 1.7.4 설정 | 생성 / 고유 | 검사 결과 |
+|---|---:|---|
+| I7651RestartD16Before.cfg | 4,421 / 1,704 | 이전 본문 게시와 세 경계 위반을 검출했다. 상태 수는 예상 위반 네 개를 제외한 완전 탐색 기준이다. |
+| I7651RestartD16After.cfg | 5,389 / 1,760 | 안전성 10개와 진행성 2개가 통과했다. |
+
+`expected/input-single-path/I7651Restart.tsv`의 두 행을 공식 검사기로 대조했다. Before는 최초 설계의 구 본문 게시와 이번 수리 전의 세 결함을 함께 모델링한다. After 설정에서 `Mut`만 각각 `d16Failed`, `d16Sibling`, `d16Evict`로 바꾸면 `CommittedRequestOnly`, `OwnerReservesOnly`, `OriginKeptUntilReceipt`가 각각 깨진다. After는 `NoDowntimeBodyPost`, `NoInputLoss`, `NoticeAtMostOnce`, `ClosedNoticeWasDelivered`, `DispatchKeepsRecovery`, `CustodyBeforeClose`, `CBDeliverOnce`, `NextInputEventuallyProcessed`, `NoticesEventuallySettled`도 검사한다.
 
 #### 운영 진입점 전수
 
-아래 좌표는 `src/services/discord/` 기준이다. 이전 버전의 좌표는 `b298fb90dc`를 기준으로 한다.
+Rust 경로는 별도 표기한 경우를 제외하고 `src/services/discord/` 기준이다.
 
 | 진입점 | 코드 경로 |
 |---|---|
+| CLI와 배포 요청 | `src/cli/dcserver_restart_marker.rs:103`, `scripts/_defaults.sh:1460,1487` → `runtime_bootstrap/spawns.rs:431,460,479` |
 | Gateway 부팅 | `runtime_bootstrap/framework_setup.rs:79` → `runtime_bootstrap/recovery_flush.rs:45` → `runtime_bootstrap/queued_recovery.rs:32` |
-| REST worker 부팅 | `runtime_bootstrap.rs:360` → `runtime_bootstrap/queued_recovery.rs:17,25,32` |
-| 두 경로의 공통 호출 | `runtime_bootstrap/queued_recovery.rs` → `recovery_engine/restore_inflight.rs`의 `restore_inflight_turns` → `restore_inflight_states` → `restore_inflight/downtime.rs`의 `settle` |
-| 공통 호출에서 제외되는 경로 | Herdr 선행 정산과 배수 전 watcher는 기존 경로에 남는다. Process·headless·예약·agy·실행 미확정 행에는 D16 안내 분기를 적용하지 않는다. |
+| REST worker 부팅 | `runtime_bootstrap.rs:361` → `runtime_bootstrap/queued_recovery.rs:17,25,32` |
+| 공통 복원 | `runtime_bootstrap/queued_recovery.rs:74,227` → `recovery_engine/restore_inflight.rs:82,107,211,270,289` → `recovery_engine/restore_inflight/downtime.rs:21` |
+| 공통 안내 호출 | `recovery_engine/restore_inflight.rs:1092`, `recovery_engine/restore_inflight/kickoff_identity.rs:29,142`, `recovery_engine/routing_orphan.rs:201`, `recovery_engine/herdr_row_end.rs:341` → `recovery_engine/completion_delivery.rs:383,402`. D16에서는 `recovery_engine/restore_inflight/downtime.rs:41`이 같은 함수를 사용한다. |
+| O 인수와 증명 | 위 두 호출은 `recovery_engine/restart_notice.rs:60,74`에서 인수 여부를 확인한다. 기존 인수 호출은 `recovery_engine/completion_delivery.rs:126,147,346`, `recovery_engine/herdr_admitted_restart.rs:125`, `recovery_engine/herdr_row_end.rs:295`, `turn_bridge/terminal_outcome_delivery/completion_proof.rs:9`, `turn_bridge/terminal_outcome_delivery/foreign_terminal_handoff.rs:706`, `tmux_watcher/o_delegated_arm.rs:35`에 있다. 증명은 `catch_up/phase1_sweep.rs:130`, `catch_up/phase2_sweep.rs:191`에서 다시 확인한다. |
+| 별도 처리 | `recovery_engine/restore_inflight.rs:177–196,257–267`의 Herdr 선행 정산과 agy 순서를 유지한다. Herdr는 `recovery_engine/herdr_row_end.rs:291`에서 기존 보고서를 사용한다. Process·headless·예약·실행 미확정 행과 배수 전 watcher는 D16 범위 밖이다. |
 
 #### 모델 전이와 코드
 
+이 표에서 `downtime.rs`는 `recovery_engine/restore_inflight/downtime.rs`, `o_pending.rs`는 `outbound/completed_turn_ledger/o_pending.rs`를 가리킨다.
+
 | 전이 | 실행 위치와 효과 |
 |---|---|
-| RestartInit, Reboot | `restart_report/request.rs`의 `record_committed_handoff`가 nonce와 세대를 대조하고 실행 행에 시도 ID를 저장한다. `restart_report.rs`의 `load_for_restore`는 해당 시도의 보고서를 읽는다. 큐는 `runtime_bootstrap/queued_recovery.rs`에서 복원한다. |
-| CBNativeEnds | `recovery_engine/jsonl_extract.rs:12`, `recovery_engine/terminal_watcher.rs:29,46`에서 마지막 오프셋 뒤 성공 결과와 배수를 확인한다. |
-| DowntimeRestore | `restart_notice::downtime_provider`와 `completion_delivery::o_owns_recovery_body`에서 실행과 O 소유를 판독한다. `restart_notice::schedule`이 예약을 확인하지 못하면 행을 유지한다. |
-| DowntimeAttempt | `restart_notice::schedule`에서 새로 예약한 안내만 한 번 시도한다. 재부팅 뒤에는 기존 예약으로 다시 발송하지 않는다. |
-| DowntimeDispatch | `restore_inflight/downtime.rs`의 `complete_dispatch`에서 dispatch를 정산한다. `db/session_transcripts.rs`의 `persist_dispatch_evidence`는 새 근거만 비공개로 삽입하고 기존 공개 행을 보존한다. |
-| DowntimeRetry | 정산이 실패하면 보존 기간 안에서 여러 번 재부팅해도 실행 nonce와 시도 ID가 남은 TUI DrainRestart 행을 복구한다. Gateway가 사용자 공지를 보낸 뒤 파일을 삭제해도 재개할 수 있다. |
-| DowntimeClose · CBCloseToken | `finish_recovered_turn_mailbox`에서 finalizer로 사서함을 정산한다. |
-| DowntimeClose · CBCloseRow | 비-O는 `receipt_settle::record`에서 실패 영수증을 확정한다. O는 `o_pending::capture`가 원본 ID를 보관하고 본문 전달이 증명되면 완료 영수증을 쓴다. `GuardedClearOutcome::for_downtime`은 잠금 안에서 세대·실행·시도 ID를 대조해 행을 제거한다. |
-| DowntimeClose · CBCloseBarrier | `clear_loaded_restart_report`가 같은 시도의 파일만 정리하고 `queue_io::input_owner::closed::closed`가 소유자를 깨운다. |
-| CBLook, CBNothingLeft | `router/message_handler/provider_dispatch/owner_input.rs:722–732`, `queue_io/input_owner/drive.rs:145,443,575`에서 큐 선두를 확인하고 빈 큐는 종료한다. |
+| RestartInit, DowntimePrepare | `inflight/model/state_ops.rs:18`, `restart_report/request.rs:45–121`에서 요청 세대와 턴을 대조해 시도 ID를 준비한다. 기존 시도와 세대는 유지한다. |
+| DowntimeCommit, DowntimeCancel, DowntimeBeta | `runtime_bootstrap/deferred_restart.rs:140–167` → `runtime_bootstrap/gateway_lease_recovery.rs:366–379`에서 요청 정보와 마지막 배리어 제공자를 구분해 게시한다. rename 실패 뒤에는 `scripts/_defaults.sh:1628`에서 취소하고 새 요청은 같은 커밋 경로를 탄다. |
+| DowntimeReject, Reboot | `restart_report/request.rs:29`, `restart_report.rs:265`, `downtime.rs:7`에서 해당 nonce의 증표를 읽어 요청 제공자·채널·턴·세대를 확인한다. 취소·누락·판독 실패 시 정산하지 않는다. |
+| DowntimeOwner | `recovery_engine/routing_orphan.rs:45,72`, `recovery_engine/restore_inflight.rs:270`에서 형제를 제외하고 소유 채널명을 재사용한다. Orphan은 기존 정리로 보낸다. |
+| CBNativeEnds | `recovery_engine/jsonl_extract.rs:12`, `recovery_engine/terminal_watcher.rs:29,46`에서 성공 결과와 배수를 확인한다. |
+| DowntimeRestore, DowntimeAttempt | `recovery_engine/restart_notice.rs:86,174`에서 같은 episode를 예약한다. 새 예약만 `recovery_engine/restart_notice.rs:114`에서 단발 전송한다. |
+| DowntimeCapture | `downtime.rs:41–57`, `o_pending.rs:65,188`에서 O 인수 또는 비-O 종료 영수증을 확인한다. 저장 실패는 `recovery_paths/shared.rs:171`, `recovery_paths/restart.rs:744`에서 전송 예산을 쓰지 않고 보류한다. |
+| DowntimeProof, DowntimeReceipt | `o_pending.rs:321,387,425`에서 전체 전달 증명과 PG 완료 영수증을 확인한 뒤 일치하는 항목을 제거한다. |
+| DowntimeFlush | `runtime_bootstrap/recovery_flush.rs:169,178`, `restart_report.rs:606`에서 보고서를 처리한다. `scripts/_defaults.sh:1391`, `scripts/lib/restart_handoff.py:29`는 만료된 증표의 참조가 남았거나 불명일 때 회수를 보류한다. |
+| DowntimeDispatch, DowntimeRetry | `downtime.rs:115,133,161`, `src/db/session_transcripts.rs:169`에서 공개 행을 보존하며 dispatch를 정산한다. 실패하면 실행 행과 커밋 증표로 다음 부팅에 재개한다. |
+| DowntimeClose · CBCloseToken | `downtime.rs:145` → `recovery_engine/restore_inflight/kickoff_identity.rs:174`에서 사서함을 정산한다. |
+| DowntimeClose · CBCloseRow | `downtime.rs:148`, `inflight/clear_store/snapshot.rs:28,195–229`에서 잠금 안에 저장 세대·episode·시도 ID를 대조하고 행을 지운다. |
+| DowntimeClose · CBCloseBarrier | `downtime.rs:153–155`, `queue_io/input_owner/closed.rs:42`에서 같은 보고서를 정리하고 소유자를 깨운다. |
+| CBLook, CBNothingLeft | `router/message_handler/provider_dispatch/owner_input.rs:723`, `queue_io/input_owner/drive.rs:145,443,575`에서 큐 선두를 확인하고 빈 큐는 종료한다. |
 | CBPaste | `queue_io/input_owner/drive.rs:41`, `queue_io/input_owner/pump.rs:43,64–65`, `queue_io/input_owner/effect.rs:101`에서 원본을 인계한다. |
 | CBSettle | `queue_io/input_owner/effect.rs:175–182`에서 제출된 원본을 정산한다. |
 

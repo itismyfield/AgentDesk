@@ -288,7 +288,7 @@ async fn settle_row(
             return Err("notice_not_delivered");
         }
     }
-    let report = (shared.runtime_ports.load_restart_report)(provider, &row);
+    let report = (shared.runtime_ports.load_restart_report)(provider, &row).report;
     #[cfg(any(test, feature = "test-support"))]
     row_end_hook_tests::hook("before_clear").await;
     if o_owned {

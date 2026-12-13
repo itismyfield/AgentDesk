@@ -33,7 +33,7 @@ mod request;
 use crate::services::provider::restart_report_env::{
     RESTART_REPORT_CHANNEL_ENV, RESTART_REPORT_PROVIDER_ENV,
 };
-pub(super) use request::record_committed_handoff;
+pub(super) use request::prepare_handoff;
 pub(crate) use request::requesting_turn_nonce;
 pub(crate) type RestartReportError = String;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -263,6 +263,16 @@ fn bound_path(provider: &ProviderKind, channel: u64, attempt: &str) -> Option<Pa
 }
 
 pub(super) fn load_for_restore(
+    provider: &ProviderKind,
+    row: &super::inflight::InflightTurnState,
+) -> super::shared_state::RestartRestore {
+    super::shared_state::RestartRestore {
+        committed: request::committed(provider, row).is_some(),
+        report: report_for_row(provider, row),
+    }
+}
+
+fn report_for_row(
     provider: &ProviderKind,
     row: &super::inflight::InflightTurnState,
 ) -> Option<RestartCompletionReport> {

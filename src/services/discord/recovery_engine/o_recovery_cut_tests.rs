@@ -462,7 +462,7 @@ async fn o_delegated_recovery_body_posts_only_the_marker_without_evidence() {
                 let kept = inflight::load_inflight_state_read_only(&provider, channel);
                 assert_eq!(kept.as_ref().map(|r| r.recovery_relay_attempts), Some(state.recovery_relay_attempts),
                     "outcome={outcome:?}, posts={:?}", recorder.contents());
-                assert_ne!(outcome, RecoveryRelayOutcome::NoticeOnly);
+                assert_eq!(outcome, RecoveryRelayOutcome::SettlementPending);
                 assert_eq!(wakes::owner_wakes(id), 0);
                 assert!(owner.v2_holds_source(next).await.unwrap());
                 assert_notice_without_body_evidence(&recorder, &provider, &state, vec![marker.clone()]).await;
@@ -730,7 +730,7 @@ async fn boot_tui_recovery_skips_legacy_reader_pg() {
             crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
         let runtime = Arc::get_mut(&mut shared).unwrap();
         Arc::get_mut(&mut runtime.engine).unwrap().provider = provider.clone();
-        runtime.runtime_ports.load_restart_report = |_, _| None;
+        runtime.runtime_ports.load_restart_report = |_, _| Default::default();
         runtime.router_ports.owner_wake = |shared, channel| {
             if inflight::load_inflight_state_read_only(&shared.provider, channel.get()).is_none() {
                 wakes::record_owner_wake(channel);

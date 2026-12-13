@@ -33,12 +33,18 @@ type CatchUpRetrySweep = for<'a> fn(
     &'a std::collections::HashMap<ChannelId, catch_up_retry::CatchUpRetryState>,
 ) -> PortFuture<'a, ()>;
 
+#[derive(Default)]
+pub struct RestartRestore {
+    pub report: Option<RestartCompletionReport>,
+    pub committed: bool,
+}
+
 /// Catch-up, restart and recovery operations installed by the runtime bootstrap.
 pub struct RuntimePorts {
     pub catch_up_retry_sweep: CatchUpRetrySweep,
     pub clear_restart_report_for_orphan: fn(&ProviderKind, u64),
     pub load_restart_report:
-        fn(&ProviderKind, &super::inflight::InflightTurnState) -> Option<RestartCompletionReport>,
+        fn(&ProviderKind, &super::inflight::InflightTurnState) -> RestartRestore,
     pub clear_loaded_restart_report: fn(Option<&RestartCompletionReport>),
     pub idle_tmux_repair_ready_for_input: fn(&ProviderKind, u64, &str) -> bool,
     #[cfg(unix)]

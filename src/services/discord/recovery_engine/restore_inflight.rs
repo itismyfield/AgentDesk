@@ -208,15 +208,11 @@ pub async fn restore_inflight_states(
             Ok(serenity::model::channel::Channel::Private(_))
         );
         let shadow = restart_notice::downtime_provider(provider, &state);
-        let bound = shadow.is_some() && state.restart_attempt.is_some();
-        if bound && !state.resumable_downtime(super::runtime_store::process_generation()) {
+        let Some(restore) = downtime::load(shared, provider, &state, shadow.is_some()) else {
             continue;
-        }
-        let restart_report = if shadow.is_none() || bound {
-            (shared.runtime_ports.load_restart_report)(provider, &state)
-        } else {
-            None
         };
+        let restart_report = restore.report;
+        let bound = shadow.is_some() && restore.committed;
         let clear_loaded_restart_report = shared.runtime_ports.clear_loaded_restart_report;
         let recovery_turn_id = super::analytics_transcript::recovered_transcript_turn_id(
             state.channel_id,
@@ -270,6 +266,13 @@ pub async fn restore_inflight_states(
             }
             continue;
         }
+        let tmux_session_name = restore_tmux_session_name(provider, &state);
+        let Ok(channel_name) = route
+            .channel_name(&state, tmux_session_name.as_deref(), true)
+            .await
+        else {
+            continue;
+        };
         if bound || restart_report.is_some() {
             let restart_tmux_name = recovery_tmux_session_name(provider, &state);
             let output_path_for_check = restart_report_output_path(provider, &state);
@@ -301,13 +304,6 @@ pub async fn restore_inflight_states(
             else {
                 continue;
             };
-            if route
-                .channel_name(&state, tmux_name.as_deref(), false)
-                .await
-                .is_err()
-            {
-                continue;
-            };
             if session_alive {
                 let ts = chrono::Local::now().format("%H:%M:%S");
                 tracing::info!(
@@ -315,11 +311,7 @@ pub async fn restore_inflight_states(
                     state.channel_id
                 );
                 clear_loaded_restart_report(restart_report.as_ref());
-                let Ok(effective_channel_name) =
-                    route.channel_name(&state, tmux_name.as_deref(), true).await
-                else {
-                    continue;
-                };
+                let effective_channel_name = channel_name;
                 {
                     let seed = crate::services::discord::scheduled_turn::channel_session_seed(
                         shared.pg_pool.as_ref(),
@@ -505,13 +497,6 @@ pub async fn restore_inflight_states(
         // placeholder/analytics step per use site, still recover the tmux session.
         let current_msg_id = optional_message_id(state.current_msg_id);
         let user_msg_id = optional_message_id(state.user_msg_id);
-        let tmux_session_name = restore_tmux_session_name(provider, &state);
-        let Ok(channel_name) = route
-            .channel_name(&state, tmux_session_name.as_deref(), true)
-            .await
-        else {
-            continue;
-        };
         let (fallback_output, fallback_input) = tmux_session_name
             .as_deref()
             .map(tmux_runtime_paths)

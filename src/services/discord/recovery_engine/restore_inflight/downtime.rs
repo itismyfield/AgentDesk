@@ -4,6 +4,20 @@ use crate::services::discord::outbound::restart_report_types::RestartCompletionR
 
 const COMPLETED: &str = "recovery_completed_during_downtime";
 
+pub(super) fn load(
+    shared: &SharedData,
+    provider: &ProviderKind,
+    row: &inflight::InflightTurnState,
+    tui: bool,
+) -> Option<crate::services::discord::shared_state::RestartRestore> {
+    if tui && row.restart_attempt.is_none() {
+        return Some(Default::default());
+    }
+    let restore = (shared.runtime_ports.load_restart_report)(provider, row);
+    (!tui || (restore.committed && row.resumable_downtime(runtime_store::process_generation())))
+        .then_some(restore)
+}
+
 pub(super) async fn settle(
     http: &Arc<serenity::Http>,
     shared: &Arc<SharedData>,
@@ -24,7 +38,7 @@ pub(super) async fn settle(
         let Ok(owned) = completion_delivery::o_owns_recovery_body(state, state.channel_id) else {
             return;
         };
-        if !restart_notice::schedule(
+        let notice = restart_notice::interrupt(
             http,
             shared,
             state,
@@ -33,8 +47,8 @@ pub(super) async fn settle(
             "",
             owned.then_some(provider),
         )
-        .await
-        {
+        .await;
+        if notice == RecoveryRelayOutcome::SettlementPending {
             return;
         }
         if !owned
@@ -43,7 +57,7 @@ pub(super) async fn settle(
         {
             return;
         }
-        RecoveryRelayOutcome::NoticeOnly
+        notice
     } else {
         let text = if answer.trim().is_empty() {
             RECOVERED_WITHOUT_TEXT.to_owned()

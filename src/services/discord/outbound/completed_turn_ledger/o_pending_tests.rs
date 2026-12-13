@@ -137,6 +137,12 @@ async fn i7441b_pending_byte_eviction_and_corrupt_quarantine() {
     assert!(records.iter().any(|p| p.id == row.user_msg_id));
     assert!(std::fs::metadata(&file).unwrap().len() <= 8 * 1024 * 1024);
     row.input_origin_ids = vec!["B".into()];
+    let mut conflicting = row.clone();
+    conflicting.session_id = Some("different-session".into());
+    assert!(capture(&ProviderKind::Claude, &row).await);
+    let original = std::fs::read(&file).unwrap();
+    assert!(!capture(&ProviderKind::Claude, &conflicting).await);
+    assert!(std::fs::read(&file).unwrap() == original);
     let mut failures = Vec::new();
     for (boundary, size, evictable) in [
         ("age", 2, true),
@@ -178,13 +184,6 @@ async fn i7441b_pending_byte_eviction_and_corrupt_quarantine() {
         failures.is_empty(),
         "boundary, cache available, accepted, preserved: {failures:?}"
     );
-    let mut conflicting = row.clone();
-    conflicting.session_id = Some("different-session".into());
-    save(&file, &[]).unwrap();
-    assert!(capture(&ProviderKind::Claude, &row).await);
-    let original = std::fs::read(&file).unwrap();
-    assert!(!capture(&ProviderKind::Claude, &conflicting).await);
-    assert!(std::fs::read(&file).unwrap() == original);
     std::fs::write(&file, b"corrupt pending").unwrap();
     capture(&ProviderKind::Claude, &f.row).await;
     assert_eq!(read(&file).unwrap().len(), 1);

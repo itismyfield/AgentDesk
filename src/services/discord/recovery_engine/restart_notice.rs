@@ -57,21 +57,40 @@ impl inflight::InflightTurnState {
     }
 }
 
-pub(super) async fn schedule(
+pub(super) async fn interrupt(
+    http: &Arc<serenity::Http>,
+    shared: &Arc<SharedData>,
+    row: &inflight::InflightTurnState,
+    channel: ChannelId,
+    shadow: ShadowProvider,
+    text: &str,
+    owner: Option<&ProviderKind>,
+) -> RecoveryRelayOutcome {
+    let reserved = schedule(http, shared, row, channel, shadow, text).await;
+    let captured = match owner {
+        None => true,
+        #[cfg(unix)]
+        Some(provider) => {
+            super::super::outbound::completed_turn_ledger::o_pending::capture(provider, row).await
+        }
+        #[cfg(not(unix))]
+        Some(_) => false,
+    };
+    if reserved && captured {
+        RecoveryRelayOutcome::NoticeOnly
+    } else {
+        RecoveryRelayOutcome::SettlementPending
+    }
+}
+
+async fn schedule(
     http: &Arc<serenity::Http>,
     shared: &Arc<SharedData>,
     row: &inflight::InflightTurnState,
     channel: ChannelId,
     provider: ShadowProvider,
     text: &str,
-    _o_owner: Option<&ProviderKind>,
 ) -> bool {
-    #[cfg(unix)]
-    if let Some(owner) = _o_owner
-        && !super::super::outbound::completed_turn_ledger::o_pending::capture(owner, row).await
-    {
-        return false;
-    }
     let Some(intent) = Intent::exact(
         channel.get(),
         provider,
@@ -120,17 +139,7 @@ pub(super) async fn settle_agy(
         let recorded =
             super::receipt_settle::record(shared.pg_pool.as_ref(), row, failed, chrono::Utc::now())
                 .await;
-        if !recorded
-            || !schedule(
-                http,
-                shared,
-                row,
-                channel,
-                ShadowProvider::Antigravity,
-                "",
-                None,
-            )
-            .await
+        if !recorded || !schedule(http, shared, row, channel, ShadowProvider::Antigravity, "").await
         {
             return false;
         }
