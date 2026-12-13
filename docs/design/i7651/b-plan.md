@@ -285,11 +285,11 @@ D19 W32 합류 전 main의 `I7651RestartAfter.cfg`는 깊이 27에서 고유 상
 | Prepare, Create, MissBeforeCreate | `../tui_o/writer/deliver.rs:567,585,675`의 준비 기록, POST와 결과 불명. 전송 효과가 없었던 경우도 확인 대상이다. |
 | Resolve, GiveUp | `../tui_o/writer/deliver.rs:691,724`, `../tui_o/writer/confirm.rs:188`, `../tui_o/writer/restart_notice.rs:46`에서 확인 결과를 적용한다. |
 | DecideCommittedAnchor, FinishCommittedMailbox | `recovery_paths/restart.rs:499`, `recovery_paths/anchor_repost_gate.rs:6`에서 재게시를 판정하고 `recovery_engine/restore_inflight.rs:1759,1766`에서 mailbox와 행을 정리한다. |
-| ProbeTick, NudgeExisting, NudgeUnavailable, SettleProbe | `health/relay_auto_heal/producer_resume_pass.rs:75`에서 탐지하고 `health/relay_auto_heal.rs:117,125,139`에서 기존 watcher 깨우기와 재부착 여부를 정한다. |
+| ProbeTick, NudgeExisting, NudgeUnavailable, SettleProbe | [producer_resume_pass.rs · L75](https://github.com/itismyfield/AgentDesk/blob/92970bd7920f1052133f028684d839760da2f4d5/src/services/discord/health/relay_auto_heal/producer_resume_pass.rs#L75)에서 탐지하고 `health/relay_auto_heal.rs:117,125,139`에서 기존 watcher 깨우기와 재부착 여부를 정한다. |
 | IdlePartialTick | `recovery_engine/idle_captured_response.rs:98,103,168,190`에서 미고정 본문을 거절한다. `inflight/save_store/identity_gate/runtime_stamp.rs:57`과 `recovery_engine/idle_captured_response.rs:25`가 고정 범위를 확인한다. |
 | ConfirmIdleReceipt | `recovery_engine/terminal_text_idempotency.rs:27,59`와 `inflight/save_store/identity_gate/runtime_stamp/captured_terminal_admission.rs:412`에서 저장된 영수증의 출처와 범위를 확인한다. |
 | SettleIdleReceipt | `recovery_engine/idle_captured_response.rs:327,339,353,395,492`에서 actor와 저장 세대를 대조하고, 같은 행의 정산 및 정리 성공을 한 전이로 나타낸다. |
-| Queue, CBSweepNext, CBNativeEnds | `health/relay_auto_heal/producer_resume_pass.rs:84`, `relay_recovery_leaked_row_sweep.rs:61,71`, `tui_direct_pending_start/foreign_recovery.rs:491`의 독립 회수와 종료 증거 확인. |
+| Queue, CBSweepNext, CBNativeEnds | [producer_resume_pass.rs · L84](https://github.com/itismyfield/AgentDesk/blob/92970bd7920f1052133f028684d839760da2f4d5/src/services/discord/health/relay_auto_heal/producer_resume_pass.rs#L84), `relay_recovery_leaked_row_sweep.rs:61,71`, `tui_direct_pending_start/foreign_recovery.rs:491`의 독립 회수와 종료 증거 확인. |
 | CBSweepRecover, CBSweepClear, CBCloseRow, CBLifecycleClears, CBCloseBarrier | `tui_direct_pending_start/foreign_recovery.rs:178,197,63`의 finalizer 또는 수명 종료 정리와 `relay_recovery_leaked_row_sweep.rs:64`의 대기열 깨우기. |
 | CBLook, CBNothingLeft, CBPaste, CBSettle | `queue_io/input_owner/drive.rs:446,458,575`에서 원본을 찾고 넘긴다. `queue_io/input_owner/effect.rs:107,183`에서 실행 결과로 정산한다. |
 | DropInput | `runtime_bootstrap/queued_recovery.rs:87`의 원본 보존을 깨뜨리는 모델 전용 반례다. |
