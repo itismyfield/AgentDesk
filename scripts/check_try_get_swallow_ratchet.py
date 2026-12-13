@@ -15,10 +15,10 @@ from rust_lex import pairs, tokens
 from ratchet_admission import _git_text, comparison_base
 
 BASELINE = "scripts/try_get_swallow_baseline.json"
-SWALLOWS = {"ok", "unwrap_or", "unwrap_or_default", "unwrap_or_else"}
+SWALLOWS = {"ok", "unwrap_or", "unwrap_or_default", "unwrap_or_else", "map_or", "map_or_else", "map_or_default"}
 TERMINALS = {
     "err", "expect", "expect_err", "unwrap", "unwrap_err", "unwrap_unchecked", "unwrap_err_unchecked",
-    "map_or", "map_or_else", "map_or_default", "transpose", "into_iter", "iter", "iter_mut",
+    "transpose", "into_iter", "iter", "iter_mut",
 }
 
 
