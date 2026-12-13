@@ -19,16 +19,17 @@ pub enum Custody {
     PendingStart,
     /// A terminal delivery Legacy still owns, or one unreadable beside a pending start.
     Active,
+    RetainedTerminal,
 }
 
 impl Custody {
     /// A pending start or a terminal delivery; strict callers read both as the former `Active`.
     pub fn active(self) -> bool {
-        matches!(self, Self::PendingStart | Self::Active)
+        self == Self::PendingStart || self.blocks_takeover()
     }
 
     /// A Codex takeover leaves Legacy its turn identity, so only a held terminal delivery stops it.
     pub fn blocks_takeover(self) -> bool {
-        self == Self::Active
+        matches!(self, Self::Active | Self::RetainedTerminal)
     }
 }

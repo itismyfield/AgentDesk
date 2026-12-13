@@ -22,6 +22,8 @@ mod intake_delivery_sweep;
 #[path = "herdr_terminate/missing_marker_tests.rs"]
 mod missing_marker_tests;
 mod o_writer_host;
+#[cfg(test)]
+pub(super) use o_writer_host::local_custody;
 mod orphan_recovery;
 mod owner_cleanup;
 pub(super) mod owner_execution;
