@@ -14,7 +14,7 @@ mod entry_abort_mailbox_tests;
 #[path = "turn_bridge/headless_delivery/production_seam_tests.rs"]
 mod production_seam_tests;
 
-#[path = "turn_bridge/tmux_runtime/stop_host_tests.rs"]
+#[path = "turn_stop/stop_host_tests.rs"]
 mod stop_host_tests;
 
 #[cfg(unix)]
@@ -22,7 +22,7 @@ mod stop_host_tests;
 mod codex_replacement_tests;
 
 #[cfg(unix)]
-#[path = "turn_bridge/tmux_runtime/codex_stop_delivery_tests.rs"]
+#[path = "turn_stop/codex_stop_delivery_tests.rs"]
 mod codex_stop_delivery_tests;
 
 #[path = "turn_bridge/stream_tick/footer_retirement_raw_history_tests.rs"]
@@ -36,7 +36,7 @@ mod settled_delivery_tests;
 mod o_stream_regression_tests;
 
 #[cfg(unix)]
-#[path = "turn_bridge/tmux_runtime/herdr_stop_pane_tests.rs"]
+#[path = "turn_stop/herdr_stop_pane_tests.rs"]
 mod herdr_stop_pane_tests;
 
 #[cfg(test)]
@@ -47,11 +47,11 @@ mod followup_draft_kickoff_tests {
     use poise::serenity_prelude::{ChannelId, MessageId};
 
     use crate::services::discord::busy_followup_retry_store::draft_release_watch::draft_release_watches;
-    use crate::services::discord::inflight::InflightTurnState;
-    use crate::services::discord::turn_bridge::followup_requeue::draft_release::DRAFT_RELEASE_POLL;
-    use crate::services::discord::turn_bridge::followup_requeue::{
+    use crate::services::discord::followup::draft_release::DRAFT_RELEASE_POLL;
+    use crate::services::discord::followup::{
         BusyAttempt, requeue_claude_tui_followup_pre_submit_timeout,
     };
+    use crate::services::discord::inflight::InflightTurnState;
     use crate::services::provider::ProviderKind;
 
     /// A failed attempt that cost no bridge time.

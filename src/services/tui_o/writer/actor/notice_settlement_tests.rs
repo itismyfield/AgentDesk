@@ -292,6 +292,7 @@ async fn closed_non_posted_notice_outcome_clears_boot_debt_while_body_keeps_debt
         local_retry: Option<LocalRetryMark>,
     ) -> LedgerEntry {
         LedgerEntry::Prepared {
+            tool_card_members: Vec::new(),
             serial,
             unit_key: ev.unit_key.clone().unwrap(),
             piece_index: 0,
@@ -444,6 +445,7 @@ async fn closed_non_posted_notice_outcome_clears_boot_debt_while_body_keeps_debt
         let anchor_id = actor.writer_mut_for_test().store().ledger().anchor();
         for entry in [
             LedgerEntry::Prepared {
+                tool_card_members: Vec::new(),
                 serial: 0,
                 unit_key: piece.unit_key.clone(),
                 piece_index: piece.index,

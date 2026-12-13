@@ -25,6 +25,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
+from scripts.ci.script_check_registry import registry_text
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts/check_durable_frontier_writer_call_sites.py"
@@ -115,7 +116,7 @@ class SourceContractTests(unittest.TestCase):
 
     def test_ci_script_checks_runs_this_gate(self):
         """A gate nobody runs is the #5003 shape. Pin the wiring, not the intent."""
-        wiring = (ROOT / "scripts/ci-script-checks.sh").read_text(encoding="utf-8")
+        wiring = registry_text(ROOT)
         self.assertIn("scripts/check_durable_frontier_writer_call_sites.py", wiring)
 
     def test_classifier_matches_hand_verified_cfg_test_boundaries(self):

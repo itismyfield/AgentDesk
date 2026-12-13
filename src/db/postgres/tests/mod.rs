@@ -257,7 +257,7 @@ fn missing_fixture_base_panics_only_when_the_lane_requires_postgres() {
     assert_eq!(super::postgres_test_database_url_base(), None);
 }
 
-struct TestDatabase {
+pub(super) struct TestDatabase {
     admin_url: String,
     database_name: String,
     database_url: String,
@@ -267,7 +267,7 @@ struct TestDatabase {
 }
 
 impl TestDatabase {
-    async fn create() -> Self {
+    pub(super) async fn create() -> Self {
         let base = super::postgres_test_database_url_base().unwrap_or_else(|| {
             panic!(
                 "db::postgres Config fixtures require POSTGRES_TEST_DATABASE_URL_BASE before CREATE"
@@ -313,7 +313,7 @@ impl TestDatabase {
         }
     }
 
-    async fn drop(mut self) {
+    pub(super) async fn drop(mut self) {
         let result =
             super::drop_test_database(&self.admin_url, &self.database_name, "db::postgres tests")
                 .await;
@@ -424,7 +424,7 @@ async fn insert_phase_gate_kind(
     .await
     .map(|_| ())
 }
-fn postgres_test_config(test_db: &TestDatabase) -> crate::config::Config {
+pub(super) fn postgres_test_config(test_db: &TestDatabase) -> crate::config::Config {
     let mut config = crate::config::Config::default();
     config.database.enabled = true;
     config.database.pool_max = 4;
@@ -1163,9 +1163,6 @@ async fn sync_agents_writes_and_preserves_preferred_intake_node_labels() {
         serde_json::json!(["mac-mini"])
     );
 
-    // 2. Seed an out-of-band label, then sync with the field ABSENT (None:
-    //    agent in yaml but no key). COALESCE($11=NULL, existing) must
-    //    preserve the existing value instead of wiping it.
     sqlx::query("UPDATE agents SET preferred_intake_node_labels = $1 WHERE id = $2")
         .bind(serde_json::json!(["mac-book"]))
         .bind("pg-agent")
@@ -1518,60 +1515,6 @@ async fn agent_ids_after_sync(pool: &PgPool) -> Vec<String> {
         .fetch_all(pool)
         .await
         .expect("list agents")
-}
-
-#[tokio::test]
-async fn agent_sync_keeps_a_removed_agent_that_an_agent_scheduled_message_needs() {
-    let test_db = TestDatabase::create().await;
-    let config = postgres_test_config(&test_db);
-    let pool = connect_test_pool_and_migrate_config(&config, "db::postgres smsg fk test pool")
-        .await
-        .expect("connect and migrate postgres")
-        .expect("postgres pool");
-    insert_stale_agent_for_sync(&pool, "gone-agent").await;
-    insert_stale_agent_for_sync(&pool, "gone-push").await;
-    for (id, kind, agent) in [
-        ("m-agent", "agent", "gone-agent"),
-        ("m-push", "push", "gone-push"),
-    ] {
-        sqlx::query(
-            "INSERT INTO scheduled_messages
-                     (id, content, target_channel_id, delivery_kind, agent_id, scheduled_at)
-                 VALUES ($1, 'hi', '123', $2, $3, NOW() + INTERVAL '1 day')",
-        )
-        .bind(id)
-        .bind(kind)
-        .bind(agent)
-        .execute(&pool)
-        .await
-        .expect("insert scheduled message");
-    }
-
-    sync_agents_from_config_pg(&pool, &config.agents)
-        .await
-        .expect("an agent-kind scheduled message must not fail the boot sync");
-
-    assert_eq!(
-        agent_ids_after_sync(&pool).await,
-        ["gone-agent", "pg-agent"]
-    );
-    let refs: Vec<(String, Option<String>)> =
-        sqlx::query_as("SELECT id, agent_id FROM scheduled_messages ORDER BY id")
-            .fetch_all(&pool)
-            .await
-            .expect("list scheduled messages");
-    assert_eq!(
-        refs,
-        [
-            ("m-agent".to_string(), Some("gone-agent".to_string())),
-            ("m-push".to_string(), None),
-        ]
-    );
-
-    close_test_pool(pool, "db::postgres smsg fk test pool")
-        .await
-        .expect("close postgres pool");
-    test_db.drop().await;
 }
 
 #[tokio::test]

@@ -89,6 +89,30 @@ GET/HEAD/OPTIONS 이외의 요청은 `Sec-Fetch-Site: cross-site`이거나 Origi
 다음에 author가 대상 봇의 owner·allowed_user_ids인지 본다. 같은 호스트의 iMessage
 브리지는 토큰 없이 loopback으로 이를 증명한다.
 
+같은 PostgreSQL을 쓰는 노드로 `turn/deliver` 요청을 재시도할 때는 같은
+`origin_id`와 함께 에이전트, 대상 채널과 provider, `author_discord_user_id`,
+`source`, 입력 본문을 유지한다. 재시도도 호출자 인증과 작성자 권한 검사를
+거친다. 같은 `origin_id`로 저장된 요청 신원과 다른 입력을 보내면
+`409 origin_conflict`가 반환된다.
+
+예를 들어 A에서 입력이 큐에 들어갔지만 감사 정산이 지연되면 다음과 같이 동작한다.
+
+1. A가 로컬 영수증을 쓴 뒤 공유 DB에 정산 대기 결과를 두 번 모두 저장하지
+   못하면 `503 admission_settlement_failed`를 반환한다. 전달은 이미 한 번
+   일어났고, DB에는 `admitting` 예약만 남는다. `admission_result`는 비어 있고
+   `audit_logs`에 해당 `inject` 행은 없다.
+2. DB가 복구돼도 B는 A의 로컬 영수증을 볼 수 없어 `202 admission_pending`을
+   반환한다. 이 응답은 전달 결과를 아직 확인할 수 없다는 뜻이다. B는 성공을
+   추정하거나 입력을 다시 전달하지 않고 기존 예약을 유지한다.
+3. A에 같은 요청을 보내면 A가 영수증으로 정산해 `200 queued`를 반환한다.
+   공유 DB에 `admitted` 상태와 응답이 저장되고 `inject` 감사 행이 하나 생긴다.
+4. 이후 B는 로컬 영수증 없이도 저장된 상태 코드와 응답 본문을 그대로 돌려준다.
+   전체 과정에서 백엔드 호출은 한 번, 감사 행은 한 개다.
+
+공유 DB에 정산 대기 결과가 있으면 B도 그 결과로 정산할 수 있다. A의 로컬
+영수증만 남은 경우에는 B로 소유권이 자동 이관되지 않으므로 영수증을 보유한
+A에서 재시도해야 한다.
+
 [API 인증 미들웨어](../src/server/routes/auth.rs)는 토큰 미설정 시 일반 요청을
 통과시킨다. 도달 가능한 호출자는 경로별 추가 제한이 없는 조회·변경 API를
 인증 없이 호출할 수 있다. 기존 경로별 제한은 이 결정이나 바인드 opt-in으로

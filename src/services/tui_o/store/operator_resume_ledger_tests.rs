@@ -12,6 +12,7 @@ fn key() -> UnitKey {
 
 fn prepared(serial: u64) -> LedgerEntry {
     LedgerEntry::Prepared {
+        tool_card_members: Vec::new(),
         reply_to: None,
         notice_origin: None,
         local_retry: None,

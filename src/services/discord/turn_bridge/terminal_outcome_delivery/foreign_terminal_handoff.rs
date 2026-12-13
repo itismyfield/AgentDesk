@@ -40,7 +40,7 @@ pub(super) async fn prepare_receipt_disposition(
         let cancel_source = state
             .cancel_token
             .cancel_source()
-            .unwrap_or_else(|| tmux_runtime::ANONYMOUS_TURN_BRIDGE_TEARDOWN_REASON.to_string());
+            .unwrap_or_else(|| turn_stop::ANONYMOUS_TURN_BRIDGE_TEARDOWN_REASON.to_string());
         if ctx.cancelled
             && (ctx.bridge_output_owner.is_some()
                 || receipt_disposition
@@ -146,15 +146,7 @@ pub(super) async fn handle_known_owner(
                 gateway.can_deliver_directly(),
             ) == Ok(true)
                 && optional_durable_current_msg_id_from_detached(ctx.current_msg_id).is_some();
-            if o_panel
-                || should_delete_bridge_created_watcher_orphan_response(
-                    ctx.watcher_handoff_claim_outcome,
-                    ctx.bridge_created_response_placeholder_msg_id,
-                    ctx.current_msg_id,
-                )
-            {
-                // #3607: preserve committed terminal anchors; delete, record,
-                // and retry only genuine non-terminal orphan spinners.
+            if o_panel {
                 cleanup_or_preserve_watcher_orphan_spinner(
                     shared_owned.clone(),
                     provider,

@@ -28,7 +28,7 @@ fn reconcile<T>(
     state: &mut Snapshot,
     apply: impl FnOnce(&mut Store) -> Result<T, String>,
 ) -> Result<T, String> {
-    let owned = owned(state);
+    let owned: Vec<_> = owned(state, |_| true, || {}).collect();
     let mut before = HashMap::new();
     for (entry, slot) in &owned {
         let bytes = encoded_digest(entry)?;

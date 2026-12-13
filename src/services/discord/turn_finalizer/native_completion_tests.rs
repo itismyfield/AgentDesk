@@ -2,11 +2,8 @@ use crate::services::discord::turn_finalizer::terminal_handler::native_supply::n
 use super::*;
 use crate::config::TestRuntimeRootGuard;
 use crate::db::test_postgres_db::TestPostgresDb;
-use crate::services::discord::{inflight, scheduled_turn::ScheduledTurnMark};
+use crate::services::discord::inflight;
 use crate::services::discord::{receipt_settle, turn_finalizer::native_prepare::BootInputs};
-use crate::services::scheduled_messages::turn_completion::{
-    ScheduledTurnOutcome, tests::launch_agent_delivery,
-};
 use crate::services::tui_input::human_frame::history::v2::native::{Outcome, Settlement};
 use crate::services::tui_o::writer::input_facts::native::Evidence;
 use serde_json::json;
@@ -167,65 +164,60 @@ async fn transcript(pool: &PgPool, turn_id: &str) -> Option<(String, bool)> {
     .unwrap()
 }
 
-async fn scheduled(
-    pool: &PgPool,
-    turn_id: &str,
-) -> Option<(String, chrono::DateTime<chrono::Utc>)> {
-    sqlx::query_as("SELECT turn_outcome, turn_outcome_at FROM scheduled_message_deliveries WHERE turn_id = $1 AND turn_outcome IS NOT NULL")
-        .bind(turn_id).fetch_optional(pool).await.unwrap()
-}
-
 #[tokio::test]
 async fn native_8148_completion_records_only_its_own_run_once_pg() {
+    use crate::db::session_transcripts::{
+        RecentContextBoundary, RecentContextBoundaryKind, fetch_recent_channel_prompt_context,
+        record_recent_context_boundary,
+    };
+
     let fixture = CompletionFixture::new().await;
     let pool = &fixture.pool;
     let shared = fixture.shared(1);
-    for (index, (case, outcome, writes_transcript)) in [
-        ("shared", Some("delivered"), true),
-        ("scheduled-isolated", Some("delivered"), true),
-        ("clear-fence", Some("delivered"), false),
-        ("cancelled", None, false),
-        ("replaced", None, false),
-        ("cleared", None, false),
-        ("unreadable", None, false),
+    let boundary = RecentContextBoundary {
+        kind: RecentContextBoundaryKind::Cleared,
+        previous_session: None,
+    };
+    for (index, (case, context)) in [
+        ("shared", Some(true)),
+        ("routine", Some(false)),
+        ("covered", Some(true)),
+        ("clear-fence", Some(false)),
+        ("cancelled", None),
+        ("replaced", None),
+        ("cleared", None),
+        ("unreadable", None),
     ]
     .into_iter()
     .enumerate()
     {
+        let channel = ChannelId::new(81480500 + index as u64);
         let f = Fixture::at(
             fixture.root.join(format!("{case}.json")),
-            81480500 + index as u64,
+            channel.get(),
             true,
         );
         let mut row = b2b_row(&f);
-        let key = TurnKey::new(
-            ChannelId::new(row.channel_id),
-            row.user_msg_id,
-            row.born_generation,
-        )
-        .with_episode_nonce(row.turn_nonce.as_deref());
+        if case == "routine" {
+            row.routine_presentation = row.routine_presentation.clone().isolate_run();
+        }
+        let key = TurnKey::new(channel, row.user_msg_id, row.born_generation)
+            .with_episode_nonce(row.turn_nonce.as_deref());
+        let channel = channel.to_string();
+        let clear = || record_recent_context_boundary(Some(pool), &channel, &boundary);
         let turn_id = turn(&row);
-        launch_agent_delivery(pool, case, &turn_id, false, "fail").await;
-        row.scheduled = ScheduledTurnMark::Scheduled {
-            turn_id: turn_id.clone(),
-            isolated: case == "scheduled-isolated",
-            outcome: Some(ScheduledTurnOutcome::ProviderError),
-        };
         inflight::save_inflight_state(&row).unwrap();
-        let evidence = proof(
-            &f,
-            Some("own answer"),
-            if case == "cancelled" {
-                Disposition::Cancelled
-            } else {
-                Disposition::Executed
-            },
-        );
+        let disposition = if case == "cancelled" {
+            Disposition::Cancelled
+        } else {
+            Disposition::Executed
+        };
+        let evidence = proof(&f, Some("own answer"), disposition);
         let settlement = durable(&f, &evidence);
-        if case == "scheduled-isolated" {
+        if case == "routine" {
             sqlx::query("INSERT INTO routines (id, script_ref, name) VALUES ('native-completion', 'fixture', 'fixture')").execute(pool).await.unwrap();
             sqlx::query("INSERT INTO routine_runs (id, routine_id, turn_id, result_json) VALUES ('run', 'native-completion', $1, $2)")
-                .bind(&turn_id).bind(json!({"channel_id":row.channel_id.to_string()})).execute(pool).await.unwrap();
+                .bind(&turn_id).bind(json!({"channel_id":channel})).execute(pool).await.unwrap();
         }
         match case {
             "replaced" => {
@@ -237,37 +229,55 @@ async fn native_8148_completion_records_only_its_own_run_once_pg() {
                 &ProviderKind::Claude,
                 row.channel_id
             )),
-            "clear-fence" => crate::db::session_transcripts::record_channel_clear_boundary(
-                Some(pool),
-                &row.channel_id.to_string(),
-            )
-            .await
-            .unwrap(),
+            "clear-fence" => clear().await.unwrap(),
             "unreadable" => {
                 std::fs::write(&f.ticket.source.as_ref().unwrap().transcript, "").unwrap()
             }
             _ => {}
         }
-        record(&shared, &settlement, &evidence, key, Some(&row), None).await;
-        let first = scheduled(pool, &turn_id).await;
-        record(&shared, &settlement, &evidence, key, Some(&row), None).await;
-        assert_eq!(scheduled(pool, &turn_id).await, first, "{case}");
-        if writes_transcript {
-            let (body, channel_context) = transcript(pool, &turn_id).await.expect(case);
+        let replay = || record(&shared, &settlement, &evidence, key, Some(&row), None);
+        let rows = || {
+            sqlx::query_as::<_, (i64, String, bool)>(
+                "SELECT id, assistant_message, channel_context FROM session_transcripts WHERE turn_id = $1",
+            )
+            .bind(&turn_id)
+            .fetch_all(pool)
+        };
+        replay().await;
+        let saved = rows().await.unwrap();
+        assert_eq!(saved.len(), usize::from(context.is_some()), "{case}");
+        if let Some(expected) = context {
+            let (_, body, channel_context) = &saved[0];
             assert!(
                 body.contains("own answer") && body.contains("continued answer"),
                 "{case}: {body}"
             );
             assert!(!body.contains("earlier answer"), "{case}: {body}");
-            assert!(channel_context, "{case}");
-        } else {
-            assert_eq!(transcript(pool, &turn_id).await, None, "{case}");
+            assert_eq!(*channel_context, expected, "{case}");
         }
-        assert_eq!(
-            first.as_ref().map(|(status, _)| status.as_str()),
-            outcome,
-            "{case}"
-        );
+        let clears: &[bool] = match case {
+            "covered" => &[true, false],
+            "clear-fence" => &[false, true],
+            _ => &[false],
+        };
+        for &clear_before_replay in clears {
+            if clear_before_replay {
+                clear().await.unwrap();
+            }
+            replay().await;
+            assert_eq!(rows().await.unwrap(), saved, "{case}");
+            if matches!(case, "covered" | "clear-fence") {
+                let (pairs, pending) = fetch_recent_channel_prompt_context(pool, &channel, 3)
+                    .await
+                    .unwrap();
+                assert_eq!(pending.unwrap().kind, boundary.kind, "{case}");
+                assert_eq!(pairs.len(), usize::from(case == "covered"), "{case}");
+                if let Some(pair) = pairs.first() {
+                    assert_eq!(pair.user_message, row.user_text);
+                    assert_eq!(pair.assistant_message, saved[0].1);
+                }
+            }
+        }
     }
     fixture.close().await;
 }
@@ -538,12 +548,6 @@ async fn native_8148_completion_empty_boot_ignores_watcher_mirror_and_retries_on
     let pool = &fixture.pool;
     let mut row = b2b_row(&f);
     let turn_id = turn(&row);
-    launch_agent_delivery(pool, "native-empty", &turn_id, false, "fail").await;
-    row.scheduled = ScheduledTurnMark::Scheduled {
-        turn_id: turn_id.clone(),
-        isolated: false,
-        outcome: Some(ScheduledTurnOutcome::ProviderError),
-    };
     row.terminal_delivery_committed = true;
     row.full_response = "wrong watcher outcome".into();
     row.user_text = "DISPATCH: unrelated native boot quote".into();
@@ -558,12 +562,6 @@ async fn native_8148_completion_empty_boot_ignores_watcher_mirror_and_retries_on
         "native row reached legacy restore dispatch inference"
     );
     assert!(on_disk(row.channel_id).is_some());
-    assert_eq!(
-        scheduled(pool, &turn_id).await,
-        None,
-        "native row's old mirror cannot settle it at boot"
-    );
-
     let mut row = on_disk(row.channel_id).unwrap();
     row.input_origin_ids = vec!["native-receipt-origin".into()];
     inflight::save_inflight_state(&row).unwrap();
@@ -600,12 +598,7 @@ async fn native_8148_completion_empty_boot_ignores_watcher_mirror_and_retries_on
 
     durable(&f, &evidence);
     fixture.restore(&shared).await;
-    let first = scheduled(pool, &turn_id)
-        .await
-        .expect("empty scheduled outcome");
-    assert_eq!(first.0, "empty_response");
     fixture.restore(&shared).await;
-    assert_eq!(scheduled(pool, &turn_id).await, Some(first));
     assert_eq!(transcript(pool, &turn_id).await, None);
     assert!(cleanup_complete(&f));
     fixture.close().await;
@@ -629,7 +622,6 @@ async fn native_8148_fix1_boot_dynamic_channel_transcript_pg() {
         ("alias", "new-primary", 0, true),
         ("foreign", "foreign", 500, false),
         ("unregistered-key", "different-primary", 0, false),
-        ("scheduled-snapshot", "scheduled-snapshot", 0, false),
     ]
     .into_iter()
     .enumerate()
@@ -668,13 +660,6 @@ async fn native_8148_fix1_boot_dynamic_channel_transcript_pg() {
         }
         row.session_key = Some(key);
         let turn_id = turn(&row);
-        if case == "scheduled-snapshot" {
-            row.scheduled = ScheduledTurnMark::Scheduled {
-                turn_id: turn_id.clone(),
-                isolated: true,
-                outcome: None,
-            };
-        }
         inflight::save_inflight_state(&row).unwrap();
         durable(
             &f,
@@ -798,14 +783,7 @@ async fn native_8148_fix1_live_record_survives_registry_contention_pg() {
     let f = fixture.input(81480535);
     let shared = fixture.shared(1);
     let (key, actor) = b2b_active(&f, &shared).await;
-    let mut row = b2b_row(&f);
-    let turn_id = turn(&row);
-    launch_agent_delivery(&fixture.pool, "native-contention", &turn_id, false, "fail").await;
-    row.scheduled = ScheduledTurnMark::Scheduled {
-        turn_id: turn_id.clone(),
-        isolated: false,
-        outcome: None,
-    };
+    let row = b2b_row(&f);
     inflight::save_inflight_state(&row).unwrap();
     let prepared =
         NativePrepared::capture(&f.history, NS, f.ticket.clone(), key, Some(actor), &shared)
@@ -827,14 +805,6 @@ async fn native_8148_fix1_live_record_survives_registry_contention_pg() {
         .unwrap()
     );
     assert!(cleanup_complete(&f) && on_disk(row.channel_id).is_none());
-    assert_eq!(
-        scheduled(&fixture.pool, &turn_id)
-            .await
-            .map(|(status, _)| status)
-            .as_deref(),
-        Some("empty_response"),
-        "registry contention skipped native completion before cleanup"
-    );
     fixture.close().await;
 }
 
@@ -842,6 +812,9 @@ async fn native_8148_fix1_live_record_survives_registry_contention_pg() {
 /// resume; a user clear, a pane that moved on and another channel's row are left as they are.
 #[test]
 fn native_8261_completion_stores_the_run_session_as_channel_selector_pg() {
+    use crate::db::session_transcripts::{
+        clear_fence_pg_tests::CLEARED, record_recent_context_boundary,
+    };
     use crate::services::tui_prompt_dedupe as dedupe;
     let _rotations = dedupe::lock_claude_session_rotations_for_tests();
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -856,9 +829,7 @@ fn native_8261_completion_stores_the_run_session_as_channel_selector_pg() {
             let channel_id = 82610500 + index as u64;
             let after_clear = case == "after-clear";
             let message_id = if after_clear {
-                crate::db::session_transcripts::record_channel_clear_boundary(
-                    Some(pool), &channel_id.to_string(),
-                ).await.unwrap();
+                record_recent_context_boundary(Some(pool), &channel_id.to_string(), &CLEARED).await.unwrap();
                 let millis = chrono::Utc::now().timestamp_millis() + 1 - 1_420_070_400_000;
                 (millis as u64) << 22
             } else {
@@ -885,8 +856,7 @@ fn native_8261_completion_stores_the_run_session_as_channel_selector_pg() {
                 shared.core.lock().await.sessions.get_mut(&channel).unwrap().cleared = case == "cleared";
             }
             if case == "clear-boundary" {
-                let cleared = crate::db::session_transcripts::record_channel_clear_boundary;
-                cleared(Some(pool), &row.channel_id.to_string()).await.unwrap();
+                record_recent_context_boundary(Some(pool), &row.channel_id.to_string(), &CLEARED).await.unwrap();
             }
             if case == "rotated" {
                 dedupe::record_claude_session_rotation(dedupe::ClaudeSessionRotation {

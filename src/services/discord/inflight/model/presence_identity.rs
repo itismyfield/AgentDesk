@@ -53,6 +53,7 @@ impl super::InflightTurnState {
             tui_terminal_source_file_identity,
             tui_terminal_generation_mtime_ns,
             tui_terminal_kind,
+            tui_terminal_error,
             herdr_before_start_stop,
             stop_notice_message_id: _,
             anchorless_turn_mode: _,
@@ -104,7 +105,6 @@ impl super::InflightTurnState {
             replay_receipt_id,
             replay_hold_reasons: _,
             legacy_replay_coordinate,
-            scheduled,
         } = self;
         macro_rules! identity {
             ($($field:ident),+ $(,)?) => {
@@ -138,6 +138,7 @@ impl super::InflightTurnState {
             tui_terminal_source_file_identity,
             tui_terminal_generation_mtime_ns,
             tui_terminal_kind,
+            tui_terminal_error,
             herdr_before_start_stop,
             started_at,
             born_generation,
@@ -160,7 +161,6 @@ impl super::InflightTurnState {
             injected_prompt_message_id,
             replay_receipt_id,
             legacy_replay_coordinate,
-            scheduled,
         )
     }
 }

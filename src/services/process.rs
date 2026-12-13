@@ -2,7 +2,9 @@ pub mod reaping;
 pub mod stream_child;
 
 mod output;
-pub use output::{wait_with_bounded_output_timeout, wait_with_output_timeout};
+pub use output::{
+    CapturedStream, GroupOutput, GroupStop, capture_group_output, wait_with_output_timeout,
+};
 
 use std::process::Command;
 use std::sync::Arc;

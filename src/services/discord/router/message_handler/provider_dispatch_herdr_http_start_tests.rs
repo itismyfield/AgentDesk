@@ -894,7 +894,7 @@ fn execution_gone(terminal: Option<bool>, foreign: bool) {
                 })
             })
         });
-        let notice = discord::turn_bridge::stale_inflight_message("");
+        let notice = "⚠️ 공급자 프로세스가 종료되어 진행 중이던 응답을 이어붙이지 못했습니다.".to_owned();
         let mut next_message = None;
         if terminal.is_none() {
             let next = call_source(&app, "start", "after-execution-gone-machine", "api").await;
@@ -911,7 +911,7 @@ fn execution_gone(terminal: Option<bool>, foreign: bool) {
         if terminal.is_none() {
             tokio::time::timeout(LIMIT, async {
                 loop {
-                    if intake.mock.refused_texts().iter().any(|text| text == &notice) { break; }
+                    if let Some(text) = intake.mock.refused_texts().into_iter().find(|text| text == &notice || text.contains("재시작")) { assert_eq!(text, notice); break; }
                     discord::recovery_engine::herdr_row_end::row_end_pass(&intake.shared, &ProviderKind::Claude).await;
                     tokio::time::sleep(Duration::from_millis(10)).await;
                 }
@@ -1005,6 +1005,7 @@ fn execution_gone(terminal: Option<bool>, foreign: bool) {
             assert_eq!(posts.iter().filter(|text| text.starts_with("-# ⏱️ ")).count(), 1);
             assert_eq!(posts.len(), 2);
             assert_eq!(intake.mock.delivered_texts().iter().filter(|text| *text == &notice).count(), 1);
+            assert!(!intake.mock.written_texts().iter().any(|text| text.contains("재시작") || text.contains("[Interrupted by restart]")));
             let bound: Value = sqlx::query_scalar("SELECT hosted_execution FROM sessions WHERE channel_id=$1")
                 .bind(CHANNEL.to_string()).fetch_one(&fx.pool).await.unwrap();
             let HostedRecord::Known(bound) = HostedRecord::decode(Some(&bound)) else { panic!("the next own-turn has a Bound execution") };
@@ -1035,8 +1036,7 @@ fn execution_gone(terminal: Option<bool>, foreign: bool) {
             discord::recovery_engine::herdr_row_end::row_end_pass(&intake.shared, &ProviderKind::Claude).await;
             tokio::time::sleep(Duration::from_millis(10 + trial)).await;
         }
-        let notices = intake.mock.written_texts().into_iter().filter(|text| text == &notice).count();
-        assert_eq!(notices, usize::from(terminal.is_none()), "a native terminal is left to its reader");
+        assert!(!intake.mock.written_texts().iter().any(|text| text == &notice || text.contains("재시작")), "a native terminal is left to its reader");
         assert_eq!(fx.rig.sends().len(), before + 2);
         fallback.assert_none();
         drop(flush);

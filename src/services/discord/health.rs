@@ -79,7 +79,6 @@ pub(crate) use channel_home_seed::inspect_at_boot as inspect_channel_home_seed_a
 mod session_enrichment;
 mod snapshot;
 mod stall_liveness;
-mod stall_verdict;
 pub(in crate::services::discord) mod tail_evidence;
 #[cfg(test)]
 pub(crate) mod test_support;
@@ -133,7 +132,7 @@ pub(crate) use crate::services::discord::outbound::send_gate::{
 pub use headless_turn::HeadlessAgentTurnReservation;
 pub use headless_turn::{
     reserve_headless_agent_turn, reserve_headless_agent_turn_in_dm, start_headless_agent_turn,
-    start_headless_agent_turn_in_dm, start_reserved_headless_agent_turn_in_dm,
+    start_reserved_headless_agent_turn_in_dm,
     start_reserved_headless_agent_turn_with_owner_channel,
 };
 pub use mailbox::purge_idle_channel_mailbox_registry_entry;

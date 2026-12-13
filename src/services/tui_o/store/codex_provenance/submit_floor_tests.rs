@@ -223,7 +223,7 @@ fn s2a_first_explicit_prepare_preserves_schema1_order_identity_ranges_and_denies
 
 #[test]
 fn s2a_readback_revalidates_bytes_and_closed_native_identity() {
-    use super::super::mutation::{COMMIT_HOOK, CommitStage};
+    use super::super::mutation::{CommitStage, commit_hook};
     let mut fixture = Fixture::new();
     fixture
         .store
@@ -242,16 +242,14 @@ fn s2a_readback_revalidates_bytes_and_closed_native_identity() {
     assert!(fixture.store.close_codex_episode(foreign).is_err());
     assert_eq!(std::fs::read(fixture.path()).unwrap(), before);
     let path = fixture.path();
-    COMMIT_HOOK.with(|hook| {
-        *hook.borrow_mut() = Some(Box::new(move |stage| {
-            if stage == CommitStage::ReadBack {
-                std::fs::write(&path, b"{torn")?;
-            }
-            Ok(())
-        }))
+    let hook = commit_hook::install(move |stage| {
+        if stage == CommitStage::ReadBack {
+            std::fs::write(&path, b"{torn")?;
+        }
+        Ok(())
     });
     let result = fixture.store.close_codex_episode(span);
-    COMMIT_HOOK.with(|hook| hook.borrow_mut().take());
+    drop(hook);
     assert!(
         result.is_err(),
         "a serializer copy cannot replace validated read-back"
@@ -334,14 +332,13 @@ fn s2b1a_prepare_rejects_forged_or_stale_native_floor_before_writing() {
 
 #[test]
 fn s2b1a_real_parent_sync_failure_prevents_prepare_and_close_ack() {
-    use super::super::mutation::{COMMIT_HOOK, CommitStage};
+    use super::super::mutation::{CommitStage, commit_hook};
     struct Restore {
         parent: PathBuf,
         held: PathBuf,
     }
     impl Drop for Restore {
         fn drop(&mut self) {
-            COMMIT_HOOK.with(|hook| hook.borrow_mut().take());
             if self.held.exists() {
                 std::fs::rename(&self.held, &self.parent).unwrap();
             }
@@ -356,21 +353,25 @@ fn s2b1a_real_parent_sync_failure_prevents_prepare_and_close_ack() {
                 .unwrap();
         }
         let span = close.then(|| terminal(&fixture.floor));
+        let stages = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let observed = stages.clone();
+        let outer = commit_hook::install(move |stage| {
+            observed.borrow_mut().push(stage);
+            Ok(())
+        });
         let parent = fixture.path().parent().unwrap().to_owned();
         let held = parent.with_extension("parent-sync-held");
         let restore = Restore {
             parent: parent.clone(),
             held: held.clone(),
         };
-        COMMIT_HOOK.with(|hook| {
-            *hook.borrow_mut() = Some(Box::new(move |stage| {
-                match stage {
-                    CommitStage::Renamed => std::fs::rename(&parent, &held)?,
-                    CommitStage::ParentSynced => std::fs::rename(&held, &parent)?,
-                    CommitStage::ReadBack => {}
-                }
-                Ok(())
-            }))
+        let inner = commit_hook::install(move |stage| {
+            match stage {
+                CommitStage::Renamed => std::fs::rename(&parent, &held)?,
+                CommitStage::ParentSynced => std::fs::rename(&held, &parent)?,
+                CommitStage::ReadBack => {}
+            }
+            Ok(())
         });
         let acknowledged = match span {
             Some(span) => fixture.store.close_codex_episode(span).map(|_| ()),
@@ -378,6 +379,7 @@ fn s2b1a_real_parent_sync_failure_prevents_prepare_and_close_ack() {
                 .store
                 .prepare_codex_floor(SubmitFloor::NativeFloor(Box::new(fixture.floor.clone()))),
         };
+        drop(inner);
         drop(restore);
         assert!(
             acknowledged.is_err(),
@@ -388,6 +390,37 @@ fn s2b1a_real_parent_sync_failure_prevents_prepare_and_close_ack() {
             fixture.store.codex_provenance(),
             Sidecar::Unavailable(_)
         ));
+        let panic = std::panic::catch_unwind(|| {
+            let mut f = Fixture::new();
+            let _guard = commit_hook::install(|s| std::panic::resume_unwind(Box::new(s)));
+            f.store
+                .prepare_codex_floor(SubmitFloor::NativeFloor(Box::new(f.floor)))
+                .unwrap();
+        })
+        .unwrap_err();
+        assert_eq!(
+            panic.downcast_ref::<CommitStage>(),
+            Some(&CommitStage::Renamed)
+        );
+        let mut probe = Fixture::new();
+        let mut save = || {
+            probe
+                .store
+                .prepare_codex_floor(SubmitFloor::NativeFloor(Box::new(probe.floor.clone())))
+                .unwrap();
+        };
+        save();
+        assert_eq!(
+            stages.take(),
+            [
+                CommitStage::Renamed,
+                CommitStage::ParentSynced,
+                CommitStage::ReadBack
+            ]
+        );
+        drop(outer);
+        save();
+        assert!(stages.take().is_empty());
     }
 }
 

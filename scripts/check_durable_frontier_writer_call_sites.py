@@ -203,12 +203,7 @@ except ModuleNotFoundError:  # imported from a repo-root unittest
 # on e60416050248aaa4d2157dd3077b1edfc099cb76 (the S8-1b base).
 EXPECTED_CALL_SITES: dict[str, dict[str, int]] = {
     # -- store 1: durable delivery record ------------------------------------
-    # #5071 T1 S7 removed this symbol's recovery_engine call site: the recovery
-    # path now reaches the funnel instead of this raw writer. The one site left
-    # is the dormant fresh-send one.
-    "write_delivered_frontier": {
-        "src/services/discord/outbound/turn_output_controller/fresh_send.rs": 1,
-    },
+    "write_delivered_frontier": {},
     "commit_ordered_jsonl_range": {
         "src/services/discord/session_relay_sink.rs": 1,
     },
@@ -220,9 +215,6 @@ EXPECTED_CALL_SITES: dict[str, dict[str, int]] = {
     },
     "record_delivered_content_fingerprint": {
         "src/services/discord/session_relay_sink.rs": 1,
-    },
-    "record_fresh_send_content_fingerprint": {
-        "src/services/discord/outbound/turn_output_controller/fresh_send.rs": 1,
     },
     # -- store 1: the shadow-mirror funnel and its three entry points ---------
     # 4 -> 3 in the T6 unrecorded dead-code sweep slice 1: the unwired
@@ -322,7 +314,6 @@ EXPECTED_CALL_SITES: dict[str, dict[str, int]] = {
         "src/services/discord/tmux_watcher.rs": 1,
         "src/services/discord/tmux_watcher/no_result_exits.rs": 1,
         "src/services/discord/tmux_watcher/terminal_preflight.rs": 1,
-        "src/services/discord/turn_finalizer/delivery_lease.rs": 1,
     },
     "advance_watcher_confirmed_end_for_generation": {
         "src/services/discord/tmux_watcher/terminal_long_chunks.rs": 1,
@@ -684,11 +675,11 @@ def production_bare_references(
         symbol: {} for symbol in EXPECTED_CALL_SITES
     }
     for path in _production_paths(all_files, whole_file_skips):
+        text = _texts[path] if _texts is not None else _production_text(path)
+        if not text:
+            continue
         rel = path.relative_to(root).as_posix()
-        file_bare, file_aliases = _bare_reference_counts_in_text(
-            _texts[path] if _texts is not None else _production_text(path),
-            EXPECTED_CALL_SITES,
-        )
+        file_bare, file_aliases = _bare_reference_counts_in_text(text, EXPECTED_CALL_SITES)
         for symbol, count in file_bare.items():
             bare[symbol][rel] = count
         for symbol, count in file_aliases.items():

@@ -14,8 +14,24 @@ nextest_ci.py registers these subcommands; this module holds no state of its own
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
+
+
+def script_jobs():
+    jobs = {}
+    for path in sorted(Path(__file__).with_name("checks.d").glob("*.sh")):
+        with path.open(encoding="utf-8") as check:
+            match = re.fullmatch(r'if run_check ([a-z][a-z0-9]*) ".*"; then\n?', check.readline())
+        if not match:
+            raise ValueError(f"{path}: invalid script check registration")
+        shard = match[1]
+        jobs["scripts" if shard == "cargo" else f"scripts_{shard}"] = shard
+    return dict(sorted(jobs.items(), key=lambda item: item[0] != "scripts"))
+
+
+SCRIPT_JOBS = script_jobs()
 
 # A build also requires evidence, even when execution was waived.
 RUST_BUILD_JOBS = ("rust_build", "test_evidence")
@@ -25,8 +41,7 @@ RUST_PHASES = ((RUST_BUILD_JOBS, ("rust_build",)), (RUST_TEST_JOBS, ("rust_tests
 # A gate is the changes outputs that make a job expected to run; "!x" reads x == "false", () always runs.
 CONTEXTS = {
     "Lint": (*RUST_PHASES, (("lint",), ("rust_or_policy", "relay_contract"))),
-    "Script checks": (*RUST_PHASES, (("scripts", "scripts_guards", "scripts_census", "scripts_contracts",
-                                      "scripts_contracts2", "scripts_contracts3"), ())),
+    "Script checks": (*RUST_PHASES, (tuple(SCRIPT_JOBS), ())),
     "Fast check (ubuntu-latest)": (*RUST_PHASES, (("lint",), ("rust_or_policy", "relay_contract"))),
     "High-risk recovery": ((RUST_BUILD_JOBS, ("rust_build", "high_risk_recovery")),
                            (RUST_TEST_JOBS, ("rust_tests", "high_risk_recovery"))),
@@ -95,6 +110,8 @@ def context_verdict(name, needs):
 
 def gate_verdict(needs, pins_outcome):
     """(ok, [(context, ok, lines)]): every context passes, and no needs job escapes judgement."""
+    if "scripts" not in SCRIPT_JOBS:
+        return False, [(GATE, False, ["missing cargo shard registration"])]
     judged = {"changes", *(job for gates in CONTEXTS.values() for jobs, _ in gates for job in jobs)}
     changes = needs.get("changes") if isinstance(needs, dict) else None
     outputs = changes.get("outputs") if isinstance(changes, dict) else None
@@ -278,9 +295,10 @@ def load_selectors(path):
 def cmd_selector_audit(ci, args):
     plan = ci.load_plan(args.plan)
     names = [name for w in plan["workers"] for _, name in w["tests"]]
+    exact = set(names)
     rows = load_selectors(args.selectors)
     missing = [(section, sel) for section, sel in rows
-               if not any(name == sel[1:] if sel.startswith("=") else sel in name for name in names)]
+               if not (sel[1:] in exact if sel.startswith("=") else any(sel in name for name in names))]
     for section, sel in missing:
         print(f"::error::targeted selector {sel!r} ({section}) matches no planned test")
     print(f"{len(rows) - len(missing)}/{len(rows)} targeted selectors match planned tests")
@@ -319,3 +337,7 @@ def register(sub):
     return {"required-gate": cmd_required_gate, "comparison-base": cmd_comparison_base,
             "classify-worker": cmd_classify_worker, "collect-results": cmd_collect_results,
             "selector-audit": cmd_selector_audit}
+
+
+if __name__ == "__main__":
+    print(json.dumps(SCRIPT_JOBS))

@@ -51,10 +51,9 @@
         "src/services/discord/tmux_watcher/post_stream_exit.rs": 1,
         "src/services/discord/tmux_watcher/prompt_observe.rs": 1,
         "src/services/discord/tui_prompt_relay/claude_source.rs": 1,
-        "src/services/discord/turn_bridge/tmux_runtime/claude_stop_delivery.rs": 2,
-        "src/services/discord/turn_bridge/tmux_runtime/process_table.rs": 2,
+        "src/services/discord/turn_stop/claude_stop_delivery.rs": 2,
+        "src/services/discord/turn_stop/process_table.rs": 2,
         "src/services/discord/watchers/codex_tui_restore.rs": 1,
-        "src/services/dispatched_sessions/output.rs": 1,
         "src/services/dispatched_sessions/tmux_cleanup.rs": 1,
         "src/services/herdr_launch/runtime_marker.rs": 1,
         "src/services/maintenance/jobs/worktree_orphan_sweep.rs": 2,
@@ -81,7 +80,7 @@
         "src/services/codex_tui/host_input.rs": 1,
         "src/services/discord/recovery_engine/restore_inflight/output_paths.rs": 1,
         "src/services/discord/tmux_reaper.rs": 2,
-        "src/services/discord/turn_bridge/tmux_runtime/claude_stop_delivery.rs": 2,
+        "src/services/discord/turn_stop/claude_stop_delivery.rs": 2,
         "src/services/tui_input/actor/pane.rs": 1,
         "src/services/tui_input/submission_tmux.rs": 3,
         "src/services/tui_input/submission_tmux/guarded.rs": 4
@@ -141,8 +140,8 @@
         "src/services/discord/commands/control/managed_reset.rs": 2,
         "src/services/discord/sidecar_interaction.rs": 1,
         "src/services/discord/tmux_reaper.rs": 1,
-        "src/services/discord/turn_bridge/tmux_runtime.rs": 1,
-        "src/services/discord/turn_bridge/tmux_runtime/process_backend_cancel.rs": 1
+        "src/services/discord/turn_stop/mod.rs": 1,
+        "src/services/discord/turn_stop/process_backend_cancel.rs": 1
       }
     },
     "registry_remove": {
@@ -156,8 +155,6 @@
         "src/services/discord/task_supervisor.rs": 1,
         "src/services/discord/tmux_watcher/post_stream_exit.rs": 1,
         "src/services/discord/tui_direct_pending_start/foreign_recovery.rs": 1,
-        "src/services/discord/turn_bridge/runtime_handoff_loop.rs": 1,
-        "src/services/discord/turn_bridge/runtime_handoff_loop/watcher_handoff.rs": 2,
         "src/services/discord/watchers/lifecycle/claims.rs": 2
       }
     },
@@ -376,6 +373,7 @@
         "src/services/discord/placeholder_controller.rs": 1,
         "src/services/discord/placeholder_controller/queued_card_gate.rs": 1,
         "src/services/discord/placeholder_sweeper.rs": 1,
+        "src/services/discord/recovery_engine/herdr_row_end.rs": 1,
         "src/services/discord/router/message_handler/tui_followup.rs": 1,
         "src/services/discord/startup_reclaim.rs": 1,
         "src/services/discord/status_panel_orphan_store.rs": 1,

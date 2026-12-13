@@ -124,9 +124,8 @@ def strip_source(text: str) -> str:
     return "".join(result)
 
 
-def production_text(path: Path) -> str:
+def production_text(text: str) -> str:
     """Return stripped source with exclusively-test cfg items blanked."""
-    text = path.read_text(encoding="utf-8")
     code = strip_source(text)
     chars = list(code)
     for match in list(find_test_only_cfg_attributes(code, text)):
@@ -161,13 +160,14 @@ def production_call_sites(
         root, SCAN_ROOT, is_test_file, pinned_paths=pinned_test_only_files
     )
     scanned = 0
-    skipped = 0
     for path in all_files:
         if path in whole_file_skips:
-            skipped += 1
             continue
         scanned += 1
-        code = production_text(path)
+        text = path.read_text(encoding="utf-8")
+        if not any(symbol in text for symbol in SYMBOL_MODULES):
+            continue
+        code = production_text(text)
         rel = path.relative_to(root).as_posix()
         for symbol, module in SYMBOL_MODULES.items():
             call = re.compile(rf"(?<![.\w])\b{symbol}\s*\(")
@@ -197,7 +197,7 @@ def production_call_sites(
             )
             if hits:
                 found[symbol][rel] += hits
-    return found, violations, scanned, skipped
+    return found, violations, scanned, len(whole_file_skips)
 
 
 def expected_call_sites(root: Path) -> dict[str, dict[str, int]]:

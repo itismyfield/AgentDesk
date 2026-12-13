@@ -4,6 +4,7 @@ use crate::services::tui_prompt_dedupe::binding_context::{ResumeStart, execution
 use crate::services::tui_prompt_dedupe::binding_events::SourceId;
 use sha2::{Digest, Sha256};
 use std::os::unix::fs::MetadataExt;
+use std::sync::atomic::AtomicBool;
 
 use crate::db::dispatched_sessions::hosted_execution::HostedOwner;
 use crate::domain::provider_auth_profile::ProviderAuthOverlay;
@@ -11,10 +12,13 @@ use crate::services::claude::herdr_turn::{
     AttachRequest, HerdrTurn, HerdrTurnPorts, launched_source_for_test,
 };
 use crate::services::claude::session_handoff::{EarlierExecution, ExitSend, Liveness};
-use crate::services::claude_tui::hook_server::HookEvent;
+use crate::services::claude_tui::hook_server::{HookEvent, HookEventKind};
+use crate::services::claude_tui::readiness;
 use crate::services::provider::ProviderKind;
 use crate::services::session_host::HerdrTarget;
-use crate::services::tui_prompt_dedupe::binding_events as events;
+use crate::services::session_host::herdr_socket_rig_tests::{HerdrRig, PANE};
+use crate::services::tui_prompt_dedupe::{self as dedupe, binding_events as events};
+use serde_json::json;
 use tokio::sync::broadcast;
 
 struct CodexHost(FakeHost);
@@ -164,8 +168,11 @@ async fn codex_restart_pending_keeps_resume_boundary_before_create_pg() {
 
 struct ResumePorts {
     host: Arc<FakeHost>,
+    delivery: Option<Arc<RebootDelivery>>,
     home: PathBuf,
     after_selection: Box<dyn Fn()>,
+    exited: AtomicBool,
+    hooks: broadcast::Sender<HookEvent>,
 }
 
 struct Ended;
@@ -182,16 +189,27 @@ impl EarlierExecution for Ended {
 
 impl HerdrTurnPorts for ResumePorts {
     fn launch_host(&self) -> Option<Arc<dyn HerdrLaunchHost>> {
+        if let Some(delivery) = &self.delivery {
+            return Some(delivery.clone());
+        }
         Some(self.host.clone())
     }
 
     fn hook_events(&self) -> broadcast::Receiver<HookEvent> {
         (self.after_selection)();
-        broadcast::channel(1).1
+        match self.delivery.is_some() || self.exited.load(Ordering::SeqCst) {
+            true => self.hooks.subscribe(),
+            false => broadcast::channel(1).1,
+        }
     }
 
-    fn attach(&self, _: &AttachRequest<'_>) -> Result<bool, String> {
-        panic!("no SessionStart arrived")
+    fn provider_exited(&self, _: &HostedExecution) -> bool {
+        self.exited.load(Ordering::SeqCst)
+    }
+
+    fn attach(&self, request: &AttachRequest<'_>) -> Result<bool, String> {
+        let delivery = self.delivery.as_ref().expect("no SessionStart arrived");
+        delivery.attach(request)
     }
 
     fn confirm_bound(
@@ -236,6 +254,11 @@ enum ResumeDrift {
     LegacyStatus,
     AfterPendingTarget,
     AfterPendingOwner,
+    DeadTwice,
+    FreshDelivered,
+    DeadThenLate,
+    FreshUnsent,
+    FreshUnconfirmed,
 }
 
 async fn resume_plan_handoff(pool: &PgPool, drift: ResumeDrift) -> SourceId {
@@ -363,7 +386,8 @@ async fn resume_plan_handoff(pool: &PgPool, drift: ResumeDrift) -> SourceId {
     } else {
         HostedRecord::Known(row)
     };
-    let mut host = FakeHost::created("resume-pane");
+    let delivering = matches!(drift, ResumeDrift::FreshDelivered);
+    let mut host = FakeHost::created(if delivering { PANE } else { "resume-pane" });
     if matches!(
         drift,
         ResumeDrift::AfterPendingTarget | ResumeDrift::AfterPendingOwner
@@ -387,10 +411,18 @@ async fn resume_plan_handoff(pool: &PgPool, drift: ResumeDrift) -> SourceId {
         });
     }
     let host = Arc::new(host);
+    let dead = matches!(
+        drift,
+        ResumeDrift::DeadTwice
+            | ResumeDrift::DeadThenLate
+            | ResumeDrift::FreshUnsent
+            | ResumeDrift::FreshUnconfirmed
+    );
     let drift_pool = pool.clone();
     let (logical, native) = (owner.logical_key.clone(), session_id.clone());
     let (drift_log, drift_binding) = (log.clone(), binding.clone());
-    let ports = ResumePorts {
+    let mut ports = ResumePorts {
+        delivery: None,
         host: host.clone(),
         home: selected_home,
         after_selection: Box::new(move || match drift {
@@ -402,7 +434,12 @@ async fn resume_plan_handoff(pool: &PgPool, drift: ResumeDrift) -> SourceId {
             | ResumeDrift::ResetJournal
             | ResumeDrift::FreshRetry
             | ResumeDrift::AfterPendingTarget
-            | ResumeDrift::AfterPendingOwner => (),
+            | ResumeDrift::AfterPendingOwner
+            | ResumeDrift::DeadTwice
+            | ResumeDrift::FreshDelivered
+            | ResumeDrift::DeadThenLate
+            | ResumeDrift::FreshUnsent
+            | ResumeDrift::FreshUnconfirmed => (),
             ResumeDrift::Owner => {
                 run(replace_hosted_owner(&drift_pool));
             }
@@ -414,9 +451,10 @@ async fn resume_plan_handoff(pool: &PgPool, drift: ResumeDrift) -> SourceId {
             }
             ResumeDrift::Clear => {
                 run(
-                    crate::db::session_transcripts::record_channel_clear_boundary(
+                    crate::db::session_transcripts::record_recent_context_boundary(
                         Some(&drift_pool),
                         CHANNEL,
+                        &crate::db::session_transcripts::clear_fence_pg_tests::CLEARED,
                     ),
                 )
                 .unwrap();
@@ -433,6 +471,8 @@ async fn resume_plan_handoff(pool: &PgPool, drift: ResumeDrift) -> SourceId {
                 .unwrap();
             }
         }),
+        exited: AtomicBool::new(dead),
+        hooks: broadcast::channel(1).0,
     };
     let turn = HerdrTurn {
         pool,
@@ -450,6 +490,14 @@ async fn resume_plan_handoff(pool: &PgPool, drift: ResumeDrift) -> SourceId {
         hook_endpoint: Some("http://127.0.0.1:9".into()),
         cancel: None,
     };
+    if delivering {
+        assert_ne!(pinned.dev, source.dev);
+        deliver_after_reboot(turn, &mut ports).await;
+        events::forget_channel_for_tests(channel);
+        events::set_test_root(old_log_root.as_deref());
+        return pinned;
+    }
+    let (retry_owner, retry_hooks) = (turn.owner.clone(), turn.hook_endpoint.clone());
     let launch = |turn: &HerdrTurn<'_>, ticket: u64| {
         tokio::task::block_in_place(|| {
             owner_input::with_scope(
@@ -474,9 +522,19 @@ async fn resume_plan_handoff(pool: &PgPool, drift: ResumeDrift) -> SourceId {
             | ResumeDrift::ResetJournal
             | ResumeDrift::FreshRetry
             | ResumeDrift::LegacyStatus
+            | ResumeDrift::DeadTwice
+            | ResumeDrift::DeadThenLate
+            | ResumeDrift::FreshUnsent
+            | ResumeDrift::FreshUnconfirmed
     ) {
         assert_eq!(host.creates.load(Ordering::SeqCst), 1, "{drift:?}: {error}");
-        assert!(error.contains("hook events closed"), "{error}");
+        let exited = ports.exited.load(Ordering::SeqCst);
+        let ended = if exited {
+            "provider exited"
+        } else {
+            "hook events closed"
+        };
+        assert!(error.contains(ended), "{error}");
         let raw = raw.unwrap();
         assert_eq!(raw["state"], "pending");
         assert_eq!(raw["execution_nonce"], marker_nonce.trim());
@@ -540,7 +598,7 @@ async fn resume_plan_handoff(pool: &PgPool, drift: ResumeDrift) -> SourceId {
             let reset = matches!(drift, ResumeDrift::ResetJournal);
             started["seq"] = serde_json::json!(if reset { 1 } else { 2 });
             started["execution_nonce"] = marker_nonce.trim().into();
-            started["new"]["source"] = serde_json::to_value(source).unwrap();
+            started["new"]["source"] = serde_json::to_value(&source).unwrap();
             started["committed_at"] = chrono::Utc::now().to_rfc3339().into();
             let journal = if reset {
                 format!("{started}\n")
@@ -594,9 +652,353 @@ async fn resume_plan_handoff(pool: &PgPool, drift: ResumeDrift) -> SourceId {
             assert_ne!(retry["target_version"], first["target_version"]);
         }
     }
+    if dead {
+        let late = matches!(drift, ResumeDrift::DeadThenLate);
+        let unconfirmed = matches!(drift, ResumeDrift::FreshUnconfirmed);
+        let mut previous = marker_nonce.trim().to_owned();
+        let mut launched = vec![];
+        for attempt in 0..if unconfirmed { 2 } else { 3 } {
+            let lookup =
+                || load_hosted_execution_pg(pool, HostedLookupKey::SessionKey(SESSION_KEY));
+            let HostedLookup::Found(pending) = lookup().await else {
+                panic!("missing pending")
+            };
+            if matches!(&pending.record, HostedRecord::Known(row) if row.state == HostedState::Pending)
+            {
+                assert_eq!(
+                    crate::db::dispatched_sessions::hosted_execution::retire_pg(
+                        pool,
+                        &pending,
+                        &retry_owner,
+                        &previous
+                    )
+                    .await,
+                    Ok(HostedCasOutcome::Written)
+                );
+            }
+            events::forget_channel_for_tests(channel);
+            let HostedLookup::Found(retired) = lookup().await else {
+                panic!("missing retired")
+            };
+            let next = HerdrTurn {
+                pool,
+                owner: retry_owner.clone(),
+                channel_id: channel,
+                endpoint: endpoint(),
+                row: Some(&retired.record),
+                prompt: "original",
+                working_dir: turn.working_dir,
+                session_id: turn.session_id,
+                force_fresh: false,
+                system_prompt: None,
+                model: None,
+                effort: None,
+                hook_endpoint: retry_hooks.clone(),
+                cancel: None,
+            };
+            ports
+                .exited
+                .store(!(late && attempt == 0), Ordering::SeqCst);
+            let unproven = !late && attempt == 0;
+            *host.evidence.lock().unwrap() = match unproven {
+                true => Err(EvidenceGap::NoneYet),
+                false => Ok(100),
+            };
+            *host.reply.lock().unwrap() = match (attempt, drift) {
+                (1, ResumeDrift::FreshUnsent) => HerdrCreateOutcome::NotSent("injected".into()),
+                (1, ResumeDrift::FreshUnconfirmed) => HerdrCreateOutcome::CreatedUnconfirmed {
+                    pane_id: "resume-pane".into(),
+                    detail: "unclear input reply".into(),
+                },
+                _ => HerdrCreateOutcome::Created {
+                    pane_id: "resume-pane".into(),
+                },
+            };
+            let error = launch(&next, 71).err().expect("no start was sent");
+            assert_eq!(error.contains(":unproven"), unproven, "{error}");
+            let current = std::fs::read_to_string(&marker).unwrap().trim().to_owned();
+            assert_ne!(current, previous, "{drift:?} attempt {attempt}: {error}");
+            let context = execution_context("claude", &current).unwrap();
+            let resumed =
+                context.expected_native_session_id.as_deref() == Some(session_id.as_str());
+            assert_eq!(context.launch_mode == "resume", resumed, "{error}");
+            launched.push(resumed);
+            if late && attempt == 0 {
+                let mut started = binding.clone();
+                started["seq"] = 2.into();
+                started["execution_nonce"] = current.as_str().into();
+                started["new"]["source"] = serde_json::to_value(&source).unwrap();
+                started["committed_at"] = chrono::Utc::now().to_rfc3339().into();
+                std::fs::write(&log, format!("{binding}\n{started}\n")).unwrap();
+            }
+            previous = current;
+        }
+        assert_eq!(host.creates.load(Ordering::SeqCst), launched.len() + 1);
+        let notices: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM message_outbox WHERE content LIKE $1")
+                .bind(format!("%{}을 이어받지 못해%", &session_id[..8]))
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        match late {
+            true => assert_eq!((launched.as_slice(), notices), (&[true, true, true][..], 0)),
+            false if unconfirmed => {
+                assert_eq!((launched.as_slice(), notices), (&[true, false][..], 1))
+            }
+            false => assert_eq!(
+                (launched.as_slice(), notices),
+                (&[true, false, false][..], 1)
+            ),
+        }
+    }
     events::forget_channel_for_tests(channel);
     events::set_test_root(old_log_root.as_deref());
     pinned
+}
+
+struct RebootDelivery {
+    host: Arc<FakeHost>,
+    rig: HerdrRig,
+    hooks: broadcast::Sender<HookEvent>,
+    home: PathBuf,
+    start: Mutex<Option<HookEvent>>,
+}
+
+impl HerdrLaunchHost for RebootDelivery {
+    fn mode(&self, endpoint: &HerdrLaunchEndpoint) -> EndpointMode {
+        self.host.mode(endpoint)
+    }
+
+    fn restore_resume(&self, endpoint: &HerdrLaunchEndpoint) -> RestoreResume {
+        self.host.restore_resume(endpoint)
+    }
+
+    fn create(&self, request: &HerdrCreateRequest) -> HerdrCreateOutcome {
+        self.host.create(request)
+    }
+
+    fn launch_evidence(&self, probe: &EvidenceProbe) -> Result<ExpectedExecution, EvidenceGap> {
+        use crate::services::claude_tui::transcript_tail::claude_transcript_path;
+        use crate::services::tui_prompt_dedupe::binding_context::context_path;
+
+        let nonce = &probe.execution_nonce;
+        let context = execution_context("claude", nonce).unwrap();
+        if context.launch_mode == "fresh" {
+            let session_id = context.expected_native_session_id.clone().unwrap();
+            let path = claude_transcript_path(&self.home, &session_id, Some(&self.home)).unwrap();
+            self.rig
+                .run_provider(&context_path("claude", nonce).unwrap(), false);
+            self.rig.show_panes(&[PANE]);
+            let event = HookEvent {
+                provider: "claude".into(),
+                kind: HookEventKind::SessionStart,
+                payload: json!({"source":"startup","session_id":session_id,"transcript_path":path}),
+                session_id,
+                original_context: Some(context),
+                ..Default::default()
+            };
+            readiness::note_hook(
+                &event.provider,
+                &event.kind,
+                &event.session_id,
+                &event.payload,
+                event.original_context.as_ref(),
+                Some(event.received_at),
+                false,
+            );
+            *self.start.lock().unwrap() = Some(event.clone());
+            self.hooks.send(event).unwrap();
+        }
+        Ok(self.rig.expected(nonce))
+    }
+}
+
+impl RebootDelivery {
+    fn attach(&self, request: &AttachRequest<'_>) -> Result<bool, String> {
+        use crate::services::claude_tui::hook_server::observation_ingress::tests::claude;
+        let start = self
+            .start
+            .lock()
+            .unwrap()
+            .take()
+            .expect("one fresh SessionStart");
+        let nonce = &request.record.execution_nonce;
+        assert_eq!(start.original_context.unwrap().execution_nonce, *nonce);
+        assert_eq!(start.session_id, request.session_id);
+        assert_eq!(start.payload["transcript_path"], json!(request.transcript));
+        assert!(request.target.execution_confirmed());
+        assert!(self.rig.sends().is_empty());
+        let logical = &request.owner.logical_key;
+        dedupe::register_tmux_channel(logical, CHANNEL.parse().unwrap());
+        let binding = claude(request.transcript, request.session_id);
+        let publish = dedupe::register_launched_tmux_runtime_binding_under_source_authority;
+        let attached = session_host::with_tmux_source_authority(logical, |a| publish(a, binding));
+        assert!(attached);
+        dedupe::admit_herdr_execution(logical, nonce);
+        let path = request.transcript.to_owned();
+        let mut prompt = String::new();
+        self.rig.on_send(move |sent| {
+            if let Some(text) = sent["text"].as_str() {
+                prompt = text
+                    .trim_start_matches("\x1b[200~")
+                    .trim_end_matches("\x1b[201~")
+                    .into();
+            }
+            if sent["keys"] == json!(["enter"]) {
+                let user = json!({
+                    "type":"user", "sessionId":start.session_id, "timestamp":chrono::Utc::now(),
+                    "message":{"role":"user","content":prompt}
+                });
+                let done = json!({"type":"result","sessionId":start.session_id,"result":"ok"});
+                std::fs::write(&path, format!("{user}\n{done}\n")).unwrap();
+            }
+        });
+        Ok(false)
+    }
+}
+
+async fn deliver_after_reboot(turn: HerdrTurn<'_>, ports: &mut ResumePorts) {
+    use crate::services::claude::fresh_notice::posted_for_tests;
+    use crate::services::claude::herdr_turn::execute;
+    use crate::services::claude_tui::owner_input;
+
+    readiness::initialize();
+    let rig = HerdrRig::start();
+    let ep = &turn.endpoint;
+    let _registry = rig.registry_as_on_this_thread(
+        &ep.execution_node,
+        &ep.config_key,
+        Path::new(&ep.socket_addr),
+        &ep.herdr_session,
+    );
+    rig.show_panes(&[]);
+    let idle = include_str!("../../../tests/fixtures/tui_input/claude-2.1.293-idle.txt");
+    rig.answer(
+        "pane.read",
+        json!({"type":"pane_read","read":{
+            "pane_id":PANE,"source":"recent_unwrapped","text":idle,"revision":1,"truncated":false
+        }}),
+    );
+    let original = turn.session_id.unwrap();
+    let delivery = Arc::new(RebootDelivery {
+        host: ports.host.clone(),
+        rig,
+        hooks: ports.hooks.clone(),
+        home: ports.home.clone(),
+        start: Mutex::default(),
+    });
+    ports.delivery = Some(delivery.clone());
+    let lookup = || load_hosted_execution_pg(turn.pool, HostedLookupKey::SessionKey(SESSION_KEY));
+    for attempt in 1..=3 {
+        ports.exited.store(attempt < 3, Ordering::SeqCst);
+        let HostedLookup::Found(before) = lookup().await else {
+            panic!("missing predecessor")
+        };
+        let next = HerdrTurn {
+            row: Some(&before.record),
+            owner: turn.owner.clone(),
+            endpoint: ep.clone(),
+            hook_endpoint: turn.hook_endpoint.clone(),
+            cancel: None,
+            ..turn
+        };
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let result = tokio::task::block_in_place(|| {
+            owner_input::with_scope(
+                "claude".into(),
+                json!({"host":"herdr","owner":turn.owner.logical_key,"root":ep.socket_addr,
+                "_attempt":{"identity":{"primary":71,"queued_generation":8}}}),
+                turn.channel_id,
+                Arc::new(|_| Ok(())),
+                Arc::new(|_, _| Ok(())),
+                Arc::new(|_| Ok(())),
+                || execute(next, ports, tx),
+            )
+        });
+        let HostedLookup::Found(after) = lookup().await else {
+            panic!("missing successor")
+        };
+        let HostedRecord::Known(row) = &after.record else {
+            panic!("missing execution")
+        };
+        assert_eq!(
+            delivery.host.creates.load(Ordering::SeqCst),
+            attempt,
+            "{result:?}"
+        );
+        let context = execution_context("claude", &row.execution_nonce).unwrap();
+        let native = context.expected_native_session_id.unwrap();
+        if attempt < 3 {
+            assert_eq!(row.state, HostedState::Pending);
+            let error = result.unwrap_err();
+            assert!(
+                error.contains("provider exited before SessionStart"),
+                "{error}"
+            );
+            assert_eq!(context.launch_mode, "resume");
+            assert_eq!(native, original);
+            assert_eq!(posted_for_tests(original), 0);
+            assert!(delivery.rig.sends().is_empty());
+            retire::observed(turn.pool, &after, retire::Scope::Missing)
+                .await
+                .unwrap();
+        } else {
+            result.unwrap();
+            assert_eq!(context.launch_mode, "fresh");
+            assert_ne!(native, original);
+            assert_eq!(posted_for_tests(original), 1);
+            assert_eq!(row.state, HostedState::Bound);
+            assert!(delivery.start.lock().unwrap().is_none());
+            assert_eq!(
+                delivery.rig.sends(),
+                [
+                    json!({"pane_id":PANE,"text":format!("\x1b[200~{}\x1b[201~",turn.prompt)}),
+                    json!({"pane_id":PANE,"keys":["enter"]}),
+                ]
+            );
+            dedupe::clear_tmux_runtime_binding(&turn.owner.logical_key);
+            dedupe::release_herdr_execution(&turn.owner.logical_key, &row.execution_nonce);
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn claude_reboot_after_two_unstarted_resumes_delivers_original_once_to_fresh_session_pg() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    resume_plan_handoff(&db.connect_and_migrate().await, ResumeDrift::FreshDelivered).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn claude_resume_whose_provider_exits_twice_starts_the_same_original_fresh_pg() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    resume_plan_handoff(&db.connect_and_migrate().await, ResumeDrift::DeadTwice).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn claude_fresh_decision_survives_an_unsent_create_pg() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    resume_plan_handoff(&db.connect_and_migrate().await, ResumeDrift::FreshUnsent).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn claude_fresh_decision_is_told_once_when_its_create_is_unconfirmed_pg() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    resume_plan_handoff(
+        &db.connect_and_migrate().await,
+        ResumeDrift::FreshUnconfirmed,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn claude_resume_that_starts_late_between_exits_keeps_resuming_pg() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    resume_plan_handoff(&db.connect_and_migrate().await, ResumeDrift::DeadThenLate).await;
 }
 
 async fn replace_hosted_owner(pool: &PgPool) {

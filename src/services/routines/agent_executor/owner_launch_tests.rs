@@ -77,7 +77,7 @@ async fn admitted_context(strategy: &str) -> Value {
             agent_id: Some("primary".into()),
             fallback_agent_id: None,
             max_retries: Some(0),
-            script_ref: format!("{strategy}.js"),
+            script_ref: Some(format!("{strategy}.js")),
             name: strategy.into(),
             status: None,
             execution_strategy: strategy.into(),

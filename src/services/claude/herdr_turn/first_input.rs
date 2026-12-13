@@ -716,7 +716,8 @@ pub(crate) fn held_input_screen(
         return Screen::Unknown;
     }
     let capture = pane.capture_ansi(-80);
-    let modal = (capture.as_deref()).is_some_and(|capture| composer::modal_open(session, capture));
+    let modal = (capture.as_deref())
+        .is_some_and(|capture| composer::modal_open(session, watched_path, capture));
     if composer::unread_after_settled_stop(clear_path, capture.as_deref())
         || capture.as_deref().is_none_or(|capture| {
             use crate::services::claude_tui::busy_inject::{ComposerOwner, composer_owner};

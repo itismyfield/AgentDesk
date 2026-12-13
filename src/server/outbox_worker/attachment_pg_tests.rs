@@ -312,13 +312,13 @@ async fn outbox_image_constraints_reject_partial_and_oversized_rows_pg() {
     for size in [
         0,
         1,
-        crate::db::scheduled_messages::MAX_IMAGE_BYTES,
-        crate::db::scheduled_messages::MAX_IMAGE_BYTES + 1,
+        crate::services::message_outbox::MAX_IMAGE_BYTES,
+        crate::services::message_outbox::MAX_IMAGE_BYTES + 1,
     ] {
         let result = sqlx::query("UPDATE message_outbox SET attachment_filename='image.png',attachment_content_type='image/png',attachment_data=$1 WHERE id=$2").bind(vec![42_u8;size]).bind(id).execute(&pool).await;
         assert_eq!(
             result.is_ok(),
-            (1..=crate::db::scheduled_messages::MAX_IMAGE_BYTES).contains(&size),
+            (1..=crate::services::message_outbox::MAX_IMAGE_BYTES).contains(&size),
             "outbox byte limit mismatch at {size}"
         );
     }
@@ -605,93 +605,6 @@ async fn image_preflight_400_fails_first_attempt_pg() {
         ("failed".into(), 0, true),
         "image 400 must fail on the first attempt and preserve bytes"
     );
-    pool.close().await;
-    db.drop().await;
-}
-
-#[tokio::test]
-async fn image_api_fire_outbox_authorized_wire_and_sent_cleanup_pg() {
-    use axum::{Json, extract::State};
-    use base64::Engine as _;
-    use serde_json::json;
-    let (db, pool) = image_pool().await;
-    let config = crate::config::Config::default();
-    let engine = crate::ke_engine_test_host::policy_engine(&config).unwrap();
-    let broadcast_tx = crate::eventbus::new_broadcast();
-    let batch_buffer = crate::eventbus::spawn_batch_flusher(broadcast_tx.clone());
-    let state = crate::server::routes::AppState {
-        pg_pool: Some(pool.clone()),
-        engine,
-        config: Arc::new(config),
-        broadcast_tx,
-        batch_buffer,
-        health_registry: None,
-        cluster_instance_id: None,
-    };
-    let body=serde_json::from_value(json!({"content":"body", "targetChannelId":"7001", "scheduledAt":(chrono::Utc::now()-chrono::Duration::seconds(1)).to_rfc3339(),
-        "imageAttachment":{"filename":"image.png","contentType":"image/png","dataBase64":base64::engine::general_purpose::STANDARD.encode(image().data)}
-    })).unwrap();
-    let (status, Json(response)) =
-        crate::server::routes::scheduled_messages::create_scheduled_message(
-            State(state),
-            Ok(Json(body)),
-        )
-        .await
-        .unwrap();
-    assert_eq!(status, axum::http::StatusCode::CREATED);
-    let id = response["scheduledMessage"]["id"].as_str().unwrap();
-    let mut fires = crate::db::scheduled_messages::claim_due_fires_pg(
-        &pool,
-        "image-e2e",
-        true,
-        10,
-        300,
-        chrono::Utc::now(),
-    )
-    .await
-    .unwrap();
-    assert_eq!(fires.len(), 1);
-    crate::services::scheduled_messages::fire_claimed(
-        &pool,
-        None::<&crate::services::discord::health::HealthRegistry>,
-        fires.pop().unwrap(),
-        chrono::Utc::now(),
-    )
-    .await;
-    let parent: String = sqlx::query_scalar("SELECT status FROM scheduled_messages WHERE id=$1")
-        .bind(id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(parent, "sent");
-    let claimed = claim_pending_message_outbox_batch_pg(&pool, "image-e2e-outbox").await;
-    assert_eq!(claimed.len(), 1);
-    let row = &claimed[0];
-    let options = outbox_actionable_delivery::delivery_options(row).unwrap();
-    let (correlation, semantic) = row.delivery_ids();
-    let (status, _, payloads) =
-        crate::services::discord::outbound::send_gate::deliver_options_on_wire(
-            options,
-            &row.content,
-            &correlation,
-            &semantic,
-        )
-        .await;
-    assert_eq!(status, "200 OK");
-    assert_eq!(payloads.len(), 1);
-    assert_eq!(payloads[0].0["enforce_nonce"], true);
-    assert!(
-        payloads[0]
-            .1
-            .windows(image().data.len())
-            .any(|part| part == image().data),
-        "API image must reach the authorized binary upload unchanged"
-    );
-    mark_message_outbox_sent_pg(&pool, row.id, &row.claim_owner, row.claimed_at)
-        .await
-        .unwrap();
-    let cleared:bool=sqlx::query_scalar("SELECT status='sent' AND attachment_data IS NULL AND dedupe_key IS NOT NULL FROM message_outbox WHERE id=$1").bind(row.id).fetch_one(&pool).await.unwrap();
-    assert!(cleared);
     pool.close().await;
     db.drop().await;
 }

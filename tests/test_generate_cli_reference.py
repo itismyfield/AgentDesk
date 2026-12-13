@@ -1,7 +1,9 @@
+from collections import Counter
 from pathlib import Path
 import re
 import sys
 import unittest
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
@@ -24,6 +26,67 @@ class NamingTests(unittest.TestCase):
 
 
 class AttributeParsingTests(unittest.TestCase):
+    def test_field_and_doc_lines_scan_each_character_at_most_once(self) -> None:
+        scanned = 0
+
+        class Body(str):
+            def count(self, sub, start=0, end=None):
+                nonlocal scanned
+                if sub == "\n":
+                    scanned += (len(self) if end is None else end) - start
+                return super().count(sub, start, end)
+
+        base_line = 17
+        size = 256
+        body = Body("\n".join(f"/// 입력 {i}\r\nvalue_{i}: String," for i in range(size)))
+        doc_lines: set[int] = set()
+        fields = gen.parse_fields(body, base_line, doc_lines)
+
+        self.assertEqual([field.line for field in fields], [base_line + 2 * i + 1 for i in range(size)])
+        self.assertEqual(doc_lines, {base_line + 2 * i for i in range(size)})
+        self.assertLessEqual(scanned, len(body))
+
+    def test_multiple_derives_preserve_source_lines_without_prefix_copies(self) -> None:
+        copied_prefixes = []
+
+        class Source(str):
+            def __getitem__(self, key):
+                if isinstance(key, slice) and key.start in (None, 0) and self.startswith("#[derive(", key.stop):
+                    copied_prefixes.append(key.stop)
+                return super().__getitem__(key)
+
+        text = Source(
+            "/// 첫 줄\r\n"
+            '#[command(name = "one")]\r\n'
+            "\r\n"
+            "// 건너뛰기\r\n"
+            "/// 둘째 줄\r\n"
+            "#[allow(dead_code)] #[derive(Parser)]\r\n"
+            "#[command(version)]\r\n"
+            "pub struct One\r\n"
+            "{\r\n"
+            "    /// 입력\r\n"
+            "    value: String,\r\n"
+            "}\u2028"
+            "/// 선택\r\n"
+            "#[derive(ValueEnum)]\r\n"
+            "/// 종류\r\n"
+            "enum Choice {\r\n"
+            "    /// 시작\r\n"
+            "    Start,\r\n"
+            "}"
+        )
+        one, choice = gen.source_items(text, "cli.rs")
+        self.assertEqual((one.name, one.line, one.fields[0].line), ("One", 8, 11))
+        self.assertEqual(one.docs, ["첫 줄", "둘째 줄"])
+        self.assertEqual(
+            [attr.raw for attr in one.attrs], ['command(name = "one")', "allow(dead_code)", "command(version)"]
+        )
+        self.assertEqual((choice.name, choice.line, choice.variants[0].line), ("Choice", 15, 17))
+        self.assertEqual((choice.docs, choice.attrs), (["선택"], []))
+        self.assertEqual(gen.clap_doc_lines(text, "cli.rs"), {1, 5, 10, 13, 14, 16})
+        self.assertEqual(copied_prefixes, [])
+
     def test_attribute_args(self) -> None:
         parsed = gen.parse_attribute_args(
             'long = "from", value_enum, default_value_t = InputModeArg::Fifo, '
@@ -40,7 +103,16 @@ class AttributeParsingTests(unittest.TestCase):
 class RepositoryTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
-        cls.rendered, cls.commands = gen.generate()
+        cls.reads: Counter[Path] = Counter()
+        read_text = Path.read_text
+
+        def counting_read_text(path: Path, *args, **kwargs) -> str:
+            if sys._getframe(1).f_globals.get("__name__") == gen.__name__:
+                cls.reads[path] += 1
+            return read_text(path, *args, **kwargs)
+
+        with mock.patch.object(Path, "read_text", counting_read_text):
+            cls.rendered, cls.commands = gen.generate()
         cls.flat = gen.flatten(cls.commands)
 
     def test_top_level_commands_match_clap_snapshot_test(self) -> None:
@@ -80,10 +152,7 @@ class RepositoryTests(unittest.TestCase):
         # `help = crate::...::SEND_TARGET_CONTRACT` resolves to the const text.
         self.assertIn("Target must be channel:<id>", self.rendered)
         self.assertNotIn("SEND_TARGET_CONTRACT", self.rendered)
-
-    def test_rendering_is_deterministic(self) -> None:
-        again, _ = gen.generate()
-        self.assertEqual(self.rendered, again)
+        self.assertEqual(self.reads[REPO_ROOT / "src" / "cli" / "args" / "command_args.rs"], 1)
 
 
 if __name__ == "__main__":

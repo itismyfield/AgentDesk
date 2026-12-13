@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from functools import cache
 from pathlib import Path
 
 import yaml
@@ -37,6 +38,15 @@ ARTIFACT = {
 }
 
 
+@cache
+def workflow_seed(name):
+    return yaml.safe_load((ROOT / ".github/workflows" / name).read_text())
+
+
+def pr_build_job():
+    return copy.deepcopy(workflow_seed("ci-pr.yml")["jobs"]["rust_build"])
+
+
 class RunnerMemoryWiring(unittest.TestCase):
     def assert_job(self, workflow, job_id, job):
         steps = job["steps"]
@@ -61,10 +71,8 @@ class RunnerMemoryWiring(unittest.TestCase):
         for name in (NAMES[0], *NAMES[-2:]):
             self.assertEqual(names.count(name), 1)
         for label, begin, end in zip(phases, begins, ends):
-            first = "Protect writer gate aggregate wiring (#5308)" if workflow == "ci-pr.yml" and job_id == "scripts" else label
-            last = "Production PR cap" if workflow == "ci-pr.yml" and job_id == "scripts" else label
-            self.assertEqual(begin + 1, names.index(first))
-            self.assertEqual(end - 1, names.index(last))
+            self.assertEqual(begin + 1, names.index(label))
+            self.assertEqual(end - 1, names.index(label))
             build = steps[names.index(label)]
             self.assertNotIn("continue-on-error", build)
             self.assertEqual(steps[begin].get("if"), build.get("if"))
@@ -93,7 +101,7 @@ class RunnerMemoryWiring(unittest.TestCase):
 
     def test_every_heavy_build_has_bounded_step_measurements(self):
         for workflow, targets in TARGETS.items():
-            jobs = yaml.safe_load((ROOT / ".github/workflows" / workflow).read_text())["jobs"]
+            jobs = workflow_seed(workflow)["jobs"]
             self.assertEqual({j for j, job in jobs.items() if any(s.get("name") in NAMES for s in job.get("steps", []))}, targets)
             for job_id in targets:
                 with self.subTest(workflow=workflow, job=job_id):
@@ -101,7 +109,7 @@ class RunnerMemoryWiring(unittest.TestCase):
 
     def test_relay_mutation_jobs_name_mid_build_copies_after_their_final_artifact(self):
         for workflow, job_id in (("ci-pr.yml", "relay_authority_mutations"), ("ci-nightly.yml", NIGHTLY_RELAY)):
-            job = yaml.safe_load((ROOT / ".github/workflows" / workflow).read_text())["jobs"][job_id]
+            job = workflow_seed(workflow)["jobs"][job_id]
             with self.subTest(workflow=workflow):
                 self.assertEqual(job["env"]["RUNNER_MEMORY_EXPORT_NAME"], ARTIFACT["name"])
                 # Dense copies near the 61-63 minute loss bound how long the runner stayed alive.
@@ -113,16 +121,15 @@ class RunnerMemoryWiring(unittest.TestCase):
                 self.assertLess(names.index("Setup sccache"), names.index(NAMES[1]))
 
     def test_cleanup_condition_and_phase_label_are_required(self):
-        source = yaml.safe_load((ROOT / ".github/workflows/ci-pr.yml").read_text())["jobs"]["rust_build"]
         for name, field, replacement in [(NAMES[2], "if", "success()"), (NAMES[1], "env", {"BASH_ENV": "/dev/null", "MEMORY_STEP": "setup"})]:
-            job = copy.deepcopy(source)
+            job = pr_build_job()
             next(s for s in job["steps"] if s.get("name") == name)[field] = replacement
             with self.subTest(mutation=name), self.assertRaises(AssertionError):
                 self.assert_job("ci-pr.yml", "rust_build", job)
 
     def test_manual_cold_build_hands_archives_an_empty_target_and_no_wrappers(self):
         # #8588: the lib-test peak counts only from a run that cannot reuse earlier compilation.
-        workflow = yaml.safe_load((ROOT / ".github/workflows/ci-main.yml").read_text())
+        workflow = workflow_seed("ci-main.yml")
         self.assertEqual(workflow[True]["workflow_dispatch"]["inputs"]["cold_build"]["default"], False)
         job = workflow["jobs"]["rust_build"]
         self.assertEqual(job["env"]["ADK_CI_COLD_BUILD"],
@@ -310,8 +317,22 @@ MAIN_EVIDENCE = ("Upload giant-file progress evidence", "Upload maintainability 
 
 
 class EvidenceUploadsAreBounded(unittest.TestCase):
+    def test_build_and_upload_checks_share_one_parse_and_isolate_cleanup_edits(self):
+        from unittest import mock
+
+        workflow_seed.cache_clear()
+        wiring = RunnerMemoryWiring()
+        with mock.patch.object(yaml, "safe_load", wraps=yaml.safe_load) as parse:
+            job = pr_build_job()
+            next(step for step in job["steps"] if step.get("name") == NAMES[2])["if"] = "success()"
+            with self.assertRaises(AssertionError):
+                wiring.assert_job("ci-pr.yml", "rust_build", job)
+            self.assertIn(PR_EVIDENCE[0], self.steps("ci-pr.yml"))
+            wiring.assert_job("ci-pr.yml", "rust_build", pr_build_job())
+        self.assertEqual(parse.call_count, 1)
+
     def steps(self, workflow):
-        steps = yaml.safe_load((ROOT / ".github/workflows" / workflow).read_text())["jobs"]["scripts"]["steps"]
+        steps = workflow_seed(workflow)["jobs"]["scripts"]["steps"]
         return {step.get("name"): step for step in steps}
 
     def test_required_needs_evidence_uploads_are_bounded_and_non_failing(self):

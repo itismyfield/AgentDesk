@@ -8,7 +8,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 from scripts.check_prompt_api_routes import URL, check, inventory
 
 REPO = Path(__file__).resolve().parents[1]
@@ -44,6 +44,26 @@ class PromptRoutes(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn('agent.prompt.md:1: unknown_path /api/send', output)
         self.assertEqual(self.run_check('http://127.0.0.1:8791/api/discord/send')[0], 0)
+
+    def test_repeated_paths_are_matched_once_per_check(self):
+        self.write_catalog('/api/item/{id}')
+        line = 'http://localhost:1/api/item/42 http://localhost:1/api/send'
+        source = f'{line}?token=SECRET\n{line}#SECRET'
+        (self.prompts / 'other.prompt.md').write_text(source)
+
+        def expected(path):
+            return (1, f'agent.prompt.md:1: unknown_path {path}\n'
+                       f'agent.prompt.md:2: unknown_path {path}\n'
+                       f'other.prompt.md:1: unknown_path {path}\n'
+                       f'other.prompt.md:2: unknown_path {path}\n'
+                       'inspected_files=2 candidate_urls=8 unknown_paths=4 skipped_files=0\n')
+
+        route = Mock(wraps=inventory(self.root)[0])
+        with patch('scripts.check_prompt_api_routes.inventory', return_value=[route]):
+            self.assertEqual(self.run_check(source), expected('/api/send'))
+        self.assertCountEqual(route.fullmatch.call_args_list, [call('/api/item/42'), call('/api/send')])
+        self.write_catalog('/api/send')
+        self.assertEqual(self.run_check(source), expected('/api/item/42'))
 
     def test_delimiters_privacy_and_dedup(self):
         rc, output = self.run_check('`http://localhost:1/api/send?token=SECRET` [x](https://[::1]:2/api/send#SECRET)')

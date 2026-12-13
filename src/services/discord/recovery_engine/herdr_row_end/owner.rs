@@ -121,7 +121,7 @@ fn restarted_owner(
     }
     let herdr = row.hosted_execution_nonce.is_some()
         || recovery_tmux_session_name(provider, row)
-            .is_some_and(|name| crate::services::discord::turn_bridge::herdr_marked(&name));
+            .is_some_and(|name| crate::services::discord::turn_stop::herdr_marked(&name));
     herdr.then_some(RowHold::RestartedHerdrRow)
 }
 

@@ -11,7 +11,8 @@ import unittest
 
 from tests import test_dev_instance as declaration_fixture
 from tests import test_dev_instance_files as files_fixture
-from scripts.dev_instance.files import InstanceError, validate_tree, write_credential
+from scripts.dev_instance.files import (AGY_CREDENTIAL_NAMES, InstanceError, LIVE_CREDENTIAL_NAMES, require_profile_credentials,
+                                      validate_tree, write_credential)
 
 
 def require_lane_binary(test):
@@ -72,7 +73,7 @@ class InstanceCredentialCliTests(unittest.TestCase):
         empty_bin = self.fixture.home / "empty-bin"
         empty_bin.mkdir()
         token = b"FAKE_BLOCKED_CREDENTIAL"
-        result = self.credential("driver_bot_token", token, first_path=empty_bin)
+        result = self.credential("notify_bot_token", token, first_path=empty_bin)
         self.assertEqual(result.returncode, 4, result.stderr)
         self.assertEqual(json.loads(result.stdout)["status"], "BLOCKED_BINARY")
         self.assertEqual(list((self.root / "credential").iterdir()), [])
@@ -100,25 +101,31 @@ class InstanceCredentialFilesTests(unittest.TestCase):
         self.addCleanup(self.fixture.doCleanups)
         self.root = self.fixture.root
 
-    def test_credentials_require_three_distinct_private_files(self):
+    def test_require_credentials_matches_live_admission_set(self):
         validate_tree(self.root)
-        with self.assertRaisesRegex(InstanceError, "three"):
-            validate_tree(self.root, require_credentials=True)
-        for index, name in enumerate(("claude_bot_token", "codex_bot_token", "driver_bot_token")):
+        with self.assertRaisesRegex(InstanceError, "profile credentials"):
+            require_profile_credentials(self.root, LIVE_CREDENTIAL_NAMES)
+        for index, name in enumerate(("claude_bot_token", "codex_bot_token")):
+            write_credential(self.root, name, io.StringIO(f"sentinel-fake-token-{index}\n"))
+        with self.assertRaisesRegex(InstanceError, "profile credentials"):
+            require_profile_credentials(self.root, LIVE_CREDENTIAL_NAMES)
+        for index, name in enumerate(("announce_bot_token", "notify_bot_token"), start=3):
             sentinel = f"sentinel-fake-token-{index}"
             write_credential(self.root, name, io.StringIO(sentinel + "\n"))
             path = self.root / "credential" / name
             self.assertEqual(path.read_text(), sentinel)
             self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
-        validate_tree(self.root, require_credentials=True)
-        (self.root / "credential/driver_bot_token").write_bytes(
-            (self.root / "credential/claude_bot_token").read_bytes())
+        require_profile_credentials(self.root, LIVE_CREDENTIAL_NAMES)
+        with self.assertRaisesRegex(InstanceError, "profile credentials"):
+            require_profile_credentials(self.root, AGY_CREDENTIAL_NAMES)
+        (self.root / "credential/notify_bot_token").write_bytes(
+            (self.root / "credential/announce_bot_token").read_bytes())
         with self.assertRaisesRegex(InstanceError, "distinct"):
-            validate_tree(self.root, require_credentials=True)
+            require_profile_credentials(self.root, LIVE_CREDENTIAL_NAMES)
 
     def test_invalid_token_input_is_rejected_without_echoing_it(self):
         cases = (
-            ("unexpected_bot_token", b"sentinel-token"),
+            ("driver_bot_token", b"sentinel-token"),
             ("claude_bot_token", b""),
             ("claude_bot_token", b"sentinel-token\nother"),
             ("claude_bot_token", b"sentinel-token\r"),
@@ -134,8 +141,8 @@ class InstanceCredentialFilesTests(unittest.TestCase):
                 self.assertEqual(list((self.root / "credential").iterdir()), [])
         write_credential(self.root, "claude_bot_token", io.BytesIO(b"sentinel-distinct"))
         with self.assertRaisesRegex(InstanceError, "distinct"):
-            write_credential(self.root, "driver_bot_token", io.BytesIO(b"sentinel-distinct"))
-        self.assertFalse((self.root / "credential/driver_bot_token").exists())
+            write_credential(self.root, "notify_bot_token", io.BytesIO(b"sentinel-distinct"))
+        self.assertFalse((self.root / "credential/notify_bot_token").exists())
 
     def test_unknown_or_unsafe_existing_credentials_are_not_migrated(self):
         path = self.root / "credential/claude_bot_token"

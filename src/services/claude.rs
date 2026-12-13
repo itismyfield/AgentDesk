@@ -1,3 +1,4 @@
+#[cfg(unix)]
 use crate::services::claude_tui::guarded_outcome::{self, OwnedWarmOutcome, SubmissionError};
 use crate::services::process::reaping::CommandReapExt;
 #[cfg(unix)]
@@ -1686,7 +1687,12 @@ fn execute_streaming_local_tui_tmux(
     if let Some(lost) = substitution.filter(|_| !resume) {
         let pool = crate::db::cancel_tombstones::global_pool();
         let missing = lost.missing_transcript.as_path();
-        fresh_notice::announce(pool, report_channel_id, &lost.requested, missing);
+        fresh_notice::announce(
+            pool,
+            report_channel_id,
+            &lost.requested,
+            fresh_notice::Lost::Missing(missing),
+        );
     }
 
     if session_exists && has_live_pane && resume {
@@ -1944,7 +1950,7 @@ fn handoff_claude_tui_watcher(
     let last_offset = std::fs::metadata(transcript_path)
         .map(|meta| meta.len())
         .unwrap_or(0);
-    crate::services::tui_prompt_dedupe::register_launched_tmux_runtime_binding(
+    crate::services::tui_prompt_dedupe::pending::handoff_claude_pane(
         tmux_session_name,
         crate::services::tui_prompt_dedupe::TuiRuntimeBinding {
             runtime_kind: crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,

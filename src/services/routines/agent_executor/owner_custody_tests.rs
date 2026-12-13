@@ -16,7 +16,7 @@ async fn cutpoint(pending_owner: bool) {
             agent_id: Some("primary".into()),
             fallback_agent_id: None,
             max_retries: Some(3),
-            script_ref: "intent.js".into(),
+            script_ref: Some("intent.js".into()),
             name: "intent".into(),
             status: None,
             execution_strategy: "persistent".into(),

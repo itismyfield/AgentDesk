@@ -340,7 +340,7 @@ pub(super) async fn run_claude_idle_response_tail(
     let (offset_tx, offset_rx) =
         tokio::sync::oneshot::channel::<Result<claude_idle_bridge::IdleReaderCompletion, String>>();
     let generation_mtime_ns =
-        super::super::turn_bridge::tmux_generation_file_mtime_ns(&tmux_session_name);
+        super::super::turn_stop::tmux_generation_file_mtime_ns(&tmux_session_name);
     let transcript_string = transcript_path.display().to_string();
     let probe = idle_tail_probe(&tmux_session_name, &transcript_string);
     std::thread::Builder::new()

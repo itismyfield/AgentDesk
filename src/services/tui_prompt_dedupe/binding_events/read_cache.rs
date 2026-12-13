@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::SystemTime;
 
 struct Cached {
@@ -25,10 +25,10 @@ fn stamp(path: &Path) -> io::Result<Option<(u64, SystemTime)>> {
 }
 
 // Callers hold LOGS; this cache never acquires it. Parser types keep their own validity rules.
-pub(super) fn read<T: Clone + Send + 'static>(
+pub(super) fn read<T: Send + Sync + 'static>(
     path: &Path,
     load: impl FnOnce() -> io::Result<LogRead<T>>,
-) -> io::Result<LogRead<T>> {
+) -> io::Result<Arc<LogRead<T>>> {
     let before = stamp(path)?;
     let kind = TypeId::of::<T>();
     let mut reads = READS.lock().unwrap_or_else(|poison| poison.into_inner());
@@ -36,17 +36,17 @@ pub(super) fn read<T: Clone + Send + 'static>(
         .get(path)
         .and_then(|parsed| parsed.get(&kind))
         .filter(|cached| cached.stamp == before)
-        .and_then(|cached| cached.read.downcast_ref::<LogRead<T>>())
+        .and_then(|cached| cached.read.downcast_ref::<Arc<LogRead<T>>>())
     {
-        return Ok(read.clone());
+        return Ok(Arc::clone(read));
     }
-    let read = load()?;
+    let read = Arc::new(load()?);
     if stamp(path)? == before {
         reads.entry(path.to_path_buf()).or_default().insert(
             kind,
             Cached {
                 stamp: before,
-                read: Box::new(read.clone()),
+                read: Box::new(Arc::clone(&read)),
             },
         );
     }

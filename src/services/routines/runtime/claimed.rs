@@ -1,6 +1,27 @@
 use super::*;
 use crate::services::routines::action::checkpoint;
-use crate::services::routines::{check_window, run_diagnostics, trigger};
+use crate::services::routines::execution_mode::RunnerSpec;
+use crate::services::routines::{check_window, command_runner, run_diagnostics, trigger};
+
+pub(super) async fn detach_command_run(
+    store: &RoutineStore,
+    claimed: ClaimedRoutineRun,
+) -> Result<Option<ClaimedRoutineRun>> {
+    let Some(RunnerSpec::Command { program, args, cwd }) =
+        store.run_runner(&claimed.run_id).await?
+    else {
+        return Ok(Some(claimed));
+    };
+    let store = store.clone();
+    tokio::spawn(async move {
+        match command_runner::execute(&store, claimed, program, args, cwd).await {
+            Ok(Some(outcome)) => run_diagnostics::outcome(&store, &outcome).await,
+            Ok(None) => {}
+            Err(error) => tracing::warn!(error = %error, "routine command run close failed"),
+        }
+    });
+    Ok(None)
+}
 
 pub async fn execute_claimed_script_run(
     store: &RoutineStore,
@@ -11,6 +32,11 @@ pub async fn execute_claimed_script_run(
     pause_on_terminal_failure: bool,
     hook_trigger: Option<Value>,
 ) -> Result<Option<RoutineRunOutcome>> {
+    if let Some(RunnerSpec::Command { program, args, cwd }) =
+        store.run_runner(&claimed.run_id).await?
+    {
+        return command_runner::execute(store, claimed, program, args, cwd).await;
+    }
     let script = loader.get_script(&claimed.script_ref).and_then(|script| {
         script.ok_or_else(|| anyhow::anyhow!("routine script {} is not loaded", claimed.script_ref))
     });

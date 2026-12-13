@@ -96,16 +96,6 @@ pub(super) async fn admit_after_remote_check(
     deps: &IntakeDeps<'_>,
     submission: &IntakeSubmission,
 ) -> IntakeAdmission {
-    #[cfg(unix)]
-    if let Some(hold) = super::super::herdr_consent::admission::check(
-        deps,
-        &submission.provider,
-        &submission.request,
-    )
-    .await
-    {
-        return IntakeAdmission::ConsentHeld(Box::new(hold));
-    }
     let channel_id = submission.request.channel_id.get().to_string();
     if let Some(pool) = deps.shared.pg_pool.as_ref() {
         let request = &submission.request;

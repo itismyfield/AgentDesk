@@ -10,6 +10,7 @@ set. Any TLC end that is not a named rule breaking or a clean finish fails.
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import os
 import re
@@ -416,11 +417,18 @@ def module_dependencies(text: str) -> set[str]:
     return names
 
 
+def configs_on_disk(root: Path) -> set[str]:
+    return {path.relative_to(root).as_posix() for path in root.rglob("*.cfg")}
+
+
 def select_configs(root: Path, expected: dict[str, tuple[str, set[str]]],
                    changed_paths: list[str] | None,
-                   previous_expected: dict[str, str] | None = None) -> list[str]:
+                   previous_expected: dict[str, str] | None = None, *,
+                   on_disk: set[str] | None = None) -> list[str]:
     """Select existing configs from repository-relative changed paths; None means all."""
-    configs = {path.relative_to(root).as_posix() for path in root.rglob("*.cfg")} & set(expected)
+    if on_disk is None:
+        on_disk = configs_on_disk(root)
+    configs = on_disk.intersection(expected)
     if changed_paths is None or CHECKER_PATHS.intersection(changed_paths):
         return sorted(configs)
     changed = set()
@@ -466,12 +474,60 @@ def select_configs(root: Path, expected: dict[str, tuple[str, set[str]]],
     return sorted(selected)
 
 
+def _selection_git(*arguments: str, data: bytes | None = None) -> bytes:
+    result = subprocess.run(["git", "-C", str(REPO_ROOT), *arguments], input=data, capture_output=True, check=False)
+    if result.returncode:
+        raise CheckError(f"git selection failed: {result.stderr.decode('utf-8', errors='replace').strip()}")
+    return result.stdout
+
+
+def _previous_expected(comparison_base: str, changed: set[str]) -> dict[str, str]:
+    tree = _selection_git("ls-tree", "-rz", comparison_base, "--", EXPECTED_REPO_PATH.as_posix()).decode("utf-8")
+    if tree and not tree.endswith("\0"):
+        raise CheckError(f"{comparison_base}: incomplete git ls-tree output")
+    blobs = {}
+    for record in tree.split("\0")[:-1]:
+        metadata, _, path = record.partition("\t")
+        if not path:
+            raise CheckError(f"{comparison_base}: invalid git ls-tree entry")
+        if path in changed:
+            blob = re.fullmatch(r"[0-7]{6} blob ([0-9a-f]{40}|[0-9a-f]{64})", metadata)
+            if not blob:
+                raise CheckError(f"{comparison_base}:{path}: expected a git ls-tree blob")
+            blobs[path] = blob[1].encode("ascii")
+    if not blobs:
+        return {}
+
+    paths = sorted(blobs)
+    requests = b"".join(blobs[path] + b"\n" for path in paths)
+    batch = io.BytesIO(_selection_git("cat-file", "--batch", data=requests))
+    previous = {}
+    for path in paths:
+        source = f"{comparison_base}:{path}"
+        header = re.fullmatch(rb"([0-9a-f]+) blob ([0-9]+)\n", batch.readline())
+        if not header or header[1] != blobs[path]:
+            raise CheckError(f"{source}: invalid git cat-file blob header")
+        try:
+            size = int(header[2])
+            body = batch.read(size)
+        except (ValueError, OverflowError) as error:
+            raise CheckError(f"{source}: invalid git cat-file size") from error
+        if len(body) != size or batch.read(1) != b"\n":
+            raise CheckError(f"{source}: incomplete git cat-file blob")
+        try:
+            text = body.decode("utf-8")
+        except UnicodeDecodeError as error:
+            raise CheckError(f"{source}: {error}") from error
+        parse_expected(text, source)
+        previous.update(expected_rows(text))
+    if batch.read(1):
+        raise CheckError(f"{comparison_base}: unexpected trailing git cat-file output")
+    return previous
+
+
 def git_selection(base: str, head: str) -> tuple[list[str] | None, dict[str, str]]:
     def git(*arguments: str) -> str:
-        result = subprocess.run(["git", "-C", str(REPO_ROOT), *arguments], capture_output=True, check=False)
-        if result.returncode:
-            raise CheckError(f"git selection failed: {result.stderr.decode('utf-8', errors='replace').strip()}")
-        return result.stdout.decode("utf-8")
+        return _selection_git(*arguments).decode("utf-8")
 
     try:
         comparison_base = git("merge-base", base, head).strip()
@@ -486,13 +542,7 @@ def git_selection(base: str, head: str) -> tuple[list[str] | None, dict[str, str
     if not CHECKER_PATHS.intersection(paths):
         changed = {path for path in paths if is_expected_file(path)}
         if changed:
-            tracked = git("ls-tree", "-rz", "--name-only", comparison_base, "--",
-                          EXPECTED_REPO_PATH.as_posix()).split("\0")
-            for path in sorted(changed.intersection(tracked)):
-                source = f"{comparison_base}:{path}"
-                text = git("show", source)
-                parse_expected(text, source)
-                previous.update(expected_rows(text))
+            previous = _previous_expected(comparison_base, changed)
     return [path for path in paths if path], previous
 
 
@@ -514,15 +564,30 @@ def coverage_problems(selected: list[str], results: list[dict], pending: list[st
 
 
 def aggregate_reports(directory: Path, selected: list[str], count: int) -> dict:
-    reports = [json.loads(path.read_text(encoding="utf-8")) for path in sorted(directory.rglob("*.json"))]
-    identities = Counter((r["shard_index"], r["run_attempt"]) for r in reports)
+    identities, latest = Counter(), {}
+    identity_error = attempt_error = None
+    for path in sorted(directory.rglob("*.json")):
+        report = json.loads(path.read_text(encoding="utf-8"))
+        try:
+            index, attempt = report["shard_index"], report["run_attempt"]
+            identities[index, attempt] += 1
+        except (KeyError, TypeError) as error:
+            if identity_error is None:
+                identity_error = error.with_traceback(None)
+        else:
+            try:
+                if index not in latest or attempt > latest[index]["run_attempt"]:
+                    latest[index] = report
+            except TypeError as error:
+                if attempt_error is None:
+                    attempt_error = error.with_traceback(None)
+        del report
+    if identity_error is not None:
+        raise identity_error
     if any(copies != 1 for copies in identities.values()):
         raise CheckError("duplicate shard reports for the same run attempt")
-    latest = {}
-    for report in reports:
-        index = report["shard_index"]
-        if index not in latest or report["run_attempt"] > latest[index]["run_attempt"]:
-            latest[index] = report
+    if attempt_error is not None:
+        raise attempt_error
     reports = list(latest.values())
     if Counter(r["shard_index"] for r in reports) != Counter(range(count)):
         raise CheckError("shard coverage mismatch: missing, duplicate or unexpected reports")
@@ -591,13 +656,13 @@ def main(argv: list[str] | None = None) -> int:
     try:
         expected = read_expected(root / EXPECTED_DIR)
         paths, previous = git_selection(args.base, args.head) if args.base else (None, None)
-        selected = select_configs(root, expected, paths, previous)
+        on_disk = configs_on_disk(root)
+        selected = select_configs(root, expected, paths, previous, on_disk=on_disk)
     except (CheckError, OSError) as error:
         print(f"FAIL {error}", file=sys.stderr)
         return 1
-    on_disk = {p.relative_to(root).as_posix() for p in root.rglob("*.cfg")}
-    problems = [f"{cfg}: config not listed in expectations" for cfg in sorted(on_disk - set(expected))]
-    problems += [f"{cfg}: listed in expectations but the file is gone" for cfg in sorted(set(expected) - on_disk)]
+    problems = [f"{cfg}: config not listed in expectations" for cfg in sorted(on_disk - expected.keys())]
+    problems += [f"{cfg}: listed in expectations but the file is gone" for cfg in sorted(expected.keys() - on_disk)]
     if not selected and (paths is None or any(
         is_expected_file(path) or (path.endswith((".tla", ".cfg")) and Path(path).is_relative_to(STATECHARTS_PATH))
         for path in paths
@@ -657,41 +722,41 @@ def main(argv: list[str] | None = None) -> int:
               "the aggregate check validates full coverage.", flush=True)
     if not args.jar or not Path(args.jar).is_file():
         parser.error("tla2tools.jar not found: pass --jar or set TLA2TOOLS")
-    results = []
 
-    def row(result: Result) -> dict:
-        return {"cfg": result.cfg, "status": "fail" if result.problems() else "pass", "seconds": result.seconds,
+    def row(result: Result, cfg_problems: list[str]) -> dict:
+        return {"cfg": result.cfg, "status": "fail" if cfg_problems else "pass", "seconds": result.seconds,
                 "runs": result.runs, "limit_seconds": config_timeout(result.cfg, args.timeout)}
 
-    # Each finished config rewrites the report, so a job stopped by a time limit or cancel still
-    # leaves the finished configs to compare and the unfinished ones listed as pending.
     lock, finished, base_problems = threading.Lock(), [], list(problems)
     write_report([], list(selected), base_problems)
 
-    def check(cfg: str) -> Result:
+    def check(cfg: str) -> tuple[Result, dict, list[str]]:
         module, rules = expected[cfg]
         result = check_cfg(root, cfg, module, rules, args.java, Path(args.jar).resolve(), config_timeout(cfg, args.timeout))
+        cfg_problems = result.problems()
+        result_row = row(result, cfg_problems)
         with lock:
-            finished.append((cfg, result))
+            finished.append((cfg, result_row, cfg_problems))
             done = sorted(finished, key=lambda item: item[0])
-            names = {name for name, _ in done}
-            write_report([row(r) for _, r in done], [name for name in selected if name not in names],
-                         base_problems + [p for _, r in done for p in r.problems()])
-        return result
+            names = {name for name, _, _ in done}
+            write_report([r for _, r, _ in done], [name for name in selected if name not in names],
+                         base_problems + [p for _, _, diagnostics in done for p in diagnostics])
+        return result, result_row, cfg_problems
 
+    results, rows = [], []
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:
-        for result in pool.map(check, selected):
-            status = "ok" if not result.problems() else "FAIL"
+        for result, result_row, cfg_problems in pool.map(check, selected):
+            status = "FAIL" if cfg_problems else "ok"
             print(f"{status:4} {result.cfg} runs={result.runs} {result.seconds:.1f}s broken={','.join(sorted(result.broken)) or '-'}",
                   flush=True)
             results.append(result)
-            problems += result.problems()
+            rows.append(result_row)
+            problems += cfg_problems
     print("\n| cfg | expected to break | broken | seconds |\n|---|---|---|---|")
     for r in results:
         actual = "ERROR" if r.error else (", ".join(sorted(r.broken)) or "-")
         print(f"| {r.cfg} | {', '.join(sorted(r.expected)) or '-'} | {actual} | {r.seconds:.1f} |")
     print(f"\ntotal {time.monotonic() - started:.1f}s, {len(results)} configs")
-    rows = [row(r) for r in results]
     problems += coverage_problems(selected, rows)
     return finish_shard(rows)
 

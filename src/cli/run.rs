@@ -6,7 +6,7 @@ use super::args::{
     ConfigAction, DcserverArgs, DiagArgs, DiscordSenddmArgs, DiscordSendfileArgs,
     DiscordSendmessageArgs, DispatchAction, DocsArgs, DoctorArgs, DoctorProfileArg, ForceKillArgs,
     IntakeOutboxAction, IsmcptoolArgs, MonitoringAction, QueryAction, QueryArgs, ReportProvider,
-    RestartDcserverArgs, SendArgs, SendToAgentArgs, ShowAction, TmuxWrapperArgs,
+    RestartDcserverArgs, SendArgs, TmuxWrapperArgs,
 };
 use crate::domain::agent_handoff::AgentHandoffChannelKind;
 
@@ -15,6 +15,25 @@ fn agent_handoff_channel_kind(value: AgentHandoffChannelKindArg) -> AgentHandoff
         AgentHandoffChannelKindArg::Cc => AgentHandoffChannelKind::Cc,
         AgentHandoffChannelKindArg::Cdx => AgentHandoffChannelKind::Cdx,
     }
+}
+
+fn send(args: SendArgs) -> Result<(), String> {
+    use crate::domain::bot_role::UtilityBotRole;
+    let event = args
+        .delivery_id
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    if event.trim().is_empty() {
+        return Err("--delivery-id must not be blank".into());
+    }
+    let body = serde_json::json!({
+        "target": args.target,
+        "semantic_event_id": event,
+        "correlation_id": "cli:send",
+        "content": args.content,
+        "source": args.source.as_deref().unwrap_or("system"),
+        "bot": args.bot.as_deref().unwrap_or(UtilityBotRole::Announce.alias()),
+    });
+    super::client::post_full("/api/discord/send", body, "send")
 }
 
 fn exit_for_cli(result: std::result::Result<(), String>) -> Result<()> {
@@ -104,8 +123,7 @@ fn command_supports_json(command: &Commands) -> bool {
         | Commands::Deploy
         | Commands::ReleaseMigratePostgres
         | Commands::Herdr(..)
-        | Commands::O(..)
-        | Commands::Show { .. } => false,
+        | Commands::O(..) => false,
 
         Commands::TmuxWrapper(_) | Commands::CodexTmuxWrapper(_) => false,
     }
@@ -171,43 +189,41 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
             super::handle_discord_senddm(&message, user, key.as_deref());
             Ok(())
         }
-        Commands::Send(SendArgs {
-            target,
-            source,
-            bot,
-            content,
-        }) => exit_for_cli(super::direct::run_async(super::direct::cmd_send(
-            &target,
-            source.as_deref(),
-            bot.as_deref(),
-            &content,
-        ))),
-        Commands::SendToAgent(SendToAgentArgs {
-            from_agent_id,
-            to_agent_id,
-            message,
-            channel_kind,
-            no_prefix,
-            expect_reply,
-            start_turn,
-        }) => exit_for_cli(super::direct::run_async(super::direct::cmd_send_to_agent(
-            crate::services::discord::agent_handoff::AgentAnnounceRequest {
-                from_agent_id: &from_agent_id,
-                to_agent_id: &to_agent_id,
-                message: &message,
-                channel_kind: agent_handoff_channel_kind(channel_kind),
-                prefix: !no_prefix,
-                expect_reply: Some(expect_reply),
-            },
-            start_turn,
-        ))),
+        Commands::Send(args) => exit_for_cli(send(args)),
+        Commands::SendToAgent(args) => {
+            let id = super::utils::encode_url_component(&args.to_agent_id);
+            let mut body = serde_json::json!({
+                "from_agent_id": args.from_agent_id,
+                "channel_kind": agent_handoff_channel_kind(args.channel_kind).as_str(),
+                "prefix": !args.no_prefix,
+                "expect_reply": args.expect_reply,
+            });
+            let endpoint = if args.start_turn {
+                body["source"] = "cli:send-to-agent".into();
+                body["prompt"] = args.message.into();
+                "handoff"
+            } else {
+                body["message"] = args.message.into();
+                "message"
+            };
+            exit_for_cli(super::client::post_full(
+                &format!("/api/agents/{id}/{endpoint}"),
+                body,
+                "send-to-agent",
+            ))
+        }
         Commands::Docs(DocsArgs { category, flat }) => exit_for_cli(super::direct::run_async(
             super::direct::cmd_docs(category.as_deref(), flat),
         )),
         Commands::TurnLease(args) => exit_for_json_cli(super::turn_lease::run(args)),
-        Commands::ForceKill(ForceKillArgs { session_key, retry }) => exit_for_cli(
-            super::direct::run_async(super::direct::cmd_force_kill(&session_key, retry)),
-        ),
+        Commands::ForceKill(ForceKillArgs { session_key, retry }) => {
+            let key = super::utils::encode_url_component(&session_key);
+            exit_for_cli(super::client::post_full(
+                &format!("/api/sessions/{key}/force-kill"),
+                serde_json::json!({"retry": retry, "reason": "CLI force-kill 명령 실행"}),
+                "request",
+            ))
+        }
         Commands::Diag(DiagArgs { identifier }) => {
             exit_for_cli(super::client::cmd_diag(&identifier, json))
         }
@@ -508,7 +524,6 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
             super::direct::cmd_release_migrate_postgres(),
         )),
         Commands::ProviderCli(args) => exit_for_cli(super::provider_cli::cmd_provider_cli(args)),
-        Commands::Show { action } => exit_for_cli(handle_show(action)),
         Commands::Herdr(command) => exit_for_cli(super::herdr::run(command)),
         Commands::Decision(command) => exit_for_cli(super::decision::run(command)),
         Commands::O(command) => exit_for_cli(super::o::run(command)),
@@ -527,57 +542,6 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
             no_agentdesk,
         )),
     }
-}
-
-fn handle_show(action: ShowAction) -> std::result::Result<(), String> {
-    match action {
-        ShowAction::SessionName { channel, provider } => {
-            cmd_show_session_name(&channel, provider.as_deref())
-        }
-    }
-}
-
-/// `agentdesk show session-name --channel <id> [--provider <kind>]`.
-///
-/// Prints the deterministic tmux session name AgentDesk will use for the given
-/// channel. Operator-facing: pre-create matching sessions with
-/// `tmux new -s "$(agentdesk show session-name --channel <id> --provider <kind>)"`.
-///
-/// Provider resolution is reproducible for a fixed config, without a server:
-///   1. explicit `--provider` flag — always wins;
-///   2. channel suffix from the selected YAML overlay and registry defaults;
-///      pin `AGENTDESK_CONFIG` to avoid working-directory-dependent selection;
-///   3. otherwise, error out and require the operator to pass `--provider`.
-///
-/// We do *not* consult the live agent_bindings table here. That would make
-/// the output depend on database state. A selected config must fully validate.
-/// Explicit --provider bypasses loading. Discovery and supervisor code that
-/// has the binding directory should call
-/// [`crate::services::cluster::session_matcher::expected_session_name_for`]
-/// directly.
-fn cmd_show_session_name(channel: &str, provider: Option<&str>) -> std::result::Result<(), String> {
-    use crate::services::cluster::session_matcher::expected_session_name_for;
-    use crate::services::provider::ProviderKind;
-
-    let resolved = match provider {
-        Some(raw) => ProviderKind::from_str(raw).ok_or_else(|| {
-            format!(
-                "unknown provider '{raw}'. supported: {}",
-                crate::services::provider::supported_provider_ids().join(", ")
-            )
-        })?,
-        None => super::channel_provider::from_config(channel)?.ok_or_else(|| {
-            format!(
-                "could not infer provider from channel '{channel}' \
-                 (no registered suffix). pass --provider <{}>",
-                crate::services::provider::supported_provider_ids().join("|")
-            )
-        })?,
-    };
-
-    let session = expected_session_name_for(None, &resolved, channel);
-    println!("{session}");
-    Ok(())
 }
 
 fn build_restart_report_context(
@@ -649,13 +613,6 @@ mod exit_json_tests {
 
     #[test]
     fn command_supports_json_rejects_text_only_commands() {
-        // The reviewer's repro: `show session-name … --json` printed text.
-        assert!(!command_supports_json(&Commands::Show {
-            action: ShowAction::SessionName {
-                channel: "review-cdx".to_string(),
-                provider: None,
-            },
-        }));
         assert!(!command_supports_json(&Commands::Deploy));
         assert!(!command_supports_json(&Commands::Init));
     }

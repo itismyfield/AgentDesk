@@ -63,6 +63,7 @@ fn large_notice_does_not_hide_body_receipt(notice_first: bool) {
     }
     channel
         .append_ledger(LedgerEntry::Prepared {
+            tool_card_members: Vec::new(),
             reply_to: None,
             serial: 0,
             unit_key: body.clone(),
@@ -78,6 +79,7 @@ fn large_notice_does_not_hide_body_receipt(notice_first: bool) {
         .append_ledger(LedgerEntry::Posted {
             serial: 0,
             msg_id: 200,
+            tool_card_members: Vec::new(),
             confirmation: None,
         })
         .unwrap();
@@ -135,6 +137,7 @@ fn corrupt_large_notice_and_oversized_delivery_rows_stay_unavailable() {
     };
     channel
         .append_ledger(LedgerEntry::Prepared {
+            tool_card_members: Vec::new(),
             reply_to: None,
             serial: 0,
             unit_key: body.clone(),
@@ -150,6 +153,7 @@ fn corrupt_large_notice_and_oversized_delivery_rows_stay_unavailable() {
         .append_ledger(LedgerEntry::Posted {
             serial: 0,
             msg_id: 200,
+            tool_card_members: Vec::new(),
             confirmation: None,
         })
         .unwrap();
@@ -191,6 +195,7 @@ fn corrupt_large_notice_and_oversized_delivery_rows_stay_unavailable() {
         &serde_json::to_vec(&ledger::LedgerLine {
             at: chrono::Utc::now(),
             entry: LedgerEntry::Prepared {
+                tool_card_members: Vec::new(),
                 reply_to: None,
                 serial: 1,
                 unit_key: body.clone(),
@@ -250,6 +255,7 @@ fn growing_ledger_is_read_past_the_last_observation_with_the_full_answer() {
     };
     let prepared = |serial: u64, unit_key: &UnitKey, payload: &str| {
         line(LedgerEntry::Prepared {
+            tool_card_members: Vec::new(),
             reply_to: None,
             serial,
             unit_key: unit_key.clone(),
@@ -279,6 +285,7 @@ fn growing_ledger_is_read_past_the_last_observation_with_the_full_answer() {
         base.extend(line(LedgerEntry::Posted {
             serial,
             msg_id: 1_000_000 + serial,
+            tool_card_members: Vec::new(),
             confirmation: None,
         }));
     }

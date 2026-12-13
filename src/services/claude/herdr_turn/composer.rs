@@ -177,7 +177,7 @@ pub(crate) fn when_idle(
     // A box-less or broken screen after a settled stop passes; a read draft still holds.
     let modal = pane
         .as_deref()
-        .is_some_and(|pane| modal_open(session, pane));
+        .is_some_and(|pane| modal_open(session, path, pane));
     if let Some(pane) = pane.filter(|pane| !unread_after_settled_stop(path, Some(pane))) {
         if modal {
             reservation.not_sent();
@@ -208,8 +208,8 @@ pub(crate) fn when_idle(
 }
 
 /// A dialog or an interactive modal covers the composer; no key goes under it.
-pub(super) fn modal_open(session: &str, pane: &str) -> bool {
-    crate::services::claude_tui::dialog::session_dialog_kind(session, pane).is_some()
+pub(super) fn modal_open(session: &str, transcript: &std::path::Path, pane: &str) -> bool {
+    crate::services::claude_tui::dialog::session_dialog_kind(session, transcript, pane).is_some()
         || crate::services::tmux_common::tmux_capture_indicates_claude_tui_interactive_modal(pane)
 }
 

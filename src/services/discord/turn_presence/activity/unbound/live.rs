@@ -9,7 +9,10 @@ use crate::db::dispatched_sessions::hosted_execution::{HostedLookupKey, load_hos
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::discord::{SharedData, inflight, org_schema, runtime_store};
 use crate::services::platform::tmux::session_inventory::{Observation, observe_inventory};
-use crate::services::{session_host, tmux_common, tui_o::writer::binding::ChannelBindingLog};
+use crate::services::{
+    session_host, tmux_common,
+    tui_o::writer::binding::{BindingEvents, ChannelBindingLog},
+};
 use poise::serenity_prelude::ChannelId;
 use std::sync::{Arc, Mutex, Weak};
 
@@ -175,13 +178,14 @@ impl Files {
             };
             let log = ChannelBindingLog::new(channel, shadow);
             let bindings = log.binding_events_since(channel, 0)?;
-            let candidates = observe_candidates(channel, provider, core, &fallback, &log);
+            let row = inflight::load_inflight_state_read_only_result(provider, channel);
+            let candidates =
+                observe_candidates(channel, provider, core, &fallback, &bindings, &row);
             let metadata = binding_metadata::collect(channel, provider, &bindings, &candidates)?;
             let candidates = candidates.and_then(|mut candidates| {
                 metadata.supplement(&mut candidates)?;
                 Ok(candidates)
             });
-            let row = inflight::load_inflight_state_read_only_result(provider, channel);
             let row_identity = serde_json::to_string(&row).map_err(|e| e.to_string())?;
             let traces = candidates
                 .as_ref()
@@ -229,14 +233,7 @@ impl Files {
         Ok(())
     }
     pub fn same(&self, other: &Self) -> bool {
-        self.fallback == other.fallback
-            && self.bindings == other.bindings
-            && self.metadata == other.metadata
-            && self.candidates == other.candidates
-            && self.row_identity == other.row_identity
-            && self.seq == other.seq
-            && self.traces == other.traces
-            && self.recovered == other.recovered
+        self.row_identity == other.row_identity && self.context_changed(other).is_none()
     }
 
     fn context_changed(&self, other: &Self) -> Option<&'static str> {
@@ -315,6 +312,13 @@ impl CoreExecutionBasis {
         }
     }
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MemoryCheck {
+    Publication,
+    Inflight,
+    IdlePoll,
+}
+
 #[derive(Clone)]
 pub struct Snapshot {
     shared: Weak<SharedData>,
@@ -381,7 +385,8 @@ impl Snapshot {
         .await;
         let mut canonical_target = if matches!(canonical, HostedLookup::Found(_))
             && files.binding_only()
-            && local_registration(&config, channel.get(), registration, provider)
+            && registered_tui(&config, registration, provider)
+            && !crate::config::session_hosts::has_herdr_endpoint(channel.get())
         {
             Some(canonical_target::collect(pool, provider, &shared.token_hash, channel.get()).await)
         } else {
@@ -464,6 +469,15 @@ impl Snapshot {
         channel: ChannelId,
         ports: Arc<LivePorts>,
     ) -> Result<(Self, Observation, Self), String> {
+        Self::pair(shared, provider, channel, ports, false).await
+    }
+    async fn pair(
+        shared: &Arc<SharedData>,
+        provider: &ProviderKind,
+        channel: ChannelId,
+        ports: Arc<LivePorts>,
+        for_poll: bool,
+    ) -> Result<(Self, Observation, Self), String> {
         let membership = ownership::Membership::collect(shared).await?;
         let epoch = ownership::epoch()?;
         let mut before = Self::collect(shared, provider, channel, ports.clone()).await?;
@@ -489,20 +503,17 @@ impl Snapshot {
             membership.clone(),
             epoch,
             &names,
-            before.ports.clone(),
+            channel.get(),
         )
         .await?;
         before.owners = first.effective_owners(channel.get());
         before.ownership = Some(first);
-        // Sandwiched between before and after snapshots so same_inputs rules out ABA races.
-        if !names.iter().any(|name| name.contains("-scheduled-smsg_"))
-            && let Some(pool) = shared.pg_pool.as_ref()
-        {
-            before.db_digest = publication::query_unbound_db_digest(pool).await.ok();
+        if for_poll {
+            before.db_digest = before.db_digest(shared).await;
         }
         let mut after = Self::collect(shared, provider, channel, ports).await?;
         let next =
-            ownership::OwnerInputs::collect(shared, membership, epoch, &names, after.ports.clone())
+            ownership::OwnerInputs::collect(shared, membership, epoch, &names, channel.get())
                 .await?;
         after.owners = next.effective_owners(channel.get());
         after.ownership = Some(next);
@@ -519,7 +530,7 @@ impl Snapshot {
             && self.legacy_absence == other.legacy_absence
             && self.canonical_target == other.canonical_target
             && match (&self.ownership, &other.ownership) {
-                (Some(old), Some(new)) => old.same(new),
+                (Some(old), Some(new)) => old.changed_field(new).is_none(),
                 (None, None) => true,
                 _ => false,
             }
@@ -575,29 +586,8 @@ impl Snapshot {
         inflight_identity::compare(&self.files, &other.files, phase)
     }
     pub fn verdict(&self, shared: &SharedData, inventory: &Inventory) -> Verdict {
-        let mut candidates = self.files.candidates.clone();
-        let mut inventory = inventory.clone();
-        if matches!(self.scope(shared).result, Scope::LocalInventory)
-            && let (Some(owners), Ok(candidates)) = (&self.ownership, &mut candidates)
-            && !candidates.inflight
-        {
-            let completed: Vec<_> = owners
-                .completed_scheduled_names(self.channel.get())
-                .into_iter()
-                .filter(|name| {
-                    !candidates.names.iter().any(|candidate| {
-                        candidate.name == *name && !matches!(candidate.origin, Origin::Binding(_))
-                    })
-                })
-                .collect();
-            candidates
-                .names
-                .retain(|candidate| !completed.contains(&candidate.name.as_str()));
-            if let Inventory::Sessions(names) = &mut inventory {
-                names.retain(|name| !completed.contains(&name.as_str()));
-            }
-        }
-        let inventory_names = match &inventory {
+        let candidates = self.files.candidates.clone();
+        let inventory_names = match inventory {
             Inventory::Sessions(names) => names.as_slice(),
             Inventory::Empty(_) | Inventory::ProbeFailed(_) => &[],
         };
@@ -616,20 +606,14 @@ impl Snapshot {
             // Conflicting exact claims keep the existing watcher Hold for every consumer.
             Verdict::Hold("watcher_unbound")
         } else {
-            decide_unbound(
-                candidates,
-                self.scope(shared),
-                &inventory,
-                &self.effective_owners(),
-            )
+            decide_unbound(candidates, self.scope(shared), inventory, &self.owners)
         };
         if matches!(verdict, Verdict::Absent(_))
             && (self.files.recovered.is_some() || matches!(self.legacy_absence, Some(Ok(_))))
             && !self.ownership.as_ref().is_some_and(|owners| {
-                self.files
-                    .candidates
-                    .as_ref()
-                    .is_ok_and(|c| owners.nonces_valid(c.names.iter().map(|c| c.name.as_str())))
+                self.files.candidates.as_ref().is_ok_and(|c| {
+                    owners.recovery_reads_valid(c.names.iter().map(|c| c.name.as_str()))
+                })
             })
         {
             Verdict::Hold("probe_failed")
@@ -637,45 +621,10 @@ impl Snapshot {
             verdict
         }
     }
-    pub fn effective_owners(&self) -> BTreeMap<String, Option<u64>> {
-        self.owners.clone()
+    pub fn effective_owners(&self) -> &BTreeMap<String, Option<u64>> {
+        &self.owners
     }
-    fn memory_current(&self) -> bool {
-        let Some(shared) = self.shared.upgrade() else {
-            return false;
-        };
-        if shared
-            .tmux_watchers
-            .channel_binding(&self.channel)
-            .is_some()
-            || crate::config::runtime_root() != self.runtime_root
-        {
-            return false;
-        }
-        let Ok(core) = shared.core.try_lock() else {
-            return false;
-        };
-        if core
-            .sessions
-            .get(&self.channel)
-            .and_then(|s| s.channel_name.as_ref())
-            != self.basis.as_ref()
-        {
-            return false;
-        }
-        drop(core);
-        if !crate::config_live_reload::current()
-            .is_some_and(|config| Arc::ptr_eq(&config, &self.config))
-        {
-            return false;
-        }
-        *self.files.seq_watch.borrow() == self.files.seq
-            && self
-                .ownership
-                .as_ref()
-                .is_none_or(ownership::OwnerInputs::current)
-    }
-    fn inflight_memory_current(&self) -> Result<(), inflight_diagnostics::Rejection> {
+    fn memory_current(&self, check: MemoryCheck) -> Result<(), inflight_diagnostics::Rejection> {
         use inflight_diagnostics::Rejection;
         let reject = |field| Rejection::Superseded {
             phase: "publication_fence",
@@ -693,9 +642,15 @@ impl Snapshot {
             return Err(reject("runtime_root"));
         }
         let core = shared.core.try_lock().map_err(|_| reject("core_busy"))?;
-        if let Some(field) = self.core_basis.changed(&CoreExecutionBasis::from_session(
-            core.sessions.get(&self.channel),
-        )) {
+        let session = core.sessions.get(&self.channel);
+        if check == MemoryCheck::Publication {
+            if session.and_then(|s| s.channel_name.as_ref()) != self.basis.as_ref() {
+                return Err(reject("core.channel_name"));
+            }
+        } else if let Some(field) = self
+            .core_basis
+            .changed(&CoreExecutionBasis::from_session(session))
+        {
             return Err(reject(field));
         }
         drop(core);
@@ -711,9 +666,17 @@ impl Snapshot {
             .ownership
             .as_ref()
             .ok_or_else(|| reject("owner.membership"))?;
-        owners
-            .with_current(|| ())
-            .map_err(|field| Rejection::collected("publication_fence", field))?;
+        match check {
+            MemoryCheck::IdlePoll => owners.poll_current(),
+            MemoryCheck::Inflight => owners.with_current(|| ()),
+            MemoryCheck::Publication => {
+                return owners
+                    .with_current(|| ())
+                    .map_err(ownership::rejected)
+                    .map_err(|_| reject("memory"));
+            }
+        }
+        .map_err(|field| Rejection::collected("publication_fence", field))?;
         if let Some(field) = owners.files_changed_field() {
             return Err(reject(field));
         }
@@ -740,6 +703,7 @@ impl Snapshot {
         comparison: inflight_identity::Comparison,
     ) -> Result<Files, inflight_diagnostics::Rejection> {
         use inflight_diagnostics::Rejection;
+        use tracing::Instrument as _;
         let fence = || Rejection::Superseded {
             phase: "publication_fence",
             field: "memory",
@@ -748,6 +712,7 @@ impl Snapshot {
         comparison.memory(self)?;
         let (before, fresh, next) =
             Self::collect_pair(&shared, &self.provider, self.channel, self.ports.clone())
+                .instrument(crate::logging::pg_census::path("turn_presence.publish"))
                 .await
                 .map_err(|error| Rejection::collected("publication_pair", &error))?;
         comparison.snapshots(&before, &next, "publication_pair")?;
@@ -801,8 +766,8 @@ impl Snapshot {
         Ok(files)
     }
 
-    fn local_inputs_current(&self) -> bool {
-        self.inflight_memory_current().is_ok()
+    fn local_inputs_current(&self, check: MemoryCheck) -> bool {
+        self.memory_current(check).is_ok()
             && self
                 .publication_files()
                 .is_ok_and(|files| self.files.same(&files))
@@ -865,8 +830,6 @@ pub struct Stamp {
 }
 #[path = "canonical_target.rs"]
 mod canonical_target;
-#[path = "completed_scheduled.rs"]
-mod completed_scheduled;
 #[path = "inflight_bound.rs"]
 pub(in crate::services::discord) mod inflight_bound;
 #[path = "inflight_diagnostics.rs"]

@@ -59,6 +59,17 @@ LIVE_FOOTER_WRITE_PATTERN = re.compile(
 FN_PATTERN = re.compile(r"\b(?:async\s+)?fn\s+([A-Za-z0-9_]+)\s*\(")
 CFG_TEST_MOD_PATTERN = re.compile(r"#\s*\[cfg\s*\(\s*test\s*\)\s*\]\s*mod\s+\w+\s*\{")
 
+CANDIDATE_CALL_NAMES = (
+    "completion_footer_",
+    "single_message_panel_status_block",
+    "reanchor_watcher_two_message_status_panel_below_answer",
+    "_channel_message",
+    "edit_message",
+    "send_message",
+    "send_long_message",
+    "replace_message",
+)
+
 
 def _strip_cfg_test_modules(text: str) -> str:
     chars = list(text)
@@ -202,7 +213,10 @@ def _run(allowlist: set[str]) -> Iterable[Finding]:
         rel = rel_posix(path)
         if any(rel.startswith(parent) for parent in ALLOWED_PARENTS):
             continue
-        text = _strip_cfg_test_modules(strip_rust_comments(read_text(path)))
+        text = strip_rust_comments(read_text(path))
+        if not _has_any(text, CANDIDATE_CALL_NAMES):
+            continue
+        text = _strip_cfg_test_modules(text)
 
         for match in REGISTRY_PATTERN.finditer(text):
             line = line_of(text, match.start())

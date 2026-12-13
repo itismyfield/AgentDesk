@@ -54,7 +54,7 @@ pub(super) async fn reconcile_legacy<T: TaskCardTransport>(
         CardPostReconcile::Ambiguous(error)
         | CardPostReconcile::Transient(error)
         | CardPostReconcile::Permanent(error) => {
-            store::mark_card_post_ambiguous(pool, claimed, &error)
+            store::mark_post_failure(pool, claimed, &error)
                 .await
                 .map_err(CardEnsureError::Store)?;
             Err(CardEnsureError::Ambiguous(format!(

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import os
@@ -16,6 +17,7 @@ from unittest.mock import patch
 import yaml
 
 from scripts.ci import rust_test_sources
+from scripts.ci.script_check_registry import registry_text
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -40,7 +42,7 @@ SEED = {**fixture_state("base"), **EXTRA_SEEDS}
 
 
 def production_body():
-    script = (ROOT / "scripts/ci-script-checks.sh").read_text()
+    script = registry_text(ROOT)
     registration = 'if run_check contracts "Union list merge guard and required CI contract"; then\n'
     return script.split(registration, 1)[1].split('"$PYTHON" -m unittest tests.test_list_merge_guard\n', 1)[0]
 
@@ -65,17 +67,9 @@ def run_production(repo, **overrides):
                           cwd=repo.root, env=env, capture_output=True, text=True)
 
 
-class MergeRepo:
+class _GitRepo:
     def __init__(self, root: Path):
         self.root = root
-        self.git("init", "-q", "-b", "ours")
-        self.git("config", "user.email", "fixture@example.invalid")
-        self.git("config", "user.name", "List merge fixture")
-        self.git("config", "commit.gpgsign", "false")
-        self.write(".gitattributes", "".join(f"{p} merge=union\n" for p in FILES))
-        for path, text in SEED.items():
-            self.write(path, text)
-        self.base = self.commit("base")
 
     def git(self, *args, check=True):
         result = subprocess.run(["git", "-C", str(self.root), *args], text=True,
@@ -93,6 +87,29 @@ class MergeRepo:
         self.git("add", ".")
         self.git("commit", "-qm", message, "--allow-empty")
         return self.git("rev-parse", "HEAD").stdout.strip()
+
+
+@functools.cache
+def _base_repo():
+    tmp = tempfile.TemporaryDirectory(prefix="list-base-")
+    unittest.addModuleCleanup(tmp.cleanup)
+    unittest.addModuleCleanup(_base_repo.cache_clear)
+    seed = _GitRepo(Path(tmp.name))
+    seed.git("init", "-q", "-b", "ours")
+    seed.git("config", "user.email", "fixture@example.invalid")
+    seed.git("config", "user.name", "List merge fixture")
+    seed.git("config", "commit.gpgsign", "false")
+    seed.write(".gitattributes", "".join(f"{p} merge=union\n" for p in FILES))
+    for path, text in SEED.items():
+        seed.write(path, text)
+    return seed.root, seed.commit("base")
+
+
+class MergeRepo(_GitRepo):
+    def __init__(self, root: Path):
+        super().__init__(root)
+        template, self.base = _base_repo()
+        shutil.copytree(template, root, dirs_exist_ok=True)
 
     def merge(self, ours=None, theirs=None):
         for path, text in (ours or {}).items():
@@ -121,6 +138,29 @@ class UnionMergeGuardTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertIn(message, result.stdout + result.stderr)
 
+    def test_non_pr_ci_reads_each_input_once_and_checks_worktree(self):
+        repo = self.repo
+        directory = RELOCATIONS.removesuffix(".txt")
+        record = f"{directory}/{hashlib.sha256(b'crate old::test').hexdigest()}.txt"
+        repo.write(record, "crate src/old.rs old::test crate src/new.rs new::test\n")
+        head = repo.commit("add relocation")
+        trace = repo.root / ".git" / "trace.jsonl"
+        env = {**os.environ, "GFP_EVENT_NAME": "push"}
+        command = [sys.executable, str(GUARD), "--ci", "--repo", str(repo.root)]
+        result = subprocess.run(command, env={**env, "GIT_TRACE2_EVENT": str(trace)},
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = [event["argv"] for event in map(json.loads, trace.read_text().splitlines())
+                 if event["event"] == "start"]
+        self.assertEqual([args[-1] for args in calls if "show" in args], [f"{head}:{record}"])
+        self.assertEqual(sum("cat-file" in args and "--batch" in args for args in calls), 1)
+        self.assertEqual([args[-3] for args in calls if "ls-tree" in args and args[-1] == f"{directory}/"], [head])
+
+        repo.write(REASONS, SEED[REASONS].replace("agentdesk a::test | removed | original\n", ""))
+        result = subprocess.run(command, env=env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn(f"FAIL {REASONS}: missing keys", result.stderr)
+
     def test_delete_modify_resurrection(self):
         self.repo.merge(fixture_state("ours"), fixture_state("theirs"))
         self.assertEqual(self.repo.merged.returncode, 0)
@@ -139,6 +179,32 @@ class UnionMergeGuardTest(unittest.TestCase):
         self.assertEqual(self.repo.merged.returncode, 0)
         (self.repo.root / path).unlink()
         self.assert_rejected("missing keys")
+
+    def test_expectations_batch_per_ref_preserves_merge_and_missing_rows(self):
+        repo = self.repo
+        directory = "docs/statecharts/expected"
+        repo.write(f"{directory}/A.tsv", "# 설명\r\nA.cfg\tA\t-\r\n")
+        repo.write(f"{directory}/nested/B.tsv", "B.cfg\tB\t-")
+        repo.base = repo.commit("two expectation files")
+        path = f"{directory}/D.tsv"
+        repo.merge({f"{directory}/C.tsv": "C.cfg\tC\t-\n"}, {path: "D.cfg\tD\t-\nE.cfg\tE\t-\n"})
+        self.assertEqual(repo.merged.returncode, 0, repo.merged.stderr)
+
+        trace = repo.root / ".git" / "trace.jsonl"
+        with patch.dict(os.environ, {"GIT_TRACE2_EVENT": str(trace)}):
+            result = repo.guard("--result", "HEAD")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        repo.write(path, "E.cfg\tE\t-\n")
+        missing = repo.guard()
+        self.assertEqual(missing.returncode, 1, missing.stderr)
+        self.assertIn(f"{directory}: missing keys=['D.cfg']", missing.stderr)
+
+        calls = [event["argv"] for event in map(json.loads, trace.read_text().splitlines())
+                 if event["event"] == "start"]
+        self.assertEqual([args[-1] for args in calls if "show" in args], [])
+        reads = ["batch" if "cat-file" in args else "expectations" for args in calls
+                 if ("cat-file" in args and "--batch" in args) or ("ls-tree" in args and args[-1] == directory)]
+        self.assertEqual(reads, ["batch"] + ["expectations", "batch"] * 4)
 
     def test_duplicate_wait_allowlist_row(self):
         wait = "scripts/ci/test_wait_allowlist.txt"
@@ -345,6 +411,27 @@ class SourceRelocationTest(unittest.TestCase):
 
 
 class RequiredListGuardWiringTest(unittest.TestCase):
+    def test_merge_repos_share_only_the_initial_commit_id(self):
+        with tempfile.TemporaryDirectory() as first, tempfile.TemporaryDirectory() as second:
+            with patch.object(subprocess, "run", wraps=subprocess.run) as run:
+                left = MergeRepo(Path(first))
+                right = MergeRepo(Path(second))
+            self.assertLessEqual(sum("init" in call.args[0] for call in run.call_args_list), 1)
+            self.assertEqual(left.base, right.base)
+            left.git("checkout", "-qb", "theirs")
+            left.write(REASONS, "staged\n")
+            left.git("add", REASONS)
+            left.write(REASONS, "unstaged\n")
+            self.assertEqual(right.git("rev-parse", "HEAD").stdout.strip(), right.base)
+            self.assertEqual(right.git("status", "--porcelain", "-b").stdout, "## ours\n")
+            for path, text in SEED.items():
+                self.assertEqual((right.root / path).read_text(), text)
+            right.merge(fixture_state("ours"), fixture_state("theirs"))
+            self.assertEqual(right.merged.returncode, 0, right.merged.stderr)
+            self.assertIn("changed", (right.root / REASONS).read_text())
+            self.assertEqual(left.git("show", f":{REASONS}").stdout, "staged\n")
+            self.assertEqual((left.root / REASONS).read_text(), "unstaged\n")
+
     def test_union_is_checked_by_required_job_on_all_paths(self):
         attributes = subprocess.check_output(["git", "check-attr", "merge", "--", *FILES],
                                              cwd=ROOT, text=True).splitlines()

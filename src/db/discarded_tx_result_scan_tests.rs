@@ -4,9 +4,25 @@
 use regex::Regex;
 use std::path::{Path, PathBuf};
 
+fn source_root() -> PathBuf {
+    Path::new(crate::runtime_layout::REPO_ROOT).join("src")
+}
+
+#[test]
+fn intake_owner_wait_lock_uses_shared_primitive() {
+    let root = source_root().join("db/intake_outbox");
+    for (name, nonblocking) in [("worker_status.rs", 1), ("pre_accept_sweep.rs", 0)] {
+        let text = production_text(&std::fs::read_to_string(root.join(name)).expect(name));
+        assert!(!text.contains("pg_advisory_xact_lock"), "{name}");
+        let shared = text.matches("channel_custody_lock::lock(").count();
+        let tries = text.matches("pg_try_advisory_xact_lock").count();
+        assert_eq!((shared, tries), (1, nonblocking), "{name}");
+    }
+}
+
 #[test]
 fn transaction_statements_never_discard_their_result() {
-    let root = Path::new(crate::runtime_layout::REPO_ROOT).join("src");
+    let root = source_root();
     let mut files = Vec::new();
     collect_rs_files(&root, &mut files);
     let discarded = Regex::new(

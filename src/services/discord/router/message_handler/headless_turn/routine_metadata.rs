@@ -36,35 +36,6 @@ pub(super) fn routine_metadata_agent_id(metadata: Option<&serde_json::Value>) ->
         .map(str::trim)
         .filter(|value| !value.is_empty())
 }
-/// #4658: the isolated session-key basis for a scheduled-snapshot turn. When
-/// present, the turn (a) derives its ADK session key from this label instead of
-/// the channel name and (b) severs provider/transcript continuity so the frozen
-/// snapshot is the only conversation context. Absent for every other caller.
-pub(super) fn scheduled_snapshot_session_label(
-    metadata: Option<&serde_json::Value>,
-) -> Option<String> {
-    metadata?
-        .get("scheduled_snapshot_session_label")
-        .and_then(|value| value.as_str())
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_string)
-}
-/// Select the session-key basis for isolated headless turns. Fresh routine
-/// turns already receive a synthetic per-routine tmux label; using that same
-/// label for the persisted session key prevents an old agent-channel row from
-/// owning the new routine's heartbeat and model metadata.
-pub(super) fn session_key_basis_override<'a>(
-    scheduled_snapshot_label: Option<&'a str>,
-    metadata: Option<&serde_json::Value>,
-    tmux_session_label: Option<&'a str>,
-) -> Option<&'a str> {
-    scheduled_snapshot_label.or_else(|| {
-        fresh_routine_turn(metadata)
-            .then_some(tmux_session_label)
-            .flatten()
-    })
-}
 /// Whether an explicit routine turn must sever provider and transcript continuity.
 /// Only `persistent` routines retain continuity; absent strategy preserves the
 /// legacy routine default of `fresh`. Non-routine metadata must never reset a
@@ -78,14 +49,14 @@ pub(super) fn fresh_routine_turn(metadata: Option<&serde_json::Value>) -> bool {
         .and_then(|value| value.as_str())
         != Some("persistent")
 }
-/// The session-key basis a headless turn's host judgement uses: the snapshot label, else a fresh
-/// routine's tmux label.
 pub(super) fn headless_session_basis(
     metadata: Option<&serde_json::Value>,
     tmux_session_label: Option<&str>,
 ) -> Option<String> {
-    let snapshot = scheduled_snapshot_session_label(metadata);
-    session_key_basis_override(snapshot.as_deref(), metadata, tmux_session_label).map(str::to_owned)
+    fresh_routine_turn(metadata)
+        .then_some(tmux_session_label)
+        .flatten()
+        .map(str::to_owned)
 }
 /// The model a routine pinned for its run; it outranks the channel model setting.
 fn routine_model(metadata: Option<&serde_json::Value>) -> Option<String> {
@@ -185,6 +156,14 @@ pub(super) fn routine_process_turn(metadata: Option<&serde_json::Value>) -> bool
             .and_then(|value| value.get("execution_mode"))
             .and_then(serde_json::Value::as_str)
             == Some("process")
+}
+
+pub(super) fn explicit_thread_process(metadata: Option<&serde_json::Value>) -> bool {
+    routine_process_turn(metadata)
+        && valid_routine_metadata(metadata)
+            .and_then(|value| value.get("routine_run_mode"))
+            .and_then(serde_json::Value::as_str)
+            == Some("thread")
 }
 
 pub(super) fn routine_tmux_session_name(

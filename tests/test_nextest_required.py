@@ -22,8 +22,7 @@ nreq = sys.modules["nextest_required"]
 # context -> (N gate, {own job: gate}). A gate lists changes outputs that make the job expected; "!x" means x false.
 EXPECTED = {
     "Lint": (["rust_tests"], {"lint": ["rust_or_policy", "relay_contract"]}),
-    "Script checks": (["rust_tests"], {"scripts": [], "scripts_guards": [], "scripts_census": [],
-                                       "scripts_contracts": [], "scripts_contracts2": [], "scripts_contracts3": []}),
+    "Script checks": (["rust_tests"], {job: [] for job in nreq.SCRIPT_JOBS}),
     "Fast check (ubuntu-latest)": (["rust_tests"], {"lint": ["rust_or_policy", "relay_contract"]}),
     "High-risk recovery": (["rust_tests", "high_risk_recovery"], {}),
     "Dashboard (Node 22)": (["rust_tests"], {"dashboard": ["dashboard"]}),
@@ -330,6 +329,32 @@ class CollectAndSelectors(Fixture):
             self.write("sel.txt", text)
             got = self.run_cli("selector-audit", "--plan", self.dir / "plan/plan.json", "--selectors", self.dir / "sel.txt")
             self.assertEqual(got[0], rc, text)
+
+    def test_exact_selector_is_looked_up_once_not_compared_with_every_planned_name(self):
+        compared = []
+
+        class Name(str):
+            __hash__ = str.__hash__
+
+            def __eq__(self, other):
+                compared.append(self)
+                return str.__eq__(self, other)
+
+        load = nci.load_plan
+
+        def counted(path):
+            plan = load(path)
+            for w in plan["workers"]:
+                w["tests"] = [(binary, Name(name)) for binary, name in w["tests"]]
+            return plan
+
+        self.write("sel.txt", "[s]\n=m::a\nm::\n=m::gone\n")
+        with mock.patch.object(nci._SELF, "load_plan", counted):
+            got = self.run_cli("selector-audit", "--plan", self.dir / "plan/plan.json", "--selectors", self.dir / "sel.txt")
+        self.assertEqual(got[0], 1)
+        self.assertEqual(self.out.getvalue(), "::error::targeted selector '=m::gone' (s) matches no planned test\n"
+                                              "2/3 targeted selectors match planned tests\n")
+        self.assertLessEqual(len(compared), 1)
 
 
 class WorkerJUnit(Fixture):
