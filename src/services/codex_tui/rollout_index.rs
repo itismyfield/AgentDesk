@@ -735,6 +735,44 @@ mod tests {
     }
 
     #[test]
+    fn nested_header_read_failure_restores_the_outer_scan() {
+        let _guard = lock_test();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let a = write_rollout(root, "one/rollout-a.jsonl", "a", root);
+        let b = write_rollout(root, "two/rollout-b.jsonl", "b", root);
+        let scan = |path: &Path| complete_indexed_rollouts(path.parent().unwrap());
+        let assert_failed = |result: std::io::Result<Vec<IndexedRollout>>| {
+            let error = result.expect_err("the scoped read fault must fail the whole scan");
+            assert_eq!(error.to_string(), "injected header read failure");
+        };
+        let assert_meta = |path: &Path, id: Option<&str>| {
+            let rows = scan(path).unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].path, path);
+            assert_eq!(rows[0].meta.as_ref().and_then(|m| m.id.as_deref()), id);
+        };
+
+        fail_header_reads_for_tests(Some(a.clone()));
+        assert_failed(complete_indexed_rollouts(root));
+        assert_meta(&b, Some("b"));
+        fail_header_reads_for_tests(Some(b.clone()));
+        assert_meta(&a, Some("a"));
+        assert_failed(scan(&b));
+        fail_header_reads_for_tests(None);
+        assert_failed(scan(&a));
+        assert_meta(&b, Some("b"));
+        fail_header_reads_for_tests(None);
+
+        assert_eq!(complete_indexed_rollouts(root).unwrap().len(), 2);
+        assert_meta(&a, Some("a"));
+        assert_meta(&b, Some("b"));
+        std::fs::write(&b, br#"{"type":"session_meta","payload":"#).unwrap();
+        assert_meta(&b, None);
+        assert_eq!(complete_indexed_rollouts(root).unwrap().len(), 2);
+    }
+
+    #[test]
     fn torn_header_does_not_hide_a_complete_rollout_or_prove_a_parent() {
         let _guard = lock_test();
         let dir = tempfile::tempdir().unwrap();
