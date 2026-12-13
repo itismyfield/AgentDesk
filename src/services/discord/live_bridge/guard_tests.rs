@@ -8,7 +8,7 @@ use crate::services::discord::SharedData;
 use crate::services::discord::inflight::InflightTurnState;
 use crate::services::discord::live_bridge::{
     START_WAIT, is_live, register_or_requeue, register_original, retain_original, slot,
-    try_recovery, try_respawn_recovery,
+    try_recovery, try_respawn_recovery, with_fresh_guard_config,
 };
 use crate::services::provider::{CancelToken, ProviderKind};
 
@@ -747,7 +747,7 @@ async fn guard_settings_freeze_on_each_providers_first_read() {
     let token = Arc::new(CancelToken::new());
     let channel = 655_208_002;
     let codex = &ProviderKind::Codex;
-    {
+    with_fresh_guard_config(async {
         let on = (set_guard(CODEX_GUARD, "1"), set_guard(CLAUDE_GUARD, "1"));
         let _original = register_original(codex, channel, &token)
             .await
@@ -757,8 +757,9 @@ async fn guard_settings_freeze_on_each_providers_first_read() {
         assert!(is_live(codex, channel));
         assert!(try_recovery(codex, channel).is_err());
         assert_unguarded(&ProviderKind::Claude, channel, &token).await;
-    }
-    assert_unguarded(codex, channel, &token).await;
+    })
+    .await;
+    with_fresh_guard_config(assert_unguarded(codex, channel, &token)).await;
 }
 
 #[tokio::test]
@@ -769,25 +770,28 @@ async fn off_entries_do_not_register_wait_or_block_existing_recovery() {
     let provider = ProviderKind::Codex;
     let channel = 655_208_001;
     let token = Arc::new(CancelToken::new());
-    assert_unguarded(&provider, channel, &token).await;
-    let shared = discord::make_shared_data_for_tests();
-    let recorder = discord::recovery_engine::o_cut_recorder::start(channel).await;
-    assert!(
-        discord::tmux_restart_handoff::start_restart_handoff_from_state(
-            ChannelId::new(channel),
-            &recorder.http,
-            &shared,
-            &provider,
-            row(channel, &token),
-            BODY
-        )
-        .await
-    );
-    assert_eq!(
-        recorder.contents(),
-        vec![discord::turn_bridge::stale_inflight_message("")],
-        "Codex hands off only the marker, never the saved partial"
-    );
+    with_fresh_guard_config(async {
+        assert_unguarded(&provider, channel, &token).await;
+        let shared = discord::make_shared_data_for_tests();
+        let recorder = discord::recovery_engine::o_cut_recorder::start(channel).await;
+        assert!(
+            discord::tmux_restart_handoff::start_restart_handoff_from_state(
+                ChannelId::new(channel),
+                &recorder.http,
+                &shared,
+                &provider,
+                row(channel, &token),
+                BODY
+            )
+            .await
+        );
+        assert_eq!(
+            recorder.contents(),
+            vec![discord::turn_bridge::stale_inflight_message("")],
+            "Codex hands off only the marker, never the saved partial"
+        );
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -970,5 +974,5 @@ async fn a_claude_original_blocks_only_watcher_respawn() {
             .is_guarded()
     );
     let _off = set_guard(CLAUDE_GUARD, "0");
-    assert_unguarded(&provider, 655_213_002, &token).await;
+    with_fresh_guard_config(assert_unguarded(&provider, 655_213_002, &token)).await;
 }
