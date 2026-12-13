@@ -438,7 +438,6 @@ pub async fn bootstrap_thread_session(
         return false;
     }
 
-    // Session ID comes from DB (sessions.claude_session_id), not from file.
     let session = restore_cwd::session_entry(&mut data.sessions, thread_channel_id);
     session.channel_name = ch_name;
     session.category_name = cat_name;
