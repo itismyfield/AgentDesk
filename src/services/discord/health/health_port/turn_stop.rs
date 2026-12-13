@@ -1,3 +1,4 @@
+use crate::db::dispatched_sessions::termination::KillExecution;
 use std::sync::Arc;
 
 use futures::future::BoxFuture;
@@ -122,7 +123,7 @@ pub trait TurnStopPort: Send + Sync {
         channel_id: ChannelId,
         reason: &'a str,
         cleanup_policy: TmuxCleanupPolicy,
-        approved: Option<Option<&'a str>>,
+        approved: (Option<Option<&'a str>>, Option<&'a KillExecution>),
     ) -> BoxFuture<'a, RuntimeTurnStopResult>;
 
     fn stop_runtime_turn_preserving_watcher<'a>(
@@ -223,7 +224,7 @@ impl<T: TurnStopPort> TurnStopPort for Arc<T> {
         channel_id: ChannelId,
         reason: &'a str,
         cleanup_policy: TmuxCleanupPolicy,
-        approved: Option<Option<&'a str>>,
+        approved: (Option<Option<&'a str>>, Option<&'a KillExecution>),
     ) -> BoxFuture<'a, RuntimeTurnStopResult> {
         let policy = cleanup_policy;
         (**self).stop_channel_runtime(shared, provider, channel_id, reason, policy, approved)

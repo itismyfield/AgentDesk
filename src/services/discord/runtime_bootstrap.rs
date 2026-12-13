@@ -42,7 +42,6 @@ pub(in crate::services::discord) async fn restore_queued_and_inflight_for_tests(
 pub(in crate::services::discord) use queued_recovery::complete_active_reconcile;
 
 mod recovery_flush;
-mod relay_dlq_redelivery;
 mod restored_state;
 mod session_gc;
 mod shared_data;
@@ -50,12 +49,12 @@ mod shared_data;
 pub(crate) use shared_data::shared_data_without_policy_for_tests;
 mod shutdown;
 mod spawns;
-#[cfg(all(test, unix))]
-pub(in crate::services::discord) use spawns::carried_restart_marked;
 #[cfg(test)]
 pub(in crate::services::discord) use spawns::{
     ORPHAN_RETRY_CADENCE_FOR_TESTS, run_bot_spawn_execution_runtime_tasks,
 };
+#[cfg(all(test, unix))]
+pub(in crate::services::discord) use spawns::{carried_restart_marked, commit_restart_for_tests};
 mod startup_doctor;
 
 pub(in crate::services::discord) use self::framework_setup::run_bot_build_slash_commands;

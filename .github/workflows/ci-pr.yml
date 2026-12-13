@@ -89,6 +89,14 @@ jobs:
             dashboard:
               - '.nvmrc'
               - 'dashboard/**'
+              - '.github/workflows/**'
+              - 'scripts/ci-script-checks.sh'
+              - 'scripts/ci/checks.d/**'
+              - 'scripts/ci/script_check_inputs.py'
+              - 'scripts/ci/script_check_gate.py'
+              - 'scripts/ci/script_check_timing.sh'
+              - 'scripts/ci/generated_artifact_report.py'
+              - 'tests/test_script_check_inputs.py'
               - 'scripts/check-dashboard-install-state.mjs'
               - 'scripts/check-dashboard-toolchain.sh'
               - 'scripts/install-dashboard-dependencies.sh'
@@ -133,15 +141,11 @@ jobs:
               - 'src/server/outbox_worker.rs'
               - 'src/server/outbox_worker/**'
               - 'src/server/routes/message_outbox.rs'
-              - 'src/server/routes/scheduled_messages.rs'
-              - 'src/server/routes/scheduled_messages/**'
               - 'src/server/worker_registry.rs'
               - 'src/server/mod.rs'
               - 'src/server/policy_tick_logging.rs'
               - 'src/services/auto_queue.rs'
               - 'src/services/auto_queue/**'
-              - 'src/services/scheduled_messages.rs'
-              - 'src/services/scheduled_messages/**'
               - 'src/services/discord/outbound/source_registry.rs'
               - 'src/services/discord/**'
               - 'src/services/tui_prompt_dedupe/**'
@@ -402,7 +406,6 @@ jobs:
               - 'src/services/discord/recovery_engine/**'
               - 'src/services/discord/recovery_paths/**'
               - 'src/services/discord/relay_coord.rs'
-              - 'src/services/discord/relay_health.rs'
               - 'src/services/discord/relay_health/**'
               - 'src/services/discord/relay_recovery.rs'
               - 'src/services/discord/relay_recovery/**'
@@ -463,6 +466,7 @@ jobs:
               - 'src/services/discord/turn_presence/supervisor_injected_tests.rs'
               - 'src/services/discord/turn_presence/supervisor_tests.rs'
               - 'src/services/discord/turn_presence/unknown_notice.rs'
+              - 'src/services/discord/turn_stop/**'
               - 'src/services/discord/turn_view_reconciler.rs'
               - 'src/services/discord/turn_view_reconciler/**'
               - 'src/services/discord/zombie_foreground_release.rs'
@@ -480,8 +484,6 @@ jobs:
               - 'src/services/provider_cli/**'
               - 'src/services/review_decision/**'
               - 'src/services/routines/**'
-              - 'src/services/scheduled_messages/owner_input.rs'
-              - 'src/services/scheduled_messages/owner_input_tests.rs'
               - 'src/services/session_backend/**'
               - 'src/services/slo/**'
               - 'src/services/stream_json_cli/**'
@@ -552,10 +554,9 @@ jobs:
         timeout-minutes: 2
         shell: bash
         env:
-          PR_CAP_CI: "1"
           PR_CAP_MODE: ${{ vars.PR_CAP_MODE || 'enforce' }}
           BASH_ENV: /dev/null
-        run: bash scripts/pr_cap_check.sh
+        run: ./scripts/ci-script-checks.sh --check "Production PR cap"
 
   # The required `Dashboard (Node 22)` context is published by dashboard_required_context.
   dashboard:
@@ -574,7 +575,7 @@ jobs:
           cache-dependency-path: dashboard/package-lock.json
 
       - name: dashboard build/test
-        run: ./scripts/verify-dashboard.sh
+        run: ./scripts/ci-script-checks.sh --check "dashboard build/test"
 
   # Type-check the root and split-crate test harnesses on macOS (#8632).
   check_macos_tests:
@@ -1253,6 +1254,7 @@ jobs:
       - scripts_contracts
       - scripts_contracts2
       - scripts_contracts3
+      - scripts_e2e
       - dashboard
       - pg15_owner_proof
       - relay_authority_mutations
@@ -1288,8 +1290,8 @@ jobs:
               exit 1
             fi
           }
-          pin scripts/ci/nextest_required.py 781e96376e2f99f9d4d9b7bd4c422b4a81198520b019fe61d1e107fdc19961f1
-          pin scripts/check-ci-runner-hardening.sh a4fe1c77b2ea3e7a7c82427673ff2df6c5d33cf6aa324dfb1352684c9c2ffdaf
+          pin scripts/ci/nextest_required.py 34595a04fbcce98fddcc37decacb909c1e7d84ce201a3c42d32a691f4c73c1ad
+          pin scripts/check-ci-runner-hardening.sh b89fcedc47bb70f526b218c0d7f1d163fb01d6b4552e1c1bfc4afefd4c118184
           scripts/check-ci-runner-hardening.sh
           python3 scripts/check_writer_gate_ci_wiring.py
       - name: Mark cancelled run
@@ -1744,9 +1746,6 @@ jobs:
       # Install PyYAML for independent workflow-shape test oracles.
       - name: Install script-test Python deps
         run: python3 -m pip install --disable-pip-version-check pyyaml
-      - name: Large file guard
-        shell: bash
-        run: python3 scripts/ci/check_tracked_blob_size.py
       - name: Install shellcheck
         run: if ! command -v shellcheck >/dev/null || ! command -v zsh >/dev/null; then (sudo apt-get update || sudo apt-get update) && sudo apt-get install -y shellcheck zsh; fi
       - name: Begin runner memory step
@@ -1774,18 +1773,12 @@ jobs:
           # Required Script checks only run on protected PR candidates. Their
           # synthetic merge first parent is the exact immutable base snapshot.
           TEST_LANE_BASELINE_REF: HEAD^1
+          PR_CAP_MODE: ${{ vars.PR_CAP_MODE || 'enforce' }}
           SCRIPT_CHECK_SHARD: cargo
           SCRIPT_CHECK_CHANGES_RESULT: ${{ needs.changes.outputs.sweep_proof == 'true' && 'full-sweep' || needs.changes.result }}
           SCRIPT_CHECK_CHANGED_FILES: ${{ needs.changes.outputs.script_check_files }}
           CARGO_PROFILE_DEV_DEBUG: "0"
           CARGO_PROFILE_TEST_DEBUG: "0"
-      - name: Production PR cap
-        shell: bash
-        run: bash scripts/pr_cap_check.sh
-        env:
-          PR_CAP_CI: "1"
-          PR_CAP_MODE: ${{ vars.PR_CAP_MODE || 'enforce' }}
-          BASH_ENV: /dev/null
       - name: End runner memory step
         if: always()
         continue-on-error: true
@@ -1793,22 +1786,6 @@ jobs:
         env:
           BASH_ENV: /dev/null
         run: bash scripts/ci/runner-memory.sh end
-      - name: Check generated documentation at PR head
-        shell: bash
-        env:
-          BASH_ENV: /dev/null
-          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          set -euo pipefail
-          worktree="$RUNNER_TEMP/landing-regen-head"
-          if [[ ! -e "$worktree" && ! -L "$worktree" ]] &&
-             git worktree list --porcelain | grep -Fx "worktree $worktree" >/dev/null; then
-            git worktree remove "$worktree"
-          fi
-          git worktree add --detach "$worktree" "$PR_HEAD_SHA"
-          trap 'git worktree remove --force "$worktree"' EXIT
-          python3 scripts/landing/regen_after_merge.py --check --pr-head \
-            --worktree "$worktree" --artifact-dir target/landing-regen
       - name: Upload landing regeneration diff
         if: always()
         continue-on-error: true
@@ -1893,6 +1870,45 @@ jobs:
           GFP_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           TEST_LANE_BASELINE_REF: HEAD^1
           SCRIPT_CHECK_SHARD: guards
+          SCRIPT_CHECK_CHANGES_RESULT: ${{ needs.changes.outputs.sweep_proof == 'true' && 'full-sweep' || needs.changes.result }}
+          SCRIPT_CHECK_CHANGED_FILES: ${{ needs.changes.outputs.script_check_files }}
+
+  scripts_e2e:
+    name: Script checks runner (e2e)
+    needs: changes
+    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}
+    runs-on: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.ADK_CI_SCRIPTS_RUNNER == 'self-hosted' && '["self-hosted","linux","x64","adk-test"]' || '["ubuntu-24.04"]') }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Python for script checks
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install script-test Python deps
+        run: python3 -m pip install --disable-pip-version-check pyyaml
+
+      - name: Install shellcheck
+        run: if ! command -v shellcheck >/dev/null || ! command -v zsh >/dev/null; then (sudo apt-get update || sudo apt-get update) && sudo apt-get install -y shellcheck zsh; fi
+
+      - name: Run script checks
+        shell: bash
+        run: ./scripts/ci-script-checks.sh
+        env:
+          BASH_ENV: /dev/null
+          PYTHON: python3
+          GFP_EVENT_NAME: ${{ github.event_name }}
+          GFP_REPOSITORY: ${{ github.repository }}
+          GFP_HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
+          GFP_CANDIDATE_SHA: ${{ github.sha }}
+          GFP_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          GFP_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          TEST_LANE_BASELINE_REF: HEAD^1
+          SCRIPT_CHECK_SHARD: e2e
           SCRIPT_CHECK_CHANGES_RESULT: ${{ needs.changes.outputs.sweep_proof == 'true' && 'full-sweep' || needs.changes.result }}
           SCRIPT_CHECK_CHANGED_FILES: ${{ needs.changes.outputs.script_check_files }}
 

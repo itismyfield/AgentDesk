@@ -39,10 +39,8 @@ pub fn persistence_failed(error: String) -> InjectAttempt {
 }
 
 /// `ADK_QUEUED_HEAD_INJECT=1` opts into queued-head injection; absent values keep it off.
-#[cfg(not(all(test, unix)))]
 pub fn queued_head_env_enabled() -> bool {
-    static PROCESS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *PROCESS.get_or_init(|| crate::utils::env_flag("ADK_QUEUED_HEAD_INJECT", false))
+    crate::utils::env_flag("ADK_QUEUED_HEAD_INJECT", false)
 }
 
 /// One queued-head attempt as an operator reads it: ids, coded reasons and where the head stands.
@@ -154,7 +152,7 @@ pub async fn try_busy(
     if *provider == ProviderKind::Claude
         && matches!(attempt, InjectAttempt::NotSent(veto) | InjectAttempt::HandedBack { veto, .. } if preparation_veto(veto))
     {
-        super::super::turn_bridge::followup_requeue::preparation_notice::enqueue(
+        super::super::followup::preparation_notice::enqueue(
             deps.shared,
             provider,
             channel,

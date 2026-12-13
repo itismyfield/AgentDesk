@@ -354,7 +354,7 @@ class DriverTests(unittest.TestCase):
             return set(re.findall(r'"([^"]+)"', match.group(1)))
         alt_types = rust_literals('src/dispatch/dispatch_channel.rs', r'fn\s+dispatch_uses_alt_channel\b[^{]*\{([^}]*)\}')
         self.assertTrue(alt_types and alt_types == rust_literals('src/domain/dispatch_route.rs', r'fn\s+use_counter_model_channel\b[^{]*\{([^}]*)\}'))
-        worktree_types = rust_literals('src/dispatch/dispatch_context/session_policy.rs', r'fn\s+dispatch_type_requires_fresh_worktree\b[^{]*\{([^}]*)\}')
+        worktree_types = rust_literals('src/domain/dispatch_route/session_policy.rs', r'fn\s+dispatch_type_requires_fresh_worktree\b[^{]*\{([^}]*)\}')
         skip_kickoff = (rust_literals('src/dispatch/dispatch_channel.rs', r'fn\s+dispatch_type_skips_kickoff\b[^{]*\{([^}]*)\}')
                         | rust_literals('src/dispatch/dispatch_channel.rs', r'SIDE_PATH_DISPATCH_TYPES\s*:[^=]*=\s*&\[([^\]]*)\]'))
         sidecar_keys = rust_literals('src/dispatch/dispatch_create.rs', r'fn\s+dispatch_context_requests_sidecar\b[^{]*\{([^}]*)\}')

@@ -8,7 +8,9 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use super::{LINEAGE_SCAN_CAP_BYTES, Seen, record_keys};
-use crate::services::tui_o::shadow::capture::{FileMatch, file_identity, file_match};
+use crate::services::tui_o::shadow::capture::{
+    FileMatch, PrefixConsumer, SourceCapture, file_identity, file_match,
+};
 use crate::services::tui_o::shadow::identity::row_key;
 use crate::services::tui_o::shadow::{ShadowProvider, SourceId, UnitKind};
 
@@ -66,6 +68,7 @@ pub(super) enum Class {
 }
 
 /// Identities of the complete lines in the parent's bytes `0..through`.
+#[derive(Default)]
 pub(super) struct Lineage {
     through: u64,
     ids: HashMap<Id, (u64, [u8; 32])>,
@@ -134,6 +137,21 @@ impl Lineage {
         }
     }
 
+    fn finish_row(&mut self, provider: ShadowProvider, start: u64) {
+        if let Ok(value) = serde_json::from_slice::<Value>(&self.tail) {
+            let row = RowIds::from_value(provider, &value);
+            let mut ids = row.all().peekable();
+            if ids.peek().is_some()
+                && let Some(digest) = native_digest(&value)
+            {
+                for id in ids {
+                    self.ids.insert(id, (start, digest));
+                }
+            }
+        }
+        self.tail.clear();
+    }
+
     fn read_to(&mut self, provider: ShadowProvider, mut reader: impl BufRead) -> Option<()> {
         loop {
             let start = self.through - self.tail.len() as u64;
@@ -143,20 +161,49 @@ impl Lineage {
                 self.tail.shrink_to_fit();
                 return Some(());
             }
-            if let Ok(value) = serde_json::from_slice::<Value>(&self.tail) {
-                let row = RowIds::from_value(provider, &value);
-                let mut ids = row.all().peekable();
-                if ids.peek().is_some()
-                    && let Some(digest) = native_digest(&value)
-                {
-                    for id in ids {
-                        self.ids.insert(id, (start, digest));
-                    }
-                }
-            }
-            self.tail.clear();
+            self.finish_row(provider, start);
         }
     }
+}
+
+pub(super) fn verified(
+    provider: ShadowProvider,
+    parent: &SourceId,
+    through: u64,
+    hash: &str,
+    cuts: &[u64],
+) -> Option<Lineage> {
+    struct Prefix<'a>(ShadowProvider, Lineage, &'a [u64]);
+    impl PrefixConsumer for Prefix<'_> {
+        fn prefix_bytes(&mut self, mut bytes: &[u8]) {
+            let Self(provider, lineage, cuts) = self;
+            while !bytes.is_empty() {
+                let limit = cuts.first().map_or(bytes.len(), |cut| {
+                    (*cut - lineage.through).min(bytes.len() as u64) as usize
+                });
+                for part in bytes[..limit].split_inclusive(|b| *b == b'\n') {
+                    lineage.tail.extend_from_slice(part);
+                    lineage.through += part.len() as u64;
+                    let cut = cuts.first() == Some(&lineage.through);
+                    if cut || part.last() == Some(&b'\n') {
+                        let start = lineage.through - lineage.tail.len() as u64;
+                        lineage.finish_row(*provider, start);
+                    }
+                    if cut {
+                        *cuts = &cuts[1..];
+                    }
+                }
+                bytes = &bytes[limit..];
+            }
+        }
+    }
+    if through > LINEAGE_SCAN_CAP_BYTES {
+        return None;
+    }
+    let prefix = Prefix(provider, Lineage::default(), cuts);
+    SourceCapture::reopen_with_prefix(parent.clone(), through, hash, prefix)
+        .ok()
+        .map(|(_, prefix)| prefix.1)
 }
 
 /// Brings `cached` to the parent's consumed bytes `0..through`, checking the parent path's
@@ -179,11 +226,7 @@ pub(super) fn sync(
     readable(&file)?;
     let mut lineage = match cached {
         Some(lineage) if lineage.through <= through => lineage,
-        _ => Lineage {
-            through: 0,
-            ids: HashMap::new(),
-            tail: Vec::new(),
-        },
+        _ => Lineage::default(),
     };
     let want = through - lineage.through;
     if want > 0 {

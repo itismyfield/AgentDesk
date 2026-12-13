@@ -616,20 +616,12 @@ class InstanceDeclarationTests(unittest.TestCase):
                 self.assertFalse((self.base / self.instance_id).exists())
 
     def test_occupied_loopback_ports_are_rejected(self):
-        for field, pool in (("api_port", range(18791, 18807)), ("pg_port", range(25432, 25448))):
-            with self.subTest(field=field):
-                for port in pool:
-                    listener = socket.socket()
-                    try:
-                        listener.bind(("127.0.0.1", port))
-                    except OSError:
-                        listener.close()
-                        continue
-                    break
-                else:
-                    self.fail("test port pool unavailable; cannot prove occupied-port rejection")
-                with listener:
-                    listener.listen()
+        for field, pool in (("api_port", "API_PORTS"), ("pg_port", "PG_PORTS")):
+            with self.subTest(field=field), socket.socket() as listener:
+                listener.bind(("127.0.0.1", 0))
+                listener.listen()
+                port = listener.getsockname()[1]
+                with mock.patch(f"scripts.dev_instance.manifest.{pool}", (port,)):
                     with self.assertRaisesRegex(InstanceError, "occupied"):
                         self.prepare(**{field: port})
                 self.assertFalse((self.base / self.instance_id).exists())

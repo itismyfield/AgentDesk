@@ -22,32 +22,32 @@
 | D10 | 지움 | `src/services/discord/session_relay_sink.rs:619–710`, `src/services/discord/session_relay_sink/journal.rs:14–48`, `src/services/discord/session_relay_sink/short_controller.rs:84–111`, `src/services/discord/session_relay_sink/task_notification_context.rs:343–370,474–498`, `src/services/discord/task_notification_delivery/response_chunks.rs:132–153,330–351` | W20/W21의 TUI 본문 생성·수정·task fallback만. 범위/영수증 소비, 비TUI delivery 유지. |
 | D11 | 지움 | `src/services/discord/tui_prompt_relay/source_tick.rs`의 `codex_source_phase`, `src/services/discord/watchers/lifecycle/restore_retry.rs`의 `after_rehydration` (삭제됨) | Codex 재수화 뒤 legacy watcher retry와 완료 표식을 삭제했다. 확인된 소스는 기존 입력 큐를 깨운다. `restore.rs`의 부팅 `restore_tmux_watchers`와 그 안의 `DeadSessionCleanup` 호출을 유지한다. |
 | D12 | 지움 | `src/services/discord/router/message_handler/intake_turn.rs:2020`, `src/services/discord/router/message_handler/watchdog.rs:128–167,204–241,300–407` | ingress·paused watcher 복구 중 본문 릴레이 생성만. 인계/정지/held wake 유지. |
-| D13 | 지움 | `src/services/discord/turn_bridge/runtime_handoff_loop.rs:520–553`, `src/services/discord/turn_bridge/runtime_handoff_loop/watcher_handoff.rs`의 `handle_watcher_runtime_handoff` | 라이브 handoff에서 legacy 출력 watcher 재생성만. standby와 공유 사용자 세션 인계는 S16. |
-| D14 | 지움 | `src/services/discord/health/recovery/watchdog_pass.rs:705–708`, `src/services/discord/health/watcher_respawn.rs:233–292,306–397,484–557,710–819`, `src/services/discord/health/watcher_respawn/live_bridge_guard.rs` | 부재 탐지·force-clean 후 legacy watcher 재부착 분기. O 입력 회수/clear를 동반하는 경로는 S08. |
-| D15 | 지움 | `src/services/discord/health/relay_dead_reattach.rs:119–165`, `src/services/discord/relay_recovery/decision.rs`의 `plan_relay_recovery` 내 `TmuxAliveRelayDead` 분기, `src/services/discord/relay_recovery/apply.rs:183–245`, `src/services/discord/relay_recovery_reattach_apply.rs:9`, `src/services/discord/recovery_engine/manual_rebind/mod.rs:913` | 자동/수동 `ReattachWatcher`의 legacy watcher 생성만. 동일 라우트의 dry-run·pin/queue 수리는 S10/S12. |
+| D13 | 지움 | `src/services/discord/turn_bridge/runtime_handoff_loop.rs`의 `handle_runtime_handoff_loop_message` | 라이브 handoff에서 legacy 출력 watcher 재생성만. standby와 공유 사용자 세션 인계는 S16. |
+| D14 | 지움 | [watchdog_pass.rs · L705-L708](https://github.com/itismyfield/AgentDesk/blob/92970bd7920f1052133f028684d839760da2f4d5/src/services/discord/health/recovery/watchdog_pass.rs#L705-L708), `src/services/discord/health/watcher_respawn.rs:233–292,306–397,484–557,710–819`, `src/services/discord/health/watcher_respawn/live_bridge_guard.rs` | 부재 탐지·force-clean 후 legacy watcher 재부착 분기. O 입력 회수/clear를 동반하는 경로는 S08. |
+| D15 | 지움 | [구 relay_dead_reattach · L119-L165](https://github.com/itismyfield/AgentDesk/blob/92970bd7920f1052133f028684d839760da2f4d5/src/services/discord/health/relay_dead_reattach.rs#L119-L165), `src/services/discord/relay_recovery/decision.rs`의 `plan_relay_recovery` 내 `TmuxAliveRelayDead` 분기, `src/services/discord/relay_recovery/apply.rs:183–245`, `src/services/discord/relay_recovery_reattach_apply.rs:9`, `src/services/discord/recovery_engine/manual_rebind/mod.rs:913` | 자동/수동 `ReattachWatcher`의 legacy watcher 생성만. 동일 라우트의 dry-run·pin/queue 수리는 S10/S12. |
 | D16 | 지움 | `src/services/discord/recovery_engine/restore_inflight.rs:257–423,790–900,1050–1079,1310–1351,1566–1605` | 부팅 시 wrapper/tail 본문 재생, legacy branch의 watcher 기동·fallback. terminal/custody 분기는 S14. |
 | D17 | 지움 | `src/services/discord/recovery_engine/restore_inflight.rs:1774–1825,1959–2089`, `src/services/discord/recovery_paths/restart.rs:598–610,666`, `src/services/discord/recovery_engine/restore_inflight/output_paths.rs:31` | delivered anchor legacy repost 및 live pane의 legacy 재부착. 출력 경로 탐색의 공용 소비자는 그대로 사용한다. |
-| D18 | 지움 | `src/services/discord/recovery_engine/restore_inflight.rs:2097–2439`, `src/services/discord/recovery_engine/legacy_restart_replay.rs` (removed), `src/services/discord/recovery_engine/tmux_probe.rs` (removed) | 구형 reader→`spawn_turn_bridge`→generic auto-retry의 TUI legacy 재생, 이를 위한 분기/호출. #8295 소유 replay 판단/PG 관측은 S15. |
+| D18 | 지움 | `src/services/discord/recovery_engine/restore_inflight.rs`의 `restore_inflight_states` 내 `spawn_turn_bridge` 호출과 `RestoredOutput::stream`, `read_holding_terminal`, `src/services/discord/recovery_engine/legacy_restart_replay.rs` (removed), `src/services/discord/recovery_engine/tmux_probe.rs` (removed) | 구형 reader→`spawn_turn_bridge`→generic auto-retry의 TUI legacy 재생, 이를 위한 분기/호출. #8295 소유 replay 판단/PG 관측은 S15. |
 | D19 | 지움 | `src/services/discord/recovery_engine/completion_delivery.rs:301–341,441–530`, `src/services/discord/recovery_engine/terminal_text_idempotency.rs:530–663`, `src/services/discord/recovery_paths/controller_cutover.rs:198–209` | W30/W31/W32 legacy 본문 replacement, dedupe 호출, long fallback. O 증거·비본문 호출은 S13. |
 | D20 | 지움 | `src/services/discord/health/recovery.rs:425–453,615–675`, `src/services/discord/recovery_engine/idle_captured_response.rs:36–109,349–385` | W33 stale-leak·idle captured response의 legacy 본문 send만. detection·terminal receipt·row clean은 S10/S13. |
 | D21 | 지움 | `src/services/discord/tmux_restart_handoff.rs:282`, `src/services/discord/tmux_restart_handoff.rs:576` | Claude·Codex의 W34 partial 추출·게시. agy의 W34 본문은 A06, 비본문 표식은 S16. |
 | D22 | 지움 | `src/services/discord/health/relay_auto_heal/producer_resume_pass.rs:34–48,46–82`, `src/services/discord/health/relay_auto_heal.rs:366–480,565–708` | 읽지 못한 Claude/Codex TUI 본문을 위해 watcher를 다시 붙이는 probe 재부착 분기만. `LegacyTmuxWrapper` 턴의 재부착과 기존 watcher nudge는 남긴다. 호출 loop의 sweep와 정산은 S02/S09. |
 | S01 | 남겨 둠(tui_o 공용) | `src/services/discord/tui_prompt_relay.rs:308–321`, `src/services/discord/tui_prompt_relay/source_tick.rs:27–49,57–103,120–184`, `src/services/discord/tui_prompt_relay/claude_idle_runtime.rs:8–50` | source discovery, native binding, rotation과 Claude/Codex `row_end_pass`의 cadence. body 루프를 지워도 tick을 지우지 않는다. |
-| S02 | 남겨 둠(tui_o 공용) | `src/services/discord/runtime_bootstrap/framework_setup.rs:166`, `src/services/discord/health/recovery/stall_watchdog_task.rs:3–23`, `src/services/discord/health/recovery/watchdog_pass.rs:188–206,707–709`, `src/services/discord/health/relay_auto_heal/producer_resume_pass.rs:4–84` | watchdog 실행과 `sweep_leaked_inflight_rows` 도달, #7676 C2의 현행 주기·순서. |
+| S02 | 남겨 둠(tui_o 공용) | `src/services/discord/runtime_bootstrap/framework_setup.rs:166`, `src/services/discord/health/recovery/stall_watchdog_task.rs:3–23`, [watchdog_pass.rs · L188-L206](https://github.com/itismyfield/AgentDesk/blob/92970bd7920f1052133f028684d839760da2f4d5/src/services/discord/health/recovery/watchdog_pass.rs#L188-L206), [watchdog_pass.rs · L707-L709](https://github.com/itismyfield/AgentDesk/blob/92970bd7920f1052133f028684d839760da2f4d5/src/services/discord/health/recovery/watchdog_pass.rs#L707-L709), [producer_resume_pass.rs · L4-L84](https://github.com/itismyfield/AgentDesk/blob/92970bd7920f1052133f028684d839760da2f4d5/src/services/discord/health/relay_auto_heal/producer_resume_pass.rs#L4-L84) | watchdog 실행과 `sweep_leaked_inflight_rows` 도달, #7676 C2의 현행 주기·순서. |
 | S03 | 남겨 둠(tui_o 공용) | `src/services/discord/relay_recovery.rs:72–73`, `src/services/discord/relay_recovery_leaked_row_sweep.rs:7–86`, `src/services/discord/inflight.rs:380–413` | 동일 파일·이름·provider 스캔·row capture 및 토큰 없는 회수 뒤 wake. |
 | S04 | 남겨 둠(tui_o 공용) | `src/services/discord/tui_direct_pending_start/foreign_recovery.rs:349–394,396–513`, `src/services/discord/tui_prompt_relay/synthetic_orphan_reclaim.rs:63–117` | FOREIGN 정산의 Complete/Cancel·episode/death/identity fence 및 전담 종료 요청. |
 | S05 | 남겨 둠(tui_o 공용) | `src/services/discord/queue_io/input_owner/closed.rs:11–34`, `src/services/discord/queue_io/backstop.rs:692–705`, `src/services/discord/queue_io/input_owner/drive.rs:88–128`, `src/services/discord/turn_finalizer/episode.rs:129–143` | 해당 종료의 단 한 번 wake 책임, 토큰 해제 완료 이벤트, V2 재평가 및 single-flight. |
 | S06 | 남겨 둠(tui_o 공용) | `src/services/discord/recovery_engine/herdr_row_end.rs:34–72,112–139,153–175,214–282`, `src/services/discord/recovery_engine/herdr_row_end/owner.rs:28–74,104–140`, `src/services/discord/queue_dispatch.rs:218–243`, `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs:797–806` | 재시작 Herdr row의 전담 정산, 기존 identity/epoch guard, 기존 dequeue gate. 공유 기능의 소스·이름을 옮기지 않는다. |
 | S07 | 남겨 둠(tui_o 공용) | `src/services/discord/health/recovery/carried_turn_close.rs:38–58,225–289,307–357` | O 전용 native end+O 전달 증거로 이월 행 정산, 수신 불명 시 기존 hold. |
-| S08 | 남겨 둠(tui_o 공용) | `src/services/discord/health/watcher_respawn.rs:428–481,834–872`, `src/services/discord/health/watcher_respawn/live_bridge_guard.rs:29`, `src/services/discord/health/recovery/inflight_repair.rs:73–112,118–149` | 책임이 없어진 bridge/token/relay owner 회수와 입력 진척. watcher 재생성만 D14. |
+| S08 | 남겨 둠(tui_o 공용) | `src/services/discord/health/watcher_respawn.rs:428–481,834–872`, `src/services/discord/health/watcher_respawn/live_bridge_guard.rs:29`, [inflight_repair.rs · L73-L112](https://github.com/itismyfield/AgentDesk/blob/92970bd7920f1052133f028684d839760da2f4d5/src/services/discord/health/recovery/inflight_repair.rs#L73-L112), [inflight_repair.rs · L118-L149](https://github.com/itismyfield/AgentDesk/blob/92970bd7920f1052133f028684d839760da2f4d5/src/services/discord/health/recovery/inflight_repair.rs#L118-L149) | 책임이 없어진 bridge/token/relay owner 회수와 입력 진척. watcher 재생성만 D14. |
 | S09 | 남겨 둠(tui_o 공용) | `src/services/discord/health/relay_auto_heal.rs:339–364,762–783`, `src/services/discord/relay_recovery/apply.rs:119–177,246–334` | exact orphan-token finish, 큐 drain 및 공용 회수 verdict. |
 | S10 | 남겨 둠(tui_o 공용) | `src/services/discord/relay_recovery.rs:249–326,330–356,422`, `src/services/discord/relay_recovery/idle_tmux.rs:1`, `src/services/discord/destructive_cancel_gate.rs:369`, `src/services/discord/router/intake_gate/stale_turn.rs:41–50`, `src/server/routes/health_api/session_repair.rs:97–103`, `src/server/mod.rs:531` | 수리/관측, Axis-B 및 idle/tail 증거를 쓰는 기존 안전 가드. |
 | S11 | 남겨 둠(tui_o 공용) | `src/services/discord/inflight.rs:626`, `src/services/discord/inflight/circuit_removal.rs:27–35`, `src/services/discord/inflight/relay_circuit_evidence.rs`, `src/services/discord/relay_recovery_auto_heal_apply.rs:68,235` | durable circuit evidence/기존 증거 소비. legacy-only branch가 사라져도 공용 ledger/경계는 소비자가 있는 동안 유지. |
-| S12 | 남겨 둠(tui_o 공용) | `src/server/routes/domains/runtime.rs:112–113`, `src/server/routes/health_api.rs:913–964,1081–1111`, `src/services/discord/health/recovery/channel_runtime.rs:369`, `src/services/discord/health.rs:728` | 수동 API의 shared verdict/행 정산·기존 권한. 지운 legacy watcher 액션을 apply로 성공 처리하지 않는다. |
+| S12 | 남겨 둠(tui_o 공용) | `src/server/routes/domains/runtime.rs:112–113`, [health_api.rs · L913-L964](https://github.com/itismyfield/AgentDesk/blob/92970bd7920f1052133f028684d839760da2f4d5/src/server/routes/health_api.rs#L913-L964), [health_api.rs · L1081-L1111](https://github.com/itismyfield/AgentDesk/blob/92970bd7920f1052133f028684d839760da2f4d5/src/server/routes/health_api.rs#L1081-L1111), [channel_runtime.rs · L369](https://github.com/itismyfield/AgentDesk/blob/92970bd7920f1052133f028684d839760da2f4d5/src/services/discord/health/recovery/channel_runtime.rs#L369), `src/services/discord/health.rs:728` | 수동 API의 shared verdict/행 정산·기존 권한. 지운 legacy watcher 액션을 apply로 성공 처리하지 않는다. |
 | S13 | 남겨 둠(tui_o 공용) | `src/services/discord/recovery_engine/completion_delivery.rs:112–171,265–298,409–438,593–628`, `src/services/discord/outbound/completed_turn_ledger/o_pending.rs:148`, `src/services/discord/recovery_engine/idle_captured_response.rs:236–347` | exact delivery 증거/receipt/placeholder 비본문, O가 소유한 분기의 completion. 얇은 발송 포트도 공용. |
 | S14 | 남겨 둠(tui_o 공용) | `src/services/discord/recovery_engine/restore_inflight.rs:67–117,133–152,210–255`, `src/services/discord/receipt_settle.rs:147–220`, `src/services/discord/recovery_engine/herdr_admitted_restart.rs:137` | 부팅 receipt/보류/전담 종료와 stop pin. 정상 scope와 구형/unknown 행 가드 유지. 기존 복구 결함 보완은 #8295. |
 | S15 | 남겨 둠(tui_o 공용) | `src/services/discord/recovery_engine/restore_inflight.rs:155–165`, `src/services/discord/recovery_engine/restore_inflight/replay_hold.rs:149`, `src/services/discord/recovery_engine/restore_inflight/replay_decision.rs:1`, `src/services/discord/health/relay_auto_heal/producer_resume_pass.rs:14–18,63–67`, `src/services/discord/recovery_engine/producer_resume.rs:117,185–199,222–253` | 현행 replay hold/PG 판단, pending receipt의 producer resume 가드. #8295에서 다룰 경계를 여기에 옮기거나 확장하지 않는다. |
-| S16 | 남겨 둠(tui_o 공용) | `src/services/discord/turn_bridge/runtime_handoff_loop.rs:469`, `src/services/discord/turn_bridge/runtime_handoff_loop/watcher_handoff.rs:331`, `src/services/discord/standby_relay.rs` (삭제됨)의 `run_standby_relay`, `src/services/discord/tmux_restart_handoff.rs:445,485`, `src/services/discord/restart_report.rs:169–189,450–465` | 혼합 standby/handoff 수명·명시적 `/restart` 완료 보고·기존 소유 가드. standby 복구 재설계는 #8295. |
+| S16 | 남겨 둠(tui_o 공용) | `src/services/discord/standby_relay.rs` (삭제됨)의 `run_standby_relay`, `src/services/discord/tmux_restart_handoff.rs:445,485`, `src/services/discord/restart_report.rs:169–189,450–465` | 혼합 standby/handoff 수명·명시적 `/restart` 완료 보고·기존 소유 가드. standby 복구 재설계는 #8295. |
 | S17 | 남겨 둠(tui_o 공용) | `src/services/discord/runtime_bootstrap/recovery_flush.rs:40–53,74–79,89–122,135–141`, `src/services/discord/runtime_bootstrap/queued_recovery.rs:26–52,65–71,155–210,218–273` | catch-up, snapshot/dispatch marker/consent, 조건부 merge retry와 대기열 kickoff. |
 | S18 | 남겨 둠(tui_o 공용) | `src/services/discord/runtime_bootstrap/shutdown.rs:114–181`, `src/services/discord/runtime_bootstrap/gateway_lease.rs:627–664`, `src/services/discord/runtime_bootstrap.rs:35–42` | 기존 배수·저장 순서와 gateway fence. hot swap, process generation 및 재조정 완료 경계. |
 | S19 | 남겨 둠(tui_o 공용) | `src/services/turn_orchestrator/pending_queue_persistence/queued_recovery.rs:91`, `src/services/turn_orchestrator/queued_head/v2/actor.rs:18`, `src/services/discord/queue_io/input_owner/recovery.rs:8–42`, `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs:756–781` | V2 파일 재채택, known-unsent만 requeue, durable receipt 및 held front 보존. |
@@ -59,7 +59,7 @@
 | A01 | 남겨 둠(agy, #8274 뒤 지움) | `src/services/provider/registry.rs` (`resolve_kind_runtime_path`), `src/services/discord/turn_bridge/stream_tick/output.rs:299–322`, `src/services/discord/turn_bridge/terminal_outcome_delivery.rs:649,779–805` | agy에서 도달하는 legacy live/terminal 전용 분기. provider 자체와 headless는 유지. |
 | A02 | 남겨 둠(agy, #8274 뒤 지움) | `src/services/discord/tmux_watcher.rs:1956–1979`, `src/services/discord/tmux_watcher/streaming_status_tick.rs`, `src/services/discord/tmux_watcher/terminal_direct_fallback.rs:180–245,645`, `src/services/discord/session_relay_sink.rs:619–710` | agy watcher·sink 및 그 본문 helper의 마지막 agy 호출. |
 | A03 | 남겨 둠(agy, #8274 뒤 지움) | `src/services/discord/runtime_bootstrap/recovery_flush.rs:55–82`, `src/services/discord/watchers/lifecycle/restore.rs`의 `restore_tmux_watchers`, `src/services/discord/health/watcher_respawn.rs:484–557` | agy 부팅 watcher restore, force-clean 뒤 재부착. |
-| A04 | 남겨 둠(agy, #8274 뒤 지움) | `src/services/discord/health/relay_dead_reattach.rs:119–165`, `src/services/discord/relay_recovery/apply.rs:183–245`, `src/services/discord/relay_recovery_reattach_apply.rs:9`, `src/services/discord/recovery_engine/manual_rebind/mod.rs:913` | agy 전용 `ReattachWatcher` 적용과 legacy watcher spawn. |
+| A04 | 남겨 둠(agy, #8274 뒤 지움) | [구 relay_dead_reattach · L119-L165](https://github.com/itismyfield/AgentDesk/blob/92970bd7920f1052133f028684d839760da2f4d5/src/services/discord/health/relay_dead_reattach.rs#L119-L165), `src/services/discord/relay_recovery/apply.rs:183–245`, `src/services/discord/relay_recovery_reattach_apply.rs:9`, `src/services/discord/recovery_engine/manual_rebind/mod.rs:913` | agy 전용 `ReattachWatcher` 적용과 legacy watcher spawn. |
 | A05 | 남겨 둠(agy, #8274 뒤 지움) | `src/services/discord/runtime_bootstrap/queued_recovery.rs:210`, `src/services/discord/recovery_engine/restore_inflight.rs:305–423,1774–1825,1959–2089,2385–2420` | agy 기존 restart replay/watcher/reader. 공용 restore entry는 유지하며 agy legacy arm만 나중에 삭제한다. |
 | A06 | 남겨 둠(agy, #8274 뒤 지움) | `src/services/discord/recovery_engine/completion_delivery.rs:301–341,441–530`, `src/services/discord/recovery_paths/restart.rs:598–610,666`, `src/services/discord/health/recovery.rs:615–675`, `src/services/discord/tmux_restart_handoff.rs:306–330` | agy legacy body·repost·stale-leak·partial 전달의 마지막 호출. |
 
@@ -171,7 +171,7 @@ stateDiagram-v2
 | `Queue` | 같은 episode의 row와 mailbox 정산, wake `src/services/discord/tmux_restart_handoff.rs:432`, `src/services/discord/tmux_restart_handoff.rs:471`, `src/services/discord/tmux_restart_handoff.rs:538`. 공용 회수와 다음 원본 처리 `src/services/discord/relay_recovery_leaked_row_sweep.rs:71`, `src/services/discord/queue_io/input_owner/drive.rs:443`. |
 | `Reboot` | 대기 원본 복원 `src/services/discord/runtime_bootstrap/queued_recovery.rs:87`, durable 부팅 안내 확인 `src/services/tui_o/writer/restart_notice.rs:93`. |
 | `DropInput` | 대기 원본을 보존하는 `src/services/discord/runtime_bootstrap/queued_recovery.rs:87`의 반례 전이. |
-| `ProbeTick`, `NudgeExisting`, `NudgeUnavailable`, `SettleProbe` | D22 probe 진입 `src/services/discord/health/relay_auto_heal/producer_resume_pass.rs:75`. 기존 watcher nudge와 재부착 판정 `src/services/discord/health/relay_auto_heal.rs:117`, `src/services/discord/health/relay_auto_heal.rs:136`. |
+| `ProbeTick`, `NudgeExisting`, `NudgeUnavailable`, `SettleProbe` | D22 probe 진입 [producer_resume_pass.rs · L75](https://github.com/itismyfield/AgentDesk/blob/92970bd7920f1052133f028684d839760da2f4d5/src/services/discord/health/relay_auto_heal/producer_resume_pass.rs#L75). 기존 watcher nudge와 재부착 판정 `src/services/discord/health/relay_auto_heal.rs:117`, `src/services/discord/health/relay_auto_heal.rs:136`. |
 
 | W34 운영 진입점 | 합류 |
 |---|---|
@@ -192,19 +192,19 @@ stateDiagram-v2
 
 | 전이 | 코드 좌표 |
 |---|---|
-| `LiveRuntimeReady` | stream loop 수신 `src/services/discord/turn_bridge/stream_loop.rs:676`. Claude·Codex·ProcessBackend는 `src/services/discord/turn_bridge/runtime_handoff_loop.rs:605`에서 `RuntimeLocator`로 바뀌고 `src/services/discord/turn_bridge/runtime_handoff_loop.rs:637`에서 `src/services/discord/turn_bridge/runtime_handoff_loop/guarded_save.rs:188`의 guarded stamp만 한다. 재소유 행은 같은 stamp가 거절하고 행·watcher를 건드리지 않는다. wrapper만 `src/services/discord/turn_bridge/runtime_handoff_loop.rs:559`에서 기존 watcher 인계를 유지한다. |
+| `LiveRuntimeReady` | `src/services/discord/turn_bridge/stream_loop.rs:641`에서 받은 Claude·Codex·ProcessBackend와 기존 tmux wrapper의 좌표를 `src/services/discord/turn_bridge/runtime_handoff_loop.rs:148`에서 저장한다. `src/services/discord/turn_bridge/runtime_handoff_loop/guarded_save.rs:122`의 `RuntimeLocator::stamp`가 소유자가 바뀐 행의 갱신을 거절한다. |
 | `LiveEndsBeforeReady` | Herdr Claude 미확인 종료는 `RuntimeReady`를 보내지 않는다 `src/services/claude/herdr_turn/first_input.rs:666`. Codex는 `Completed`가 아니면 보내지 않는다 `src/services/codex/herdr_turn.rs:862`. |
-| `BridgeSettlesReceipt` | watcher 위임 판정 `src/services/discord/turn_bridge/post_loop_finalize.rs:389`가 거짓이 되어 bridge가 종료 전달을 소유하고, `src/services/discord/turn_bridge/completion_postlude.rs` `run_completion_postlude`에서 `src/services/discord/turn_bridge/finalize_epilogue.rs:44`가 대기 턴 하나를 진행한다. |
-| `WatcherSettlesReceipt` | 수정 전에만 도달. 지운 watcher claim·spawn은 `src/services/discord/turn_bridge/runtime_handoff_loop/watcher_handoff.rs`의 wrapper 경로로만 남는다. |
+| `BridgeSettlesReceipt` | watcher 위임 판정 `src/services/discord/turn_bridge/post_loop_finalize.rs:376`가 거짓이 되어 bridge가 종료 전달을 소유하고, `src/services/discord/turn_bridge/completion_postlude.rs` `run_completion_postlude`에서 `src/services/discord/turn_bridge/finalize_epilogue.rs:44`가 대기 턴 하나를 진행한다. |
+| `WatcherSettlesReceipt` | D13 수정 전 모델에서만 도달한다. TB①b에서 tmux wrapper의 watcher 인계도 제거했다. |
 | `Reboot` | 끊긴 턴은 기존 `RecoverNotice`·`Queue` 전이로 간다. |
 
 | 진입점 | `RuntimeReady` 생산 | 합류 |
 |---|---|---|
-| Discord | `src/services/discord/router/message_handler/intake_turn.rs:2128` | Claude `src/services/claude_tui/hosting/fresh_lifecycle.rs:148`, `src/services/claude_tui/hosting/warm_followup.rs:508`, `src/services/claude/first_input.rs:110`, `src/services/claude/herdr_turn/first_input.rs:670`. Codex `src/services/codex/tui_session_launch.rs:498`, `src/services/codex/herdr_turn.rs:866`. 모두 `src/services/discord/turn_bridge/runtime_handoff_loop.rs:605`. |
+| Discord | `src/services/discord/router/message_handler/intake_turn.rs:2128` | Claude `src/services/claude_tui/hosting/fresh_lifecycle.rs:148`, `src/services/claude_tui/hosting/warm_followup.rs:508`, `src/services/claude/first_input.rs:110`, `src/services/claude/herdr_turn/first_input.rs:670`. Codex `src/services/codex/tui_session_launch.rs:498`, `src/services/codex/herdr_turn.rs:866`. 모두 `src/services/discord/turn_bridge/runtime_handoff_loop.rs:130`. |
 | HTTP | `src/server/routes/agents_turn_target.rs:237` → `src/services/discord/router/message_handler/headless_turn.rs:1275` | 같은 provider 생산자와 같은 합류. |
 | 루틴 | `src/services/discord/health/turn_deliver.rs:453` → `src/services/discord/router/message_handler/headless_turn.rs:1275` | 같은 생산자와 같은 합류. |
 | 직접 TUI | bridge와 `RuntimeReady`가 없다. 본문은 tui_o가 맡는다. | 해당 없음. |
-| 부팅 | `src/services/discord/recovery_engine/restore_inflight.rs:2292`의 복원 bridge, 생산 `src/services/discord/recovery_engine/restore_inflight.rs:2423` | 같은 합류. 복원된 TUI 턴도 watcher 없이 bridge가 정산한다. 부팅 watcher 복원 자체는 범위 밖. |
+| 부팅 | `src/services/discord/recovery_engine/restore_inflight.rs`의 `restore_inflight_states`가 `spawn_turn_bridge`를 호출하고 `RestoredOutput::stream`이 `RuntimeReady`를 보낸다. | 같은 합류. 복원된 TUI 턴도 watcher 없이 bridge가 정산한다. 부팅 watcher 복원 자체는 범위 밖. |
 
 ### W35 확정 완료 행
 
@@ -220,7 +220,100 @@ stateDiagram-v2
 | 새 owner 입력 | `router/message_handler/provider_dispatch/owner_input.rs`의 turn-mode 판독도 `activity_now`를 쓴다. `turn_presence/activity/unbound/exact_bound.rs`는 단일 local tmux owner의 살아 있는 pane과 검증된 Codex 전사를 요구한다. 판독 및 결과 게시 전에 소스의 일치를 확인한다. | 같은 `CBLook` 준비 조건 |
 | 다른 호스트와 기존 실행 행 | `turn_presence/activity/unbound/herdr_bound.rs`와 `unbound/inflight_bound.rs`가 기존 판독을 맡는다. 소유권·호스트·inflight 정보가 불명확한 경우 새 local 경로를 열지 않는다. | D11 설정의 지연 발견 시나리오 범위 밖 |
 
-CI와 같은 tla2tools 1.7.4로 `I7651RestartD11Before`(고유 상태 272개, 깊이 13)와 `I7651RestartD11After`(224개, 깊이 12)를 확인했다. 양쪽 모두 `NoInputLoss`, `CBDeliverOnce`, `NextInputEventuallyProcessed`를 통과했고 수정 후에는 `NoCodexWatcherRetry`도 통과했다. 모델은 주기적인 재수화와 대기 입력 재시도를 약공정 전이로 둔다. 기존 `I7651RestartAfter`도 고유 상태 99,900개, 깊이 26으로 통과했다.
+D11 도입 당시 TLC는 변경 전 272개 상태(깊이 13), 변경 후 224개 상태(깊이 12)를 탐색했다. D19 W32 검증 당시 모델에서 CI와 같은 tla2tools 1.7.4로 `I7651RestartD11Before`(고유 상태 544개, 깊이 14)와 `I7651RestartD11After`(448개, 깊이 13)를 확인했다. 양쪽 모두 `NoInputLoss`, `CBDeliverOnce`, `NextInputEventuallyProcessed`를 통과했고 수정 후에는 `NoCodexWatcherRetry`도 통과했다. 모델은 주기적인 재수화와 대기 입력 재시도를 약공정 전이로 둔다. D11 도입 당시 `I7651RestartAfter`도 고유 상태 99,900개, 깊이 26으로 통과했다.
+
+### D19 W32 중립 안내 호출 절단
+
+아래 Rust 경로는 `src/services/discord/` 기준이다. 두 호출은 모두 `completion_delivery.rs:21`의 고정 문구만 넘긴다.
+
+| 중립 안내 진입점 | 선택 조건과 합류 위치 |
+|---|---|
+| `Settle::Neutral` | `recovery_engine/herdr_row_end/outcome.rs:68,84`에서 실행은 끝났거나 입력 가능하지만 해당 요청의 결과가 불명인 경우 선택한다. `recovery_engine/herdr_row_end.rs:343,346`에서 전송한다. 같은 문구를 쓰는 `Settle::Notice`는 기존 W30 경로에 남는다. |
+| `UnadoptedAnswer::NeutralNotice` | `recovery_engine/completion_delivery.rs:81,105,132`과 `recovery_engine/herdr_admitted_restart.rs:140`에서 선택한 모드가 `recovery_engine/unadopted_answer.rs:27–46`에 도달한다. 고정된 복구 원본이 없는 Claude·Codex TUI 답변은 Unix에서 37행의 전송을 거치고 `body_withheld`를 유지한다. |
+
+| `I7651Restart.tla` 전이 | 코드와 결과 |
+|---|---|
+| `NeutralBegin` | `recovery_engine/herdr_row_end.rs:357,366–368`에서 채널과 카드를 확인한다. 카드가 있으면 footer 재편집을 억제하고 전송 간격을 지킨다. 카드가 없으면 `noCard`로 간다. |
+| `NeutralEdit` → `closed` | `recovery_engine/herdr_row_end.rs:369–370`, `http.rs`의 `edit_channel_message`에서 기존 카드 PATCH가 성공하면 그 카드에 안내 한 건이 남는다. |
+| `NeutralEdit` → `noCard` | `recovery_engine/herdr_row_end.rs:371`, `http.rs`의 `is_unknown_message`에서 404와 Discord 코드 10008을 함께 확인한다. |
+| `NeutralEdit` → `edit` | `recovery_engine/herdr_row_end.rs:360–365,372`에서 PATCH 응답이 불명확하면 채널을 조회하고 행을 남긴다. 같은 회차에 POST하지 않는다. 다음 회차의 PATCH도 같은 카드를 편집한다. 삭제가 확인되면 해당 카드의 안내는 더 이상 보이지 않는다. |
+| `NeutralReserve` | `recovery_engine/herdr_row_end.rs:375–385`와 `recovery_engine/restart_notice.rs:108–118`에서 W30과 같은 `reserve_direct`를 사용한다. 채널·제공자·턴 nonce·생성 세대별로 처음 예약한 호출만 `post`로 간다. 저장 오류면 행을 보존한다. |
+| `NeutralPost` | `recovery_engine/herdr_row_end.rs:386–389`와 `outbound/confirmation.rs:78–101`에서 단발 게시한다. 확인되면 `closed`가 된다. 응답이 불명이면 채널을 조회하고 행과 예약을 보존한다. 다음 회차에도 카드가 없으면 `noCard`에서 예약을 다시 확인한다. |
+| `NeutralReserve` → `unknown` | 이미 예약된 경우 `NoticeOnly`로 정산한다. 미확정 POST가 반영됐는지와 무관하게 다시 게시하지 않는다. `completion_delivery/commit.rs:23–32`는 `body_withheld`인 선택적 안내를 실패 영수증으로 정산하고 본문 커서를 유지한다. 저장된 `tui_terminal_error`가 있으면 `Delivered`일 때만 안내를 확정한다. |
+| `Queue` | `recovery_engine/herdr_row_end.rs:284–289`에서 미확정 행을 보존한다. 정산 시 299–309행에서 행을 지운 뒤 `queue_io/input_owner/closed.rs:42`를 호출한다. 대기 입력 처리는 `queue_io/input_owner/drive.rs:443`에서 진행한다. |
+
+회차 간 재진입을 허용한 예약 전 모델에서는 TLC가 깊이 4에서 `NoticeAtMostOnce` 위반을 찾았다. 카드가 없는 턴의 POST가 반영되고 응답이 유실된 뒤 같은 프로세스의 다음 회차에서 두 번째 POST가 반영됐다. `neutral_notice_unconfirmed_post_settles_on_next_pass_without_repost_pg`는 삭제된 카드에 대해 첫 회차의 행 보존, 두 회차의 POST 합계, 정산 뒤 대기 입력 인수를 검사한다.
+
+D20 병합 전 예약을 반영한 모델을 TLC 2.19로 검사했다. 두 실행에서 `NoticeAtMostOnce`, `NoInputLoss`, `NextInputEventuallyProcessed`, `NoticesEventuallySettled`를 포함한 설정의 모든 검사가 통과했다.
+
+| 실행 | 초기 안내 출처 | 초기 상태 | 고유 상태 | 깊이 |
+|---|---|---:|---:|---:|
+| 저장소의 `I7651RestartAfter.cfg` 전체 | `boot`, `claude`, `codex`, `agy`, `neutral` | 20 | 232,080 | 27 |
+| 임시 한정 설정 | `neutral` | 4 | 32,280 | 21 |
+
+한정 실행은 `I7651Restart`를 확장한 임시 모듈에 `NeutralSpec == RestartSpec /\ restartNotices[1].source = "neutral"`을 정의하고 전체 설정의 `SPECIFICATION`만 `NeutralSpec`으로 바꿨다. `RestartInit`은 두 에피소드가 같은 출처를 쓰도록 초기화한다.
+
+모델의 `copies`는 현재 보이는 안내 수다. 예약 후 전송 전에 재시작하거나 미확정 POST가 반영되지 않으면 안내가 0건일 수 있다. 정확한 에피소드 키를 만들 수 없는 행은 W30과 같이 신규 게시를 생략하고 `NoticeOnly`로 정산하며, 모델의 검증 범위는 키가 있는 행이다. 다음 입력의 진행은 카드 편집·예약이 계속 실패하지 않고, 이후 행 회수와 큐 실행이 공정하게 진행된다는 조건에 달려 있다.
+
+| 남은 W32 호출 | 실제 위치와 census |
+|---|---|
+| 본문 진입 4곳 | `recovery_engine/completion_delivery.rs:223,358,467`과 `recovery_paths/restart.rs`의 `try_recover_anchor_repost`가 공용 본문 함수에 진입한다. 467행의 상위 호출은 작업 나무 복구 거절 안내 `recovery_engine/restore_inflight.rs:1769,2042` 두 곳이다. |
+| 기존 카드 교체 | `recovery_engine/completion_delivery.rs:552` → `recovery_engine/terminal_text_idempotency.rs`의 `replace_anchored_terminal_text`. `replace_long_message*` 2곳은 교체 한 번과 결과 변환 한 번이다. |
+| 카드 없는 본문 송신 | `recovery_engine/completion_delivery.rs:576` → `recovery_engine/terminal_text_idempotency.rs`의 `relay_no_anchor_terminal_text`. 복구 문맥 유무에 따른 `send_long_message*` 2곳이다. |
+
+`scripts/check_tui_o_writer_census.py`에서 `herdr_row_end.rs`의 `KEEP_NONBODY`는 단일 편집과 단발 게시 각 1곳이다. `terminal_text_idempotency.rs`의 `COV:W32` 및 `scripts/tui_o_body_probes.json:18–21`의 본문 관측 대상 4곳은 유지한다. 크레이트 소속과 모듈 목록에는 변경이 없다.
+
+### D16 재시작 보고서와 배수가 끝난 결과
+
+`I7651Restart.tla:291–386`은 요청 α가 준비된 뒤 그대로 커밋되거나, 최종 rename 실패로 취소된 다음 같은 프로세스에서 별도 채널의 β가 커밋되는 경우를 다룬다. `request`는 복원기가 현재 검사하는 행이고 `proof`는 실제 커밋된 요청이다. `DowntimeReject`는 α를 그대로 두고 검사 대상을 β로 옮긴다. 큐의 대기 입력과 진행성은 커밋된 채널 한 곳을 추적한다.
+
+소유 봇은 같은 episode에 한 번만 발송을 예약한다. 예약 직후 재부팅하거나 응답을 잃으면 안내 상태는 `unknown`이다. 응답을 잃은 POST는 도착했을 수도 있고 누락됐을 수도 있다. 안내의 성공 응답은 큐 진행 조건에 포함되지 않는다. 원본이 있는 O 항목은 전체 전달 증명과 PG 영수증이 확보될 때까지 보존한다. 이전 원본이 남아 용량이 부족하면 현재 행도 남는다.
+
+진행성은 소유 봇이 결국 복원을 실행하고, 안내 저장이 가능하며, 필요한 전달 증명과 PG가 복구되고, 보존 기간 안에 다음 복원에서 정산과 잠금 안 행 제거가 성공한다는 전제에 따른다. 재부팅은 최대 한 번이고 활성화된 큐 처리에는 약한 공정성을 둔다.
+
+| TLC 1.7.4 설정 | 생성 / 고유 | 검사 결과 |
+|---|---:|---|
+| I7651RestartD16Before.cfg | 4,421 / 1,704 | 이전 본문 게시와 세 경계 위반을 검출했다. 상태 수는 예상 위반 네 개를 제외한 완전 탐색 기준이다. |
+| I7651RestartD16After.cfg | 5,389 / 1,760 | 안전성 10개와 진행성 2개가 통과했다. |
+
+`expected/input-single-path/I7651Restart.tsv`의 두 행을 공식 검사기로 대조했다. Before는 최초 설계의 구 본문 게시와 이번 수리 전의 세 결함을 함께 모델링한다. After 설정에서 `Mut`만 각각 `d16Failed`, `d16Sibling`, `d16Evict`로 바꾸면 `CommittedRequestOnly`, `OwnerReservesOnly`, `OriginKeptUntilReceipt`가 각각 깨진다. After는 `NoDowntimeBodyPost`, `NoInputLoss`, `NoticeAtMostOnce`, `ClosedNoticeWasDelivered`, `DispatchKeepsRecovery`, `CustodyBeforeClose`, `CBDeliverOnce`, `NextInputEventuallyProcessed`, `NoticesEventuallySettled`도 검사한다.
+
+#### 운영 진입점 전수
+
+Rust 경로는 별도 표기한 경우를 제외하고 `src/services/discord/` 기준이다.
+
+| 진입점 | 코드 경로 |
+|---|---|
+| CLI와 배포 요청 | `src/cli/dcserver_restart_marker.rs:103`, `scripts/_defaults.sh:1460,1487` → `runtime_bootstrap/spawns.rs:431,460,479` |
+| Gateway 부팅 | `runtime_bootstrap/framework_setup.rs:79` → `runtime_bootstrap/recovery_flush.rs:45` → `runtime_bootstrap/queued_recovery.rs:32` |
+| REST worker 부팅 | `runtime_bootstrap.rs:361` → `runtime_bootstrap/queued_recovery.rs:17,25,32` |
+| 공통 복원 | `runtime_bootstrap/queued_recovery.rs:74,227` → `recovery_engine/restore_inflight.rs:82,107,211,270,289` → `recovery_engine/restore_inflight/downtime.rs:21` |
+| 공통 안내 호출 | `recovery_engine/restore_inflight.rs:1092`, `recovery_engine/restore_inflight/kickoff_identity.rs:29,142`, `recovery_engine/routing_orphan.rs:201`, `recovery_engine/herdr_row_end.rs:341` → `recovery_engine/completion_delivery.rs:383,402`. D16에서는 `recovery_engine/restore_inflight/downtime.rs:41`이 같은 함수를 사용한다. |
+| O 인수와 증명 | 위 두 호출은 `recovery_engine/restart_notice.rs:60,74`에서 인수 여부를 확인한다. 기존 인수 호출은 `recovery_engine/completion_delivery.rs:126,147,346`, `recovery_engine/herdr_admitted_restart.rs:125`, `recovery_engine/herdr_row_end.rs:295`, `turn_bridge/terminal_outcome_delivery/completion_proof.rs:9`, `turn_bridge/terminal_outcome_delivery/foreign_terminal_handoff.rs:706`, `tmux_watcher/o_delegated_arm.rs:35`에 있다. 증명은 `catch_up/phase1_sweep.rs:130`, `catch_up/phase2_sweep.rs:191`에서 다시 확인한다. |
+| 별도 처리 | `recovery_engine/restore_inflight.rs:177–196,257–267`의 Herdr 선행 정산과 agy 순서를 유지한다. Herdr는 `recovery_engine/herdr_row_end.rs:291`에서 기존 보고서를 사용한다. Process·headless·예약·실행 미확정 행과 배수 전 watcher는 D16 범위 밖이다. |
+
+#### 모델 전이와 코드
+
+이 표에서 `downtime.rs`는 `recovery_engine/restore_inflight/downtime.rs`, `o_pending.rs`는 `outbound/completed_turn_ledger/o_pending.rs`를 가리킨다.
+
+| 전이 | 실행 위치와 효과 |
+|---|---|
+| RestartInit, DowntimePrepare | `inflight/model/state_ops.rs:18`, `restart_report/request.rs:45–121`에서 요청 세대와 턴을 대조해 시도 ID를 준비한다. 기존 시도와 세대는 유지한다. |
+| DowntimeCommit, DowntimeCancel, DowntimeBeta | `runtime_bootstrap/deferred_restart.rs:140–167` → `runtime_bootstrap/gateway_lease_recovery.rs:366–379`에서 요청 정보와 마지막 배리어 제공자를 구분해 게시한다. rename 실패 뒤에는 `scripts/_defaults.sh:1628`에서 취소하고 새 요청은 같은 커밋 경로를 탄다. |
+| DowntimeReject, Reboot | `restart_report/request.rs:29`, `restart_report.rs:265`, `downtime.rs:7`에서 해당 nonce의 증표를 읽어 요청 제공자·채널·턴·세대를 확인한다. 취소·누락·판독 실패 시 정산하지 않는다. |
+| DowntimeOwner | `recovery_engine/routing_orphan.rs:45,72`, `recovery_engine/restore_inflight.rs:270`에서 형제를 제외하고 소유 채널명을 재사용한다. Orphan은 기존 정리로 보낸다. |
+| CBNativeEnds | `recovery_engine/jsonl_extract.rs:12`, `recovery_engine/terminal_watcher.rs:29,46`에서 성공 결과와 배수를 확인한다. |
+| DowntimeRestore, DowntimeAttempt | `recovery_engine/restart_notice.rs:86,174`에서 같은 episode를 예약한다. 새 예약만 `recovery_engine/restart_notice.rs:114`에서 단발 전송한다. |
+| DowntimeCapture | `downtime.rs:41–57`, `o_pending.rs:65,188`에서 O 인수 또는 비-O 종료 영수증을 확인한다. 저장 실패는 `recovery_paths/shared.rs:171`, `recovery_paths/restart.rs:744`에서 전송 예산을 쓰지 않고 보류한다. |
+| DowntimeProof, DowntimeReceipt | `o_pending.rs:321,387,425`에서 전체 전달 증명과 PG 완료 영수증을 확인한 뒤 일치하는 항목을 제거한다. |
+| DowntimeFlush | `runtime_bootstrap/recovery_flush.rs:169,178`, `restart_report.rs:606`에서 보고서를 처리한다. `scripts/_defaults.sh:1391`, `scripts/lib/restart_handoff.py:29`는 만료된 증표의 참조가 남았거나 불명일 때 회수를 보류한다. |
+| DowntimeDispatch, DowntimeRetry | `downtime.rs:115,133,161`, `src/db/session_transcripts.rs:169`에서 공개 행을 보존하며 dispatch를 정산한다. 실패하면 실행 행과 커밋 증표로 다음 부팅에 재개한다. |
+| DowntimeClose · CBCloseToken | `downtime.rs:145` → `recovery_engine/restore_inflight/kickoff_identity.rs:174`에서 사서함을 정산한다. |
+| DowntimeClose · CBCloseRow | `downtime.rs:148`, `inflight/clear_store/snapshot.rs:28,195–229`에서 잠금 안에 저장 세대·episode·시도 ID를 대조하고 행을 지운다. |
+| DowntimeClose · CBCloseBarrier | `downtime.rs:153–155`, `queue_io/input_owner/closed.rs:42`에서 같은 보고서를 정리하고 소유자를 깨운다. |
+| CBLook, CBNothingLeft | `router/message_handler/provider_dispatch/owner_input.rs:723`, `queue_io/input_owner/drive.rs:145,443,575`에서 큐 선두를 확인하고 빈 큐는 종료한다. |
+| CBPaste | `queue_io/input_owner/drive.rs:41`, `queue_io/input_owner/pump.rs:43,64–65`, `queue_io/input_owner/effect.rs:101`에서 원본을 인계한다. |
+| CBSettle | `queue_io/input_owner/effect.rs:175–182`에서 제출된 원본을 정산한다. |
 
 ### D20 유휴 캡처 본문과 확정 영수증
 
@@ -233,7 +326,7 @@ D20 단독 검증에서 TLC 1.7.4로 `I7651RestartAfter.cfg`와 그 사본의 `M
 | 변경 전 | 213,120 | 위반 | 통과 | 통과 | 통과 |
 | 변경 후 | 166,500 | 통과 | 통과 | 통과 | 통과 |
 
-병합 후 `I7651RestartAfter.cfg`는 깊이 27에서 고유 상태 333,000개를 탐색했다. 위 네 속성과 `OriginalKept`를 포함한 모든 불변식과 진행성 검사를 통과했다.
+D19 W32 합류 전 main의 `I7651RestartAfter.cfg`는 깊이 27에서 고유 상태 333,000개를 탐색했다. 위 네 속성과 `OriginalKept`를 포함한 모든 불변식과 진행성 검사를 통과했다.
 
 아래 경로는 `src/services/discord/` 기준이다. `../tui_o/`는 기존 부팅 안내 writer다.
 
@@ -244,11 +337,11 @@ D20 단독 검증에서 TLC 1.7.4로 `I7651RestartAfter.cfg`와 그 사본의 `M
 | Prepare, Create, MissBeforeCreate | `../tui_o/writer/deliver.rs:567,585,675`의 준비 기록, POST와 결과 불명. 전송 효과가 없었던 경우도 확인 대상이다. |
 | Resolve, GiveUp | `../tui_o/writer/deliver.rs:691,724`, `../tui_o/writer/confirm.rs:188`, `../tui_o/writer/restart_notice.rs:46`에서 확인 결과를 적용한다. |
 | DecideCommittedAnchor, FinishCommittedMailbox | `recovery_paths/restart.rs:499`, `recovery_paths/anchor_repost_gate.rs:6`에서 재게시를 판정하고 `recovery_engine/restore_inflight.rs:1759,1766`에서 mailbox와 행을 정리한다. |
-| ProbeTick, NudgeExisting, NudgeUnavailable, SettleProbe | `health/relay_auto_heal/producer_resume_pass.rs:75`에서 탐지하고 `health/relay_auto_heal.rs:117,125,139`에서 기존 watcher 깨우기와 재부착 여부를 정한다. |
+| ProbeTick, NudgeExisting, NudgeUnavailable, SettleProbe | [producer_resume_pass.rs · L75](https://github.com/itismyfield/AgentDesk/blob/92970bd7920f1052133f028684d839760da2f4d5/src/services/discord/health/relay_auto_heal/producer_resume_pass.rs#L75)에서 탐지하고 `health/relay_auto_heal.rs:117,125,139`에서 기존 watcher 깨우기와 재부착 여부를 정한다. |
 | IdlePartialTick | `recovery_engine/idle_captured_response.rs:98,103,168,190`에서 미고정 본문을 거절한다. `inflight/save_store/identity_gate/runtime_stamp.rs:57`과 `recovery_engine/idle_captured_response.rs:25`가 고정 범위를 확인한다. |
 | ConfirmIdleReceipt | `recovery_engine/terminal_text_idempotency.rs:27,59`와 `inflight/save_store/identity_gate/runtime_stamp/captured_terminal_admission.rs:412`에서 저장된 영수증의 출처와 범위를 확인한다. |
 | SettleIdleReceipt | `recovery_engine/idle_captured_response.rs:327,339,353,395,492`에서 actor와 저장 세대를 대조하고, 같은 행의 정산 및 정리 성공을 한 전이로 나타낸다. |
-| Queue, CBSweepNext, CBNativeEnds | `health/relay_auto_heal/producer_resume_pass.rs:84`, `relay_recovery_leaked_row_sweep.rs:61,71`, `tui_direct_pending_start/foreign_recovery.rs:491`의 독립 회수와 종료 증거 확인. |
+| Queue, CBSweepNext, CBNativeEnds | [producer_resume_pass.rs · L84](https://github.com/itismyfield/AgentDesk/blob/92970bd7920f1052133f028684d839760da2f4d5/src/services/discord/health/relay_auto_heal/producer_resume_pass.rs#L84), `relay_recovery_leaked_row_sweep.rs:61,71`, `tui_direct_pending_start/foreign_recovery.rs:491`의 독립 회수와 종료 증거 확인. |
 | CBSweepRecover, CBSweepClear, CBCloseRow, CBLifecycleClears, CBCloseBarrier | `tui_direct_pending_start/foreign_recovery.rs:178,197,63`의 finalizer 또는 수명 종료 정리와 `relay_recovery_leaked_row_sweep.rs:64`의 대기열 깨우기. |
 | CBLook, CBNothingLeft, CBPaste, CBSettle | `queue_io/input_owner/drive.rs:446,458,575`에서 원본을 찾고 넘긴다. `queue_io/input_owner/effect.rs:107,183`에서 실행 결과로 정산한다. |
 | DropInput | `runtime_bootstrap/queued_recovery.rs:87`의 원본 보존을 깨뜨리는 모델 전용 반례다. |
@@ -260,7 +353,7 @@ D20 단독 검증에서 TLC 1.7.4로 `I7651RestartAfter.cfg`와 그 사본의 `M
 | 유휴 캡처 | `tui_prompt_relay/claude_idle_runtime.rs:110`은 Claude 행을, `tui_prompt_relay/codex_idle_rollout.rs:121,126`은 고정 범위 복구가 필요한 Codex 행을 넘긴다. `recovery_engine/idle_captured_response.rs:40,70,81,85`에서 고정 범위가 없는 행만 pane 준비를 확인한 뒤 공통 게시 판정으로 합류한다. |
 | Codex 및 Claude 유휴 행 종료 | `tui_prompt_relay/source_tick.rs:35,155` → `recovery_engine/herdr_row_end.rs:118`. `tui_prompt_relay/synthetic_start/bridge_handoff.rs:684,713`의 휴면 인수는 Codex에 고정 증거를 요구한다. |
 | 유휴 sweep, W33, watcher 종료 | `relay_recovery_leaked_row_sweep.rs:71`, `health/recovery.rs:384`, `watchers/lifecycle/liveness.rs:207` → `tmux_restart_handoff.rs:500,588`. 각 경로는 유휴 캡처 콜백과 독립적이다. |
-| 명시 종료와 Herdr 취소 | `commands/text_commands.rs:99`, `commands/text_commands/native_stop.rs:12`, `commands/stop.rs:107,125,149` → `turn_bridge/tmux_runtime/judged_stop.rs:330,341,398,360`. 종료 권한과 정산은 이 경로가 소유한다. |
-| 재시작, 초기화, 관리 종료 및 런타임 정리 | `commands/restart.rs:237`, `commands/control/clear_teardown.rs:316`, `admin_host_guard.rs:268`, `health/recovery.rs:287`, `health/recovery/runtime_stop.rs:67`, `turn_bridge/terminal_outcome_delivery/cancel_prompt_replace.rs:178`은 유휴 게시 판정에 진입하지 않는다. |
+| 명시 종료와 Herdr 취소 | `commands/text_commands.rs:99`, `commands/text_commands/native_stop.rs:12`, `commands/stop.rs:107,125,149` → `turn_stop/judged_stop.rs:293,303,357,321`. 종료 권한과 정산은 이 경로가 소유한다. |
+| 재시작, 초기화, 관리 종료 및 런타임 정리 | `commands/restart.rs:237`, `commands/control/clear_teardown.rs:312`, `admin_host_guard.rs:268`, `health/recovery.rs:287`, `health/recovery/runtime_stop.rs:67`, `turn_bridge/terminal_outcome_delivery/cancel_prompt_replace.rs:178`은 유휴 게시 판정에 진입하지 않는다. |
 
 `codex_idle_partial_requires_pinned_body`는 격리된 라우터 포트로 등록된 actor를 반환해 유휴 게시 경계를 관찰한다. 기존 인수 조건이나 호스트의 준비 판정을 시험하지 않는다. 영수증이 없을 때와 확정된 뒤 모두 POST·PATCH가 없어야 하며, 재시작한 mailbox가 보관 파일에서 같은 메시지 ID와 본문, 원본 ID 목록을 다음 입력으로 내주어야 한다.

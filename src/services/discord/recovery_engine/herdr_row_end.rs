@@ -73,7 +73,7 @@ fn target(provider: &ProviderKind, state: &inflight::InflightTurnState, current:
         && !state.runtime_kind_unknown_on_disk
         && !(state.runtime_kind.is_none() && state.version > inflight::inflight_state_version())
         && recovery_tmux_session_name(provider, state)
-            .is_some_and(|name| super::turn_bridge::herdr_marked(&name))
+            .is_some_and(|name| super::turn_stop::herdr_marked(&name))
         && !inflight::before_start_receipt_present(provider, state.channel_id)
 }
 
@@ -288,7 +288,7 @@ async fn settle_row(
             return Err("notice_not_delivered");
         }
     }
-    let report = (shared.runtime_ports.load_restart_report)(provider, row.channel_id);
+    let report = (shared.runtime_ports.load_restart_report)(provider, &row).report;
     #[cfg(any(test, feature = "test-support"))]
     row_end_hook_tests::hook("before_clear").await;
     if o_owned {
@@ -346,26 +346,46 @@ async fn notice(
     relay_neutral_notice(http, shared, row, &text).await
 }
 
-/// A neutral notice through transport alone, recording no body or anchor: on the turn's own card,
-/// else as a new message once that card is gone.
 pub(super) async fn relay_neutral_notice(
-    http: &Arc<serenity::Http>,
-    shared: &Arc<SharedData>,
-    row: &super::inflight::InflightTurnState,
+    http: &serenity::Http,
+    shared: &SharedData,
+    row: &inflight::InflightTurnState,
     text: &str,
 ) -> RecoveryRelayOutcome {
-    let Some(channel) = super::inflight::opt_channel_id(row.channel_id) else {
+    use crate::services::discord::outbound::confirmation::send_terminal_notice_http_once;
+
+    let Some(channel) = inflight::opt_channel_id(row.channel_id) else {
         return RecoveryRelayOutcome::TransientFailure;
     };
-    let card = super::inflight::opt_message_id(row.current_msg_id);
-    match relay_recovered_terminal_text_to_placeholder(http, shared, channel, card, text, None)
-        .await
-    {
-        RecoveryRelayOutcome::PermanentFailure if card.is_some() => {
-            relay_recovered_terminal_text_to_placeholder(http, shared, channel, None, text, None)
-                .await
+    let failed = || {
+        recovery_paths::shared::escalate_transient_relay_outcome_with_probe(
+            RecoveryRelayOutcome::TransientFailure,
+            || recovery_paths::restart::probe_channel_liveness(http, channel),
+        )
+    };
+    if let Some(card) = inflight::opt_message_id(row.current_msg_id) {
+        footer_view_reconciler::note_footer_suppressed_for_message_takeover(channel, card);
+        rate_limit_wait(shared, channel).await;
+        match http::edit_channel_message(http, channel, card, text).await {
+            Ok(_) => return RecoveryRelayOutcome::Delivered,
+            Err(error) if http::is_unknown_message(&error) => {}
+            Err(_) => return failed().await,
         }
-        outcome => outcome,
+    }
+    let Some(intent) = row
+        .provider_kind()
+        .and_then(|provider| outcome::restart_intent(&provider, row))
+    else {
+        return RecoveryRelayOutcome::NoticeOnly;
+    };
+    match restart_notice::reserve(intent).await {
+        Ok(true) => {}
+        Ok(false) => return RecoveryRelayOutcome::NoticeOnly,
+        Err(()) => return RecoveryRelayOutcome::TransientFailure,
+    }
+    match send_terminal_notice_http_once(http, shared, channel, text).await {
+        Ok(_) => RecoveryRelayOutcome::Delivered,
+        Err(_) => failed().await,
     }
 }
 

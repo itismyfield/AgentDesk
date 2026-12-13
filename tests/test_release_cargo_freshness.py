@@ -29,10 +29,26 @@ class ReleaseCargoFreshnessTests(unittest.TestCase):
             self.assertIsNotNone(cargo)
             driver = bin_dir / "cargo"
             driver.write_text(f"""#!{sys.executable}
-import os, sys
+import json, os, subprocess, sys
 args = sys.argv[1:]
-if args[:1] == ["build"]:
+if args[:1] == ["build"] and "--message-format=json" not in args:
     args.append("--message-format=json")
+os.environ["PATH"] = os.pathsep.join(p for p in os.get_exec_path() if p != os.path.dirname(__file__))
+mode = os.environ.get("FIXTURE_EVENTS")
+if mode:
+    events = subprocess.check_output([{cargo!r}, *args], text=True).splitlines()
+    for line in events:
+        event = json.loads(line)
+        if event["reason"] == "compiler-artifact" and event["target"]["name"] == "agentdesk":
+            if mode == "missing": continue
+            if mode == "duplicate": print(line)
+            if mode == "test": event["profile"]["test"] = True
+            if mode == "foreign": event["manifest_path"] += ".other"
+        if event["reason"] == "build-finished":
+            if mode == "unfinished": continue
+            if mode == "failed": event["success"] = False
+        print(json.dumps(event))
+    sys.exit(13 if mode == "exit" else 0)
 os.execv({cargo!r}, [{cargo!r}, *args])
 """)
             driver.chmod(0o700)
@@ -64,10 +80,10 @@ os.execv({cargo!r}, [{cargo!r}, *args])
             for name in ("ADK_RELEASE_CHECKOUT_SHA", "ADK_BUILD_TOKEN_HOLDER", "ADK_BUILD_TOKEN_LEASE"):
                 env.pop(name, None)
 
-            def run(*argv):
+            def run(*argv, expected=0):
                 result = subprocess.run(argv, cwd=repo, env=env, text=True,
                                         capture_output=True, timeout=30)
-                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
                 return result.stdout
 
             run("git", "init", "-q")
@@ -126,6 +142,35 @@ os.execv({cargo!r}, [{cargo!r}, *args])
                     run("git", "restore", str(dirty))
                 run(*package)
                 read_package(True)
+
+            binary = repo / "target/debug/agentdesk"
+            proof = binary.with_name("agentdesk.source.json")
+            measure = (sys.executable, "scripts/build_token.py", "--measure-source")
+            self.assertFalse(fresh(run(*measure)))
+            self.assertEqual(json.loads(proof.read_text())["source_sha"], head)
+            self.assertTrue(fresh(run(*measure)))
+            previous = binary.read_bytes()
+            self.assertEqual(json.loads(proof.read_text())["source_sha"], head)
+            source.write_text('fn main() { println!("changed measurement"); }\n')
+            run("git", "commit", "-qam", "new measurement")
+            head = run("git", "rev-parse", "HEAD").strip()
+            env["CARGO_TARGET_DIR"] = str(root / "elsewhere")
+            with self.subTest(output="redirected"):
+                run(*measure, expected=1)
+                self.assertEqual(binary.read_bytes(), previous)
+                self.assertNotEqual((root / "elsewhere/debug/agentdesk").read_bytes(), previous)
+                self.assertFalse(proof.exists())
+            env["CARGO_TARGET_DIR"] = str(repo / "target")
+            for mode in ("missing", "duplicate", "test", "foreign", "unfinished", "failed", "exit"):
+                with self.subTest(events=mode):
+                    env["FIXTURE_EVENTS"] = mode
+                    run(*measure, expected=13 if mode == "exit" else 1)
+                    self.assertFalse(proof.exists())
+            del env["FIXTURE_EVENTS"]
+            self.assertTrue(fresh(run(*measure)))
+            data = json.loads(proof.read_text())
+            self.assertEqual(data["source_sha"], head)
+            self.assertEqual(data["sha256"], hashlib.sha256(binary.read_bytes()).hexdigest())
 
 
 if __name__ == "__main__":

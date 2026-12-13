@@ -305,14 +305,11 @@ fn codex_incomplete_index_is_pending_and_never_a_verified_source() {
     let before = h.binding();
     let mut payload = h.payload.clone();
     payload.as_object_mut().unwrap().remove("transcript_path");
-    rollout_index::fail_header_reads_for_tests(Some(h.path.clone()));
-    assert_eq!(
+    let (status, _) = rollout_index::fail_header_reads_for_tests(&h.path, || {
         h.send(&payload, Some(h.context.clone()), "incomplete-index")
-            .0,
-        202
-    );
+    });
+    assert_eq!(status, 202);
     let events = h.events();
-    rollout_index::fail_header_reads_for_tests(None);
     assert!(
         matches!(events.last().unwrap().new, BindingTarget::Pending { .. }),
         "incomplete index must not be accepted as a Source"

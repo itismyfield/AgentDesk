@@ -23,7 +23,7 @@ use crate::services::tui_prompt_dedupe::codex_verified::provenance::admission;
 pub const POLL_INTERVAL: Duration = Duration::from_secs(1);
 const WAIT_LIMIT: Duration = Duration::from_secs(300);
 
-/// Runs the channel's actor only when the channel's boot ownership enabled `config`.
+#[cfg(any(test, feature = "test-support"))]
 pub fn spawn_if_enabled<P, L, A, B>(
     config: &WriterConfig,
     writer: ChannelWriter<P, L, A>,
@@ -38,15 +38,26 @@ where
     A: AlarmSink + 'static,
     B: BindingEvents,
 {
-    let (unsettled, owing) = (watch::channel(None).0, Owing::default());
-    spawn_projecting(
-        config,
-        None,
-        writer,
-        provider,
-        bindings,
-        (stop, resumed, unsettled, owing),
-    )
+    let watches = (stop, resumed, watch::channel(None).0, Owing::default());
+    native_input::spawn_native(config, None, writer, provider, bindings, watches, None)
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn spawn_projecting<P, L, A, B>(
+    config: &WriterConfig,
+    readers: Option<ReaderConfig>,
+    writer: ChannelWriter<P, L, A>,
+    provider: ShadowProvider,
+    bindings: Arc<B>,
+    watches: (watch::Receiver<bool>, watch::Sender<bool>, Unsettled, Owing),
+) -> Option<JoinHandle<Option<StopCause>>>
+where
+    P: DiscordPort,
+    L: DeliveryLease + 'static,
+    A: AlarmSink + 'static,
+    B: BindingEvents,
+{
+    native_input::spawn_native(config, readers, writer, provider, bindings, watches, None)
 }
 
 /// After each poll the actor of a Herdr-configured channel publishes how many rotated-away
@@ -139,7 +150,6 @@ impl Default for Owing {
     }
 }
 
-pub use native_input::spawn_projecting;
 pub mod native_input;
 
 // Fields stay private to this module; only test builds may name the type (see the `use` below).
@@ -704,14 +714,8 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         let (writer, deriver) = (&mut self.writer, &mut self.deriver);
         let read = (self.sources.follow(writer))
             .and_then(|()| match &mut self.verified {
-                Some(log) => self
-                    .sources
-                    .capture(writer, deriver, log)
-                    .map(|()| super::restart_end::finish(writer.store(), deriver, log)),
-                None => self
-                    .sources
-                    .capture(writer, deriver, &mut self.owed)
-                    .map(|()| super::restart_end::finish(writer.store(), deriver, &mut self.owed)),
+                Some(log) => self.sources.capture(writer, deriver, log),
+                None => self.sources.capture(writer, deriver, &mut self.owed),
             })
             .and_then(|()| self.sources.tend(writer));
         if let Err(alarm) = read {

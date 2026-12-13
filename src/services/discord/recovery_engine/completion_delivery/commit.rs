@@ -20,8 +20,10 @@ impl CapturedReadyDeliveryCommit {
         {
             return None;
         }
-        let delivered = matches!(self.delivery.outcome, RecoveryRelayOutcome::Delivered);
-        let withheld = delivered && self.delivery.body_withheld;
+        let delivered = self.delivery.outcome.delivered();
+        let optional_notice = self.delivery.outcome == RecoveryRelayOutcome::NoticeOnly
+            && self.state.tui_terminal_error.is_none();
+        let withheld = self.delivery.body_withheld && (delivered || optional_notice);
         if withheld {
             let stamp = inflight::TerminalReceiptStamp {
                 outcome: crate::db::turns::TerminalOutcome::Failed,
@@ -31,11 +33,6 @@ impl CapturedReadyDeliveryCommit {
         } else if delivered {
             self.state.terminal_delivery_committed = true;
             self.state.response_sent_offset = self.state.full_response.len();
-            let outcome = crate::services::discord::scheduled_turn::recovery_delivered_outcome(
-                &self.state,
-                &self.state.full_response,
-            );
-            self.state.scheduled.set_outcome(outcome);
         } else {
             self.state.recovery_relay_attempts =
                 self.state.recovery_relay_attempts.saturating_add(1);

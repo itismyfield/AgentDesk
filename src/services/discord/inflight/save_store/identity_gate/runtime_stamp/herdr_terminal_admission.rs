@@ -92,7 +92,7 @@ impl HerdrFrame {
         session_host::with_tmux_source_authority(&self.logical, |_| {
             // Herdr exists only on unix; elsewhere no pane is Herdr's.
             #[cfg(unix)]
-            let herdr = crate::services::discord::turn_bridge::herdr_marked(&self.logical);
+            let herdr = crate::services::discord::turn_stop::herdr_marked(&self.logical);
             #[cfg(not(unix))]
             let herdr = false;
             if !herdr {
@@ -310,7 +310,7 @@ pub(in crate::services::discord) fn observed_own_terminal(
 ) -> Option<()> {
     let start = state.turn_start.get()?;
     session_host::with_tmux_source_authority(logical, |_| {
-        if !crate::services::discord::turn_bridge::herdr_marked(logical) {
+        if !crate::services::discord::turn_stop::herdr_marked(logical) {
             return None;
         }
         let source = canonical_source(channel, logical, provider, start)?;

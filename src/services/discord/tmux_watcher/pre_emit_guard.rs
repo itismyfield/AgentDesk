@@ -478,8 +478,6 @@ fn session_bound_terminal_ack_can_reconcile(
     .is_some_and(|claim| Arc::ptr_eq(&claim.cancel, ctx.cancel))
 }
 
-/// Clears and returns the channel's provider session for a stale resume. An
-/// isolated scheduled turn never resumed it, so that session is kept.
 async fn surrender_stale_channel_session(
     shared: &SharedData,
     provider: &ProviderKind,
@@ -487,11 +485,7 @@ async fn surrender_stale_channel_session(
 ) -> Option<String> {
     let inflight =
         crate::services::discord::inflight::load_inflight_state(provider, channel_id.get());
-    let effects = crate::services::discord::scheduled_turn::channel_effects(
-        shared.pg_pool.as_ref(),
-        &[inflight.as_ref()],
-    )
-    .await;
+    let effects = crate::services::discord::channel_effects::for_rows(&[inflight.as_ref()]);
     if effects.suppressed() {
         return None;
     }

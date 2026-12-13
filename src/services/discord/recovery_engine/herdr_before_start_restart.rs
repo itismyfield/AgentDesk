@@ -53,7 +53,7 @@ pub(super) fn herdr_turn_held(
         // Only a turn this process indexed is held; a prior process's row takes ordinary recovery.
         && recovery_tmux_session_name(provider, state).is_some_and(|name| {
             interrupt::herdr_turn_indexed(&name, nonce)
-                && crate::services::discord::turn_bridge::herdr_marked(&name)
+                && crate::services::discord::turn_stop::herdr_marked(&name)
         })
 }
 

@@ -17,8 +17,7 @@ mod routine_metadata;
 mod routine_result_process;
 use routine_metadata::{
     fresh_routine_turn, headless_session_basis, routine_metadata_agent_id,
-    routine_metadata_role_binding, routine_tmux_session_name, scheduled_snapshot_session_label,
-    valid_routine_metadata,
+    routine_metadata_role_binding, routine_tmux_session_name, valid_routine_metadata,
 };
 
 use routine_metadata::persist_boundary_before_provider_clear;
@@ -469,12 +468,7 @@ async fn start_reserved_headless_turn_admitted(
             .and_then(|session| session.category_name.clone());
         (channel_name, tmux_session_name, category_name)
     };
-    // #4658: scheduled-snapshot turns key their session off the reservation
-    // label so they never share (and thus never overwrite) the channel's live
-    // session_key row.
-    let scheduled_snapshot_turn = scheduled_snapshot_session_label(metadata.as_ref()).is_some();
-    // Both kinds of turn cold-start under their own session key without touching the channel's.
-    let turn_local_session = scheduled_snapshot_turn || isolated_run.is_some();
+    let turn_local_session = isolated_run.is_some();
     let (adk_session_key, canonical_registration) = start_key
         .register(&replay_request, &mut tmux_session_name)
         .await;
@@ -549,14 +543,6 @@ async fn start_reserved_headless_turn_admitted(
     // Routine metadata reasserts the fresh boundary on every routine run, while
     // later user-authored turns carry no routine marker. Persist both deliberate
     // severances so the next fresh prompt can find the correct transcript frontier.
-    // #4658: a scheduled-snapshot turn must NOT join the channel-mutating
-    // `fresh_context_severance` path — that path records a DURABLE channel clear
-    // boundary (breaking future live turns' recent-context) and wipes the
-    // CHANNEL's in-memory provider session. The snapshot turn is isolated by its
-    // distinct `session_key` (adk_session_key override) alone: the DB `sessions`
-    // writeback is keyed by session_key, so it never touches the channel row.
-    // Its cold start + live-context suppression are handled separately below,
-    // WITHOUT disturbing the channel (F1: non-disruption is the design contract).
     // An isolated run is already cold under its own key and severs nothing on the channel.
     let fresh_context_severance = (goal_fresh || fresh_routine) && shares_channel_session;
     let fresh_context_severance = fresh_context_severance && !replay_start::retrying();
@@ -633,28 +619,16 @@ async fn start_reserved_headless_turn_admitted(
     } else {
         std::borrow::Cow::Borrowed(prompt)
     };
-    // #4658: cold-start the isolated snapshot session WITHOUT disturbing the
-    // channel. Drop the channel's in-memory session_id locally (do NOT mutate
-    // `shared.core.sessions` and do NOT clear the channel's stale id) so this
-    // turn neither resumes the live channel session nor a prior fire's scheduled
-    // session (AC-3 per-fire independence). The isolated tmux pane binding is
-    // cleared so a warm pane from a previous fire cannot recover resume mode.
     if turn_local_session {
         session_id = None;
         memento_context_loaded = false;
-        session_strategy_reason = if scheduled_snapshot_turn {
-            "scheduled_snapshot_context"
-        } else {
-            isolated_context::STRATEGY_REASON
-        };
+        session_strategy_reason = isolated_context::STRATEGY_REASON;
         if let Some(ref tmux_session) = tmux_session_name
             && owner.is_none()
         {
             crate::services::tui_prompt_dedupe::clear_tmux_runtime_binding(tmux_session);
         }
     }
-    // The owned start's late read takes the session id only for the channel's own pane, and runs
-    // the binding clear a fresh or snapshot start deferred.
     #[cfg(unix)]
     let owner = owner.map(|mut owner| {
         let channel_pane = channel_name
@@ -672,8 +646,6 @@ async fn start_reserved_headless_turn_admitted(
                 "/goal fresh session request"
             } else if routine_agent_identity_changed {
                 "routine agent identity change"
-            } else if scheduled_snapshot_turn {
-                "scheduled snapshot turn"
             } else if isolated_run.is_some() {
                 "isolated routine run"
             } else {
@@ -908,9 +880,9 @@ async fn start_reserved_headless_turn_admitted(
     )
     .await;
 
-    let (model_for_turn, model_for_status) = routine_metadata::models_for_turn(
+    let (model_for_turn, model_for_status, effort_for_turn) = routine_metadata::models_for_turn(
         shared,
-        channel_id,
+        (channel_id, role_binding.as_ref()),
         &provider,
         metadata.as_ref(),
         adk_session_key.as_deref(),
@@ -991,12 +963,6 @@ async fn start_reserved_headless_turn_admitted(
     if isolated_run.is_some() {
         inflight_state.routine_presentation = inflight_state.routine_presentation.isolate_run();
     }
-    inflight_state.scheduled =
-        crate::services::discord::scheduled_turn::ScheduledTurnMark::at_headless_start(
-            metadata.as_ref(),
-            reservation.turn_id(channel_id),
-            scheduled_snapshot_turn,
-        );
     replay_request
         .bind_inflight(
             &mut inflight_state,
@@ -1143,8 +1109,6 @@ async fn start_reserved_headless_turn_admitted(
         super::super::super::commands::channel_codex_goals_setting(shared, fast_mode_channel_id)
             .await,
     );
-    let effort_for_turn =
-        super::super::super::commands::channel_effort_level(shared, &provider, channel_id).await;
     let ctx_thresholds =
         super::super::super::adk_session::fetch_context_thresholds(shared.pg_pool.as_ref()).await;
     let compact_percent = ctx_thresholds.compact_pct_for(&provider);
