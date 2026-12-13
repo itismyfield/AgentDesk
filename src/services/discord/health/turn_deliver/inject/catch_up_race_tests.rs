@@ -19,6 +19,62 @@ use poise::serenity_prelude::{self as serenity, UserId};
 
 const TEXT: &str = "status?\nline two\nline three";
 
+#[test]
+fn turn_deliver_inject_settings_share_cached_policy() {
+    static GATES: AtomicUsize = AtomicUsize::new(0);
+    let allowed = |channel| {
+        Origin::queued_head_gate_enabled(&ProviderKind::Claude, channel, None, |_, _| {
+            GATES.fetch_add(1, Ordering::SeqCst);
+            true
+        })
+    };
+    let primary = ChannelId::new(910_601);
+    let other = ChannelId::new(910_602);
+    let unknown = ChannelId::new(910_603);
+    assert!(!allowed(unknown));
+
+    for (value, enabled, expected) in [
+        (" external ", true, (true, 1, 1, 1)),
+        ("External", true, (false, 1, 0, 0)),
+        ("all", false, (false, 1, 1, 0)),
+    ] {
+        let mode_reads = Arc::new(AtomicUsize::new(0));
+        let head_reads = Arc::new(AtomicUsize::new(0));
+        let readers = Arc::new(test_hook::Readers {
+            mode: Box::new({
+                let reads = mode_reads.clone();
+                move || {
+                    let first = reads.fetch_add(1, Ordering::SeqCst) == 0;
+                    Some(if first { value } else { "off" }.to_owned())
+                }
+            }),
+            queued_head: Box::new({
+                let reads = head_reads.clone();
+                move || reads.fetch_add(1, Ordering::SeqCst) == 0 && enabled
+            }),
+        });
+        test_hook::set_readers(primary.get(), readers.clone());
+        test_hook::set_readers(other.get(), readers);
+        test_hook::set(other.get(), InjectMode::Off, "agentdesk-no-tmux".into());
+        assert!(!allowed(other));
+        let observe = || {
+            (
+                allowed(primary),
+                mode_reads.load(Ordering::SeqCst),
+                head_reads.load(Ordering::SeqCst),
+                GATES.swap(0, Ordering::SeqCst),
+            )
+        };
+        let first = observe();
+        test_hook::clear(other.get());
+        assert!(!allowed(other));
+        let again = observe();
+        test_hook::clear(primary.get());
+        assert_eq!(first, expected, "{value}");
+        assert_eq!(again, expected, "{value}");
+    }
+}
+
 #[derive(Clone, Default)]
 struct RestState {
     markers: Arc<Mutex<HashSet<String>>>,

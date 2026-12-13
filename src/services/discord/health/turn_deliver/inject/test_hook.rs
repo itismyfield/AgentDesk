@@ -6,6 +6,17 @@ use tokio::sync::Notify;
 
 use super::InjectMode;
 
+pub(super) struct Readers {
+    pub mode: Box<dyn Fn() -> Option<String> + Send + Sync>,
+    pub queued_head: Box<dyn Fn() -> bool + Send + Sync>,
+}
+
+static READERS: Mutex<Vec<(u64, Arc<Readers>)>> = Mutex::new(Vec::new());
+
+pub(super) fn set_readers(channel: u64, readers: Arc<Readers>) {
+    READERS.lock().unwrap().push((channel, readers));
+}
+
 static FORCED: Mutex<Option<HashMap<u64, (InjectMode, PathBuf)>>> = Mutex::new(None);
 static CODEX_ENABLED: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 static QUEUED_ENABLED: Mutex<Vec<u64>> = Mutex::new(Vec::new());
@@ -235,6 +246,7 @@ pub(super) fn codex_enabled(channel_id: u64) -> bool {
 }
 
 pub(crate) fn clear(channel_id: u64) {
+    READERS.lock().unwrap().retain(|(id, _)| *id != channel_id);
     set_queued_head(channel_id, false);
     let mut enabled = CODEX_ENABLED.lock().unwrap_or_else(|e| e.into_inner());
     enabled.retain(|channel| *channel != channel_id);

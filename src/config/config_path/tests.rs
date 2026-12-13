@@ -109,6 +109,33 @@ fn test_builds_never_resolve_the_home_release_config() {
     assert_eq!(resolved_config_path(), config_file_path(&root));
 }
 
+#[test]
+fn injected_home_policy_preserves_production_and_isolated_resolution() {
+    use crate::config::runtime_root_guard;
+
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let release = home.join(".adk").join("release");
+    let empty = dir.path().join("empty");
+    std::fs::create_dir(&empty).unwrap();
+    write_config(&config_file_path(&release), 1);
+
+    let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
+    let _home = set_env("HOME", Some(home.as_os_str()));
+    let _explicit = set_env(EXPLICIT_ENV, None);
+    let _root = set_env("AGENTDESK_ROOT_DIR", None);
+    let fake_home = || Some(home.clone());
+    let root = runtime_root_guard::resolve(fake_home);
+    let path = {
+        let _root = set_env("AGENTDESK_ROOT_DIR", Some(empty.as_os_str()));
+        resolved_config_path()
+    };
+    assert_eq!(
+        (root, path),
+        (Some(release.clone()), config_file_path(&release))
+    );
+}
+
 /// Sets or removes one variable while the caller holds the shared env lock.
 fn set_env(key: &'static str, value: Option<&std::ffi::OsStr>) -> crate::config::TestEnvVarGuard {
     let guard = crate::config::TestEnvVarGuard::capture_after_shared_test_env_lock(key);
