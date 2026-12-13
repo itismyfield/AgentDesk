@@ -7,7 +7,7 @@ module PrNextestWiring
     (matrix.runs_on == 'adk-test' && '["self-hosted","linux","x64","adk-test"]' ||
     matrix.runs_on == 'adk-wsl-test' && '["self-hosted","linux","x64","adk-wsl-test"]') || '["ubuntu-24.04"]') }}
   EXPR
-  SCRIPT_JOBS = %w[scripts scripts_guards scripts_census scripts_contracts scripts_contracts2 scripts_contracts3].freeze
+  SCRIPT_JOBS = JSON.parse(IO.popen(["python3", File.join(__dir__, "nextest_required.py")], &:read)).freeze
   WORKER_JOBS = %w[rust_scope rust_tests].freeze
 
   CACHE_MISS = "needs.changes.outputs.sweep_cache == ''"
@@ -27,7 +27,7 @@ module PrNextestWiring
   MAIN_SWEEP_GATE = "${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}"
   FULL_SCRIPT_SELECTOR = "${{ needs.changes.outputs.sweep_proof == 'true' && 'full-sweep' || needs.changes.result }}"
   CACHE_LOOKUP_SHA = "8bbee47aaee85b170569b2ebf668143cd114f662c48ddfa0190fe269f19ba629"
-  MAIN_REUSE_JOB_SHA = "fdeac8e61ba47ead138b862714df1b3f1160416341005aaba9289e7b05b7bb1c"
+  MAIN_REUSE_JOB_SHA = "728d8ad7d403822671779e10e571ed153f5fce0fc769b6f66ed5c8322f0f2a56"
 
   def self.proof_upload
     {

@@ -1052,9 +1052,7 @@ async fn activation_facts_use_the_configured_home_id_and_local_starts_hold_pg() 
         "the configured id counts its own session before any id is published"
     );
     assert_eq!(host.local_custody(own, Claude), Ok(Custody::Free));
-    let rows = crate::services::discord::runtime_store::discord_inflight_root().unwrap();
-    std::fs::create_dir_all(rows.join("claude")).unwrap();
-    std::fs::write(rows.join("claude").join(format!("{own}.json")), "{}").unwrap();
+    super::o_writer_host::test_host::save_claude_row(own);
     assert_eq!(
         host.local_custody(own, Claude),
         Ok(Custody::Row),

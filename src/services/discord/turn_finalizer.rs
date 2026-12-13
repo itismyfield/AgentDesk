@@ -32,8 +32,6 @@ use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::turn_orchestrator::policy_close::{Point, PolicyRetain, PolicyStage};
 
 use super::SharedData;
-// #3041 P1-0: dormant lease types for the *Delivery messages below (mod.rs §2-§3).
-use super::{DeliveryLeaseCell, DeliveryLeaseKey, LeaseHolder, LeaseOutcome};
 
 pub mod actor_state;
 #[cfg(unix)]
@@ -43,7 +41,6 @@ pub mod cleanup;
 pub mod completion_admission;
 mod completion_admission_actor;
 pub(in crate::services::discord) mod completion_signal;
-mod delivery_lease;
 pub mod episode;
 pub mod finalize;
 mod finalize_context;
@@ -71,12 +68,6 @@ pub use self::completion_signal::{CompletionSignal, completion_signal_from_trans
 use self::episode::TerminalEvidence;
 pub use self::episode::{PolicyCloseIntent, claim_normal_episode};
 pub use self::guarded_finish_residue::{GuardedFinishResidue, handle_idle_queue_guard_skip};
-// #3479 r9: dormant delivery-lease handlers extracted to the child module; the
-// actor-loop call sites below reference them unqualified, byte-identical.
-#[allow(unused_imports)] // handlers are `#[cfg(unix)]`-conditional + dormant.
-use self::delivery_lease::{
-    handle_acquire_delivery, handle_commit_delivery, handle_release_delivery,
-};
 // #3479 r9: watcher far-backstop tunables + terminal-or-defer verdict pair
 // extracted; the `reconcile` loop references them unqualified, byte-identical.
 use self::watcher_backstop::{
@@ -443,86 +434,6 @@ impl TurnFinalizer {
         .await
     }
 
-    /// #3041: route a three-way `CommitDelivery` through the actor so the lease
-    /// transition AND the `Delivered`-commit offset advance run as one serialized
-    /// unit on the finalize owner. Returns whether the lease actually committed
-    /// (identity matched a live `Leased` lease). If the actor task is gone
-    /// (teardown) returns `false`.
-    ///
-    /// DORMANT (reverted in P1-1): the watcher commits + advances INLINE (see
-    /// tmux_watcher.rs) to keep the pre-P1-1 prompt advance — awaiting this
-    /// behind the actor's `Terminal` mailbox reopened the #3143 duplicate window.
-    /// Retained (exercised only by the lease unit tests) for a later
-    /// ledger-coupled-commit phase (§5.3).
-    #[allow(dead_code)] // #3041: wired in a later phase (ledger-coupled commit, §5.3).
-    pub(in crate::services::discord) async fn commit_delivery(
-        &self,
-        key: DeliveryLeaseKey,
-        lease: Arc<DeliveryLeaseCell>,
-        holder: LeaseHolder,
-        start: u64,
-        end: u64,
-        outcome: LeaseOutcome,
-        provider: ProviderKind,
-        tmux_session_name: String,
-        shared: Arc<SharedData>,
-    ) -> bool {
-        let (ack, rx) = oneshot::channel();
-        if self
-            .tx
-            .send(FinalizeMsg::CommitDelivery {
-                key,
-                lease,
-                holder,
-                start,
-                end,
-                outcome,
-                provider,
-                tmux_session_name,
-                shared,
-                ack,
-            })
-            .is_err()
-        {
-            return false;
-        }
-        rx.await.unwrap_or(false)
-    }
-
-    /// #3041: route a compare-and-`ReleaseDelivery` through the actor. Returns
-    /// the standard `Committed`/`Leased` → `Unleased` result; identity mismatch
-    /// is a no-op `false`. If the actor task is gone returns `false`.
-    ///
-    /// DORMANT (reverted in P1-1): the watcher releases INLINE after its inline
-    /// commit. Retained (exercised only by the lease unit tests) for a later
-    /// phase.
-    #[allow(dead_code)] // #3041: wired in a later phase (alongside commit_delivery).
-    pub(in crate::services::discord) async fn release_delivery(
-        &self,
-        key: DeliveryLeaseKey,
-        lease: Arc<DeliveryLeaseCell>,
-        holder: LeaseHolder,
-        start: u64,
-        end: u64,
-    ) -> bool {
-        let (ack, rx) = oneshot::channel();
-        if self
-            .tx
-            .send(FinalizeMsg::ReleaseDelivery {
-                key,
-                lease,
-                holder,
-                start,
-                end,
-                ack,
-            })
-            .is_err()
-        {
-            return false;
-        }
-        rx.await.unwrap_or(false)
-    }
-
     /// #3016 S1 (PURE, READ-ONLY): the structural completion signal for a turn,
     /// derived solely from the provider's on-disk JSONL transcript — a
     /// stateless read that never touches the ledger or actor channel.
@@ -686,64 +597,6 @@ async fn actor_loop(mut rx: mpsc::UnboundedReceiver<FinalizeMsg>) {
                         }
                         let _ = ack.send(outcome);
                     }
-                    // #3041 §2-§3 P1-0 (DORMANT, UNREACHABLE today). Routing these
-                    // through the actor serializes lease transitions on the finalize
-                    // owner (P1-1.. relies on this). Nothing sends them yet.
-                    FinalizeMsg::AcquireDelivery {
-                        key,
-                        lease,
-                        holder,
-                        start,
-                        end,
-                        deadline_ms,
-                        ack,
-                    } => {
-                        let won = handle_acquire_delivery(
-                            &lease,
-                            key,
-                            holder,
-                            start,
-                            end,
-                            deadline_ms,
-                        );
-                        let _ = ack.send(won);
-                    }
-                    FinalizeMsg::CommitDelivery {
-                        key,
-                        lease,
-                        holder,
-                        start,
-                        end,
-                        outcome,
-                        provider,
-                        tmux_session_name,
-                        shared,
-                        ack,
-                    } => {
-                        let committed = handle_commit_delivery(
-                            &lease,
-                            key,
-                            holder,
-                            start,
-                            end,
-                            outcome,
-                            &provider,
-                            &tmux_session_name,
-                            &shared,
-                        );
-                        let _ = ack.send(committed);
-                    }
-                    FinalizeMsg::ReleaseDelivery {
-                        key,
-                        lease,
-                        holder,
-                        start,
-                        end,
-                        ack,
-                    } => {
-                        let released = handle_release_delivery(&lease, key, holder, start, end);
-                        let _ = ack.send(released);
-                    }
                     // #3016 S1: pure read of the actor-owned ledger — no mutation.
                     FinalizeMsg::QueryWatcherPending {
                         channel_id,
@@ -859,6 +712,7 @@ pub mod test_support;
 pub(super) mod tests {
     pub(in crate::services::discord) use super::test_support::with_isolated_runtime_root;
     use super::*;
+    use crate::services::discord::LeaseHolder;
     use std::sync::atomic::Ordering;
 
     fn key(ch: u64) -> TurnKey {
@@ -2496,28 +2350,18 @@ pub(super) mod tests {
 
     // =======================================================================
     // #3041 P1-1 — LIVE watcher-terminal-delivery lease wiring tests.
-    //
-    // NOTE on the commit path: the watcher commits + advances the offset INLINE
-    // (see `watcher_inline_*` tests below + tmux_watcher.rs) — the awaited
-    // `CommitDelivery`/`ReleaseDelivery` actor round-trip was reverted to dormant
-    // because the actor-commit deferral reopened the #3143 duplicate window. The
-    // tests immediately below still drive the RETAINED-for-a-later-phase actor
-    // `commit_delivery`/`release_delivery` methods to keep that machinery proven
-    // correct (lease COMMIT advances `confirmed_end_offset`, B2 single-holder
-    // contention, commit idempotency on the monotonic CAS, deadline reclaim,
-    // release). The `watcher_inline_*` tests assert the NEW production inline
-    // path (synchronous commit+advance, acquire-time self-reclaim). All run on a
-    // gated clock (`current_thread`/`start_paused`), mirroring the 26-test
-    // finalizer matrix style.
     // =======================================================================
     mod delivery_lease_p1_1 {
-        use super::super::{LeaseHolder, LeaseOutcome, TurnFinalizer, TurnKey};
+        use super::super::TurnKey;
         // `make_shared_data_for_tests_with_storage` lives in the discord module
         // (mod.rs), three module hops up from here (p1_1 → tests → turn_finalizer
         // → discord). `with_isolated_runtime_root` is in the parent `tests` mod.
         use super::super::super::make_shared_data_for_tests_with_storage;
         use super::with_isolated_runtime_root;
-        use crate::services::discord::DeliveryLeaseKey;
+        #[cfg(unix)]
+        use crate::services::discord::LeaseOutcome;
+        use crate::services::discord::{DeliveryLeaseKey, LeaseHolder};
+        #[cfg(unix)]
         use crate::services::provider::ProviderKind;
         use serenity::model::id::ChannelId;
 
@@ -2552,140 +2396,6 @@ pub(super) mod tests {
                 );
                 // No offset advanced yet (nothing committed).
                 assert_eq!(shared.committed_relay_offset(ch), 0);
-            })
-            .await;
-        }
-
-        /// Watcher/Unknown: a commit with `Unknown` outcome (ambiguous terminal —
-        /// e.g. lifecycle-paused TUI gate) does NOT advance the offset.
-        #[tokio::test(flavor = "current_thread", start_paused = true)]
-        async fn watcher_unknown_commit_does_not_advance_offset() {
-            with_isolated_runtime_root(|| async move {
-                let shared = make_shared_data_for_tests_with_storage(None);
-                let fin = TurnFinalizer::spawn();
-                let ch = ChannelId::new(7003);
-                let lease = shared.delivery_lease(ch);
-                let turn = lease_key(ch, 33);
-                let h = watcher(1);
-
-                assert!(lease.try_acquire(turn.clone(), h, 0, 48, 1_000));
-                let committed = fin
-                    .commit_delivery(
-                        turn,
-                        lease.clone(),
-                        h,
-                        0,
-                        48,
-                        LeaseOutcome::Unknown,
-                        ProviderKind::Claude,
-                        "p1-1-unknown-session".to_string(),
-                        shared.clone(),
-                    )
-                    .await;
-                assert!(committed, "Unknown still commits the lease state");
-                assert_eq!(
-                    shared.committed_relay_offset(ch),
-                    0,
-                    "Unknown outcome must NOT advance the confirmed offset"
-                );
-            })
-            .await;
-        }
-
-        /// A SECOND commit of the same range is a lease no-op (cell Committed, not
-        /// Leased) and the offset does not double-advance (monotonic CAS).
-        #[cfg(unix)]
-        #[tokio::test(flavor = "current_thread", start_paused = true)]
-        async fn watcher_second_commit_is_idempotent_on_offset() {
-            with_isolated_runtime_root(|| async move {
-                let shared = make_shared_data_for_tests_with_storage(None);
-                let fin = TurnFinalizer::spawn();
-                let ch = ChannelId::new(7004);
-                let lease = shared.delivery_lease(ch);
-                let turn = lease_key(ch, 44);
-                let h = watcher(1);
-
-                assert!(lease.try_acquire(turn.clone(), h, 0, 80, 1_000));
-                assert!(
-                    fin.commit_delivery(
-                        turn.clone(),
-                        lease.clone(),
-                        h,
-                        0,
-                        80,
-                        LeaseOutcome::Delivered,
-                        ProviderKind::Claude,
-                        "p1-1-idem-session".to_string(),
-                        shared.clone(),
-                    )
-                    .await
-                );
-                assert_eq!(shared.committed_relay_offset(ch), 80);
-
-                // A second commit of the same range: the lease is now Committed,
-                // so `commit` is a no-op (returns false) and the handler does NOT
-                // advance. Even if it did, the monotonic CAS would refuse to move
-                // the watermark backward or re-advance it.
-                let second = fin
-                    .commit_delivery(
-                        turn,
-                        lease.clone(),
-                        h,
-                        0,
-                        80,
-                        LeaseOutcome::Delivered,
-                        ProviderKind::Claude,
-                        "p1-1-idem-session".to_string(),
-                        shared.clone(),
-                    )
-                    .await;
-                assert!(!second, "second commit on a Committed lease is a no-op");
-                assert_eq!(
-                    shared.committed_relay_offset(ch),
-                    80,
-                    "offset must not double-advance on a repeated commit"
-                );
-            })
-            .await;
-        }
-
-        /// Release after commit returns the cell to Unleased so the NEXT turn can
-        /// acquire — the lifecycle the watcher drives (acquire→commit→release).
-        #[tokio::test(flavor = "current_thread", start_paused = true)]
-        async fn release_after_commit_frees_cell_for_next_turn() {
-            with_isolated_runtime_root(|| async move {
-                let shared = make_shared_data_for_tests_with_storage(None);
-                let fin = TurnFinalizer::spawn();
-                let ch = ChannelId::new(7006);
-                let lease = shared.delivery_lease(ch);
-                let turn1 = lease_key(ch, 77);
-                let h = watcher(1);
-
-                assert!(lease.try_acquire(turn1.clone(), h, 0, 24, 1_000));
-                assert!(
-                    fin.commit_delivery(
-                        turn1.clone(),
-                        lease.clone(),
-                        h,
-                        0,
-                        24,
-                        LeaseOutcome::Delivered,
-                        ProviderKind::Claude,
-                        "p1-1-release-session".to_string(),
-                        shared.clone(),
-                    )
-                    .await
-                );
-                assert!(
-                    fin.release_delivery(turn1, lease.clone(), h, 0, 24).await,
-                    "the holder releases its committed lease"
-                );
-                // Next turn (different range) can now acquire the freed cell.
-                let turn2 = lease_key(ch, 88);
-                assert!(
-                    lease.try_acquire(turn2, watcher(2), 24, 48, 1_000),
-                    "released cell is free for the next turn"
-                );
             })
             .await;
         }
@@ -2801,6 +2511,9 @@ pub(super) mod tests {
                     "inline commit+advance moves confirmed_end_offset synchronously \
                      (no actor-deferral duplicate window)"
                 );
+
+                assert!(!lease.commit(h, turn.clone(), 0, 96, LeaseOutcome::Delivered));
+                assert_eq!(shared.committed_relay_offset(ch), 96);
 
                 // Inline same-holder release returns the cell to Unleased.
                 assert!(

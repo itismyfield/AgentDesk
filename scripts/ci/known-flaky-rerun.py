@@ -9,7 +9,7 @@ import re
 import subprocess
 from pathlib import Path
 
-from nextest_required import CONTEXTS, GATE
+from nextest_required import CONTEXTS, GATE, SCRIPT_JOBS
 from pr_head_current import pr_head_is_current
 
 
@@ -34,11 +34,8 @@ JOB_NAMES = {
     "rust_tests": r"Rust tests \(worker \d+\)", "test_non_lib": r"Non-lib tests",
     "test_evidence": r"Rust tests evidence", "lint": r"Lint runner",
     "dashboard": r"Dashboard \(Node 22\) runner", "pg15_owner_proof": r"PostgreSQL 15 owner proof",
-    "scripts": r"Script checks runner", "scripts_guards": r"Script checks runner \(guards\)",
-    "scripts_census": r"Script checks runner \(census\)",
-    "scripts_contracts": r"Script checks runner \(contracts\)",
-    "scripts_contracts2": r"Script checks runner \(contracts2\)",
-    "scripts_contracts3": r"Script checks runner \(contracts3\)",
+    **{job: "Script checks runner" if shard == "cargo" else rf"Script checks runner \({shard}\)"
+       for job, shard in SCRIPT_JOBS.items()},
     "relay_authority_mutations": r"Relay authority mutations \(\d+\)",
     "check_fast_cross_os": r"Fast check \+ non-PG tests \(windows-latest\)",
     "check_fast_cross_os_targets": r"Windows exact targets \(windows-latest\)",
