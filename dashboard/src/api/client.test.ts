@@ -83,6 +83,85 @@ const unparsedRequestBaseline = {
   total: 83,
 };
 
+function isRequestValue(
+  checker: ts.TypeChecker,
+  target: ts.Symbol,
+  callee: ts.Expression,
+) {
+  const seen = new Set<ts.Symbol>();
+  const properties: string[] = [];
+
+  function follow(expression: ts.Expression): boolean {
+    if (
+      ts.isParenthesizedExpression(expression) ||
+      ts.isAsExpression(expression) ||
+      ts.isTypeAssertionExpression(expression) ||
+      ts.isNonNullExpression(expression) ||
+      ts.isExpressionWithTypeArguments(expression) ||
+      ts.isSatisfiesExpression(expression)
+    ) {
+      return follow(expression.expression);
+    }
+    if (ts.isPropertyAccessExpression(expression)) {
+      properties.push(expression.name.text);
+      return follow(expression.expression);
+    }
+    if (
+      ts.isElementAccessExpression(expression) &&
+      ts.isStringLiteralLike(expression.argumentExpression)
+    ) {
+      properties.push(expression.argumentExpression.text);
+      return follow(expression.expression);
+    }
+    return resolve(checker.getSymbolAtLocation(expression), expression);
+  }
+
+  function resolve(symbol: ts.Symbol | undefined, location: ts.Node): boolean {
+    if (symbol && (symbol.flags & ts.SymbolFlags.Alias)) {
+      symbol = checker.getAliasedSymbol(symbol);
+    }
+    if (symbol) {
+      if (seen.has(symbol)) return false;
+      seen.add(symbol);
+      if (symbol === target) return properties.length === 0;
+    }
+    const declaration = symbol?.valueDeclaration;
+    if (declaration && ts.isShorthandPropertyAssignment(declaration)) {
+      return resolve(checker.getShorthandAssignmentValueSymbol(declaration), declaration.name);
+    }
+    if (
+      declaration && ts.isBindingElement(declaration) &&
+      ts.isObjectBindingPattern(declaration.parent)
+    ) {
+      const key = declaration.propertyName ?? declaration.name;
+      const binding = declaration.parent.parent;
+      if (
+        ts.isVariableDeclaration(binding) && binding.initializer &&
+        (binding.parent.flags & ts.NodeFlags.Const) &&
+        (ts.isIdentifier(key) || ts.isStringLiteralLike(key))
+      ) {
+        properties.push(key.text);
+        return follow(binding.initializer);
+      }
+    }
+    if (
+      declaration &&
+      (ts.isPropertyAssignment(declaration) ||
+        ts.isPropertyDeclaration(declaration) ||
+        (ts.isVariableDeclaration(declaration) && (declaration.parent.flags & ts.NodeFlags.Const))) &&
+      declaration.initializer
+    ) {
+      return follow(declaration.initializer);
+    }
+    const key = properties.pop();
+    if (key === undefined) return false;
+    const member = checker.getTypeAtLocation(location).getProperty(key);
+    return !!member && resolve(member, member.valueDeclaration ?? location);
+  }
+
+  return follow(callee);
+}
+
 function unparsedRequestChanges(
   root: string,
   baseline: { files: Record<string, number>; total: number },
@@ -95,19 +174,21 @@ function unparsedRequestChanges(
     )
     .filter((file) => !/\.d\.[cm]?ts$/.test(file));
   const program = ts.createProgram(files, {
+    target: ts.ScriptTarget.ES2022,
+    lib: ["lib.es2022.d.ts", "lib.dom.d.ts", "lib.dom.iterable.d.ts"],
     module: ts.ModuleKind.ESNext,
     moduleResolution: ts.ModuleResolutionKind.Bundler,
     paths: { "@/*": [join(root, "../*")] },
-    noLib: true,
     types: [],
     strictNullChecks: true,
   });
   const checker = program.getTypeChecker();
   const httpClient = program.getSourceFile(join(root, "httpClient.ts"));
-  const requestDeclaration = httpClient?.statements.find(
-    (node) => ts.isFunctionDeclaration(node) && node.name?.text === "request",
-  );
-  if (!requestDeclaration) throw new Error("Missing httpClient.ts request declaration");
+  const moduleSymbol = httpClient && checker.getSymbolAtLocation(httpClient);
+  const requestSymbol = moduleSymbol && checker
+    .getExportsOfModule(moduleSymbol)
+    .find((symbol) => symbol.name === "request");
+  if (!requestSymbol) throw new Error("Missing httpClient.ts request export");
 
   const calls = new Map<string, number[]>();
   let total = 0;
@@ -116,10 +197,7 @@ function unparsedRequestChanges(
     if (!source) throw new Error(`Cannot read API source ${file}`);
     const lines: number[] = [];
     const visit = (node: ts.Node) => {
-      if (
-        ts.isCallExpression(node) &&
-        checker.getResolvedSignature(node)?.declaration === requestDeclaration
-      ) {
+      if (ts.isCallExpression(node) && isRequestValue(checker, requestSymbol, node.expression)) {
         const parser = node.arguments[2];
         if (
           !parser ||
@@ -161,11 +239,24 @@ describe("runtime response parsing", () => {
     try {
       mkdirSync(join(root, "nested"));
       writeFileSync(join(root, "httpClient.ts"), `
-        export function request<T>(url: string, opts?: unknown, parser?: unknown) {}
+        export async function request<T>(url: string, opts?: unknown, parser?: unknown) {}
         export function requestWithErrorBody() { return request("/error"); }
       `);
       writeFileSync(join(root, "client.ts"), `
         export { request as send, requestWithErrorBody } from "./httpClient";
+      `);
+      writeFileSync(join(root, "newRaw.ts"), `
+        import { request } from "./httpClient";
+        const send: (url: string) => Promise<unknown> = request;
+        export const raw = () => send("/api/raw");
+        const other: typeof request = async () => {};
+        other("/local");
+      `);
+      writeFileSync(join(root, "lazy.ts"), `
+        export async function load() {
+          const api = await import("./httpClient");
+          return api.request("/api/raw");
+        }
       `);
       writeFileSync(join(root, "nested/new.ts"), `
         import { send as load } from "../client";
@@ -181,6 +272,9 @@ describe("runtime response parsing", () => {
         request("/local");
         api.requestWithErrorBody();
         const text = 'load("/string")';
+        const { send: bound } = api;
+        const client = { bound };
+        client["bound"]("/bound");
       `);
       const previous = {
         files: { "httpClient.ts": 1, "old.ts": 2 },
@@ -188,7 +282,10 @@ describe("runtime response parsing", () => {
       };
       expect(unparsedRequestChanges(root, previous)).toEqual([
         "old.ts:- current=0 allowed=2",
-        "nested/new.ts:4,8 current=2 allowed=0",
+        "lazy.ts:4 current=1 allowed=0",
+        "newRaw.ts:4 current=1 allowed=0",
+        "nested/new.ts:4,8,17 current=3 allowed=0",
+        "total current=6 allowed=3",
       ]);
     } finally {
       rmSync(root, { recursive: true, force: true });
