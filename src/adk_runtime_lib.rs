@@ -140,7 +140,6 @@ pub mod services {
     pub mod provider_output_guard;
     pub mod provider_teardown;
     pub mod release_source;
-    pub mod remote_stub;
     pub mod resident_loops;
     #[allow(dead_code)]
     pub mod session_backend;

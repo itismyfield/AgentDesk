@@ -169,7 +169,6 @@ pub mod services {
     pub mod kanban;
     pub mod kanban_cards;
     pub mod maintenance;
-    pub mod manual_steer;
     pub mod message_outbox_circuit_authority;
     #[cfg(test)]
     mod message_outbox_circuit_authority_tests;

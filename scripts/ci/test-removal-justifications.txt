@@ -15,6 +15,8 @@
 # Vitest SkillCatalogView > shows the load error, not zero calls, when the trend read fails | removed | #8711: Removed the daily skill usage chart.
 # Vitest buildSetupBody / buildDuplicateBody > preserves department_id null when unset | removed | #8466: the duplicate request no longer carries department_id, and the server inherits it from the source agent.
 adk-discord services::discord::a2ui::tests::a2ui_fence_recognizes_only_one_top_level_create | removed | i8603-s2d-mm-3 (landing train): test removed by the item, justification row restored at assembly
+adk-discord services::discord::delivery_lease_cell::publication_coordinate_tests::only_positive_coordinate_exposes_frontier_range | removed | #8705: Unused publication coordinate removed; source epoch coverage retained.
+adk-discord services::discord::delivery_lease_cell::publication_coordinate_tests::positive_byte_range_requires_strictly_positive_width | removed | #8705: Unused publication coordinate removed; source epoch coverage retained.
 adk-discord services::discord::formatting::replace_long_message_tests::completion_footer_anchor_single_chunk_keeps_chunk0_and_full_text | removed | keep-essential-tests-1202 (#8463, keep-prompt_format): prune redundant or nonessential coverage
 adk-discord services::discord::formatting::replace_long_message_tests::continuation_rollback_corrupt_sidecar_warns_open_and_removes_4154 | removed | keep-essential-tests-1202 (#8463, keep-prompt_format): prune redundant or nonessential coverage
 adk-discord services::discord::formatting::replace_long_message_tests::continuation_rollback_memory_clear_suppresses_persisted_reload_4154 | removed | keep-essential-tests-1202 (#8463, keep-prompt_format): prune redundant or nonessential coverage
@@ -1972,6 +1974,12 @@ adk-engine services::krx_db_tests::scheduled_messages_image_lifecycle::postgres_
 adk-engine services::maintenance::jobs::db_retention::tests::db_retention_context_snapshot_pg_reference_gate | removed | #8710 예약 메시지 기능 제거
 adk-engine services::maintenance::jobs::db_retention::tests::db_retention_context_snapshot_terminal_reclaim | removed | #8710 예약 메시지 기능 제거
 adk-engine services::maintenance::jobs::worktree_orphan_sweep::managed_root_recursion_tests::terminal_managed_worktree_is_swept_via_recursion | removed | [platform=windows] Windows lacks process cwd inventory. terminal_managed_worktree_is_preserved_without_cwd_inventory covers checkout retention there. Linux and macOS retain the removal test.
+adk-engine services::manual_steer::action_handle::tests::custom_id_parse_rejects_foreign_versioned_and_malformed_ids | removed | #8705: Removed unused manual-steer value contract.
+adk-engine services::manual_steer::action_handle::tests::custom_id_round_trips_to_the_same_handle_within_discord_limit | removed | #8705: Removed unused manual-steer value contract.
+adk-engine services::manual_steer::record::tests::record_budget_admits_the_widest_record_and_rejects_past_each_limit | removed | #8705: Removed unused manual-steer value contract.
+adk-engine services::manual_steer::record::tests::record_decode_fails_closed_on_missing_unknown_or_invalid_fields | removed | #8705: Removed unused manual-steer value contract.
+adk-engine services::manual_steer::record::tests::record_decode_rejects_unknown_or_missing_schema_version | removed | #8705: Removed unused manual-steer value contract.
+adk-engine services::manual_steer::record::tests::record_round_trips_every_stage_and_optional_evidence | removed | #8705: Removed unused manual-steer value contract.
 adk-engine services::operator_connectors::tests::connector_lookup_matches_capability_alias | removed | #8710: Removed the Kakao scheduled connector alias and retained coverage of connector lookup.
 adk-engine services::operator_connectors::tests::kakao_connector_is_disabled_by_default_without_exposing_secrets | removed | #8710: Removed the Kakao scheduled messaging configuration check.
 adk-engine services::operator_connectors::tests::kakao_connector_reports_ready_account_without_token_material | removed | #8710: Removed the Kakao scheduled messaging configuration check.
@@ -2164,6 +2172,7 @@ adk-runtime services::claude_tui::hook_server_memento_tests::stop_hook_active_su
 adk-runtime services::claude_tui::input::tests::mcp_auth_cold_boot_welcome_is_not_ready_but_normal_composer_is | removed | #8081 stops MCP auth banners from vetoing prompt readiness; a dropped submit is settled by its own receipt window. mcp_banner_does_not_block_prompt_submission covers the new contract.
 adk-runtime services::claude_tui::input::tests::mcp_auth_warning_requires_warm_provenance_and_idle_pane | removed | #8081 stops MCP auth banners from vetoing prompt readiness; a dropped submit is settled by its own receipt window. mcp_banner_does_not_block_prompt_submission covers the new contract.
 adk-runtime services::claude_tui::memento_feedback::tests::stop_flush_retries_once_then_drops_and_lists_ids | removed | #8867: PendingMementoFeedbackTracker removed; replaced by immediate_feedback_instruction_is_conditional_one_line_with_required_schema.
+adk-runtime services::claude_tui::source_verify::tests::fork_boundary_follows_inherited_row_uuids_not_bodies | removed | #8705: Uncalled fork boundary helper deleted; verified transcript rotation and live source proof tests remain.
 adk-runtime services::cluster::agent_execution_node::tests::validates_stable_node_identifiers_and_explicit_reset | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-runtime services::cluster::attachment_transfer::storage_tests::attachment_upload_reference_preserves_legacy_json_and_enforces_size_limits | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-runtime services::cluster::attachment_transfer::tests::bundle_rejects_cross_message_identity | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
@@ -2401,6 +2410,7 @@ adk-runtime services::codex::codex_fifo_followup_transport_tests::reused_fifo_wr
 adk-runtime services::codex::herdr_guard_tests::both_codex_tmux_entries_refuse_a_herdr_channel_before_any_tmux_call_or_cleanup | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-runtime services::codex::herdr_turn::busy::tests::owned_drafts_reach_the_gate_while_modal_and_truncated_reads_do_not | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-runtime services::codex::herdr_turn::coldstop_input_tests::coldstop_input_boundary_never_calls_write_or_start | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
+adk-runtime services::codex::remote_dispatch_gate_tests::remote_direct_is_refused_with_retired_gate_key_on | removed | #8705: Unreachable remote refusal removed; exact local dispatch ticket and clear contracts retain their fixtures.
 adk-runtime services::codex::remote_dispatch_gate_tests::remote_tmux_is_hard_refused_as_policy_non_goal | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-runtime services::codex::startup_update_tests::codex_tui_args_snapshot_preserves_common_launch_options | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-runtime services::codex::startup_update_tests::codex_tui_script_snapshot_preserves_env_and_command_shape | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
@@ -2428,6 +2438,7 @@ adk-runtime services::provider_auth::tests::opencode_config_api_key_source_accep
 adk-runtime services::provider_auth::tests::parse_env_assignment_key_rejects_comments_empty_values_and_bad_names | removed | #8466 C: The Qwen credential reader is retired
 adk-runtime services::provider_auth::tests::qwen_settings_credential_source_reads_env_block_and_model_providers | removed | #8466 C: The Qwen credential reader is retired
 adk-runtime services::provider_auth_profile::tests::opencode_empty_home_creates_xdg_children_only | removed | opencode provider retired (#8466 C): the OpenCode XDG profile home layout was deleted
+adk-runtime services::remote_stub::tests::password_and_keyfile_auth_parse_for_compatibility_only | removed | #8705: Unloaded remote profile types retired; no runtime configuration or local dispatch checks changed.
 adk-runtime services::session_backend::terminal_usage::tests::extract_turn_analytics_adopts_qwen_terminal_usage | removed | #8466 C: The Qwen wrapper is retired. The watcher still covers nested terminal usage
 adk-runtime services::session_host::herdr::pane_probe::tests::probe_refuses_a_provider_that_sees_herdr_pane_variables | removed | renamed to pane_checks_allow_identity_and_reject_other_herdr_variables: the probe now admits the pane identity keys and still refuses every other Herdr variable (#8897)
 adk-runtime services::session_host::herdr_host::tests::herdr_content_fails_closed_outside_the_owner_that_holds_the_pane | removed | #8705 GA-SH1 removes the direct writer; the gated owner path remains.
@@ -4633,6 +4644,12 @@ agentdesk services::discord::session_relay_sink::orphan_reclaim::tests::pinned_w
 agentdesk services::discord::session_relay_sink::task_notification_context::tests::a_task_response_that_sends_no_body_leaves_a_pending_adoption | removed | Confirmed Claude/Codex TUI task responses bypass Legacy Wait and Delivered claims. o_delegated_task_response_leaves_no_legacy_claim checks that undecided adoption stays pending and leaves no Legacy claim.
 agentdesk services::discord::status_panel_transition_v2::tests::* | removed | #8997 K15-D: removed the dormant status panel journal module and its pure proofs together.
 agentdesk services::discord::subagent_card::tests::subagent_card_posts_silently_in_secretary_channels | removed | #8935: The remaining test covers routing the card from a thread to its parent channel.
+agentdesk services::discord::terminal_coordinate::tests::absent_provenance_remains_valid_and_does_not_change_c_identity | removed | #8705: Unused terminal coordinate removed.
+agentdesk services::discord::terminal_coordinate::tests::canonical_c_is_positive_and_hashes_only_c | removed | #8705: Unused terminal coordinate removed.
+agentdesk services::discord::terminal_coordinate::tests::external_identity_is_id_zero_and_requires_offset_in_identity | removed | #8705: Unused terminal coordinate removed.
+agentdesk services::discord::terminal_coordinate::tests::message_identity_preserves_exact_fields_and_optional_offset | removed | #8705: Unused terminal coordinate removed.
+agentdesk services::discord::terminal_coordinate::tests::optional_source_range_is_strict_and_ends_at_c | removed | #8705: Unused terminal coordinate removed.
+agentdesk services::discord::terminal_coordinate::tests::route_family_is_exhaustive_and_constructor_materializes_every_input | removed | #8705: Unused terminal coordinate removed.
 agentdesk services::discord::tmux_reaper::host_guard_tests::reaper_list_reports_wait_timeout_and_late_completion | removed | renamed to reaper_list_and_kill_reap_timed_out_tmux_clients: deadline now reaps the client before returning instead of permitting late completion (#8454)
 agentdesk services::discord::tui_direct_pending_start::state::turn_retirement::claude::tests::claude_promptless_takeover_confirms_on_a_herdr_end_without_idle | removed | [platform=windows] Windows has no directory fsync and o_store refuses to open without a directory fsync; Unix coverage retained (#7338).
 agentdesk services::discord::tui_direct_pending_start::state::turn_retirement::claude::tests::claude_promptless_takeover_confirms_on_a_proven_rotation_hop | removed | [platform=windows] Windows has no directory fsync and o_store refuses to open without a directory fsync; Unix coverage retained (#7338).

@@ -11,19 +11,6 @@ use std::io::Read;
 
 use super::*;
 
-pub(super) fn claude_idle_prompt_observation_should_tail_response(
-    observation: crate::services::tui_prompt_dedupe::PromptObservation,
-) -> bool {
-    // The turn bridge owns Discord-originated prompts. Claude's idle tail is
-    // only a recovery path for operator text typed directly into the TUI; if
-    // we tail suppressed Discord/recent duplicates here, the bridge-delivered
-    // answer is posted a second time after inflight clears.
-    matches!(
-        observation,
-        crate::services::tui_prompt_dedupe::PromptObservation::PublishedSshDirect
-    )
-}
-
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum CodexIdleRolloutScan {
     NoPrompt {

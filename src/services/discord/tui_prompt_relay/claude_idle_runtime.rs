@@ -297,7 +297,7 @@ async fn relay_legacy_claude_bodies(
                         &prompt,
                         (entry_id.as_deref(), prompt_id.as_deref()),
                         observed_at,
-                        pin.clone(),
+                        pin,
                     );
                 tracing::info!(
                     tmux_session_name = %tmux_session_name,
@@ -307,87 +307,6 @@ async fn relay_legacy_claude_bodies(
                     prompt_id = prompt_id.as_deref().unwrap_or(""),
                     "Claude idle transcript relay observed prompt"
                 );
-                if !claude_idle_prompt_observation_should_tail_response(observation) {
-                    continue;
-                }
-                // #3305/#4033/#4082: use the same injected-prompt decision
-                // that renders the observer note before selecting an
-                // external owner. Local-only slash echoes and neutral compact
-                // continuation records never start a model turn, so they must
-                // not wait for / create a TUI-direct synthetic inflight.
-                let relay_prompt_decision = relay_observed_prompt_injected_prompt_decision(&prompt);
-                if !relay_prompt_decision.starts_external_turn_lifecycle() {
-                    tracing::info!(
-                        tmux_session_name = %tmux_session_name,
-                        channel_id = channel_id.get(),
-                        injected_class = ?relay_prompt_decision.injected_class,
-                        slash_command_kind = relay_prompt_decision.slash_command_kind.as_deref().unwrap_or(""),
-                        local_only_slash = relay_prompt_decision.local_only_slash,
-                        "Claude idle transcript relay skipped injected prompt with no external-turn lifecycle (no external turn owner / synthetic claim / response tail)"
-                    );
-                    continue;
-                }
-                let lease = super::relay_ownership::record_source_external_turn_lease_for_output(
-                    &shared,
-                    &ProviderKind::Claude,
-                    channel_id,
-                    &tmux_session_name,
-                    binding.runtime_kind,
-                    (&transcript_path, observed_at, pin),
-                );
-                tracing::info!(
-                    tmux_session_name = %tmux_session_name,
-                    channel_id = channel_id.get(),
-                    turn_id = lease.turn_id.as_deref().unwrap_or(""),
-                    session_key = lease.session_key.as_deref().unwrap_or(""),
-                    relay_owner = lease.relay_owner.as_str(),
-                    runtime_kind = lease.runtime_kind.map(RuntimeHandoffKind::as_str).unwrap_or("unknown"),
-                    "Claude idle transcript relay selected external turn owner"
-                );
-                if wait_for_tui_direct_synthetic_non_bridge_claim(
-                    &shared.tmux_watchers,
-                    &ProviderKind::Claude,
-                    channel_id,
-                    &tmux_session_name,
-                )
-                .await
-                {
-                    tracing::info!(
-                        tmux_session_name = %tmux_session_name,
-                        channel_id = channel_id.get(),
-                        turn_id = lease.turn_id.as_deref().unwrap_or(""),
-                        session_key = lease.session_key.as_deref().unwrap_or(""),
-                        "Claude idle transcript relay yielded to resolved TUI-direct synthetic non-bridge owner"
-                    );
-                    continue;
-                }
-                if bridge_adapter_owns_external_turn(lease.relay_owner) {
-                    let tail_spawned = spawn_claude_idle_response_tail_once(
-                        shared.clone(),
-                        tmux_session_name.clone(),
-                        channel_id,
-                        transcript_path,
-                        line_end_offset,
-                        prompt,
-                        lease.clone(),
-                    );
-                    if !tail_spawned {
-                        clear_external_input_bridge_lease_if_current(
-                            &ProviderKind::Claude,
-                            &tmux_session_name,
-                            channel_id,
-                            &lease,
-                        );
-                    }
-                } else {
-                    tracing::debug!(
-                        tmux_session_name = %tmux_session_name,
-                        channel_id = channel_id.get(),
-                        observation = ?observation,
-                        relay_owner = lease.relay_owner.as_str(),
-                        "Claude idle transcript relay yielded response tail"
-                    );
-                }
             }
         }
     }

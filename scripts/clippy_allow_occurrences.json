@@ -180,7 +180,7 @@
     {
       "path": "src/services/codex_tui/rollout_tail.rs",
       "lint": "too_many_arguments",
-      "count": 6
+      "count": 5
     },
     {
       "path": "src/services/codex_tui/warm_followup.rs",

@@ -181,9 +181,7 @@ pub(crate) fn tail_fresh_launch<L: Into<PaneLiveness>>(
     )
 }
 
-// #3034: test-only — pins the from-offset replay contract; production replays
-// via `tail_rollout_file_from_offset` (which threads cancel/is-alive).
-#[allow(dead_code)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn replay_rollout_file(
     rollout_path: &Path,
     start_offset: u64,
@@ -398,37 +396,6 @@ pub fn tail_resumed_rollout_for_session_with_handoff_for_tmux<L: Into<PaneLivene
     )
 }
 
-// #3034: test-only — the non-handoff resumed-tail variant is exercised by the
-// resume regression tests; production uses the `_with_handoff_for_tmux` form.
-#[allow(dead_code)]
-#[allow(clippy::too_many_arguments)]
-fn tail_resumed_rollout_for_session_with_options<L: Into<PaneLiveness>>(
-    cwd: &Path,
-    session_id: &str,
-    previous_rollout_path: &Path,
-    previous_start_offset: u64,
-    modified_since: SystemTime,
-    sessions_dir: &Path,
-    sender: Sender<StreamMessage>,
-    cancel_token: Option<Arc<CancelToken>>,
-    is_alive: impl FnMut() -> L,
-    options: RolloutTailOptions,
-) -> Result<ReadOutputResult, String> {
-    tail_resumed_rollout_for_session_with_handoff_options(
-        cwd,
-        session_id,
-        previous_rollout_path,
-        previous_start_offset,
-        modified_since,
-        sessions_dir,
-        sender,
-        cancel_token,
-        is_alive,
-        options,
-    )
-    .map(|result| result.read_result)
-}
-
 #[allow(clippy::too_many_arguments)]
 fn tail_resumed_rollout_for_session_with_handoff_options<L: Into<PaneLiveness>>(
     cwd: &Path,
@@ -531,6 +498,7 @@ fn persist_codex_tui_rollout_marker(
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 #[allow(clippy::too_many_arguments)]
 fn tail_rollout_file_until_assistant_response<L: Into<PaneLiveness>>(
     rollout_path: &Path,
@@ -1192,7 +1160,7 @@ mod tests {
             .unwrap();
         let (tx, rx) = mpsc::channel();
 
-        tail_resumed_rollout_for_session_with_options(
+        tail_resumed_rollout_for_session_with_handoff_options(
             cwd.path(),
             "session-1",
             &prior,

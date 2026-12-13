@@ -8,6 +8,7 @@ gate still sees that regression.
 from __future__ import annotations
 
 import importlib.util
+import json
 import re
 import tempfile
 import unittest
@@ -407,6 +408,30 @@ pub fn deliver(ch: u64) {{
             if re.search(r"\brestored_watcher_should_yield\b", classifier.strip_line(line, state))
         ]
         self.assertEqual(wrapper_lines, [], f"Retired yield wrapper in {source}")
+
+    def test_tpr1_retains_recovery_without_relaying_fresh_claude_poll_bodies(self) -> None:
+        manifest = json.loads((ROOT / "scripts/tui_o_body_probes.json").read_bytes())
+        self.assertEqual(manifest["codex_idle_producers"], {
+            "recover_idle_partial_response": "retained_terminal_recovery",
+            "run_codex_idle_response_tail": "ownerless_inflight_recovery",
+        })
+        self.assertEqual(manifest["claude_idle_producers"], {
+            "spawn_claude_idle_response_tail_once": "retained_unpublished_recovery",
+            "recover_idle_partial_response": "retained_terminal_recovery",
+        })
+        classifier = census._load_classifier()
+        for source in (census.CLAUDE_IDLE_RUNTIME, census.CODEX_IDLE_ROLLOUT):
+            with self.subTest(source=source):
+                text = classifier._production_text(ROOT / source)
+                self.assertEqual(census._idle_producer_problems(source, text, census._fn_bodies(text)), [])
+        text = classifier._production_text(ROOT / census.CLAUDE_IDLE_RUNTIME)
+        for retained in manifest["claude_idle_producers"]:
+            with self.subTest(retained=retained):
+                self.assertRegex(text, rf"\b{retained}\s*\(")
+                missing = re.sub(rf"\b{retained}(?=\s*\()", "dropped", text)
+                self.assertTrue(census._idle_producer_problems(
+                    census.CLAUDE_IDLE_RUNTIME, missing, census._fn_bodies(missing),
+                ))
 
 
 class FlipReadinessTests(unittest.TestCase):

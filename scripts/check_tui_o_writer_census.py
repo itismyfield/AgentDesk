@@ -64,6 +64,15 @@ CODEX_IDLE_PRODUCERS = {
     "recover_idle_partial_response": "retained_terminal_recovery",
     "run_codex_idle_response_tail": "ownerless_inflight_recovery",
 }
+CLAUDE_IDLE_RUNTIME = PRIMITIVE_ROOT + "tui_prompt_relay/claude_idle_runtime.rs"
+CLAUDE_IDLE_PRODUCERS = {
+    "spawn_claude_idle_response_tail_once": "retained_unpublished_recovery",
+    "recover_idle_partial_response": "retained_terminal_recovery",
+}
+IDLE_PRODUCER_PINS = {
+    CODEX_IDLE_ROLLOUT: ("Codex", "replay_and_relay_codex_sources", CODEX_IDLE_PRODUCERS),
+    CLAUDE_IDLE_RUNTIME: ("Claude", "relay_legacy_claude_bodies", CLAUDE_IDLE_PRODUCERS),
+}
 PRIMITIVES: dict[str, str] = {
     "send_channel_message*": r"\bsend_channel_message\w*\s*\(",
     "dispatch_channel_message": r"\bdispatch_channel_message\s*\(",
@@ -665,6 +674,19 @@ def _gate_sites(text: str, bodies: list[tuple[str, int, int]], patterns=None) ->
     return [site for _, site in sorted(found)]
 
 
+def _idle_producer_problems(rel: str, text: str, bodies: list[tuple[str, int, int]]) -> list[str]:
+    pin = IDLE_PRODUCER_PINS.get(rel)
+    if pin is None:
+        return []
+    provider, owner, producers = pin
+    calls = {name: re.compile(rf"\b{name}\s*\(") for name in producers}
+    have = _gate_sites(text, bodies, calls)
+    want = [f"{owner}:{name}" for name in producers]
+    if have != want:
+        return [f"{provider} idle producers: {rel} has {have}, expected {want}"]
+    return []
+
+
 def _admission_order_problems(rel: str, text: str, bodies: list[tuple[str, int, int]]) -> list[str]:
     problems = []
     for owner, tokens in TURN_ADMISSION_ORDER.get(rel, {}).items():
@@ -992,13 +1014,7 @@ def measure(root: Path, pinned_test_only_files=None):
             continue
         rel = path.relative_to(root).as_posix()
         text, bodies = source(rel)
-        if rel == CODEX_IDLE_ROLLOUT:
-            names = (*CODEX_IDLE_PRODUCERS, "recover_idle_partial_response")
-            calls = {name: re.compile(rf"\b{name}\s*\(") for name in names}
-            have = _gate_sites(text, bodies, calls)
-            want = [f"replay_and_relay_codex_sources:{name}" for name in CODEX_IDLE_PRODUCERS]
-            if have != want:
-                admission_problems.append(f"Codex idle producers: {rel} has {have}, expected {want}")
+        admission_problems.extend(_idle_producer_problems(rel, text, bodies))
         if transport_enabled:
             sites, errors = _transport_requests(rel, text, bodies)
             transport_sites.update(sites)
@@ -1217,6 +1233,7 @@ def body_probe_snapshot(root: Path, evidence=None, identity=None) -> dict:
         data = json.loads(raw)
         require(type(data["schema_version"]) is int and data["schema_version"] == 1)
         require(data["codex_idle_producers"] == CODEX_IDLE_PRODUCERS)
+        require(data["claude_idle_producers"] == CLAUDE_IDLE_PRODUCERS)
         rows = data["probes"]
         require(isinstance(rows, list) and bool(rows))
         seen, measured = set(), Counter()

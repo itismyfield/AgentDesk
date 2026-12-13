@@ -1,24 +1,8 @@
 use std::io::BufRead;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::Sender;
-
-use crate::services::agent_protocol::StreamMessage;
-use crate::services::session_backend::{
-    StreamLineState, process_claude_transcript_line as process_stream_line,
-};
 use chrono::{DateTime, Utc};
 
 pub use crate::services::tui_o::shadow::identity::visible_assistant_block_text;
-
-// #3034: test-only replay surface — `replay_transcript_file` and its outcome
-// type are exercised by the transcript-parser regression suite but not wired to
-// a production caller (replay now happens via the streaming session backend).
-#[allow(dead_code)]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TranscriptReplayOutcome {
-    pub bytes_read: u64,
-    pub lines_read: usize,
-}
 
 pub fn claude_transcript_path(
     cwd: &Path,
@@ -60,9 +44,7 @@ pub fn claude_transcript_path_candidates(
         .collect()
 }
 
-// #3034: test-only single-candidate helper; production resolves transcripts via
-// `claude_project_dir_candidates_for_cwd` (the multi-candidate form).
-#[allow(dead_code)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn claude_project_dir_for_cwd(
     cwd: &Path,
     claude_home: Option<&Path>,
@@ -351,44 +333,6 @@ fn claude_transcript_may_be_tui(path: &Path) -> bool {
     )
 }
 
-// #3034: test-only — see `TranscriptReplayOutcome` note. Pins the JSONL replay
-// parser contract; no production caller (streaming backend owns live replay).
-#[allow(dead_code)]
-pub fn replay_transcript_file(
-    transcript_path: &Path,
-    sender: &Sender<StreamMessage>,
-) -> Result<TranscriptReplayOutcome, String> {
-    let file = std::fs::File::open(transcript_path).map_err(|error| {
-        format!(
-            "read transcript {}: {error}",
-            transcript_path.to_string_lossy()
-        )
-    })?;
-    let mut reader = std::io::BufReader::new(file);
-    let mut line = String::new();
-    let mut bytes_read = 0u64;
-    let mut state = StreamLineState::new();
-    let mut lines_read = 0usize;
-    loop {
-        line.clear();
-        let read = reader
-            .read_line(&mut line)
-            .map_err(|error| format!("read transcript line: {error}"))?;
-        if read == 0 {
-            break;
-        }
-        bytes_read += read as u64;
-        lines_read += 1;
-        if !process_stream_line(&line, sender, &mut state) {
-            break;
-        }
-    }
-    Ok(TranscriptReplayOutcome {
-        bytes_read,
-        lines_read,
-    })
-}
-
 pub fn claude_transcript_timestamp_at_or_after(
     transcript_path: &Path,
     turn_started_at: DateTime<Utc>,
@@ -503,7 +447,52 @@ pub fn default_claude_home() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::mpsc;
+    use crate::services::agent_protocol::StreamMessage;
+    use crate::services::session_backend::{
+        StreamLineState, process_claude_transcript_line as process_stream_line,
+    };
+    use std::sync::mpsc::{self, Sender};
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct TranscriptReplayOutcome {
+        bytes_read: u64,
+        lines_read: usize,
+    }
+
+    fn replay_transcript_file(
+        transcript_path: &Path,
+        sender: &Sender<StreamMessage>,
+    ) -> Result<TranscriptReplayOutcome, String> {
+        let file = std::fs::File::open(transcript_path).map_err(|error| {
+            format!(
+                "read transcript {}: {error}",
+                transcript_path.to_string_lossy()
+            )
+        })?;
+        let mut reader = std::io::BufReader::new(file);
+        let mut line = String::new();
+        let mut bytes_read = 0u64;
+        let mut state = StreamLineState::new();
+        let mut lines_read = 0usize;
+        loop {
+            line.clear();
+            let read = reader
+                .read_line(&mut line)
+                .map_err(|error| format!("read transcript line: {error}"))?;
+            if read == 0 {
+                break;
+            }
+            bytes_read += read as u64;
+            lines_read += 1;
+            if !process_stream_line(&line, sender, &mut state) {
+                break;
+            }
+        }
+        Ok(TranscriptReplayOutcome {
+            bytes_read,
+            lines_read,
+        })
+    }
 
     #[test]
     fn encode_project_path_matches_claude_project_directory_shape() {

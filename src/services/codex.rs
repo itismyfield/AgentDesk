@@ -5,6 +5,8 @@ use crate::services::{process::reaping::CommandReapExt, session_host};
 #[cfg(all(any(test, feature = "test-support"), unix))]
 use effort::from_env as codex_reasoning_effort_from_env;
 mod direct_reader;
+#[cfg(all(unix, any(test, feature = "test-support")))]
+pub use command_streaming::execute_command_streaming_with_launch;
 pub use command_streaming::{CommandStreamingRequest, execute_command_streaming_observed};
 #[cfg(unix)]
 mod absence_launch;
@@ -80,7 +82,6 @@ use crate::services::provider::{
     register_child_pid, spawn_cancel_watchdog,
 };
 use crate::services::provider_teardown::TeardownClearance;
-use crate::services::remote_stub::RemoteProfile;
 use crate::services::session_backend::{
     insert_process_session, process_session_is_alive, process_session_probe,
     read_output_file_until_result, read_output_file_until_result_tracked, remove_process_session,
@@ -124,7 +125,6 @@ enum CodexRuntimeKind {
     ProcessBackend,
     // #3034: runtime-kind taxonomy variant; constructed only in tests today.
     #[allow(dead_code)]
-    RemoteTmux,
     DirectHeadless,
     SimpleHeadless,
 }
@@ -135,7 +135,6 @@ impl CodexRuntimeKind {
             Self::DirectTui => "direct-tui",
             Self::LegacyWrapperFallback => "legacy-wrapper-fallback",
             Self::ProcessBackend => "process-backend",
-            Self::RemoteTmux => "remote-tmux",
             Self::DirectHeadless => "direct-headless",
             Self::SimpleHeadless => "simple-headless",
         }
@@ -143,7 +142,7 @@ impl CodexRuntimeKind {
 
     fn uses_codex_exec_json(self) -> bool {
         match self {
-            Self::DirectTui | Self::RemoteTmux => false,
+            Self::DirectTui => false,
             Self::LegacyWrapperFallback
             | Self::ProcessBackend
             | Self::DirectHeadless
@@ -469,27 +468,6 @@ fn append_codex_sandbox_args(args: &mut Vec<String>, readonly_mode: bool) {
     } else {
         args.push("--dangerously-bypass-approvals-and-sandbox".to_string());
     }
-}
-
-// #3034: exercised only by the codex arg-builder unit tests below.
-#[allow(dead_code)]
-fn base_tui_args(
-    resume_session_id: Option<&str>,
-    prompt: &str,
-    model: Option<&str>,
-    model_reasoning_effort: Option<&str>,
-    readonly_mode: bool,
-    fast_mode_enabled: Option<bool>,
-    goals_enabled: Option<bool>,
-) -> Vec<String> {
-    let options = CodexLaunchOptions::new(prompt)
-        .with_resume_session_id(resume_session_id)
-        .with_model(model)
-        .with_reasoning_effort(model_reasoning_effort)
-        .with_readonly_mode(readonly_mode)
-        .with_fast_mode_enabled(fast_mode_enabled)
-        .with_goals_enabled(goals_enabled);
-    build_codex_tui_args(&options)
 }
 
 pub fn build_codex_tui_args(options: &CodexLaunchOptions) -> Vec<String> {
@@ -821,138 +799,93 @@ fn record_codex_tmux_termination(
 #[cfg(unix)]
 use crate::services::tmux_common::{tmux_owner_path, write_tmux_owner_marker};
 
-/// Execute a one-shot Codex CLI invocation with a hard timeout.
-///
-/// On timeout this mirrors `provider_exec::execute_simple_with_timeout`:
-/// the shared [`CancelToken`] is tripped (also triggering tmux cleanup),
-/// then `kill_pid_tree` is called on the registered child PID so the
-/// Codex CLI and its descendants receive SIGTERM (process group first,
-/// PID fallback), followed by SIGKILL after a short grace window. The
-/// Codex spawn is now placed in its own process group via
-/// `configure_child_process_group`, so the SIGTERM/SIGKILL reach
-/// grand-descendants too. Without this the orphaned Codex CLI would
-/// keep holding its working directory and rollout state long after the
-/// caller has moved on (issue #2249).
-///
-/// PID-reuse safety: before signalling we re-check the channel for a
-/// late natural completion (worker finished after `recv_timeout` returned
-/// but before we got here). On a hit we skip the kill entirely so we
-/// never SIGKILL a numeric PID that may already have been reaped and
-/// reused by the OS. We also clear `child_pid` from the CancelToken when
-/// the worker completes naturally, so any later cancel cannot fire a
-/// stale PID. Thread cleanup is bounded: we only `join()` the worker
-/// after observing it sent its result (or after the kill drained it),
-/// never on an indefinitely blocked thread.
-// #3034: retained for the #2387 timeout-drain regression test below.
-#[allow(dead_code)]
-fn execute_command_simple_with_timeout_worker<F>(
-    timeout: Duration,
-    label: &str,
-    provider_name: &'static str,
-    run_worker: F,
-) -> Result<String, String>
-where
-    F: FnOnce(std::sync::Arc<CancelToken>) -> Result<String, String> + Send + 'static,
-{
-    let label_owned = label.to_string();
-    let cancel_token = std::sync::Arc::new(CancelToken::new());
-    let cancel_for_worker = std::sync::Arc::clone(&cancel_token);
-    let (tx, rx) = std::sync::mpsc::channel();
-    let worker = std::thread::spawn(move || {
-        let result = run_worker(std::sync::Arc::clone(&cancel_for_worker));
-        // Clear the registered child PID *before* sending the result.
-        // The Child has already been reaped by wait_with_output() inside
-        // execute_command_simple_cancellable, so the kernel may recycle
-        // this PID at any moment. Clearing here prevents a late timeout
-        // path (timer raced ahead of recv on a different timeline) from
-        // signalling a reused, unrelated PID.
-        cancel_for_worker.clear_child_pid();
-        let _ = tx.send(result);
-    });
+#[cfg(test)]
+mod simple_timeout_2387_tests {
+    use super::CancelToken;
+    use std::time::Duration;
 
-    match rx.recv_timeout(timeout) {
-        Ok(result) => {
-            // Worker already finished and cleared child_pid; safe to join.
-            let _ = worker.join();
-            result
-        }
-        Err(_) => {
-            // Re-check the channel: the worker may have sent its result in
-            // the tiny window between recv_timeout returning Err and us
-            // getting here. If so, take the natural completion and skip
-            // the kill — child_pid was cleared by the worker, but the OS
-            // could already have reused the numeric PID, so signalling it
-            // would be a stray SIGKILL to an unrelated process.
-            if let Ok(result) = rx.try_recv() {
-                tracing::debug!(
-                    provider = provider_name,
-                    stage = %label_owned,
-                    "execute_command_simple_with_timeout completed in race with timeout; skipping kill"
-                );
-                let _ = worker.join();
-                return result;
-            }
+    fn execute_command_simple_with_timeout_worker<F>(
+        timeout: Duration,
+        label: &str,
+        provider_name: &'static str,
+        run_worker: F,
+    ) -> Result<String, String>
+    where
+        F: FnOnce(std::sync::Arc<CancelToken>) -> Result<String, String> + Send + 'static,
+    {
+        let label_owned = label.to_string();
+        let cancel_token = std::sync::Arc::new(CancelToken::new());
+        let cancel_for_worker = std::sync::Arc::clone(&cancel_token);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let result = run_worker(std::sync::Arc::clone(&cancel_for_worker));
+            cancel_for_worker.clear_child_pid();
+            let _ = tx.send(result);
+        });
 
-            tracing::warn!(
-                provider = provider_name,
-                stage = %label_owned,
-                timeout_secs = timeout.as_secs(),
-                "execute_command_simple_with_timeout timed out; cancelling and killing child"
-            );
-            cancel_token.cancel_with_tmux_cleanup();
-            // request_cleanup owns signal delivery and leaves the PID visible
-            // until the worker clears it, preserving the timeout drain meaning.
-            let child_pid = cancel_token.child_pid_value();
-            let child_pid_was_none = child_pid.is_none();
-            if let Some(pid) = child_pid {
-                tracing::warn!(
-                    provider = provider_name,
-                    stage = %label_owned,
-                    child_pid = pid,
-                    "execute_command_simple_with_timeout cleanup signal dispatched for child process group"
-                );
-            } else {
-                tracing::warn!(
-                    provider = provider_name,
-                    stage = %label_owned,
-                    "execute_command_simple_with_timeout had no registered child PID at cancel time"
-                );
-            }
-            // Bounded drain: wait up to 3s for the worker to observe the
-            // kill, drop its sender, and let the channel close. Only
-            // join() if we actually saw the worker hand back a result;
-            // otherwise drop the JoinHandle and let the OS reap the
-            // thread when this process exits, rather than blocking the
-            // caller forever on a stuck wait_with_output.
-            if let Ok(result) = rx.recv_timeout(Duration::from_secs(3)) {
+        match rx.recv_timeout(timeout) {
+            Ok(result) => {
                 let _ = worker.join();
-                if child_pid_was_none {
+                result
+            }
+            Err(_) => {
+                if let Ok(result) = rx.try_recv() {
                     tracing::debug!(
                         provider = provider_name,
                         stage = %label_owned,
-                        "execute_command_simple_with_timeout drained natural result after no child PID snapshot"
+                        "execute_command_simple_with_timeout completed in race with timeout; skipping kill"
                     );
+                    let _ = worker.join();
                     return result;
                 }
-            } else {
+
                 tracing::warn!(
                     provider = provider_name,
                     stage = %label_owned,
-                    "execute_command_simple_with_timeout worker did not drain within 3s; abandoning join"
+                    timeout_secs = timeout.as_secs(),
+                    "execute_command_simple_with_timeout timed out; cancelling and killing child"
                 );
+                cancel_token.cancel_with_tmux_cleanup();
+                let child_pid = cancel_token.child_pid_value();
+                let child_pid_was_none = child_pid.is_none();
+                if let Some(pid) = child_pid {
+                    tracing::warn!(
+                        provider = provider_name,
+                        stage = %label_owned,
+                        child_pid = pid,
+                        "execute_command_simple_with_timeout cleanup signal dispatched for child process group"
+                    );
+                } else {
+                    tracing::warn!(
+                        provider = provider_name,
+                        stage = %label_owned,
+                        "execute_command_simple_with_timeout had no registered child PID at cancel time"
+                    );
+                }
+                if let Ok(result) = rx.recv_timeout(Duration::from_secs(3)) {
+                    let _ = worker.join();
+                    if child_pid_was_none {
+                        tracing::debug!(
+                            provider = provider_name,
+                            stage = %label_owned,
+                            "execute_command_simple_with_timeout drained natural result after no child PID snapshot"
+                        );
+                        return result;
+                    }
+                } else {
+                    tracing::warn!(
+                        provider = provider_name,
+                        stage = %label_owned,
+                        "execute_command_simple_with_timeout worker did not drain within 3s; abandoning join"
+                    );
+                }
+                Err(format!(
+                    "{label_owned} timeout after {}s",
+                    timeout.as_secs()
+                ))
             }
-            Err(format!(
-                "{label_owned} timeout after {}s",
-                timeout.as_secs()
-            ))
         }
     }
-}
-
-#[cfg(test)]
-mod simple_timeout_2387_tests {
-    use super::execute_command_simple_with_timeout_worker;
-    use std::time::Duration;
 
     #[test]
     fn timeout_drain_prefers_late_result_when_child_pid_snapshot_is_none() {
@@ -1091,8 +1024,7 @@ pub fn execute_command_streaming(
     system_prompt: Option<&str>,
     allowed_tools: Option<&[String]>,
     cancel_token: Option<std::sync::Arc<CancelToken>>,
-    // Always `None` in production; clear-ticket tests use its refusal as a launch-free dispatch.
-    remote_profile: Option<&RemoteProfile>,
+    effort: Option<&str>,
     tmux_session_name: Option<&str>,
     teardown: Option<&TeardownClearance>,
     report_channel_id: Option<u64>,
@@ -1112,14 +1044,13 @@ pub fn execute_command_streaming(
             system_prompt,
             allowed_tools,
             cancel_token,
-            remote_profile,
             tmux_session_name,
             teardown,
             report_channel_id,
             report_provider,
             model,
             fast_mode_enabled,
-            effort: None,
+            effort,
             goals_enabled,
             compact_token_limit,
             force_fresh_provider_session,
@@ -2038,7 +1969,7 @@ mod tui_hosting_tests {
     }
 
     use super::{
-        CodexRuntimeKind, append_codex_config_overrides, base_tui_args,
+        CodexLaunchOptions, CodexRuntimeKind, append_codex_config_overrides, build_codex_tui_args,
         codex_resume_help_mentions_hook_trust_bypass, codex_tui_idle_relay_binding,
         render_codex_tui_tmux_script, should_preserve_live_reused_provider_session,
         should_reuse_existing_provider_session,
@@ -2046,6 +1977,25 @@ mod tui_hosting_tests {
     #[cfg(unix)]
     use super::{codex_tui_existing_session_termination_reason, codex_tui_session_turn_lock};
     use crate::services::provider::ReadOutputResult;
+
+    fn base_tui_args(
+        resume_session_id: Option<&str>,
+        prompt: &str,
+        model: Option<&str>,
+        model_reasoning_effort: Option<&str>,
+        readonly_mode: bool,
+        fast_mode_enabled: Option<bool>,
+        goals_enabled: Option<bool>,
+    ) -> Vec<String> {
+        let options = CodexLaunchOptions::new(prompt)
+            .with_resume_session_id(resume_session_id)
+            .with_model(model)
+            .with_reasoning_effort(model_reasoning_effort)
+            .with_readonly_mode(readonly_mode)
+            .with_fast_mode_enabled(fast_mode_enabled)
+            .with_goals_enabled(goals_enabled);
+        build_codex_tui_args(&options)
+    }
 
     #[test]
     fn codex_tui_idle_relay_binding_is_buildable_without_runtime_ready() {
@@ -2236,7 +2186,6 @@ mod tui_hosting_tests {
         assert!(!CodexRuntimeKind::DirectTui.uses_codex_exec_json());
         assert!(CodexRuntimeKind::LegacyWrapperFallback.uses_codex_exec_json());
         assert!(CodexRuntimeKind::ProcessBackend.uses_codex_exec_json());
-        assert!(!CodexRuntimeKind::RemoteTmux.uses_codex_exec_json());
         assert!(CodexRuntimeKind::DirectHeadless.uses_codex_exec_json());
         assert!(CodexRuntimeKind::SimpleHeadless.uses_codex_exec_json());
     }
@@ -2317,95 +2266,6 @@ mod codex_fifo_followup_transport_tests {
         assert!(received.ends_with('\n'));
 
         let _ = std::fs::remove_dir_all(&dir);
-    }
-}
-
-#[cfg(test)]
-mod remote_dispatch_gate_tests {
-    //! `execute_command_streaming` refuses every remote profile synchronously, before any SSH
-    //! attempt, even with the removed `remote_ssh_enabled: true` key still in the yaml.
-
-    use crate::services::remote_stub::{RemoteAuth, RemoteProfile};
-    use std::sync::Mutex;
-
-    static GATE_TEST_LOCK: Mutex<()> = Mutex::new(());
-
-    fn fixture_profile() -> RemoteProfile {
-        RemoteProfile {
-            name: "test-mac-mini".to_string(),
-            host: "mac-mini.local".to_string(),
-            port: 22,
-            user: "operator".to_string(),
-            auth: RemoteAuth::KeyFile {
-                path: "/dev/null".to_string(),
-                passphrase: None,
-            },
-            default_path: "/tmp".to_string(),
-            claude_path: None,
-        }
-    }
-
-    fn run_dispatch(
-        tmux_session_name: Option<&str>,
-        remote_tmux_env: Option<&str>,
-    ) -> Result<(), String> {
-        // Lock so the AGENTDESK_CODEX_REMOTE_TMUX env mutation and the
-        // provider_hosting runtime cell can't race with other tests.
-        let _guard = GATE_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-
-        // An operator may leave the removed gate key on; it must not open any remote path.
-        let mut yaml = serde_yaml::to_string(&crate::config::Config::default()).unwrap();
-        yaml.push_str("providers:\n  codex:\n    remote_ssh_enabled: true\n");
-        let config: crate::config::Config =
-            serde_yaml::from_str(&yaml).expect("retired remote SSH key parses as an ignored key");
-        crate::services::provider_hosting::install_provider_hosting_config(&config);
-
-        // Manipulate the env var the dispatch path reads.
-        match remote_tmux_env {
-            Some(v) => unsafe { std::env::set_var("AGENTDESK_CODEX_REMOTE_TMUX", v) },
-            None => unsafe { std::env::remove_var("AGENTDESK_CODEX_REMOTE_TMUX") },
-        }
-
-        let profile = fixture_profile();
-        let (tx, _rx) = std::sync::mpsc::channel();
-        let result = super::execute_command_streaming(
-            "ignored prompt",
-            None,
-            "/tmp",
-            tx,
-            None,
-            None,
-            None,
-            Some(&profile),
-            tmux_session_name,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            false,
-        );
-
-        // Clean up the env var so we don't leak state.
-        unsafe { std::env::remove_var("AGENTDESK_CODEX_REMOTE_TMUX") };
-
-        result
-    }
-
-    /// Direct remote SSH dispatch is refused even when the yaml still says `remote_ssh_enabled: true`.
-    #[test]
-    fn remote_direct_is_refused_with_retired_gate_key_on() {
-        let err =
-            run_dispatch(None, None).expect_err("remote SSH must be refused with the old key on");
-        assert!(
-            err.contains("disabled by policy"),
-            "expected policy refusal, got: {err}"
-        );
-        assert!(err.contains("#2193"), "refusal must cite the issue: {err}");
     }
 }
 

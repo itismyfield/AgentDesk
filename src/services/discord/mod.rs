@@ -142,7 +142,6 @@ use adk_discord::services::discord::task_notification_delivery;
 mod subagent_card;
 pub(in crate::services::discord) use adk_discord::services::discord::task_supervisor;
 use adk_engine::services::discord::synthetic_headless_message_id;
-mod terminal_coordinate;
 #[cfg(unix)]
 use adk_discord::services::discord::execution_identity;
 #[cfg(test)]
