@@ -28,6 +28,9 @@ pub(super) fn allows(req: &Request, peer: Option<SocketAddr>) -> bool {
     };
     match (req.uri().path(), original.0.path()) {
         ("/internal/node-probe", "/api/internal/node-probe") => req.method() == Method::GET,
+        ("/internal/node-probe/readiness", "/api/internal/node-probe/readiness") => {
+            req.method() == Method::POST
+        }
         ("/internal/home-stop/v1", "/api/internal/home-stop/v1") => req.method() == Method::POST,
         _ => false,
     }
@@ -36,3 +39,28 @@ pub(super) fn allows(req: &Request, peer: Option<SocketAddr>) -> bool {
 #[cfg(test)]
 #[path = "tailnet_peer_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[test]
+fn readiness_requires_exact_post_on_both_paths() {
+    let peer = Some("100.64.0.7:42000".parse().unwrap());
+    let path = "/internal/node-probe/readiness";
+    let neighbor = "/internal/node-probe/readiness/other";
+    for (method, relative, original, expected) in [
+        (Method::POST, path, path, true),
+        (Method::GET, path, path, false),
+        (Method::PUT, path, path, false),
+        (Method::POST, neighbor, neighbor, false),
+        (Method::POST, path, neighbor, false),
+        (Method::POST, neighbor, path, false),
+    ] {
+        let mut req = Request::builder()
+            .method(method)
+            .uri(relative)
+            .body(axum::body::Body::empty())
+            .unwrap();
+        req.extensions_mut()
+            .insert(OriginalUri(format!("/api{original}").parse().unwrap()));
+        assert_eq!(allows(&req, peer), expected);
+    }
+}
