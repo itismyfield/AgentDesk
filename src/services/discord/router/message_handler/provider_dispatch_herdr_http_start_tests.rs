@@ -55,7 +55,6 @@ pub(super) async fn app(fx: &Fixture, intake: &Intake) -> Router {
     let config = crate::config::Config::default();
     let broadcast = crate::eventbus::new_broadcast();
     crate::server::routes::api_router_with_pg(
-        crate::ke_engine_test_host::policy_engine(&config).unwrap(),
         config,
         broadcast.clone(),
         crate::eventbus::spawn_batch_flusher(broadcast),

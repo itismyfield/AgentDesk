@@ -85,9 +85,6 @@ pub mod error;
 pub mod eventbus;
 pub mod intake_consent_authority;
 pub mod logging;
-pub mod phase_gate;
-pub mod pipeline;
-pub mod queue_contract;
 pub mod receipt;
 pub mod runtime_layout;
 pub mod utils;
@@ -125,8 +122,6 @@ pub mod services {
     pub mod observability;
     pub mod org_catalog;
     pub mod pane_readiness;
-    pub mod pipeline_override;
-    pub mod pipeline_routes;
     pub mod platform;
     pub mod process;
     pub mod process_boot;

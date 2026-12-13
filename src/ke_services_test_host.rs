@@ -19,9 +19,6 @@ mod codex_tui_session_launch_first_input;
 #[path = "services/observability/events/capture_stress_tests.rs"]
 mod capture_stress_tests;
 
-#[path = "services/dispatches/discord_delivery/owner_tests.rs"]
-mod dispatch_delivery_owner_tests;
-
 #[path = "services/routines/agent_executor/owned_session/tests.rs"]
 mod routine_owned_session_tests;
 

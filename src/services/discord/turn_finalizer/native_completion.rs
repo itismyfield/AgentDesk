@@ -277,10 +277,9 @@ async fn write(
             tracing::warn!(%turn_id, %error, "native completion transcript not persisted");
         }
     }
-    let dispatch = row.dispatch_id.as_deref().filter(|_| answered);
     let owns_channel = !isolated && !isolated_run;
     let unprotected = row.replay_receipt_id.is_none() && !row.replay_rerun_blocked();
-    let ordinary = if !row.scheduled.may_settle() && dispatch.is_none() {
+    let ordinary = if !row.scheduled.may_settle() {
         // No outcome is classified here, so only an unprotected turn's session is recorded.
         owns_channel && unprotected && actor.and_then(|actor| actor.replay_attempt()).is_none()
     } else {
@@ -309,14 +308,5 @@ async fn write(
             Some(ScheduledTurnOutcome::EmptyResponse)
         };
         crate::services::discord::scheduled_turn::settle(pool, row, outcome).await;
-    }
-    if dispatch.is_some() {
-        crate::services::discord::turn_bridge::complete_work_dispatch_on_turn_end(
-            shared,
-            dispatch,
-            row.worktree_path.as_deref(),
-            Some(body),
-        )
-        .await;
     }
 }

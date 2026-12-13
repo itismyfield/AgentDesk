@@ -52,12 +52,8 @@ fn state(token: Option<&str>, runner: bool) -> (AppState, tempfile::TempDir) {
             ..Default::default()
         },
     );
-    config.policies.dir = root.path().join("policies");
-    config.policies.hot_reload = false;
     config.data.dir = root.path().join("data");
-    std::fs::create_dir_all(&config.policies.dir).unwrap();
     let state = AppState {
-        engine: crate::ke_engine_test_host::policy_engine(&config).unwrap(),
         config: Arc::new(config),
         pg_pool: None,
         broadcast_tx: crate::eventbus::new_broadcast(),

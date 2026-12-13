@@ -184,11 +184,9 @@ impl Fixture {
         )
         .await;
         crate::services::discord::ready_gateway_for_test(&shared, context);
-        let engine = crate::ke_engine_test_host::policy_engine(&config).unwrap();
         let broadcast_tx = crate::eventbus::new_broadcast();
         let state = super::AppState {
             pg_pool: Some(pool.clone()),
-            engine,
             config: Arc::new(config),
             batch_buffer: crate::eventbus::spawn_batch_flusher(broadcast_tx.clone()),
             broadcast_tx,

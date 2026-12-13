@@ -18,7 +18,7 @@ async fn dashboard_v3_config_catalog_exposes_metadata_separately_from_values_pg(
     upsert_test_kv(
         &pool,
         "runtime-config",
-        r#"{"maxRetries":7,"legacyKey":true,"__runtimeConfigExplicitKeys":["maxRetries"]}"#,
+        r#"{"rateLimitWarningPct":77,"legacyKey":true,"__runtimeConfigExplicitKeys":["rateLimitWarningPct"]}"#,
     )
     .await;
 
@@ -36,10 +36,10 @@ async fn dashboard_v3_config_catalog_exposes_metadata_separately_from_values_pg(
     }
     assert!(!config.to_string().contains("catalog-test-secret"));
     assert!(!runtime.to_string().contains("catalog-test-secret"));
-    assert_eq!(runtime["current"]["maxRetries"], 7);
-    assert_eq!(runtime["defaults"]["maxRetries"], 3);
+    assert_eq!(runtime["current"]["rateLimitWarningPct"], 77);
+    assert_eq!(runtime["defaults"]["rateLimitWarningPct"], 80);
     assert_eq!(runtime["current"]["legacyKey"], true);
-    assert_eq!(runtime["explicit_keys"], json!(["maxRetries"]));
+    assert_eq!(runtime["explicit_keys"], json!(["rateLimitWarningPct"]));
     let metadata = runtime["key_metadata"].as_object().unwrap();
     let defaults = runtime["defaults"].as_object().unwrap();
     assert_eq!(metadata.len(), defaults.len());

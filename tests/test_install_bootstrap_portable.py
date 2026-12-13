@@ -33,7 +33,7 @@ class InstallBootstrapPortableTests(unittest.TestCase):
             (support / "install_runtime_assets.py").write_text("pass\n")
             installer = INSTALL_SCRIPT.read_text()
             start = installer.index("finish_install() {")
-            end = installer.index("verify_installed_policies() {", start)
+            end = installer.index("read_boot_incarnation() {", start)
             driver = root / "install-fixture.sh"
             driver.write_text(installer[start:end] + r"""
 set -eu
@@ -410,7 +410,7 @@ INSTALL_COMMITTED=1
             if not relative or relative.startswith("#"):
                 continue
             path = fixture / relative
-            if relative in ("policies", "routines", "skills", "scripts/launchd-migrated"):
+            if relative in ("routines", "skills", "scripts/launchd-migrated"):
                 path = path / "fixture.txt"
             path.parent.mkdir(parents=True, exist_ok=True)
             original = ROOT / relative
@@ -424,23 +424,11 @@ INSTALL_COMMITTED=1
             if original.exists():
                 shutil.copyfile(original, fixture / "scripts" / helper)
         for relative, content in {
-            "policies/lib/shared.js": "module.exports = { priority: 10 };\n",
-            "policies/timeouts/constants.js": "module.exports = require('../lib/shared');\n",
-            "policies/capabilities/auto-queue.yaml": "allow: []\n",
-            "policies/auto-queue.capabilities.yaml": "allow: []\n",
-            "policies/timeouts.capabilities.yaml": "allow: []\n",
-            "policies/kanban-rules.capabilities.yaml": "allow: []\n",
             "routines/default.yaml": "name: fixture\n",
         }.items():
             path = fixture / relative
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(content, encoding="utf-8")
-        for name in ("auto-queue", "timeouts", "kanban-rules"):
-            dependency = "./timeouts/constants" if name == "timeouts" else "./lib/shared"
-            (fixture / f"policies/{name}.js").write_text(
-                f"const dependency = require('{dependency}');\n"
-                f"agentdesk.registerPolicy({{ name: '{name}', priority: dependency.priority }});\n",
-                encoding="utf-8")
         (fixture / "dashboard/dist").mkdir(parents=True)
         (fixture / "dashboard/dist/index.html").write_text("<html>fixture</html>\n", encoding="utf-8")
         for helper in ("check-dashboard-toolchain.sh", "install-dashboard-dependencies.sh"):
@@ -555,39 +543,6 @@ elif "/api/health/detail" in request:
     health_payload(detail=True)
 elif "/api/health" in request:
     health_payload()
-elif "/api/policies" in request:
-    if readiness_delayed("policies"):
-        print(json.dumps({"policies": []}))
-        sys.exit(0)
-    # This API double resolves real fixture requires; it is not the QuickJS loader.
-    root = pathlib.Path(os.environ["AGENTDESK_INSTALL_DIR"]).resolve() / "policies"
-    program = r'''const path = require('path');
-const root = process.argv[1];
-const rows = [];
-for (const name of ['auto-queue', 'timeouts', 'kanban-rules']) {
-  global.agentdesk = {registerPolicy: policy => rows.push({name: policy.name, file: path.join(root, name + '.js')})};
-  require(path.join(root, name + '.js'));
-}
-console.log(JSON.stringify(rows));'''
-    result = subprocess.run(["node", "-e", program, str(root)], capture_output=True, text=True)
-    if result.returncode:
-        sys.stderr.write(result.stderr)
-        sys.exit(22)
-    policies = json.loads(result.stdout)
-    for policy in policies:
-        policy["file"] = str(root.parent) + "/./policies/" + policy["name"] + ".js"
-    if os.environ.get("MISSING_INSTALL_POLICY"):
-        policies = [p for p in policies if p["name"] != os.environ["MISSING_INSTALL_POLICY"]]
-    if os.environ.get("WRONG_POLICY_ROOT"):
-        for policy in policies:
-            policy["file"] = "/other-runtime/policies/" + policy["name"] + ".js"
-    if os.environ.get("FIXTURE_RESTART_AFTER_POLICIES"):
-        marker = pathlib.Path(os.environ["TMPDIR"]) / "policy-restart"
-        if not marker.exists():
-            counter = pathlib.Path(os.environ["FIXTURE_LAUNCH_COUNT"])
-            counter.write_text(str(int(counter.read_text()) + 1))
-            marker.touch()
-    print(json.dumps({"policies": policies}))
 elif "-o" in args:
     shutil.copyfile(os.environ["FIXTURE_ARCHIVE"], args[args.index("-o") + 1])
 else:
@@ -663,9 +618,7 @@ else:
     def assert_installed_fixture(self, runtime, result):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         for relative in (
-            "policies/lib/shared.js", "policies/timeouts/constants.js",
-            "policies/capabilities/auto-queue.yaml", "policies/auto-queue.capabilities.yaml",
-            "routines/default.yaml", "scripts/queue-stability-batch.sh", "scripts/_defaults.sh",
+            "routines/default.yaml", "scripts/_defaults.sh",
         ):
             self.assertTrue((runtime / relative).is_file(), relative + "\n" + result.stdout)
         self.assertIn("Installation Complete", result.stdout)
@@ -706,8 +659,6 @@ else:
                     "config/agentdesk.yaml": "operator config\n",
                     "credentials/token": "operator credential\n",
                     "workspaces/user/notes.txt": "operator workspace\n",
-                    "policies/operator.js": "operator policy\n",
-                    "policies/auto-queue.js": (runtime / "policies/auto-queue.js").read_text() + "// operator edit\n",
                     "routines/default.yaml": "operator routine\n",
                     "routines/operator.yaml": "operator authored routine\n",
                     "skills/operator/SKILL.md": "operator skill\n",
@@ -780,17 +731,8 @@ else:
         self.assertEqual(binary.read_bytes(), old_bytes)
         self.assertEqual(binary.stat().st_flags, old_flags)
 
-    @unittest.skipIf(os.name == "nt" or shutil.which("node") is None, "POSIX installer fixture requires Node")
-    def test_policy_registration_gate_rejects_missing_or_wrong_root(self):
-        for bad in ({"MISSING_INSTALL_POLICY": "timeouts"}, {"WRONG_POLICY_ROOT": "1"}):
-            with self.subTest(bad=bad):
-                _, runtime, fixture, env = self.installer_sandbox("release")
-                failed = self.install_fixture(fixture, {**env, **bad, "FIXTURE_READINESS_TIMEOUT": "1"})
-                self.assertNotEqual(failed.returncode, 0, failed.stdout + failed.stderr)
-                self.assertNotIn("Installation Complete", failed.stdout)
-
     @unittest.skipUnless(sys.platform == "darwin" and shutil.which("node"), "macOS flags and Node required")
-    def test_onboarding_503_is_ready_after_policy_registration(self):
+    def test_onboarding_503_is_ready_after_boot(self):
         for mode in ("source", "release"):
             with self.subTest(mode=mode):
                 _, runtime, fixture, env = self.installer_sandbox(mode)
@@ -800,41 +742,29 @@ else:
                 print("ONBOARDING_503", mode, "binary_exists=true flags=2")
 
     @unittest.skipUnless(sys.platform == "darwin" and shutil.which("node"), "macOS flags and Node required")
-    def test_readiness_waits_for_new_boot_and_policy_registration(self):
+    def test_readiness_waits_for_new_boot(self):
         for mode in ("source", "release"):
             with self.subTest(mode=mode):
                 _, runtime, fixture, env = self.installer_sandbox(mode)
                 result = self.install_fixture(fixture, {**env, "FIXTURE_HEALTH_503": "1",
-                    "FIXTURE_BOOT_DELAY": "2", "FIXTURE_POLICIES_DELAY": "3",
+                    "FIXTURE_BOOT_DELAY": "2",
                     "FIXTURE_READINESS_TIMEOUT": "8"})
                 self.assert_installed_fixture(runtime, result)
-                for kind, required in (("boot", 3), ("policies", 4)):
+                for kind, required in (("boot", 3),):
                     count = int((Path(env["TMPDIR"]) / ("readiness-" + kind)).read_text())
                     self.assertGreaterEqual(count, required, kind)
                 self.assertTrue((runtime / "bin/agentdesk").stat().st_flags & 2)
-
-    @unittest.skipUnless(sys.platform == "darwin" and shutil.which("node"), "macOS flags and Node required")
-    def test_readiness_rechecks_boot_after_policy_response(self):
-        _, runtime, fixture, env = self.installer_sandbox("release")
-        result = self.install_fixture(fixture, {**env, "FIXTURE_RESTART_AFTER_POLICIES": "1",
-            "FIXTURE_READINESS_TIMEOUT": "8"})
-        self.assert_installed_fixture(runtime, result)
-        self.assertGreaterEqual(int((Path(env["TMPDIR"]) / "readiness-policies").read_text()), 2)
-        self.assertEqual(Path(env["FIXTURE_LAUNCH_COUNT"]).read_text().strip(), "2")
-        self.assertTrue((runtime / "bin/agentdesk").stat().st_flags & 2)
 
     @unittest.skipUnless(sys.platform == "darwin" and shutil.which("node"), "macOS flags and Node required")
     def test_readiness_timeout_retains_first_binary_and_restores_previous(self):
         for mode in ("source", "release"):
             with self.subTest(mode=mode):
                 _, runtime, fixture, env = self.installer_sandbox(mode)
-                timeout_env = {**env, "MISSING_INSTALL_POLICY": "timeouts", "FIXTURE_READINESS_TIMEOUT": "1"}
+                timeout_env = {**env, "FIXTURE_BOOT_DELAY": "99", "FIXTURE_READINESS_TIMEOUT": "1"}
                 failed = self.install_fixture(fixture, timeout_env)
                 self.assertNotEqual(failed.returncode, 0, failed.stdout + failed.stderr)
                 self.assertNotIn("Installation Complete", failed.stdout)
-                self.assertIn("required policies within 1s", failed.stdout + failed.stderr)
-                policy_attempts = Path(env["TMPDIR"]) / "readiness-policies"
-                self.assertEqual(policy_attempts.read_text(), "1")
+                self.assertIn("process within 1s", failed.stdout + failed.stderr)
                 binary = runtime / "bin/agentdesk"
                 self.assertTrue(binary.is_file(), failed.stdout + failed.stderr)
                 self.assertEqual(binary.read_bytes(), (fixture / "agentdesk").read_bytes())
@@ -843,7 +773,6 @@ else:
                 failed_again = self.install_fixture(fixture, timeout_env, "two")
                 self.assertNotEqual(failed_again.returncode, 0, failed_again.stdout + failed_again.stderr)
                 self.assertNotIn("Installation Complete", failed_again.stdout)
-                self.assertEqual(policy_attempts.read_text(), "2")
                 self.assertEqual(binary.read_bytes(), previous)
                 self.assertTrue(binary.stat().st_flags & 2)
                 print("READINESS_TIMEOUT", mode, "first_retained=true previous_restored=true flags=2")
@@ -858,8 +787,6 @@ else:
         for name in ("install_runtime_assets.py", "runtime-assets.txt"):
             self.assertFalse(any(Path(path).name == name for path in names))
         protected = {
-            "policies/auto-queue.js": (runtime / "policies/auto-queue.js").read_text() + "// operator edit\n",
-            "policies/operator.js": "operator policy\n",
             "routines/default.yaml": "operator routine\n",
             "config/agentdesk.yaml": "operator config\n",
             "credentials/token": "operator credential\n",

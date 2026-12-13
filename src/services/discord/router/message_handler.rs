@@ -3,10 +3,6 @@ use super::super::gateway::{
 };
 use super::super::*;
 pub(in crate::services::discord) use super::authorization::classify_turn_kind_from_author;
-use super::dispatch_trigger::{
-    dispatch_session_path_should_update, dispatch_should_recover_session_worktree,
-    parse_dispatch_context_hints, resolve_dispatch_target_repo_dir,
-};
 use super::response_format::{
     build_headless_trigger_context, build_memory_injection_plan, build_race_requeued_intervention,
     build_system_discord_context, dispatch_profile_label, wrap_user_prompt_with_author,
@@ -16,9 +12,9 @@ pub(crate) use super::turn_start::{
     HeadlessTurnReservation, HeadlessTurnStartError, HeadlessTurnStartOutcome,
 };
 use super::turn_start::{
-    dispatch_reset_lifecycle_code, emit_planned_session_strategy, log_session_strategy_diagnostic,
-    put_back_session_retry_context, put_back_turn_end_wip_warning,
-    refresh_session_strategy_after_pending_reset, release_mailbox_after_hosted_tui_busy_pre_submit,
+    emit_planned_session_strategy, log_session_strategy_diagnostic, put_back_session_retry_context,
+    put_back_turn_end_wip_warning, refresh_session_strategy_after_pending_reset,
+    release_mailbox_after_hosted_tui_busy_pre_submit,
     release_mailbox_after_placeholder_post_failure, take_and_merge_wip_warning,
     take_session_retry_context, try_intake_runtime_transition_after_redirect,
 };

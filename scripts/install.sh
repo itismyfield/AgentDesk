@@ -353,24 +353,6 @@ install_runtime() {
   chflags uchg "$target"
 }
 
-verify_installed_policies() {
-  local response timeout="$1"
-  [ "$timeout" -gt 0 ] || return 1
-  response=$(curl -fsS --max-time "$timeout" \
-    -H "Origin: http://${DEFAULT_LOOPBACK}:$INSTALL_PORT" \
-    "http://${DEFAULT_LOOPBACK}:$INSTALL_PORT/api/policies") || return 1
-  python3 -c '
-import json, pathlib, sys
-root = pathlib.Path(sys.argv[1]).resolve() / "policies"
-policies = json.load(sys.stdin)["policies"]
-for name in ("auto-queue", "timeouts", "kanban-rules"):
-    expected = str(root / (name + ".js"))
-    if not any(p.get("name") == name and pathlib.Path(p.get("file", "")).is_absolute()
-               and str(pathlib.Path(p["file"]).resolve()) == expected for p in policies):
-        sys.exit("Required policy did not register from installation: " + name)
-' "$INSTALL_DIR" <<< "$response"
-}
-
 read_boot_incarnation() {
   local response timeout="${1:-5}"
   [ "$timeout" -gt 0 ] || return 1
@@ -386,20 +368,17 @@ print(value)
 ' <<< "$response"
 }
 
-wait_for_installed_policies() {
+wait_for_new_boot() {
   local deadline=$((SECONDS + READINESS_TIMEOUT_SECONDS)) current after remaining
   while [ "$SECONDS" -lt "$deadline" ]; do
     remaining=$((deadline - SECONDS))
     if current=$(read_boot_incarnation "$remaining" 2>/dev/null) \
       && [ "$current" != "$PREVIOUS_BOOT_INCARNATION" ]; then
-      remaining=$((deadline - SECONDS))
-      if [ "$remaining" -gt 0 ] && verify_installed_policies "$remaining" 2>/dev/null; then
         remaining=$((deadline - SECONDS))
         if [ "$remaining" -gt 0 ] && after=$(read_boot_incarnation "$remaining" 2>/dev/null) \
           && [ "$current" = "$after" ] && [ "$SECONDS" -lt "$deadline" ]; then
           return 0
         fi
-      fi
     fi
     [ "$SECONDS" -ge "$deadline" ] || sleep 1
   done
@@ -476,7 +455,7 @@ if ! command -v tar &>/dev/null; then
   fail "tar is required but not found"
 fi
 if ! command -v python3 &>/dev/null; then
-  fail "python3 is required for runtime asset installation and policy verification"
+  fail "python3 is required for runtime asset installation"
 fi
 trap finish_install EXIT
 trap 'exit 130' INT
@@ -596,16 +575,6 @@ discord:
 memory:
   backend: auto
 
-# Optional startup baselines for dashboard-managed settings:
-# kanban:
-#   manager_channel_id: "123456789012345678"
-# review:
-#   enabled: true
-# runtime:
-#   max_retries: 3
-#   reset_overrides_on_restart: false
-# automation:
-#   strategy: "squash"
 YAML
   ok "Created default config: $CONFIG_PATH"
 elif [ -f "$CONFIG_PATH" ]; then
@@ -641,8 +610,8 @@ if ! launchctl bootstrap "$LAUNCHD_DOMAIN" "$PLIST_PATH" 2>/dev/null; then
   fail "launchd bootstrap failed. Check logs: $INSTALL_DIR/logs/"
 fi
 
-wait_for_installed_policies || fail "Could not verify a new AgentDesk process and required policies within ${READINESS_TIMEOUT_SECONDS}s. Check logs: $INSTALL_DIR/logs/"
-ok "AgentDesk API and required policies are ready on port $INSTALL_PORT"
+wait_for_new_boot || fail "Could not verify a new AgentDesk process within ${READINESS_TIMEOUT_SECONDS}s. Check logs: $INSTALL_DIR/logs/"
+ok "AgentDesk API is ready on port $INSTALL_PORT"
 INSTALL_COMMITTED=1
 
 # ── Open browser ──────────────────────────────────────────────────────────────

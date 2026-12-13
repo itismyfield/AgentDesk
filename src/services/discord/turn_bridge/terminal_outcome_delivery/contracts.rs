@@ -19,9 +19,6 @@ pub struct TerminalOutcomeDeliveryContext {
     pub(in crate::services::discord::turn_bridge) watcher_owner_channel_id: ChannelId,
     pub bridge_relay_delegated_to_watcher: bool,
     pub bridge_output_owner: Option<BridgeOutputOwner>,
-    pub(in crate::services::discord::turn_bridge) should_complete_work_dispatch_after_delivery:
-        bool,
-    pub(in crate::services::discord::turn_bridge) should_fail_dispatch_after_delivery: bool,
     pub(in crate::services::discord::turn_bridge) single_message_panel_footer_mode: bool,
     pub(in crate::services::discord::turn_bridge) is_prompt_too_long: bool,
     pub(in crate::services::discord::turn_bridge) claude_tui_followup_pre_submit_requeue_candidate:
@@ -62,7 +59,6 @@ pub struct TerminalOutcomeDeliveryState {
     pub inflight_state: InflightTurnState,
     pub(in crate::services::discord::turn_bridge) api_friction_reports:
         Vec<crate::services::api_friction::ApiFrictionReport>,
-    pub(in crate::services::discord::turn_bridge) review_dispatch_warning: Option<String>,
     pub(in crate::services::discord::turn_bridge) last_edit_text: String,
     pub(in crate::services::discord::turn_bridge) terminal_empty_response_notice: Option<String>,
     pub(in crate::services::discord::turn_bridge) terminal_full_replay_cleanup_msg_ids:
@@ -295,8 +291,6 @@ pub(super) struct DeliveryEpilogueContext<'a> {
     pub(super) already_receipted: bool,
     pub(super) terminal_body_visible: bool,
     pub(super) preserve_inflight_for_cleanup_retry: bool,
-    pub(super) should_complete_work_dispatch_after_delivery: bool,
-    pub(super) should_fail_dispatch_after_delivery: bool,
     pub(super) bridge_relay_delegated_to_watcher: bool,
     pub(super) watcher_delivery_pin: Option<&'a WatcherClaimIncarnation>,
     pub(super) inflight_generation: u64,

@@ -1,5 +1,7 @@
 # Change Surfaces
 
+Session watchers retain turn ownership, host reconciliation and mailbox wakeups. The former card and dispatch callbacks were removed in #8466 and #8705.
+
 <!-- doc-path-refs: removed src/services/discord/router/message_handler/voice_announcement_scope.rs src/services/discord/router/message_handler/voice_announcement_route.rs src/services/discord/runtime_bootstrap/voice.rs -->
 
 > Source: [`docs/agent-maintenance/index.md`](index.md). For every "where do I
@@ -2444,25 +2446,9 @@ Measured giant paths (planning metadata remains manual):
 - `src/cli/init.rs`
 - `src/cli/provider_cli/mod.rs`
 - `src/config/test_instance/environment.rs`
-- `src/db/auto_queue/entries.rs`
-- `src/db/dispatched_sessions.rs`
-- `src/db/dispatches/mod.rs`
 - `src/db/postgres.rs`
-- `src/dispatch/dispatch_context.rs`
-- `src/dispatch/dispatch_create.rs`
-- `src/dispatch/dispatch_status.rs`
 - `src/domain/campaign/verification_run.rs`
-- `src/engine/loader.rs`
-- `src/engine/mod.rs`
-- `src/engine/ops/db_ops.rs`
-- `src/pipeline.rs`
 - `src/receipt.rs`
-- `src/server/routes/agents_crud.rs`
-- `src/server/routes/health_api.rs`
-- `src/server/routes/kanban.rs`
-- `src/services/auto_queue.rs`
-- `src/services/auto_queue/activate_command.rs`
-- `src/services/auto_queue/cleanup_tasks.rs`
 - `src/services/claude.rs`
 - `src/services/claude/herdr_turn.rs`
 - `src/services/claude_tui/hook_relay/ordered_queue.rs`
@@ -2470,7 +2456,6 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/codex_tmux_wrapper.rs`
 - `src/services/codex_tui/input.rs`
 - `src/services/discord/commands/control.rs`
-- `src/services/discord/health.rs`
 - `src/services/discord/health/relay_state/lease.rs`
 - `src/services/discord/health/snapshot.rs`
 - `src/services/discord/outbound/turn_output_controller.rs`
@@ -2488,13 +2473,10 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/discord/turn_bridge/terminal_outcome_delivery.rs`
 - `src/services/discord/turn_presence/activity.rs`
 - `src/services/discord/turn_presence/supervisor.rs`
-- `src/services/dispatches/discord_delivery/orchestration.rs`
-- `src/services/dispatches/outbox_route.rs`
 - `src/services/herdr_launch.rs`
 - `src/services/onboarding/mod.rs`
 - `src/services/platform/binary_resolver.rs`
 - `src/services/routines/agent_executor.rs`
-- `src/services/routines/discord_log.rs`
 - `src/services/session_host/herdr_gate.rs`
 - `src/services/tmux_common.rs`
 - `src/services/tui_prompt_dedupe/binding_events.rs`

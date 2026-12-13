@@ -1,6 +1,3 @@
-//! The session force-kill through the production router on the fake Herdr rig and a throwaway PG:
-//! its disconnect and dispatch failure or retry happen only once the scoped run retired and settled.
-
 use super::*;
 use crate::services::discord::session_transition::SessionTransitionLease;
 use crate::services::dispatched_sessions::herdr_probe_tests::{
@@ -8,7 +5,6 @@ use crate::services::dispatched_sessions::herdr_probe_tests::{
 };
 
 const AGENT: &str = "e08-agent";
-const RUN: &str = "e08-run";
 const SELECTOR: &str = "claude-e08";
 
 /// The rig for test `name` in its own child, on a current-thread runtime so every probe runs.
@@ -29,14 +25,9 @@ fn rig_e08(
     Some((rig, runtime))
 }
 
-/// What a force-kill may change: session row and provider session id, both dispatches, their
-/// retries, the auto-queue run, the queue, the hosted row, the input hold and Herdr's writes.
 #[derive(Debug, Clone, PartialEq)]
 struct Killed {
     session: (String, Option<String>, Option<String>),
-    dispatches: Vec<(String, String)>,
-    retries: Vec<(String, i64)>,
-    run: String,
     queued: Vec<String>,
     row: Option<(herdr::HostedState, String)>,
     held: bool,
@@ -75,41 +66,27 @@ fn path(key: &str) -> String {
 }
 
 impl Node {
-    /// The bound execution as the agent's session on its dispatched card, and an active auto-queue
-    /// run of the agent whose only entry already failed, so an activation completes the run.
     async fn bind_e08(rig: &herdr::P11TerminationRig, state: herdr::HostedState) -> Self {
         let node = Self::bind(rig, state, Some(DISPATCH)).await;
         let channel = CHANNEL.to_string();
         sqlx::query("INSERT INTO agents (id, name, provider, discord_channel_id) VALUES ($1, 'E08', 'claude', $2)")
             .bind(AGENT).bind(&channel).execute(&node.pool).await.unwrap();
-        for statement in [
-            "INSERT INTO kanban_cards (id, title, status, assigned_agent_id) VALUES ('e08-card', 'e08', 'in_progress', 'e08-agent'), ('e08-aq-card', 'aq', 'in_progress', 'e08-agent')",
-            "UPDATE task_dispatches SET kanban_card_id = 'e08-card', to_agent_id = 'e08-agent', dispatch_type = 'implementation', title = id, context = '{}', retry_count = 0",
-            "INSERT INTO auto_queue_runs (id, repo, agent_id, status) VALUES ('e08-run', 'repo', 'e08-agent', 'active')",
-            "INSERT INTO auto_queue_slots (agent_id, slot_index, assigned_run_id, assigned_thread_group, thread_id_map) VALUES ('e08-agent', 0, 'e08-run', 0, CAST('{}' AS jsonb))",
-            "INSERT INTO auto_queue_entries (id, run_id, kanban_card_id, agent_id, status) VALUES ('e08-entry', 'e08-run', 'e08-aq-card', 'e08-agent', 'failed')",
-        ] {
-            sqlx::query(statement).execute(&node.pool).await.unwrap();
-        }
         node.sql("UPDATE sessions SET agent_id = 'e08-agent', claude_session_id = $2 WHERE session_key = $1", Some(SELECTOR)).await;
         node
     }
 
-    async fn kill(&self, retry: bool) -> (StatusCode, Value) {
-        self.post(
-            &path(&self.key),
-            json!({"retry": retry, "reason": "e08 test"}),
-        )
-        .await
+    async fn kill(&self) -> (StatusCode, Value) {
+        self.post(&path(&self.key), json!({"reason": "e08 test"}))
+            .await
     }
 
     /// The force-kill as its own task, so the test can drop or outlive its request.
-    fn spawn_kill(&self, retry: bool) -> tokio::task::JoinHandle<(StatusCode, Value)> {
+    fn spawn_kill(&self) -> tokio::task::JoinHandle<(StatusCode, Value)> {
         let (app, uri) = (self.app(), path(&self.key));
         tokio::spawn(async move {
             let bearer = format!("Bearer {AUTH}");
             let headers = [("authorization", bearer.as_str()), JSON];
-            let body = json!({"retry": retry, "reason": "e08 test"}).to_string();
+            let body = json!({"reason": "e08 test"}).to_string();
             crate::server::routes::cancel_route_test_post(&app, &uri, &headers, &body).await
         })
     }
@@ -119,35 +96,17 @@ impl Node {
             "SELECT status, active_dispatch_id, claude_session_id FROM sessions WHERE session_key = $1",
         )
         .bind(&self.key);
-        let dispatches =
-            sqlx::query_as("SELECT id, status FROM task_dispatches WHERE id = ANY($1) ORDER BY id")
-                .bind(vec![DISPATCH, SUCCESSOR]);
-        let retries = sqlx::query_as(
-            "SELECT status, retry_count::BIGINT FROM task_dispatches WHERE id <> ALL($1) ORDER BY created_at",
-        )
-        .bind(vec![DISPATCH, SUCCESSOR]);
         let queued = match self.shared.mailbox_peek(channel()) {
             Some(_) => test_queue::queued_texts(&self.shared, channel()).await,
             None => Vec::new(),
         };
         Killed {
             session: session.fetch_one(&self.pool).await.unwrap(),
-            dispatches: dispatches.fetch_all(&self.pool).await.unwrap(),
-            retries: retries.fetch_all(&self.pool).await.unwrap(),
-            run: self.run_status().await,
             queued,
             row: herdr::row(&self.pool, &self.key).await,
             held: herdr::held(),
             writes: rig.writes(),
         }
-    }
-
-    async fn run_status(&self) -> String {
-        sqlx::query_scalar("SELECT status FROM auto_queue_runs WHERE id = $1")
-            .bind(RUN)
-            .fetch_one(&self.pool)
-            .await
-            .unwrap()
     }
 
     /// The production router as the node `holder` serves it.
@@ -165,14 +124,6 @@ impl Node {
     }
 }
 
-/// The run's status, read after waiting long enough for a spawned activation to have run.
-async fn run_after_activation(node: &Node) -> String {
-    tokio::time::sleep(Duration::from_millis(3_500)).await;
-    node.run_status().await
-}
-
-// Positive control, retry off then on: on a writer-marked active row the force-kill retires, then
-// under the exclusion disconnects and fails or retries once; drain and wake follow its release.
 #[test]
 fn e08_force_kill_retires_then_applies_effects_once_pg() {
     let Some((rig, runtime)) =
@@ -214,42 +165,21 @@ fn e08_force_kill_retires_then_applies_effects_once_pg() {
             })
         }));
 
-        let (status, reply) = node.kill(false).await;
+        let (status, reply) = node.kill().await;
         assert!(held_flag.load(Ordering::SeqCst) && free_flag.load(Ordering::SeqCst));
         assert_eq!(status, StatusCode::OK, "{reply}");
         assert_eq!(
             reply,
             json!({"ok": true, "tmux_killed": false, "inflight_cleared": true,
                 "lifecycle_path": "herdr-terminate", "queued_remaining": 1, "queue_preserved": true,
-                "dispatch_failed": DISPATCH, "retry_dispatch_id": null, "retry_limit": 5,
-                "retry_skipped_reason": null, "queue_activation_requested": true,
                 "termination": result("retired", "retired")})
         );
         let after = node.killed(&rig).await;
         assert_eq!(after.closes(), 1);
         assert_eq!(after.session, kept("disconnected", None));
-        assert_eq!(after.dispatches, dispatches("failed", "dispatched"));
-        assert!(after.retries.is_empty());
         assert_eq!(after.queued, [test_queue::ORIGINAL], "the queue is kept");
         assert_eq!((after.row, after.held), (retired(), false));
         assert_eq!(cancelled_events(), before + 1, "one cancel observation");
-        wait_for("the agent's auto-queue to complete", async || {
-            node.run_status().await == "completed"
-        }).await;
-        assert_eq!(node.run_status().await, "completed", "the agent's auto-queue woke");
-
-        // With retry on, one retry dispatch is made through the origin's single writer, no wake.
-        let node = Node::again_e08(node, &rig).await;
-        node.start(51, "turn-a", Some(DISPATCH)).await;
-        let (status, reply) = node.kill(true).await;
-        assert_eq!(status, StatusCode::OK, "{reply}");
-        assert!(reply["retry_dispatch_id"].is_string(), "{reply}");
-        assert_eq!(reply["queue_activation_requested"], false);
-        let after = node.killed(&rig).await;
-        assert_eq!((after.closes(), after.session.clone()), (1, kept("disconnected", None)));
-        assert_eq!(after.dispatches, dispatches("failed", "dispatched"));
-        assert_eq!(after.retries, [("pending".to_string(), 1)]);
-        assert_eq!(run_after_activation(&node).await, "active", "a retry wakes nothing");
         node.finish().await;
     });
 }
@@ -265,7 +195,7 @@ fn e08_force_kill_failure_matrix_pg() {
     runtime.block_on(async {
         let refused_case = async |node: &Node, expected: (StatusCode, Value), closes: usize| {
             let untouched = node.killed(&rig).await;
-            let (status, reply) = node.kill(true).await;
+            let (status, reply) = node.kill().await;
             assert_eq!((status, reply["termination"].clone()), expected, "{reply}");
             let after = node.killed(&rig).await;
             assert_eq!(after.closes(), untouched.closes() + closes);
@@ -319,24 +249,22 @@ fn e08_force_kill_failure_matrix_pg() {
                 probe_flag.store(true, Ordering::SeqCst);
             })
         }));
-        let (status, reply) = node.kill(true).await;
+        let (status, reply) = node.kill().await;
         assert!(flag.load(Ordering::SeqCst));
         assert_eq!((status, reply["termination"].clone()), failed("retire CAS stale"));
         let after = node.killed(&rig).await;
         assert_eq!((after.closes(), after.session.clone()), (closed, kept("turn_active", Some(DISPATCH))));
-        assert_eq!((after.dispatches, after.retries), (dispatches("dispatched", "dispatched"), vec![]));
 
         // The retire landed but the turn's settlement failed: past the retire, still no effect.
         let node = Node::again_e08(node, &rig).await;
         node.start(51, "turn-a", Some(DISPATCH)).await;
         test_turn::arm_settlement_panic();
-        let (status, reply) = node.kill(true).await;
+        let (status, reply) = node.kill().await;
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{reply}");
         let detail = reply["termination"]["detail"].as_str().unwrap();
         assert!(detail.starts_with("retired, hold released; "), "{detail}");
         let after = node.killed(&rig).await;
         assert_eq!((after.row.clone(), after.session.clone()), (retired(), kept("turn_active", Some(DISPATCH))));
-        assert_eq!((after.dispatches, after.retries), (dispatches("dispatched", "dispatched"), vec![]));
 
         // The switch turned off between the pick and the adapter: Disabled, nothing run or wired back.
         let node = Node::again_e08(node, &rig).await;
@@ -368,31 +296,16 @@ fn e08_force_kill_failure_matrix_pg() {
                 probe_flag.store(true, Ordering::SeqCst);
             })
         }));
-        let (status, reply) = node.kill(true).await;
+        let (status, reply) = node.kill().await;
         assert!(flag.load(Ordering::SeqCst));
         assert_eq!((status, reply["termination"].clone()), (StatusCode::INTERNAL_SERVER_ERROR, result("retired", "retired")));
         assert!(reply["error"].as_str().unwrap().contains("session row moved on"), "{reply}");
         let after = node.killed(&rig).await;
         assert_eq!(after.session, kept("turn_active", Some(DISPATCH)), "never disconnected");
-        assert_eq!((after.dispatches, after.retries), (dispatches("dispatched", "dispatched"), vec![]));
-        assert_eq!(run_after_activation(&node).await, "active", "nothing woke");
-
-        // The effects meet a dispatch another writer already finished: the terminal status stays.
-        let node = Node::again_e08(node, &rig).await;
-        node.start(51, "turn-a", Some(DISPATCH)).await;
-        sqlx::query("UPDATE task_dispatches SET status = 'completed' WHERE id = $1").bind(DISPATCH).execute(&node.pool).await.unwrap();
-        let (status, reply) = node.kill(true).await;
-        assert_eq!(status, StatusCode::OK, "{reply}");
-        assert_eq!(reply["retry_dispatch_id"], Value::Null);
-        let after = node.killed(&rig).await;
-        assert_eq!(after.dispatches, dispatches("completed", "dispatched"), "never rewritten to failed");
-        assert!(after.retries.is_empty());
         node.finish().await;
     });
 }
 
-// A dropped request's run still retires and applies its effects, one retry. A request repeated
-// after the retire replays nothing, and two at once retire once with one retry.
 #[test]
 fn e08_force_kill_duplicate_abort_restart_pg() {
     let Some((rig, runtime)) = rig_e08("e08_force_kill_duplicate_abort_restart_pg", false) else {
@@ -403,7 +316,7 @@ fn e08_force_kill_duplicate_abort_restart_pg() {
         let node = Node::bind_e08(&rig, herdr::HostedState::Bound).await;
         node.start(51, "turn-a", Some(DISPATCH)).await;
         let mut hold = rig.hold_next_write();
-        let request = node.spawn_kill(true);
+        let request = node.spawn_kill();
         tokio::time::timeout(Duration::from_secs(10), &mut hold.reached)
             .await
             .expect("the close reached Herdr")
@@ -412,32 +325,28 @@ fn e08_force_kill_duplicate_abort_restart_pg() {
         assert!(request.await.unwrap_err().is_cancelled());
         hold.release.send(()).unwrap();
         wait_for("the dropped run's effects", async || {
-            node.killed(&rig).await.retries.len() == 1
+            node.killed(&rig).await.session == kept("disconnected", None)
         })
         .await;
         let after = node.killed(&rig).await;
         assert_eq!((after.session.clone(), after.row.clone()), (kept("disconnected", None), retired()));
-        assert_eq!(after.dispatches, dispatches("failed", "dispatched"));
 
         // The row reads active again on the successor: a repeat neither closes nor retries.
         node.sql("UPDATE sessions SET status = 'turn_active', active_dispatch_id = $2 WHERE session_key = $1", Some(SUCCESSOR)).await;
         let before = node.killed(&rig).await;
-        let (status, reply) = node.kill(true).await;
+        let (status, reply) = node.kill().await;
         let refused = result("refused", "execution identity differs");
         assert_eq!((status, reply["termination"].clone()), (StatusCode::CONFLICT, refused));
         assert_eq!(node.killed(&rig).await, before);
         drop(hold);
 
-        // Two requests at once on a live row whose pane already ended: one retire, one retry.
         let node = Node::again_e08(node, &rig).await;
         node.start(51, "turn-a", Some(DISPATCH)).await;
-        let (first, second) = tokio::join!(node.kill(true), node.kill(true));
+        let (first, second) = tokio::join!(node.kill(), node.kill());
         let mut statuses = [first.0, second.0];
         statuses.sort();
         assert_eq!(statuses, [StatusCode::OK, StatusCode::CONFLICT], "{first:?} {second:?}");
         let after = node.killed(&rig).await;
-        assert_eq!(after.retries, [("pending".to_string(), 1)], "one retry");
-        assert_eq!(after.dispatches, dispatches("failed", "dispatched"));
         node.finish().await;
     });
 }
@@ -470,6 +379,3 @@ pub(super) mod identity;
 
 #[path = "http_force_purge_tests.rs"]
 mod purge;
-
-#[path = "http_force_terminal_tests.rs"]
-mod terminal;

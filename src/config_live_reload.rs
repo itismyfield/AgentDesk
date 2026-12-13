@@ -614,8 +614,7 @@ mod tests {
                 .any(|line| line.contains("config hot-reload applied"))
         );
 
-        let both =
-            "server:\n  port: 8799\nreview:\n  enabled: false\nroutines:\n  max_due_per_tick: 14\n";
+        let both = "server:\n  port: 8799\nkanban:\n  relay_alert_threshold: 9\nroutines:\n  max_due_per_tick: 14\n";
         write(&path, both);
         let warnings: Vec<_> = logged_lines(&path)
             .into_iter()
@@ -627,7 +626,7 @@ mod tests {
             "{warnings:#?}"
         );
         assert!(
-            warnings[0].contains("seeded_at_boot=\"review.enabled\""),
+            warnings[0].contains("seeded_at_boot=\"kanban.relay_alert_threshold\""),
             "{warnings:#?}"
         );
         assert!(!warnings[0].contains("max_due_per_tick"), "{warnings:#?}");
@@ -731,10 +730,6 @@ mod tests {
         new = old.clone();
         new.data.dir = old.data.dir.join("moved");
         assert_eq!(restart_required_changes(&old, &new), vec!["data.dir"]);
-
-        new = old.clone();
-        new.policies.hook_timeout_ms = old.policies.hook_timeout_ms.wrapping_add(1);
-        assert_eq!(restart_required_changes(&old, &new), vec!["policies"]);
     }
 
     #[test]

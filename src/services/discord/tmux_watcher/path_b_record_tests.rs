@@ -1,10 +1,7 @@
-use std::sync::atomic::{AtomicBool, Ordering};
-
 use super::*;
 
 const TMUX: &str = "AgentDesk-claude-routine-path-b";
 const CHANNEL: u64 = 5_707_401;
-const LATER_DISPATCH: &str = "dispatch-B-created-after-A";
 
 fn row(user_msg_id: u64, turn_start_offset: u64) -> InflightTurnState {
     let mut state = InflightTurnState::new(
@@ -48,48 +45,34 @@ async fn stored(pool: &sqlx::PgPool, user_msg_id: u64) -> (Option<String>, Strin
     .unwrap()
 }
 
-async fn persist(pool: &sqlx::PgPool, record: &PathBRecord<'_>, fallback_called: &AtomicBool) {
+async fn persist(pool: &sqlx::PgPool, record: &PathBRecord<'_>) {
     record
-        .persist_transcript(
-            PathBTranscript {
-                pool: Some(pool),
-                channel_id: ChannelId::new(CHANNEL),
-                provider: &ProviderKind::Claude,
-                agent_id: None,
-                assistant_message: "watcher body",
-                events: &[],
-                channel_effects: crate::services::discord::scheduled_turn::ChannelEffects::Allowed,
-                completion_range: ("", 0),
-                settle_pin: None,
-                native_held: (false, false),
-                herdr_held: false,
-            },
-            || {
-                fallback_called.store(true, Ordering::SeqCst);
-                async { Some(LATER_DISPATCH.to_string()) }
-            },
-        )
+        .persist_transcript(PathBTranscript {
+            pool: Some(pool),
+            channel_id: ChannelId::new(CHANNEL),
+            provider: &ProviderKind::Claude,
+            agent_id: None,
+            assistant_message: "watcher body",
+            events: &[],
+            channel_effects: crate::services::discord::scheduled_turn::ChannelEffects::Allowed,
+            completion_range: ("", 0),
+            settle_pin: None,
+            native_held: (false, false),
+            herdr_held: false,
+        })
         .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_pinned_record_never_borrows_a_later_thread_dispatch_pg() {
     let (db, pool) = create_pool().await;
-    let called = AtomicBool::new(false);
-
-    // Turn A had no dispatch; B is the thread's newer pending dispatch.
     let a = row(1_420_000_000_000_000_001, 10);
     persist(
         &pool,
         &PathBRecord::select(None, Some(&a), TMUX, 100).unwrap(),
-        &called,
     )
     .await;
     assert_eq!(stored(&pool, a.user_msg_id).await.0, None);
-    assert!(
-        !called.load(Ordering::SeqCst),
-        "a pinned record must not consult the thread"
-    );
 
     // A dispatch another writer already stored for the turn survives a pinned rewrite.
     let b = row(1_420_000_000_000_000_002, 10);
@@ -114,7 +97,6 @@ async fn a_pinned_record_never_borrows_a_later_thread_dispatch_pg() {
     persist(
         &pool,
         &PathBRecord::select(None, Some(&b), TMUX, 100).unwrap(),
-        &called,
     )
     .await;
     assert_eq!(
@@ -122,47 +104,17 @@ async fn a_pinned_record_never_borrows_a_later_thread_dispatch_pg() {
         (Some("dispatch-A".to_string()), "watcher body".to_string())
     );
 
-    // The pin's own dispatch, or its prompt's DISPATCH: prefix, is the turn's.
     let mut c = row(1_420_000_000_000_000_003, 10);
     c.dispatch_id = Some("dispatch-A".into());
     persist(
         &pool,
         &PathBRecord::select(None, Some(&c), TMUX, 100).unwrap(),
-        &called,
     )
     .await;
     assert_eq!(
         stored(&pool, c.user_msg_id).await.0.as_deref(),
         Some("dispatch-A")
     );
-    let mut d = row(1_420_000_000_000_000_004, 10);
-    d.user_text = "DISPATCH:dispatch-D - title".into();
-    persist(
-        &pool,
-        &PathBRecord::select(None, Some(&d), TMUX, 100).unwrap(),
-        &called,
-    )
-    .await;
-    assert_eq!(
-        stored(&pool, d.user_msg_id).await.0.as_deref(),
-        Some("dispatch-D")
-    );
-    assert!(!called.load(Ordering::SeqCst));
-
-    // A late row keeps the thread fallback it always had.
-    let e = row(1_420_000_000_000_000_005, 10);
-    persist(
-        &pool,
-        &PathBRecord::select(Some(&e), None, TMUX, 100).unwrap(),
-        &called,
-    )
-    .await;
-    assert_eq!(
-        stored(&pool, e.user_msg_id).await.0.as_deref(),
-        Some(LATER_DISPATCH)
-    );
-    assert!(called.load(Ordering::SeqCst));
-
     pool.close().await;
     db.drop().await;
 }
@@ -247,22 +199,19 @@ async fn native_codex_tool_offsets_persist_pg() {
     let turn = row(1_420_000_000_000_000_031, start);
     PathBRecord::select(None, Some(&turn), TMUX, start + current.len() as u64)
         .unwrap()
-        .persist_transcript(
-            PathBTranscript {
-                pool: Some(&pool),
-                channel_id: ChannelId::new(CHANNEL),
-                provider: &ProviderKind::Codex,
-                agent_id: None,
-                assistant_message: &response,
-                events: &tools.transcript_events,
-                channel_effects: crate::services::discord::scheduled_turn::ChannelEffects::Allowed,
-                completion_range: ("", 0),
-                settle_pin: None,
-                native_held: (false, false),
-                herdr_held: false,
-            },
-            || async { None },
-        )
+        .persist_transcript(PathBTranscript {
+            pool: Some(&pool),
+            channel_id: ChannelId::new(CHANNEL),
+            provider: &ProviderKind::Codex,
+            agent_id: None,
+            assistant_message: &response,
+            events: &tools.transcript_events,
+            channel_effects: crate::services::discord::scheduled_turn::ChannelEffects::Allowed,
+            completion_range: ("", 0),
+            settle_pin: None,
+            native_held: (false, false),
+            herdr_held: false,
+        })
         .await;
     let events: String =
         sqlx::query_scalar("SELECT events_json::text FROM session_transcripts WHERE turn_id = $1")
@@ -315,22 +264,19 @@ async fn path_b_settles_only_the_scheduled_turn_that_owns_the_committed_range_pg
                 source: PathBSource::Late,
             });
             record
-                .persist_transcript(
-                    PathBTranscript {
-                        pool: Some(&pool),
-                        channel_id: ChannelId::new(CHANNEL),
-                        provider: &ProviderKind::Claude,
-                        agent_id: None,
-                        assistant_message: "watcher body",
-                        events: &[],
-                        channel_effects: ChannelEffects::Suppressed,
-                        completion_range: (TMUX, 100),
-                        settle_pin: pin.as_ref(),
-                        native_held: (false, false),
-                        herdr_held: false,
-                    },
-                    || async { None },
-                )
+                .persist_transcript(PathBTranscript {
+                    pool: Some(&pool),
+                    channel_id: ChannelId::new(CHANNEL),
+                    provider: &ProviderKind::Claude,
+                    agent_id: None,
+                    assistant_message: "watcher body",
+                    events: &[],
+                    channel_effects: ChannelEffects::Suppressed,
+                    completion_range: (TMUX, 100),
+                    settle_pin: pin.as_ref(),
+                    native_held: (false, false),
+                    herdr_held: false,
+                })
                 .await;
         }
     };
@@ -398,22 +344,19 @@ async fn path_b_checks_native_custody_on_the_pin_and_late_rows_separately_pg() {
         settle_committed_range(Some(&pool), (&pin, pin_held), (TMUX, 100), "NO_REPLY", &[]).await;
         PathBRecord::select(Some(&late), Some(&pin), TMUX, 100)
             .unwrap()
-            .persist_transcript(
-                PathBTranscript {
-                    pool: Some(&pool),
-                    channel_id: ChannelId::new(CHANNEL),
-                    provider: &ProviderKind::Claude,
-                    agent_id: None,
-                    assistant_message: "watcher body",
-                    events: &[],
-                    channel_effects: ChannelEffects::Allowed,
-                    completion_range: (TMUX, 100),
-                    settle_pin: Some(&pin),
-                    native_held: (pin_held, !pin_held),
-                    herdr_held: false,
-                },
-                || async { None },
-            )
+            .persist_transcript(PathBTranscript {
+                pool: Some(&pool),
+                channel_id: ChannelId::new(CHANNEL),
+                provider: &ProviderKind::Claude,
+                agent_id: None,
+                assistant_message: "watcher body",
+                events: &[],
+                channel_effects: ChannelEffects::Allowed,
+                completion_range: (TMUX, 100),
+                settle_pin: Some(&pin),
+                native_held: (pin_held, !pin_held),
+                herdr_held: false,
+            })
             .await;
         let body: Option<String> = sqlx::query_scalar(
             "SELECT assistant_message FROM session_transcripts WHERE turn_id = $1",

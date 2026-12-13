@@ -1241,7 +1241,7 @@ mod tests {
     #[test]
     fn allowed_bot_idle_claude_tui_completion_replaces_hourglass_once() {
         use crate::services::agent_protocol::RuntimeHandoffKind;
-        use crate::services::discord::{dispatch_policy, turn_view_reconciler};
+        use crate::services::discord::{turn_admission, turn_view_reconciler};
 
         with_isolated_runtime_root(|_root| {
             test_rt().block_on(async {
@@ -1251,7 +1251,7 @@ mod tests {
                 let announce = UserId::new(8510);
                 let prompt = "Check the latest turn report";
                 let provider = ProviderKind::Claude;
-                assert!(dispatch_policy::is_allowed_turn_sender(
+                assert!(turn_admission::is_allowed_turn_sender(
                     &[],
                     Some(announce.get()),
                     announce.get(),

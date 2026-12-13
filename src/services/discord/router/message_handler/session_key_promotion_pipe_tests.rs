@@ -341,13 +341,9 @@ else:
             ((new.clone(), Some(nonce)), Some(id)),
             "actual pipe dispatch must commit primary, alias, and nonce together"
         );
-        config.policies.hot_reload = false;
-        config.policies.dir = root.path().join("policies");
-        std::fs::create_dir_all(&config.policies.dir).unwrap();
         let broadcast = crate::eventbus::new_broadcast();
         let state = crate::app_state::AppState {
             pg_pool: Some(pool.clone()),
-            engine: crate::ke_engine_test_host::policy_engine(&config).unwrap(),
             config: Arc::new(config),
             batch_buffer: crate::eventbus::spawn_batch_flusher(broadcast.clone()),
             broadcast_tx: broadcast,
@@ -357,7 +353,6 @@ else:
         let killed = crate::services::dispatched_sessions::force_kill_session_impl_with_reason(
             &state,
             &row.0,
-            false,
             "manual: isolated pipe primary",
         )
         .await;

@@ -116,9 +116,6 @@ fn b2a_native_bound_health_child() {
     config.config_hot_reload = false;
     config.session_hosts = Default::default();
     config.database.pool_max = 1;
-    config.policies.dir = instance.root.join("runtime/native-empty-policies");
-    config.policies.hot_reload = false;
-    std::fs::create_dir_all(&config.policies.dir).unwrap();
     for provider in config.providers.values_mut() {
         provider.runtime = Some("pipe".into());
         provider.tui_hosting = Some(false);
@@ -152,12 +149,6 @@ fn b2a_native_bound_health_child() {
                 .await
                 .expect("fresh private session census");
             assert_eq!(sessions, 0, "no recovered process may enter this fixture");
-            let engine = crate::engine::PolicyEngine::new_with_pg(
-                &config,
-                Some(pool.clone()),
-                crate::services::discord::health::slot_row_host_refusal,
-            )
-            .expect("empty native policy engine");
             tokio::spawn(async move {
                 for _ in 0..1200 {
                     if let Ok(Some(witness)) = lifecycle::health_witness() {
@@ -181,7 +172,7 @@ fn b2a_native_bound_health_child() {
                 }
                 panic!("production server never published its actual bound witness");
             });
-            crate::server::run(config, engine, registry, Some(pool))
+            crate::server::run(config, registry, Some(pool))
                 .await
                 .expect("production native HTTP server");
             panic!("native HTTP child returned before its original Popen was stopped");

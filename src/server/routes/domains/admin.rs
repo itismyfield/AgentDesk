@@ -6,8 +6,8 @@ use axum::{
 };
 
 use super::super::{
-    ApiRouter, AppState, campaigns, escalation, home_metrics, protected_api_domain, release_notes,
-    search, server_campaigns, settings, stats,
+    ApiRouter, AppState, campaigns, home_metrics, protected_api_domain, release_notes, search,
+    server_campaigns, settings, stats,
 };
 
 pub(in crate::server::routes) mod human_waits;
@@ -119,10 +119,6 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
             .route(
                 "/settings/operator-connectors",
                 get(settings::get_operator_connectors),
-            )
-            .route(
-                "/internal/escalation/emit",
-                post(escalation::emit_escalation),
             )
             .route("/home/kpi-trends", get(home_metrics::home_kpi_trends)),
         state,

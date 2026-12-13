@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { readCachedGet } from "./httpClient";
-import { campaignNodeLiveSchema, campaignSchema, getCampaigns, isRejectedSave, setCampaignAutoQueue, updateCampaignNode } from "./campaigns";
+import { campaignNodeLiveSchema, campaignSchema, getCampaigns, isRejectedSave, updateCampaignNode } from "./campaigns";
 
 const timestamp = "2026-09-20T00:00:00Z";
 const campaignPayload = {
@@ -170,17 +170,12 @@ it("restores the fields a summary copy left out before any save, so the ledger k
   expect(body.nodes[0].evidence_records).toEqual(stored.nodes[0].evidence_records);
   expect(body.nodes[1].details).toBe("deploy notes");
   expect(body).not.toHaveProperty("nodes_partial");
-
-  fetchMock.mockClear();
-  await setCampaignAutoQueue(summary, true);
-  const autoBody = JSON.parse(fetchMock.mock.calls[1][1]?.body as string);
-  expect(autoBody.nodes.map((node: { details: string }) => node.details)).toEqual(["review notes", "deploy notes"]);
 });
 
 it("reports a summary save whose pre-read failed as never sent", async () => {
   const summary = campaignSchema.parse({ ...campaignPayload, nodes_partial: true });
   fetchMock.mockRejectedValue(new TypeError("Failed to fetch"));
-  const failure = await setCampaignAutoQueue(summary, true).catch((error: unknown) => error);
+  const failure = await updateCampaignNode(summary, summary.nodes[0]).catch((error: unknown) => error);
   expect(isRejectedSave(failure)).toBe(true);
   expect((failure as Error).message).toContain("Failed to fetch");
   expect(fetchMock.mock.calls.every(([, options]) => (options?.method ?? "GET") === "GET")).toBe(true);
@@ -203,21 +198,11 @@ it("saves against the edited revision while preserving sibling tasks and nullabl
   expect(result.nodes[0].evidence_records[0].command).toBeNull();
 });
 
-it("leaves auto_queue out of node saves and sends it only from the auto-run switch", async () => {
+it("leaves auto_queue out of node saves", async () => {
   fetchMock.mockResolvedValue(response({ campaign }));
   await updateCampaignNode(campaign, { ...campaign.nodes[0], next_action: "Inspect CI" });
   expect(JSON.parse(fetchMock.mock.calls[0][1]?.body as string)).not.toHaveProperty("auto_queue");
   expect(campaign.auto_queue).toBe(false);
-
-  fetchMock.mockResolvedValue(response({ campaign: { ...campaignPayload, auto_queue: true, revision: 8 },
-    handoff: { queued: [{ node_id: "deploy", card_id: "card-9", run_id: "run-3" }], waiting: [] } }));
-  const result = await setCampaignAutoQueue(campaign, true);
-  const body = JSON.parse(fetchMock.mock.calls[1][1]?.body as string);
-  expect(body).toMatchObject({ expected_revision: 7, auto_queue: true });
-  expect(body.nodes).toEqual(campaign.nodes);
-  expect(result.campaign.auto_queue).toBe(true);
-  expect(result.handoff?.queued[0].node_id).toBe("deploy");
-  expect(result.handoffError).toBeNull();
 });
 
 it("applies serde defaults for absent arrays and optional text while retaining additive fields", () => {

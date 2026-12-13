@@ -430,10 +430,8 @@ async fn start_reserved_headless_turn_admitted(
             .sessions
             .get(&channel_id)
             .and_then(|session| session.channel_name.as_deref());
-        DispatchProfile::for_turn(
-            None,
-            settings::resolve_dispatch_profile(channel_id, channel_name),
-        )
+        settings::resolve_dispatch_profile(channel_id, channel_name)
+            .unwrap_or(DispatchProfile::Full)
     };
 
     let fast_mode_channel_id =
@@ -843,8 +841,6 @@ async fn start_reserved_headless_turn_admitted(
         role_binding.as_ref(),
         false,
         PromptProfiles::headless(dispatch_profile),
-        None,
-        None,
         sak_for_system,
         None,
         Some(&memory_settings),

@@ -28,9 +28,6 @@ pub(super) struct IdleReadState<'a> {
     pub(super) task_notification_kind: Option<TaskNotificationKind>,
     pub(super) ready_for_input_tracker: &'a mut crate::services::provider::ReadyForInputIdleTracker,
     pub(super) fresh_ready_for_input_idle: &'a mut bool,
-    pub(super) ready_for_input_stall_inflight_snapshot: &'a mut Option<InflightTurnState>,
-    pub(super) ready_for_input_stall_dispatch_id: &'a mut Option<String>,
-    pub(super) ready_for_input_failure_notice: &'a mut Option<String>,
     pub(super) fresh_assistant_text_seen: bool,
     pub(super) last_output_at: &'a tokio::time::Instant,
 }
@@ -60,9 +57,6 @@ pub(super) async fn process_idle_read(phase: IdleReadState<'_>, off: u64) -> Idl
         task_notification_kind,
         ready_for_input_tracker,
         fresh_ready_for_input_idle,
-        ready_for_input_stall_inflight_snapshot,
-        ready_for_input_stall_dispatch_id,
-        ready_for_input_failure_notice,
         fresh_assistant_text_seen,
         last_output_at,
     } = phase;
@@ -178,33 +172,10 @@ pub(super) async fn process_idle_read(phase: IdleReadState<'_>, off: u64) -> Idl
                         watcher_provider,
                         channel_id.get(),
                     );
-                let dispatch_id = resolve_dispatched_thread_dispatch_from_db(
-                    shared.pg_pool.as_ref(),
-                    watcher_thread_channel_id.unwrap_or_else(|| channel_id.get()),
-                )
-                .or_else(|| {
-                    stall_inflight_snapshot
-                        .as_ref()
-                        .and_then(|state| state.dispatch_id.clone())
-                });
-                *ready_for_input_stall_inflight_snapshot = stall_inflight_snapshot;
-                if let Some(dispatch_id) = dispatch_id {
-                    *ready_for_input_stall_dispatch_id = Some(dispatch_id);
-                    *ready_for_input_failure_notice = Some(format!(
-                        "⚠️ 작업 후 `Ready for input` 상태에서 멈춰 dispatch를 실패 처리합니다.\n사유: {READY_FOR_INPUT_STUCK_REASON}"
-                    ));
-                } else {
-                    tracing::info!(
-                        target: "agentdesk::services::discord::tmux::tmux_watcher::turn_stream_collector",
-                        "  [{ts}] 👁 watcher detected post-work Ready-for-input idle for {} with no dispatch; suppressing dispatch-failure notice",
-                        tmux_session_name
-                    );
-                }
                 watcher_handle_no_dispatch_post_work_idle_body(
                     full_response,
                     terminal_kind,
-                    ready_for_input_stall_inflight_snapshot.as_ref(),
-                    ready_for_input_stall_dispatch_id.is_some(),
+                    stall_inflight_snapshot.as_ref(),
                     tmux_session_name,
                     fresh_assistant_text_seen,
                     *current_offset,

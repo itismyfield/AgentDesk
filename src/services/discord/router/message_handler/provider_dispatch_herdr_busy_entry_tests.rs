@@ -292,7 +292,7 @@ impl Intake {
             ExpectedPin::Verified,
             Arc::default(),
             (false, Some((parent, cache_name))),
-            (None, None),
+            None,
         )
     }
 
@@ -306,14 +306,7 @@ impl Intake {
         expected: ExpectedPin,
         output_gate: Arc<http_start::OutputGate>,
     ) -> Self {
-        Self::with_launch(
-            fx,
-            started,
-            expected,
-            output_gate,
-            (false, None),
-            (None, None),
-        )
+        Self::with_launch(fx, started, expected, output_gate, (false, None), None)
     }
 
     fn with_launch(
@@ -322,10 +315,7 @@ impl Intake {
         expected: ExpectedPin,
         output_gate: Arc<http_start::OutputGate>,
         (launch, thread): (bool, Option<(u64, bool)>),
-        (engine, writer_runtime): (
-            Option<crate::engine::PolicyEngine>,
-            Option<tokio::runtime::Runtime>,
-        ),
+        writer_runtime: Option<tokio::runtime::Runtime>,
     ) -> Self {
         let generation = discord::runtime_store::generation_path().unwrap();
         std::fs::create_dir_all(generation.parent().unwrap()).unwrap();
@@ -474,7 +464,6 @@ impl Intake {
             own.restart.current_generation = discord::runtime_store::process_generation();
             own.token_hash = TOKEN.into();
             own.api_port = api.port;
-            own.policy.engine = engine;
             shared.settings.write().await.provider = ProviderKind::Claude;
             shared.restart.reconcile_done.store(true, Ordering::Release);
             shared.http.cached_serenity_ctx.set(ctx).unwrap();

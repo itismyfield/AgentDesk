@@ -500,8 +500,6 @@ jobs:
         with:
           node-version-file: ".nvmrc"
 
-      - name: Policy JS unit tests
-        run: npm run test:policies
 
       - name: just fmt-check
         run: just fmt-check

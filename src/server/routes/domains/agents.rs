@@ -43,7 +43,6 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
             .route("/agents/{id}/handoff", post(agents::agent_handoff))
             .route("/agents/{id}/cron", get(cron_api::agent_cron_jobs))
             .route("/agents/{id}/skills", get(agents::agent_skills))
-            .route("/policies", get(agents_crud::list_policies))
             // #1066 /api/memory dual-mode (memento-or-local)
             .route("/memory/recall", post(memory_api::memory_recall))
             .route("/memory/remember", post(memory_api::memory_remember))

@@ -12,7 +12,6 @@ pub mod analytics;
 #[cfg(test)]
 mod api_transport_tests;
 pub mod auth;
-pub mod auto_queue;
 pub mod campaigns;
 mod channel_clear_api;
 pub mod claude_accounts_api;
@@ -25,12 +24,10 @@ mod decisions_tests;
 mod desktop_handoff;
 pub mod discord;
 pub mod dispatched_sessions;
-pub mod dispatches;
 pub mod dm_reply;
 pub mod docs;
 mod domains;
 pub(crate) mod e2e_control;
-pub mod escalation;
 mod etag;
 mod execution_requirements;
 pub mod github;
@@ -41,8 +38,6 @@ pub mod hooks;
 mod imessage_input_notice;
 #[cfg(all(test, unix))]
 mod imessage_input_notice_tests;
-pub mod kanban;
-pub mod kanban_repos;
 mod local_quotas;
 mod maintenance;
 pub mod memory_api;
@@ -50,7 +45,6 @@ pub mod message_outbox;
 pub mod messages;
 pub mod monitoring;
 pub mod onboarding;
-pub mod pipeline;
 pub mod pr_summary;
 mod prompt_audit;
 pub mod prompt_manifest_retention;
@@ -61,9 +55,6 @@ mod queued_inputs_api;
 pub mod receipt;
 mod release_notes;
 mod respond;
-pub mod resume;
-pub mod review_verdict;
-pub mod reviews;
 pub mod routines;
 #[cfg(test)]
 mod runtime_profile_tests;
@@ -83,16 +74,6 @@ mod turn_lease;
 #[cfg(unix)]
 mod herdr_terminate;
 
-#[cfg(test)]
-#[path = "tests/auto_queue_preflight_harness_tests.rs"]
-mod auto_queue_preflight_harness_tests;
-
-#[cfg(test)]
-mod auto_queue_admission_pg_tests;
-
-#[cfg(test)]
-mod auto_queue_lifecycle_pg_tests;
-
 use axum::{
     Router,
     http::header::CONTENT_TYPE,
@@ -102,8 +83,6 @@ use axum::{
 #[cfg(test)]
 use std::sync::Arc;
 
-#[cfg(test)]
-use crate::engine::PolicyEngine;
 use crate::error::{AppError, ErrorCode};
 use crate::services::discord::health::HealthRegistry;
 use crate::utils::loopback_url::is_loopback_host;
@@ -118,33 +97,6 @@ pub type AppState = crate::app_state::AppState<HealthRegistry>;
 
 pub(crate) type ApiRouter = Router<AppState>;
 
-pub(crate) use self::ExplicitAuthMutationRoute as AuthRoute;
-/// Shared route labels used by the boot audit and the handlers' auth gates.
-pub use crate::services::explicit_auth_route::ExplicitAuthMutationRoute;
-
-/// Mutation routes that gate themselves with `require_explicit_bearer_token`.
-/// Kept in one place so the boot-time audit emits a complete inventory.
-/// Order matches code-grep order for stable log output.
-/// (#2257 concern 1 — operators need to see at startup which write
-/// endpoints are mounted on a fail-open auth config.)
-pub const EXPLICIT_AUTH_MUTATION_ROUTES: &[ExplicitAuthMutationRoute] = &[
-    AuthRoute::KANBAN_REREVIEW,
-    AuthRoute::KANBAN_BATCH_REREVIEW,
-    AuthRoute::KANBAN_REOPEN,
-    AuthRoute::KANBAN_FORCE_TRANSITION,
-    AuthRoute::AUTO_QUEUE_SUBMIT_ORDER,
-];
-
-/// Mutation routes that fail closed unless an operator auth mechanism is
-/// configured. These routes are still useful in the boot audit because they
-/// explain why an endpoint may reject all callers on auth-less installs.
-pub const FAIL_CLOSED_OPERATOR_MUTATION_ROUTES: &[&str] = &[];
-
-/// Startup bind-security decision (#3870). The control-plane auth middleware is
-/// fail-open when `server.auth_token` is unset (`auth.rs` — no token means
-/// pass-through), so binding a token-less server to a non-loopback interface
-/// exposes the entire mutating control-plane (deploy gate, agent CRUD, dispatch
-/// create) to the LAN with no auth.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BindSecurityDecision {
     /// Bind to the requested host unchanged — it is either loopback, a token is
@@ -189,212 +141,6 @@ pub fn resolve_secure_bind_host(config: &crate::config::Config) -> (String, Bind
             requested_host: config.server.host.clone(),
         },
     )
-}
-
-/// Emits a structured boot-time audit identifying whether the explicit-auth
-/// mutation routes will fail-open with the current configuration. Called
-/// once from `server::run` after the listener binds. Does NOT change
-/// behavior — operators choose whether to add a token or restrict the
-/// host/port; this only guarantees they get a clear signal in the logs.
-///
-/// Policy decision intentionally deferred: agentdesk control plane today
-/// runs on a private loopback in single-operator deployments where neither
-/// `server.auth_token` nor `kanban.manager_channel_id` is configured. A
-/// hard-require would block those installs. See #2257.
-pub fn audit_explicit_auth_routes_on_boot(config: &crate::config::Config) {
-    let token_set = config
-        .server
-        .auth_token
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .is_some();
-    let channel_set = config
-        .kanban
-        .manager_channel_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .is_some();
-    if token_set || channel_set {
-        tracing::info!(
-            auth_token_configured = token_set,
-            manager_channel_configured = channel_set,
-            mutation_routes = EXPLICIT_AUTH_MUTATION_ROUTES.len(),
-            fail_closed_operator_routes = ?FAIL_CLOSED_OPERATOR_MUTATION_ROUTES,
-            "explicit-auth mutation routes will require Bearer token and/or x-channel-id"
-        );
-        return;
-    }
-    tracing::warn!(
-        auth_token_configured = false,
-        manager_channel_configured = false,
-        mutation_routes = ?EXPLICIT_AUTH_MUTATION_ROUTES,
-        fail_closed_operator_routes = ?FAIL_CLOSED_OPERATOR_MUTATION_ROUTES,
-        host = %config.server.host,
-        port = config.server.port,
-        "FAIL-OPEN: neither server.auth_token nor kanban.manager_channel_id is configured — \
-         the mutation_routes endpoints accept any caller that can reach the bind address; \
-         fail_closed_operator_routes reject all callers until auth is configured. \
-         Restrict the bind host (e.g. 127.0.0.1) or configure server.auth_token before exposing to untrusted clients. (#2257)"
-    );
-}
-
-#[cfg(test)]
-mod audit_explicit_auth_routes_tests {
-    use super::*;
-
-    fn test_config() -> crate::config::Config {
-        let mut config = crate::config::Config::default();
-        config.server.host = "127.0.0.1".to_string();
-        config.server.port = 8791;
-        config
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn live_mutation_routes_enforce_explicit_auth_before_state_access() {
-        use axum::{
-            body::{Body, to_bytes},
-            extract::ConnectInfo,
-            http::{Request, StatusCode},
-        };
-        use tower::ServiceExt;
-
-        // Pin the guard's config lookup to synthetic local fixtures. No pool,
-        // listener, policy files, runtime config, or external services are used.
-        let temp = tempfile::tempdir().unwrap();
-        let config_path = temp.path().join("agentdesk.yaml");
-        let _config_guard =
-            crate::config::TestEnvVarGuard::set_path("AGENTDESK_CONFIG", &config_path);
-        let _e2e_guard = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
-            "AGENTDESK_E2E_CONTROL",
-            std::ffi::OsStr::new("0"),
-        );
-        let mut config = test_config();
-        config.data.dir = temp.path().join("data");
-        config.policies.dir = temp.path().join("empty-policies");
-        config.policies.hot_reload = false;
-        std::fs::create_dir_all(&config.policies.dir).unwrap();
-        let engine = crate::ke_engine_test_host::policy_engine(&config).unwrap();
-        let routes = [
-            ("/kanban-cards/card/rereview", "{}", "rereview"),
-            (
-                "/kanban-cards/batch-rereview",
-                r#"{"issues":[1]}"#,
-                "batch rereview",
-            ),
-            ("/kanban-cards/card/reopen", "{}", "reopen"),
-            (
-                "/kanban-cards/card/transition",
-                r#"{"status":"ready"}"#,
-                "force-transition",
-            ),
-            ("/queue/runs/run/order", r#"{"order":[1]}"#, "submit_order"),
-        ];
-
-        for (token_required, channel_required) in
-            [(true, false), (false, true), (true, true), (false, false)]
-        {
-            config.server.auth_token = token_required.then(|| "slice-a-token".to_string());
-            config.kanban.manager_channel_id =
-                channel_required.then(|| "slice-a-channel".to_string());
-            // `Serialize` redacts auth_token for the wire; write it into the raw
-            // fixture the way `config::save_to_path` does for the real file.
-            let mut fixture = serde_json::to_value(&config).unwrap();
-            fixture["server"]["auth_token"] = serde_json::json!(config.server.auth_token);
-            std::fs::write(&config_path, serde_yaml::to_string(&fixture).unwrap()).unwrap();
-            let state = AppState {
-                pg_pool: None,
-                engine: engine.clone(),
-                config: Arc::new(config.clone()),
-                broadcast_tx: crate::eventbus::new_broadcast(),
-                batch_buffer: Default::default(),
-                health_registry: None,
-                cluster_instance_id: None,
-            };
-            let app = Router::new()
-                .merge(domains::access::router(state.clone()))
-                .merge(domains::kanban::router(state.clone()))
-                .merge(domains::ops::router(state.clone()))
-                .with_state(state);
-
-            for (path, body, operation) in routes {
-                for bearer in [None, Some("wrong-token"), Some("slice-a-token")] {
-                    for channel in [None, Some("wrong-channel"), Some("slice-a-channel")] {
-                        let mut request = Request::builder()
-                            .method("POST")
-                            .uri(path)
-                            .header("content-type", "application/json")
-                            .header("origin", "http://127.0.0.1:8791");
-                        if let Some(bearer) = bearer {
-                            request = request.header("authorization", format!("Bearer {bearer}"));
-                        }
-                        if let Some(channel) = channel {
-                            request = request.header("x-channel-id", channel);
-                        }
-                        let mut request = request.body(Body::from(body)).unwrap();
-                        // General auth accepts this same-origin loopback peer;
-                        // the handler must still enforce its explicit gate.
-                        request.extensions_mut().insert(ConnectInfo(
-                            "127.0.0.1:12345".parse::<std::net::SocketAddr>().unwrap(),
-                        ));
-                        let response = app.clone().oneshot(request).await.unwrap();
-                        let failure = if token_required && bearer != Some("slice-a-token") {
-                            Some("explicit Bearer token")
-                        } else if channel_required && channel != Some("slice-a-channel") {
-                            Some("PMD channel authorization")
-                        } else {
-                            None
-                        };
-                        assert_eq!(
-                            response.status(),
-                            if failure.is_some() {
-                                StatusCode::UNAUTHORIZED
-                            } else {
-                                StatusCode::SERVICE_UNAVAILABLE
-                            },
-                            "{path}: token_required={token_required}, channel_required={channel_required}, bearer={bearer:?}, channel={channel:?}"
-                        );
-                        if let Some(failure) = failure {
-                            let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
-                            let message = std::str::from_utf8(&bytes).unwrap();
-                            assert!(
-                                message.contains(&format!("{operation} requires {failure}")),
-                                "{message}"
-                            );
-                        }
-                    }
-                }
-            }
-
-            let public = app
-                .clone()
-                .oneshot(
-                    Request::builder()
-                        .uri("/auth/session")
-                        .body(Body::empty())
-                        .unwrap(),
-                )
-                .await
-                .unwrap();
-            assert_eq!(public.status(), StatusCode::OK);
-            let retired = app
-                .oneshot(
-                    Request::builder()
-                        .method("POST")
-                        .uri("/kanban-cards/batch-transition")
-                        .header("authorization", "Bearer slice-a-token")
-                        .header("x-channel-id", "slice-a-channel")
-                        .body(Body::empty())
-                        .unwrap(),
-                )
-                .await
-                .unwrap();
-            // The remaining /kanban-cards/{id} resource matches this path,
-            // but exposes no POST method after bulk transition was retired.
-            assert_eq!(retired.status(), StatusCode::METHOD_NOT_ALLOWED);
-        }
-    }
 }
 
 #[cfg(test)]
@@ -498,7 +244,6 @@ mod bind_security_tests {
 
 #[cfg(test)]
 pub fn api_router_with_pg(
-    engine: PolicyEngine,
     config: crate::config::Config,
     broadcast_tx: crate::eventbus::BroadcastTx,
     batch_buffer: crate::eventbus::BatchBuffer,
@@ -506,7 +251,6 @@ pub fn api_router_with_pg(
     pg_pool: Option<sqlx::PgPool>,
 ) -> Router {
     api_router_with_pg_and_cluster(
-        engine,
         config,
         broadcast_tx,
         batch_buffer,
@@ -518,7 +262,6 @@ pub fn api_router_with_pg(
 
 #[cfg(test)]
 pub fn api_router_with_pg_and_cluster(
-    engine: PolicyEngine,
     config: crate::config::Config,
     broadcast_tx: crate::eventbus::BroadcastTx,
     batch_buffer: crate::eventbus::BatchBuffer,
@@ -528,7 +271,6 @@ pub fn api_router_with_pg_and_cluster(
 ) -> Router {
     let state = AppState {
         pg_pool,
-        engine,
         config: Arc::new(config),
         broadcast_tx,
         batch_buffer,
@@ -569,8 +311,6 @@ fn compose_api_router(state: AppState) -> ApiRouter {
     runtime
         .merge(domains::onboarding::router(state.clone()))
         .merge(domains::agents::router(state.clone()))
-        .merge(domains::kanban::router(state.clone()))
-        .merge(domains::reviews::router(state.clone()))
         .merge(domains::ops::router(state.clone()))
         .merge(domains::integrations::router(state.clone()))
         .merge(domains::admin::router(state))

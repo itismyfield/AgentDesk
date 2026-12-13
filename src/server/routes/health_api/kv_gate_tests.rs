@@ -39,11 +39,8 @@ async fn health_gate_kv_timeout_does_not_report_fallback_as_effective() {
         .unwrap();
     let proxy = PgWireProxy::start(&db.database_url, Duration::ZERO).await;
     let pool = proxy.pool(8);
-    let mut engine_config = crate::config::Config::default();
-    engine_config.policies.hot_reload = false;
     let tx = crate::eventbus::new_broadcast();
     let app = crate::server::routes::api_router_with_pg(
-        crate::ke_engine_test_host::policy_engine(&engine_config).unwrap(),
         crate::config::Config::default(),
         tx.clone(),
         crate::eventbus::spawn_batch_flusher(tx),

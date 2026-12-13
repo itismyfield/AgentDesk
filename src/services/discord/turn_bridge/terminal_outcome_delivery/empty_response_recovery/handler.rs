@@ -55,8 +55,6 @@ pub(in crate::services::discord::turn_bridge::terminal_outcome_delivery) struct 
     pub(in crate::services::discord::turn_bridge::terminal_outcome_delivery) rx_disconnected: bool,
     pub(in crate::services::discord::turn_bridge::terminal_outcome_delivery) turn_start:
         std::time::Instant,
-    pub(in crate::services::discord::turn_bridge::terminal_outcome_delivery) review_dispatch_warning:
-        &'a Option<String>,
     pub(in crate::services::discord::turn_bridge::terminal_outcome_delivery) watcher_owner_channel_id:
         ChannelId,
     pub(in crate::services::discord::turn_bridge::terminal_outcome_delivery) tmux_last_offset:
@@ -168,7 +166,6 @@ pub(in crate::services::discord::turn_bridge::terminal_outcome_delivery) async f
         ctx.claude_tui_followup_busy_readiness_timeout || preparation.is_some();
     let rx_disconnected = ctx.rx_disconnected;
     let turn_start = ctx.turn_start;
-    let review_dispatch_warning = ctx.review_dispatch_warning;
     let watcher_owner_channel_id = ctx.watcher_owner_channel_id;
     let tmux_last_offset = ctx.tmux_last_offset;
 
@@ -435,15 +432,6 @@ pub(in crate::services::discord::turn_bridge::terminal_outcome_delivery) async f
             response_sent_offset,
             terminal_empty_response_notice.as_deref(),
         );
-        if let Some(warning) = review_dispatch_warning.as_deref() {
-            let warning = warning.trim();
-            if !warning.is_empty() {
-                if !delivery_response.trim().is_empty() {
-                    delivery_response.push_str("\n\n");
-                }
-                delivery_response.push_str(warning);
-            }
-        }
         let spoken_delivery_response = delivery_response.clone();
 
         // Headless silent trigger (metadata.silent=true): suppress assistant

@@ -20,12 +20,8 @@ fn guarded_app_with_config(root: &Path, mut config: crate::config::Config) -> Ro
     std::fs::create_dir_all(&dashboard).unwrap();
     std::fs::write(dashboard.join("index.html"), "<html>dashboard</html>").unwrap();
     config.cluster.runtime_profile = crate::config::RuntimeProfile::Full;
-    config.policies.dir = root.join("policies");
-    config.policies.hot_reload = false;
     config.data.dir = root.join("data");
-    std::fs::create_dir_all(&config.policies.dir).unwrap();
     let state = crate::server::routes::AppState {
-        engine: crate::ke_engine_test_host::policy_engine(&config).unwrap(),
         config: Arc::new(config),
         pg_pool: None,
         broadcast_tx: crate::eventbus::new_broadcast(),

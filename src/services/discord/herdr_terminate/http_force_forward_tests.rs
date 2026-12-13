@@ -308,7 +308,7 @@ fn e08_non_owner_real_forward_once_pg() {
     };
     let _root = crate::config::TestRuntimeRootGuard::new();
     runtime.block_on(async {
-        let body = json!({"retry": true, "reason": "e08 test"});
+        let body = json!({"reason": "e08 test"});
         let mut rows_ran = 0;
         let mut node = Node::bind_e08(&rig, herdr::HostedState::Bound).await;
         for name in E08_ROWS {
@@ -351,16 +351,6 @@ fn e08_non_owner_real_forward_once_pg() {
                 assert_eq!(after.closes(), 1, "{name}: the owner closed once");
                 assert_eq!(after.session, kept("disconnected", None), "{name}");
                 assert_eq!(
-                    after.dispatches,
-                    dispatches("failed", "dispatched"),
-                    "{name}"
-                );
-                assert_eq!(
-                    after.retries,
-                    [("pending".to_string(), 1)],
-                    "{name}: one retry"
-                );
-                assert_eq!(
                     (after.row.clone(), after.held),
                     (retired(), false),
                     "{name}"
@@ -378,7 +368,6 @@ fn e08_non_owner_real_forward_once_pg() {
                         (StatusCode::OK, result("retired", "retired")),
                         "{name}: {reply}"
                     );
-                    assert!(reply["retry_dispatch_id"].is_string(), "{reply}");
                     assert!(
                         effects.load(Ordering::SeqCst),
                         "{name}: effects ran in the owner"

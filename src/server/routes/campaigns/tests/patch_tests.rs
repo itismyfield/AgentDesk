@@ -216,7 +216,7 @@ async fn postgres_campaign_node_patch_rejects_conflicts_missing_nodes_and_invali
 }
 
 #[tokio::test]
-async fn postgres_campaign_node_patch_hands_off_active_auto_queue_pg() {
+async fn postgres_campaign_node_patch_preserves_active_auto_queue_flag_pg() {
     let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
     let app = app(pool.clone());
@@ -233,10 +233,6 @@ async fn postgres_campaign_node_patch_hands_off_active_auto_queue_pg() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(
-        saved["handoff"],
-        json!({"queued": [], "waiting": [{"node_id": "first", "reason": "no_issue_card"}]})
-    );
     assert_eq!(saved["campaign"]["auto_queue"], true);
     pool.close().await;
     fixture.drop().await;

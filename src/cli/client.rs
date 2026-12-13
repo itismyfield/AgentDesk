@@ -154,91 +154,6 @@ pub(crate) fn post_json_value(path: &str, body: Value) -> Result<Value, String> 
     post_json(path, Some(body))
 }
 
-fn parse_github_repo_from_remote(remote: &str) -> Option<String> {
-    crate::services::platform::shell::parse_github_repo_from_remote(remote)
-}
-
-fn infer_dispatch_repo(repo: Option<&str>) -> Option<String> {
-    if let Some(repo) = repo.map(str::trim).filter(|value| !value.is_empty()) {
-        return Some(repo.to_string());
-    }
-
-    let repo_dir = crate::services::platform::resolve_repo_dir()?;
-    let output = crate::services::git::GitCommand::new()
-        .repo(repo_dir)
-        .args(["config", "--get", "remote.origin.url"])
-        .run_output()
-        .ok()?;
-    let remote = String::from_utf8_lossy(&output.stdout);
-    parse_github_repo_from_remote(&remote)
-}
-
-fn parse_dispatch_groups(issue_groups: &[String]) -> Result<Vec<Value>, String> {
-    if issue_groups.is_empty() {
-        return Err("provide one or more issue groups or use a dispatch subcommand".to_string());
-    }
-
-    let mut groups = Vec::with_capacity(issue_groups.len());
-    for raw_group in issue_groups {
-        let issues: Vec<i64> = raw_group
-            .split(',')
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(|value| {
-                value
-                    .parse::<i64>()
-                    .map_err(|_| format!("invalid issue number in group '{raw_group}': {value}"))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        if issues.is_empty() {
-            return Err(format!("issue group '{raw_group}' is empty"));
-        }
-        groups.push(serde_json::json!({
-            "issues": issues,
-            "sequential": raw_group.contains(','),
-        }));
-    }
-
-    Ok(groups)
-}
-
-fn find_card_for_issue(issue_number: &str) -> Result<Value, String> {
-    let cards = get_json("/api/kanban-cards")?;
-    let issue_number: i64 = issue_number
-        .parse()
-        .map_err(|_| format!("Invalid issue number: {issue_number}"))?;
-    cards["cards"]
-        .as_array()
-        .and_then(|arr| {
-            arr.iter()
-                .find(|card| card["github_issue_number"] == issue_number)
-                .cloned()
-        })
-        .ok_or_else(|| format!("Card not found for issue #{issue_number}"))
-}
-
-fn load_card_dispatches(card_id: &str) -> Result<Vec<Value>, String> {
-    let dispatches = get_json(&format!("/api/dispatches?card_id={card_id}"))?;
-    dispatches
-        .as_array()
-        .or_else(|| dispatches["dispatches"].as_array())
-        .cloned()
-        .ok_or_else(|| format!("No dispatches found for card {card_id}"))
-}
-
-fn find_active_dispatch_by_type<'a>(
-    dispatches: &'a [Value],
-    dispatch_type: &str,
-) -> Option<&'a Value> {
-    dispatches.iter().find(|dispatch| {
-        dispatch["dispatch_type"] == dispatch_type
-            && matches!(
-                dispatch["status"].as_str(),
-                Some("pending") | Some("dispatched")
-            )
-    })
-}
-
 fn api_call(method: &str, path: &str, body: Option<&str>) -> Result<Value, String> {
     request_json(method, path, body)
 }
@@ -257,88 +172,6 @@ fn truncate_cell(value: &str, width: usize) -> String {
     let mut out = value.chars().take(width - 1).collect::<String>();
     out.push('…');
     out
-}
-
-fn dispatch_context_string_field(dispatch: Option<&Value>, key: &str) -> Option<String> {
-    dispatch
-        .and_then(|value| value.get("context"))
-        .and_then(|context| context.get(key))
-        .and_then(Value::as_str)
-        .map(str::to_string)
-}
-
-fn dispatch_target_repo_ref(card: &Value, pending_dispatch: Option<&Value>) -> Option<String> {
-    dispatch_context_string_field(pending_dispatch, "target_repo")
-        .or_else(|| dispatch_context_string_field(pending_dispatch, "worktree_path"))
-        .or_else(|| {
-            card.get("repo_id")
-                .and_then(Value::as_str)
-                .map(str::to_string)
-        })
-}
-
-fn build_cli_advance_completion_result(card: &Value, pending_dispatch: Option<&Value>) -> Value {
-    let issue_number = card.get("github_issue_number").and_then(Value::as_i64);
-    let target_repo = dispatch_target_repo_ref(card, pending_dispatch);
-    let target_repo_dir =
-        crate::services::platform::shell::resolve_repo_dir_for_target(target_repo.as_deref())
-            .ok()
-            .flatten();
-
-    let mut completed_worktree_path =
-        dispatch_context_string_field(pending_dispatch, "worktree_path");
-    let mut completed_branch = dispatch_context_string_field(pending_dispatch, "branch");
-    let mut completed_commit = dispatch_context_string_field(pending_dispatch, "completed_commit")
-        .or_else(|| dispatch_context_string_field(pending_dispatch, "reviewed_commit"));
-
-    if completed_worktree_path.is_none() {
-        if let Some(issue_number) = issue_number {
-            if let Some(repo_dir) = target_repo_dir.clone() {
-                if let Some(worktree) =
-                    crate::services::platform::find_worktree_for_issue(&repo_dir, issue_number)
-                {
-                    completed_worktree_path = Some(worktree.path);
-                    completed_branch.get_or_insert(worktree.branch);
-                    completed_commit.get_or_insert(worktree.commit);
-                }
-            }
-        }
-    }
-
-    if completed_worktree_path.is_none() {
-        completed_worktree_path =
-            target_repo_dir.or_else(crate::services::platform::resolve_repo_dir);
-    }
-    if completed_branch.is_none() {
-        completed_branch = completed_worktree_path
-            .as_deref()
-            .and_then(crate::services::platform::shell::git_branch_name);
-    }
-    if completed_commit.is_none() {
-        completed_commit = completed_worktree_path
-            .as_deref()
-            .and_then(crate::services::platform::git_head_commit);
-    }
-
-    let mut result = serde_json::Map::new();
-    result.insert("status".to_string(), Value::String("done".to_string()));
-    result.insert(
-        "completion_source".to_string(),
-        Value::String("cli_advance".to_string()),
-    );
-    if let Some(path) = completed_worktree_path {
-        result.insert("completed_worktree_path".to_string(), Value::String(path));
-    }
-    if let Some(target_repo) = target_repo {
-        result.insert("target_repo".to_string(), Value::String(target_repo));
-    }
-    if let Some(branch) = completed_branch {
-        result.insert("completed_branch".to_string(), Value::String(branch));
-    }
-    if let Some(commit) = completed_commit {
-        result.insert("completed_commit".to_string(), Value::String(commit));
-    }
-    Value::Object(result)
 }
 
 fn summarize_discord_health(health: &Value) -> String {
@@ -381,73 +214,13 @@ fn summarize_discord_health(health: &Value) -> String {
     }
 }
 
-fn format_queue_entry_ref(entry: &Value) -> String {
-    let entry_id = entry.get("id").and_then(Value::as_str).unwrap_or("-");
-    let card_id = entry
-        .get("card_id")
-        .or_else(|| entry.get("kanban_card_id"))
-        .and_then(Value::as_str)
-        .unwrap_or("-");
-    let issue = entry
-        .get("github_issue_number")
-        .and_then(Value::as_i64)
-        .map(|value| format!("#{value}"))
-        .unwrap_or_else(|| "-".to_string());
-    format!("entry={entry_id} card={card_id} issue={issue}")
-}
-
-fn format_queue_attention_entries(entries: &[Value], status: &str) -> Option<String> {
-    let refs: Vec<String> = entries
-        .iter()
-        .filter(|entry| entry.get("status").and_then(Value::as_str) == Some(status))
-        .take(3)
-        .map(format_queue_entry_ref)
-        .collect();
-    if refs.is_empty() {
-        None
-    } else {
-        Some(format!("{status}: {}", refs.join("; ")))
-    }
-}
-
-fn render_auto_queue_status_lines(queue_summary: &str, entries: &[Value]) -> Vec<String> {
-    let pending = super::json_output::count_status(entries, "pending");
-    let dispatched = super::json_output::count_status(entries, "dispatched");
-    let done = super::json_output::count_status(entries, "done");
-    let skipped = super::json_output::count_status(entries, "skipped");
-    let failed = super::json_output::count_status(entries, "failed");
-    let mut lines = vec![format!(
-        "  Auto-Queue: {queue_summary} | total={} pending={pending} dispatched={dispatched} done={done} failed={failed} skipped={skipped}",
-        entries.len(),
-    )];
-
-    if failed > 0 || skipped > 0 {
-        let mut details = Vec::new();
-        if let Some(failed_entries) = format_queue_attention_entries(entries, "failed") {
-            details.push(failed_entries);
-        }
-        if let Some(skipped_entries) = format_queue_attention_entries(entries, "skipped") {
-            details.push(skipped_entries);
-        }
-        lines.push(format!("  Auto-Queue Attention: {}", details.join(" | ")));
-    }
-
-    lines
-}
-
-// ── Subcommand handlers ──────────────────────────────────────
-
-/// `agentdesk status` — server health + auto-queue status
 /// Ensure a `status` API response carries the arrays both the text and JSON
 /// renderers depend on. Shared by both modes so a malformed/missing payload
 /// fails identically (#4372 r1) instead of the JSON path silently masking
 /// server garbage as zero counts and exiting 0.
-fn validate_status_payload(sessions: &Value, queue: &Value) -> Result<(), String> {
+fn validate_status_payload(sessions: &Value) -> Result<(), String> {
     if sessions.get("sessions").and_then(Value::as_array).is_none() {
         return Err("invalid /api/dispatched-sessions response".to_string());
-    }
-    if queue.get("entries").and_then(Value::as_array).is_none() {
-        return Err("invalid /api/queue/status response".to_string());
     }
     Ok(())
 }
@@ -455,19 +228,13 @@ fn validate_status_payload(sessions: &Value, queue: &Value) -> Result<(), String
 pub fn cmd_status(json: bool) -> Result<(), String> {
     let health = get_json("/api/health")?;
     let sessions = get_json("/api/dispatched-sessions?include_merged=1")?;
-    let queue = get_json("/api/queue/status")?;
 
     // Validate shape up front so `--json` fails on a malformed payload exactly
     // as text mode does — never mask it as an all-zero success (#4372 r1).
-    validate_status_payload(&sessions, &queue)?;
+    validate_status_payload(&sessions)?;
 
     if json {
-        print_json(&super::json_output::status(
-            &api_base(),
-            &health,
-            &sessions,
-            &queue,
-        ));
+        print_json(&super::json_output::status(&api_base(), &health, &sessions));
         return Ok(());
     }
 
@@ -489,36 +256,15 @@ pub fn cmd_status(json: bool) -> Result<(), String> {
         .get("sessions")
         .and_then(Value::as_array)
         .ok_or_else(|| "invalid /api/dispatched-sessions response".to_string())?;
-    let (total_sessions, working_sessions, active_dispatch_sessions) =
-        super::json_output::session_tallies(sessions_list);
-    let queue_entries = queue
-        .get("entries")
-        .and_then(Value::as_array)
-        .ok_or_else(|| "invalid /api/queue/status response".to_string())?;
-    let queue_run = queue.get("run").and_then(Value::as_object);
-    let queue_summary = if let Some(run) = queue_run {
-        format!(
-            "{} for {}",
-            run.get("status")
-                .and_then(Value::as_str)
-                .unwrap_or("unknown"),
-            run.get("agent_id").and_then(Value::as_str).unwrap_or("-")
-        )
-    } else {
-        "idle".to_string()
-    };
-
+    let (total_sessions, working_sessions) = super::json_output::session_tallies(sessions_list);
     println!("AgentDesk Status");
     println!("  Base URL: {}", api_base());
     println!("  Server: {} (v{})", health_status, version);
     println!("  Discord: {}", summarize_discord_health(&health));
     println!(
-        "  Sessions: {} total, {} working, {} with active dispatch",
-        total_sessions, working_sessions, active_dispatch_sessions
+        "  Sessions: {} total, {} working",
+        total_sessions, working_sessions
     );
-    for line in render_auto_queue_status_lines(&queue_summary, queue_entries) {
-        println!("{line}");
-    }
     Ok(())
 }
 
@@ -530,7 +276,6 @@ pub fn cmd_status(json: bool) -> Result<(), String> {
 //   2. gh issue list   — issues closed inside the window
 //   3. gh pr list      — PRs merged inside the window
 //   4. AgentDesk API   — deploys (worker_node started_at) + recent incidents
-//                        (high_risk_recovery / manual_intervention events)
 //
 // Sources 1–3 are always available; source 4 is best-effort and silently
 // skipped when the local API is unreachable (or when `--no-agentdesk` is set).
@@ -826,51 +571,6 @@ fn collect_agentdesk_events(
             }
         }
     }
-    // Incidents: failed dispatch outbox rows. Each row carries a
-    // last_error_at / last_error / target tuple — we surface anything that
-    // failed within the window so deploy postmortems land in the same view
-    // as the deploy itself.
-    if let Ok(failures) = get_json("/api/dispatch-outbox/failures") {
-        if let Some(rows) = failures.get("rows").and_then(Value::as_array) {
-            for row in rows {
-                let Some(ts_str) = row
-                    .get("last_error_at")
-                    .and_then(Value::as_str)
-                    .or_else(|| row.get("updated_at").and_then(Value::as_str))
-                else {
-                    continue;
-                };
-                let Ok(parsed) = chrono::DateTime::parse_from_rfc3339(ts_str) else {
-                    continue;
-                };
-                let when = parsed.with_timezone(&chrono::Utc);
-                if when < since || when >= until {
-                    continue;
-                }
-                let label = row
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .map(|id| id.chars().take(8).collect::<String>())
-                    .unwrap_or_else(|| "-".to_string());
-                let target = row
-                    .get("target")
-                    .and_then(Value::as_str)
-                    .unwrap_or("-")
-                    .to_string();
-                let detail = row
-                    .get("last_error")
-                    .and_then(Value::as_str)
-                    .unwrap_or("dispatch_outbox failure");
-                out.push(ActivityEntry {
-                    kind: "incident",
-                    timestamp: when,
-                    ref_label: label,
-                    summary: format!("{} → {}", target, shell_quote_simple(detail)),
-                    actor: "dispatch_outbox".to_string(),
-                });
-            }
-        }
-    }
     out
 }
 fn render_activity_table(entries: &[ActivityEntry]) -> String {
@@ -967,7 +667,7 @@ pub fn cmd_activity(
     }
     let repo_full = repo
         .map(str::to_string)
-        .or_else(|| infer_dispatch_repo(None))
+        .or_else(super::direct::maybe_infer_repo_from_git)
         .ok_or_else(|| "activity: --repo required (no origin remote detected)".to_string())?;
     let mut warnings: Vec<String> = Vec::new();
     let mut entries: Vec<ActivityEntry> = Vec::new();
@@ -1010,12 +710,11 @@ pub fn cmd_activity(
     );
     let counts = activity_counts(&entries);
     println!(
-        "  totals: commits={} issues={} prs={} deploys={} incidents={}",
+        "  totals: commits={} issues={} prs={} deploys={}",
         counts.get("commit").copied().unwrap_or(0),
         counts.get("issue").copied().unwrap_or(0),
         counts.get("pr").copied().unwrap_or(0),
         counts.get("deploy").copied().unwrap_or(0),
-        counts.get("incident").copied().unwrap_or(0),
     );
     for warning in &warnings {
         println!("  warning: {warning}");
@@ -1194,38 +893,9 @@ fn iso_age(timestamp: Option<&str>) -> String {
 
 fn cmd_health_collect() -> Result<Value, String> {
     let health = get_json("/api/health")?;
-    let queue = get_json("/api/queue/status")?;
     // Best-effort: cluster endpoint may be unavailable when PG is offline;
     // we surface that as a warning rather than aborting the whole command.
     let cluster = get_json("/api/cluster/nodes").ok();
-
-    let queue_entries = queue
-        .get("entries")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let queue_run = queue.get("run").cloned();
-    let pending = queue_entries
-        .iter()
-        .filter(|entry| entry.get("status").and_then(Value::as_str) == Some("queued"))
-        .count();
-    let failed = queue_entries
-        .iter()
-        .filter(|entry| entry.get("status").and_then(Value::as_str) == Some("failed"))
-        .count();
-    let oldest_queued_age_secs = queue_entries
-        .iter()
-        .filter(|entry| entry.get("status").and_then(Value::as_str) == Some("queued"))
-        .filter_map(|entry| entry.get("queued_at").and_then(Value::as_str))
-        .filter_map(|ts| chrono::DateTime::parse_from_rfc3339(ts).ok())
-        .map(|ts| {
-            chrono::Utc::now()
-                .signed_duration_since(ts.with_timezone(&chrono::Utc))
-                .num_seconds()
-                .max(0)
-        })
-        .max()
-        .unwrap_or(0);
 
     // Pick out the local node from cluster — best effort match on hostname.
     let local_node = cluster
@@ -1242,21 +912,10 @@ fn cmd_health_collect() -> Result<Value, String> {
 
     Ok(serde_json::json!({
         "health": health,
-        "queue": {
-            "summary": queue_run,
-            "pending": pending,
-            "failed": failed,
-            "oldest_queued_age_secs": oldest_queued_age_secs,
-        },
         "local_node": local_node,
     }))
 }
 
-/// `agentdesk health [--json]`
-///
-/// Compact, consolidated health snapshot for the *current* node — server
-/// status, dcserver pid, last deploy time (process start), queue lag, Discord
-/// providers, and the disk/outbox warnings already surfaced by /api/health.
 pub fn cmd_health(json_output: bool) -> Result<(), String> {
     let snapshot = cmd_health_collect()?;
     if json_output {
@@ -1265,7 +924,6 @@ pub fn cmd_health(json_output: bool) -> Result<(), String> {
     }
 
     let health = snapshot.get("health").cloned().unwrap_or(Value::Null);
-    let queue = snapshot.get("queue").cloned().unwrap_or(Value::Null);
     let local = snapshot.get("local_node").cloned().unwrap_or(Value::Null);
 
     let version = health
@@ -1313,18 +971,6 @@ pub fn cmd_health(json_output: bool) -> Result<(), String> {
         .and_then(Value::as_i64)
         .unwrap_or(0);
 
-    let pending = queue.get("pending").and_then(Value::as_i64).unwrap_or(0);
-    let failed = queue.get("failed").and_then(Value::as_i64).unwrap_or(0);
-    let oldest_lag = queue
-        .get("oldest_queued_age_secs")
-        .and_then(Value::as_i64)
-        .unwrap_or(0);
-    let queue_run = queue.get("summary").cloned().unwrap_or(Value::Null);
-    let queue_state = queue_run
-        .get("status")
-        .and_then(Value::as_str)
-        .unwrap_or("idle");
-
     println!("AgentDesk Health");
     println!("  Base URL    : {}", api_base());
     println!("  Server      : {status} (v{version})  fully_recovered={fully_recovered}");
@@ -1344,10 +990,6 @@ pub fn cmd_health(json_output: bool) -> Result<(), String> {
         "  Heartbeat   : {}  ({} ago)",
         last_heartbeat_at.unwrap_or("-"),
         iso_age(last_heartbeat_at)
-    );
-    println!(
-        "  Queue       : {queue_state}  pending={pending}  failed={failed}  oldest_lag={}",
-        human_age_seconds(oldest_lag)
     );
     if local.is_null() {
         println!(
@@ -1709,99 +1351,6 @@ pub fn cmd_machine_compare(json_output: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// `agentdesk dispatch list`
-pub fn cmd_dispatch_list() -> Result<(), String> {
-    let value = get_json("/api/dispatches")?;
-    print_json(&value);
-    Ok(())
-}
-
-/// `agentdesk dispatch 423,405 407 --unified --concurrent 2`
-pub fn cmd_dispatch(
-    issue_groups: &[String],
-    repo: Option<&str>,
-    agent_id: Option<&str>,
-    unified: bool,
-    concurrent: Option<i64>,
-    activate: bool,
-) -> Result<(), String> {
-    if let Some(value) = concurrent {
-        if value < 1 {
-            return Err("--concurrent must be >= 1".to_string());
-        }
-    }
-
-    let groups = parse_dispatch_groups(issue_groups)?;
-    let entries: Vec<Value> = groups
-        .iter()
-        .enumerate()
-        .flat_map(|(thread_group, group)| {
-            group
-                .get("issues")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(move |issue| {
-                    issue.as_i64().map(|issue_number| {
-                        serde_json::json!({
-                            "issue_number": issue_number,
-                            "thread_group": thread_group as i64,
-                            "batch_phase": 0,
-                        })
-                    })
-                })
-        })
-        .collect();
-    let mut body = serde_json::json!({
-        "entries": entries,
-    });
-    if unified {
-        body["unified_thread"] = serde_json::json!(true);
-    }
-    if let Some(concurrent) = concurrent {
-        body["max_concurrent_threads"] = serde_json::json!(concurrent);
-    }
-    if let Some(agent_id) = agent_id.map(str::trim).filter(|value| !value.is_empty()) {
-        body["agent_id"] = serde_json::json!(agent_id);
-        body["auto_assign_agent"] = serde_json::json!(true);
-    }
-    if let Some(repo) = infer_dispatch_repo(repo) {
-        body["repo"] = serde_json::json!(repo);
-    }
-
-    let mut value = post_json("/api/queue/generate", Some(body))?;
-    if activate {
-        let run_id = value
-            .get("run")
-            .and_then(|run| run.get("id"))
-            .and_then(Value::as_str)
-            .ok_or_else(|| "invalid /api/queue/generate response: missing run.id".to_string())?
-            .to_string();
-        let mut activate_body = serde_json::json!({ "run_id": run_id });
-        if unified {
-            activate_body["unified_thread"] = serde_json::json!(true);
-        }
-        if let Some(agent_id) = agent_id.map(str::trim).filter(|value| !value.is_empty()) {
-            activate_body["agent_id"] = serde_json::json!(agent_id);
-        }
-        if let Some(repo) = value
-            .get("run")
-            .and_then(|run| run.get("repo"))
-            .and_then(Value::as_str)
-            .filter(|repo| !repo.is_empty())
-        {
-            activate_body["repo"] = serde_json::json!(repo);
-        }
-        let dispatch = post_json("/api/queue/dispatch-next", Some(activate_body))?;
-        if let Some(obj) = value.as_object_mut() {
-            obj.insert("activated".to_string(), serde_json::json!(true));
-            obj.insert("dispatch".to_string(), dispatch);
-        }
-    }
-    print_json(&value);
-    Ok(())
-}
-
 /// `agentdesk agents`
 pub fn cmd_agents() -> Result<(), String> {
     let value = get_json("/api/agents")?;
@@ -1963,95 +1512,6 @@ pub fn cmd_api(method: &str, path: &str, body: Option<&str>) -> Result<(), Strin
     Ok(())
 }
 
-/// `agentdesk advance <issue_number>`
-///
-/// Complete the pending implementation/rework dispatch for an issue and verify
-/// that the server created the follow-up review dispatch.
-pub fn cmd_advance(issue_number: &str, json: bool) -> Result<(), String> {
-    let card = find_card_for_issue(issue_number)?;
-    let card_id = card["id"].as_str().unwrap_or("");
-    let card_title = card["title"].as_str().unwrap_or("");
-
-    let dispatches = load_card_dispatches(card_id)?;
-    let pending = dispatches.iter().find(|d| {
-        d["status"] == "pending"
-            && (d["dispatch_type"] == "implementation" || d["dispatch_type"] == "rework")
-    });
-    if let Some(d) = pending {
-        let did = d["id"].as_str().unwrap_or("");
-        if !json {
-            println!("Completing dispatch {did}...");
-        }
-        let completion_result = build_cli_advance_completion_result(&card, Some(d));
-        request_json(
-            "PATCH",
-            &format!("/api/dispatches/{did}"),
-            Some(
-                &serde_json::json!({"status": "completed", "result": completion_result})
-                    .to_string(),
-            ),
-        )?;
-
-        let refreshed_card = find_card_for_issue(issue_number)?;
-        let refreshed_status = refreshed_card["status"].as_str().unwrap_or("");
-        let refreshed_dispatches = load_card_dispatches(card_id)?;
-        if let Some(review_dispatch) = find_active_dispatch_by_type(&refreshed_dispatches, "review")
-        {
-            let review_dispatch_id = review_dispatch["id"].as_str().unwrap_or("?");
-            if json {
-                print_json(&super::json_output::advance(
-                    issue_number,
-                    card_id,
-                    "advanced_to_review",
-                    review_dispatch_id,
-                    Some(did),
-                ));
-            } else {
-                println!("✅ #{issue_number} advanced to review (dispatch: {review_dispatch_id})");
-            }
-            return Ok(());
-        }
-
-        let card_label = if card_title.is_empty() {
-            format!("#{issue_number}")
-        } else {
-            format!("#{issue_number} ({card_title})")
-        };
-        return match refreshed_status {
-            "review" => Err(format!(
-                "Dispatch {did} completed, but {card_label} is in review without an active review dispatch. Check server logs for OnReviewEnter/create_dispatch errors."
-            )),
-            "done" => Err(format!(
-                "Dispatch {did} completed, but {card_label} ended in done without an active review dispatch. Review was bypassed before a review dispatch could be created."
-            )),
-            other => Err(format!(
-                "Dispatch {did} completed, but {card_label} is now '{other}' without an active review dispatch."
-            )),
-        };
-    } else {
-        if let Some(review_dispatch) = find_active_dispatch_by_type(&dispatches, "review") {
-            let review_dispatch_id = review_dispatch["id"].as_str().unwrap_or("?");
-            if json {
-                print_json(&super::json_output::advance(
-                    issue_number,
-                    card_id,
-                    "already_in_review",
-                    review_dispatch_id,
-                    None,
-                ));
-            } else {
-                println!(
-                    "✅ #{issue_number} already has an active review dispatch ({review_dispatch_id})"
-                );
-            }
-            return Ok(());
-        }
-        return Err(format!(
-            "No pending implementation/rework dispatch found for #{issue_number}."
-        ));
-    }
-}
-
 /// `agentdesk deploy`
 ///
 /// Build the workspace for release and promote directly to release.
@@ -2101,16 +1561,12 @@ mod health_compare_tests {
     #[test]
     fn validate_status_payload_rejects_missing_arrays() {
         let sessions = json!({"sessions": []});
-        let queue = json!({"entries": []});
         // Well-formed payload passes in both modes.
-        assert!(validate_status_payload(&sessions, &queue).is_ok());
+        assert!(validate_status_payload(&sessions).is_ok());
         // Missing `sessions` array → error (so `status --json` fails, exits
         // nonzero via exit_for_json_cli, instead of masking it as zero counts).
-        let err = validate_status_payload(&json!({}), &queue).unwrap_err();
+        let err = validate_status_payload(&json!({})).unwrap_err();
         assert!(err.contains("dispatched-sessions"), "got: {err}");
-        // Non-array `entries` → error.
-        let err = validate_status_payload(&sessions, &json!({"entries": "nope"})).unwrap_err();
-        assert!(err.contains("queue/status"), "got: {err}");
     }
 
     #[test]

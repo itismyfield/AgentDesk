@@ -29,13 +29,9 @@ async fn selector_get_hides_fenced_ids_and_returns_the_new_id_after_release_pg()
     .await
     .unwrap();
     let mut config = crate::config::Config::default();
-    config.policies.hot_reload = false;
-    config.policies.dir = root.path().join("policies");
-    std::fs::create_dir_all(&config.policies.dir).unwrap();
     let broadcast_tx = crate::eventbus::new_broadcast();
     let state = AppState::<()> {
         pg_pool: Some(pool.clone()),
-        engine: crate::engine::PolicyEngine::new_without_pg_for_tests(&config).unwrap(),
         config: Arc::new(config),
         batch_buffer: crate::eventbus::spawn_batch_flusher(broadcast_tx.clone()),
         broadcast_tx,

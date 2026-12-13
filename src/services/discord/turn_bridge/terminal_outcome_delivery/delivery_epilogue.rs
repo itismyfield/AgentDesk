@@ -99,14 +99,12 @@ pub(super) async fn handle_delivery_epilogue(
     let (shared_owned, gateway) = (Arc::clone(ctx.shared_owned), Arc::clone(ctx.gateway));
     let (provider, channel_id) = (ctx.provider.clone(), ctx.channel_id);
     let (user_msg_id, current_msg_id) = (ctx.user_msg_id, ctx.current_msg_id);
-    let (adk_session_key, adk_cwd) = (ctx.adk_session_key, ctx.adk_cwd);
+    let adk_session_key = ctx.adk_session_key;
     let (dispatch_id, turn_id) = (ctx.dispatch_id, ctx.turn_id);
     let full_response = ctx.full_response.clone();
     let delivery_response = ctx.delivery_response.clone();
     let cancelled = ctx.cancelled;
     let transport_error = ctx.transport_error;
-    let recovery_retry = ctx.recovery_retry;
-    let resume_failure_detected = ctx.resume_failure_detected;
     let claude_tui_followup_pre_submit_requeue_candidate =
         ctx.claude_tui_followup_pre_submit_requeue_candidate;
     let claude_tui_busy_requeue_pending = ctx.claude_tui_busy_requeue_pending;
@@ -118,13 +116,6 @@ pub(super) async fn handle_delivery_epilogue(
     let no_visible_result = ctx.terminal_delivery_committed && !terminal_body_visible
         && state.inflight_state.routine_presentation.quiet(&full_response);
     let preserve_inflight_for_cleanup_retry = ctx.preserve_inflight_for_cleanup_retry;
-    // A protected request settles its dispatch only after an ordinary classification.
-    let pool = shared_owned.pg_pool.as_ref();
-    let replay = crate::services::discord::replay_policy::ordinary_outcome;
-    let ordinary = replay(pool, ctx.cancel_token, state.inflight_state).await;
-    let should_complete_work_dispatch_after_delivery =
-        ctx.should_complete_work_dispatch_after_delivery && ordinary;
-    let should_fail_dispatch_after_delivery = ctx.should_fail_dispatch_after_delivery && ordinary;
     let bridge_relay_delegated_to_watcher = ctx.bridge_relay_delegated_to_watcher;
     let watcher_delivery_pin = ctx.watcher_delivery_pin;
     let can_deliver_directly = gateway.can_deliver_directly();
@@ -298,13 +289,6 @@ pub(super) async fn handle_delivery_epilogue(
             bridge_should_emit_completion = bridge_gate_outcome.should_emit_completion();
         }
 
-        settle_terminal_dispatch(TerminalDispatchSettlement {
-            shared: &shared_owned, dispatch_id: dispatch_id.as_deref(), adk_cwd: adk_cwd.as_deref(),
-            full_response: &full_response, should_complete: should_complete_work_dispatch_after_delivery && !waiting,
-            should_fail: should_fail_dispatch_after_delivery && !waiting, committed: terminal_delivery_committed,
-            preserve: preserve_inflight_for_cleanup_retry, resume_failure: resume_failure_detected, recovery_retry,
-        }).await;
-
         // Mark this turn delivered so the watcher will not relay it again when it resumes.
         // #3041 P1-2 (codex P1-c): a B2 Skip set
         // `preserve_inflight_for_cleanup_retry = true`, so this gate (encoded in
@@ -360,52 +344,4 @@ pub(super) async fn handle_delivery_epilogue(
     *state.status_panel_terminal_committed = status_panel_terminal_committed;
 
     DeliveryEpilogueOutcome::Continue
-}
-
-/// The nonvisual dispatch settlement used both after direct delivery and after
-/// a detached episode's durable retry. Publication authority stays at the caller.
-pub(super) struct TerminalDispatchSettlement<'a> {
-    pub shared: &'a Arc<SharedData>,
-    pub dispatch_id: Option<&'a str>,
-    pub adk_cwd: Option<&'a str>,
-    pub full_response: &'a str,
-    pub should_complete: bool,
-    pub should_fail: bool,
-    pub committed: bool,
-    pub preserve: bool,
-    pub resume_failure: bool,
-    pub recovery_retry: bool,
-}
-pub(super) async fn settle_terminal_dispatch(ctx: TerminalDispatchSettlement<'_>) -> bool {
-    // The replacement turn retains the dispatch. A recovery notice is neither
-    // successful work nor a failure that AutoQueue may independently replay.
-    if ctx.recovery_retry || ctx.resume_failure {
-        return false;
-    }
-    if should_complete_work_dispatch_after_terminal_delivery(
-        ctx.should_complete,
-        ctx.committed,
-        ctx.preserve,
-        ctx.resume_failure,
-        ctx.recovery_retry,
-        ctx.full_response,
-    ) {
-        complete_work_dispatch_on_turn_end(
-            ctx.shared,
-            ctx.dispatch_id,
-            ctx.adk_cwd,
-            Some(ctx.full_response),
-        )
-        .await;
-        true
-    } else if should_fail_dispatch_after_terminal_delivery(
-        ctx.should_fail,
-        ctx.committed,
-        ctx.preserve,
-    ) {
-        fail_dispatch_with_retry(ctx.shared.api_port, ctx.dispatch_id, ctx.full_response).await;
-        true
-    } else {
-        false
-    }
 }

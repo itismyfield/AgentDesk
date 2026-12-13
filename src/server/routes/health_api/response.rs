@@ -108,48 +108,17 @@ async fn assemble(
         crate::config::runtime_root().unwrap_or_else(|| std::path::PathBuf::from("/"));
     let disk_snapshot = disk_monitor::probe(&disk_probe_path);
 
-    let outbox_stats = initial.outbox.ok().flatten();
-    let outbox_json = outbox_stats.as_ref().map(|stats| {
-        serde_json::json!({
-            "pending": stats.pending,
-            "retrying": stats.retrying,
-            "permanent_failures": stats.permanent_failures,
-            "oldest_pending_age": stats.oldest_pending_age,
-        })
-    });
-    let outbox_age = outbox_stats
-        .as_ref()
-        .map(|stats| stats.oldest_pending_age)
-        .unwrap_or(0);
-    // Auto-queue cleanup outbox backlog. `dead_lettered` rows hit the attempt cap and are
-    // never retried, stranding a slot token and provider session.
-    let auto_queue_cleanup_json = initial.cleanup.ok().flatten().map(|backlog| {
-        serde_json::json!({
-            "pending": backlog.pending,
-            "dead_lettered": backlog.dead_lettered,
-        })
-    });
     let mut kv = initial.kv.ok().flatten();
     let config_audit_report = kv.as_mut().and_then(|kv| kv.config_audit.take());
-    let pipeline_override_report = kv.as_mut().and_then(|kv| kv.pipeline_overrides.take());
-    let attach_optional_fields = |json: &mut serde_json::Value, pipeline_override_report| {
+    let attach_optional_fields = |json: &mut serde_json::Value| {
         if let Some(snapshot) = disk_snapshot {
             json["disk_free_bytes"] = serde_json::json!(snapshot.free_bytes);
             json["disk_total_bytes"] = serde_json::json!(snapshot.total_bytes);
             json["disk_used_pct"] = serde_json::json!(snapshot.used_pct());
             json["disk_low"] = serde_json::json!(snapshot.is_low());
         }
-        if let Some(stats) = outbox_json {
-            json["dispatch_outbox"] = stats;
-        }
-        if let Some(backlog) = auto_queue_cleanup_json {
-            json["auto_queue_cleanup"] = backlog;
-        }
         if let Some(report) = config_audit_report {
             json["config_audit"] = report;
-        }
-        if let Some(report) = pipeline_override_report {
-            json["pipeline_overrides"] = report;
         }
     };
     if let Some((registry, (mut status, mut json, late))) = snapshot {
@@ -197,13 +166,6 @@ async fn assemble(
             status = status.worsen(health::HealthStatus::Degraded);
             degraded_reasons.push(serde_json::json!("db_slow"));
         }
-        if outbox_age >= health_diagnostics::OUTBOX_AGE_DEGRADED_SECS {
-            status = status.worsen(health::HealthStatus::Degraded);
-            degraded_reasons.push(serde_json::json!(format!(
-                "dispatch_outbox_oldest_pending_age:{}",
-                outbox_age
-            )));
-        }
         if let Some(snapshot) = disk_snapshot
             && snapshot.is_low()
         {
@@ -213,18 +175,6 @@ async fn assemble(
                 snapshot.free_bytes
             )));
         }
-        let pipeline_override_warnings = pipeline_override_report
-            .as_ref()
-            .and_then(|value| value["warnings_count"].as_u64())
-            .unwrap_or(0);
-        if pipeline_override_warnings > 0 {
-            status = status.worsen(health::HealthStatus::Degraded);
-            degraded_reasons.push(serde_json::json!(format!(
-                "pipeline_override_warnings:{}",
-                pipeline_override_warnings
-            )));
-        }
-
         apply_worker_recovery_reasons(&mut status, &mut degraded_reasons);
         let worker_restart_flapping = crate::server::worker_recovery::recovery_flapping_info();
         if !worker_restart_flapping.is_empty() {
@@ -270,8 +220,7 @@ async fn assemble(
         json["db"] = serde_json::json!(server_up);
         json["dashboard"] = serde_json::json!(dashboard_ok);
         json["server_up"] = serde_json::json!(server_up);
-        json["outbox_age"] = serde_json::json!(outbox_age);
-        attach_optional_fields(&mut json, pipeline_override_report);
+        attach_optional_fields(&mut json);
 
         // Credential-free dispatch-gate counters. Attached on both paths, but only the detail
         // body carries them: `public_health_json` does not allowlist this key.
@@ -368,7 +317,6 @@ async fn assemble(
             "server_up": server_up,
             "fully_recovered": fully_recovered,
             "deferred_hooks": 0,
-            "outbox_age": outbox_age,
             "queue_depth": 0,
             "watcher_count": 0,
             "recovery_duration": 0.0,
@@ -379,7 +327,7 @@ async fn assemble(
         if !worker_restart_flapping.is_empty() {
             json["worker_restart_flapping"] = serde_json::Value::Array(worker_restart_flapping);
         }
-        attach_optional_fields(&mut json, pipeline_override_report);
+        attach_optional_fields(&mut json);
         json["delivery_record_rollout"] = delivery_record_rollout_health_json();
         json["resident_loops"] = crate::services::resident_loops::health_json();
         if detailed {

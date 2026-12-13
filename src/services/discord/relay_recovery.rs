@@ -905,7 +905,7 @@ mod axis_b_tests {
                 "AxisBSite::PolicyTickStaleSweep",
             ),
             (
-                include_str!("../../reconcile.rs"),
+                include_str!("../../server/mod.rs"),
                 "AxisBSite::BootReconcileSweep",
             ),
         ] {

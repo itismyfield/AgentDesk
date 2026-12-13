@@ -357,7 +357,6 @@ fn e07_force_retires_then_applies_effects_once_pg() {
             "queue_purged",
             "queue_dead_lettered_message_ids",
             "queue_unpreserved_message_ids",
-            "dispatch_cancelled",
             "turn_status",
             "session_key",
             "termination",
@@ -367,14 +366,14 @@ fn e07_force_retires_then_applies_effects_once_pg() {
             claims,
             json!({"ok": true, "tmux_killed": false, "lifecycle_path": "herdr-terminate",
                 "queued_remaining": 0, "queue_purged": 1, "queue_dead_lettered_message_ids": [61],
-                "queue_unpreserved_message_ids": [], "dispatch_cancelled": DISPATCH,
+                "queue_unpreserved_message_ids": [],
                 "turn_status": "cancelled", "session_key": node.key,
                 "termination": result("retired", "retired")})
         );
         let after = node.effects(&rig).await;
         assert_eq!(after.closes(), 1);
         assert_eq!(after.session, disconnected());
-        assert_eq!(after.dispatches, dispatches("cancelled", "dispatched"));
+        assert_eq!(after.dispatches, dispatches("dispatched", "dispatched"));
         assert_eq!(after.dead_lettered, dead(&[61]));
         assert!(after.queued.is_empty());
         assert_eq!((after.row, after.held), (retired(), false));
@@ -500,7 +499,6 @@ fn force_terminal_failure_matrix_pg() {
         let (status, reply) = node.cancel().await;
         assert_eq!(status, StatusCode::OK, "{reply}");
         assert_eq!((reply["ok"].clone(), reply["queue_purged"].clone()), (json!(true), json!(1)));
-        assert_eq!(reply["dispatch_cancelled"], Value::Null);
         let after = node.effects(&rig).await;
         assert_eq!((after.closes(), after.session.clone()), (closed, disconnected()));
         assert_eq!(after.dead_lettered, dead(&[61]));
@@ -557,7 +555,7 @@ fn force_duplicate_abort_restart_pg() {
         })
         .await;
         let after = node.effects(&rig).await;
-        assert_eq!(after.dispatches, dispatches("cancelled", "dispatched"));
+        assert_eq!(after.dispatches, dispatches("dispatched", "dispatched"));
         assert_eq!((after.dead_lettered.clone(), after.row.clone()), (dead(&[61]), retired()));
 
         // The row reads active again and new input waits: a repeat neither closes nor purges.
@@ -598,7 +596,7 @@ fn force_duplicate_abort_restart_pg() {
         assert_eq!(statuses, [StatusCode::OK, StatusCode::CONFLICT], "{first:?} {second:?}");
         let after = node.effects(&rig).await;
         assert_eq!(after.dead_lettered, dead(&[61]), "recorded once");
-        assert_eq!(after.dispatches, dispatches("cancelled", "dispatched"));
+        assert_eq!(after.dispatches, dispatches("dispatched", "dispatched"));
         node.finish().await;
     });
 }

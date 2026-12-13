@@ -1773,58 +1773,6 @@ fn verify_onboarding_settings_artifacts(
     }))
 }
 
-fn verify_onboarding_pipeline_artifact(runtime_root: &Path) -> Result<serde_json::Value, String> {
-    let config_path = onboarding_config_path(runtime_root);
-    let config = if config_path.is_file() {
-        crate::config::load_from_path(&config_path).map_err(|e| {
-            format!(
-                "failed to reload onboarding config {}: {e}",
-                config_path.display()
-            )
-        })?
-    } else {
-        crate::config::Config::default()
-    };
-
-    let mut candidates = Vec::new();
-    candidates.push(config.policies.dir.join("default-pipeline.yaml"));
-    if !config.policies.dir.is_absolute() {
-        candidates.push(
-            runtime_root
-                .join(&config.policies.dir)
-                .join("default-pipeline.yaml"),
-        );
-    }
-
-    let pipeline_path = candidates
-        .into_iter()
-        .find(|candidate| candidate.is_file())
-        .ok_or_else(|| {
-            format!(
-                "default pipeline not found for onboarding under '{}' or runtime root '{}'",
-                config.policies.dir.display(),
-                runtime_root.display()
-            )
-        })?;
-
-    let content = std::fs::read_to_string(&pipeline_path)
-        .map_err(|e| format!("failed to read pipeline {}: {e}", pipeline_path.display()))?;
-    let pipeline: crate::pipeline::PipelineConfig = serde_yaml::from_str(&content)
-        .map_err(|e| format!("failed to parse pipeline {}: {e}", pipeline_path.display()))?;
-    if pipeline.states.is_empty() || pipeline.transitions.is_empty() {
-        return Err(format!(
-            "pipeline {} is missing states or transitions",
-            pipeline_path.display()
-        ));
-    }
-
-    Ok(json!({
-        "path": pipeline_path.display().to_string(),
-        "states": pipeline.states.len(),
-        "transitions": pipeline.transitions.len(),
-    }))
-}
-
 const ONBOARDING_PLAINTEXT_TOKEN_KEYS: [&str; 4] = [
     "onboarding_bot_token",
     "onboarding_announce_token",
@@ -2180,11 +2128,6 @@ async fn resolve_complete_channels(
     Ok(resolved_channels)
 }
 
-/// Persists the filesystem artifacts (config/workspace dirs, channel
-/// bindings, discord config, credentials) and verifies the settings and
-/// pipeline artifacts. On any failure the error is recorded on
-/// `completion_state`, best-effort persisted, and a ready-to-return response is
-/// produced. On success returns the settings and pipeline verification reports.
 fn persist_complete_filesystem_artifacts(
     ctx: &CompleteErrorContext<'_>,
     root: &Path,
@@ -2192,7 +2135,7 @@ fn persist_complete_filesystem_artifacts(
     provider: &str,
     resolved_channels: &[ResolvedChannelMapping],
     completion_state: &mut OnboardingCompletionState,
-) -> Result<(serde_json::Value, serde_json::Value), (StatusCode, serde_json::Value)> {
+) -> Result<serde_json::Value, (StatusCode, serde_json::Value)> {
     let config_dir = crate::runtime_layout::config_dir(root);
     if let Err(error) = std::fs::create_dir_all(&config_dir) {
         return Err(fail_and_persist_completion_state(
@@ -2297,19 +2240,7 @@ fn persist_complete_filesystem_artifacts(
         }
     };
 
-    let pipeline_report = match verify_onboarding_pipeline_artifact(root) {
-        Ok(report) => report,
-        Err(error) => {
-            return Err(fail_and_persist_completion_state(
-                ctx,
-                root,
-                completion_state,
-                format!("onboarding pipeline verification failed: {error}"),
-            ));
-        }
-    };
-
-    Ok((settings_report, pipeline_report))
+    Ok(settings_report)
 }
 
 async fn complete_with_options<R>(
@@ -2462,7 +2393,7 @@ async fn complete_with_options<R>(
         );
     }
 
-    let (settings_report, pipeline_report) = match persist_complete_filesystem_artifacts(
+    let settings_report = match persist_complete_filesystem_artifacts(
         &ctx,
         &root,
         body,
@@ -2577,15 +2508,6 @@ async fn complete_with_options<R>(
                 resolved_channels.len()
             ),
         }),
-        json!({
-            "key": "pipeline",
-            "ok": true,
-            "label": "Pipeline ready",
-            "detail": format!(
-                "default pipeline verified at {}",
-                pipeline_report["path"].as_str().unwrap_or("(unknown)")
-            ),
-        }),
     ];
 
     let mut extra = serde_json::Map::new();
@@ -2596,7 +2518,6 @@ async fn complete_with_options<R>(
         "artifacts".to_string(),
         json!({
             "settings": settings_report,
-            "pipeline": pipeline_report,
             "channel_mappings": resolved_channels
                 .iter()
                 .map(|mapping| {
@@ -2684,11 +2605,7 @@ mod role_map_retirement_tests {
     #[test]
     fn completion_persists_yaml_without_role_map_and_ignores_leftovers() {
         let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
-        let policy_dir = root.path().join("policies");
-        std::fs::create_dir_all(&policy_dir).unwrap();
-        std::fs::write(policy_dir.join("default-pipeline.yaml"), "name: fixture\nversion: 1\nstates: [{id: ready, label: Ready}]\ntransitions: [{from: ready, to: ready, type: free}]\n").unwrap();
         let mut config = crate::config::Config::default();
-        config.policies.dir = policy_dir;
         let path = onboarding_config_path(root.path());
         crate::config::test_env::assert_test_config_write_within_root(root.path(), &path);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
