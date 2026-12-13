@@ -62,6 +62,30 @@ class PortableDocsExamplesTests(unittest.TestCase):
         self.assertIn("default_preferred_labels: [example-worker]", text)
         self.assertIn("operator-init-portable.py --root ~/.adk/release", text)
 
+    def test_readme_quick_start_matches_release_install_contract(self):
+        quick_start = self.read("README.md").split("## Quick Start\n", 1)[1].split("\n## ", 1)[0]
+        with self.subTest("published artifacts"):
+            self.assertEqual(
+                re.findall(r"^\| ([^|]+) \| `(agentdesk-[^ `]+)` \|$", quick_start, re.MULTILINE),
+                [
+                    ("macOS (Apple Silicon)", "agentdesk-darwin-aarch64.tar.gz"),
+                    ("Windows (x86_64)", "agentdesk-windows-x86_64.zip"),
+                    ("Linux (x86_64)", "agentdesk-linux-x86_64.tar.gz"),
+                ],
+            )
+        macos = quick_start.split("### One-Click Install (macOS)", 1)[1].split("\n### ", 1)[0]
+        with self.subTest("macOS fallback"):
+            self.assertRegex(macos, r"(?i)Intel Macs?.*build from source")
+            self.assertRegex(macos, r"(?i)no stable release.*matching archive")
+            self.assertRegex(macos, r"(?i)checksum.*stops installation instead of switching")
+        with self.subTest("manual verification"):
+            self.assertIn("download `checksums.txt` from the same release", quick_start)
+            self.assertIn("Get-FileHash", quick_start)
+            self.assertIn("sha256sum --strict --check", quick_start)
+        with self.subTest("Windows and Linux source alternative"):
+            self.assertRegex(quick_start, r"If the matching archive is not available.*Build from Source")
+            self.assertRegex(quick_start, r"(?i)Windows:.*agentdesk\.exe init")
+
     def test_tui_relay_plan_uses_portable_channel_id_examples(self):
         text = self.read("docs/plans/tui-relay-e2e-stabilization.md")
         source = next(line for line in text.splitlines() if "**Channel ID 소스**" in line)

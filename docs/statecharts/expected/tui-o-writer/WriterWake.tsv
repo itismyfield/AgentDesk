@@ -3,9 +3,10 @@ tui-o-writer/WriterRestartEndCurrentNonce.cfg	WriterWake	-	RestartExactEndEventu
 tui-o-writer/WriterRestartEndDropPrepared.cfg	WriterWake	RestartPreparedNotLost	-
 tui-o-writer/WriterRestartEndFixed.cfg	WriterWake	-	-
 tui-o-writer/WriterRestartEndGuarded.cfg	WriterWake	-	-
-tui-o-writer/WriterRestartEndLate.cfg	WriterWake	RestartNewPromptNotAbsorbed,RestartWitnessBeforeSeal	-
+tui-o-writer/WriterRestartEndLate.cfg	WriterWake	RestartNewPromptNotAbsorbed,RestartReplayVerified,RestartWitnessBeforeSeal	-
 tui-o-writer/WriterRestartEndNative.cfg	WriterWake	-	-
 tui-o-writer/WriterRestartEndNewOpen.cfg	WriterWake	RestartOldEndCannotCloseNewOpen	-
+tui-o-writer/WriterRestartEndOrder.cfg	WriterWake	RestartSourceOrder	-
 tui-o-writer/WriterRestartEndPrefix.cfg	WriterWake	-	-
 tui-o-writer/WriterRestartEndRepost.cfg	WriterWake	RestartReplyOnce	-
 tui-o-writer/WriterRestartEndUnscoped.cfg	WriterWake	RestartExactEndOnly	-
