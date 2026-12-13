@@ -116,13 +116,15 @@ pub(in crate::services::discord) fn preserve_native_before_discard(
     Ok(())
 }
 
+type BootRecordsHeld = (Vec<RestoredRecord>, BTreeMap<u64, String>, usize);
+
 /// Boot records that decode, and per channel the error of one that did not. A refused record
 /// holds only its own channel; root, lock and directory faults still refuse the whole boot.
 pub(in crate::services::discord) fn native_boot_records_held(
     root: &Path,
     provider: &ProviderKind,
     mut visit: impl FnMut(Option<&Path>, &Path) -> Result<(), String>,
-) -> Result<(Vec<RestoredRecord>, BTreeMap<u64, String>, usize), String> {
+) -> Result<BootRecordsHeld, String> {
     let mut held = BTreeMap::new();
     let mut records = Vec::new();
     for value in native::boot_records(&root.join("injected_frames.json"), provider.as_str())? {
