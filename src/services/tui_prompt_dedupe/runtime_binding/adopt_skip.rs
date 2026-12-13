@@ -152,17 +152,12 @@ impl HerdrRegistry {
 
 static HERDR_EXECUTIONS: HerdrRegistry = HerdrRegistry::new();
 
-#[cfg(test)]
-thread_local! {
-    pub(crate) static HERDR_HOLD_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 tokio::task_local! {
     static HOOK_REGISTRY: HerdrRegistry;
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn with_empty_herdr_hook_registry<R>(hook: impl FnOnce() -> R) -> R {
     HOOK_REGISTRY.sync_scope(HerdrRegistry::new(), hook)
 }
@@ -200,6 +195,8 @@ fn change_hold(logical: &str, change: impl FnOnce(&mut HerdrExecutions)) {
 
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
+    #[cfg(test)]
+    pub(crate) static HERDR_HOLD_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// Told when this thread's hold change waits on a handoff or a claim holding the map.
     pub static HOLD_CONTENDED: std::cell::RefCell<Option<std::sync::mpsc::Sender<&'static str>>> =
         const { std::cell::RefCell::new(None) };
@@ -330,7 +327,7 @@ pub fn herdr_listing(logical: &str) -> Option<(String, bool)> {
 
 /// Whether hooks must leave the pane on its current source; the lock is a leaf.
 fn herdr_execution_withheld(logical: &str) -> bool {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if let Ok(held) = HOOK_REGISTRY.try_with(|registry| registry.withheld(logical)) {
         return held;
     }
