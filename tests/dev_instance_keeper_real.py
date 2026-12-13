@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import socket
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -24,7 +25,7 @@ from tests.test_dev_instance_lifecycle import ResourceFixture
 REPO = Path(__file__).resolve().parents[1]
 
 
-def queue_fixture(runtime):
+def queue_fixture(runtime, bindings=False):
     provider = runtime / "discord_pending_queue/claude"
     token = provider / "private-token"
     token.mkdir(parents=True)
@@ -38,7 +39,27 @@ def queue_fixture(runtime):
     bind = dict(receipt="private-receipt", at=dict(kind="queued", index=0, item="digest"),
                 context=dict(original=metadata, execution=dict(metadata=metadata, owner_id=111222333)))
     owed = dict(message_id=111222555, origins=["private-owed"], outcome="cancelled", at_ms=1)
-    (token / "7.json").write_text(json.dumps(dict(empty, items=[item], admission_binds=[bind])))
+    snapshot = dict(empty, items=[item], admission_binds=[bind])
+    if bindings:
+        target = dict(host="herdr", owner="private-owner", root="/private-root", execution_nonce="private-exec")
+        selected = dict(target=target, provider="claude", session_id="private-session", transcript="/private-log",
+                        file=[777888111, 777888222], offset=16, binding_watermark="private-watermark")
+        pin = dict(binding_seq=1, session_id="private-session", transcript="/private-log", file=selected["file"],
+                   offset=16, owner_root="/private-owner", secret_extra=777888333)
+        episode = dict(user_message_id=111222555, turn_nonce="private-turn", generation=5, secret_extra=777888333)
+        identity = dict(primary=item["message_id"], queued_generation=5, sources=item["source_message_queued_generations"])
+        attempt = dict(provider="claude", nonce="private-attempt", target=target, source=dict(kind="pre_source",
+                       expected_session_id="private-session", expected_transcript="/private-log"))
+        ticket = dict(channel_id=7, key=dict(identity=identity, attempt=attempt), owning_episode=episode,
+                      source=None, secret_extra=777888333)
+        snapshot["source_bindings"] = [
+            dict(ticket=ticket, pin=pin, selected=selected),
+            dict(ticket=dict(ticket, key=dict(identity=identity, attempt=dict(attempt, nonce="private-other"))),
+                 pin=dict(pin, file=None), selected=None)]
+        snapshot["unfinished_handoff"] = dict(id="private-id", logical="private-logical", session_key="private-key",
+                                              original=identity, pin=dict(secret_pin=777888333), ended=False,
+                                              failures=0, notice_acked=False)
+    (token / "7.json").write_text(json.dumps(snapshot))
     (provider / "7.json").write_text(json.dumps(dict(empty, owed_drop_receipts=[owed])))
 
 
@@ -175,7 +196,7 @@ while not (root/"cooperative-stop").exists() and time.monotonic()<end: time.slee
     def report(self, scenario, result):
         print("KEEPER_ACTUAL " + json.dumps({"scenario": scenario, "result": result}, sort_keys=True), flush=True)
 
-    def measurement_source(self, rows):
+    def measurement_source(self, rows, *, bindings=False):
         source = self.scratch / "private-source"
         source.mkdir(mode=0o700)
         binary = REPO / "target/debug/agentdesk"
@@ -206,7 +227,7 @@ while not (root/"cooperative-stop").exists() and time.monotonic()<end: time.slee
               VALUES ('channel:7','private-body','headless_turn','processing');
         """)
         runtime = source / "runtime"
-        queue_fixture(runtime)
+        queue_fixture(runtime, bindings)
         frame = dict(author="private-author", hash="hash", body_hash="body", class_hash="class",
                      header="private-header", screen_prefix="private-prefix")
         passive = []
@@ -227,7 +248,8 @@ while not (root/"cooperative-stop").exists() and time.monotonic()<end: time.slee
                     generation=4, sessions=["private-session"],
                     origins=["private-accepted", "private-owed", "missing", "dlg:ref:" + "a"*64])
 
-    def measure(self, source, *, failure=None, cache="cold", scenario="activation-history-queue", before=None):
+    def measure(self, source, *, failure=None, cache="cold", scenario="activation-history-queue", before=None,
+                interrupt_ack=None, inspect_queue=False):
         self.instance_id = str(uuid.uuid4())
         tree = self.worktree if failure else REPO
         self.manifest = prepare(self.base, self.instance_id, tree, profile(), {})
@@ -235,11 +257,14 @@ while not (root/"cooperative-stop").exists() and time.monotonic()<end: time.slee
         os.utime(self.root / "herdr-home/.config/herdr/config.toml", (time.time()-3, time.time()-3))
         binary = tree / "target/debug/agentdesk"
         capture = self.scratch / self.instance_id
-        if failure in ("unproven", "stale"):
+        if failure in ("unproven", "stale", "seal"):
             built = REPO / "target/debug/agentdesk"
             shutil.copy2(built, binary)
             if failure == "stale":
                 shutil.copy2(release_source.sidecar(built), release_source.sidecar(binary))
+            if failure == "seal":
+                release_source.write(release_source.sidecar(binary),
+                                     release_source.record(binary, self.manifest["head"], "agentdesk"))
         elif failure:
             binary.write_text(f'''#!{sys.executable}
 import json,os,sys,signal,socket,uuid
@@ -297,12 +322,39 @@ os.execv({spec["psql_bin"]!r},sys.argv)
             baseline = self.scratch / "baseline.json"
             baseline.write_text(json.dumps(before))
             args.extend(["--before", str(baseline)])
+        if interrupt_ack or inspect_queue:
+            args[3:5] = ["-c", f"""
+from scripts.dev_instance import keeper
+from scripts.dev_instance.__main__ import main
+import json, os
+from pathlib import Path
+send = keeper.send
+def barrier(channel, message):
+    if "probe_exit" not in message:
+        return send(channel, message)
+    if {bool(interrupt_ack)}:
+        os.kill(os.getpid(), {int(interrupt_ack or 0)})
+    else:
+        queue = Path({str(self.root)!r}) / "runtime/discord_pending_queue/claude"
+        Path({str(capture)!r}).write_text(next(queue.glob("*/*.json")).read_text())
+    send(channel, message)
+    with open({str(capture)+".ack"!r}, "a") as log:
+        print(json.dumps(message["probe_exit"]), file=log)
+keeper.send = barrier
+raise SystemExit(main())
+"""]
         run = subprocess.run(args, cwd=REPO, env=dict(PATH=os.defpath, HOME=str(self.home), LC_ALL="C"),
                              text=True, capture_output=True, timeout=60)
+        if interrupt_ack:
+            ack = Path(str(capture)+".ack")
+            self.assertEqual(ack.read_text().splitlines() if ack.exists() else [], ["0"],
+                             f"rc={run.returncode} root_remaining={self.root.exists()}")
+        if inspect_queue:
+            self.projected = capture.read_text()
         self.assertNotIn("private-", run.stdout + run.stderr)
         self.assertNotIn(str(self.scratch), run.stdout + run.stderr)
         result = json.loads(run.stdout.splitlines()[-1])
-        if failure in ("unproven", "stale"):
+        if failure in ("unproven", "stale", "seal"):
             self.assertEqual((run.returncode, result["status"]), (3, "UNEVALUABLE"))
             self.assertFalse((self.root / keeper.OWNER_FILE).exists())
             self.assertTrue(self._lease_free())
@@ -360,7 +412,17 @@ os.execv({spec["psql_bin"]!r},sys.argv)
 
     def test_measurement_resources_close_before_and_after_probe_start(self):
         source = self.measurement_source(2)
-        for failure in (None, "migration", "copy", "cancel", "probe", "timeout", "foreign"):
+        baseline, output = self.measure(source)
+        self.assertEqual(baseline["status"], "MEASURED", output)
+        self.assertEqual(baseline["probe"], "reaped")
+        self.assertNotIn("DEV_VERIFY", output)
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            with self.subTest(interrupt_ack=sig):
+                result, output = self.measure(source, before=baseline, interrupt_ack=sig)
+                self.assertEqual((result["status"], result["probe"]), ("UNEVALUABLE", "reaped"))
+                self.assertTrue(result["cancelled"])
+                self.assertNotIn("DEV_VERIFY", output)
+        for failure in ("migration", "copy", "cancel", "probe", "timeout", "foreign"):
             with self.subTest(failure=failure):
                 request = dict(source, database="missing") if failure == "copy" else source
                 result, output = self.measure(request, failure=failure)
@@ -368,8 +430,7 @@ os.execv({spec["psql_bin"]!r},sys.argv)
                 if failure == "foreign":
                     self.assertNotIn("STATE_COPY", output)
                     continue
-                self.assertEqual(result["status"], "MEASURED" if not failure else
-                                 "TIMEOUT" if failure == "timeout" else "UNEVALUABLE", output)
+                self.assertEqual(result["status"], "TIMEOUT" if failure == "timeout" else "UNEVALUABLE", output)
                 if failure == "cancel":
                     self.assertEqual(result["phase"], "copy")
                     self.assertTrue(result["cancelled"])
@@ -378,8 +439,27 @@ os.execv({spec["psql_bin"]!r},sys.argv)
                 self.assertEqual("STATE_COPY " in output, not early)
 
     def test_measurement_reads_product_state_and_pairs_matching_inputs_only(self):
-        source = self.measurement_source(6816)
-        result, output = self.measure(source)
+        source = self.measurement_source(6816, bindings=True)
+        result, output = self.measure(source, inspect_queue=True)
+        snapshot = json.loads(self.projected)
+        bound, pending = snapshot["source_bindings"]
+        with self.subTest(projection="pin"):
+            self.assertIsInstance(bound["pin"], dict)
+            self.assertEqual(bound["pin"]["file"], [0, 0])
+            self.assertEqual((bound["pin"]["transcript"], bound["pin"]["owner_root"]), ("", ""))
+            self.assertEqual(bound["selected"]["file"], [0, 0])
+            self.assertEqual(bound["selected"]["transcript"], "")
+            self.assertEqual(bound["selected"]["session_id"], bound["pin"]["session_id"])
+            self.assertIsNone(pending["pin"]["file"])
+            self.assertIsNone(pending["selected"])
+            self.assertIsNone(snapshot["unfinished_handoff"].get("pin"))
+            self.assertNotRegex(self.projected, r"private-|secret_|\b(111222(333|444|555)|777888\d+)\b")
+            item, = snapshot["items"]
+            ticket = bound["ticket"]
+            self.assertEqual(ticket["channel_id"], item["channel_id"])
+            self.assertEqual(ticket["owning_episode"]["user_message_id"], item["source_message_ids"][1])
+            self.assertEqual(ticket["key"]["identity"]["primary"], item["message_id"])
+            self.assertEqual(ticket["key"]["identity"]["sources"], item["source_message_queued_generations"])
         self.assertEqual(result["status"], "MEASURED", output)
         self.assertNotIn("DEV_VERIFY", output)
         self.assertRegex(output, r"^STATE_COPY rows=4 tables=5 source_at=\d{4}-")
@@ -391,6 +471,7 @@ os.execv({spec["psql_bin"]!r},sys.argv)
                                                    "notice_ns", "queue_ns"})
         after, paired = self.measure(source, before=result)
         self.assertEqual(after["status"], "MEASURED", paired)
+        print(paired, flush=True)
         for name, value in result["metrics"].items():
             self.assertIn(f"DEV_VERIFY i9064 {after['head'][:10]} OBSERVED metric={name} before={value} "
                           f"after={after['metrics'][name]} state=prod-copy", paired)
@@ -398,12 +479,28 @@ os.execv({spec["psql_bin"]!r},sys.argv)
         self.assertEqual(warmed["facts"], result["facts"], output)
         self.assertNotIn("DEV_VERIFY", output)
         for variation in (dict(cache="warm"), dict(scenario="replay"), dict(failure="unproven"), dict(failure="stale"),
-                          dict(source=dict(source, origins=["missing"]))):
+                          dict(failure="seal"), dict(source=dict(source, origins=["missing"]))):
             with self.subTest(variation=variation):
                 mismatch, output = self.measure(**{"source": source, "before": result, **variation})
                 self.assertEqual(mismatch["status"], "UNEVALUABLE")
                 self.assertNotIn("DEV_VERIFY", output)
         unreadable = Path(source["runtime"]) / "discord_pending_queue/claude/7.json"
+        token = unreadable.parent / "private-token/7.json"
+        valid = token.read_text()
+        for invalid in ("pin", "opaque"):
+            with self.subTest(invalid=invalid):
+                queue = json.loads(valid)
+                if invalid == "pin":
+                    del queue["source_bindings"][0]["pin"]
+                else:
+                    queue["admission_binds"][0]["at"]["kind"] = "opaque"
+                token.write_text(json.dumps(queue))
+                failed, output = self.measure(source)
+                self.assertEqual((failed["status"], failed["phase"], failed["probe"]),
+                                 ("UNEVALUABLE", "copy", "not_started"))
+                self.assertNotIn("STATE_COPY", output)
+                self.assertNotIn("DEV_VERIFY", output)
+        token.write_text(valid)
         unreadable.write_text('{"version":2,"items":"malformed"}')
         failed, output = self.measure(source)
         self.assertEqual((failed["status"], failed["phase"]), ("UNEVALUABLE", "probe"))
