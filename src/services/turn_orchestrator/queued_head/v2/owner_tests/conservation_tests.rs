@@ -1,6 +1,8 @@
 use super::*;
 use crate::config::TestRuntimeRootGuard;
-use crate::services::turn_orchestrator::queued_head::v2::source_admission::AdmitError;
+use crate::services::turn_orchestrator::queued_head::v2::source_admission::{
+    AdmitError, Admitted, Custody, Ticket,
+};
 use proptest::prelude::*;
 use proptest::test_runner::{RngSeed, TestCaseResult, TestRunner};
 use std::collections::BTreeSet;
@@ -8,6 +10,7 @@ use std::collections::BTreeSet;
 #[derive(Clone, Debug)]
 enum Admission {
     Submit(u64),
+    Overlap,
     Retry,
     Reopen,
 }
@@ -18,36 +21,72 @@ fn check_admissions(first: u64, steps: Vec<Admission>) -> TestCaseResult {
     let _root = TestRuntimeRootGuard::new();
     let mut queue = owner(727281);
     let mut order = Vec::new();
+    let mut opaque = Vec::new();
     let mut sources = BTreeSet::new();
     let mut last = first;
+    let mut ticket = 0;
+    let mut receipts = BTreeSet::new();
     for step in [Submit(first)].into_iter().chain(steps).chain([Reopen]) {
         if let Reopen = step {
             drop(queue);
             queue = owner(727281);
         } else {
-            if let Submit(id) = step {
-                last = id;
+            if !matches!(step, Retry) {
+                ticket += 1;
             }
+            match step {
+                Submit(id) => last = id,
+                Overlap => {
+                    last = if last > 10000 {
+                        last - 10000
+                    } else {
+                        last + 10000
+                    }
+                }
+                _ => {}
+            }
+            let original = item(last);
             let ids = [last, last + 10000];
-            let expected = if ids.iter().any(|id| sources.contains(id)) {
-                Ok(false)
+            let expected = if receipts.contains(&ticket) {
+                Ok(Admitted::Duplicate)
+            } else if ids.iter().all(|id| sources.contains(id)) {
+                Err(AdmitError::SourceAlreadyKnown)
+            } else if ids.iter().any(|id| sources.contains(id)) {
+                opaque.push(json!(original));
+                Ok(Admitted::RetainedOpaque)
             } else if order.len() == 30 {
                 Err(AdmitError::Full)
             } else {
-                sources.extend(ids);
-                order.push(last);
-                Ok(true)
+                order.push((last, ids.to_vec()));
+                Ok(Admitted::Queued)
             };
-            prop_assert_eq!(queue.enqueue(&item(last)), expected, "enqueue({})", last);
+            if expected.is_ok() {
+                receipts.insert(ticket);
+                sources.extend(ids);
+            }
+            let name = Ticket::new(&format!("input-{ticket}")).unwrap();
+            let result = Custody::with_ticket(&original, name).advance(&mut queue);
+            prop_assert_eq!(result, expected, "input {} ticket {}", last, ticket);
         }
         let pending = &queue.snapshot.items;
         let actual = pending
             .iter()
-            .map(|input| input.message_id)
+            .map(|input| (input.message_id, input.source_message_ids.clone()))
             .collect::<Vec<_>>();
         prop_assert_eq!(&actual, &order);
-        let stored = pending.iter().flat_map(|input| &input.source_message_ids);
-        prop_assert_eq!(stored.clone().count(), sources.len());
+        let retained = &queue.snapshot.retained_inputs;
+        prop_assert_eq!(retained.len(), opaque.len());
+        for (entry, original) in retained.iter().zip(&opaque) {
+            prop_assert!(matches!(
+                entry.disposition,
+                Some(RetainedDisposition::OpaqueUnsent)
+            ));
+            prop_assert_eq!(&json!(entry.input.original), original);
+        }
+        let stored = pending
+            .iter()
+            .chain(retained.iter().map(|entry| &entry.input.original))
+            .flat_map(|input| &input.source_message_ids);
         prop_assert_eq!(&stored.copied().collect::<BTreeSet<_>>(), &sources);
     }
     Ok(())
@@ -58,6 +97,7 @@ fn queued_head_admission_order_survives_duplicate_and_reopen() {
     use Admission::*;
 
     let step = prop_oneof![
+        2 => Just(Overlap),
         2 => Just(Retry),
         2 => Just(Reopen),
         5 => (1u64..=32).prop_map(Submit),
@@ -74,7 +114,10 @@ fn queued_head_admission_order_survives_duplicate_and_reopen() {
     .unwrap_or_else(|error| panic!("seed=8803 {error}"));
 
     check_admissions(1, vec![Retry]).unwrap();
-    let full = (2..=30).map(Submit).chain([Reopen, Retry, Submit(31)]);
+    check_admissions(1, vec![Overlap, Reopen, Retry, Submit(10001)]).unwrap();
+    let full = (2..=30)
+        .map(Submit)
+        .chain([Reopen, Retry, Submit(30), Submit(31)]);
     check_admissions(1, full.collect()).unwrap();
 }
 
