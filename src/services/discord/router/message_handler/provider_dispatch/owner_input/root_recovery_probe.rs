@@ -113,14 +113,17 @@ pub(crate) fn install_root_recovery_drive_probe(
 pub(crate) fn observe_root_recovery_handoff(
     channel: u64,
     message: u64,
-    result: &Result<(), String>,
+    result: &Result<(), InputRefusal>,
 ) {
     if let Some((sender, _)) = ROOT_RECOVERY_DRIVE_PROBES
         .lock()
         .unwrap()
         .get(&ChannelId::new(channel))
     {
-        let _ = sender.send(RootRecoveryDriveEvent::Handoff(message, result.clone()));
+        let _ = sender.send(RootRecoveryDriveEvent::Handoff(
+            message,
+            result.clone().map_err(String::from),
+        ));
     }
 }
 
@@ -151,7 +154,7 @@ pub(crate) fn root_recovery_launch(
     channel: ChannelId,
     owner: OwnerTurn,
     text: &str,
-) -> Result<OwnerTurn, Result<(), String>> {
+) -> Result<OwnerTurn, Result<(), InputRefusal>> {
     let probe = ROOT_RECOVERY_DRIVE_PROBES
         .lock()
         .unwrap()
@@ -171,7 +174,9 @@ pub(crate) fn root_recovery_launch(
         }
         return Err(tokio::task::block_in_place(|| {
             let reply = result.recv_timeout(Duration::from_secs(60));
-            reply.unwrap_or_else(|error| Err(error.to_string()))
+            reply
+                .unwrap_or_else(|error| Err(error.to_string()))
+                .map_err(InputRefusal::from)
         }));
     }
     let launch = ROOT_RECOVERY_LAUNCH.with(|slot| {
@@ -181,7 +186,7 @@ pub(crate) fn root_recovery_launch(
             .then(|| slot.take().unwrap().1)
     });
     match launch {
-        Some(launch) => Err(launch(owner, text)),
+        Some(launch) => Err(launch(owner, text).map_err(InputRefusal::from)),
         None => Ok(owner),
     }
 }

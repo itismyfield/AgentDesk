@@ -228,12 +228,12 @@ mod tests {
                                 .await
                                 .unwrap();
                         }
-                        return Err(error.to_string());
+                        return Err(error.to_string().into());
                     }
                     let persistence = queue(&shared, &ProviderKind::Claude, channel);
                     let removed = mailbox.cancel_queued_primary_message(id, persistence).await;
                     assert!(removed.removed.is_some());
-                    started.send(id).map_err(|e| e.to_string())
+                    started.send(id).map_err(|e| e.to_string().into())
                 })
             });
             let settled: drive::Settled = Arc::new(move || {

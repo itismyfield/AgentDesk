@@ -1,7 +1,7 @@
 //! Owned Codex delivery on either host, with physical refusals kept apart from uncertain writes.
 use std::path::PathBuf;
 
-use super::{Completion, Leaf, codex_waits, refused};
+use super::{Completion, InputRefusal, Kind, Leaf, OwnedCompletion, Tag, codex_waits, refused};
 use crate::services::claude_tui::busy_inject::Screen;
 use crate::services::claude_tui::{busy_inject, owner_input};
 use crate::services::codex_tui::busy_inject as codex_inject;
@@ -26,13 +26,17 @@ pub struct CodexInput {
 
 impl CodexInput {
     /// A reserved frame that is not main's busy frame of this input is refused before any key.
-    fn frame_refused(&self, frame: &str) -> Option<Completion> {
+    fn frame_refused(&self, frame: &str) -> Option<OwnedCompletion> {
         let (source, author, name) = (&self.source, &self.author, &self.name);
         if busy_inject::frame(source, author, name, &self.nonce, &self.text) == frame {
             return None;
         }
         owner_input::vetoed("frame_mismatch");
-        Some(Completion::NotSent("frame_mismatch".into()))
+        Some(Completion::NotSent(InputRefusal::classified(
+            Kind::Unknown,
+            Tag::FrameMismatch,
+            "frame_mismatch",
+        )))
     }
 
     /// `inject` on main's request and ledger, its outcome or panic mapped as `run_codex` maps it;
@@ -44,7 +48,7 @@ impl CodexInput {
             &dyn codex_inject::Ledger,
         ) -> codex_inject::Outcome,
         probe: impl FnMut() -> Screen + Send + 'static,
-    ) -> Completion {
+    ) -> OwnedCompletion {
         let pre_key_hold = owner_input::pre_key_hold_enabled(self.channel);
         let request = codex_inject::Request {
             session: &self.session,
@@ -139,7 +143,7 @@ impl BusyCodexHerdr {
             // The owner's first ready pins this pane, so it is bound before the adapter runs.
             if let Err(refused) = owner_input::bind_writer(&self.writer) {
                 owner_input::vetoed(&refused);
-                return Ok(Completion::NotSent(refused));
+                return Ok(Completion::NotSent(InputRefusal::unknown(refused)));
             }
             let busy = crate::services::codex::herdr_turn::busy::inject;
             let target = self.target.clone();
@@ -176,7 +180,7 @@ pub fn idle_codex(pane: busy_inject::Pane, session: String, channel: u64) -> Lea
     use codex_inject::Veto;
     Box::new(move |frame| {
         let pre_key_hold = owner_input::pre_key_hold_enabled(channel);
-        let vetoed = |veto: Veto| refused(format!("{veto:?}"), codex_waits(veto), pre_key_hold);
+        let vetoed = |veto: Veto| vetoed_refusal(veto, pre_key_hold);
         let send = || {
             let before = match admit_owned_codex_prompt(&session, &frame) {
                 Ok((_, before)) => Some(before),
@@ -191,7 +195,11 @@ pub fn idle_codex(pane: busy_inject::Pane, session: String, channel: u64) -> Lea
                     } else {
                         prompt
                     };
-                    return refused(reason, super::Wait::Never, pre_key_hold);
+                    return refused(
+                        InputRefusal::classified(Kind::Unknown, Tag::InvalidPrompt, reason),
+                        super::Wait::Never,
+                        pre_key_hold,
+                    );
                 }
             };
             let buffer = format!("agentdesk-owner-idle-{session}");
@@ -211,7 +219,11 @@ pub fn idle_codex(pane: busy_inject::Pane, session: String, channel: u64) -> Lea
             }
             if owner_input::ready_payload().is_err() || owner_input::start_payload().is_err() {
                 let _ = pane.ok(&["delete-buffer", "-b", &buffer]);
-                return refused("owner_refused".into(), super::Wait::Never, pre_key_hold);
+                return refused(
+                    InputRefusal::classified(Kind::Unknown, Tag::OwnerRefused, "owner_refused"),
+                    super::Wait::Never,
+                    pre_key_hold,
+                );
             }
             owner_input::keyed();
             match codex_inject::key(
@@ -221,7 +233,11 @@ pub fn idle_codex(pane: busy_inject::Pane, session: String, channel: u64) -> Lea
                 Key::Applied => {}
                 Key::Held => {
                     owner_input::first_key_held("pane_moved");
-                    return Completion::NotSent("pane_moved".into());
+                    return Completion::NotSent(InputRefusal::classified(
+                        Kind::Unknown,
+                        Tag::PaneMoved,
+                        "pane_moved",
+                    ));
                 }
                 Key::Failed => return Completion::WriteUncertain("paste_failed".into()),
             }
@@ -260,19 +276,31 @@ fn map(
     outcome: std::thread::Result<codex_inject::Outcome>,
     pre_key_hold: bool,
     alert: impl Fn(&'static str) -> String,
-) -> Completion {
+) -> OwnedCompletion {
     use codex_inject::{Outcome, Unconfirmed};
     match outcome {
-        Ok(Outcome::NotSent(veto)) => refused(format!("{veto:?}"), codex_waits(veto), pre_key_hold),
+        Ok(Outcome::NotSent(veto)) => vetoed_refusal(veto, pre_key_hold),
         Ok(Outcome::Injected) => Completion::Submitted,
         Ok(Outcome::Unconfirmed(Unconfirmed::PasteFailed)) => {
-            Completion::WriteUncertain(alert("paste_failed"))
+            Completion::WriteUncertain(InputRefusal::unknown(alert("paste_failed")))
         }
         Ok(Outcome::Unconfirmed(Unconfirmed::EnterFailed)) => {
-            Completion::WriteUncertain(alert("enter_failed"))
+            Completion::WriteUncertain(InputRefusal::unknown(alert("enter_failed")))
         }
-        Err(_) => Completion::WriteUncertain(alert("executor_failed")),
+        Err(_) => Completion::WriteUncertain(InputRefusal::classified(
+            Kind::Unknown,
+            Tag::EffectPanicked,
+            alert("executor_failed"),
+        )),
     }
+}
+
+fn vetoed_refusal(veto: codex_inject::Veto, pre_key_hold: bool) -> OwnedCompletion {
+    refused(
+        InputRefusal::classified(Kind::Unknown, Tag::Codex(veto), format!("{veto:?}")),
+        codex_waits(veto),
+        pre_key_hold,
+    )
 }
 
 /// The one alert of an effect that may have reached the pane, as main records it.

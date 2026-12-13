@@ -290,8 +290,22 @@ impl Rig {
         phase: target::Phase,
         transcript: &Path,
     ) -> Result<(), String> {
-        let claim = self.claim(&front).ok_or("NotSent(\"front_not_granted\")")?;
-        self.execute(claim, provider, phase, transcript)
+        self.handoff_typed(front, provider, phase, transcript)
+            .map_err(Into::into)
+    }
+
+    pub(super) fn handoff_typed(
+        &self,
+        front: Front,
+        provider: ProviderKind,
+        phase: target::Phase,
+        transcript: &Path,
+    ) -> InputResult {
+        let claim = self
+            .claim(&front)
+            .ok_or_else(InputRefusal::front_not_granted)?;
+        let (settled, _) = tokio::sync::oneshot::channel();
+        self.execute_until(claim, (provider, phase, transcript), settled, None)
     }
 
     pub(super) fn execute(
@@ -303,6 +317,7 @@ impl Rig {
     ) -> Result<(), String> {
         let (settled, _) = tokio::sync::oneshot::channel();
         self.execute_until(claim, (provider, phase, transcript), settled, None)
+            .map_err(Into::into)
     }
 
     /// As `execute`, answering the drive on `settled` and observing the AI turn with `until_done`.
@@ -312,7 +327,7 @@ impl Rig {
         (provider, phase, transcript): (ProviderKind, target::Phase, &Path),
         settled: Settled,
         until_done: Option<super::UntilDone>,
-    ) -> Result<(), String> {
+    ) -> InputResult {
         let mut owner = self.registration(&provider, phase, transcript, Execution::LocalTui);
         if until_done.is_some() {
             owner.until_done = until_done;
@@ -385,15 +400,15 @@ impl Rig {
         }
     }
 
-    pub(super) fn with_turn(
+    pub(super) fn with_turn<R>(
         &self,
         provider: &ProviderKind,
         pane: Option<&str>,
         run: impl FnOnce(
             StreamingTurn<'_>,
             std::sync::mpsc::Sender<crate::services::agent_protocol::StreamMessage>,
-        ) -> Result<(), String>,
-    ) -> Result<(), String> {
+        ) -> R,
+    ) -> R {
         let host = TurnHost::Tmux;
         let turn = tmux_test_turn(self.pool.get(), provider, &host, self.channel, pane, PROMPT);
         let (sender, _receiver) = std::sync::mpsc::channel();
@@ -465,9 +480,9 @@ impl Rig {
         secs: u64,
     ) -> Option<Result<(), String>> {
         let (front, reply) = inbox.recv_timeout(Duration::from_secs(secs)).ok()?;
-        let result = self.handoff(front, provider.clone(), *phase, &self.transcript());
+        let result = self.handoff_typed(front, provider.clone(), *phase, &self.transcript());
         let _ = reply.send(result.clone());
-        Some(result)
+        Some(result.map_err(Into::into))
     }
 
     /// Content may have gone: the head stays, Unknown, and nothing is queued or sent again.
@@ -1131,7 +1146,7 @@ fn actual_busy_submission_guard(
     }
     let reads = observed.lock().unwrap().clone();
     (
-        result,
+        result.map_err(Into::into),
         submitted.load(Ordering::Acquire),
         reads,
         rig.events(),
@@ -1517,18 +1532,18 @@ mod early_hourglass {
                     async move { accept(&shared, channel, FIRST).await }
                 });
                 discord.started.notified().await;
-                let refusal = crate::domain::retry_wait::IDLE_UNOBSERVED;
+                let refusal = InputRefusal::not_sent(Tag::IdleUnobserved, "idle_unobserved");
                 let handoff = after_handoff(
                     Some(shared.clone()),
                     channel.get(),
                     FIRST,
-                    std::future::ready(Err(refusal.into())),
+                    std::future::ready(Err(refusal.clone())),
                 );
                 // Poll the return path while Discord still holds the initial add.
                 let (outcome, ()) = tokio::join!(biased; handoff, async {
                     discord.allow_add.add_permits(1);
                 });
-                assert_eq!(outcome, Err(refusal.into()));
+                assert_eq!(outcome, Err(refusal));
                 assert_eq!(accepting.await.unwrap(), Some(Intake::Accepted));
                 assert_eq!(
                     *discord.calls.lock().unwrap(),
@@ -1774,7 +1789,7 @@ async fn execute_cold_retry_for_test(
     claim: FrontClaim,
     channel: u64,
     session: String,
-) -> Result<(), String> {
+) -> InputResult {
     use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
     let (settled, answer) = tokio::sync::oneshot::channel();
     let cancel = Arc::new(CancelToken::new());
@@ -1802,7 +1817,7 @@ async fn execute_cold_retry_for_test(
             refusal: Default::default(),
         };
         let (sender, _receiver) = std::sync::mpsc::channel();
-        execute_owned(turn, sender, owner)
+        execute_owned_typed(turn, sender, owner)
     });
     let result = await_within(answer, WAIT_CAP).await;
     // The fixture has no assistant output. End the response observer after local key settlement.

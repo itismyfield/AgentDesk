@@ -6,6 +6,7 @@ use crate::services::discord::queue_io::input_owner::admission::{
 use crate::services::discord::queue_io::input_owner::drive::{Front, Handoff};
 use crate::services::discord::queue_io::input_owner::ingress;
 use crate::services::discord::queue_io::input_owner::origin::InputOrigin;
+use crate::services::discord::queue_io::input_owner::refusal::{Kind, Tag};
 use crate::services::discord::router::message_handler::provider_dispatch::owner_input as owner;
 use crate::services::herdr_launch::policy::{PermitFuture, UserDefaultCreateRequest};
 use std::cell::RefCell;
@@ -531,12 +532,11 @@ fn rr_preclaim_policy_held_keeps_the_unclaimed_front_and_owes_no_screen_notice_p
             idle,
             Some(shared.clone()),
         );
-        let refused = (drive.handoff)(front).await;
-        assert_eq!(refused, Err("NotSent(\"herdr_root_recovery_held\")".into()));
-        assert_eq!(
-            ingress::Hold::from_refusal(refused.as_ref().unwrap_err()),
-            None
-        );
+        let refused = (drive.handoff)(front).await.unwrap_err();
+        assert_eq!(refused.tag(), Tag::RootRecoveryHeld);
+        assert_eq!(refused.kind(), Kind::Unsent);
+        assert_eq!(refused.to_string(), "NotSent(\"herdr_root_recovery_held\")");
+        assert_eq!(refused.hold(), None);
         assert!(
             requests.lock().unwrap().is_empty(),
             "the fixed code owes no TUI/screen notice"

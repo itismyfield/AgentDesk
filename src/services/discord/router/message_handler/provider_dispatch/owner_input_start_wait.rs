@@ -1,7 +1,7 @@
 //! Exact host observation for a queued start and its held-front watch.
 use super::{
-    ChannelId, ChannelMailboxHandle, Front, FrontClaim, ProviderKind, Screen, Shared, TurnHost,
-    Value, claude_handoff, owned_busy::dead_bound, start_target,
+    ChannelId, ChannelMailboxHandle, Front, FrontClaim, InputRefusal, InputResult, ProviderKind,
+    Screen, Shared, Tag, TurnHost, Value, claude_handoff, owned_busy::dead_bound, start_target,
 };
 use crate::services::routines::run_diagnostics::{AgentObservation, observe_agent_start};
 
@@ -10,29 +10,30 @@ pub(super) async fn checked_context(
     (channel, http): (ChannelId, &poise::serenity_prelude::Http),
     mailbox: &ChannelMailboxHandle,
     front: &Front,
-) -> Result<Option<Value>, String> {
+) -> Result<Option<Value>, InputRefusal> {
     let Some(ticket) = front.0.clone() else {
         return Ok(None);
     };
     let kept = mailbox
         .v2_admission_context(front.1.clone(), ticket)
-        .await
-        .map_err(super::effect::unsent)?;
+        .await?;
     if let Some(context) = kept.as_ref()
         && let Some(reason) = routine_provider_mismatch(shared, channel, http, context).await
     {
         let claim = super::claim_turn(mailbox, front.1.message_id, front)
             .await?
-            .ok_or("NotSent(\"front_not_granted\")")?;
+            .ok_or_else(InputRefusal::front_not_granted)?;
         mailbox
             .reject_queued_routine(
                 (claim.front().clone(), claim.number()),
                 context.clone(),
                 reason,
             )
-            .await
-            .map_err(super::effect::unsent)?;
-        return Err("NotSent(\"routine_provider_mismatch\")".into());
+            .await?;
+        return Err(InputRefusal::not_sent(
+            Tag::Unknown,
+            "routine_provider_mismatch",
+        ));
     }
     Ok(kept)
 }
@@ -401,15 +402,15 @@ pub(super) async fn reject(
     channel: ChannelId,
     (mailbox, claim): (&ChannelMailboxHandle, &FrontClaim),
     reason: String,
-) -> Result<(), String> {
-    use super::super::start_failure::{Failure, RECOVERY_REFUSED};
+) -> InputResult {
+    use super::super::start_failure::Failure;
     tracing::info!(channel_id = channel.get(), %reason, "start refused: Bound execution unrecoverable");
     let failure = Failure::claimed(mailbox, claim);
-    failure
-        .fail(Some(shared.clone()), channel, reason)
-        .await
-        .map_err(super::effect::unsent)?;
-    Err(RECOVERY_REFUSED.into())
+    failure.fail(Some(shared.clone()), channel, reason).await?;
+    Err(InputRefusal::not_sent(
+        Tag::RecoveryRefused,
+        "hosted_recovery_refused",
+    ))
 }
 
 #[cfg(test)]

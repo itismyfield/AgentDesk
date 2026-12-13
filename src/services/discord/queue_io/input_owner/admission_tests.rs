@@ -1197,12 +1197,9 @@ fn idle_handoff(
                 sources: Vec::new(),
                 attempt: attempt(number, &provider),
             };
-            match pump::submit_front(&mailbox, Some(claim), prepared, Arc::new(|| 10_000), leaf)
+            pump::submit_front_typed(&mailbox, Some(claim), prepared, Arc::new(|| 10_000), leaf)
                 .await?
-            {
-                Completion::Submitted => Ok(()),
-                other => Err(format!("{other:?}")),
-            }
+                .into_result()
         })
     })
 }

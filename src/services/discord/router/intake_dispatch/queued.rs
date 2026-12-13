@@ -336,7 +336,7 @@ pub(in crate::services::discord) async fn fail_writer_front(
     provider: &ProviderKind,
     channel: u64,
     front: &crate::services::discord::queue_io::input_owner::drive::Front,
-) -> Option<Result<(), String>> {
+) -> Option<Result<(), crate::services::discord::queue_io::input_owner::refusal::InputRefusal>> {
     let shared = shared?;
     let input = front.1.message_id;
     if !crate::services::tui_input::input_key::is_discord_key(input)
@@ -376,9 +376,10 @@ pub(in crate::services::discord) async fn fail_writer_front(
             mailbox
                 .v2_request(move |slot| {
                     let owner = slot.as_mut().ok_or("V2 not adopted")?;
-                    owner.fail_claimed_locally((claimed.front(), claimed.number()), 0)
+                    Ok(owner.fail_claimed_locally_typed((claimed.front(), claimed.number()), 0))
                 })
-                .await
+                .await?
+                .map_err(Into::into)
         }
         .await,
     )
@@ -393,6 +394,10 @@ pub(crate) async fn start_owner_front(
     request_owner_name: String,
     owner: super::super::message_handler::OwnerTurn,
 ) -> Result<super::super::IntakeExecution, super::super::super::Error> {
+    use crate::services::discord::queue_io::input_owner::refusal::{InputRefusal, Tag};
+    let refused = |tag, diagnostic| {
+        Err(Box::new(InputRefusal::not_sent(tag, diagnostic)) as super::super::super::Error)
+    };
     super::boot_custody::watch_queued_notices(deps, &provider, channel_id, intervention);
     // start_idle joins each claimed follower's text into this input, so equal text means none.
     if intervention.text == owner.front().1.text
@@ -408,13 +413,18 @@ pub(crate) async fn start_owner_front(
             submission.owner = Some(owner);
             finish_admitted_local(deps, permit, submission).await
         }
-        IntakeAdmission::DeferredWriterBoot(_) => Err(super::WRITER_HELD.into()),
+        IntakeAdmission::DeferredWriterBoot(_) => refused(Tag::WriterBoot, super::WRITER_HELD),
         IntakeAdmission::Transient(reason) => {
             super::boot_custody::watch_transient(deps, &submission, reason);
-            Err(super::TRANSIENT_HELD.into())
+            refused(
+                Tag::TransientIntake,
+                crate::services::discord::router::TRANSIENT_HELD,
+            )
         }
-        IntakeAdmission::DeferredTurnMode(_) => Err(super::TURN_MODE_AWAITED.into()),
-        _ => Err("NotSent(\"owner_front_not_admitted\")".into()),
+        IntakeAdmission::DeferredTurnMode(_) => {
+            refused(Tag::TurnModeAwaited, super::TURN_MODE_AWAITED)
+        }
+        _ => refused(Tag::OwnerChange, "owner_front_not_admitted"),
     }
 }
 

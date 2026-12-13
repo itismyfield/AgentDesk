@@ -1,10 +1,15 @@
 use super::*;
+use crate::services::discord::queue_io::input_owner::refusal::{InputRefusal, Tag};
+
+fn diagnostic(result: Result<(), impl std::fmt::Display>) -> Result<(), String> {
+    result.map_err(|error| error.to_string())
+}
 
 mod clock_tests {
     //! A Decision start waiting before any reserve behind a durable external row keeps its delay
     //! clock unless a live turn holds the channel; with the staged policy off the wait times nothing.
     use super::super::super::super::owner_drive_for_test as owner_drive;
-    use super::{CancelToken, ChannelId, PendingQueueItem, ProviderKind};
+    use super::{CancelToken, ChannelId, InputRefusal, PendingQueueItem, ProviderKind, Tag};
     use crate::services::claude_tui::owner_input::force_pre_key_hold_for_test;
     use crate::services::discord::inflight::{InflightTurnState, TurnSource, save_inflight_state};
     use crate::services::discord::queue_io::input_owner::admission::{
@@ -14,7 +19,7 @@ mod clock_tests {
     use crate::services::turn_orchestrator::ChannelMailboxRegistry;
     use serde_json::json;
 
-    const START_WAITS: &str = "NotSent(\"synthetic_waits_idle\")";
+    const START_WAITS: &str = "synthetic_waits_idle";
 
     /// Seeds the channel's durable row: a prior process's Herdr row AgentDesk started ("prior") or
     /// did not ("prior-external"), an unreadable file ("unread"), or a live turn's own ("live").
@@ -95,7 +100,11 @@ mod clock_tests {
                     Ok(front)
                 });
                 let result = (drive.handoff)(front.await.unwrap()).await;
-                assert_eq!(result, Err(START_WAITS.to_string()), "{row} pass {pass}");
+                assert_eq!(
+                    result,
+                    Err(InputRefusal::not_sent(Tag::StartWaits, START_WAITS)),
+                    "{row} pass {pass}"
+                );
                 let state = mailbox.v2_request(|slot| slot.as_ref().unwrap().json());
                 let state = state.await.unwrap();
                 let holds = state["readiness_holds"]
@@ -119,8 +128,12 @@ mod held_once_tests {
     //! hold, however often the owner drive re-judges it; A→B→A is a new hold each time.
     use super::super::super::super::owner_drive_for_test as owner_drive;
     use super::super::super::super::owner_input::held_effects::spy;
+    use super::{InputRefusal, Tag};
+    use crate::services::claude_tui::busy_inject::Veto;
     use crate::services::discord::queue_io::input_owner::admission::{AdmissionTicket, admit};
     use crate::services::discord::queue_io::input_owner::drive::{self, Front, Handoff};
+    use crate::services::discord::queue_io::input_owner::ingress::Hold;
+    use crate::services::discord::queue_io::input_owner::refusal::Kind;
     use crate::services::provider::ProviderKind;
     use crate::services::turn_orchestrator::{PendingQueueItem, QueuePersistenceContext};
     use crate::test_support::wait::{WAIT_CAP, await_within};
@@ -200,15 +213,15 @@ mod held_once_tests {
 
         // Five looks under one Modal hold whose detail changes, CopyMode, Modal and a repeat; a
         // ninth look's reach proves the eighth settled, and it waits until all is observed.
-        const HOLDS: [&str; 8] = [
-            "Modal: /tmp/pane-a 1",
-            "Modal: /tmp/pane-b 2",
-            "Modal: /tmp/pane-c 3",
-            "Modal: /tmp/pane-d 4",
-            "Modal: /tmp/pane-e 5",
-            "CopyMode",
-            "Modal",
-            "Modal: /tmp/pane-f 6",
+        const HOLDS: [(Tag, &str); 8] = [
+            (Tag::Modal, "Modal: /tmp/pane-a 1"),
+            (Tag::Modal, "Modal: /tmp/pane-b 2"),
+            (Tag::Modal, "Modal: /tmp/pane-c 3"),
+            (Tag::Modal, "Modal: /tmp/pane-d 4"),
+            (Tag::Modal, "Modal: /tmp/pane-e 5"),
+            (Tag::Claude(Veto::CopyMode), "CopyMode"),
+            (Tag::Modal, "Modal"),
+            (Tag::Modal, "Modal: /tmp/pane-f 6"),
         ];
         let (look, mut looks) = tokio::sync::mpsc::unbounded_channel();
         let observed = Arc::new(Notify::new());
@@ -221,7 +234,7 @@ mod held_once_tests {
             Box::pin(async move {
                 let _ = look.send(index);
                 await_within(release.notified(), WAIT_CAP).await;
-                let Some(hold) = HOLDS.get(index) else {
+                let Some(&(tag, detail)) = HOLDS.get(index) else {
                     let ctx = QueuePersistenceContext::new(&ProviderKind::Codex, "held", None);
                     let id = MessageId::new(front.1.message_id);
                     held.cancel_queued_primary_message(id, ctx).await;
@@ -229,7 +242,7 @@ mod held_once_tests {
                 };
                 let held = held.v2_request(move |slot| slot.as_mut().unwrap().hold_front(&front));
                 held.await.unwrap();
-                Err(format!("NotSent({hold:?})"))
+                Err(InputRefusal::not_sent(tag, detail))
             })
         });
         let at = (ProviderKind::Codex, channel);
@@ -286,6 +299,208 @@ mod held_once_tests {
         // The failed post is never retried by a later hold either: the claim stays spent.
         assert_eq!(posts(&after[8].1), 1, "{:?}", after[8].1);
     }
+
+    #[tokio::test]
+    async fn typed_hold_requires_evidence_and_preserves_unsent_custody() {
+        use crate::services::claude_tui::owner_input as scope;
+        use crate::services::discord::queue_io::input_owner::{effect, pump};
+
+        #[derive(Clone, Copy)]
+        enum Evidence {
+            None,
+            NoKey,
+            Rejected,
+            KeyAttempted,
+            Panicked,
+        }
+        use Evidence::{KeyAttempted, NoKey, Panicked, Rejected};
+
+        let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        let shared = crate::services::discord::make_shared_data_for_tests();
+        let (_, http) = failing_rest(|| {}).await;
+        let _rest = crate::services::discord::shared_state::test_rest::install(http.clone());
+        shared.turn_view_reconciler.record_test_reactions(http);
+        let dir = crate::services::discord::runtime_store::discord_pending_queue_root()
+            .unwrap()
+            .join("claude/typed-hold");
+        std::fs::create_dir_all(&dir).unwrap();
+        let blocked =
+            std::io::Error::new(std::io::ErrorKind::WouldBlock, "fixture unavailable").to_string();
+
+        for (offset, (evidence, tag, detail, kind, hold)) in [
+            (
+                Evidence::None,
+                Tag::Unknown,
+                blocked.as_str(),
+                Kind::Unknown,
+                None,
+            ),
+            (NoKey, Tag::Unknown, blocked.as_str(), Kind::Unsent, None),
+            (
+                NoKey,
+                Tag::SourceBindingUnavailable,
+                "cold source binding unavailable",
+                Kind::Unsent,
+                Some(Hold::ScreenMissing),
+            ),
+            (
+                NoKey,
+                Tag::IdleUnobserved,
+                "idle_unobserved",
+                Kind::Unsent,
+                Some(Hold::ScreenMissing),
+            ),
+            (
+                Rejected,
+                Tag::InvalidPrompt,
+                "invalid_prompt",
+                Kind::Unsent,
+                None,
+            ),
+            (
+                KeyAttempted,
+                Tag::Unknown,
+                "capture unavailable after key",
+                Kind::Unknown,
+                None,
+            ),
+            (
+                Panicked,
+                Tag::EffectPanicked,
+                "panicking effect",
+                Kind::Unknown,
+                None,
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let channel = 100_000_008_458_330 + 2 * offset as u64;
+            let message = channel + 1;
+            let _writer =
+                crate::services::tui_o::writer::host::process_readiness().claim_for_test(channel);
+            let mailbox = shared.mailbox(ChannelId::new(channel));
+            mailbox
+                .v2_adopt(dir.join(format!("{channel}.json")), "input-owner".into())
+                .await
+                .unwrap();
+            let original: PendingQueueItem = serde_json::from_value(json!({
+                "author_id":7,"message_id":message,"channel_id":channel,
+                "source_message_ids":[message],"queued_generation":1,
+                "text":"person input","queue_notice_claimed":false
+            }))
+            .unwrap();
+            let ticket = AdmissionTicket::new();
+            let admitted = admit(&mailbox, &original, ticket).await;
+            assert!(matches!(
+                admitted,
+                crate::services::discord::queue_io::input_owner::admission::Admission::Accepted(_)
+            ));
+
+            let submitter = mailbox.clone();
+            let details = detail.to_owned();
+            let idle: Handoff = Arc::new(move |front| {
+                let (submitter, details) = (submitter.clone(), details.clone());
+                Box::pin(async move {
+                    let claim = drive::claim_turn(&submitter, front.1.message_id, &front)
+                        .await?
+                        .ok_or("typed hold lost its grant")?;
+                    let nonce = format!("typed-hold-{channel}");
+                    let payload = effect::PreparedPayload {
+                        frame: front.1.text.clone(),
+                        sources: vec![],
+                        attempt: json!({"nonce":nonce,"provider":"claude",
+                            "target":{"host":"herdr","owner":nonce,"root":"/typed-hold",
+                                "execution_nonce":nonce},
+                            "source":{"kind":"pre_source","expected_session_id":null,
+                                "expected_transcript":null,"binding_watermark":null}}),
+                    };
+                    let leaf: effect::Leaf = Box::new(move |_| {
+                        let refusal = InputRefusal::classified(Kind::Unknown, tag, details);
+                        if matches!(evidence, KeyAttempted) {
+                            scope::keyed();
+                            assert_eq!(scope::key_attempted(), Some(true));
+                        }
+                        if !matches!(evidence, Evidence::None) {
+                            scope::vetoed(refusal.diagnostic());
+                        }
+                        match evidence {
+                            Rejected => Ok(effect::Completion::Refused(refusal)),
+                            KeyAttempted => Ok(effect::Completion::WriteUncertain(refusal)),
+                            Panicked => panic!("fixture leaf panicked"),
+                            Evidence::None | NoKey => Ok(effect::Completion::Held(refusal)),
+                        }
+                    });
+                    let clock = Arc::new(|| chrono::Utc::now().timestamp_millis() as u64);
+                    pump::submit_front_typed(&submitter, Some(claim), payload, clock, leaf)
+                        .await?
+                        .into_result()
+                })
+            });
+            let owner = owner_drive(
+                (mailbox.clone(), None),
+                (ProviderKind::Claude, channel),
+                idle,
+                Some(shared.clone()),
+            );
+            let front = mailbox
+                .v2_request(|slot| {
+                    let owner = slot.as_mut().unwrap();
+                    let front = owner.front().unwrap();
+                    owner.grant_front(&front)?;
+                    Ok(front)
+                })
+                .await
+                .unwrap();
+            let result = await_within((owner.handoff)(front), WAIT_CAP)
+                .await
+                .unwrap_err();
+            assert_eq!(
+                (result.kind(), result.tag(), result.hold()),
+                (kind, tag, hold),
+                "{detail}"
+            );
+            assert_eq!(
+                spy::seen(channel),
+                (
+                    usize::from(hold.is_some()),
+                    usize::from(kind == Kind::Unsent)
+                ),
+                "{detail}"
+            );
+            let markers = shared
+                .turn_view_reconciler
+                .ops()
+                .into_iter()
+                .filter(|op| op.add && op.emoji == '📬' && op.target.message_id.get() == message)
+                .count();
+            assert_eq!(markers, usize::from(matches!(evidence, NoKey)), "{detail}");
+            let state = mailbox
+                .v2_request(|slot| slot.as_ref().unwrap().json())
+                .await
+                .unwrap();
+            match evidence {
+                NoKey => {
+                    assert_eq!(state["items"][0]["message_id"], message, "{detail}");
+                    assert!(state["head_injection"].is_null(), "{state}");
+                }
+                Rejected => {
+                    assert_eq!(state["items"], json!([]), "{state}");
+                    assert_eq!(state["refused_inputs"].as_array().map(Vec::len), Some(1));
+                }
+                Evidence::None | KeyAttempted | Panicked => {
+                    let head = &state["head_injection"];
+                    assert_eq!(head["original"]["message_id"], message, "{state}");
+                    let phase = if matches!(evidence, Panicked) {
+                        "may_have_sent"
+                    } else {
+                        "unknown"
+                    };
+                    assert_eq!(head["phase"], phase, "{state}");
+                }
+            }
+        }
+    }
 }
 
 mod person_origin {
@@ -293,6 +508,7 @@ mod person_origin {
     use super::super::super::super::{
         owner_drive_for_test as owner_drive, submission_tests::creator_child,
     };
+    use super::{InputRefusal, Tag, diagnostic};
     use crate::services::claude_tui::input::submission::tests::events;
     use crate::services::discord;
     use crate::services::discord::inflight::{InflightTurnState, save_inflight_state};
@@ -372,10 +588,9 @@ mod person_origin {
                     Ok(effect::Completion::Submitted)
                 });
                 let clock = Arc::new(|| chrono::Utc::now().timestamp_millis() as u64);
-                match pump::submit_front(&mailbox, Some(claim), payload, clock, leaf).await? {
-                    effect::Completion::Submitted => Ok(()),
-                    other => Err(format!("{other:?}")),
-                }
+                pump::submit_front_typed(&mailbox, Some(claim), payload, clock, leaf)
+                    .await?
+                    .into_result()
             })
         });
         let (settled, mut passes) = tokio::sync::mpsc::unbounded_channel();
@@ -404,7 +619,10 @@ mod person_origin {
         assert_eq!(await_within(passes.recv(), WAIT_CAP).await, Some(()));
         assert_eq!(
             await_within(results.recv(), WAIT_CAP).await,
-            Some(Err("NotSent(\"synthetic_waits_idle\")".into()))
+            Some(Err(InputRefusal::not_sent(
+                Tag::StartWaits,
+                "synthetic_waits_idle"
+            )))
         );
         assert!(
             submissions.try_recv().is_err(),
@@ -505,7 +723,7 @@ mod person_origin {
         let (drive, mut settled) = rig.drive();
         drive::wake(drive);
         assert_eq!(
-            await_within(settled.recv(), WAIT_CAP).await,
+            await_within(settled.recv(), WAIT_CAP).await.map(diagnostic),
             Some(Err("NotSent(\"synthetic_waits_idle\")".into())),
             "{}",
             rig.trace.text()
@@ -616,7 +834,7 @@ mod person_origin {
         let (drive, mut settled) = rig.drive();
         drive::wake(drive);
         assert_eq!(
-            await_within(settled.recv(), WAIT_CAP).await,
+            await_within(settled.recv(), WAIT_CAP).await.map(diagnostic),
             Some(Err("NotSent(\"session_transition_busy\")".into()))
         );
         assert!(events(&rig.renderer).is_empty());
@@ -681,7 +899,7 @@ mod person_origin {
         drive::test_clock::pin(rig.channel.get(), wall);
         drive::wake(drive);
         assert_eq!(
-            await_within(settled.recv(), WAIT_CAP).await,
+            await_within(settled.recv(), WAIT_CAP).await.map(diagnostic),
             Some(Err("NotSent(\"session_transition_busy\")".into()))
         );
         let held = await_within(rig.state(), WAIT_CAP).await;
@@ -704,7 +922,10 @@ mod person_origin {
         await_within(
             async {
                 while let Some(result) = await_within(settled.recv(), WAIT_CAP).await {
-                    assert_eq!(result, Err("NotSent(\"session_transition_busy\")".into()));
+                    assert_eq!(
+                        diagnostic(result),
+                        Err("NotSent(\"session_transition_busy\")".into())
+                    );
                 }
             },
             WAIT_CAP,

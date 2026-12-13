@@ -46,7 +46,12 @@ fn actual_drive(intake: &Intake) -> (Arc<Drive>, mpsc::UnboundedSender<Pass>, Pa
             if let Some(settled) = settled {
                 settled().await;
             }
-            let _ = sender.send(Pass::Handoff(result.lock().unwrap().take()));
+            let outcome = result
+                .lock()
+                .unwrap()
+                .take()
+                .map(|result| result.map_err(String::from));
+            let _ = sender.send(Pass::Handoff(outcome));
         })
     }));
     (drive, sender, receiver)

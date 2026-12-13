@@ -1,6 +1,7 @@
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hold {
     OwnerChange,
+    ScreenContention,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -14,6 +15,7 @@ pub enum Tag {
     EffortContinuationBarrier,
     HandoffNotReady,
     FrontNotGranted,
+    PhysicalWriterBusy,
 }
 
 impl Tag {
@@ -22,6 +24,7 @@ impl Tag {
             Self::EffortContinuationBarrier => "effort_continuation_barrier",
             Self::HandoffNotReady => "handoff_not_ready",
             Self::FrontNotGranted => "front_not_granted",
+            Self::PhysicalWriterBusy => "physical writer busy",
         }
     }
 }
@@ -38,6 +41,7 @@ impl Refusal {
         let hold = match tag {
             Tag::EffortContinuationBarrier | Tag::HandoffNotReady => None,
             Tag::FrontNotGranted => Some(Hold::OwnerChange),
+            Tag::PhysicalWriterBusy => Some(Hold::ScreenContention),
         };
         Self {
             hold,

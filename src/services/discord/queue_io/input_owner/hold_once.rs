@@ -8,6 +8,7 @@ use std::sync::{Arc, LazyLock, Mutex, PoisonError, Weak};
 
 use super::drive::Front;
 use super::ingress::Hold;
+use super::refusal::{InputRefusal, Kind, Tag};
 use crate::logging::observation::{self, Change};
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, RecoveryDoneSignal};
 
@@ -16,19 +17,15 @@ use crate::services::turn_orchestrator::{ChannelMailboxHandle, RecoveryDoneSigna
 pub struct Reason {
     hold: Option<Hold>,
     custody_retry: bool,
-    tag: String,
+    tag: Tag,
 }
 
 impl Reason {
-    pub fn of(error: &str) -> Self {
-        let inner = error.strip_prefix("NotSent(\"").unwrap_or(error);
-        let tag = inner
-            .chars()
-            .take_while(|c| c.is_ascii_alphabetic() || matches!(c, '_' | '(' | ')'))
-            .collect();
+    pub fn of(error: &InputRefusal) -> Self {
+        let tag = error.tag();
         Self {
-            hold: Hold::from_refusal(error),
-            custody_retry: error == super::ingress::TRANSIENT_HELD,
+            hold: error.hold(),
+            custody_retry: error.kind() == Kind::Unsent && tag == Tag::TransientIntake,
             tag,
         }
     }
@@ -61,7 +58,12 @@ impl PartialEq for Episode {
 }
 
 impl Episode {
-    pub fn of(mailbox: &ChannelMailboxHandle, channel: u64, front: &Front, error: &str) -> Self {
+    pub fn of(
+        mailbox: &ChannelMailboxHandle,
+        channel: u64,
+        front: &Front,
+        error: &InputRefusal,
+    ) -> Self {
         Self {
             ticket: front.0.clone(),
             message: front.1.message_id,

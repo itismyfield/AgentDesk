@@ -7,6 +7,7 @@ use poise::serenity_prelude::ChannelId;
 use crate::services::discord::SharedData;
 use crate::services::discord::herdr_terminate::root_replaced::preclaim;
 use crate::services::discord::queue_io::input_owner::drive::Front;
+use crate::services::discord::queue_io::input_owner::refusal::{InputRefusal, Tag};
 use crate::services::turn_orchestrator::RetryWaitCause;
 
 /// Checks the channel's root recovery before `front` is claimed; a held one spends `front`'s
@@ -15,7 +16,7 @@ pub(super) async fn before_claim(
     shared: &Arc<SharedData>,
     channel: ChannelId,
     front: &Front,
-) -> Result<(), String> {
+) -> Result<(), InputRefusal> {
     let mailbox = shared.mailbox(channel);
     let granted = front.clone();
     let grant = mailbox.v2_request(move |slot| {
@@ -24,12 +25,10 @@ pub(super) async fn before_claim(
             .and_then(|owner| owner.grant_number_of(&granted)))
     });
     let grant = grant.await?;
-    let Err(error) = preclaim::before_idle(shared, &shared.provider, channel).await else {
+    let Err(_) = preclaim::before_idle(shared, &shared.provider, channel).await else {
         return Ok(());
     };
-    if error == preclaim::HELD
-        && let Some(grant) = grant
-    {
+    if let Some(grant) = grant {
         let (front, now) = (
             front.clone(),
             chrono::Utc::now().timestamp_millis().max(0) as u64,
@@ -43,5 +42,8 @@ pub(super) async fn before_claim(
             tracing::warn!(channel_id = channel.get(), %wait, "retry wait not recorded");
         }
     }
-    Err(error)
+    Err(InputRefusal::not_sent(
+        Tag::RootRecoveryHeld,
+        "herdr_root_recovery_held",
+    ))
 }

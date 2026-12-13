@@ -4,13 +4,57 @@ use crate::services::agent_protocol::StreamMessage;
 use crate::services::claude::first_input;
 use crate::services::turn_orchestrator::queued_head::v2_types::{AttemptSource, ColdPaneHold};
 
+pub(super) type CreateInput = Box<
+    dyn FnOnce(scope::Lineage, Value, Value, Option<String>, scope::CreatedSubmit) -> InputResult,
+>;
+
+pub(super) struct OwnedLaunch {
+    pub(super) guard: scope::LaunchGuard,
+    refusal: std::rc::Rc<std::cell::RefCell<Option<InputRefusal>>>,
+}
+
+impl OwnedLaunch {
+    pub(super) fn new(create: CreateInput) -> Self {
+        let refusal = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let output = refusal.clone();
+        let guard =
+            scope::install_launch(Box::new(move |lineage, target, source, writer, submit| {
+                create(lineage, target, source, writer, submit).map_err(|error| {
+                    let rendered = error.to_string();
+                    *output.borrow_mut() = Some(error);
+                    rendered
+                })
+            }));
+        Self { guard, refusal }
+    }
+
+    pub(super) fn finish(self, driven: Result<(), String>) -> InputResult {
+        let ended = driven.is_ok();
+        self.guard.finish(driven).map_err(|diagnostic| {
+            self.refusal.borrow_mut().take().unwrap_or_else(|| {
+                if ended {
+                    InputRefusal::not_sent(Tag::LaunchNotOwned, "launch_not_owned")
+                } else if crate::services::turn_orchestrator::RetryWaitCause::from_refusal(
+                    &diagnostic,
+                )
+                .is_some()
+                {
+                    InputRefusal::not_sent(Tag::PendingWait, diagnostic)
+                } else {
+                    InputRefusal::unknown(diagnostic)
+                }
+            })
+        })
+    }
+}
+
 pub(super) fn take(
     turn: &StreamingTurn<'_>,
     sender: &std::sync::mpsc::Sender<StreamMessage>,
     claim: FrontClaim,
     owner: Registration,
     reply: Reply,
-) -> Option<Taken> {
+) -> Option<OwnedTaken> {
     if *turn.provider != ProviderKind::Claude {
         return take_owned(turn, Some(claim), owner, reply);
     }
@@ -26,7 +70,7 @@ pub(super) fn take(
     match held {
         Ok(Some(held)) => Some(Taken::Done(resume(turn, sender, claim, owner, reply, held))),
         Ok(None) => take_owned(turn, Some(claim), owner, reply),
-        Err(error) => Some(Taken::Done(Err(effect::unsent(error)))),
+        Err(error) => Some(Taken::Done(Err(InputRefusal::from(error)))),
     }
 }
 
@@ -37,14 +81,17 @@ fn resume(
     owner: Registration,
     reply: Reply,
     held: ColdPaneHold,
-) -> Result<(), String> {
+) -> Result<(), InputRefusal> {
     let AttemptSource::PreSource {
         expected_session_id: Some(sid),
         expected_transcript: Some(transcript),
         ..
     } = &held.attempt.source
     else {
-        return Err(effect::unsent("cold pane source unavailable".into()));
+        return Err(InputRefusal::not_sent(
+            Tag::Unknown,
+            "cold pane source unavailable",
+        ));
     };
     let execution_mismatch = owner.attempt["target"] != json!(held.attempt.target);
     if execution_mismatch || owner.phase != target::Phase::Idle {
@@ -57,7 +104,10 @@ fn resume(
                 owner.hold_front(&front)
             }
         }))?;
-        return Err(effect::unsent("cold pane execution unavailable".into()));
+        return Err(InputRefusal::not_sent(
+            Tag::Unknown,
+            "cold pane execution unavailable",
+        ));
     }
     let cancel = turn.cancel.clone();
     let _capacity = crate::services::cluster::execution_capacity::acquire(
@@ -65,8 +115,7 @@ fn resume(
         turn.provider.as_str(),
         turn.channel_id,
         cancel.clone(),
-    )
-    .map_err(effect::unsent)?;
+    )?;
     let session = held.attempt.target.owner.as_str();
     cancel.bind_claude_tmux_session(session);
     let at = (session.to_owned(), sid.clone(), transcript.clone());
@@ -105,4 +154,5 @@ fn resume(
         .take()
         .ok_or("owner submitted without the first prompt's ticket")?;
     first_input::observe_recovered_prompt((session, sid, transcript), sender.clone(), cancel, sent)
+        .map_err(InputRefusal::from)
 }

@@ -4,7 +4,7 @@ use crate::config::TestRuntimeRootGuard;
 use crate::services::claude_tui::owner_input;
 use crate::services::discord::queue_io::input_owner::admission::{AdmissionTicket, admit};
 use crate::services::discord::queue_io::input_owner::effect::{
-    Completion, Leaf, MODAL, PreparedPayload,
+    Completion, Leaf, MODAL, OwnedCompletion, PreparedPayload,
 };
 use crate::services::discord::queue_io::input_owner::pump;
 use crate::services::turn_orchestrator::ChannelMailboxRegistry;
@@ -64,7 +64,7 @@ fn handoff(
     mailbox: ChannelMailboxHandle,
     channel: u64,
     before: impl Fn(&Front) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync + 'static,
-    answer: impl Fn(&str) -> Completion + Send + Sync + 'static,
+    answer: impl Fn(&str) -> OwnedCompletion + Send + Sync + 'static,
 ) -> Handoff {
     let (before, answer) = (Arc::new(before), Arc::new(answer));
     Arc::new(move |front: Front| {
@@ -78,18 +78,17 @@ fn handoff(
                 | Completion::Held(reason)
                 | Completion::ReadinessHeld(reason) = &completion
                 {
-                    owner_input::vetoed(reason);
+                    owner_input::vetoed(reason.diagnostic());
                 }
                 Ok(completion)
             });
             let clock = Arc::new(move || test_clock::now(channel).unwrap_or(10_000));
             let prepared = prepared(channel, &text);
             let claim = claim_turn(&mailbox, front.1.message_id, &front).await?;
-            let claim = claim.ok_or("NotSent(\"front_not_granted\")")?;
-            match pump::submit_front(&mailbox, Some(claim), prepared, clock, leaf).await? {
-                Completion::Submitted => Ok(()),
-                other => Err(format!("{other:?}")),
-            }
+            let claim = claim.ok_or_else(InputRefusal::front_not_granted)?;
+            pump::submit_front_typed(&mailbox, Some(claim), prepared, clock, leaf)
+                .await?
+                .into_result()
         })
     })
 }
@@ -193,7 +192,7 @@ async fn check_cancelled_hold_watch(block_settlement: bool) {
                     Screen::Blocked
                 }),
             );
-            return Completion::Held(MODAL.into());
+            return Completion::Held(InputRefusal::classified(Kind::Unknown, Tag::Modal, MODAL));
         }
         sent.lock().unwrap().push(frame.to_owned());
         Completion::Submitted
@@ -327,7 +326,11 @@ async fn a_new_hold_outlives_the_watch_of_the_front_it_replaced() {
                 }
             }),
         );
-        Completion::Held("CopyMode".into())
+        Completion::Held(InputRefusal::classified(
+            Kind::Unknown,
+            Tag::Claude(crate::services::claude_tui::busy_inject::Veto::CopyMode),
+            "CopyMode",
+        ))
     };
     let before = |_: &Front| Box::pin(async {}) as Pin<Box<dyn Future<Output = ()> + Send>>;
     // A pass ends after the drive handed its held front to the watch.
@@ -451,8 +454,11 @@ async fn owner_front_not_delivered_warns_once_through_an_identity_hold() {
                     Screen::Unknown
                 }),
             );
-            Err("NotSent(\"retire: ProviderRunning\")".into())
-        }) as Pin<Box<dyn Future<Output = Result<(), String>> + Send>>
+            Err(InputRefusal::not_sent(
+                Tag::Unknown,
+                "retire: ProviderRunning",
+            ))
+        }) as Pin<Box<dyn Future<Output = Result<(), InputRefusal>> + Send>>
     });
 
     let (pass, mut passes) = tokio::sync::mpsc::unbounded_channel();
@@ -552,7 +558,7 @@ async fn held_watch_warns_once_and_reports_probe_totals() {
             screen
         });
         super::super::held_watch::arm(channel, probe);
-        Completion::Held(MODAL.into())
+        Completion::Held(InputRefusal::classified(Kind::Unknown, Tag::Modal, MODAL))
     };
     let (pass, mut passes) = tokio::sync::mpsc::unbounded_channel();
     wake(Arc::new(Drive {
@@ -875,7 +881,7 @@ async fn a_requeue_beside_a_live_head_keeps_every_ticket_through_its_hold() {
             tokio::runtime::Handle::current().block_on(moved).unwrap(),
             Ordering::SeqCst,
         );
-        Completion::Held(MODAL.into())
+        Completion::Held(InputRefusal::classified(Kind::Unknown, Tag::Modal, MODAL))
     };
     let before = |_: &Front| Box::pin(async {}) as Pin<Box<dyn Future<Output = ()> + Send>>;
     let handoff = handoff(mailbox.clone(), channel, before, answer);
@@ -892,7 +898,10 @@ async fn a_requeue_beside_a_live_head_keeps_every_ticket_through_its_hold() {
     )
     .await
     .unwrap();
-    assert_eq!(handoff(front).await, Err("NotSent(\"Modal\")".into()));
+    assert_eq!(
+        handoff(front).await,
+        Err(InputRefusal::not_sent(Tag::Modal, MODAL))
+    );
     assert_eq!(requeued.load(Ordering::SeqCst), 1);
     let expected: Vec<String> = [0, 1, 2, 3]
         .iter()
@@ -983,7 +992,7 @@ async fn both_tickets_of_an_equal_copy_settle_with_the_attempt_that_submits_it()
     assert_eq!(requeued(&mailbox).await, 1);
     let answered = AtomicUsize::new(0);
     let answer = move |_: &str| match answered.fetch_add(1, Ordering::SeqCst) {
-        0 => Completion::Held(MODAL.into()),
+        0 => Completion::Held(InputRefusal::classified(Kind::Unknown, Tag::Modal, MODAL)),
         _ => Completion::Submitted,
     };
     let before = |_: &Front| Box::pin(async {}) as Pin<Box<dyn Future<Output = ()> + Send>>;
@@ -996,7 +1005,10 @@ async fn both_tickets_of_an_equal_copy_settle_with_the_attempt_that_submits_it()
         settled: None,
     };
     let (front, _) = grant(&drive, false, Pass::Wake).await.unwrap();
-    assert_eq!(handoff(front).await, Err("NotSent(\"Modal\")".into()));
+    assert_eq!(
+        handoff(front).await,
+        Err(InputRefusal::not_sent(Tag::Modal, MODAL))
+    );
     let (front, _) = grant(&drive, false, Pass::Wake).await.unwrap();
     assert_eq!(front.1.message_id, original(channel, 1).message_id);
     assert_eq!(handoff(front).await, Ok(()));
@@ -1124,7 +1136,10 @@ async fn the_due_is_judged_before_c_s_and_never_after_an_approved_first_key() {
             k.fetch_add(1, Ordering::SeqCst); // C-s parks the person's draft
             n.store(11_000, Ordering::SeqCst); // the due passes between C-s and the payload
             if owner_input::start_payload().is_err() {
-                return Ok(Completion::Failed("stash_failed".into()));
+                return Ok(Completion::Failed(InputRefusal::failed(
+                    Tag::Unknown,
+                    "stash_failed",
+                )));
             }
             k.fetch_add(2, Ordering::SeqCst); // body and Enter
             Ok(Completion::Submitted)
@@ -1157,9 +1172,13 @@ async fn the_due_is_judged_before_c_s_and_never_after_an_approved_first_key() {
 fn idle_observer_and_transition_refusals_keep_the_cap_across_restart() {
     use crate::test_support::wait::{WAIT_CAP, await_within};
     let _root = TestRuntimeRootGuard::with_isolated_config();
-    for (channel, refusal) in [
-        (7_272_801, "NotSent(\"idle_unobserved\")"),
-        (7_272_802, "NotSent(\"queued intake transition busy\")"),
+    for (channel, tag, refusal) in [
+        (7_272_801, Tag::IdleUnobserved, "idle_unobserved"),
+        (
+            7_272_802,
+            Tag::SessionTransition,
+            "queued intake transition busy",
+        ),
     ] {
         let _staged = owner_input::force_pre_key_hold_for_test(channel);
         for (elapsed, initially_queued) in [(0, 1), (300_000, 0)] {
@@ -1188,7 +1207,7 @@ fn idle_observer_and_transition_refusals_keep_the_cap_across_restart() {
                     Box::pin(async move {
                         let claim = claim_turn(&mailbox, front.1.message_id, &front);
                         assert!(await_within(claim, WAIT_CAP).await?.is_some());
-                        Err(refusal.into())
+                        Err(InputRefusal::not_sent(tag, refusal))
                     })
                 });
                 let (pass, mut passes) = tokio::sync::mpsc::unbounded_channel();

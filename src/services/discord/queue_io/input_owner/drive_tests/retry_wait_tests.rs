@@ -51,15 +51,15 @@ async fn repeated_wakes_of_one_typed_hold_warn_and_arm_once_until_its_hold_chang
 
     use crate::services::claude_tui::busy_inject::Screen;
     let holds = [
-        (0, "Modal: /tmp/pane-a nonce 1"),
-        (0, "Modal: /tmp/pane-b nonce 2"),
-        (0, "Modal: /tmp/pane-c nonce 3"),
-        (0, "Modal: /tmp/pane-d nonce 4"),
-        (0, "Modal: /tmp/pane-e nonce 5"),
-        (0, "Modal: /tmp/pane-f nonce 6"),
-        (0, "CopyMode"),
-        (0, MODAL),
-        (1, MODAL),
+        (0, Tag::Modal, "Modal: /tmp/pane-a nonce 1"),
+        (0, Tag::Modal, "Modal: /tmp/pane-b nonce 2"),
+        (0, Tag::Modal, "Modal: /tmp/pane-c nonce 3"),
+        (0, Tag::Modal, "Modal: /tmp/pane-d nonce 4"),
+        (0, Tag::Modal, "Modal: /tmp/pane-e nonce 5"),
+        (0, Tag::Modal, "Modal: /tmp/pane-f nonce 6"),
+        (0, Tag::ScreenMissing, "CopyMode"),
+        (0, Tag::Modal, MODAL),
+        (1, Tag::Modal, MODAL),
     ];
     let (read, mut reads) = tokio::sync::mpsc::unbounded_channel();
     let held_mailbox = mailbox.clone();
@@ -68,7 +68,7 @@ async fn repeated_wakes_of_one_typed_hold_warn_and_arm_once_until_its_hold_chang
     let last_armed = AtomicUsize::new(usize::MAX);
     let handoff: Handoff = Arc::new(move |front| {
         let probe = scripted.load(Ordering::Relaxed);
-        let (index, reason) = holds[probe];
+        let (index, tag, reason) = holds[probe];
         let (mailbox, read) = (held_mailbox.clone(), read.clone());
         // Every refusal leaves its pane's probe, as the real handoff does; each read ends its watch.
         if last_armed.swap(probe, Ordering::Relaxed) != probe {
@@ -84,7 +84,7 @@ async fn repeated_wakes_of_one_typed_hold_warn_and_arm_once_until_its_hold_chang
             assert_eq!(front.1.message_id, original(channel, index).message_id);
             let held = mailbox.v2_request(move |slot| slot.as_mut().unwrap().hold_front(&front));
             await_within(held, WAIT_CAP).await.unwrap();
-            Err(format!("NotSent({reason:?})"))
+            Err(InputRefusal::not_sent(tag, reason))
         })
     });
     let (pass, mut passes) = tokio::sync::mpsc::unbounded_channel();
@@ -248,7 +248,7 @@ async fn held_front_rechecks_without_wake_or_arm() {
             actor
                 .v2_request(move |slot| slot.as_mut().unwrap().hold_front(&front))
                 .await?;
-            Err("NotSent(\"writer_boot_held\")".into())
+            Err(InputRefusal::not_sent(Tag::WriterBoot, "writer_boot_held"))
         })
     });
     let (pass, mut passes) = tokio::sync::mpsc::unbounded_channel();
@@ -314,7 +314,10 @@ async fn idle_observer_retry_exhaustion_releases_the_front_and_owes_notice() {
             if message == original(channel, 0).message_id {
                 let claim = claim_turn(&mailbox, message, &front);
                 assert!(await_within(claim, WAIT_CAP).await?.is_some());
-                return Err("NotSent(\"idle_unobserved\")".into());
+                return Err(InputRefusal::not_sent(
+                    Tag::IdleUnobserved,
+                    "idle_unobserved",
+                ));
             }
             Ok(())
         })
@@ -366,9 +369,13 @@ async fn a_front_held_behind_a_persons_screen_is_never_timed_by_its_watch() {
         };
         held_watch::arm(channel, Box::new(probe));
         if unavailable {
-            Completion::ReadinessHeld("ScreenUnread".into())
+            Completion::ReadinessHeld(InputRefusal::classified(
+                Kind::Unknown,
+                Tag::ScreenMissing,
+                "ScreenUnread",
+            ))
         } else {
-            Completion::Held(MODAL.into())
+            Completion::Held(InputRefusal::classified(Kind::Unknown, Tag::Modal, MODAL))
         }
     };
     let before = |_: &Front| Box::pin(async {}) as Pin<Box<dyn Future<Output = ()> + Send>>;
@@ -432,7 +439,7 @@ async fn waiting_drive(
     let drive = Arc::new(Drive {
         mailbox: mailbox.clone(),
         channel,
-        handoff: Arc::new(|_| Box::pin(std::future::pending::<Result<(), String>>())),
+        handoff: Arc::new(|_| Box::pin(std::future::pending::<Result<(), InputRefusal>>())),
         settled: None,
         notice: Some(notice),
     });

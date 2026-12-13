@@ -315,7 +315,10 @@ fn owner_ready_refusal_pins_the_physical_pane_and_sends_nothing() {
         Arc::new(|_| Ok(())),
         || leaf(pane.frame()),
     );
-    assert_eq!(completion, Ok(Completion::Held("LockContended".into())));
+    assert_eq!(
+        completion.map(super::OwnedCompletion::into_legacy),
+        Ok(Completion::Held("LockContended".into()))
+    );
     assert_eq!(
         *pinned.lock().unwrap(),
         [format!("herdr:{}", pane.physical())]
@@ -378,12 +381,10 @@ fn a_codex_modal_is_retried_by_the_drive_on_its_next_wake() {
                     .await?
                     .ok_or("missing front")?;
                 let completion =
-                    pump::submit_front(&m, Some(claim), payload, Arc::new(|| 10_000), leaf).await?;
+                    pump::submit_front_typed(&m, Some(claim), payload, Arc::new(|| 10_000), leaf)
+                        .await?;
                 observed.store(true, Ordering::SeqCst);
-                match completion {
-                    Completion::Submitted => Ok(()),
-                    other => Err(format!("{other:?}")),
-                }
+                completion.into_result()
             })
         });
         let drive = Arc::new(Drive {

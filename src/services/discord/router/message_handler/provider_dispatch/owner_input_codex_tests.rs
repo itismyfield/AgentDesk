@@ -326,7 +326,7 @@ fn owner_drive_codex_delivers_draft_busy_and_unknown_turn_once() {
         let (front, reply) = receive
             .recv_timeout(Duration::from_secs(5))
             .expect("owner drive handoff");
-        let result = rig.handoff(front, ProviderKind::Codex, phase, &rig.transcript());
+        let result = rig.handoff_typed(front, ProviderKind::Codex, phase, &rig.transcript());
         reply.send(result.clone()).unwrap();
         assert_eq!(result, Ok(()), "case {n}");
         assert_eq!(rig.events(), ["paste", "Enter"], "case {n}");
@@ -536,10 +536,7 @@ fn holds_capacity_to_the_turn_end() {
             rig.f.real.display()
         );
         // The store's refusal after the Enter, never read as a write that surely did not land.
-        assert!(
-            first.as_ref().is_err_and(|e| !effect::surely_unsent(e)),
-            "{first:?}"
-        );
+        assert!(first.as_ref().is_err_and(|e| !e.no_content()), "{first:?}");
         assert_eq!(answered.map(Result::ok), Ok(Some(first)));
         assert_eq!(held, 1, "the lease stays while the AI turn runs");
         assert!(
@@ -576,10 +573,7 @@ fn unsent_returns_its_capacity_at_once() {
     let result = rig.execute_until(claim, (how.0, how.1, &how.2), settled, Some(until_done));
     let observed = observed.load(std::sync::atomic::Ordering::SeqCst);
     assert_eq!(observed, 0, "no AI turn is awaited: {result:?}");
-    assert!(
-        result.as_ref().is_err_and(|e| effect::surely_unsent(e)),
-        "{result:?}"
-    );
+    assert!(result.as_ref().is_err_and(|e| e.no_content()), "{result:?}");
     assert!(!rig.events().contains(&"paste".to_string()), "no content");
     assert_eq!(leases(&rig, &pool), 0, "returned at once");
     let next = other_run(&rig, &pool, 7_272_540).expect("the returned slot");
@@ -643,7 +637,9 @@ fn a_codex_pane_or_load_failure_holds_timed_and_a_modal_waits_untimed() {
             execute_front(turn, sender, claim, registration, settled)
         });
         assert!(
-            outcome.as_ref().is_err_and(|error| error.contains(reason)),
+            outcome
+                .as_ref()
+                .is_err_and(|error| error.diagnostic().contains(reason)),
             "{outcome:?}"
         );
         assert!(rig.events().is_empty());

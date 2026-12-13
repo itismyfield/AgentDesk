@@ -1,6 +1,7 @@
 //! Owned busy admission shared by the early and late entries.
 use super::*;
-use crate::services::claude_tui::host_input::busy::{BusyObservation, BusyState};
+use crate::services::claude_tui::host_input::busy::{BusyObservation, BusyState, HeldReason};
+use crate::services::discord::queue_io::input_owner::refusal::{InputRefusal, Kind, Tag};
 use crate::services::discord::queue_io::input_owner::{claude_handoff, held_watch};
 
 #[path = "owned_busy/missing_watch.rs"]
@@ -25,13 +26,21 @@ fn source_hold(observation: &BusyObservation) -> HoldKind {
     }
 }
 
-fn held_source(observation: &BusyObservation) -> String {
-    let reason = match observation.held_reason() {
-        Some("output_not_ready") => "output_not_ready".into(),
-        Some(reason) => format!("{SOURCE_HELD}: {reason}"),
-        None => SOURCE_HELD.into(),
-    };
-    effect::unsent(reason)
+fn held_source(observation: &BusyObservation) -> InputRefusal {
+    match observation.held_cause() {
+        Some(HeldReason::OutputNotReady) => InputRefusal::not_sent(
+            Tag::BusySource(HeldReason::OutputNotReady),
+            "output_not_ready",
+        ),
+        Some(cause) => InputRefusal::not_sent(
+            Tag::BusySource(cause),
+            observation.held_reason().map_or_else(
+                || SOURCE_HELD.to_owned(),
+                |reason| format!("{SOURCE_HELD}: {reason}"),
+            ),
+        ),
+        None => InputRefusal::not_sent(Tag::ScreenMissing, SOURCE_HELD),
+    }
 }
 
 /// A managed running turn keeps its inflight cursor while hooks move the verified native source.
@@ -41,7 +50,7 @@ pub(super) async fn running(
     (provider, origin): (&ProviderKind, InputOrigin),
     (channel, session, host): (u64, &str, &TurnHost),
     front: &Front,
-) -> Result<Option<Registration>, String> {
+) -> Result<Option<Registration>, InputRefusal> {
     if *provider != ProviderKind::Claude
         || !origin.joins_running_turn()
         || matches!(host, TurnHost::Tmux)
@@ -59,7 +68,11 @@ pub(super) async fn running(
         let reason = "turn_completion_pending";
         decided(channel, "wait", reason, &observation);
         hold_start(mailbox, channel, front).await;
-        return Err(reason.into());
+        return Err(InputRefusal::classified(
+            Kind::Unknown,
+            Tag::BusyTurnUnobserved,
+            reason,
+        ));
     }
     let error = if matches!(observation.state(), BusyState::Busy | BusyState::Idle) {
         match prepare(
@@ -74,7 +87,7 @@ pub(super) async fn running(
             Ok(registered) => {
                 finish_identity_hold(mailbox, front)
                     .await
-                    .map_err(effect::unsent)?;
+                    .map_err(|error| InputRefusal::not_sent(Tag::Unknown, error))?;
                 return Ok(Some(registered));
             }
             Err(error) => error,
@@ -83,10 +96,10 @@ pub(super) async fn running(
         held_source(&observation)
     };
     let channel = ChannelId::new(channel);
-    decided(channel, "hold", &error, &observation);
+    decided(channel, "hold", &error.to_string(), &observation);
     if let Some(shared) = shared {
         hold(
-            (shared, source_hold(&observation), error.as_str()),
+            (shared, source_hold(&observation), &error),
             mailbox,
             channel,
             front,
@@ -174,7 +187,7 @@ impl OwnerTurn {
         let registered = match registered {
             Ok(registered) => registered,
             Err(error) => {
-                if observation.held_reason() != Some("output_not_ready")
+                if observation.held_cause() != Some(HeldReason::OutputNotReady)
                     && owner.mailbox.has_active_turn().await == Ok(false)
                 {
                     return owner
@@ -186,9 +199,9 @@ impl OwnerTurn {
                         )
                         .await;
                 }
-                decided(channel, "hold", &error, &observation);
+                decided(channel, "hold", &error.to_string(), &observation);
                 hold(
-                    (shared, source_hold(&observation), error.as_str()),
+                    (shared, source_hold(&observation), &error),
                     &owner.mailbox,
                     channel,
                     owner.front(),
@@ -201,7 +214,7 @@ impl OwnerTurn {
                     ),
                 )
                 .await;
-                owner.defer_before_submit(&error);
+                owner.defer_refused(error);
                 return Err(());
             }
         };
@@ -248,8 +261,10 @@ impl OwnerTurn {
                 let failure = super::super::start_failure::Failure::owner(&self);
                 // Nothing reached the provider: the refusal settles as a non-send, never a success.
                 let refused = match failure.fail(Some(shared.clone()), channel, reason).await {
-                    Ok(_) => super::super::start_failure::RECOVERY_REFUSED.to_string(),
-                    Err(error) => effect::unsent(error),
+                    Ok(_) => {
+                        InputRefusal::not_sent(Tag::RecoveryRefused, "hosted_recovery_refused")
+                    }
+                    Err(error) => InputRefusal::not_sent(Tag::Unknown, error),
                 };
                 let _ = self.settled.send(Err(refused));
                 return Err(());
@@ -269,15 +284,16 @@ impl OwnerTurn {
         decided(channel, "hold", &reason, observation);
         // When the exact read cannot be built, re-resolve on the next look.
         let probe = probe.unwrap_or_else(|| Box::new(|| Screen::Ready));
+        let refusal = InputRefusal::not_sent(Tag::Unknown, reason);
         hold(
-            (shared, HoldKind::Identity, reason.as_str()),
+            (shared, HoldKind::Identity, &refusal),
             &self.mailbox,
             channel,
             self.front(),
             Some(probe),
         )
         .await;
-        self.defer_before_submit(&reason);
+        self.defer_refused(refusal);
         Err(())
     }
 
@@ -344,8 +360,8 @@ pub(super) fn late(
     origin: InputOrigin,
     mailbox: &ChannelMailboxHandle,
     front: &Front,
-    legacy: impl FnOnce() -> Result<Registration, String>,
-) -> Result<Registration, String> {
+    legacy: impl FnOnce() -> Result<Registration, InputRefusal>,
+) -> Result<Registration, InputRefusal> {
     if turn.force_fresh || *turn.provider != ProviderKind::Claude || !origin.joins_running_turn() {
         return legacy();
     }
@@ -392,7 +408,7 @@ fn hold_late(
     mailbox: &ChannelMailboxHandle,
     front: &Front,
     observation: &BusyObservation,
-    reason: &str,
+    refusal: &InputRefusal,
 ) {
     let channel = ChannelId::new(turn.channel_id);
     let at = (
@@ -402,10 +418,10 @@ fn hold_late(
     let probe = recoverable_probe(turn.host, observation, turn.pool, mailbox, Some(front))
         .map(|probe| unwound(turn.provider.clone(), probe, mailbox.clone(), at));
     let handle = tokio::runtime::Handle::current();
-    decided(channel, "hold", reason, observation);
+    decided(channel, "hold", &refusal.to_string(), observation);
     if let Some(shared) = turn.shared {
         handle.block_on(hold(
-            (shared, source_hold(observation), reason),
+            (shared, source_hold(observation), refusal),
             mailbox,
             channel,
             front,
@@ -427,10 +443,10 @@ fn prepare(
     session: &str,
     front: &Front,
     observation: BusyObservation,
-) -> Result<Registration, String> {
-    let unavailable = || effect::unsent(SOURCE_HELD.into());
-    if observation.held_reason() == Some("output_not_ready") {
-        return Err(effect::unsent("output_not_ready".into()));
+) -> Result<Registration, InputRefusal> {
+    let unavailable = || InputRefusal::not_sent(Tag::ScreenMissing, SOURCE_HELD);
+    if observation.held_cause() == Some(HeldReason::OutputNotReady) {
+        return Err(held_source(&observation));
     }
     let transcript = observation
         .transcript()
@@ -449,7 +465,7 @@ fn prepare(
         &front.1,
         None,
     )
-    .map_err(effect::unsent)?;
+    .map_err(|error| error.with_kind(Kind::Unsent))?;
     if registered.phase != target::Phase::Busy || registered.attempt["target"] != target {
         return Err(unavailable());
     }
@@ -497,7 +513,7 @@ async fn finish_identity_hold(mailbox: &ChannelMailboxHandle, front: &Front) -> 
 /// Holds the front and gives the readiness deadline to the watch that owns it; an identity hold
 /// gets that deadline too, so the hold ends by one delivery or one unsent settlement.
 async fn hold(
-    (shared, kind, reason): (&Shared, HoldKind, &str),
+    (shared, kind, refusal): (&Shared, HoldKind, &InputRefusal),
     mailbox: &ChannelMailboxHandle,
     channel: ChannelId,
     front: &Front,
@@ -520,11 +536,7 @@ async fn hold(
         channel,
         std::slice::from_ref(&front.1),
         &[],
-        &Err(if effect::surely_unsent(reason) {
-            reason.to_owned()
-        } else {
-            effect::unsent(reason.into())
-        }),
+        &Err(refusal.clone()),
     )
     .await;
     let Some(probe) = probe else {
@@ -638,14 +650,15 @@ static DRIVE_RESULTS: std::sync::LazyLock<Mutex<DriveResults>> =
     std::sync::LazyLock::new(Default::default);
 
 #[cfg(any(test, feature = "test-support"))]
-pub(super) fn note_drive_result(channel: u64, result: &Result<(), String>) {
+pub(super) fn note_drive_result(channel: u64, result: &Result<(), InputRefusal>) {
+    let diagnostic = result.as_ref().map_err(ToString::to_string);
     DRIVE_RESULTS
         .lock()
         .unwrap_or_else(|error| error.into_inner())
         .entry(channel)
         .or_default()
         .results
-        .push(format!("{result:?}"));
+        .push(format!("{diagnostic:?}"));
 }
 
 #[cfg(any(test, feature = "test-support"))]

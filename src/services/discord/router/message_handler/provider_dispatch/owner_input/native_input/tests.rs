@@ -1,6 +1,7 @@
 use super::*;
 use crate::services::discord::inflight::RelayOwnerKind;
 use crate::services::discord::queue_io::input_owner::admission::{AdmissionTicket, admit};
+use crate::services::discord::queue_io::input_owner::effect::Completion;
 use crate::services::session_host;
 use crate::services::tui_input::human_frame::history::v2::Registry;
 use crate::test_support::wait::{WAIT_CAP, await_within};
@@ -370,7 +371,8 @@ async fn native_8148_b2b2_created_primary_and_follower_ack_before_key() {
             ),
             WAIT_CAP,
         )
-        .await;
+        .await
+        .map(effect::OwnedCompletion::into_legacy);
         if foreign >= 3 {
             assert!(matches!(result, Ok(Completion::NotSent(_))), "{result:?}");
             assert!(mailbox.snapshot().await.cancel_token.is_none());
@@ -574,7 +576,8 @@ async fn no_key_round(
         WAIT_CAP,
     )
     .await
-    .unwrap();
+    .unwrap()
+    .into_legacy();
     assert!(mailbox.snapshot().await.cancel_token.is_none());
     assert_eq!(
         shared
@@ -720,7 +723,7 @@ mod pre_key_row {
     use crate::services::discord::router::message_handler::foreign_row;
     use crate::services::provider::cancel_token_claude_interrupt::HerdrSubmission;
 
-    const HELD: &str = "NotSent(\"held: PreparationHold { phase: BeforePayload }\")";
+    const HELD: &str = "held: PreparationHold { phase: BeforePayload }";
 
     fn row(channel: ChannelId, id: u64, token: &CancelToken) -> InflightTurnState {
         let mut row = InflightTurnState::new(
@@ -829,7 +832,10 @@ mod pre_key_row {
             let claim = Some(claim);
             let submitted =
                 pump::submit_native_front(&mailbox, claim, prepared, intent, clock, wrapped);
-            let submitted = await_within(submitted, WAIT_CAP).await.unwrap();
+            let submitted = await_within(submitted, WAIT_CAP)
+                .await
+                .unwrap()
+                .into_legacy();
             assert_eq!(submitted, Completion::NotSent("composer running".into()));
             assert!(
                 token.is_completion_cleanup()
@@ -868,10 +874,8 @@ mod pre_key_row {
                 force_fresh: false,
                 submission: None,
             };
-            assert_eq!(
-                failure.finish(&turn, watch, Err(HELD.into())),
-                Err(HELD.into())
-            );
+            let held = || InputRefusal::not_sent(Tag::Unknown, HELD);
+            assert_eq!(failure.finish(&turn, watch, Err(held())), Err(held()));
 
             let retry = std::sync::Arc::new(CancelToken::new());
             let mut next = row(channel, id, &retry);

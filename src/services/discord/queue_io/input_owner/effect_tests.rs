@@ -313,7 +313,8 @@ fn a_pre_key_refusal_a_later_look_may_clear_is_held_not_retained() {
         (
             1,
             "preparation window ended",
-            (|r| Ok(Completion::Refused(r))) as fn(String) -> Result<Completion, String>,
+            (|r| Ok(Completion::Refused(r)))
+                as fn(InputRefusal) -> Result<OwnedCompletion, InputRefusal>,
             true,
             false,
         ),
@@ -588,7 +589,7 @@ async fn external_turn_keeps_front(channel: u64, staged: bool) {
                 Box::pin(async move {
                     let claim = drive::claim_turn(&mailbox, front.1.message_id, &front).await?;
                     let claim = claim.ok_or("front not granted")?;
-                    match pump::submit_front(
+                    pump::submit_front_typed(
                         &mailbox,
                         Some(claim),
                         prepared,
@@ -596,10 +597,7 @@ async fn external_turn_keeps_front(channel: u64, staged: bool) {
                         leaf,
                     )
                     .await?
-                    {
-                        Completion::Submitted => Ok(()),
-                        other => Err(format!("{other:?}")),
-                    }
+                    .into_result()
                 })
             })
         },
@@ -670,7 +668,7 @@ fn a_held_original_outlives_its_due_and_a_turn_wait_ends_its_episode() {
                          "expected_transcript":null,"binding_watermark":null}})
     };
     const WINDOW: &str = "preparation window ended";
-    let rows: [(u64, &str, fn(String) -> Completion, usize); 4] = [
+    let rows: [(u64, &str, fn(InputRefusal) -> OwnedCompletion, usize); 4] = [
         (1_000, WINDOW, Completion::Refused, 1),
         (700_000, WINDOW, Completion::Refused, 1),
         (700_001, MODAL, Completion::Held, 0),

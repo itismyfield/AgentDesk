@@ -10,7 +10,8 @@ mod unwind {
     use crate::services::turn_orchestrator::QueuePersistenceContext;
     use poise::serenity_prelude::{ChannelId, UserId};
 
-    const HELD: &str = "NotSent(\"held: PreparationHold { reason: \\\"herdr_composer_not_ready\\\", phase: BeforePayload }\")";
+    const HELD: &str =
+        r#"held: PreparationHold { reason: "herdr_composer_not_ready", phase: BeforePayload }"#;
     const MESSAGE: u64 = 8_441_001;
 
     fn row(channel: ChannelId, token: &CancelToken) -> InflightTurnState {
@@ -159,11 +160,12 @@ mod unwind {
         });
         let failure = Failure::claimed(&mailbox, &claim);
         let inside = failure.guard_reply(reply.clone(), token.clone());
-        tokio::task::spawn_blocking(move || inside(&Err(HELD.into())))
+        let held = || InputRefusal::not_sent(Tag::Unknown, HELD);
+        tokio::task::spawn_blocking(move || inside(&Err(held())))
             .await
             .unwrap();
-        let exit = failure.finish(&turn, watch, Err(HELD.into()));
-        assert_eq!(exit, Err(HELD.to_string()), "the owner keeps its front");
+        let exit = failure.finish(&turn, watch, Err(held()));
+        assert_eq!(exit, Err(held()), "the owner keeps its front");
         reply(&exit);
         let seen = seen.lock().unwrap().clone();
 

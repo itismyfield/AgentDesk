@@ -135,50 +135,6 @@ impl Hold {
     pub fn is_notice(text: &str) -> bool {
         [QUEUE_NOTICE, DIALOG_NOTICE].contains(&text.trim())
     }
-
-    /// Only a refusal proven to precede any content can owe a queue-hold notice.
-    #[cfg(unix)]
-    pub fn from_refusal(error: &str) -> Option<Self> {
-        if !error.starts_with("NotSent(") {
-            return None;
-        }
-        let error = error.to_ascii_lowercase();
-        Some(if error.contains("session_transition") {
-            Self::SessionSwitch
-        } else if error.contains("restart_recovery") {
-            Self::RestartRecovery
-        } else if error.contains("upload_materialization") {
-            Self::Uploads
-        } else if error.contains("waits(modal)") {
-            Self::Dialog
-        } else if error.contains("modal") {
-            Self::Modal
-        } else if error.contains("lockcontended") || error.contains("physical writer busy") {
-            Self::ScreenContention
-        } else if error.contains("front_not_granted")
-            || error.contains("turnchanged")
-            || error.contains("turnunknown")
-            || error.contains("pane_moved")
-            || error.contains("owner_refused")
-            || error.contains("owner_front_not_admitted")
-        {
-            Self::OwnerChange
-        } else if error.contains("unobserved")
-            || error.contains("unavailable")
-            || error.contains("unread")
-            || error.contains("draft")
-            || error.contains("notbusy")
-            || error.contains("notsteerable")
-            || error.contains("copymode")
-            || error.contains("loadfailed")
-            || error.contains("ledgerfull")
-            || error.contains("ambiguousidenticalpending")
-        {
-            Self::ScreenMissing
-        } else {
-            return None;
-        })
-    }
 }
 
 /// The holds an ingress seam can see itself; the rest come from the owner's preparation.

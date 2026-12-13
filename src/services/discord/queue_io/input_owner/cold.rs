@@ -1,10 +1,12 @@
 //! Runs a reserved cold attempt under the owner's writer and input scope.
 use crate::services::tui_input::human_frame::history::v2 as history;
 use crate::services::turn_orchestrator::ChannelMailboxHandle;
+use crate::services::turn_orchestrator::queued_head::v2::refusal::{OwnerError, Refusal};
 
-pub struct ColdOutcome<O> {
-    pub result: Result<O, String>,
+pub struct ColdOutcome<O, E = String> {
+    pub result: Result<O, E>,
     pub not_sent: Option<crate::services::claude_tui::owner_input::NotSentProof>,
+    pub(super) writer_refusal: Option<Refusal>,
 }
 
 pub async fn v2_cold_observed<O: Send + 'static>(
@@ -13,9 +15,36 @@ pub async fn v2_cold_observed<O: Send + 'static>(
     clock: std::sync::Arc<dyn Fn() -> u64 + Send + Sync>,
     effect: impl FnOnce(String) -> Result<O, String> + Send + 'static,
 ) -> Result<(serde_json::Value, ColdOutcome<O>), String> {
+    v2_cold_observed_with(mailbox, now, clock, effect)
+        .await
+        .map_err(|error| match error {
+            ColdError::BeforeEffect(error) | ColdError::EffectPanicked(error) => error,
+            ColdError::Arm(OwnerError::Refused(refusal)) => refusal.tag.as_str().into(),
+            ColdError::Arm(OwnerError::Operation(error)) => error,
+        })
+}
+
+pub(super) enum ColdError {
+    BeforeEffect(String),
+    Arm(OwnerError),
+    EffectPanicked(String),
+}
+
+impl From<String> for ColdError {
+    fn from(error: String) -> Self {
+        Self::BeforeEffect(error)
+    }
+}
+
+pub(super) async fn v2_cold_observed_with<O: Send + 'static, E: From<String> + Send + 'static>(
+    mailbox: &ChannelMailboxHandle,
+    now: u64,
+    clock: std::sync::Arc<dyn Fn() -> u64 + Send + Sync>,
+    effect: impl FnOnce(String) -> Result<O, E> + Send + 'static,
+) -> Result<(serde_json::Value, ColdOutcome<O, E>), ColdError> {
     use crate::services::claude_tui::owner_input;
     use std::sync::{Arc, Mutex};
-    let (key, permit, frame, registry, namespace, channel, retry_due) = mailbox
+    let prepared = mailbox
         .v2_request(move |slot| {
             let owner = slot.as_mut().ok_or("V2 not adopted")?;
             let key = owner.active_attempt()?;
@@ -37,17 +66,22 @@ pub async fn v2_cold_observed<O: Send + 'static>(
             let retry_due = owner
                 .attempt_readiness_hold(&key)
                 .map(|hold| (hold.started_at_ms, hold.due_at_ms));
-            let permit = owner.arm_bootstrap(&key, now)?;
-            Ok((key, permit, frame, registry, namespace, channel, retry_due))
+            Ok(owner
+                .arm_bootstrap_typed(&key, now)
+                .map(|permit| (key, permit, frame, registry, namespace, channel, retry_due)))
         })
         .await?;
+    let (key, permit, frame, registry, namespace, channel, retry_due) =
+        prepared.map_err(ColdError::Arm)?;
     let identity = serde_json::to_value(&key).map_err(|e| e.to_string())?;
     let fallback = identity.clone();
     let mailbox = mailbox.clone();
     let timing = crate::logging::intake_timing::carry();
     tokio::task::spawn_blocking(move || {
         let _timing = timing.entered();
-        let outcome = (|| {
+        let writer_refusal = Arc::new(Mutex::new(None));
+        let pin_refusal = writer_refusal.clone();
+        let outcome = (|| -> Result<_, String> {
             let lease = Arc::new(Mutex::new((permit.consume(&key)?, None::<String>)));
             let (m, k, c) = (mailbox.clone(), key.clone(), clock.clone());
             let approve: owner_input::Approve = Arc::new(move || {
@@ -81,16 +115,21 @@ pub async fn v2_cold_observed<O: Send + 'static>(
             let k = key.clone();
             let writer = lease.clone();
             let pin: owner_input::Pin = Arc::new(move |epoch, physical| {
+                *pin_refusal.lock().map_err(|_| "writer poisoned")? = None;
                 let mut writer = writer.lock().map_err(|_| "writer poisoned")?;
                 match &writer.1 {
                     Some(old) if *old != physical => {
                         return Err("physical writer cannot transfer".into());
                     }
                     Some(_) => {}
-                    None => {
-                        writer.0.add_physical(physical.clone())?;
-                        writer.1 = Some(physical);
-                    }
+                    None => match writer.0.add_physical_typed(physical.clone()) {
+                        Ok(()) => writer.1 = Some(physical),
+                        Err(OwnerError::Refused(refusal)) => {
+                            *pin_refusal.lock().map_err(|_| "writer poisoned")? = Some(refusal);
+                            return Err(refusal.tag.as_str().into());
+                        }
+                        Err(OwnerError::Operation(error)) => return Err(error),
+                    },
                 }
                 if let Some(epoch) = epoch {
                     let key = k.clone();
@@ -127,10 +166,21 @@ pub async fn v2_cold_observed<O: Send + 'static>(
         })();
         let (result, not_sent) = match outcome {
             Ok(pair) => pair,
-            Err(error) => (Err(error), None),
+            Err(error) => (Err(error.into()), None),
         };
-        (identity, ColdOutcome { result, not_sent })
+        let writer_refusal = writer_refusal
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take();
+        (
+            identity,
+            ColdOutcome {
+                result,
+                not_sent,
+                writer_refusal,
+            },
+        )
     })
     .await
-    .map_err(|e| format!("cold effect {fallback}: {e}"))
+    .map_err(|e| ColdError::EffectPanicked(format!("cold effect {fallback}: {e}")))
 }

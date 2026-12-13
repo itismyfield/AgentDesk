@@ -1,9 +1,9 @@
 //! One owned Claude busy effect; the prepared host operation preserves its key-time guards.
 use std::path::PathBuf;
 
-use super::{Completion, DraftNotice, Leaf, refused};
+use super::{Completion, DraftNotice, InputRefusal, Kind, Leaf, Tag, refused};
 use crate::services::claude_tui::busy_inject;
-use crate::services::claude_tui::host_input::{BusyOperation, BusyOutcome};
+use crate::services::claude_tui::host_input::{BusyOperation, BusyOutcome, busy::BusyReason};
 use crate::services::claude_tui::owner_input;
 
 pub type ProbeGuard = Box<
@@ -46,7 +46,11 @@ impl BusyClaude {
             let pre_key_hold = owner_input::pre_key_hold_enabled(channel);
             if busy_inject::frame(&source, &author, &name, &nonce, &text) != frame {
                 owner_input::vetoed("frame_mismatch");
-                return Ok(Completion::NotSent("frame_mismatch".into()));
+                return Ok(Completion::NotSent(InputRefusal::classified(
+                    Kind::Unknown,
+                    Tag::FrameMismatch,
+                    "frame_mismatch",
+                )));
             }
             let request = busy_inject::Request {
                 session: &session,
@@ -82,7 +86,13 @@ impl BusyClaude {
             };
             let report = match outcome {
                 Ok(report) => report,
-                Err(_) => return Ok(Completion::WriteUncertain(alert("executor_failed"))),
+                Err(_) => {
+                    return Ok(Completion::WriteUncertain(InputRefusal::classified(
+                        Kind::Unknown,
+                        Tag::EffectPanicked,
+                        alert("executor_failed"),
+                    )));
+                }
             };
             if report.draft_unproven
                 && let Some(notice) = draft_notice
@@ -93,6 +103,7 @@ impl BusyClaude {
             Ok(match report.outcome {
                 BusyOutcome::NotSent {
                     reason,
+                    cause,
                     wait,
                     probe,
                 } => {
@@ -103,11 +114,26 @@ impl BusyClaude {
                         };
                         super::super::held_watch::arm(channel, probe);
                     }
-                    refused(reason, wait, pre_key_hold)
+                    let tag = match cause {
+                        BusyReason::Veto(veto) => Tag::Claude(veto),
+                        BusyReason::HostRefused(refusal) => Tag::ClaudeHost(refusal),
+                        BusyReason::OwnerRefused => Tag::OwnerRefused,
+                        BusyReason::TargetChanged => Tag::TargetChanged,
+                        BusyReason::Diagnostic => Tag::Unknown,
+                    };
+                    refused(
+                        InputRefusal::classified(Kind::Unknown, tag, reason),
+                        wait,
+                        pre_key_hold,
+                    )
                 }
                 BusyOutcome::Submitted => Completion::Submitted,
-                BusyOutcome::Failed(detail) => Completion::Failed(alert(detail)),
-                BusyOutcome::Uncertain(detail) => Completion::WriteUncertain(alert(detail)),
+                BusyOutcome::Failed(detail) => {
+                    Completion::Failed(InputRefusal::failed(Tag::Unknown, alert(detail)))
+                }
+                BusyOutcome::Uncertain(detail) => {
+                    Completion::WriteUncertain(InputRefusal::unknown(alert(detail)))
+                }
                 BusyOutcome::Stopped => {
                     owner_input::stop_took_gate();
                     Completion::WriteUncertain("stopped_before_key".into())

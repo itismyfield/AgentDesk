@@ -24,9 +24,19 @@ pub enum BusyWait {
     Never,
 }
 
+#[derive(Clone, Copy)]
+pub enum BusyReason {
+    Veto(Veto),
+    HostRefused(InputRefusal),
+    OwnerRefused,
+    TargetChanged,
+    Diagnostic,
+}
+
 pub enum BusyOutcome {
     NotSent {
         reason: String,
+        cause: BusyReason,
         wait: BusyWait,
         probe: Option<BusyProbe>,
     },
@@ -52,6 +62,7 @@ impl BusyReport {
     fn not_sent(veto: Veto, probe: Option<BusyProbe>) -> Self {
         Self::outcome(BusyOutcome::NotSent {
             reason: format!("{veto:?}"),
+            cause: BusyReason::Veto(veto),
             wait: match veto {
                 Veto::Modal | Veto::CopyMode => BusyWait::Turn,
                 Veto::InvalidInput => BusyWait::Never,
@@ -65,9 +76,10 @@ impl BusyReport {
         })
     }
 
-    fn refused(reason: String) -> Self {
+    fn refused(cause: BusyReason, reason: String) -> Self {
         Self::outcome(BusyOutcome::NotSent {
             reason,
+            cause,
             wait: BusyWait::Never,
             probe: None,
         })
@@ -168,7 +180,7 @@ pub enum BusyState {
 
 enum_labels!(
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub(crate) enum HeldReason {
+    pub enum HeldReason {
         HostUnavailable => "host_unavailable",
         ExecutionDead => "execution_dead",
         OutputNotReady => "output_not_ready",
@@ -218,6 +230,10 @@ impl BusyObservation {
     /// A stable diagnostic from the captured observation, for the intake disposition log.
     pub fn held_reason(&self) -> Option<&'static str> {
         self.held_reason.map(HeldReason::as_str)
+    }
+
+    pub fn held_cause(&self) -> Option<HeldReason> {
+        self.held_reason
     }
 
     pub fn transcript(&self) -> Option<&Path> {
@@ -312,6 +328,7 @@ impl BusyObservation {
     fn target_changed(&self) -> BusyReport {
         BusyReport::outcome(BusyOutcome::NotSent {
             reason: TARGET_CHANGED.into(),
+            cause: BusyReason::TargetChanged,
             wait: BusyWait::Unproven,
             probe: Some(self.probe()),
         })
@@ -322,7 +339,10 @@ struct Refused(InputRefusal);
 
 impl Refused {
     fn submit(&self, _request: &Request<'_>) -> BusyReport {
-        BusyReport::refused(format!("input_target_refused: {:?}", self.0))
+        BusyReport::refused(
+            BusyReason::HostRefused(self.0),
+            format!("input_target_refused: {:?}", self.0),
+        )
     }
 }
 

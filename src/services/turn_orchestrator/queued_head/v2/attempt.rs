@@ -1,3 +1,4 @@
+use super::refusal::{OwnerError, Refusal, Tag};
 use super::*;
 use crate::domain::session_identity::PaneEpoch;
 use std::collections::HashMap;
@@ -36,13 +37,13 @@ impl EffectPermit {
     }
 }
 
-fn writer(target: &TargetIdentity) -> Result<WriterLease, String> {
+fn writer(target: &TargetIdentity) -> Result<WriterLease, OwnerError> {
     // Execution nonce and queue namespace do not separate writes to the same logical owner.
     let name = serde_json::to_string(&(&target.host, &target.owner, &target.root))
         .map_err(|error| error.to_string())?;
     writer_named(name)
 }
-fn writer_named(name: String) -> Result<WriterLease, String> {
+fn writer_named(name: String) -> Result<WriterLease, OwnerError> {
     static WRITERS: OnceLock<Mutex<HashMap<String, Weak<AtomicBool>>>> = OnceLock::new();
     let mut writers = WRITERS
         .get_or_init(Default::default)
@@ -57,8 +58,15 @@ fn writer_named(name: String) -> Result<WriterLease, String> {
             slot
         });
     slot.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-        .map_err(|_| "physical writer busy")?;
+        .map_err(|_| Refusal::unsent(Tag::PhysicalWriterBusy))?;
     Ok(WriterLease(vec![slot]))
+}
+
+fn writer_diagnostic(error: OwnerError) -> String {
+    match error {
+        OwnerError::Refused(refusal) => refusal.tag.as_str().into(),
+        OwnerError::Operation(diagnostic) => diagnostic,
+    }
 }
 
 impl Owner {
@@ -75,9 +83,17 @@ impl Owner {
     }
     #[cfg(any(test, feature = "test-support"))]
     pub fn arm(&mut self, key: &AttemptRef, now: u64) -> Result<EffectPermit, String> {
-        self.arm_phase(key, now, false)
+        self.arm_phase(key, now, false).map_err(writer_diagnostic)
     }
     pub fn arm_bootstrap(&mut self, key: &AttemptRef, now: u64) -> Result<EffectPermit, String> {
+        self.arm_bootstrap_typed(key, now)
+            .map_err(writer_diagnostic)
+    }
+    pub fn arm_bootstrap_typed(
+        &mut self,
+        key: &AttemptRef,
+        now: u64,
+    ) -> Result<EffectPermit, OwnerError> {
         self.arm_phase(key, now, true)
     }
     fn arm_phase(
@@ -85,7 +101,7 @@ impl Owner {
         key: &AttemptRef,
         now: u64,
         bootstrap: bool,
-    ) -> Result<EffectPermit, String> {
+    ) -> Result<EffectPermit, OwnerError> {
         let head = self
             .snapshot
             .head_injection
@@ -208,6 +224,10 @@ impl Owner {
 
 impl WriterLease {
     pub fn add_physical(&mut self, physical: String) -> Result<(), String> {
+        self.add_physical_typed(physical).map_err(writer_diagnostic)
+    }
+
+    pub fn add_physical_typed(&mut self, physical: String) -> Result<(), OwnerError> {
         let mut physical = writer_named(format!("physical:{physical}"))?;
         self.0.append(&mut physical.0);
         Ok(())

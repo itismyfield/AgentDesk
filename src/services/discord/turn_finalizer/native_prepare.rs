@@ -2,7 +2,7 @@
 #[cfg(any(test, feature = "test-support"))]
 pub use super::terminal_handler::native_supply::source_binding::BindingRoot;
 pub use super::terminal_handler::native_supply::source_binding::{
-    pin_source, release_unkeyed_source,
+    pin_source, pin_source_typed, release_unkeyed_source,
 };
 use super::*;
 #[path = "native_restore.rs"]
