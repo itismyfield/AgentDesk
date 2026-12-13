@@ -869,6 +869,9 @@ async fn native_8148_fix1_live_record_survives_registry_contention_pg() {
 /// resume; a user clear, a pane that moved on and another channel's row are left as they are.
 #[test]
 fn native_8261_completion_stores_the_run_session_as_channel_selector_pg() {
+    use crate::db::session_transcripts::{
+        clear_fence_pg_tests::CLEARED, record_recent_context_boundary,
+    };
     use crate::services::tui_prompt_dedupe as dedupe;
     let _rotations = dedupe::lock_claude_session_rotations_for_tests();
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -883,9 +886,7 @@ fn native_8261_completion_stores_the_run_session_as_channel_selector_pg() {
             let channel_id = 82610500 + index as u64;
             let after_clear = case == "after-clear";
             let message_id = if after_clear {
-                crate::db::session_transcripts::record_channel_clear_boundary(
-                    Some(pool), &channel_id.to_string(),
-                ).await.unwrap();
+                record_recent_context_boundary(Some(pool), &channel_id.to_string(), &CLEARED).await.unwrap();
                 let millis = chrono::Utc::now().timestamp_millis() + 1 - 1_420_070_400_000;
                 (millis as u64) << 22
             } else {
@@ -912,8 +913,7 @@ fn native_8261_completion_stores_the_run_session_as_channel_selector_pg() {
                 shared.core.lock().await.sessions.get_mut(&channel).unwrap().cleared = case == "cleared";
             }
             if case == "clear-boundary" {
-                let cleared = crate::db::session_transcripts::record_channel_clear_boundary;
-                cleared(Some(pool), &row.channel_id.to_string()).await.unwrap();
+                record_recent_context_boundary(Some(pool), &row.channel_id.to_string(), &CLEARED).await.unwrap();
             }
             if case == "rotated" {
                 dedupe::record_claude_session_rotation(dedupe::ClaudeSessionRotation {

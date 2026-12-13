@@ -294,7 +294,7 @@ Claude는 `launched_source`(`handoff.rs:40`)가 account·transcript·cursor·ino
 - 결산은 HostTerminated다. captured hosted episode만 끝내고 dispatch 상태는 쓰지 않는다(`src/services/discord/turn_finalizer/finalize_context.rs:41`). 출력 소유는 기존 reader에 남는다.
 - postlude의 selector 보존 disconnect가 그 dispatch 조건으로 row에서 dispatch를 떼어낸다(`http_force.rs:44`, `:55`). 새 seed 턴은 옛 dispatch를 물려받지 않는다.
 - 상속 금지는 새 seed 턴에 한정한다. 이후 backlog 입력의 thread/card dispatch 재발견은 `src/services/dispatches/thread_reuse.rs:247`, `src/services/discord/router/message_handler/intake_turn.rs:1518`의 tmux 기준선을 그대로 따른다.
-- HTTP 강제 종료의 `fail_or_retry`(`src/services/dispatched_sessions/force_kill.rs:325`)는 부르지 않는다. 재시도 dispatch 0, 중복 게시 0.
+- HTTP 강제 종료의 `fail_or_retry`(현재 `src/services/dispatched_sessions/termination/task_effects.rs:6`)는 부르지 않는다. 재시도 dispatch 0, 중복 게시 0.
 
 | 경합·경계 | 처리 |
 |---|---|

@@ -314,7 +314,6 @@ EXPECTED_CALL_SITES: dict[str, dict[str, int]] = {
         "src/services/discord/tmux_watcher.rs": 1,
         "src/services/discord/tmux_watcher/no_result_exits.rs": 1,
         "src/services/discord/tmux_watcher/terminal_preflight.rs": 1,
-        "src/services/discord/turn_finalizer/delivery_lease.rs": 1,
     },
     "advance_watcher_confirmed_end_for_generation": {
         "src/services/discord/tmux_watcher/terminal_long_chunks.rs": 1,

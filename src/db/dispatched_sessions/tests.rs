@@ -1,6 +1,8 @@
+use crate::db::dispatched_sessions::termination::{
+    disconnect_session_and_prepare_retry_pg, fail_force_killed_dispatch_without_retry_pg,
+};
 use crate::db::dispatched_sessions::{
     DispatchedSessionSnapshot, RetryDispatchMeta, SessionListingMode,
-    disconnect_session_and_prepare_retry_pg, fail_force_killed_dispatch_without_retry_pg,
     list_dispatched_session_snapshots_pg,
     prepare_retry_owner_on_pg_tx_for_test as prepare_retry_owner_on_pg_tx,
 };

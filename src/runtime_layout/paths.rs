@@ -23,10 +23,6 @@ pub fn config_file_path(root: &Path) -> PathBuf {
     crate::config::config_path::selection::config_file_path(root)
 }
 
-pub fn legacy_config_file_path(root: &Path) -> PathBuf {
-    crate::config::config_path::selection::legacy_config_file_path(root)
-}
-
 pub fn org_schema_path(root: &Path) -> PathBuf {
     config_dir(root).join("org.yaml")
 }
@@ -49,18 +45,6 @@ pub fn managed_memories_root(root: &Path) -> PathBuf {
 
 pub fn shared_agent_knowledge_dir(root: &Path) -> PathBuf {
     managed_memories_root(root).join("shared-agent-knowledge")
-}
-
-pub(super) fn default_shared_agent_knowledge_path(root: &Path) -> PathBuf {
-    shared_agent_knowledge_dir(root).join("shared_knowledge.md")
-}
-
-pub(super) fn default_shared_agent_memory_root(root: &Path) -> PathBuf {
-    managed_memories_root(root).join("shared-agent-memory")
-}
-
-pub(super) fn default_long_term_memory_root(root: &Path) -> PathBuf {
-    managed_memories_root(root).join("long-term")
 }
 
 pub fn memories_archive_root(root: &Path) -> PathBuf {

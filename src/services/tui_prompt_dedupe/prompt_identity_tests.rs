@@ -40,7 +40,7 @@ impl Pane {
 
     /// Observes a hook whose announcement POST has no result until `settle`.
     fn hook_before_its_post(&self, prompt_id: Option<&str>, prompt: &str) -> PromptObservation {
-        observe_prompt_by_provider_session_with_prompt_id_at(
+        unit_fixtures::observe_prompt_by_provider_session_with_prompt_id_at(
             CLAUDE,
             &self.session,
             prompt,
