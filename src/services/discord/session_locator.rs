@@ -1,4 +1,5 @@
 use sqlx::PgPool;
+use std::time::Instant;
 
 use super::{SharedData, adk_session};
 use crate::db::dispatched_session_canonical_identity::{
@@ -85,71 +86,95 @@ pub fn candidates(
     let (hash, provider) = (hash.to_owned(), provider.clone());
     crate::utils::async_bridge::block_on_pg_result(
         pool,
-        move |pool| async move {
-            let channel = channel.map(|id| id.to_string());
-            let canonical = channel.as_deref().map(|channel| identity(&hash, channel));
-            let mut found = None;
-            for key in &raw {
-                if let Some(row) =
-                    resolve_session_row_pg(&pool, Some(key), Some(provider.as_str()), canonical)
-                        .await
-                        .map_err(|error| format!("session locator: {error:?}"))?
-                {
-                    if found
-                        .as_ref()
-                        .is_some_and(|existing: &(i64, String)| existing != &row)
-                    {
-                        return Err("session locator evidence diverged".into());
-                    }
-                    found = Some(row);
-                }
-            }
-            let Some((id, primary)) = found else {
-                return Ok(raw);
-            };
-            let owner: (Option<String>, Option<String>, Option<String>) = sqlx::query_as(
-                "SELECT provider, discord_token_hash, channel_id FROM sessions WHERE id = $1",
-            )
-            .bind(id)
-            .fetch_one(&pool)
-            .await
-            .map_err(|error| error.to_string())?;
-            if owner
-                .0
-                .as_deref()
-                .is_some_and(|value| value != provider.as_str())
-                || owner.1.as_deref().is_some_and(|value| value != hash)
-                || channel
-                    .as_deref()
-                    .zip(owner.2.as_deref())
-                    .is_some_and(|(expected, actual)| expected != actual)
-            {
-                return Err("session locator ownership does not match".into());
-            }
-            let parsed = super::session_identity::SessionIdentity::parse(&primary)
-                .ok_or("invalid primary locator")?;
-            let alternate = if parsed.namespaced {
-                format!("{}:{}", parsed.host, parsed.tmux_name)
-            } else {
-                format!(
-                    "{}/{}/{}:{}",
-                    provider.as_str(),
-                    hash,
-                    parsed.host,
-                    parsed.tmux_name
-                )
-            };
-            if resolve_session_row_pg(&pool, Some(&alternate), Some(provider.as_str()), canonical)
-                .await
-                .map_err(|error| format!("session locator: {error:?}"))?
-                .is_some_and(|row| row.0 != id)
-            {
-                return Err("alternate actual locator belongs to another row".into());
-            }
-            Ok([primary, alternate])
+        move |bridge_pool| async move {
+            candidates_pg(&bridge_pool, &hash, &provider, raw, channel).await
         },
         |error| error,
     )
+}
+
+pub(super) async fn before_deadline<T>(
+    deadline: Option<Instant>,
+    operation: impl Future<Output = T>,
+) -> Option<T> {
+    let Some(limit) = deadline else {
+        return Some(operation.await);
+    };
+    if Instant::now() >= limit {
+        return None;
+    }
+    let result = tokio::time::timeout_at(limit.into(), operation).await.ok()?;
+    (Instant::now() < limit).then_some(result)
+}
+
+pub(super) async fn candidates_pg(
+    pool: &PgPool,
+    hash: &str,
+    provider: &ProviderKind,
+    raw: [String; 2],
+    channel: Option<u64>,
+) -> Result<[String; 2], String> {
+    let channel = channel.map(|id| id.to_string());
+    let canonical = channel.as_deref().map(|channel| identity(hash, channel));
+    let mut found = None;
+    for key in &raw {
+        if let Some(row) =
+            resolve_session_row_pg(pool, Some(key), Some(provider.as_str()), canonical)
+                .await
+                .map_err(|error| format!("session locator: {error:?}"))?
+        {
+            if found
+                .as_ref()
+                .is_some_and(|existing: &(i64, String)| existing != &row)
+            {
+                return Err("session locator evidence diverged".into());
+            }
+            found = Some(row);
+        }
+    }
+    let Some((id, primary)) = found else {
+        return Ok(raw);
+    };
+    let owner: (Option<String>, Option<String>, Option<String>) = sqlx::query_as(
+        "SELECT provider, discord_token_hash, channel_id FROM sessions WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_one(pool)
+    .await
+    .map_err(|error| error.to_string())?;
+    if owner
+        .0
+        .as_deref()
+        .is_some_and(|value| value != provider.as_str())
+        || owner.1.as_deref().is_some_and(|value| value != hash)
+        || channel
+            .as_deref()
+            .zip(owner.2.as_deref())
+            .is_some_and(|(expected, actual)| expected != actual)
+    {
+        return Err("session locator ownership does not match".into());
+    }
+    let parsed = super::session_identity::SessionIdentity::parse(&primary)
+        .ok_or("invalid primary locator")?;
+    let alternate = if parsed.namespaced {
+        format!("{}:{}", parsed.host, parsed.tmux_name)
+    } else {
+        format!(
+            "{}/{}/{}:{}",
+            provider.as_str(),
+            hash,
+            parsed.host,
+            parsed.tmux_name
+        )
+    };
+    if resolve_session_row_pg(pool, Some(&alternate), Some(provider.as_str()), canonical)
+        .await
+        .map_err(|error| format!("session locator: {error:?}"))?
+        .is_some_and(|row| row.0 != id)
+    {
+        return Err("alternate actual locator belongs to another row".into());
+    }
+    Ok([primary, alternate])
 }
 
 /// Only an unlabelled physical tmux start follows the canonical row's actual name.

@@ -160,6 +160,28 @@ pub fn audit_runtime_config(
 
 pub fn audit_and_reconcile_config_only(
     root: &Path,
+    config: Config,
+    yaml_path: PathBuf,
+    yaml_present: bool,
+    dry_run: bool,
+) -> Result<AuditRunOutcome, String> {
+    let audit = prepare_audit(root, config, yaml_path, yaml_present, dry_run)?;
+    Ok(finish_audit(audit_db_agents(audit)?))
+}
+
+pub async fn audit_and_reconcile_config_with_pool(
+    root: &Path,
+    loaded: LoadedRuntimeConfig,
+    dry_run: bool,
+    pool: &sqlx::PgPool,
+) -> Result<AuditRunOutcome, String> {
+    let mut audit = prepare_audit(root, loaded.config, loaded.path, loaded.existed, dry_run)?;
+    audit_with_pool(&mut audit, pool).await;
+    Ok(finish_audit(audit))
+}
+
+fn prepare_audit(
+    root: &Path,
     mut config: Config,
     yaml_path: PathBuf,
     yaml_present: bool,
@@ -183,7 +205,11 @@ pub fn audit_and_reconcile_config_only(
         write_runtime_config(root, &config)?;
     }
 
-    audit_db_agents(&config, yaml_present, dry_run, &mut report)?;
+    Ok(AuditRunOutcome { config, report })
+}
+
+fn finish_audit(audit: AuditRunOutcome) -> AuditRunOutcome {
+    let AuditRunOutcome { config, mut report } = audit;
     report.finalize();
 
     for warning in &report.warnings {
@@ -193,11 +219,11 @@ pub fn audit_and_reconcile_config_only(
         tracing::info!("[config-audit] {action}");
     }
 
-    if !dry_run {
+    if !report.dry_run {
         persist_report(&config, &report);
     }
 
-    Ok(AuditRunOutcome { config, report })
+    AuditRunOutcome { config, report }
 }
 
 fn direct_api_context_unavailable(error: &str) -> bool {
@@ -417,23 +443,26 @@ mod db_agent_drift_tests {
         ] {
             config.database.enabled = enabled;
             config.cluster.role = role;
-            let mut report = ConfigAuditReport::default();
+            let mut report = ConfigAuditReport {
+                sources: ConfigAuditSources {
+                    yaml_present: yaml,
+                    ..Default::default()
+                },
+                dry_run,
+                ..Default::default()
+            };
             let requests = std::cell::Cell::new(0);
-            audit_db_agents_with(&config, yaml, dry_run, &mut report, || {
-                let url = db.database_url.clone();
+            audit_db_agents_with(&config, &mut report, None, || async {
                 requests.set(requests.get() + 1);
-                let first = requests.get() == 1;
-                async move {
-                    if !first {
-                        return Err("second audit pool requested".to_owned());
-                    }
-                    sqlx::PgPool::connect(&url)
-                        .await
-                        .map(Some)
-                        .map_err(|error| error.to_string())
+                if requests.get() != 1 {
+                    return Err("second audit pool requested".to_owned());
                 }
+                sqlx::PgPool::connect(&db.database_url)
+                    .await
+                    .map(Some)
+                    .map_err(|error| error.to_string())
             })
-            .unwrap();
+            .await;
             assert_eq!(requests.get(), usize::from(enabled), "{report:?}");
             if enabled && role == ClusterRole::Hub && yaml && !dry_run {
                 assert_eq!(roster().await, ["codex"]);

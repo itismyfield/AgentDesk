@@ -158,16 +158,18 @@ pub async fn auto_restore_session_force(
     serenity_ctx: &serenity::prelude::Context,
     dm_hint: Option<bool>,
 ) {
+    let deadline = crate::utils::bridge_deadline::current();
     crate::logging::intake_stage::mark_current("restore_start");
     // Resolve channel/category before taking the lock for mutation
     let (live_ch_name, cat_name) =
         resolve_channel_category(&serenity_ctx.http, Some(&serenity_ctx.cache), channel_id).await;
-    let existing_channel_name = {
+    let (existing_channel_name, has_path) = {
         let data =
             crate::logging::intake_stage::lock_wait("restore_lock", shared.core.lock()).await;
         data.sessions
             .get(&channel_id)
-            .and_then(|session| session.channel_name.clone())
+            .map(|session| (session.channel_name.clone(), session.current_path.is_some()))
+            .unwrap_or_default()
     };
     let restore_ch_name = choose_restore_channel_name(
         existing_channel_name.as_deref(),
@@ -183,8 +185,7 @@ pub async fn auto_restore_session_force(
 
     // Read settings first to get provider and runtime restore metadata.
     let (last_path, provider) = {
-        let settings = shared.settings.read().await;
-        let provider = settings.provider.clone();
+        let provider = shared.settings.read().await.provider.clone();
         let configured_path = settings::resolve_workspace(channel_id, restore_ch_name.as_deref())
             .or_else(|| {
                 if is_dm {
@@ -199,15 +200,16 @@ pub async fn auto_restore_session_force(
         // use a synthetic "{parent}-t{thread_id}" channel name.
         // #3207 (part 2) P0-a: the DB cwd resolve is channel-scoped (see
         // `restore_session_cwd_from_db`).
-        let restored_cwd = restore_ch_name.as_ref().and_then(|ch| {
+        let restored_cwd = if let Some(ch) = restore_ch_name.as_ref() {
             restore_session_cwd_from_db(
                 shared.pg_pool.as_ref(),
                 &shared.token_hash,
                 &provider,
                 ch,
                 channel_id.get(),
-            )
-        });
+                deadline,
+            ).await
+        } else { None };
         // #3219: capture ownership from the resolver's exact `channel_id = $2`
         // match BEFORE the path-usability filter — a stale/unusable persisted cwd
         // does not change WHO owns the row. Only a channel-scoped cwd may outrank
@@ -264,7 +266,8 @@ pub async fn auto_restore_session_force(
                     ch,
                     channel_id.get(),
                     &reconciled,
-                );
+                    deadline,
+                ).await;
                 db_cwd = Some(reconciled);
                 // #3219: do NOT recompute channel-ownership here. Reconcile only
                 // changes a row's cwd VALUE, not WHO owns the row, so we preserve
@@ -278,11 +281,14 @@ pub async fn auto_restore_session_force(
                 // it self-heals to an exact match on the next heartbeat.)
             }
         }
-        let persisted_path = load_last_session_path(
-            shared.pg_pool.as_ref(),
-            &shared.token_hash,
-            channel_id.get(),
-        );
+        let persisted_path = if has_path { None } else {
+            load_last_session_path_async(
+                shared.pg_pool.as_ref(),
+                &shared.token_hash,
+                channel_id.get(),
+                deadline,
+            ).await
+        };
 
         // #3219: validate whether the restored DB cwd is the channel's own
         // reusable managed worktree BEFORE selecting, so the log below reflects
@@ -388,6 +394,7 @@ pub async fn bootstrap_thread_session(
     http: &Arc<serenity::http::Http>,
     cache: Option<&Arc<serenity::cache::Cache>>,
 ) -> bool {
+    let deadline = crate::utils::bridge_deadline::current();
     if !crate::services::session_host::host_decision::admits_thread_bootstrap(
         shared.pg_pool.as_ref(),
         &shared.token_hash,
@@ -409,6 +416,26 @@ pub async fn bootstrap_thread_session(
         // Not a thread (shouldn't happen here) — fall back to resolved name
         thread_title
     };
+    if shared.core.lock().await.sessions.contains_key(&thread_channel_id) {
+        return false;
+    }
+    // Prefer restoring the worktree persisted for this thread session across a
+    // dcserver restart. The in-memory `sessions` map is cleared on restart, so
+    // without this lookup a new thread message would create a brand-new worktree
+    // and drop the provider session fingerprint / recovery context tied to the
+    // previous worktree path (#3011). Mirror the DB cwd lookup used by
+    // `auto_restore_session_force`, and only create a fresh worktree when the
+    // stored path is absent or no longer a usable git worktree on disk.
+    let ch = ch_name.clone().unwrap_or_else(|| "unknown".to_string());
+    let restored_worktree = resolve_reusable_worktree(
+        shared.pg_pool.as_ref(),
+        &shared.token_hash,
+        &provider_kind,
+        &ch,
+        thread_channel_id.get(),
+        parent_path,
+        deadline,
+    ).await;
     let mut data = shared.core.lock().await;
     if data.sessions.contains_key(&thread_channel_id) {
         return false;
@@ -433,25 +460,6 @@ pub async fn bootstrap_thread_session(
             worktree: None,
             born_generation: runtime_store::process_generation(),
         });
-    // Prefer restoring the worktree persisted for this thread session across a
-    // dcserver restart. The in-memory `sessions` map is cleared on restart, so
-    // without this lookup a new thread message would create a brand-new worktree
-    // and drop the provider session fingerprint / recovery context tied to the
-    // previous worktree path (#3011). Mirror the DB cwd lookup used by
-    // `auto_restore_session_force`, and only create a fresh worktree when the
-    // stored path is absent or no longer a usable git worktree on disk.
-    let ch = session
-        .channel_name
-        .clone()
-        .unwrap_or_else(|| "unknown".to_string());
-    let restored_worktree = resolve_reusable_worktree(
-        shared.pg_pool.as_ref(),
-        &shared.token_hash,
-        &provider_kind,
-        &ch,
-        thread_channel_id.get(),
-        parent_path,
-    );
     // Only honor the restore when a branch is recoverable. A detached / unknown
     // branch would yield no `WorktreeInfo`, so in that case fall through to
     // create a fresh, well-formed worktree instead.
@@ -480,7 +488,7 @@ pub async fn bootstrap_thread_session(
 
     // Always create a worktree for thread sessions to isolate concurrent work.
     let effective_path = {
-        let provider_str = shared.settings.read().await.provider.as_str().to_string();
+        let provider_str = provider_kind.as_str().to_string();
         // `git worktree add` can block up to the git runner timeout; a burst of thread
         // bootstraps must not stall the runtime workers.
         let (repo, channel) = (parent_path.to_string(), ch.clone());
@@ -700,7 +708,8 @@ mod worktree_reuse_channel_isolation_tests {
             &provider,
             collide_name,
             channel_a,
-        );
+            None,
+        ).await;
         assert_eq!(
             owner.as_deref(),
             Some(owner_cwd),
@@ -715,7 +724,8 @@ mod worktree_reuse_channel_isolation_tests {
             &provider,
             collide_name,
             channel_b,
-        );
+            None,
+        ).await;
         assert_eq!(
             cross, None,
             "a different channel sharing the same session_key must NOT resolve \
@@ -752,7 +762,8 @@ mod worktree_reuse_channel_isolation_tests {
             &provider,
             channel_name,
             channel_id,
-        );
+            None,
+        ).await;
         assert_eq!(
             resolved.as_deref(),
             Some(cwd),
@@ -794,7 +805,8 @@ mod worktree_reuse_channel_isolation_tests {
             &provider,
             channel_name,
             requester_channel,
-        );
+            None,
+        ).await;
         assert_eq!(
             resolved, None,
             "a single row with a different non-null channel_id must not be \
@@ -835,7 +847,8 @@ mod worktree_reuse_channel_isolation_tests {
             &provider,
             collide_name,
             channel_a,
-        );
+            None,
+        ).await;
         assert_eq!(
             owner.as_ref().map(|r| r.path.as_str()),
             Some(owner_cwd),
@@ -854,7 +867,8 @@ mod worktree_reuse_channel_isolation_tests {
             &provider,
             collide_name,
             channel_b,
-        );
+            None,
+        ).await;
         assert!(
             cross.is_none(),
             "a different channel sharing the same session_key must NOT resolve \
@@ -888,7 +902,8 @@ mod worktree_reuse_channel_isolation_tests {
             &provider,
             channel_name,
             channel_id,
-        );
+            None,
+        ).await;
         assert_eq!(
             resolved.as_ref().map(|r| r.path.as_str()),
             Some(cwd),
@@ -939,7 +954,8 @@ mod worktree_reuse_channel_isolation_tests {
             &provider,
             channel_name,
             channel_id,
-        );
+            None,
+        ).await;
         assert!(
             resolved.as_ref().map(|r| r.channel_scoped).unwrap_or(false),
             "an exact channel-owned row must be channel_scoped even when its cwd \
@@ -1032,7 +1048,8 @@ mod worktree_reuse_channel_isolation_tests {
             channel_name,
             channel_id,
             live,
-        );
+            None,
+        ).await;
 
         let (cwd, stamped): (Option<String>, Option<String>) =
             sqlx::query_as("SELECT cwd, channel_id FROM sessions WHERE session_key = $1")

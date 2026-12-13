@@ -244,7 +244,7 @@ async fn plain_enqueue_stays_on_caller_tx_and_task_and_propagates_provider_error
 
 #[tokio::test]
 async fn codex_lifecycle_fallback_respects_the_supplied_pool_pg() {
-    use crate::services::message_outbox::enqueue_lifecycle_notification_best_effort as enqueue;
+    use crate::services::message_outbox::enqueue_lifecycle_notification_best_effort_async as enqueue;
 
     let _isolation = Isolation::new(config("codex", false));
     let (db, observer) = database("Codex notice fallback").await;
@@ -260,18 +260,18 @@ async fn codex_lifecycle_fallback_respects_the_supplied_pool_pg() {
         Some("closed"),
         "codex_local_control",
         body,
-    );
+    ).await;
     let closed_rows: i64 = sqlx::query_scalar("SELECT count(*) FROM message_outbox")
         .fetch_one(&observer)
         .await
         .unwrap();
-    let queued = enqueue(Some(&observer), target, Some(key), reason, body);
-    let duplicate = enqueue(Some(&observer), target, Some(key), reason, "다른 본문");
-    let missing = enqueue(None, target, Some("no-pool"), reason, body);
+    let queued = enqueue(Some(&observer), target, Some(key), reason, body).await;
+    let duplicate = enqueue(Some(&observer), target, Some(key), reason, "다른 본문").await;
+    let missing = enqueue(None, target, Some("no-pool"), reason, body).await;
     let expired = {
         let _deadline =
             crate::utils::bridge_deadline::ScopedWorkDeadline::install(std::time::Instant::now());
-        enqueue(Some(&observer), target, Some("expired"), reason, body)
+        enqueue(Some(&observer), target, Some("expired"), reason, body).await
     };
     let rows: Vec<(String, String, String, String, String)> = sqlx::query_as(
         "SELECT target, session_key, reason_code, content, source FROM message_outbox",

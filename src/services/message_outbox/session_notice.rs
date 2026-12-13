@@ -8,6 +8,43 @@ use crate::services::provider::{ProviderKind, parse_provider_and_channel_from_tm
 use serde_json::{Value, json};
 use sqlx::{PgConnection, Postgres, Row, Transaction};
 
+pub fn enqueue_lifecycle_notification_best_effort_async(
+    pool: Option<&sqlx::PgPool>,
+    target: &str,
+    session_key: Option<&str>,
+    reason_code: &str,
+    content: &str,
+) -> impl Future<Output = bool> {
+    let deadline = crate::utils::bridge_deadline::current();
+    async move {
+        let Some(pool) = pool else {
+            return false;
+        };
+        let enqueue = async {
+            super::enqueue_lifecycle_notification_pg(pool, target, session_key, reason_code, content)
+                .await
+                .map_err(|error| format!("enqueue lifecycle notification via postgres: {error}"))
+        };
+        let result = match deadline {
+            None => enqueue.await,
+            Some(limit) if std::time::Instant::now() < limit => {
+                match tokio::time::timeout_at(limit.into(), enqueue).await {
+                    Ok(result) if std::time::Instant::now() < limit => result,
+                    _ => Err("postgres bridge work deadline exceeded".to_string()),
+                }
+            }
+            Some(_) => Err("postgres bridge work deadline exceeded".to_string()),
+        };
+        match result {
+            Ok(enqueued) => enqueued,
+            Err(error) => {
+                super::warn_lifecycle_enqueue_failure("postgres", target, session_key, reason_code, error);
+                false
+            }
+        }
+    }
+}
+
 fn eligible(message: OutboxMessage<'_>) -> bool {
     matches!(
         (message.source, message.reason_code),

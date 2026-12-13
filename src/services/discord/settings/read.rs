@@ -232,18 +232,20 @@ fn fallback_legacy_vec<T>(
     }
 }
 
+async fn kv_meta_value(pool: &sqlx::PgPool, key: &str) -> Result<Option<String>, String> {
+    sqlx::query_scalar::<_, String>("SELECT value FROM kv_meta WHERE key = $1 LIMIT 1")
+        .bind(key)
+        .fetch_optional(pool)
+        .await
+        .map_err(|error| format!("load kv_meta {key}: {error}"))
+}
+
 fn load_kv_meta_value_pg(pg_pool: Option<&sqlx::PgPool>, key: &str) -> Option<String> {
     let pg_pool = pg_pool?;
     let key = key.to_string();
     crate::utils::async_bridge::block_on_pg_result(
         pg_pool,
-        move |pool| async move {
-            sqlx::query_scalar::<_, String>("SELECT value FROM kv_meta WHERE key = $1 LIMIT 1")
-                .bind(&key)
-                .fetch_optional(&pool)
-                .await
-                .map_err(|error| format!("load kv_meta {key}: {error}"))
-        },
+        move |pool| async move { kv_meta_value(&pool, &key).await },
         |message| message,
     )
     .ok()
@@ -265,6 +267,23 @@ pub fn load_last_session_path(
     channel_id: u64,
 ) -> Option<String> {
     load_kv_meta_value(pg_pool, &last_session_path_key(token_hash, channel_id))
+}
+
+pub async fn load_last_session_path_async(
+    pg_pool: Option<&sqlx::PgPool>,
+    token_hash: &str,
+    channel_id: u64,
+    deadline: Option<std::time::Instant>,
+) -> Option<String> {
+    use crate::services::discord::{internal_api, session_locator::before_deadline};
+
+    let key = last_session_path_key(token_hash, channel_id);
+    let direct = internal_api::get_kv_value_async(None, &key);
+    let value = match before_deadline(deadline, direct).await? {
+        Ok(value) => value,
+        Err(_) => before_deadline(deadline, kv_meta_value(pg_pool?, &key)).await?.ok()?,
+    };
+    value.filter(|path| !path.trim().is_empty())
 }
 
 pub fn load_bot_settings(token: &str) -> DiscordBotSettings {

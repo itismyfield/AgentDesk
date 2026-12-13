@@ -274,13 +274,7 @@ pub(crate) async fn initialize_postgres_for_bootstrap(
         crate::db::postgres::migrate(pool).await?;
         if let Some(root) = runtime_root {
             let loaded = crate::services::discord_config_audit::load_runtime_config(root)?;
-            config = crate::services::discord_config_audit::audit_and_reconcile_config_only(
-                root,
-                loaded.config,
-                loaded.path,
-                loaded.existed,
-                false,
-            )?
+            config = crate::services::discord_config_audit::audit_and_reconcile_config_with_pool(root, loaded, false, pool).await?
             .config;
         }
         crate::services::settings::startup::startup_reseed_with_warmup_pool(pool, &config).await

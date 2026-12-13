@@ -16,6 +16,7 @@ pub mod source_registry;
 pub use attachments::{
     MAX_IMAGE_BYTES, OutboxAttachment, StoredOutboxAttachment, decode_claimed_attachment,
 };
+pub use session_notice::enqueue_lifecycle_notification_best_effort_async;
 pub use session_notice::enqueue_session_notice_pg_on_tx;
 
 pub use identity::{
