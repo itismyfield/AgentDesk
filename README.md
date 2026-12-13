@@ -680,6 +680,13 @@ agentdesk api GET /api/health                    # Call any API endpoint
 agentdesk deploy                                 # Build workspace + promote to release
 ```
 
+`agentdesk send` requires the local Full server. It uses the configured loopback
+port or a loopback `AGENTDESK_API_URL`. The default source is `system` and the
+default bot is `announce`. Identical target, content, source and bot values reuse
+the same delivery key while the server retains its deduplication record. The CLI
+never resends automatically. Check delivery if the response is lost. For outage
+alerts use `discord-sendmessage`. For file attachments use `discord-sendfile`.
+
 ## API Overview
 
 AgentDesk exposes 270 REST API endpoints. Key groups:

@@ -47,29 +47,15 @@ pub(crate) async fn cmd_release_migrate_postgres() -> Result<(), String> {
     Ok(())
 }
 
-fn extract_error_message(value: &Value) -> Option<String> {
-    value
-        .get("error")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|msg| !msg.is_empty())
-        .map(str::to_string)
-        .or_else(|| {
-            value
-                .get("message")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|msg| !msg.is_empty())
-                .map(str::to_string)
-        })
-}
-
 fn route_json(status: StatusCode, Json(value): Json<Value>) -> Result<Value, String> {
     if status.is_success() {
         Ok(value)
     } else {
-        Err(extract_error_message(&value)
-            .unwrap_or_else(|| format!("request failed ({})", status.as_u16())))
+        Err(super::utils::reply_error(
+            &value,
+            "request",
+            status.as_u16(),
+        ))
     }
 }
 
@@ -142,7 +128,7 @@ async fn build_app_state(with_health_registry: bool) -> Result<AppState, String>
                 .map_err(|e| format!("persist runtime config audit after pg migration: {e}"))?
                 .config;
             }
-            crate::services::settings::startup::startup_reseed_with_warmup_pool(pool, &config).await
+            Ok(())
         })
         .await?;
     }
@@ -206,42 +192,6 @@ where
     let value = operation(state).await?;
     print_json(&value);
     Ok(())
-}
-
-pub(crate) async fn cmd_send(
-    target: &str,
-    source: Option<&str>,
-    bot: Option<&str>,
-    content: &str,
-) -> Result<(), String> {
-    run_command(true, false, |state| async move {
-        use crate::services::discord::outbound::send_gate::send_message_with_backends;
-        let registry = state
-            .health_registry
-            .as_deref()
-            .ok_or_else(|| "Discord health registry not available".to_string())?;
-        let (status, response) = send_message_with_backends(
-            registry,
-            state.pg_pool_ref(),
-            target,
-            content,
-            source.unwrap_or("system"),
-            bot.unwrap_or(crate::domain::bot_role::UtilityBotRole::Announce.alias()),
-            None,
-        )
-        .await;
-        let response = response.to_string();
-        let value: Value =
-            serde_json::from_str(&response).unwrap_or_else(|_| json!({"error": response}));
-        let status = crate::utils::http_status::parse_health_status_code(status);
-        if status.is_success() {
-            Ok(value)
-        } else {
-            Err(extract_error_message(&value)
-                .unwrap_or_else(|| format!("send failed ({})", status.as_u16())))
-        }
-    })
-    .await
 }
 
 pub(crate) async fn cmd_send_to_agent(

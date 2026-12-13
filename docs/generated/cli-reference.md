@@ -36,7 +36,7 @@ Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this 
 | [`agentdesk discord-sendfile`](#agentdesk-discord-sendfile) | Deprecated: send a file to a Discord channel | deprecated |
 | [`agentdesk discord-sendmessage`](#agentdesk-discord-sendmessage) | Deprecated: send a message to a Discord channel | deprecated |
 | [`agentdesk discord-senddm`](#agentdesk-discord-senddm) | Deprecated: send a direct message to a Discord user | deprecated |
-| [`agentdesk send`](#agentdesk-send) | Send a routed Discord message without HTTP server dependency |  |
+| [`agentdesk send`](#agentdesk-send) | Send a routed Discord message through the loopback Full server |  |
 | [`agentdesk send-to-agent`](#agentdesk-send-to-agent) | Send a trigger-capable agent handoff through the announce bot |  |
 | [`agentdesk docs`](#agentdesk-docs) | Read API documentation without HTTP server dependency |  |
 | [`agentdesk turn-lease`](#agentdesk-turn-lease) | Inspect or explicitly release one turn lease while preserving its session |  |
@@ -233,7 +233,7 @@ Usage: `agentdesk discord-senddm [OPTIONS]`
 
 ## `agentdesk send`
 
-Send a routed Discord message without HTTP server dependency
+Send a routed Discord message through the loopback Full server
 
 Usage: `agentdesk send [OPTIONS]`
 
@@ -243,6 +243,8 @@ Usage: `agentdesk send [OPTIONS]`
 | `--source <SOURCE>` | `String` |  | Source label recorded in the send envelope |
 | `--bot <BOT>` | `String` |  | Preferred Discord bot name |
 | `--content <CONTENT>` (required) | `String` |  | Message body |
+
+> If the server is unavailable, use discord-sendmessage for emergency alerts. Check delivery before repeating a send after a lost response.
 
 ## `agentdesk send-to-agent`
 

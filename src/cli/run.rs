@@ -17,6 +17,20 @@ fn agent_handoff_channel_kind(value: AgentHandoffChannelKindArg) -> AgentHandoff
     }
 }
 
+fn send(args: SendArgs) -> Result<(), String> {
+    use crate::domain::bot_role::UtilityBotRole;
+    use sha2::{Digest, Sha256};
+    let mut body = serde_json::json!({
+        "target": args.target,
+        "content": args.content,
+        "source": args.source.as_deref().unwrap_or("system"),
+        "bot": args.bot.as_deref().unwrap_or(UtilityBotRole::Announce.alias()),
+    });
+    body["semantic_event_id"] = hex::encode(Sha256::digest(body.to_string())).into();
+    body["correlation_id"] = "cli:send".into();
+    super::client::post_full("/api/discord/send", body, "send")
+}
+
 fn exit_for_cli(result: std::result::Result<(), String>) -> Result<()> {
     match result {
         Ok(()) => Ok(()),
@@ -170,17 +184,7 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
             super::handle_discord_senddm(&message, user, key.as_deref());
             Ok(())
         }
-        Commands::Send(SendArgs {
-            target,
-            source,
-            bot,
-            content,
-        }) => exit_for_cli(super::direct::run_async(super::direct::cmd_send(
-            &target,
-            source.as_deref(),
-            bot.as_deref(),
-            &content,
-        ))),
+        Commands::Send(args) => exit_for_cli(send(args)),
         Commands::SendToAgent(SendToAgentArgs {
             from_agent_id,
             to_agent_id,
