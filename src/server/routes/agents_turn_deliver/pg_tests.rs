@@ -411,6 +411,42 @@ async fn the_route_stashes_an_attached_persons_draft_only_on_the_allowlisted_cha
     assert!(outside.read("stash").is_none());
 }
 
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn turn_start_rejects_dm_user_id_without_starting_in_the_channel_pg() {
+    use crate::services::discord::health::{
+        inflight_rows_for_tests, queue_texts, register_inject_runtime,
+    };
+
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let channel = 6_845_304_u64;
+    crate::db::agents::insert_agent_channels_for_tests(
+        &pool,
+        "dm-start-agent",
+        Some(&channel.to_string()),
+        None,
+    )
+    .await;
+    let registry = Arc::new(HealthRegistry::new());
+    let shared = register_inject_runtime(&registry, &[channel], Some(pool.clone())).await;
+    let app = router(Some(pool.clone()), Some(registry));
+    let start = json!({"prompt": "status?", "dm_user_id": "100000000000000001"}).to_string();
+    let (status, body) = post(&app, "/agents/dm-start-agent/turn/start", &start).await;
+
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(
+        inflight_rows_for_tests(&ProviderKind::Claude, &[channel]),
+        0
+    );
+    assert!(queue_texts(&shared, channel).await.is_empty());
+
+    drop(app);
+    pool.close().await;
+    db.drop().await;
+}
+
 /// A turn-mode direct turn holds no row: its transcript alone must queue a deliver and refuse a
 /// start, naming whether it read busy or unknown, and the hold writes no row of its own.
 #[cfg(unix)]
