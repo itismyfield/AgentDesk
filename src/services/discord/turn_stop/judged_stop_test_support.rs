@@ -1,0 +1,53 @@
+use super::stop_host::StopTarget;
+use crate::services::provider::cancel_token_claude_interrupt::StopCancel;
+
+thread_local! {
+    pub(super) static NEXT_TARGET: std::cell::RefCell<Option<StopTarget>> = const { std::cell::RefCell::new(None) };
+}
+
+pub fn judge_next_as(target: StopTarget) {
+    NEXT_TARGET.with_borrow_mut(|next| *next = Some(target));
+}
+
+type Step = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
+
+thread_local! {
+    pub static AFTER_HERDR_JUDGE: std::cell::RefCell<Option<Step>> = const { std::cell::RefCell::new(None) };
+}
+
+pub async fn after_herdr_judge() {
+    if let Some(step) = AFTER_HERDR_JUDGE.with_borrow_mut(Option::take) {
+        step.await;
+    }
+}
+
+type StopHook = Box<dyn FnOnce()>;
+
+thread_local! {
+    pub static BEFORE_CANCEL: std::cell::RefCell<Option<StopHook>> = const { std::cell::RefCell::new(None) };
+    pub static AFTER_DECISION: std::cell::RefCell<Option<StopHook>> = const { std::cell::RefCell::new(None) };
+}
+
+pub(super) fn before_stop_cancel() {
+    if let Some(hook) = BEFORE_CANCEL.with_borrow_mut(Option::take) {
+        hook();
+    }
+}
+
+pub(super) fn after_stop_decision(decision: StopCancel) -> StopCancel {
+    if let Some(hook) = AFTER_DECISION.with_borrow_mut(Option::take) {
+        hook();
+    }
+    decision
+}
+
+thread_local! {
+    pub static AFTER_NATIVE: std::cell::RefCell<Option<Step>> = const { std::cell::RefCell::new(None) };
+}
+
+pub async fn after_native() {
+    let step = AFTER_NATIVE.with_borrow_mut(Option::take);
+    if let Some(step) = step {
+        step.await;
+    }
+}

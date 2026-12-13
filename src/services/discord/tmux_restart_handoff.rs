@@ -286,7 +286,7 @@ pub async fn start_restart_handoff_from_state(
             if matches!(provider_kind, ProviderKind::Antigravity) {
                 let partial = if o_owns_body { "" } else { best_response };
                 let carries_body = !partial.trim().is_empty();
-                let stale_text = super::turn_bridge::stale_inflight_message(partial);
+                let stale_text = super::turn_stop::stale_inflight_message(partial);
                 let replace = || {
                     BodySource::inherited().observe(
                         BodySite::RestartHandoff,
@@ -319,7 +319,7 @@ pub async fn start_restart_handoff_from_state(
                     return false;
                 }
             } else {
-                let marker = super::turn_bridge::stale_inflight_message("");
+                let marker = super::turn_stop::stale_inflight_message("");
                 let settled = BodySource::from_state(&state).observe(
                     BodySite::RestartHandoff,
                     BodyOffer::NonBody,
@@ -811,7 +811,7 @@ mod o_cut_tests {
                     edit.content.clone().unwrap()
                 }
             };
-            let marker = super::super::turn_bridge::stale_inflight_message("");
+            let marker = super::super::turn_stop::stale_inflight_message("");
             for (channel, provider, kind) in [
                 (
                     9_425_021,
@@ -926,7 +926,7 @@ mod o_cut_tests {
             assert_eq!(calls.len(), 1, "{calls:?}");
             assert_eq!(
                 calls[0].content,
-                Some(super::super::turn_bridge::stale_inflight_message(""))
+                Some(super::super::turn_stop::stale_inflight_message(""))
             );
             check.assert_settled();
             assert_eq!(check.adoption(), Adoption::Pending);

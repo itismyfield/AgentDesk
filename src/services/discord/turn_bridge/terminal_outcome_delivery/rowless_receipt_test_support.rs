@@ -112,7 +112,6 @@ pub async fn run_postlude_for_owner(
         auto_retry: output.auto_retry,
         recovery_retry: false,
         rx_disconnected: false,
-        tmux_handed_off: false,
         bridge_output_owner: owner,
         terminal_delivery_committed: output.terminal_delivery_committed,
         terminal_session_reset_required: false,
