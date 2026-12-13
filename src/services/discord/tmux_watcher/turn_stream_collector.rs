@@ -596,16 +596,6 @@ async fn collect_turn_stream_body(
                         &mut last_activity_heartbeat_at,
                     )
                     .await;
-                    tool_state.set_native_codex_read_source(
-                        o_evidence_source(
-                            source_authority,
-                            mixed_read_provenance
-                                || !streaming_source_matches
-                                || parser.retained_source.is_none()
-                                || utf8_decoder.has_pending(),
-                        ),
-                        source_authority.relay_epoch(),
-                    );
                     let (auto_compacted, _chunk_forwarded_to_session_relay) =
                         match stream_chunk::process_stream_chunk(stream_chunk::StreamChunkState {
                             shared: &shared,

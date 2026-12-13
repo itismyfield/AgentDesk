@@ -119,6 +119,15 @@ pub(super) fn process_stream_chunk(
     let decoded_chunk =
         utf8_decoder.decode_source_for_buffer(chunk, chunk_start, authority, all_data);
     *mixed_read_provenance |= decoded_chunk.mixed_read_provenance;
+    tool_state.set_native_codex_read_source(
+        o_evidence_source(
+            source_authority,
+            *mixed_read_provenance
+                || !retained_source
+                || file_identity != source_authority.source_file,
+        ),
+        source_authority.relay_epoch(),
+    );
     let authority = authority_for_decoded_text(authority, decoded_chunk.mixed_read_provenance);
     // Defer forwarding until parsing attaches the terminal fence.
     let chunk_buffer_was_empty = all_data.is_empty();
@@ -230,4 +239,164 @@ pub(super) fn process_stream_chunk(
         *task_notification_kind,
     );
     ControlFlow::Continue((outcome.auto_compacted, chunk_forwarded_to_session_relay))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::session_transcripts::SessionTranscriptEventKind;
+    use crate::services::discord::make_shared_data_for_tests;
+    use crate::services::discord::tmux::tmux_watcher::streaming_status_tick::committed_progress_test_support::{
+        isolate_root, recorder_for_cycle,
+    };
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+
+    #[test]
+    fn native_codex_exec_ms_requires_one_source_across_utf8_read_boundary() {
+        const CHUNK_SIZE: usize = 16 * 1024;
+        const OPEN: &str = concat!(
+            r#"{"timestamp":"2026-12-12T00:01:00Z","type":"event_msg","payload":{"type":"task_started","turn_id":"turn-split"}}"#,
+            "\n",
+            r#"{"timestamp":"2026-12-12T00:01:02.345Z","type":"response_item","payload":{"type":"function_call","name":"shell","call_id":"span-split","arguments":{"command":["ls"]}}}"#,
+            "\n",
+            r#"{"timestamp":"2026-12-12T00:01:02.500Z","type":"event_msg","payload":{"type":"exec_command_begin","turn_id":"turn-split","call_id":"span-split"}}"#,
+            "\n",
+            r#"{"timestamp":"2026-12-12T00:01:02.910Z","type":"event_msg","payload":{"type":"exec_command_end","turn_id":"turn-split","call_id":"span-split","padding":""#,
+        );
+        const CLOSE: &str = concat!(
+            "\"}}\n",
+            r#"{"timestamp":"2026-12-12T00:01:03Z","type":"response_item","payload":{"type":"function_call_output","call_id":"span-split","output":"ok"}}"#,
+            "\n",
+            r#"{"timestamp":"2026-12-12T00:01:04Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-split","last_agent_message":"done"}}"#,
+            "\n",
+        );
+        let (_lock, root) = isolate_root();
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(await_within(
+                async {
+                    let channel_id = ChannelId::new(8_556_001);
+                    let recorder = recorder_for_cycle(channel_id, true, false).await;
+                    let original = root.root.path().join("original.jsonl");
+                    let foreign = root.root.path().join("foreign.jsonl");
+                    let ctx = TurnStreamCollectorContext {
+                        http: recorder.http.clone(),
+                        shared: make_shared_data_for_tests(),
+                        channel_id,
+                        watcher_provider: ProviderKind::Codex,
+                        tmux_session_name: format!("tool-duration-{}", uuid::Uuid::new_v4()),
+                        output_path: original.to_str().unwrap().into(),
+                        input_fifo_path: String::new(),
+                        watcher_thread_channel_id: None,
+                        cancel: Arc::new(AtomicBool::new(false)),
+                        paused: Arc::new(AtomicBool::new(false)),
+                        pause_epoch: Arc::new(AtomicU64::new(0)),
+                        turn_delivered: Arc::new(AtomicBool::new(false)),
+                        last_heartbeat_ts_ms: Arc::new(AtomicI64::new(0)),
+                        jsonl_notify: Arc::new(tokio::sync::Notify::new()),
+                        dead_marker_notify: Arc::new(tokio::sync::Notify::new()),
+                        turn_result_relayed: false,
+                        restored_injected_prompt_message_id: None,
+                        host: Arc::new(HostSnapshot::new(WatchHost::Legacy)),
+                        watcher_instance_id: 1,
+                    };
+                    for (case, scalar, same_file, expected_mixed, expected_ms) in [
+                        ("same file with UTF-8 carry", "한", true, false, Some(410)),
+                        ("foreign file with UTF-8 carry", "한", false, true, None),
+                        ("foreign file without UTF-8 carry", "x", false, false, None),
+                    ] {
+                        let pad = "x".repeat(CHUNK_SIZE - OPEN.len() - 1);
+                        let transcript = format!("{OPEN}{pad}{scalar}{CLOSE}");
+                        std::fs::write(&original, &transcript).unwrap();
+                        let (data, mut offset, source_file, original_file) =
+                            read_watcher_source_chunk(&ctx.output_path, 0)
+                                .unwrap()
+                                .into_retained_parts();
+                        assert_eq!(offset, CHUNK_SIZE as u64, "{case}");
+                        assert_eq!(data.len(), CHUNK_SIZE, "{case}");
+                        if scalar.len() > 1 {
+                            let partial = std::str::from_utf8(&data).unwrap_err();
+                            assert_eq!(partial.valid_up_to(), CHUNK_SIZE - 1, "{case}");
+                            assert_eq!(partial.error_len(), None, "{case}");
+                        } else {
+                            assert!(std::str::from_utf8(&data).is_ok(), "{case}");
+                        }
+                        let retained = if same_file {
+                            original_file
+                        } else {
+                            std::fs::write(&foreign, &transcript).unwrap();
+                            Arc::new(std::fs::File::open(&foreign).unwrap())
+                        };
+                        assert_eq!(
+                            source_file == SourceFileIdentity::from_open_file(&retained),
+                            same_file,
+                            "{case}"
+                        );
+                        let mut decoder = Utf8ChunkDecoder::default();
+                        let outcome = collect_turn_stream_until_terminal(
+                            &ctx,
+                            TurnStreamCollectorIo {
+                                data,
+                                data_start_offset: 0,
+                                epoch_snapshot: 0,
+                                source_authority: WatcherSourceAuthority::for_test(
+                                    source_file,
+                                    1,
+                                    0,
+                                    None,
+                                ),
+                            },
+                            &mut TurnParseState {
+                                retained_source: &Some(retained),
+                                continuation: &mut None,
+                                current_offset: &mut offset,
+                                all_data: &mut String::new(),
+                                all_data_start_offset: &mut 0,
+                                utf8_decoder: &mut decoder,
+                                pending_terminal_rewind_seed: &mut None,
+                                restored_turn: &mut None,
+                                terminal_rewind_attempt_key: &mut None,
+                                terminal_rewind_attempts: &mut 0,
+                                watcher_turn_nonce: &None,
+                                watcher_turn_identity: &None,
+                                last_activity_heartbeat_at: &mut None,
+                                active_stream_inflight_reacquire_logged: &mut false,
+                            },
+                            &mut SupervisorRelayState {
+                                producer_registry: &Arc::new(RelayProducerRegistry::new()),
+                                cached_relay_producer: &mut None,
+                                all_data_fully_mirrored_to_session_relay: &mut true,
+                                all_data_session_bound_relay_ack: &mut None,
+                                all_data_first_forwarded_relay_sequence: &mut None,
+                            },
+                            &mut MonitorAutoTurnState::default(),
+                            &mut RenderSeedState::default(),
+                        )
+                        .await;
+                        let CollectOutcome::Fallthrough(turn) = outcome else {
+                            panic!("{case}: collector did not return the turn");
+                        };
+                        assert!(turn.found_result, "{case}");
+                        assert_eq!(turn.full_response, "done", "{case}");
+                        assert_eq!(offset, transcript.len() as u64, "{case}");
+                        assert!(!decoder.has_pending(), "{case}");
+                        assert_eq!(turn.mixed_read_provenance, expected_mixed, "{case}");
+                        let times: Vec<_> = turn
+                            .tool_state
+                            .transcript_events
+                            .iter()
+                            .filter(|event| {
+                                event.kind == SessionTranscriptEventKind::ToolUse
+                                    && event.span_id.as_deref() == Some("span-split")
+                            })
+                            .map(|event| event.exec_ms)
+                            .collect();
+                        assert_eq!(times, [expected_ms], "{case}");
+                    }
+                },
+                WAIT_CAP,
+            ));
+    }
 }
