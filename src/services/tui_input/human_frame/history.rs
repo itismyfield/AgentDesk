@@ -17,6 +17,7 @@ pub mod notice_owner;
 mod screen;
 #[cfg(test)]
 mod screen_tests;
+pub mod state_measure;
 pub mod v2;
 use v2::native::same_file_at_path;
 

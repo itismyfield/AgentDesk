@@ -881,9 +881,9 @@ async fn start_reserved_headless_turn_admitted(
     )
     .await;
 
-    let (model_for_turn, model_for_status) = routine_metadata::models_for_turn(
+    let (model_for_turn, model_for_status, effort_for_turn) = routine_metadata::models_for_turn(
         shared,
-        channel_id,
+        (channel_id, role_binding.as_ref()),
         &provider,
         metadata.as_ref(),
         adk_session_key.as_deref(),
@@ -1110,8 +1110,6 @@ async fn start_reserved_headless_turn_admitted(
         super::super::super::commands::channel_codex_goals_setting(shared, fast_mode_channel_id)
             .await,
     );
-    let effort_for_turn =
-        super::super::super::commands::channel_effort_level(shared, &provider, channel_id).await;
     let ctx_thresholds =
         super::super::super::adk_session::fetch_context_thresholds(shared.pg_pool.as_ref()).await;
     let compact_percent = ctx_thresholds.compact_pct_for(&provider);
