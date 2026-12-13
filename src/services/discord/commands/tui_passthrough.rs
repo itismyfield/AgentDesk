@@ -88,6 +88,9 @@ pub(super) async fn effort_save_notice(
     provider: &ProviderKind,
     level: &str,
 ) -> String {
+    if super::super::e2e_control::is_e2e_channel(channel_id) {
+        return "E2E 채널의 effort는 채널 설정 파일에서 지정합니다.".into();
+    }
     let validated = super::config::validate_effort_entry(shared, provider, channel_id, level);
     let level = match validated.await {
         Ok(level) => level,

@@ -393,6 +393,8 @@ pub struct InflightTurnState {
     /// Generation that owns the planned restart/handoff lifecycle.
     #[serde(default)]
     pub restart_generation: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restart_attempt: Option<String>,
     /// #897 counter-model re-review — `true` when this inflight was
     /// synthesised by `POST /api/inflight/rebind` to adopt a live tmux
     /// session that had no real user-authored turn driving it (zero-valued
@@ -1151,6 +1153,7 @@ impl InflightTurnState {
             last_watcher_relayed_generation_mtime_ns: None,
             restart_mode: None,
             restart_generation: None,
+            restart_attempt: None,
             rebind_origin: false,
             rebind_origin_created_at_unix: None,
             rebind_origin_deadline_secs: None,
