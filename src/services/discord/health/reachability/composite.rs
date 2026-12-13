@@ -1,5 +1,4 @@
 //! Tier A obligation↔receipt verdict, its health-detail report, and the 4987 §5.1 polarity switch.
-//! Destructive admission stays at `relay_recovery::destructive_warrant_bind`.
 
 use std::path::Path;
 

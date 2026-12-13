@@ -8,7 +8,8 @@ VARIABLE restartNotices, boots, bodyProbe, committedAnchor, idlePartial, owner, 
 restartState == <<boots, bodyProbe, committedAnchor, idlePartial, owner, liveHandoff, watchdogTick>>
 VARIABLE codexSource
 restartVars == <<vars, restartNotices, restartState, codexSource>>
-Episodes == 1..2
+D16 == Mut \in {"d16Before", "d16After", "d16Failed", "d16Sibling", "d16Evict"}
+Episodes == IF D16 THEN {1} ELSE 1..2
 WatcherProviders == {"claude", "codex", "agy"}
 NoticeSources == {"boot"} \cup (IF Mut \in {"none", "beforeD20", "beforeD21"} THEN WatcherProviders ELSE {})
                           \cup (IF Mut = "none" THEN {"neutral"} ELSE {})
@@ -19,7 +20,7 @@ D13 == Mut \in {"d13Before", "d13After"}
 D15 == Mut \in {"beforeD15", "d15After"}
 LiveReceiptSettled == liveHandoff \in {"outside", "settled", "restartCut"}
 
-CBSweepInit == CompletionWakeInit /\ CB.op = "staleCancel" /\ CB.wake
+CBSweepInit == CompletionWakeInit /\ CB.op = (IF D16 THEN "finalizer" ELSE "staleCancel") /\ CB.wake
 CBSweepClear == CBCloseRow \/ CBLifecycleClears
 CBSweepRecover == IF Mut = "cbNoSweep" THEN FALSE ELSE CBSweepClear \/ CBCloseBarrier
 SweepReady == /\ committedAnchor \in {"outside", "mailboxDone"}
@@ -38,6 +39,9 @@ RestartInit == /\ CBSweepInit /\ boots = 0 /\ owner = "session"
         /\ \E interrupted \in (IF D11 THEN {{}} ELSE SUBSET Episodes), source \in NoticeSources :
              restartNotices = [e \in Episodes |-> [interrupted |-> e \in interrupted,
                  source |-> source, phase |-> "unseen", copies |-> 0, mayMiss |-> TRUE,
+                 dispatch |-> IF D16 THEN "pending" ELSE "outside",
+                 request |-> "new", proof |-> "none", bot |-> "sibling", report |-> FALSE,
+                 custody |-> "waiting", prior |-> "outside",
                  partialPosted |-> FALSE, postReserved |-> FALSE]]
 
 RecoverNotice(e) ==
@@ -132,7 +136,9 @@ Reboot ==
     /\ boots = 0
     /\ boots' = 1
     /\ restartNotices' = [e \in Episodes |->
-        IF restartNotices[e].phase = "post"
+        IF restartNotices[e].phase = "reserved"
+        THEN [restartNotices[e] EXCEPT !.phase = "unknown"]
+        ELSE IF restartNotices[e].phase = "post"
         THEN [restartNotices[e] EXCEPT !.phase = "noCard"]
         ELSE IF restartNotices[e].phase = "uncertain" /\ Mut = "blindRetry"
         THEN [restartNotices[e] EXCEPT !.phase = "prepared"]
@@ -282,6 +288,102 @@ RestartFairness ==
                           /\ WF_restartNotices(Prepare(e) /\ UNCHANGED codexSource)
                           /\ WF_restartNotices(Create(e) /\ UNCHANGED codexSource)
                           /\ WF_restartNotices((Resolve(e) \/ GiveUp(e)) /\ UNCHANGED codexSource)
+
+Cut == restartNotices[1]
+DowntimeUpdate(n) ==
+    /\ restartNotices' = [restartNotices EXCEPT ![1] = n]
+    /\ UNCHANGED <<vars, restartState, codexSource>>
+
+DowntimePrepare ==
+    /\ Cut.request = "new"
+    /\ DowntimeUpdate([Cut EXCEPT !.request = "prepared", !.report = TRUE])
+DowntimeCommit ==
+    /\ Cut.request = "prepared"
+    /\ DowntimeUpdate([Cut EXCEPT !.request = "alpha", !.proof = "alpha"])
+DowntimeCancel ==
+    /\ Cut.request = "prepared"
+    /\ DowntimeUpdate([Cut EXCEPT !.request = "cancelled"])
+DowntimeBeta ==
+    /\ Cut.request = "cancelled"
+    /\ DowntimeUpdate([Cut EXCEPT !.request = "alpha", !.proof = "beta"])
+DowntimeReject ==
+    /\ Cut.proof = "beta" /\ Cut.request = "alpha" /\ Cut.phase = "unseen"
+    /\ DowntimeUpdate([Cut EXCEPT !.request = "beta"])
+DowntimeOwner ==
+    /\ Cut.proof # "none" /\ Cut.bot = "sibling" /\ Cut.phase = "unseen"
+    /\ DowntimeUpdate([Cut EXCEPT !.bot = "owner"])
+DowntimeRestore ==
+    /\ CB.native = "idle" /\ Cut.phase = "unseen" /\ Cut.proof # "none"
+    /\ Cut.request = Cut.proof \/ Mut \in {"d16Before", "d16Failed"}
+    /\ Cut.bot = "owner" \/ Mut \in {"d16Before", "d16Sibling"}
+    /\ \E prior \in {"outside", "cache", "unsettled"} :
+        DowntimeUpdate([Cut EXCEPT
+            !.prior = prior,
+            !.phase = IF Mut = "d16Before" THEN "relayed" ELSE "reserved",
+            !.partialPosted = Mut = "d16Before" /\ prior = "outside",
+            !.copies = IF Mut = "d16Before" /\ prior # "outside" THEN 1 ELSE 0])
+DowntimeCapture ==
+    /\ Cut.phase # "unseen" /\ Cut.custody = "waiting"
+    /\ Cut.prior \notin {"unsettled", "proven"} \/ (Cut.prior = "unsettled" /\ Mut \in {"d16Before", "d16Evict"})
+    /\ DowntimeUpdate([Cut EXCEPT
+          !.custody = IF Cut.prior = "outside" THEN "failedReceipt" ELSE "captured",
+          !.prior = CASE Cut.prior = "unsettled" -> "lost"
+                      [] Cut.prior = "cache" -> "evicted"
+                      [] OTHER -> @])
+DowntimeProof ==
+    /\ Cut.prior = "unsettled"
+    /\ DowntimeUpdate([Cut EXCEPT !.prior = "proven"])
+DowntimeReceipt ==
+    /\ Cut.prior = "proven"
+    /\ DowntimeUpdate([Cut EXCEPT !.prior = "completed"])
+DowntimeFlush ==
+    /\ Cut.report /\ Cut.proof # "none"
+    /\ DowntimeUpdate([Cut EXCEPT !.report = FALSE])
+
+DowntimeAttempt ==
+    /\ restartNotices[1].phase = "reserved"
+    /\ \E result \in {"acked", "unknownLanded", "unknownMissed"} :
+        restartNotices' = [restartNotices EXCEPT
+            ![1].phase = IF result = "acked" THEN "closed" ELSE "unknown",
+            ![1].copies = IF result = "unknownMissed" THEN 0 ELSE 1]
+    /\ UNCHANGED <<vars, restartState, codexSource>>
+
+DowntimeDispatch ==
+    /\ Cut.custody # "waiting"
+    /\ LET status == restartNotices[1].dispatch IN
+        /\ status = "pending" \/ (status = "retry" /\ boots = 1)
+        /\ \E result \in (IF boots = 0 THEN {"settled", "retry"} ELSE {"settled"}) :
+            restartNotices' = [restartNotices EXCEPT ![1].dispatch = result]
+    /\ UNCHANGED <<vars, restartState, codexSource>>
+
+DowntimeRetry == /\ restartNotices[1].dispatch = "retry"
+                 /\ Reboot /\ UNCHANGED codexSource
+DispatchKeepsRecovery == restartNotices[1].dispatch # "settled" => CB.token /\ CB.row /\ CB.barrier
+
+DowntimeStep(A) == QueueStep(A) /\ UNCHANGED codexSource
+DowntimeClose == /\ restartNotices[1].dispatch = "settled"
+                 /\ DowntimeStep(CBCloseToken \/ CBCloseRow \/ CBCloseBarrier)
+DowntimeRequest == DowntimePrepare \/ DowntimeCommit \/ DowntimeCancel \/ DowntimeBeta
+DowntimeNext == DowntimeRequest \/ DowntimeReject \/ DowntimeOwner \/ DowntimeRestore
+    \/ DowntimeAttempt \/ DowntimeCapture \/ DowntimeProof \/ DowntimeReceipt
+    \/ DowntimeFlush \/ DowntimeDispatch \/ DowntimeClose
+    \/ (Reboot /\ UNCHANGED codexSource)
+    \/ DowntimeStep(CBNativeEnds \/ CBLook \/ CBPaste \/ CBSettle \/ CBNothingLeft)
+DowntimeSpec == /\ D16 /\ RestartInit /\ restartNotices[1].interrupted
+    /\ [][DowntimeNext]_restartVars
+    /\ WF_restartVars(DowntimeStep(CBNativeEnds))
+    /\ WF_restartVars(DowntimeRequest) /\ WF_restartVars(DowntimeReject)
+    /\ WF_restartVars(DowntimeOwner) /\ WF_restartVars(DowntimeCapture)
+    /\ WF_restartVars(DowntimeProof) /\ WF_restartVars(DowntimeReceipt)
+    /\ WF_restartVars(DowntimeRestore) /\ WF_restartVars(DowntimeAttempt)
+    /\ WF_restartVars(DowntimeDispatch) /\ WF_restartVars(DowntimeRetry)
+    /\ WF_restartVars(DowntimeClose) /\ WF_restartVars(DowntimeStep(CBLook))
+    /\ WF_restartVars(DowntimeStep(CBPaste)) /\ WF_restartVars(DowntimeStep(CBSettle))
+CommittedRequestOnly == Cut.phase # "unseen" => Cut.request = Cut.proof
+OwnerReservesOnly == Cut.phase # "unseen" => Cut.bot = "owner"
+OriginKeptUntilReceipt == Cut.prior # "lost"
+CustodyBeforeClose == Cut.custody = "waiting" => CB.row /\ CB.token /\ CB.barrier
+NoDowntimeBodyPost == ~restartNotices[1].partialPosted
 
 RestartBeforeD22 == RestartInit /\ [][RestartNext(TRUE)]_restartVars /\ RestartFairness
 RestartSpec == RestartInit /\ [][RestartNext(FALSE)]_restartVars /\ RestartFairness

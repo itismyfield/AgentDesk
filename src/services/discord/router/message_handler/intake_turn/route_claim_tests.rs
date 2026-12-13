@@ -80,7 +80,8 @@ async fn runtime(
     crate::services::discord::agentdesk_config::write_bindings_for_test(
         &crate::config::runtime_root().unwrap(),
         serde_json::json!([{"id": "route-claim-reviewer", "name": "Reviewer", "provider": "codex",
-            "channels": {"codex": {"id": alt.to_string(), "prompt_file": ""}}}]),
+            "channels": {"codex": {"id": alt.to_string(), "prompt_file": "", "model": "gpt-6-luna"},
+                         "claude": {"id": thread.to_string(), "model": "haiku", "reasoning_effort": "low"}}}]),
     );
     *SHARED.lock().unwrap() = Some(shared.clone());
     let http = api.http.clone();
@@ -88,7 +89,11 @@ async fn runtime(
 }
 
 /// C, a counter-model review dispatch from the parent into the thread, through the real intake.
-async fn intake(shared: &Arc<SharedData>, http: &Arc<serenity::http::Http>, ids: &Ids) -> bool {
+async fn intake(
+    shared: &Arc<SharedData>,
+    http: &Arc<serenity::http::Http>,
+    ids: &Ids,
+) -> Result<(), Error> {
     let message = MessageId::new(ids.thread.get() + 60);
     let request = super::super::IntakeRequest {
         intake_outbox_id: None,
@@ -113,8 +118,7 @@ async fn intake(shared: &Arc<SharedData>, http: &Arc<serenity::http::Http>, ids:
     tokio::time::timeout(Duration::from_secs(20), run)
         .await
         .unwrap()
-        .inspect_err(|error| eprintln!("C's intake failed: {error}"))
-        .is_ok()
+        .map(|_| ())
 }
 
 fn opened() {

@@ -158,7 +158,7 @@ where
             channel_id.get(),
             placeholder.get()
         ),
-        RecoveryRelayOutcome::NoticeOnly => {}
+        RecoveryRelayOutcome::NoticeOnly | RecoveryRelayOutcome::SettlementPending => {}
     }
     outcome
 }

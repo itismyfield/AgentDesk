@@ -909,9 +909,9 @@ fn codex_effort_command_saves_supported_ultra_and_refuses_it_on_luna() {
         assert!(said.contains("다음 기동부터 적용"), "{said}");
         let ultra = Some("ultra".to_string());
         assert_eq!(effort_state(&data).await, (ultra.clone(), true, ultra));
-        let read = crate::services::discord::commands::channel_effort_level;
+        let read = crate::services::discord::commands::channel_model_and_effort;
         let channel = ChannelId::new(discord_mock::CHANNEL_ID);
-        let launched = read(&data.shared, &ProviderKind::Codex, channel).await;
+        let (_, launched) = read(&data.shared, &ProviderKind::Codex, channel).await;
         assert_eq!(
             launched.as_deref(),
             Some("ultra"),
