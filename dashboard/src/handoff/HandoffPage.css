@@ -1,0 +1,126 @@
+body:has(.handoff) {
+  margin: 0;
+  background: #f5f7fa;
+}
+
+.handoff {
+  max-width: 760px;
+  margin: auto;
+  padding: max(16px, env(safe-area-inset-top)) 16px max(24px, env(safe-area-inset-bottom));
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  font: 16px/1.5 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  color: #17253a;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+
+.handoff header, .handoff-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 14px;
+  color: #48596e;
+}
+
+.handoff h1, .handoff h2 {
+  margin: 0;
+  font-size: 22px;
+  letter-spacing: -0.03em;
+  color: #17253a;
+}
+
+.handoff section {
+  padding: 24px;
+  background: white;
+  border-radius: 16px;
+}
+
+.handoff p { margin: 12px 0 0; }
+
+.handoff-screen {
+  position: relative;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  height: clamp(210px, 43svh, 540px);
+  border-radius: 12px;
+  color: #e3ebf4;
+  background: #182333;
+}
+
+.handoff-screen img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  cursor: crosshair;
+  touch-action: manipulation;
+  -webkit-touch-callout: none;
+  user-select: none;
+}
+
+.handoff-screen img[aria-disabled="true"] { cursor: wait; }
+
+.handoff-screen i {
+  position: absolute;
+  pointer-events: none;
+  translate: -50% -50%;
+  width: 22px;
+  height: 22px;
+  border: 3px solid white;
+  box-shadow: 0 0 0 3px #0064de;
+  border-radius: 50%;
+  animation: handoff-tap 650ms ease-out forwards;
+}
+
+@keyframes handoff-tap {
+  from { opacity: 1; transform: scale(0.7); }
+  to { opacity: 0; transform: scale(1.4); }
+}
+
+.handoff-status small {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.handoff-compose, .handoff-keys {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+}
+
+.handoff-keys { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+
+.handoff input, .handoff button {
+  min-width: 0;
+  min-height: 46px;
+  border: 1px solid #cbd4e0;
+  border-radius: 10px;
+  background: white;
+  color: inherit;
+  font: inherit;
+  padding: 8px 12px;
+}
+
+.handoff button {
+  font-weight: 600;
+  touch-action: manipulation;
+  cursor: pointer;
+}
+
+.handoff button:disabled { opacity: 0.55; cursor: default; }
+.handoff button:active:enabled { filter: brightness(0.9); }
+.handoff-compose button { color: #135dc2; }
+.handoff [role=alert] { color: #af2929; }
+
+.handoff .handoff-done {
+  min-height: 56px;
+  background: #125fc7;
+  color: white;
+  font-size: 19px;
+  border: none;
+}
