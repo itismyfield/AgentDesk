@@ -509,10 +509,8 @@ async fn stop_turn_with_policy<R: TurnStopPort>(
         let killed_now = if preserve_for_test {
             false
         } else if crate::services::platform::tmux::has_session(kill_target) {
-            adk_runtime::services::session_host::TmuxHost.kill(
-                kill_target,
-                &format!("explicit cleanup via {reason}"),
-            )
+            adk_runtime::services::session_host::TmuxHost
+                .kill(kill_target, &format!("explicit cleanup via {reason}"))
         } else {
             tmux_was_alive
         };

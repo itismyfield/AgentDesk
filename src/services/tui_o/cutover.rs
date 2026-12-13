@@ -60,9 +60,9 @@ pub fn boot_ownership() -> Vec<(u64, Option<RuntimeHandoffKind>, Option<Candidat
                 .execution(channel)
                 .is_some_and(|view| view.permit.is_err());
             // A retired or mid-transition child keeps its adoption and gets no writer.
-            let candidate = snapshot.output_candidate(channel).filter(|_| {
-                hosted && !blocked && !snapshot.child_dormant(channel)
-            });
+            let candidate = snapshot
+                .output_candidate(channel)
+                .filter(|_| hosted && !blocked && !snapshot.child_dormant(channel));
             (channel, kind, candidate)
         };
         snapshot.output_channels().into_iter().map(judged).collect()
@@ -276,7 +276,9 @@ fn record_read(
     let hosted = snapshot.resolve_child(channel, parent, surface, fresh);
     #[cfg(unix)]
     if hosted && kind == Some(RuntimeHandoffKind::ClaudeTui) {
-        crate::services::claude::tui_session_launch::install_thread_writer_policy(claude_thread::reserve_resume);
+        crate::services::claude::tui_session_launch::install_thread_writer_policy(
+            claude_thread::reserve_resume,
+        );
     }
     Ok(hosted)
 }

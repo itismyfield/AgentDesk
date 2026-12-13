@@ -74,7 +74,6 @@ impl HostIo for Gateway {
     fn local_custody(&self, _: u64, _: ShadowProvider) -> Result<Custody, String> {
         Ok(Custody::Free)
     }
-
 }
 
 /// The channel's O writer host as the gateway runs it, started and stopped whole.

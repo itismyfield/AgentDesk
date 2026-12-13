@@ -520,7 +520,6 @@ impl crate::services::tui_o::writer::host::HostIo for LaunchedLog {
     ) -> Result<crate::services::tui_o::writer::host::Custody, String> {
         Ok(crate::services::tui_o::writer::host::Custody::Free)
     }
-
 }
 
 // A Herdr launch on a channel O owns: the writer posts its result, and after a stop with the next

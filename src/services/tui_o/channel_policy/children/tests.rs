@@ -116,8 +116,14 @@ async fn thread_children_gate_never_hands_an_unresolved_or_undecided_child_to_le
     );
     assert_eq!(undecided.peek(), Adoption::Pending);
     let existing = boot.child(48).unwrap().unwrap().candidate;
-    assert_eq!(legacy_sent(48, ClaudeTui).await, Err(IdentityError::WriterUnready));
-    assert_eq!((existing.peek(), existing.sends()), (Adoption::Pending, (0, 0)));
+    assert_eq!(
+        legacy_sent(48, ClaudeTui).await,
+        Err(IdentityError::WriterUnready)
+    );
+    assert_eq!(
+        (existing.peek(), existing.sends()),
+        (Adoption::Pending, (0, 0))
+    );
     // A thread whose parent O does not select stays an ordinary Legacy channel.
     assert!(boot.child(49).is_none());
     assert_eq!(legacy_sent(49, ClaudeTui).await, Ok(true));
@@ -367,7 +373,7 @@ async fn thread_child_refused_first_init_is_held_visibly_and_never_handed_to_leg
     let _forced = test_override::force_boot(boot.clone());
     assert_eq!(
         legacy_sent(CHILD, RuntimeHandoffKind::ClaudeTui).await,
-        Err(crate::services::tui_o::cutover::IdentityError::ChildHeld)
+        Err(crate::services::tui_o::cutover::IdentityError::WriterUnready)
     );
     let halted = format!("tui_o:halted:{CHILD}");
     assert!(crate::services::tui_o::alarm::health_reasons().contains(&halted));

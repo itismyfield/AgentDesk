@@ -1019,10 +1019,7 @@ mod tests {
 
         let card = Some(MessageId::new(4_055_911));
         let tmux = BodyClaim::tmux(delivery.channel_id, Some(&delivery.session_name));
-        assert_eq!(
-            o_answer(tmux, &delivery, card).ok(),
-            Some(Some(true))
-        );
+        assert_eq!(o_answer(tmux, &delivery, card).ok(), Some(Some(true)));
         let claim = task_response_claim_for_card(&shared, &delivery, card)
             .await
             .expect("delegated claim gate");
@@ -1037,10 +1034,7 @@ mod tests {
         )]);
         let check = BodyCheck::watch(delivery.channel_id, "answer");
         // O still owes the answer: no O settlement, so the turn is not recorded as delivered.
-        assert_eq!(
-            o_answer(tmux, &delivery, card).ok(),
-            Some(Some(false))
-        );
+        assert_eq!(o_answer(tmux, &delivery, card).ok(), Some(Some(false)));
         let claim = task_response_claim_for_card(&shared, &delivery, card)
             .await
             .expect("pending claim gate");

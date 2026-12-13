@@ -56,5 +56,4 @@ impl WriterChannelsConfig {
     pub(crate) fn all_tui(&self) -> bool {
         self.all_tui.unwrap_or(self.channels.is_empty())
     }
-
 }

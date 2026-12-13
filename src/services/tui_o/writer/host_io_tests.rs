@@ -141,12 +141,10 @@ pub struct TestHost {
     sources: BTreeMap<u64, SourceId>,
     pub facts: Mutex<ActivationFacts>,
     pub on_facts: Mutex<FactsHook>,
-    /// Legacy's relay state for channels that already hold output; fails closed when unset.
     /// The tmux session each channel's binding names, `host-<channel>` when unset.
     pub sessions: Mutex<BTreeMap<u64, String>>,
     /// Legacy's custody of a channel as the gateway reads it, as an inflight row; none when unset.
     pub custody: Mutex<CustodyProbe>,
-    /// Legacy's mailbox work and watcher emission for every channel; idle by default.
 }
 
 impl TestHost {
@@ -241,5 +239,4 @@ impl HostIo for TestHost {
         let custody = *locked(&self.custody);
         custody.map_or(Ok(Custody::Free), |read| read(channel, provider))
     }
-
 }

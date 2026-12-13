@@ -89,7 +89,10 @@ fn a_placement_holds_until_init_without_counting_a_legacy_send() {
                 intake_route::route_for_placement("claude", channel),
                 IntakeRoute::Hold(_)
             ));
-            assert_eq!((candidate(channel).peek(), candidate(channel).sends()), (Adoption::Pending, (0, 0)));
+            assert_eq!(
+                (candidate(channel).peek(), candidate(channel).sends()),
+                (Adoption::Pending, (0, 0))
+            );
         }
     }
 }

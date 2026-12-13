@@ -87,5 +87,4 @@ mod tests {
         assert!(public.get("tui_o_writer_readiness").is_none());
         drop(boot);
     }
-
 }

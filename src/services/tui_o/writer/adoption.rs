@@ -102,7 +102,6 @@ pub fn logged(events: &[BindingEvent]) -> Result<(Vec<&SourceId>, Vec<&SourceId>
     Ok((bound, named))
 }
 
-
 #[cfg(test)]
 #[path = "adoption_terminal_tests.rs"]
 mod terminal_tests;

@@ -18,7 +18,8 @@ mod adoption;
 mod agy;
 mod children;
 pub use adoption::{
-    Adoption, BodyClaimed, Candidate, ClaimReason, LegacySend, SendStage, Site, first_nonce_id, first_prompt_digest,
+    Adoption, BodyClaimed, Candidate, ClaimReason, LegacySend, SendStage, Site, first_nonce_id,
+    first_prompt_digest,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use adoption::{
@@ -403,7 +404,8 @@ impl BootChannels {
             .difference(&self.channels)
             .copied()
             .collect();
-        let setting = if left.is_empty() || (writer.all_tui.is_none() && writer.channels.is_empty()) {
+        let setting = if left.is_empty() || (writer.all_tui.is_none() && writer.channels.is_empty())
+        {
             None
         } else if writer.channels.is_empty() {
             Some("tui_o.writer.all_tui: false")

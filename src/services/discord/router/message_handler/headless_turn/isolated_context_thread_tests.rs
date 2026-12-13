@@ -525,7 +525,9 @@ mod routine_result_process_tests {
     fn take_thread(fixture: &Fixture, taken: Taken) -> Adoption {
         let source = fixture._root.path().join("person.jsonl");
         std::fs::write(&source, "{}\n").unwrap();
-        let source = crate::services::tui_o::shadow::binding_reader::source_id_for("person", &source).unwrap();
+        let source =
+            crate::services::tui_o::shadow::binding_reader::source_id_for("person", &source)
+                .unwrap();
         match taken {
             Taken::Undecided => {}
             Taken::Committed | Taken::WhileRunning => {
@@ -743,11 +745,7 @@ mod routine_result_process_tests {
         if !test_child("routine_process_on_an_adopted_thread_posts_pg") {
             return;
         }
-        for taken in [
-            Taken::Committed,
-            Taken::Fenced,
-            Taken::WhileRunning,
-        ] {
+        for taken in [Taken::Committed, Taken::Fenced, Taken::WhileRunning] {
             let _boot = cutover::test_override::force_candidates(&[(PRIMARY.get(), ClaudeTui)]);
             let fixture = fixture_for(Claude, true).await;
             publish_process_on(&fixture, ClaudeTui, ThreadOrder::MessageBeforeRun, taken).await;

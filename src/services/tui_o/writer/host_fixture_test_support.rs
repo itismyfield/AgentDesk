@@ -265,7 +265,8 @@ impl HostIo for TestIo {
         &self,
         channel: u64,
         provider: ShadowProvider,
-    ) -> impl Future<Output = Result<crate::services::tui_o::writer::host::FencedFacts, String>> + Send {
+    ) -> impl Future<Output = Result<crate::services::tui_o::writer::host::FencedFacts, String>> + Send
+    {
         self.intake_fence(channel, provider)
     }
 

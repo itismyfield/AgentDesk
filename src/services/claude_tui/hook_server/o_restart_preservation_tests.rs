@@ -50,7 +50,6 @@ impl HostIo for LoggedHost {
     fn local_custody(&self, channel: u64, provider: ShadowProvider) -> Result<Custody, String> {
         self.0.local_custody(channel, provider)
     }
-
 }
 
 fn body(id: &str, text: &str) -> Vec<u8> {

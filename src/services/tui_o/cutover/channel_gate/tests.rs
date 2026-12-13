@@ -15,7 +15,10 @@ async fn an_unready_tui_body_cannot_start_a_legacy_send() {
     for channel in [61, 62] {
         let pending = candidate(channel);
         assert_eq!(
-            claim_then_send(claim(channel), || async { panic!("unready TUI sent over Legacy") }).await,
+            claim_then_send(claim(channel), || async {
+                panic!("unready TUI sent over Legacy")
+            })
+            .await,
             Err::<BodySend<()>, _>(IdentityError::WriterUnready)
         );
         assert_eq!(pending.sends(), (0, 0));
@@ -41,7 +44,8 @@ fn typed_tui_selection_does_not_take_antigravity_or_headless_recovery() {
             "codex": {"id": "624802", "runtime": "tui"},
             "antigravity": {"id": "624803", "runtime": "process"}
         }}]
-    })).unwrap();
+    }))
+    .unwrap();
     let _boot = test_override::force_boot(BootChannels::validate(&config).unwrap());
     assert!(super::super::tui_output_channel(624801));
     assert!(super::super::tui_output_channel(624802));

@@ -168,7 +168,8 @@ impl<'a> Turn<'a> {
         start: Option<&HerdrTurnStart>,
     ) -> Option<(DateTime<Utc>, u64)> {
         if let Some(start) = start {
-            return (start.source == source.path && start
+            return (start.source == source.path
+                && start
                     .file
                     .is_none_or(|file| file == (source.dev, source.ino)))
             .then_some((

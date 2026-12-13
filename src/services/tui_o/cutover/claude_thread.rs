@@ -18,8 +18,9 @@ pub fn reserve_resume(
     path: &std::path::Path,
     nonce: Option<&str>,
 ) -> Result<(), String> {
-    let Some(child) = super::test_override::with_channels(|snapshot| snapshot?.child(channel)?.ok())
-        .filter(|child| child.kind == RuntimeHandoffKind::ClaudeTui)
+    let Some(child) =
+        super::test_override::with_channels(|snapshot| snapshot?.child(channel)?.ok())
+            .filter(|child| child.kind == RuntimeHandoffKind::ClaudeTui)
     else {
         return Ok(());
     };

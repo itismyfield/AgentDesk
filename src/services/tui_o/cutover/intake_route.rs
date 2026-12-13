@@ -204,7 +204,10 @@ fn selected_tui(channel: u64) -> bool {
     super::test_override::with_channels(|snapshot| {
         snapshot.is_some_and(|snapshot| {
             snapshot.hosts_output(channel)
-                && matches!(snapshot.kind(channel), Some(RuntimeHandoffKind::ClaudeTui | RuntimeHandoffKind::CodexTui))
+                && matches!(
+                    snapshot.kind(channel),
+                    Some(RuntimeHandoffKind::ClaudeTui | RuntimeHandoffKind::CodexTui)
+                )
         })
     })
 }

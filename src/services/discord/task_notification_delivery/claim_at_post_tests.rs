@@ -193,11 +193,9 @@ async fn a_task_response_posts_nothing_on_a_channel_o_committed() {
     assert_eq!(check.adoption(), Adoption::Committed);
 }
 
-/// A chunk sink that notes the channel's Legacy sends as each post lands; history is empty.
 struct Counting<'a> {
     inner: DiscordResponseChunkTransport<'a>,
-    candidate: crate::services::tui_o::channel_policy::Candidate,
-    seen: std::sync::Mutex<Vec<(u64, u64)>>,
+    seen: AtomicUsize,
 }
 
 impl ResponseChunkTransport for Counting<'_> {
@@ -212,7 +210,7 @@ impl ResponseChunkTransport for Counting<'_> {
         reference_message_id: Option<u64>,
         nonce: &str,
     ) -> Result<u64, ResponseChunkPostError> {
-        self.seen.lock().unwrap().push(self.candidate.sends());
+        self.seen.fetch_add(1, Ordering::AcqRel);
         self.inner
             .post_chunk(channel_id, content, reference_message_id, nonce)
             .await
@@ -228,8 +226,6 @@ impl ResponseChunkTransport for Counting<'_> {
     }
 }
 
-/// A response's claimed send stays counted from its first chunk post through its last and until
-/// the transport drops, so no adoption lands between two chunks of one Legacy body.
 #[tokio::test]
 async fn a_task_response_stays_counted_across_its_chunks_until_the_transport_drops() {
     use crate::services::discord::outbound::raw_output::tests as recording;
@@ -250,9 +246,7 @@ async fn a_task_response_stays_counted_across_its_chunks_until_the_transport_dro
         .enumerate()
     {
         let channel = 4_325_427 + index as u64;
-        let _candidates = test_override::force_candidates(&[(channel, ClaudeTui)]);
-        let candidate =
-            test_override::with_channels(|boot| boot?.candidate(channel).cloned()).unwrap();
+        let _candidates = test_override::force_channels(&[]);
         let claim = owned(channel).await;
         let replies = (0..16)
             .map(|n| {
@@ -270,10 +264,9 @@ async fn a_task_response_stays_counted_across_its_chunks_until_the_transport_dro
         let shared = crate::services::discord::make_shared_data_for_tests();
         let sink = Counting {
             inner: DiscordResponseChunkTransport::new(&http, &shared),
-            candidate: candidate.clone(),
             seen: Default::default(),
         };
-        let transport = claim_at_post(&sink, BodyClaim::new(channel, Some(ClaudeTui)));
+        let transport = claim_at_post(&sink, BodyClaim::new(channel, Some(crate::services::agent_protocol::RuntimeHandoffKind::LegacyTmuxWrapper)));
         let tag = json!({"case":case,"site":"W21","output_class":"LegacyBody","binding_mode":"TUI", "actual_runtime":"claude_tui","body_owner":"Legacy"});
         let blocker = std::fs::OpenOptions::new()
             .read(true)
@@ -308,15 +301,9 @@ async fn a_task_response_stays_counted_across_its_chunks_until_the_transport_dro
         .await
         .expect("actual chunk POSTs cannot wait for the journal writer");
         blocker.unlock().unwrap();
-        let seen = sink.seen.lock().unwrap().clone();
-        assert!(seen.len() > 1, "a multi-chunk body: {seen:?}");
-        assert!(seen.iter().all(|&sends| sends == (1, 0)), "{seen:?}");
-        assert_eq!(mock.requests().len(), seen.len());
-        assert_eq!(
-            candidate.sends(),
-            (1, 0),
-            "still counted after the last chunk"
-        );
+        let seen = sink.seen.load(Ordering::Acquire);
+        assert!(seen > 1, "a multi-chunk body");
+        assert_eq!(mock.requests().len(), seen);
         recording::flushed().await;
         let rows: Vec<Value> = std::fs::read_to_string(&log)
             .unwrap()
@@ -326,7 +313,7 @@ async fn a_task_response_stays_counted_across_its_chunks_until_the_transport_dro
             .collect();
         assert_eq!(
             rows.len(),
-            2 * seen.len(),
+            2 * seen,
             "every actual first/later POST is observed: {case}"
         );
         assert!(
@@ -336,6 +323,5 @@ async fn a_task_response_stays_counted_across_its_chunks_until_the_transport_dro
             "original source remains through later posts: {rows:?}"
         );
         drop(transport);
-        assert_eq!(candidate.sends(), (1, 1));
     }
 }

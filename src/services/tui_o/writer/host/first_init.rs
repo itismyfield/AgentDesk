@@ -7,9 +7,7 @@ use std::sync::Arc;
 
 use tokio::sync::watch;
 
-use super::{
-    Custody, FencedFacts, HostIo, ReadinessClaim, hold, unless_stopped, until_owned,
-};
+use super::{Custody, FencedFacts, HostIo, ReadinessClaim, hold, unless_stopped, until_owned};
 use crate::services::tui_o::channel_policy::Candidate;
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::shadow::capture::{FileMatch, file_match};
@@ -48,10 +46,16 @@ pub(super) async fn start<I: HostIo>(
     let log = io.bindings(channel, provider);
     loop {
         unless_stopped(stopping, until_owned(gate)).await?;
-        let Some(epoch) = gate.current().epoch() else { continue };
+        let Some(epoch) = gate.current().epoch() else {
+            continue;
+        };
         let read = io.prelaunch_fence(channel, provider);
         let fenced = unless_stopped(stopping, read).await?;
-        let FencedFacts { hold: fence, facts, queued_bodies } = match fenced {
+        let FencedFacts {
+            hold: fence,
+            facts,
+            queued_bodies,
+        } = match fenced {
             Ok(fenced) => fenced,
             Err(_) if gate.current().epoch() != Some(epoch) => continue,
             Err(detail) => {
@@ -60,11 +64,14 @@ pub(super) async fn start<I: HostIo>(
                 return None;
             }
         };
-        let local = || Ok(queued_bodies != 0 || io.local_custody(channel, provider)? != Custody::Free);
+        let local =
+            || Ok(queued_bodies != 0 || io.local_custody(channel, provider)? != Custody::Free);
         let init = || match provider {
-            ShadowProvider::Codex => activation::activate_with(
-                &fresh, channel, Ok(facts), local, candidate, || codex_sources(&*log, channel),
-            ),
+            ShadowProvider::Codex => {
+                activation::activate_with(&fresh, channel, Ok(facts), local, candidate, || {
+                    codex_sources(&*log, channel)
+                })
+            }
             _ => activation::activate(&fresh, channel, Ok(facts), &*log, local, candidate),
         };
         let result = admitted(channel, gate, epoch, init);
@@ -114,14 +121,17 @@ fn admitted(
         if let Err(detail) = run(_channel, Step::BeforeAdmit) {
             return Some(Err(detail));
         }
-        let admitted = gate.admit(|current| (current == epoch).then(activate)).flatten();
+        let admitted = gate
+            .admit(|current| (current == epoch).then(activate))
+            .flatten();
         if admitted.is_none() {
             note_refused(_channel);
         }
         admitted
     }
     #[cfg(not(any(test, feature = "test-support")))]
-    gate.admit(|current| (current == epoch).then(activate)).flatten()
+    gate.admit(|current| (current == epoch).then(activate))
+        .flatten()
 }
 
 /// A Codex init judged under the adoption lock: none while the typed log names no source, else

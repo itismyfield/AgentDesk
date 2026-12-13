@@ -123,9 +123,22 @@ fn seed_current_writer(
         at: chrono::Utc::now(),
         initial_binding_seq: None,
     };
-    let store = OStore::open_if_enabled(&StoreConfig { enabled: true }, root).unwrap().unwrap();
-    store.begin_era_as_for_test(&init, InitOrigin::Fresh, &boot.init_scope_view_for_test(), surface).unwrap();
-    assert!(boot.output_candidate_for_test(CHANNEL).unwrap().confirm_store_for_test());
+    let store = OStore::open_if_enabled(&StoreConfig { enabled: true }, root)
+        .unwrap()
+        .unwrap();
+    store
+        .begin_era_as_for_test(
+            &init,
+            InitOrigin::Fresh,
+            &boot.init_scope_view_for_test(),
+            surface,
+        )
+        .unwrap();
+    assert!(
+        boot.output_candidate_for_test(CHANNEL)
+            .unwrap()
+            .confirm_store_for_test()
+    );
 }
 
 struct Intake {

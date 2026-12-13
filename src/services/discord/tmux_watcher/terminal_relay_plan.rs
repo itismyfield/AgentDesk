@@ -973,9 +973,10 @@ pub async fn first_terminal_plan(
     };
     let plan = run_terminal_relay_plan(&context, locals, &mut state).await;
     let sent = crate::services::tui_o::cutover::claim_then_send(
-        Some(
-            crate::services::tui_o::cutover::BodyClaim::tmux(channel, Some(&session)),
-        ),
+        Some(crate::services::tui_o::cutover::BodyClaim::tmux(
+            channel,
+            Some(&session),
+        )),
         || async { transports.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1 },
     )
     .await

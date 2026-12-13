@@ -24,6 +24,9 @@ use crate::services::tui_o::writer::test_support::{
     CHANNEL, FakeLease, FakePort, Harness, Writer, outcome, piece,
 };
 use crate::services::tui_o::writer::{WriterAlarm, WriterConfig, deliver};
+use crate::services::tui_prompt_dedupe::binding_events as p5;
+#[cfg(unix)]
+use chrono::TimeDelta;
 use chrono::Utc;
 use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
@@ -31,9 +34,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::watch;
-use crate::services::tui_prompt_dedupe::binding_events as p5;
-#[cfg(unix)]
-use chrono::TimeDelta;
 
 const OTHER: u64 = 8;
 

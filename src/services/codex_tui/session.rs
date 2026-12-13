@@ -2,9 +2,8 @@ pub mod checkpoint;
 pub mod source_observation;
 
 use crate::services::session_host::{
-    CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT, TmuxSourceAuthority,
-    legacy_tmp_session_path, resolve_session_temp_path, session_temp_path,
-    with_tmux_source_authority,
+    CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT, TmuxSourceAuthority, legacy_tmp_session_path,
+    resolve_session_temp_path, session_temp_path, with_tmux_source_authority,
 };
 use serde_json::Value;
 use std::path::{Path, PathBuf};

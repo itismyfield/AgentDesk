@@ -99,7 +99,6 @@ pub(in crate::services::discord) async fn restore(
             *state.reason = "claude_session_rotation_followed";
         }
     }
-
 }
 
 #[cfg(test)]

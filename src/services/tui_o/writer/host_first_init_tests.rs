@@ -167,7 +167,10 @@ async fn a_gate_closed_before_the_held_write_creates_nothing_until_owned_again()
     });
     let tasks = hosted(&harness, &io, true, &ready);
     polls(3).await;
-    assert!(reached.load(Ordering::SeqCst), "activation reached the admission fence");
+    assert!(
+        reached.load(Ordering::SeqCst),
+        "activation reached the admission fence"
+    );
     assert!(
         !harness.store.has_channel_dir(HELD),
         "no init past a closed gate"
@@ -274,7 +277,8 @@ async fn a_fresh_tui_starts_only_after_init_and_an_unknown_predecessor_never_byp
         assert_eq!(
             claim_then_send(Some(BodyClaim::new(channel, Some(kind))), || async {
                 panic!("an uninitialized TUI channel must not invoke a Legacy send")
-            }).await,
+            })
+            .await,
             Err::<BodySend<()>, _>(IdentityError::WriterUnready)
         );
         if existing_output {
@@ -287,20 +291,25 @@ async fn a_fresh_tui_starts_only_after_init_and_an_unknown_predecessor_never_byp
         harness.gate.acquired();
         let tasks = hosted_as(provider, &harness, &io, (true, &ready));
         polls(3).await;
-        assert_eq!(harness.store.read_init(channel).unwrap().is_some(), !existing_output);
+        assert_eq!(
+            harness.store.read_init(channel).unwrap().is_some(),
+            !existing_output
+        );
         assert_eq!(ready.accepts(channel), !existing_output);
         if existing_output {
             assert_eq!(
                 claim_then_send(Some(BodyClaim::new(channel, Some(kind))), || async {
                     panic!("unknown predecessor does not authorize Legacy output")
-                }).await,
+                })
+                .await,
                 Err::<BodySend<()>, _>(IdentityError::WriterUnready)
             );
         } else {
             assert_eq!(
                 claim_then_send(Some(BodyClaim::new(channel, Some(kind))), || async {
                     panic!("the committed store owns the TUI output")
-                }).await,
+                })
+                .await,
                 Ok(BodySend::<()>::OwnedByO)
             );
         }

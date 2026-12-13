@@ -734,7 +734,10 @@ async fn unowned_long_synthetic_case() {
         Adoption::Pending
     );
     let _boot = test_override::force_boot(boot);
-    assert!(matches!(route("codex", DRIVER_CHANNEL_ID), IntakeRoute::Hold(_)));
+    assert!(matches!(
+        route("codex", DRIVER_CHANNEL_ID),
+        IntakeRoute::Hold(_)
+    ));
 
     let mut driver =
         TerminalDeliveryDriver::new_on(make_shared_data_for_tests, ReplaceBehaviour::Edited, 0);

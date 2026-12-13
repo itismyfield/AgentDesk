@@ -31,8 +31,10 @@ pub(super) async fn terminal_body(
 ) -> Result<bool, cutover::IdentityError> {
     let (provider, row, answer) = turn;
     let decision = bridge_o_body_peek_decision(channel, row, direct);
-    if matches!(decision, Err(cutover::IdentityError::ChildDeliveryHeld | cutover::IdentityError::WriterUnready))
-        && *provider == ProviderKind::Claude
+    if matches!(
+        decision,
+        Err(cutover::IdentityError::ChildDeliveryHeld | cutover::IdentityError::WriterUnready)
+    ) && *provider == ProviderKind::Claude
         && row.tmux_session_name.is_some()
         && !row.has_native_herdr_input()
         && row.routine_presentation.process_thread.is_none()

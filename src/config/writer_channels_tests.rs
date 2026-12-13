@@ -294,18 +294,9 @@ fn tui_o_defaults_select_every_tui_binding_unless_a_list_or_false_says_otherwise
     }
     let cases = [
         ("tui_o: {writer: {all_tui: false}}", (vec![], vec![])),
-        (
-            "tui_o: {writer: {channels: [41]}}",
-            (vec![41], vec![41]),
-        ),
-        (
-            "tui_o: {turn: {all_owned: false}}",
-            (vec![41, 42], vec![]),
-        ),
-        (
-            "tui_o: {turn: {channels: [42]}}",
-            (vec![41, 42], vec![42]),
-        ),
+        ("tui_o: {writer: {channels: [41]}}", (vec![41], vec![41])),
+        ("tui_o: {turn: {all_owned: false}}", (vec![41, 42], vec![])),
+        ("tui_o: {turn: {channels: [42]}}", (vec![41, 42], vec![42])),
     ];
     for (writer, expected) in cases {
         assert_eq!(select(writer), expected, "{writer:?}");

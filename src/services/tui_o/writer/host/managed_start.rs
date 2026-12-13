@@ -14,11 +14,7 @@ pub fn start_managed<I: HostIo>(
         ShadowProvider::Antigravity => return Vec::new(),
     };
     let ours = |(channel, channel_kind, candidate): (u64, _, Option<Candidate>)| {
-        Some((
-            channel,
-            candidate
-                .filter(|_| channel_kind == Some(kind))?,
-        ))
+        Some((channel, candidate.filter(|_| channel_kind == Some(kind))?))
     };
     let channels: Vec<_> = owned.into_iter().filter_map(ours).collect();
     if channels.is_empty() {

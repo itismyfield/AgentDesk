@@ -72,7 +72,9 @@ pub async fn running(
     (session, nonce): (&str, Option<&str>),
 ) -> Option<HerdrTurnStart> {
     let nonce = nonce?;
-    if state.owner.logical_key != session || !matches_owner(shared, provider, channel, token, state, nonce) {
+    if state.owner.logical_key != session
+        || !matches_owner(shared, provider, channel, token, state, nonce)
+    {
         return None;
     }
     let start = state.turn_start.get()?;
@@ -91,7 +93,14 @@ pub(in crate::services::discord) async fn confirmed(
     token: &Arc<CancelToken>,
 ) -> Option<()> {
     let state = token.herdr_interrupt_state()?;
-    if !matches_owner(shared, provider, channel, token, &state, token.turn_nonce()?) {
+    if !matches_owner(
+        shared,
+        provider,
+        channel,
+        token,
+        &state,
+        token.turn_nonce()?,
+    ) {
         return None;
     }
     let (execution, submitted) = {
