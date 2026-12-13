@@ -109,6 +109,7 @@ SPLIT_INVENTORY = (
     ('guards', 'Repeated condition advisory tests'),
     ('contracts2', 'Maintainability audit'),
     ('contracts', 'Landing regeneration contracts'),
+    ('guards', 'Error string ratchet (#9101)'),
     ('cargo', 'Production PR cap'),
     ('e2e', 'Check generated documentation at PR head'),
     ('guards', 'dashboard build/test'),
