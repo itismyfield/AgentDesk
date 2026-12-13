@@ -159,6 +159,7 @@ async fn send_resolved_with_origin<C: ManualOutboundClient>(
             ("200 OK", response.to_string())
         }
         ManualDeliveryOutcome::Failed { ref detail }
+        | ManualDeliveryOutcome::Conflict { ref detail }
         | ManualDeliveryOutcome::Refused { ref detail } => {
             if let Some(intent) = announce_intent {
                 intent.discard().await;

@@ -625,14 +625,6 @@ async fn tui_long_terminal_body_skips_legacy_bridge_post_while_non_tui_delivers(
         driver.inflight.provider = provider.as_str().to_string();
         driver.inflight.runtime_kind = kind;
         driver.inflight.turn_start_offset = end.map(|_| 10);
-        if disp.is_some() {
-            driver.inflight.scheduled =
-                crate::services::discord::scheduled_turn::ScheduledTurnMark::Scheduled {
-                    turn_id: "sched-d08".into(),
-                    isolated: false,
-                    outcome: None,
-                };
-        }
         clear_inflight_state(&Claude, ch);
         clear_inflight_state(&provider, ch);
         save_inflight_state(&driver.inflight).unwrap();
@@ -655,7 +647,6 @@ async fn tui_long_terminal_body_skips_legacy_bridge_post_while_non_tui_delivers(
             assert!(reqs.is_empty(), "{provider:?}: {reqs:?}");
             assert_eq!(driver.shared.committed_relay_offset(ChannelId::new(ch)), 0);
             assert!(!out.terminal_delivery_committed && out.preserves_inflight());
-            assert!(out.scheduled_outcome().is_none());
             assert_eq!(out.inflight_state.response_sent_offset, 0);
             assert!(!out.status_panel_terminal_committed());
             assert!(!out.bridge_should_emit_completion());

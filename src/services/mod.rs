@@ -102,7 +102,6 @@ pub(crate) use adk_engine::services::recovery_defer;
 pub use adk_engine::services::review_decision;
 pub use adk_engine::services::routines;
 pub(crate) use adk_engine::services::running_binary;
-pub use adk_engine::services::scheduled_messages;
 pub use adk_engine::services::session_activity;
 pub use adk_engine::services::session_resume;
 pub(crate) mod skills_manifest_audit;

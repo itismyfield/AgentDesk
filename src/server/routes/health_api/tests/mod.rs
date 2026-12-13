@@ -53,6 +53,18 @@ fn discord_send_caller_class_keeps_headerless_loopback_compatibility() {
         discord_send_caller_class("127.0.0.1:8791".parse().unwrap(), &empty_headers()),
         SendCallerClass::LoopbackInternal
     );
+    for headers in [empty_headers(), source_headers("internal")] {
+        for (peer, expected) in [
+            ("[::ffff:127.0.0.1]:8791", SendCallerClass::LoopbackInternal),
+            ("[::ffff:192.0.2.1]:8791", SendCallerClass::Unknown),
+            ("[::127.0.0.1]:8791", SendCallerClass::Unknown),
+        ] {
+            assert_eq!(
+                discord_send_caller_class(peer.parse().unwrap(), &headers),
+                expected
+            );
+        }
+    }
     assert_eq!(
         discord_send_caller_class("10.0.0.5:8791".parse().unwrap(), &empty_headers()),
         SendCallerClass::Unknown
