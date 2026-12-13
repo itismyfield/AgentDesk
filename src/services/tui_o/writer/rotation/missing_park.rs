@@ -20,17 +20,12 @@ impl<B: BindingEvents> Sources<B> {
                 if let SpoolFrame::Record(record) = frame {
                     *records += 1;
                     captured_any = true;
-                    self.owe_with_binding_log(
-                        deriver,
-                        owed,
-                        source,
-                        &record,
-                        (identity_version, bindings),
-                    );
+                    self.owe_frame(deriver, owed, source, &record, (identity_version, bindings));
                 }
             })
         })
         .map_err(halted("spool replay"))?;
+        self.finish_source(store, deriver, owed, source.0, bindings)?;
         Ok(captured_any)
     }
 

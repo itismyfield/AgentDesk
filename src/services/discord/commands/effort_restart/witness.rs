@@ -1,30 +1,26 @@
 //! What the old process left of its turn once it is gone, read from its own transcript.
 use std::path::Path;
 
-use sha2::{Digest, Sha256};
-
 use crate::services::provider::ProviderKind;
 use crate::services::tui_o::shadow::{ShadowProvider, SourceBinding};
-use crate::services::tui_o::store::restart_end::{self, RestartEnd};
+use crate::services::tui_o::store::restart_end;
 use crate::services::tui_o::writer::binding::{
-    BindingEvents, BindingLog, BindingRecord, BindingTarget,
+    BindingEvent, BindingEvents, BindingLog, BindingRecord, BindingTarget,
 };
 use crate::services::tui_o::writer::input_facts::InputFacts;
-
-const READ_BYTES: u64 = 8 * 1024 * 1024;
+use crate::services::tui_o::writer::restart_end::validated_durable;
 
 /// The transcript the pane last bound, and the bind that names the process reading it.
 pub(super) struct Bound {
     binding: SourceBinding,
-    tmux_session: String,
-    execution_nonce: String,
-    seq: u64,
+    event: BindingEvent,
+    history: Vec<BindingEvent>,
 }
 
 impl Bound {
     /// The bound process's execution nonce: a later bind on the same pane names another process.
     pub(super) fn nonce(&self) -> &str {
-        &self.execution_nonce
+        &self.event.execution_nonce
     }
 }
 
@@ -61,9 +57,8 @@ pub(super) fn bound(
             provider: shadow,
             source: source.clone(),
         },
-        tmux_session: event.tmux_session.clone(),
-        execution_nonce: event.execution_nonce.clone(),
-        seq: event.seq,
+        event: event.clone(),
+        history,
     }))
 }
 
@@ -72,39 +67,20 @@ pub(super) fn bound(
 pub(super) fn record(root: &Path, bound: Bound, operation: &str) -> Result<bool, String> {
     let Bound {
         binding,
-        tmux_session,
-        execution_nonce,
-        seq,
+        event,
+        history,
     } = bound;
-    let (channel, shadow, source) = (binding.channel_id, binding.provider, binding.source.clone());
-    let mut facts = InputFacts::open(binding)?;
-    let mut through = facts.poll(READ_BYTES)?.through;
-    while !facts.caught_up()? {
-        let next = facts.poll(READ_BYTES)?.through;
-        if next == through {
-            return Err("the transcript does not end on a complete record".into());
-        }
-        through = next;
+    let mut ends = restart_end::read_durable(root, binding.channel_id)?;
+    ends.retain(|e| {
+        e.provider == binding.provider
+            && crate::services::tui_o::shadow::capture::same_file(&e.source, &binding.source)
+    });
+    let count = ends.len();
+    let previous = validated_durable(ends, &history, &binding)?;
+    if previous.len() != count || previous.iter().any(|e| e.binding_seq > event.seq) {
+        return Err("unverified previous physical end".into());
     }
-    let Some((open_after, native_turn_id)) = facts.open_window() else {
-        return Ok(false);
-    };
-    let bytes = std::fs::read(&source.path).map_err(|error| error.to_string())?;
-    let prefix = bytes
-        .get(..through as usize)
-        .ok_or("the transcript shrank")?;
-    let end = RestartEnd {
-        end_id: format!("effort-{operation}"),
-        channel,
-        provider: shadow,
-        tmux_session,
-        execution_nonce,
-        binding_seq: seq,
-        source,
-        cutoff: through,
-        prefix_hash: hex::encode(Sha256::digest(prefix)),
-        open_after,
-        native_turn_id,
-    };
-    restart_end::append(root, &end).map(|_| true)
+    let mut facts = InputFacts::open(binding)?;
+    facts.set_restart_ends(previous);
+    facts.record_physical_end(root, format!("effort-{operation}"), &event)
 }

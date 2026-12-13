@@ -55,7 +55,7 @@ impl<B: BindingEvents> Sources<B> {
             native.append(source, record);
         }
         let key = self.owe_key(source);
-        self.owe_with_binding_log(
+        self.owe_frame(
             deriver,
             owed,
             (source, &key),

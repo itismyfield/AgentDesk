@@ -48,20 +48,7 @@ impl<B: BindingEvents> Sources<B> {
         owed: &mut impl Owe,
     ) -> Result<(), WriterAlarm> {
         for source in std::mem::take(&mut self.refined) {
-            let store = writer.store();
-            self.sync_parent(&source_key(&source), |p| {
-                store
-                    .cursor(p)
-                    .map(|c| (c.captured_through, c.prefix_hash.clone()))
-            });
-            writer
-                .store()
-                .for_each_frame(&source, |frame, identity_version| {
-                    if let SpoolFrame::Record(record) = frame {
-                        self.owe(deriver, owed, &source, &record, identity_version);
-                    }
-                })
-                .map_err(halted("explicit boundary replay"))?;
+            self.replay_boundary(writer, deriver, owed, &source)?;
         }
         self.flush(writer)
     }
@@ -73,15 +60,16 @@ impl<B: BindingEvents> Sources<B> {
         deriver: &mut UnitDeriver,
         owed: &mut impl Owe,
         replay: bool,
+        select: impl Fn(&SourceId) -> bool,
     ) -> Result<(), WriterAlarm> {
-        #[cfg(unix)]
-        self.settle_codex_fresh(writer, deriver, owed, replay, None)?;
         let pending: Vec<_> = self
             .rotation
             .links
             .values()
             .filter(|link| {
-                link.hot_candidate.is_some() && matches!(link.boundary, Boundary::Pending { .. })
+                link.hot_candidate.is_some()
+                    && matches!(link.boundary, Boundary::Pending { .. })
+                    && select(&link.source)
             })
             .cloned()
             .collect();
@@ -116,21 +104,8 @@ impl<B: BindingEvents> Sources<B> {
             };
             resolved.map_err(halted("automatic boundary"))?;
             self.rotation = writer.store().rotation().map_err(halted("rotation"))?;
-            let store = writer.store();
-            self.sync_parent(&source_key(&link.source), |parent| {
-                store
-                    .cursor(parent)
-                    .map(|c| (c.captured_through, c.prefix_hash.clone()))
-            });
             if replay {
-                writer
-                    .store()
-                    .for_each_frame(&link.source, |frame, identity_version| {
-                        if let SpoolFrame::Record(record) = frame {
-                            self.owe(deriver, owed, &link.source, &record, identity_version);
-                        }
-                    })
-                    .map_err(halted("automatic boundary replay"))?;
+                self.replay_boundary(writer, deriver, owed, &link.source)?;
             }
         }
         Ok(())
@@ -295,10 +270,23 @@ impl<B: BindingEvents> Sources<B> {
             return Ok(());
         }
         self.replay_refined(writer, deriver, owed)?;
+        let mut evaluated = HashSet::new();
         let mut left: Vec<usize> = (0..self.readers.len()).collect();
         while let Some(at) = left.iter().position(|&index| !self.held(index)) {
             let index = left.remove(at);
             self.capture_one(writer, deriver, owed, index)?;
+            let reader = &self.readers[index];
+            if self.rotation.successors.contains_key(&reader.key)
+                && self
+                    .rotation
+                    .links
+                    .get(&reader.key)
+                    .is_some_and(|link| link.hot_candidate.is_some())
+            {
+                let source = reader.source.clone();
+                self.reevaluate_boundaries(writer, deriver, owed, true, |s| *s == source)?;
+                evaluated.insert(source);
+            }
             // A predecessor this read proves is owed before its successor is read.
             #[cfg(unix)]
             {
@@ -306,7 +294,11 @@ impl<B: BindingEvents> Sources<B> {
                 self.settle_codex_fresh(writer, deriver, owed, true, Some(&source))?;
             }
         }
-        self.reevaluate_boundaries(writer, deriver, owed, true)?;
+        #[cfg(unix)]
+        self.settle_codex_fresh(writer, deriver, owed, true, None)?;
+        self.reevaluate_boundaries(writer, deriver, owed, true, |source| {
+            !evaluated.contains(source)
+        })?;
         self.flush(writer)?;
         if let Some(source) = self.stalled(deriver) {
             return Err(WriterAlarm::RotationStalled { source });

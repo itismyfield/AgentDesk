@@ -146,7 +146,7 @@ mod witness;
 
 use crate::services::tui_o::writer::{
     input_facts::Ordered,
-    restart_end::validated,
+    restart_end::validated_durable as validated,
     test_support::{append as write_bytes, row},
 };
 use crate::services::tui_prompt_dedupe::binding_events as p5;
@@ -449,6 +449,8 @@ async fn same_source_open_without_closer_progresses_after_exact_end() {
         "boot",
         "refined",
         "floor",
+        "hidden",
+        "torn_chain",
         "pending",
         "inherited",
         "masked",
@@ -475,10 +477,11 @@ async fn physical_delivery(channel: u64, case: &str) -> Result<(), String> {
         test_support::{FakeBindings, Harness},
     };
     let provider = ShadowProvider::Claude;
-    let ordered = matches!(case, "live" | "boot" | "refined");
+    let ordered = matches!(case, "live" | "boot" | "refined" | "hidden" | "torn_chain");
     let input = json!({"type":"user","uuid":"u","promptId":"hook-u","message":{"role":"user","content":"tail input"}});
     let initial = match case {
         "floor" => vec![native_end()],
+        "hidden" => vec![prompt("unseen")],
         "inherited" | "masked" => vec![input.clone(), native_end()],
         _ => vec![],
     };
@@ -515,7 +518,7 @@ async fn physical_delivery(channel: u64, case: &str) -> Result<(), String> {
     assert!(writer.start_notice_migration_for_test());
     writer.resume_sources_for_test().unwrap();
     writer.read_sources_for_test();
-    let source = if matches!(case, "live" | "boot" | "floor") {
+    let source = if matches!(case, "live" | "boot" | "floor" | "hidden" | "torn_chain") {
         parent.clone()
     } else {
         let path = fixture.root.path().join("middle.jsonl");
@@ -535,6 +538,19 @@ async fn physical_delivery(channel: u64, case: &str) -> Result<(), String> {
         }
         source
     };
+    if case == "torn_chain" {
+        append(&source.path, &[prompt("before")]);
+        write_bytes(&source.path, br#"{"type":"assistant""#);
+        record_for_test(harness._runtime.path(), channel, LABEL, "torn")?;
+        writer.refresh_for_test(provider).await.unwrap();
+        write_bytes(&source.path, b"\n");
+        append(&source.path, &[prompt("after")]);
+        writer.read_sources_for_test();
+        assert!(writer.owed_for_test().is_empty());
+        assert!(!writer.writer_for_test().is_stopped());
+        fixture.bind(&source, p5::BindingCause::Resume, &"b".repeat(32));
+        commit();
+    }
     let start = std::fs::metadata(&source.path).unwrap().len();
     let tail = if ordered {
         let mut bytes = row("first", "parent");
@@ -641,7 +657,25 @@ async fn physical_delivery(channel: u64, case: &str) -> Result<(), String> {
             harness.alarms.taken()
         );
         assert_eq!(harness.port.posts(), expected, "{case} {phase}");
+        let synthetic = match case {
+            "torn_chain" => 2,
+            "floor" | "live" | "boot" | "refined" => 1,
+            _ => 0,
+        };
+        assert_eq!(
+            writer.applied_restart_ends_for_test(),
+            synthetic,
+            "{case} {phase}"
+        );
         let store = writer.writer_mut_for_test().store();
+        let cursor = store.cursor(&source).unwrap();
+        let through = if phase == "first" { start } else { eof + 1 };
+        assert_eq!(cursor.captured_through, through, "{case} {phase}");
+        let raw = std::fs::read(&source.path).unwrap();
+        assert_eq!(
+            cursor.prefix_hash,
+            hex::encode(Sha256::digest(&raw[..through as usize]))
+        );
         let evidence = &store.ledger().input_notices().evidence;
         if case == "floor" {
             assert_eq!(evidence.len(), 1);

@@ -91,6 +91,10 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
             .derive_scoped(record, source, version, origin, logical_session)
     }
 
+    pub fn applied_restart_ends_for_test(&mut self) -> usize {
+        self.deriver.restart_projection().applied.len()
+    }
+
     pub fn start_notice_migration_for_test(&mut self) -> bool {
         self.start_notice_migration()
     }

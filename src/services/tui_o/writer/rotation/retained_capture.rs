@@ -1,6 +1,7 @@
 //! Verified rotated sources drain their retained descriptor under historical ownership.
 
 use super::*;
+use crate::services::tui_o::shadow::{CapturedRecord, IDENTITY_VERSION};
 
 impl<B: BindingEvents> Sources<B> {
     pub(super) fn capture_one<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(
@@ -26,8 +27,10 @@ impl<B: BindingEvents> Sources<B> {
             .as_mut()
             .filter(|_| reader.retired_watch.is_none())
         else {
-            if self.reader_config.is_none() {
-                reader.drain_to = None;
+            if self.reader_config.is_none() && reader.drain_to.is_some() {
+                let source = reader.source.clone();
+                self.finish_source(writer.store(), deriver, owed, &source, None)?;
+                self.readers[index].drain_to = None;
             }
             return Ok(());
         };
@@ -86,9 +89,6 @@ impl<B: BindingEvents> Sources<B> {
             }
             Err(error) => return Err(halt(format!("spool append: {error:?}"))),
         }
-        if !reader.drain_to.is_some_and(|end| read_through < end) {
-            reader.drain_to = None;
-        }
         if first_capture && self.reader_config.is_some() {
             for old in &mut self.readers {
                 if self
@@ -117,10 +117,123 @@ impl<B: BindingEvents> Sources<B> {
                 crate::services::tui_o::shadow::IDENTITY_VERSION,
             );
         }
+        self.finish_source(store, deriver, owed, &batch.source, None)?;
+        let reader = &mut self.readers[index];
+        if !reader.drain_to.is_some_and(|end| read_through < end) {
+            reader.drain_to = None;
+        }
         if at_end {
             self.pend_at_end(&key, batch.captured_through);
         }
         Ok(())
+    }
+
+    pub(super) fn owe_frame(
+        &mut self,
+        deriver: &mut UnitDeriver,
+        owed: &mut impl Owe,
+        source: (&SourceId, &str),
+        record: &CapturedRecord,
+        context: (u32, Option<&[BindingEvent]>),
+    ) {
+        let start = self.owe_tails(deriver, owed, source, record.start, context, Some(record));
+        if start == record.start {
+            return self.owe_with_binding_log(deriver, owed, source, record, context);
+        }
+        if start < record.end {
+            let rest = CapturedRecord {
+                start,
+                end: record.end,
+                line: record.line[(start - record.start) as usize..].to_vec(),
+            };
+            self.owe_with_binding_log(deriver, owed, source, &rest, context);
+        }
+    }
+
+    pub(super) fn finish_source(
+        &mut self,
+        store: &ChannelStore,
+        deriver: &mut UnitDeriver,
+        owed: &mut impl Owe,
+        source: &SourceId,
+        bindings: Option<&[BindingEvent]>,
+    ) -> Result<(), WriterAlarm> {
+        let cursor = store
+            .cursor(source)
+            .ok_or_else(|| halt("missing physical source cursor"))?;
+        let key = source_key(source);
+        self.owe_tails(
+            deriver,
+            owed,
+            (source, &key),
+            cursor.captured_through,
+            (IDENTITY_VERSION, bindings),
+            None,
+        );
+        Ok(())
+    }
+
+    fn owe_tails(
+        &mut self,
+        deriver: &mut UnitDeriver,
+        owed: &mut impl Owe,
+        (source, key): (&SourceId, &str),
+        mut start: u64,
+        context: (u32, Option<&[BindingEvent]>),
+        frame: Option<&CapturedRecord>,
+    ) -> u64 {
+        loop {
+            if let Some(ended) = deriver.restart_projection().take(source, key, start) {
+                let derived = deriver.end_projection(&ended);
+                if !derived.is_empty() {
+                    owed.owe(source, &ended.record, derived);
+                }
+            }
+            let Some(tail) = deriver.restart_projection().tail(source, start) else {
+                break;
+            };
+            if let Some(frame) = frame {
+                let offset = (start - frame.start) as usize;
+                if frame.line.get(offset..offset + tail.line.len()) != Some(tail.line.as_slice()) {
+                    owed.owe(
+                        source,
+                        frame,
+                        vec![Derived::Blocked {
+                            reason: "spool differs from physical range".into(),
+                        }],
+                    );
+                    return frame.end;
+                }
+            }
+            if !deriver.restart_projection().consumed(key, tail.end) {
+                self.owe_with_binding_log(deriver, owed, (source, key), &tail, context);
+            }
+            start = tail.end;
+        }
+        start
+    }
+
+    pub(super) fn replay_boundary<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(
+        &mut self,
+        writer: &mut ChannelWriter<P, L, A>,
+        deriver: &mut UnitDeriver,
+        owed: &mut impl Owe,
+        source: &SourceId,
+    ) -> Result<(), WriterAlarm> {
+        let store = writer.store();
+        self.sync_parent(&source_key(source), |p| {
+            store
+                .cursor(p)
+                .map(|c| (c.captured_through, c.prefix_hash.clone()))
+        });
+        store
+            .for_each_frame(source, |frame, version| {
+                if let SpoolFrame::Record(record) = frame {
+                    self.owe(deriver, owed, source, &record, version);
+                }
+            })
+            .map_err(halted("boundary replay"))?;
+        self.finish_source(store, deriver, owed, source, None)
     }
 
     fn source_proven(&self, index: usize) -> bool {

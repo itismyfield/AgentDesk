@@ -110,7 +110,9 @@ impl<B: BindingEvents> Sources<B> {
                 )
             })
             .collect();
-        self.reevaluate_boundaries(writer, deriver, owed, false)?;
+        #[cfg(unix)]
+        self.settle_codex_fresh(writer, deriver, owed, false, None)?;
+        self.reevaluate_boundaries(writer, deriver, owed, false, |_| true)?;
         let bindings = logged.as_ref().map(|(raw, _)| raw.as_slice());
         for cursor in cursors {
             let key = self.owe_key(&cursor.source);

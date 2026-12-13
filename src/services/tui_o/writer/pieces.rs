@@ -245,15 +245,15 @@ impl UnitDeriver {
     ) -> Vec<Derived> {
         self.enter_source(source);
         let mut parsed = self.classify_record(record, IDENTITY_VERSION);
-        let mut ended = self
-            .restart
-            .before(
-                (self.channel, self.provider),
-                (source, key),
-                record,
-                parsed.as_ref().ok(),
-            )
-            .map_or_else(Vec::new, |ended| self.end_projection(&ended));
+        self.restart.observe(
+            (self.channel, self.provider),
+            key,
+            record,
+            parsed.as_ref().ok(),
+        );
+        if record.physical() && parsed.as_ref().is_err_and(|error| error.is_eof()) {
+            return Vec::new();
+        }
         if version != IDENTITY_VERSION
             && let Ok((value, facts)) = &mut parsed
         {
@@ -268,15 +268,10 @@ impl UnitDeriver {
         });
         let logical_session = || notice_origin().ok().map(|origin| origin.logical_session);
         let derived = self.derive_parsed(record, version, logical_session, parsed);
-        let derived = match origin {
+        match origin {
             Some(origin) => self.scope(derived, source, record, origin),
             None => derived,
-        };
-        if ended.is_empty() {
-            return derived;
         }
-        ended.extend(derived);
-        ended
     }
 
     pub(super) fn end_projection(&mut self, ended: &super::restart_end::Ended) -> Vec<Derived> {
