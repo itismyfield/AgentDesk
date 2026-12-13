@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SHARED_SOURCES = (Path("scripts/ci/script_check_timing.sh"), Path("scripts/ci/script_check_inputs.py"))
 REGISTRATION = re.compile(r'if run_check ([a-z][a-z0-9]*) "([^"$`\\]*)"; then')
 SPLIT_INVENTORY = (
+    ('guards', 'Large file guard'),
     ('guards', 'shellcheck scripts'),
     ('guards', 'User feature map static check'),
     ('guards', 'Rust dependency advisories'),
@@ -23,7 +24,7 @@ SPLIT_INVENTORY = (
     ('guards', 'Claude login binding tests'),
     ('cargo', 'Isolated instance credential binary tests'),
     ('guards', 'PG audit guard'),
-    ('guards', 'Writer namespace Windows exact-target runner fixtures (#5670)'),
+    ('e2e', 'Writer namespace Windows exact-target runner fixtures (#5670)'),
     ('guards', 'Test wait cap source check'),
     ('guards', 'CI setup-node reads .nvmrc'),
     ('guards', 'Postgres migration checksum guard'),
@@ -42,12 +43,12 @@ SPLIT_INVENTORY = (
     ('guards', 'await_holding_lock ratchet guard'),
     ('guards', 'DeliveryJournal raw-writer allowlist'),
     ('census', 'Durable frontier writer per-file call-site allowlist (#5071)'),
-    ('guards', 'Input thread mapping census'),
+    ('contracts2', 'Input thread mapping census'),
     ('census', 'Dependency crate test-only cfg ratchet'),
     ('census', 'TUI O writer census: Legacy send sites and cutover gates'),
-    ('guards', 'Config snapshot disk-reader zero guard'),
+    ('census', 'Config snapshot disk-reader zero guard'),
     ('census', 'Dormant boot retirement census'),
-    ('guards', 'Intake-outbox done writer per-file call-site allowlist (#5071 T2)'),
+    ('e2e', 'Intake-outbox done writer per-file call-site allowlist (#5071 T2)'),
     ('guards', 'Comment-only change checker self-tests'),
     ('guards', 'Hotfile LOC ratchet guard (#3565)'),
     ('guards', 'Dead-code suppression ratchet'),
@@ -79,7 +80,7 @@ SPLIT_INVENTORY = (
     ('contracts', 'Rust test source wiring and PG classification'),
     ('contracts', 'D4-B acceptance manifest (#5340)'),
     ('contracts', 'New production file comment-ratio gate'),
-    ('contracts', 'Process-global Mutex<()> poison-recovery gate (#5185)'),
+    ('contracts3', 'Process-global Mutex<()> poison-recovery gate (#5185)'),
     ('contracts', 'Test ROOT file-reference policy'),
     ('contracts', 'High-risk recovery path-filter selection contract (#5232)'),
     ('contracts', 'Scratch file guard'),
@@ -92,8 +93,8 @@ SPLIT_INVENTORY = (
     ('cargo', 'vistool end-to-end on a cargo fixture'),
     ('cargo', 'Release Cargo witness cache parity'),
     ('cargo', 'Generate inventory docs (refresh workspace; gate source-of-truth invariants, #3036)'),
-    ('cargo', 'Generate env + CLI reference docs (README source-of-truth tables)'),
-    ('cargo', 'Inventory prod/test split regression tests (#4394)'),
+    ('e2e', 'Generate env + CLI reference docs (README source-of-truth tables)'),
+    ('contracts2', 'Inventory prod/test split regression tests (#4394)'),
     ('contracts', 'Structural Clippy allow occurrence ratchet (#4519)'),
     ('contracts', 'API docs coverage gate (#3719)'),
     ('cargo', 'Contract symbol-ref doc<->code sync gate (#4268)'),
@@ -101,11 +102,15 @@ SPLIT_INVENTORY = (
     ('contracts', 'Repository source shell contracts'),
     ('contracts3', 'Shell test suites (tests/*.sh)'),
     ('cargo', 'Agent maintenance freshness tests'),
-    ('cargo', 'Maintainability audit tests'),
+    ('contracts2', 'Maintainability audit tests'),
     ('guards', 'Low-level accessor ratchet tests'),
     ('guards', 'Repeated condition advisory tests'),
-    ('cargo', 'Maintainability audit'),
+    ('contracts2', 'Maintainability audit'),
     ('contracts', 'Landing regeneration contracts'),
+    ('guards', 'Error string ratchet (#9101)'),
+    ('cargo', 'Production PR cap'),
+    ('e2e', 'Check generated documentation at PR head'),
+    ('guards', 'dashboard build/test'),
 )
 
 
@@ -151,9 +156,7 @@ def ran(done: subprocess.CompletedProcess[str]) -> list[str]:
 
 class ScriptCheckRegistry(unittest.TestCase):
     def test_split_inventory_keeps_every_check_in_shard_order(self) -> None:
-        current = iter(listed(ROOT))
-        missing = [row for row in SPLIT_INVENTORY if row not in current]
-        self.assertEqual(missing, [])
+        self.assertEqual(listed(ROOT), list(SPLIT_INVENTORY))
 
     def test_each_file_registers_one_unique_check_in_file_name_order(self) -> None:
         rows = [registration(path) for path in check_files(ROOT)]

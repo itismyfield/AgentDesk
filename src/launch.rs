@@ -22,17 +22,15 @@ async fn launch_server(state: crate::bootstrap::BootstrapState) -> Result<()> {
                     .map_err(|error| {
                         format!("Failed to reload config after PG migration: {error}")
                     })?;
-                config = crate::services::discord_config_audit::audit_and_reconcile_config_only(
-                    root,
-                    loaded.config,
-                    loaded.path,
-                    loaded.existed,
-                    false,
-                )
-                .map_err(|error| {
-                    format!("Failed to persist config audit after PG migration: {error}")
-                })?
-                .config;
+                config =
+                    crate::services::discord_config_audit::audit_and_reconcile_config_with_pool(
+                        root, loaded, false, pool,
+                    )
+                    .await
+                    .map_err(|error| {
+                        format!("Failed to persist config audit after PG migration: {error}")
+                    })?
+                    .config;
             }
             crate::services::settings::startup::startup_reseed_with_warmup_pool(pool, &config).await
         })
