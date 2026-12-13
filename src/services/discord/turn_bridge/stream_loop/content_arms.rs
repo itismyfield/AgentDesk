@@ -15,6 +15,16 @@ pub(super) use types::{
     StreamContentArmState,
 };
 
+pub(in crate::services::discord) fn codex_error_guidance(
+    message: &str,
+    code: &str,
+) -> Option<String> {
+    match resolve_tui_error(&ProviderKind::Codex, message, code).presentation {
+        ProviderErrorPresentation::Failure(text) => Some(text),
+        ProviderErrorPresentation::PromptTooLong(_) => None,
+    }
+}
+
 fn active_usage_snapshot_is_eligible_for_compact(
     provider: &ProviderKind,
     turn_source: crate::services::discord::inflight::TurnSource,

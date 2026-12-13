@@ -12,6 +12,13 @@ impl CapturedReadyDeliveryCommit {
             )?;
             return Some(self);
         }
+        let notice = self.state.native_terminal_notice().is_some();
+        if notice
+            && (!self.delivery.body_withheld
+                || crate::services::provider::cancel_requested(current.map(Arc::as_ref)))
+        {
+            return None;
+        }
         if let Some(pending) = self.delivery.pending_anchor.take()
             && !matches!(
                 pending.bind_after_actor_check(&self.shared, &mut self.state),
@@ -48,7 +55,7 @@ impl CapturedReadyDeliveryCommit {
                 "recovery_idle_captured_response",
             ),
             inflight::GuardedSaveOutcome::Saved
-        ) && (withheld || self.state.terminal_delivery_completed()))
+        ) && (withheld || (!notice && self.state.terminal_delivery_completed())))
         .then_some(self)
     }
 }

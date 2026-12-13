@@ -97,10 +97,6 @@ impl AdmittedRestartTerminal {
         if hot_swap {
             return kept(state, "a hot-swap handoff owns the row");
         }
-        // Where O owns the body its frontier keeps that body; an unreadable answer keeps the row.
-        let Some(o_body) = o_owns(state) else {
-            return kept(state, "O ownership is unreadable");
-        };
         // A prior process's turn has no actor here; one present now is another turn's.
         if super::mailbox_snapshot(shared, channel_id)
             .await
@@ -121,7 +117,21 @@ impl AdmittedRestartTerminal {
             };
             row = taken;
         }
-        if o_body {
+        let notice = row.native_terminal_notice();
+        let o_body = if notice.is_some() {
+            false
+        } else if let Some(owned) = o_owns(&row) {
+            owned
+        } else {
+            return kept(state, "O ownership is unreadable");
+        };
+        if let Some(notice) = notice {
+            if !notice.deliver(Some(http), shared, &mut row, None).await {
+                return kept(state, "the quota notice was not acknowledged");
+            }
+            #[cfg(any(test, feature = "test-support"))]
+            test_hooks::stop_after_ack(&row);
+        } else if o_body {
             super::super::outbound::completed_turn_ledger::o_pending::capture(provider, &row).await;
             // Nothing is sent for O's body; an Aborted still shows its stop as a reply.
             let reply = crate::services::discord::turn_bridge::before_start_stop::send_stop_reply;
@@ -172,6 +182,9 @@ impl AdmittedRestartTerminal {
         }
         // The admitted terminal ends the execution; its receipt commits before the row goes.
         let ended = match self.kind() {
+            NativeTerminalKind::Completed if row.failed_notice_ack() => {
+                crate::db::turns::TerminalOutcome::Failed
+            }
             NativeTerminalKind::Completed => {
                 super::receipt_settle::body_outcome(&row.full_response)
             }

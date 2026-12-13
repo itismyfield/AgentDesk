@@ -54,6 +54,7 @@ pub mod empty_response_recovery;
 mod foreign_terminal_handoff;
 pub(in crate::services::discord) use foreign_terminal_handoff::resume as resume_foreign_terminal_custody;
 mod prompt_too_long_guidance;
+mod provider_terminal_notice;
 mod queue_retry_silence;
 mod recovery_retry;
 #[cfg(all(unix, any(test, feature = "test-support")))]
@@ -94,10 +95,6 @@ pub async fn run_terminal_outcome_delivery(
         state.cancel_token.turn_nonce(),
     )
     .await;
-    if !ctx.cancelled && !ctx.transport_error && !ctx.is_prompt_too_long && !ctx.recovery_retry {
-        completion_proof::capture((&state.provider, &state.inflight_state, &state.full_response))
-            .await;
-    }
     let claude_tui_followup_busy_readiness_timeout =
         bridge_claude_tui_followup_busy_readiness_timeout(
             &state.provider,
@@ -105,16 +102,18 @@ pub async fn run_terminal_outcome_delivery(
             ctx.tui_error_classification,
         ) || completion_proof::waiting(&state.inflight_state).is_some();
     let mut body_held_for_child_writer = false;
-    let (receipt_disposition, mut preserve_inflight_for_cleanup_retry, mut terminal_outcome) =
-        foreign_terminal_handoff::prepare_receipt_disposition(
-            &ctx,
-            &mut state,
-            claude_tui_followup_busy_readiness_timeout,
-        )
-        .await;
-    let already_receipted =
-        receipt_disposition == rowless_receipt::TerminalReceiptDisposition::AlreadyDelivered;
-    let may_publish = receipt_disposition == rowless_receipt::TerminalReceiptDisposition::Continue;
+    let provider_terminal_notice::Route {
+        notice,
+        already_receipted,
+        may_publish,
+        mut preserve_inflight_for_cleanup_retry,
+        mut terminal_outcome,
+    } = provider_terminal_notice::prepare(
+        &ctx,
+        &mut state,
+        claude_tui_followup_busy_readiness_timeout,
+    )
+    .await;
     let (channel_id, user_msg_id) = (ctx.channel_id, ctx.user_msg_id);
     let (current_msg_id, status_panel_msg_id) = (ctx.current_msg_id, ctx.status_panel_msg_id);
     let (cancelled, transport_error) = (ctx.cancelled, ctx.transport_error);
@@ -246,7 +245,11 @@ pub async fn run_terminal_outcome_delivery(
     }
 
     let mut epilogue_response = None;
-    if already_receipted {
+    if let Some(guidance) = notice {
+        provider_failure = true;
+        terminal_delivery_committed = !preserve_inflight_for_cleanup_retry;
+        epilogue_response = Some(guidance);
+    } else if already_receipted {
         (terminal_delivery_committed, terminal_body_visible) = (true, true);
         epilogue_response = Some(full_response.clone());
     } else if !may_publish {
@@ -451,21 +454,16 @@ pub async fn run_terminal_outcome_delivery(
             &mut preserve_inflight_for_cleanup_retry,
         )
         .await;
-        provider_failure = status_panel::provider_failure::is_provider_failure_turn(
-            transport_error,
+        let o_notice;
+        (provider_failure, o_notice) = provider_terminal_notice::classify(
+            &ctx,
+            &inflight_state,
             resume_failure_detected,
-            busy_requeue_outcome.is_some() || claude_tui_followup_pre_submit_requeue_candidate,
-            inflight_state.silent_turn,
-            &full_response,
+            busy_requeue_outcome.is_some(),
+            terminal_empty_response_notice.is_some(),
+            direct && o_body_cut == Ok(true),
+            (&full_response, &mut delivery_response),
         );
-        // O posts native answers; the bridge still shows its failure and empty-response notices.
-        // These notices are chrome and send without an answer claim.
-        let o_notice = (provider_failure || terminal_empty_response_notice.is_some())
-            && direct
-            && o_body_cut == Ok(true);
-        if o_notice && provider_failure {
-            delivery_response = full_response.clone();
-        }
         // An empty-response notice or TUI chrome is no answer, so it sends without a claim.
         let answerless =
             o_notice || no_answer(&full_response, response_sent_offset, &delivery_response);
@@ -546,23 +544,15 @@ pub async fn run_terminal_outcome_delivery(
             } else if o_notice
                 && current_message_anchor::turn_mode_anchorless(channel_id, current_msg_id)
             {
-                // A turn with no anchor shows its notice as a reply; only that reply settles it.
-                let anchorless = current_message_anchor::send_anchorless_notice;
-                let event = "turn_bridge_o_notice";
-                if anchorless(
+                terminal_delivery_committed = provider_terminal_notice::send_anchorless(
                     &shared_owned,
                     channel_id,
                     &inflight_state,
                     &delivery_response,
-                    event,
                 )
-                .await
-                .is_some()
-                {
-                    (terminal_delivery_committed, terminal_body_visible) = (true, true);
-                } else {
-                    preserve_inflight_for_cleanup_retry = true;
-                }
+                .await;
+                terminal_body_visible = terminal_delivery_committed;
+                preserve_inflight_for_cleanup_retry |= !terminal_delivery_committed;
             } else if can_deliver_directly {
                 // #5264 PR-B: the admitted latch narrows the PINNED receipt/frontier end
                 // only. The legacy #3041 exclusion lease keeps the observed tmux end;
@@ -1027,6 +1017,7 @@ pub async fn run_terminal_outcome_delivery(
     #[cfg(unix)]
     if let Some(user_msg_id) = user_msg_id
         && !input_marked
+        && !provider_failure
         && completion_proof::ran_to_end(
             &ctx,
             &inflight_state,

@@ -115,7 +115,8 @@ pub(super) fn can_fast_path_captured_full_response(
 }
 
 pub(super) fn recovery_has_post_work_ready_evidence(state: &inflight::InflightTurnState) -> bool {
-    !state.full_response.trim().is_empty()
+    state.native_terminal_notice().is_some()
+        || !state.full_response.trim().is_empty()
         || state.any_tool_used
         || state.has_post_tool_text
         || state
@@ -196,5 +197,8 @@ pub(super) fn recovery_terminal_delivery_already_committed(
     // Planned restart and rebind-origin rows carry their own lifecycle owners:
     // this fast path is only for stale ordinary turns whose Discord terminal
     // response was already delivered before recovery tried to re-register them.
-    state.terminal_delivery_completed() && state.restart_mode.is_none() && !state.rebind_origin
+    state.terminal_delivery_completed()
+        && state.native_terminal_notice().is_none()
+        && state.restart_mode.is_none()
+        && !state.rebind_origin
 }

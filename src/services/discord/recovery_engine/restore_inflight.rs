@@ -217,6 +217,10 @@ pub async fn restore_inflight_states(
             continue;
         }
 
+        if state.native_terminal_notice().is_some() {
+            settle_ready_without_output(http, shared, provider, &state).await;
+            continue;
+        }
         // Skip rows whose on-disk `runtime_kind` was a
         // present-but-unknown variant string. `load_inflight_states_from_root`
         // distinguishes this from "field absent" (legacy v7 rows) via the
@@ -1454,21 +1458,7 @@ pub async fn restore_inflight_states(
                 inflight_or_legacy_tmux_ready_for_input(provider, &state, name, true)
             })
         {
-            if settle_ready_without_output(shared, provider, &state, |final_text| {
-                let state = &state;
-                async move {
-                    relay_captured_recovery_terminal_notice(
-                        http,
-                        shared,
-                        provider,
-                        state,
-                        &final_text,
-                    )
-                    .await
-                }
-            })
-            .await
-            {
+            if settle_ready_without_output(http, shared, provider, &state).await {
                 continue;
             }
         }

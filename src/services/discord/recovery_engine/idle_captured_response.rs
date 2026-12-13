@@ -24,7 +24,18 @@ impl SourceAtEof {
         let metadata = file.metadata().ok()?;
         if row.requires_pinned_terminal_recovery() {
             let captured = inflight::CodexRange::from_retained_tui_terminal(row)?;
-            captured.revalidated_source(row).ok()??;
+            if row.native_terminal_notice().is_some() {
+                let tmux = row.tmux_session_name.as_deref()?;
+                let live =
+                    crate::services::session_host::with_tmux_source_authority(tmux, |authority| {
+                        captured.source_authority_is_live(authority)
+                    });
+                if !live || !inflight::StreamRelayAuthority::from_state(row).bridge_owns_relay() {
+                    return None;
+                }
+            } else {
+                captured.revalidated_source(row).ok()??;
+            }
         } else if metadata.len() != row.last_offset {
             return None;
         }
@@ -61,11 +72,12 @@ pub async fn recover_idle_partial_response(
     let Some(tmux) = row.tmux_session_name.as_deref() else {
         return false;
     };
-    if !recovery_ready_without_output_has_captured_response(row)
+    let body_ready = recovery_ready_without_output_has_captured_response(row)
+        && !row.terminal_delivery_completed()
+        && row.current_msg_id != 0;
+    if (!body_ready && row.native_terminal_notice().is_none())
         || row.restart_mode.is_some()
         || row.rebind_origin
-        || row.terminal_delivery_completed()
-        || row.current_msg_id == 0
         || shared.relay_emission_in_flight(ChannelId::new(row.channel_id))
         || (!row.requires_pinned_terminal_recovery()
             && !crate::services::provider::tmux_session_fallback_ready_for_input(
@@ -174,7 +186,8 @@ pub async fn recover_idle_partial_response_from_ready_source(
                 http, shared, provider, state, &text, gateway,
             )
             .await;
-            let confirmed_typed = state.requires_pinned_terminal_recovery()
+            let confirmed_typed = !outcome.body_withheld
+                && state.requires_pinned_terminal_recovery()
                 && matches!(outcome.outcome, RecoveryRelayOutcome::Delivered);
             if !confirmed_typed && SourceAtEof::capture(state, output).as_ref() != Some(source) {
                 outcome.outcome = RecoveryRelayOutcome::TransientFailure;
@@ -277,18 +290,39 @@ pub(super) async fn finish_recovered_turn_mailbox_with_snapshot(
         .await
 }
 
-pub(super) async fn settle_ready_without_output<F, Fut>(
+pub(super) async fn settle_ready_without_output(
+    http: &Arc<serenity::Http>,
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     state: &inflight::InflightTurnState,
-    relay: F,
-) -> bool
-where
-    F: FnOnce(String) -> Fut,
-    Fut: std::future::Future,
-    Fut::Output: Into<CapturedRecoveryDelivery>,
-{
-    settle_ready_without_output_for_actor(shared, provider, state, None, relay).await
+) -> bool {
+    #[cfg(unix)]
+    let source = if state.native_terminal_notice().is_some() && !state.failed_notice_ack() {
+        let Some(output) = state.output_path.as_deref().map(Path::new) else {
+            return false;
+        };
+        let Some(source) = SourceAtEof::capture(state, output) else {
+            return false;
+        };
+        Some((output, source))
+    } else {
+        None
+    };
+    settle_ready_without_output_for_actor(shared, provider, state, None, |text| async move {
+        let delivery =
+            relay_captured_recovery_terminal_notice(http, shared, provider, state, &text).await;
+        #[cfg(unix)]
+        if let Some((output, before)) = source
+            && SourceAtEof::capture(state, output).as_ref() != Some(&before)
+        {
+            return CapturedRecoveryDelivery::without_anchor(
+                RecoveryRelayOutcome::TransientFailure,
+                true,
+            );
+        }
+        delivery
+    })
+    .await
 }
 
 pub async fn settle_ready_without_output_for_actor<F, Fut>(
@@ -337,20 +371,31 @@ where
         || current.as_ref().is_none_or(|current| {
             !inflight::InflightEpisodePin::from_state(state).matches_state(current)
                 || current.save_generation != state.save_generation
+                || current.tui_terminal_kind != state.tui_terminal_kind
+                || current.tui_terminal_error != state.tui_terminal_error
+                || current.tui_terminal_source_file_identity
+                    != state.tui_terminal_source_file_identity
+                || current.tui_terminal_generation_mtime_ns
+                    != state.tui_terminal_generation_mtime_ns
         })
     {
         return false;
     }
     let mut snapshot = super::turn_finalizer::SyntheticClaimSnapshot::from_row(state);
     snapshot.recovery_actor = actor.map(Arc::downgrade);
-    if recovery_ready_without_output_already_delivered(state) {
+    let notice = state.native_terminal_notice();
+    if (notice.is_some() && state.failed_notice_ack())
+        || recovery_ready_without_output_already_delivered(state)
+    {
         retire_captured_ready_response(shared, provider, state, snapshot, |snapshot| {
             finish_recovered_turn_mailbox_for_captured_state(shared, provider, state, snapshot)
         })
         .await;
         return true;
     }
-    if terminal_text_idempotency::captured_terminal_receipt_exists(provider, state) {
+    if notice.is_none()
+        && terminal_text_idempotency::captured_terminal_receipt_exists(provider, state)
+    {
         settle_captured_ready_delivery(
             shared,
             provider,
@@ -365,23 +410,26 @@ where
     let Some(relay) = relay else {
         return false;
     };
-    if recovery_ready_without_output_has_captured_response(state) {
+    let final_text = if let Some(notice) = notice {
+        if state.terminal_receipt.is_some() {
+            return false;
+        }
+        notice.0
+    } else if recovery_ready_without_output_has_captured_response(state) {
         // response_sent_offset covers frozen Discord prefixes, unlike last_offset
         // and last_watcher_relayed_offset, which use source JSONL coordinates.
         let response = &state.full_response[state.response_sent_offset..];
-        let final_text = super::formatting::format_for_discord_with_provider(response, provider);
-        let delivery = relay(final_text).await.into();
-        // A captured partial answer remains a delivery obligation even after a
-        // permanent channel error. Reuse the same nonce/save-generation CAS as
-        // the idle drain; legacy force-clear/budget identity is too broad here.
-        settle_captured_ready_delivery(shared, provider, state, actor, snapshot, delivery).await;
-        return true;
-    }
-    tracing::warn!(
-        channel_id = state.channel_id,
-        "recovery: ready source at EOF has no terminal receipt or recoverable response suffix; preserving for watcher reattach"
-    );
-    false
+        super::formatting::format_for_discord_with_provider(response, provider)
+    } else {
+        tracing::warn!(
+            channel_id = state.channel_id,
+            "recovery: ready source at EOF has no terminal receipt or recoverable response suffix; preserving for watcher reattach"
+        );
+        return false;
+    };
+    let delivery = relay(final_text).await.into();
+    settle_captured_ready_delivery(shared, provider, state, actor, snapshot, delivery).await;
+    true
 }
 
 async fn settle_captured_ready_delivery(
@@ -438,7 +486,7 @@ pub async fn retire_captured_ready_response<F, Fut>(
         .as_ref()
         .and_then(std::sync::Weak::upgrade);
     // Settle the delivered scheduled turn before this row can be dropped.
-    if committed.terminal_delivery_completed() {
+    if committed.terminal_delivery_completed() && !committed.failed_notice_ack() {
         let outcome = crate::services::discord::scheduled_turn::recovered_outcome(
             committed,
             &committed.full_response,

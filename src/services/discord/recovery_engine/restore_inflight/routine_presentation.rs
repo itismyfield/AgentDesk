@@ -10,7 +10,8 @@ pub async fn settle_routine_no_visible(
     saved: &inflight::InflightTurnState,
 ) -> bool {
     // A pane's body that was not held keeps its watcher's and output owner's existing recovery.
-    if saved.terminal_receipt.is_some()
+    if saved.native_terminal_notice().is_some()
+        || saved.terminal_receipt.is_some()
         || saved.tui_terminal_kind == Some(NativeTerminalKind::Aborted)
         || !saved.routine_presentation.quiet(&saved.full_response)
         || (!saved.routine_presentation.holds_body() && saved.tmux_session_name.is_some())

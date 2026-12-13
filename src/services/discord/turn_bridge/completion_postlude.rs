@@ -452,7 +452,7 @@ pub(super) async fn run_completion_postlude(
         "recovery_retry"
     } else if is_prompt_too_long {
         "prompt_too_long"
-    } else if transport_error {
+    } else if transport_error || provider_failure {
         "transport_error"
     } else if bridge_output_owner == Some(BridgeOutputOwner::WatcherRelay) {
         "watcher_relay"
@@ -746,9 +746,10 @@ pub(super) async fn run_completion_postlude(
     let synthetic_cleanup_owned = ownership
         .owns_synthetic_cleanup(terminal_delivery_committed)
         .await;
-    if !synthetic_cleanup_owned {
-        // Durable identity may be unchanged by RecoveryKickoff. Never use the
-        // nonce-only row guard after the captured mailbox allocation changed.
+    if !synthetic_cleanup_owned
+        || (preserve_inflight_for_cleanup_retry
+            && inflight_state.native_terminal_notice().is_some())
+    {
         inflight_guard.defuse();
         completion_guard.relinquish_bridge_authority();
     } else if cancelled && cancel_token.restart_mode().is_some() {
@@ -840,12 +841,6 @@ pub(super) async fn run_completion_postlude(
             );
         }
     } else {
-        // #3041 P1-2 (codex P1-c): the clear branch is reached IFF the pure
-        // epilogue seam agrees inflight must be cleared — i.e. NOT preserving
-        // for retry (a B2 Skip sets `preserve_inflight_for_cleanup_retry`) and
-        // NOT delegating output. This keeps the production fork and the
-        // unit-tested `bridge_epilogue_clears_inflight` seam in lockstep so a
-        // Skip can never silently reach this destroy-inflight path.
         debug_assert!(
             bridge_epilogue_clears_inflight(
                 preserve_inflight_for_cleanup_retry,
@@ -916,6 +911,10 @@ pub(super) async fn run_completion_postlude(
                 this_turn_user_msg_id,
                 "turn bridge epilogue kept the inflight row marked: its receipt is not committed"
             );
+        } else if inflight_state.failed_notice_ack()
+            && inflight_state.native_terminal_notice().is_some()
+        {
+            super::super::inflight::clear_inflight_state_for_snapshot(&provider, &inflight_state);
         } else if bridge_epilogue_identity_guards_inflight_clear(this_turn_user_msg_id)
             || inflight_state.turn_start_offset.is_some()
         {

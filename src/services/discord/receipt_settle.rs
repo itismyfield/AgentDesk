@@ -361,10 +361,9 @@ pub async fn settle_boot(
 ) -> (Vec<InflightTurnState>, BootReceipts) {
     let states = inflight::removal::boot_reaper::recorded_recovery::without_recorded(states);
     let pool = shared.pg_pool.as_ref();
-    for state in states
-        .iter()
-        .filter(|state| state.terminal_delivery_completed())
-    {
+    for state in states.iter().filter(|state| {
+        state.terminal_delivery_completed() && state.native_terminal_notice().is_none()
+    }) {
         // A watcher mirror on a native-held row is no outcome; its native completion settles it.
         if native_held(shared, state).await {
             continue;
@@ -374,6 +373,12 @@ pub async fn settle_boot(
     let mut kept = Vec::with_capacity(states.len());
     let mut watched = Vec::new();
     for state in states {
+        if state.native_terminal_notice().is_some() {
+            if !native_held(shared, &state).await {
+                kept.push(state);
+            }
+            continue;
+        }
         if state.terminal_receipt.is_some() {
             settle_marked(shared, &state).await;
             continue;

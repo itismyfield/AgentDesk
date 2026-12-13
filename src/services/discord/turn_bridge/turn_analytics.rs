@@ -52,7 +52,10 @@ pub(super) async fn record_terminal_receipt(
             outcome,
         ),
         outcome,
-        confirmed_at: chrono::Utc::now(),
+        confirmed_at: inflight_state
+            .terminal_receipt
+            .filter(|stamp| stamp.outcome == outcome)
+            .map_or_else(chrono::Utc::now, |stamp| stamp.confirmed_at),
     };
     for attempt in 1..=RECEIPT_ATTEMPTS {
         match record_turn_receipt(pool, &receipt).await {

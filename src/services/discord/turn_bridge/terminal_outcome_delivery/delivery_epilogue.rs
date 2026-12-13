@@ -133,7 +133,8 @@ pub(super) async fn handle_delivery_epilogue(
         || ctx.claude_tui_busy_requeue_pending
         || state.busy_requeue_outcome.is_some()
         || super::completion_proof::waiting(state.inflight_state).is_some();
-    let input_confirmed = !waiting && super::completion_proof::input_confirmed(&provider, state.inflight_state, &full_response);
+    let failed_notice = ctx.provider_failure && state.inflight_state.failed_notice_ack();
+    let input_confirmed = !failed_notice && !waiting && super::completion_proof::input_confirmed(&provider, state.inflight_state, &full_response);
     let projection_allowed = ctx.terminal_delivery_committed && (input_confirmed || (ctx.provider_failure && !waiting));
 
     let mut response_sent_offset = *state.response_sent_offset;
@@ -150,10 +151,12 @@ pub(super) async fn handle_delivery_epilogue(
     match message {
         DeliveryEpilogueMessage::PostCommit => {
         if terminal_delivery_committed {
-            response_sent_offset = full_response.len();
-            inflight_state.response_sent_offset = response_sent_offset;
-            inflight_state.terminal_delivery_committed = true;
-            inflight_state.full_response = full_response.clone();
+            if !failed_notice {
+                response_sent_offset = full_response.len();
+                inflight_state.response_sent_offset = response_sent_offset;
+                inflight_state.terminal_delivery_committed = true;
+                inflight_state.full_response = full_response.clone();
+            }
             // The scheduled outcome is mirrored with the commit so a crash before the
             // postlude record still settles this exact turn.
             let scheduled_outcome = crate::services::scheduled_messages::turn_completion::classify(
@@ -178,7 +181,7 @@ pub(super) async fn handle_delivery_epilogue(
                     response_sent_offset,
                 },
             );
-            for frozen_msg_id in terminal_full_replay_cleanup_msg_ids.drain(..).filter(|_| !ctx.already_receipted) {
+            for frozen_msg_id in terminal_full_replay_cleanup_msg_ids.drain(..).filter(|_| !ctx.already_receipted && !failed_notice) {
                 // #5413/#3607: current_msg_id is the terminal answer and is
                 // already excluded here, so no terminal-anchor guard is
                 // needed — every drained id is a non-terminal streamed prefix.
@@ -300,7 +303,7 @@ pub(super) async fn handle_delivery_epilogue(
 
         settle_terminal_dispatch(TerminalDispatchSettlement {
             shared: &shared_owned, dispatch_id: dispatch_id.as_deref(), adk_cwd: adk_cwd.as_deref(),
-            full_response: &full_response, should_complete: should_complete_work_dispatch_after_delivery && !waiting,
+            full_response: &full_response, should_complete: should_complete_work_dispatch_after_delivery && !waiting && !failed_notice,
             should_fail: should_fail_dispatch_after_delivery && !waiting, committed: terminal_delivery_committed,
             preserve: preserve_inflight_for_cleanup_retry, resume_failure: resume_failure_detected, recovery_retry,
         }).await;

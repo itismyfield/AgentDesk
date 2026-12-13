@@ -909,6 +909,7 @@ async fn i7651_live_pinned_terminal_keeps_unowned_answer_pg() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn terminal_error_live_notice_survives_mirror_and_settles_failed_pg() {
+    use crate::services::discord::turn_finalizer::{FinalizeContext, SyntheticClaimSnapshot, TerminalEvent, TurnKey};
     use crate::services::agent_protocol::{CodexTurnError, NativeTerminalKind};
     use crate::services::discord::{recovery_engine::o_cut_recorder, shared_state::test_rest};
     use crate::services::discord::turn_bridge::terminal_outcome_delivery::rowless_receipt_test_support::{
@@ -976,6 +977,24 @@ async fn terminal_error_live_notice_survives_mirror_and_settles_failed_pg() {
             )
             .await
         );
+        crate::services::discord::increment_global_active(&driver.shared, "live quota");
+        driver
+            .shared
+            .turn_finalizer
+            .submit_terminal_with_claim_snapshot(
+                TurnKey::new(
+                    channel,
+                    user.get(),
+                    driver.shared.restart.current_generation,
+                ),
+                provider.clone(),
+                TerminalEvent::Complete,
+                FinalizeContext::bridge(),
+                Some(SyntheticClaimSnapshot::from_row(row)),
+                driver.shared.clone(),
+            )
+            .await;
+        assert!(state.cancel_token.is_completion_cleanup());
         let output = run(ctx, state).await;
         let notices = discord.contents();
         assert_eq!(notices.len(), 1, "O={owned}, anchor={anchor}: {notices:?}");
@@ -986,7 +1005,12 @@ async fn terminal_error_live_notice_survives_mirror_and_settles_failed_pg() {
         assert_eq!(driver.completed_publications(), 0);
         assert!(!output.preserves_inflight());
         let durable = load().expect("notice ACK before postlude");
-        assert!(durable.save_generation > generation);
+        assert!(durable.save_generation >= generation + 2);
+        assert_eq!(output.inflight_state.tui_terminal_error, error);
+        assert_eq!(
+            output.inflight_state.terminal_receipt.unwrap().outcome,
+            crate::db::turns::TerminalOutcome::Failed
+        );
         assert_eq!(
             durable.save_generation,
             output.inflight_state.save_generation
@@ -1005,12 +1029,24 @@ async fn terminal_error_live_notice_survives_mirror_and_settles_failed_pg() {
                 .cancel_token
                 .is_none()
         );
-        let receipt =
-            crate::db::turns::find_origin_receipt(&pool, &origin, "", &[channel.to_string()])
-                .await
-                .unwrap()
-                .expect("durable terminal receipt");
+        let receipt = crate::db::turns::find_origin_receipt(
+            &pool,
+            &origin,
+            "",
+            &[DRIVER_CHANNEL_ID.to_string()],
+        )
+        .await
+        .unwrap()
+        .expect("durable terminal receipt");
         assert_eq!(receipt.terminal_outcome, "failed");
+        assert_eq!(
+            receipt.terminal_confirmed_at.timestamp_micros(),
+            durable
+                .terminal_receipt
+                .unwrap()
+                .confirmed_at
+                .timestamp_micros()
+        );
         assert_eq!(discord.contents(), notices);
         assert_eq!(driver.completed_publications(), 0);
     }

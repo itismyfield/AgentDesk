@@ -16,6 +16,8 @@ use futures::future::BoxFuture;
 
 #[path = "completion_delivery/commit.rs"]
 mod commit;
+#[path = "completion_delivery/native_terminal_notice.rs"]
+mod native_terminal_notice;
 pub(super) use commit::commit_captured_ready_delivery;
 
 pub const RECOVERY_NEUTRAL_NOTICE: &str = "ℹ️ 이전 실행은 종료됐거나 입력 가능한 상태지만, 이전 요청의 완료 여부는 확인하지 못했습니다. 요청을 자동으로 다시 실행하지는 않았습니다.";
@@ -115,6 +117,9 @@ async fn relay_captured(
     gateway: &dyn super::super::gateway::TurnGateway,
     hold: UnadoptedAnswer,
 ) -> CapturedRecoveryDelivery {
+    if let Some(notice) = state.native_terminal_notice() {
+        return notice.send(http, shared, state).await;
+    }
     if let Some(outcome) = relay_process_thread_body(shared, state, state.channel_id, text).await {
         return outcome.into();
     }

@@ -143,17 +143,60 @@ async fn terminal_error_round_trip_and_notice_ack_fences() {
     };
     let ack = |payload| commit(&mailbox, payload);
     assert!(ack(notice(first.clone(), old, Delivered)).await.is_none());
-    for outcome in [NoticeOnly, PermanentFailure, TransientFailure] {
+    let discord = super::super::o_cut_recorder::start(channel.get()).await;
+    let provider = ProviderKind::Codex;
+    {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let blocked = Arc::new(
+            serenity::HttpBuilder::new("test-token")
+                .proxy(format!("http://{}", listener.local_addr().unwrap()))
+                .ratelimiter_disabled(true)
+                .build(),
+        );
+        let pending =
+            relay_captured_recovery_terminal_notice(&blocked, &f.shared, &provider, &first, "");
+        tokio::pin!(pending);
+        let _connection = tokio::select! {
+            result = listener.accept() => result.unwrap(),
+            _ = &mut pending => panic!("first POST must still be pending"),
+        };
+        let skipped = relay_captured_recovery_terminal_notice(
+            &discord.http,
+            &f.shared,
+            &provider,
+            &first,
+            "",
+        )
+        .await;
+        assert_eq!(skipped.outcome, NoticeOnly);
+        assert!(
+            ack(CapturedReadyDeliveryCommit {
+                delivery: skipped,
+                ..notice(load(), next.clone(), Delivered)
+            })
+            .await
+            .is_none()
+        );
+        assert!(discord.contents().is_empty());
+        assert!(load().terminal_receipt.is_none());
+    }
+    for outcome in [PermanentFailure, TransientFailure] {
         assert!(ack(notice(load(), next.clone(), outcome)).await.is_none());
     }
     let successor = load();
+    assert!(
+        ack(CapturedReadyDeliveryCommit {
+            delivery: Delivered.into(),
+            ..notice(successor.clone(), next.clone(), Delivered)
+        })
+        .await
+        .is_none()
+    );
     assert!(ack(notice(first, next.clone(), Delivered)).await.is_none());
     assert_eq!(load().save_generation, successor.save_generation);
     assert_eq!(load().tui_terminal_error, successor.tui_terminal_error);
     assert!(load().terminal_receipt.is_none());
-    let discord = super::super::o_cut_recorder::start(channel.get()).await;
     assert!(recovery_has_post_work_ready_evidence(&successor));
-    let provider = ProviderKind::Codex;
     let relay = |text: String| {
         let (http, shared, state, provider) = (&discord.http, &f.shared, &successor, &provider);
         async move {
@@ -209,6 +252,43 @@ async fn terminal_error_round_trip_and_notice_ack_fences() {
         .await
     );
     assert!(f.load().is_none());
+    let mut later = f.state.clone();
+    later.turn_nonce = Some("quota-after-body".into());
+    later.user_msg_id += 1;
+    later.thread_id = Some(later.channel_id);
+    later.logical_channel_id = Some(later.channel_id + 100);
+    later.terminal_delivery_committed = true;
+    inflight::save_inflight_state(&later).unwrap();
+    let before = serde_json::to_value(load()).unwrap();
+    assert!(
+        !settle_ready_without_output_for_actor(
+            &f.shared,
+            &provider,
+            &kept,
+            None,
+            |_| -> std::future::Ready<RecoveryRelayOutcome> {
+                panic!("stale episode tried to publish")
+            }
+        )
+        .await
+    );
+    assert_eq!(serde_json::to_value(load()).unwrap(), before);
+    restore_inflight_turns(&discord.http, &f.shared, &provider).await;
+    assert!(f.load().is_none());
+    assert_eq!(discord.contents().len(), 2);
+    #[cfg(unix)]
+    assert!(
+        discord
+            .calls()
+            .last()
+            .unwrap()
+            .route
+            .contains(&format!("/channels/{}/messages", later.channel_id))
+    );
+    assert_eq!(
+        discord.calls().last().unwrap().reply_to,
+        Some(later.user_msg_id.to_string())
+    );
 }
 
 #[tokio::test(flavor = "current_thread")]
