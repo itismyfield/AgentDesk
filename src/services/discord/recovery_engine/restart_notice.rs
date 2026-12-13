@@ -25,20 +25,18 @@ pub(super) async fn schedule(
     provider: ShadowProvider,
     text: &str,
 ) -> bool {
-    let nonce = row.turn_nonce.as_deref();
-    let (Some(root), Some(intent)) = (
-        crate::config::runtime_root(),
-        Intent::exact(channel.get(), provider, nonce, row.born_generation),
+    let Some(intent) = Intent::exact(
+        channel.get(),
+        provider,
+        row.turn_nonce.as_deref(),
+        row.born_generation,
     ) else {
         return false;
     };
-    match tokio::task::spawn_blocking(move || reserve_direct(&root, &intent)).await {
-        Ok(Ok(true)) => {}
-        Ok(Ok(false)) => return true,
-        error => {
-            tracing::warn!(%channel, ?error, "restart notice reservation failed");
-            return false;
-        }
+    match reserve(intent).await {
+        Ok(true) => {}
+        Ok(false) => return true,
+        Err(()) => return false,
     }
     let marker = if text == completion_delivery::RECOVERY_NEUTRAL_NOTICE {
         text.to_owned()
@@ -105,4 +103,16 @@ pub(super) async fn settle_agy(
         "agy_drain_restart",
     );
     true
+}
+
+pub(super) async fn reserve(intent: Intent) -> Result<bool, ()> {
+    let root = crate::config::runtime_root().ok_or(())?;
+    let channel = intent.channel;
+    match tokio::task::spawn_blocking(move || reserve_direct(&root, &intent)).await {
+        Ok(Ok(reserved)) => Ok(reserved),
+        error => {
+            tracing::warn!(%channel, ?error, "restart notice reservation failed");
+            Err(())
+        }
+    }
 }

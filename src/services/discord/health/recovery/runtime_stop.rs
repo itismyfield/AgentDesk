@@ -68,7 +68,7 @@ pub(super) async fn stop_judged_channel_runtime(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: ChannelId,
-    stop: discord::turn_bridge::ChannelJudgement,
+    stop: discord::turn_stop::ChannelJudgement,
     reason: &str,
     cleanup_policy: crate::domain::tmux_cleanup::TmuxCleanupPolicy,
     _approved: Option<Option<&str>>,

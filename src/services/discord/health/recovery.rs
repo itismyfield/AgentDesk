@@ -284,7 +284,7 @@ pub async fn clear_provider_channel_runtime(
 
     let cleared = discord::mailbox_clear_channel(&shared, &provider, channel_id).await;
     if let Some(token) = cleared.removed_token {
-        discord::turn_bridge::stop_active_turn(
+        discord::turn_stop::stop_active_turn(
             &provider,
             &token,
             crate::domain::tmux_cleanup::TmuxCleanupPolicy::PreserveSession,

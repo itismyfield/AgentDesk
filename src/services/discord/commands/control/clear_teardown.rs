@@ -294,9 +294,7 @@ pub(super) async fn stop_released_turn(
     token: Option<Arc<CancelToken>>,
     clear_source: &str,
 ) -> bool {
-    use super::super::super::turn_bridge::tmux_runtime::{
-        stop_active_turn_on, stop_host::StopTarget,
-    };
+    use super::super::super::turn_stop::{stop_active_turn_on, stop_host::StopTarget};
     let Some(token) = token else {
         return true;
     };
@@ -304,9 +302,7 @@ pub(super) async fn stop_released_turn(
     // Herdr markers exist only on unix hosts; elsewhere no Herdr turn can be refused.
     #[cfg(unix)]
     let herdr = {
-        use super::super::super::turn_bridge::tmux_runtime::{
-            herdr_marked, stop_host::StopRefusal,
-        };
+        use super::super::super::turn_stop::{herdr_marked, stop_host::StopRefusal};
         matches!(&target, StopTarget::Refused { name, refusal: StopRefusal::Marker }
             if herdr_marked(name))
     };
