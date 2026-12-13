@@ -168,8 +168,8 @@ struct Fixture {
 }
 
 impl Fixture {
-    fn new(tag: &str, help: &str) -> Self {
-        let root = TestRuntimeRootGuard::new();
+    fn with_root(tag: &str, root: TestRuntimeRootGuard) -> Self {
+        let help = "--dangerously-bypass-hook-trust --no-daemon";
         let endpoint_lock = crate::services::claude_tui::hook_server::ENDPOINT_TEST_LOCK
             .lock()
             .unwrap_or_else(|p| p.into_inner());
@@ -251,7 +251,7 @@ impl Fixture {
     }
 
     fn admitted(tag: &str) -> Self {
-        Self::new(tag, "--dangerously-bypass-hook-trust --no-daemon")
+        Self::with_root(tag, TestRuntimeRootGuard::new())
     }
 
     fn model_selection_env(

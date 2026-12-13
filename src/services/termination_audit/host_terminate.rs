@@ -54,7 +54,7 @@ impl CloseAuthority {
     pub(crate) fn permits(&self, target: &crate::services::session_host::HerdrTarget) -> bool {
         #[cfg(unix)]
         if let Self::Replacement(proof) = self {
-            return proof.target() == target && proof.admitted();
+            return proof.target() == target && self.enabled();
         }
         self.enabled()
     }
@@ -63,7 +63,12 @@ impl CloseAuthority {
         match self {
             Self::Operator => crate::services::session_host::operation_policy::terminate_enabled(),
             #[cfg(unix)]
-            Self::Replacement(proof) => proof.admitted(),
+            Self::Replacement(proof) => {
+                use crate::services::provider::ProviderKind;
+                !proof.cancelled()
+                    && crate::services::turn_host::herdr_turn_switched_on_for(&ProviderKind::Codex)
+                    && crate::services::herdr_admission::check().is_ok()
+            }
         }
     }
 }

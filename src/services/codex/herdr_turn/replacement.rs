@@ -40,10 +40,8 @@ impl ChangedOptions {
         &self.target
     }
 
-    pub(crate) fn admitted(&self) -> bool {
-        !cancel_requested(self.cancel.as_deref())
-            && crate::services::turn_host::herdr_turn_switched_on_for(&ProviderKind::Codex)
-            && crate::services::herdr_admission::check().is_ok()
+    pub(crate) fn cancelled(&self) -> bool {
+        cancel_requested(self.cancel.as_deref())
     }
 }
 
