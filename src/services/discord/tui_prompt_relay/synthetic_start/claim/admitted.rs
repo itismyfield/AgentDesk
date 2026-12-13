@@ -49,7 +49,7 @@ pub(super) async fn claim_tui_direct_synthetic_turn_prepared(
     if !original_source_matches(&admission.fence, output_path.as_deref(), lease).await {
         return TuiDirectSyntheticTurnClaim::new(relay_owner, false, start_offset);
     }
-    super::super::super::super::turn_bridge::bind_cancel_token_tmux_runtime(
+    super::super::super::super::turn_stop::bind_cancel_token_tmux_runtime(
         provider,
         &cancel_token,
         tmux_session_name,

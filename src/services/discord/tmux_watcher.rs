@@ -256,7 +256,7 @@ pub async fn tmux_output_watcher_with_restore(
         );
     let mut current_offset = initial_offset;
     let input_fifo_path =
-        crate::services::discord::turn_bridge::tmux_runtime_paths(&tmux_session_name).1;
+        crate::services::discord::turn_stop::tmux_runtime_paths(&tmux_session_name).1;
     // #1216: leftover JSONL bytes from a buffer that contained more than one
     // turn-terminating event. `process_watcher_lines` now stops at the first
     // `result`/auth/overload event and leaves the rest in the buffer; this
