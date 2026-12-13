@@ -123,7 +123,7 @@ pub async fn run_postlude_for_owner(
         accumulated_memory_input_tokens: 0,
         accumulated_memory_output_tokens: 0,
         input_not_submitted: false,
-        transport_error: output.provider_failure,
+        transport_error: output.provider_failure && !output.inflight_state.failed_notice_ack(),
         provider_failure: output.provider_failure,
         api_friction_reports: Vec::new(),
         cancelled,

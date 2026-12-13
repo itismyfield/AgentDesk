@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::scheduled_messages::turn_completion::ScheduledTurnOutcome;
 use crate::services::turn_orchestrator::captured_ready_delivery::CapturedReadyDeliveryWrite;
 use tokio::sync::oneshot;
 
@@ -33,10 +34,21 @@ impl CapturedReadyDeliveryCommit {
         let withheld = self.delivery.body_withheld && (delivered || optional_notice);
         if withheld {
             let stamp = inflight::TerminalReceiptStamp {
+                codex_quota_ack: self.delivery.codex_quota_ack,
                 outcome: crate::db::turns::TerminalOutcome::Failed,
                 confirmed_at: chrono::Utc::now(),
             };
-            self.state.terminal_receipt.get_or_insert(stamp);
+            if notice {
+                self.state.terminal_receipt = Some(stamp);
+                if !self.state.failed_notice_ack() {
+                    return None;
+                }
+                self.state
+                    .scheduled
+                    .set_outcome(Some(ScheduledTurnOutcome::ProviderError));
+            } else {
+                self.state.terminal_receipt.get_or_insert(stamp);
+            }
         } else if delivered {
             self.state.terminal_delivery_committed = true;
             self.state.response_sent_offset = self.state.full_response.len();

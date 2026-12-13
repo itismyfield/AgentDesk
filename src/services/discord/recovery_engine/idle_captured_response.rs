@@ -297,7 +297,7 @@ pub(super) async fn settle_ready_without_output(
     state: &inflight::InflightTurnState,
 ) -> bool {
     #[cfg(unix)]
-    let source = if state.native_terminal_notice().is_some() && !state.failed_notice_ack() {
+    let source = if state.owes_quota_notice() {
         let Some(output) = state.output_path.as_deref().map(Path::new) else {
             return false;
         };
@@ -411,9 +411,6 @@ where
         return false;
     };
     let final_text = if let Some(notice) = notice {
-        if state.terminal_receipt.is_some() {
-            return false;
-        }
         notice.0
     } else if recovery_ready_without_output_has_captured_response(state) {
         // response_sent_offset covers frozen Discord prefixes, unlike last_offset
@@ -486,7 +483,7 @@ pub async fn retire_captured_ready_response<F, Fut>(
         .as_ref()
         .and_then(std::sync::Weak::upgrade);
     // Settle the delivered scheduled turn before this row can be dropped.
-    if committed.terminal_delivery_completed() && !committed.failed_notice_ack() {
+    if committed.terminal_delivery_completed() || committed.failed_notice_ack() {
         let outcome = crate::services::discord::scheduled_turn::recovered_outcome(
             committed,
             &committed.full_response,

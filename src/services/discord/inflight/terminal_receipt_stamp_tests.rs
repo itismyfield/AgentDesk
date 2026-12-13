@@ -29,6 +29,7 @@ fn row(channel_id: u64, origin: Option<&str>) -> InflightTurnState {
 
 fn stamp(outcome: TerminalOutcome) -> TerminalReceiptStamp {
     TerminalReceiptStamp {
+        codex_quota_ack: None,
         outcome,
         confirmed_at: chrono::Utc::now(),
     }

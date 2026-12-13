@@ -249,7 +249,11 @@ pub(in crate::services::discord) async fn settle_terminal(
     state: &InflightTurnState,
     outcome: TerminalOutcome,
 ) -> Option<bool> {
+    if state.owes_quota_notice() {
+        return None;
+    }
     let stamp = state.terminal_receipt.unwrap_or(TerminalReceiptStamp {
+        codex_quota_ack: None,
         outcome,
         confirmed_at: Utc::now(),
     });
@@ -311,6 +315,9 @@ async fn native_held(shared: &SharedData, state: &InflightTurnState) -> bool {
 
 /// Commits a marked receipt. Only a row outside native custody can be cleared here.
 async fn settle_marked(shared: &SharedData, state: &InflightTurnState) -> bool {
+    if state.owes_quota_notice() {
+        return false;
+    }
     let (Some(stamp), Some(provider)) = (state.terminal_receipt, state.provider_kind()) else {
         return false;
     };

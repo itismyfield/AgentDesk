@@ -9,6 +9,7 @@ pub async fn invalidate_stale_generation_scoped(
 ) -> Result<bool, RestoreFailure> {
     let protected = |row: &InflightTurnState| {
         row.herdr_before_start_stop.is_some()
+            || row.native_terminal_notice().is_some()
             || row.restart_mode.is_some()
             || row.rebind_origin
             || row.replay_rerun_blocked()

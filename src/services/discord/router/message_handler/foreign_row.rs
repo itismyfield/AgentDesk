@@ -337,6 +337,7 @@ mod tests {
             let mut marked = row(9);
             marked.input_origin_ids = vec!["G-unsettled".into()];
             marked.terminal_receipt = Some(inflight::TerminalReceiptStamp {
+                codex_quota_ack: None,
                 outcome: crate::db::turns::TerminalOutcome::Completed,
                 confirmed_at: chrono::Utc::now(),
             });

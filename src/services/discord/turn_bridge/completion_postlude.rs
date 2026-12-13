@@ -511,7 +511,11 @@ pub(super) async fn run_completion_postlude(
         }),
     );
     let scheduled = channel_writeback::ScheduledCompletion {
-        answer_committed: should_record_final_turn && !cancelled,
+        answer_committed: !cancelled
+            && (should_record_final_turn
+                || (terminal_delivery_committed
+                    && !preserve_inflight_for_cleanup_retry
+                    && inflight_state.failed_notice_ack())),
         empty_response: turn_outcome == "empty_response",
         full_response: &full_response,
         transcript_events: &transcript_events,

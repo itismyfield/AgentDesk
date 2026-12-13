@@ -916,6 +916,10 @@ async fn terminal_error_live_notice_survives_mirror_and_settles_failed_pg() {
         run, run_postlude,
     };
 
+    use crate::services::discord::scheduled_turn::ScheduledTurnMark;
+    use crate::services::scheduled_messages::turn_completion::{ScheduledTurnOutcome, tests::{launch_agent_delivery, stored_outcome}};
+    use crate::services::discord::turn_bridge::terminal_outcome_delivery::delivery_epilogue_test_support::DriverCall;
+
     let provider = ProviderKind::Codex;
     let channel = ChannelId::new(DRIVER_CHANNEL_ID);
     for (i, (owned, anchor)) in [
@@ -942,16 +946,50 @@ async fn terminal_error_live_notice_survives_mirror_and_settles_failed_pg() {
         Arc::get_mut(&mut driver.shared).unwrap().pg_pool = Some(pool.clone());
         let discord = o_cut_recorder::start(DRIVER_CHANNEL_ID).await;
         let _rest = test_rest::install(discord.http.clone());
+        let dispatch = (i == 0).then_some("quota-work");
+        let _database = if let Some(id) = dispatch {
+            let config = driver._temp.path().join("config");
+            std::fs::create_dir_all(&config).unwrap();
+            std::fs::write(
+                config.join("agentdesk.yaml"),
+                "server: {}\ndatabase:\n  enabled: true\n",
+            )
+            .unwrap();
+            let url = format!(
+                "{}/{}",
+                crate::db::dispatch_test_db::postgres_base_database_url(),
+                db.database_name()
+            );
+            sqlx::query("INSERT INTO task_dispatches (id, status, dispatch_type) VALUES ($1, 'dispatched', 'implementation')")
+                .bind(id).execute(&pool).await.unwrap();
+            Some(
+                crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
+                    "DATABASE_URL",
+                    url.as_ref(),
+                ),
+            )
+        } else {
+            None
+        };
         driver.inflight.current_msg_id = anchor;
+        driver.inflight.status_message_id = Some(DRIVER_CURRENT_MSG_ID + 30);
         driver.inflight.provider = provider.as_str().into();
         driver.inflight.runtime_kind = Some(RuntimeHandoffKind::CodexTui);
-        let (mut ctx, mut state) = driver.parts_for_long_delivery(provider.clone(), None, None);
+        let (mut ctx, mut state) = driver.parts_for_long_delivery(provider.clone(), None, dispatch);
         let user = MessageId::new(DRIVER_USER_MSG_ID + 100 + i as u64);
         let origin = format!("terminal-quota-{i}");
         ctx.user_msg_id = Some(user);
         let row = &mut state.inflight_state;
         row.user_msg_id = user.get();
         row.input_origin_ids = vec![origin.clone()];
+        if i == 1 {
+            launch_agent_delivery(&pool, "quota-agent", &origin, false, "fail").await;
+            row.scheduled = ScheduledTurnMark::Scheduled {
+                turn_id: origin.clone(),
+                isolated: false,
+                outcome: None,
+            };
+        }
         row.anchorless_turn_mode = anchor == 0;
         row.turn_nonce = Some(origin.clone());
         row.tui_terminal_kind = Some(NativeTerminalKind::Completed);
@@ -1004,7 +1042,33 @@ async fn terminal_error_live_notice_survives_mirror_and_settles_failed_pg() {
         assert_eq!(discord.calls()[0].reply_to, Some(user.to_string()));
         assert_eq!(driver.completed_publications(), 0);
         assert!(!output.preserves_inflight());
+        assert!(output.status_panel_terminal_committed());
+        if let Some(id) = dispatch {
+            let status: String =
+                sqlx::query_scalar("SELECT status FROM task_dispatches WHERE id = $1")
+                    .bind(id)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            assert_eq!(status, "failed");
+        }
+        if i == 1 {
+            assert_eq!(
+                output.scheduled_outcome(),
+                Some(ScheduledTurnOutcome::ProviderError)
+            );
+        }
         let durable = load().expect("notice ACK before postlude");
+        assert_eq!(
+            durable
+                .terminal_receipt
+                .unwrap()
+                .codex_quota_ack
+                .unwrap()
+                .message_id
+                .get(),
+            900_001
+        );
         assert!(durable.save_generation >= generation + 2);
         assert_eq!(output.inflight_state.tui_terminal_error, error);
         assert_eq!(
@@ -1022,6 +1086,20 @@ async fn terminal_error_live_notice_survives_mirror_and_settles_failed_pg() {
         );
         assert!(!durable.terminal_delivery_committed);
         run_postlude(&driver, output, false, false).await;
+        if i == 1 {
+            assert_eq!(
+                stored_outcome(&pool, &origin).await.as_deref(),
+                Some("provider_error")
+            );
+        }
+        let edits = driver
+            .observations()
+            .into_iter()
+            .filter(|o| o.call == DriverCall::Edit)
+            .collect::<Vec<_>>();
+        assert_eq!(edits.len(), 1, "{edits:?}");
+        #[cfg(unix)]
+        assert!(edits[0].content.contains("실패"));
         assert!(load().is_none());
         assert!(
             mailbox_snapshot(&driver.shared, channel)

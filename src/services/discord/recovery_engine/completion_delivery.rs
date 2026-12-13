@@ -42,6 +42,7 @@ pub(super) fn should_advance_recovery_dispatch_after_relay(relay_ok: bool) -> bo
 }
 
 pub struct CapturedRecoveryDelivery {
+    pub(super) codex_quota_ack: Option<inflight::model::CodexQuotaAck>,
     pub(super) outcome: RecoveryRelayOutcome,
     pub(super) pending_anchor: Option<terminal_text_idempotency::PendingRecoveryAnchor>,
     /// Only the bodyless neutral notice was sent: the answer itself stays undelivered.
@@ -61,6 +62,7 @@ impl CapturedRecoveryDelivery {
     pub(super) fn without_anchor(outcome: RecoveryRelayOutcome, body_withheld: bool) -> Self {
         Self {
             outcome,
+            codex_quota_ack: None,
             pending_anchor: None,
             body_withheld,
         }
@@ -250,6 +252,7 @@ async fn relay_recovery_terminal_notice_with_capture(
         pending_anchor: recovery_context
             .as_ref()
             .and_then(RecoveryDeliveryContext::pending_anchor_after_delivery),
+        codex_quota_ack: None,
         body_withheld: false,
     }))
 }

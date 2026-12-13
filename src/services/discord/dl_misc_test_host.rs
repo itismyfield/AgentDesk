@@ -176,6 +176,7 @@ mod receipt_settle_boot_tests {
         let mut marked = row(&provider, 7_340_941, Some(ORIGIN));
         let marked_at = chrono::Utc::now() - chrono::Duration::minutes(5);
         marked.terminal_receipt = Some(TerminalReceiptStamp {
+            codex_quota_ack: None,
             outcome: TerminalOutcome::Cancelled,
             confirmed_at: marked_at,
         });

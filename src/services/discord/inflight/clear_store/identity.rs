@@ -366,6 +366,7 @@ pub(in crate::services::discord) fn clear_admitted_restart_terminal(
         || fresh.turn_nonce.as_deref() != Some(nonce)
         || super::reconcile_gate::row_is_current_generation(&fresh, current_generation)
         || other_kind
+        || fresh.owes_quota_notice()
         || !(fresh.terminal_delivery_committed || o_owned || fresh.terminal_receipt.is_some())
         || fresh.save_generation != snapshot.save_generation
         || !pin.matches_state(&fresh)

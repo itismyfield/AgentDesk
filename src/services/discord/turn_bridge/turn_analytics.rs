@@ -67,6 +67,7 @@ pub(super) async fn record_terminal_receipt(
         }
     }
     let stamp = crate::services::discord::inflight::TerminalReceiptStamp {
+        codex_quota_ack: None,
         outcome,
         confirmed_at: receipt.confirmed_at,
     };

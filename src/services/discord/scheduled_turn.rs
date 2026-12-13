@@ -236,6 +236,9 @@ pub(in crate::services::discord) fn recovered_outcome(
     state: &InflightTurnState,
     answer: &str,
 ) -> Option<ScheduledTurnOutcome> {
+    if state.failed_notice_ack() {
+        return Some(ScheduledTurnOutcome::ProviderError);
+    }
     match &state.scheduled {
         ScheduledTurnMark::Scheduled { outcome, .. } => *outcome,
         ScheduledTurnMark::Legacy => turn_completion::classify(answer, false, false),

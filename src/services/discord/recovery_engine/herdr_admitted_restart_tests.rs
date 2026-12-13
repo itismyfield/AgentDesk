@@ -409,8 +409,12 @@ async fn terminal_error_herdr_restart_retries_then_resumes_failed_ack() {
         message: error["message"].as_str().unwrap().into(),
         code: error["codex_error_info"].as_str().unwrap().into(),
     });
+    row.input_origin_ids = vec!["quota-restart".into()];
+    row.restart_generation = Some(1);
     let row = f.persist(&row);
     let shared = make_shared_data_for_tests();
+    assert_eq!(inflight::invalidate_stale_generation(&f.provider, 2), 0);
+    assert!(f.durable().unwrap().terminal_receipt.is_none());
     super::restore_inflight_turns(&dead_http(), &shared, &f.provider).await;
     let kept = f
         .durable()
@@ -418,6 +422,25 @@ async fn terminal_error_herdr_restart_retries_then_resumes_failed_ack() {
     assert_eq!(kept.tui_terminal_error, row.tui_terminal_error);
     assert!(kept.terminal_receipt.is_none());
     assert_eq!(kept.recovery_relay_attempts, 1);
+    let stale = inflight::TerminalReceiptStamp {
+        codex_quota_ack: None,
+        outcome: crate::db::turns::TerminalOutcome::Failed,
+        confirmed_at: chrono::Utc::now(),
+    };
+    assert!(matches!(
+        inflight::stamp_terminal_receipt_if_matches_identity(
+            &f.provider,
+            CHANNEL,
+            &inflight::InflightTurnIdentity::from_state(&kept),
+            kept.turn_nonce.as_deref(),
+            stale,
+        ),
+        inflight::GuardedSaveOutcome::Saved
+    ));
+    assert!(
+        !crate::services::discord::receipt_settle::settle_marked_row(&shared, &f.provider, CHANNEL)
+            .await
+    );
 
     let discord = super::o_cut_recorder::start(CHANNEL).await;
     let mailbox = shared.mailbox(ChannelId::new(CHANNEL));
@@ -438,6 +461,15 @@ async fn terminal_error_herdr_restart_retries_then_resumes_failed_ack() {
     assert_eq!(
         ack.terminal_receipt.unwrap().outcome,
         crate::db::turns::TerminalOutcome::Failed
+    );
+    assert_eq!(
+        ack.terminal_receipt
+            .unwrap()
+            .codex_quota_ack
+            .unwrap()
+            .message_id
+            .get(),
+        900_001
     );
     assert!(!ack.terminal_delivery_committed);
     assert_eq!(

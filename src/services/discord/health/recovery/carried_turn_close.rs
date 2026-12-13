@@ -450,6 +450,7 @@ pub(super) async fn commit_receipt(
     let stamp = row
         .terminal_receipt
         .unwrap_or(inflight::TerminalReceiptStamp {
+            codex_quota_ack: None,
             outcome: if aborted {
                 crate::db::turns::TerminalOutcome::Cancelled
             } else {

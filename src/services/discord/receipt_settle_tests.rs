@@ -152,6 +152,7 @@ async fn a_marked_row_reads_terminal_without_the_database() {
     let mut marked = row(&provider, 7_340_911, Some(ORIGIN));
     let confirmed_at = chrono::Utc::now();
     marked.terminal_receipt = Some(TerminalReceiptStamp {
+        codex_quota_ack: None,
         outcome: TerminalOutcome::Empty,
         confirmed_at,
     });

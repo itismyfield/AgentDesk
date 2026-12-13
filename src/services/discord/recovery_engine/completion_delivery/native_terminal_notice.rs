@@ -7,6 +7,8 @@ use crate::services::discord::outbound::serenity_reference::{
 };
 use crate::services::discord::turn_bridge::stream_loop::codex_error_guidance;
 
+const EVENT: &str = "codex_terminal_quota";
+
 pub(in crate::services::discord) struct NativeTerminalNotice(
     pub(in crate::services::discord) String,
 );
@@ -35,9 +37,38 @@ impl inflight::InflightTurnState {
         codex_error_guidance(&error.message, code).map(NativeTerminalNotice)
     }
 
+    fn quota_correlation(&self) -> String {
+        format!(
+            "{EVENT}:{}:{}:{}",
+            self.provider,
+            self.channel_id,
+            self.turn_nonce.as_deref().unwrap_or_default()
+        )
+    }
+
+    fn quota_ack(
+        &self,
+        message_id: std::num::NonZeroU64,
+    ) -> Option<inflight::model::CodexQuotaAck> {
+        let key = crate::services::discord::outbound::outbound_fingerprint(&[
+            &self.quota_correlation(),
+            &self.user_msg_id.to_string(),
+        ]);
+        Some(inflight::model::CodexQuotaAck {
+            message_id,
+            event_key: u64::from_str_radix(&key, 16).ok()?,
+        })
+    }
+
     pub(in crate::services::discord) fn failed_notice_ack(&self) -> bool {
         self.terminal_receipt
-            .is_some_and(|stamp| stamp.outcome == TerminalOutcome::Failed)
+            .filter(|stamp| stamp.outcome == TerminalOutcome::Failed)
+            .and_then(|stamp| stamp.codex_quota_ack)
+            .is_some_and(|ack| self.quota_ack(ack.message_id) == Some(ack))
+    }
+
+    pub(in crate::services::discord) fn owes_quota_notice(&self) -> bool {
+        self.native_terminal_notice().is_some() && !self.failed_notice_ack()
     }
 }
 
@@ -48,14 +79,8 @@ impl NativeTerminalNotice {
         shared: &Arc<SharedData>,
         row: &inflight::InflightTurnState,
     ) -> CapturedRecoveryDelivery {
-        let event = "codex_terminal_quota";
         let channel = ChannelId::new(row.channel_id);
-        let correlation = format!(
-            "{event}:{}:{}:{}",
-            row.provider,
-            row.channel_id,
-            row.turn_nonce.as_deref().unwrap_or_default()
-        );
+        let correlation = row.quota_correlation();
         let request = async {
             if let Some(user) = inflight::opt_message_id(row.user_msg_id).filter(|id| {
                 !crate::services::discord::is_synthetic_headless_message_id_raw(id.get())
@@ -67,7 +92,7 @@ impl NativeTerminalNotice {
                     user,
                     &self.0,
                     correlation,
-                    event.into(),
+                    EVENT.into(),
                 )
                 .await
             } else {
@@ -77,7 +102,7 @@ impl NativeTerminalNotice {
                     channel,
                     &self.0,
                     correlation,
-                    event.into(),
+                    EVENT.into(),
                 )
                 .await
             }
@@ -86,7 +111,13 @@ impl NativeTerminalNotice {
             .observe(BodySite::RecoveryNotice, BodyOffer::NonBody, request)
             .await;
         let outcome = match sent {
-            Ok(Some(_)) => RecoveryRelayOutcome::Delivered,
+            Ok(Some(id)) => {
+                let mut delivery =
+                    CapturedRecoveryDelivery::without_anchor(RecoveryRelayOutcome::Delivered, true);
+                delivery.codex_quota_ack =
+                    std::num::NonZeroU64::new(id.get()).and_then(|id| row.quota_ack(id));
+                return delivery;
+            }
             Ok(None) => RecoveryRelayOutcome::NoticeOnly,
             Err(_) => RecoveryRelayOutcome::TransientFailure,
         };
@@ -115,8 +146,8 @@ impl NativeTerminalNotice {
             return false;
         }
         *row = current;
-        if row.terminal_receipt.is_some() {
-            return row.failed_notice_ack();
+        if row.failed_notice_ack() {
+            return true;
         }
         let Some(http) = http else { return false };
         let delivery = self.send(http, shared, row).await;

@@ -67,12 +67,7 @@ fn synthetic_finalizer_turn_id(
         + SYNTHETIC_FINALIZER_TURN_ID_FLOOR
 }
 
-/// The terminal outcome and instant an execution confirmed before its receipt commit failed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TerminalReceiptStamp {
-    pub outcome: crate::db::turns::TerminalOutcome,
-    pub confirmed_at: chrono::DateTime<chrono::Utc>,
-}
+pub use super::terminal_receipt_stamp::{CodexQuotaAck, TerminalReceiptStamp};
 
 fn deserialize_native_stop_user_pin_tolerant<'de, D>(
     deserializer: D,

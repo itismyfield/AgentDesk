@@ -217,10 +217,6 @@ pub async fn restore_inflight_states(
             continue;
         }
 
-        if state.native_terminal_notice().is_some() {
-            settle_ready_without_output(http, shared, provider, &state).await;
-            continue;
-        }
         // Skip rows whose on-disk `runtime_kind` was a
         // present-but-unknown variant string. `load_inflight_states_from_root`
         // distinguishes this from "field absent" (legacy v7 rows) via the
@@ -289,6 +285,16 @@ pub async fn restore_inflight_states(
             provider,
             is_dm,
         };
+        if state.native_terminal_notice().is_some() {
+            let tmux = restore_tmux_session_name(provider, &state);
+            if matches!(
+                route.classify(&state, tmux.as_deref()).await,
+                routing_orphan::Destination::Owned(_)
+            ) {
+                settle_ready_without_output(http, shared, provider, &state).await;
+            }
+            continue;
+        }
         if state.agy_drain() {
             use super::routing_orphan::Destination;
             if matches!(

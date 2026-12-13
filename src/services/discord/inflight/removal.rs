@@ -347,7 +347,7 @@ pub(super) fn invalidate_stale_generation_in_root(
             Some(_) => {}
         }
         // An execution that consumed an origin ends here as failed; boot records that receipt.
-        if state.terminal_receipt.is_some()
+        if state.retain_for_terminal_settlement()
             || boot_reaper::recorded_recovery::keeps(root, provider, &state)
             || super::terminal_receipt_stamp::keep_owed_row_marked(&path, &state).is_some()
         {
@@ -418,7 +418,7 @@ pub(super) fn stale_removal_reason(
         return None;
     }
     // A marked row is removed only after boot or the next admission records its receipt.
-    if state.terminal_receipt.is_some() {
+    if state.retain_for_terminal_settlement() {
         return None;
     }
     match state.restart_mode {

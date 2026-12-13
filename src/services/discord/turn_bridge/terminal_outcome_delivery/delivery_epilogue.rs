@@ -122,9 +122,10 @@ pub(super) async fn handle_delivery_epilogue(
     let pool = shared_owned.pg_pool.as_ref();
     let replay = crate::services::discord::replay_policy::ordinary_outcome;
     let ordinary = replay(pool, ctx.cancel_token, state.inflight_state).await;
+    let failed_notice = terminal_delivery_committed && ctx.provider_failure && state.inflight_state.failed_notice_ack();
+    let should_fail_dispatch_after_delivery = ordinary && (ctx.should_fail_dispatch_after_delivery || failed_notice);
     let should_complete_work_dispatch_after_delivery =
-        ctx.should_complete_work_dispatch_after_delivery && ordinary;
-    let should_fail_dispatch_after_delivery = ctx.should_fail_dispatch_after_delivery && ordinary;
+        ctx.should_complete_work_dispatch_after_delivery && ordinary && !should_fail_dispatch_after_delivery;
     let bridge_relay_delegated_to_watcher = ctx.bridge_relay_delegated_to_watcher;
     let watcher_delivery_pin = ctx.watcher_delivery_pin;
     let can_deliver_directly = gateway.can_deliver_directly();
@@ -133,7 +134,6 @@ pub(super) async fn handle_delivery_epilogue(
         || ctx.claude_tui_busy_requeue_pending
         || state.busy_requeue_outcome.is_some()
         || super::completion_proof::waiting(state.inflight_state).is_some();
-    let failed_notice = ctx.provider_failure && state.inflight_state.failed_notice_ack();
     let input_confirmed = !failed_notice && !waiting && super::completion_proof::input_confirmed(&provider, state.inflight_state, &full_response);
     let projection_allowed = ctx.terminal_delivery_committed && (input_confirmed || (ctx.provider_failure && !waiting));
 
@@ -156,17 +156,13 @@ pub(super) async fn handle_delivery_epilogue(
                 inflight_state.response_sent_offset = response_sent_offset;
                 inflight_state.terminal_delivery_committed = true;
                 inflight_state.full_response = full_response.clone();
+                let scheduled_outcome = crate::services::scheduled_messages::turn_completion::classify(
+                    &full_response,
+                    ctx.transcript_terminal_error,
+                    ctx.provider_failure,
+                );
+                inflight_state.scheduled.set_outcome(scheduled_outcome.filter(|_| !cancelled));
             }
-            // The scheduled outcome is mirrored with the commit so a crash before the
-            // postlude record still settles this exact turn.
-            let scheduled_outcome = crate::services::scheduled_messages::turn_completion::classify(
-                &full_response,
-                ctx.transcript_terminal_error,
-                ctx.provider_failure,
-            );
-            inflight_state
-                .scheduled
-                .set_outcome(scheduled_outcome.filter(|_| !cancelled));
             let mirror_outcome =
                 crate::services::discord::inflight::save_inflight_state_if_identity_unchanged(
                     &mut *inflight_state,
@@ -303,7 +299,8 @@ pub(super) async fn handle_delivery_epilogue(
 
         settle_terminal_dispatch(TerminalDispatchSettlement {
             shared: &shared_owned, dispatch_id: dispatch_id.as_deref(), adk_cwd: adk_cwd.as_deref(),
-            full_response: &full_response, should_complete: should_complete_work_dispatch_after_delivery && !waiting && !failed_notice,
+            full_response: if failed_notice { &delivery_response } else { &full_response },
+            should_complete: should_complete_work_dispatch_after_delivery && !waiting,
             should_fail: should_fail_dispatch_after_delivery && !waiting, committed: terminal_delivery_committed,
             preserve: preserve_inflight_for_cleanup_retry, resume_failure: resume_failure_detected, recovery_retry,
         }).await;
@@ -345,7 +342,7 @@ pub(super) async fn handle_delivery_epilogue(
         );
         status_panel_terminal_committed = status_panel_completion_ready_after_terminal_body(
             terminal_delivery_committed,
-            terminal_body_visible || no_visible_result,
+            terminal_body_visible || failed_notice || no_visible_result,
             preserve_inflight_for_cleanup_retry,
         ) && projection_allowed;
         if status_panel_terminal_committed {

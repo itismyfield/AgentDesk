@@ -785,6 +785,7 @@ impl RecoveryHold {
         }
         row.terminal_receipt =
             (case == Read::MarkedRow).then_some(inflight::TerminalReceiptStamp {
+                codex_quota_ack: None,
                 outcome: crate::db::turns::TerminalOutcome::Completed,
                 confirmed_at: chrono::Utc::now(),
             });
@@ -842,6 +843,7 @@ impl RecoveryHold {
                 let provider = &rig.shared.provider;
                 let row = inflight::load_inflight_state_read_only(provider, id).unwrap();
                 let stamp = inflight::TerminalReceiptStamp {
+                    codex_quota_ack: None,
                     outcome: crate::db::turns::TerminalOutcome::Completed,
                     confirmed_at: chrono::Utc::now(),
                 };

@@ -62,21 +62,21 @@ pub async fn start_watching(
     check: BodyCheck,
     gone_messages: bool,
 ) -> DiscordRecorder {
-    serve(channel_id, gone_messages, None, Some(check)).await
+    serve(channel_id, gone_messages, None, Some(check), None).await
 }
 
 /// Answers every PATCH with 404 Unknown Message, as Discord does for a deleted message.
 pub(in crate::services::discord) async fn start_rejecting_edits(
     channel_id: u64,
 ) -> DiscordRecorder {
-    serve(channel_id, false, Some(UNKNOWN_MESSAGE), None).await
+    serve(channel_id, false, Some(UNKNOWN_MESSAGE), None, None).await
 }
 
 /// Answers every PATCH with 403/50005, as Discord does for another author's message.
 pub(in crate::services::discord) async fn start_rejecting_foreign_edits(
     channel_id: u64,
 ) -> DiscordRecorder {
-    serve(channel_id, false, Some(FOREIGN_AUTHOR), None).await
+    serve(channel_id, false, Some(FOREIGN_AUTHOR), None, None).await
 }
 
 type Rejection = (StatusCode, &'static str);
@@ -94,7 +94,11 @@ pub(in crate::services::discord) async fn start_with(
     channel_id: u64,
     gone_messages: bool,
 ) -> DiscordRecorder {
-    serve(channel_id, gone_messages, None, None).await
+    serve(channel_id, gone_messages, None, None, None).await
+}
+
+pub(super) async fn start_thread(channel_id: u64, parent: u64) -> DiscordRecorder {
+    serve(channel_id, false, None, None, Some(parent)).await
 }
 
 async fn serve(
@@ -102,6 +106,7 @@ async fn serve(
     gone_messages: bool,
     edit_rejection: Option<Rejection>,
     watched: Option<BodyCheck>,
+    parent: Option<u64>,
 ) -> DiscordRecorder {
     let calls: Arc<Mutex<Vec<Call>>> = Arc::default();
     let next_id = Arc::new(std::sync::atomic::AtomicU64::new(900_001));
@@ -132,6 +137,21 @@ async fn serve(
                 return (status, body).into_response();
             }
             let path_id = uri.path().rsplit('/').next().and_then(|id| id.parse().ok());
+            if let (Some(parent), Some(id), &Method::GET) = (parent, path_id, &method) {
+                if id == channel_id {
+                    return Json(serde_json::json!({
+                        "id": id.to_string(), "parent_id": parent.to_string(),
+                        "type": 11, "name": "thread"
+                    }))
+                    .into_response();
+                }
+                if id == parent {
+                    return Json(serde_json::json!({
+                        "id": parent.to_string(), "type": 0, "name": "quota-cdx"
+                    }))
+                    .into_response();
+                }
+            }
             let id = match method {
                 Method::POST => next_id.fetch_add(1, std::sync::atomic::Ordering::AcqRel),
                 _ => path_id.unwrap_or(900_000),

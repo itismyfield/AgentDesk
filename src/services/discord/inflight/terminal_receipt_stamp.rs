@@ -4,11 +4,30 @@
 use std::fs;
 use std::path::Path;
 
-use super::{GuardedSaveOutcome, InflightTurnIdentity, InflightTurnState, TerminalReceiptStamp};
+use super::{GuardedSaveOutcome, InflightTurnIdentity, InflightTurnState};
 use crate::db::turns::TerminalOutcome;
 use crate::services::provider::ProviderKind;
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CodexQuotaAck {
+    pub message_id: std::num::NonZeroU64,
+    pub event_key: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TerminalReceiptStamp {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codex_quota_ack: Option<CodexQuotaAck>,
+    pub outcome: crate::db::turns::TerminalOutcome,
+    pub confirmed_at: chrono::DateTime<chrono::Utc>,
+}
 
 impl InflightTurnState {
+    pub(super) fn retain_for_terminal_settlement(&self) -> bool {
+        self.terminal_receipt.is_some() || self.owes_quota_notice()
+    }
+
     /// A managed execution that consumed an origin and has no terminal recorded or marked.
     pub(in crate::services::discord) fn owes_origin_receipt(&self) -> bool {
         self.user_msg_id != 0
@@ -63,6 +82,7 @@ pub(super) fn keep_owed_row_marked(
     }
     let mut marked = row.clone();
     marked.terminal_receipt = Some(TerminalReceiptStamp {
+        codex_quota_ack: None,
         outcome: TerminalOutcome::Failed,
         confirmed_at: chrono::Utc::now(),
     });

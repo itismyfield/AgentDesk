@@ -223,6 +223,9 @@ impl ScheduledCompletion<'_> {
         if !self.answer_committed {
             return None;
         }
+        if self.provider_failure && inflight.failed_notice_ack() {
+            return Some(ScheduledTurnOutcome::ProviderError);
+        }
         inflight.scheduled.outcome().or_else(|| {
             turn_completion::classify(
                 self.full_response,

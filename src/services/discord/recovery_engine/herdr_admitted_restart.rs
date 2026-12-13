@@ -183,6 +183,9 @@ impl AdmittedRestartTerminal {
         // The admitted terminal ends the execution; its receipt commits before the row goes.
         let ended = match self.kind() {
             NativeTerminalKind::Completed if row.failed_notice_ack() => {
+                let outcome =
+                    super::super::scheduled_turn::recovered_outcome(&row, &row.full_response);
+                super::super::scheduled_turn::settle(shared.pg_pool.as_ref(), &row, outcome).await;
                 crate::db::turns::TerminalOutcome::Failed
             }
             NativeTerminalKind::Completed => {
