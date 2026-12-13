@@ -288,7 +288,7 @@ pub(super) async fn redirect_dispatch(
             role,
         },
     };
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     route_reached(route.target).await;
     Ok(Some((route, bootstrapped_fresh_thread_session)))
 }
@@ -297,18 +297,18 @@ pub(super) async fn redirect_dispatch(
 #[path = "route_claim_tests.rs"]
 mod route_claim_tests;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 type RouteHold = (
     ChannelId,
     tokio::sync::oneshot::Sender<()>,
     tokio::sync::oneshot::Receiver<()>,
 );
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static ROUTE_HOLD: std::sync::Mutex<Option<RouteHold>> = std::sync::Mutex::new(None);
 
 /// Test seam: holds the next route resolved to `target` before its claim; the first receiver fires
 /// there and the route resumes once the returned sender fires.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn hold_route(
     target: ChannelId,
 ) -> (
@@ -321,7 +321,7 @@ fn hold_route(
     (at, release)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 async fn route_reached(target: ChannelId) {
     let held = {
         let mut hold = ROUTE_HOLD.lock().unwrap();

@@ -515,7 +515,7 @@ use crate::services::provider::ProviderKind;
                 fixture.state.last_offset = std::fs::metadata(output).unwrap().len();
                 let tmux = fixture.state.tmux_session_name.as_ref().unwrap();
                 std::fs::write(
-                    crate::services::tmux_common::session_temp_path(tmux, "generation"),
+                    crate::services::session_host::session_temp_path(tmux, "generation"),
                     b"typed-prefix",
                 )
                 .unwrap();
@@ -812,5 +812,174 @@ use crate::services::provider::ProviderKind;
             next.turn_nonce = Some("next-prefix-input".into());
             assert!(fixture.next_input_claims(&next).await);
         }
+    }
+}
+
+#[cfg(unix)]
+mod discord_retained_token_proof_tests {
+    use std::os::unix::fs::MetadataExt;
+    use std::sync::Arc;
+
+    use poise::serenity_prelude::{self as serenity, ChannelId};
+
+    use crate::services::agent_protocol::{
+        CapturedTuiTerminalSource, NativeTerminalKind, RuntimeHandoffKind,
+    };
+    use crate::services::discord::formatting::ReplaceLongMessageOutcome;
+    use crate::services::discord::outbound::delivery_record as dr;
+    use crate::services::discord::recovery_engine::recover_idle_partial_response_from_ready_source;
+    use crate::services::discord::recovery_engine::restore_inflight::ready_without_output_fixture_tests::Fixture;
+    use crate::services::discord::recovery_paths::controller_cutover::test_support::RecoveryFakeGateway;
+    use crate::services::discord::{StreamMessage, inflight, mailbox_snapshot, make_shared_data_for_tests};
+    use crate::services::provider::ProviderKind;
+    use crate::services::tui_prompt_dedupe as dedupe;
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn discord_retained_recovery_needs_both_mailbox_message_and_turn_nonce() {
+        let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
+        let _guard = crate::config::test_env_lock::acquire_shared_test_env_lock();
+        let root = tempfile::tempdir().expect("runtime root");
+        let env = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+            "AGENTDESK_ROOT_DIR",
+            root.path(),
+        );
+        let mut fixture = Fixture::new(5_071_806, root, env, make_shared_data_for_tests());
+        let provider = ProviderKind::Codex;
+        fixture.state.provider = provider.as_str().into();
+        fixture.state.relay_owner_kind = inflight::RelayOwnerKind::None;
+        fixture.state.session_id = None;
+        fixture.state.current_msg_id = 41;
+        fixture.state.runtime_kind = Some(RuntimeHandoffKind::CodexTui);
+        fixture.state.turn_nonce = Some("discord-retained".into());
+        assert_ne!(
+            fixture.state.turn_source,
+            inflight::TurnSource::ExternalInput
+        );
+        let assistant = serde_json::json!({"type":"response_item", "payload":{"type":"message", "role":"assistant", "content":[{"type":"output_text", "text":fixture.state.full_response}]}});
+        let terminal = serde_json::json!({"type":"event_msg", "payload":{"type":"task_complete", "last_agent_message":fixture.state.full_response}});
+        let output = std::path::PathBuf::from(fixture.state.output_path.clone().unwrap());
+        std::fs::write(&output, format!("{assistant}\n{terminal}\n")).unwrap();
+        fixture.state.last_offset = std::fs::metadata(&output).unwrap().len();
+        let tmux = fixture.state.tmux_session_name.clone().unwrap();
+        std::fs::write(
+            crate::services::session_host::session_temp_path(&tmux, "generation"),
+            b"discord-retained",
+        )
+        .unwrap();
+        dedupe::register_tmux_runtime_binding(
+            &tmux,
+            dedupe::TuiRuntimeBinding {
+                runtime_kind: RuntimeHandoffKind::CodexTui,
+                output_path: output.to_string_lossy().into_owned(),
+                relay_output_path: None,
+                input_fifo_path: None,
+                session_id: None,
+                last_offset: 0,
+                relay_last_offset: None,
+            },
+        );
+        fixture.claim().await;
+        fixture.state = fixture.load().unwrap();
+        let channel = ChannelId::new(fixture.state.channel_id);
+        let actor = mailbox_snapshot(&fixture.shared, channel)
+            .await
+            .cancel_token
+            .unwrap();
+        let metadata = std::fs::metadata(&output).unwrap();
+        let raw = fixture.state.full_response.clone();
+        let frame = StreamMessage::CodexTuiTerminalDone {
+            result: raw.clone(),
+            session_id: None,
+            rollout_path: std::fs::canonicalize(&output)
+                .unwrap()
+                .display()
+                .to_string(),
+            tmux_session_name: tmux.clone(),
+            turn_nonce: fixture.state.turn_nonce.clone().unwrap(),
+            source_start: 0,
+            complete_record_end: metadata.len(),
+            captured_source: Some(CapturedTuiTerminalSource {
+                generation_mtime_ns: dr::current_generation_mtime_ns(&tmux),
+                source_file_dev: metadata.dev(),
+                source_file_ino: metadata.ino(),
+                actor: Arc::downgrade(&actor),
+            }),
+            kind: NativeTerminalKind::Completed,
+        };
+        let mut baseline = fixture.state.clone();
+        let identity = inflight::InflightTurnIdentity::from_state(&fixture.state);
+        fixture
+            .state
+            .admit_tui_terminal_frame(
+                &mut baseline,
+                &identity,
+                true,
+                (&fixture.shared, &actor),
+                &raw,
+                frame,
+            )
+            .await
+            .expect("the captured Discord source admits")
+            .1
+            .expect("typed source range");
+        let pinned = fixture.load().unwrap();
+        assert!(pinned.requires_pinned_terminal_recovery());
+        let active = mailbox_snapshot(&fixture.shared, channel)
+            .await
+            .active_user_message_id;
+        let http = Arc::new(serenity::Http::new("Bot test-token"));
+        let gateway = RecoveryFakeGateway::new(ReplaceLongMessageOutcome::EditedOriginal, true);
+        let mut other_nonce = pinned.clone();
+        other_nonce.turn_nonce = Some("discord-retained-other".into());
+        let mut other_message = pinned.clone();
+        other_message.user_msg_id += 1;
+        for (case, row) in [("nonce", other_nonce), ("message", other_message)] {
+            inflight::save_inflight_state(&row).unwrap();
+            let saved = fixture.load().unwrap();
+            assert!(
+                !recover_idle_partial_response_from_ready_source(
+                    &http,
+                    &fixture.shared,
+                    &saved,
+                    &output,
+                    &gateway
+                )
+                .await,
+                "{case}: a mailbox token of another turn is no proof"
+            );
+            let after = fixture.load().unwrap();
+            assert_eq!(after.turn_nonce, saved.turn_nonce, "{case}");
+            assert_eq!(after.user_msg_id, saved.user_msg_id, "{case}");
+            assert_eq!(
+                after.response_sent_offset, saved.response_sent_offset,
+                "{case}"
+            );
+            assert!(!after.terminal_delivery_committed, "{case}");
+            assert!(gateway.replacements.lock().unwrap().is_empty(), "{case}");
+            let snapshot = mailbox_snapshot(&fixture.shared, channel).await;
+            assert!(
+                snapshot
+                    .cancel_token
+                    .as_ref()
+                    .is_some_and(|current| Arc::ptr_eq(current, &actor)),
+                "{case}"
+            );
+            assert_eq!(snapshot.active_user_message_id, active, "{case}");
+        }
+        inflight::save_inflight_state(&pinned).unwrap();
+        let saved = fixture.load().unwrap();
+        assert!(
+            recover_idle_partial_response_from_ready_source(
+                &http,
+                &fixture.shared,
+                &saved,
+                &output,
+                &gateway
+            )
+            .await,
+            "the turn's own mailbox token proves the retained Discord answer"
+        );
+        assert_eq!(gateway.replacements.lock().unwrap().len(), 1);
+        assert!(fixture.load().is_none());
     }
 }

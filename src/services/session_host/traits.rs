@@ -62,6 +62,13 @@ pub trait InteractiveSessionHost: Send + Sync {
         session: HostSessionRef<'_>,
         scroll_back: i32,
     ) -> Result<String, HostError>;
+    fn capture_claude_dialog(
+        &self,
+        session: HostSessionRef<'_>,
+    ) -> Result<Option<crate::services::claude_tui::dialog::DialogKind>, HostError> {
+        self.capture_screen(session, 0)
+            .map(|pane| crate::services::claude_tui::dialog::dialog_kind(&pane))
+    }
     fn current_working_dir(
         &self,
         session: HostSessionRef<'_>,

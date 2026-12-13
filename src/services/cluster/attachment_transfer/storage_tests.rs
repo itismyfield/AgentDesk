@@ -1,5 +1,5 @@
 use super::*;
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use uploads::{BundleRef, Upload};
 
 fn bundle() -> ValidatedAttachmentBundle {
@@ -64,7 +64,7 @@ async fn attachment_bundle_store_restart_identity_integrity_expiry_and_cleanup_p
     assert_eq!(std::fs::read(&file).unwrap(), b"verified bytes");
     assert_eq!(
         file.file_name().unwrap().to_string_lossy(),
-        format!("0-{}.png", attachment_sha256_hex(b"verified bytes"))
+        format!("8120-0-{}.png", attachment_sha256_hex(b"verified bytes"))
     );
     assert!(
         !materialized.records[1].contains('\n'),

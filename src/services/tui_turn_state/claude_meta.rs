@@ -4,33 +4,55 @@ use super::*;
 use std::collections::BTreeSet;
 use std::sync::Mutex;
 
-/// A completed reply survives a non-conversation tail or finished idle compaction; old terminals
-/// across a session marker still cannot prove Idle, while a pending tool call remains Streaming.
 pub(super) fn observe(path: &Path) -> TuiTurnState {
-    let Some((window, open, _)) = window(path, decides) else {
-        return TuiTurnState::Unknown;
-    };
-    let state = match walk(
-        &window,
+    observe_tail(path, false)
+}
+
+pub(super) fn observe_running(path: &Path) -> TuiTurnState {
+    observe_tail(path, true)
+}
+
+pub(crate) fn claude_idle_without_marker(path: &Path) -> bool {
+    crate::services::claude::herdr_unanswered_stop::or_idle(path, |path| {
+        window(path, decides_running)
+            .map(|(window, open, _)| direct_state(&window, open))
+            .unwrap_or(TuiTurnState::Unknown)
+    }) == TuiTurnState::Idle
+}
+
+fn direct_state(window: &JsonlTailWindow, open: bool) -> TuiTurnState {
+    match walk(
+        window,
         claude_envelope_turn_state,
         claude_partial_turn_state,
     ) {
-        // A terminal beneath an unfinished compaction proves nothing.
         TuiTurnState::Idle if open => TuiTurnState::Unknown,
         state => state,
-    };
-    if matches!(
-        state,
-        TuiTurnState::Unknown | TuiTurnState::Streaming | TuiTurnState::UserSubmitted
-    ) && !open
-        && completed_reply_at_tail(path, &window, false)
-    {
-        return TuiTurnState::Idle;
     }
-    if state != TuiTurnState::Unknown {
+}
+
+fn observe_tail(path: &Path, running: bool) -> TuiTurnState {
+    let Some((window, open, compacted)) =
+        window(path, if running { decides_running } else { decides })
+    else {
+        return TuiTurnState::Unknown;
+    };
+    let state = direct_state(&window, open);
+    if state == TuiTurnState::Idle || (running && state.is_busy()) {
         return state;
     }
-    match walk(&window, past_marker_envelope, past_marker_partial) {
+    if !(open || running && compacted) && completed_tail_at_path(path, &window, running) {
+        return TuiTurnState::Idle;
+    }
+    if state.is_busy() {
+        return state;
+    }
+    let past_marker = if running {
+        past_marker_running
+    } else {
+        past_marker_envelope
+    };
+    match walk(&window, past_marker, past_marker_partial) {
         state if state.is_busy() => state,
         _ => TuiTurnState::Unknown,
     }
@@ -95,6 +117,7 @@ fn window(
         window
             .lines
             .retain(|_| rows.next().is_none_or(|(i, skip)| !skip && i >= scan.floor));
+        super::completion_scan::claude_classifier_stopped(&window)?;
         let settled =
             torn || scan.open || scan.floor > 0 || window.window_covers_file || decides(&window);
         (settled && window.lines.is_empty() == records.is_empty())
@@ -123,7 +146,7 @@ fn decides_running(window: &JsonlTailWindow) -> bool {
     state != TuiTurnState::Unknown
 }
 
-fn completed_reply_at_tail(path: &Path, window: &JsonlTailWindow, require_close: bool) -> bool {
+fn completed_tail_at_path(path: &Path, window: &JsonlTailWindow, require_close: bool) -> bool {
     completed_tail(window, require_close).unwrap_or_else(|| {
         tool_open::widen(path, MAX_DECIDING_TAIL_BYTES, |wider| {
             completed_tail(&wider, require_close)
@@ -138,6 +161,7 @@ fn completed_tail(window: &JsonlTailWindow, require_close: bool) -> Option<bool>
     let mut closed = false;
     let mut close_confirmed = false;
     let mut native = None;
+    let mut permission_marker = false;
     for line in window
         .lines
         .iter()
@@ -150,6 +174,7 @@ fn completed_tail(window: &JsonlTailWindow, require_close: bool) -> Option<bool>
         if claude_sidechain_record(&record) {
             continue;
         }
+        let confirmed = confirmed_terminal(&record);
         if let Some(id) = record["sessionId"]
             .as_str()
             .or_else(|| record["session_id"].as_str())
@@ -157,13 +182,15 @@ fn completed_tail(window: &JsonlTailWindow, require_close: bool) -> Option<bool>
             if native.as_deref().is_some_and(|seen| seen != id) {
                 return Some(false);
             }
+            if permission_marker && !closed && confirmed {
+                return Some(true);
+            }
+            permission_marker |= record["type"] == "permission-mode" && !id.is_empty();
             native.get_or_insert_with(|| id.to_owned());
         }
         if completed_reply(&record) {
             return Some(metadata && (close_confirmed || (!require_close && !closed)));
         }
-        // Claude can write its stop summary and duration between the finished reply
-        // and the session markers. Require the reply itself across those markers.
         let closing = reply_close_metadata(&record);
         if !closing && !idle_metadata(&record) {
             if !opens_turn(&record) {
@@ -173,15 +200,15 @@ fn completed_tail(window: &JsonlTailWindow, require_close: bool) -> Option<bool>
         }
         metadata = true;
         closed |= closing;
-        close_confirmed |= measured_turn_duration(&record) || quiet_stop_summary(&record).is_some();
+        close_confirmed |= confirmed;
     }
     window.window_covers_file.then_some(false)
 }
 
-pub(crate) fn measured_turn_duration(record: &Value) -> bool {
+pub(crate) fn confirmed_terminal(record: &Value) -> bool {
     record["type"] == "system"
-        && record["subtype"] == "turn_duration"
-        && record["durationMs"].as_u64().is_some()
+        && ((record["subtype"] == "turn_duration" && record["durationMs"].as_u64().is_some())
+            || quiet_stop_summary(record).is_some())
 }
 
 pub(crate) fn quiet_stop_summary(record: &Value) -> Option<&str> {
@@ -509,35 +536,6 @@ pub(crate) fn idle_metadata(record: &Value) -> bool {
     }
 }
 
-/// For a writer that adds input to a running turn: past the markers Claude writes after each
-/// prompt, a typed prompt or tool result is also still running. A reply with closing evidence
-/// can prove Idle through the markers.
-pub(super) fn observe_running(path: &Path) -> TuiTurnState {
-    let Some((window, open, compacted)) = window(path, decides_running) else {
-        return TuiTurnState::Unknown;
-    };
-    let state = match walk(
-        &window,
-        claude_envelope_turn_state,
-        claude_partial_turn_state,
-    ) {
-        TuiTurnState::Idle if open => TuiTurnState::Unknown,
-        state => state,
-    };
-    if state != TuiTurnState::Unknown {
-        return state;
-    }
-    // Completion before a compaction is still usable by the readiness proof with a live
-    // composer check. The busy writer cannot delegate on that historical reply alone.
-    if !open && !compacted && completed_reply_at_tail(path, &window, true) {
-        return TuiTurnState::Idle;
-    }
-    match walk(&window, past_marker_running, past_marker_partial) {
-        state if state.is_busy() => state,
-        _ => TuiTurnState::Unknown,
-    }
-}
-
 /// `past_marker_envelope`, which also keeps a user record unless it is a local command, meta or
 /// compaction summary, none of which starts a model reply.
 fn past_marker_running(json: &Value) -> Option<TuiTurnState> {
@@ -561,6 +559,9 @@ fn walk(
     classify: fn(&Value) -> Option<TuiTurnState>,
     classify_partial: fn(&str) -> Option<TuiTurnState>,
 ) -> TuiTurnState {
+    if super::completion_scan::claude_classifier_stopped(window) == Some(true) {
+        return TuiTurnState::Idle;
+    }
     observe_jsonl_window_turn_state(
         window,
         classify,
@@ -570,16 +571,105 @@ fn walk(
     )
 }
 
-/// Recent detached work can outlive the foreground turn that started it.
-pub(crate) fn recent_background_activity(path: &Path) -> bool {
-    read_recent_jsonl_window(path, TURN_STATE_TAIL_BYTES).is_ok_and(|window| {
-        window.lines.iter().rev().any(|line| {
-            serde_json::from_str::<Value>(line).is_ok_and(|record| {
-                claude_sidechain_record(&record)
-                    || record["toolUseResult"]["status"] == "async_launched"
+pub(crate) fn recent_background_activity(path: &Path, session: &str) -> bool {
+    let mut initial_window = true;
+    tool_open::widen(path, MAX_DECIDING_TAIL_BYTES, |window| {
+        if std::mem::take(&mut initial_window)
+            && window.lines.iter().rev().any(|line| {
+                serde_json::from_str::<Value>(line).is_ok_and(|record| {
+                    claude_sidechain_record(&record)
+                        || record["toolUseResult"]["status"] == "async_launched"
+                })
             })
-        })
+        {
+            return Some(true);
+        }
+        monitor_launched_in_parent(&window, session)
     })
+    .unwrap_or(false)
+}
+
+fn monitor_launched_in_parent(window: &JsonlTailWindow, session: &str) -> Option<bool> {
+    let mut closing_tail = true;
+    let mut launches = BTreeSet::new();
+    for line in window
+        .lines
+        .iter()
+        .rev()
+        .filter(|line| !line.trim().is_empty())
+    {
+        let Ok(record) = serde_json::from_str::<Value>(line) else {
+            return Some(false);
+        };
+        if claude_sidechain_record(&record) {
+            continue;
+        }
+        let native = record["sessionId"]
+            .as_str()
+            .or_else(|| record["session_id"].as_str());
+        if native.is_some_and(|id| id != session) {
+            return Some(false);
+        }
+        if reply_close_metadata(&record) || record["type"] == "result" {
+            if !closing_tail {
+                return Some(false);
+            }
+            continue;
+        }
+        let content = record.pointer("/message/content").and_then(Value::as_array);
+        match record["type"].as_str() {
+            Some("assistant") => {
+                if completed_reply(&record) && !closing_tail {
+                    return Some(false);
+                }
+                closing_tail = false;
+                if native == Some(session)
+                    && content.into_iter().flatten().any(|block| {
+                        block["type"] == "tool_use"
+                            && block["name"] == "Monitor"
+                            && block["id"].as_str().is_some_and(|id| launches.contains(id))
+                    })
+                {
+                    return Some(true);
+                }
+            }
+            Some("user") => {
+                let Some(blocks) = content.filter(|blocks| {
+                    !blocks.is_empty() && blocks.iter().all(|block| block["type"] == "tool_result")
+                }) else {
+                    return Some(false);
+                };
+                closing_tail = false;
+                if native == Some(session)
+                    && let [result] = blocks.as_slice()
+                    && let Some(id) = monitor_launch_id(&record["toolUseResult"], result)
+                {
+                    launches.insert(id.to_owned());
+                }
+            }
+            Some("system")
+                if matches!(
+                    record["subtype"].as_str(),
+                    Some("compact_boundary" | "init" | "scheduled_task_fire")
+                ) =>
+            {
+                return Some(false);
+            }
+            _ => {}
+        }
+    }
+    window.window_covers_file.then_some(false)
+}
+
+fn monitor_launch_id<'a>(launch: &Value, result: &'a Value) -> Option<&'a str> {
+    if result["is_error"].as_bool().unwrap_or(false)
+        || launch["taskId"].as_str().is_none_or(str::is_empty)
+        || launch["timeoutMs"].as_u64().is_none()
+        || launch["persistent"].as_bool().is_none()
+    {
+        return None;
+    }
+    result["tool_use_id"].as_str().filter(|id| !id.is_empty())
 }
 
 fn native_notification(record: &Value) -> bool {

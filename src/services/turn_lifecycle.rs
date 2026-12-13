@@ -3,7 +3,7 @@ use std::sync::Arc;
 use poise::serenity_prelude::ChannelId;
 
 use crate::domain::tmux_cleanup::TmuxCleanupPolicy;
-use crate::services::engine_runtime::health_port::{
+use crate::services::discord::health::health_port::{
     FINISH_UNOBSERVED_PATH, PendingQueueView, TOKEN_SUPERSEDED_PATH, TurnStopJudgement,
     TurnStopPort,
 };
@@ -421,7 +421,7 @@ async fn stop_turn_with_policy<R: TurnStopPort>(
             None
         };
         if let Some(runtime) = runtime {
-            use crate::services::engine_runtime::health_port::InflightDisposition;
+            use crate::services::discord::health::health_port::InflightDisposition;
             if runtime.inflight == InflightDisposition::PreservedByNativeStop {
                 let (path, free) = (runtime.lifecycle_path, runtime.mailbox_foreground_free);
                 let observed = tmux_session_observed;

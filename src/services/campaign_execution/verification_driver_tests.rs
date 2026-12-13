@@ -3,7 +3,7 @@ use std::process::Command as Process;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::*;
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::domain::campaign::evidence::{EvidenceEnvelope, TuiPayload, TuiSubmission};
 use crate::domain::campaign::execution_pin::IssueObservation;
 use crate::domain::campaign::pipeline_rules::MinimalPipelineScope;

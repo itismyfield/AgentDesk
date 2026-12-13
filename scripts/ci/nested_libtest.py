@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from functools import cached_property
 import hashlib
 import json
 from pathlib import Path
@@ -128,8 +129,35 @@ def functions(text: str) -> tuple[dict, list[int]]:
     return found, markers
 
 
-def own_attributes(text: str, function_start: int) -> list[list[str]]:
-    tokens = sources.rust_tokens(text)
+class SourceCache:
+    def __init__(self, root: Path):
+        self.root, self.texts, self.bounds, self.tokens = root, {}, {}, {}
+
+    def text(self, rel: str) -> str:
+        if rel not in self.texts:
+            self.texts[rel] = (self.root / rel).read_text()
+        return self.texts[rel]
+
+    def has_ignored(self, rel: str, *, retain: bool) -> bool:
+        cached = rel in self.texts
+        if '"--ignored"' in self.text(rel):
+            return True
+        if not cached and not retain:
+            del self.texts[rel]
+        return False
+
+    def functions(self, rel: str) -> tuple[dict, list[int]]:
+        if rel not in self.bounds:
+            self.bounds[rel] = functions(self.text(rel))
+        return self.bounds[rel]
+
+    def rust_tokens(self, rel: str) -> list:
+        if rel not in self.tokens:
+            self.tokens[rel] = sources.rust_tokens(self.text(rel))
+        return self.tokens[rel]
+
+
+def own_attributes(tokens: list, function_start: int) -> list[list[str]]:
     cursor = next(index for index, token in enumerate(tokens) if token.start == function_start) - 1
     while cursor >= 0 and tokens[cursor].value in {"async", "unsafe", "const", "pub"}:
         cursor -= 1
@@ -160,19 +188,20 @@ def _transport(compact: str) -> str:
     return "captured" if ".output()" in compact else "inherited"
 
 
-def source_calls(root: Path) -> dict[tuple[str, str], dict]:
-    found = {}
+def source_calls(root: Path, cache: SourceCache | None = None, *,
+                 retain: frozenset[str] = frozenset()) -> dict[tuple[str, str], dict]:
+    cache, found = cache or SourceCache(root), {}
     for path in sorted((root / "src").rglob("*.rs")):
-        text = path.read_text()
-        if '"--ignored"' not in text:
+        rel = path.relative_to(root).as_posix()
+        if not cache.has_ignored(rel, retain=rel in retain):
             continue
-        bounds, markers = functions(text)
+        bounds, markers = cache.functions(rel)
         for marker in markers:
             containers = [item for (start, end), item in bounds.items() if start < marker < end]
             if not containers:
                 raise ValueError(f"--ignored literal outside an audited function: {path}")
             owner = min(containers, key=lambda item: item["end"] - item["start"])
-            key = path.relative_to(root).as_posix(), owner["function"]
+            key = rel, owner["function"]
             record = found.setdefault(key, {"sha256": owner["sha256"], "ignored_args": 0,
                                             "stdout": _transport(owner["compact"])})
             record["ignored_args"] += 1
@@ -197,55 +226,67 @@ def names_child(compact: str, text: str, name: str) -> bool:
                                + re.escape(json.dumps("::" + leaf)) + r'\);', text)))
 
 
+class _Library:
+    def __init__(self, root: Path, manifest: Path, lib_root: Path):
+        inventory = sources.walk(lib_root, root, manifest_dir=manifest.parent)
+        self.linux = sources.platform_split(inventory, "linux", sources.default_features(manifest.parent))[0]
+        self.tests = inventory.tests
+
+    @cached_property
+    def tests_by_site(self) -> dict[str, set[str]]:
+        index = {}
+        for test, locations in self.tests.items():
+            for site, _ in locations:
+                index.setdefault(site, set()).add(test)
+        return index
+
+
 def check(root: Path, path: Path | None = None) -> list[str]:
     children = declarations(root, path)
-    libraries = []
-    for manifest, lib_root in sources.workspace_lib_roots(root).values():
-        inventory = sources.walk(lib_root, root, manifest_dir=manifest.parent)
-        libraries.append((inventory, sources.platform_split(
-            inventory, "linux", sources.default_features(manifest.parent))[0]))
+    libraries = [_Library(root, manifest, lib_root)
+                 for manifest, lib_root in sources.workspace_lib_roots(root).values()]
     errors = []
-    calls, declared = source_calls(root), {}
+    cache = SourceCache(root)
+    retain = frozenset(item["source"] for child in children for item in (child, *child["calls"]))
+    calls, declared = source_calls(root, cache, retain=retain), {}
     for child in children:
-        name, source = child["id"], root / child["source"]
-        bounds, _ = functions(source.read_text())
-        # A child runs in its parent's test binary, so both are read from the lib that declares the child.
+        name = child["id"]
+        bounds, _ = cache.functions(child["source"])
         owners = [lib for lib in libraries
-                  if child["source"] in {site.rsplit(":", 1)[0] for site, _ in lib[0].tests.get(name, ())}]
-        inventory, linux = owners[0] if len(owners) == 1 else libraries[0]
+                  if child["source"] in {site.rsplit(":", 1)[0] for site, _ in lib.tests.get(name, ())}]
+        library = owners[0] if len(owners) == 1 else libraries[0]
         if len(owners) != 1:
             errors.append(f"child inventory source differs from declaration: {name}")
         definitions = [item for item in bounds.values() if item["function"] == name.rsplit("::", 1)[1]]
         if len(definitions) != 1:
             errors.append(f"missing or ambiguous child definition: {name}")
         else:
-            attributes = own_attributes(source.read_text(), definitions[0]["start"])
+            attributes = own_attributes(cache.rust_tokens(child["source"]), definitions[0]["start"])
             if not any(attr and attr[0] == "ignore" for attr in attributes):
                 errors.append(f"child definition is not ignored: {name}")
             if child["platform"] == "windows" and ["cfg", "(", "windows", ")"] not in attributes:
                 errors.append(f"excluded child lacks cfg(windows): {name}")
-        if child["platform"] == "linux" and name not in linux:
+        if child["platform"] == "linux" and name not in library.linux:
             errors.append(f"child absent from inventory: {name}")
         actual_parents = set()
         for call in child["calls"]:
             if call["stdout"] != "inherited":
                 continue
-            call_text = (root / call["source"]).read_text()
-            owners, _ = functions(call_text)
+            call_text = cache.text(call["source"])
+            owners, _ = cache.functions(call["source"])
             for owner in owners.values():
                 if owner["function"] == call["function"]:
                     site = f"{call['source']}:{call_text[:owner['start']].count(chr(10)) + 1}"
-                    actual_parents.update(test for test, found in inventory.tests.items()
-                                          if any(location == site for location, _ in found))
+                    actual_parents.update(library.tests_by_site.get(site, ()))
         if set(child["parents"]) != actual_parents:
             errors.append(f"declared parents do not match inherited test call owners: {name}")
         for parent in child["parents"]:
-            if parent not in inventory.tests:
+            if parent not in library.tests:
                 errors.append(f"parent absent from inventory: {parent}")
         for call in child["calls"]:
             key = call["source"], call["function"]
-            call_text = (root / call["source"]).read_text()
-            owners, _ = functions(call_text)
+            call_text = cache.text(call["source"])
+            owners, _ = cache.functions(call["source"])
             if not any(owner["function"] == call["function"] and names_child(owner["compact"], call_text, name)
                        for owner in owners.values()):
                 errors.append(f"declared child is not named by its spawn function: {name} {key}")

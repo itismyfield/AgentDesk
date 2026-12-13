@@ -166,7 +166,7 @@ mod tests {
             agent_id: agent_id.map(ToOwned::to_owned),
             fallback_agent_id: fallback_agent_id.map(ToOwned::to_owned),
             max_retries: 0,
-            script_ref: "script".to_string(),
+            script_ref: Some("script".to_string()),
             name: name.to_string(),
             status: "enabled".to_string(),
             execution_strategy: "fresh".to_string(),

@@ -4,7 +4,7 @@
 pub mod registration;
 
 use crate::services::claude_tui::hook_output_guard::configured_claude_projects_root;
-use crate::services::{platform::tmux::SessionPresence, tmux_common as tc};
+use crate::services::session_host::{self, SessionPresence};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -104,8 +104,8 @@ pub fn context_presence(provider: &str, nonce: &str) -> ContextPresence {
 
 pub fn observe_spawn_nonce_marker(tmux: &str) -> SpawnNonceMarker {
     for path in [
-        tc::session_temp_path(tmux, "spawn_nonce"),
-        tc::legacy_tmp_session_path(tmux, "spawn_nonce"),
+        session_host::session_temp_path(tmux, "spawn_nonce"),
+        session_host::legacy_tmp_session_path(tmux, "spawn_nonce"),
     ] {
         match fs::read_to_string(path) {
             Ok(s) if !s.trim().is_empty() => return SpawnNonceMarker::Known(s.trim().to_owned()),
@@ -355,7 +355,7 @@ impl PreparedIncarnation {
             execution_nonce: uuid::Uuid::new_v4().simple().to_string(),
             tmux_session: tmux.to_owned(),
             channel_id,
-            owner_runtime_root: tc::current_tmux_owner_marker(),
+            owner_runtime_root: session_host::current_tmux_owner_marker(),
             host: stable_host_identity(),
             expected_native_session_id: expected.map(str::to_owned),
             launch_mode: if resume { "resume" } else { "fresh" }.to_owned(),
@@ -380,7 +380,7 @@ impl PreparedIncarnation {
             .ok_or_else(|| io::Error::other("context path has no parent"))?;
         durable_directory(parent)?;
         let temp = parent.join(format!(".{}.tmp", uuid::Uuid::new_v4().simple()));
-        tc::with_tmux_source_authority(&context.tmux_session, |_| {
+        session_host::with_tmux_source_authority(&context.tmux_session, |_| {
             let result = (|| {
                 let mut file = fs::OpenOptions::new()
                     .write(true)
@@ -415,13 +415,13 @@ impl PreparedIncarnation {
     #[cfg(unix)]
     fn archive_verified(&self) -> io::Result<PathBuf> {
         use std::os::unix::fs::MetadataExt;
-        tc::with_tmux_source_authority(&self.context.tmux_session, |_| {
+        session_host::with_tmux_source_authority(&self.context.tmux_session, |_| {
             let invalid = || io::Error::other("archive identity or snapshot mismatch");
             let canonical = context_path("codex", &self.context.execution_nonce)?;
             if self.context.provider != "codex"
                 || self.context.source_policy.as_deref() != Some("verified")
                 || self.path != canonical
-                || self.context.owner_runtime_root != tc::current_tmux_owner_marker()
+                || self.context.owner_runtime_root != session_host::current_tmux_owner_marker()
             {
                 return Err(invalid());
             }
@@ -473,7 +473,7 @@ impl PreparedIncarnation {
 
     pub fn finish_spawn(&self, result: io::Result<String>) -> Result<(), String> {
         result.map(|_| ()).map_err(|error| {
-            crate::services::session_host::TmuxHost.kill(
+            session_host::TmuxHost.kill(
                 &self.context.tmux_session,
                 "binding context publication failed",
             );
@@ -588,7 +588,7 @@ fn sweep(
             continue;
         }
         let presence = probe(&ctx.tmux_session);
-        tc::with_tmux_source_authority(&ctx.tmux_session, |_| {
+        session_host::with_tmux_source_authority(&ctx.tmux_session, |_| {
             let retired = match observe_spawn_nonce_marker(&ctx.tmux_session) {
                 SpawnNonceMarker::Known(n) => n != ctx.execution_nonce,
                 SpawnNonceMarker::Absent => presence == SessionPresence::Missing,
@@ -676,9 +676,18 @@ pub mod tests {
             let result = launch("binding-launch-fault");
             CREATE_FAULT.with(|f| f.set(None));
             assert!(result.unwrap_err().contains(&format!("injected {step}")));
-            assert!(!Path::new(&tc::tmux_owner_path("binding-launch-fault")).exists());
             assert!(
-                !Path::new(&tc::session_temp_path("binding-launch-fault", script_ext)).exists()
+                !Path::new(&crate::services::tmux_common::tmux_owner_path(
+                    "binding-launch-fault"
+                ))
+                .exists()
+            );
+            assert!(
+                !Path::new(&session_host::session_temp_path(
+                    "binding-launch-fault",
+                    script_ext
+                ))
+                .exists()
             );
         }
         assert!(!root.path().join("tmux.calls").exists());
@@ -710,7 +719,8 @@ pub mod tests {
             for presence in [Present, Missing, ProbeFailed] {
                 for age in [1, 8] {
                     let p = prepared();
-                    let marker_path = tc::session_temp_path(&p.context.tmux_session, "spawn_nonce");
+                    let marker_path =
+                        session_host::session_temp_path(&p.context.tmux_session, "spawn_nonce");
                     match marker {
                         "same" => fs::write(marker_path, &p.context.execution_nonce).unwrap(),
                         "other" => fs::write(marker_path, "replacement").unwrap(),
@@ -734,7 +744,7 @@ pub mod tests {
         }
         let kept = prepared();
         fs::write(
-            tc::session_temp_path(&kept.context.tmux_session, "spawn_nonce"),
+            session_host::session_temp_path(&kept.context.tmux_session, "spawn_nonce"),
             &kept.context.execution_nonce,
         )
         .unwrap();
@@ -760,7 +770,7 @@ pub mod tests {
             sweep("claude", now, 128, |_| presence);
             assert!(temp.exists());
         }
-        let marker = tc::session_temp_path(&p.context.tmux_session, "spawn_nonce");
+        let marker = session_host::session_temp_path(&p.context.tmux_session, "spawn_nonce");
         fs::write(&marker, &p.context.execution_nonce).unwrap();
         sweep("claude", now, 128, |_| Missing);
         assert!(temp.exists());
@@ -769,7 +779,7 @@ pub mod tests {
         assert!(temp.exists());
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::scope(|scope| {
-            let worker = tc::with_tmux_source_authority(&p.context.tmux_session, |_| {
+            let worker = session_host::with_tmux_source_authority(&p.context.tmux_session, |_| {
                 let worker = scope.spawn(|| {
                     sweep("claude", now, 128, |_| {
                         tx.send(()).unwrap();

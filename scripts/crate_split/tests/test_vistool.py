@@ -745,6 +745,7 @@ class Partition(unittest.TestCase):
         self.assertRegex(p["base"], r"^[0-9a-f]{40}$")
         self.assertEqual(p["order"], ["KRX", "KE", "DL", "ROOT"])
         self.assertTrue(all(p["crates"].values()) and len(set().union(*p["crates"].values())) == sum(map(len, p["crates"].values())))
+        self.assertEqual([sorted(group for group in set().union(*p["crates"].values()) if group.startswith("services::automation_candidate_"))] + [vistool.re.findall(r"(?m)^\s*pub\s+(?:mod\s+|use\s+[^;]*?\b)(automation_candidate_\w+)\b", (vistool.TOOL_REPO / path).read_text("utf-8")) for path in ("src/adk_engine_lib.rs", "src/services/mod.rs")], [["services::automation_candidate_contract"], ["automation_candidate_contract"], []])
 
     def test_manifests(self):
         text = '[package]\nname = "agentdesk"\n\n[workspace]\nmembers = ["crates/x"]\n\n[lib]\npath = "src/lib.rs"\n\n' \

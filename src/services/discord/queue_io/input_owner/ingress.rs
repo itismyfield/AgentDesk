@@ -378,7 +378,20 @@ pub async fn adopt(
     provider: &ProviderKind,
     channel: ChannelId,
 ) -> Result<bool, String> {
-    let handle = shared.mailbox(channel);
+    shared
+        .mailboxes
+        .with_current_mailbox(channel, |handle| async move {
+            adopt_on(shared, provider, channel, &handle).await
+        })
+        .await
+}
+
+async fn adopt_on(
+    shared: &SharedData,
+    provider: &ProviderKind,
+    channel: ChannelId,
+    handle: &ChannelMailboxHandle,
+) -> Result<bool, String> {
     let local = execution(provider, channel.get()) == super::origin::Execution::LocalTui;
     if cfg!(unix) && adopts() && local {
         let persistence = crate::services::discord::queue_dispatch::persistence_context(
@@ -386,7 +399,7 @@ pub async fn adopt(
         );
         handle.v2_ensure_channel(&persistence, channel).await?;
     }
-    installed(&handle).await
+    installed(handle).await
 }
 
 /// Whether the owner takes a start on this target; it reads only and never adopts or admits.
@@ -455,22 +468,26 @@ async fn admit_raw(
     uploads_pending: bool,
     live: bool,
 ) -> Option<Intake> {
-    let handle = shared.mailbox(channel);
-    match adopt(shared, provider, channel).await {
-        Ok(false) => return None,
-        Ok(true) => {}
-        Err(error) => return Some(Intake::Rejected(error)),
-    }
-    let role = shared
-        .dispatch
-        .role_overrides
-        .get(&channel)
-        .map(|value| value.get());
-    let mut original = match original(provider, channel, role, raw) {
-        Ok(original) => original,
+    let admission = shared
+        .mailboxes
+        .with_current_mailbox(channel, |handle| async move {
+            if !adopt_on(shared, provider, channel, &handle).await? {
+                return Ok(None);
+            }
+            let role = shared
+                .dispatch
+                .role_overrides
+                .get(&channel)
+                .map(|value| value.get());
+            let mut original = original(provider, channel, role, raw)?;
+            let admitted = original.admit_first(&handle).await;
+            Ok(Some((handle, original, admitted)))
+        })
+        .await;
+    let (handle, original, (intake, first, idle_head)) = match admission {
+        Ok(row) => row?,
         Err(error) => return Some(Intake::Rejected(error)),
     };
-    let (intake, first, idle_head) = original.admit_first(&handle).await;
     let hold = ingress_hold(shared, uploads_pending);
     if first && let Some(hold) = hold {
         #[cfg(any(test, feature = "test-support"))]

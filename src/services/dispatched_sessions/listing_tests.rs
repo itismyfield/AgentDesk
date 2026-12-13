@@ -1,11 +1,12 @@
 #![cfg(unix)]
 
+use crate::services::session_host;
 use axum::extract::{Query, State};
 use serde_json::{Value, json};
 use sqlx::{PgPool, Row};
 use std::sync::Arc;
 
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::discord::host_defer_gate::tests::ScriptedTmux;
 
 use crate::db::session_agent_resolution::{
@@ -634,6 +635,52 @@ async fn session_event_payload_omits_departments_pg() {
 }
 
 #[tokio::test]
+async fn agent_status_event_payload_omits_department_pg() {
+    let database = TestPostgresDb::create().await;
+    let pool = database.connect_and_migrate().await;
+    seed_joined_rows(&pool).await;
+    sqlx::query(
+        "UPDATE agents
+         SET discord_channel_id = '123456789012345', discord_channel_alt = '123456789012346',
+             discord_channel_cc = '123456789012347', discord_channel_cdx = '123456789012348'
+         WHERE id = 'listing-agent'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let key = "s410-remote:AgentDesk-claude-event";
+    seed_session(&pool, key, "turn_active", Some(RECENT), false).await;
+
+    for (session_key, status) in [
+        (key, json!("turn_active")),
+        ("missing-session", Value::Null),
+    ] {
+        let payload = crate::db::dispatched_sessions::load_agent_status_payload_pg(
+            &pool,
+            "listing-agent",
+            session_key,
+        )
+        .await
+        .unwrap()
+        .expect("payload for seeded agent");
+        assert!(
+            payload.get("department").is_none(),
+            "agent_status payload contains department"
+        );
+        assert_eq!(payload["id"], "listing-agent");
+        assert_eq!(payload.get("status"), Some(&status));
+        assert_eq!(payload["avatar_emoji"], "🦊");
+        assert_eq!(payload["discord_channel_id"], "123456789012345");
+        assert_eq!(payload["discord_channel_alt"], "123456789012346");
+        assert_eq!(payload["discord_channel_cc"], "123456789012347");
+        assert_eq!(payload["discord_channel_cdx"], "123456789012348");
+        assert_eq!(payload["discord_channel_id_codex"], "123456789012348");
+    }
+    pool.close().await;
+    database.drop().await;
+}
+
+#[tokio::test]
 async fn listing_marker_refusal_preserves_heartbeat_projection_and_avoids_tmux_pg() {
     let runtime_root = crate::config::TestRuntimeRootGuard::new();
     let tmux = ScriptedTmux::install();
@@ -654,7 +701,7 @@ async fn listing_marker_refusal_preserves_heartbeat_projection_and_avoids_tmux_p
         ("unknown-stale", "unrecognized-host", STALE),
     ] {
         let name = format!("AgentDesk-claude-listing-{suffix}");
-        let marker = crate::services::tmux_common::session_temp_path(&name, "host_kind");
+        let marker = session_host::session_temp_path(&name, "host_kind");
         std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
         std::fs::write(marker, marker_kind).unwrap();
         seed_session(

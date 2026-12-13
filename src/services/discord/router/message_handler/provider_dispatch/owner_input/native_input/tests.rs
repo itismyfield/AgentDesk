@@ -1,6 +1,7 @@
 use super::*;
 use crate::services::discord::inflight::RelayOwnerKind;
 use crate::services::discord::queue_io::input_owner::admission::{AdmissionTicket, admit};
+use crate::services::session_host;
 use crate::services::tui_input::human_frame::history::v2::Registry;
 use crate::test_support::wait::{WAIT_CAP, await_within};
 
@@ -10,7 +11,7 @@ fn first_claude_input_after_clear_reaches_the_new_tmux_execution() {
     use crate::services::claude::first_input::submit_owned_for_test;
     use crate::services::claude_tui::input::submission::tests::{frame_renderer, screen, wait};
     use crate::services::claude_tui::{hook_server::HookEventKind, readiness};
-    use crate::services::tmux_common::{current_tmux_owner_marker, session_temp_path};
+    use crate::services::session_host::{current_tmux_owner_marker, session_temp_path};
     use crate::services::tui_input::submission_tmux::guarded::transport_tests::Fixture;
     use crate::services::tui_prompt_dedupe::binding_context::{
         BindingContext, PreparedIncarnation,
@@ -192,12 +193,12 @@ fn cold_attempt(
     })
     .unwrap();
     std::fs::write(
-        crate::services::tmux_common::session_temp_path(&logical, "spawn_nonce"),
+        session_host::session_temp_path(&logical, "spawn_nonce"),
         &nonce,
     )
     .unwrap();
     dedupe::register_tmux_channel(&logical, channel);
-    crate::services::tmux_common::with_tmux_source_authority(&logical, |authority| {
+    session_host::with_tmux_source_authority(&logical, |authority| {
         assert!(
             dedupe::pane_registration::register_claude_pane_under_source_authority(
                 authority,
@@ -863,7 +864,6 @@ mod pre_key_row {
                 compact_percent: None,
                 compact_lower_bound_tokens: 0,
                 compact_token_limit: None,
-                cache_ttl_minutes: None,
                 dispatch_type: None,
                 force_fresh: false,
                 submission: None,

@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+pub const NO_REPLY_RESULT_STATUS: &str = "no_reply";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SessionTranscriptEventKind {
@@ -45,6 +47,13 @@ impl SessionTranscriptEvent {
             is_error: false,
             span_id: None,
             offset_ms: None,
+        }
+    }
+
+    pub fn redacted_thinking() -> Self {
+        Self {
+            status: Some("info".to_string()),
+            ..Self::new(SessionTranscriptEventKind::Thinking)
         }
     }
 

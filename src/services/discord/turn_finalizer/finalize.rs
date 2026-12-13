@@ -74,18 +74,15 @@ pub(super) async fn do_finalize_with_probe(
     let mute_settlement = event.is_mute_settlement();
     #[cfg(any(test, feature = "test-support"))]
     super::test_panic_hook::maybe_panic_in_finalize();
-    let Ok(expected_actor) = super::cleanup::captured_recovery_actor(submit_snapshot) else {
-        return FinalizeOutcome::AlreadyFinalized;
-    };
     let owned_role_override = super::cleanup::snapshot_role_override(shared, key.channel_id);
     let captured = if let Some(finish) = released {
-        Some(super::episode::CapturedFinish {
+        Some(Some(super::episode::CapturedFinish {
             finish,
             snapshot: None,
             row_cleared: false,
-        })
-    } else {
-        match super::episode::claim_episode(
+        }))
+    } else if let Ok(expected_actor) = super::cleanup::captured_recovery_actor(submit_snapshot) {
+        super::episode::claim_episode(
             shared,
             &provider,
             key,
@@ -94,15 +91,36 @@ pub(super) async fn do_finalize_with_probe(
             Some(witness),
         )
         .await
-        {
-            Ok(captured) => captured,
-            Err(_) => return FinalizeOutcome::AlreadyFinalized,
-        }
+        .ok()
+    } else {
+        None
     };
     let owned_snapshot = captured
         .as_ref()
+        .and_then(Option::as_ref)
         .and_then(|capture| capture.snapshot.clone());
     let submit_snapshot = submit_snapshot.or(owned_snapshot.as_ref());
+    let metadata_known = key.episode.is_none() || submit_snapshot.is_some();
+    let confirmed_input = matches!(event, TerminalEvent::Complete)
+        && submit_snapshot.is_some_and(|snapshot| {
+            snapshot.user_msg_id == key.user_msg_id
+                && key.matches_episode_nonce(snapshot.turn_nonce.as_deref())
+                && snapshot.completed_input_generation.is_some()
+        });
+    if confirmed_input || (metadata_known && captured.is_some()) {
+        super::cleanup::finalized_reaction_lifecycle(
+            key,
+            event,
+            ctx,
+            shared,
+            "turn_finalizer_cleanup",
+            &provider,
+            submit_snapshot,
+        );
+    }
+    let Some(captured) = captured else {
+        return FinalizeOutcome::AlreadyFinalized;
+    };
     let channel_id = key.channel_id;
     // Capture the terminal episode before any caller-owned/in-function inflight
     // clear can erase it. Watcher submitters provide the pre-clear snapshot;
@@ -143,7 +161,6 @@ pub(super) async fn do_finalize_with_probe(
     // submitters cleared the row pre-submit, so for them this row re-load proves
     // nothing — their guarantee runs at submit time from the pre-clear snapshot
     // (`submit_terminal_with_claim_snapshot`); rationale/gates: cleanup.rs.
-    let metadata_known = key.episode.is_none() || submit_snapshot.is_some();
     if metadata_known {
         super::cleanup::ensure_synthetic_claim_marker_before_clear(key, &provider, submit_snapshot);
         super::cleanup::enqueue_terminal_status_panel_reconcile(
@@ -154,13 +171,6 @@ pub(super) async fn do_finalize_with_probe(
             shared.as_ref(),
         );
     }
-    let skip_completion_reaction = !metadata_known
-        || super::cleanup::relay_ownership_only_for_finalize(key, &provider, submit_snapshot);
-    let relay_owner_kind = if metadata_known {
-        super::cleanup::relay_owner_kind_for_finalize(key, &provider, submit_snapshot)
-    } else {
-        RelayOwnerKind::None
-    };
 
     // (A) inflight clear: the episode claim retires rows; a finalize without
     //     episode evidence names no row it could safely remove, so it only logs.
@@ -289,16 +299,6 @@ pub(super) async fn do_finalize_with_probe(
             );
         }
     }
-
-    super::cleanup::finalized_reaction_lifecycle(
-        key,
-        event,
-        ctx,
-        shared,
-        "turn_finalizer_cleanup",
-        skip_completion_reaction,
-        relay_owner_kind,
-    );
 
     let has_pending = if mute_settlement {
         // A successor can be admitted after the operator CAS. Preserve its

@@ -375,7 +375,7 @@ mod cancel_queue_preserve_pg_tests {
     use tower::ServiceExt;
 
     use super::super::domains;
-    use crate::db::auto_queue::test_support::TestPostgresDb;
+    use crate::db::test_postgres_db::TestPostgresDb;
     use crate::server::routes::api_transport_tests::pg_route_state;
     use crate::services::provider::ProviderKind;
     use crate::services::turn_orchestrator::{
@@ -494,7 +494,13 @@ mod cancel_queue_preserve_pg_tests {
                     [42]
                 );
                 assert_eq!(body["turn_queue_preserved"], true, "{body}");
-                assert_eq!(attempts.as_ref().unwrap().load(std::sync::atomic::Ordering::SeqCst), if refusal == Some(crate::services::turn_orchestrator::registry_purge::MailboxRefusal::Closed) { 3 } else { 1 });
+                assert_eq!(
+                    attempts
+                        .as_ref()
+                        .unwrap()
+                        .load(std::sync::atomic::Ordering::SeqCst),
+                    1
+                );
             } else {
                 assert_explicit_null(&body, "turn_queue_preserved");
             }
@@ -663,11 +669,7 @@ mod cancel_queue_preserve_pg_tests {
                 assert_eq!(status, StatusCode::OK, "{row}: {body}");
                 assert_eq!(
                     attempts.unwrap().load(std::sync::atomic::Ordering::SeqCst),
-                    if refusal == MailboxRefusal::Closed {
-                        3
-                    } else {
-                        1
-                    },
+                    1,
                     "{row}"
                 );
                 assert_explicit_null(&body, "queued_remaining");

@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::config::Config;
+use crate::services::session_host;
 use crate::services::tui_o::channel_policy;
 use crate::services::tui_o::writer::host::{ManagedWriterHandle, start_managed};
 use std::sync::atomic::AtomicU64;
@@ -196,7 +197,7 @@ async fn late_claude_first_output_after_failed_first_session() {
                 (None, None),
             )
             .unwrap();
-            tc::host_marker::record_tmux_host_marker(&tmux);
+            session_host::record_tmux_host_marker(&tmux);
             launch
                 .finish_spawn(tc::spawn_markers::stamp_spawn_markers(&tmux, Some(&launch)))
                 .unwrap();
@@ -363,6 +364,75 @@ fn restarted(f: &Late, rows: usize) -> (Vec<SourceId>, u64) {
 }
 
 #[tokio::test(start_paused = true)]
+async fn late_adopt_after_clear_without_a_new_turn_starts_at_retained_eof() {
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+
+    if !test_override::isolated_binding_case(concat!(
+        module_path!(),
+        "::late_adopt_after_clear_without_a_new_turn_starts_at_retained_eof"
+    )) {
+        return;
+    }
+    struct ClearedLegacy;
+
+    impl LegacyView for ClearedLegacy {
+        fn started(&self) -> bool {
+            true
+        }
+
+        fn cursor(&self, _: &str) -> LegacyCursor {
+            LegacyCursor::NoPane
+        }
+
+        fn late_cursor(&self, tmux: &str) -> Result<LegacyCursor, String> {
+            Ok(self.cursor(tmux))
+        }
+
+        fn frontier(&self, _: u64, _: &str, _: u64) -> Option<u64> {
+            Some(0)
+        }
+
+        fn tail_running(&self, _: &str) -> bool {
+            false
+        }
+    }
+
+    let f = Late::new();
+    *f.io.legacy.lock().unwrap() = Some(Arc::new(ClearedLegacy));
+    let source = source_id_for("s1", &f.path).unwrap();
+    startup_binds(&f, &[source]);
+    let history = row("before-clear", "old payload");
+    append(&f.path, &history);
+    let handle = f.start();
+    f.assert_new_once(history.len() as u64).await;
+    await_within(handle.stop_and_join(), WAIT_CAP)
+        .await
+        .unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn late_adopt_zero_frontier_starts_at_eof_without_reposting() {
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+
+    if !test_override::isolated_binding_case(concat!(
+        module_path!(),
+        "::late_adopt_zero_frontier_starts_at_eof_without_reposting"
+    )) {
+        return;
+    }
+    let f = Late::new();
+    let source = source_id_for("s1", &f.path).unwrap();
+    startup_binds(&f, &[source]);
+    let history = [row("late-old", "old delivered payload"), closed()].concat();
+    append(&f.path, &history);
+    let handle = f.start();
+    f.assert_new_once(history.len() as u64).await;
+    await_within(handle.stop_and_join(), WAIT_CAP)
+        .await
+        .unwrap();
+}
+
+#[tokio::test(start_paused = true)]
 async fn late_adopt_history_logged_before_the_reservation_commits_and_posts_new_once() {
     if !test_override::isolated_binding_case(concat!(
         module_path!(),
@@ -403,4 +473,63 @@ async fn late_adopt_history_logged_before_the_reservation_commits_and_posts_new_
         ["unique new payload", "after restart payload"]
     );
     handle.stop_and_join().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn late_adopt_under_a_busy_legacy_takes_eof_after_the_stall() {
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+
+    if !test_override::isolated_binding_case(concat!(
+        module_path!(),
+        "::late_adopt_under_a_busy_legacy_takes_eof_after_the_stall"
+    )) {
+        return;
+    }
+    let f = Late::new();
+    f.io.busy.store(true, Ordering::SeqCst);
+    let source = source_id_for("s1", &f.path).unwrap();
+    startup_binds(&f, std::slice::from_ref(&source));
+    let history = row("late-old", "old payload legacy never delivered");
+    append(&f.path, &history);
+    let handle = f.start();
+    tokio::time::sleep(Duration::from_secs(41 * 60)).await;
+    assert_eq!(adoption(CHANNEL), Adoption::Deferred);
+    assert!(f.harness.store.read_init(CHANNEL).unwrap().is_none());
+    assert!(f.io.alarms.0.lock().unwrap().is_empty());
+    let end = closed();
+    append(&f.path, &end);
+    let to = (history.len() + end.len()) as u64;
+    f.assert_new_once(to).await;
+    assert!(f.io.alarms.has(
+        CHANNEL,
+        &WriterAlarm::Abandoned {
+            source,
+            from: 0,
+            to
+        }
+    ));
+    await_within(handle.stop_and_join(), WAIT_CAP)
+        .await
+        .unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn late_adopt_with_no_bound_source_commits_before_any_turn() {
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+
+    if !test_override::isolated_binding_case(concat!(
+        module_path!(),
+        "::late_adopt_with_no_bound_source_commits_before_any_turn"
+    )) {
+        return;
+    }
+    let f = Late::new();
+    let handle = f.start();
+    f.adopted().await;
+    assert_eq!(adoption(CHANNEL), Adoption::Committed);
+    let init = f.harness.store.read_init(CHANNEL).unwrap().unwrap();
+    assert!(init.sources.is_empty());
+    await_within(handle.stop_and_join(), WAIT_CAP)
+        .await
+        .unwrap();
 }

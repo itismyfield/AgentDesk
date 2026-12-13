@@ -13,6 +13,7 @@ use crate::services::tui_o::shadow::seal::{TurnEvent, TurnTracker};
 use crate::services::tui_o::shadow::{
     CaptureOutcome, CaptureSource, ShadowProvider, SourceBinding,
 };
+use crate::services::tui_turn_state::TuiTurnState;
 
 pub mod native;
 mod queued;
@@ -471,7 +472,7 @@ impl InputFacts {
             let range = (record.start, record.end);
             #[cfg(all(any(test, feature = "test-support"), unix))]
             let event_start = self.events.len();
-            for fact in classify(self.binding.provider, &value) {
+            for fact in scoped_facts(&self.binding, &self.state, &value) {
                 self.saw_turn_evidence |= !matches!(fact, RecordFact::Prompt(false, _));
                 // A foreign closer cannot release this channel's running parent turn.
                 if let (RecordFact::Idle(Some(close)), Some(open)) =
@@ -665,10 +666,24 @@ fn local_row(provider: ShadowProvider, fact: &RecordFact) -> Option<bool> {
     }
 }
 
-// Claude yields Idle from a user row only for its interrupt marker; Codex names the abort.
+fn scoped_facts(binding: &SourceBinding, state: &TurnState, value: &Value) -> Vec<RecordFact> {
+    if binding.provider == ShadowProvider::Claude
+        && let TurnState::Open {
+            native_turn_id: Some(open),
+        } = state
+        && TuiTurnState::claude_classifier_target(value, Some(&binding.source.session_id))
+            == Some(open.as_str())
+    {
+        return vec![RecordFact::Idle(Some(open.clone()))];
+    }
+    classify(binding.provider, value)
+}
+
 fn aborted(provider: ShadowProvider, value: &Value) -> bool {
     match provider {
-        ShadowProvider::Claude => value["type"] == "user",
+        ShadowProvider::Claude => {
+            value["type"] == "user" || TuiTurnState::claude_classifier_target(value, None).is_some()
+        }
         ShadowProvider::Codex => {
             value["type"] == "event_msg" && value["payload"]["type"] == "turn_aborted"
         }

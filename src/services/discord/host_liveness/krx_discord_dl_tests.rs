@@ -11,7 +11,7 @@ mod runtime_store_durable_publish;
 mod session_transition;
 
 use super::local_tmux;
-use crate::services::tmux_common::session_temp_path;
+use crate::services::session_host::session_temp_path;
 
 fn probe_logs(run: impl FnOnce(&str, &str)) -> Vec<String> {
     crate::logging::test_capture::pin_callsite_interest();

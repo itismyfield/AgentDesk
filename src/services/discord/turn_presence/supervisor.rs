@@ -109,9 +109,15 @@ pub fn register(provider: &ProviderKind, channels: &[u64]) {
 pub fn registered(provider: &ProviderKind) -> Vec<u64> {
     let registered = lock(&REGISTERED);
     let set = registered.get(provider.as_str());
-    let turns = crate::services::tui_o::turn_mode::transcript_turns;
-    set.map(|set| set.iter().copied().filter(|&c| turns(c)).collect())
+    set.map(|set| set.iter().copied().filter(|&c| supervised(c)).collect())
         .unwrap_or_default()
+}
+
+/// Watched and health-reported only on turn mode and while config leaves its binding running.
+fn supervised(channel: u64) -> bool {
+    let stopped = crate::config::retired_providers::channel_binding_stopped;
+    crate::services::tui_o::turn_mode::transcript_turns(channel)
+        && !crate::config_live_reload::current().is_some_and(|config| stopped(&config, channel))
 }
 
 /// A pending hourglass is safe only while this provider supervises the confirmed channel.
@@ -301,6 +307,9 @@ pub enum Action {
 #[async_trait]
 pub trait Effects: Send + Sync + 'static {
     fn channels(&self) -> Vec<u64>;
+    fn supervises(&self, channel: u64) -> bool {
+        self.channels().contains(&channel)
+    }
     /// Whether an effect point is reading the channel; a read now would supersede it.
     fn effect_read_pending(&self, _channel: u64) -> bool {
         false
@@ -396,8 +405,18 @@ impl<E: Effects> Supervisor<E> {
         }
     }
 
+    /// A worker ends once its channel leaves the supervised set, taking typing and heartbeats along.
+    fn still_supervised(&self) -> bool {
+        self.channels
+            .keys()
+            .all(|&channel| self.effects.supervises(channel))
+    }
+
     async fn observe(&self) {
         loop {
+            if !self.still_supervised() {
+                return;
+            }
             let now = Instant::now();
             self.tick(now).await;
             tokio::time::sleep_until(now + TICK).await;
@@ -406,6 +425,9 @@ impl<E: Effects> Supervisor<E> {
 
     async fn refresh_typing(&self) {
         loop {
+            if !self.still_supervised() {
+                return;
+            }
             for presence in self.channels.values() {
                 if let Some(notice) = &lock(presence).notice {
                     notice.heartbeat(Instant::now());
@@ -443,10 +465,10 @@ impl<E: Effects> Supervisor<E> {
     }
 
     pub(in crate::services::discord) async fn tick(&self, now: Instant) {
-        for channel in self.effects.channels() {
-            let Some(presence) = self.channels.get(&channel).cloned() else {
+        for (&channel, presence) in &self.channels {
+            if !self.effects.supervises(channel) {
                 continue;
-            };
+            }
             if self.effects.effect_read_pending(channel) {
                 tracing::debug!(
                     channel,
@@ -485,7 +507,7 @@ impl<E: Effects> Supervisor<E> {
             // A judgment a later read or rebuild already moved past is never published.
             let published = reading
                 .publish_if_current(|| {
-                    let mut presence = lock(&presence);
+                    let mut presence = lock(presence);
                     let actions = apply(
                         &mut presence,
                         channel,
@@ -509,9 +531,9 @@ impl<E: Effects> Supervisor<E> {
                 tracing::debug!(channel, "[turn_presence] superseded reading not published");
                 continue;
             };
-            self.watch_target(channel, &presence, &reading).await;
+            self.watch_target(channel, presence, &reading).await;
             for action in actions {
-                self.act(channel, &presence, action).await;
+                self.act(channel, presence, action).await;
             }
             // An unchanged Idle or unbound hold reads PG again only at the refresh.
             #[cfg(unix)]
@@ -805,13 +827,11 @@ fn clock() -> String {
 }
 
 fn unknown_notice(reason: &str) -> String {
-    crate::services::discord::session_notice::subtext(
-        "⚠️",
-        &format!(
-            "{} 터미널 턴 상태를 확인하지 못해 진행 표시를 멈췄습니다 (사유: {reason}). 새 외부 입력은 실행 상태를 다시 확인하며, 전달할 수 없으면 사유를 알리고 폐기합니다.",
-            clock()
-        ),
-    )
+    let text = match reason {
+        "open_without_progress" => "답변이 끝났는지 확인하지 못해 진행 표시를 멈췄어요. 답이 오지 않고 세션이 멈춘 것을 확인했다면 메시지를 다시 보내 주세요.".to_owned(),
+        _ => format!("터미널 턴 상태를 확인하지 못해 진행 표시를 멈췄습니다 (사유: {reason}). 새 외부 입력은 실행 상태를 다시 확인하며, 전달할 수 없으면 사유를 알리고 폐기합니다."),
+    };
+    crate::services::discord::session_notice::subtext("⚠️", &format!("{} {text}", clock()))
 }
 
 fn held_notice(reason: &str) -> String {
@@ -893,6 +913,13 @@ impl Effects for LiveEffects {
 
     fn channels(&self) -> Vec<u64> {
         registered(&self.provider)
+    }
+
+    fn supervises(&self, channel: u64) -> bool {
+        lock(&REGISTERED)
+            .get(self.provider.as_str())
+            .is_some_and(|set| set.contains(&channel))
+            && supervised(channel)
     }
 
     fn effect_read_pending(&self, channel: u64) -> bool {

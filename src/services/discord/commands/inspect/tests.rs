@@ -201,7 +201,7 @@ fn inspect_refuses_unauthorized_users_before_answering() {
 #[tokio::test(flavor = "current_thread")]
 async fn latest_turn_skips_removed_input_receipts_only_pg() {
     use crate::db::turns::{TerminalOutcome, TurnReceipt, record_turn_receipt};
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let channel = "7340701";
     let at = |minute: u32| {
@@ -275,7 +275,7 @@ async fn an_earlier_builds_unsent_row_becomes_its_removal_receipt_pg() {
     };
     use poise::serenity_prelude::ChannelId;
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let channel = ChannelId::new(7_340_702);
     let at = |minute: u32| format!("2026-01-01T01:{minute:02}:00Z");

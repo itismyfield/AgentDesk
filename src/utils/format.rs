@@ -1,5 +1,16 @@
 use super::home_path::expand_user_path;
 
+pub fn json_value_kind(value: &serde_json::Value) -> &'static str {
+    match value {
+        serde_json::Value::Null => "null",
+        serde_json::Value::Bool(_) => "bool",
+        serde_json::Value::Number(_) => "number",
+        serde_json::Value::String(_) => "string",
+        serde_json::Value::Array(_) => "array",
+        serde_json::Value::Object(_) => "object",
+    }
+}
+
 pub fn is_no_reply_only(text: &str) -> bool {
     let mut tokens = text.split_whitespace().peekable();
     tokens.peek().is_some() && tokens.all(|token| token.eq_ignore_ascii_case("NO_REPLY"))
@@ -8,6 +19,10 @@ pub fn is_no_reply_only(text: &str) -> bool {
 pub fn normalize_line_separators(text: &str) -> String {
     text.replace("\r\n", "\n")
         .replace(['\r', '\u{2028}', '\u{2029}'], "\n")
+}
+
+pub fn normalize_whitespace(value: &str) -> String {
+    value.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 // === UTF-8 safe string slicing utilities ===

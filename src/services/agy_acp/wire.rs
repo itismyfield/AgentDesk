@@ -73,7 +73,7 @@ pub(super) fn cancel_notification(session: &str) -> Value {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum StopReason {
+pub enum StopReason {
     EndTurn,
     MaxTokens,
     MaxTurnRequests,
@@ -117,17 +117,41 @@ pub(super) enum Update {
 
 const TOOL_TEXT_BYTES: usize = 2000;
 
-/// Reads one `session/update` notification for `session`; another session's update is `None`.
-/// `executing` keeps the ids of calls announced as commands until they settle.
+pub(super) enum SessionUpdate<'a> {
+    Text(String),
+    Thought(String),
+    Tool(&'a Value),
+    Usage(&'a Value),
+    Config(&'a Value),
+    Other,
+}
+
+pub(super) fn session_update<'a>(params: &'a Value, session: &str) -> Option<SessionUpdate<'a>> {
+    if params.get("sessionId")?.as_str()? != session {
+        return None;
+    }
+    let update = params.get("update")?;
+    Some(match update["sessionUpdate"].as_str()? {
+        "agent_message_chunk" => SessionUpdate::Text(flatten_content(&update["content"])),
+        "agent_thought_chunk" => SessionUpdate::Thought(flatten_content(&update["content"])),
+        "tool_call" | "tool_call_update" => SessionUpdate::Tool(update),
+        "usage_update" => SessionUpdate::Usage(update),
+        "config_option_update" => SessionUpdate::Config(update),
+        _ => SessionUpdate::Other,
+    })
+}
+
 pub(super) fn parse_update(
     params: &Value,
     session: &str,
     executing: &mut HashSet<String>,
 ) -> Option<Update> {
-    if params.get("sessionId")?.as_str()? != session {
-        return None;
-    }
-    let update = params.get("update")?;
+    let update = match session_update(params, session)? {
+        SessionUpdate::Text(text) => return Some(Update::Text(text)),
+        SessionUpdate::Thought(_) => return Some(Update::Thought),
+        SessionUpdate::Tool(update) => update,
+        _ => return Some(Update::Other),
+    };
     let field = |key: &str| update.get(key).unwrap_or(&Value::Null);
     let id = field("toolCallId").as_str().map(str::to_owned);
     let call = ToolCall::from_update(update);
@@ -135,8 +159,6 @@ pub(super) fn parse_update(
         executing.insert(call.id.to_owned());
     }
     Some(match field("sessionUpdate").as_str().unwrap_or("") {
-        "agent_message_chunk" => Update::Text(flatten_content(field("content"))),
-        "agent_thought_chunk" => Update::Thought,
         "tool_call" => {
             let title = field("title").as_str().or(field("kind").as_str());
             let input = bounded(&field("rawInput").to_string());
@@ -148,13 +170,19 @@ pub(super) fn parse_update(
         }
         "tool_call_update" => match field("status").as_str() {
             Some("completed" | "failed") => {
-                // A command's exit code decides, even when only the first frame named the kind.
-                let kind = call.kind.or(executing.remove(call.id).then_some("execute"));
-                let status = native_command(&ToolCall { kind, ..call }).status;
+                let settled = executing.remove(call.id);
+                let kind = call.kind.or(settled.then_some("execute"));
+                let native = native_command(&ToolCall { kind, ..call });
+                let output = native.output.filter(|output| {
+                    native.kind.as_deref() == Some("execute") && !output.is_empty()
+                });
                 Update::ToolResult {
                     id,
-                    content: bounded(&flatten_content(field("content"))),
-                    is_error: status.as_deref() == Some("failed"),
+                    content: match output {
+                        Some(output) => bounded_tail(&output),
+                        None => bounded(&flatten_content(field("content"))),
+                    },
+                    is_error: native.status.as_deref() == Some("failed"),
                 }
             }
             _ => Update::Other,
@@ -176,7 +204,7 @@ fn flatten_content(content: &Value) -> String {
     }
 }
 
-fn bounded(text: &str) -> String {
+pub(super) fn bounded(text: &str) -> String {
     if text.len() <= TOOL_TEXT_BYTES {
         return text.to_owned();
     }
@@ -185,6 +213,18 @@ fn bounded(text: &str) -> String {
         end -= 1;
     }
     format!("{}…", &text[..end])
+}
+
+fn bounded_tail(text: &str) -> String {
+    if text.len() <= TOOL_TEXT_BYTES {
+        return text.to_owned();
+    }
+    let marker = "…";
+    let mut start = text.len() - (TOOL_TEXT_BYTES - marker.len());
+    while !text.is_char_boundary(start) {
+        start += 1;
+    }
+    format!("{marker}{}", &text[start..])
 }
 
 /// D1 = A: pick `allow_once`, else `allow_always`; with neither, or while cancelling, cancel.

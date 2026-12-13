@@ -279,7 +279,7 @@ pub struct Fake {
     root: tempfile::TempDir,
     reader: Mutex<Option<Reader>>,
     start: Instant,
-    channels: Mutex<Vec<u64>>,
+    pub channels: Mutex<Vec<u64>>,
     readings: Mutex<HashMap<u64, Observed>>,
     pub overtaken: AtomicBool,
     pub token: AtomicBool,

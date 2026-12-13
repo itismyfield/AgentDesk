@@ -7,41 +7,31 @@ use std::time::Duration;
 use poise::serenity_prelude as serenity;
 use serenity::{ChannelId, MessageId, UserId};
 
-use crate::db::session_transcripts::{SessionTranscriptEvent, SessionTranscriptEventKind};
 use crate::db::turns::TurnTokenUsage;
-use crate::services::agent_protocol::{StatusEvent, TaskNotificationKind};
+use crate::services::agent_protocol::TaskNotificationKind;
 use crate::services::message_outbox::{
     LIFECYCLE_NOTIFIER_SOURCE, OutboxMessage, enqueue_lifecycle_notification_best_effort,
     enqueue_outbox_best_effort,
 };
 use crate::services::observability::turn_lifecycle::TurnEvent;
 use crate::services::provider::{ProviderKind, parse_provider_and_channel_from_tmux_name};
-use crate::services::session_backend::{
-    StreamLineState, classify_task_notification_kind, observe_stream_context,
-};
+use crate::services::session_backend::StreamLineState;
 use crate::services::tmux_common::spawn_markers::read_generation_file_mtime_ns;
 use crate::services::tmux_diagnostics::{
     build_tmux_death_diagnostic, read_tmux_exit_reason, record_tmux_exit_reason,
 };
 
-use super::formatting::{
-    ReplaceLongMessageOutcome, format_tool_input, plan_streaming_rollover, truncate_str,
-};
+use super::formatting::{ReplaceLongMessageOutcome, plan_streaming_rollover, truncate_str};
 use super::placeholder_cleanup::{PlaceholderCleanupOperation, PlaceholderCleanupOutcome};
-use super::placeholder_live_events::{
-    RecentPlaceholderEvent, events_from_json, status_events_from_json,
-};
 use super::settings::{
     channel_supports_provider, load_last_session_path, resolve_role_binding,
     validate_bot_channel_routing_with_provider_channel,
-};
-use super::tmux_error_detect::{
-    ProviderProseDiagnostic, classify_provider_prose_diagnostic, is_prompt_too_long_message,
 };
 use super::tmux_overload_retry::clear_provider_overload_retry_state;
 use super::tmux_restart_handoff::{
     resolve_dispatched_thread_dispatch_from_db, resume_aborted_restart_turn,
 };
+use super::turn_bridge::merge_task_notification_kind;
 use super::{
     SharedData, TmuxWatcherHandle, TmuxWatcherRegistry, lock_tmux_watcher_registry, rate_limit_wait,
 };
@@ -51,17 +41,14 @@ mod relay_decisions;
 mod turn_lifecycle;
 
 pub(in crate::services::discord) use self::relay_decisions::sniff_background_agent_pending_for_completion;
-#[cfg(any(test, feature = "test-support"))]
-use self::relay_decisions::watcher_should_yield_to_inflight_state;
 pub use self::relay_decisions::{
     WatcherLineOutcome, WatcherTerminalKind, should_gate_completion_for_tui_quiescence,
 };
 use self::relay_decisions::{
-    advance_buffer_start_offset, is_terminal_finalize_stop_candidate, merge_task_notification_kind,
-    record_watcher_invariant, should_suppress_relay_before_emit, stream_line_state_token_usage,
-    terminal_relay_decision, tmux_death_is_normal_completion,
-    watcher_ready_for_input_turn_completed, watcher_should_yield_to_active_bridge_turn,
-    watcher_stop_decision_after_terminal_finalize,
+    advance_buffer_start_offset, is_terminal_finalize_stop_candidate, record_watcher_invariant,
+    should_suppress_relay_before_emit, stream_line_state_token_usage, terminal_relay_decision,
+    tmux_death_is_normal_completion, watcher_ready_for_input_turn_completed,
+    watcher_should_yield_to_active_bridge_turn, watcher_stop_decision_after_terminal_finalize,
 };
 pub use self::turn_lifecycle::build_monitor_triggered_inflight_state;
 use self::turn_lifecycle::{
@@ -75,13 +62,6 @@ pub use self::turn_lifecycle::{
     restored_watcher_turn_from_inflight,
 };
 
-// #5071 T3-A0: `.spawn_nonce` read model, registered here so it sits beside the
-// `tmux_session_files` reader it reuses and inherits this file's unix gate.
-// T3-A1 made `tmux_watcher_registry` its consumer, and that module is NOT
-// unix-gated, so the module is visible module-wide behind that file's own
-// `cfg(unix)`/`cfg(not(unix))` shim pair.
-#[path = "execution_identity.rs"]
-pub mod execution_identity;
 mod monitor_auto_turn_inflight;
 #[cfg(test)]
 #[path = "tmux/n1a_monitor_tests.rs"]
@@ -91,7 +71,7 @@ mod placeholder_suppression;
 #[path = "tmux_reattach_offsets.rs"]
 mod tmux_reattach_offsets;
 #[path = "tmux_session_files.rs"]
-mod tmux_session_files;
+pub(super) mod tmux_session_files;
 #[path = "watchers/lifecycle.rs"]
 pub mod watcher_lifecycle;
 #[cfg(all(any(test, feature = "test-support"), unix))]
@@ -161,7 +141,8 @@ mod restored_seed_discard_tests {
     use poise::serenity_prelude::{ChannelId, MessageId};
 
     fn touch_generation_marker(tmux_session_name: &str) -> i64 {
-        let path = crate::services::tmux_common::session_temp_path(tmux_session_name, "generation");
+        let path =
+            crate::services::session_host::session_temp_path(tmux_session_name, "generation");
         if let Some(parent) = std::path::Path::new(&path).parent() {
             std::fs::create_dir_all(parent).expect("create generation parent");
         }
@@ -608,22 +589,6 @@ pub(super) const MONITOR_AUTO_TURN_PREAMBLE_HINT: &str = "[system] 모니터 자
 
 const MONITOR_AUTO_TURN_MISSED_SIGNAL_FALLBACK: tokio::time::Duration =
     tokio::time::Duration::from_secs(30);
-
-/// The monitor auto-turn start a test races against a recovery; `true` once its token is registered.
-#[cfg(any(test, feature = "test-support"))]
-pub fn restored_watcher_should_yield(
-    state: &crate::services::discord::inflight::InflightTurnState,
-    tmux_session_name: &str,
-    data_start_offset: u64,
-    current_offset: u64,
-) -> bool {
-    watcher_should_yield_to_inflight_state(
-        Some(state),
-        tmux_session_name,
-        data_start_offset,
-        current_offset,
-    )
-}
 
 async fn start_monitor_auto_turn_when_available(
     // #3016 phase-5a: `&Arc<SharedData>` (not `&SharedData`) so `register_start`
@@ -1276,7 +1241,7 @@ mod lifecycle_stage_pause_matrix_tests {
 
 #[cfg(test)]
 mod active_bridge_turn_guard_tests {
-    use super::watcher_should_yield_to_inflight_state;
+    use super::relay_decisions::watcher_should_yield_to_inflight_state;
     use crate::domain::lifecycle::InflightRestartMode;
     use crate::services::discord::inflight::{InflightTurnState, RelayOwnerKind};
     use crate::services::provider::ProviderKind;

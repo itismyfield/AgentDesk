@@ -10,21 +10,16 @@ pub struct Delivered(HashSet<(u64, u64)>);
 impl Delivered {
     /// The evidence in the registry at `path`; a missing registry holds none.
     pub fn read(path: &Path, provider: &str) -> Result<Self, String> {
-        match std::fs::read_to_string(path) {
-            Ok(raw) => Self::decode(&raw, provider),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
-            Err(error) => Err(error.to_string()),
-        }
+        reader::view(path, |s| {
+            Ok(s.map_or_else(Self::default, |s| Self::of(s, provider)))
+        })?
     }
 
     pub fn contains(&self, channel: u64, message: u64) -> bool {
         self.0.contains(&(channel, message))
     }
 
-    fn decode(raw: &str, provider: &str) -> Result<Self, String> {
-        let migration::Decoded::V2(snapshot) = migration::decode(raw)? else {
-            return Ok(Self::default());
-        };
+    fn of(snapshot: &Snapshot, provider: &str) -> Self {
         let live = snapshot
             .live
             .iter()
@@ -42,18 +37,7 @@ impl Delivered {
             let Some(settlement) = &registration.native_settlement else {
                 continue;
             };
-            let executed = settlement
-                .outcome
-                .as_ref()
-                .is_some_and(|o| o.disposition == native::Disposition::Executed);
-            // The native receipt CAS writes a user or command row only after key evidence.
-            let member = settlement.extra.get("any_key") == Some(&Value::Bool(true))
-                && entry.is_some_and(|entry| {
-                    entry.events.iter().any(|event| {
-                        matches!(event.kind.as_str(), "user" | "command") && event.row.is_some()
-                    })
-                });
-            if !executed && !member {
+            if !has_delivery_evidence(settlement, entry) {
                 continue;
             }
             let identity = &registration.key["identity"];
@@ -71,8 +55,21 @@ impl Delivered {
             let channel = settlement.ticket.channel_id;
             delivered.extend(messages.map(|message| (channel, message)));
         }
-        Ok(Self(delivered))
+        Self(delivered)
     }
+}
+
+fn has_delivery_evidence(settlement: &native::Settlement, entry: Option<&Entry>) -> bool {
+    settlement
+        .outcome
+        .as_ref()
+        .is_some_and(|o| o.disposition == native::Disposition::Executed)
+        || (settlement.extra.get("any_key") == Some(&Value::Bool(true))
+            && entry.is_some_and(|entry| {
+                entry.events.iter().any(|event| {
+                    matches!(event.kind.as_str(), "user" | "command") && event.row.is_some()
+                })
+            }))
 }
 
 /// First inputs with a cleaned-up native execution, keyed by channel, message and generation.
@@ -80,14 +77,12 @@ pub fn settled_first_inputs(
     path: &Path,
     provider: &str,
 ) -> Result<HashSet<(u64, u64, u64)>, String> {
-    let raw = match std::fs::read_to_string(path) {
-        Ok(raw) => raw,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(HashSet::new()),
-        Err(error) => return Err(error.to_string()),
-    };
-    let migration::Decoded::V2(snapshot) = migration::decode(&raw)? else {
-        return Ok(HashSet::new());
-    };
+    reader::view(path, |s| {
+        s.map_or(Ok(HashSet::new()), |s| settled_in(s, provider))
+    })?
+}
+
+fn settled_in(snapshot: &Snapshot, provider: &str) -> Result<HashSet<(u64, u64, u64)>, String> {
     let registrations = snapshot
         .live
         .iter()
@@ -136,16 +131,15 @@ pub fn settled_first_inputs(
 
 /// The boot records custody preserves, read once with the delivery evidence they are judged by.
 pub fn boot_custody_records(path: &Path, provider: &str) -> Result<Vec<Value>, String> {
-    let raw = match std::fs::read_to_string(path) {
-        Ok(raw) => raw,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
-        Err(error) => return Err(error.to_string()),
-    };
-    let records = native::boot_records_in(&raw, provider)?;
+    reader::view(path, |s| s.map_or(Ok(vec![]), |s| custody_in(s, provider)))?
+}
+
+fn custody_in(snapshot: &Snapshot, provider: &str) -> Result<Vec<Value>, String> {
+    let records = native::boot_records_in(snapshot, provider)?;
     if !records.iter().any(refused) {
         return Ok(records);
     }
-    let delivered = Delivered::decode(&raw, provider)?;
+    let delivered = Delivered::of(snapshot, provider);
     let superseded = |record: &Value| {
         let ticket = &record["settlement"]["ticket"];
         let message = ticket["owning_episode"]["user_message_id"]

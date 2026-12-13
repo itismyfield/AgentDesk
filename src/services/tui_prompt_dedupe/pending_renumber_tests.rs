@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::services::claude_tui::source_verify::boot_time_for_tests;
+use crate::services::session_host;
 use crate::services::tui_prompt_dedupe::binding_events::{
     CauseSource, Committed, Proposal, record_verified,
 };
@@ -60,7 +61,9 @@ fn a_boot_restore_re_pins_a_renumbered_source_only_in_its_own_execution() {
         let before = pinned_source(channel, &tmux).unwrap();
         match case {
             "respawned" => drop(stamp(&tmux)),
-            "no marker" => fs::remove_file(tc::session_temp_path(&tmux, "spawn_nonce")).unwrap(),
+            "no marker" => {
+                fs::remove_file(session_host::session_temp_path(&tmux, "spawn_nonce")).unwrap()
+            }
             _ => {}
         }
         let outcome = restore(channel, &tmux, &s, &path);

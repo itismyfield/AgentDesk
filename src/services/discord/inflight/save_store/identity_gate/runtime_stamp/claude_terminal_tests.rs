@@ -1,6 +1,7 @@
 use super::{claude_terminal_fixture_tests::Fixture, *};
 use crate::services::discord::make_shared_data_for_tests;
 use crate::services::provider::CancelToken;
+use crate::services::session_host;
 use crate::services::tui_prompt_dedupe as dedupe;
 use serenity::all::UserId;
 use std::sync::Arc;
@@ -211,33 +212,26 @@ fn claude_terminal_range_admits_actual_file_and_retains_receipt_after_cursor_pro
                     "old rows carry no inferred FD proof"
                 );
                 assert!(range.revalidated_source(&fixture.local).unwrap().is_some());
-                crate::services::tmux_common::with_tmux_source_authority(
-                    &fixture.tmux,
-                    |authority| {
-                        assert!(range.source_authority_is_live(authority));
-                        assert!(range.source_receipt_is_live(authority));
-                    },
-                );
+                session_host::with_tmux_source_authority(&fixture.tmux, |authority| {
+                    assert!(range.source_authority_is_live(authority));
+                    assert!(range.source_receipt_is_live(authority));
+                });
                 let mut binding = dedupe::runtime_binding_for_tmux_session(&fixture.tmux).unwrap();
                 binding.last_offset = fixture.end + 10;
                 dedupe::register_tmux_runtime_binding(&fixture.tmux, binding);
-                crate::services::tmux_common::with_tmux_source_authority(
-                    &fixture.tmux,
-                    |authority| {
-                        assert!(
-                            !range.source_authority_is_live(authority),
-                            "live native admission cannot publish after cursor advance"
-                        );
-                        assert!(range.source_receipt_is_live(authority));
-                        let retained =
-                            TuiTerminalRange::from_retained_tui_terminal(&restored).unwrap();
-                        assert_eq!(
-                            retained.source_authority_is_live(authority),
-                            provider == ProviderKind::Codex,
-                            "only captured Codex recovery tolerates the startup observer cursor"
-                        );
-                    },
-                );
+                session_host::with_tmux_source_authority(&fixture.tmux, |authority| {
+                    assert!(
+                        !range.source_authority_is_live(authority),
+                        "live native admission cannot publish after cursor advance"
+                    );
+                    assert!(range.source_receipt_is_live(authority));
+                    let retained = TuiTerminalRange::from_retained_tui_terminal(&restored).unwrap();
+                    assert_eq!(
+                        retained.source_authority_is_live(authority),
+                        provider == ProviderKind::Codex,
+                        "only captured Codex recovery tolerates the startup observer cursor"
+                    );
+                });
                 // Reusing the pathname in the same generation cannot lend its identity
                 // to the old file descriptor, either for publication or receipt lookup.
                 std::fs::rename(

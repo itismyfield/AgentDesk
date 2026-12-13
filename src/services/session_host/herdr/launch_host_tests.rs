@@ -27,8 +27,8 @@ fn idle_workspace_sweep_closes_only_inactive_owned_workspaces() {
     use std::fs::{File, FileTimes};
     use std::os::fd::FromRawFd;
 
+    use crate::services::session_host::IdleWorkspaceSweep;
     use crate::services::session_host::herdr_host::HerdrHost;
-    use crate::services::session_host::{IdleWorkspaceSweep, InteractiveSessionHost};
 
     const KEY: &str = "AgentDesk-codex-test";
     let now = SystemTime::now();

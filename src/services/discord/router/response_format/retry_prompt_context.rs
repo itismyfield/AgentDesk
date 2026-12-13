@@ -15,11 +15,6 @@ pub(in crate::services::discord) fn render(context: &RetryPromptContext) -> Opti
             .and_then(super::format_session_retry_context),
         context
             .selected
-            .feedback
-            .as_deref()
-            .and_then(super::format_voluntary_feedback_reminder),
-        context
-            .selected
             .wip
             .as_deref()
             .and_then(super::format_turn_end_wip_warning_injection),

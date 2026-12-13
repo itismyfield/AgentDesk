@@ -22,16 +22,10 @@ pub struct DiscordConfig {
     pub owner_id: Option<u64>,
     #[serde(
         default,
-        alias = "scheduledMessageRequiredMentionUserIds",
-        skip_serializing_if = "Vec::is_empty"
-    )]
-    pub scheduled_message_required_mention_user_ids: Vec<String>,
-    #[serde(
-        default,
         skip_serializing_if = "decisions::DecisionsConfig::is_default"
     )]
     pub decisions: decisions::DecisionsConfig,
-    /// Secretary channel ids whose progress posts and quiet-hour notices skip the push.
+    /// Channel IDs that receive secretary delegation guidance in their prompts.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub secretary_channels: Vec<String>,
 }

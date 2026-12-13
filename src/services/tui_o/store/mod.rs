@@ -693,6 +693,7 @@ mod tests {
     fn prepared(serial: u64, anchor_id: u64) -> LedgerEntry {
         let (unit_key, payload) = (unit(&format!("m{serial}")), format!("piece {serial}"));
         LedgerEntry::Prepared {
+            tool_card_members: Vec::new(),
             reply_to: None,
             notice_origin: None,
             local_retry: None,
@@ -919,6 +920,7 @@ mod tests {
             .append_ledger(LedgerEntry::Posted {
                 serial: 0,
                 msg_id: 300,
+                tool_card_members: Vec::new(),
                 confirmation: None,
             })
             .unwrap();

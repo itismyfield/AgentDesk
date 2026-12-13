@@ -139,6 +139,47 @@ async fn call_queued_inputs(
     )
 }
 
+#[tokio::test]
+async fn channel_routes_reject_invalid_ids_before_registry_lookup() {
+    use super::super::respond::channel_id;
+    use serde_json::json;
+
+    assert_eq!(channel_id(" 42 ").unwrap().get(), 42);
+    let app = app_with(crate::config::Config::default(), None, None, "holder-a");
+    for raw in ["0", "18446744073709551616"] {
+        assert!(channel_id(raw).is_err());
+        for (method, route, body) in [
+            ("POST", "clear", Some(json!({"reason": "test"}))),
+            ("POST", "clear", Some(json!({}))),
+            ("GET", "queued-inputs", None),
+            ("POST", "queued-inputs/cancel", Some(json!({}))),
+        ] {
+            let uri = format!("/channels/{raw}/{route}");
+            assert_eq!(
+                call_queued_inputs(&app, method, &uri, body).await,
+                (
+                    StatusCode::BAD_REQUEST,
+                    json!({"error": "invalid channel_id"})
+                ),
+                "{method} {uri}"
+            );
+        }
+    }
+    let (status, body) = call_queued_inputs(
+        &app,
+        "POST",
+        "/channels/0/queued-inputs/cancel",
+        Some(json!({"unknown": 1})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(
+        body["error"]
+            .as_str()
+            .is_some_and(|msg| msg.starts_with("invalid body: "))
+    );
+}
+
 /// Both endpoints are mounted on the protected runtime API and listed under `/api/docs` queue.
 #[tokio::test]
 async fn queued_input_routes_are_mounted_and_documented() {
@@ -200,7 +241,7 @@ async fn waiting_input_cancel_refuses_the_non_owner_node_pg() {
     use poise::serenity_prelude::{ChannelId, MessageId};
 
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let channel = ChannelId::new(7_849_847);
     let message = MessageId::new(1_000_000_000_000_849_747);
@@ -268,7 +309,7 @@ async fn http_cancel_reaches_disconnected_live_acp_pg() {
 
     let temp = tempfile::tempdir_in("/tmp").unwrap();
     let _root = crate::config::set_agentdesk_root_for_test(temp.path());
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let channel = ChannelId::new(5_176_439);
     let message = 9_439;

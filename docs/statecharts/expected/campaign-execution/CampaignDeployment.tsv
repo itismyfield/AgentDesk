@@ -1,0 +1,5 @@
+campaign-execution/CampaignDeployment.cfg	CampaignDeployment	-	-
+campaign-execution/CampaignDeploymentBefore.cfg	CampaignDeployment	OnlyWitnessedSource	-
+campaign-execution/CampaignDeploymentNoDeadline.cfg	CampaignDeployment	-	ObservationSettles
+campaign-execution/CampaignDeploymentOneHost.cfg	CampaignDeployment	EveryHostWitnessed	-
+campaign-execution/CampaignDeploymentReplay.cfg	CampaignDeployment	NoPreRestartSample	-

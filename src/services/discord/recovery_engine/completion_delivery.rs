@@ -12,9 +12,11 @@ use crate::services::discord::outbound::body_census::{BodyOffer, BodySource};
 use crate::services::tui_o::cutover::{
     BodyClaim, BodySend, BodySite, IdentityError, claim_then_send_at,
 };
-use crate::services::turn_orchestrator::captured_ready_delivery::CapturedReadyDeliveryWrite;
 use futures::future::BoxFuture;
-use tokio::sync::oneshot;
+
+#[path = "completion_delivery/commit.rs"]
+mod commit;
+pub(super) use commit::commit_captured_ready_delivery;
 
 pub const RECOVERY_NEUTRAL_NOTICE: &str = "ℹ️ 이전 실행은 종료됐거나 입력 가능한 상태지만, 이전 요청의 완료 여부는 확인하지 못했습니다. 요청을 자동으로 다시 실행하지는 않았습니다.";
 
@@ -53,97 +55,19 @@ pub struct CapturedReadyDeliveryCommit {
     pub(super) delivery: CapturedRecoveryDelivery,
 }
 
-impl CapturedReadyDeliveryCommit {
-    /// Runs in the actor step that checked the token.
-    fn commit(mut self, current: Option<&Arc<CancelToken>>) -> Option<Self> {
-        if let Some(generation) = self.quiet_restart_generation {
-            self.state = super::restore_inflight::adopt_quiet_drain_restart(
-                &self.state,
-                generation,
-                current,
-            )?;
-            return Some(self);
-        }
-        if let Some(pending) = self.delivery.pending_anchor.take()
-            && !matches!(
-                pending.bind_after_actor_check(&self.shared, &mut self.state),
-                inflight::GuardedSaveOutcome::Saved
-            )
-        {
-            return None;
-        }
-        let delivered = matches!(self.delivery.outcome, RecoveryRelayOutcome::Delivered);
-        let withheld = delivered && self.delivery.body_withheld;
-        if withheld {
-            // The notice ends the turn, not its answer: the row is marked for receipt settlement
-            // and never claims the body or advances its cursor.
-            let stamp = inflight::TerminalReceiptStamp {
-                outcome: crate::db::turns::TerminalOutcome::Failed,
-                confirmed_at: chrono::Utc::now(),
-            };
-            self.state.terminal_receipt.get_or_insert(stamp);
-        } else if delivered {
-            self.state.terminal_delivery_committed = true;
-            self.state.response_sent_offset = self.state.full_response.len();
-            // The scheduled outcome is stored with the commit it settles.
-            let outcome = crate::services::discord::scheduled_turn::recovery_delivered_outcome(
-                &self.state,
-                &self.state.full_response,
-            );
-            self.state.scheduled.set_outcome(outcome);
-        } else {
-            self.state.recovery_relay_attempts =
-                self.state.recovery_relay_attempts.saturating_add(1);
-        }
-        // Row writers still use the existing save-generation CAS. A failed or
-        // uncertain transport persists its retry without releasing the obligation.
-        (matches!(
-            inflight::save_inflight_state_if_identity_unchanged(
-                &mut self.state,
-                "recovery_idle_captured_response",
-            ),
-            inflight::GuardedSaveOutcome::Saved
-        ) && (withheld || self.state.terminal_delivery_completed()))
-        .then_some(self)
-    }
-}
-
-struct CapturedDeliveryWrite {
-    payload: CapturedReadyDeliveryCommit,
-    reply: oneshot::Sender<Box<CapturedReadyDeliveryCommit>>,
-}
-
-impl CapturedReadyDeliveryWrite for CapturedDeliveryWrite {
-    fn expected_actor(&self) -> Option<&Arc<CancelToken>> {
-        self.payload.actor.as_ref()
-    }
-
-    fn commit(self: Box<Self>, current: Option<&Arc<CancelToken>>) {
-        let Self { payload, reply } = *self;
-        if let Some(committed) = payload.commit(current) {
-            let _ = reply.send(Box::new(committed));
+impl CapturedRecoveryDelivery {
+    pub(super) fn without_anchor(outcome: RecoveryRelayOutcome, body_withheld: bool) -> Self {
+        Self {
+            outcome,
+            pending_anchor: None,
+            body_withheld,
         }
     }
-}
-
-pub(super) async fn commit_captured_ready_delivery(
-    mailbox: &ChannelMailboxHandle,
-    payload: CapturedReadyDeliveryCommit,
-) -> Option<CapturedReadyDeliveryCommit> {
-    let (reply, answer) = oneshot::channel();
-    mailbox
-        .enqueue_captured_ready_delivery(Box::new(CapturedDeliveryWrite { payload, reply }))
-        .ok()?;
-    answer.await.ok().map(|committed| *committed)
 }
 
 impl From<RecoveryRelayOutcome> for CapturedRecoveryDelivery {
     fn from(outcome: RecoveryRelayOutcome) -> Self {
-        Self {
-            outcome,
-            pending_anchor: None,
-            body_withheld: false,
-        }
+        Self::without_anchor(outcome, false)
     }
 }
 
@@ -355,15 +279,6 @@ pub(in crate::services::discord) fn carries_body(
         && text != interrupted_recovery_message(state, "")
 }
 
-/// The body-free marker Notice to show instead of a recovered body on an O-owned destination.
-fn o_recovery_marker(
-    state: &super::inflight::InflightTurnState,
-    destination: ChannelId,
-) -> Result<Option<String>, IdentityError> {
-    Ok(o_owns_recovery_body(state, destination.get())?
-        .then(|| interrupted_recovery_message(state, "")))
-}
-
 async fn relay_process_thread_body(
     shared: &Arc<SharedData>,
     state: &super::inflight::InflightTurnState,
@@ -408,28 +323,29 @@ fn relay_pinned_process_thread_body<'a>(
 
 /// Recovered-body relay: unchanged for Legacy; on an O-owned channel only the marker, and
 /// without a recovery context so no delivery evidence is recorded for O's body.
-pub(super) async fn relay_recovery_body_to_placeholder(
+pub(super) async fn relay_recovery_body_to_placeholder<'a>(
     http: &Arc<serenity::Http>,
     shared: &Arc<SharedData>,
     state: &super::inflight::InflightTurnState,
     channel_id: ChannelId,
     placeholder: Option<MessageId>,
-    text: &str,
+    payload: impl Into<state_extractors::RecoveryPayload<'a>>,
     recovery_context: Option<&RecoveryDeliveryContext>,
 ) -> RecoveryRelayOutcome {
+    let payload = payload.into();
+    let text = payload.text();
     if let Some(outcome) = relay_process_thread_body(shared, state, channel_id.get(), text).await {
         return outcome;
     }
-    let Ok(marker) = o_recovery_marker(state, channel_id) else {
+    let Ok(owned) = o_owns_recovery_body(state, channel_id.get()) else {
         return RecoveryRelayOutcome::TransientFailure;
     };
     #[cfg(unix)]
-    if marker.is_some()
-        && let Some(provider) = state.provider_kind()
-    {
+    if owned && let Some(provider) = state.provider_kind() {
         #[cfg(unix)]
         super::super::outbound::completed_turn_ledger::o_pending::capture(&provider, state).await;
     }
+    let marker = payload.marker(state, owned);
     let claim = (marker.is_none() && carries_body(state, text))
         .then(|| recovery_body_claim(state, channel_id.get()));
     let (text, recovery_context) = match marker.as_deref() {
@@ -740,6 +656,7 @@ pub(super) async fn complete_recovery_visible_turn(
             {
                 super::tmux::sniff_background_agent_pending_for_completion(
                     tmux_session_name.as_deref(),
+                    true,
                 )
                 .await
             }

@@ -29,7 +29,7 @@ impl std::io::Write for TooOldLogWriter {
 #[tokio::test(flavor = "current_thread")]
 async fn production_sweep_too_old_drops_leave_no_outbox_notice_pg() {
     let root = scoped_runtime_root();
-    let Some(pg_db) = crate::dispatch::test_support::DispatchPostgresTestDb::try_create(
+    let Some(pg_db) = crate::db::dispatch_test_db::DispatchPostgresTestDb::try_create(
         "agentdesk_catch_up_no_too_old_notice",
         "catch-up drops without resend notices",
     )

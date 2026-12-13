@@ -4,6 +4,15 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod memory;
 
+/// Set `AGENTDESK_MALLOC_RELIEF=0` to disable macOS 10-minute `malloc_zone_pressure_relief` (enabled by default).
+pub const MALLOC_RELIEF_ENV: &str = "AGENTDESK_MALLOC_RELIEF";
+#[cfg(target_os = "macos")]
+const MALLOC_RELIEF_INTERVAL_SECS: u64 = 600;
+
+pub fn malloc_relief_enabled(value: Option<&str>) -> bool {
+    value != Some("0")
+}
+
 #[derive(Clone, Debug)]
 pub struct Boot {
     pub id: String,
@@ -29,20 +38,44 @@ pub fn schedule_memory_sample() {
         SCHEDULED.call_once(|| {
             let boot = initialize();
             let started = tokio::time::Instant::from_std(boot.monotonic);
+            #[cfg(target_os = "macos")]
+            let mut next_relief =
+                malloc_relief_enabled(std::env::var(MALLOC_RELIEF_ENV).ok().as_deref())
+                    .then_some(MALLOC_RELIEF_INTERVAL_SECS);
             tokio::spawn(async move {
-                let mut at = 600;
+                let mut next_sample = 600;
                 loop {
+                    #[cfg(target_os = "macos")]
+                    let at = next_relief.map_or(next_sample, |relief| next_sample.min(relief));
+                    #[cfg(not(target_os = "macos"))]
+                    let at = next_sample;
                     tokio::time::sleep_until(started + std::time::Duration::from_secs(at)).await;
-                    let uptime_secs = started.elapsed().as_secs();
-                    let kind = if at == 600 { "boot" } else { "periodic" };
-                    tokio::task::spawn_blocking(move || {
-                        memory::log_sample(boot, uptime_secs, kind)
+                    let sample = (next_sample == at).then(|| {
+                        let uptime_secs = started.elapsed().as_secs();
+                        let kind = if at == 600 { "boot" } else { "periodic" };
+                        next_sample = match next_sample {
+                            600 => 900,
+                            900 => 3600,
+                            _ => next_sample + 3600,
+                        };
+                        (uptime_secs, kind)
                     });
-                    at = match at {
-                        600 => 900,
-                        900 => 3600,
-                        _ => at + 3600,
+                    #[cfg(target_os = "macos")]
+                    let run_relief = if next_relief == Some(at) {
+                        next_relief = Some(at + MALLOC_RELIEF_INTERVAL_SECS);
+                        true
+                    } else {
+                        false
                     };
+                    tokio::task::spawn_blocking(move || {
+                        if let Some((uptime_secs, kind)) = sample {
+                            memory::log_sample(boot, uptime_secs, kind);
+                        }
+                        #[cfg(target_os = "macos")]
+                        if run_relief {
+                            memory::release_malloc_pressure();
+                        }
+                    });
                 }
             });
         });
@@ -92,5 +125,20 @@ impl Boot {
             started_at_ms,
             monotonic,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::malloc_relief_enabled;
+
+    #[test]
+    fn malloc_relief_switch_disables_only_for_zero() {
+        assert!(!malloc_relief_enabled(Some("0")));
+        assert!(malloc_relief_enabled(Some(" 0 ")));
+        assert!(malloc_relief_enabled(None));
+        assert!(malloc_relief_enabled(Some("")));
+        assert!(malloc_relief_enabled(Some("1")));
+        assert!(malloc_relief_enabled(Some("false")));
     }
 }

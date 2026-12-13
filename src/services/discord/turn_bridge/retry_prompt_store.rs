@@ -18,7 +18,6 @@ pub async fn consume_confirmed(
 ) -> Result<(), String> {
     for (kind, value) in [
         ("session_retry_context", &context.selected.recovery),
-        ("voluntary_feedback_reminder", &context.selected.feedback),
         ("turn_end_wip_warning", &context.selected.wip),
     ] {
         let Some(value) = value else { continue };

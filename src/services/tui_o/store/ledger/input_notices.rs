@@ -39,11 +39,14 @@ pub struct NoticeEvidence {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RetainedNoticeEvidence {
     pub record: SourceRange,
-    raw_record: Vec<u8>,
+    raw_record: Option<Vec<u8>>,
+    raw_sha256: [u8; 32],
+    absorbed_remove: bool,
     has_prompt: bool,
     pub prompt_sha256: Option<String>,
     pub unit_key: Option<UnitKey>,
     pub payload: Option<String>,
+    payload_sha256: Option<[u8; 32]>,
     pub origin: Option<Box<NoticeOrigin>>,
 }
 
@@ -129,6 +132,8 @@ pub struct NoticeState {
     pub imported: BTreeMap<UnitKey, u64>,
     pub reserved_ids: BTreeSet<u64>,
 }
+
+const RELEASED: &str = "settled input notice keeps only its record digest";
 
 fn record_id(record: &SourceRange) -> RecordId {
     (record.source.clone(), record.start, record.end)
@@ -235,17 +240,20 @@ impl RetainedNoticeEvidence {
         evidence.validate()?;
         Ok(Self {
             record: evidence.record,
-            raw_record: evidence.raw_record,
+            raw_sha256: Sha256::digest(&evidence.raw_record).into(),
+            absorbed_remove: is_absorbed_remove(&evidence.raw_record),
+            raw_record: Some(evidence.raw_record),
             has_prompt: evidence.prompt.is_some(),
             prompt_sha256: evidence.prompt_sha256,
             unit_key: evidence.unit_key,
             payload: evidence.payload,
+            payload_sha256: None,
             origin: evidence.origin,
         })
     }
 
     fn merged(&self, mut next: Self) -> Result<Self, String> {
-        if self.raw_record != next.raw_record {
+        if self.raw_sha256 != next.raw_sha256 {
             return Err("input notice source record changed".into());
         }
         // Validation pins each present prompt to the same source bytes.
@@ -253,7 +261,11 @@ impl RetainedNoticeEvidence {
         merge(&mut next.prompt_sha256, self.prompt_sha256.clone())?;
         merge(&mut next.unit_key, self.unit_key.clone())?;
         // Rendering may change between builds; the first stored payload stays canonical.
-        next.payload = self.payload.clone().or(next.payload);
+        next.payload_sha256 = self.payload_sha256;
+        next.payload = match next.payload_sha256 {
+            Some(_) => None,
+            None => self.payload.clone().or(next.payload),
+        };
         merge(&mut next.origin, self.origin.clone())?;
         Ok(next)
     }
@@ -262,29 +274,59 @@ impl RetainedNoticeEvidence {
         self.has_prompt
     }
 
-    pub(crate) fn raw_record(&self) -> &[u8] {
-        &self.raw_record
+    pub(crate) fn raw_record(&self) -> Option<&[u8]> {
+        self.raw_record.as_deref()
+    }
+
+    pub(crate) fn same_record(&self, raw_record: &[u8]) -> bool {
+        self.raw_sha256 == <[u8; 32]>::from(Sha256::digest(raw_record))
+    }
+
+    pub(crate) fn raw_sha256(&self) -> &[u8; 32] {
+        &self.raw_sha256
+    }
+
+    fn retained_record(&self) -> Result<&[u8], String> {
+        self.raw_record().ok_or_else(|| RELEASED.into())
+    }
+
+    pub(crate) fn has_payload(&self) -> bool {
+        self.payload.is_some() || self.payload_sha256.is_some()
+    }
+
+    pub(crate) fn same_payload(&self, payload: &str) -> bool {
+        match self.payload_sha256 {
+            Some(digest) => digest == <[u8; 32]>::from(Sha256::digest(payload)),
+            None => self.payload.as_deref() == Some(payload),
+        }
+    }
+
+    fn release(&mut self) {
+        self.raw_record = None;
+        if let Some(payload) = self.payload.take() {
+            self.payload_sha256 = Some(Sha256::digest(payload).into());
+        }
     }
 
     pub(crate) fn prompt(&self) -> Result<Option<String>, String> {
         self.has_prompt
-            .then(|| classified_input(&self.raw_record).map(|input| input.prompt))
+            .then(|| classified_input(self.retained_record()?).map(|input| input.prompt))
             .transpose()
     }
 
     pub(crate) fn is_absorbed_remove(&self) -> bool {
-        is_absorbed_remove(&self.raw_record)
+        self.absorbed_remove
     }
 
     pub(crate) fn command_row_uuid(&self) -> Option<String> {
-        command_row_uuid(&self.raw_record)
+        self.raw_record().and_then(command_row_uuid)
     }
 
     pub(crate) fn into_materialized(self) -> Result<NoticeEvidence, String> {
         let prompt = self.prompt()?;
         Ok(NoticeEvidence {
+            raw_record: self.raw_record.ok_or(RELEASED)?,
             record: self.record,
-            raw_record: self.raw_record,
             prompt,
             prompt_sha256: self.prompt_sha256,
             unit_key: self.unit_key,
@@ -307,7 +349,7 @@ impl RetainedNoticeEvidence {
         self.has_prompt
             && self.prompt_sha256.is_some()
             && self.unit_key.is_some()
-            && self.payload.is_some()
+            && self.has_payload()
             && self.origin.is_some()
     }
 }
@@ -378,11 +420,11 @@ impl NoticeState {
                         return Err("input notice UUID changed its content".into());
                     }
                 }
-                let terminal_key = self
-                    .settled
-                    .contains_key(&id)
-                    .then(|| next.unit_key.clone())
-                    .flatten();
+                let settled = self.settled.contains_key(&id);
+                if settled {
+                    next.release();
+                }
+                let terminal_key = settled.then(|| next.unit_key.clone()).flatten();
                 self.evidence.insert(id, next);
                 if terminal_key.is_some() {
                     return Ok(terminal_key);

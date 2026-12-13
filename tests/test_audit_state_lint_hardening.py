@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import json
 import os
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import call, patch
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -211,11 +214,21 @@ class SqlVersionDependentEscapeAuditTests(unittest.TestCase):
         self.assertEqual(scanned, len(rust) + len(migrations))
 
     def test_empty_root_fails_instead_of_passing(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            findings, scanned = AUDIT.audit_sql_version_dependent_escapes(Path(directory))
-
-        self.assertEqual(scanned, 0)
-        self.assertEqual(len(findings), 1)
+        for target, rust, migrations in (
+            (None, 0, 0),
+            ("migrations/postgres/fixture.sql", 0, 1),
+            ("src/fixture.rs", 1, 0),
+        ):
+            with self.subTest(target=target), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                if target:
+                    (root / target).mkdir(parents=True)
+                findings, scanned = AUDIT.audit_sql_version_dependent_escapes(root)
+                self.assertEqual(scanned, 0)
+                self.assertEqual(findings, [
+                    f"SQL escape audit found {rust} Rust and {migrations} migration files under {root}; "
+                    "run it from the repository root"
+                ])
 
 
 KEPT_GUARD_ROW = "agentdesk kept::tests::kept_source_guard | include_str | fixture reason\n"
@@ -248,7 +261,13 @@ class AuditRepoCase(unittest.TestCase):
             path.write_text(text, encoding="utf-8")
 
     def run_audit(
-        self, added: dict[str, str], *, base: bool = True, base_files: dict[str, str] | None = None
+        self,
+        added: dict[str, str],
+        *,
+        base: bool = True,
+        base_files: dict[str, str] | None = None,
+        command: list[str] | None = None,
+        extra_env: dict[str, str] | None = None,
     ) -> tuple[int, str]:
         """``base=False`` is a one-commit clone: no main, no origin/main and no HEAD^."""
         with tempfile.TemporaryDirectory() as directory:
@@ -265,8 +284,9 @@ class AuditRepoCase(unittest.TestCase):
             env = {key: value for key, value in os.environ.items() if key != "AGENTDESK_AUDIT_BASE"}
             if base:
                 env["AGENTDESK_AUDIT_BASE"] = base_sha
+            env.update(extra_env or {})
             result = subprocess.run(
-                [sys.executable, str(SCRIPT_PATH)], cwd=root, env=env, capture_output=True, text=True
+                command or [sys.executable, str(SCRIPT_PATH)], cwd=root, env=env, capture_output=True, text=True
             )
         return result.returncode, result.stdout + result.stderr
 
@@ -396,6 +416,32 @@ class MutantHookAuditTests(AuditRepoCase):
 
 
 class SourceTextGuardAuditTests(AuditRepoCase):
+    def test_changed_file_is_masked_once_for_reads_and_test_ownership(self) -> None:
+        path = "src/owner/reader_tests.rs"
+        source = (
+            "#[test]\nfn guard() {\n"
+            '    // include_str!("decoy.rs");\n'
+            '    let _ = include_str!(\n        "lib.rs"\n    );\n}\n'
+        )
+        inline = "src/owner/session.rs"
+        helper = '#[cfg(test)]\nmod probes {\n    fn inspect() { read_dir(REPO_ROOT.join("src")); }\n}\n'
+        stale = '    let _ = include_bytes!("other.rs");'
+        added = [AUDIT.AddedLine(path, n, text) for n, text in enumerate(source.splitlines(), 1)]
+        added.append(AUDIT.AddedLine(path, 2, stale))
+        added.append(AUDIT.AddedLine(inline, 3, helper.splitlines()[2]))
+        with tempfile.TemporaryDirectory() as directory, contextlib.chdir(directory):
+            self.write(Path("."), {**self.BASE_FILES, path: source, inline: helper})
+            with patch.object(AUDIT, "strip_rust_non_code", wraps=AUDIT.strip_rust_non_code) as mask:
+                findings = AUDIT.audit_source_text_guards(added)
+        self.assertEqual([finding.split(";")[0] for finding in findings], [
+            *(f"{path}:{n}: include of a .rs file in test `guard`" for n in (4, 5, 6)),
+            f"{path}:2: include of a .rs file in code outside any allowlisted guard's file",
+            f"{inline}:3: source tree read in code outside any allowlisted guard's file",
+        ])
+        self.assertEqual(mask.call_args_list.count(call(stale)), 1)
+        self.assertEqual(mask.call_args_list.count(call(source)), 1)
+        self.assertEqual(mask.call_args_list.count(call(helper)), 1)
+
     def test_a_new_test_reading_rust_source_fails(self) -> None:
         reads = {
             "include_str": '    let text = include_str!("lib.rs");\n',
@@ -434,6 +480,35 @@ class SourceTextGuardAuditTests(AuditRepoCase):
         )
         self.assertEqual(rc, 1, output)
         self.assertIn("src/owner/data_tests.rs:4: include of a .rs file in test `data`", output)
+
+    def test_function_ranges_do_not_rescan_prefixes_for_line_numbers(self) -> None:
+        class MeasuredCode(str):
+            scanned = 0
+
+            def count(self, sub, start=0, end=None):
+                if sub == "\n":
+                    self.scanned += len(range(*slice(start, end).indices(len(self))))
+                return super().count(sub, start, end)
+
+        size = 1024
+        source = (
+            "trait Api { fn required(); }\n"
+            "#[tokio::test]\nasync fn outer() {\n"
+            '    fn inner() {\n        let _ = "fn fake() {";\n    }\n'
+            '    let _ = include_str!("lib.rs");\n}\n'
+            + "".join(f"fn helper_{i}() {{}}\n" for i in range(size))
+            + '#[test]\nfn unfinished() {\n    let _ = include_str!("other.rs");\n'
+        )
+        code = MeasuredCode(AUDIT.strip_rust_non_code(source))
+        with patch.object(AUDIT, "strip_rust_non_code", return_value=code):
+            functions = AUDIT.rust_test_functions(source)
+        self.assertEqual(functions, [
+            (3, 8, "outer", True),
+            (4, 6, "inner", False),
+            *((i + 9, i + 9, f"helper_{i}", False) for i in range(size)),
+            (size + 10, size + 11, "unfinished", True),
+        ])
+        self.assertLessEqual(code.scanned, len(code))
 
     def test_a_helper_reading_source_outside_a_kept_guard_file_fails(self) -> None:
         self.assert_flagged(
@@ -510,6 +585,34 @@ class SourceTextGuardAuditTests(AuditRepoCase):
             "`removed_guard` names no fn",
         )
 
+    def test_cli_reads_each_rust_file_once_for_stale_rows_and_sql_escapes(self) -> None:
+        counted_cli = (
+            "import collections, pathlib, runpy, sys\n"
+            "sys.path.insert(0, sys.argv[1])\n"
+            "reads = collections.Counter()\n"
+            "read_text = pathlib.Path.read_text\n"
+            "def counted(self, *args, **kwargs):\n"
+            "    reads[self.as_posix()] += 1\n"
+            "    return read_text(self, *args, **kwargs)\n"
+            "pathlib.Path.read_text = counted\n"
+            "try:\n"
+            "    runpy.run_path(sys.argv[2], run_name='__main__')\n"
+            "finally:\n"
+            "    print(f'READS {reads[sys.argv[3]]}')\n"
+        )
+        stale = "agentdesk gone::tests::removed_guard | direct | fixture reason\n"
+        rc, output = self.run_audit(
+            {"scripts/ci/source_text_guard_allowlist.txt": ALLOWLIST_HEADER + KEPT_GUARD_ROW + stale},
+            base_files={"src/escape.rs": "const Q: &str = \"SELECT E'\\\\v'\";\n"},
+            command=[sys.executable, "-c", counted_cli, str(SCRIPT_PATH.parent), str(SCRIPT_PATH), "src/escape.rs"],
+        )
+        self.assertEqual(rc, 1, output)
+        lines = output.splitlines()
+        self.assertEqual(lines[-1], "READS 1", output)
+        stale_line = next(i for i, line in enumerate(lines) if "`removed_guard` names no fn" in line)
+        escape_line = next(i for i, line in enumerate(lines) if "src/escape.rs:1: E'' literal uses \\v" in line)
+        self.assertLess(stale_line, escape_line, output)
+
 
 class TestInflowAuditTests(AuditRepoCase):
     SOURCE_READER = ('#[test]\nfn source_reader() {\n'
@@ -527,6 +630,48 @@ class TestInflowAuditTests(AuditRepoCase):
                 self.assertEqual(rc, 1, out)
                 self.assertIn("src/owner/second_tests.rs", out)
                 self.assertIn(f"existing tests in {existing}", out)
+
+    def test_inflow_batches_baseline_blobs_and_reports_first_inline_tests(self):
+        first = "src/owner/m inline.rs"
+        added = {f"src/owner/{name}_tests.rs": "#[test]\nfn added() {}\n" for name in ("new", "other")}
+        with tempfile.TemporaryDirectory() as directory:
+            trace = Path(directory) / "git-trace.jsonl"
+            with patch.dict(os.environ, {"GIT_TRACE2_EVENT": str(trace)}):
+                rc, out = self.run_audit(added, base_files={
+                    "src/owner/a.rs": "fn production() {}\n",
+                    "src/owner/b\nline.rs": "fn other_production() {}\n",
+                    first: "#[cfg(test)]\nmod tests {}\n",
+                    "src/owner/z.rs": "#[test]\nfn later() {}\n",
+                })
+            lookups = [event["argv"][1] for event in map(json.loads, trace.read_text(encoding="utf-8").splitlines())
+                       if event["event"] == "start" and event["argv"][1] in ("show", "cat-file")]
+
+        self.assertEqual(rc, 1, out)
+        self.assertEqual(out.splitlines(), [
+            "State/lint hardening audit failed:",
+            *(f"  - {path}: add cases to existing tests in {first} (docs/agent-maintenance/test-policy.md rule 14)"
+              for path in added),
+        ])
+        self.assertEqual(lookups, ["cat-file"])
+
+    def test_new_test_directories_read_only_their_base_subtrees(self):
+        inline = "pub fn f() {}\n#[cfg(test)]\nmod tests {}\n"
+        with tempfile.TemporaryDirectory() as directory:
+            trace = Path(directory) / "trace"
+            rc, out = self.run_audit(
+                {"src/owner/a_tests.rs": "#[test]\nfn a() {}\n",
+                 "src/owner/inner/b_tests.rs": "#[test]\nfn b() {}\n"},
+                base_files={"src/owner.rs": inline, "src/owner/inner.rs": inline,
+                            "src/unrelated/deep/x.rs": inline},
+                extra_env={"GIT_TRACE": str(trace)},
+            )
+            requests = [line for line in trace.read_text().splitlines() if "ls-tree" in line]
+        self.assertEqual(rc, 1, out)
+        self.assertEqual(out.count("existing tests in src/owner/inner.rs"), 2, out)
+        self.assertTrue(requests)
+        for request in requests:
+            self.assertIn(" -- ", request)
+            self.assertNotIn("unrelated", request)
 
     def test_adding_cases_to_an_existing_file_leaves_old_source_reads_alone(self):
         path = "src/owner/first_tests.rs"

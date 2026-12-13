@@ -1,6 +1,6 @@
 //! Input-chunk equality and mailbox ownership at the live busy-inject boundary.
 use super::*;
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::cluster::attachment_transfer::uploads::Upload;
 use crate::services::discord::health::{
     HealthRegistry, InjectPane, claim_kinded, register_inject_runtime,

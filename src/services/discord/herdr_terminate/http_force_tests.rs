@@ -15,7 +15,7 @@ use axum::http::StatusCode;
 use futures::FutureExt;
 use serde_json::{Value, json};
 
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::discord::health::HealthRegistry;
 use crate::services::discord::herdr_terminate::http_force::terminate_for_http;
 use crate::services::discord::herdr_terminate::{

@@ -43,7 +43,7 @@ use super::{
     mailbox_finish_turn, mailbox_snapshot, recovery, saturating_decrement_global_active,
     stall_recovery, turn_finalizer,
 };
-use crate::services::engine_runtime::health_port::AxisBSite;
+use crate::services::discord::health::health_port::AxisBSite;
 use crate::services::provider::ProviderKind;
 
 mod apply;
@@ -901,7 +901,7 @@ mod axis_b_tests {
                 "if !stale_turn_axis_b_warrants(provider, &proof)",
             ),
             (
-                include_str!("../../server/policy_tick.rs"),
+                include_str!("../../server/maintenance_tick.rs"),
                 "AxisBSite::PolicyTickStaleSweep",
             ),
             (

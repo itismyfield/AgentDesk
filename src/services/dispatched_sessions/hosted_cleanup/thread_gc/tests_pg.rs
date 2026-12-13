@@ -1,8 +1,8 @@
 use super::{gc_stale_thread_sessions_with_probe_pg, probe_locally_owned_tmux};
-use crate::db::auto_queue::test_support::TestPostgresDb;
 use crate::db::dispatched_sessions::hosted_execution::HostedState;
 use crate::db::dispatched_sessions::hosted_execution::test_support::{TOKEN, owner, record, wire};
-use crate::services::platform::tmux::SessionPresence;
+use crate::db::test_postgres_db::TestPostgresDb;
+use crate::services::session_host::{self, SessionPresence};
 use serde_json::Value;
 use sqlx::PgPool;
 use std::sync::{Arc, Mutex};
@@ -228,7 +228,7 @@ async fn thread_gc_keeps_unknown_host_and_probe_failure_before_delete_pg() {
         let id = seed_row(&pool, &key(name)).await;
         retained.push((id, row_snapshot(&pool, id).await));
         let tmux_name = format!("AgentDesk-claude-gc-refusals-{name}");
-        let host_path = crate::services::tmux_common::session_temp_path(&tmux_name, "host_kind");
+        let host_path = session_host::session_temp_path(&tmux_name, "host_kind");
         let owner_path = crate::services::tmux_common::tmux_owner_path(&tmux_name);
         match name {
             "host-unknown" => std::fs::write(host_path, "future-host").unwrap(),

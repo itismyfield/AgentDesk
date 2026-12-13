@@ -11,8 +11,9 @@ import hashlib
 import posixpath
 from dataclasses import dataclass
 
-from rust_include_reads import CODE, LITERAL, decode, git_bytes, group_end, pieces, read_blobs, tokens, tree_sites
+from rust_include_reads import CODE, LITERAL, Site, decode, git_bytes, group_end, pieces, read_blobs, tokens, tree_sites
 
+BLOB_BATCH_SIZE = 256
 READ_NAMES = frozenset({
     "read", "read_to_string", "read_to_end", "read_dir", "open", "exists", "try_exists",
     "is_file", "is_dir", "metadata", "symlink_metadata", "canonicalize", "copy", "File",
@@ -129,6 +130,29 @@ def concat_literals(path: str, toks: list[tuple[str, str, int]]) -> list[tuple[s
     return out
 
 
+class LiteralIndex:
+    def __init__(self, literals: list[tuple[str, int]]) -> None:
+        self.exact: dict[str, tuple[int, str, int]] = {}
+        self.suffixes: dict[str, tuple[int, str, int]] = {}
+        for position, (value, line) in enumerate(literals):
+            entry = (position, value, line)
+            self.exact.setdefault(value, entry)
+            segments = value.split("/")
+            for start in range(1, len(segments)):
+                self.suffixes.setdefault("/".join(segments[start:]), entry)
+
+    def earliest(self, values) -> tuple[str, int] | None:
+        found = min(filter(None, map(self.exact.get, values)), default=None)
+        return found and found[1:]
+
+    def direct(self, parts: list[str]) -> tuple[str, int] | None:
+        changed_path = "/".join(parts)
+        found = [self.exact.get(changed_path), self.suffixes.get(changed_path)]
+        found.extend(self.exact.get("/".join(parts[start:])) for start in range(1, len(parts) - 1))
+        entry = min(filter(None, found), default=None)
+        return entry and entry[1:]
+
+
 def scan(path: str, text: str, changed: set[str], path_changes: set[str] | None = None) -> list[str]:
     path_changes = path_changes or set()
     toks = runtime_tokens(text)
@@ -140,26 +164,23 @@ def scan(path: str, text: str, changed: set[str], path_changes: set[str] | None 
     literals.extend(concat_literals(path, toks))
     values = {value for value, _ in literals}
     enumerated = enumeration_literals(toks) if "read_dir" in names else set()
+    index = LiteralIndex(literals)
     hits = []
     for changed_path in sorted(changed | path_changes):
         parts = changed_path.split("/")
         basename = parts[-1]
-        ancestors = {"/".join(parts[:end]) for end in range(1, len(parts))}
-        direct = next(((value, line) for value, line in literals
-                       if value == changed_path or value.endswith("/" + changed_path)
-                       or ("/" in value and changed_path.endswith("/" + value))), None)
+        direct = index.direct(parts)
         joined = basename in values and joined_directory(parts[:-1], values)
-        directory = next(((value, line) for value, line in literals
-                          if "read_dir" in names and value in ancestors
-                          and ("/" in value or value in enumerated)), None)
+        ancestors = ("/".join(parts[:end]) for end in range(1, len(parts)))
+        directory = index.earliest(value for value in ancestors if "/" in value or value in enumerated) if "read_dir" in names else None
         if (changed_path in path_changes and (direct or joined)) or (names & READ_NAMES and (direct or joined or directory)):
-            _value, line = direct or directory or next(item for item in literals if item[0] == basename)
+            _value, line = direct or directory or index.earliest([basename])
             hits.append(f"{path}:{line} runtime reader may read {changed_path}")
     return hits
 
 
 def runtime_readers(root: str, rev: str, changed: set[str], yaml_inplace: set[str],
-                    path_changes: set[str] | None = None) -> list[str]:
+                    path_changes: set[str] | None = None, sites: set[Site] | None = None) -> list[str]:
     """Blocking readers; git/lexer failures propagate so callers must fail closed.
 
     ``yaml_inplace`` must contain only M YAML paths already proven token-identical
@@ -171,7 +192,7 @@ def runtime_readers(root: str, rev: str, changed: set[str], yaml_inplace: set[st
     changed = changed | path_changes
     if not changed:
         return []
-    splices = {site for site in tree_sites(root, rev) if site.macro == "include"}
+    splices = {site for site in (tree_sites(root, rev) if sites is None else sites) if site.macro == "include"}
     unresolved = sorted(site.describe() for site in splices if site.target is None)
     if unresolved:
         return [f"{site}: unresolved Rust splice may contain runtime readers" for site in unresolved]
@@ -188,15 +209,18 @@ def runtime_readers(root: str, rev: str, changed: set[str], yaml_inplace: set[st
         present = git_bytes(root, "ls-tree", "-z", "--name-only", rev, "--", *pinned)
         paths.update(item.decode() for item in present.split(b"\0") if item)
     blockers = []
-    for path, text in read_blobs(root, rev, sorted(paths)).items():
-        candidates = changed
-        if pin := PARSE_ONLY_READERS.get(path):
-            scoped = {name for name in changed if name.startswith(pin.directory + "/")}
-            if scoped:
-                if hashlib.sha256(text.encode()).hexdigest() != pin.sha256:
-                    blockers.append(f"{path}:{pin.read_line} parse-only reader source pin mismatch")
-                    continue
-                candidates = changed - {name for name in scoped
-                                        if not name.endswith(".yaml") or name in yaml_inplace}
-        blockers.extend(scan(path, text, candidates, path_changes & candidates))
+    ordered = sorted(paths)
+    for start in range(0, len(ordered), BLOB_BATCH_SIZE):
+        batch = ordered[start:start + BLOB_BATCH_SIZE]
+        for path, text in read_blobs(root, rev, batch).items():
+            candidates = changed
+            if pin := PARSE_ONLY_READERS.get(path):
+                scoped = {name for name in changed if name.startswith(pin.directory + "/")}
+                if scoped:
+                    if hashlib.sha256(text.encode()).hexdigest() != pin.sha256:
+                        blockers.append(f"{path}:{pin.read_line} parse-only reader source pin mismatch")
+                        continue
+                    candidates = changed - {name for name in scoped
+                                            if not name.endswith(".yaml") or name in yaml_inplace}
+            blockers.extend(scan(path, text, candidates, path_changes & candidates))
     return blockers

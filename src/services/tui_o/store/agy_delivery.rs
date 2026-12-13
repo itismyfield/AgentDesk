@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{ChannelStore, StoreError, damage, durable};
 use crate::domain::file_sync::fsync_parent_dir;
+use crate::services::cluster::intake_router_hook::owner_record::output::Origin;
 use uuid::Uuid;
 
 pub(crate) type Hash = [u8; 32];
@@ -23,9 +24,36 @@ pub struct TurnLease {
     pub revision: NonZeroU64,
 }
 
-pub(crate) struct PlanStamp {
+pub(crate) struct Seal {
+    pub key: TurnKey,
+    pub last_seq: u64,
+    pub terminal: Terminal,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) enum Terminal {
+    Done {
+        conversation: Uuid,
+        body: String,
+        sha256: Hash,
+        split_version: u32,
+    },
+    Failed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Recorded {
+    pub terminal: Terminal,
+    pub output_origin: Option<Origin>,
+}
+
+pub(crate) struct PlanStamp<'a> {
     pub key: TurnKey,
     pub fingerprint: Hash,
+    pub legacy_fingerprint: Hash,
+    pub recorded: &'a Recorded,
     pub last_seq: u64,
     pub pieces: usize,
 }
@@ -69,6 +97,8 @@ pub(crate) struct State {
     revision: NonZeroU64,
     fingerprint: Hash,
     last_seq: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    recorded: Option<Recorded>,
     pub receipts: Vec<Receipt>,
     pub footer: Option<Receipt>,
     pub attempt: Option<Attempt>,
@@ -76,10 +106,17 @@ pub(crate) struct State {
 }
 
 impl State {
+    fn lease(&self) -> TurnLease {
+        TurnLease {
+            key: self.key,
+            revision: self.revision,
+        }
+    }
+
     pub(crate) fn hand_off(&mut self, floor: Option<HistoryFloor>, bot: NonZeroU64) {
         self.attempt = Some(match floor {
             Some(floor) => {
-                self.version = 2;
+                self.version = self.version.max(2);
                 Attempt::HandedOffWithHistory { floor, bot }
             }
             None => Attempt::HandedOff,
@@ -89,11 +126,49 @@ impl State {
     fn valid_attempt(&self) -> bool {
         match self.attempt {
             Some(Attempt::HandedOffWithHistory { .. }) => {
-                self.version == 2 && self.receipts.is_empty()
+                matches!(self.version, 2 | 3) && self.receipts.is_empty()
             }
             Some(Attempt::HandedOff) => self.version == 1 || !self.receipts.is_empty(),
             _ => true,
         }
+    }
+
+    pub(in super::super) fn recorded_source(&self) -> Result<(Seal, Option<&Origin>), StoreError> {
+        let Some(recorded) = &self.recorded else {
+            return Err(damage("missing agy delivery source"));
+        };
+        let seal = Seal {
+            key: self.key,
+            last_seq: self.last_seq,
+            terminal: recorded.terminal.clone(),
+        };
+        Ok((seal, recorded.output_origin.as_ref()))
+    }
+
+    pub(in super::super) fn validate_plan(&self, plan: PlanStamp<'_>) -> Result<(), StoreError> {
+        let fingerprint = match (self.version, &self.recorded) {
+            (1 | 2, None) => plan.legacy_fingerprint,
+            (3, Some(source)) if source == plan.recorded => plan.fingerprint,
+            _ => return Err(damage("agy delivery version or source mismatch")),
+        };
+        let full = self.receipts.len() == plan.pieces;
+        let valid_stage = match self.ended {
+            None => {
+                self.footer.is_none()
+                    && (self.receipts.len() < plan.pieces || (full && self.attempt.is_none()))
+            }
+            Some(Stage::Footer) => full && self.footer.is_none(),
+            Some(_) => full && self.footer.is_some() && self.attempt.is_none(),
+        };
+        if self.key != plan.key
+            || self.fingerprint != fingerprint
+            || self.last_seq != plan.last_seq
+            || !self.valid_attempt()
+            || !valid_stage
+        {
+            return Err(damage("agy plan or delivery ledger conflict"));
+        }
+        Ok(())
     }
 }
 
@@ -107,7 +182,7 @@ pub(crate) struct Journal<'a> {
 impl<'a> Journal<'a> {
     pub(crate) fn open(
         store: &'a mut ChannelStore,
-        plan: PlanStamp,
+        plan: PlanStamp<'_>,
         lease: Option<TurnLease>,
     ) -> Result<Self, StoreError> {
         if lease.is_some_and(|lease| lease.key != plan.key)
@@ -135,35 +210,22 @@ impl<'a> Journal<'a> {
         let saved = durable::read_json::<State>(&path)?;
         let state = match saved {
             Some(state) => {
-                if !matches!(state.version, 1 | 2)
-                    || !state.valid_attempt()
-                    || state.key != plan.key
-                    || lease.is_some_and(|lease| state.revision != lease.revision)
-                    || state.fingerprint != plan.fingerprint
-                    || state.last_seq != plan.last_seq
-                    || state.receipts.len() > plan.pieces
-                    || (state.ended.is_some() && state.receipts.len() != plan.pieces)
-                    || (state.ended.is_some_and(|stage| stage != Stage::Footer)
-                        && (state.footer.is_none() || state.attempt.is_some()))
-                    || (matches!(state.ended, None | Some(Stage::Footer)) && state.footer.is_some())
-                    || (state.ended.is_none()
-                        && state.receipts.len() == plan.pieces
-                        && state.attempt.is_some())
-                {
-                    return Err(damage("agy Done, lease or delivery ledger conflict"));
+                state.validate_plan(plan)?;
+                if lease.is_some_and(|lease| state.lease() != lease) {
+                    return Err(damage("agy delivery lease conflict"));
                 }
-                // A previous replace can have published before failing directory sync.
                 fsync_parent_dir(&path)?;
                 state
             }
             None => State {
-                version: 1,
+                version: 3,
                 key: plan.key,
                 revision: lease
                     .ok_or_else(|| StoreError::Rejected("agy recovery requires a journal".into()))?
                     .revision,
                 fingerprint: plan.fingerprint,
                 last_seq: plan.last_seq,
+                recorded: Some(plan.recorded.clone()),
                 receipts: Vec::new(),
                 footer: None,
                 attempt: None,
@@ -183,10 +245,7 @@ impl<'a> Journal<'a> {
     }
 
     pub(crate) fn lease(&self) -> TurnLease {
-        TurnLease {
-            key: self.state.key,
-            revision: self.state.revision,
-        }
+        self.state.lease()
     }
 
     pub(crate) fn commit(&mut self, f: impl FnOnce(&mut State)) -> Result<(), StoreError> {

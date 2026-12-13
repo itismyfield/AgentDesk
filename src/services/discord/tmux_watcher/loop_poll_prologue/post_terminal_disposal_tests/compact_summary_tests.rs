@@ -1,6 +1,7 @@
 use super::*;
 use crate::services::discord::inflight::load_inflight_state;
 use crate::services::discord::outbound::delivery_frontier_probe::delivered_frontier_current_generation;
+use crate::services::session_host;
 use serde_json::json;
 
 #[tokio::test]
@@ -30,10 +31,10 @@ async fn compact_summary_owned_tail_split_and_rewind_preserve_unreceipted_range(
     let shared = make_shared_data_for_tests();
     let channel = ChannelId::new(63_000_100 + u64::from(std::process::id()));
     let session = format!("compact-{}", channel.get());
-    let generation = crate::services::tmux_common::session_temp_path(&session, "generation");
+    let generation = session_host::session_temp_path(&session, "generation");
     std::fs::create_dir_all(std::path::Path::new(&generation).parent().unwrap()).unwrap();
     std::fs::write(&generation, "fixture-generation").unwrap();
-    let path = crate::services::tmux_common::session_temp_path(&session, "jsonl");
+    let path = session_host::session_temp_path(&session, "jsonl");
     let before = format!(
         "{}\n{}\n{}\n",
         json!({"type":"user","message":{"role":"user","content":"real prompt"}}),

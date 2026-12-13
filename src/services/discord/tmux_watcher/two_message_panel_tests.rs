@@ -68,7 +68,7 @@ async fn exercise_status_panel_ledger_failure_4891(watcher_tail: bool) {
         if action == "already" {
             shared.ui.placeholder_live_events.push_status_event(
                 channel,
-                StatusEvent::TurnCompleted {
+                crate::services::agent_protocol::StatusEvent::TurnCompleted {
                     background: false,
                     background_agent_pending: false,
                 },

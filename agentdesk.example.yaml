@@ -75,10 +75,6 @@ discord:
   owner_id: "YOUR_DISCORD_USER_ID"
   # Optional positive channel or thread IDs for the message-read API. Defaults to [].
   # message_read_channel_ids: [123456789012345678]
-  # Optional recipients that every scheduled Discord push must mention.
-  # Request-specific discordMentionUserIds are preserved and appended.
-  # scheduled_message_required_mention_user_ids:
-  #   - "123456789012345678"
   bots:
     command:
       token: "YOUR_COMMAND_BOT_TOKEN"
@@ -293,12 +289,6 @@ memory:
     endpoint: "http://127.0.0.1:8765"
     access_key_env: "MEMENTO_API_KEY"
 
-mcp:
-  # Claude MCP credential/config 파일을 감시해 변경 시 활성 Claude 세션에 /restart 알림을 보냅니다.
-  # 기본값은 watch_credentials=true, credential_notify_dedupe_secs=300입니다. 알림 소음이 크면 조정하세요.
-  watch_credentials: true
-  credential_notify_dedupe_secs: 300
-
 policies:
   dir: "./policies"
   hot_reload: true
@@ -320,7 +310,6 @@ data:
 
 kanban:
   manager_channel_id: "123456789012345678"
-  deadlock_manager_channel_id: "223456789012345678"
 
 review:
   enabled: true

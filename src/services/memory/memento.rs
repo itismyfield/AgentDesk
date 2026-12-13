@@ -17,6 +17,7 @@ use super::{
 };
 use crate::domain::memory::ResolvedMemorySettings;
 use crate::runtime_layout;
+use crate::utils::format::normalize_whitespace;
 
 const MEMENTO_PROTOCOL_VERSION: &str = "2025-11-25";
 const MEMENTO_CONTEXT_FULL_TOKEN_BUDGET: u64 = 1_000;
@@ -503,10 +504,6 @@ fn extract_tool_result(payload: &Value, tool_name: &str) -> Result<ToolCallResul
             .unwrap_or_default(),
         payload: parsed,
     })
-}
-
-fn normalize_whitespace(value: &str) -> String {
-    value.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn insert_optional_arg(args: &mut Map<String, Value>, key: &str, value: Option<String>) {

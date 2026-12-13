@@ -47,7 +47,7 @@ fn capture_reachability_watcher_incarnation(
             std::path::Path::new(transcript_path),
             &binding.tmux_session_name,
             outbound::delivery_record::current_generation_mtime_ns(&binding.tmux_session_name),
-            tmux::execution_identity::capture_spawn_nonce(&binding.tmux_session_name),
+            execution_identity::capture_spawn_nonce(&binding.tmux_session_name),
         )
     });
     Some(ReachabilityWatcherCapture {
@@ -810,7 +810,7 @@ mod reachability_tests {
         tick(2);
         tick(2);
 
-        let generation = crate::services::tmux_common::session_temp_path(session, "generation");
+        let generation = crate::services::session_host::session_temp_path(session, "generation");
         fs::create_dir_all(Path::new(&generation).parent().unwrap()).unwrap();
         fs::write(generation, "1").unwrap();
         fs::write(&transcript, "").unwrap();

@@ -259,7 +259,7 @@ mod tests {
             "AGENTDESK_ROOT_DIR",
             tempdir.path(),
         );
-        let Some(pg_db) = crate::dispatch::test_support::DispatchPostgresTestDb::try_create(
+        let Some(pg_db) = crate::db::dispatch_test_db::DispatchPostgresTestDb::try_create(
             "agentdesk_stall_watchdog_alert_authority",
             "stall watchdog alert authority tests",
         )
@@ -496,7 +496,7 @@ mod tests {
             "AGENTDESK_ROOT_DIR",
             tempdir.path(),
         );
-        let Some(pg_db) = crate::dispatch::test_support::DispatchPostgresTestDb::try_create(
+        let Some(pg_db) = crate::db::dispatch_test_db::DispatchPostgresTestDb::try_create(
             "agentdesk_stall_watchdog_unclosed_turn",
             "stall watchdog unclosed turn page tests",
         )

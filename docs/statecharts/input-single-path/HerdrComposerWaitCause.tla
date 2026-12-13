@@ -46,11 +46,12 @@ EXTENDS Naturals
 
 CONSTANTS Policy, Scenario, Mutant
 
-ASSUME Policy \in {"Before", "S0b", "Fixed", "U", "Row", "Unwind"}
+ASSUME Policy \in {"Before", "S0b", "Fixed", "U", "Row", "Unwind", "SessionPaused"}
 ASSUME Scenario \in {"source_none", "fence", "unread", "healthy", "launching", "dialog",
                       "dialog_stays", "dialog_unproven", "overlay", "tmux_lost",
                       "own_moved", "own_screen", "own_restart", "own_stop", "own_clear",
-                      "quiet_idle", "racer", "racer_restart", "keyed_hold", "racer_native"}
+                      "quiet_idle", "racer", "racer_restart", "keyed_hold", "racer_native",
+                      "session_paused"}
 ASSUME Mutant \in {"None", "SettleAnyNoSource", "NoRewake", "NoWake", "RefuseMoved",
                     "RetainScreen", "NoUnwind", "UnwindTouched", "CleanupAsStop", "EarlyReply"}
 
@@ -66,7 +67,7 @@ vars == <<base, rowVars>>
 
 \* U's reads carry into the row policies; Fixed's into all three.
 ULike == Policy \in {"U", "Row", "Unwind"}
-FixedLike == Policy = "Fixed" \/ ULike
+FixedLike == Policy \in {"Fixed", "SessionPaused"} \/ ULike
 
 \* #8441: the attempt's durable row is modeled only under these policies and scenarios.
 RowModel == Policy \in {"Row", "Unwind"}
@@ -77,7 +78,9 @@ ASSUME RowModel <=> RowScenario
 Own == Scenario \in {"own_moved", "own_screen", "own_restart", "own_stop", "own_clear"}
 Unproven8128 == Own \/ Scenario = "quiet_idle"
 
-dialogScenario == Scenario \in {"dialog", "dialog_stays"}
+dialogScenario == Scenario \in {"dialog", "dialog_stays", "session_paused"}
+DialogScreen == screen \in {"dialog", "session_paused"}
+PausedModal == screen = "session_paused" /\ Policy = "SessionPaused"
 
 launch == IF Scenario = "launching" THEN "this" ELSE "before"
 
@@ -135,7 +138,7 @@ UnprovenCause ==
 \* S0b read the screen only under a proof and took any `Esc to cancel` footer, an overlay's too,
 \* for a dialog. With no proof an idle unmoved source ends Unproven (retained with a resend ask).
 CauseOf ==
-    IF screen = "dialog" /\ (FixedLike \/ (Policy = "S0b" /\ proved)) THEN "Modal"
+    IF PausedModal \/ (screen = "dialog" /\ (FixedLike \/ (Policy = "S0b" /\ proved))) THEN "Modal"
     ELSE IF screen = "overlay" /\ Policy = "S0b" /\ proved THEN "Modal"
     ELSE IF source = "none" THEN "NoSource"
     ELSE IF fence = "open" THEN "Fenced"
@@ -143,7 +146,7 @@ CauseOf ==
     ELSE "Observed"
 
 \* The composer takes keys: an empty one, or one under an answer that only names a footer.
-Clear == screen \in {"empty", "overlay"}
+Clear == screen \in {"empty", "overlay"} \/ (screen = "session_paused" /\ ~PausedModal)
 
 \* Only a causeless wait settles: a lost source of an execution older than this run, for the Herdr
 \* caller (S0b settled it for tmux too), or an unproven idle source (unchanged since base).
@@ -243,7 +246,7 @@ DialogShown ==
     /\ queued = "held"
     /\ screen = "empty"
     /\ dialogs = 0
-    /\ screen' = "dialog"
+    /\ screen' = IF Scenario = "session_paused" THEN "session_paused" ELSE "dialog"
     /\ dialogs' = 1
     /\ UNCHANGED <<queued, wake, turns, source, fence, cause, proved, own, moved, restarts>>
     /\ UNCHANGED rowVars
@@ -251,8 +254,8 @@ DialogShown ==
 \* A person answers the prompt after the front's first look saw it (a prompt gone before that look
 \* leaves the unproven source of base).
 DialogDismissed ==
-    /\ Scenario \in {"dialog", "dialog_unproven"}
-    /\ screen = "dialog"
+    /\ Scenario \in {"dialog", "dialog_unproven", "session_paused"}
+    /\ DialogScreen
     /\ cause # "unset"
     /\ screen' = "empty"
     /\ UNCHANGED <<queued, wake, turns, source, fence, cause, dialogs, proved, own, moved, restarts>>
@@ -390,7 +393,7 @@ TypeOK ==
     /\ turns \in 0..MaxTurns
     /\ source \in {"ok", "none"}
     /\ fence \in {"none", "open"}
-    /\ screen \in {"empty", "unread", "dialog", "overlay", "turn"}
+    /\ screen \in {"empty", "unread", "dialog", "overlay", "turn", "session_paused"}
     /\ cause \in {"unset", "none", "NoSource", "Fenced", "Observed", "Modal", "Unproven",
                   "UnprovenTurn", "Refused", "OwnTurn", "HoldPending"}
     /\ dialogs \in 0..1
@@ -420,7 +423,11 @@ OverlayNotModal == screen = "overlay" => cause # "Modal"
 TmuxKeepsWaits == caller = "tmux" => queued # "settled"
 
 \* A front held under a dialog says so (S0b dialog configs).
-DialogNamed == (queued = "held" /\ screen = "dialog" /\ cause # "unset") => cause = "Modal"
+DialogNamed ==
+    ((queued = "held" /\ screen = "dialog") \/ screen = "session_paused") /\ cause # "unset"
+    => cause = "Modal"
+PausedSendsNoKeys == screen = "session_paused" => sends = 0
+PausedWatchHolds == (screen = "session_paused" /\ cause = "Modal") => ~ENABLED WatchLook
 
 \* #8128 U, the person's input is never lost silently: it leaves unsent only by a settlement that keeps
 \* the original with its resend ask, and only when no own turn left a trace this wait saw (a lost

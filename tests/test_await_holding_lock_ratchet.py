@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import importlib.util
 import io
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -68,13 +69,17 @@ TRACKED_RS = (
 class TrackedFileScopeTests(unittest.TestCase):
     """git ls-files enumeration: only tracked files count (#4376)."""
 
+    @classmethod
+    def setUpClass(cls):
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        cls.template = Path(tmp.name)
+        _git(cls.template, "init", "-q")
+        _write(cls.template, ".gitignore", ".claude/\n")
+
     def _count_in_git_repo(self, builder) -> tuple[int, list[str]]:
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            _git(root, "init", "-q")
-            # The worktree clones the bug is about live under `.claude/`, which
-            # AgentDesk gitignores; mirror that so they are untracked here too.
-            _write(root, ".gitignore", ".claude/\n")
+            root = shutil.copytree(self.template, Path(tmp) / "repo")
             builder(root)
             _git(root, "add", "-A")
             return ratchet.count_allows(root)
@@ -88,7 +93,9 @@ class TrackedFileScopeTests(unittest.TestCase):
             _write(root, "src/services/discord/a.rs", TRACKED_RS)
             _write(root, ".claude/worktrees/wt1/src/services/discord/a.rs", TRACKED_RS)
 
-        total, locs = self._count_in_git_repo(build)
+        with mock.patch(f"{__name__}._git", wraps=_git) as git:
+            total, locs = self._count_in_git_repo(build)
+        git.assert_called_once_with(mock.ANY, "add", "-A")
         self.assertEqual(total, 1, locs)
         self.assertEqual(len(locs), 1)
         self.assertTrue(all(".claude" not in loc for loc in locs), locs)
@@ -119,6 +126,29 @@ class TrackedFileScopeTests(unittest.TestCase):
         )
         total, locs = self._count_in_git_repo(lambda r: _write(r, "src/b.rs", body))
         self.assertEqual(total, 1, locs)
+
+    def test_plain_tracked_file_is_not_split_into_lines(self):
+        split_paths: list[str] = []
+        real_read_text = Path.read_text
+
+        class SplitRecordingText(str):
+            def splitlines(self, *args, **kwargs):
+                split_paths.append(self.rel)
+                return super().splitlines(*args, **kwargs)
+
+        def recording_read_text(path: Path, *args, **kwargs):
+            text = SplitRecordingText(real_read_text(path, *args, **kwargs))
+            text.rel = path.name
+            return text
+
+        def build(root: Path) -> None:
+            _write(root, "src/plain.rs", "async fn plain() {\n    g().await;\n}\n")
+            _write(root, "src/held.rs", TRACKED_RS)
+
+        with mock.patch.object(Path, "read_text", recording_read_text):
+            total, locs = self._count_in_git_repo(build)
+        self.assertEqual((total, locs), (1, ["src/held.rs:2"]))
+        self.assertNotIn("plain.rs", split_paths)
 
 
 class ExitBranchTests(unittest.TestCase):

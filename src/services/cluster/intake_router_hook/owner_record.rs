@@ -806,18 +806,6 @@ where
     Ok(row)
 }
 
-// ---------------------------------------------------------------------------
-// Stale-claim sweep with owner fence (§3.5.3, Fix3)
-// ---------------------------------------------------------------------------
-
-/// Rearm only current stamped claims. An error can follow independently committed earlier rows.
-pub(crate) async fn sweep_stale_pre_accept_claims_fenced(
-    pool: &PgPool,
-    stale_after_secs: i64,
-) -> Result<u64, sqlx::Error> {
-    crate::db::intake_outbox::sweep_stamped_claims(pool, stale_after_secs).await
-}
-
 /// Atomically retire a stale pending forwarded route before local recovery.
 /// The UPDATE's `status = 'pending'` predicate and PostgreSQL row lock
 /// serialize this transition with concurrent claims; the advisory lock is not
@@ -864,7 +852,7 @@ pub async fn retire_stale_pending_route_for_local(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::auto_queue::test_support::TestPostgresDb;
+    use crate::db::test_postgres_db::TestPostgresDb;
     use serde_json::json;
 
     // -- fixtures -----------------------------------------------------------

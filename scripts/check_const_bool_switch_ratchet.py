@@ -46,9 +46,9 @@ def declarations(text: str) -> list[tuple[int, str]]:
         code = strip_line(raw, state)
         if mode == "normal" and CFG_TEST_RE.search(code):
             mode = "armed"
-        if mode == "normal":
-            if pending and VALUE_RE.match(code):
-                found.append(pending)
+        if mode == "normal" and pending and VALUE_RE.match(code):
+            found.append(pending)
+        if mode == "normal" and "const" in code and "bool" in code:
             found.extend((lineno, match.group(1)) for match in CONST_RE.finditer(code))
             opened = OPEN_RE.search(code)
             pending = (lineno, opened.group(1)) if opened else None
@@ -76,8 +76,11 @@ def collect(root: Path = ROOT) -> dict[tuple[str, str], list[int]]:
     for path in paths:
         if path.name == "tests.rs" or path.name.endswith("_tests.rs"):
             continue
+        text = path.read_text(encoding="utf-8")
+        if "const" not in text or "bool" not in text:
+            continue
         rel = path.relative_to(root).as_posix()
-        for lineno, name in declarations(path.read_text(encoding="utf-8")):
+        for lineno, name in declarations(text):
             result.setdefault((rel, name), []).append(lineno)
     return result
 

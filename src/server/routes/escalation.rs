@@ -5,6 +5,7 @@ use sqlx::Row as SqlxRow;
 
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::server::routes::AppState;
+use crate::utils::format::normalize_whitespace;
 
 const DISCORD_API_BASE: &str = "https://discord.com/api/v10";
 const DISCORD_MESSAGE_CHAR_LIMIT: usize = 2000;
@@ -48,6 +49,19 @@ struct CardContext {
     blocked_reason: Option<String>,
 }
 
+fn column<'r, T>(
+    row: &'r sqlx::postgres::PgRow,
+    card_id: &str,
+    source: &str,
+    name: &str,
+) -> Result<T, String>
+where
+    T: sqlx::Decode<'r, sqlx::Postgres> + sqlx::Type<sqlx::Postgres>,
+{
+    row.try_get(name)
+        .map_err(|error| format!("decode postgres {source} {name} {card_id}: {error}"))
+}
+
 async fn load_card_summary_pg_async(
     pool: &sqlx::PgPool,
     card_id: &str,
@@ -88,30 +102,14 @@ async fn load_card_summary_pg_async(
     };
 
     Ok(CardEscalationSummary {
-        title: row
-            .try_get("title")
-            .map_err(|error| format!("decode postgres card summary title {card_id}: {error}"))?,
-        issue_number: row.try_get("github_issue_number").map_err(|error| {
-            format!("decode postgres card summary github_issue_number {card_id}: {error}")
-        })?,
-        description: row.try_get("description").map_err(|error| {
-            format!("decode postgres card summary description {card_id}: {error}")
-        })?,
-        status: row
-            .try_get("status")
-            .map_err(|error| format!("decode postgres card summary status {card_id}: {error}"))?,
-        review_status: row.try_get("review_status").map_err(|error| {
-            format!("decode postgres card summary review_status {card_id}: {error}")
-        })?,
-        blocked_reason: row.try_get("blocked_reason").map_err(|error| {
-            format!("decode postgres card summary blocked_reason {card_id}: {error}")
-        })?,
-        dispatch_count: row.try_get("dispatch_count").map_err(|error| {
-            format!("decode postgres card summary dispatch_count {card_id}: {error}")
-        })?,
-        last_agent_id: row.try_get("last_agent_id").map_err(|error| {
-            format!("decode postgres card summary last_agent_id {card_id}: {error}")
-        })?,
+        title: column(&row, card_id, "card summary", "title")?,
+        issue_number: column(&row, card_id, "card summary", "github_issue_number")?,
+        description: column(&row, card_id, "card summary", "description")?,
+        status: column(&row, card_id, "card summary", "status")?,
+        review_status: column(&row, card_id, "card summary", "review_status")?,
+        blocked_reason: column(&row, card_id, "card summary", "blocked_reason")?,
+        dispatch_count: column(&row, card_id, "card summary", "dispatch_count")?,
+        last_agent_id: column(&row, card_id, "card summary", "last_agent_id")?,
     })
 }
 
@@ -129,10 +127,6 @@ fn format_reason_lines(reasons: &[String]) -> String {
         .map(|reason| format!("- {reason}"))
         .collect::<Vec<_>>()
         .join("\n")
-}
-
-fn normalize_whitespace(value: &str) -> String {
-    value.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn truncate_chars(value: &str, max_chars: usize) -> String {
@@ -280,12 +274,9 @@ async fn load_recent_dispatch_results_pg_async(
 
     let mut results = Vec::new();
     for row in rows {
-        let dispatch_type: Option<String> = row.try_get("dispatch_type").map_err(|error| {
-            format!("decode postgres recent dispatch dispatch_type {card_id}: {error}")
-        })?;
-        let result: Option<String> = row.try_get("result").map_err(|error| {
-            format!("decode postgres recent dispatch result {card_id}: {error}")
-        })?;
+        let dispatch_type: Option<String> =
+            column(&row, card_id, "recent dispatch", "dispatch_type")?;
+        let result: Option<String> = column(&row, card_id, "recent dispatch", "result")?;
         let Some(summary) = result
             .as_deref()
             .and_then(summarize_dispatch_result_text)

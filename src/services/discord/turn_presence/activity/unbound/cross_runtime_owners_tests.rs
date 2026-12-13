@@ -44,6 +44,7 @@ fn evidence(
         },
         routines: receipts.map(|keys| RoutineEvidence {
             keys: keys.into_iter().collect(),
+            thread_running: false,
         }),
     }
 }
@@ -213,7 +214,7 @@ async fn insert_receipt(
 
 #[tokio::test(flavor = "current_thread")]
 async fn registered_runtime_receipt_evidence_uses_foreign_token_pg() {
-    use crate::db::auto_queue::test_support::TestPostgresDb;
+    use crate::db::test_postgres_db::TestPostgresDb;
     use crate::services::discord::{
         adk_session, health::HealthRegistry, make_shared_data_for_tests_with_storage,
         tmux_watcher_registry::lock_tmux_watcher_registry,
@@ -247,14 +248,14 @@ async fn registered_runtime_receipt_evidence_uses_foreign_token_pg() {
             .iter()
             .all(|owners| owners[NAME].is_none())
     );
-    let before = OwnerEvidence::collect(watchers.clone(), &pool, &membership.entries)
+    let before = OwnerEvidence::collect(watchers.clone(), &pool, &membership.entries, 0)
         .await
         .unwrap();
     assert_eq!(owner(&before), None);
     let key =
         adk_session::build_namespaced_session_key(&foreign.token_hash, &ProviderKind::Codex, NAME);
     insert_receipt(&pool, "foreign-valid", &key, Some("turn-f"), FOREIGN).await;
-    let valid = OwnerEvidence::collect(watchers.clone(), &pool, &membership.entries)
+    let valid = OwnerEvidence::collect(watchers.clone(), &pool, &membership.entries, 0)
         .await
         .unwrap();
     assert_eq!(
@@ -268,7 +269,7 @@ async fn registered_runtime_receipt_evidence_uses_foreign_token_pg() {
     );
     assert_ne!(before, valid);
     insert_receipt(&pool, "foreign-invalid", &key, None, FOREIGN).await;
-    let invalid = OwnerEvidence::collect(watchers.clone(), &pool, &membership.entries)
+    let invalid = OwnerEvidence::collect(watchers.clone(), &pool, &membership.entries, 0)
         .await
         .unwrap();
     assert_eq!(
@@ -278,7 +279,7 @@ async fn registered_runtime_receipt_evidence_uses_foreign_token_pg() {
     );
     assert_eq!(invalid.routines.as_ref().unwrap().keys[&key].rows.len(), 2);
     insert_receipt(&pool, "foreign-self", &key, Some("turn-self"), TARGET).await;
-    let self_claim = OwnerEvidence::collect(watchers.clone(), &pool, &membership.entries)
+    let self_claim = OwnerEvidence::collect(watchers.clone(), &pool, &membership.entries, 0)
         .await
         .unwrap();
     assert_eq!(
@@ -287,7 +288,7 @@ async fn registered_runtime_receipt_evidence_uses_foreign_token_pg() {
         "started self claim lost to invalid history"
     );
     pool.close().await;
-    let failed = OwnerEvidence::collect(watchers, &pool, &membership.entries)
+    let failed = OwnerEvidence::collect(watchers, &pool, &membership.entries, 0)
         .await
         .unwrap();
     assert!(failed.routines.is_err());

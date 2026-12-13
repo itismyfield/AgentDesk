@@ -1,0 +1,6 @@
+turn-mailbox/DeleteOwnershipAfterS1b.cfg	DeleteOwnership	-	-
+turn-mailbox/DeleteOwnershipBefore.cfg	DeleteOwnership	NoOwnedDelete,UnreadableNeverDeletes	-
+turn-mailbox/DeleteOwnershipFailedAsAbsent.cfg	DeleteOwnership	NoOwnedDelete,UnreadableNeverDeletes	-
+turn-mailbox/DeleteOwnershipKnownLegacyAsOReach.cfg	DeleteOwnership	LegacyUnchanged	-
+turn-mailbox/DeleteOwnershipLastRecheckDropped.cfg	DeleteOwnership	NoOwnedDelete,UnreadableNeverDeletes	-
+turn-mailbox/DeleteOwnershipSequentialReadWindow.cfg	DeleteOwnership	NoOwnedDelete	-

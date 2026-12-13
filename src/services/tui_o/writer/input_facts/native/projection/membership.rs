@@ -13,8 +13,11 @@ impl Projection {
     ) -> Result<Vec<RunAnchor>, String> {
         let mut scoped = registrations.to_vec();
         for registration in &mut scoped {
-            registration.candidate = true;
-            registration.barrier = None;
+            if !registration.candidate || registration.barrier.is_some() {
+                let registration = std::sync::Arc::make_mut(registration);
+                registration.candidate = true;
+                registration.barrier = None;
+            }
         }
         let receipts: Vec<_> = self
             .facts

@@ -12,8 +12,7 @@ use crate::services::codex_tui::warm_followup::{
 };
 use crate::services::discord::codex_absence::replacement::Probe;
 use crate::services::provider::{CancelToken, cancel_requested};
-use crate::services::session_host::HostKind;
-use crate::services::tmux_common as tc;
+use crate::services::session_host::{self, HostKind};
 use crate::services::tui_o::store::codex_end;
 use std::sync::Arc;
 
@@ -101,12 +100,12 @@ fn tracked_retry_safe_draft_carries_replacement_through_its_pane_kill() {
     let prepared = PreparedIncarnation::create(context).unwrap();
     observation.prepare_for_test(&prepared.context);
     std::fs::write(
-        tc::session_temp_path(tmux, "spawn_nonce"),
+        session_host::session_temp_path(tmux, "spawn_nonce"),
         &prepared.context.execution_nonce,
     )
     .unwrap();
     observation.spawned_for_test(&prepared.context);
-    tc::with_tmux_source_authority(tmux, |authority| {
+    session_host::with_tmux_source_authority(tmux, |authority| {
         assert_eq!(
             attempt::phase_under(&id, authority),
             Some(Phase::Bound {

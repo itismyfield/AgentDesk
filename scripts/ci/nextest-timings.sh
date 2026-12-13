@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Print `--timings <junit.xml>` plan arguments from the newest CI Main run whose every nextest worker kept
+# Print `--timing-table <json>` plan arguments from the newest CI Main run whose every nextest worker kept
 # its JUnit report. On any gap it prints nothing and warns, so the plan splits by test count; the step never fails.
 # Usage: nextest-timings.sh <work dir, emptied first>   (env: GITHUB_REPOSITORY, GH_TOKEN)
 set -uo pipefail
@@ -30,6 +30,7 @@ runs="$(timeout 60 gh run list --repo "$GITHUB_REPOSITORY" --workflow ci-main.ym
   fallback "cannot list CI Main runs"
 run=""
 reports_dir="$work"
+worker_artifact_pattern='^nextest-worker-(0|[1-9][0-9]*)-attempt-[0-9]+$'
 while read -r candidate state; do
   [ -n "$candidate" ] || continue
   names="$(timeout 60 gh api "repos/$GITHUB_REPOSITORY/actions/runs/$candidate/artifacts?per_page=100" \
@@ -44,15 +45,21 @@ while read -r candidate state; do
     break
   fi
   grep -Fxq nextest-baseline <<<"$names" || continue
-  grep -Eqx "nextest-worker-0-attempt-[0-9]+" <<<"$names" || continue
+  declare -A worker_roster=()
+  while IFS= read -r name; do
+    if [[ "$name" =~ $worker_artifact_pattern ]]; then
+      worker_roster["${BASH_REMATCH[1]}"]=1
+    fi
+  done <<<"$names"
+  [[ -n "${worker_roster[0]:-}" ]] || continue
   # Use the producer's plan so a six-worker run can seed the first twelve-worker plan, while
   # an in-progress twelve-worker run with only its first six artifacts cannot.
   baseline="$work/baseline-$candidate"
   timeout 60 gh run download "$candidate" --repo "$GITHUB_REPOSITORY" --name nextest-baseline --dir "$baseline" >&2 ||
     fallback "cannot download the baseline of CI Main run $candidate"
   workers="$(worker_count "$baseline")" || fallback "invalid baseline worker list from CI Main run $candidate"
-  for ((i = 0; i < workers; i++)); do
-    grep -Eqx "nextest-worker-$i-attempt-[0-9]+" <<<"$names" || continue 2
+  for ((i = 1; i < workers; i++)); do
+    [[ -n "${worker_roster[$i]:-}" ]] || continue 2
   done
   run="$candidate"
   break
@@ -63,32 +70,15 @@ if [ "$reports_dir" = "$work" ]; then
     fallback "cannot download the worker artifacts of CI Main run $run"
 fi
 
-# Every attempt of a worker is passed on; the plan keeps each test's slowest observation.
 reports=()
 for ((i = 0; i < workers; i++)); do
   found=("$reports_dir/nextest-worker-$i-attempt-"*/junit.xml)
   [ "${#found[@]}" -gt 0 ] || fallback "CI Main run $run has no JUnit report for worker $i"
   reports+=("${found[@]}")
 done
-# The plan rejects an unreadable report and skips bad times silently, so each report is read here with the
-# plan's own parser first and any bad time drops the whole set.
-bad="$(python3 -I - "$here" "${reports[@]}" 2>&1 <<'PY'
-import sys
-sys.path.insert(0, sys.argv[1])
-import nextest_ci
-for path in sys.argv[2:]:
-    try:
-        timings, invalid = nextest_ci.load_timings([path])
-    except nextest_ci.PlanError as exc:
-        sys.exit(str(exc))
-    if invalid:
-        sys.exit(f"JUnit {path} has {invalid} testcases without a valid time")
-    if not timings:
-        sys.exit(f"JUnit {path} has no timed testcase")
-PY
-)" || fallback "unusable JUnit from CI Main run $run: ${bad//$'\n'/ }"
+table="$work/timings.json"
+bad="$(python3 -I "$here/nextest_ci.py" timing-table --output "$table" "${reports[@]}" 2>&1)" ||
+  fallback "unusable JUnit from CI Main run $run: ${bad//$'\n'/ }"
 
 echo "nextest timings: ${#reports[@]} JUnit reports from CI Main run $run" | tee -a "$summary" >&2
-for report in "${reports[@]}"; do
-  printf -- '--timings\n%s\n' "$report"
-done
+printf -- '--timing-table\n%s\n' "$table"

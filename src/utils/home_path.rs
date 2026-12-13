@@ -4,6 +4,14 @@ pub fn current_home_dir() -> Option<PathBuf> {
     dirs::home_dir()
 }
 
+pub fn env_first_home_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .filter(|value| !value.is_empty())
+        .or_else(|| std::env::var_os("USERPROFILE").filter(|value| !value.is_empty()))
+        .map(PathBuf::from)
+        .or_else(current_home_dir)
+}
+
 pub fn expand_user_path(raw: &str) -> Option<PathBuf> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {

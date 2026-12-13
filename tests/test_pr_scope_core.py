@@ -74,6 +74,20 @@ class CoreScopeTests(unittest.TestCase):
         universe = {test_id for test_id in self.core if not test_id[1].startswith("mod::relay_")} | moved
         self.assertEqual(select_core_ids(self.repo, universe), universe)
 
+    def test_core_reads_the_inventory_once_and_keeps_every_binary_id(self):
+        class CountedInventory(set):
+            reads = 0
+
+            def __iter__(self):
+                CountedInventory.reads += 1
+                return super().__iter__()
+
+        selected = {("adk-core", "mod::exact"), ("adk-runtime", "mod::exact"), ("adk-upper-relay", "mod::relay_c")}
+        unowned = {("adk-core", "mod::relay_d"), ("adk-core", "mod::recording"), ("adk-core", "other::prefix_x")}
+        inventory = CountedInventory(self.core | selected | unowned)
+        self.assertEqual(select_core_ids(self.repo, inventory), self.core | selected)
+        self.assertEqual(CountedInventory.reads, 1)
+
     def test_unreadable_core_contract_is_reported(self):
         (self.repo / "scripts/tui_o_body_probes.json").write_text('{"schema_version": 1, "probes": []}')
         with self.assertRaisesRegex(CoreScopeError, "census"):

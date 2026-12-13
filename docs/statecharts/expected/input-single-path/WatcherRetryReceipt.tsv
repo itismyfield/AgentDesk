@@ -1,0 +1,3 @@
+input-single-path/WatcherRetryReceiptBefore.cfg	WatcherRetryReceipt	NoFailedAfterRetrySuccess	-
+input-single-path/WatcherRetryReceiptFixed.cfg	WatcherRetryReceipt	-	-
+input-single-path/WatcherRetryReceiptFixedCarryLost.cfg	WatcherRetryReceipt	NoFailedAfterRetrySuccess	-

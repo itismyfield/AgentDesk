@@ -6,6 +6,7 @@ use std::time::Duration;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
+#[cfg(target_os = "macos")]
 mod command;
 mod gpu;
 #[cfg(any(test, target_os = "macos"))]

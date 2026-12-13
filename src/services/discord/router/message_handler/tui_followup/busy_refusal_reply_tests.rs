@@ -29,7 +29,6 @@ async fn a_refused_input_without_a_placeholder_learns_why_as_a_reply() {
             None,
             None,
             None,
-            None,
         )
         .await;
     }

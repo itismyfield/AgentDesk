@@ -340,9 +340,6 @@ async fn spooled_rows(
 }
 
 fn set_spool_version(fixture: &Fixture, offset: u64, version: u32) {
-    if version == 10 {
-        return;
-    }
     let key = source_key(&fixture.source);
     let spool = fixture
         .root
@@ -558,7 +555,7 @@ async fn v8_receipts_stay_provable_when_the_v10_layout_exceeds_the_piece_cap() {
 
 #[tokio::test]
 async fn v10_at_key_cap_settles_with_local_and_runner_receipts_pg() {
-    use crate::dispatch::test_support::DispatchPostgresTestDb;
+    use crate::db::dispatch_test_db::DispatchPostgresTestDb;
     use crate::services::discord::krx_tui_o_test_host::repost_probe::{Fake, run};
     use crate::services::tui_o::{
         repost::{

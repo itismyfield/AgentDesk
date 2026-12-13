@@ -71,6 +71,14 @@ def _test_only_module_files() -> frozenset[Path]:
     ))
 
 
+def production_test_loc(path: Path) -> tuple[int, int]:
+    return common.run_cached(
+        "production_test_loc",
+        lambda: _INVENTORY.split_prod_test_lines(read_text(path)),
+        path,
+    )
+
+
 def giant_production_loc() -> dict[str, int]:
     """Map each prod-giant file path to its production LoC.
 
@@ -88,7 +96,7 @@ def _measure_giant_production_loc() -> dict[str, int]:
     for path in production_rust_files():
         if path in test_only:
             continue
-        prod, _test = _INVENTORY.split_prod_test_lines(read_text(path))
+        prod, _test = production_test_loc(path)
         if prod >= THRESHOLD:
             giants[rel_posix(path)] = prod
     return giants

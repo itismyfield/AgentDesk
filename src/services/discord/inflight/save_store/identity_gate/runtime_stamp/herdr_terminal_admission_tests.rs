@@ -3,6 +3,7 @@ use super::*;
 use crate::db::dispatched_sessions::hosted_execution::HostedOwner;
 use crate::services::discord::{mailbox_try_start_turn, make_shared_data_for_tests};
 use crate::services::provider::cancel_token_claude_interrupt::HerdrTurnStart;
+use crate::services::session_host;
 use crate::services::tui_prompt_dedupe::binding_events as events;
 use crate::test_support::wait::{WAIT_CAP, join_within};
 use serenity::all::{ChannelId, MessageId, UserId};
@@ -63,7 +64,7 @@ impl Case {
         let path = root.join(format!("{logical}.jsonl"));
         std::fs::write(&path, body).unwrap();
         let path = std::fs::canonicalize(path).unwrap();
-        let marker = crate::services::tmux_common::session_temp_path(&logical, "host_kind");
+        let marker = session_host::session_temp_path(&logical, "host_kind");
         std::fs::create_dir_all(Path::new(&marker).parent().unwrap()).unwrap();
         std::fs::write(&marker, "herdr").unwrap();
         let shared = make_shared_data_for_tests();

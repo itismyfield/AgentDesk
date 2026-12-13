@@ -29,7 +29,7 @@ pub struct AgentDef {
     pub peer_keywords: Vec<String>,
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub peer_directory: bool,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub department: Option<String>,
     #[serde(default)]
     pub avatar_emoji: Option<String>,

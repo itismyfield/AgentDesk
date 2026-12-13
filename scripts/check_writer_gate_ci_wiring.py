@@ -1,13 +1,12 @@
 #!/usr/bin/env python3
 """Protect writer call-site gate wiring outside ``ci-script-checks.sh``.
 
-The PR ``Script checks`` runner job invokes this checker directly.  Keeping
-the checker outside the aggregate script means removal of an aggregate writer
+The PR ``CI required`` job invokes this checker directly.  Keeping the
+checker outside the aggregate script means removal of an aggregate writer
 gate or of either tested gate's unittest command is observable even when that
 removal would otherwise stop the corresponding wiring test from running.  It
-also pins the aggregate invocations that run the CI hardening guard and its
-fast wiring unittest, so deleting either aggregate observer alone is visible
-to the external step.
+also pins the aggregate invocations of this checker's unittest and the fast
+wiring unittest.
 
 This is an exact shell-command contract, not a shell parser.  Only a complete,
 unindented executable line counts; comments, echoes, command suffixes, and
@@ -29,10 +28,12 @@ import ast
 import re
 import sys
 from dataclasses import dataclass
+from itertools import chain
 from pathlib import Path
 
 
 CI_SCRIPT = Path("scripts/ci-script-checks.sh")
+CHECKS_DIR = Path("scripts/ci/checks.d")
 FORBIDDEN_AGGREGATE_TEXT = "--write-baseline"
 
 
@@ -84,8 +85,8 @@ REQUIRED_INVOCATIONS = (
         '"$PYTHON" -m unittest tests.test_config_snapshot_readers',
     ),
     RequiredInvocation(
-        "CI runner hardening gate",
-        "./scripts/check-ci-runner-hardening.sh",
+        "writer gate wiring unittest module",
+        '"$PYTHON" -m unittest tests.test_writer_gate_ci_wiring',
     ),
     RequiredInvocation(
         "fast CI wiring unittest module",
@@ -98,12 +99,6 @@ REQUIRED_HARDENING_SNIPPETS = (
   expected = JSON.generate(canonical_yaml(expected_script_check_execution))
   found = JSON.generate(canonical_yaml(script_check_execution))
   warn "#{path}: Script checks aggregate effective execution changed; expected #{expected}; found #{found}"
-  exit 1
-end''',
-    '''unless execution_contract(writer_wiring_execution, expected_writer_wiring_execution)
-  expected = JSON.generate(canonical_yaml(expected_writer_wiring_execution))
-  found = JSON.generate(canonical_yaml(writer_wiring_execution))
-  warn "#{path}: writer gate aggregate wiring effective execution changed; expected #{expected}; found #{found}"
   exit 1
 end''',
 )
@@ -181,41 +176,47 @@ def _defines_test_case(path: Path) -> bool:
     return bool(local_cases)
 
 
-def check_test_module_wiring(repo_root: Path) -> list[str]:
+def check_test_module_wiring(
+    repo_root: Path, *, registry: dict[Path, str] | None = None
+) -> list[str]:
     """Return test modules that no CI entry point names outside a comment."""
-    ci_files = [repo_root / CI_SCRIPT]
+    ci_files = registry_files(repo_root) if registry is None else []
     ci_files += sorted((repo_root / ".github/workflows").glob("*.yml"))
     ci_files += sorted((repo_root / "tests").glob("*.sh"))
+    registered = registry.values() if registry is not None else ()
+    remaining = (path.read_text(encoding="utf-8") for path in ci_files if path.is_file())
     # Full-line and whitespace-led trailing comments do not run anything.
     ci_text = "\n".join(
         re.sub(r"(^|\s)#.*$", "", line)
-        for path in ci_files
-        if path.is_file()
-        for line in path.read_text(encoding="utf-8").splitlines()
+        for source in chain(registered, remaining)
+        for line in source.splitlines()
     )
     candidates = sorted((repo_root / "tests").glob("test_*.py"))
     candidates += sorted((repo_root / "scripts").rglob("test_*.py"))
     errors: list[str] = []
     for path in candidates:
-        if not _defines_test_case(path):
-            continue
         relative = path.relative_to(repo_root).as_posix()
         module = relative.removesuffix(".py").replace("/", ".")
         if not any(
             re.search(rf"(?<![\w.]){re.escape(token)}(?!\w)", ci_text)
             for token in (module, relative)
-        ):
+        ) and _defines_test_case(path):
             errors.append(f"test module {module} is not run by any CI entry point")
     return errors
 
 
+def registry_files(repo_root: Path) -> list[Path]:
+    return [repo_root / CI_SCRIPT, *sorted((repo_root / CHECKS_DIR).glob("*.sh"))]
+
+
 def check(repo_root: Path) -> list[str]:
-    path = repo_root / CI_SCRIPT
     try:
-        text = path.read_text(encoding="utf-8")
+        registry = {
+            path: path.read_text(encoding="utf-8") for path in registry_files(repo_root)
+        }
     except OSError as error:
         return [f"cannot read {CI_SCRIPT}: {error}"]
-    errors = check_text(text)
+    errors = check_text("".join(registry.values()))
     hardening_path = repo_root / Path("scripts/check-ci-runner-hardening.sh")
     try:
         hardening_text = hardening_path.read_text(encoding="utf-8")
@@ -223,7 +224,7 @@ def check(repo_root: Path) -> list[str]:
         errors.append(f"cannot read scripts/check-ci-runner-hardening.sh: {error}")
     else:
         errors.extend(check_hardening_text(hardening_text))
-    errors.extend(check_test_module_wiring(repo_root))
+    errors.extend(check_test_module_wiring(repo_root, registry=registry))
     return errors
 
 

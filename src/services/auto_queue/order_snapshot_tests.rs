@@ -15,7 +15,7 @@ fn snapshot_order_diagnostic_uses_published_manager_channel_pg() {
             .unwrap();
         let (_, values) = crate::api_caller_observability::capture_identity(|| {
             rt.block_on(async {
-                let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+                let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
                 let pool = db.connect_and_migrate().await;
                 let config = crate::config::runtime_config();
                 std::fs::create_dir_all(&config.policies.dir).unwrap();

@@ -41,8 +41,7 @@ pub(super) async fn upsert_worker_node(
             instance_id, hostname, process_id, role, effective_role, status,
             labels, capabilities, last_heartbeat_at, started_at, updated_at
         )
-        VALUES ($1, $2, $3, $4, $5, 'online', $6,
-                $7::jsonb || jsonb_build_object('heartbeat_streak_since', NOW()), NOW(), $8, NOW())
+        VALUES ($1, $2, $3, $4, $5, 'online', $6, $7::jsonb, NOW(), $8, NOW())
         ON CONFLICT (instance_id) DO UPDATE SET
             hostname = EXCLUDED.hostname,
             process_id = EXCLUDED.process_id,
@@ -61,14 +60,7 @@ pub(super) async fn upsert_worker_node(
                 WHEN worker_nodes.capabilities ? 'discord_gateway_restart'
                 THEN jsonb_build_object('discord_gateway_restart', worker_nodes.capabilities->'discord_gateway_restart')
                 ELSE '{}'::jsonb
-            END || jsonb_build_object('heartbeat_streak_since', CASE
-                WHEN worker_nodes.started_at = EXCLUDED.started_at
-                 AND EXTRACT(EPOCH FROM (EXCLUDED.last_heartbeat_at - worker_nodes.last_heartbeat_at))
-                     BETWEEN 0 AND GREATEST(1, 2 * (EXCLUDED.capabilities->>'cluster_heartbeat_interval_secs')::DOUBLE PRECISION)
-                THEN COALESCE(worker_nodes.capabilities->'heartbeat_streak_since',
-                              EXCLUDED.capabilities->'heartbeat_streak_since')
-                ELSE EXCLUDED.capabilities->'heartbeat_streak_since'
-            END),
+            END,
             last_heartbeat_at = EXCLUDED.last_heartbeat_at,
             started_at = EXCLUDED.started_at,
             updated_at = NOW()

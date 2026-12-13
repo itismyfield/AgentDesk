@@ -34,6 +34,7 @@ HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 CFG_TEST = re.compile(r"^\s*#\[cfg\(test\)\]")
 ATTR = re.compile(r"^\s*#\[")
 MOD_BLOCK = re.compile(r"^(\s*)(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{\s*$")
+BATCH_HEADER = re.compile(rb"[0-9a-f]{40}(?:[0-9a-f]{24})? (blob|tree|commit|tag) ([0-9]+)\n")
 
 
 def git(repo, *args):
@@ -44,11 +45,23 @@ def excluded(path):
     return any(fnmatch.fnmatch(path, pat) for pat in EXCLUDE)
 
 
-def file_lines(repo, rev, path):
-    try:
-        return git(repo, "show", f"{rev}:{path}").splitlines()
-    except subprocess.CalledProcessError:
+def file_lines(batch, rev, path):
+    request = f"{rev}:{path}".encode("utf-8")
+    batch.stdin.write(request + b"\n")
+    batch.stdin.flush()
+    header = batch.stdout.readline()
+    if header == request + b" missing\n":
         return []
+    match = BATCH_HEADER.fullmatch(header)
+    if not match:
+        raise ValueError(f"invalid git cat-file header for {rev}:{path}")
+    size = int(match[2])
+    data = batch.stdout.read(size + 1)
+    if len(data) != size + 1 or data[-1:] != b"\n":
+        raise ValueError(f"incomplete git cat-file data for {rev}:{path}")
+    if match[1] == b"tree":
+        return []
+    return data[:-1].decode("utf-8", errors="replace").splitlines()
 
 
 def code_lines(lines, path):
@@ -70,8 +83,8 @@ def code_lines(lines, path):
     return code
 
 
-def code_delta(repo, base, head, path):
-    new, old = code_lines(file_lines(repo, head, path), path), code_lines(file_lines(repo, base, path), path)
+def code_delta(repo, base, head, path, head_lines, base_lines):
+    new, old = code_lines(head_lines, path), code_lines(base_lines, path)
     adds = dels = 0
     for line in git(repo, "diff", "-U0", "--no-renames", base, head, "--", path).splitlines():
         m = HUNK.match(line)
@@ -105,12 +118,12 @@ def test_function(node):
     return isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test_")
 
 
-def py_test_file(repo, rev, path):
+def py_test_file(path, lines):
     """A test_*.py file is a test only when its syntax tree defines a test function or a TestCase class; unparsable files count."""
     if not any(fnmatch.fnmatch(path, pat) for pat in PY_TEST_NAMES):
         return False
     try:
-        tree = ast.parse("\n".join(file_lines(repo, rev, path)))
+        tree = ast.parse("\n".join(lines))
     except (SyntaxError, ValueError, RecursionError, MemoryError):
         return False
     for node in tree.body:
@@ -123,8 +136,8 @@ def py_test_file(repo, rev, path):
     return False
 
 
-def generated_rules(repo, head):
-    return [tuple(p.strip() for p in line.split("\t")) for line in file_lines(repo, head, GENERATED_LIST)
+def generated_rules(lines):
+    return [tuple(p.strip() for p in line.split("\t")) for line in lines
             if line.strip() and not line.lstrip().startswith("#")]
 
 
@@ -145,10 +158,33 @@ def generated_verdict(path, rules):
 
 
 def measure(repo, base, head):
+    with subprocess.Popen(["git", "-C", repo, "cat-file", "--batch"],
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as batch:
+        try:
+            result = measure_files(repo, base, head, batch)
+            batch.stdin.close()
+            if batch.stdout.read(1):
+                raise ValueError("unexpected trailing git cat-file output")
+            if batch.wait():
+                raise subprocess.CalledProcessError(batch.returncode, batch.args)
+            return result
+        finally:
+            if batch.returncode is None:
+                batch.kill()
+
+
+def measure_files(repo, base, head, batch):
     """prod maps a path to (code adds, code dels, raw adds, raw dels), or None for a binary file.
     generated maps a listed data path to (raw adds, generation command, verification command); rejected maps a path to the reason."""
     prod, other, generated, rejected = {}, {}, {}, {}
-    rules, base_rules = generated_rules(repo, head), generated_rules(repo, base)
+    lists = {rev: file_lines(batch, rev, GENERATED_LIST) for rev in dict.fromkeys((head, base))}
+    rules, base_rules = generated_rules(lists[head]), generated_rules(lists[base])
+
+    def source_lines(rev, path, rule):
+        if rule:
+            return []
+        return lists[rev] if path == GENERATED_LIST else file_lines(batch, rev, path)
+
     for row in git(repo, "diff", "--numstat", "--no-renames", base, head).splitlines():
         a, d, path = row.split("\t", 2)
         if a == "-":
@@ -163,9 +199,11 @@ def measure(repo, base, head):
             generated[path] = (a, rule[1], rule[2])
         elif reason:
             rejected[path] = reason
-        head_prod = not rule and not py_test_file(repo, head, path)
-        base_prod = not generated_verdict(path, base_rules)[0] and not py_test_file(repo, base, path)
-        ca, cd = code_delta(repo, base, head, path) if head_prod or base_prod else (0, 0)
+        base_rule, _ = generated_verdict(path, base_rules)
+        head_lines, base_lines = source_lines(head, path, rule), source_lines(base, path, base_rule)
+        head_prod = not rule and not py_test_file(path, head_lines)
+        base_prod = not base_rule and not py_test_file(path, base_lines)
+        ca, cd = code_delta(repo, base, head, path, head_lines, base_lines) if head_prod or base_prod else (0, 0)
         ca, cd = ca * head_prod, cd * base_prod
         if ca or cd:
             prod[path] = (ca, cd, a * head_prod, d * base_prod)
@@ -184,7 +222,11 @@ def main():
     base = git(args.repo, "merge-base", args.base, args.head).strip()
     if base != git(args.repo, "rev-parse", args.base).strip():
         print(f"base {args.base} advanced; measuring from merge-base {base[:10]}")
-    prod, other, generated, rejected = measure(args.repo, base, args.head)
+    try:
+        prod, other, generated, rejected = measure(args.repo, base, args.head)
+    except (OSError, OverflowError, ValueError, subprocess.SubprocessError) as exc:
+        print(f"production measurement failed: {exc}", file=sys.stderr)
+        return 2
     binary = [p for p, v in prod.items() if v is None]
     rows = [v for v in prod.values() if v is not None]
     ca, cd = sum(r[0] for r in rows), sum(r[1] for r in rows)

@@ -117,10 +117,10 @@ stateDiagram-v2
 ## 재실행
 
 ```sh
-R=<빈 디렉터리> && mkdir -p $R/session-lifecycle
-for f in $(grep -P "\tTmuxSession\t" docs/statecharts/expected.tsv | cut -f1); do cp docs/statecharts/$f $R/$f; done
+R=$(mktemp -d) && mkdir -p $R/session-lifecycle $R/expected/session-lifecycle
+for f in $(cut -f1 docs/statecharts/expected/session-lifecycle/TmuxSession.tsv); do cp docs/statecharts/$f $R/$f; done
 cp docs/statecharts/session-lifecycle/TmuxSession.tla $R/session-lifecycle/
-(head -3 docs/statecharts/expected.tsv; grep -P "\tTmuxSession\t" docs/statecharts/expected.tsv) > $R/expected.tsv
+cp docs/statecharts/expected/session-lifecycle/TmuxSession.tsv $R/expected/session-lifecycle/
 python3 scripts/ci/statecharts_tlc.py --root $R --jar ~/.local/share/tla2tools/tla2tools-1.7.4.jar --timeout 200 --jobs 4
 ```
 

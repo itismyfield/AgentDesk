@@ -359,6 +359,7 @@ pub async fn settle_boot(
     shared: &SharedData,
     states: Vec<InflightTurnState>,
 ) -> (Vec<InflightTurnState>, BootReceipts) {
+    let states = inflight::removal::boot_reaper::recorded_recovery::without_recorded(states);
     let pool = shared.pg_pool.as_ref();
     for state in states
         .iter()
@@ -385,7 +386,7 @@ pub async fn settle_boot(
         if native_held(shared, &state).await {
             continue;
         }
-        if state.user_msg_id != 0 {
+        if state.user_msg_id != 0 && !state.agy_drain() {
             watched.push(state.clone());
         }
         kept.push(state);

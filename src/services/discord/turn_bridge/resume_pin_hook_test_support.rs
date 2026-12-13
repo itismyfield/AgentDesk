@@ -163,7 +163,6 @@ pub fn completion_postlude_fixture(
         provider_failure: false,
         api_friction_reports: Vec::new(),
         cancelled: false,
-        restart_followup_pending: None,
         bridge_skip_holder_owns_inflight: false,
         completion_guard,
         inflight_guard,

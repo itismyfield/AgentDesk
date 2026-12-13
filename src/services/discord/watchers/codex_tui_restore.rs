@@ -1,10 +1,10 @@
-use crate::services::discord::shared_state::RouterPorts;
 use crate::services::{
     agent_protocol::RuntimeHandoffKind,
     provider::ProviderKind,
     tmux_common,
     tui_prompt_dedupe::{self as dedupe, TuiRuntimeBinding},
 };
+use crate::services::{discord::shared_state::RouterPorts, session_host};
 use poise::serenity_prelude::ChannelId;
 
 #[cfg(unix)]
@@ -221,7 +221,7 @@ pub fn commit_live_direct_resume_fallback(
             return false;
         }
         let Some(fallback) = fallback else {
-            return tmux_common::with_tmux_source_authority(tmux_session_name, |authority| {
+            return session_host::with_tmux_source_authority(tmux_session_name, |authority| {
                 if fence.validate_tmux_publisher(tmux_session_name).is_err() {
                     return false;
                 }
@@ -269,7 +269,7 @@ pub fn commit_live_direct_resume_fallback(
                     && claim_watcher()
             });
         };
-        tmux_common::with_tmux_source_authority(tmux_session_name, |authority| {
+        session_host::with_tmux_source_authority(tmux_session_name, |authority| {
             if fence.validate_tmux_publisher(tmux_session_name).is_err() {
                 return false;
             }
@@ -375,7 +375,7 @@ fn watcher_output_matches(tmux: &str, output: &str, binding: &TuiRuntimeBinding)
         return true;
     }
     // Relay output belongs to this tmux namespace, independently of its native rollout.
-    let relay = tmux_common::session_temp_path(tmux, "jsonl");
+    let relay = session_host::session_temp_path(tmux, "jsonl");
     output == std::path::Path::new(&relay)
         && binding.relay_output_path.as_deref() == Some(relay.as_str())
 }
@@ -556,7 +556,7 @@ mod verified_watcher_claim_tests {
             execution_nonce: uuid::Uuid::new_v4().simple().to_string(),
             tmux_session: tmux.clone(),
             channel_id: Some(584_505),
-            owner_runtime_root: tmux_common::current_tmux_owner_marker(),
+            owner_runtime_root: session_host::current_tmux_owner_marker(),
             host: None,
             expected_native_session_id: None,
             launch_mode: "fresh".into(),
@@ -566,7 +566,7 @@ mod verified_watcher_claim_tests {
             resume_start: None,
         };
         let _prepared = PreparedIncarnation::create(context.clone()).unwrap();
-        let nonce = tmux_common::session_temp_path(&tmux, "spawn_nonce");
+        let nonce = session_host::session_temp_path(&tmux, "spawn_nonce");
         std::fs::create_dir_all(std::path::Path::new(&nonce).parent().unwrap()).unwrap();
         std::fs::write(nonce, context.execution_nonce).unwrap();
         dedupe::register_tmux_channel(&tmux, 584_505);

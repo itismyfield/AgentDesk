@@ -4,7 +4,7 @@ use crate::services::discord::inflight::InflightTurnState;
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn foreign_terminal_custody_pg_failure_restart_and_exact_dedupe() {
     use crate::services::message_outbox as outbox;
-    let database = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+    let database = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
         "agentdesk_terminal_custody",
         "foreign terminal custody retry",
     )

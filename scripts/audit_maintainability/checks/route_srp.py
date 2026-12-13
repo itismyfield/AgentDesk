@@ -41,6 +41,10 @@ def _is_route_file(rel: str) -> bool:
     return all(p in parts for p in ROUTE_DIR_PARTS)
 
 
+def _may_call_services(raw: str) -> bool:
+    return "crate::services::" in raw or "/*" in raw
+
+
 def _run(allowlist: set[str]) -> Iterable[Finding]:
     from ..common import production_rust_files
 
@@ -49,8 +53,12 @@ def _run(allowlist: set[str]) -> Iterable[Finding]:
         rel = rel_posix(path)
         if not _is_route_file(rel):
             continue
-        text = strip_rust_comments(read_text(path))
-        if rel == AUTO_QUEUE_ROUTE_FILE:
+        raw = read_text(path)
+        is_auto_queue = rel == AUTO_QUEUE_ROUTE_FILE
+        if not is_auto_queue and not _may_call_services(raw):
+            continue
+        text = strip_rust_comments(raw)
+        if is_auto_queue:
             mutations = len(MUTATION_SQL_HINT.findall(text))
             if mutations > 0:
                 findings.append(

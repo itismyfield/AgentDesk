@@ -16,12 +16,10 @@ use tokio::sync::Mutex;
 
 const ENDPOINT: &str = "https://generativelanguage.googleapis.com/v1beta/decisions";
 const MAX_BYTES: usize = 1024 * 1024;
-const SAMPLE_BUDGET: Duration = Duration::from_secs(5);
 const CAPTURE_BUDGET: Duration = Duration::from_secs(30);
 
 #[derive(Clone)]
 pub(crate) struct Record {
-    pub(super) request: Value,
     pub(super) response: Option<Value>,
     pub(super) raw_body: Option<String>,
     pub(super) status: u16,
@@ -41,14 +39,6 @@ pub(super) struct Relay {
 }
 
 impl Relay {
-    pub(super) fn endpoint(&self) -> String {
-        self.endpoint.clone()
-    }
-
-    pub(super) async fn clear(&self) {
-        *self.inner.record.lock().await = None;
-    }
-
     pub(super) async fn record(&self) -> Option<Record> {
         self.inner.record.lock().await.clone()
     }
@@ -130,7 +120,6 @@ async fn receive(State(inner): State<Arc<Inner>>, bytes: Bytes) -> (StatusCode, 
     };
     let index = inner.requests.fetch_add(1, Ordering::SeqCst);
     *inner.record.lock().await = Some(Record {
-        request: request.clone(),
         response: None,
         raw_body: None,
         status: 0,
@@ -138,7 +127,7 @@ async fn receive(State(inner): State<Arc<Inner>>, bytes: Bytes) -> (StatusCode, 
     let (status, response, raw_body) = match (&inner.upstream, &inner.header) {
         (Some(client), Some(header)) => forward(client, header, &request).await,
         _ => {
-            let (status, response) = synthetic(&request, index);
+            let (status, response) = synthetic(&request);
             let raw_body = response
                 .as_ref()
                 .and_then(|body| serde_json::to_string(body).ok());
@@ -148,7 +137,6 @@ async fn receive(State(inner): State<Arc<Inner>>, bytes: Bytes) -> (StatusCode, 
     let mut slot = inner.record.lock().await;
     if inner.requests.load(Ordering::SeqCst) == index + 1 && slot.is_some() {
         *slot = Some(Record {
-            request,
             response: response.clone(),
             raw_body,
             status,
@@ -163,17 +151,12 @@ async fn forward(
     header: &HeaderValue,
     request: &Value,
 ) -> (u16, Option<Value>, Option<String>) {
-    let budget = if is_capture(request) {
-        CAPTURE_BUDGET
-    } else {
-        SAMPLE_BUDGET
-    };
     let result = async {
         let mut response = client
             .post(ENDPOINT)
             .header("x-goog-api-key", header.clone())
             .json(request)
-            .timeout(budget)
+            .timeout(CAPTURE_BUDGET)
             .send()
             .await
             .map_err(|_| ())?;
@@ -199,7 +182,7 @@ async fn forward(
         let body = serde_json::from_str(&raw_body).map_err(|_| ())?;
         Ok::<_, ()>((status, Some(body), Some(raw_body)))
     };
-    tokio::time::timeout(budget, result)
+    tokio::time::timeout(CAPTURE_BUDGET, result)
         .await
         .ok()
         .and_then(std::result::Result::ok)
@@ -212,7 +195,7 @@ fn is_capture(request: &Value) -> bool {
         .is_some_and(|questions| questions.len() == 4)
 }
 
-fn synthetic(request: &Value, index: usize) -> (u16, Option<Value>) {
+fn synthetic(request: &Value) -> (u16, Option<Value>) {
     if is_capture(request) {
         let fixture: Value = match serde_json::from_str(include_str!(
             "../../tests/fixtures/decision_gate/comment_shape.json"
@@ -233,47 +216,5 @@ fn synthetic(request: &Value, index: usize) -> (u16, Option<Value>) {
             })),
         );
     }
-    let Some(criteria) = request["questions"]["q"]["criteria"].as_object() else {
-        return (400, None);
-    };
-    let Some(candidate) = criteria.keys().find(|key| key.as_str() != "none") else {
-        return (400, None);
-    };
-    let phase = index.saturating_sub(1) % 6;
-    if phase == 4 {
-        return (401, None);
-    }
-    let (probability, confidence) = match phase {
-        0 => (0.8, 0.1),
-        1 => (0.799999, 0.999),
-        2 => (0.05, 0.9),
-        _ => (0.95, 0.2),
-    };
-    let mut probabilities: serde_json::Map<String, Value> = criteria
-        .keys()
-        .map(|key| {
-            let value = if key == candidate {
-                probability
-            } else if key == "none" {
-                1.0 - probability
-            } else {
-                0.0
-            };
-            (key.clone(), json!(value))
-        })
-        .collect();
-    if phase == 3 {
-        probabilities.remove(candidate);
-    }
-    let mut body = json!({
-        "answers": {"q": {
-            "type": "choice", "choice": if phase == 2 { "none" } else { candidate.as_str() },
-            "confidence": confidence, "probabilities": probabilities
-        }},
-        "usage": {"total_input_tokens": 100 + criteria.len()}
-    });
-    if phase == 5 {
-        body["provider_debug"] = json!(super::SENTINEL);
-    }
-    (200, Some(body))
+    (400, None)
 }

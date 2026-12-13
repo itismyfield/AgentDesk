@@ -16,3 +16,14 @@ stateDiagram-v2
         [*] --> Current
         Current --> Current: replace path with another inode
     }
+
+    state BootReap {
+        [*] --> ReapOpen
+        ReapOpen --> ReapTryLock: open existing lock, no follow
+        ReapTryLock --> Kept: lock busy or open failed
+        ReapTryLock --> ReapCheck: exclusive lock without waiting
+        ReapCheck --> Kept: inode differs, recent, json or pending present
+        ReapCheck --> ReapUnlink: same inode, older than 7 days, no records
+        ReapUnlink --> [*]: unlink then release, waiter retries
+        Kept --> [*]
+    }

@@ -3,7 +3,7 @@ use sqlx::PgPool;
 use super::message_outbox_recovery::{RecoveryError, inspect_failed_rows, redrive_failed_rows};
 
 async fn pool(name: &str) -> Option<PgPool> {
-    let pg_db = crate::dispatch::test_support::DispatchPostgresTestDb::try_create(
+    let pg_db = crate::db::dispatch_test_db::DispatchPostgresTestDb::try_create(
         name,
         "message_outbox recovery tests",
     )

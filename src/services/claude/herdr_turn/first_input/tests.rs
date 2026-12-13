@@ -7,6 +7,7 @@ use crate::services::discord::health::v2_cold_bootstrap;
 use crate::services::discord::queue_io::v2_cold_fixture_test_support::v2_cold_fixture;
 use crate::services::herdr_launch::HerdrLaunchEndpoint;
 use crate::services::krx_claude_tests::claude_herdr_first_input::{NONCE, bound_target};
+use crate::services::session_host;
 use crate::services::session_host::herdr_socket_rig_tests::{HerdrRig, KEY, NODE, PANE, SESSION};
 use std::sync::Arc;
 
@@ -45,7 +46,7 @@ fn run_case(refuse_commit: bool, worker_clear: bool, clear_checked: bool) {
     rig.run_provider(&context, false);
     let logical = "cold-claude-submit";
     std::fs::write(
-        crate::services::tmux_common::session_temp_path(logical, "host_kind"),
+        session_host::session_temp_path(logical, "host_kind"),
         "herdr",
     )
     .unwrap();

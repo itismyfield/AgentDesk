@@ -1,5 +1,5 @@
 use super::{HostCapabilities, HostKind, TmuxHost};
-use crate::services::tmux_common::{TmuxSourceAuthority, with_tmux_source_authority};
+use crate::services::session_host::{TmuxSourceAuthority, with_tmux_source_authority};
 
 pub type IdleCleanupPreserved = (&'static str, Option<serde_json::Value>);
 type ProveIdle<'a> =

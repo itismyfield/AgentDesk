@@ -93,11 +93,14 @@ pub(super) type FenceSnapshot = (bool, Option<(Option<MessageId>, Option<String>
 /// for it, so a purge that recreates the actor does not forget a release. Only
 /// the live actor writes: a purged actor holds no token and refuses starts.
 #[derive(Clone, Debug, Default)]
-pub(super) struct FenceCell(Arc<Mutex<RemintFence>>);
+pub(super) struct FenceCell {
+    state: Arc<Mutex<RemintFence>>,
+    pub(super) purge: Arc<tokio::sync::RwLock<()>>,
+}
 
 impl FenceCell {
     fn with<T>(&self, f: impl FnOnce(&mut RemintFence) -> T) -> T {
-        f(&mut self.0.lock().unwrap_or_else(PoisonError::into_inner))
+        f(&mut self.state.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
     pub(super) fn note_discarded(&self, ids: &[MessageId]) {

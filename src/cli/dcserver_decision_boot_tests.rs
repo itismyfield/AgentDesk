@@ -37,8 +37,7 @@ fn probe_child(mode: &str) {
     println!("restored={}", PREVIOUS_SIGTERM.load(Ordering::SeqCst));
     if let Some(gate) = decision_gate::installed() {
         let scope = decision_gate::Scope {
-            feature: decision_gate::Feature::IssueDuplicate,
-            repository: Some("ADK".into()),
+            feature: decision_gate::Feature::Api,
         };
         println!("availability={:?}", gate.availability(&scope));
     }

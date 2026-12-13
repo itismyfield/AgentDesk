@@ -180,13 +180,6 @@ pub fn resolve_role_binding(
         .map(|projection| projection.into())
 }
 
-/// Resolve the prompt-cache TTL bucket (#1088) for a Discord channel.
-/// Currently only `agentdesk_config` channels expose this field; other
-/// binding sources fall back to `None` (default 5m).
-pub fn resolve_cache_ttl_minutes(channel_id: ChannelId, channel_name: Option<&str>) -> Option<u32> {
-    agentdesk_config::resolve_cache_ttl_minutes(channel_id, channel_name)
-}
-
 pub fn resolve_dispatch_profile(
     channel_id: ChannelId,
     channel_name: Option<&str>,

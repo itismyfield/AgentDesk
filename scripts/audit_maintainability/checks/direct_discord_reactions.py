@@ -57,6 +57,8 @@ def _run(allowlist: set[str]) -> Iterable[Finding]:
         if any(rel.startswith(parent) for parent in ALLOWED_PARENTS):
             continue
         text = read_text(path)
+        if "reaction" not in text and "/*" not in text:
+            continue
         stripped = strip_rust_comments(text)
         for match in PATTERN.finditer(stripped):
             line = line_of(stripped, match.start())

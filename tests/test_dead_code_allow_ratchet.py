@@ -1,3 +1,5 @@
+import contextlib
+import io
 import json
 import os
 from pathlib import Path
@@ -45,6 +47,14 @@ class DeadCodeRatchetTest(unittest.TestCase):
     def test_groups_expect_and_cfg_attr_count(self):
         for attribute in ("#[allow(dead_code)]", "#![allow(unused)]", "#[expect(warnings)]", "#[cfg_attr(test, allow(dead_code))]", "#[allow(dead_code, unused)]"):
             self.assertEqual(count(attribute + " fn f() {}"), 1)
+
+    def test_only_suppression_candidates_are_parsed(self):
+        source = "#[derive(Debug)]\n#[test]\n#![cfg_attr(test, expect(unused))]\n#[allow(dead_code)]"
+        with patch.object(ratchet, "suppression_bodies", wraps=ratchet.suppression_bodies) as parse:
+            self.assertEqual(ratchet.counts(source), (2, 1))
+            self.assertEqual(parse.call_count, 2)
+        with self.assertRaises(ValueError):
+            ratchet.counts("#[allow(]")
 
     def test_comments_and_strings_do_not_count(self):
         self.assertEqual(count('// #[allow(dead_code)]\nconst S: &str = "#[allow(unused)]";'), 0)
@@ -117,6 +127,21 @@ class DeadCodeAdmissionTest(unittest.TestCase):
         self.assertEqual(ratchet.main(["--base-ref", self.base], self.root), 1)
         self.write_baselines({"src/a.rs": 1}, {})
         self.assertEqual(ratchet.main(["--base-ref", self.base], self.root), 0)
+
+    def test_cli_reports_total_and_inner_from_one_source_read(self):
+        self.write_baselines({"src/a.rs": 2}, {"src/a.rs": 1})
+        reads = []
+        original = Path.read_text
+
+        def tracked(path, *args, **kwargs):
+            reads.append(path.name)
+            return original(path, *args, **kwargs)
+
+        with patch.object(Path, "read_text", tracked), contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(ratchet.main(["--base-ref", self.base], self.root), 0)
+        self.assertEqual(out.getvalue().splitlines()[:2], [
+            "dead-code suppression ratchet PASS: 2/2", "inner suppression allocation: 1/1"])
+        self.assertEqual(reads.count("a.rs"), 1)
 
     def test_missing_or_malformed_current_inner_baseline_fails(self):
         self.assertEqual(ratchet.main(["--base-ref", self.base], self.root), 1)

@@ -191,21 +191,20 @@ def classify_run(repo: str, run_id: str, attempt: int, known: set[str]) -> tuple
     failures = [job for job in jobs if job.get("conclusion") == "failure"]
     if not failures or any(job.get("conclusion") not in {"failure", "success", "skipped"} for job in jobs):
         return False, "no-op:incomplete-jobs"
-    sources, mirrors = [], []
+    if any(sum(step.get("conclusion") == "failure" for step in job.get("steps") or []) != 1 for job in failures):
+        return False, "no-op:unknown-steps"
     mirror_jobs = {name for name, _ in MIRRORS} | {GATE}
-    for job in failures:
-        steps = job.get("steps") or []
-        if sum(step.get("conclusion") == "failure" for step in steps) != 1:
-            return False, "no-op:unknown-steps"
-        log = gh("api", f"repos/{repo}/actions/jobs/{job['id']}/logs", "--allow-escape-sequences")
-        if job.get("name") in mirror_jobs:
-            mirrors.append((job, log))
-            continue
-        names = failed_tests(log)
+
+    def log(job: dict) -> str:
+        return gh("api", f"repos/{repo}/actions/jobs/{job['id']}/logs", "--allow-escape-sequences")
+
+    sources = [job for job in failures if job.get("name") not in mirror_jobs]
+    for job in sources:
+        names = failed_tests(log(job))
         if not names or not names <= known:
             return False, "no-op:unlisted-failure"
-        sources.append(job)
-    if not sources or any(not derived_mirror(job, log, sources, jobs) for job, log in mirrors):
+    mirrors = [job for job in failures if job.get("name") in mirror_jobs]
+    if not sources or any(not derived_mirror(job, log(job), sources, jobs) for job in mirrors):
         return False, "no-op:unlisted-mirror"
     latest = api(base)
     if not all(latest.get(k) == v for k, v in {

@@ -488,7 +488,7 @@ pub mod test_access {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::db::auto_queue::test_support::TestPostgresDb;
+    use crate::db::test_postgres_db::TestPostgresDb;
     use crate::logging::{intake_timing, test_capture};
     use crate::test_support::wait::{WAIT_CAP, await_within};
     use sqlx::postgres::PgPoolOptions;

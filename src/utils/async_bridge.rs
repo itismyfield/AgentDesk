@@ -7,14 +7,15 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn panic_payload_to_string(payload: &(dyn Any + Send + 'static)) -> String {
-    if let Some(message) = payload.downcast_ref::<&str>() {
-        return (*message).to_string();
-    }
-    if let Some(message) = payload.downcast_ref::<String>() {
-        return message.clone();
-    }
-    "unknown panic payload".to_string()
+pub fn bridge_panic_message(payload: &(dyn Any + Send + 'static)) -> String {
+    let message = if let Some(&message) = payload.downcast_ref::<&str>() {
+        message
+    } else if let Some(message) = payload.downcast_ref::<String>() {
+        message.as_str()
+    } else {
+        "unknown panic payload"
+    };
+    format!("tokio bridge thread panicked: {message}")
 }
 
 fn build_runtime<E>(map_runtime_error: impl Fn(String) -> E) -> Result<tokio::runtime::Runtime, E> {
@@ -97,10 +98,7 @@ where
     .join()
     {
         Ok(result) => result,
-        Err(payload) => Err(map_runtime_error(format!(
-            "tokio bridge thread panicked: {}",
-            panic_payload_to_string(payload.as_ref())
-        ))),
+        Err(payload) => Err(map_runtime_error(bridge_panic_message(payload.as_ref()))),
     }
 }
 
@@ -142,6 +140,17 @@ where
     }
 
     build_runtime(map_runtime_error)?.block_on(future)
+}
+
+pub fn run_async_bridge_pg<F, T>(
+    pool: &PgPool,
+    future_factory: impl FnOnce(PgPool) -> F + Send + 'static,
+) -> Result<T, String>
+where
+    F: Future<Output = Result<T, String>> + Send + 'static,
+    T: Send + 'static,
+{
+    block_on_pg_result(pool, future_factory, |error| error)
 }
 
 pub fn block_on_pg_result<F, T, E, M, B>(
@@ -225,10 +234,7 @@ where
     .join()
     {
         Ok(result) => result,
-        Err(payload) => Err(map_runtime_error(format!(
-            "tokio bridge thread panicked: {}",
-            panic_payload_to_string(payload.as_ref())
-        ))),
+        Err(payload) => Err(map_runtime_error(bridge_panic_message(payload.as_ref()))),
     }
 }
 
@@ -338,6 +344,27 @@ mod tests {
     use std::time::Instant;
 
     #[test]
+    fn bridge_panic_message_preserves_join_errors() {
+        let cases: [(Box<dyn Any + Send>, &str); 3] = [
+            (
+                Box::new("borrowed"),
+                "tokio bridge thread panicked: borrowed",
+            ),
+            (
+                Box::new(String::from("owned")),
+                "tokio bridge thread panicked: owned",
+            ),
+            (
+                Box::new(42_u32),
+                "tokio bridge thread panicked: unknown panic payload",
+            ),
+        ];
+        for (payload, expected) in cases {
+            assert_eq!(bridge_panic_message(payload.as_ref()), expected);
+        }
+    }
+
+    #[test]
     fn block_on_result_times_out_at_bridge_deadline() {
         let _deadline = ScopedBridgeDeadline::new(Duration::from_millis(20));
         let start = Instant::now();
@@ -382,7 +409,7 @@ mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn block_on_pg_result_before_maps_unarmed_success_and_error_pg() {
-        use crate::db::auto_queue::test_support::TestPostgresDb;
+        use crate::db::test_postgres_db::TestPostgresDb;
         use crate::test_support::wait::{WAIT_CAP, await_within};
 
         let database = TestPostgresDb::create().await;

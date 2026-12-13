@@ -4,7 +4,8 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
-from scripts.check_clippy_warning_count import measure
+from unittest.mock import patch
+from scripts.check_clippy_warning_count import main, measure
 
 ROOT = Path(__file__).resolve().parents[1]
 RUSTC = "rustc 1.94.1 (e408947bf 2026-03-25)\nrelease: 1.94.1\nhost: x86_64-unknown-linux-gnu\ncommit-hash: e408947bfd200af42db322daf0fadfe7e26d3bd1\n"
@@ -66,6 +67,42 @@ class WarningGateTest(unittest.TestCase):
                                 cwd=self.root, env=self.env, capture_output=True, text=True)
         report_path = self.root / "report.json"
         return result, json.loads(report_path.read_text()) if report_path.exists() else {}
+
+    def test_gate_streams_diagnostics_through_build_finish(self):
+        diagnostics = self.root / "diagnostics.jsonl"
+        output = self.root / "report.json"
+        argv = ["check_clippy_warning_count.py", "--input", str(diagnostics), "--output", str(output)]
+        original_open = open
+
+        def reject_bulk_read(*args, **kwargs):
+            raise AssertionError("diagnostics must be read one line at a time")
+
+        def open_for_iteration(path, *args, **kwargs):
+            source = original_open(path, *args, **kwargs)
+            if path in (diagnostics, str(diagnostics)):
+                source.read = source.readlines = reject_bulk_read
+            return source
+
+        warning = {"reason": "compiler-message", "message": {"level": "warning"}}
+        finish = {"reason": "build-finished", "success": True}
+        payload = stream(warning, warning, finish).replace("\n", "\r\n")
+        for suffix, expected_rc in (("", 0), ("\r\n{", 1)):
+            with self.subTest(suffix=suffix):
+                diagnostics.write_bytes((payload + suffix).encode())
+                with (
+                    patch.dict(os.environ, self.env),
+                    patch("sys.argv", argv),
+                    patch("builtins.open", open_for_iteration),
+                    patch("io.open", open_for_iteration),
+                ):
+                    self.assertEqual(main(), expected_rc)
+                report = json.loads(output.read_text())
+                self.assertEqual(report["valid"], expected_rc == 0)
+                if expected_rc == 0:
+                    self.assertEqual(report["warnings"], 2)
+                else:
+                    self.assertNotIn("warnings", report)
+                    self.assertIn("error", report)
 
     def test_gate_counts_actual_diagnostics_and_blocks_growth(self):
         for count, rc in ((self.limit, 0), (self.limit - 1, 0), (self.limit + 1, 1)):

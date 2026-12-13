@@ -7,12 +7,12 @@ pub mod campaigns;
 pub use adk_store::cancel_tombstones;
 pub(crate) mod channel_custody_lock;
 pub mod channel_home_preferences;
+pub mod cluster;
 pub mod decision_forums;
 pub mod decisions;
 #[cfg(test)]
 mod discarded_tx_result_scan_tests;
 pub mod discord_audit;
-pub mod dispatch_semaphores;
 #[cfg(any(test, feature = "test-support"))]
 #[path = "dispatch_test_db_tests.rs"]
 pub mod dispatch_test_db;
@@ -57,6 +57,8 @@ pub mod session_transcripts;
 #[cfg(any(test, feature = "test-support"))]
 #[path = "test_support/status_check.rs"]
 pub mod status_check_test_support;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_postgres_db;
 pub(crate) mod timestamps;
 pub mod transcript_rotation_requests;
 pub mod turns;

@@ -24,6 +24,10 @@ pub(super) fn headless_backend(
     Ok(process)
 }
 
+pub(super) fn mark_thread(metadata: &mut Value) {
+    metadata[RUN_MODE_KEY] = json!("thread");
+}
+
 /// Marks the launch so its turn is isolated from the channel session and posts no body.
 pub(super) fn mark_headless(metadata: &mut Value) {
     metadata[RUN_MODE_KEY] = json!("headless");

@@ -74,7 +74,7 @@ pub(super) async fn run_stream_loop(
     #[rustfmt::skip]
     let (mut accumulated_cache_create_tokens, mut accumulated_cache_read_tokens, mut accumulated_output_tokens) = (*state.accumulated_cache_create_tokens, *state.accumulated_cache_read_tokens, *state.accumulated_output_tokens);
     #[rustfmt::skip]
-    let (mut spin_idx, mut restart_followup_pending, mut any_tool_used) = (*state.spin_idx, state.restart_followup_pending.clone(), *state.any_tool_used);
+    let (mut spin_idx, mut any_tool_used) = (*state.spin_idx, *state.any_tool_used);
     #[rustfmt::skip]
     let (mut has_post_tool_text, mut tmux_handed_off, mut watcher_owns_assistant_relay) = (*state.has_post_tool_text, *state.tmux_handed_off, *state.watcher_owns_assistant_relay);
     let mut watcher_relay_available_for_turn = *state.watcher_relay_available_for_turn;
@@ -443,7 +443,6 @@ pub(super) async fn run_stream_loop(
                                     channel_id,
                                     provider: &provider,
                                     adk_session_key: &adk_session_key,
-                                    adk_session_name: &adk_session_name,
                                     role_binding: &role_binding,
                                     single_message_panel_footer_mode,
                                     footer_owner,
@@ -477,8 +476,6 @@ pub(super) async fn run_stream_loop(
                                         &mut pending_long_running_open_after_state_save,
                                     pending_long_running_retarget_after_state_save:
                                         &mut pending_long_running_retarget_after_state_save,
-                                    restart_followup_pending: &mut restart_followup_pending,
-                                    last_edit_text: &mut last_edit_text,
                                     full_response: &mut full_response,
                                     response_sent_offset: &mut response_sent_offset,
                                     confirmed_offset: &mut bridge_confirmed_response_sent_offset,
@@ -510,7 +507,6 @@ pub(super) async fn run_stream_loop(
                                     channel_id,
                                     provider: &provider,
                                     adk_session_key: &adk_session_key,
-                                    adk_session_name: &adk_session_name,
                                     role_binding: &role_binding,
                                     single_message_panel_footer_mode,
                                     footer_owner,
@@ -544,8 +540,6 @@ pub(super) async fn run_stream_loop(
                                         &mut pending_long_running_open_after_state_save,
                                     pending_long_running_retarget_after_state_save:
                                         &mut pending_long_running_retarget_after_state_save,
-                                    restart_followup_pending: &mut restart_followup_pending,
-                                    last_edit_text: &mut last_edit_text,
                                     full_response: &mut full_response,
                                     response_sent_offset: &mut response_sent_offset,
                                     confirmed_offset: &mut bridge_confirmed_response_sent_offset,
@@ -584,7 +578,6 @@ pub(super) async fn run_stream_loop(
                                     channel_id,
                                     provider: &provider,
                                     adk_session_key: &adk_session_key,
-                                    adk_session_name: &adk_session_name,
                                     role_binding: &role_binding,
                                     single_message_panel_footer_mode,
                                     footer_owner,
@@ -618,8 +611,6 @@ pub(super) async fn run_stream_loop(
                                         &mut pending_long_running_open_after_state_save,
                                     pending_long_running_retarget_after_state_save:
                                         &mut pending_long_running_retarget_after_state_save,
-                                    restart_followup_pending: &mut restart_followup_pending,
-                                    last_edit_text: &mut last_edit_text,
                                     full_response: &mut full_response,
                                     response_sent_offset: &mut response_sent_offset,
                                     confirmed_offset: &mut bridge_confirmed_response_sent_offset,
@@ -917,7 +908,7 @@ pub(super) async fn run_stream_loop(
     *state.accumulated_cache_create_tokens = accumulated_cache_create_tokens;
     *state.accumulated_cache_read_tokens = accumulated_cache_read_tokens;
     *state.accumulated_output_tokens = accumulated_output_tokens;
-    (*state.spin_idx, *state.restart_followup_pending) = (spin_idx, restart_followup_pending);
+    *state.spin_idx = spin_idx;
     (*state.any_tool_used, *state.has_post_tool_text) = (any_tool_used, has_post_tool_text);
     *state.tmux_handed_off = tmux_handed_off;
     *state.watcher_owns_assistant_relay = watcher_owns_assistant_relay;

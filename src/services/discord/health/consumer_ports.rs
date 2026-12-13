@@ -11,6 +11,11 @@ use super::{HeadlessAgentTurnReservation, HealthRegistry};
 use crate::domain::bot_role::UtilityBotRole;
 use crate::services::discord::SharedData;
 use crate::services::discord::commands::stop;
+use crate::services::discord::health::health_port::{
+    AxisBSite, FinishCancelledMailboxResult, HeadlessDmTurnStart, HeadlessTurnPort,
+    HeadlessTurnReservationView, HeadlessTurnStart, QueueCancelPort, ResumePorts,
+    ResumeRuntimePort, RoutineProcessPort, StaleSweepPort,
+};
 #[cfg(unix)]
 use crate::services::discord::herdr_terminate::{
     OperatorTerminate, RetiredExclusion,
@@ -21,11 +26,6 @@ use crate::services::discord::relay_recovery;
 use crate::services::discord::router::SessionTransitionCompletion;
 use crate::services::discord::shared_state::health_ports::{
     ChannelRuntimeLookup, RuntimeHealth, UnboundRuntimeSnapshot,
-};
-use crate::services::engine_runtime::health_port::{
-    AxisBSite, FinishCancelledMailboxResult, HeadlessDmTurnStart, HeadlessTurnPort,
-    HeadlessTurnReservationView, HeadlessTurnStart, QueueCancelPort, ResumePorts,
-    ResumeRuntimePort, RoutineProcessPort, StaleSweepPort,
 };
 use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::{

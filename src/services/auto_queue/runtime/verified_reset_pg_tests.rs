@@ -1,10 +1,11 @@
 use crate::config::TestEnvVarGuard;
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::auto_queue::runtime::clear_slot_threads_for_slot_pg;
 use crate::services::discord::SharedData;
 use crate::services::discord::admin_host_guard;
 use crate::services::discord::health::{HealthRegistry, slot_row_host_refusal};
 use crate::services::provider_teardown::test_support::FakeTmux;
+use crate::services::session_host;
 use crate::services::tui_prompt_dedupe as dedupe;
 use poise::serenity_prelude::ChannelId;
 use std::sync::Arc;
@@ -39,13 +40,11 @@ impl Fixture {
             ("out", b"unread native prefix\n".as_slice()),
             ("jsonl", b"unread relay prefix\n".as_slice()),
             (
-                crate::services::tmux_common::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT,
+                session_host::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT,
                 br#"{"output_path":"pre-hook","last_offset":12}"#.as_slice(),
             ),
         ] {
-            let path = std::path::PathBuf::from(crate::services::tmux_common::session_temp_path(
-                &tmux, extension,
-            ));
+            let path = std::path::PathBuf::from(session_host::session_temp_path(&tmux, extension));
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(&path, bytes).unwrap();
             evidence.push((path, bytes.to_vec()));

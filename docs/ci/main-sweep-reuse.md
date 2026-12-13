@@ -34,7 +34,8 @@ On a push to main, the verifier checks that GitHub associates the landed
 commit with a unique merged PR from the same repository. It checks the
 landed tree and pre-push main tree against the tested commit and its first
 parent. A completed original sweep can also be found by tree when the merged
-PR reused an earlier result.
+PR reused an earlier result. Changes to CI paths do not block the main
+reuse because the matched tree already contains them.
 
 CI Main independently audits the first-attempt worker records as data. It
 checks the landed user feature map and publishes one `nextest-reused` bundle

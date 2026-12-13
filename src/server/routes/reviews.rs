@@ -88,6 +88,10 @@ fn json_object_from_text(
         .ok_or_else(|| "dispatch context must be a JSON object".to_string())
 }
 
+fn decode<T>(field: Result<T, sqlx::Error>, label: &str) -> Result<T, String> {
+    field.map_err(|error| format!("decode {label}: {error}"))
+}
+
 async fn load_review_recovery_dispatch_pg(
     pool: &sqlx::PgPool,
     dispatch_id: Option<&str>,
@@ -125,12 +129,8 @@ async fn load_review_recovery_dispatch_pg(
         return Ok(None);
     };
 
-    let loaded_dispatch_id: String = row
-        .try_get("id")
-        .map_err(|error| format!("decode dispatch id: {error}"))?;
-    let loaded_card_id: Option<String> = row
-        .try_get("kanban_card_id")
-        .map_err(|error| format!("decode dispatch card id: {error}"))?;
+    let loaded_dispatch_id: String = decode(row.try_get("id"), "dispatch id")?;
+    let loaded_card_id: Option<String> = decode(row.try_get("kanban_card_id"), "dispatch card id")?;
     let Some(loaded_card_id) = loaded_card_id.filter(|value| !value.trim().is_empty()) else {
         return Err(format!(
             "dispatch {loaded_dispatch_id} is not attached to a card"
@@ -144,9 +144,7 @@ async fn load_review_recovery_dispatch_pg(
         }
     }
 
-    let dispatch_type: Option<String> = row
-        .try_get("dispatch_type")
-        .map_err(|error| format!("decode dispatch type: {error}"))?;
+    let dispatch_type: Option<String> = decode(row.try_get("dispatch_type"), "dispatch type")?;
     if dispatch_type.as_deref() != Some("review") {
         return Err(format!(
             "review recovery only accepts review dispatches, got {}",
@@ -154,13 +152,9 @@ async fn load_review_recovery_dispatch_pg(
         ));
     }
 
-    let status: String = row
-        .try_get("status")
-        .map_err(|error| format!("decode dispatch status: {error}"))?;
-    let context = serde_json::Value::Object(json_object_from_text(
-        row.try_get("context")
-            .map_err(|error| format!("decode dispatch context: {error}"))?,
-    )?);
+    let status: String = decode(row.try_get("status"), "dispatch status")?;
+    let raw_context = decode(row.try_get("context"), "dispatch context")?;
+    let context = serde_json::Value::Object(json_object_from_text(raw_context)?);
 
     Ok(Some(ReviewRecoveryDispatch {
         id: loaded_dispatch_id,
@@ -553,9 +547,8 @@ async fn resolve_review_card_id_pg(
     .await
     .map_err(|error| format!("load review decision card: {error}"))?
     {
-        let card_id = row
-            .try_get::<Option<String>, _>("kanban_card_id")
-            .map_err(|error| format!("decode review decision card: {error}"))?;
+        let card_id: Option<String> =
+            decode(row.try_get("kanban_card_id"), "review decision card")?;
         if card_id.is_some() {
             return Ok(card_id);
         }
@@ -572,9 +565,7 @@ async fn resolve_review_card_id_pg(
     .map_err(|error| format!("load dispatch card: {error}"))?;
 
     match row {
-        Some(row) => row
-            .try_get::<Option<String>, _>("kanban_card_id")
-            .map_err(|error| format!("decode dispatch card: {error}")),
+        Some(row) => decode(row.try_get("kanban_card_id"), "dispatch card"),
         None => Ok(None),
     }
 }
@@ -727,11 +718,136 @@ mod recovery_commit_validation_tests {
 mod decision_retention_pg_tests {
     use super::{DecisionItem, resolve_review_card_id_pg, update_decisions_pg};
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn resume_card_preserves_status_and_action_pg() {
+        use crate::db::dispatch_test_db::DispatchPostgresTestDb;
+        use crate::server::routes::{
+            api_transport_tests::pg_route_state,
+            resume::{ResumeCardBody, resume_card},
+        };
+        use axum::{
+            Json,
+            extract::{Path, State},
+        };
+        use serde_json::json;
+
+        let db = DispatchPostgresTestDb::create("agentdesk_resume_contract", "resume card").await;
+        let pool = db.connect_and_migrate().await;
+        sqlx::raw_sql(
+            r#"INSERT INTO agents (id, name, discord_channel_id) VALUES ('worker', 'Worker', '123456789012345678');
+               INSERT INTO kanban_cards (id, title, status, assigned_agent_id, blocked_reason, metadata) VALUES
+                   ('terminal', 'Terminal', 'done', NULL, NULL, NULL),
+                   ('active', 'Active', 'requested', NULL, NULL, NULL),
+                   ('unassigned', 'Unassigned', 'ready', NULL, NULL, NULL),
+                   ('manual', 'Manual', 'requested', 'worker', 'operator required',
+                    '{"sandbox_preflight":true,"production_mutation_allowed":false}'),
+                   ('normal', 'Normal', 'requested', 'worker', NULL,
+                    '{"sandbox_preflight":true,"production_mutation_allowed":false}');
+               INSERT INTO task_dispatches (id, kanban_card_id, dispatch_type, status)
+                   VALUES ('live', 'active', 'implementation', 'pending')"#,
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        enum Expected {
+            Body(serde_json::Value),
+            Dispatch(&'static str, &'static str),
+        }
+        use Expected::{Body, Dispatch};
+
+        let state = pg_route_state(pool.clone(), None);
+        for (id, force, expected_status, expected) in [
+            (
+                "terminal",
+                false,
+                409,
+                Body(json!({"error": "cannot resume terminal card", "status": "done"})),
+            ),
+            (
+                "active",
+                false,
+                200,
+                Body(json!({
+                    "action": "noop", "message": "card already has active dispatch",
+                    "dispatch_id": "live", "dispatch_status": "pending"
+                })),
+            ),
+            (
+                "unassigned",
+                false,
+                422,
+                Body(json!({
+                    "error": "card has no assigned agent — cannot create dispatch",
+                    "code": "validation", "context": {}
+                })),
+            ),
+            (
+                "manual",
+                false,
+                500,
+                Body(json!({
+                    "error": "requested manual intervention requires force=true to resume",
+                    "code": "internal", "context": {}
+                })),
+            ),
+            (
+                "normal",
+                false,
+                200,
+                Dispatch("new_implementation_dispatch", "requested"),
+            ),
+            (
+                "manual",
+                true,
+                200,
+                Dispatch(
+                    "resume_requested_manual_intervention",
+                    "requested_manual_intervention",
+                ),
+            ),
+        ] {
+            let (status, Json(body)) = resume_card(
+                State(state.clone()),
+                Path(id.to_string()),
+                Json(ResumeCardBody {
+                    force: Some(force),
+                    reason: None,
+                }),
+            )
+            .await
+            .unwrap_or_else(crate::error::AppError::into_json_response);
+            assert_eq!(status.as_u16(), expected_status, "{id}: {body}");
+            match expected {
+                Body(value) => assert_eq!(body, value, "{id}"),
+                Dispatch(kind, origin) => {
+                    let (dispatch_id, resumed_from): (String, String) = sqlx::query_as(
+                        "SELECT id, context::jsonb->>'resumed_from' FROM task_dispatches WHERE kanban_card_id = $1",
+                    )
+                    .bind(id)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+                    assert_eq!(body["card"]["id"], id);
+                    assert_eq!(body["card"]["latest_dispatch_id"], dispatch_id);
+                    assert_eq!(
+                        body["action"],
+                        json!({
+                            "type": kind, "dispatch_id": dispatch_id, "from_status": "requested"
+                        })
+                    );
+                    assert_eq!(resumed_from, origin);
+                }
+            }
+        }
+        pool.close().await;
+        db.drop().await;
+    }
+
     /// Retention drops aged decision items only where the rework card lookup and an
     /// in-flight review's item list answer the same without them.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn retention_keeps_decisions_the_review_lookups_still_read() {
-        let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+        let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
             "agentdesk_review_decision_retention",
             "review decision retention",
         )

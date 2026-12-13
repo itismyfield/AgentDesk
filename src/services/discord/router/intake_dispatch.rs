@@ -29,7 +29,9 @@ pub(in crate::services::discord::router) use admission::turn_mode_uploads;
 pub(crate) use writer_hold::admit_text_intake;
 mod attachment;
 mod boot_custody;
-#[cfg(test)]
+#[cfg(all(any(test, feature = "test-support"), unix))]
+pub(in crate::services::discord) mod boot_probe;
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) use boot_custody::abort_transient_watch_for_test;
 #[cfg(test)]
 mod initial_fresh_tests;
@@ -38,14 +40,16 @@ mod notice;
 mod policy_channel;
 mod queued;
 mod writer_hold;
-#[cfg(test)]
-pub(super) use queued::transition_busy_tests::after_upload_take;
+#[cfg(any(test, feature = "test-support"))]
+pub(super) use upload_take::after_upload_take;
 pub(crate) mod replay_admission;
 #[cfg(test)]
 mod replay_admission_tests;
 mod skill;
 #[cfg(test)]
 mod tests;
+#[cfg(any(test, feature = "test-support"))]
+mod upload_take;
 
 pub(in crate::services::discord) use crate::services::discord::queue_io::input_owner::ingress::TRANSIENT_HELD;
 pub(in crate::services::discord::router) use attachment::prepare_admitted_live_attachments;
@@ -123,12 +127,6 @@ impl LocalAdmissionPermit {
 
 #[derive(Debug)]
 pub(crate) enum IntakeAdmission {
-    #[cfg(unix)]
-    ConsentHeld(
-        Box<
-            Result<super::herdr_consent::admission::Hold, super::herdr_consent::admission::Refusal>,
-        >,
-    ),
     Local(LocalAdmissionPermit),
     /// A local gateway retains an input while its execution writer is held.
     DeferredWriterBoot(
@@ -161,7 +159,7 @@ pub(crate) enum IntakeAdmission {
     ),
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(any(test, feature = "test-support"), unix))]
 impl IntakeAdmission {
     pub(in crate::services::discord) fn is_local_for_tests(&self) -> bool {
         matches!(self, Self::Local(_))
@@ -181,10 +179,6 @@ pub(crate) async fn dispatch_text_intake(
 
 /// Channel opt-in retains source projection; final execution still needs its supported scope.
 pub(crate) fn checkpoint_waits_for_admission(channel_id: serenity::ChannelId) -> bool {
-    #[cfg(unix)]
-    if super::herdr_consent::endpoint(channel_id.get()).is_some() {
-        return true;
-    }
     replay_admission::dormant_start(&channel_id.get().to_string()).is_none()
 }
 
@@ -207,12 +201,9 @@ pub(crate) fn dispatch_live_text_intake<'a, 'b: 'a>(
 ) -> BoxedIntake<'a> {
     Box::pin(async move {
         let admission = admit_text_intake(deps, &submission).await;
-        #[cfg(all(test, unix))]
-        super::herdr_consent::admission::tests::after_preflight(&submission).await;
+        #[cfg(all(any(test, feature = "test-support"), unix))]
+        boot_probe::after_preflight(&submission).await;
         let waits = admission_waits_for_custody(&admission);
-        #[cfg(unix)]
-        let waits =
-            waits || super::herdr_consent::endpoint(submission.request.channel_id.get()).is_some();
         // An owner admission moves the checkpoint only once it is Accepted.
         let waits = waits
             || super::super::queue_io::input_ingress::adopt(
@@ -268,8 +259,6 @@ pub(crate) async fn finish_nonlocal_attachment_admission(
             | IntakeAdmission::Transient(_)
             | IntakeAdmission::WriterBlocked { .. }
     );
-    #[cfg(unix)]
-    let waits = waits || matches!(admission, IntakeAdmission::ConsentHeld(_));
     if !waits {
         return finish_text_intake_admission(deps, admission, submission).await;
     }
@@ -287,10 +276,6 @@ pub(crate) async fn finish_nonlocal_attachment_admission(
 }
 
 fn admission_waits_for_custody(admission: &IntakeAdmission) -> bool {
-    #[cfg(unix)]
-    if matches!(admission, IntakeAdmission::ConsentHeld(_)) {
-        return true;
-    }
     matches!(
         admission,
         IntakeAdmission::ReplayDeferred(_)
@@ -330,10 +315,6 @@ pub(crate) async fn finish_text_intake_admission(
         }
         IntakeAdmission::WriterBlocked { ref reason } => {
             notify_blocked_intake(deps, &submission, reason).await;
-        }
-        #[cfg(unix)]
-        IntakeAdmission::ConsentHeld(hold) => {
-            super::herdr_consent::admission::hold_live(deps, submission, *hold).await?;
         }
         IntakeAdmission::Local(permit) => {
             finish_admitted_local(deps, permit, submission).await?;
@@ -416,17 +397,6 @@ pub(crate) async fn finish_admitted_local(
             "local admission permit does not match intake submission"
         );
         return Ok(super::IntakeExecution::ConsumedProtected);
-    }
-    #[cfg(unix)]
-    if let Some(hold) =
-        super::herdr_consent::admission::check(deps, &submission.provider, &submission.request)
-            .await
-    {
-        if matches!(submission.origin, IntakeOrigin::QueuedDrain(_)) {
-            return Err(Box::new(super::herdr_consent::admission::QueuedHold(hold)));
-        }
-        super::herdr_consent::admission::hold_live(deps, submission, hold).await?;
-        return Ok(super::IntakeExecution::Deferred);
     }
     let preserve_on_cancel = submission.preserve_on_cancel;
     let source = match submission.origin {
@@ -537,13 +507,6 @@ async fn enqueue_live_submission(
         intervention.source_message_ids.push(source);
         intervention.source_message_queued_generations.push(queued);
     }
-    #[cfg(unix)]
-    if super::herdr_consent::endpoint(channel_id.get()).is_some() {
-        let origin = format!("{:?}", submission.origin);
-        for source in &mut intervention.source_message_queued_generations {
-            source.origin = Some(origin.clone());
-        }
-    }
     let outcome = super::super::queue_io::with_post_enqueue_idle_queue_kick_suppressed(
         super::super::mailbox_enqueue_intervention(
             deps.shared,
@@ -615,10 +578,6 @@ pub(crate) fn turn_mode_watch(
 
 fn log_nonlocal_admission(admission: &IntakeAdmission, channel_id: &str, user_msg_id: &str) {
     match admission {
-        #[cfg(unix)]
-        IntakeAdmission::ConsentHeld(_) => {
-            tracing::info!(channel_id, user_msg_id, "consent keeps original custody")
-        }
         IntakeAdmission::Forwarded {
             target_instance_id,
             outbox_id,

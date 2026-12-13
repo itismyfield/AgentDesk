@@ -1,5 +1,6 @@
 use super::*;
 use crate::services::provider::CancelToken;
+use crate::services::session_host;
 use crate::services::tui_o::writer::actor;
 use crate::services::tui_prompt_dedupe::codex_verified::provenance::admission;
 
@@ -99,7 +100,7 @@ async fn actual_driver_case(mode: &'static str) {
         execution_nonce: uuid::Uuid::new_v4().simple().to_string(),
         tmux_session: tmux.into(),
         channel_id: Some(channel),
-        owner_runtime_root: crate::services::tmux_common::current_tmux_owner_marker(),
+        owner_runtime_root: session_host::current_tmux_owner_marker(),
         host: None,
         expected_native_session_id: None,
         launch_mode: "fresh".into(),
@@ -123,11 +124,11 @@ async fn actual_driver_case(mode: &'static str) {
         })
         .collect();
     let archive_count = std::fs::read_dir(&archive_dir).unwrap().count();
-    let nonce = crate::services::tmux_common::session_temp_path(tmux, "spawn_nonce");
+    let nonce = session_host::session_temp_path(tmux, "spawn_nonce");
     std::fs::create_dir_all(std::path::Path::new(&nonce).parent().unwrap()).unwrap();
     std::fs::write(nonce, &context.execution_nonce).unwrap();
     std::fs::write(
-        crate::services::tmux_common::session_temp_path(
+        session_host::session_temp_path(
             tmux,
             crate::services::tmux_common::TMUX_RUNTIME_KIND_TEMP_EXT,
         ),
@@ -265,7 +266,7 @@ async fn actual_driver_case(mode: &'static str) {
             match mode {
                 "cancel_before" => worker_token.publish_cancel("before input"),
                 "wrong_nonce" => std::fs::write(
-                    crate::services::tmux_common::session_temp_path(tmux, "spawn_nonce"),
+                    session_host::session_temp_path(tmux, "spawn_nonce"),
                     "other-nonce",
                 )
                 .unwrap(),
@@ -280,7 +281,7 @@ async fn actual_driver_case(mode: &'static str) {
                 }
                 "missing_source" => std::fs::remove_file(&path).unwrap(),
                 "wrong_runtime_marker" => std::fs::write(
-                    crate::services::tmux_common::session_temp_path(
+                    session_host::session_temp_path(
                         tmux,
                         crate::services::tmux_common::TMUX_RUNTIME_KIND_TEMP_EXT,
                     ),
@@ -288,10 +289,8 @@ async fn actual_driver_case(mode: &'static str) {
                 )
                 .unwrap(),
                 "missing_options" => {
-                    let options_path = crate::services::tmux_common::session_temp_path(
-                        tmux,
-                        "codex-tui-launch-options.sha256",
-                    );
+                    let options_path =
+                        session_host::session_temp_path(tmux, "codex-tui-launch-options.sha256");
                     std::fs::remove_file(options_path).unwrap();
                 }
                 _ => (),

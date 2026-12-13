@@ -2,6 +2,7 @@
 //! turn sends Discord nothing for it, and a TUI binding left out of the selection holds it.
 use super::*;
 use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
+use crate::services::session_host;
 
 const LISTED_CHANNEL_ID: u64 = DRIVER_CHANNEL_ID + 7;
 
@@ -260,8 +261,7 @@ async fn a_body_held_for_an_unadopted_thread_writer_is_undelivered_and_frees_the
         (None, policy),
     )
     .unwrap();
-    let marker =
-        crate::services::tmux_common::session_temp_path(DRIVER_TMUX_SESSION, "spawn_nonce");
+    let marker = session_host::session_temp_path(DRIVER_TMUX_SESSION, "spawn_nonce");
     std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
     std::fs::write(&marker, &launch.context.execution_nonce).unwrap();
     assert_eq!(

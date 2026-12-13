@@ -111,10 +111,6 @@ impl Ingress {
         }
     }
 
-    pub fn pending_feedback(&self, session: &str) -> usize {
-        self.state.memento_feedback.pending_count(session)
-    }
-
     pub fn hold_discovery(&self) {
         set_discovery_pending_for_tests(true);
     }
@@ -228,17 +224,6 @@ impl Ingress {
     ) -> u16 {
         let uri = format!("/hooks/claude/{event}?session_id={command}");
         self.send(&uri, payload, id).0
-    }
-
-    /// Seeds one memento recall whose feedback the next Stop of `session` must flush.
-    pub fn seed_feedback(&self, session: &str) {
-        let recall = json!({
-            "tool_name": "mcp__memento__recall",
-            "tool_response": {"_meta": {"searchEventId": "4308"}}
-        });
-        let uri = format!("/hooks/claude/PostToolUse?session_id={session}");
-        assert_eq!(self.send(&uri, &recall, None).0, 202);
-        assert_eq!(self.state.memento_feedback.pending_count(session), 1);
     }
 }
 
@@ -381,7 +366,6 @@ fn a_refused_hook_has_no_effect_until_its_resend_is_acknowledged() {
     let (channel, tmux) = (7_410, "ingress-effects");
     let (a, b, request_id) = (uuid(), uuid(), uuid());
     ingress.pane(tmux, channel, &a);
-    ingress.seed_feedback(&a);
     let base = buffered(&a);
     let mut rx = ingress.state.subscribe();
     let clear = ingress.payload(&b, Some("clear"));
@@ -397,8 +381,6 @@ fn a_refused_hook_has_no_effect_until_its_resend_is_acknowledged() {
         (0, 0, 0),
         "refused hook reached registry or broadcast"
     );
-    let pending = ingress.state.memento_feedback.pending_count(&a);
-    assert_eq!(pending, 1, "refused hook changed memento state");
 
     APPEND_FAULT.with(|slot| slot.set(None));
     assert_eq!(
@@ -407,7 +389,6 @@ fn a_refused_hook_has_no_effect_until_its_resend_is_acknowledged() {
     );
     let accepted = (buffered(&a) - base, buffered(&b), drain(&mut rx));
     assert_eq!(accepted, (1, 0, 1), "accepted hook delivered exactly once");
-    assert_eq!(ingress.state.memento_feedback.pending_count(&a), 0);
 }
 
 #[test]
@@ -658,7 +639,7 @@ fn a_launched_pane_stays_refused_past_the_grace_until_a_pass_lists_tmux() {
     let ingress = Ingress::new();
     let (tmux, a, b) = (format!("ingress-grace-{}", uuid()), uuid(), uuid());
     let prepared = PreparedIncarnation::prepare("claude", &tmux, Some(7_495), None, false).unwrap();
-    let marker = crate::services::tmux_common::session_temp_path(&tmux, "spawn_nonce");
+    let marker = crate::services::session_host::session_temp_path(&tmux, "spawn_nonce");
     fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
     fs::write(marker, &prepared.context.execution_nonce).unwrap();
     let encode = |context: BindingContext| {

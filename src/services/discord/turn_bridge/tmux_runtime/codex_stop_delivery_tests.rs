@@ -77,13 +77,24 @@ fn with_cases(mut check: impl FnMut(&Case, &Fixture, &tokio::runtime::Runtime)) 
     let _switch = Switch::on();
     let root = tempfile::tempdir().unwrap();
     let _log = TestBindingRoot::enter(Some(root.path()));
-    let db = runtime.block_on(crate::db::auto_queue::test_support::TestPostgresDb::create());
+    let db = runtime.block_on(crate::db::test_postgres_db::TestPostgresDb::create());
     let pool = runtime.block_on(db.connect_and_migrate());
     for (n, provider) in [ProviderKind::Claude, ProviderKind::Codex]
         .into_iter()
         .enumerate()
     {
         let case = runtime.block_on(Case::new(make, &pool, root.path(), provider, 10 + n as u64));
+        if case.provider == ProviderKind::Claude {
+            case.append_claude_row(json!({
+                "type":"assistant","timestamp":chrono::Utc::now(),"sessionId":"parent","message":{"content":[
+                    {"type":"tool_use","id":"bash","name":"Bash","input":{}}
+                ]}
+            }));
+            case.claude_tool_hook(
+                crate::services::claude_tui::hook_server::HookEventKind::PreToolUse,
+                "bash",
+            );
+        }
         let _registry = case.rig.registry_on_this_thread();
         check(&case, &fx, &runtime);
     }

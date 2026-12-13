@@ -11,6 +11,7 @@ pub mod action;
 /// so there are zero side effects for non-PG deployments.
 pub mod agent_executor;
 mod check_window;
+mod command_runner;
 pub mod discord_log;
 pub mod discord_port;
 pub mod execution_mode;

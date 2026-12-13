@@ -154,8 +154,6 @@ pub(in crate::services::discord) fn run(
     locked.unwrap_or(InjectAttempt::NotSent(veto_name(Veto::LockContended)))
 }
 
-/// The pane's composer is empty and unguarded, no modal shows, and the screen and transcript both
-/// show a live turn, so the Enter queues behind it.
 fn judge(pane: &HerdrTarget, session: &str, transcript: &Path) -> Result<(), &'static str> {
     use crate::services::tmux_common as tc;
     let capture = pane.capture(-80).ok_or(veto_name(Veto::PaneUnavailable))?;
@@ -170,7 +168,7 @@ fn judge(pane: &HerdrTarget, session: &str, transcript: &Path) -> Result<(), &'s
         return Err("draft");
     }
     let turn = crate::services::tui_turn_state::observe_claude_jsonl_turn_state(transcript);
-    if !turn.is_busy() || !tc::tmux_capture_indicates_claude_tui_busy(&capture) {
+    if !turn.is_busy() {
         return Err(veto_name(Veto::NotBusy));
     }
     Ok(())

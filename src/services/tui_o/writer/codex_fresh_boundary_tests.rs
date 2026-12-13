@@ -1,5 +1,6 @@
 //! A Codex source an Unknown bind held is owed from 0 only when its own fresh execution proves it.
 
+use crate::services::session_host;
 use std::time::SystemTime;
 
 use super::*;
@@ -110,7 +111,7 @@ fn launched(root: &Path, nonce: &str, change: impl FnOnce(&mut BindingContext)) 
         execution_nonce: nonce.into(),
         tmux_session: "tmux".into(),
         channel_id: Some(CHANNEL),
-        owner_runtime_root: crate::services::tmux_common::current_tmux_owner_marker(),
+        owner_runtime_root: session_host::current_tmux_owner_marker(),
         host: stable_host_identity(),
         expected_native_session_id: None,
         launch_mode: "fresh".into(),

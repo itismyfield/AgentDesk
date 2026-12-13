@@ -470,7 +470,7 @@ marker 정의를 바꿀 때 영향을 받는 소비자(1.6의 전수에서 "판�
 ## 6. 리뷰 집중 항목
 
 1. **경계 시각**: 사람의 Enter와 `task_started` 기록 사이, 턴 종료와 종료 기록 사이. `proof.current()`가 composer lock 안에서, 첫 키와 Enter 직전 두 번 도는가.
-2. **동시성**: 훅 증거 맵과 대기 루프의 lock 순서. source authority lock(`tmux_common::with_tmux_source_authority`)을 쥔 채 파일을 읽지 않는가. PostTurnHandoff 200ms 안에 끝나는가.
+2. **동시성**: 훅 증거 맵과 대기 루프의 lock 순서. source authority lock(`session_host::with_tmux_source_authority`)을 쥔 채 파일을 읽지 않는가. PostTurnHandoff 200ms 안에 끝나는가.
 3. **옛 형식 복원**: 훅 없는 실행, marker 없는 floor, `turn_id` 없는 옛 rollout, 훅 미주입 resume. 각각 `Unknown`으로 떨어지고 대체 단계가 도는가.
 4. **문서로만 선언한 가드**: 래치를 준비로 쓰지 않는다는 것, Stop 훅 `turn_id` 일치, 자식 확인, floor가 코드 조건과 원인 뮤턴트로 고정됐는가.
 5. **잘못된 0/PASS**: 시험이 화면 spy가 우연히 맞는 pane을 돌려줘서 통과하지 않는가(반대 상태 pane으로 확인). rollout fixture가 실제 0.169.0 기록 모양인가.

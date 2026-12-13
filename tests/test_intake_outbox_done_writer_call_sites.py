@@ -15,6 +15,7 @@ from unittest.mock import patch
 
 from scripts import check_durable_frontier_writer_call_sites as durable
 from scripts import skip_pin_registry
+from scripts.ci.script_check_registry import registry_text
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts/check_intake_outbox_done_writer_call_sites.py"
@@ -47,7 +48,7 @@ class SourceContractTests(unittest.TestCase):
 
     def test_ci_script_checks_runs_the_gate(self):
         """Check the gate command's wiring; this module's own invocation is not checkable here."""
-        wiring = (ROOT / "scripts/ci-script-checks.sh").read_text(encoding="utf-8")
+        wiring = registry_text(ROOT)
         self.assertIn("scripts/check_intake_outbox_done_writer_call_sites.py", wiring)
 
     def test_allowlisted_symbol_is_imported_by_its_owner_function_file(self):
@@ -106,6 +107,35 @@ class DiscriminationTests(unittest.TestCase):
     def test_baseline_fixture_is_green(self):
         ok, message = self.run_guard(self.fixture())
         self.assertTrue(ok, message)
+
+    def test_only_writer_candidates_are_lexed_and_report_production_calls(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            write(root, "src/main.rs", "fn main() {}\n")
+            write(root, "src/tests.rs", "fn probe() { intake_outbox::mark_done(); }\n")
+            with patch.object(guard, "strip_source", wraps=guard.strip_source) as lex:
+                ok, message = self.run_guard(root, {})
+                self.assertTrue(ok, message)
+                self.assertIn("scanned 1 Rust files under src/, skipped 1 test files", message)
+
+            write(
+                root,
+                "src/receipt.rs",
+                "// intake_outbox::mark_done();\n"
+                'const EXAMPLE: &str = "intake_outbox::mark_done();";\n'
+                "#[cfg(test)]\nfn probe() { intake_outbox::mark_done(); }\n"
+                "fn receipt() { intake_outbox::mark_done(); }\n",
+            )
+            ok, message = self.run_guard(root, {})
+            self.assertFalse(ok)
+            self.assertEqual(
+                message.splitlines()[:2],
+                [
+                    "FAIL: intake-outbox done writer call sites moved (expected 0, found 1).",
+                    "  mark_done: UNLISTED call site in src/receipt.rs (1x)",
+                ],
+            )
+            lex.assert_not_called()
 
     def test_script_process_exit_code_maps_failure(self):
         root = self.fixture()
@@ -387,6 +417,10 @@ class TransportLegacyInventoryTests(unittest.TestCase):
         start = text.index(signature)
         return text[start : text.index("\n}\n", start)]
 
+    def has_raw_writer_clone(self, path: Path) -> bool:
+        text = path.read_text(encoding="utf-8")
+        return "restart.shutting_down" in text and self.RAW_WRITER_CLONE.search(text) is not None
+
     def test_transport_legacy_lexical_inventory(self):
         worker = self.WORKER.read_text(encoding="utf-8")
         owner = self.OWNER.read_text(encoding="utf-8")
@@ -424,9 +458,22 @@ class TransportLegacyInventoryTests(unittest.TestCase):
         self.assertEqual(loop_body.count("if cancelled() {"), 2)
         self.assertIn("&cancelled,", loop_body)
 
+        with tempfile.TemporaryDirectory() as directory, patch.object(
+            self, "RAW_WRITER_CLONE", wraps=self.RAW_WRITER_CLONE
+        ) as pattern:
+            path = Path(directory) / "writer.rs"
+            path.write_text("restart.shutting_up.clone()", encoding="utf-8")
+            self.assertFalse(self.has_raw_writer_clone(path))
+            pattern.search.assert_not_called()
+            path.write_text("restart.shutting_down_flag.clone()", encoding="utf-8")
+            self.assertFalse(self.has_raw_writer_clone(path))
+            for source in ("restart.shutting_down.clone()", "Arc::clone(&shared.restart.shutting_down)"):
+                path.write_text(source, encoding="utf-8")
+                self.assertTrue(self.has_raw_writer_clone(path), source)
+
         escapes = [
             str(path) for path in sorted((ROOT / "src").rglob("*.rs"))
-            if self.RAW_WRITER_CLONE.search(path.read_text(encoding="utf-8"))
+            if self.has_raw_writer_clone(path)
         ]
         self.assertEqual(escapes, [], "four raw writer-capability escapes stay replaced")
 
@@ -579,6 +626,25 @@ class SharedSkipRuleTests(unittest.TestCase):
                 write(root, "src/hidden_tests.rs", "pub fn probe() {}\n")
                 for ok, message in self.run_both_skip_gates(root, frozenset()):
                     self.assertTrue(ok, message)
+
+    def test_scan_resolves_each_lexical_file_once(self):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root)
+        write(root, "src/main.rs", "#[cfg(test)] mod hidden_tests;\nfn main() {}\n")
+        write(root, "src/hidden_tests.rs", "pub fn probe() {}\n")
+        pin = guard._SKIP_PIN
+        with (
+            patch.object(pin._INVENTORY, "test_only_module_files", return_value=set()),
+            patch.object(pin._INVENTORY, "_module_file_declarations", return_value=[]),
+            patch.object(Path, "resolve", autospec=True, side_effect=Path.resolve) as resolve,
+        ):
+            files, skips = pin.validated_scan_files(
+                root, guard.SCAN_ROOT, guard.is_test_file, pinned_paths=()
+            )
+        hidden = root / "src/hidden_tests.rs"
+        self.assertEqual(files, [hidden, root / "src/main.rs"])
+        self.assertEqual(skips, frozenset({hidden}))
+        self.assertCountEqual([call.args[0] for call in resolve.call_args_list], files)
 
     def test_basename_classifier_widening_is_rejected(self):
         root = Path(tempfile.mkdtemp())

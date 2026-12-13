@@ -34,7 +34,7 @@ fn complete(input: &RetainedNoticeEvidence) -> bool {
 /// proven absence, so that notice is a legacy candidate beside the writer's own payload.
 fn legacy_typed_notice(input: &RetainedNoticeEvidence) -> Option<String> {
     use crate::services::tui_o::writer::input_notices::native_input;
-    let row: serde_json::Value = serde_json::from_slice(input.raw_record()).ok()?;
+    let row: serde_json::Value = serde_json::from_slice(input.raw_record()?).ok()?;
     native_input(&row)?.legacy_typed_notice()
 }
 
@@ -143,12 +143,9 @@ async fn plan<P: DiscordPort>(
         .iter()
         .filter(|(id, input)| {
             !state.settled.contains_key(*id)
-                && !before_migration_floor(
-                    state,
-                    &input.record,
-                    input.raw_record(),
-                    input.origin.as_deref(),
-                )
+                && input.raw_record().is_some_and(|raw| {
+                    !before_migration_floor(state, &input.record, raw, input.origin.as_deref())
+                })
                 && !state.unresolved.contains_key(*id)
                 && input
                     .unit_key
@@ -243,12 +240,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             return Err(self.stop(WriterAlarm::LedgerViolation { detail }));
         }
         let ledger = self.store.ledger();
-        let terminal = |key: &UnitKey| {
-            ledger.excluded(key).is_some()
-                || ledger.latest_piece(key, 0).is_some_and(|(_, piece)| {
-                    matches!(piece.outcome, Some(PieceOutcome::Posted(_)))
-                })
-        };
         let pending: Vec<_> = pending
             .iter()
             .chain(
@@ -257,13 +248,13 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                     .evidence
                     .values()
                     .filter_map(|input| input.unit_key.as_ref())
-                    .filter(|key| terminal(key)),
+                    .filter(|key| ledger.input_notice_settled(key)),
             )
             .cloned()
             .collect();
         let eligible: Vec<_> = eligible
             .iter()
-            .filter(|key| !terminal(key))
+            .filter(|key| !ledger.input_notice_settled(key))
             .cloned()
             .collect();
         let proof_ids: Vec<_> = (0..ledger.next_serial())

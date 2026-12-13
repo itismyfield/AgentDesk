@@ -1,6 +1,8 @@
 use super::*;
 use crate::db::scheduled_messages as db;
 
+const LEASE_SECS: i64 = 120;
+
 /// One agent delivery whose `turn_id` crossed the launch barrier, as the
 /// scheduler leaves it right before the agent turn runs.
 pub struct LaunchedDelivery {
@@ -67,16 +69,10 @@ pub async fn launch_agent_delivery(
     )
     .await
     .expect("insert scheduled agent message");
-    let mut claimed = db::claim_due_fires_pg(
-        pool,
-        agent_id,
-        true,
-        10,
-        super::super::LEASE_SECS,
-        chrono::Utc::now(),
-    )
-    .await
-    .expect("claim scheduled fire");
+    let mut claimed =
+        db::claim_due_fires_pg(pool, agent_id, true, 10, LEASE_SECS, chrono::Utc::now())
+            .await
+            .expect("claim scheduled fire");
     assert_eq!(claimed.len(), 1, "only the seeded message is due");
     let fire = claimed.pop().unwrap();
     let ids = (&message.id, &fire.delivery_id, &fire.claim_token);
@@ -85,7 +81,7 @@ pub async fn launch_agent_delivery(
             .await
             .unwrap()
     );
-    let lease = super::super::LEASE_SECS;
+    let lease = LEASE_SECS;
     assert!(
         db::commit_delivery_agent_launch_pg(pool, ids.0, ids.1, ids.2, turn_id, lease)
             .await
@@ -117,12 +113,6 @@ pub async fn stored_outcome(pool: &PgPool, turn_id: &str) -> Option<String> {
         .flatten()
 }
 
-/// One pass of the scheduler's production agent-delivery poll.
-pub async fn poll_once(pool: &PgPool) -> bool {
-    super::super::poll_running_agent_deliveries(pool, "i7420-poller", super::super::LEASE_SECS, 10)
-        .await
-}
-
 /// `(status, turn_outcome)` of the delivery that launched `turn_id`.
 pub async fn delivery_state(pool: &PgPool, turn_id: &str) -> (String, Option<String>) {
     sqlx::query_as(
@@ -135,8 +125,8 @@ pub async fn delivery_state(pool: &PgPool, turn_id: &str) -> (String, Option<Str
 }
 
 #[cfg(test)]
-async fn fixture() -> (crate::db::auto_queue::test_support::TestPostgresDb, PgPool) {
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+async fn fixture() -> (crate::db::test_postgres_db::TestPostgresDb, PgPool) {
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     (db, pool)
 }

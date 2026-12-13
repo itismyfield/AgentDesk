@@ -342,6 +342,7 @@ class SafetyAndDeadlineFixtures(unittest.TestCase):
             "provider": "claude",
             "channel_id": "99",
             "agent_turn_status": "active",
+            "queue_holds_input": False,
             "relay_stall_state": "healthy",
             "relay_health": {"active_turn": "none"},
         }
@@ -385,6 +386,7 @@ class SafetyAndDeadlineFixtures(unittest.TestCase):
             "provider": "claude",
             "channel_id": "99",
             "agent_turn_status": "idle",
+            "queue_holds_input": False,
             "relay_stall_state": "healthy",
             "relay_health": {"active_turn": "none"},
         }
@@ -525,6 +527,24 @@ class SafetyAndDeadlineFixtures(unittest.TestCase):
         self.assertIn("E-50 phase exceeded", row["reason"])
         self.assertNotIn("E-35", row["reason"])
         self.assertEqual(row["id"], "E-50")
+
+    def test_e50_phase_deadline_is_sixty_seconds_per_scenario_turn(self):
+        armed = []
+
+        def arm(seconds, _label_getter):
+            armed.append(seconds)
+
+        with tempfile.TemporaryDirectory() as output, \
+                patch.object(driver, "_arm_phase_deadline", side_effect=arm), \
+                patch.object(driver.lease, "acquire", side_effect=RuntimeError("stop after arming")):
+            argv = [
+                "run_tui_relay.py", "--cell", "claude-tui", "--channel-id", "99",
+                "--scenarios", str(ROOT / "tests/e2e/tui_relay/scenarios"),
+                "--filter", "E-50", "--phase-deadline-per-turn-s", "60", "--output", output,
+            ]
+            with patch.object(sys, "argv", argv):
+                driver.main()
+        self.assertEqual(armed, [240])
 
 
 if __name__ == "__main__":

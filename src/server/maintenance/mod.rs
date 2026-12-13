@@ -7,10 +7,12 @@ use chrono::{DateTime, TimeZone, Utc};
 use serde::Serialize;
 use sqlx::{PgPool, Row};
 
+mod nightly_replay;
 mod storage_jobs;
 
 use super::worker_registry::WorkerExecutionScope;
 
+use self::nightly_replay::TuiONightlyReplayJob;
 use self::storage_jobs::{
     FrameEvidencePruneJob, MemoryMementoConsolidationJob, StorageDbRetentionJob,
     StorageHangDumpCleanupJob, StorageTargetSweepJob, StorageTmpPipelineSweepJob,
@@ -120,6 +122,8 @@ impl MaintenanceJobRegistry {
             Arc::new(MemoryMementoConsolidationJob),
             Arc::new(DiscordAuditRecoveryJob),
             Arc::new(FrameEvidencePruneJob),
+            Arc::new(TuiONightlyReplayJob::configured()),
+            Arc::new(CodexFooterQuotaJob),
         ])
     }
 
@@ -156,7 +160,34 @@ impl MaintenanceJob for DiscordAuditRecoveryJob {
 
     fn run<'a>(&'a self, pool: &'a PgPool) -> MaintenanceFuture<'a> {
         Box::pin(async move {
-            crate::db::discord_audit::publish_pending(pool, None)
+            let published = crate::db::discord_audit::publish_pending(pool, None).await;
+            crate::services::imsg_reply::audit_receipts::flush_originless(pool).await;
+            published.map_err(Into::into)
+        })
+    }
+}
+
+struct CodexFooterQuotaJob;
+
+impl MaintenanceJob for CodexFooterQuotaJob {
+    fn name(&self) -> &'static str {
+        "rate_limit.codex_footer_quota"
+    }
+
+    fn schedule(&self) -> MaintenanceSchedule {
+        MaintenanceSchedule::every(
+            super::rate_limit_sync::backoff::RATE_LIMIT_SYNC_BASE_INTERVAL,
+            Duration::ZERO,
+        )
+    }
+
+    fn scope(&self) -> WorkerExecutionScope {
+        WorkerExecutionScope::WorkerLocal
+    }
+
+    fn run<'a>(&'a self, pool: &'a PgPool) -> MaintenanceFuture<'a> {
+        Box::pin(async move {
+            super::rate_limit_profiles::publish_shared_codex_quotas(pool)
                 .await
                 .map_err(Into::into)
         })
@@ -796,6 +827,63 @@ mod registry_membership_tests {
 
     const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
+    #[tokio::test]
+    async fn tui_o_nightly_replay_logs_daily_summary_and_blocked_line() {
+        let registry = MaintenanceJobRegistry::static_registry();
+        let (_, registered) = registry
+            .jobs_in(WorkerLocal)
+            .find(|(_, job)| job.name() == "tui_o_nightly_replay")
+            .unwrap();
+        assert_eq!(registered.schedule().every, DAY);
+
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("workspace");
+        let subagents = project.join("session/subagents");
+        std::fs::create_dir_all(&subagents).unwrap();
+        let assistant = concat!(
+            r#"{"type":"assistant","uuid":"row","apiBlockIndex":0,"message":{"id":"msg","content":[{"type":"text","text":"fixture"}]}}"#,
+            "\n"
+        );
+        std::fs::write(project.join("healthy.jsonl"), assistant).unwrap();
+        let blocked = subagents.join("blocked.jsonl");
+        std::fs::write(&blocked, format!("{assistant}{{broken\n")).unwrap();
+
+        let log = tempfile::NamedTempFile::new().unwrap();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .without_time()
+            .with_max_level(tracing::Level::INFO)
+            .with_writer(Mutex::new(log.reopen().unwrap()))
+            .finish();
+        crate::logging::test_capture::pin_callsite_interest();
+        let guard = tracing::subscriber::set_default(subscriber);
+        let job = TuiONightlyReplayJob {
+            projects_root: Some(root.path().to_path_buf()),
+        };
+        let pool = PgPool::connect_lazy("postgres://fixture@127.0.0.1:1/unused").unwrap();
+        run_job_once(pool, Arc::new(job), "replay", Arc::<MemoryStore>::default()).await;
+        drop(guard);
+
+        let log = std::fs::read_to_string(log.path()).unwrap();
+        let lines: Vec<_> = log
+            .lines()
+            .filter(|line| line.contains("tui_o nightly replay"))
+            .collect();
+        assert_eq!(lines.len(), 2, "{log}");
+        assert!(
+            lines[0].contains("INFO")
+                && lines[0].ends_with("tui_o nightly replay transcripts=2 blocked=1 halted=0"),
+            "{log}"
+        );
+        assert!(
+            lines[1].contains("WARN")
+                && lines[1].ends_with(&format!(
+                    "tui_o nightly replay blocked path={blocked:?} line=2"
+                )),
+            "{log}"
+        );
+    }
+
     struct ProbeJob(WorkerExecutionScope, AtomicUsize);
 
     impl MaintenanceJob for ProbeJob {
@@ -890,6 +978,67 @@ mod registry_membership_tests {
         }
     }
 
+    #[tokio::test(flavor = "current_thread")]
+    async fn originless_turn_audit_flushes_without_next_request_pg() {
+        use crate::db::imsg_reply::DeliveryAuditEntry;
+        use crate::services::discord::runtime_store::runtime_root;
+        use crate::services::imsg_reply::audit_receipts::record_originless;
+
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        sqlx::raw_sql(
+            "CREATE FUNCTION reject_turn_audit() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN
+                 RAISE EXCEPTION 'transient audit insert failure' USING ERRCODE = '40001';
+             END; $$;
+             CREATE TRIGGER reject_turn_audit BEFORE INSERT ON audit_logs
+             FOR EACH ROW WHEN (NEW.action = 'inject') EXECUTE FUNCTION reject_turn_audit();",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let entry = DeliveryAuditEntry {
+            entity_type: "channel".into(),
+            entity_id: "8796001".into(),
+            actor: "api:server-admin".into(),
+            detail: serde_json::json!({"channel_id": "8796001", "outcome": "injected"}),
+        };
+        record_originless(&pool, entry).await;
+        let receipts = || {
+            let store = runtime_root().unwrap().join("turn_delivery_audit");
+            std::fs::read_dir(store)
+                .into_iter()
+                .flatten()
+                .flat_map(|db_dir| std::fs::read_dir(db_dir.unwrap().path()).unwrap())
+                .map(|receipt| receipt.unwrap().path())
+                .collect::<Vec<_>>()
+        };
+        let pending = receipts();
+        assert_eq!(pending.len(), 1, "{pending:?}");
+        let audit_id = pending[0].file_stem().unwrap().to_str().unwrap().to_owned();
+        sqlx::raw_sql("DROP TRIGGER reject_turn_audit ON audit_logs")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        for _ in 0..2 {
+            let _ = DiscordAuditRecoveryJob.run(&pool).await;
+        }
+
+        let audited: Vec<String> = sqlx::query_scalar(
+            "SELECT detail->>'audit_id' FROM audit_logs
+             WHERE action = 'inject' AND entity_id = '8796001'",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(audited, [audit_id]);
+        assert_eq!(receipts(), Vec::<std::path::PathBuf>::new());
+        pool.close().await;
+        db.drop().await;
+    }
+
     #[test]
     fn only_node_local_file_sweeps_run_outside_the_leader() {
         let registry = MaintenanceJobRegistry::static_registry();
@@ -905,6 +1054,8 @@ mod registry_membership_tests {
                 "storage.hang_dump_cleanup",
                 "discord.audit_recovery",
                 "storage.frame_evidence_prune",
+                "tui_o_nightly_replay",
+                "rate_limit.codex_footer_quota",
             ]
         );
     }

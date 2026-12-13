@@ -2,6 +2,7 @@ use super::*;
 use crate::services::agent_protocol::StreamMessage;
 use crate::services::codex::{Observe, Submitted, observe_for_test};
 use crate::services::provider::CancelToken;
+use crate::services::session_host;
 use crate::services::tui_o::channel_policy::first_prompt_digest;
 use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
 use adk_test_support::test_support::wait::{WAIT_CAP, join_within, recv_within};
@@ -63,7 +64,7 @@ esac
     )
     .unwrap();
     let context = prepared.context.clone();
-    let nonce = crate::services::tmux_common::session_temp_path(name, "spawn_nonce");
+    let nonce = session_host::session_temp_path(name, "spawn_nonce");
     std::fs::create_dir_all(std::path::Path::new(&nonce).parent().unwrap()).unwrap();
     std::fs::write(nonce, &context.execution_nonce).unwrap();
     crate::services::tmux_common::write_tmux_runtime_kind_marker(
@@ -286,7 +287,7 @@ esac
     )
     .unwrap();
     std::fs::write(
-        crate::services::tmux_common::session_temp_path(name, "spawn_nonce"),
+        session_host::session_temp_path(name, "spawn_nonce"),
         &resumed.context.execution_nonce,
     )
     .unwrap();
@@ -295,13 +296,13 @@ esac
             .is_err()
     );
     std::fs::write(
-        crate::services::tmux_common::session_temp_path(name, "spawn_nonce"),
+        session_host::session_temp_path(name, "spawn_nonce"),
         &context.execution_nonce,
     )
     .unwrap();
     let events = dedupe::binding_events::records_strict(channel).unwrap();
     for marker in [None, Some("successor")] {
-        let marker_path = crate::services::tmux_common::session_temp_path(name, "spawn_nonce");
+        let marker_path = session_host::session_temp_path(name, "spawn_nonce");
         match marker {
             None => std::fs::remove_file(&marker_path).unwrap(),
             Some(nonce) => std::fs::write(&marker_path, nonce).unwrap(),

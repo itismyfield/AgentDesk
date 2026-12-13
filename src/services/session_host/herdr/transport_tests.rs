@@ -13,7 +13,6 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::services::session_host::herdr::model::ExecutionState;
-use crate::services::session_host::herdr::observe::RestoreResume;
 use crate::services::session_host::herdr::provenance::StartIdentity;
 use crate::services::session_host::herdr_host::HerdrHost;
 use crate::services::session_host::model::{
@@ -268,30 +267,14 @@ fn transport_with(
         .with_peer_reader(peers(seen))
 }
 
-/// Stands in for E7 having named server 7 on this endpoint.
-fn restore_off_on_seven(
-    _transport: &HerdrSocketTransport,
-    endpoint: &HerdrEndpoint,
-) -> RestoreResume {
-    RestoreResume::Off {
-        witness: ServerWitness {
-            socket: endpoint.socket_path().to_path_buf(),
-            pid: 7,
-            start: start(1_000).identity,
-        },
-    }
-}
-
 fn host_with(
     server: &Server,
     config: HerdrSocketConfig,
     seen: Vec<Peer>,
 ) -> HerdrHost<HerdrSocketTransport> {
     HerdrHost::new(endpoint(server), transport_with(server, config, seen))
-        .with_restore_reader(restore_off_on_seven)
 }
 
-/// Every connection reaches server 7, the one E7 named.
 fn host(server: &Server, config: HerdrSocketConfig) -> HerdrHost<HerdrSocketTransport> {
     host_with(server, config, vec![SEVEN])
 }
@@ -330,6 +313,16 @@ fn send(id: &str) -> HerdrCall {
     }
 }
 
+fn send_outcome(
+    server: &Server,
+    config: HerdrSocketConfig,
+    call: &HerdrCall,
+) -> Result<HostMutation, HostError> {
+    let transport = transport_with(server, config, vec![SEVEN]);
+    let outcome = transport.call_with_witness(call, &witness(server, 7, 1_000));
+    super::super::contract::mutation_result(call, outcome, PANE)
+}
+
 fn indeterminate(outcome: Result<HostMutation, HostError>, why: &str) -> String {
     match outcome {
         Ok(HostMutation::Indeterminate(detail)) => detail,
@@ -342,7 +335,10 @@ fn herdr_socket_round_trip_sends_each_schema_request_on_its_own_connection() {
     let server = serve(vec![process_info(PANE), ok()]);
     let herdr = host(&server, config());
     assert_eq!(herdr.execution_pid(pane()), Ok(Some(4242)));
-    assert_eq!(herdr.send_text(pane(), "hi\n"), Ok(HostMutation::Confirmed));
+    assert_eq!(
+        send_outcome(&server, config(), &send("adk-2")),
+        Ok(HostMutation::Confirmed)
+    );
     assert_eq!(
         server.requests(),
         vec![
@@ -353,7 +349,7 @@ fn herdr_socket_round_trip_sends_each_schema_request_on_its_own_connection() {
             (
                 1,
                 json!({"id": "adk-2", "method": "pane.send_text",
-                    "params": {"pane_id": PANE, "text": "hi\n"}})
+                    "params": {"pane_id": PANE, "text": "x"}})
             ),
         ],
         "one request per connection and no ping in front of it"
@@ -385,8 +381,7 @@ fn herdr_socket_unclear_replies_never_confirm_input_and_are_never_resent() {
         (Turn::Late(Duration::from_millis(900)), "timed out"),
     ] {
         let server = serve(vec![turn]);
-        let herdr = host(&server, small);
-        let detail = indeterminate(herdr.send_text(pane(), "x"), reason);
+        let detail = indeterminate(send_outcome(&server, small, &send("adk-1")), reason);
         assert!(detail.contains(reason), "{reason}: {detail}");
         assert_eq!(server.methods(), ["pane.send_text"], "{reason}: no resend");
     }
@@ -396,9 +391,8 @@ fn herdr_socket_unclear_replies_never_confirm_input_and_are_never_resent() {
 fn herdr_socket_reply_must_match_id_and_type() {
     let wrong_id = Turn::Raw("{\"id\":\"adk-9\",\"result\":{\"type\":\"ok\"}}\n".into());
     let server = serve(vec![wrong_id]);
-    let herdr = host(&server, config());
     let why = "a reply for another id must not confirm input";
-    let detail = indeterminate(herdr.send_text(pane(), "x"), why);
+    let detail = indeterminate(send_outcome(&server, config(), &send("adk-1")), why);
     assert!(detail.contains("reply id adk-9"), "{detail}");
     let stale = Turn::Raw(
         "{\"id\":\"adk-7\",\"result\":{\"type\":\"pane_process_info\",\"process_info\":{\"pane_id\":\"w1-1\",\"shell_pid\":1}}}\n".into(),
@@ -410,9 +404,8 @@ fn herdr_socket_reply_must_match_id_and_type() {
         "a reply for another id must not answer this call"
     );
     let server = serve(vec![snapshot()]);
-    let herdr = host(&server, config());
     let why = "a reply of another type must not confirm input";
-    let detail = indeterminate(herdr.send_text(pane(), "x"), why);
+    let detail = indeterminate(send_outcome(&server, config(), &send("adk-1")), why);
     assert!(detail.contains("unexpected result"), "{why}: {detail}");
     let server = serve(vec![ok()]);
     let herdr = host(&server, config());

@@ -256,35 +256,6 @@ pub(super) fn put_back_session_retry_context(
     }
 }
 
-/// Borrow the provider-scoped reminder; confirmed completion consumes the durable stash.
-pub(super) fn take_voluntary_feedback_reminder(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    channel_id: ChannelId,
-) -> Option<String> {
-    store::peek(
-        shared.pg_pool.as_ref(),
-        &retry_prompt_store::key("voluntary_feedback_reminder", provider, channel_id.get()),
-    )
-}
-
-/// Select one reminder for prompt assembly without removing its durable owner.
-pub(super) fn take_and_merge_feedback_reminder(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    channel_id: ChannelId,
-    reply_context: Option<String>,
-) -> (Option<String>, Option<String>) {
-    let feedback_reminder = take_voluntary_feedback_reminder(shared, provider, channel_id);
-    let reply_context = super::response_format::merge_reply_contexts(
-        reply_context,
-        feedback_reminder
-            .as_deref()
-            .and_then(super::response_format::format_voluntary_feedback_reminder),
-    );
-    (feedback_reminder, reply_context)
-}
-
 /// Borrow the provider-scoped WIP warning until input and answer delivery are confirmed.
 pub(super) fn take_turn_end_wip_warning(
     shared: &Arc<SharedData>,
@@ -314,10 +285,7 @@ pub(super) fn take_and_merge_wip_warning(
     (wip_warning, reply_context)
 }
 
-/// #4196: put the taken WIP warning back when a turn consumed it but failed to
-/// establish (TUI-busy enqueue refusal), so it is not lost. Mirrors
-/// `put_back_voluntary_feedback_reminder`. The provider must match the take
-/// above so the put-back lands under the same provider-scoped key.
+// Restore a taken WIP warning under the same provider-scoped key when turn start fails.
 pub(super) fn put_back_turn_end_wip_warning(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
@@ -342,38 +310,6 @@ pub(super) fn put_back_turn_end_wip_warning(
             reason = reason.unwrap_or("unknown"),
             error = %error,
             "failed to put back turn-end WIP warning after TUI-busy enqueue refusal"
-        );
-    }
-}
-
-/// #4307 PR-B: put the taken reminder back when a turn consumed it but failed to
-/// establish (TUI-busy enqueue refusal), so it is not lost. Mirrors
-/// `put_back_session_retry_context`. The provider must match the take above so
-/// the put-back lands under the same provider-scoped key.
-pub(super) fn put_back_voluntary_feedback_reminder(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    channel_id: ChannelId,
-    reminder: Option<&str>,
-    reason: Option<&str>,
-) {
-    let Some(reminder) = reminder else {
-        return;
-    };
-    if let Err(error) =
-        super::super::turn_bridge::recovery_text::restore_voluntary_feedback_reminder_after_take(
-            shared.pg_pool.as_ref(),
-            provider,
-            channel_id.get(),
-            reminder,
-        )
-    {
-        tracing::warn!(
-            channel_id = channel_id.get(),
-            provider = provider.as_str(),
-            reason = reason.unwrap_or("unknown"),
-            error = %error,
-            "failed to put back voluntary tool_feedback reminder after TUI-busy enqueue refusal"
         );
     }
 }

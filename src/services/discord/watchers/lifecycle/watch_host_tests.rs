@@ -1,5 +1,5 @@
 use super::*;
-use crate::services::tmux_common::session_temp_path;
+use crate::services::session_host::session_temp_path;
 
 fn mark(name: &str, host: &str) {
     let path = session_temp_path(name, "host_kind");

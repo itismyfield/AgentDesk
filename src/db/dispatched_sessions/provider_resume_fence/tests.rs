@@ -1,7 +1,7 @@
 use super::*;
-use crate::db::auto_queue::test_support::TestPostgresDb;
 use crate::db::dispatched_sessions::hosted_execution::test_support::{owner, record, wire};
 use crate::db::dispatched_sessions::hosted_execution::{HostedState, http_force};
+use crate::db::test_postgres_db::TestPostgresDb;
 
 fn fixture(channel: &str) -> HostedOwner {
     let mut owner = owner(channel);
@@ -223,7 +223,7 @@ async fn only_the_captured_token_releases_the_current_clear_pg() {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let owner = fixture("resume-fence-rollover");
-    let (_, key) = seed(&pool, &owner, None).await;
+    let (id, key) = seed(&pool, &owner, None).await;
     let first = set_for_channel_pg(&pool, &owner.provider, identity(&owner), &key)
         .await
         .unwrap();
@@ -231,14 +231,27 @@ async fn only_the_captured_token_releases_the_current_clear_pg() {
         .await
         .unwrap();
     assert_ne!(first.token, second.token);
-    assert!(!release_pg(&pool, &first).await.unwrap());
+    let (stale, fresh) = (Uuid::new_v4().to_string(), Uuid::new_v4().to_string());
+    assert!(!release_pg(&pool, &first, &stale).await.unwrap());
     assert_eq!(
         load_for_owner_pg(&pool, &owner).await.unwrap(),
         Some(second.clone())
     );
-    assert!(release_pg(&pool, &second).await.unwrap());
+    assert_eq!(
+        selectors(&pool, id).await,
+        (Some("old-selector".into()), Some("old-selector".into()))
+    );
+    assert!(release_pg(&pool, &second, &fresh).await.unwrap());
     assert_eq!(load_for_owner_pg(&pool, &owner).await.unwrap(), None);
-    assert!(!release_pg(&pool, &second).await.unwrap());
+    assert_eq!(
+        selectors(&pool, id).await,
+        (Some(fresh.clone()), Some(fresh.clone()))
+    );
+    assert!(!release_pg(&pool, &second, &stale).await.unwrap());
+    assert_eq!(
+        selectors(&pool, id).await,
+        (Some(fresh.clone()), Some(fresh))
+    );
     pool.close().await;
     db.drop().await;
 }

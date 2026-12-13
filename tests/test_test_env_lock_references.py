@@ -3,8 +3,21 @@
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 
+from scripts import check_test_env_lock_references as checker
 from scripts.check_test_env_lock_references import audit, canonical_owners, rust_text, use_paths
+from scripts.ci.script_check_registry import registry_text
+
+
+class CountedAlias(str):
+    unrelated = 0
+
+    def __eq__(self, other):
+        CountedAlias.unrelated += str(self) != other
+        return str.__eq__(self, other)
+
+    __hash__ = str.__hash__
 
 
 TEST_ENV_GATE = '#[cfg(any(test, feature = "test-support"))]'
@@ -96,6 +109,23 @@ class FileReferencePolicy(unittest.TestCase):
     def test_borrowed_after_helper_is_not_an_owner(self):
         self.check(BORROWED, False)
 
+    def test_borrowed_only_skips_write_scans_but_still_requires_owner(self):
+        self.write("src/borrowed.rs", BORROWED)
+        self.write("src/constant.rs", 'const KEY: &str = "AGENTDESK_ROOT_DIR"; env::remove_var(KEY);')
+        self.write("src/dynamic.rs", "std::env::set_var(name, value);")
+        borrowed = rust_text(BORROWED)
+        with mock.patch.object(checker.re, "findall", wraps=checker.re.findall) as findall:
+            errors, _, dynamic = audit(self.root)
+
+        self.assertEqual(len(errors), 2)
+        self.assertIn("UNKNOWN src/borrowed.rs:", errors[0])
+        self.assertIn("UNKNOWN src/constant.rs:", errors[1])
+        self.assertEqual(dynamic, ["src/dynamic.rs"])
+        scans = [pattern for pattern, text in (call.args for call in findall.call_args_list)
+                 if text == borrowed]
+        self.assertEqual((sum(r"\bconst" in p for p in scans),
+                          sum("set_var|remove_var" in p for p in scans)), (0, 0))
+
     def test_removing_last_owner_turns_file_red(self):
         self.check(RAW + WRITE, True)
         self.check(WRITE, False)
@@ -165,11 +195,43 @@ class FileReferencePolicy(unittest.TestCase):
 
     def test_relative_wrapper_import_and_static_receiver(self):
         path = "src/services/turn_orchestrator/registry_purge.rs"
+        decoys = ('use crate::other::lock_test_env; use crate::config::TestEnvVarGuard as Unrelated; '
+                  'mod tests { use super::super::test_support::lock_test_env; '
+                  'mod inner { use crate::other::lock_test_env; } lock_test_env();' + WRITE + '}')
+        real_use_paths = checker.use_paths
+
+        def counted_use_paths(tree):
+            return [(target, CountedAlias(alias)) for target, alias in real_use_paths(tree)]
+
+        CountedAlias.unrelated = 0
+        with mock.patch.object(checker, "use_paths", counted_use_paths):
+            self.check(decoys, True, path)
+        self.assertEqual(CountedAlias.unrelated, 0)
         self.check('mod tests { use super::super::test_support::lock_test_env; lock_test_env();' + WRITE + '}', True, path)
         self.check('use crate::services::turn_orchestrator::test_support::TEST_ENV_LOCK; TEST_ENV_LOCK.lock();' + WRITE, True, path)
 
     def test_unrelated_import_scope_cannot_supply_owner(self):
         self.check('mod a { use crate::config::shared_test_env_lock; } mod b { shared_test_env_lock();' + WRITE + '}', False)
+
+    def test_call_scope_compares_only_its_own_alias_declarations(self):
+        unrelated = []
+
+        class Alias(str):
+            __hash__ = str.__hash__
+
+            def __eq__(self, other):
+                if str(self) != str(other):
+                    unrelated.append((str(self), str(other)))
+                return str.__eq__(self, other)
+
+        use_paths = checker.use_paths
+        noise = "use crate::other::{a0, a1, a2, a3, a4, a5, a6, a7};"
+        guard = "use crate::config::shared_test_env_lock as guard;"
+        with mock.patch.object(checker, "use_paths", lambda *args: [
+                (target, Alias(alias)) for target, alias in use_paths(*args)]):
+            self.check(f"use crate::other::lock as guard; {noise} mod outer {{ {noise} mod inner {{ {guard} {noise} guard();" + WRITE + "} }", True)
+            self.check(f"mod a {{ {guard} }} mod b {{ {noise} guard();" + WRITE + "}", False)
+        self.assertEqual(unrelated, [])
 
     def test_root_table_dynamic_restore_is_checked(self):
         self.check('const KEYS: &[&str] = &["AGENTDESK_ROOT_DIR", "OTHER"];\nstd::env::remove_var(name);', False)
@@ -277,7 +339,7 @@ class FileReferencePolicy(unittest.TestCase):
         self.assertIn("UNKNOWN canonical source", audit(self.root)[0][0])
 
     def test_ci_wiring_runs_checker(self):
-        source = (Path(__file__).resolve().parents[1] / 'scripts/ci-script-checks.sh').read_text()
+        source = registry_text()
         self.assertIn('"$PYTHON" scripts/check_test_env_lock_references.py\n', source)
 
 

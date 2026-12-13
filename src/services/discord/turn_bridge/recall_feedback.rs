@@ -4,47 +4,11 @@ use serde_json::Value;
 
 use crate::db::session_transcripts::{SessionTranscriptEvent, SessionTranscriptEventKind};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct PendingRecallFeedback {
-    pub search_event_id: Option<String>,
-}
-
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct RecallFeedbackTurnAnalysis {
     pub recall_count: usize,
     pub manual_feedback_count: usize,
     pub manual_covered_recall_count: usize,
-    pub pending_feedbacks: Vec<PendingRecallFeedback>,
-}
-
-impl RecallFeedbackTurnAnalysis {
-    pub(super) fn needs_voluntary_feedback_reminder(&self) -> bool {
-        self.recall_count > 0 && !self.pending_feedbacks.is_empty()
-    }
-}
-
-pub(super) fn build_voluntary_feedback_reminder(
-    analysis: &RecallFeedbackTurnAnalysis,
-) -> Option<String> {
-    if !analysis.needs_voluntary_feedback_reminder() {
-        return None;
-    }
-
-    let search_event_ids = analysis
-        .pending_feedbacks
-        .iter()
-        .filter_map(|feedback| feedback.search_event_id.as_deref())
-        .collect::<Vec<_>>();
-    let id_list = if search_event_ids.is_empty() {
-        "[]".to_string()
-    } else {
-        format!("[{}]", search_event_ids.join(", "))
-    };
-
-    Some(format!(
-        "이번 턴 recall {}건 중 tool_feedback {}/{}. 다음 search_event_ids에 대해 tool_feedback(search_event_id, relevant, sufficient)을 평가 후 턴 종료: {}",
-        analysis.recall_count, analysis.manual_covered_recall_count, analysis.recall_count, id_list
-    ))
 }
 
 #[derive(Debug, Clone)]
@@ -111,15 +75,6 @@ pub(super) fn analyze_recall_feedback_turn(
         }
     }
 
-    let pending_feedbacks = recalls
-        .iter()
-        .enumerate()
-        .filter(|(index, _)| !matched_recalls[*index])
-        .map(|(_, recall)| PendingRecallFeedback {
-            search_event_id: recall.search_event_id.clone(),
-        })
-        .collect::<Vec<_>>();
-
     RecallFeedbackTurnAnalysis {
         recall_count: recalls.len(),
         manual_feedback_count: feedbacks.len(),
@@ -127,7 +82,6 @@ pub(super) fn analyze_recall_feedback_turn(
             .into_iter()
             .filter(|matched| *matched)
             .count(),
-        pending_feedbacks,
     }
 }
 
@@ -357,121 +311,4 @@ fn string_array_field(payload: &Value, keys: &[&str]) -> Vec<String> {
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default()
-}
-
-pub(super) fn reminder_transcript_event(content: String) -> SessionTranscriptEvent {
-    SessionTranscriptEvent {
-        summary: Some("memento voluntary tool_feedback reminder".to_string()),
-        content,
-        status: Some("info".to_string()),
-        ..SessionTranscriptEvent::new(SessionTranscriptEventKind::System)
-    }
-}
-
-#[cfg(test)]
-mod recall_feedback_reminder_tests {
-    use super::*;
-
-    fn tool_event(
-        kind: SessionTranscriptEventKind,
-        tool_name: &str,
-        content: &str,
-    ) -> SessionTranscriptEvent {
-        SessionTranscriptEvent {
-            tool_name: Some(tool_name.to_string()),
-            content: content.to_string(),
-            ..SessionTranscriptEvent::new(kind)
-        }
-    }
-
-    fn recall_pair(search_event_id: &str) -> Vec<SessionTranscriptEvent> {
-        vec![
-            tool_event(SessionTranscriptEventKind::ToolUse, "recall", "{}"),
-            tool_event(
-                SessionTranscriptEventKind::ToolResult,
-                "recall",
-                &format!("{{\"_searchEventId\":\"{search_event_id}\"}}"),
-            ),
-        ]
-    }
-
-    fn tool_feedback_pair(search_event_id: &str) -> Vec<SessionTranscriptEvent> {
-        vec![
-            tool_event(
-                SessionTranscriptEventKind::ToolUse,
-                "tool_feedback",
-                &format!("{{\"tool_name\":\"recall\",\"search_event_id\":\"{search_event_id}\"}}"),
-            ),
-            tool_event(
-                SessionTranscriptEventKind::ToolResult,
-                "tool_feedback",
-                "{}",
-            ),
-        ]
-    }
-
-    // Truth table core: whenever there is at least one recall AND at least one
-    // uncovered recall (pending_feedbacks non-empty), a voluntary reminder is
-    // required — and therefore always injected. This is exactly why the removed
-    // auto-submit fallback (`!reminder_injected && !pending.is_empty()`) was
-    // unreachable: its second conjunct implies the first is false. #4307 PR-A.
-    #[test]
-    fn pending_feedback_presence_drives_reminder_truth_table() {
-        let with_pending = RecallFeedbackTurnAnalysis {
-            recall_count: 2,
-            manual_feedback_count: 1,
-            manual_covered_recall_count: 1,
-            pending_feedbacks: vec![PendingRecallFeedback {
-                search_event_id: Some("evt-1".to_string()),
-            }],
-        };
-        assert!(with_pending.needs_voluntary_feedback_reminder());
-        assert!(build_voluntary_feedback_reminder(&with_pending).is_some());
-
-        let all_covered = RecallFeedbackTurnAnalysis {
-            recall_count: 2,
-            manual_feedback_count: 2,
-            manual_covered_recall_count: 2,
-            pending_feedbacks: Vec::new(),
-        };
-        assert!(!all_covered.needs_voluntary_feedback_reminder());
-        assert!(build_voluntary_feedback_reminder(&all_covered).is_none());
-
-        let no_recall = RecallFeedbackTurnAnalysis::default();
-        assert!(!no_recall.needs_voluntary_feedback_reminder());
-        assert!(build_voluntary_feedback_reminder(&no_recall).is_none());
-    }
-
-    #[test]
-    fn uncovered_recall_yields_pending_and_requires_reminder() {
-        let events = recall_pair("evt-1");
-        let analysis = analyze_recall_feedback_turn(&events);
-
-        assert_eq!(analysis.recall_count, 1);
-        assert_eq!(analysis.manual_feedback_count, 0);
-        assert_eq!(analysis.manual_covered_recall_count, 0);
-        assert_eq!(analysis.pending_feedbacks.len(), 1);
-        assert_eq!(
-            analysis.pending_feedbacks[0].search_event_id.as_deref(),
-            Some("evt-1")
-        );
-        assert!(analysis.needs_voluntary_feedback_reminder());
-
-        let reminder = build_voluntary_feedback_reminder(&analysis).expect("reminder");
-        assert!(reminder.contains("evt-1"));
-    }
-
-    #[test]
-    fn covered_recall_leaves_no_pending_and_no_reminder() {
-        let mut events = recall_pair("evt-1");
-        events.extend(tool_feedback_pair("evt-1"));
-        let analysis = analyze_recall_feedback_turn(&events);
-
-        assert_eq!(analysis.recall_count, 1);
-        assert_eq!(analysis.manual_feedback_count, 1);
-        assert_eq!(analysis.manual_covered_recall_count, 1);
-        assert!(analysis.pending_feedbacks.is_empty());
-        assert!(!analysis.needs_voluntary_feedback_reminder());
-        assert!(build_voluntary_feedback_reminder(&analysis).is_none());
-    }
 }

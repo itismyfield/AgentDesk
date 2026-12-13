@@ -1,11 +1,3 @@
-//! Diagnostic report builders extracted from `diagnostics.rs` (#3479).
-//!
-//! Verbatim move of the runtime/channel/inflight/queue report string builders
-//! plus the snapshot-normalization and runtime-labeling helpers they consume.
-//! Behavior-preserving: bodies are byte-identical to the originals; only the
-//! module path depth (`super::super::` -> `super::super::super::`) and the
-//! re-export visibility were adjusted for the new child-module location.
-
 use std::fs;
 use std::sync::Arc;
 use std::time::Instant;
@@ -173,17 +165,16 @@ pub(in crate::services::discord) async fn build_health_report(
     let tmux_session_name =
         session_channel_name.map(|name| provider.build_tmux_session_name(&name));
     let queue_namespace = format!("{}/{}", provider.as_str(), shared.token_hash);
-    let session_key = tmux_session_name
-        .as_deref()
-        .map(|name| build_namespaced_session_key(&shared.token_hash, provider, name));
+    let tmux_name = tmux_session_name.as_deref();
+    let session_key =
+        tmux_name.map(|name| build_namespaced_session_key(&shared.token_hash, provider, name));
     let session_key_text = session_key.as_deref().unwrap_or("(none)");
     let raw_provider_session_id =
         fetch_raw_provider_session_id(session_key.as_deref(), provider).await;
     let raw_provider_session_id_text =
         raw_provider_session_id.unwrap_or_else(|| "(none)".to_string());
     let raw_provider_session_id_short = shorten_session_identifier(&raw_provider_session_id_text);
-    let session = tmux_session_name.as_deref().zip(session_key.as_deref());
-    let (tmux_alive, _) = diagnostic_pane(shared, provider, channel_id, session, false).await;
+    let (tmux_alive, _) = diagnostic_pane(shared, provider, channel_id, tmux_name, false).await;
     let channel_state = if channel_recovering {
         "recovering"
     } else if active_request {
@@ -274,15 +265,15 @@ pub(in crate::services::discord) async fn build_status_report(
     let tmux_session_name =
         session_channel_name.map(|name| provider.build_tmux_session_name(&name));
     let queue_namespace = format!("{}/{}", provider.as_str(), shared.token_hash);
-    let session_key = tmux_session_name
-        .as_deref()
-        .map(|name| build_namespaced_session_key(&shared.token_hash, provider, name));
+    let tmux_name = tmux_session_name.as_deref();
+    let session_key =
+        tmux_name.map(|name| build_namespaced_session_key(&shared.token_hash, provider, name));
     let session_key_text = session_key.as_deref().unwrap_or("(none)");
     let raw_provider_session_id =
         fetch_raw_provider_session_id(session_key.as_deref(), provider).await;
     let raw_provider_session_id_text = raw_provider_session_id.as_deref().unwrap_or("없음");
-    let session = tmux_session_name.as_deref().zip(session_key.as_deref());
-    let (tmux_alive, live_cwd) = diagnostic_pane(shared, provider, channel_id, session, true).await;
+    let (tmux_alive, live_cwd) =
+        diagnostic_pane(shared, provider, channel_id, tmux_name, true).await;
     let channel_watcher = shared.tmux_watchers.contains_key(&channel_id);
     let channel_recovering = channel_snapshot.recovery_started_at.is_some();
     let channel_state = if channel_recovering {
@@ -305,7 +296,7 @@ pub(in crate::services::discord) async fn build_status_report(
         .map(inflight_runtime_label)
         .unwrap_or("none");
     let details = super::session_details::build_session_details(
-        tmux_session_name.as_deref(),
+        tmux_name,
         live_cwd.as_deref().or(session_path.as_deref()),
         session_id.as_deref(),
         raw_provider_session_id.as_deref(),

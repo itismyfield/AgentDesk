@@ -140,8 +140,6 @@ pub struct ManualOutboundOptions {
         Option<std::sync::Arc<crate::services::message_outbox::StoredOutboxAttachment>>,
     pub record_transcript: bool,
     pub transcript_source_label: Option<String>,
-    /// The sender's declared purpose; `None` falls back to the class of its source label.
-    pub notice_class: Option<super::notification_policy::NoticeClass>,
 }
 
 /// Provider-owned notices use the same channel runtime credentials as tool cards.

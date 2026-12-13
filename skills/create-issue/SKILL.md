@@ -37,7 +37,6 @@ curl -sS --max-time 30 -w '\nHTTP %{http_code}\n' \
 - 필수: `repo`, `title`, `background`, `content`, `dod`. 작업과 완료 기준은 빈 배열일 수 없고 완료 기준은 최대 10개다.
 - 선택: `agent_id`, `dependencies`(본문 참조), `block_on`(자동 큐가 기다릴 양의 이슈 번호 배열), `risks`, `hints`. `auto_dispatch`는 이 API에서 지원하지 않는다.
 - `dry_run: true`는 HTTP 200과 `rendered_body`, `validation_warnings`를 반환하며 이슈를 만들거나 중복을 판정하지 않는다. 실제 등록 요청에서는 `dry_run`을 제거한다. HTTP 201이면 `issue.url`을 반환하고 `kanban_card_sync_error`나 `announcement_sync_error`가 있으면 생성과 동기화 결과를 구분해 보고한다. HTTP 422는 입력을 바로잡는다.
-- HTTP 409 `duplicate_candidate`는 신규 이슈를 생성하지 않았다는 뜻이다. 동일 범위면 기존 이슈를 사용한다. 다른 범위임을 확인했을 때만 `allow_duplicate: true`로 재요청한다. `duplicate_check`가 판정을 못 했다고 표시해도 신규 작업이라는 증거는 아니다.
 
 ## API 사용이 불가능할 때만: 레거시 `gh`
 

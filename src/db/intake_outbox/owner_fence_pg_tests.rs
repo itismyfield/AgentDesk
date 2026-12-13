@@ -1,8 +1,6 @@
 use super::*;
 #[cfg(test)]
-use crate::db::auto_queue::test_support::TestPostgresDb;
-#[cfg(test)]
-use crate::services::cluster::intake_router_hook::owner_record::sweep_stale_pre_accept_claims_fenced;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::cluster::intake_router_hook::owner_record::{
     OwnerIdentity, TransferOutcome, transfer_owner_in_tx,
 };
@@ -106,6 +104,58 @@ async fn write(pool: &PgPool, id: i64, action: usize) -> Result<bool, sqlx::Erro
         7 => return_claimed_to_pending(pool, id, "token").await,
         _ => unreachable!(),
     }
+}
+
+#[tokio::test]
+async fn pending_insert_metadata_and_operator_retry_preserve_payload_pg() {
+    use crate::db::intake_outbox_force_fail::force_fail_and_retry_as_new;
+    use sqlx::{Column, Executor, SqlSafeStr, Statement};
+
+    let pg = TestPostgresDb::create().await;
+    let pool = pg.connect_and_migrate().await;
+    let statement = pool
+        .prepare(pending::INSERT_SQL.into_sql_str())
+        .await
+        .unwrap();
+    assert!(matches!(statement.parameters(), Some(sqlx::Either::Left(types)) if types.len() == 25));
+    assert_eq!(statement.columns().len(), 1);
+    assert_eq!(statement.columns()[0].name(), "id");
+
+    let id = seed(&pool, "pending-retry", "accepted", false).await;
+    sqlx::query(
+        r#"UPDATE intake_outbox
+           SET request_owner_name='Tester', reply_context='previous reply', dm_hint=true,
+               execution_requirements='{"version":1}', attachment_refs='[{"bundle_id":"upload"}]',
+               replay_source_message_ids=ARRAY[user_msg_id, 'earlier']
+           WHERE id=$1"#,
+    )
+    .bind(id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let source = snapshot(&pool, id).await;
+    let retry = force_fail_and_retry_as_new(&pool, id, "operator retry")
+        .await
+        .unwrap();
+    assert_eq!(snapshot(&pool, id).await["status"], "failed_post_accept");
+    let child = snapshot(&pool, retry).await;
+    assert_eq!(child["status"], "pending");
+    assert_eq!(child["parent_outbox_id"], id);
+    assert_eq!(child["attempt_no"], 2);
+    for field in [
+        "provider",
+        "request_owner_name",
+        "reply_context",
+        "dm_hint",
+        "preserve_on_cancel",
+        "execution_requirements",
+        "attachment_refs",
+        "replay_source_message_ids",
+    ] {
+        assert_eq!(child[field], source[field], "{field}");
+    }
+    pool.close().await;
+    pg.drop().await;
 }
 
 #[tokio::test]
@@ -277,7 +327,7 @@ async fn transfer_wait(actions: &[usize]) {
         let future = async {
             match action {
                 8 => Ok(sweep_stale_pre_accept_claims(&rr, 1).await? != 0),
-                9 => Ok(sweep_stale_pre_accept_claims_fenced(&rr, 1).await? != 0),
+                9 => Ok(sweep_stamped_claims(&rr, 1).await? != 0),
                 _ => write(&rr, id, action).await,
             }
         };
@@ -413,12 +463,7 @@ async fn owner_fence_sweeps_and_partial_progress_pg() {
         .await
         .unwrap();
     let before = (snapshot(&pool, stale).await, snapshot(&pool, partial).await);
-    assert_eq!(
-        sweep_stale_pre_accept_claims_fenced(&pool, 1)
-            .await
-            .unwrap(),
-        1
-    );
+    assert_eq!(sweep_stamped_claims(&pool, 1).await.unwrap(), 1);
     assert_eq!(snapshot(&pool, legacy).await["status"], "claimed");
     assert_eq!(snapshot(&pool, current).await["status"], "pending");
     assert_eq!(sweep_stale_pre_accept_claims(&pool, 1).await.unwrap(), 1);
@@ -435,11 +480,7 @@ async fn owner_fence_sweeps_and_partial_progress_pg() {
         RETURN NEW; END $$;
         CREATE TRIGGER refuse_sweep_fixture BEFORE UPDATE ON intake_outbox
         FOR EACH ROW EXECUTE FUNCTION refuse_sweep_fixture();").execute(&pool).await.unwrap();
-    assert!(
-        sweep_stale_pre_accept_claims_fenced(&pool, 1)
-            .await
-            .is_err()
-    );
+    assert!(sweep_stamped_claims(&pool, 1).await.is_err());
     assert_eq!(
         snapshot(&pool, first).await["status"],
         "pending",
@@ -605,7 +646,7 @@ async fn owner_fence_snapshot_cas_and_sweep_token_age_revalidation_pg() {
             if mode == 0 {
                 mark_done(&pool, id, "token").await
             } else {
-                Ok(sweep_stale_pre_accept_claims_fenced(&pool, 1).await? != 0)
+                Ok(sweep_stamped_claims(&pool, 1).await? != 0)
             }
         };
         tokio::pin!(writer);

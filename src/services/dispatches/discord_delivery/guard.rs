@@ -649,8 +649,8 @@ mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
 
-    async fn create_test_pg_db() -> crate::dispatch::test_support::DispatchPostgresTestDb {
-        crate::dispatch::test_support::DispatchPostgresTestDb::create(
+    async fn create_test_pg_db() -> crate::db::dispatch_test_db::DispatchPostgresTestDb {
+        crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
             "agentdesk_dispatch_delivery_guard",
             "dispatch delivery guard tests",
         )
@@ -658,7 +658,7 @@ mod tests {
     }
 
     async fn seed_dispatch(pool: &PgPool, dispatch_id: &str) {
-        crate::dispatch::test_support::seed_pg_dispatch(pool, dispatch_id, "Delivery guard test")
+        crate::db::dispatch_test_db::seed_pg_dispatch(pool, dispatch_id, "Delivery guard test")
             .await;
     }
 

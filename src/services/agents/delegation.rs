@@ -186,7 +186,7 @@ pub async fn handoff_origin(
         .map_err(|_| unavailable)?
         .ok_or((404, "delegation_requester_not_found"))?;
     let channel = bindings.primary_channel().and_then(|channel| {
-        crate::services::dispatches::outbox_route::resolve_channel_alias_pub(&channel)
+        crate::config::resolve_channel_alias(&channel)
             .or_else(|| channel.parse::<u64>().ok())
             .filter(|id| *id > 0)
     });

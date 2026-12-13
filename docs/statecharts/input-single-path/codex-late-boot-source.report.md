@@ -1,6 +1,6 @@
 # Codex 늦은 소스 발견 — 레거시 watcher 재부착 제거 (#7651 D11)
 
-모델: `CodexLateBootSource.tla` (CI 설정 `CodexLateBootSource*.cfg`, 기대 결과는 `expected.tsv`에 등록).
+모델: `CodexLateBootSource.tla` (CI 설정 `CodexLateBootSource*.cfg`, 기대 결과는 `docs/statecharts/expected/input-single-path/CodexLateBootSource.tsv`에 등록).
 범위: 첫 부팅 스캔 뒤 native Codex transcript를 발견했을 때의 두 번째 legacy watcher 등록만.
 범위 밖: 첫 부팅 공용 세션 등록·정리, `recovery_flush.rs`, D15 수동 복구, D22 자동 복구, agy.
 
@@ -8,20 +8,20 @@
 
 | 전이 | 전(before) | 후(after) |
 |---|---|---|
-| BootScan | `watchers/lifecycle/restore_retry.rs` `restore_tmux_watchers` → retry 등록 + `restore.rs` `RestoreScope::Startup` | `restore_retry.rs:7` → `restore.rs:17` (scope·retry 등록 없음) |
-| Discover | `tui_prompt_relay/source_tick.rs` `codex_source_phase` rehydrate | 같음: `source_tick.rs:184,190(row_end_pass),200` |
+| BootScan | `watchers/lifecycle/restore_retry.rs` `restore_tmux_watchers` → retry 등록 + `restore.rs` `RestoreScope::Startup` | `watchers/lifecycle/restore.rs`의 `restore_tmux_watchers` |
+| Discover | `tui_prompt_relay/source_tick.rs` `codex_source_phase` rehydrate | `codex_source_phase`가 `row_end_pass`와 `rehydrate_codex_source_bindings`를 실행 |
 | LegacyAttach | `source_tick.rs` → `restore_retry::after_rehydration` → `restore.rs` `RestoreScope::Rehydrated` watcher 제출 | **삭제** |
-| ExactAdmit | (watcher 채널 바인딩이 Bound를 줌) | `turn_presence/activity.rs:497` → `activity/unbound/exact_bound.rs:11,26` — 검증된 Codex 소유권 증명이 런타임 바인딩의 정확한 source를 가리킬 때만 Bound |
-| Wake | (watcher가 깨움) | `source_tick.rs:151,205` `wake_exact_codex_owners` → `queue_io/backstop.rs:218` → `:812` 기존 입력 소유자 `owner_wake` (소스당 1회) |
+| ExactAdmit | (watcher 채널 바인딩이 Bound를 줌) | `turn_presence/activity.rs` → `activity/unbound/exact_bound.rs`의 `LocalCodexSource`. 단일 local tmux owner의 살아 있는 pane과 검증된 전사를 확인한다. |
+| Wake | (watcher가 깨움) | `source_tick.rs`의 `wake_exact_codex_owners` → `queue_io/backstop.rs`의 `schedule_deferred_idle_queue_kickoff` → 기존 입력 소유자 `owner_wake` (소스당 1회) |
 | Tick(반복) | retry 1회 예산 | `WOKEN` 집합과 watcher 확인으로 무동작 |
 
 ## 진입점 전수표
 
 | 진입점 | 좌표 | D11 뒤 동작 |
 |---|---|---|
-| 첫 부팅 | `runtime_bootstrap/recovery_flush.rs:70` → `restore_retry.rs:7` | 기존 boot restore 그대로(범위 밖 정리 포함). 늦은 재시도 등록 없음 |
-| 늦은 발견 | `source_tick.rs:184` 완료 뒤 `:205` | 바인딩 유지, watcher 제출 0, 정확한 source면 소유자 wake 1회 |
-| 반복 tick | `source_tick.rs:184` | 같은 (채널, tmux, source) 재wake 없음, watcher 제출 0 |
+| 첫 부팅 | `runtime_bootstrap/recovery_flush.rs` → `restore.rs`의 `restore_tmux_watchers` | 부팅 watcher 복구와 `DeadSessionCleanup` 실행 |
+| 늦은 발견 | `source_tick.rs`의 `codex_source_phase` | 바인딩을 복원하고 확인된 소스의 입력 큐에 wake 1회 요청 |
+| 반복 tick | `source_tick.rs`의 `wake_exact_codex_owners` | 같은 (채널, tmux, source)의 바인딩 유지, wake 요청 1회, watcher 제출 0 |
 | 큐 kick | `queue_io/backstop.rs:218` | 소유자 있으면 `:812` owner wake, 없으면 지연 kick 후 `activity` 판독(정확한 source만 Idle) |
 
 ## TLC 결과 (tla2tools 1.7.4, `-deadlock`)

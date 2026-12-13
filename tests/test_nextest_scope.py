@@ -4,9 +4,11 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts/ci"))
 from nextest_scope import select_scope  # noqa: E402
+import rust_module_scope  # noqa: E402
 from rust_module_scope import GitQueryError, git  # noqa: E402
 
 CHANGED = ("agentdesk", "outer::changed::tests::unit")
@@ -60,6 +62,30 @@ class ScopeTests(unittest.TestCase):
         self.assertEqual(decision.mode, "scope")
         self.assertEqual(decision.ids, {CHANGED, CALLER, NEW, CORE})
 
+    def test_many_nested_modules_without_compiling_module_names(self):
+        indices = range(64)
+        files = {"src/outer/mod.rs": "mod client_test; mod client_tests; " + "".join(
+            f"mod part{i}; mod user{i};" for i in indices)}
+        files.update({f"src/outer/user{i}.rs": f"use super::part{i};" for i in indices})
+        files.update({f"src/outer/client{suffix}.rs": "use super::part0;" for suffix in ("_test", "_tests")})
+        files.update({f"src/outer/part{i}.rs": "" for i in indices})
+        base = self.commit("modules", files)
+        head = self.commit("change", {f"src/outer/part{i}.rs": "pub fn work() {}" for i in indices})
+        expected = {
+            "part0::deep::unit", "part63_tests::unit", "client_test::unit", "client_tests::deep::unit",
+            "user0::tests::unit", "user1::io_test::unit", "user63::io_2_tests::deep::unit",
+        }
+        excluded = {
+            "part0", "part0_extra::unit", "user0_extra::tests::unit", "user0::tests_extra::unit",
+            "user0::test::unit", "user0::tests", "user0::deep::tests::unit", "user0::IO_tests::unit",
+        }
+        runnable = {("agentdesk", f"outer::{name}") for name in expected | excluded}
+        with mock.patch.object(rust_module_scope.re, "compile", wraps=rust_module_scope.re.compile) as compile_re:
+            decision = select_scope(self.root, base, head, "work/my-pr", runnable)
+        self.assertEqual(decision.ids, {("agentdesk", f"outer::{name}") for name in expected})
+        self.assertFalse(any("part0" in call.args[0] or "user0" in call.args[0]
+                             for call in compile_re.call_args_list))
+
     def test_shared_input(self):
         self.assert_fallback(self.decision({"Cargo.toml": "[workspace]"}), "shared-input")
         for path in ("justfile", "package.json", "package-lock.json", ".github/workflows/ci-pr.yml"):
@@ -91,5 +117,17 @@ class ScopeTests(unittest.TestCase):
     def test_macro_and_feature_boundaries(self):
         for source in ("macro_rules! generator { () => {} }", '#[cfg(feature = "optional")] fn change() {}',
                        "paste::paste! { fn foo() {} }", "mod nested { external::generate_tests!(); }"):
+            with self.subTest(source=source):
+                self.assert_fallback(self.decision({"src/caller.rs": source}), "macro-feature")
+
+    def test_plain_body_change_skips_extended_lexing(self):
+        lexer = rust_module_scope.rust_test_sources.rust_tokens
+        with mock.patch.object(rust_module_scope.rust_test_sources, "rust_tokens", wraps=lexer) as tokens:
+            decision = self.decision({"src/outer/changed.rs":
+                                      "pub fn works() -> u32 { 1 } mod tests { #[test] fn unit() {} }"})
+        self.assertEqual((decision.mode, decision.ids), ("scope", {CHANGED, CALLER, NEW, CORE}))
+        self.assertEqual([c for c in tokens.call_args_list if c.kwargs.get("extended")], [])
+        for source in ("crate::util::generate_tests!(); fn change() {}",
+                       '#[cfg_attr(feature = "optional", derive(Debug))] struct Change;'):
             with self.subTest(source=source):
                 self.assert_fallback(self.decision({"src/caller.rs": source}), "macro-feature")

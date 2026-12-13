@@ -2,8 +2,8 @@
 use std::collections::HashMap;
 
 use super::*;
-use crate::services::routines::execution_mode::ProviderChoice;
 use crate::services::routines::execution_mode::{ClaimDefinitionRow, StoredExecutionDefinition};
+use crate::services::routines::execution_mode::{ProviderChoice, RunnerSpec};
 
 impl RoutineStore {
     pub(super) async fn insert_scheduled_run(
@@ -128,6 +128,18 @@ impl RoutineStore {
         .await
         .map_err(|e| anyhow!("read routine run {run_id} execution mode: {e}"))?;
         mode.ok_or_else(|| anyhow!("routine run {run_id} not found while reading its mode"))
+    }
+
+    pub async fn run_runner(&self, run_id: &str) -> Result<Option<RunnerSpec>> {
+        let runner: Option<Option<Value>> =
+            sqlx::query_scalar("SELECT run_spec -> 'runner' FROM routine_runs WHERE id = $1")
+                .bind(run_id)
+                .fetch_optional(&*self.pool)
+                .await
+                .map_err(|e| anyhow!("read routine run {run_id} runner: {e}"))?;
+        Ok(runner
+            .flatten()
+            .and_then(|runner| serde_json::from_value(runner).ok()))
     }
 
     /// The provider and model pinned at claim; a run claimed before the pin inherits the primary.

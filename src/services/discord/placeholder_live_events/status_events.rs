@@ -149,7 +149,7 @@ pub fn status_events_from_tool_result_with_id(
     tool_use_id: Option<&str>,
 ) -> Vec<StatusEvent> {
     let mut events = vec![StatusEvent::ToolEnd { success: !is_error }];
-    if tool_name.is_some_and(tool_result_completes_subagent) {
+    if tool_name.is_some_and(is_task_tool) {
         events.push(StatusEvent::SubagentEnd {
             success: !is_error,
             agent_id: None,
@@ -387,13 +387,6 @@ pub(in crate::services::discord) fn status_events_from_json_for_footer_mode(
 }
 
 pub(super) fn is_task_tool(name: &str) -> bool {
-    matches!(
-        normalize_tool_key(name).as_str(),
-        "task" | "agent" | "spawnagent"
-    )
-}
-
-fn tool_result_completes_subagent(name: &str) -> bool {
     matches!(
         normalize_tool_key(name).as_str(),
         "task" | "agent" | "spawnagent"

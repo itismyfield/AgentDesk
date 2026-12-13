@@ -4,7 +4,7 @@ use super::pg_tests::{
     seed_worker_node_with_capabilities,
 };
 use super::*;
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
 use crate::services::tui_o::cutover::{intake_route::test_probe, test_override};
 use serde_json::json;

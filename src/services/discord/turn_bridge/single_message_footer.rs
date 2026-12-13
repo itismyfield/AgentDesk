@@ -266,6 +266,7 @@ pub async fn complete_bridge_terminal_footer_or_status_panel<G: TurnGateway + ?S
             {
                 super::super::tmux::sniff_background_agent_pending_for_completion(
                     tmux_session_name.as_deref(),
+                    true,
                 )
                 .await
             }

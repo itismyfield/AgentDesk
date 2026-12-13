@@ -7,6 +7,7 @@ fn seed_approval(harness: &Harness, provider: ShadowProvider) {
     key.provider = provider;
     channel
         .append_ledger(LedgerEntry::Prepared {
+            tool_card_members: Vec::new(),
             reply_to: None,
             notice_origin: None,
             local_retry: None,

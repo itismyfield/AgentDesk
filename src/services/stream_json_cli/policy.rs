@@ -81,18 +81,6 @@ impl ConfiguredToolPolicy {
         }
     }
 
-    pub fn effective_for_legacy_provider(&self) -> ToolPolicy {
-        match self {
-            Self::Explicit(policy) => policy.clone(),
-            Self::LegacyAllowedTools(tools) if is_readonly_tool_names(tools) => {
-                ToolPolicy::ReadOnly
-            }
-            Self::LegacyAllowedTools(tools) => {
-                ToolPolicy::AllowListed(tools.iter().cloned().collect())
-            }
-        }
-    }
-
     pub fn effective_for_stream_json(&self) -> ToolPolicy {
         match self {
             Self::Explicit(policy) => policy.clone(),

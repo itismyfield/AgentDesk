@@ -8,12 +8,16 @@ const HEADLESS_FAILURE_NOTICE_LIMIT_MAX: i32 = 100;
 const RUN_SPEC_VERSION: i64 = 1;
 
 mod provider_choice;
+mod runner;
 pub use provider_choice::ProviderChoice;
+pub use runner::RunnerSpec;
+use runner::validate_runner;
 
 /// DB constraints that back the API checks when a concurrent writer races past them.
-const DEFINITION_CONSTRAINTS: [&str; 5] = [
+const DEFINITION_CONSTRAINTS: [&str; 6] = [
     "routines_execution_mode_check",
     "routines_runner_shape_check",
+    "routines_script_ref_runner_check",
     "routines_explicit_mode_fresh_check",
     "routines_headless_failure_notice_limit_check",
     "routines_model_requires_provider_check",
@@ -44,15 +48,24 @@ impl RoutineExecutionMode {
     /// Only modes with a runtime path may be stored; thread waits until its backend comes from
     /// provider capability rather than the legacy `headless_fresh_agents` flag.
     fn is_available(self) -> bool {
-        false
+        match self {
+            Self::Headless | Self::Script => true,
+            Self::Thread | Self::Channel => false,
+        }
     }
 }
 
-/// An explicit definition to store: the mode and its canonical runner JSON.
+pub fn run_attention_in_routine_thread(mode: Option<&str>) -> bool {
+    !matches!(
+        mode.and_then(RoutineExecutionMode::parse),
+        Some(RoutineExecutionMode::Headless | RoutineExecutionMode::Script)
+    )
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ExecutionDefinition {
     pub mode: RoutineExecutionMode,
-    pub runner: Value,
+    pub runner: RunnerSpec,
 }
 
 /// Stored definition columns, as read from a `routines` row.
@@ -62,7 +75,7 @@ pub struct StoredExecutionDefinition {
     pub execution_mode: Option<String>,
     pub runner: Option<Value>,
     pub execution_strategy: String,
-    pub script_ref: String,
+    pub script_ref: Option<String>,
     pub headless_failure_notice_limit: i32,
     pub execution_node: Option<String>,
 }
@@ -102,54 +115,43 @@ impl StoredExecutionDefinition {
                 .runner
                 .clone()
                 .map(super::action::without_engine_state)
-                .unwrap_or_else(|| quickjs_runner(&self.script_ref)),
+                .or_else(|| {
+                    self.script_ref
+                        .as_deref()
+                        .map(|script_ref| RunnerSpec::quickjs(script_ref).to_value())
+                })
+                .unwrap_or(Value::Null),
             headless_failure_notice_limit: self.headless_failure_notice_limit,
             execution_node: self.execution_node.clone(),
         }
     }
 }
 
-pub(super) fn quickjs_runner(script_ref: &str) -> Value {
-    json!({"kind": "quickjs", "script_ref": script_ref})
-}
-
 fn definition(
     mode: &str,
     runner: Option<&Value>,
-    script_ref: &str,
+    script_ref: Option<&str>,
 ) -> Result<ExecutionDefinition, String> {
     let parsed = RoutineExecutionMode::parse(mode).ok_or_else(|| {
         format!("unsupported execution_mode '{mode}'; expected headless, thread, channel or script")
     })?;
+    let runner = match (runner, script_ref) {
+        (Some(runner), _) => validate_runner(runner, script_ref)?,
+        (None, Some(script_ref)) => RunnerSpec::quickjs(script_ref),
+        (None, None) => return Err("runner is required when script_ref is absent".into()),
+    };
+    if runner.is_command() && parsed != RoutineExecutionMode::Script {
+        return Err("a command runner requires execution_mode 'script'".into());
+    }
     if !parsed.is_available() {
         return Err(format!(
             "execution_mode '{mode}' is not available on this server yet"
         ));
     }
-    let runner = match runner {
-        None => quickjs_runner(script_ref),
-        Some(runner) => validate_runner(runner, script_ref)?,
-    };
     Ok(ExecutionDefinition {
         mode: parsed,
         runner,
     })
-}
-
-fn validate_runner(runner: &Value, script_ref: &str) -> Result<Value, String> {
-    match runner.get("kind").and_then(Value::as_str) {
-        Some("quickjs") => match runner.get("script_ref") {
-            None | Some(Value::Null) => Ok(quickjs_runner(script_ref)),
-            Some(Value::String(value)) if value.trim().replace('\\', "/") == script_ref => {
-                Ok(quickjs_runner(script_ref))
-            }
-            Some(_) => Err(format!(
-                "runner.script_ref must match the routine script_ref '{script_ref}'"
-            )),
-        },
-        Some("command") => Err("runner kind 'command' is not available on this server yet".into()),
-        _ => Err("runner.kind must be quickjs or command".into()),
-    }
 }
 
 fn reject_strategy_conflict(strategy: Option<&str>) -> Result<(), String> {
@@ -166,11 +168,14 @@ pub fn definition_for_create(
     mode: Option<&str>,
     runner: Option<&Value>,
     strategy: Option<&str>,
-    script_ref: &str,
+    script_ref: Option<&str>,
 ) -> Result<Option<ExecutionDefinition>, String> {
     let Some(mode) = mode else {
         if runner.is_some() {
             return Err("runner requires execution_mode".into());
+        }
+        if script_ref.is_none() {
+            return Err("script_ref is required".into());
         }
         return Ok(None);
     };
@@ -192,17 +197,18 @@ pub fn definition_for_patch(
         return Err("runner cannot be cleared".into());
     }
     let mode = mode.flatten();
-    let runner = runner.flatten();
+    let requested_runner = runner.flatten();
+    let runner = requested_runner.or(current.runner.as_ref());
     let current_mode = current.explicit_mode();
     if mode.is_some() || current_mode.is_some() {
         reject_strategy_conflict(strategy)?;
     }
     match (mode, current_mode) {
-        (Some(mode), _) => definition(mode, runner, &current.script_ref).map(Some),
-        (None, Some(current_mode)) if runner.is_some() => {
-            definition(current_mode.as_str(), runner, &current.script_ref).map(Some)
+        (Some(mode), _) => definition(mode, runner, current.script_ref.as_deref()).map(Some),
+        (None, Some(current_mode)) if requested_runner.is_some() => {
+            definition(current_mode.as_str(), runner, current.script_ref.as_deref()).map(Some)
         }
-        (None, None) if runner.is_some() => Err("runner requires execution_mode".into()),
+        (None, None) if requested_runner.is_some() => Err("runner requires execution_mode".into()),
         _ => Ok(None),
     }
 }
@@ -288,9 +294,9 @@ mod tests {
         StoredExecutionDefinition {
             id: "routine-1".into(),
             execution_mode: mode.map(str::to_string),
-            runner: mode.map(|_| quickjs_runner("daily.js")),
+            runner: mode.map(|_| RunnerSpec::quickjs("daily.js").to_value()),
             execution_strategy: strategy.into(),
-            script_ref: "daily.js".into(),
+            script_ref: Some("daily.js".into()),
             headless_failure_notice_limit: DEFAULT_HEADLESS_FAILURE_NOTICE_LIMIT,
             execution_node: None,
         }
@@ -314,7 +320,10 @@ mod tests {
             assert_eq!(projection.execution_mode, explicit, "{mode:?}/{strategy}");
             assert_eq!(projection.effective_execution_mode, effective);
             assert_eq!(projection.execution_compatibility, compatibility);
-            assert_eq!(projection.runner, quickjs_runner("daily.js"));
+            assert_eq!(
+                projection.runner,
+                RunnerSpec::quickjs("daily.js").to_value()
+            );
             assert_eq!(projection.headless_failure_notice_limit, 3);
         }
     }
@@ -327,7 +336,7 @@ mod tests {
     fn patch_keeps_omitted_and_refuses_each_definition_change_for_its_own_reason() {
         let legacy = stored(None, "persistent");
         let explicit = stored(Some("thread"), "fresh");
-        let runner = quickjs_runner("daily.js");
+        let runner = RunnerSpec::quickjs("daily.js").to_value();
 
         assert_eq!(definition_for_patch(None, None, None, &legacy), Ok(None));
         assert_eq!(
@@ -363,27 +372,32 @@ mod tests {
     }
 
     #[test]
-    fn create_refuses_every_explicit_mode_until_its_runtime_exists() {
+    fn create_refuses_explicit_modes_without_a_runtime() {
         assert_eq!(
-            definition_for_create(None, None, None, "daily.js"),
+            definition_for_create(None, None, None, Some("daily.js")),
             Ok(None)
         );
-        for mode in ["headless", "thread", "channel", "script"] {
+        for mode in ["thread", "channel"] {
             let message = reason(definition_for_create(
                 Some(mode),
                 None,
                 Some("fresh"),
-                "daily.js",
+                Some("daily.js"),
             ));
             assert!(message.contains("not available"), "{mode}: {message}");
         }
         let cases = [
             (
-                definition_for_create(None, Some(&quickjs_runner("daily.js")), None, "daily.js"),
+                definition_for_create(
+                    None,
+                    Some(&RunnerSpec::quickjs("daily.js").to_value()),
+                    None,
+                    Some("daily.js"),
+                ),
                 "requires execution_mode",
             ),
             (
-                definition_for_create(Some("thread"), None, Some("persistent"), "daily.js"),
+                definition_for_create(Some("thread"), None, Some("persistent"), Some("daily.js")),
                 "conflicts",
             ),
         ];
@@ -398,17 +412,47 @@ mod tests {
         assert_eq!(
             validate_runner(
                 &json!({"kind": "quickjs", "script_ref": " daily.js "}),
-                "daily.js"
+                Some("daily.js")
             ),
-            Ok(quickjs_runner("daily.js"))
+            Ok(RunnerSpec::quickjs("daily.js"))
         );
         for runner in [
             json!({"kind": "quickjs", "script_ref": "other.js"}),
-            json!({"kind": "command", "program": "/bin/true"}),
+            json!({"kind": "command", "program": "/bin/sh", "args": [], "cwd": "/tmp"}),
             json!({}),
         ] {
-            assert!(validate_runner(&runner, "daily.js").is_err(), "{runner}");
+            assert!(
+                validate_runner(&runner, Some("daily.js")).is_err(),
+                "{runner}"
+            );
         }
+    }
+
+    #[test]
+    fn command_runner_is_a_typed_argv_spec_with_checked_paths() {
+        let command =
+            json!({"kind": "command", "program": "/bin/sh", "args": ["-c", "true"], "cwd": "/tmp"});
+        assert_eq!(
+            validate_runner(&command, None),
+            Ok(RunnerSpec::Command {
+                program: "/bin/sh".into(),
+                args: vec!["-c".into(), "true".into()],
+                cwd: "/tmp".into(),
+            })
+        );
+        let message = reason(validate_runner(&json!({"kind": "quickjs"}), None));
+        assert!(message.contains("requires script_ref"), "{message}");
+        let message = reason(definition_for_create(
+            Some("thread"),
+            Some(&command),
+            None,
+            None,
+        ));
+        assert!(
+            message.contains("requires execution_mode 'script'"),
+            "{message}"
+        );
+        assert!(definition_for_create(Some("script"), Some(&command), None, None).is_ok());
     }
 
     #[test]

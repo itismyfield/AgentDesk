@@ -156,7 +156,7 @@ mod pg_tests {
     #[tokio::test]
     async fn background_marker_provider_outbox_survives_restart_replay_pg() {
         use sqlx::Row;
-        let Some(db) = crate::dispatch::test_support::DispatchPostgresTestDb::try_create(
+        let Some(db) = crate::db::dispatch_test_db::DispatchPostgresTestDb::try_create(
             "background_marker_provider_replay",
             "background marker outbox contract",
         )

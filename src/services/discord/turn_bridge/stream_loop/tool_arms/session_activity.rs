@@ -37,7 +37,7 @@ mod tests {
     /// and registers no child; the owning reader still marks the row and registers its child.
     #[tokio::test(flavor = "current_thread")]
     async fn a_released_reader_records_no_tool_activity_pg() {
-        let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate_with_max_connections(4).await;
         let seed = "INSERT INTO sessions (session_key, provider, status, active_turn_nonce,
                       hosted_execution) VALUES ($1, 'claude', $2, $3, $4::JSONB)";

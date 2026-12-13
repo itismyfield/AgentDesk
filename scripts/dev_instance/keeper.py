@@ -118,7 +118,7 @@ def receive(channel):
 def valid_request(value, root, nonce):
     return (isinstance(value, dict) and set(value) == {"root", "nonce", "action"}
             and value["root"] == str(root) and value["nonce"] == nonce
-            and isinstance(value["action"], str) and value["action"] in {"down", "reap"})
+            and isinstance(value["action"], str) and value["action"] in {"down", "reap", "witness"})
 
 
 def launch(manifest, spec, nonce):
@@ -270,6 +270,10 @@ def serve(lifeline, manifest, spec, nonce):
                     frame = receive(channel)
                     if not valid_request(frame, root, nonce) or waiter:
                         raise InstanceError("foreign or concurrent keeper request")
+                    if frame["action"] == "witness":
+                        send(channel, publish())
+                        channel.close()
+                        continue
                     stop_end = time.monotonic()+spec["stop_grace"]
                     if lifeline:
                         send(lifeline, {"action": "stop", "nonce": nonce, "deadline": stop_end})

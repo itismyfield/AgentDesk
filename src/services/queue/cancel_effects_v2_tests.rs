@@ -88,7 +88,7 @@ async fn sessionless_force_cancel_purges_owner_and_preserves_other_queues() {
 #[tokio::test(flavor = "current_thread")]
 async fn sessionless_force_cancel_without_initial_owner_measures_empty_legacy_queue_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let channel = ChannelId::new(7_904_003);
     let handle = ChannelMailboxRegistry::default().handle(channel);
@@ -262,7 +262,7 @@ async fn a_forced_cancel_purges_the_v2_queue_and_nothing_reruns() {
 #[tokio::test(flavor = "current_thread")]
 async fn a_forced_cancel_settles_each_removed_origin_at_its_removal_instant_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let (provider, channel) = (ProviderKind::Claude, ChannelId::new(7_340_401));
     let registry = Arc::new(HealthRegistry::new());

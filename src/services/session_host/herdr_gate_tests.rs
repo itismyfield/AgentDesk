@@ -154,7 +154,7 @@ fn rig() -> Rig {
 type Os = fn(&Rig) -> Arc<dyn ProcessOs>;
 
 fn marker_path() -> String {
-    crate::services::tmux_common::session_temp_path(LOGICAL, "host_kind")
+    crate::services::session_host::session_temp_path(LOGICAL, "host_kind")
 }
 
 /// The launch's own provider: its environment names this execution's context.
@@ -620,7 +620,7 @@ fn m1_input_pin_races_terminate_across_fresh_targets() {
 /// scripted OS.
 mod service {
     use super::*;
-    use crate::db::auto_queue::test_support::TestPostgresDb;
+    use crate::db::test_postgres_db::TestPostgresDb;
     pub(super) use crate::services::discord::herdr_terminate::{
         OperatorTerminate, TerminationResult, probe_settlement_window,
         terminate_explicit_herdr_for_test, test_queue, test_turn,

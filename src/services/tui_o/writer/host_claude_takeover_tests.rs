@@ -4,6 +4,7 @@
 use super::super::late_host::Legacy;
 use super::*;
 use crate::config::Config;
+use crate::services::session_host;
 use crate::services::tui_o::writer::host::{ManagedWriterHandle, start_managed};
 use std::collections::BTreeMap;
 use std::sync::atomic::AtomicU64;
@@ -262,7 +263,20 @@ async fn reserved_for_with_custody(
     custody: Custody,
     before: impl FnOnce(&Harness, &Binds) -> PathBuf,
 ) -> Reserved {
-    let harness = fresh_on(channel);
+    let mut fixture = reservation(fresh_on(channel), parent, custody, before);
+    fixture.start_host();
+    polls(3).await;
+    assert_eq!(reserved_adoption(channel), Adoption::Deferred);
+    fixture
+}
+
+fn reservation(
+    harness: Harness,
+    parent: Option<u64>,
+    custody: Custody,
+    before: impl FnOnce(&Harness, &Binds) -> PathBuf,
+) -> Reserved {
+    let channel = harness.channel_id;
     harness.gate.acquired();
     let reserved = reserve_for(channel, parent);
     p5::set_test_root(Some(harness._runtime.path()));
@@ -276,18 +290,14 @@ async fn reserved_for_with_custody(
         frontier: AtomicU64::new(0),
     });
     *io.legacy.lock().unwrap() = Some(legacy.clone());
-    let mut fixture = Reserved {
+    Reserved {
         harness,
         io,
         legacy,
         binds,
         host: None,
         _reserved: reserved,
-    };
-    fixture.start_host();
-    polls(3).await;
-    assert_eq!(reserved_adoption(channel), Adoption::Deferred);
-    fixture
+    }
 }
 
 fn reserved_adoption(channel: u64) -> Adoption {
@@ -361,9 +371,9 @@ async fn reserved_child_preserves_old_source_offer_but_holds_reused_turn_nonce_o
         (None, cutover::claude_thread::launch_policy(CH)),
     )
     .unwrap();
-    crate::services::tmux_common::host_marker::record_tmux_host_marker(&f.binds.tmux);
+    session_host::record_tmux_host_marker(&f.binds.tmux);
     std::fs::write(
-        crate::services::tmux_common::session_temp_path(&f.binds.tmux, "spawn_nonce"),
+        session_host::session_temp_path(&f.binds.tmux, "spawn_nonce"),
         &launch.context.execution_nonce,
     )
     .unwrap();
@@ -402,6 +412,14 @@ async fn seed_resume_row(pool: &sqlx::PgPool, channel: u64, tmux: &str) {
 
 #[cfg(unix)]
 fn mark_fixture_launch(f: &Reserved, native: &str, resume: bool) -> String {
+    fixture_launch(f, native, resume).context.execution_nonce
+}
+
+fn fixture_launch(
+    f: &Reserved,
+    native: &str,
+    resume: bool,
+) -> crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation {
     use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
     let policy = cutover::claude_thread::launch_policy(f.binds.channel);
     assert!(policy.is_some());
@@ -415,14 +433,14 @@ fn mark_fixture_launch(f: &Reserved, native: &str, resume: bool) -> String {
         (None, policy),
     )
     .unwrap();
-    crate::services::tmux_common::host_marker::record_tmux_host_marker(&f.binds.tmux);
+    session_host::record_tmux_host_marker(&f.binds.tmux);
     std::fs::write(
-        crate::services::tmux_common::session_temp_path(&f.binds.tmux, "spawn_nonce"),
+        session_host::session_temp_path(&f.binds.tmux, "spawn_nonce"),
         &launch.context.execution_nonce,
     )
     .unwrap();
     crate::services::tmux_common::write_tmux_runtime_kind_marker(&f.binds.tmux, ClaudeTui).unwrap();
-    launch.context.execution_nonce
+    launch
 }
 
 #[cfg(unix)]
@@ -442,7 +460,7 @@ async fn protected_thread_restart_needs_no_receipts_for_closed_legacy_sources_pg
     const CH: u64 = 8_118_138;
     const PARENT: u64 = 8_118_139;
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     exercise_protected_thread_restart(&pool, CH, PARENT, p5::BindingCause::Startup).await;
     exercise_protected_thread_restart(&pool, CH + 20, PARENT, p5::BindingCause::Clear).await;
@@ -529,11 +547,99 @@ async fn exercise_protected_thread_restart(
 
 #[cfg(unix)]
 #[tokio::test]
+async fn protected_child_adopts_the_verified_session_after_clear_with_a_missing_saved_source_pg() {
+    use crate::services::tui_o::cutover::{BodyClaim, IdentityError};
+    use crate::services::tui_prompt_dedupe::binding_events::{CauseSource, HookSignal, Proposal};
+
+    const CH: u64 = 8_118_270;
+    const PARENT: u64 = 8_118_271;
+    const CURRENT: &str = "c1a0de00-0000-4000-8000-000000007627";
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    seed_resume_row(&pool, CH, &Binds::new(CH).tmux).await;
+    tokio::time::pause();
+    let mut f = reserved_for(CH, Some(PARENT), |h, _| {
+        h._runtime.path().join("legacy.jsonl")
+    })
+    .await;
+    f.stop_host().await;
+    mark_fixture_launch(&f, SESSION, false);
+    let project = f.root().join("project");
+    std::fs::create_dir(&project).unwrap();
+    let saved = project.join(format!("{SESSION}.jsonl"));
+    let current = project.join(format!("{CURRENT}.jsonl"));
+    let launch = Proposal {
+        channel_id: CH,
+        provider: "claude",
+        tmux_session: &f.binds.tmux,
+        session_id: Some(SESSION),
+        path: saved.to_str().unwrap(),
+        replaced: None,
+        cause: CauseSource::Launch,
+        hook: None,
+    };
+    assert_eq!(p5::record_source(&launch).unwrap(), p5::Committed::Appended);
+    let tmux = f.binds.tmux.clone();
+    let claim = BodyClaim::tmux(CH, Some(&tmux));
+    assert_eq!(claim.peek(), Err(IdentityError::ChildDeliveryHeld));
+
+    let hook = HookSignal::from_payload_for_test(
+        "session_start",
+        &serde_json::json!({"source": "clear", "transcript_path": current}),
+    );
+    let observed = Proposal {
+        session_id: Some(CURRENT),
+        path: current.to_str().unwrap(),
+        cause: CauseSource::Hook(p5::BindingCause::Clear),
+        hook: Some(&hook),
+        ..launch
+    };
+    assert_eq!(
+        p5::record_pending(&observed).unwrap(),
+        p5::PendingRecord::Recorded
+    );
+    std::fs::write(
+        &current,
+        closed_reply(CURRENT, "current", "answer after clear"),
+    )
+    .unwrap();
+    let source = source_id_for(CURRENT, &current).unwrap();
+    assert_eq!(
+        p5::record_verified(&observed, &source).unwrap(),
+        p5::Committed::Appended
+    );
+    assert!(!saved.exists());
+
+    *f.io.intake_pool.lock().unwrap() = Some(pool.clone());
+    f.start_host();
+    tokio::time::resume();
+    let posted = tokio::time::timeout(std::time::Duration::from_secs(12), async {
+        while f.body_posts().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    assert!(
+        posted.is_ok(),
+        "the verified current answer stayed held: {:?}",
+        claim.peek()
+    );
+    assert_eq!(f.init(), [(source, 0)]);
+    assert_eq!(f.body_posts(), ["answer after clear"]);
+    assert_eq!(claim.peek(), Ok(true));
+    f.stop_host().await;
+    pool.close().await;
+    db.drop().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn protected_pending_replaced_by_a_verified_launch_releases_only_an_absent_source_pg() {
     const CHANNEL: u64 = 8_118_260;
     const PARENT: u64 = 8_118_261;
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     exercise_replaced_pending(&pool, CHANNEL, PARENT, false).await;
     exercise_replaced_pending(&pool, CHANNEL + 2, PARENT, true).await;
@@ -644,6 +750,172 @@ async fn exercise_replaced_pending(pool: &sqlx::PgPool, channel: u64, parent: u6
     f.stop_host().await;
 }
 
+#[tokio::test(start_paused = true)]
+async fn first_claude_thread_answer_before_pending_restore() {
+    first_thread_answer(FirstTurnOrder::AnswerFirst).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn first_claude_thread_answer_after_pending_restore() {
+    first_thread_answer(FirstTurnOrder::RestoreFirst).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn first_claude_thread_answer_survives_a_blocked_intake_fence() {
+    first_thread_answer(FirstTurnOrder::FenceBlocked).await;
+}
+
+enum FirstTurnOrder {
+    AnswerFirst,
+    RestoreFirst,
+    FenceBlocked,
+}
+
+async fn first_thread_answer(order: FirstTurnOrder) {
+    use crate::services::claude::{emit_claude_tui_watcher_handoff, tui_session_launch};
+    use crate::services::discord::inflight;
+    use crate::services::discord::turn_bridge::terminal_outcome_delivery::{
+        delivery_epilogue_test_support::{
+            DRIVER_BODY, DRIVER_CHANNEL_ID as CH, DRIVER_TMUX_SESSION as TMUX, ReplaceBehaviour,
+            TerminalDeliveryDriver,
+        },
+        rowless_receipt_test_support::{run, run_postlude},
+    };
+    use crate::services::observability::metrics;
+    use crate::services::provider::ProviderKind;
+    use crate::services::tui_prompt_dedupe::{evict_dead_tmux_mirror, pending};
+    use tokio::time::{Instant, timeout};
+
+    let mut driver = TerminalDeliveryDriver::new(ReplaceBehaviour::Edited, 0);
+    evict_dead_tmux_mirror(TMUX);
+    let mut f = reservation(
+        Harness::before_adoption(CH),
+        Some(CH + 9),
+        Custody::Row,
+        |h, _| {
+            h._runtime
+                .path()
+                .join("project")
+                .join(format!("{SESSION}.jsonl"))
+        },
+    );
+    f.binds.tmux = TMUX.into();
+    let (started, ready) = tokio::sync::oneshot::channel();
+    *f.io.on_facts.lock().unwrap() = Some(Box::new(move || started.send(()).unwrap()));
+    f.start_host();
+    let limit = Duration::from_secs(3);
+    timeout(limit, ready).await.unwrap().unwrap();
+    assert_eq!(reserved_adoption(CH), Adoption::Deferred);
+    tui_session_launch::install_claude_thread_writer_policy_for_test();
+    let launch = fixture_launch(&f, SESSION, false);
+    let path = &f.legacy.path;
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    assert!(tui_session_launch::register_reserved_thread_launch(
+        Some(CH),
+        TMUX,
+        &launch,
+        (SESSION, path)
+    ));
+    assert!(p5::pending_seq(CH, TMUX, SESSION).is_some());
+    let post = Arc::new(tokio::sync::Notify::new());
+    let posted = post.clone();
+    *f.harness.port.on_post.lock().unwrap() = Some(Box::new(move || posted.notify_one()));
+    let start = Instant::now();
+    std::fs::write(path, prompted()).unwrap();
+    if matches!(order, FirstTurnOrder::FenceBlocked) {
+        *f.io.fence_error.lock().unwrap() = Some("intake unavailable".into());
+    }
+    if matches!(order, FirstTurnOrder::RestoreFirst) {
+        let (written, init) = tokio::sync::oneshot::channel();
+        test_hook::set(CH, Step::AfterWrite, move || {
+            written.send(()).unwrap();
+            Ok(())
+        });
+        let launch = pending::LaunchTranscript {
+            session_id: SESSION.into(),
+            transcript: path.clone(),
+        };
+        pending::restore_claude_pane(TMUX, CH, Some(launch), |_, _| unreachable!());
+        timeout(limit, init).await.unwrap().unwrap();
+        assert_eq!(reserved_adoption(CH), Adoption::Committed);
+    }
+    append(path, &answer("m1", DRIVER_BODY));
+    append(path, &turn_end());
+    let (sender, _rx) = std::sync::mpsc::channel();
+    emit_claude_tui_watcher_handoff(&sender, path.to_str().unwrap(), TMUX, path);
+    assert!(start.elapsed() < limit);
+    if !matches!(order, FirstTurnOrder::RestoreFirst) {
+        assert_eq!(reserved_adoption(CH), Adoption::Deferred);
+    }
+    if matches!(order, FirstTurnOrder::FenceBlocked) {
+        std::fs::write(session_host::session_temp_path(TMUX, "spawn_nonce"), "").unwrap();
+        assert_eq!(
+            cutover::BodyClaim::tmux(CH, Some(TMUX)).peek(),
+            Err(cutover::IdentityError::ChildDeliveryHeld)
+        );
+    }
+    let row = &mut driver.inflight;
+    row.runtime_kind = Some(ClaudeTui);
+    row.output_path = Some(path.display().to_string());
+    row.session_id = Some(SESSION.into());
+    row.turn_start_offset = Some(0);
+    row.full_response = DRIVER_BODY.into();
+    inflight::save_inflight_state(row).unwrap();
+    let leaks = || {
+        metrics::snapshot()
+            .iter()
+            .filter(|row| row.channel_id == CH && row.provider == "claude")
+            .map(|row| row.relay_uncommitted_inflight_cleared)
+            .sum::<u64>()
+    };
+    let before = leaks();
+    let (ctx, state) = driver.parts();
+    let completion = async {
+        let output = run(ctx, state).await;
+        run_postlude(&driver, output, false, false).await;
+    };
+    tokio::pin!(completion);
+    if matches!(order, FirstTurnOrder::FenceBlocked) {
+        let (attempted, fence) = tokio::sync::oneshot::channel();
+        test_hook::set(CH, Step::BeforeFence, move || {
+            attempted.send(()).unwrap();
+            Ok(())
+        });
+        tokio::select! {
+            biased;
+            () = &mut completion => panic!("held answer settled before writer admission"),
+            result = timeout(limit, fence) => result.unwrap().unwrap(),
+        }
+        let held = inflight::load_inflight_state(&ProviderKind::Claude, CH).unwrap();
+        assert_eq!(held.full_response, DRIVER_BODY);
+        assert_eq!(leaks(), before);
+        assert!(f.body_posts().is_empty());
+        *f.io.fence_error.lock().unwrap() = None;
+    }
+    completion.await;
+    assert_eq!(
+        leaks(),
+        before,
+        "uncommitted first answer cleared, binding = {:?}",
+        p5::binding_events_since(CH, 0)
+            .unwrap()
+            .last()
+            .map(|event| &event.new)
+    );
+    timeout(limit, post.notified()).await.unwrap();
+    assert_eq!(f.init(), [(source_id_for(SESSION, path).unwrap(), 0)]);
+    assert_eq!(f.body_posts(), [DRIVER_BODY]);
+    assert_eq!(driver.completed_publications(), 0);
+    assert!(inflight::load_inflight_state(&ProviderKind::Claude, CH).is_none());
+    let mut next = driver.inflight.clone();
+    next.user_msg_id += 1;
+    next.turn_nonce = Some("next-input".into());
+    inflight::save_inflight_state_create_new(&next).unwrap();
+    f.stop_host().await;
+    evict_dead_tmux_mirror(TMUX);
+    p5::set_test_root(None);
+}
+
 /// A reserved Claude thread registers its pane before first input so hooks can run and the
 /// writer has a verified source. Unreserved threads wait for rehydration.
 #[cfg(unix)]
@@ -687,7 +959,7 @@ fn a_reserved_thread_launch_registers_its_pane_before_the_first_input() {
             (None, policy.clone()),
         )
         .unwrap();
-        let marker = crate::services::tmux_common::session_temp_path(&tmux, "spawn_nonce");
+        let marker = session_host::session_temp_path(&tmux, "spawn_nonce");
         std::fs::create_dir_all(Path::new(&marker).parent().unwrap()).unwrap();
         std::fs::write(&marker, &launch.context.execution_nonce).unwrap();
         let before = runtime_binding_for_tmux_session(&tmux).is_some();
@@ -1109,14 +1381,12 @@ async fn a_prelaunch_init_waits_on_a_pending_bind_after_bound_output() {
     assert_eq!(f.harness.store.read_init(CH).unwrap(), None);
 }
 
-/// A bound Legacy session whose direct-input answer Legacy has not delivered holds the prelaunch
-/// init; once delivered and ended, O starts past it and neither writer drops or repeats it.
 #[cfg(unix)]
 #[tokio::test(start_paused = true)]
 async fn a_prelaunch_init_waits_while_legacy_owes_a_bound_sessions_answer() {
     const CH: u64 = 8_657_004;
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let (f, _hosts, old, settled) = prelaunched(
+    let (f, _hosts, old, _) = prelaunched(
         CH,
         |root, _| {
             let old = root.join("legacy.jsonl");
@@ -1127,9 +1397,10 @@ async fn a_prelaunch_init_waits_while_legacy_owes_a_bound_sessions_answer() {
             );
             Some(source_id_for(SESSION, &old).unwrap())
         },
-        |_, _, settled| {
+        |io, _, settled| {
             settled.ended.store(false, Ordering::SeqCst);
             settled.delivered.store(0, Ordering::SeqCst);
+            *io.custody.lock().unwrap() = Ok(Custody::Active);
         },
     )
     .await;
@@ -1138,12 +1409,16 @@ async fn a_prelaunch_init_waits_while_legacy_owes_a_bound_sessions_answer() {
     assert_eq!(f.harness.store.read_init(CH).unwrap(), None);
     let old = old.unwrap();
     let eof = std::fs::metadata(&old.path).unwrap().len();
-    settled.delivered.store(eof, Ordering::SeqCst);
-    settled.ended.store(true, Ordering::SeqCst);
+    *f.io.custody.lock().unwrap() = Ok(Custody::Free);
     tokio::time::sleep(std::time::Duration::from_secs(6)).await;
     polls(3).await;
-    assert_prelaunch_init(&f, 1, &[(old, eof)]);
+    assert_prelaunch_init(&f, 1, &[(old.clone(), eof)]);
     assert!(f.body_posts().is_empty(), "{:?}", f.io.alarms.halted());
+    let _ = hooked(CH, SESSION, &old.path, "resume");
+    polls(3).await;
+    append(&old.path, &closed_reply(SESSION, "new", "new answer"));
+    polls(3).await;
+    assert_eq!(f.body_posts(), ["new answer"], "{:?}", f.io.alarms.halted());
 }
 
 /// A gateway epoch that changed while the prelaunch fence was read voids its blocker: nothing is

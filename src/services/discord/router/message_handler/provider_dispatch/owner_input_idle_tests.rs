@@ -1,7 +1,9 @@
 //! Owned fronts into an idle Claude pane through the drive and the provider's own observer, whose
 //! transcript is found as the live path finds it: by the account's home or the pane's binding.
+use super::super::root_recovery_probe::{SETTLEMENT_PROBES, SettlementProbe};
 use super::*;
 use crate::services::agent_protocol::StreamMessage;
+use crate::services::session_host;
 use crate::services::tui_prompt_dedupe::{TuiRuntimeBinding, register_tmux_runtime_binding};
 use std::io::Write;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
@@ -679,40 +681,6 @@ fn busy_arrival_before_row_handoff(merge: bool, missing: bool) {
     crate::services::tui_prompt_dedupe::clear_tmux_runtime_binding(&rig.name);
 }
 
-#[derive(Clone)]
-struct SettlementProbe {
-    settled: std::sync::mpsc::Sender<()>,
-    created: Arc<std::sync::atomic::AtomicUsize>,
-}
-
-static SETTLEMENT_PROBES: std::sync::OnceLock<
-    std::sync::Mutex<std::collections::HashMap<u64, SettlementProbe>>,
-> = std::sync::OnceLock::new();
-
-pub(crate) fn observe_settlement(channel: u64, previous: Option<Owed>) -> Option<Owed> {
-    let probe = SETTLEMENT_PROBES
-        .get_or_init(Default::default)
-        .lock()
-        .unwrap()
-        .get(&channel)
-        .cloned();
-    let Some(probe) = probe else {
-        return previous;
-    };
-    probe
-        .created
-        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    Some(Arc::new(move || {
-        let (probe, previous) = (probe.clone(), previous.clone());
-        Box::pin(async move {
-            if let Some(previous) = previous {
-                previous().await;
-            }
-            let _ = probe.settled.send(());
-        })
-    }))
-}
-
 #[test]
 fn clear_completion_resumes_the_busy_owner_once() {
     busy_hold_case(
@@ -1202,7 +1170,6 @@ fn start_tmux_turn(
         compact_percent: None,
         compact_lower_bound_tokens: 0,
         compact_token_limit: None,
-        cache_ttl_minutes: None,
         dispatch_type: None,
         force_fresh: false,
         submission: None,
@@ -1552,7 +1519,7 @@ impl AttachedOwner {
             .unwrap()
             .join("runtime/binding_contexts/claude")
             .join(format!("{}.json", self.rig.nonce));
-        let script = crate::services::tmux_common::session_temp_path(
+        let script = session_host::session_temp_path(
             &self.rig.name,
             crate::services::tmux_common::CLAUDE_TUI_LAUNCH_SCRIPT_TEMP_EXT,
         );
@@ -1741,7 +1708,7 @@ fn pending_observer_becomes_readable(via_hook: bool) {
     let (session, path) = owner.launch_source();
     let command_session = if via_hook {
         let command = uuid::Uuid::new_v4().to_string();
-        let script = crate::services::tmux_common::session_temp_path(
+        let script = session_host::session_temp_path(
             &owner.rig.name,
             crate::services::tmux_common::CLAUDE_TUI_LAUNCH_SCRIPT_TEMP_EXT,
         );
@@ -2336,155 +2303,6 @@ fn short_native_busy_attachment(with_token: bool) {
     owner.settled();
     assert_eq!(owner.keys(), (1, 1));
     owner.rig.delivered();
-}
-
-pub(crate) type RootRecoveryLaunch = Box<dyn FnOnce(OwnerTurn, &str) -> Result<(), String>>;
-
-pub(crate) enum RootRecoveryDriveEvent {
-    Handoff(u64, Result<(), String>),
-    Launch {
-        owner: Box<OwnerTurn>,
-        text: String,
-        reply: std::sync::mpsc::SyncSender<Result<(), String>>,
-    },
-}
-
-type RootRecoveryDriveProbes =
-    std::collections::HashMap<ChannelId, (Sender<RootRecoveryDriveEvent>, bool)>;
-
-static ROOT_RECOVERY_DRIVE_PROBES: std::sync::LazyLock<Mutex<RootRecoveryDriveProbes>> =
-    std::sync::LazyLock::new(Default::default);
-
-pub(crate) struct RootRecoveryDriveProbe {
-    channel: ChannelId,
-    created: Arc<std::sync::atomic::AtomicUsize>,
-}
-
-impl RootRecoveryDriveProbe {
-    pub(crate) fn created(&self) -> usize {
-        self.created.load(std::sync::atomic::Ordering::SeqCst)
-    }
-}
-
-impl Drop for RootRecoveryDriveProbe {
-    fn drop(&mut self) {
-        ROOT_RECOVERY_DRIVE_PROBES
-            .lock()
-            .unwrap()
-            .remove(&self.channel);
-        SETTLEMENT_PROBES
-            .get_or_init(Default::default)
-            .lock()
-            .unwrap()
-            .remove(&self.channel.get());
-    }
-}
-
-pub(crate) fn install_root_recovery_drive_probe(
-    channel: ChannelId,
-    intercept_launch: bool,
-) -> (RootRecoveryDriveProbe, Receiver<RootRecoveryDriveEvent>) {
-    let (sender, receiver) = std::sync::mpsc::channel();
-    let (settled, _) = std::sync::mpsc::channel();
-    let created = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    assert!(
-        SETTLEMENT_PROBES
-            .get_or_init(Default::default)
-            .lock()
-            .unwrap()
-            .insert(
-                channel.get(),
-                SettlementProbe {
-                    settled,
-                    created: created.clone(),
-                },
-            )
-            .is_none()
-    );
-    assert!(
-        ROOT_RECOVERY_DRIVE_PROBES
-            .lock()
-            .unwrap()
-            .insert(channel, (sender, intercept_launch))
-            .is_none()
-    );
-    (RootRecoveryDriveProbe { channel, created }, receiver)
-}
-
-pub(crate) fn observe_root_recovery_handoff(
-    channel: u64,
-    message: u64,
-    result: &Result<(), String>,
-) {
-    if let Some((sender, _)) = ROOT_RECOVERY_DRIVE_PROBES
-        .lock()
-        .unwrap()
-        .get(&ChannelId::new(channel))
-    {
-        let _ = sender.send(RootRecoveryDriveEvent::Handoff(message, result.clone()));
-    }
-}
-
-thread_local! {
-    static ROOT_RECOVERY_LAUNCH: std::cell::RefCell<Option<(ChannelId, RootRecoveryLaunch)>> =
-        const { std::cell::RefCell::new(None) };
-}
-
-pub(crate) struct RootRecoveryLaunchGuard;
-
-impl Drop for RootRecoveryLaunchGuard {
-    fn drop(&mut self) {
-        ROOT_RECOVERY_LAUNCH.with(|slot| slot.borrow_mut().take());
-    }
-}
-
-pub(crate) fn install_root_recovery_launch(
-    channel: ChannelId,
-    launch: RootRecoveryLaunch,
-) -> RootRecoveryLaunchGuard {
-    ROOT_RECOVERY_LAUNCH.with(|slot| {
-        assert!(slot.replace(Some((channel, launch))).is_none());
-    });
-    RootRecoveryLaunchGuard
-}
-
-pub(crate) fn root_recovery_launch(
-    channel: ChannelId,
-    owner: OwnerTurn,
-    text: &str,
-) -> Result<OwnerTurn, Result<(), String>> {
-    let probe = ROOT_RECOVERY_DRIVE_PROBES
-        .lock()
-        .unwrap()
-        .get(&channel)
-        .and_then(|(sender, intercept_launch)| intercept_launch.then(|| sender.clone()));
-    if let Some(probe) = probe {
-        let (reply, result) = std::sync::mpsc::sync_channel(1);
-        if probe
-            .send(RootRecoveryDriveEvent::Launch {
-                owner: Box::new(owner),
-                text: text.into(),
-                reply,
-            })
-            .is_err()
-        {
-            return Err(Err("recovery launch observer closed".into()));
-        }
-        return Err(tokio::task::block_in_place(|| {
-            let reply = result.recv_timeout(Duration::from_secs(60));
-            reply.unwrap_or_else(|error| Err(error.to_string()))
-        }));
-    }
-    let launch = ROOT_RECOVERY_LAUNCH.with(|slot| {
-        let mut slot = slot.borrow_mut();
-        slot.as_ref()
-            .is_some_and(|(wanted, _)| *wanted == channel)
-            .then(|| slot.take().unwrap().1)
-    });
-    match launch {
-        Some(launch) => Err(launch(owner, text)),
-        None => Ok(owner),
-    }
 }
 
 /// Carries the real turn claim into the normal launch hook and its input settlement.

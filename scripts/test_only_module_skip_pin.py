@@ -93,20 +93,27 @@ def _has_production_items(text: str) -> bool:
     return re.fullmatch(r"(?:\s*(?:pub(?:\([^)]*\))?\s+)?use\b[^;]*;)*\s*", code) is None
 
 
+def _resolved(path: Path, resolved_paths: dict[Path, Path] | None) -> Path:
+    return path.resolve() if resolved_paths is None else resolved_paths[path]
+
+
 def validate_basename_mounts(
     all_files: Iterable[Path],
     basename_skips: set[Path],
     resolver_skips: set[Path],
     *,
     read_text_fn: Callable[[Path], str] = lambda path: path.read_text(encoding="utf-8"),
+    declarations: dict | None = None,
+    resolved_paths: dict[Path, Path] | None = None,
 ) -> None:
     """Reject lexical production module declarations targeting basename skips."""
-    targets = {path.resolve() for path in basename_skips}
-    declarations = _composed_declarations(all_files, read_text_fn)
+    targets = {_resolved(path, resolved_paths) for path in basename_skips}
+    if declarations is None:
+        declarations = _composed_declarations(all_files, read_text_fn, resolved_paths=resolved_paths)
     for parent in all_files:
         if parent in basename_skips or parent in resolver_skips:
             continue
-        for declaration in declarations[parent.resolve()]:
+        for declaration in declarations[_resolved(parent, resolved_paths)]:
             if declaration.requires_test:
                 continue
             for child in declaration.child_paths:
@@ -118,20 +125,28 @@ def validate_basename_mounts(
                     )
 
 
-def _composed_declarations(all_files: Iterable[Path], read_text_fn: Callable[[Path], str]) -> dict:
+def _composed_declarations(
+    all_files: Iterable[Path],
+    read_text_fn: Callable[[Path], str],
+    *,
+    resolved_paths: dict[Path, Path] | None = None,
+) -> dict:
     by_parent = {
-        path.resolve(): _INVENTORY._module_file_declarations(path, read_text_fn(path)) for path in all_files
+        _resolved(path, resolved_paths): _INVENTORY._module_file_declarations(path, read_text_fn(path))
+        for path in all_files
     }
     return _INVENTORY.demote_uncomposed_feature_mounts(by_parent, read_text_fn)
 
 
 def reject_feature_gates_under_negated_mounts(
-    all_files: Iterable[Path], read_text_fn: Callable[[Path], str]
+    all_files: Iterable[Path],
+    read_text_fn: Callable[[Path], str],
+    declarations: dict | None = None,
 ) -> None:
     """A test-support gate inside a file mounted under e.g. not(test) compiles only in feature builds."""
-    found = _INVENTORY.rust_cfg_feature_gates_under_negated_mounts(
-        _composed_declarations(all_files, read_text_fn), read_text_fn
-    )
+    if declarations is None:
+        declarations = _composed_declarations(all_files, read_text_fn)
+    found = _INVENTORY.rust_cfg_feature_gates_under_negated_mounts(declarations, read_text_fn)
     if found:
         raise RuntimeError(
             "FAIL: test-support gate inside a file whose mount cfg leaves it only in "
@@ -242,7 +257,8 @@ def validated_scan_files(
             + ". Restore a production .rs file under src/ or "
             "extend the gate policy."
         )
-    resolved_to_lexical = {path.resolve(): path for path in all_files}
+    resolved_paths = {path: path.resolve() for path in all_files}
+    resolved_to_lexical = {resolved: path for path, resolved in resolved_paths.items()}
     texts: dict[Path, str] = {}
 
     def read_text(path: Path) -> str:
@@ -271,10 +287,16 @@ def validated_scan_files(
             + _UPDATE_HINT
         )
 
+    declarations = _composed_declarations(all_files, read_text, resolved_paths=resolved_paths)
     validate_basename_mounts(
-        all_files, basename_skips, resolver_skips, read_text_fn=read_text
+        all_files,
+        basename_skips,
+        resolver_skips,
+        read_text_fn=read_text,
+        declarations=declarations,
+        resolved_paths=resolved_paths,
     )
-    reject_feature_gates_under_negated_mounts(all_files, read_text)
+    reject_feature_gates_under_negated_mounts(all_files, read_text, declarations)
     whole_skips = frozenset(basename_skips | resolver_skips)
     lexical_skips = {
         path.relative_to(root).as_posix() for path in whole_skips

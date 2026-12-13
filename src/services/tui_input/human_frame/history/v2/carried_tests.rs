@@ -68,8 +68,8 @@ impl Fixture {
     fn edit(&self, apply: impl FnOnce(&mut Value)) {
         let mut value = self.registry.json().unwrap();
         apply(&mut value);
-        let mut snapshot: Snapshot = serde_json::from_value(value).unwrap();
-        std::fs::write(path().unwrap(), snapshot.encode().unwrap()).unwrap();
+        let snapshot: Snapshot = serde_json::from_value(value).unwrap();
+        std::fs::write(path().unwrap(), serde_json::to_string(&snapshot).unwrap()).unwrap();
     }
 
     /// The first live registration as stored before the volume got another device number.

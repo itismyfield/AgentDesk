@@ -3,7 +3,7 @@ use std::time::Duration;
 use chrono::Utc;
 use sqlx::PgPool;
 
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::tui_o::repost::admission::{
     AdmittedKeys, Admitter, Candidate, OriginalGate, classify,
 };
@@ -30,6 +30,7 @@ fn unit(native_key: &str, kind: UnitKind) -> UnitKey {
 
 fn record(native_key: &str, payload: &str, outcome: Option<PieceOutcome>) -> PieceRecord {
     PieceRecord {
+        tool_card_members: Vec::new(),
         notice_origin: None,
         local_retry: None,
         outcome_at: None,

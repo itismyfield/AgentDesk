@@ -14,7 +14,7 @@ fn snapshot_activation_persists_published_routing_pg() {
             .build()
             .unwrap();
         rt.block_on(async {
-            let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+            let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
             let pool = db.connect_and_migrate().await;
             sqlx::query("INSERT INTO agents(id,name,provider,discord_channel_id) VALUES ('snapshot-agent','Snapshot','claude','41')").execute(&pool).await.unwrap();
             sqlx::query("INSERT INTO kanban_cards(id,title,status,assigned_agent_id,metadata) VALUES ('snapshot-card','Snapshot','in_progress','snapshot-agent','{\"sandbox_preflight\":true,\"production_mutation_allowed\":false}'::jsonb)").execute(&pool).await.unwrap();
@@ -31,7 +31,7 @@ fn snapshot_activation_persists_published_routing_pg() {
 /// in-tx re-check, which attaches the pending entry to it with the requested slot.
 #[tokio::test]
 async fn existing_dispatch_recheck_attaches_the_pending_entry_pg() {
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     sqlx::raw_sql(
         "INSERT INTO agents (id, name, provider, discord_channel_id)

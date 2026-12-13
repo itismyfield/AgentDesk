@@ -5,7 +5,7 @@ use super::*;
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::session_host::surface_policy::VerifiedSurface;
 use crate::services::tui_o::cutover::{self, intake_route};
-use crate::services::turn_orchestrator::Intervention;
+use crate::services::turn_orchestrator::{ClaimObservation, Intervention};
 
 async fn active_threads(http: &Arc<serenity::Http>, guild: GuildId) -> Vec<GuildChannel> {
     match guild.get_active_threads(http).await {
@@ -130,36 +130,77 @@ pub(super) fn classification_text(text: &str, message: &Message) -> String {
     text.to_owned()
 }
 
-pub(super) async fn enqueue<A: CatchUpDiscordApi + ?Sized>(
-    api: &A,
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    channel: ChannelId,
-    message: &Message,
-    mut intervention: Intervention,
-    observed: crate::services::turn_orchestrator::ClaimObservation,
+pub(super) async fn enqueue_recovered_message<A: CatchUpDiscordApi + ?Sized>(
+    context: &SweepContext<'_, A>,
+    (channel_id, observed): (ChannelId, ClaimObservation),
+    msg: &Message,
+    intervention_text: &str,
+    (allowed_bot_ids, announce_resolution): (&[u64], health::UtilityBotUserIdResolution),
+    already_noticed: bool,
+    consumed: &consumed_commands::ConsumedCommands,
 ) -> MailboxEnqueueOutcome {
-    if has_attachments(message) {
-        match router::prepare_catch_up_uploads(shared, provider, message).await {
-            Ok(uploads) => {
-                intervention.pending_uploads = uploads;
-                intervention.merge_consecutive = false;
-            }
-            Err(error) => {
-                return MailboxEnqueueOutcome {
-                    persistence_error: Some(error),
-                    ..Default::default()
-                };
+    let CatchUpDeps {
+        api,
+        shared,
+        provider,
+        ..
+    } = context.deps;
+    let queued_generation = crate::services::discord::runtime_store::process_generation();
+    let source_generation = catch_up_source_generation(
+        msg.id,
+        queued_generation,
+        msg.author.id.get(),
+        msg.author.bot,
+        allowed_bot_ids,
+        announce_resolution,
+    );
+    let mut intervention = Intervention {
+        author_id: msg.author.id,
+        author_is_bot: msg.author.bot,
+        message_id: msg.id,
+        queued_generation,
+        source_message_ids: vec![msg.id],
+        source_message_queued_generations: vec![source_generation],
+        source_text_segments: Vec::new(),
+        text: intervention_text.to_owned(),
+        mode: InterventionMode::Soft,
+        created_at: catch_up_intervention_created_at(
+            context.scan_wall_time,
+            context.scan_instant,
+            msg.id,
+        ),
+        reply_context: None,
+        has_reply_boundary: msg.message_reference.is_some(),
+        merge_consecutive: !msg.author.bot
+            && !intervention_text.starts_with('!')
+            && !intervention_text.starts_with('/')
+            && !intervention_text.starts_with("DISPATCH:"),
+        pending_uploads: Vec::new(),
+    };
+    let enqueue = async move {
+        if has_attachments(msg) {
+            match router::prepare_catch_up_uploads(shared, provider, msg).await {
+                Ok(uploads) => {
+                    intervention.pending_uploads = uploads;
+                    intervention.merge_consecutive = false;
+                }
+                Err(error) => {
+                    return MailboxEnqueueOutcome {
+                        persistence_error: Some(error),
+                        ..Default::default()
+                    };
+                }
             }
         }
-    }
-    // Ownership may have moved during the history scan or attachment preparation.
-    if intake_route::remote_writer(provider.as_str(), channel.get()).is_some() {
-        return MailboxEnqueueOutcome {
-            persistence_error: Some("O execution moved to another node".into()),
-            ..Default::default()
-        };
-    }
-    api.enqueue_intervention(shared, provider, channel, intervention, observed)
-        .await
+        if intake_route::remote_writer(provider.as_str(), channel_id.get()).is_some() {
+            return MailboxEnqueueOutcome {
+                persistence_error: Some("O execution moved to another node".into()),
+                ..Default::default()
+            };
+        }
+        api.enqueue_intervention(shared, provider, channel_id, intervention, observed)
+            .await
+    };
+    let enqueue = queue_io::input_ingress::notice_claimed(already_noticed, enqueue);
+    consumed.guard(enqueue, msg.id, intervention_text).await
 }

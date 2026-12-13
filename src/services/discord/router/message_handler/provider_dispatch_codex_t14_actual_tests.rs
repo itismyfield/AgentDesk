@@ -1,13 +1,13 @@
 //! One real scratch Herdr execution, actual native client input and mock Discord FullEvent ingress.
 //! Only the provider protocol is local and input-driven; hooks and output cross real sockets.
 use super::*;
-use crate::db::auto_queue::test_support::TestPostgresDb;
 use crate::db::dispatched_session_canonical_identity::{
     CanonicalSessionIdentity, SessionIdentityKind,
 };
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedLookup, HostedLookupKey, load_hosted_execution_pg,
 };
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::discord::outbound::o_writer_io::GatewayPort;
 use crate::services::session_host::herdr_socket_rig_tests::t14_client::RealServer;
 use crate::services::tui_o::ownership::OwnershipGate;

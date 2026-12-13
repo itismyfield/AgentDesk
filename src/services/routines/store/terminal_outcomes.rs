@@ -33,6 +33,30 @@ impl RoutineStore {
         .await
     }
 
+    pub async fn close_command_run(
+        &self,
+        run_id: &str,
+        status: &str,
+        error: Option<&str>,
+        result_json: Value,
+    ) -> Result<bool> {
+        self.close_run(
+            run_id,
+            CloseRun {
+                run_status: status,
+                action: Some("command"),
+                result_json: Some(result_json),
+                error,
+                checkpoint: None,
+                last_result: error.or(Some(status)),
+                next_due_at: NextDueAtUpdate::from_optional_preserve(None),
+                pause_routine: false,
+                pause_reason: None,
+            },
+        )
+        .await
+    }
+
     pub async fn skip_run(
         &self,
         run_id: &str,

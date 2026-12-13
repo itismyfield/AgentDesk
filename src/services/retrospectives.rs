@@ -1,11 +1,12 @@
 use serde::Serialize;
 use serde_json::{Value, json};
 use sqlx::{PgPool, Row};
-use std::future::Future;
 
 use crate::domain::memory::MemoryBackendKind;
 use crate::services::channel_roles::resolve_memory_settings;
 use crate::services::memory::sanitize_memento_workspace_segment;
+use crate::utils::async_bridge::run_async_bridge_pg;
+use crate::utils::format::normalize_whitespace;
 
 const MAX_SUMMARY_CHARS: usize = 220;
 const MAX_FEEDBACK_CHARS: usize = 240;
@@ -175,17 +176,6 @@ fn automatic_memory_sync_status(backend: MemoryBackendKind) -> &'static str {
         MemoryBackendKind::Memento => "skipped_no_new_knowledge",
         _ => "skipped_backend",
     }
-}
-
-fn run_async_bridge_pg<F, T>(
-    pool: &PgPool,
-    future_factory: impl FnOnce(PgPool) -> F + Send + 'static,
-) -> Result<T, String>
-where
-    F: Future<Output = Result<T, String>> + Send + 'static,
-    T: Send + 'static,
-{
-    crate::utils::async_bridge::block_on_pg_result(pool, future_factory, |error| error)
 }
 
 async fn build_retrospective_draft_pg(
@@ -449,10 +439,6 @@ fn default_topic_from_title(title: &str) -> String {
     }
 }
 
-fn normalize_whitespace(value: &str) -> String {
-    value.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
 fn parse_result_json_value(raw: &str, context: &'static str) -> Value {
     match serde_json::from_str::<Value>(raw) {
         Ok(value) => value,
@@ -505,6 +491,49 @@ fn format_duration(duration_seconds: Option<i64>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn shared_pg_bridge_preserves_factory_error_pg() {
+        use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+
+        let options = PgConnectOptions::new().host("127.0.0.1").port(1);
+        let pool = PgPoolOptions::new().connect_lazy_with(options);
+        let result: Result<(), String> = tokio::spawn(async move {
+            run_async_bridge_pg(&pool, |_| async { Err(" 회고 실패\n".to_owned()) })
+        })
+        .await
+        .unwrap();
+        assert_eq!(result, Err(" 회고 실패\n".to_owned()));
+    }
+
+    #[test]
+    fn reports_and_memento_share_whitespace_normalization() {
+        assert_eq!(
+            normalize_whitespace("\t회고\n보고\u{00a0}기록\u{2003}보존\r\n"),
+            "회고 보고 기록 보존"
+        );
+        assert_eq!(normalize_whitespace(""), "");
+        assert_eq!(normalize_whitespace("\t\u{2003}\n"), "");
+
+        let local_definitions = [
+            include_str!("../server/routes/escalation.rs"),
+            include_str!("retrospectives.rs"),
+            include_str!("memory/memento.rs"),
+        ]
+        .iter()
+        .map(|source| {
+            source
+                .lines()
+                .take_while(|line| *line != "#[cfg(test)]")
+                .filter(|line| line.contains("fn normalize_whitespace("))
+                .count()
+        })
+        .sum::<usize>();
+        assert_eq!(
+            local_definitions, 0,
+            "found {local_definitions} local whitespace normalizers"
+        );
+    }
 
     #[test]
     fn terminal_summary_without_new_knowledge_never_queues_memory_sync() {

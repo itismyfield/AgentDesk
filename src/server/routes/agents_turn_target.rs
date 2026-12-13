@@ -133,7 +133,7 @@ fn resolve_direct_bound_target(
             "provider override does not match channel binding",
         ));
     }
-    let channel_id = super::dispatches::resolve_channel_alias_pub(&primary_channel)
+    let channel_id = crate::config::resolve_channel_alias(&primary_channel)
         .or_else(|| primary_channel.parse::<u64>().ok())
         .ok_or_else(|| {
             target_error(

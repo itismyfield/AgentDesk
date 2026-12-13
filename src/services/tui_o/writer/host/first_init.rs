@@ -10,7 +10,7 @@ use tokio::sync::watch;
 use super::{
     Custody, HostIo, ReadinessClaim, hold, owned_now, release, stop, unless_stopped, until_owned,
 };
-use crate::services::tui_o::channel_policy::Candidate;
+use crate::services::tui_o::channel_policy::{Adoption, Candidate};
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::shadow::capture::{FileMatch, file_match};
 use crate::services::tui_o::shadow::{ShadowProvider, SourceId};
@@ -329,8 +329,6 @@ async fn activate_owner<I: HostIo>(
     }
 }
 
-/// A reserved Herdr Claude root's first init, before the launch that waits for its readiness: the
-/// log so far is Legacy's settled prefix, so O starts above it. `false` once no longer deferred.
 pub(in crate::services::tui_o::writer) async fn prelaunch<I: HostIo>(
     io: &I,
     (channel, provider): (u64, ShadowProvider),
@@ -339,21 +337,16 @@ pub(in crate::services::tui_o::writer) async fn prelaunch<I: HostIo>(
     candidate: &Candidate,
     gate: &OwnershipGate,
 ) -> bool {
-    use crate::services::tui_o::channel_policy::Adoption;
     let mut wake = late_adopt::Wake::new(log, channel);
     let mut logged = None;
     while candidate.peek() == Adoption::Deferred {
         if io.late_adopt_enabled() {
             until_owned(gate).await;
-            let detail =
-                match prelaunch_once(io, (channel, provider), store, log, candidate, gate).await {
-                    Ok(done) => return done,
-                    Err(detail) => detail,
-                };
-            if candidate.peek() == Adoption::Held {
-                hold(&io.alarms(), channel, &detail);
-                return false;
-            }
+            let at = (channel, provider);
+            let detail = match prelaunch_once(io, at, store, log, candidate, (gate, true)).await {
+                Ok(done) => return done,
+                Err(detail) => detail,
+            };
             if logged.replace(detail.clone()) != Some(detail.clone()) {
                 tracing::info!(channel, detail, "[tui_o] Claude prelaunch init waits");
             }
@@ -364,42 +357,55 @@ pub(in crate::services::tui_o::writer) async fn prelaunch<I: HostIo>(
     false
 }
 
-/// One fenced try: `Ok(false)` once a final blocker released the channel to Legacy. A log that
-/// already holds output starts O at Legacy's delivered end of it, and waits while Legacy owes any.
-async fn prelaunch_once<I: HostIo>(
+pub(in crate::services::tui_o::writer) async fn prelaunch_once<I: HostIo>(
     io: &I,
     (channel, provider): (u64, ShadowProvider),
     store: &OStore,
     log: &I::Bindings,
     candidate: &Candidate,
-    gate: &OwnershipGate,
+    (gate, prelaunch): (&OwnershipGate, bool),
 ) -> Result<bool, String> {
+    let history = || {
+        if prelaunch {
+            return log.binding_events_since(channel, 0);
+        }
+        let events = log.binding_history(channel)?;
+        if events.iter().any(names_source)
+            || logged(&events).is_err_and(|r| r.hold == adoption::Hold::Binding)
+        {
+            return Err("the binding log names a source or pending launch".into());
+        }
+        Ok(events)
+    };
+    let events = history()?;
     let legacy = io.legacy();
-    let events = log.binding_events_since(channel, 0);
-    let events = events.map_err(|error| format!("binding log: {error}"))?;
     let judged = events.last().map_or(0, |event| event.seq);
     // A pending bind may still name output: only a log binding no source starts O with none.
     let dead = || only_dead_pending(&*legacy, &events, channel);
     let pinned = match logged(&events) {
-        Ok(_) => Some(pin_settled(Arc::clone(&legacy), events, channel).await?),
+        Ok(_) => Some(pin_prelaunch(Arc::clone(&legacy), events, channel).await?),
         Err(r) if r.hold == adoption::Hold::Binding && !dead() => return Err(r.to_string()),
         Err(_) => None,
     };
     let expected = gate.current();
-    let fenced = io.prelaunch_fence(channel, provider).await?;
+    let fenced = match prelaunch {
+        true => io.prelaunch_fence(channel, provider).await?,
+        false => io.intake_fence(channel, provider).await?,
+    };
     // Facts a fence read under an earlier gateway epoch are not acted on, as late adoption's.
     let current = gate.current() == expected && owned_now(gate);
     let blocker = fenced.facts.final_blocker().filter(|_| current);
     let facts = (fenced.facts, fenced.queued_bodies);
-    let local = || Ok(io.local_custody(channel, provider)? != Custody::Free);
+    let local = || {
+        if settled_prefix(&history()?, channel)? != judged {
+            return Err(format!("the binding log moved past seq {judged}"));
+        }
+        Ok(io.local_custody(channel, provider)? != Custody::Free)
+    };
     let recheck = |pinned: &adoption::Snapshot| pinned.recheck(&*legacy, log, channel);
     let settled = || {
         let sources = pinned.as_ref().map(recheck).transpose()?;
-        let floor = settled_prefix(log, channel)?;
-        let moved = || format!("the binding log moved past seq {judged}");
-        (floor == judged)
-            .then(|| (sources.unwrap_or_default(), floor))
-            .ok_or_else(moved)
+        Ok((sources.unwrap_or_default(), judged))
     };
     let activate =
         || activation::activate_prelaunch(store, channel, facts, local, candidate, settled);
@@ -411,13 +417,20 @@ async fn prelaunch_once<I: HostIo>(
         release(candidate, &io.alarms(), channel, &detail);
         return Ok(false);
     }
-    let changed = || Err("gateway ownership changed".into());
-    created.flatten().unwrap_or_else(changed).map(|()| true)
+    if let Err(detail) = created.flatten().ok_or("gateway ownership changed")? {
+        if candidate.peek() == Adoption::Deferred {
+            return Err(detail);
+        }
+        stop(candidate, &io.alarms(), channel, &detail);
+        return Ok(false);
+    }
+    if let Some(pinned) = pinned {
+        pinned.log_skipped(channel);
+    }
+    Ok(true)
 }
 
-/// The log's sources pinned off the runtime's threads where Legacy delivered them, refused while a
-/// turn is open or its frontier stops short of its cursor; a cleared session's at its end.
-async fn pin_settled(
+async fn pin_prelaunch(
     legacy: Arc<dyn adoption::LegacyView>,
     events: Vec<BindingEvent>,
     channel: u64,
@@ -427,7 +440,7 @@ async fn pin_settled(
     let cleared = current.is_some_and(|(_, tmux)| cleared(&*legacy, &tmux, channel));
     let pinned = tokio::task::spawn_blocking(move || match cleared {
         true => adoption::pin_at(&*legacy, &events, channel, adoption::At::Cleared),
-        false => adoption::pin_late(&*legacy, &events, channel),
+        false => adoption::pin_late_clearing(&*legacy, &events, channel, adoption::At::Cursor),
     });
     let pinned = pinned.await.map_err(|error| format!("pin task: {error}"))?;
     pinned.map_err(|refused| format!("Legacy may still owe output: {refused}"))
@@ -461,9 +474,7 @@ fn only_dead_pending(legacy: &dyn LegacyView, events: &[BindingEvent], channel: 
 }
 
 /// A gapless log of the channel's own binds, whose last seq a prelaunch init starts above.
-fn settled_prefix<B: BindingEvents>(log: &B, channel: u64) -> Result<u64, String> {
-    let events = log.binding_events_since(channel, 0);
-    let events = events.map_err(|error| format!("binding log: {error}"))?;
+fn settled_prefix(events: &[BindingEvent], channel: u64) -> Result<u64, String> {
     let mut seqs = events.iter().zip(1..);
     let gapless = seqs.all(|(event, seq)| event.seq == seq && event.channel_id == channel);
     let gap = || "the binding log is not one gapless log of the channel".to_owned();

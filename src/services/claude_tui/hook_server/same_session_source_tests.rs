@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::session_host;
 use crate::services::tui_prompt_dedupe::binding_context::{
     BINDING_HEADER, CapturedContext, HookBindingEnvelope, PreparedIncarnation,
 };
@@ -23,7 +24,7 @@ fn execution(ingress: &Ingress, channel: u64, session: &str) -> (String, HookBin
             .map(std::path::Path::to_path_buf),
     )
     .unwrap();
-    let marker = crate::services::tmux_common::session_temp_path(&tmux, "spawn_nonce");
+    let marker = session_host::session_temp_path(&tmux, "spawn_nonce");
     fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
     fs::write(marker, &prepared.context.execution_nonce).unwrap();
     (

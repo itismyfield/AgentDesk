@@ -3,6 +3,38 @@
 Model: `HerdrComposerWaitCause.tla`. Code SHA: `a219f6c716` + S0.
 Code path: `claude/herdr_turn/composer.rs` `when_idle` → `claude_tui/readiness/watched.rs` `expired`.
 
+## #8888 Safety pause
+
+The `session_paused` scenario starts with a proven source and a held front. `DialogShown`
+and `DialogDismissed` describe observations of the pane before and after a person's choice.
+The before configuration models a pause without the legacy confirmation cues. The fixed
+configuration maps that screen to `Modal` and waits for dismissal before waking the front.
+
+Paths below are relative to `src/services/`.
+
+| Transition or entry | Code | Observation or effect |
+|---|---|---|
+| `DialogShown` | `claude_tui/dialog.rs:9`, `claude_tui/dialog.rs:17` | The capture ends in the `Session paused` panel with the safeguard explanation and current choices. |
+| `DialogDismissed` | `claude_tui/dialog.rs:17`, `claude/herdr_turn/first_input.rs:730` | The next capture drops the pause when the panel leaves the pane tail. |
+| `Attempt` first key | `claude/herdr_turn/first_input.rs:349`, `claude/herdr_turn/composer.rs:146`, `claude/herdr_turn/composer.rs:179` | The reserved source is held as `WaitCause::Modal` before `send`. |
+| `Attempt` after a settled stop | `claude/herdr_turn/composer.rs:178`, `claude/herdr_turn/composer.rs:215` | A screen with the panel cannot take the unread-composer exception. |
+| `WatchLook` when the first key was held | `claude/herdr_turn/first_input.rs:390`, `claude/herdr_turn/first_input.rs:697`, `claude/herdr_turn/first_input.rs:731` | The watch uses the same classification including the settled-stop exception. |
+| `WatchLook` verdict | `discord/queue_io/input_owner/held_watch.rs:160` | A ready probe wakes the same held front. |
+| Shared host read | `session_host/traits.rs:65`, `session_host/herdr_host.rs:359` | The trait reads the visible pane through `capture_screen` and runs the same classifier. |
+
+TLC 1.7.4 matched both configurations.
+
+| Configuration | Invariants | `Resolution` |
+|---|---|---|
+| `BeforeSessionPaused` | `DialogNamed` and `PausedSendsNoKeys` fail after `DialogShown` → `Attempt`. | Passes because the input is sent under the dialog. |
+| `FixedSessionPaused` | `DialogNamed`, `PausedSendsNoKeys` and `PausedWatchHolds` pass. | Passes through `DialogDismissed` → `WatchLook` → `Attempt`. |
+
+The model starts with a readiness proof to exercise the pre-key screen veto. Its pause input
+represents the parser's result. The Rust regression checks the text classification and the socket
+rig's writes. The provisional pause fixture follows the issue description and Claude Code
+2.1.337's renderer labels. The incident capture is still needed for the DoD. Discord notices,
+control-key delivery and transcript settlement are separate slices.
+
 ## Why
 11-19 adk-dash-cc: after the 11:28 restart every Discord input was held as
 `Claude composer held before first key: Refused(Unknown)`, 10.2 s after its first key would have gone.
@@ -109,7 +141,7 @@ Added: Policy `U`; scenarios `own_moved`, `own_screen`, `own_restart`, `own_stop
 | `Attempt` cause `Refused` (moved, windows spent, screen shows no turn) | `claude_tui/readiness/watched.rs:170` |
 | `Attempt` cause `Unproven`/`UnprovenTurn` (unmoved, screen not read) | `watched.rs:159` |
 | `Attempt` cause `NoSource` settled for an older launch (`Unproven::Lost`) | `watched.rs:100` |
-| U: `OwnTurn` from a moved transcript or a busy screen; held | `claude/herdr_turn/composer.rs:231` → `own_turn` `composer.rs:272` |
+| U: `OwnTurn` from a moved transcript or a busy screen; held | `claude/herdr_turn/composer.rs` `when_idle` → `own_turn` |
 | held front keeps the preparation watch, no retained or refused record | `claude/herdr_turn/first_input.rs:232`, `:273`; `queue_io/input_owner/effect.rs:128` (`hold_not_sent`) |
 | `settled` (resend ask) / `refused` | `effect.rs:204-210` → `queued_head/v2/retained.rs:201` / `v2/refused.rs:12` |
 | `OwnTurnEnd` wake (turn boundary, held watch) | `queue_io/input_owner/drive.rs:113`, `held_watch.rs:65`; probe `first_input.rs:232-260` |

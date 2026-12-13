@@ -161,6 +161,78 @@ class HeaderValidationTest(unittest.TestCase):
 
         self.assertEqual(findings, [])
 
+    def test_reports_only_preceding_header_errors_with_one_split_per_doc(self) -> None:
+        split_paths: list[Path] = []
+        original_read_text = Path.read_text
+
+        def track_read(path: Path, *, encoding: str) -> str:
+            class TrackedText(str):
+                def splitlines(self, keepends: bool = False) -> list[str]:
+                    split_paths.append(path)
+                    return super().splitlines(keepends)
+
+            return TrackedText(original_read_text(path, encoding=encoding))
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._write_guarded_docs(
+                root,
+                """
+                # Doc
+                > Last refreshed: 2026-05-01 (unknown anchor).
+
+                > Last refreshed: 2026-04-30 (manual: authoritative anchor).
+                > Last refreshed: 2026-04-29 (undocumented historical shape).
+                """,
+            )
+            with patch.object(Path, "read_text", track_read):
+                findings = CHECKER.check_doc_headers(
+                    root, CHECKER.dt.date(2026, 5, 1), CHECKER.DEFAULT_FRESHNESS_DAYS
+                )
+
+        [finding] = findings
+        self.assertEqual(finding.severity, "error")
+        self.assertEqual(finding.line, 2)
+        self.assertIn("authoritative header on line 4", finding.message)
+        self.assertCountEqual(
+            split_paths, [root / path for path in CHECKER.MIGRATION_SENSITIVE_DOCS]
+        )
+
+    def test_main_reads_shared_docs_once_per_run(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            header = "> Last refreshed: 2026-04-30 (manual: test fixture).\n"
+            self._write_guarded_docs(root, header + "- `src/foo.rs` (giant review surface).")
+            inventory = "| `foo` | `src/foo.rs` | 1500 | 1500 | 0 | |"
+            _write(root, CHECKER.MODULE_INVENTORY_DOC, inventory)
+            rollout = "docs/agent-maintenance/multinode-transition.md"
+            _write(root, rollout, header + "\n".join(CHECKER.MIGRATION_0093_ROLLOUT_MARKERS))
+            args = [
+                "--repo-root",
+                tmp,
+                "--today",
+                "2026-05-01",
+                "--reuse-module-inventory",
+                "--changed-file",
+                CHECKER.MIGRATION_0093_PATH,
+                "--warning-only",
+                "--migration-0093-rollout-gate",
+            ]
+            reads = {root / CHECKER.CHANGE_SURFACE_DOC: 0, root / rollout: 0}
+            original_read_text = Path.read_text
+
+            def track_read(path: Path, *, encoding: str) -> str:
+                if path in reads:
+                    reads[path] += 1
+                return original_read_text(path, encoding=encoding)
+
+            with patch.object(Path, "read_text", track_read):
+                self.assertEqual(CHECKER.main(args), 0)
+                self.assertEqual(list(reads.values()), [1, 1])
+                _write(root, rollout, header)
+                self.assertEqual(CHECKER.main(args), 1)
+                self.assertEqual(list(reads.values()), [2, 2])
+
     def test_unresolvable_commit_is_warning_in_shallow_checkout(self) -> None:
         commit = "1d165cd3844e94015ab30cda8e4b1bba717f934d"
 

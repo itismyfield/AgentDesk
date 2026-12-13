@@ -1,5 +1,5 @@
 use super::*;
-use crate::services::tmux_common as tc;
+use crate::services::session_host;
 
 #[cfg(unix)]
 pub fn seal(session: &str, end: u64) -> (tempfile::TempDir, PrefixSeal) {
@@ -17,7 +17,8 @@ pub fn seal_with_frontier(
     let bytes = vec![b'x'; end as usize];
     std::fs::write(&path, &bytes).expect("source");
     let file = std::sync::Arc::new(std::fs::File::open(&path).expect("fd"));
-    let pin = tc::with_tmux_source_authority(session, |authority| authority.pin()).expect("pin");
+    let pin = session_host::with_tmux_source_authority(session, |authority| authority.pin())
+        .expect("pin");
     let version = ReadVersion::from_fd(&file).expect("version");
     let proof = SourceReadProof::capture(file, path, pin, 0..end, &bytes, version, frontier)
         .expect("proof");
@@ -28,16 +29,16 @@ pub fn seal_with_frontier(
 fn s2a1_source_revision_survives_weak_recreation_and_read_only_observation() {
     let _host = crate::config::pin_runtime_host_for_test();
     let session = "s2a1-weak-recreation";
-    let key = tc::with_tmux_source_authority(session, |authority| authority.pin())
+    let key = session_host::with_tmux_source_authority(session, |authority| authority.pin())
         .expect("initial pin")
         .key;
     let before = SourcePin::capture(key.clone()).expect("pin");
-    tc::with_tmux_source_authority(session, |_| ());
+    session_host::with_tmux_source_authority(session, |_| ());
     assert!(before.is_current());
     invalidate_source(&key);
     let after = SourcePin::capture(key).expect("new pin");
     assert_ne!(before, after);
-    tc::with_tmux_source_authority(session, |_| ());
+    session_host::with_tmux_source_authority(session, |_| ());
     assert!(after.is_current());
     assert!(!before.is_current());
 }
@@ -61,14 +62,16 @@ pub fn prefix(seal: &PrefixSeal, end: u64) -> PrefixSeal {
 
 #[cfg(unix)]
 pub fn exhaust_revision(session: &str) {
-    let key = tc::with_tmux_source_authority(session, |authority| authority.pin())
+    let key = session_host::with_tmux_source_authority(session, |authority| authority.pin())
         .expect("pin")
         .key;
     REVISIONS
         .lock()
         .unwrap_or_else(|error| error.into_inner())
         .insert(key, None);
-    assert!(tc::with_tmux_source_authority(session, |authority| authority.pin()).is_none());
+    assert!(
+        session_host::with_tmux_source_authority(session, |authority| authority.pin()).is_none()
+    );
 }
 
 #[cfg(all(test, unix))]

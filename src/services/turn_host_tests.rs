@@ -1,3 +1,4 @@
+use crate::services::session_host;
 use serde_json::Value;
 
 use super::*;
@@ -81,7 +82,7 @@ async fn configured_turn_refuses_provider_and_remote_endpoint_before_the_row_and
 #[tokio::test(flavor = "multi_thread")]
 async fn unconfigured_channel_with_a_herdr_row_is_refused_and_a_configured_one_needs_a_readable_row_pg()
  {
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let judge = || {
         for_turn(
@@ -144,7 +145,7 @@ async fn unconfigured_channel_with_a_herdr_row_is_refused_and_a_configured_one_n
 #[tokio::test(flavor = "multi_thread")]
 async fn an_unmapped_local_claude_row_returns_to_tmux_until_its_move_back_finishes_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let _local = force_hosts(Some("test-node"), &[]);
     let judge = |provider: ProviderKind| {
@@ -152,7 +153,7 @@ async fn an_unmapped_local_claude_row_returns_to_tmux_until_its_move_back_finish
         async move { for_turn(Some(&pool), &provider, CHANNEL, Some(SESSION_KEY)).await }
     };
     let logical = owner(&CHANNEL.to_string()).logical_key;
-    let marker = crate::services::tmux_common::session_temp_path(&logical, "host_kind");
+    let marker = session_host::session_temp_path(&logical, "host_kind");
 
     seed(&pool, recorded(HostedState::Bound)).await;
     assert!(matches!(
@@ -248,7 +249,7 @@ async fn the_first_judgement_passes_only_a_tmux_policy_unread() {
 async fn a_threads_final_judgement_is_recorded_for_its_synchronous_readers_pg() {
     use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
     use crate::services::session_host::thread_host::{Execution, current_execution_cached};
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let (parent, child) = (8_118_310, 8_118_311);
     let _hosts = force_hosts(Some("mac-mini"), &[(parent, "mac-mini")]);
@@ -304,7 +305,7 @@ async fn a_turn_refused_over_a_verified_bound_thread_keeps_its_recorded_pane_pg(
     use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
     use crate::services::session_host::thread_host::{Execution, current_execution_cached};
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let (parent, child) = (8_118_320, 8_118_321);
     let _hosts = force_hosts(Some("test-node"), &[(parent, "test-node")]);
@@ -416,7 +417,7 @@ async fn an_off_plan_keeps_the_turn_host_judgement_and_a_relay_plan_is_never_tmu
         identity:
             crate::db::dispatched_session_canonical_identity::SessionIdentityKind::DiscordChannel,
         execution_nonce: uuid::Uuid::new_v4(),
-        witness: crate::services::session_host::ServerWitness::for_test(1),
+        witness: session_host::ServerWitness::for_test(1),
     };
     let agy = ProviderKind::Antigravity;
     let judge = |plan: ExecutionPlan, channel| async move {
@@ -456,7 +457,7 @@ async fn a_recorded_turn_checks_its_channel_and_provider_before_accepting_a_miss
     use crate::services::agy_acp::plan::ExecutionPlan;
     use crate::services::session_host::thread_host::current_execution_cached;
 
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let other = CHANNEL + 1;
     let _hosts = force_hosts(
@@ -478,7 +479,7 @@ async fn a_recorded_turn_checks_its_channel_and_provider_before_accepting_a_miss
         identity:
             crate::db::dispatched_session_canonical_identity::SessionIdentityKind::DiscordChannel,
         execution_nonce: uuid::Uuid::new_v4(),
-        witness: crate::services::session_host::ServerWitness::for_test(1),
+        witness: session_host::ServerWitness::for_test(1),
     };
     let plan = ExecutionPlan::select(true, true, Some(relay));
     for legacy in [false, true] {

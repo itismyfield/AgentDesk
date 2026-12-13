@@ -6,6 +6,12 @@ use std::io::Write;
 const NS: &str = "native-fixture";
 const FRAME: &str = "한국어 원본 입력";
 
+thread_local! { static DIGESTED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) }; }
+
+pub(in super::super) fn record_digest(hasher: &blake3::Hasher) {
+    DIGESTED.with(|digested| digested.set(digested.get() + hasher.count()));
+}
+
 fn scratch() -> (crate::config::TestRuntimeRootGuard, tempfile::TempDir) {
     let runtime = crate::config::TestRuntimeRootGuard::new();
     let root = runtime.path().join("runtime");
@@ -31,7 +37,8 @@ fn kept(dir: &Path, channel: u64) -> (PathBuf, Cache, String) {
         cache.refresh(&path, later(), fstat).unwrap();
     }
     assert_eq!(cache.reads, 1, "a settled stamp is kept");
-    let raw = cache.raw().unwrap().to_string();
+    let raw = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(cache.digest(), Some(blake3::hash(raw.as_bytes())));
     (path, cache, raw)
 }
 
@@ -136,9 +143,10 @@ fn a_change_during_the_read_is_not_kept_under_the_new_stamp() {
             fstat(file)
         };
         cache.refresh(&path, later(), changing).unwrap();
-        assert_eq!(cache.raw(), Some(raw.as_str()), "{case}: the old bytes");
+        let digest = |raw: &str| Some(blake3::hash(raw.as_bytes()));
+        assert_eq!(cache.digest(), digest(&raw), "{case}: the old bytes");
         cache.refresh(&path, later(), fstat).unwrap();
-        assert_eq!(cache.raw(), Some(new.as_str()), "{case}");
+        assert_eq!(cache.digest(), digest(&new), "{case}");
     }
 }
 
@@ -162,9 +170,39 @@ fn warm_views_follow_receipt_and_barrier_writes() {
         )
         .unwrap();
     assert_eq!(view().receipts, ["row"], "a control transaction's write");
+    let other = Fixture::at(dir.path().join("other.json"), 83850007, true);
+    f.history.prepare(NS, &other.input).unwrap();
+    f.history.prepare_native(NS, &other.ticket).unwrap();
+    let revisions = || {
+        [other.ticket.channel_id, 83850008].map(|c| {
+            f.history
+                .native_classification_revision_for_channel(c)
+                .unwrap()
+        })
+    };
+    let before = revisions();
     let barrier = bar(&f);
+    let opened = revisions();
     let barred = view();
     assert!(!barred.candidate && barred.barrier == Some(barrier));
+    let outcome = Fixture::outcome(Disposition::Cancelled);
+    assert!(
+        f.history
+            .record_native_outcome(NS, &f.ticket, &outcome)
+            .unwrap()
+    );
+    let settled = revisions();
+    assert!(
+        f.history
+            .ack_native_cleanup(NS, &f.ticket, &outcome)
+            .unwrap()
+    );
+    let completed = revisions();
+    for i in 0..2 {
+        assert_ne!(before[i], opened[i]);
+        assert_ne!(opened[i], settled[i]);
+        assert_ne!(settled[i], completed[i]);
+    }
 }
 
 #[test]
@@ -194,7 +232,7 @@ fn a_stored_barrier_is_validated_on_every_call_beside_kept_registrations() {
     assert_eq!(seen, [(Some(2), 2), (Some(2), 0), (None, 0), (Some(2), 0)]);
 
     // A write to the barred settlement derives it at once; the other registration stays kept.
-    let barrier = |view: &[native::EvidenceRegistration]| {
+    let barrier = |view: &[native::Shared]| {
         let found = view.iter().find(|r| r.ticket == barred.ticket).unwrap();
         found.barrier.is_some()
     };
@@ -280,6 +318,56 @@ fn a_renumbered_barrier_leaves_another_channels_classification_readable() {
         .unwrap();
     assert_eq!(view.registrations.len(), 1);
     assert_eq!(view.registrations[0].ticket, other.ticket);
+}
+
+#[test]
+fn deleted_settled_barrier_does_not_block_native_classification_after_restart() {
+    let (_runtime, dir) = scratch();
+    let path = dir.path().join("frames.json");
+    let channel = 84710001;
+    let old = Fixture::at(path.clone(), channel, true);
+    bar(&old);
+    let outcome = Fixture::outcome(Disposition::Cancelled);
+    assert!(
+        old.history
+            .record_native_outcome(NS, &old.ticket, &outcome)
+            .unwrap()
+    );
+    assert!(
+        old.history
+            .ack_native_cleanup(NS, &old.ticket, &outcome)
+            .unwrap()
+    );
+    old.history
+        .project(
+            &json!({"namespace":NS,"head_injection":null,"retained_inputs":[],
+            "terminal_identities":[{"identity":old.ticket.key["identity"]}]}),
+        )
+        .unwrap();
+    assert_eq!(
+        old.history.json().unwrap()["passive"][0]["state"],
+        "settled"
+    );
+    std::fs::remove_file(path.with_extension("jsonl")).unwrap();
+
+    let restarted = Registry::at(path);
+    let next = Fixture::at_message(
+        dir.path().join("next.json"),
+        channel,
+        channel + 2,
+        true,
+        json!({"host":"herdr","owner":"fixture-pane","execution_nonce":"incarnation-2"}),
+    );
+    restarted.prepare(NS, &next.input).unwrap();
+    restarted.prepare_native(NS, &next.ticket).unwrap();
+    let view = restarted
+        .native_classification_for_channel(channel)
+        .unwrap();
+    assert!(
+        view.registrations
+            .iter()
+            .any(|r| r.ticket == next.ticket && r.candidate)
+    );
 }
 
 #[test]
@@ -373,7 +461,7 @@ fn native_durability_read_refreshes_the_cache_after_external_replacement() {
     let f = Fixture::at(path.clone(), 83850052, true);
     let mut cache = f.history.cached.lock().unwrap();
     cache.refresh(&path, later(), fstat).unwrap();
-    let raw = cache.raw().unwrap().to_owned();
+    let raw = std::fs::read_to_string(&path).unwrap();
     let before = cache.reads;
     drop(cache);
     use crate::services::discord::runtime_store::durable_publish::flush_probe::{
@@ -453,6 +541,21 @@ fn channel_views_derive_only_the_requested_channel_and_track_new_bytes() {
     assert_eq!(unchanged.revision, view.revision);
     assert_eq!(unchanged.registrations[0].ticket, second.ticket);
     assert_eq!(history.cached.lock().unwrap().derived, 2);
+
+    let mut replacement = history.json().unwrap();
+    replacement["live"][0]["registration"]["native_settlement"]["ticket"]["key"]["identity"]["primary"] =
+        json!(83850999);
+    swapped(&path, &replacement.to_string());
+    let second_view = || history.native_classification_for_channel(second.ticket.channel_id);
+    assert!(second_view().is_err());
+    history.try_native_not_sent(NS, &second.ticket).unwrap();
+    assert!(second_view().is_err());
+    let mut restored = history.json().unwrap();
+    restored["live"][0]["registration"]["native_settlement"]["ticket"] = json!(first.ticket);
+    swapped(&path, &restored.to_string());
+    let current = second_view().unwrap();
+    assert_eq!(current.registrations[0].ticket, second.ticket);
+    assert!(current.registrations[0].not_sent);
 }
 
 /// A write to one channel's registration leaves another channel's revision and derived results.
@@ -480,4 +583,327 @@ fn another_channels_write_keeps_this_channels_view_and_revision() {
     let changed = view(first.ticket.channel_id);
     assert!(!changed.registrations[0].candidate);
     assert_eq!(derived(), derived_before + 1, "only the written item");
+}
+
+#[test]
+fn a_write_and_the_next_channel_view_do_not_reencode_a_large_passive_history() {
+    let (_runtime, dir) = scratch();
+    let path = dir.path().join("frames.json");
+    let f = Fixture::at(path.clone(), 80810001, true);
+    let mut synthetic = f.history.json().unwrap();
+    let registration = synthetic["live"][0]["registration"].clone();
+    synthetic["passive"] = (0..2000)
+        .map(|at| {
+            let mut registration = registration.clone();
+            registration["key"]["attempt"]["nonce"] = json!(format!("passive-{at}"));
+            json!({"registration": registration, "entry": null, "state": "abandoned"})
+        })
+        .collect();
+    let raw = synthetic.to_string();
+    std::fs::write(&path, &raw).unwrap();
+    let history = Registry::at(path);
+    let channel = f.ticket.channel_id;
+    history.native_classification_for_channel(channel).unwrap();
+    history.transaction(|_| Ok(())).unwrap();
+    history.native_classification_for_channel(channel).unwrap();
+
+    DIGESTED.with(|digested| digested.set(0));
+    history.try_native_not_sent(NS, &f.ticket).unwrap();
+    let view = history.native_classification_for_channel(channel).unwrap();
+    assert!(!view.registrations[0].candidate);
+    let digested = DIGESTED.with(std::cell::Cell::get);
+    assert!(
+        digested < raw.len() as u64 / 10,
+        "digested {digested} bytes of a {} byte history",
+        raw.len()
+    );
+}
+
+fn passive_history(path: &Path, f: &Fixture, others: usize) {
+    let mut synthetic = f.history.json().unwrap();
+    let bound = synthetic["live"][0].clone();
+    let registration = bound["registration"].clone();
+    let mut entry = bound;
+    entry.as_object_mut().unwrap().remove("registration");
+    let mut passive: Vec<Value> = (0..others)
+        .map(|at| {
+            let mut other = registration.clone();
+            other["key"]["attempt"]["nonce"] = json!(format!("passive-{at}"));
+            other.as_object_mut().unwrap().remove("native_settlement");
+            json!({"registration": other, "entry": null, "state": "settled"})
+        })
+        .collect();
+    passive.push(json!({"registration": registration, "entry": entry, "state": "retained"}));
+    synthetic["live"] = json!([]);
+    synthetic["passive"] = json!(passive);
+    std::fs::write(path, synthetic.to_string()).unwrap();
+}
+
+#[test]
+fn native_lookups_in_a_7000_entry_passive_history_do_not_scan_every_entry() {
+    let (_runtime, dir) = scratch();
+    let path = dir.path().join("frames.json");
+    let f = Fixture::at(path.clone(), 80810301, true);
+    passive_history(&path, &f, 7000);
+    let history = Registry::at(path);
+    let ticket = &f.ticket;
+    history.ack_native_withdrawal_notice(NS, ticket).unwrap();
+    history.native_settlement(NS, ticket).unwrap();
+
+    let before = super::slots::tests::key_work();
+    for _ in 0..20 {
+        history.native_settlement(NS, ticket).unwrap();
+        history.native_ticket(NS, &ticket.key).unwrap();
+        history.native_boot_record(NS, ticket).unwrap();
+        history.source(NS, &ticket.key).unwrap();
+    }
+    let outcome = Fixture::outcome(Disposition::Executed);
+    assert!(history.record_native_outcome(NS, ticket, &outcome).unwrap());
+    assert_eq!(
+        history.native_settlement(NS, ticket).unwrap().outcome,
+        Some(outcome)
+    );
+    let work = super::slots::tests::key_work() - before;
+    assert!(
+        work < 7000,
+        "82 lookups did {work} key comparisons or hashes"
+    );
+}
+
+type Found<'a> = Option<(&'a Registration, Option<&'a Entry>)>;
+
+fn linear<'a>(state: &'a Snapshot, namespace: &str, key: &Value) -> (Found<'a>, bool) {
+    let same = |r: &Registration| r.namespace == namespace && r.key == *key;
+    let found = (state.live.iter().map(|b| (&b.registration, Some(&b.entry))))
+        .chain(state.planned.iter().map(|r| (r, None)))
+        .chain(
+            (state.passive.iter())
+                .filter_map(|p| p.registration.as_ref().map(|r| (r, p.entry.as_ref()))),
+        )
+        .find(|(r, _)| same(r));
+    let abandoned = state
+        .passive
+        .iter()
+        .any(|p| p.state == collision::ABANDONED && p.registration.as_ref().is_some_and(same));
+    (found, abandoned)
+}
+
+fn assert_indexed_is_linear(state: &Snapshot, probes: &[(String, Value)]) {
+    let address = |found: Found<'_>| {
+        found.map(|(r, e)| (r as *const Registration, e.map(|e| e as *const Entry)))
+    };
+    for (namespace, key) in probes {
+        let (expected, abandoned) = linear(state, namespace, key);
+        let at = format!("{namespace} {key}");
+        assert_eq!(
+            address(state.locate(namespace, key)),
+            address(expected),
+            "{at}"
+        );
+        assert_eq!(state.abandoned(namespace, key), abandoned, "{at}");
+    }
+}
+
+#[test]
+fn indexed_lookups_answer_what_a_linear_scan_answers_through_every_mutation() {
+    let (_runtime, dir) = scratch();
+    let path = dir.path().join("frames.json");
+    let f = Fixture::at(path.clone(), 80810302, true);
+    passive_history(&path, &f, 64);
+    let mut cache = Cache::default();
+    cache.refresh(&path, later(), fstat).unwrap();
+    let state = cache.state_mut().unwrap();
+    let template = state.passive[0].clone();
+    let key_of = |p: &Digested<Passive>| p.registration.as_ref().unwrap().key.clone();
+    let with_key = |key: &Value, state: &str| {
+        let mut passive = template.clone();
+        passive.registration.as_mut().unwrap().key = key.clone();
+        passive.state = state.into();
+        passive
+    };
+    let (mut renamed, mut added) = (key_of(&template), key_of(&template));
+    renamed["attempt"]["nonce"] = json!("renamed");
+    added["attempt"]["nonce"] = json!("added");
+    let mut probes: Vec<(String, Value)> = (state.passive.iter())
+        .map(|p| (NS.to_string(), key_of(p)))
+        .collect();
+    let duplicate = probes[5].1.clone();
+    probes.extend([
+        ("other".into(), key_of(&template)),
+        (NS.into(), renamed.clone()),
+        (NS.into(), added.clone()),
+    ]);
+    assert_indexed_is_linear(state, &probes);
+
+    state.passive.push(with_key(&added, collision::ABANDONED));
+    assert_indexed_is_linear(state, &probes);
+    state.passive.push(with_key(&duplicate, "settled"));
+    assert_indexed_is_linear(state, &probes);
+    state.passive.item_mut(3).registration.as_mut().unwrap().key = renamed;
+    assert_indexed_is_linear(state, &probes);
+    state.passive.item_mut(5).state = collision::ABANDONED.into();
+    assert_indexed_is_linear(state, &probes);
+    state.passive.item_mut(7).registration = None;
+    assert_indexed_is_linear(state, &probes);
+    state.passive.remove(0);
+    state.planned.push(template.registration.clone().unwrap());
+    assert_indexed_is_linear(state, &probes);
+}
+
+#[derive(Debug, Default)]
+pub(in super::super) struct IndexWork {
+    writer: u64,
+    rebuilds: usize,
+    digest_inputs: usize,
+    visits: usize,
+    reencoded: usize,
+}
+
+impl IndexWork {
+    pub(in super::super) fn visit(&mut self, channel: u64, reencoded: impl FnOnce() -> bool) {
+        if channel != self.writer {
+            self.visits += 1;
+            self.reencoded += usize::from(reencoded());
+        }
+    }
+
+    pub(in super::super) fn rebuild(&mut self) {
+        self.rebuilds += 1;
+    }
+
+    pub(in super::super) fn channel_digest(&mut self, channel: u64, count: usize) {
+        if channel != self.writer {
+            self.digest_inputs += count;
+        }
+    }
+}
+
+fn thread_cpu() -> Duration {
+    let mut time = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: time is writable and valid for the duration of clock_gettime.
+    let rc = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut time) };
+    assert_eq!(rc, 0);
+    Duration::new(time.tv_sec as u64, time.tv_nsec as u32)
+}
+
+#[test]
+fn a_native_write_keeps_other_writers_history_indexed() {
+    let (_runtime, dir) = scratch();
+    let writer = 83850001;
+    let f = Fixture::at(dir.path().join("frames.json"), writer, false);
+    let history = &f.history;
+    history
+        .transaction(|state| {
+            for at in 1..7474 {
+                let mut bound = state.live[0].clone();
+                let r = &mut bound.registration;
+                bound.entry.id = format!("history-{at}");
+                r.key["attempt"]["nonce"] = json!(bound.entry.id);
+                let message = writer + 1 + at;
+                r.key["identity"]["primary"] = json!(message);
+                r.key["identity"]["sources"][0]["message_id"] = json!(message);
+                let s = r.native_settlement.as_mut().unwrap();
+                s.ticket.key = r.key.clone();
+                s.ticket.channel_id = writer + at % 44;
+                if at < 44 {
+                    state.live.push(bound);
+                } else {
+                    s.outcome = Some(Fixture::outcome(Disposition::Executed));
+                    s.cleanup_complete = true;
+                    let mut passive = Passive {
+                        registration: Some(bound.registration),
+                        entry: Some(bound.entry),
+                        state: "settled".into(),
+                        retired_at: None,
+                    };
+                    passive.compact();
+                    state.passive.push(passive.into());
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+    let other = writer + 1;
+    let (before, own) = {
+        let mut cache = history.cached.lock().unwrap();
+        let before = cache.channel_revision(other).unwrap();
+        let own = cache.channel_revision(writer).unwrap();
+        cache.views.work = IndexWork {
+            writer,
+            ..Default::default()
+        };
+        (before, own)
+    };
+    history.try_native_not_sent(NS, &f.ticket).unwrap();
+    let mut cache = history.cached.lock().unwrap();
+    let start = thread_cpu();
+    let after = cache.channel_revision(other).unwrap();
+    let cpu = thread_cpu() - start;
+    let work = &cache.views.work;
+    eprintln!(
+        "history=7474 writers=44 index_cpu_ns={} {work:?}",
+        cpu.as_nanos()
+    );
+    assert_eq!(after, before);
+    assert_eq!(
+        (
+            work.rebuilds,
+            work.visits,
+            work.reencoded,
+            work.digest_inputs
+        ),
+        (0, 0, 0, 0)
+    );
+    assert_ne!(cache.channel_revision(writer).unwrap(), own);
+}
+
+#[test]
+fn classification_follows_the_surviving_ticket_after_projection_and_deletion() {
+    let (_runtime, dir) = scratch();
+    let first = Fixture::at(dir.path().join("frames.json"), 83850101, true);
+    let history = &first.history;
+    let next = Fixture::at_target(
+        dir.path().join("next.json"),
+        83850102,
+        true,
+        json!({"host":"tmux","owner":"history-pane","root":"/tmp","execution_nonce":"spawn"}),
+    );
+    let outcome = Fixture::outcome(Disposition::Cancelled);
+    assert!(
+        history
+            .record_native_outcome(NS, &first.ticket, &outcome)
+            .unwrap()
+    );
+    assert!(
+        history
+            .ack_native_cleanup(NS, &first.ticket, &outcome)
+            .unwrap()
+    );
+    let view = |channel| {
+        history
+            .native_classification_for_channel(channel)
+            .unwrap()
+            .registrations
+    };
+    let channel = next.ticket.channel_id;
+    assert!(view(channel).is_empty());
+    history.prepare(NS, &next.input).unwrap();
+    history.prepare_native(NS, &next.ticket).unwrap();
+    assert_eq!(view(channel)[0].ticket, next.ticket);
+    history
+        .project(&json!({"namespace": NS,
+        "terminal_identities":[{"identity":first.ticket.key["identity"]}]}))
+        .unwrap();
+    assert_eq!(view(channel)[0].ticket, next.ticket);
+    assert_eq!(view(first.ticket.channel_id)[0].ticket, first.ticket);
+    std::fs::remove_file(&first.ticket.source.as_ref().unwrap().transcript).unwrap();
+    history.try_native_not_sent(NS, &next.ticket).unwrap();
+    assert!(view(first.ticket.channel_id).is_empty());
+    let remaining = view(channel);
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].ticket, next.ticket);
+    assert!(remaining[0].not_sent);
 }

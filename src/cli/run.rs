@@ -2,13 +2,11 @@ use anyhow::Result;
 
 use super::args::{
     ActivityArgs, AddmcptoolArgs, AdvanceArgs, AgentHandoffChannelKindArg, ApiArgs,
-    AutoQueueAction, CardAction, CardsArgs, CherryMergeArgs, ClaudeHookRelayArgs,
-    CodexHookRelayArgs, CodexTmuxWrapperArgs, Commands, ConfigAction, DcserverArgs, DiagArgs,
-    DiscordSenddmArgs, DiscordSendfileArgs, DiscordSendmessageArgs, DispatchAction, DocsArgs,
-    DoctorArgs, DoctorProfileArg, ForceKillArgs, GithubSyncArgs, IntakeOutboxAction, IsmcptoolArgs,
-    MonitoringAction, PhaseAction, PhaseArgs, QueryAction, QueryArgs, ReportProvider,
-    RestartDcserverArgs, ResumeArgs, ReviewDecisionArgs, ReviewRecoverTargetArgs,
-    ReviewVerdictArgs, SendArgs, SendToAgentArgs, ShowAction, TerminationsArgs, TmuxWrapperArgs,
+    CherryMergeArgs, ClaudeHookRelayArgs, CodexHookRelayArgs, CodexTmuxWrapperArgs, Commands,
+    ConfigAction, DcserverArgs, DiagArgs, DiscordSenddmArgs, DiscordSendfileArgs,
+    DiscordSendmessageArgs, DispatchAction, DocsArgs, DoctorArgs, DoctorProfileArg, ForceKillArgs,
+    IntakeOutboxAction, IsmcptoolArgs, MonitoringAction, QueryAction, QueryArgs, ReportProvider,
+    RestartDcserverArgs, SendArgs, SendToAgentArgs, TmuxWrapperArgs,
 };
 use crate::domain::agent_handoff::AgentHandoffChannelKind;
 
@@ -66,32 +64,21 @@ fn command_supports_json(command: &Commands) -> bool {
         // that honour a `--json` toggle.
         Commands::Send(_)
         | Commands::SendToAgent(_)
-        | Commands::ReviewVerdict(_)
-        | Commands::ReviewDecision(_)
-        | Commands::ReviewRecoverTarget(_)
         | Commands::Docs(_)
-        | Commands::AutoQueue { .. }
         | Commands::Decision(_)
         | Commands::ForceKill(_)
         | Commands::TurnLease(..)
-        | Commands::GithubSync(_)
         | Commands::Monitoring { .. }
         | Commands::Discord { .. }
-        | Commands::Card { .. }
         | Commands::CherryMerge(_)
         | Commands::Status
-        | Commands::Cards(_)
         | Commands::Dispatch(..)
-        | Commands::Resume(_)
         | Commands::Advance(_)
-        | Commands::Queue
         | Commands::Query(_)
-        | Commands::Phase(_)
         | Commands::Agents
         | Commands::Diag(_)
         | Commands::Config { .. }
         | Commands::Api(_)
-        | Commands::Terminations(_)
         | Commands::Doctor(_)
         | Commands::ProviderCli(..)
         | Commands::Health
@@ -117,8 +104,7 @@ fn command_supports_json(command: &Commands) -> bool {
         | Commands::Deploy
         | Commands::ReleaseMigratePostgres
         | Commands::Herdr(..)
-        | Commands::O(..)
-        | Commands::Show { .. } => false,
+        | Commands::O(..) => false,
 
         Commands::TmuxWrapper(_) | Commands::CodexTmuxWrapper(_) => false,
     }
@@ -188,13 +174,11 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
             target,
             source,
             bot,
-            notice_class,
             content,
         }) => exit_for_cli(super::direct::run_async(super::direct::cmd_send(
             &target,
             source.as_deref(),
             bot.as_deref(),
-            notice_class,
             &content,
         ))),
         Commands::SendToAgent(SendToAgentArgs {
@@ -216,89 +200,9 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
             },
             start_turn,
         ))),
-        Commands::ReviewVerdict(ReviewVerdictArgs {
-            dispatch_id,
-            verdict,
-            notes,
-            feedback,
-            provider,
-            commit,
-        }) => exit_for_cli(super::direct::run_async(super::direct::cmd_review_verdict(
-            &dispatch_id,
-            &verdict,
-            notes.as_deref(),
-            feedback.as_deref(),
-            provider.as_deref(),
-            commit.as_deref(),
-        ))),
-        Commands::ReviewDecision(ReviewDecisionArgs {
-            card_id,
-            decision,
-            comment,
-            dispatch_id,
-        }) => exit_for_cli(super::direct::run_async(
-            super::direct::cmd_review_decision(
-                &card_id,
-                &decision,
-                comment.as_deref(),
-                dispatch_id.as_deref(),
-            ),
-        )),
-        Commands::ReviewRecoverTarget(ReviewRecoverTargetArgs {
-            dispatch_id,
-            card_id,
-            target_commit,
-            worktree_path,
-            reason,
-        }) => exit_for_cli(super::client::cmd_review_recover_target(
-            dispatch_id.as_deref(),
-            card_id.as_deref(),
-            target_commit.as_deref(),
-            worktree_path.as_deref(),
-            reason.as_deref(),
-        )),
         Commands::Docs(DocsArgs { category, flat }) => exit_for_cli(super::direct::run_async(
             super::direct::cmd_docs(category.as_deref(), flat),
         )),
-        Commands::AutoQueue { action } => exit_for_cli(match action {
-            AutoQueueAction::Activate {
-                run_id,
-                agent_id,
-                repo,
-                active_only,
-            } => super::direct::run_async(super::direct::cmd_auto_queue_activate(
-                run_id.as_deref(),
-                agent_id.as_deref(),
-                repo.as_deref(),
-                active_only,
-            )),
-            AutoQueueAction::Add {
-                card_id,
-                run_id,
-                priority,
-                phase,
-                thread_group,
-                agent_id,
-            } => super::direct::run_async(super::direct::cmd_auto_queue_add(
-                &card_id,
-                run_id.as_deref(),
-                priority,
-                phase,
-                thread_group,
-                agent_id.as_deref(),
-            )),
-            AutoQueueAction::Config {
-                run_id,
-                repo,
-                agent_id,
-                max_concurrent_threads,
-            } => super::direct::run_async(super::direct::cmd_auto_queue_config(
-                run_id.as_deref(),
-                repo.as_deref(),
-                agent_id.as_deref(),
-                max_concurrent_threads,
-            )),
-        }),
         Commands::TurnLease(args) => exit_for_json_cli(super::turn_lease::run(args)),
         Commands::ForceKill(ForceKillArgs { session_key, retry }) => exit_for_cli(
             super::direct::run_async(super::direct::cmd_force_kill(&session_key, retry)),
@@ -306,9 +210,6 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
         Commands::Diag(DiagArgs { identifier }) => {
             exit_for_cli(super::client::cmd_diag(&identifier, json))
         }
-        Commands::GithubSync(GithubSyncArgs { repo }) => exit_for_cli(super::direct::run_async(
-            super::direct::cmd_github_sync(repo.as_deref()),
-        )),
         Commands::Monitoring { action } => exit_for_cli(match action {
             MonitoringAction::Start {
                 channel,
@@ -393,22 +294,6 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
                 &thread,
                 &expect_parent,
             )),
-        }),
-        Commands::Card { action } => exit_for_cli(match action {
-            CardAction::Create {
-                issue_number,
-                repo,
-                status,
-                agent_id,
-            } => super::direct::run_async(super::direct::cmd_card_create_from_issue(
-                issue_number,
-                repo.as_deref(),
-                status.as_deref(),
-                agent_id.as_deref(),
-            )),
-            CardAction::Status { card_ref, repo } => {
-                super::direct::run_async(super::direct::cmd_card_status(&card_ref, repo.as_deref()))
-            }
         }),
         Commands::CherryMerge(CherryMergeArgs {
             branch,
@@ -522,14 +407,6 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
                 exit_for_cli(invoke)
             }
         }
-        Commands::Cards(CardsArgs { status }) => {
-            let invoke = super::client::cmd_cards(status.as_deref(), json);
-            if json {
-                exit_for_json_cli(invoke)
-            } else {
-                exit_for_cli(invoke)
-            }
-        }
         Commands::Dispatch(args) => exit_for_cli(match args.action {
             Some(DispatchAction::List) => super::client::cmd_dispatch_list(),
             Some(DispatchAction::Retry { card_id }) => {
@@ -547,26 +424,9 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
                 !args.no_activate,
             ),
         }),
-        Commands::Resume(ResumeArgs {
-            card_id,
-            force,
-            reason,
-        }) => exit_for_cli(super::client::cmd_resume(
-            &card_id,
-            force,
-            reason.as_deref(),
-        )),
         Commands::Agents => exit_for_cli(super::client::cmd_agents()),
         Commands::Advance(AdvanceArgs { issue_number }) => {
             let invoke = super::client::cmd_advance(&issue_number, json);
-            if json {
-                exit_for_json_cli(invoke)
-            } else {
-                exit_for_cli(invoke)
-            }
-        }
-        Commands::Queue => {
-            let invoke = super::client::cmd_queue(json);
             if json {
                 exit_for_json_cli(invoke)
             } else {
@@ -596,18 +456,6 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
                 exit_for_cli(invoke)
             }
         }
-        Commands::Phase(PhaseArgs { action, detailed }) => {
-            // Default + explicit `status` are identical for now; PhaseAction
-            // is left as a Subcommand so future verbs (`watch`, `clear`) can
-            // attach without breaking call sites.
-            let _ = action.unwrap_or(PhaseAction::Status);
-            let invoke = super::client::cmd_phase_status(json, detailed);
-            if json {
-                exit_for_json_cli(invoke)
-            } else {
-                exit_for_cli(invoke)
-            }
-        }
         Commands::Deploy => exit_for_cli(super::client::cmd_deploy()),
         Commands::BuildInfo => {
             super::build_info::handle_build_info();
@@ -621,25 +469,6 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
         }),
         Commands::Api(ApiArgs { method, path, body }) => {
             exit_for_cli(super::client::cmd_api(&method, &path, body.as_deref()))
-        }
-        Commands::Terminations(TerminationsArgs {
-            card_id,
-            dispatch_id,
-            session,
-            limit,
-        }) => {
-            let invoke = super::client::cmd_terminations(
-                card_id.as_deref(),
-                dispatch_id.as_deref(),
-                session.as_deref(),
-                limit,
-                json,
-            );
-            if json {
-                exit_for_json_cli(invoke)
-            } else {
-                exit_for_cli(invoke)
-            }
         }
         Commands::Doctor(DoctorArgs {
             fix,
@@ -678,7 +507,6 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
             super::direct::cmd_release_migrate_postgres(),
         )),
         Commands::ProviderCli(args) => exit_for_cli(super::provider_cli::cmd_provider_cli(args)),
-        Commands::Show { action } => exit_for_cli(handle_show(action)),
         Commands::Herdr(command) => exit_for_cli(super::herdr::run(command)),
         Commands::Decision(command) => exit_for_cli(super::decision::run(command)),
         Commands::O(command) => exit_for_cli(super::o::run(command)),
@@ -697,57 +525,6 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
             no_agentdesk,
         )),
     }
-}
-
-fn handle_show(action: ShowAction) -> std::result::Result<(), String> {
-    match action {
-        ShowAction::SessionName { channel, provider } => {
-            cmd_show_session_name(&channel, provider.as_deref())
-        }
-    }
-}
-
-/// `agentdesk show session-name --channel <id> [--provider <kind>]`.
-///
-/// Prints the deterministic tmux session name AgentDesk will use for the given
-/// channel. Operator-facing: pre-create matching sessions with
-/// `tmux new -s "$(agentdesk show session-name --channel <id> --provider <kind>)"`.
-///
-/// Provider resolution is reproducible for a fixed config, without a server:
-///   1. explicit `--provider` flag — always wins;
-///   2. channel suffix from the selected YAML overlay and registry defaults;
-///      pin `AGENTDESK_CONFIG` to avoid working-directory-dependent selection;
-///   3. otherwise, error out and require the operator to pass `--provider`.
-///
-/// We do *not* consult the live agent_bindings table here. That would make
-/// the output depend on database state. A selected config must fully validate.
-/// Explicit --provider bypasses loading. Discovery and supervisor code that
-/// has the binding directory should call
-/// [`crate::services::cluster::session_matcher::expected_session_name_for`]
-/// directly.
-fn cmd_show_session_name(channel: &str, provider: Option<&str>) -> std::result::Result<(), String> {
-    use crate::services::cluster::session_matcher::expected_session_name_for;
-    use crate::services::provider::ProviderKind;
-
-    let resolved = match provider {
-        Some(raw) => ProviderKind::from_str(raw).ok_or_else(|| {
-            format!(
-                "unknown provider '{raw}'. supported: {}",
-                crate::services::provider::supported_provider_ids().join(", ")
-            )
-        })?,
-        None => super::channel_provider::from_config(channel)?.ok_or_else(|| {
-            format!(
-                "could not infer provider from channel '{channel}' \
-                 (no registered suffix). pass --provider <{}>",
-                crate::services::provider::supported_provider_ids().join("|")
-            )
-        })?,
-    };
-
-    let session = expected_session_name_for(None, &resolved, channel);
-    println!("{session}");
-    Ok(())
 }
 
 fn build_restart_report_context(
@@ -809,9 +586,7 @@ mod exit_json_tests {
 
     #[test]
     fn command_supports_json_accepts_json_commands() {
-        // The 5 dual-mode commands.
         assert!(command_supports_json(&Commands::Status));
-        assert!(command_supports_json(&Commands::Queue));
         assert!(command_supports_json(&Commands::Advance(AdvanceArgs {
             issue_number: "42".to_string(),
         })));
@@ -821,13 +596,6 @@ mod exit_json_tests {
 
     #[test]
     fn command_supports_json_rejects_text_only_commands() {
-        // The reviewer's repro: `show session-name … --json` printed text.
-        assert!(!command_supports_json(&Commands::Show {
-            action: ShowAction::SessionName {
-                channel: "review-cdx".to_string(),
-                provider: None,
-            },
-        }));
         assert!(!command_supports_json(&Commands::Deploy));
         assert!(!command_supports_json(&Commands::Init));
     }

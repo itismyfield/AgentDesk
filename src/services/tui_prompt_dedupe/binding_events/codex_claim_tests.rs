@@ -1,6 +1,7 @@
 #![cfg(unix)]
 
 use super::*;
+use crate::services::session_host;
 use crate::services::tui_prompt_dedupe::binding_context::BindingContext;
 use codex::{Claim, ClaimEvidence, Decision, Fold};
 
@@ -65,7 +66,7 @@ impl Fixture {
     }
 
     fn commit(&self, claim: &Claim, decision: Decision) -> Fold {
-        crate::services::tmux_common::with_tmux_source_authority(&self.context.tmux_session, |_| {
+        session_host::with_tmux_source_authority(&self.context.tmux_session, |_| {
             codex::commit_claim(&self.context, claim, decision, || Ok(())).unwrap()
         })
     }

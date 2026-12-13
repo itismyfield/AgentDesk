@@ -1,5 +1,5 @@
 use super::*;
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 #[cfg(test)]
 use crate::services::cluster::intake_router_hook::owner_record;
 use crate::services::cluster::intake_router_hook::owner_record::output;

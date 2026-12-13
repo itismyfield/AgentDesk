@@ -97,7 +97,6 @@ fn direct_launch(provider: ProviderKind) {
                 None,
                 0,
                 None,
-                None,
             ),
             ProviderKind::Codex => crate::services::codex::execute_command_streaming(
                 "instance direct prompt",

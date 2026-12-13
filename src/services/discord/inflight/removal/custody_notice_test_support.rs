@@ -3,7 +3,7 @@
 #[cfg(unix)]
 use super::custody_notice::Notice;
 use super::*;
-use crate::dispatch::test_support::DispatchPostgresTestDb;
+use crate::db::dispatch_test_db::DispatchPostgresTestDb;
 use crate::services::discord::inflight::stale_read_test_support::{Env, row};
 use sqlx::PgPool;
 use std::path::PathBuf;

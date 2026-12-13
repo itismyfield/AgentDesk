@@ -2,7 +2,7 @@
 //! scope and a write to another target fail before any byte; unheld targets write as main.
 use crate::services::claude_tui::host_input::InputTransport;
 use crate::services::claude_tui::owner_input;
-use crate::services::session_host::{HostSessionRef, InteractiveSessionHost, TmuxHost};
+use crate::services::session_host::{self, HostSessionRef, InteractiveSessionHost, TmuxHost};
 use crate::services::tui_input::submission_tmux::SubmissionTmux;
 use crate::services::tui_input::submission_tmux::guarded::transport_tests::Fixture;
 use std::sync::{
@@ -30,20 +30,20 @@ const WRITERS: [(&str, Write); 5] = [
     ("session host text", |s| {
         let sent = TmuxHost.send_text(HostSessionRef::tmux(s), "host");
         match sent {
-            Ok(crate::services::session_host::HostMutation::Confirmed) => Ok(()),
+            Ok(session_host::HostMutation::Confirmed) => Ok(()),
             other => Err(format!("{other:?}")),
         }
     }),
 ];
 
 fn owner_scope<R>(owner: &str, commits: Arc<AtomicUsize>, run: impl FnOnce() -> R) -> R {
-    let root = crate::services::tmux_common::current_tmux_owner_marker();
+    let root = session_host::current_tmux_owner_marker();
     let nonce = format!("{:0>32}", owner.len());
     let context = serde_json::json!({"schema":1,"provider":"claude","created_at":chrono::Utc::now(),"execution_nonce":&nonce,"tmux_session":owner,"channel_id":742702,"owner_runtime_root":&root,"host":"lease-test","expected_native_session_id":null,"launch_mode":"fresh","provider_root":null});
     let _ = crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation::create(
         serde_json::from_value(context).unwrap(),
     );
-    let marker = crate::services::tmux_common::session_temp_path(owner, "spawn_nonce");
+    let marker = session_host::session_temp_path(owner, "spawn_nonce");
     std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
     std::fs::write(marker, &nonce).unwrap();
     owner_input::with_scope(

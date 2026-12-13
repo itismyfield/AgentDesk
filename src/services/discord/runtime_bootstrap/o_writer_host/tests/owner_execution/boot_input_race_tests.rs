@@ -58,7 +58,7 @@ async fn writer_boot_commit_after_ready_callback_rechecks_current_level_pg() {
             let entered = Arc::new(tokio::sync::Notify::new());
             let release = Arc::new(tokio::sync::Semaphore::new(0));
             let release_guard = ReleaseOnDrop(release.clone());
-            let preflight_guard = herdr_consent::pause_boot_preflight_for_tests(entered.clone(), release.clone());
+            let preflight_guard = boot_probe::pause_boot_preflight_for_tests(entered.clone(), release.clone());
             let live = f.live(ProviderKind::Claude);
             tokio::pin!(live);
             tokio::select! {
@@ -228,18 +228,17 @@ async fn writer_boot_ready_normal_local_keeps_pre_effect_checkpoint_and_no_queue
                 assert!(!path.exists());
                 let (checkpoints, effects, message) =
                     (f.checkpoints.clone(), f.effects.clone(), f.message);
-                let effect_override =
-                    herdr_consent::override_boot_effect_for_tests(move |request| {
-                        assert_eq!(request.user_msg_id.get(), message);
-                        assert_eq!(
-                            checkpoints.load(Ordering::SeqCst),
-                            1,
-                            "normal Local keeps the gate's checkpoint before the provider boundary"
-                        );
-                        assert!(!path.exists(), "normal Local must not gain a new queue hop");
-                        effects.fetch_add(1, Ordering::SeqCst);
-                        Ok(crate::services::cluster::intake_turn::IntakeExecution::Executed)
-                    });
+                let effect_override = boot_probe::override_boot_effect_for_tests(move |request| {
+                    assert_eq!(request.user_msg_id.get(), message);
+                    assert_eq!(
+                        checkpoints.load(Ordering::SeqCst),
+                        1,
+                        "normal Local keeps the gate's checkpoint before the provider boundary"
+                    );
+                    assert!(!path.exists(), "normal Local must not gain a new queue hop");
+                    effects.fetch_add(1, Ordering::SeqCst);
+                    Ok(crate::services::cluster::intake_turn::IntakeExecution::Executed)
+                });
                 let checkpoint = f.checkpoints.clone();
                 let deps = crate::services::discord::router::IntakeDeps {
                     http: &f.discord.http,
@@ -251,13 +250,9 @@ async fn writer_boot_ready_normal_local_keeps_pre_effect_checkpoint_and_no_queue
                 queue_io::input_ingress::ADOPTS
                     .scope(
                         false,
-                        herdr_consent::dispatch_boot_gate_for_tests(
-                            &deps,
-                            f.request(),
-                            move || {
-                                checkpoint.fetch_add(1, Ordering::SeqCst);
-                            },
-                        ),
+                        boot_probe::dispatch_boot_gate_for_tests(&deps, f.request(), move || {
+                            checkpoint.fetch_add(1, Ordering::SeqCst);
+                        }),
                     )
                     .await
                     .unwrap();

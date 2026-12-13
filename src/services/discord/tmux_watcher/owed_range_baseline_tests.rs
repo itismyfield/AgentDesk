@@ -2,6 +2,7 @@
 //! body sits under a later commit. A message saying "loss" marks a value the fix should flip.
 
 use super::*;
+use crate::services::session_host;
 
 struct StrandedFrontierFixture {
     _root_guard: crate::config::TestEnvVarGuard,
@@ -16,7 +17,7 @@ impl StrandedFrontierFixture {
         let root = tempfile::TempDir::new().expect("isolated runtime root");
         let root_guard = crate::config::set_agentdesk_root_for_test(root.path());
         let shared = crate::services::discord::make_shared_data_for_tests();
-        let generation_path = crate::services::tmux_common::session_temp_path(tmux, "generation");
+        let generation_path = session_host::session_temp_path(tmux, "generation");
         std::fs::create_dir_all(std::path::Path::new(&generation_path).parent().unwrap()).unwrap();
         std::fs::write(&generation_path, "i6292").unwrap();
         filetime::set_file_mtime(

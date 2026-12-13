@@ -367,7 +367,7 @@ pub fn make_shared_data_for_tests_with_ports(
             let settings = tokio::sync::RwLock::new(DiscordBotSettings::default());
             let api_timestamps = dashmap::DashMap::new();
             let registry =
-                Arc::new(crate::services::engine_runtime::relay_state::RegistryState::new());
+                Arc::new(crate::services::discord::health::relay_state::RegistryState::new());
             prepared_bot_state = Some((settings, api_timestamps));
             (core, mailboxes, registry)
         },

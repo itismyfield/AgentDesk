@@ -190,7 +190,7 @@ pub use {
         BUILTIN_SKILLS, escape_for_code_fence, extract_skill_description, filter_codex_tool_logs,
         format_for_discord_with_provider, format_for_discord_with_status_panel, format_tool_input,
         is_command_tool_name, normalize_empty_lines, shorten_path, strip_codex_tool_log_lines,
-        truncate_str,
+        truncate_chars, truncate_str,
     },
     crate::domain::tool_text::{ALL_TOOLS, canonical_tool_name},
 };

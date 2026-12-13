@@ -1,8 +1,8 @@
 use super::live::{LiveAttempt, Seen};
-use crate::db::auto_queue::test_support::TestPostgresDb;
 use crate::db::replay_disposition::write::{
     self, BeginFrom, CanonicalInput, EffectProjection, ExactAttempt,
 };
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::provider::CancelToken;
 use sqlx::PgPool;
 use std::sync::Arc;
@@ -209,7 +209,6 @@ fn run_adapter(host: &FakeHost, tokens: &[Arc<CancelToken>]) -> Vec<Vec<String>>
             None,
             None,
             0,
-            None,
             None,
         );
         sent.push(rx.map_or_else(Vec::new, |rx| {

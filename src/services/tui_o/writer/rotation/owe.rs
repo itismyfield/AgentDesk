@@ -54,46 +54,45 @@ impl<B: BindingEvents> Sources<B> {
         if let Some(native) = &mut self.native {
             native.append(source, record);
         }
-        self.owe_with_binding_log(deriver, owed, source, record, (identity_version, None));
+        let key = self.owe_key(source);
+        self.owe_with_binding_log(
+            deriver,
+            owed,
+            (source, &key),
+            record,
+            (identity_version, None),
+        );
     }
 
-    // Resume rebuilds the native seed by verifying the original file at its durable cursor.
     pub(super) fn owe_with_binding_log(
         &mut self,
         deriver: &mut UnitDeriver,
         owed: &mut impl Owe,
-        source: &SourceId,
+        (source, key): (&SourceId, &str),
         record: &CapturedRecord,
         (identity_version, bindings): (u32, Option<&[BindingEvent]>),
     ) {
-        let key = source_key(source);
-        let Some(link) = self.rotation.links.get(&key).cloned() else {
-            owed.owe(
-                source,
-                record,
-                self.derive_record(deriver, source, record, identity_version, bindings),
-            );
-            return;
+        let mut derive = || {
+            deriver.derive_owed((source, key), record, identity_version, || match bindings {
+                Some(events) => self.notice_origin_from(source, record, events),
+                None => self.notice_origin(source, record),
+            })
+        };
+        let Some(link) = self.rotation.links.get(key) else {
+            return owed.owe(source, record, derive());
         };
         match link.boundary {
             Boundary::Pending { .. } => {}
             Boundary::Owed { from } => {
                 if record.start >= from {
-                    match self.masked(&link, record) {
-                        Ok(false) => owed.owe(
-                            source,
-                            record,
-                            self.derive_record(deriver, source, record, identity_version, bindings),
-                        ),
-                        Ok(true) => {}
-                        Err(reason) => owed.owe(
-                            source,
-                            record,
-                            vec![Derived::Blocked {
-                                reason: reason.into(),
-                            }],
-                        ),
-                    }
+                    let derived = match self.masked(link, record) {
+                        Ok(false) => derive(),
+                        Ok(true) => return,
+                        Err(reason) => vec![Derived::Blocked {
+                            reason: reason.into(),
+                        }],
+                    };
+                    owed.owe(source, record, derived);
                 }
             }
             Boundary::Undecided => {
@@ -106,48 +105,16 @@ impl<B: BindingEvents> Sources<B> {
                 let class = row.zip(lineage).map(|(row, lineage)| lineage.class(&row));
                 match class {
                     Some(Class::Inherited) => {
-                        self.prefix_seen.insert(key);
+                        self.prefix_seen.insert(key.to_owned());
                     }
-                    Some(Class::New) if self.prefix_seen.contains(&key) => {
-                        owed.owe(
-                            source,
-                            record,
-                            self.derive_record(deriver, source, record, identity_version, bindings),
-                        );
-                        self.decide(&key, Boundary::Owed { from: record.start });
+                    Some(Class::New) if self.prefix_seen.contains(key) => {
+                        owed.owe(source, record, derive());
+                        self.decide(key, Boundary::Owed { from: record.start });
                     }
-                    _ => self.pend(&key, record.start),
+                    _ => self.pend(key, record.start),
                 }
             }
         }
-    }
-
-    fn derive_record(
-        &self,
-        deriver: &mut UnitDeriver,
-        source: &SourceId,
-        record: &CapturedRecord,
-        version: u32,
-        bindings: Option<&[BindingEvent]>,
-    ) -> Vec<Derived> {
-        deriver.enter_source(source);
-        let mut ended = deriver.restart_before(source, record);
-        let notice_origin = || match bindings {
-            Some(events) => self.notice_origin_from(source, record, events),
-            None => self.notice_origin(source, record),
-        };
-        let logical_session = || notice_origin().ok().map(|origin| origin.logical_session);
-        if !deriver.input_notices_enabled() {
-            ended.extend(deriver.derive_with_session(record, version, logical_session));
-            return ended;
-        }
-        let origin = if super::super::input_notices::needs_origin(record) {
-            notice_origin()
-        } else {
-            Err("input notice candidate absent".into())
-        };
-        ended.extend(deriver.derive_scoped(record, source, version, origin, logical_session));
-        ended
     }
 
     pub(crate) fn notice_origin(
@@ -414,17 +381,22 @@ impl NativeSources {
         let Ok(projection) = seed.projection() else {
             return false;
         };
-        let registrations: Vec<_> = registrations
-            .into_iter()
-            .filter(|r| r.ticket.channel_id == channel && !r.not_sent)
-            .map(|mut registration| {
-                registration.devices.extend_from_slice(devices);
-                registration
-            })
-            .collect();
+        let prepared = std::cell::OnceCell::new();
+        let registrations = || {
+            prepared
+                .get_or_init(|| {
+                    registrations
+                        .iter()
+                        .filter(|r| r.ticket.channel_id == channel && !r.not_sent)
+                        .cloned()
+                        .map(|r| super::super::input_facts::native::with_devices(r, devices))
+                        .collect::<Vec<_>>()
+                })
+                .as_slice()
+        };
         let generation = (revisions, channel, devices);
         let used = observe_memo::Use::Anchored;
-        let Ok(stamp) = seed.stamp(used, generation, &registrations) else {
+        let Ok(stamp) = seed.stamp(used, generation, registrations) else {
             return false;
         };
         let key = (
@@ -432,7 +404,7 @@ impl NativeSources {
             format!("{}:{devices:?}", stamp.fingerprint),
         );
         self.anchors
-            .settle(source, key, || projection.memberships(&registrations))
+            .settle(source, key, || projection.memberships(registrations()))
     }
 
     fn append(&mut self, source: &SourceId, record: &CapturedRecord) {
@@ -463,17 +435,25 @@ impl NativeSources {
             provider: crate::services::tui_o::shadow::ShadowProvider::Claude,
             source: source.clone(),
         };
-        let mut registrations = snapshot.registrations;
-        for registration in &mut registrations {
-            registration.devices.extend_from_slice(devices);
-        }
-        unbound(&binding, &registrations);
-        registrations.retain(|r| {
-            r.ticket.channel_id == channel && (r.ticket.source.is_none() || r.matches(&binding))
-        });
+        unbound(&binding, &snapshot.registrations, devices);
+        let prepared = std::cell::OnceCell::new();
+        let registrations = || {
+            prepared
+                .get_or_init(|| {
+                    snapshot
+                        .registrations
+                        .iter()
+                        .filter(|r| r.ticket.channel_id == channel)
+                        .cloned()
+                        .map(|r| super::super::input_facts::native::with_devices(r, devices))
+                        .filter(|r| r.ticket.source.is_none() || r.matches(&binding))
+                        .collect::<Vec<_>>()
+                })
+                .as_slice()
+        };
         let generation = (snapshot.registry_revisions.as_slice(), channel, devices);
-        let stamp = seed.stamp(observe_memo::Use::Observed, generation, &registrations)?;
-        let (evidence, barriers, receipts) = seed.analyzed(&registrations, stamp.spelled, raw)?;
+        let stamp = seed.stamp(observe_memo::Use::Observed, generation, registrations)?;
+        let (evidence, barriers, receipts) = seed.analyzed(registrations, stamp.spelled, raw)?;
         Ok((
             Observation {
                 binding,
@@ -648,8 +628,8 @@ impl<B: BindingEvents> Sources<B> {
         let native = self.native.as_ref()?;
         let origin = self.native_origin(source, record, None).ok()?;
         let snapshot = port.inner.snapshot(origin).await.ok()?;
-        for mut ticket in snapshot.registrations {
-            ticket.devices.clone_from(&observed.devices);
+        for ticket in snapshot.registrations {
+            let ticket = super::super::input_facts::native::with_devices(ticket, &observed.devices);
             let receipted = ticket.candidate && !ticket.receipts.is_empty();
             let Some(held) = ticket.ticket.source.clone().filter(|_| receipted) else {
                 continue;

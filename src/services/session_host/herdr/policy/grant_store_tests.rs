@@ -190,3 +190,47 @@ fn durable_grant_codec_requires_version_and_complete_validation_tokens() {
         "grant_newer_schema_is_not_corruption_contract: {result:?}"
     );
 }
+
+#[tokio::test]
+async fn grant_boot_restoration_reaps_only_stale_unlocked_orphan_lock_sidecars() {
+    use std::os::unix::fs::OpenOptionsExt;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("grants");
+    let store = FileGrantStore::new(Some(root.clone()));
+    let endpoint = endpoint("one");
+    store.save(grant(&endpoint, "paired", 7)).await.unwrap();
+    let path = |name: &str, suffix: &str| {
+        let key = durable::key(&(&endpoint, name)).unwrap();
+        root.join(format!("{key}.{suffix}"))
+    };
+    let file = |path: &std::path::Path| {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(path)
+            .unwrap()
+    };
+    let [orphan, locked, pending, recent] =
+        ["orphan", "locked", "pending", "recent"].map(|name| path(name, "lock"));
+    let paired = path("paired", "lock");
+    file(&path("pending", "pending"));
+    let stale = std::time::SystemTime::now() - std::time::Duration::from_secs(8 * 24 * 60 * 60);
+    for sidecar in [&orphan, &locked, &pending, &paired] {
+        file(sidecar).set_modified(stale).unwrap();
+    }
+    file(&recent);
+    let holder = file(&locked);
+    holder.lock().unwrap();
+
+    let restored = store.load_all(std::slice::from_ref(&endpoint)).await;
+    assert!(
+        matches!(&restored, Err(reason) if reason.contains("policy_publication_pending")),
+        "{restored:?}"
+    );
+    assert!(!orphan.exists(), "stale unlocked orphan sidecar remains");
+    for kept in [&locked, &pending, &recent, &paired] {
+        assert!(kept.exists(), "{} was reaped", kept.display());
+    }
+}

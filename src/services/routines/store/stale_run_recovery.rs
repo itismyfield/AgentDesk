@@ -46,7 +46,7 @@ impl RoutineStore {
                    r.id AS routine_id,
                    CASE WHEN closed.run_spec IS NULL THEN r.agent_id
                         ELSE closed.run_spec ->> 'agent_id' END AS agent_id,
-                   r.script_ref,
+                   COALESCE(r.script_ref, r.runner->>'program') AS script_ref,
                    r.name,
                    CASE WHEN closed.run_spec IS NULL THEN r.discord_thread_id
                         ELSE closed.run_spec ->> 'discord_thread_id' END AS discord_thread_id,

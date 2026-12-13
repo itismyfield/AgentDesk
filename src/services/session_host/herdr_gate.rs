@@ -40,7 +40,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
     ExpectedExecution, HostedExecution, HostedLocation, HostedState, ProcessStamp,
 };
 use crate::services::herdr_admission::{self, StopCause};
-use crate::services::tmux_common::host_marker::{HostKindMarker, read_host_kind_marker};
+use crate::services::session_host::{HostKindMarker, read_host_kind_marker};
 
 /// Why the gate let nothing through; every case is decided before any input is written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -659,6 +659,17 @@ impl HerdrTarget {
         let pane_id = self.0.pane.clone();
         let keys = keys.iter().map(|key| herdr_key(*key).to_string()).collect();
         self.send_pinned(HerdrRequest::PaneSendKeys { pane_id, keys })
+    }
+
+    #[cfg(unix)]
+    pub fn pinned_key_host(&self) -> impl super::InteractiveSessionHost {
+        use super::{herdr_host::HerdrHost, herdr_registry::Shared};
+
+        HerdrHost::with_pinned_keys(
+            self.0.endpoint.clone(),
+            Shared::new(self.0.transport.clone()),
+            self.clone(),
+        )
     }
 
     /// The stop owner already pinned Cancel; sending Escape consumes that same judgment.

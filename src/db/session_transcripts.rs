@@ -7,7 +7,7 @@ use crate::db::session_agent_resolution::resolve_agent_id_for_session_pg;
 
 #[path = "session_transcripts/event.rs"]
 mod event;
-pub use event::{SessionTranscriptEvent, SessionTranscriptEventKind};
+pub use event::{NO_REPLY_RESULT_STATUS, SessionTranscriptEvent, SessionTranscriptEventKind};
 
 mod channel_clear_boundary;
 pub use channel_clear_boundary::{
@@ -166,15 +166,6 @@ where
         channel_pairs_after_clear_boundary(rows),
     ))
 }
-
-// #4658: frontier-bounded transcript reads for immutable context snapshots.
-//
-// The capture path (scheduled-message context snapshots) freezes a channel's
-// conversation at the last-observed `session_transcripts.id`. It reads the
-// frontier and the frontier-bounded recent pairs on the SAME transaction that
-// inserts the reservation, so the boundary is atomic with respect to concurrent
-// transcript inserts. Rendering/digesting happens in
-// `services::scheduled_messages::context_snapshot`.
 
 const FETCH_CHANNEL_PAIRS_UP_TO_FRONTIER_SQL: &str = "SELECT transcript.user_message,
             transcript.assistant_message,
@@ -402,6 +393,20 @@ pub(crate) async fn persist_turn_db_with_clear_fence(
     persist_turn_db_in_context(pg_pool, entry, fence, true).await
 }
 
+enum TranscriptWriter {
+    Ordinary(Option<ChannelClearFence>),
+    NativeCompletion,
+}
+
+pub async fn persist_native_completion_db(
+    pg_pool: Option<&PgPool>,
+    entry: PersistSessionTranscript<'_>,
+    channel_context: bool,
+) -> Result<bool> {
+    let writer = TranscriptWriter::NativeCompletion;
+    persist_transcript(pg_pool, entry, channel_context, writer).await
+}
+
 /// `channel_context` false stores the turn as completion evidence that its channel's
 /// recent-context and snapshot reads never return; a stored exclusion is never lifted.
 pub async fn persist_turn_db_in_context(
@@ -409,6 +414,16 @@ pub async fn persist_turn_db_in_context(
     entry: PersistSessionTranscript<'_>,
     fence: Option<ChannelClearFence>,
     channel_context: bool,
+) -> Result<bool> {
+    let writer = TranscriptWriter::Ordinary(fence);
+    persist_transcript(pg_pool, entry, channel_context, writer).await
+}
+
+async fn persist_transcript(
+    pg_pool: Option<&PgPool>,
+    entry: PersistSessionTranscript<'_>,
+    channel_context: bool,
+    writer: TranscriptWriter,
 ) -> Result<bool> {
     let Some(pool) = pg_pool else {
         return Err(anyhow!("postgres pool is required to persist transcript"));
@@ -421,7 +436,7 @@ pub async fn persist_turn_db_in_context(
     prepared.channel_context = channel_context;
 
     // Required proof never falls back to the legacy timestamp/fail-open path.
-    if let Some(captured) = fence {
+    if let TranscriptWriter::Ordinary(Some(captured)) = &writer {
         let Some(channel_id) = prepared.channel_id.as_deref() else {
             tracing::warn!(channel_id = %captured.channel_id, reason = "missing_channel", "transcript fence rejected");
             return Ok(false);
@@ -454,20 +469,24 @@ pub async fn persist_turn_db_in_context(
         return Ok(true);
     }
 
-    let Some(channel_id) = prepared.channel_id.as_deref() else {
-        persist_turn_pg(pool, &prepared).await?;
-        return Ok(true);
-    };
-    let Some(turn_started_at) = entry
+    let native = matches!(writer, TranscriptWriter::NativeCompletion);
+    let started = entry
         .turn_started_at_millis
-        .and_then(chrono::DateTime::<chrono::Utc>::from_timestamp_millis)
+        .and_then(chrono::DateTime::<chrono::Utc>::from_timestamp_millis);
+    let (Some(channel_id), Some(turn_started_at)) = (prepared.channel_id.as_deref(), started)
     else {
+        if native {
+            return Err(anyhow!(
+                "native completion requires a channel and turn start"
+            ));
+        }
         persist_turn_pg(pool, &prepared).await?;
         return Ok(true);
     };
 
     let mut tx = match pool.begin().await {
         Ok(tx) => tx,
+        Err(error) if native => return Err(error.into()),
         Err(error) => {
             tracing::warn!(
                 channel_id,
@@ -479,6 +498,9 @@ pub async fn persist_turn_db_in_context(
         }
     };
     if let Err(error) = lock_channel_transcript_clear_fence(&mut tx, channel_id).await {
+        if native {
+            return Err(error);
+        }
         tracing::warn!(
             channel_id,
             error = %error,
@@ -489,15 +511,39 @@ pub async fn persist_turn_db_in_context(
         return Ok(true);
     }
 
-    let boundary = sqlx::query_scalar::<_, Option<chrono::DateTime<chrono::Utc>>>(
-        "SELECT cleared_at FROM channel_session_clear_boundaries WHERE channel_id = $1",
-    )
-    .bind(channel_id)
-    .fetch_optional(&mut *tx)
-    .await;
-    let should_skip = match boundary {
-        Ok(Some(Some(cleared_at))) => turn_started_at <= cleared_at,
-        Ok(_) => false,
+    let boundary = if native {
+        sqlx::query_as::<_, (Option<chrono::DateTime<chrono::Utc>>, bool)>(
+            "SELECT boundary.cleared_at, EXISTS (
+                 SELECT 1 FROM session_transcripts AS transcript
+                 WHERE transcript.channel_id = boundary.channel_id AND transcript.turn_id = $2
+                   AND transcript.id <= boundary.cleared_through_id
+             ) FROM channel_session_clear_boundaries AS boundary WHERE boundary.channel_id = $1",
+        )
+        .bind(channel_id)
+        .bind(&prepared.turn_id)
+        .fetch_optional(&mut *tx)
+        .await
+    } else {
+        sqlx::query_scalar::<_, Option<chrono::DateTime<chrono::Utc>>>(
+            "SELECT cleared_at FROM channel_session_clear_boundaries WHERE channel_id = $1",
+        )
+        .bind(channel_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map(|row| row.map(|time| (time, false)))
+    };
+    match boundary {
+        Ok(Some((Some(cleared_at), covered))) if turn_started_at <= cleared_at => {
+            if !native {
+                tx.rollback().await.map_err(|error| {
+                    anyhow!("rollback pre-clear transcript transaction failed: {error}")
+                })?;
+                return Ok(false);
+            }
+            prepared.channel_context &= covered;
+        }
+        Ok(_) => {}
+        Err(error) if native => return Err(error.into()),
         Err(error) => {
             tracing::warn!(
                 channel_id,
@@ -512,12 +558,6 @@ pub async fn persist_turn_db_in_context(
             persist_turn_pg(pool, &prepared).await?;
             return Ok(true);
         }
-    };
-    if should_skip {
-        tx.rollback().await.map_err(|error| {
-            anyhow!("rollback pre-clear transcript transaction failed: {error}")
-        })?;
-        return Ok(false);
     }
 
     persist_turn_pg_on(&mut *tx, &prepared).await?;

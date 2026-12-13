@@ -490,6 +490,7 @@ fn settled_ownership_never_overrides_prepared_or_uncertain_send() {
         state.apply_for_test(
             Utc::now(),
             LedgerEntry::Prepared {
+                tool_card_members: Vec::new(),
                 reply_to: None,
                 serial: 0,
                 unit_key: input.unit_key.clone().unwrap(),
@@ -668,4 +669,65 @@ fn terminal_partial_evidence_stays_excluded_when_its_native_key_is_enriched() {
         Some("input_notice_source")
     );
     assert_eq!(state.input_notices().settled.len(), 1);
+}
+
+fn settled_state(input: &NoticeEvidence) -> (LedgerState, usize) {
+    let mut state = LedgerState::starting_at_for_test(0);
+    apply(
+        &mut state,
+        NoticeEntry::Materialized {
+            evidence: Box::new(input.clone()),
+        },
+    );
+    assert_eq!(
+        only_materialized(state.input_notices()).as_ref(),
+        Some(input)
+    );
+    let unsettled = state.notice_bytes_for_test();
+    apply(&mut state, owned_settlement(input));
+    assert!(state.violation().is_none());
+    (state, unsettled)
+}
+
+#[test]
+fn i8471_settled_notice_drops_its_record_and_still_judges_replays_by_digest() {
+    let input = evidence("owned", "registered frame", 0);
+    let (mut state, unsettled) = settled_state(&input);
+    let settled = state.notice_bytes_for_test();
+    assert_eq!(
+        unsettled - settled,
+        input.raw_record.len() + input.payload.as_ref().unwrap().len()
+    );
+    let kept = state.input_notices().evidence.values().next().unwrap();
+    assert_eq!(kept.payload, None);
+    apply(
+        &mut state,
+        NoticeEntry::Materialized {
+            evidence: Box::new(input.clone()),
+        },
+    );
+    apply(&mut state, owned_settlement(&input));
+    assert_eq!(state.violation(), None);
+    assert_eq!(state.notice_bytes_for_test(), settled);
+    assert_eq!(state.input_notices().settled.len(), 1);
+
+    for (changed, reason) in [
+        (
+            evidence("owned", "registered frams", 0),
+            "input notice source record changed",
+        ),
+        (
+            evidence("owned", "another frame", 500),
+            "input notice UUID changed its content",
+        ),
+    ] {
+        let (mut state, _) = settled_state(&input);
+        apply(
+            &mut state,
+            NoticeEntry::Materialized {
+                evidence: Box::new(changed),
+            },
+        );
+        assert_eq!(state.violation(), Some(reason));
+    }
 }

@@ -15,8 +15,6 @@ pub(super) async fn run(program: &str, args: &[&str]) -> Option<Vec<u8>> {
         .stderr(Stdio::null())
         .stdout(Stdio::piped())
         .kill_on_drop(true);
-    #[cfg(windows)]
-    command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
     let mut child = command.spawn().ok()?;
     let stdout = child.stdout.take()?;
     tokio::time::timeout(COMMAND_TIMEOUT, async {

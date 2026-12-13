@@ -1,0 +1,4 @@
+input-single-path/InputOwnershipFailoverIntake.cfg	InputOwnershipFailoverIntake	-	-
+input-single-path/InputOwnershipFailoverIntakeBefore.cfg	InputOwnershipFailoverIntake	NoCrossNodeRedelivery	-
+input-single-path/InputOwnershipFailoverIntakeBeforeReverse.cfg	InputOwnershipFailoverIntake	NoCrossNodeRedelivery	-
+input-single-path/InputOwnershipFailoverIntakeIncident.cfg	InputOwnershipFailoverIntake	-	-

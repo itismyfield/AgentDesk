@@ -1,6 +1,6 @@
 //! Admission by a stable ticket: the caller fixes the ticket before recording its own intent, asks
 //! again with it after Pending or a restart, and looks it up without admitting.
-use crate::services::engine_runtime::health_port::owner_input::new_owner_input_ticket;
+use crate::services::discord::health::health_port::owner_input::new_owner_input_ticket;
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, PendingQueueItem};
 
 #[derive(Clone, Debug, PartialEq, Eq)]

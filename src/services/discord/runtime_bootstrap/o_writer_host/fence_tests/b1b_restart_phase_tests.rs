@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::services::discord::commands::control::codex_clear_relaunch_tests::CanaryFixture;
+use crate::services::session_host;
 use dedupe::binding_context::{BindingContext, SpawnNonceMarker};
 
 #[tokio::test(flavor = "current_thread")]
@@ -46,7 +47,7 @@ pub(super) async fn restart(
     let era_file = store_root.join("o_era");
     let init_file = store_root.join(CANARY_CHANNEL.to_string()).join("init");
     let metadata = [fs::read(&era_file).unwrap(), fs::read(&init_file).unwrap()];
-    let nonce_path = crate::services::tmux_common::session_temp_path(CANARY_TMUX, "spawn_nonce");
+    let nonce_path = session_host::session_temp_path(CANARY_TMUX, "spawn_nonce");
     let nonce_bytes = fs::read(&nonce_path).unwrap();
     let archive = PathBuf::from(&context.owner_runtime_root)
         .join("runtime/binding_evidence/codex")

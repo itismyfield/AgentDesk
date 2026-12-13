@@ -17,6 +17,7 @@ fn terminal_snapshot(user_msg_id: u64, turn_nonce: &str) -> SyntheticClaimSnapsh
     SyntheticClaimSnapshot {
         recovery_actor: None,
         user_msg_id,
+        completed_input_generation: None,
         turn_nonce: Some(turn_nonce.to_string()),
         turn_source_external: false,
         relay_owner_watcher: false,

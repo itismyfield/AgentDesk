@@ -258,6 +258,8 @@ def supervise(base, instance_id, ambient, *, binary_sha256, head, wall_timeout,
     _bounds(wall_timeout, stop_grace, max_gateway)
     started = time.monotonic()
     manifest = validate(base, instance_id, ambient, check_ports=False)
+    if "claude_login" in manifest and resources is None:
+        raise InstanceError('a Claude login requires owned runtime resources')
     if profile_spec(manifest["profile"])["verified_run"]:
         # A missing frame is never a reason to fall back to the unverified legacy start.
         if resources is None:
@@ -369,9 +371,13 @@ def _supervise_resources(manifest, specification, binary, environment, lease, de
         lease.verify()
         if time.monotonic() >= deadline:
             raise InstanceError("resource startup exhausted wall budget")
+        launch = {}
+        if (verification is not None and sys.platform.startswith("linux")
+                and binary == Path(manifest["root"]) / "runtime/agentdesk"):
+            launch["executable"] = f"/proc/self/fd/{verification[0]}"
         child = spawn([str(binary), "dcserver"], cwd=manifest["root"], env=environment,
-                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                      stderr=subprocess.DEVNULL, close_fds=True, pass_fds=(lease.fd,) + ((verification[0],) if verification else ()))
+                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                      close_fds=True, pass_fds=(lease.fd,) + ((verification[0],) if verification else ()), **launch)
         if verification is not None:
             try:
                 witness = identity.wait_health(manifest, lease.nonce, child.pid, verification[1],

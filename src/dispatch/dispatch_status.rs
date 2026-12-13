@@ -3,6 +3,7 @@ use serde_json::json;
 use sqlx::{PgPool, Row};
 
 use super::dispatch_query::query_dispatch_row_pg;
+use crate::db::cluster::task_semaphores;
 use crate::services::auto_queue::transactions;
 use crate::{db::auto_queue::phase_gate_verdict, engine::PolicyEngine};
 
@@ -787,7 +788,7 @@ async fn set_dispatch_status_on_pg_tx_with_sync(
         }
 
         if plan.is_terminal {
-            crate::db::dispatch_semaphores::release_dispatch_semaphores_on_pg_tx(tx, dispatch_id)
+            task_semaphores::release_dispatch_semaphores_on_pg_tx(tx, dispatch_id)
                 .await
                 .map_err(|error| {
                     anyhow::anyhow!(
@@ -1494,7 +1495,7 @@ mod auto_queue_phase_gate_finalize_wrapper_tests {
         infer_phase_gate_verdict_details, maybe_inject_phase_gate_verdict_pg,
         set_dispatch_status_on_pg_async,
     };
-    use crate::db::auto_queue::test_support::TestPostgresDb;
+    use crate::db::test_postgres_db::TestPostgresDb;
     use serde_json::{Value, json};
     use sqlx::{PgPool, Row};
 
@@ -1976,7 +1977,7 @@ mod auto_queue_phase_gate_finalize_wrapper_tests {
 #[cfg(test)]
 mod review_skip_pg_tests {
     use super::restore_auto_queue_mainline_after_review_skip_on_pg;
-    use crate::db::auto_queue::test_support::TestPostgresDb;
+    use crate::db::test_postgres_db::TestPostgresDb;
     use sqlx::PgPool;
 
     async fn seed_card_in_review(pool: &PgPool) {

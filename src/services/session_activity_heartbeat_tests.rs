@@ -1,4 +1,5 @@
 //! A local session whose host marker is not tmux is read by its heartbeat, never by a tmux probe.
+use crate::services::session_host;
 use std::collections::HashSet;
 
 use chrono::Utc;
@@ -19,7 +20,7 @@ fn resolve_reads_another_hosts_local_session_by_heartbeat() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let tmux = crate::services::discord::host_defer_gate::tests::ScriptedTmux::install();
     let (herdr, legacy) = ("AgentDesk-claude-p4c2-herdr", "AgentDesk-claude-p4c2-tmux");
-    let marker = crate::services::tmux_common::session_temp_path(herdr, "host_kind");
+    let marker = session_host::session_temp_path(herdr, "host_kind");
     std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
     std::fs::write(&marker, "herdr").unwrap();
     let mut resolver = SessionActivityResolver::new();

@@ -92,7 +92,6 @@ esac
                     Some(60),
                     300_000,
                     None,
-                    None,
                 );
                 if let Some(handle) =
                     crate::services::session_backend::remove_process_session(&name)

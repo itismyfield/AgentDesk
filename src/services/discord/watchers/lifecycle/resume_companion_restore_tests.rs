@@ -13,6 +13,7 @@ use crate::services::discord::tmux::{ReaderStartObservation, restore_tmux_watche
 use crate::services::discord::turn_presence::activity::Activity;
 use crate::services::provider::ProviderKind;
 use crate::services::provider::ProviderRuntimeExt;
+use crate::services::session_host;
 use crate::services::tui_prompt_dedupe as dedupe;
 use poise::serenity_prelude::ChannelId;
 use serde_json::json;
@@ -565,9 +566,9 @@ fn rehydrated_fallback_commit_refuses_a_marker_lost_after_scan() {
         .expect("the scan admits the marked binding");
         let binding = dedupe::runtime_binding_for_tmux_session(&fixture.session);
         let published = dedupe::runtime_binding_recorded_at_for_tests(&fixture.session);
-        std::fs::remove_file(crate::services::tmux_common::session_temp_path(
+        std::fs::remove_file(session_host::session_temp_path(
             &fixture.session,
-            crate::services::tmux_common::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT,
+            session_host::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT,
         ))
         .unwrap();
         let claims = std::cell::Cell::new(0);

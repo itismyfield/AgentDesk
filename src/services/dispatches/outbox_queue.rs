@@ -16,9 +16,9 @@ use crate::db::dispatches::outbox::{
     DispatchOutboxRow, dispatch_notify_delivery_suppressed_pg, mark_dispatch_dispatched_pg,
     mark_outbox_done_pg, mark_outbox_failed_pg, schedule_outbox_retry_pg,
 };
+use crate::services::discord::health::health_port::SlotRowGuard;
 use crate::services::dispatches::discord_delivery::DispatchNotifyDeliveryResult;
 use crate::services::dispatches::outbox_claiming::claim_pending_dispatch_outbox_batch_pg;
-use crate::services::engine_runtime::health_port::SlotRowGuard;
 use sqlx::PgPool;
 use std::sync::Arc;
 use tracing::Instrument as _;

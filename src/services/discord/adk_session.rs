@@ -801,7 +801,7 @@ mod compact_threshold_tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn context_thresholds_read_kv_rows_and_report_each_outage_once() {
         use std::sync::atomic::AtomicBool;
-        let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+        let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
             "agentdesk_context_thresholds",
             "context thresholds",
         )

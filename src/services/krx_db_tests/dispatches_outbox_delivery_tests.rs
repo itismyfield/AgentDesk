@@ -6,7 +6,7 @@ use sqlx::Row;
 
 #[tokio::test]
 async fn old_owner_completion_after_stale_reclaim_is_noop_pg() {
-    let Some(pg_db) = crate::dispatch::test_support::DispatchPostgresTestDb::try_create(
+    let Some(pg_db) = crate::db::dispatch_test_db::DispatchPostgresTestDb::try_create(
         "agentdesk_dispatch_outbox_lease",
         "dispatch outbox lease fencing tests",
     )
@@ -16,7 +16,7 @@ async fn old_owner_completion_after_stale_reclaim_is_noop_pg() {
     };
     let pool = pg_db.connect_and_migrate().await;
 
-    crate::dispatch::test_support::seed_pg_dispatch(&pool, "dispatch-lease-fence", "Lease fence")
+    crate::db::dispatch_test_db::seed_pg_dispatch(&pool, "dispatch-lease-fence", "Lease fence")
         .await;
     let row = sqlx::query(
         "INSERT INTO dispatch_outbox (

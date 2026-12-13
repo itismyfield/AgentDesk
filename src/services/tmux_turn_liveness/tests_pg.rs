@@ -2,8 +2,8 @@ use super::idle_cleanup_session_is_unoccupied;
 
 #[tokio::test]
 async fn thread_gc_preserves_resume_rows_when_new_turn_starts_or_kill_failed_pg() {
-    use crate::services::platform::tmux::SessionPresence;
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    use crate::services::session_host::SessionPresence;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let thread_channel_id = "100000000000000081";
     let synthetic_key = format!("test-host:AgentDesk-claude-gc-t{thread_channel_id}");
@@ -103,7 +103,7 @@ async fn thread_gc_preserves_resume_rows_when_new_turn_starts_or_kill_failed_pg(
 
 #[tokio::test]
 async fn idle_cleanup_preserves_approval_and_background_children_pg() {
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let key = "test-host:AgentDesk-claude-idle-cleanup-parent";
     let parent_id: i64 = sqlx::query_scalar(
@@ -166,7 +166,7 @@ async fn idle_cleanup_preserves_approval_and_background_children_pg() {
 async fn cleanup_host_never_reads_a_missing_or_unreadable_lookup_as_legacy_pg() {
     use super::cleanup_host::{CleanupHostRefusal, confirm_legacy_tmux_channel_pg};
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let key = "test-host:AgentDesk-claude-host-check";
     sqlx::query(

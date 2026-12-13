@@ -3,6 +3,7 @@
 #[path = "cold_start_incident_e2e_tests.rs"]
 mod cold_start_incident;
 
+use crate::services::session_host;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -430,10 +431,7 @@ impl Watcher {
     }
 
     fn generation(&self) {
-        let path = PathBuf::from(crate::services::tmux_common::session_temp_path(
-            &self.tmux,
-            "generation",
-        ));
+        let path = PathBuf::from(session_host::session_temp_path(&self.tmux, "generation"));
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, "cancel-reclaim-generation").unwrap();
     }

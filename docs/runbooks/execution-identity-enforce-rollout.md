@@ -52,7 +52,7 @@ they leave any trace at all — see step 2 for what is measurable.
 
 ### A — Never written under this runtime root
 
-`tmux_common::session_temp_path` builds the marker path under
+`session_host::session_temp_path` builds the marker path under
 `agentdesk_temp_dir()` from `session_temp_prefix(name)`, and that prefix embeds a
 hash over two inputs: the runtime root (`current_tmux_owner_marker()`, built from
 `config::runtime_root`) and the host namespace
@@ -60,7 +60,7 @@ hash over two inputs: the runtime root (`current_tmux_owner_marker()`, built fro
 outside the six spawn sites, so no marker was ever minted; or it was spawned
 under a **different runtime root or host namespace** (dev↔release switch,
 `AGENTDESK_ROOT_DIR` change, hostname change) and is now read under the current
-one — the prefix differs, so `tmux_common::resolve_session_temp_path` misses at
+one — the prefix differs, so `session_host::resolve_session_temp_path` misses at
 the persistent path and also at the legacy `$TMPDIR` fallback.
 
 This is the issue's "A0 이전 배포 생존 세션". The marker long predates the fence
@@ -171,7 +171,7 @@ that decides it lives — not how to reproduce that rule by hand.
 **What `Unknown` is.** `read_spawn_nonce` returning `None`, which is three
 conditions, only the first of which a filename glob sees:
 
-1. `tmux_common::resolve_session_temp_path` finds neither the **exact**
+1. `session_host::resolve_session_temp_path` finds neither the **exact**
    persistent path nor the **exact** legacy `$TMPDIR` path. The path is exact,
    not suffixed, and its prefix carries a hash over the runtime root and host
    namespace (category A above). So a suffix glob (`*-<session>.spawn_nonce`)
@@ -187,10 +187,10 @@ conditions, only the first of which a filename glob sees:
 
 #### 2a. The path rule is the code — do not re-derive it
 
-The source of truth for the marker path is `tmux_common::session_temp_prefix`
+The source of truth for the marker path is `session_host::session_temp_prefix`
 (what is hashed and how the prefix is assembled) together with
 `session_temp_path` / `resolve_session_temp_path` (the two candidate paths and
-their order), over the two prefix inputs `tmux_common::current_tmux_owner_marker`
+their order), over the two prefix inputs `session_host::current_tmux_owner_marker`
 (via `config::runtime_root`) and `tmux_common::host_temp_namespace`. Read those
 when you need the rule.
 

@@ -12,12 +12,12 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 try:
-    from scripts.rust_lex import StripState, strip_line
+    from scripts.rust_lex import RustSource, StripState, strip_line
     from scripts.rust_production import _production_text
     from scripts import test_only_module_skip_pin as skip_pin
     from scripts.ci import rust_test_sources
 except ModuleNotFoundError:
-    from rust_lex import StripState, strip_line
+    from rust_lex import RustSource, StripState, strip_line
     from rust_production import _production_text
     import test_only_module_skip_pin as skip_pin
     from ci import rust_test_sources
@@ -85,6 +85,15 @@ def scope_spans(code):
 
 def enclosing(spans, offset):
     return [label for start, end, label in spans if start < offset < end]
+
+
+def caller_index(path, code, items):
+    spans = scope_spans(code)
+    names = {}
+    for name, start, _end, _signature in items:
+        scope = ''.join(label[1] + '::' for label in enclosing(spans, start) if label)
+        names[start] = f'{path}::{scope}{name}'
+    return names, Counter(names.values())
 
 
 def functions(code):
@@ -317,6 +326,8 @@ def scan_text(path, code, wrappers=None):
         owner = sorted((item for item in fn_items if item[1] <= at < item[2]), key=lambda item: item[2] - item[1])
         if called or not owner or not locally_bound(name, code[owner[0][1]:owner[0][2]]):
             refs.append((at, api))
+    if not yaml_parsers:
+        return refs, errors, fn_items
     for _name, start, end, _signature in fn_items:
         fn_code = code[start:end]
         parses = [offset for offset in yaml_parsers if start <= offset < end]
@@ -421,19 +432,19 @@ def audit(sources, entries, *, required=ANCHORS):
             continue
         errors.extend(issues)
         reference_count += sum(not api.startswith('wrapper:') for _offset, api in refs)
-        owned, spans = defaultdict(Counter), None
+        owned, caller_names = defaultdict(Counter), None
         for offset, api in refs:
             owner = [item for item in items if item[1] <= offset < item[2]]
             owner.sort(key=lambda item: item[2] - item[1])
             if not owner:
                 errors.append(f'{path}:{code[:offset].count(chr(10)) + 1}: unowned {api}')
                 continue
-            name, _start, _end, _signature = owner[0]
+            name, start, _end, _signature = owner[0]
             if api.startswith('wrapper:'):
-                spans = scope_spans(code) if spans is None else spans
-                scope = lambda item: ''.join(label[1] + '::' for label in enclosing(spans, item[1]) if label)
-                caller = f'{path}::{scope(owner[0])}{name}'
-                if sum(f'{path}::{scope(item)}{item[0]}' == caller for item in items) != 1:
+                if caller_names is None:
+                    caller_names, caller_counts = caller_index(path, code, items)
+                caller = caller_names[start]
+                if caller_counts[caller] != 1:
                     errors.append(f'{caller}: ambiguous caller of {api[8:]}')
                 observed_callers[api[8:]][caller] += 1
                 continue
@@ -534,10 +545,11 @@ def production_sources(root, files, skipped, entries):
     wrapper_files = {(root / row['file']).resolve() for row in entries if row.get('kind') in WRAPPER_KINDS
                      and isinstance(row.get('file'), str)}
     for path in files:
-        raw = path.read_text('utf-8')
+        parsed = None if path in skipped else RustSource.read(path)
+        raw = parsed.text if parsed is not None else path.read_text('utf-8')
         errors.extend(lexical_errors(str(path.relative_to(root)), raw))
-        if path not in skipped:
-            production = sources[path.relative_to(root).as_posix()] = _production_text(path)
+        if parsed is not None:
+            production = sources[path.relative_to(root).as_posix()] = _production_text(path, parsed=parsed)
             errors.extend(mount_errors(root, path, raw, production, skipped_targets, wrapper_files))
     return sources, errors
 

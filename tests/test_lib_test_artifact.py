@@ -1,12 +1,13 @@
 """Exercise shared libtest and fallback without compiling or running Rust."""
 
 import importlib.util
+from io import StringIO
 import json
 import os
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 import sys
 
 
@@ -272,7 +273,7 @@ class LibTestArtifactTests(unittest.TestCase):
                                                     "beta::ignored": {"ignored": True},
                                                 }}}}
 
-    def import_nextest(self, source, listing):
+    def import_nextest(self, source, listing, root=None):
         def capture(argv, root, env=None):
             if argv[:3] == ["cargo", "nextest", "list"]:
                 self.assertIn("--archive-file", argv)
@@ -280,7 +281,7 @@ class LibTestArtifactTests(unittest.TestCase):
                 return json.dumps(listing)
             return self.capture(argv, root, env)
         with patch.object(artifact, "_capture", side_effect=capture):
-            artifact.prepare_nextest(self.directory, source, self.root)
+            artifact.prepare_nextest(self.directory, source, root or self.root)
         os.environ["ADK_LIB_TEST_ARTIFACT"] = str(self.directory)
 
     def test_nextest_archive_reuses_one_binary_without_cargo_build(self):
@@ -293,27 +294,99 @@ class LibTestArtifactTests(unittest.TestCase):
         os.environ["GITHUB_RUN_ATTEMPT"] = "3"
         self.assertEqual(artifact.validate(self.directory, self.root), self.directory / "lib-tests")
 
-    def test_workspace_archive_runs_each_package_from_its_own_binary(self):
+    def test_prepare_nextest_parses_each_inventory_once_and_preserves_bytes(self):
+        source, _ = self.nextest_source()
+        with patch.object(artifact, "_inventory", wraps=artifact._inventory) as inventory:
+            self.import_nextest(source, self.nextest_list(source))
+        self.assertEqual((self.directory / "plain.list").read_bytes(), PLAIN.encode())
+        self.assertEqual((self.directory / "ignored.list").read_bytes(), IGNORED.encode())
+        self.assertCountEqual([call.args[0] for call in inventory.call_args_list], [PLAIN, IGNORED])
+
+    def workspace_nextest_source(self):
         (self.root / "crates/adk-runtime").mkdir(parents=True)
         (self.root / "Cargo.toml").write_text('[package]\nname = "agentdesk"\n[workspace]\nmembers = ["crates/adk-runtime"]\n')
         (self.root / "crates/adk-runtime/Cargo.toml").write_text('[package]\nname = "adk-runtime"\n[lib]\npath = "lib.rs"\n')
         (self.root / "crates/adk-runtime/lib.rs").write_text("")
         source, plan = self.nextest_source()
         plan["workers"][0]["tests"].append(["adk-runtime", "gamma::pg"])
+        plan["ignored"].append(["adk-runtime", "alpha::test"])
         plan["universe_count"] = 2
         plan["universe_digest"] = nextest_ci._digest(sorted(plan["workers"][0]["tests"]))
         self.save_plan(source, plan)
         listing = self.nextest_list(source)
-        with self.assertRaisesRegex(ValueError, "workspace plan"):
-            self.import_nextest(source, listing)
         child = source / "extract/target/debug/deps/adk-runtime-fixture"
         child.write_bytes(b"fake member executable\n")
         child.chmod(0o755)
         listing["rust-suites"]["adk-runtime"] = {
             "binary-id": "adk-runtime", "kind": "lib", "binary-path": str(child),
-            "testcases": {"gamma::pg": {"ignored": False}},
+            "testcases": {"gamma::pg": {"ignored": False}, "alpha::test": {"ignored": True}},
         }
-        self.member = ("gamma::pg: test\n\n1 test, 0 benchmarks\n", "0 tests, 0 benchmarks\n")
+        self.member = ("alpha::test: test\ngamma::pg: test\n\n2 tests, 0 benchmarks\n",
+                       "alpha::test: test\n\n1 test, 0 benchmarks\n")
+        return source, listing
+
+    def test_workspace_producer_parses_each_package_inventory_once(self):
+        source, listing = self.workspace_nextest_source()
+        with patch.object(artifact, "_inventory", wraps=artifact._inventory) as parse:
+            self.import_nextest(source, listing)
+        for target, (plain, ignored) in ((self.directory, (PLAIN, IGNORED)),
+                                         (self.directory / "packages/adk-runtime", self.member)):
+            self.assertEqual((target / "plain.list").read_text(), plain)
+            self.assertEqual((target / "ignored.list").read_text(), ignored)
+        self.assertCountEqual(parse.call_args_list, [call(text) for text in (PLAIN, IGNORED, *self.member)])
+
+    def test_workspace_inventory_consumers_read_each_list_once_and_revalidate_members(self):
+        self.import_nextest(*self.workspace_nextest_source(), root=artifact.ROOT)
+        folders = (self.directory, self.directory / "packages/adk-runtime")
+        lists = [folder / name for folder in folders for name in ("plain.list", "ignored.list")]
+        command = ["list", "--directory", str(self.directory)]
+        for cli in (False, True):
+            for ignored, expected in ((False, PLAIN), (True, IGNORED)):
+                with (
+                    self.subTest(cli=cli, ignored=ignored),
+                    patch.object(Path, "read_text", autospec=True, side_effect=Path.read_text) as reads,
+                    patch.object(Path, "open", autospec=True, side_effect=Path.open) as opens,
+                    patch("sys.stdout", new_callable=StringIO) as output,
+                ):
+                    if cli:
+                        self.assertEqual(artifact.main(command + (["--ignored"] if ignored else [])), 0)
+                        self.assertEqual(output.getvalue(), expected)
+                    else:
+                        self.assertEqual(artifact.validated_inventory(artifact.ROOT, ignored), expected)
+                    self.assertCountEqual([c.args[0] for c in opens.call_args_list if c.args[1:] == ("rb",)],
+                                          lists + [folder / "lib-tests" for folder in folders])
+                    self.assertCountEqual([c.args[0] for c in reads.call_args_list],
+                                          lists + [self.directory / "metadata.json"])
+
+        self.member = (self.member[0], "0 tests, 0 benchmarks\n")
+        with patch("sys.stderr", new_callable=StringIO) as errors:
+            self.assertIsNone(artifact.validated_inventory(artifact.ROOT, ignored=True))
+            self.assertIn("inventory fallback: live binary inventory differs", errors.getvalue())
+        with (
+            patch("sys.stdout", new_callable=StringIO) as output,
+            patch("sys.stderr", new_callable=StringIO) as errors,
+        ):
+            self.assertEqual(artifact.main(command + ["--ignored"]), 1)
+            self.assertEqual(output.getvalue(), "")
+            self.assertIn("live binary inventory differs", errors.getvalue())
+
+    def test_member_artifact_run_resolves_package_dir_once(self):
+        source, listing = self.workspace_nextest_source()
+        self.import_nextest(source, listing)
+        member = self.directory / "packages/adk-runtime/lib-tests"
+        command = ["cargo", "test", "-p", "adk-runtime", "--lib", "--", "--exact", "gamma::pg"]
+        with patch.object(artifact, "_package_dir", wraps=artifact._package_dir) as lookup:
+            self.assertEqual(artifact.run(command, self.root, require_artifact=True), 0)
+        self.assertEqual(lookup.call_count, 1)
+        self.assertEqual(self.executed, [[str(member), "--exact", "gamma::pg"]])
+        self.assertEqual(self.cwds, [self.root / "crates/adk-runtime"])
+
+    def test_workspace_archive_runs_each_package_from_its_own_binary(self):
+        source, listing = self.workspace_nextest_source()
+        member_suite = listing["rust-suites"].pop("adk-runtime")
+        with self.assertRaisesRegex(ValueError, "workspace plan"):
+            self.import_nextest(source, listing)
+        listing["rust-suites"]["adk-runtime"] = member_suite
         self.import_nextest(source, listing)
         member = self.directory / "packages/adk-runtime/lib-tests"
         for command, binary in ((["-p", "adk-runtime", "--lib", "--", "--exact", "gamma::pg"], member),

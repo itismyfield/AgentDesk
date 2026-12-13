@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 #[cfg(unix)]
 use super::*;
 #[cfg(unix)]
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 #[cfg(unix)]
 use crate::services::campaign_execution::control::test_support as domain;
 #[cfg(unix)]

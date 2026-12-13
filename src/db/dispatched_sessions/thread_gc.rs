@@ -3,59 +3,10 @@
 use sqlx::PgPool;
 
 use super::hosted_execution::CleanupRow;
-use crate::db::session_agent_resolution::parse_thread_channel_id_from_session_key;
-
-async fn backfill_legacy_thread_channel_ids_pg(pool: &PgPool) -> usize {
-    let session_keys = match sqlx::query_scalar::<_, String>(
-        "SELECT session_key
-         FROM sessions
-         WHERE thread_channel_id IS NULL",
-    )
-    .fetch_all(pool)
-    .await
-    {
-        Ok(rows) => rows,
-        Err(error) => {
-            tracing::warn!(
-                "[dispatched-sessions] backfill_legacy_thread_channel_ids_pg: failed to load session keys: {error}"
-            );
-            return 0;
-        }
-    };
-
-    let mut updated = 0usize;
-    for session_key in session_keys {
-        let Some(thread_channel_id) = parse_thread_channel_id_from_session_key(&session_key) else {
-            continue;
-        };
-
-        match sqlx::query(
-            "UPDATE sessions
-             SET thread_channel_id = $1
-             WHERE session_key = $2
-               AND thread_channel_id IS NULL",
-        )
-        .bind(&thread_channel_id)
-        .bind(&session_key)
-        .execute(pool)
-        .await
-        {
-            Ok(result) => updated += result.rows_affected() as usize,
-            Err(error) => tracing::warn!(
-                "[dispatched-sessions] backfill_legacy_thread_channel_ids_pg: failed to update {}: {}",
-                session_key,
-                error
-            ),
-        }
-    }
-
-    updated
-}
 
 pub async fn load_stale_thread_cleanup_rows_pg(
     pool: &PgPool,
 ) -> Result<Vec<CleanupRow>, sqlx::Error> {
-    let _ = backfill_legacy_thread_channel_ids_pg(pool).await;
     sqlx::query(
         "SELECT s.id, s.session_key, s.provider, s.identity_kind, s.discord_token_hash,
                 s.channel_id, s.hosted_execution,

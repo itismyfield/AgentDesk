@@ -76,8 +76,10 @@ def _sites(path, text, production, *, module=(), exports=None):
         scope, function = metadata[i]
         names = resolve(names, scope, aliases, module=module, exports=exports)
         accessor = names[-1]
-        method = values[max(0, start - 1):start] == ["."]
         rule = accessor if accessor in RULES and accessor != "boot_channels" else None
+        if rule is None and accessor != "channels":
+            continue
+        method = values[max(0, start - 1):start] == ["."]
         if accessor == "channels" and names[-2:-1] == ["BootSessionHosts"]:
             rule = "boot_channels"
         receiver = receiver_start(values, start, matched) if method else start
@@ -141,7 +143,7 @@ def scan(repo):
         ts, aliases, module = views[path]
         if not any(t.kind == "code" and t.value in names for t in ts):
             continue
-        rows.extend(_sites(path.relative_to(repo).as_posix(), path.read_text("utf-8"), production,
+        rows.extend(_sites(path.relative_to(repo).as_posix(), inventory.source_texts[path], production,
                            module=module, exports=exports))
     return sorted(rows, key=identity)
 

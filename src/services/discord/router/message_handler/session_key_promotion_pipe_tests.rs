@@ -1,6 +1,6 @@
 use super::provider_dispatch::{StreamingTurn, execute};
 use crate::config::TestEnvVarGuard as Env;
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::discord::{adk_session, session_locator};
 use crate::services::platform::tmux::session_inventory::test_support::ChannelNamespace;
 use crate::services::provider::{CancelToken, ProviderKind};
@@ -223,7 +223,6 @@ else:
             compact_percent: None,
             compact_lower_bound_tokens: 0,
             compact_token_limit: None,
-            cache_ttl_minutes: None,
             dispatch_type: None,
             force_fresh: false,
             submission: None,

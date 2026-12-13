@@ -1,6 +1,6 @@
 #[cfg(any(test, feature = "test-support"))]
-pub use crate::services::engine_runtime::relay_state::lease::payload_lock_entries_for_test;
-pub use crate::services::engine_runtime::relay_state::lease::{
+pub use crate::services::discord::health::relay_state::lease::payload_lock_entries_for_test;
+pub use crate::services::discord::health::relay_state::lease::{
     DeliveryLeaseCell, LeaseHolder, LeaseOutcome, LeaseSnapshot, assert_payload_not_held,
     lease_now_ms,
 };

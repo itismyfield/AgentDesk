@@ -81,13 +81,24 @@ pub(crate) fn publish_durable(
     path: &Path,
     data: &str,
 ) -> Result<Published, PrePublishError> {
-    write_and_rename(path, data)?;
+    publish_durable_with(root, path, |file| file.write_all(data.as_bytes()))
+}
+
+fn publish_durable_with(
+    root: &Path,
+    path: &Path,
+    write: impl FnOnce(&mut fs::File) -> io::Result<()>,
+) -> Result<Published, PrePublishError> {
+    write_and_rename(path, write)?;
     Ok(Published {
         flush_status: flush_published(root, path),
     })
 }
 
-fn write_and_rename(path: &Path, data: &str) -> Result<(), PrePublishError> {
+fn write_and_rename(
+    path: &Path,
+    write: impl FnOnce(&mut fs::File) -> io::Result<()>,
+) -> Result<(), PrePublishError> {
     let failed = |stage, prefix| {
         move |error| PrePublishError {
             stage,
@@ -108,8 +119,7 @@ fn write_and_rename(path: &Path, data: &str) -> Result<(), PrePublishError> {
     #[cfg(any(test, feature = "test-support"))]
     flush_probe::inject(path, flush_probe::Step::Write, &tmp)
         .map_err(failed(PrePublishStage::Write, "write_all"))?;
-    file.write_all(data.as_bytes())
-        .map_err(failed(PrePublishStage::Write, "write_all"))?;
+    write(&mut file).map_err(failed(PrePublishStage::Write, "write_all"))?;
     #[cfg(any(test, feature = "test-support"))]
     flush_probe::inject(path, flush_probe::Step::FileSync, &tmp)
         .map_err(failed(PrePublishStage::FileSync, "sync_all"))?;
@@ -297,7 +307,15 @@ pub fn critical_publish_status(
     data: &str,
     context: AtomicWriteContext<'_>,
 ) -> Result<FlushStatus, String> {
-    match publish_durable(&trusted_root(&context), path, data) {
+    critical_publish_stream(path, |file| file.write_all(data.as_bytes()), context)
+}
+
+pub fn critical_publish_stream(
+    path: &Path,
+    write: impl FnOnce(&mut fs::File) -> io::Result<()>,
+    context: AtomicWriteContext<'_>,
+) -> Result<FlushStatus, String> {
+    match publish_durable_with(&trusted_root(&context), path, write) {
         Ok(published) => {
             log_flush_status(path, &context, &published.flush_status);
             Ok(published.flush_status)

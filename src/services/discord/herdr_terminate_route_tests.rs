@@ -1,6 +1,7 @@
 //! The operator route through the API router on the fake Herdr rig and a throwaway PG, and the
 //! helpers the route's own tests share; a test changing the live config runs in a child process.
 
+use crate::services::session_host;
 use std::sync::Arc;
 
 use axum::Router;
@@ -14,7 +15,7 @@ use crate::services::discord::herdr_terminate::{probe_after_close, probe_after_f
 use crate::services::discord::{ChannelId, SharedData};
 #[path = "herdr_terminate/never_started_tests.rs"]
 mod never_started_tests;
-use crate::db::auto_queue::test_support::TestPostgresDb;
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::server::routes::herdr_terminate_test_app as app;
 use crate::services::discord::health::HealthRegistry;
 use crate::services::discord::krx_session_host_test_host::herdr_termination_rig as herdr;
@@ -93,7 +94,7 @@ impl Node {
 
     fn marker(&self) -> std::path::PathBuf {
         let logical = self.key.rsplit_once(':').unwrap().1;
-        crate::services::tmux_common::session_temp_path(logical, "host_kind").into()
+        session_host::session_temp_path(logical, "host_kind").into()
     }
 
     async fn row(&self) -> Option<(herdr::HostedState, String)> {

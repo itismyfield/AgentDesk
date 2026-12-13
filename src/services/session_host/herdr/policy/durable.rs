@@ -15,6 +15,9 @@ use sha2::{Digest, Sha256};
 const LIMIT: usize = 1024 * 1024;
 #[cfg(unix)]
 const SIDECAR_ATTEMPTS: usize = 8;
+#[cfg(unix)]
+const ORPHAN_SIDECAR_RETENTION: std::time::Duration =
+    std::time::Duration::from_secs(7 * 24 * 60 * 60);
 #[derive(Clone)]
 pub struct Directory(pub Option<PathBuf>);
 
@@ -197,6 +200,56 @@ impl Directory {
         Ok(keys)
     }
 
+    pub(crate) fn reap_orphan_sidecars(&self, now: std::time::SystemTime) -> Result<usize, String> {
+        let root = self.root()?;
+        let entries = match fs::read_dir(root) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(0),
+            Err(e) => return Err(self.failure("", e)),
+        };
+        let cutoff = now
+            .checked_sub(ORPHAN_SIDECAR_RETENTION)
+            .ok_or_else(|| self.failure("", "orphan sidecar cutoff underflow"))?;
+        let mut reaped = Vec::new();
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(key) = name.to_str().and_then(|name| name.strip_suffix(".lock")) else {
+                continue;
+            };
+            if let Ok(path) = self.path(key, "lock")
+                && self.reap_orphan_sidecar(key, &path, cutoff)
+            {
+                reaped.push(path);
+            }
+        }
+        if let Some(path) = reaped.first() {
+            sync_parent(path).map_err(|e| self.failure("", e))?;
+        }
+        Ok(reaped.len())
+    }
+
+    fn reap_orphan_sidecar(&self, key: &str, path: &Path, cutoff: std::time::SystemTime) -> bool {
+        let Ok(lock) = private_file(path, false, false) else {
+            return false;
+        };
+        if lock.try_lock().is_err() {
+            return false;
+        }
+        let (Ok(held), Ok(current)) = (lock.metadata(), fs::symlink_metadata(path)) else {
+            return false;
+        };
+        let absent = |suffix| {
+            self.path(key, suffix).is_ok_and(|record| {
+                matches!(fs::symlink_metadata(record), Err(e) if e.kind() == io::ErrorKind::NotFound)
+            })
+        };
+        (held.dev(), held.ino()) == (current.dev(), current.ino())
+            && held.modified().is_ok_and(|mtime| mtime < cutoff)
+            && absent("json")
+            && absent("pending")
+            && fs::remove_file(path).is_ok()
+    }
+
     pub(crate) fn read(&self, key: &str) -> Result<Option<Vec<u8>>, String> {
         self.committed(key)?;
         let path = self.path(key, "json")?;
@@ -332,6 +385,12 @@ mod tests;
 
 #[cfg(not(unix))]
 impl Directory {
+    pub(crate) fn reap_orphan_sidecars(
+        &self,
+        _now: std::time::SystemTime,
+    ) -> Result<usize, String> {
+        Ok(0)
+    }
     pub(crate) fn keys(&self) -> Result<Vec<String>, String> {
         Err(self.failure(
             "",

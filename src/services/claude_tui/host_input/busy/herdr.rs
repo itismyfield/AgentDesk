@@ -12,7 +12,7 @@ use crate::services::claude_tui::source_verify::{
     self, Observation as SourceObservation, PinJudgment,
 };
 use crate::services::session_host::{
-    AuthorizedHostTarget, HerdrMutation, HerdrTarget, HostKey, HostKind, HostMutation,
+    self, AuthorizedHostTarget, HerdrMutation, HerdrTarget, HostKey, HostKind, HostMutation,
     SubmitPayload, host_for,
 };
 use crate::services::tui_input::human_frame::history;
@@ -292,7 +292,7 @@ impl Context {
 
     pub fn current_source_for_test(
         &self,
-        authority: &crate::services::tmux_common::TmuxSourceAuthority<'_>,
+        authority: &session_host::TmuxSourceAuthority<'_>,
     ) -> Option<Source> {
         self.current_source(authority)
     }
@@ -349,7 +349,7 @@ pub fn observe(
                     .then(|| context.bound_source())
                     .flatten()
             })
-            .filter(|source| context.background_parent_completed(&source.id.path))
+            .filter(|source| context.background_parent_completed(&source.id))
     } else {
         read.source
     };
@@ -366,19 +366,21 @@ impl Context {
         (self.output_ready)(self.channel)
     }
 
-    fn background_parent_completed(&self, path: &std::path::Path) -> bool {
-        crate::services::tui_turn_state::recent_background_activity(path)
-            && crate::services::claude_tui::readiness::observe_terminal_completion(
-                &self.logical,
-                path,
-            )
+    fn background_parent_completed(&self, source: &SourceId) -> bool {
+        crate::services::tui_turn_state::recent_background_activity(
+            &source.path,
+            &source.session_id,
+        ) && crate::services::claude_tui::readiness::observe_terminal_completion(
+            &self.logical,
+            &source.path,
+        )
     }
 
     pub(super) fn bound_source(&self) -> Option<Source> {
         if !self.target.execution_alive() {
             return None;
         }
-        crate::services::tmux_common::try_with_tmux_source_authority(&self.logical, |authority| {
+        session_host::try_with_tmux_source_authority(&self.logical, |authority| {
             self.current_source(authority)
         })
         .flatten()
@@ -387,13 +389,10 @@ impl Context {
     pub(super) fn source_matches_before_key(&self, expected: &Source) -> bool {
         // A source refresh in progress is not evidence that the target changed.
         self.target.execution_alive()
-            && crate::services::tmux_common::with_tmux_source_authority(
-                &self.logical,
-                |authority| {
-                    self.current_source(authority)
-                        .is_some_and(|source| source.id == expected.id)
-                },
-            )
+            && session_host::with_tmux_source_authority(&self.logical, |authority| {
+                self.current_source(authority)
+                    .is_some_and(|source| source.id == expected.id)
+            })
             && self.accepts_output()
     }
 
@@ -413,10 +412,7 @@ impl Context {
         }
     }
 
-    fn current_source(
-        &self,
-        authority: &crate::services::tmux_common::TmuxSourceAuthority<'_>,
-    ) -> Option<Source> {
+    fn current_source(&self, authority: &session_host::TmuxSourceAuthority<'_>) -> Option<Source> {
         let (pin, history) =
             binding_events::claude_history_at(self.channel, &self.logical, Some(&self.nonce))
                 .ok()?;
@@ -425,7 +421,7 @@ impl Context {
 
     fn resolve_source(
         &self,
-        authority: &crate::services::tmux_common::TmuxSourceAuthority<'_>,
+        authority: &session_host::TmuxSourceAuthority<'_>,
         pin: Option<binding_events::PinnedAt>,
         history: source_verify::SourceHistory,
     ) -> Option<Source> {

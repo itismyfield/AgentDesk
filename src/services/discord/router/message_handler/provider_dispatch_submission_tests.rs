@@ -1,26 +1,7 @@
 #![cfg(unix)]
 //! Intake persists the submission boundary before the provider runs. A refused fence holds the
 //! prompt at the producer and bridge.
-
-type OwnerReport = (
-    u64,
-    std::path::PathBuf,
-    tokio::sync::oneshot::Sender<Option<crate::services::discord::inflight::ManagedSubmission>>,
-);
-pub(super) static D1_OWNER: std::sync::Mutex<Option<OwnerReport>> = std::sync::Mutex::new(None);
-
-pub(super) fn observe_owner(
-    channel: u64,
-    submission: Option<&crate::services::discord::inflight::ManagedSubmission>,
-    prompt: &str,
-) {
-    let mut probe = D1_OWNER.lock().unwrap();
-    if probe.as_ref().is_some_and(|(id, _, _)| *id == channel) {
-        let (_, renderer, sender) = probe.take().unwrap();
-        std::fs::write(renderer.join("expected"), prompt).unwrap();
-        let _ = sender.send(submission.cloned());
-    }
-}
+use crate::services::session_host;
 
 /// A one-agent config for the real creators, with a fake Claude binary that never starts.
 pub(super) fn d1_fixture_config(
@@ -55,13 +36,13 @@ pub(super) fn d1_execution_proof(
     use crate::services::tmux_common as tc;
     use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
     std::fs::create_dir_all(
-        std::path::Path::new(&tc::session_temp_path(name, "proof"))
+        std::path::Path::new(&session_host::session_temp_path(name, "proof"))
             .parent()
             .unwrap(),
     )
     .unwrap();
     tc::write_tmux_owner_marker(name).unwrap();
-    tc::host_marker::record_tmux_host_marker(name);
+    session_host::record_tmux_host_marker(name);
     tc::write_tmux_runtime_kind_marker(
         name,
         crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,

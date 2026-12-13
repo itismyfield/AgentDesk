@@ -87,3 +87,42 @@ async fn retired_provider_config_boots_with_one_warning_and_no_retired_bot() {
         "a retired bot must not launch as another provider"
     );
 }
+
+/// A binding filed under a retired slot key still runs as the provider it names; only a retired
+/// provider stops it.
+#[test]
+fn retirement_follows_the_binding_provider_not_its_slot_key() {
+    let config: crate::config::Config = serde_json::from_value(serde_json::json!({
+        "server": {},
+        "agents": [{
+            "id": "slot-agent",
+            "name": "slot",
+            "provider": "claude",
+            "channels": {
+                "qwen": {"id": "1470000000000000002", "provider": "claude"},
+                "claude": {"id": "1470000000000000003", "provider": "qwen"},
+            },
+        }],
+    }))
+    .unwrap();
+    assert_eq!(
+        crate::config::retired_providers::retired_provider_refs(&config),
+        ["agents.slot-agent.channels.claude"]
+    );
+    let runs = |key: &str, channel: serde_json::Value| {
+        let channel = serde_json::from_value(channel).unwrap();
+        crate::config::retired_providers::binding_runs(key, &channel)
+    };
+    assert!(runs(
+        "qwen",
+        serde_json::json!({"id": "1", "provider": "claude"})
+    ));
+    assert!(!runs(
+        "claude",
+        serde_json::json!({"id": "1", "provider": "qwen"})
+    ));
+    assert!(
+        !runs("zz-future", serde_json::json!({"id": "1"})),
+        "a slot naming no known provider does not run as the agent default"
+    );
+}

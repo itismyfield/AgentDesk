@@ -264,7 +264,7 @@ pub struct NativeCommand {
     pub kind: Option<String>,
 }
 
-fn first_text<'v>(sources: &[(&'v Value, &[&str])]) -> Option<&'v str> {
+pub(super) fn first_text<'v>(sources: &[(&'v Value, &[&str])]) -> Option<&'v str> {
     sources.iter().find_map(|(value, keys)| {
         keys.iter()
             .find_map(|key| value.get(*key).and_then(Value::as_str))
@@ -281,6 +281,13 @@ const CWD_KEYS: [&str; 5] = [
 ];
 
 pub fn native_command(call: &ToolCall<'_>) -> NativeCommand {
+    native_command_with_exit(call, None)
+}
+
+pub(super) fn native_command_with_exit(
+    call: &ToolCall<'_>,
+    prior_exit: Option<i64>,
+) -> NativeCommand {
     let (input, output) = (call.raw_input, call.raw_output);
     let command = first_text(&[
         (input, &COMMAND_KEYS),
@@ -296,7 +303,8 @@ pub fn native_command(call: &ToolCall<'_>) -> NativeCommand {
     let text = first_text(&[(output, &["combinedOutput", "combined_output"])]);
     let exit_code = ["exitCode", "exit_code"]
         .iter()
-        .find_map(|key| output.get(*key).and_then(json_int));
+        .find_map(|key| output.get(*key).and_then(json_int))
+        .or(prior_exit);
     let kind = call
         .kind
         .map(str::to_owned)
@@ -514,6 +522,102 @@ mod tests {
             Some(wire::Update::ToolResult { is_error: true, .. })
         ));
         assert!(executing.is_empty());
+    }
+
+    #[test]
+    fn agy_native_command_terminal_output() {
+        type Case<'a> = (&'a str, bool, Value, Option<(&'a str, bool)>);
+
+        let long = format!("{}END", "가".repeat(700));
+        let tail = format!("…{}END", "가".repeat(664));
+        let announce = json!({"sessionUpdate": "tool_call", "toolCallId": "c",
+            "kind": "execute", "title": "Run", "rawInput": {"CommandLine": "make"}});
+        let settle = |extra: Value| {
+            let mut update = json!({"sessionUpdate": "tool_call_update", "toolCallId": "c",
+                "status": "completed"});
+            update
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            update
+        };
+        let rows: [Case<'_>; 7] = [
+            (
+                "camel tail, non-zero exit",
+                true,
+                settle(json!({"rawOutput": {"combinedOutput": long, "exitCode": 2}})),
+                Some((&tail, true)),
+            ),
+            (
+                "snake output, kind on final frame",
+                true,
+                settle(json!({"kind": "execute",
+                    "rawOutput": {"combined_output": "ok\n", "exit_code": 0}})),
+                Some(("ok\n", false)),
+            ),
+            (
+                "kind only on final frame",
+                false,
+                settle(
+                    json!({"kind": "execute", "rawOutput": {"combinedOutput": "x", "exitCode": 1}}),
+                ),
+                Some(("x", true)),
+            ),
+            (
+                "execute inferred from final command line",
+                false,
+                settle(json!({"rawOutput": {"commandLine": "make",
+                    "combinedOutput": "build failed", "exitCode": 2}})),
+                Some(("build failed", true)),
+            ),
+            (
+                "no native output falls back to content",
+                true,
+                settle(
+                    json!({"content": [{"type": "content", "content": {"type": "text", "text": "summary"}}],
+                    "rawOutput": {"exitCode": 0}}),
+                ),
+                Some(("summary", false)),
+            ),
+            (
+                "ordinary tool keeps content",
+                false,
+                settle(
+                    json!({"kind": "read", "content": [{"type": "text", "text": "file"}],
+                    "rawOutput": {"combinedOutput": "ignored", "exitCode": 1}}),
+                ),
+                Some(("file", false)),
+            ),
+            (
+                "other session is refused",
+                true,
+                settle(json!({"rawOutput": {"combinedOutput": "x", "exitCode": 0}})),
+                None,
+            ),
+        ];
+        for (name, announced, update, expected) in rows {
+            let mut executing = std::collections::HashSet::new();
+            if announced {
+                let frame = json!({"sessionId": "s", "update": announce});
+                assert!(
+                    wire::parse_update(&frame, "s", &mut executing).is_some(),
+                    "{name}"
+                );
+            }
+            let session = if expected.is_some() { "s" } else { "other" };
+            let frame = json!({"sessionId": session, "update": update});
+            let result = wire::parse_update(&frame, "s", &mut executing);
+            if let Some(wire::Update::ToolResult { content, .. }) = &result {
+                assert!(content.len() <= 2000, "{name}");
+            }
+            let want = expected.map(|(content, is_error)| wire::Update::ToolResult {
+                id: Some("c".into()),
+                content: content.into(),
+                is_error,
+            });
+            assert_eq!(result, want, "{name}");
+            assert_eq!(executing.is_empty(), expected.is_some(), "{name}");
+        }
     }
 
     #[test]

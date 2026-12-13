@@ -1,5 +1,6 @@
 //! Producer revival through the supervised watcher and periodic health entry points.
 
+use crate::services::session_host;
 use std::io::Write;
 use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
@@ -104,7 +105,7 @@ struct Fixture {
     supervisor_shutdown: Arc<AtomicBool>,
     session_bound: bool,
     _rest: discord::shared_state::test_rest::Guard,
-    _live: crate::services::session_host::test_support::InjectedLivenessGuard,
+    _live: session_host::test_support::InjectedLivenessGuard,
     _env: crate::config::TestEnvVarGuard,
     _o_channels: crate::config::TestEnvVarGuard,
     _root: tempfile::TempDir,
@@ -124,15 +125,13 @@ impl Fixture {
         let channel = ChannelId::new(channel);
         let tmux =
             ProviderKind::Codex.build_tmux_session_name(&format!("resume-entry-{}", channel.get()));
-        let live = crate::services::session_host::test_support::InjectedLivenessGuard::set(
-            crate::services::session_host::HostSessionRef::tmux(&tmux),
-            crate::services::session_host::HostLiveness::Live,
+        let live = session_host::test_support::InjectedLivenessGuard::set(
+            session_host::HostSessionRef::tmux(&tmux),
+            session_host::HostLiveness::Live,
         );
         let raw = root.path().join("rollout-entry.jsonl");
-        let wrapper = PathBuf::from(crate::services::tmux_common::session_temp_path(
-            &tmux, "jsonl",
-        ));
-        let generation = crate::services::tmux_common::session_temp_path(&tmux, "generation");
+        let wrapper = PathBuf::from(session_host::session_temp_path(&tmux, "jsonl"));
+        let generation = session_host::session_temp_path(&tmux, "generation");
         std::fs::write(generation, b"entry-fixture-generation").unwrap();
         // Preserve the incident byte counts while omitting prompt/tool contents.
         let (mut frozen_bodies, current_body) = saved_prefix_bodies();
@@ -182,9 +181,9 @@ impl Fixture {
         )
         .unwrap();
         let binding_before = dedupe::runtime_binding_for_tmux_session(&tmux);
-        let marker_path = PathBuf::from(crate::services::tmux_common::session_temp_path(
+        let marker_path = PathBuf::from(session_host::session_temp_path(
             &tmux,
-            crate::services::tmux_common::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT,
+            session_host::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT,
         ));
         let marker_before = std::fs::read(&marker_path).unwrap();
         let mut shared = discord::make_shared_data_for_tests();

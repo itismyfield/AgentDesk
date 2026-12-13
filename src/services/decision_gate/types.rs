@@ -6,7 +6,6 @@ pub enum OffReason {
     MissingKey,
     GlobalDisabled,
     FeatureDisabled,
-    RepositoryDisabled,
     PolicyUnavailable,
 }
 
@@ -17,7 +16,6 @@ impl OffReason {
             Self::MissingKey => "missing_key",
             Self::GlobalDisabled => "global_disabled",
             Self::FeatureDisabled => "feature_disabled",
-            Self::RepositoryDisabled => "repository_disabled",
             Self::PolicyUnavailable => "policy_unavailable",
         }
     }
@@ -77,17 +75,11 @@ pub enum DecisionValue {
 #[derive(Debug, Clone, Copy)]
 pub enum Feature {
     Api,
-    IssueDuplicate,
-    #[cfg(any(test, feature = "test-support"))]
-    HostAssignment,
-    #[cfg(any(test, feature = "test-support"))]
-    RoutinePrecheck,
 }
 
 #[derive(Debug, Clone)]
 pub struct Scope {
     pub feature: Feature,
-    pub repository: Option<String>,
 }
 
 #[derive(Debug, Clone, serde::Deserialize)]

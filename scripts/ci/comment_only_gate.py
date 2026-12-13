@@ -12,6 +12,7 @@ failures keep the full run. Included Rust comments retain the library sweep.
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 import re
@@ -28,7 +29,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 JUDGE = REPO_ROOT / "scripts" / "check_comment_only_change.py"
 SHA = re.compile(r"^[0-9a-f]{40}$")
 MARKDOWN_STATUSES = {"A", "M", "D", "R", "C"}
-RUNTIME_GUIDE = "prompts/agentdesk-runtime-guide.md"
+RUNTIME_GUIDES = {"prompts/agentdesk-runtime-guide.md", "prompts/tool-output-efficiency.md"}
 REQUIRED_FILTERS = {"dashboard", "high_risk_recovery", "rust_or_policy", "rust_compile",
                     "relay_contract", "cross_os_rust", "win32_build_token", "script_check_files"}
 PROTECTED_FILTERS = {"dashboard", "relay_contract", "win32_build_token"}
@@ -230,7 +231,8 @@ def evaluate(base, head, raw_filters, merge_base, entries) -> tuple[bool, list[s
         from rust_include_reads import tree_sites
 
         changed = {path for _status, old_path, new_path in entries for path in (old_path, new_path)}
-        sites = tree_sites(str(REPO_ROOT), base) | tree_sites(str(REPO_ROOT), head)
+        sites_of = functools.cache(lambda rev: tree_sites(str(REPO_ROOT), rev))
+        sites = sites_of(base) | sites_of(head)
         readers = include_readers(changed, sites)
         notes = [*readers, f"scanned {len(sites)} include calls in the base and head trees"]
     except Exception as error:  # a scan that cannot finish falls back to the full run
@@ -238,19 +240,20 @@ def evaluate(base, head, raw_filters, merge_base, entries) -> tuple[bool, list[s
     data_paths = {path for path in changed if not path.endswith(".rs")}
     if any(site.reads(path) for site in sites for path in data_paths):
         return False, readers, judge_log, False, notes, False
-    # Release deploy distributes this exact Markdown path independently of
-    # the binary. The include scan above still guards compiled-in content.
-    if all(status in {"A", "M"} and old == new == RUNTIME_GUIDE
-           for status, old, new in entries):
-        return True, [], judge_log, True, notes, True
+    if changed & RUNTIME_GUIDES:
+        if all(status in {"A", "M"} and old == new and new in RUNTIME_GUIDES
+               for status, old, new in entries):
+            return True, [], judge_log, True, notes, True
+        return False, ["not a runtime template only update"], judge_log, False, notes, False
     try:
         from rust_runtime_reads import runtime_readers
 
         yaml_inplace = {new for status, old, new in entries if status == "M" and old == new and new.endswith((".yaml", ".yml"))}
         path_changes = {path for status, old, new in entries if status in {"A", "D", "R", "C"}
                         for path in (old, new) if path in data_paths}
-        runtime = sorted({reason for rev in {base, merge_base, head}
-                          for reason in runtime_readers(str(REPO_ROOT), rev, data_paths, yaml_inplace, path_changes)})
+        runtime = sorted({reason for rev in ({base, merge_base, head} if data_paths else set())
+                          for reason in runtime_readers(str(REPO_ROOT), rev, data_paths, yaml_inplace, path_changes,
+                                                        sites_of(rev))})
         if runtime:
             return False, runtime, judge_log, False, notes, False
     except Exception as error:

@@ -3,8 +3,10 @@
 use super::{Captured, capture_under as capture_pin};
 use crate::services::codex_tui::canary::CANARY_CHANNEL;
 use crate::services::discord::codex_absence::InflightObs;
-use crate::services::platform::tmux::{self, PaneLiveness, SessionPresence};
-use crate::services::tmux_common::{self as tc, TmuxSourceAuthority};
+use crate::services::platform::tmux::{self, PaneLiveness};
+use crate::services::session_host::TmuxSourceAuthority;
+use crate::services::session_host::{self, SessionPresence};
+use crate::services::tmux_common as tc;
 use crate::services::tui_prompt_dedupe::{
     binding_context::{self, BindingContext, SpawnNonceMarker},
     binding_events,
@@ -48,7 +50,7 @@ pub(super) fn candidate_under(authority: &TmuxSourceAuthority<'_>) -> Option<Cap
         }
         _ => return None,
     };
-    for path in marker_paths(tmux, tc::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT)? {
+    for path in marker_paths(tmux, session_host::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT)? {
         let Some(value) = read_json(&path).ok()? else {
             continue;
         };
@@ -80,7 +82,7 @@ fn local_context(context: &BindingContext, tmux: &str) -> bool {
         && context.tmux_session == tmux
         && context.channel_id == Some(CANARY_CHANNEL)
         && context.source_policy.as_deref() == Some("verified")
-        && context.owner_runtime_root == tc::current_tmux_owner_marker()
+        && context.owner_runtime_root == session_host::current_tmux_owner_marker()
         && context
             .host
             .as_deref()
@@ -97,7 +99,7 @@ pub(super) fn target_absent(tmux: &str) -> bool {
 /// Neither the canonical nor the legacy rollout marker names an owning execution; a marker that
 /// cannot be read or parsed counts as owned.
 pub(super) fn rollout_unowned(tmux: &str) -> bool {
-    marker_paths(tmux, tc::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT).is_some_and(|paths| {
+    marker_paths(tmux, session_host::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT).is_some_and(|paths| {
         paths.iter().all(|path| match read_json(path) {
             Ok(None) => true,
             Ok(Some(value)) => value
@@ -128,8 +130,8 @@ fn runtime_markers_match(tmux: &str) -> bool {
 
 // The legacy path builder is pure; reusing its basename avoids the canonical mkdir helper.
 fn marker_paths(tmux: &str, extension: &str) -> Option<[PathBuf; 2]> {
-    let legacy = PathBuf::from(tc::legacy_tmp_session_path(tmux, extension));
-    let canonical = tc::persistent_sessions_dir()?.join(legacy.file_name()?);
+    let legacy = PathBuf::from(session_host::legacy_tmp_session_path(tmux, extension));
+    let canonical = session_host::persistent_sessions_dir()?.join(legacy.file_name()?);
     Some([canonical, legacy])
 }
 

@@ -12,6 +12,8 @@ use super::SharedData;
 use crate::domain::bot_role::UtilityBotRole;
 use crate::services::provider::ProviderKind;
 
+pub(crate) use adk_engine::services::discord::health::{health_port, relay_state, state};
+
 // #3038 Phase A: `health.rs` is the module root — the `HealthRegistry` core
 // (provider/bot-HTTP registration, token rotation, channel-aware runtime
 // lookup). The former 2.9k-line monolith body lives in the submodules below
@@ -68,6 +70,8 @@ mod routine_process;
 mod routine_reset;
 pub(crate) use super::queue_io::input_owner::closed::repair_cleared_row;
 pub(crate) use routine_process::cancel_routine_process_turn;
+mod channel_clear;
+pub(crate) use channel_clear::ChannelClearError;
 mod channel_home_seed;
 mod runtime_resolve;
 pub(crate) mod waiting_inputs;
@@ -75,7 +79,6 @@ pub(crate) use channel_home_seed::inspect_at_boot as inspect_channel_home_seed_a
 mod session_enrichment;
 mod snapshot;
 mod stall_liveness;
-mod stall_verdict;
 pub(in crate::services::discord) mod tail_evidence;
 #[cfg(test)]
 pub(crate) mod test_support;
@@ -98,7 +101,6 @@ pub(in crate::services::discord) use super::shared_state::health_ports::UnboundR
 pub(in crate::services::discord) mod watcher_respawn;
 #[cfg(all(test, unix))]
 pub(in crate::services::discord) use watcher_respawn::lock_watcher_absence_for_test;
-pub(in crate::services::discord) use watcher_respawn::reclaim_watcherless_session_bound_relay;
 
 // Keep the reservation type re-exported for the reserve/start API surface.
 #[cfg(all(test, unix))]
@@ -436,7 +438,7 @@ impl HealthRegistry {
         // Runtime readers below Discord reach custody and the strict journal through these hooks.
         super::terminal_delivery_custody::install_runtime_reads();
         #[cfg(unix)]
-        super::session_relay_sink::journal::install_exact_append();
+        super::delivery_journal::install_exact_append();
         Self {
             channel_home_seed_issues: tokio::sync::Mutex::new(Vec::new()),
             providers: tokio::sync::Mutex::new(Vec::new()),

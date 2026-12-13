@@ -39,27 +39,27 @@ static PENDING_PAUSED_WATCHER_ATTACHES: std::sync::LazyLock<
     std::sync::Mutex<std::collections::HashSet<PendingPausedWatcherAttachKey>>,
 > = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashSet::new()));
 
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "test-support")))]
 const PAUSED_WATCHER_COLD_START_RETRY_ATTEMPTS: u32 = 180;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 const PAUSED_WATCHER_COLD_START_RETRY_ATTEMPTS: u32 = 20;
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "test-support")))]
 const PAUSED_WATCHER_COLD_START_RETRY_DELAY: std::time::Duration =
     std::time::Duration::from_secs(1);
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 const PAUSED_WATCHER_COLD_START_RETRY_DELAY: std::time::Duration =
     std::time::Duration::from_millis(10);
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static TEST_PAUSED_WATCHER_TMUX_LIVE_OVERRIDE: std::sync::OnceLock<
     std::sync::Mutex<Option<std::collections::HashSet<String>>>,
 > = std::sync::OnceLock::new();
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static TEST_SUPPRESS_PAUSED_WATCHER_TASK_SPAWN: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn set_test_paused_watcher_tmux_live_override(names: Option<&[&str]>) {
     let lock = TEST_PAUSED_WATCHER_TMUX_LIVE_OVERRIDE.get_or_init(|| std::sync::Mutex::new(None));
     let mut guard = lock
@@ -68,14 +68,14 @@ fn set_test_paused_watcher_tmux_live_override(names: Option<&[&str]>) {
     *guard = names.map(|slice| slice.iter().map(|name| (*name).to_string()).collect());
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn set_test_suppress_paused_watcher_task_spawn(suppress: bool) {
     TEST_SUPPRESS_PAUSED_WATCHER_TASK_SPAWN.store(suppress, std::sync::atomic::Ordering::Relaxed);
 }
 
 #[cfg(unix)]
 fn paused_watcher_tmux_session_has_live_pane(tmux_session_name: &str) -> bool {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     {
         if let Some(lock) = TEST_PAUSED_WATCHER_TMUX_LIVE_OVERRIDE.get()
             && let Ok(guard) = lock.lock()
@@ -97,10 +97,13 @@ fn active_watcher_owner_for_tmux(
         .tmux_watchers
         .owner_channel_for_tmux_session(tmux_session_name)?;
     let handle = shared.tmux_watchers.get(&owner_channel_id)?;
-    (!handle.cancel.load(std::sync::atomic::Ordering::Relaxed)).then_some(owner_channel_id)
+    // A restored owner may now run another session's watcher; that one is not this session's.
+    (handle.tmux_session_name == tmux_session_name
+        && !handle.cancel.load(std::sync::atomic::Ordering::Relaxed))
+    .then_some(owner_channel_id)
 }
 
-#[cfg(all(unix, test))]
+#[cfg(all(unix, any(test, feature = "test-support")))]
 fn pending_paused_watcher_attach_count_for_tests() -> usize {
     PENDING_PAUSED_WATCHER_ATTACHES
         .lock()
@@ -108,7 +111,7 @@ fn pending_paused_watcher_attach_count_for_tests() -> usize {
         .len()
 }
 
-#[cfg(all(unix, test))]
+#[cfg(all(unix, any(test, feature = "test-support")))]
 fn clear_pending_paused_watcher_attaches_for_tests() {
     PENDING_PAUSED_WATCHER_ATTACHES
         .lock()
@@ -199,34 +202,28 @@ fn schedule_pending_paused_turn_watcher_attach(request: PausedTurnWatcherAttachR
     );
 }
 
-#[cfg(all(test, unix))]
-#[allow(clippy::too_many_arguments)]
+/// Test builds: a legacy-host paused attach that may schedule the cold retry.
+#[cfg(all(any(test, feature = "test-support"), unix))]
 fn attach_paused_turn_watcher(
     shared: &Arc<SharedData>,
-    http: Arc<serenity::Http>,
     provider: &ProviderKind,
     channel_id: serenity::ChannelId,
-    tmux_session_name: Option<String>,
-    output_path: Option<String>,
+    tmux_session_name: &str,
+    output_path: &str,
     initial_offset: u64,
     source: &'static str,
-    thread_parent_channel_id: Option<serenity::ChannelId>,
 ) -> serenity::ChannelId {
-    let (Some(tmux_session_name), Some(output_path)) = (tmux_session_name, output_path) else {
-        return channel_id;
-    };
-    let host = HostSnapshot::new(WatchHost::Legacy);
     let request = PausedTurnWatcherAttachRequest {
         shared: shared.clone(),
-        http,
+        http: Arc::new(serenity::Http::new("Bot test-token")),
         provider: provider.clone(),
         channel_id,
-        tmux_session_name,
-        output_path,
+        tmux_session_name: tmux_session_name.to_string(),
+        output_path: output_path.to_string(),
         initial_offset,
         source,
-        thread_parent_channel_id,
-        host: Arc::new(host),
+        thread_parent_channel_id: None,
+        host: Arc::new(HostSnapshot::new(WatchHost::Legacy)),
     };
     attach_paused_turn_watcher_inner(request, true).expect("a legacy attach is never withheld")
 }
@@ -280,7 +277,45 @@ pub(super) async fn attach_paused_turn_watcher_for_inflight(
         let _ = (source, thread_parent_channel_id);
         channel_id
     };
-    if inflight_state.set_watcher_owner_channel_id(owner_channel_id.get()) {
+    record_watcher_owner(inflight_state, owner_channel_id);
+    Some(owner_channel_id)
+}
+
+/// When `tui_o` owns the body, takes over and pauses the run's live watcher and returns its owner.
+/// `None` leaves the legacy paused attach to the caller.
+pub(super) fn attach_intake_turn_watcher(
+    shared: &Arc<SharedData>,
+    channel_id: serenity::ChannelId,
+    tmux_session_name: Option<&str>,
+    has_output_path: bool,
+    inflight_state: &mut InflightTurnState,
+) -> Option<serenity::ChannelId> {
+    #[cfg(unix)]
+    if let (Some(tmux_session_name), true) = (tmux_session_name, has_output_path)
+        && crate::services::tui_o::cutover::peek_o_owns_tui_output_for_channel(
+            inflight_state.channel_id,
+            inflight_state.runtime_kind,
+        ) == Ok(true)
+    {
+        let owner = active_watcher_owner_for_tmux(shared, tmux_session_name)
+            .inspect(|owner| open_turn_pause_window(shared, *owner))
+            .unwrap_or(channel_id);
+        record_watcher_owner(inflight_state, owner);
+        return Some(owner);
+    }
+    #[cfg(not(unix))]
+    let _ = (
+        shared,
+        channel_id,
+        tmux_session_name,
+        has_output_path,
+        inflight_state,
+    );
+    None
+}
+
+fn record_watcher_owner(inflight_state: &mut InflightTurnState, owner: serenity::ChannelId) {
+    if inflight_state.set_watcher_owner_channel_id(owner.get()) {
         let outcome = crate::services::discord::inflight::save_inflight_state_if_identity_unchanged(
             inflight_state,
             "attach_paused_turn_watcher_for_inflight",
@@ -293,7 +328,6 @@ pub(super) async fn attach_paused_turn_watcher_for_inflight(
             tracing::info!("  [{ts}]   ⚠ inflight owner-channel save skipped: {outcome:?}");
         }
     }
-    Some(owner_channel_id)
 }
 
 #[cfg(unix)]
@@ -386,10 +420,10 @@ fn attach_paused_turn_watcher_inner(
             if claim.replaced_existing() {
                 shared.record_tmux_watcher_reconnect(channel_id);
             }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             let suppress_spawn =
                 TEST_SUPPRESS_PAUSED_WATCHER_TASK_SPAWN.load(std::sync::atomic::Ordering::Relaxed);
-            #[cfg(not(test))]
+            #[cfg(not(any(test, feature = "test-support")))]
             let suppress_spawn = false;
             if !suppress_spawn {
                 if tokio::runtime::Handle::try_current().is_ok() {
@@ -430,7 +464,14 @@ fn attach_paused_turn_watcher_inner(
         return Ok(watcher_owner_channel_id);
     }
 
-    if let Some(watcher) = shared.tmux_watchers.get(&watcher_owner_channel_id) {
+    open_turn_pause_window(&shared, watcher_owner_channel_id);
+    Ok(watcher_owner_channel_id)
+}
+
+/// Pauses `owner`'s watcher under a new epoch before the turn's provider input.
+#[cfg(unix)]
+fn open_turn_pause_window(shared: &SharedData, owner: serenity::ChannelId) {
+    if let Some(watcher) = shared.tmux_watchers.get(&owner) {
         watcher
             .pause_epoch
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -438,19 +479,17 @@ fn attach_paused_turn_watcher_inner(
             .paused
             .store(true, std::sync::atomic::Ordering::Relaxed);
     }
-
-    Ok(watcher_owner_channel_id)
 }
 
 #[cfg(all(test, unix))]
 mod relay_state_contract_refs {
     //! #4268 — relay-state contract symbol anchor for the `pause_epoch` producer
-    //! (compiler-checked existence). `attach_paused_turn_watcher_inner` is the
-    //! sole production writer of `TmuxWatcherHandle::pause_epoch` (invariant I5),
+    //! (compiler-checked existence). `open_turn_pause_window` is the sole
+    //! production writer of `TmuxWatcherHandle::pause_epoch` (invariant I5),
     //! and it is a private fn nameable only from within `watchdog`, so its anchor
     //! lives here rather than in the central blocks.
     //!
-    //! Gated `all(test, unix)` (not plain `test`): `attach_paused_turn_watcher_inner`
+    //! Gated `all(test, unix)` (not plain `test`): `open_turn_pause_window`
     //! is itself `#[cfg(unix)]`, so on windows test builds it is compiled out and
     //! a plain `#[cfg(test)]` anchor referencing it fails to compile (E0432,
     //! #4268 r3 / #4394). Matching its platform gate makes the anchor and the
@@ -465,7 +504,7 @@ mod relay_state_contract_refs {
     //! contract, the CI wiring, and why there are no `// sym:` labels.
     #[test]
     fn contract_symbols_exist() {
-        let _ = super::attach_paused_turn_watcher_inner;
+        let _ = super::open_turn_pause_window;
     }
 }
 
@@ -554,7 +593,7 @@ mod cold_start_retry_tests {
         }
     }
 
-    fn test_watcher_handle(
+    pub(super) fn test_watcher_handle(
         tmux_session_name: &str,
         output_path: &str,
         paused: bool,
@@ -585,14 +624,12 @@ mod cold_start_retry_tests {
 
         let owner = attach_paused_turn_watcher(
             &shared,
-            Arc::new(poise::serenity_prelude::Http::new("Bot test-token")),
             &ProviderKind::Codex,
             channel,
-            Some(tmux_name.clone()),
-            Some("/tmp/agentdesk-cold-start-retry-output.jsonl".to_string()),
+            &tmux_name,
+            "/tmp/agentdesk-cold-start-retry-output.jsonl",
             42,
             "unit-test-cold-start-restore",
-            None,
         );
 
         assert_eq!(owner, channel);
@@ -747,14 +784,12 @@ mod cold_start_retry_tests {
 
         let owner = attach_paused_turn_watcher(
             &shared,
-            Arc::new(poise::serenity_prelude::Http::new("Bot test-token")),
             &ProviderKind::Claude,
             channel,
-            Some(tmux_name.clone()),
-            Some(output_path.to_string()),
+            &tmux_name,
+            output_path,
             0,
             "turn_start_headless",
-            None,
         );
 
         assert_eq!(owner, channel);

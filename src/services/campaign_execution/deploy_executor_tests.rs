@@ -4,11 +4,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use serde_json::{Value, json};
 
 use super::*;
-use crate::db::auto_queue::test_support::TestPostgresDb;
 use crate::db::server_campaigns::{
     CommandOutcome, ReceiptResponse,
     command_transaction::{self, Preparation, StoreRequest},
 };
+use crate::db::test_postgres_db::TestPostgresDb;
 use crate::domain::campaign::{
     candidate_seal::CandidateSeal,
     decision_item::{ApprovalTarget, ForumApproval},

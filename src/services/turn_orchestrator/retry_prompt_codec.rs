@@ -5,7 +5,6 @@ const PREFIX: &str = "\u{1e}agentdesk.retry-prompt.v1\n";
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Preludes {
     pub recovery: Option<String>,
-    pub feedback: Option<String>,
     pub wip: Option<String>,
 }
 

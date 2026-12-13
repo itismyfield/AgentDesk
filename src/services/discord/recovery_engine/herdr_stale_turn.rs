@@ -176,7 +176,7 @@ async fn release(
     {
         return None;
     }
-    let mut snapshot = SyntheticClaimSnapshot::from_row(&row);
+    let mut snapshot = SyntheticClaimSnapshot::for_completed_input(&row);
     snapshot.recovery_actor = Some(Arc::downgrade(&actor));
     let key = TurnKey::new(channel, id, generation).with_episode_nonce(Some(nonce));
     let context = FinalizeContext {

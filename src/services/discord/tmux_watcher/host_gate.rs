@@ -70,17 +70,15 @@ pub(in crate::services::discord::tmux::tmux_watcher) async fn marker_alive(
     host_alive(shared, name, channel_id, host, probe).await
 }
 
-/// The completion sniff of the background-agent footer; off tmux the pane reads not pending,
-/// as a failed capture does.
 pub(in crate::services::discord::tmux::tmux_watcher) async fn background_agent_pending(
     host: &HostSnapshot,
     name: Option<String>,
 ) -> bool {
-    let herdr = name
+    let pane_readable = name
         .as_deref()
-        .is_some_and(|n| host.refresh_sync(n) == WatchHost::Herdr);
+        .is_none_or(|n| host.refresh_sync(n) != WatchHost::Herdr);
     let sniff = crate::services::discord::tmux::sniff_background_agent_pending_for_completion;
-    !herdr && sniff(name.as_deref()).await
+    sniff(name.as_deref(), pane_readable).await
 }
 
 /// `probe` decides only off Herdr, which is never probed as tmux; a death it reports stands

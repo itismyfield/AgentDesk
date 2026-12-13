@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::services::claude_tui::hook_server::observation_ingress::tests::*;
+use crate::services::session_host;
 use crate::services::tui_prompt_dedupe::{self as dedupe, binding_context::*, binding_events::*};
 use std::cell::RefCell;
 
@@ -114,7 +115,7 @@ fn outer_failure(alias: bool, header: bool) {
     };
     let prepared = PreparedIncarnation::create(context).unwrap();
     use crate::services::tmux_common as tc;
-    let script = tc::session_temp_path(&tmux, tc::CLAUDE_TUI_LAUNCH_SCRIPT_TEMP_EXT);
+    let script = session_host::session_temp_path(&tmux, tc::CLAUDE_TUI_LAUNCH_SCRIPT_TEMP_EXT);
     std::fs::create_dir_all(Path::new(&script).parent().unwrap()).unwrap();
     std::fs::write(
         &script,
@@ -126,10 +127,10 @@ fn outer_failure(alias: bool, header: bool) {
         ),
     )
     .unwrap();
-    std::fs::write(tc::session_temp_path(&tmux, tc::CLAUDE_TUI_HOOK_SETTINGS_TEMP_EXT),
+    std::fs::write(session_host::session_temp_path(&tmux, tc::CLAUDE_TUI_HOOK_SETTINGS_TEMP_EXT),
         serde_json::json!({"hooks":{"SessionStart":[{"hooks":[{"command":format!("adk hook --session-id {h}")}]}]}}).to_string()).unwrap();
     std::fs::write(
-        tc::session_temp_path(&tmux, "spawn_nonce"),
+        session_host::session_temp_path(&tmux, "spawn_nonce"),
         &prepared.context.execution_nonce,
     )
     .unwrap();
@@ -168,7 +169,6 @@ fn outer_failure(alias: bool, header: bool) {
     });
     let _reset = Reset;
     let shared = crate::services::discord::make_shared_data_for_tests();
-    ingress.seed_feedback(&h);
     let before_h = buffered(&h);
     let before_a = buffered(&a);
     let mut rx = ingress.state.subscribe();
@@ -229,7 +229,6 @@ fn outer_failure(alias: bool, header: bool) {
         ),
         (0, 0, 0, 0)
     );
-    assert_eq!(ingress.pending_feedback(&h), 1);
     APPEND_FAULT.with(|f| f.set(None));
     assert_eq!(events(channel).len(), log_before);
     if alias {
@@ -248,7 +247,6 @@ fn outer_failure(alias: bool, header: bool) {
             (buffered(&h) - before_h, buffered(&b), drain(&mut rx)),
             (0, 0, 0)
         );
-        assert_eq!(ingress.pending_feedback(&h), 1);
         dedupe::pane_registration::BLOCK_ALIAS.set(false);
     }
     rehydrate_existing_claude_tui_bindings(&shared);
@@ -343,7 +341,7 @@ impl RegistrationRace {
         };
         let prepared = PreparedIncarnation::create(context.clone()).unwrap();
         use crate::services::tmux_common as tc;
-        let script = tc::session_temp_path(&tmux, tc::CLAUDE_TUI_LAUNCH_SCRIPT_TEMP_EXT);
+        let script = session_host::session_temp_path(&tmux, tc::CLAUDE_TUI_LAUNCH_SCRIPT_TEMP_EXT);
         std::fs::create_dir_all(Path::new(&script).parent().unwrap()).unwrap();
         std::fs::write(
             &script,
@@ -356,7 +354,7 @@ impl RegistrationRace {
         )
         .unwrap();
         std::fs::write(
-            tc::session_temp_path(&tmux, "spawn_nonce"),
+            session_host::session_temp_path(&tmux, "spawn_nonce"),
             &context.execution_nonce,
         )
         .unwrap();
@@ -515,7 +513,7 @@ fn registration_nonce_replacement(independent_failure: bool) {
             assert!(pr::pane_registration_failed(&a, None));
             PreparedIncarnation::create(next.clone()).unwrap();
             std::fs::write(
-                crate::services::tmux_common::session_temp_path(&tmux, "spawn_nonce"),
+                session_host::session_temp_path(&tmux, "spawn_nonce"),
                 next.execution_nonce,
             )
             .unwrap();
@@ -694,7 +692,7 @@ fn stale_snapshot_keeps_the_adoption(launch: bool) {
         (x.clone(), a_path.with_file_name(format!("{x}.jsonl")))
     } else {
         use crate::services::tmux_common as tc;
-        std::fs::remove_file(tc::session_temp_path(
+        std::fs::remove_file(session_host::session_temp_path(
             &tmux,
             tc::CLAUDE_TUI_LAUNCH_SCRIPT_TEMP_EXT,
         ))
@@ -845,7 +843,7 @@ async fn a_stalled_adoption_does_not_delay_a_neighbours_first_rehydration() {
     .unwrap();
     std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
     std::fs::write(&transcript, "{\"type\":\"summary\"}\n").unwrap();
-    let script = tc::session_temp_path(&tmux, tc::CLAUDE_TUI_LAUNCH_SCRIPT_TEMP_EXT);
+    let script = session_host::session_temp_path(&tmux, tc::CLAUDE_TUI_LAUNCH_SCRIPT_TEMP_EXT);
     std::fs::create_dir_all(Path::new(&script).parent().unwrap()).unwrap();
     let launch = format!(
         "cd '{}'\nexec 'claude' '--session-id' '{session}'\n",
@@ -953,7 +951,7 @@ fn a_live_pane_marked_for_another_host_is_not_adopted_by_name() {
     ];
     for (n, (marker, adopted)) in markers.into_iter().enumerate() {
         let (tmux, channel) = (format!("p7r-adopt-{}", uuid()), 7_500 + n as u64);
-        let path = crate::services::tmux_common::session_temp_path(&tmux, "host_kind");
+        let path = session_host::session_temp_path(&tmux, "host_kind");
         if let Some(marker) = marker {
             std::fs::create_dir_all(Path::new(&path).parent().unwrap()).unwrap();
             std::fs::write(&path, marker).unwrap();
@@ -1053,7 +1051,7 @@ fn a_rehydrated_replacement_execution_uses_its_matching_launch_context_once() {
                 resume_start: None,
             })
             .unwrap();
-            let marker = tc::session_temp_path(&tmux, "spawn_nonce");
+            let marker = session_host::session_temp_path(&tmux, "spawn_nonce");
             std::fs::create_dir_all(Path::new(&marker).parent().unwrap()).unwrap();
             std::fs::write(marker, &prepared.context.execution_nonce).unwrap();
             prepared
@@ -1072,7 +1070,7 @@ fn a_rehydrated_replacement_execution_uses_its_matching_launch_context_once() {
             "--session-id"
         };
         std::fs::write(
-            tc::session_temp_path(&tmux, tc::CLAUDE_TUI_LAUNCH_SCRIPT_TEMP_EXT),
+            session_host::session_temp_path(&tmux, tc::CLAUDE_TUI_LAUNCH_SCRIPT_TEMP_EXT),
             format!(
                 "{}cd '{}'\nexec 'claude' '{selector}' '{new}'\n",
                 launched.env_lines(),

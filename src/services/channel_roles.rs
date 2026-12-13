@@ -40,10 +40,9 @@ pub fn list_registered_channel_bindings() -> Vec<RegisteredChannelBinding> {
     };
     for agent in &config.agents {
         for (provider_key, channel) in agent.channels.iter() {
-            let Some(provider_key) = crate::services::provider::intern_provider_id(provider_key)
-            else {
+            if !crate::config::retired_providers::binding_runs(provider_key, channel) {
                 continue;
-            };
+            }
             let Some(channel_id) = channel
                 .channel_id()
                 .and_then(|value| value.parse::<u64>().ok())

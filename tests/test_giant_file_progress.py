@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import copy
+import functools
 import importlib
 import io
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -15,6 +17,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 P = PROGRESS = importlib.import_module("giant_file_progress")
+C = importlib.import_module("audit_maintainability.common")
 G = P.inventory
 META_ROOT = ("shrink", "team", "2026-08-31", "#4712", "")
 
@@ -271,21 +274,31 @@ class GiantRealSnapshotTest(unittest.TestCase):
     git, put, commit = (GiantFileCandidateBaseTest.git, GiantFileCandidateBaseTest.put,
                         GiantFileCandidateBaseTest.commit)
 
+    @staticmethod
+    @functools.cache
+    def _template():
+        temp = tempfile.TemporaryDirectory()
+        unittest.addModuleCleanup(temp.cleanup)
+        unittest.addModuleCleanup(GiantRealSnapshotTest._template.cache_clear)
+        seed = GiantRealSnapshotTest()
+        seed.repo = Path(temp.name)
+        seed.git("init", "-q", "-b", "main")
+        seed.git("config", "user.email", "snapshot@example.invalid")
+        seed.git("config", "user.name", "Snapshot Fixture")
+        seed.put("src/fixture.rs", "pub fn fixture() {}\n" * 1200)
+        seed.put(P.EVALUATOR, Path(P.__file__).read_text())
+        seed.put(P.REGISTRY, 'grandfathered=[]\ngrandfathered_baseline_paths=[]\n'
+            '[[entry]]\nfile="src/fixture.rs"\ndecision="shrink"\nowner="team"\n'
+            'deadline="2026-08-31"\ndecompose_issue="#4712"\n')
+        seed.put(P.TRANSITION, "# no transitions\n")
+        return seed.repo
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.repo = Path(self.temp.name) / "repo"
-        self.repo.mkdir()
+        shutil.copytree(GiantRealSnapshotTest._template(), self.repo)
         self.evidence = Path(self.temp.name) / "evidence.json"
-        self.git("init", "-q", "-b", "main")
-        self.git("config", "user.email", "snapshot@example.invalid")
-        self.git("config", "user.name", "Snapshot Fixture")
-        self.put("src/fixture.rs", "pub fn fixture() {}\n" * 1200)
-        self.put(P.EVALUATOR, Path(P.__file__).read_text())
-        self.put(P.REGISTRY, 'grandfathered=[]\ngrandfathered_baseline_paths=[]\n'
-            '[[entry]]\nfile="src/fixture.rs"\ndecision="shrink"\nowner="team"\n'
-            'deadline="2026-08-31"\ndecompose_issue="#4712"\n')
-        self.put(P.TRANSITION, "# no transitions\n")
         self.put(P.METADATA, json.dumps({"schema_version": 2,
             "refreshed_at": G.now_utc().isoformat(timespec="seconds").replace("+00:00", "Z"),
             "ratchets": {"closed_deadline_entries": 0, "transition_list_entries": 0},
@@ -295,6 +308,31 @@ class GiantRealSnapshotTest(unittest.TestCase):
         patch = mock.patch.object(P, "ROOT", self.repo)
         patch.start()
         self.addCleanup(patch.stop)
+
+    def test_snapshot_copies_keep_metadata_commits_and_evidence_independent(self):
+        original = P.ROOT
+        repeated = []
+        for _ in range(2):
+            case = type(self)()
+            try:
+                with mock.patch.object(subprocess, "run", wraps=subprocess.run) as run, \
+                        mock.patch.object(G, "now_utc", wraps=G.now_utc) as now:
+                    case.setUp()
+                commands = [c.args[0] for c in run.call_args_list]
+                repeated.extend(cmd for cmd in commands if cmd[1] in ("init", "config"))
+                now.assert_called_once_with()
+                self.assertIn(["git", "commit", "-qm", "base"], commands)
+                self.assertEqual(case.git("show", f"{case.base}:{P.METADATA}"),
+                                 (case.repo / P.METADATA).read_text())
+                self.assertEqual(P.ROOT, case.repo)
+                self.assertFalse(case.evidence.exists())
+                self.assertEqual((case.repo / "src/fixture.rs").read_text(), "pub fn fixture() {}\n" * 1200)
+                case.put("src/fixture.rs", "changed")
+                case.evidence.write_text("{}")
+            finally:
+                case.doCleanups()
+            self.assertEqual(P.ROOT, original)
+        self.assertEqual(repeated, [])
 
     def run_pr(self, files):
         self.git("checkout", "-qf", "--detach", self.base)
@@ -324,6 +362,39 @@ class GiantRealSnapshotTest(unittest.TestCase):
                 self.assertIn("giant growth", "; ".join(evidence["warnings"]))
             else:
                 self.assertIn("WARNING:", err)
+
+    def test_real_snapshot_archive_spools_tar_and_rejects_symlink(self):
+        runs = []
+        real_run = P.subprocess.run
+
+        def recording_run(*args, **kwargs):
+            result = real_run(*args, **kwargs)
+            runs.append((args[0], kwargs, result))
+            return result
+
+        snapshot = Path(self.temp.name) / "snapshot"
+        snapshot.mkdir()
+        with mock.patch.object(P.subprocess, "run", side_effect=recording_run):
+            P.archive(self.base, snapshot)
+        archive_runs = [(kwargs, result) for command, kwargs, result in runs if "archive" in command]
+        self.assertEqual(len(archive_runs), 1)
+        kwargs, result = archive_runs[0]
+        self.assertFalse(kwargs.get("capture_output"))
+        self.assertIsNone(result.stdout)
+        expected = sorted(self.git("ls-tree", "-r", "--name-only", self.base).splitlines())
+        extracted = sorted(path.relative_to(snapshot).as_posix()
+                           for path in snapshot.rglob("*") if path.is_file())
+        self.assertEqual(extracted, expected)
+        self.assertEqual((snapshot / "src/fixture.rs").read_text(), "pub fn fixture() {}\n" * 1200)
+
+        (self.repo / "docs").mkdir(exist_ok=True)
+        (self.repo / "docs/link").symlink_to("../src/fixture.rs")
+        linked = self.commit("symlink")
+        rejected = Path(self.temp.name) / "rejected"
+        rejected.mkdir()
+        with self.assertRaisesRegex(RuntimeError, "non-regular or unsafe path"):
+            P.archive(linked, rejected)
+        self.assertEqual(list(rejected.iterdir()), [])
 
     def test_real_snapshot_new_giant_warns(self):
         rc, evidence, err = self.run_pr({"src/new.rs": "pub fn new() {}\n" * 1000})
@@ -435,3 +506,28 @@ class GiantProtectedMainDispatchTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AuditRustFileListTest(unittest.TestCase):
+    def test_one_tree_walk_per_audit_with_isolated_lists(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            src = root / "src"
+            for name in ("a.rs", "a_tests.rs", "tests.rs", "m/integration_tests.rs", "m/b.rs"):
+                (src / name).parent.mkdir(parents=True, exist_ok=True)
+                (src / name).write_text("fn f() {}\n")
+            walk = Path.rglob
+            with mock.patch.object(C, "REPO_ROOT", root), mock.patch.object(C, "SRC_ROOT", src), \
+                    mock.patch.object(Path, "rglob", autospec=True, side_effect=walk) as rglob:
+                with C.run_cache():
+                    production, everything = C.production_rust_files(), C.all_rust_files()
+                    production.clear()
+                    everything.append(src / "ghost.rs")
+                    self.assertEqual([p.relative_to(src).as_posix() for p in C.production_rust_files()],
+                                     ["a.rs", "m/b.rs"])
+                    self.assertEqual(len(C.all_rust_files()), 5)
+                    self.assertEqual(rglob.call_count, 1)
+                (src / "c.rs").write_text("fn g() {}\n")
+                with C.run_cache():
+                    self.assertIn(src / "c.rs", C.production_rust_files())
+                    self.assertEqual(rglob.call_count, 2)

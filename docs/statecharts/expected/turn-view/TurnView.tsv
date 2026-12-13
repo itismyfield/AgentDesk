@@ -1,0 +1,5 @@
+turn-view/BusyActiveBefore.cfg	TurnView	OneBusyResult	-
+turn-view/BusyActiveFixed.cfg	TurnView	-	-
+turn-view/BusyActiveNoFallback.cfg	TurnView	OneBusyResult,NoInvisibleSettled	AcceptedEventuallyVisible
+turn-view/EmptyMailbox.cfg	TurnView	-	-
+turn-view/QueueMembershipBefore.cfg	TurnView	NoInvisibleSettled,ClosedGateKeepsPending	AcceptedEventuallyVisible

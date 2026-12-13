@@ -22,6 +22,11 @@ PROFILES = scenario.AGY_PROFILES
 STEPS = ("T1", "L", "T2")
 
 
+def assertion(name, complete, reasons):
+    return {"key": f"E-66/{name}", "status": "PASS" if complete and name not in reasons else "FAIL",
+            "complete": complete}
+
+
 def report(result, config, run_id):
     """Schema-2 runner report: identity of the admitted instance, per-step assertions and the evidence file."""
     sent = result.get("transmissions")
@@ -42,9 +47,8 @@ def report(result, config, run_id):
     value.update(instance_id=result["instance_id"], boot_id=result["nonce"], head=result.get("head"),
                  binary_sha256=result.get("binary_sha256"),
                  profile_hash=hashlib.sha256(config["profile"].read_bytes()).hexdigest(), evidence_paths=[str(evidence)],
-                 assertions=[{"key": f"E-66/{name}", "status": "FAIL" if name in reasons else "PASS",
-                              "complete": len(inputs) == len(STEPS) if name == "scenario" else name in inputs}
-                             for name in (*STEPS, "scenario")])
+                 assertions=[assertion(name, len(inputs) == len(STEPS) if name == "scenario" else name in inputs,
+                                       reasons) for name in (*STEPS, "scenario")])
     return value
 
 

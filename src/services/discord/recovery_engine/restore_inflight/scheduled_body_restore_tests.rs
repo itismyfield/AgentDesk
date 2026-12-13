@@ -10,7 +10,7 @@ use crate::services::discord::restart_report;
 use crate::services::discord::scheduled_turn::{SKIP_FALLBACK_SETTLE_IN_TASK, ScheduledTurnMark};
 use crate::services::provider::ProviderKind;
 use crate::services::scheduled_messages::turn_completion::tests::{
-    delivery_state, launch_agent_delivery, poll_once,
+    delivery_state, launch_agent_delivery,
 };
 use crate::services::session_host::test_support::{InjectedLivenessGuard, InjectedPresenceGuard};
 use crate::services::session_host::{HostLiveness, HostPresence, HostSessionRef};
@@ -31,7 +31,7 @@ enum BodyPath {
 async fn each_direct_body_restore_records_before_its_visible_completion_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let _legacy = crate::services::tui_o::cutover::test_override::force_channels(&[]);
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let shared = shared_on(&pool).await;
     let provider = ProviderKind::Claude;
@@ -133,10 +133,6 @@ async fn each_direct_body_restore_records_before_its_visible_completion_pg() {
         transcripts, 0,
         "an isolated answer writes no channel transcript"
     );
-    assert!(poll_once(&pool).await);
-    for (path, _, turn, _) in &cases {
-        assert_eq!(delivery_state(&pool, turn).await.0, "sent", "{path:?}");
-    }
     drop(probes);
     pool.close().await;
     db.drop().await;
@@ -148,7 +144,7 @@ async fn each_direct_body_restore_records_before_its_visible_completion_pg() {
 async fn an_answerless_recovered_turn_records_empty_before_its_row_goes_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let _legacy = crate::services::tui_o::cutover::test_override::force_channels(&[]);
-    let db = crate::db::auto_queue::test_support::TestPostgresDb::create().await;
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let shared = shared_on(&pool).await;
     let provider = ProviderKind::Claude;

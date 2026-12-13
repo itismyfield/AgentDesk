@@ -136,9 +136,10 @@ def _package(directory, executable, metadata, root, inventory=None, members=None
         plain = _capture([str((target / "lib-tests").resolve()), "--list"], root)
         ignored = _capture([str((target / "lib-tests").resolve()),
                             "--list", "--ignored"], root)
-        if not _inventory(plain) or not _inventory(ignored) <= _inventory(plain):
+        plain_ids = _inventory(plain)
+        if not plain_ids or not (ignored_ids := _inventory(ignored)) <= plain_ids:
             raise ValueError("empty or inconsistent compiled inventory")
-        if expected is not None and (_inventory(plain), _inventory(ignored)) != expected:
+        if expected is not None and (plain_ids, ignored_ids) != expected:
             raise ValueError("binary inventory differs from the nextest plan")
         (target / "plain.list").write_text(plain)
         (target / "ignored.list").write_text(ignored)
@@ -194,19 +195,31 @@ def prepare_nextest(directory, source, root=ROOT):
     if ROOT_PACKAGE not in binaries:
         raise ValueError("nextest archive lacks the agentdesk lib binary")
 
-    def expected(package):
-        return ({name for lib, name in runnable | ignored if lib == package},
-                {name for lib, name in ignored if lib == package})
-
-    # `cargo test --lib` runs the root package's harness; `-p <member>` runs that member's.
+    inventories = {binary_id: (set(), set()) for binary_id in binaries}
+    for binary_id, name in runnable:
+        inventories[binary_id][0].add(name)
+    for binary_id, name in ignored:
+        plain_ids, ignored_ids = inventories[binary_id]
+        plain_ids.add(name)
+        ignored_ids.add(name)
     metadata["build"] = NEXTEST_BUILD
-    _package(directory, binaries.pop(ROOT_PACKAGE), metadata, root, expected(ROOT_PACKAGE),
-             {name: (path, expected(name)) for name, path in binaries.items()})
+    _package(directory, binaries.pop(ROOT_PACKAGE), metadata, root, inventories[ROOT_PACKAGE],
+             {name: (path, inventories[name]) for name, path in binaries.items()})
     print("lib-test artifact: reused validated nextest archive (no build)", file=sys.stderr)
 
 
 def validate(directory, root=ROOT, package=None):
     """Validate provenance and every packaged binary's inventory, then return the requested binary."""
+    binary, _ = _validate(directory, root, package)
+    return binary
+
+
+def _validated_list(directory, root, ignored):
+    _, text = _validate(directory, root, list_name="ignored.list" if ignored else "plain.list")
+    return text
+
+
+def _validate(directory, root, package=None, *, list_name=None):
     root = root.resolve()
     metadata = json.loads((directory / "metadata.json").read_text())
     expected = _contract(root)
@@ -219,6 +232,7 @@ def validate(directory, root=ROOT, package=None):
     if metadata.get("checksums") != {name: _checksum(directory / name) for name in _files(metadata)}:
         raise ValueError("artifact checksum mismatch")
     folders = {ROOT_PACKAGE: directory, **{name: directory / "packages" / name for name in metadata.get("packages", [])}}
+    selected = None
     for folder in folders.values():
         binary = (folder / "lib-tests").resolve()
         if not os.access(binary, os.X_OK):
@@ -231,12 +245,14 @@ def validate(directory, root=ROOT, package=None):
             actual = _capture([str(binary), *args], root)
             if actual != stored:
                 raise ValueError("live binary inventory differs from artifact")
+            if folder == directory and name == list_name:
+                selected = stored
             inventories.append(ids)
         if not inventories[0] or not inventories[1] <= inventories[0]:
             raise ValueError("empty or inconsistent compiled inventory")
     if (package or ROOT_PACKAGE) not in folders:
         raise ValueError(f"artifact lacks the {package} lib binary")
-    return (folders[package or ROOT_PACKAGE] / "lib-tests").resolve()
+    return (folders[package or ROOT_PACKAGE] / "lib-tests").resolve(), selected
 
 
 def validated_inventory(root, ignored=False):
@@ -244,9 +260,7 @@ def validated_inventory(root, ignored=False):
     if not directory:
         return None
     try:
-        directory = Path(directory)
-        validate(directory, Path(root))
-        return (directory / ("ignored.list" if ignored else "plain.list")).read_text()
+        return _validated_list(Path(directory), Path(root), ignored)
     except (OSError, ValueError, TypeError, KeyError) as error:
         print(f"lib-test artifact: inventory fallback: {error}", file=sys.stderr)
         return None
@@ -315,7 +329,7 @@ def run(command, root=ROOT, require_artifact=False):
         if not directory:
             raise ValueError("artifact input absent")
         binary = validate(Path(directory), root, package)
-        _package_dir(root, package)
+        cwd = _package_dir(root, package)
     except (OSError, ValueError, TypeError, KeyError) as error:
         if require_artifact:
             print(f"lib-test artifact: required artifact invalid: {error}", file=sys.stderr)
@@ -325,7 +339,7 @@ def run(command, root=ROOT, require_artifact=False):
     print("lib-test artifact: using validated binary", file=sys.stderr)
     # An executed test failure is final; only validation failure permits Cargo.
     try:
-        return subprocess.call([str(binary), *args], cwd=_package_dir(root, package))
+        return subprocess.call([str(binary), *args], cwd=cwd)
     except OSError as error:
         print(f"lib-test artifact: execution failed: {error}", file=sys.stderr)
         return 1
@@ -356,9 +370,7 @@ def main(argv=None):
         elif args.operation == "validate":
             print(validate(args.directory))
         else:
-            validate(args.directory)
-            print((args.directory / ("ignored.list" if args.ignored else "plain.list")).read_text(),
-                  end="")
+            print(_validated_list(args.directory, ROOT, args.ignored), end="")
         return 0
     except (OSError, ValueError, TypeError, KeyError) as error:
         print(f"lib-test artifact: {error}", file=sys.stderr)

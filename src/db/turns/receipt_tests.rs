@@ -7,14 +7,9 @@ fn now_us() -> DateTime<Utc> {
     Utc::now().trunc_subsecs(6)
 }
 
-async fn database(
-    prefix: &str,
-) -> (
-    crate::dispatch::test_support::DispatchPostgresTestDb,
-    PgPool,
-) {
-    let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(prefix, "turn receipts")
-        .await;
+async fn database(prefix: &str) -> (crate::db::dispatch_test_db::DispatchPostgresTestDb, PgPool) {
+    let db =
+        crate::db::dispatch_test_db::DispatchPostgresTestDb::create(prefix, "turn receipts").await;
     let pool = db.connect_and_migrate().await;
     (db, pool)
 }
@@ -306,7 +301,7 @@ async fn receipt_instants_survive_non_utc_host_and_session_zones_pg() {
         return;
     }
     assert_eq!(chrono::Local::now().offset().local_minus_utc(), 9 * 60 * 60);
-    let db = crate::dispatch::test_support::DispatchPostgresTestDb::create(
+    let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
         "turn_receipt_tz",
         "turn receipt time zones",
     )

@@ -3,7 +3,6 @@
 to stay removed. Test files and test-gated items are left out; `request_as` stays in the port.
 The actor may apply a sweep job internally without constructing or sending another operation.
 """
-import functools
 import re
 import sys
 from pathlib import Path
@@ -22,6 +21,10 @@ BUILT = re.compile(r"Operation::(Inspect|Apply|AutomaticApply)\s*\(")
 READINESS = re.compile(r"tui_o::writer::host\b[^;]*\b(?:Readiness|process_readiness)\b")
 # A port send in either call form: a method call, or a path to the method however it is named.
 SEND = re.compile(r"\.\s*request(?P<method_as>_as)?\s*\(|::\s*request(?P<path_as>_as)?\b")
+CANDIDATE = re.compile(
+    r"transition_port|TransitionPort|request_as|with_transition_reply|tui_o::writer::host"
+    r"|Operation::(?:Inspect|Apply|AutomaticApply)"
+)
 
 
 def paren_end(code, start):
@@ -34,14 +37,12 @@ def paren_end(code, start):
     return len(code)
 
 
-@functools.lru_cache(maxsize=None)
 def production(source):
     """Return the source with comments, literals and test-gated items blanked."""
     code = TOKEN.sub(lambda m: blank(m.group(0)), source)
-    if "cfg" not in code:
-        return code
-    for start, end in reversed(list(test_gate_spans(code, source))):
-        code = code[:start] + blank(code[start:end]) + code[end:]
+    if "cfg" in code:
+        for start, end in reversed(list(test_gate_spans(code, source))):
+            code = code[:start] + blank(code[start:end]) + code[end:]
     return code
 
 
@@ -73,26 +74,31 @@ def file_errors(path, code):
     return [f"{path}: {error}" for error in errors]
 
 
-def errors(sources):
+def scan(paths, read):
+    paths = sorted(paths)
     found = []
-    for path, source in sorted(sources.items()):
+    for path in paths:
+        source = read(path)
         name = path.rsplit("/", 1)[-1]
         if name.endswith("tests.rs") or name == "test_support.rs" or "/tests/" in path:
             continue
+        if not CANDIDATE.search(source) and not (path.startswith(WRITER) and "request" in source):
+            continue
         found.extend(file_errors(path, production(source)))
-    if AUTOMATIC not in sources:
+    if AUTOMATIC not in paths:
         found.append(f"{AUTOMATIC}: missing automatic cleanup sweep")
-    if RETIRED_ROUTE in sources:
+    if RETIRED_ROUTE in paths:
         found.append(f"{RETIRED_ROUTE}: retired operator route must remain absent")
     return found
 
 
-def tree():
-    return {str(p.relative_to(ROOT)): p.read_text() for p in (ROOT / "src").rglob("*.rs")}
+def errors(sources):
+    return scan(sources, sources.__getitem__)
 
 
 def main():
-    found = errors(tree())
+    paths = (str(p.relative_to(ROOT)) for p in (ROOT / "src").rglob("*.rs"))
+    found = scan(paths, lambda path: (ROOT / path).read_text())
     print("\n".join(found) if found else "hrot sender surface: PASS")
     return bool(found)
 
