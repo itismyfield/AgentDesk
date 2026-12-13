@@ -210,6 +210,60 @@ fn t_r1_a_restart_reconnects_a_matched_bound_pane_and_its_next_turn_prompts_once
     );
 }
 
+#[test]
+fn reconnect_pass_is_shared_across_threads_and_isolated_between_fixtures_pg() {
+    use crate::services::discord::recovery_engine::herdr_reader::{
+        ReconnectFixture, local_reconnect_health,
+    };
+    use crate::services::tui_prompt_dedupe::release_herdr_execution;
+
+    let fx = Fixture::new("reconnect-shared", None);
+    let launcher = Arc::new(Launcher::default());
+    let (nonce, started) = launch(&fx, &launcher);
+    let first = ReconnectFixture::default();
+    let other = ReconnectFixture::default();
+    let published = ReconnectCounts {
+        channels: 1,
+        published: 1,
+        ..ReconnectCounts::default()
+    };
+    assert_eq!(first.scope(|| restart_and_reconnect(&fx)), published);
+    let install_registry = fx.rig.thread_installer(NODE, KEY, fx.rig.socket(), SESSION);
+    let read = std::thread::spawn(move || {
+        assert_eq!(first.scope(reconnect_counts), published);
+        assert_eq!(other.scope(reconnect_counts), ReconnectCounts::default());
+        assert_eq!(first.scope(local_reconnect_health), None);
+        install_registry();
+        let (counts, holds) = first.scope(local_reconnect_health).unwrap();
+        assert_eq!(counts, published);
+        assert!(holds.is_some());
+        assert_eq!(
+            other.scope(local_reconnect_health),
+            Some((ReconnectCounts::default(), None))
+        );
+        (first, other)
+    });
+    let (first, other) = crate::test_support::wait::join_within(read, LIMIT);
+
+    release_herdr_execution(fx.logical(), &nonce);
+    fx.rig.restart_shell(&context_of(&nonce));
+    let withheld = ReconnectCounts {
+        channels: 1,
+        withheld: 1,
+        ..ReconnectCounts::default()
+    };
+    assert_eq!(other.scope(|| restart_and_reconnect(&fx)), withheld);
+    assert_eq!(first.scope(reconnect_counts), published);
+    assert!(
+        crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(fx.logical())
+            .is_none()
+    );
+    assert!(second_turn(&fx, &launcher, &started).is_err());
+    assert_eq!(fx.rig.sends().len(), 2);
+    assert_eq!(launcher.creates.load(Ordering::SeqCst), 1);
+    release_herdr_execution(fx.logical(), &nonce);
+}
+
 /// The launched execution's own SessionStart(clear) Pending of `cleared`, as its hook logs it
 /// before the cleared session's transcript exists; returns where that transcript goes.
 pub(super) fn clear_pending(fx: &Fixture, cleared: &str) -> std::path::PathBuf {
