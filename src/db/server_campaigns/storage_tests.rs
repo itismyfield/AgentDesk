@@ -1127,6 +1127,13 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
                 "trigger:message_outbox:trg_outbox_image_consumer_v1",
             ],
         ),
+        (
+            232,
+            &[
+                "table:release_note_assets",
+                "index:release_note_assets_period_end_idx",
+            ],
+        ),
     ];
     for &(version, objects) in expected {
         if version != kakao_index_checks.0 {
