@@ -285,11 +285,6 @@ fn is_legacy_publication_permit_mode(mode: &PublicationPermitMode) -> bool {
 /// change the reported health polarity. Rolling back to `Structural` therefore
 /// stops the composition from being consulted for polarity, but does not
 /// un-land the composition, the sidecar reader, or the durable ledger.
-///
-/// No mode gives the reachability tier a destructive capability: 4987 §7.1 /
-/// I15 keeps turn cancel, tmux/process kill, registry removal, and mailbox
-/// force-clean out of every reachability-derived path in both modes. See
-/// `services::discord::relay_recovery::destructive_warrant_bind`.
 #[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum RelayVerdictSource {
@@ -329,7 +324,6 @@ fn is_structural_relay_verdict_source(source: &RelayVerdictSource) -> bool {
 pub struct ProviderConfig {
     #[serde(default, alias = "tuiHosting", skip_serializing_if = "Option::is_none")]
     pub tui_hosting: Option<bool>,
-    /// `pipe` or `tui` overrides `tui_hosting`; unknown values use legacy derivation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime: Option<String>,
     /// Extra Claude config homes that `/resume` may copy a transcript from into the active home.
@@ -338,7 +332,10 @@ pub struct ProviderConfig {
 }
 
 pub fn default_provider_tui_hosting(provider: &str) -> bool {
-    provider.trim().eq_ignore_ascii_case("claude")
+    matches!(
+        provider.trim().to_ascii_lowercase().as_str(),
+        "claude" | "codex"
+    )
 }
 
 impl Config {

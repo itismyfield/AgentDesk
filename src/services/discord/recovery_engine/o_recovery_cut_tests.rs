@@ -396,7 +396,13 @@ async fn i8372_process_restart_rechecks_thread_before_relay_pg() {
 #[tokio::test(flavor = "current_thread")]
 async fn o_delegated_recovery_body_posts_only_the_marker_without_evidence() {
     with_isolated_runtime_root(|| async move {
-        let shared = crate::services::discord::make_shared_data_for_tests();
+        #[cfg(unix)]
+        use crate::services::discord::queue_io::cancel_backstop_test_support as wakes;
+        let mut shared = crate::services::discord::make_shared_data_for_tests();
+        #[cfg(unix)]
+        {
+            Arc::get_mut(&mut shared).unwrap().router_ports.owner_wake = |_, channel| wakes::record_owner_wake(channel);
+        }
         let _o = force_channels(&[
             (9_425_001, RuntimeHandoffKind::ClaudeTui),
             (9_425_002, RuntimeHandoffKind::ClaudeTui),
@@ -427,6 +433,46 @@ async fn o_delegated_recovery_body_posts_only_the_marker_without_evidence() {
             state.provider = provider.as_str().to_owned();
             let text = interrupted_recovery_message(&state, &state.full_response);
             let marker = interrupted_recovery_message(&state, "");
+            #[cfg(unix)]
+            if channel == 9_425_001 {
+                use crate::services::discord::queue_io::input_admission::{Admission, AdmissionTicket, admit};
+                let id = ChannelId::new(channel);
+                let owner = shared.mailbox(id);
+                let persistence = queue_persistence_context(&shared, &provider, id);
+                owner.v2_ensure_channel(&persistence, id).await.unwrap();
+                let next = channel + 100;
+                let waiting = serde_json::from_value(serde_json::json!({
+                    "author_id": 7, "channel_id": channel, "message_id": next, "source_message_ids": [next],
+                    "queued_generation": state.born_generation, "text": "waiting original"
+                })).unwrap();
+                let ticket = AdmissionTicket::new();
+                assert_eq!(admit(&owner, &waiting, ticket.clone()).await, Admission::Accepted(ticket));
+                state.input_origin_ids = vec!["origin-cut".into()];
+                state.tmux_session_name = None;
+                state.recovery_relay_attempts = inflight::RECOVERY_RELAY_RESTART_ATTEMPT_BUDGET - 1;
+                inflight::save_inflight_state_create_new(&state).unwrap();
+                let pending = runtime_store::runtime_root().unwrap()
+                    .join("discord_pending_o_deliveries/claude").join(format!("{channel}.json"));
+                let fault = runtime_store::rename_fault::Armed::new(&pending);
+                let outcome = relay_recovery_body_notice(&recorder.http, &shared, &provider, &state, &text).await;
+                assert_eq!(fault.evidence().1.len(), 1);
+                drop(fault);
+                dispose_recovery_relay_outcome(&shared, &provider, &state, outcome, false,
+                    "recovery_interrupted_tui", "interrupted_tui", BODY, false).await;
+                let kept = inflight::load_inflight_state_read_only(&provider, channel);
+                assert_eq!(kept.as_ref().map(|r| r.recovery_relay_attempts), Some(state.recovery_relay_attempts),
+                    "outcome={outcome:?}, posts={:?}", recorder.contents());
+                assert_eq!(outcome, RecoveryRelayOutcome::SettlementPending);
+                assert_eq!(wakes::owner_wakes(id), 0);
+                assert!(owner.v2_holds_source(next).await.unwrap());
+                assert_notice_without_body_evidence(&recorder, &provider, &state, vec![marker.clone()]).await;
+                restore_inflight_turns(&recorder.http, &shared, &provider).await;
+                assert!(inflight::load_inflight_state_read_only(&provider, channel).is_none());
+                let entries: serde_json::Value = serde_json::from_slice(&std::fs::read(pending).unwrap()).unwrap();
+                assert_eq!(entries[0]["origins"][0], "origin-cut");
+                assert_eq!(recorder.contents(), vec![marker]);
+                continue;
+            }
             for _ in 0..2 {
                 relay_recovery_body_notice(&recorder.http, &shared, &provider, &state, &text).await;
             }
@@ -680,7 +726,7 @@ async fn boot_tui_recovery_skips_legacy_reader_pg() {
             crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
         let runtime = Arc::get_mut(&mut shared).unwrap();
         Arc::get_mut(&mut runtime.engine).unwrap().provider = provider.clone();
-        runtime.runtime_ports.load_restart_report = |_, _| None;
+        runtime.runtime_ports.load_restart_report = |_, _| Default::default();
         runtime.router_ports.owner_wake = |shared, channel| {
             if inflight::load_inflight_state_read_only(&shared.provider, channel.get()).is_none() {
                 wakes::record_owner_wake(channel);

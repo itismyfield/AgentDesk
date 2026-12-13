@@ -55,7 +55,7 @@ impl<B: BindingEvents> Sources<B> {
             native.append(source, record);
         }
         let key = self.owe_key(source);
-        self.owe_with_binding_log(
+        self.owe_frame(
             deriver,
             owed,
             (source, &key),
@@ -71,11 +71,17 @@ impl<B: BindingEvents> Sources<B> {
         (source, key): (&SourceId, &str),
         record: &CapturedRecord,
         (identity_version, bindings): (u32, Option<&[BindingEvent]>),
+        physical: Option<super::super::input_notices::NoticeOrigin>,
     ) {
         let mut derive = || {
-            deriver.derive_owed((source, key), record, identity_version, || match bindings {
-                Some(events) => self.notice_origin_from(source, record, events),
-                None => self.notice_origin(source, record),
+            deriver.derive_owed((source, key), record, identity_version, || {
+                if let Some(origin) = physical.clone() {
+                    return Ok(origin);
+                }
+                match bindings {
+                    Some(events) => self.notice_origin_from(source, record, events),
+                    None => self.notice_origin(source, record),
+                }
             })
         };
         let Some(link) = self.rotation.links.get(key) else {
@@ -747,7 +753,7 @@ impl<B: BindingEvents> Sources<B> {
                     (origin, None)
                 }
             };
-            let snapshot = match port.inner.snapshot_since(origin.clone(), known).await {
+            let mut snapshot = match port.inner.snapshot_since(origin.clone(), known).await {
                 Ok(Some(snapshot)) => snapshot,
                 // An unchanged snapshot does not advance the anchors' view, so its pieces can go stale.
                 Ok(None) => continue,
@@ -763,6 +769,7 @@ impl<B: BindingEvents> Sources<B> {
                     continue;
                 }
             };
+            let receipt_decision = snapshot.receipt_decision.take();
             let registry_revisions = snapshot.registry_revisions.clone();
             let has_open_barrier = snapshot.has_open_barrier;
             let Some(native) = self.native.as_ref() else {
@@ -818,6 +825,9 @@ impl<B: BindingEvents> Sources<B> {
                 };
                 let seq = origin.binding_seq;
                 observed.binding_seq = seq;
+                if receipt_decision.is_some_and(|decision| decision.holds(&observed, &origin)) {
+                    continue;
+                }
                 let Ok((current, _)) = port
                     .inner
                     .snapshot(origin.clone())
@@ -830,11 +840,7 @@ impl<B: BindingEvents> Sources<B> {
                 else {
                     continue;
                 };
-                if let Err(error) = port
-                    .inner
-                    .receipt(observed, current, 0, origin.clone())
-                    .await
-                {
+                if let Err(error) = port.inner.receipt(observed, current, origin.clone()).await {
                     note(seq, "receipt_submit")(&error);
                     continue;
                 }

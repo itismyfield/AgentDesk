@@ -423,16 +423,11 @@ pub(super) fn stale_removal_reason(
     }
     match state.restart_mode {
         Some(restart_mode) => {
-            // A planned-restart row is intentionally authored by the outgoing
-            // process and consumed by its immediate replacement. Therefore an
-            // E -> E+1 generation mismatch is the normal handoff shape, not stale
-            // evidence. Retention and the live-pane override below bound orphaned
-            // markers; successful recovery adoption clears the restart marker.
             let replacement_handoff = state.restart_generation.is_some_and(|generation| {
                 generation == current_generation
                     || generation.saturating_add(1) == current_generation
             });
-            if !replacement_handoff {
+            if !replacement_handoff && !state.resumable_downtime(current_generation) {
                 return Some(format!(
                     "removing {} inflight state outside replacement generation window {:?} (current generation {})",
                     restart_mode.label(),
