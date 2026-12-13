@@ -6,15 +6,30 @@ use chrono::{DateTime, Utc};
 use serde_json::Value;
 
 #[derive(Clone)]
-pub(super) struct NativeRun {
-    started_at: Option<DateTime<Utc>>,
+pub(super) enum NativeRun {
+    Claude(Option<DateTime<Utc>>),
+    Codex(Option<DateTime<Utc>>),
 }
 
 impl NativeRun {
     fn offset_ms(&self, record: &Value) -> Option<i64> {
-        let started_at = self.started_at?;
+        let started_at = match self {
+            Self::Claude(start) | Self::Codex(start) => *start,
+        }?;
         let called_at = claude_transcript_line_timestamp(record)?;
         (called_at >= started_at).then_some((called_at - started_at).num_milliseconds())
+    }
+
+    fn parent_span_id(&self, record: &Value) -> Option<String> {
+        if !matches!(self, Self::Claude(_)) {
+            return None;
+        }
+        ["parent_tool_use_id", "parentToolUseId"]
+            .into_iter()
+            .find_map(|key| record.get(key).and_then(Value::as_str))
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned)
     }
 }
 
@@ -23,7 +38,7 @@ impl WatcherToolState {
         started_at: Option<DateTime<Utc>>,
     ) -> Self {
         Self {
-            native_run: Some(NativeRun { started_at }),
+            native_run: Some(NativeRun::Claude(started_at)),
             ..Self::new()
         }
     }
@@ -34,9 +49,7 @@ impl WatcherToolState {
         response: &mut String,
     ) {
         *response = decoder.response().to_string();
-        self.native_run = decoder
-            .has_started_turn()
-            .then_some(NativeRun { started_at: None });
+        self.native_run = decoder.has_started_turn().then_some(NativeRun::Codex(None));
         self.codex_rollout = decoder;
     }
 
@@ -45,9 +58,7 @@ impl WatcherToolState {
             && record["payload"]["type"] == "task_started"
             && self.codex_rollout.reading_started_turn()
         {
-            self.native_run = Some(NativeRun {
-                started_at: claude_transcript_line_timestamp(record),
-            });
+            self.native_run = Some(NativeRun::Codex(claude_transcript_line_timestamp(record)));
         }
     }
 
@@ -85,6 +96,7 @@ impl WatcherToolState {
                 .as_str()
                 .filter(|id| !id.trim().is_empty())
                 .map(str::to_owned);
+            event.parent_span_id = run.parent_span_id(record);
             event.offset_ms = run.offset_ms(record);
         }
         SessionTranscriptEvent::append(&mut self.transcript_events, event);
