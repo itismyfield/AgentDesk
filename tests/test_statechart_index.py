@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 import hashlib
 from io import StringIO
 import json
@@ -80,6 +80,25 @@ class StatechartIndexTest(unittest.TestCase):
         done = self.cli("--check")
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertEqual(self.readme.read_bytes(), PREFIX + SUFFIX)
+
+    def test_check_validates_links_without_rendering(self) -> None:
+        args = ["--root", str(self.root)]
+        target = self.root / "area/report.md"
+        stdout, stderr = StringIO(), StringIO()
+        with (mock.patch.object(index, "render_table", wraps=index.render_table) as render,
+              redirect_stdout(stdout), redirect_stderr(stderr)):
+            self.assertEqual(index.main([*args, "--check"]), 0)
+            render.assert_not_called()
+            target.unlink()
+            self.assertEqual(index.main([*args, "--check"]), 1)
+            self.assertIn("area/report.md", stderr.getvalue())
+            self.assertEqual(stdout.getvalue(), "")
+            self.assertFalse(self.output.exists())
+            render.assert_not_called()
+            target.write_bytes(b"# Report\n")
+            self.assertEqual(index.main([*args, "--output", str(self.output)]), 0)
+            render.assert_called_once()
+            self.assertEqual(self.output.read_bytes(), index.HEADER + ROW)
 
     def test_generation_is_deterministic_and_keeps_readme_bytes(self) -> None:
         self.fragment("zulu")
@@ -210,19 +229,20 @@ class StatechartIndexReportTest(unittest.TestCase):
         self.charts = self.root / "docs/statecharts"
         self.fragments = self.charts / "index.d"
         self.fragments.mkdir(parents=True)
-        self.git("init", "-q", "-b", "main")
-        self.git("config", "user.name", "Fixture")
-        self.git("config", "user.email", "fixture@example.invalid")
-        (self.charts / "README.md").write_bytes(PREFIX + SUFFIX)
-        report = self.charts / "area/report.md"
-        report.parent.mkdir()
-        report.write_text("# Report\n")
-        self.fragment("alpha")
-        self.base = self.commit("start")
+        with mock.patch.object(subprocess, "run", wraps=subprocess.run) as run:
+            self.git("init", "-q", "-b", "main")
+            (self.charts / "README.md").write_bytes(PREFIX + SUFFIX)
+            report = self.charts / "area/report.md"
+            report.parent.mkdir()
+            report.write_text("# Report\n")
+            self.fragment("alpha")
+            self.base = self.commit("start")
+        self.setup_git = [call.args[0] for call in run.call_args_list if call.args[0][0] == "git"]
 
     def git(self, *args, check=True):
-        return subprocess.run(["git", "-C", str(self.root), *args], text=True,
-                              capture_output=True, check=check, timeout=30)
+        return subprocess.run(
+            ["git", "-C", str(self.root), "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", *args],
+            text=True, capture_output=True, check=check, timeout=30)
 
     def fragment(self, key, row=ROW):
         (self.fragments / f"{key}.md").write_bytes(f"key: {key}\n".encode() + row)
@@ -233,6 +253,8 @@ class StatechartIndexReportTest(unittest.TestCase):
         return self.git("rev-parse", "HEAD").stdout.strip()
 
     def test_pr_merge_of_independent_rows_uses_merge_base_and_keeps_manual_edits(self):
+        self.assertLessEqual(len(self.setup_git), 4)
+        self.assertFalse(any("config" in command for command in self.setup_git))
         self.git("branch", "other")
         self.fragment("beta")
         self.first = self.commit("first row")

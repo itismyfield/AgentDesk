@@ -42,6 +42,87 @@ fn accuracy_unknown_result_preserves_pending_and_completed_rows() {
 }
 
 #[test]
+fn subagent_launches_pair_starts_with_ack_or_failure_by_tool_use_id() {
+    use StatusEvent::{SubagentEnd, SubagentStart, ToolActivity, ToolEnd, ToolStart};
+
+    for (name, launches) in [
+        (Some("Task"), true),
+        (Some("Agent"), true),
+        (Some("spawn_agent"), true),
+        (Some("wait_agent"), false),
+        (Some("Read"), false),
+        (None, false),
+    ] {
+        let id = format!("call-{}", name.unwrap_or("unknown"));
+        let starts = match name {
+            Some(tool) => status_events_from_tool_use_with_id(
+                tool,
+                r#"{"description":"audit source","run_in_background":true}"#,
+                Some(&id),
+            ),
+            None => status_events_from_json(&json!({
+                "type":"assistant","message":{"content":[{"type":"tool_use","id":id,"input":{}}]}
+            })),
+        };
+        let [
+            ToolStart { args_summary, .. },
+            launch @ ..,
+            ToolActivity {
+                tool_use_id,
+                success: None,
+                ..
+            },
+        ] = starts.as_slice()
+        else {
+            panic!("{name:?}: {starts:?}");
+        };
+        assert_eq!(tool_use_id.as_ref(), Some(&id));
+        if launches {
+            assert!(args_summary.is_none());
+            let [
+                SubagentStart {
+                    tool_use_id,
+                    background: true,
+                    ..
+                },
+            ] = launch
+            else {
+                panic!("{name:?}: {starts:?}");
+            };
+            assert_eq!(tool_use_id.as_ref(), Some(&id));
+        } else {
+            assert!(launch.is_empty(), "{name:?}: {starts:?}");
+        }
+
+        for (is_error, success, ack_only) in [(false, true, true), (true, false, false)] {
+            let mut expected = vec![ToolEnd { success }];
+            if launches {
+                expected.push(SubagentEnd {
+                    success,
+                    agent_id: None,
+                    desc: None,
+                    tool_use_id: Some(id.clone()),
+                    summary: None,
+                    ack_only,
+                });
+            }
+            expected.push(ToolActivity {
+                name: name.map(str::to_owned),
+                input: None,
+                tool_use_id: Some(id.clone()),
+                success: Some(success),
+                source_unix: None,
+            });
+            assert_eq!(
+                status_events_from_tool_result_with_id(name, is_error, Some(&id)),
+                expected,
+                "{name:?} is_error={is_error}"
+            );
+        }
+    }
+}
+
+#[test]
 fn accuracy_codex_spawn_wait_rollout_keeps_launch_ack_out_of_running_count() {
     let mut ring = ToolActivityRing::default();
     let mut calls = std::collections::BTreeMap::new();

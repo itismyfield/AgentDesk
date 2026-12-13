@@ -1,4 +1,5 @@
 use crate::supervisor::BridgeHandle;
+use crate::utils::async_bridge::run_async_bridge_pg;
 use rquickjs::{Ctx, Function, Object, Result as JsResult};
 use serde::Deserialize;
 use sqlx::PgPool;
@@ -649,17 +650,6 @@ fn update_entry_status_raw(
         })
         .to_string(),
     }
-}
-
-fn run_async_bridge_pg<F, T>(
-    pool: &PgPool,
-    future_factory: impl FnOnce(PgPool) -> F + Send + 'static,
-) -> Result<T, String>
-where
-    F: std::future::Future<Output = Result<T, String>> + Send + 'static,
-    T: Send + 'static,
-{
-    crate::utils::async_bridge::block_on_pg_result(pool, future_factory, |error| error)
 }
 
 #[cfg(test)]

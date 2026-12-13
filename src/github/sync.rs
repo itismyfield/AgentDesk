@@ -5,6 +5,7 @@ use std::collections::HashSet;
 use std::sync::OnceLock;
 
 mod campaign_nodes;
+mod open_issues;
 
 const ISSUE_JSON_FIELDS: &str =
     "number,state,title,labels,body,url,closedAt,closedByPullRequestsReferences";
@@ -207,6 +208,7 @@ pub async fn sync_github_issues_for_repo_pg_with_adapter(
         .bind(repo)
         .execute(pool)
         .await;
+    open_issues::refresh_open_issues(pool, repo, adapter).await;
     let campaign_nodes = campaign_nodes::sync_campaign_nodes(pool, repo, issues, adapter).await;
     updated.map_err(|error| format!("update last_synced_at: {error}"))?;
     Ok(campaign_nodes)

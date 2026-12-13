@@ -9774,15 +9774,6 @@
       "api": "sqlx::query",
       "symbol": "query",
       "classification": "STATIC",
-      "fingerprint": "sha256:575fd2fedb484495816a45bc27eff2b25e7fa338b15ecc3bb93fbd0a2876d25f"
-    },
-    {
-      "root": "src",
-      "kind": "RUST",
-      "path": "src/db/intake_outbox.rs",
-      "api": "sqlx::query",
-      "symbol": "query",
-      "classification": "STATIC",
       "fingerprint": "sha256:5ec76befbb530696be941d2823e25fcf5036f81e4511eaa05211548ab67c57b9"
     },
     {
@@ -11368,15 +11359,6 @@
       "symbol": "query",
       "classification": "STATIC",
       "fingerprint": "sha256:78479a0ad157aafc69b1e37e27e9ad330fe41c6736f1e156a4943c574da06a42"
-    },
-    {
-      "root": "src",
-      "kind": "RUST",
-      "path": "src/db/intake_outbox/worker_status.rs",
-      "api": "sqlx::query",
-      "symbol": "query",
-      "classification": "STATIC",
-      "fingerprint": "sha256:e5e0cb7e447ad8bbe860b0e0e8a41aef053b527a24fb89cdb636e2d55102528e"
     },
     {
       "root": "src",

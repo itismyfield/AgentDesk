@@ -8,7 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 from scripts import check_crate_cfg_test as gate
 from scripts.rust_lex import COMMENT, LITERAL, blank_segments
@@ -317,8 +317,21 @@ fn no_reason() {}
 #[cfg(test)] // cfg-test-in-crate: allow private unit helper
 fn helper() {}
 """
-        findings = gate.file_findings("src/dep.rs", source)
+        gate._requires_test.cache_clear()
+        self.addCleanup(gate._requires_test.cache_clear)
+        predicate = 'any(test, not(feature = "test-support"))'
+        with patch.object(gate, "cfg_requires_test", wraps=gate.cfg_requires_test) as evaluate:
+            findings = list(gate.file_findings("src/dep.rs", source))
+            for expression in (predicate, f" {predicate}, "):
+                self.assertTrue(gate.requires_test(expression))
+                self.assertFalse(gate.requires_test(expression, dependency_test=False))
+        self.assertEqual(len(findings), 6)
         self.assertEqual([site.line for site in findings if site.allowed], [11])
+        self.assertEqual(evaluate.call_args_list, [
+            call("test", strict=False, dependency_test=True),
+            call(predicate, strict=False, dependency_test=True),
+            call(predicate, strict=True, dependency_test=False),
+        ])
 
     def test_initial_baseline_is_pinned_and_duplicate_rows_fail(self):
         self.write("src/dep.rs", "#[cfg(test)] fn existing() {}\n")
@@ -357,6 +370,25 @@ fn helper() {}
 
         result = self.run_gate("HEAD^1")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_baseline_and_attach_share_one_tree_lookup(self):
+        self.snapshot()
+        self.write(ATTACH_LIST, ATTACH_ROW)
+        self.commit_base()
+        self.write(ATTACH_PATH, ATTACH_ITEM + "\n")
+        found = gate.scan(self.root)
+
+        with patch.object(gate, "git", wraps=gate.git) as git, redirect_stdout(StringIO()):
+            self.assertEqual(gate.check(self.root, found, "HEAD"), 0)
+        lookups = [entry.args for entry in git.call_args_list if entry.args[1] == "ls-tree"]
+        self.assertEqual(len(lookups), 1)
+        self.assertEqual(lookups[0][-3:], ("--", gate.BASELINE, ATTACH_LIST))
+
+        added = ATTACH_ROW.replace("\tprobe\t", "\tsecond\t")
+        self.write(ATTACH_LIST, ATTACH_ROW + added)
+        with redirect_stdout(StringIO()) as output:
+            self.assertEqual(gate.check(self.root, found, "HEAD"), 1)
+        self.assertIn(f"CFG_TEST_ATTACH_FAIL added row {added}", output.getvalue())
 
     def test_attach_rejects_a_one_character_change(self):
         self.snapshot()

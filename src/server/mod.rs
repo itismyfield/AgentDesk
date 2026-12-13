@@ -184,12 +184,7 @@ fn should_run_slo_api_friction_aggregation(count: u64, leader_epoch_pending: boo
     leader_epoch_pending || is_five_min_policy_tick(count)
 }
 
-async fn run_slo_api_friction_aggregation_tick(
-    engine: &PolicyEngine,
-    pg_pool: Option<&PgPool>,
-    reason: &str,
-) {
-    let pool = pg_pool.or_else(|| engine.pg_pool());
+async fn run_slo_api_friction_aggregation_tick(pool: Option<&PgPool>, reason: &str) {
     tracing::debug!(reason, "[policy-tick] running SLO/api-friction aggregation");
 
     if let Err(error) =
@@ -211,11 +206,7 @@ async fn run_slo_api_friction_aggregation_tick(
     );
 }
 
-async fn run_leader_epoch_slo_api_friction_kickstart(
-    engine: &PolicyEngine,
-    pg_pool: Option<&PgPool>,
-) -> bool {
-    let pool = pg_pool.or_else(|| engine.pg_pool());
+async fn run_leader_epoch_slo_api_friction_kickstart(pool: Option<&PgPool>) -> bool {
     let advisory_lock = if let Some(pool) = pool {
         match try_acquire_pg_singleton_lock(
             pool,
@@ -240,7 +231,7 @@ async fn run_leader_epoch_slo_api_friction_kickstart(
         None
     };
 
-    run_slo_api_friction_aggregation_tick(engine, pool, "leader_epoch").await;
+    run_slo_api_friction_aggregation_tick(pool, "leader_epoch").await;
 
     if let Some(conn) = advisory_lock {
         release_pg_singleton_lock(

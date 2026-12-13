@@ -37,6 +37,23 @@ class BlankTestModulesTests(unittest.TestCase):
         after_line = blanked.splitlines().index('fn after() { let _ = std::env::var("AGENTDESK_AFTER"); }') + 1
         self.assertEqual(after_line, 8)
 
+    def test_non_candidates_skip_line_scanning_and_preserve_offsets(self) -> None:
+        fake = '// env::var("ADK_FAKE")'
+        live = 'fn live() { std::env::var("ADK_LIVE"); }'
+        with mock.patch.object(gen, "strip_line", wraps=gen.strip_line) as strip:
+            for prefix in ("", "#[inline]\n", "fn cfg() {}\n"):
+                source = f"{prefix}{fake}\n{live}\n"
+                self.assertEqual(gen.blank_test_modules(source), source)
+                self.assertEqual(
+                    gen.blank_test_modules(source, keep_comments=False),
+                    f"{prefix}{' ' * len(fake)}\n{live}\n",
+                )
+            self.assertEqual(strip.call_count, 0)
+        gated = '#[cfg(test)]\nfn hidden() { env::var("ADK_HIDDEN"); }\n'
+        blanked = gen.blank_test_modules(gated + live, keep_comments=False)
+        self.assertNotIn("ADK_HIDDEN", blanked)
+        self.assertEqual(blanked.index(live), len(gated))
+
     def test_not_test_cfg_module_is_kept(self) -> None:
         source = '#[cfg(not(test))]\nmod prod {\n    const X: &str = "AGENTDESK_PROD";\n}\n'
         self.assertIn("AGENTDESK_PROD", gen.blank_test_modules(source))
@@ -102,8 +119,24 @@ class SourceTreeFixture(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
 
+    @contextlib.contextmanager
+    def track_reads(self) -> Iterator[list[Path]]:
+        reads: list[Path] = []
+        real_read_text = Path.read_text
+
+        def counting_read_text(path: Path, *args, **kwargs) -> str:
+            reads.append(path.resolve())
+            return real_read_text(path, *args, **kwargs)
+
+        with mock.patch.object(Path, "read_text", counting_read_text):
+            yield reads
+
+    def collect_variables(self) -> dict[str, gen.Variable]:
+        sources: dict[Path, str] = {}
+        return gen.collect_variables(gen.production_rust_files(sources), sources)
+
     def render(self) -> str:
-        return gen.render(gen.collect_variables(gen.production_rust_files()))
+        return gen.render(self.collect_variables())
 
     def row(self, rendered: str, name: str) -> str:
         return next(line for line in rendered.splitlines() if line.startswith(f"| `{name}` |"))
@@ -145,15 +178,8 @@ class SourceTreeStabilityTests(SourceTreeFixture):
     def test_stdout_reads_each_production_file_once(self) -> None:
         self.write("src/lib.rs", '#[cfg(test)]\nmod fixture;\nmod reader;\nfn f() { let _ = std::env::var("AGENTDESK_LIB"); }\n')
         self.write("src/fixture.rs", 'fn f() { let _ = std::env::var("ADK_TEST_CHILD"); }\n')
-        reads: list[Path] = []
-        real_read_text = Path.read_text
-
-        def counting_read_text(path: Path, *args, **kwargs) -> str:
-            reads.append(path.resolve())
-            return real_read_text(path, *args, **kwargs)
-
         stdout = io.StringIO()
-        with mock.patch.object(Path, "read_text", counting_read_text), contextlib.redirect_stdout(stdout):
+        with self.track_reads() as reads, contextlib.redirect_stdout(stdout):
             self.assertEqual(gen.main(["--stdout"]), 0)
         output = stdout.getvalue()
         self.assertEqual(output, self.render())
@@ -162,6 +188,37 @@ class SourceTreeStabilityTests(SourceTreeFixture):
         self.assertNotIn("ADK_TEST_CHILD", output)
         for rel in ("src/lib.rs", "src/reader.rs", "src/config/alpha.rs"):
             self.assertEqual(reads.count((self.root / rel).resolve()), 1, rel)
+
+    def test_read_patterns_only_scan_env_candidates(self) -> None:
+        self.write("src/unrelated.rs", "const _: u8 = 0;\n" * 4096)
+        self.write("src/gated.rs", '#[cfg(test)] fn hidden() { env::var("HIDDEN"); }\n')
+        self.write("src/names.rs", 'pub const MODE_ENV: &str = "ADK_MODE";\n')
+        self.write("src/consumer.rs", 'fn read() {\n    env::var(crate::names::MODE_ENV);\n    env::var("HOME");\n}\n')
+        self.write("src/flags.rs", 'fn flags() {\n    env_flag(crate::names::MODE_ENV, false);\n    env_flag("ADK_FLAG", true);\n}\n')
+        self.write("src/log.rs", 'fn log() {\n    EnvFilter::from_default_env();\n    EnvFilter::try_from_env("ADK_LOG");\n}\n')
+        patterns = (
+            "_LITERAL_READ_RE", "_CONST_READ_RE", "_HELPER_READ_RE",
+            "_HELPER_CONST_READ_RE", "_ENV_FILTER_DEFAULT_RE", "_ENV_FILTER_NAMED_RE",
+        )
+        readers = {name: mock.Mock(wraps=getattr(gen, name)) for name in patterns}
+        sources = {}
+        files = gen.production_rust_files(sources)
+        self.assertIn(self.root / "src/unrelated.rs", files)
+        with mock.patch.multiple(gen, **readers):
+            variables = gen.collect_variables(files, sources)
+        for name, reader in readers.items():
+            calls = reader.finditer.call_args_list
+            self.assertTrue(calls, name)
+            self.assertEqual(sum("env" not in call.args[0] for call in calls), 0, name)
+        self.assertEqual(variables["ADK_MODE"].sites, [
+            gen.Site("src/consumer.rs", 2, "read"),
+            gen.Site("src/flags.rs", 2, "helper"),
+            gen.Site("src/names.rs", 1, "const"),
+        ])
+        self.assertEqual(variables["HOME"].sites, [gen.Site("src/consumer.rs", 3, "read")])
+        self.assertEqual(variables["ADK_FLAG"].sites, [gen.Site("src/flags.rs", 3, "helper")])
+        self.assertEqual(variables["RUST_LOG"].sites, [gen.Site("src/log.rs", 2, "helper")])
+        self.assertEqual(variables["ADK_LOG"].sites, [gen.Site("src/log.rs", 3, "helper")])
 
     def test_named_helper_argument_records_the_reader_file(self) -> None:
         self.write("src/names.rs", 'pub const FLAG_ENV: &str = "AGENTDESK_DYNAMIC";')
@@ -291,13 +348,18 @@ class RepositoryTests(SourceTreeFixture):
             ("src/reader.rs", 'fn read() { std::env::var(crate::config::alpha::ALPHA_ENV); }\n'),
             ("src/beta.rs", 'fn beta() { std::env::var("AGENTDESK_BETA"); }\n'),
         ]
-        with self.source_tree(sources):
-            first = self.render()
-            self.assertIn("`src/reader.rs`", self.row(first, "AGENTDESK_ALPHA"))
-        with self.source_tree(sources[::-1]):
-            self.assertEqual(first, self.render())
 
-        variables = gen.collect_variables(gen.production_rust_files())
+        def render_tree(entries: list[tuple[str, str]]) -> str:
+            with self.source_tree(entries), self.track_reads() as reads:
+                output = self.render()
+                self.assertEqual(reads.count((self.root / "src/reader.rs").resolve()), 1)
+                return output
+
+        first = render_tree(sources)
+        self.assertIn("`src/reader.rs`", self.row(first, "AGENTDESK_ALPHA"))
+        self.assertEqual(first, render_tree(sources[::-1]))
+
+        variables = self.collect_variables()
         reference = gen.render(variables)
         project = [name for name in variables if name.startswith(gen.PROJECT_PREFIXES)]
         self.assertIsNone(re.search(r"\.rs:\d", reference))

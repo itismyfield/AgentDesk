@@ -35,6 +35,20 @@ class EnvFlagGuardTests(unittest.TestCase):
         self.assertEqual(len(guard.sites('fn f() { let raw = std::env::var("FLAG").ok(); let normalized = raw.as_deref(); matches!(normalized, Some("yes")) }')), 1)
         self.assertEqual(len(guard.sites('fn f() { std::env::var("F") == Ok("1") || std::env::var("F") == Ok("1") }')), 2)
 
+    def test_skips_idle_statement_and_keeps_aliased_read_location(self):
+        text = '''fn enabled() -> bool {
+            let idle_marker = 42;
+
+
+            let raw = std::env::var("FLAG").ok();
+            let normalized = raw.as_deref();
+            matches!(normalized, Some("yes"))
+        }'''
+        with patch.object(guard, 'BIND', wraps=guard.BIND) as bindings:
+            sites = guard.sites(text)
+        self.assertEqual(sites, [('enabled', '"FLAG"', 5)])
+        self.assertEqual(sum('idle_marker' in c.args[0] for c in bindings.finditer.call_args_list), 0)
+
     def test_import_aliases_cannot_bypass_the_reader_guard(self):
         for imports, call in [
             ('use std::env::var;', 'var'),
@@ -119,8 +133,16 @@ class EnvFlagGuardTests(unittest.TestCase):
             commit_baseline(root)
             changed.write_text('fn enabled() -> bool {\n    std::env::var("NEW").as_deref() == Ok("1")\n}')
             output = io.StringIO()
-            with patch.object(guard, 'sites', wraps=guard.sites) as analyze, contextlib.redirect_stdout(output):
+            with (
+                patch.object(subprocess, 'check_output', wraps=subprocess.check_output) as captured,
+                patch.object(guard, 'sites', wraps=guard.sites) as analyze,
+                contextlib.redirect_stdout(output),
+            ):
                 self.assertEqual(guard.main(['--root', tmp, '--base-ref', 'HEAD']), 1)
+            for invocation in captured.call_args_list:
+                command = invocation.args[0]
+                if command[0] == 'git':
+                    self.assertNotIn('archive', command)
             self.assertEqual(output.getvalue().splitlines(), [
                 'src/changed.rs:2 enabled: use env_flag(name, default) for "NEW"',
                 'ENV_FLAG FAIL direct=2 base=1 added=1',

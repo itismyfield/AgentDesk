@@ -96,7 +96,6 @@ pub(super) async fn end_live(
     // The channel transition serializes delivery and recording across live ticks.
     let noticed = notices().contains(&notice_key);
     if !noticed {
-        let text = interrupted_recovery_message(&row, "");
         // This marker owns no response anchor or delivery frontier.
         let placeholder = inflight::opt_message_id(row.current_msg_id);
         let outcome = relay_recovery_body_to_placeholder(
@@ -105,7 +104,7 @@ pub(super) async fn end_live(
             &row,
             channel,
             placeholder,
-            &text,
+            super::super::state_extractors::RecoveryPayload::LiveExecutionEnded,
             None,
         )
         .await;

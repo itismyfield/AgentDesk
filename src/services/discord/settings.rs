@@ -2,6 +2,7 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
+use adk_runtime::credential::resolved_config_bot_name;
 use serenity::ChannelId;
 
 use poise::serenity_prelude as serenity;
@@ -144,18 +145,4 @@ pub struct DiscordBotLaunchConfig {
 
 fn config_path_for_write() -> Option<PathBuf> {
     Some(crate::config::resolved_config_path())
-}
-
-fn resolved_config_bot_name(config: &crate::config::Config, token: &str) -> Option<String> {
-    let mut bot_names = config.discord.bots.keys().cloned().collect::<Vec<_>>();
-    bot_names.sort();
-    bot_names.into_iter().find(|name| {
-        config
-            .discord
-            .bots
-            .get(name)
-            .and_then(|bot| adk_runtime::credential::resolve_bot_token(name, bot.token.as_deref()))
-            .as_deref()
-            == Some(token)
-    })
 }

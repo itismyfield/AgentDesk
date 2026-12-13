@@ -368,9 +368,7 @@
   (`handle_text_message`) and
   `src/services/discord/router/message_handler/headless_turn.rs`. Memento MCP
   sessions are cached and retried in `src/services/memory/memento.rs`
-  (`initialize_session`, `capture_session_id`). The local credential watcher
-  runs its notify thread in `src/services/discord/mcp_credential_watcher.rs`
-  (`spawn_watcher`).
+  (`initialize_session`, `capture_session_id`).
 - legacy_modules: none.
 - do_not_edit_without_migration_plan: provider-specific MCP config mutation in
   `src/services/mcp_config.rs` and Memento MCP HTTP session reuse in
@@ -380,8 +378,7 @@
 - invariants: `heartbeat_capability_registry_routing`.
 - allowed_changes: `bugfix`; `new_feature` only with explicit provider/node
   capability routing.
-- tests: node-local MCP routing, credential-change behavior on a worker node, and
-  expired-worker routing rejection.
+- tests: node-local MCP routing and expired-worker routing rejection.
 - related_issues: #876, #879, #884.
 
 ### `multinode / dispatch_outbox`
@@ -447,7 +444,7 @@
 | Merge/review side effects local | removed (`policies/merge-automation.js` (removed), #5716 slice B) | Historical: duplicate policy runners could race direct pushes, PR auto-merge, review notifications, and worktree cleanup. No automated merge surface remains. |
 | GitHub issue/body mutation local | `src/github/mod.rs` (`comment_issue_with`, `create_issue_with_options`), `src/github/triage.rs` (`write_back_inferred_agent_label`), `src/server/routes/github.rs` (`create_issue`) | Multiple nodes can create, close, comment, or edit issue bodies unless calls are leader-only or idempotent. |
 | Tmux/provider sessions local | `src/services/discord/tmux_watcher_registry.rs` (`TmuxWatcherRegistry`), `src/services/discord/router/message_handler/intake_turn.rs` (`handle_text_message`), `src/services/claude.rs` (`execute_streaming_local_tmux`) | Live provider state depends on local tmux panes, FIFOs, output files, watcher handles, and wrapper processes. |
-| MCP routing local | `src/services/mcp_config.rs` (`provider_has_mcp_server`, `sync_codex_mcp_servers`), `src/services/memory/memento.rs` (`initialize_session`), `src/services/discord/mcp_credential_watcher.rs` (`spawn_watcher`) | MCP availability, config mutation, cached MCP session IDs, and credential watcher notifications are node/provider local. |
+| MCP routing local | `src/services/mcp_config.rs` (`provider_has_mcp_server`, `sync_codex_mcp_servers`), `src/services/memory/memento.rs` (`initialize_session`) | MCP availability, config mutation, and cached MCP session IDs are node/provider local. |
 | `dispatch_outbox` local retry loop | `src/server/worker_registry.rs` (`WORKER_SPECS`), `src/db/dispatches/outbox/claim.rs` (`select_pending_dispatch_outbox_claim_candidates_pg`), `src/services/dispatches/outbox_queue.rs` (`process_outbox_batch_with_pg`), `src/db/dispatches/outbox/retry.rs` (`schedule_outbox_retry_pg`) | Current PG claim narrows duplicate row processing, but multinode delivery still needs explicit lease/idempotency tests before multiple nodes drain it. |
 | Memory/cache local | `src/services/memory/local.rs` (`LocalMemoryBackend`), `src/services/memory/memento_throttle.rs` (`throttle_state`, `cached_recall_response`), `src/services/observability/metrics.rs` (`GLOBAL_COUNTERS`) | Process-local recall, dedupe, and telemetry caches must not be treated as cluster truth. |
 
@@ -480,8 +477,7 @@
   (`execute_streaming_local_tmux`) and `src/services/codex_tmux_wrapper.rs` (`run`).
 - Node-local MCP calls and credentials: `src/services/mcp_config.rs`
   (`provider_has_mcp_server`, `sync_codex_mcp_servers`),
-  `src/services/memory/memento.rs` (`initialize_session`),
-  `src/services/discord/mcp_credential_watcher.rs` (`spawn_watcher`).
+  `src/services/memory/memento.rs` (`initialize_session`).
 - Local resource locks for exclusive editor/test execution: #880 owns the durable
   lock implementation; the lock acquisition is worker-local but must be recorded
   in PG before the local tool starts.

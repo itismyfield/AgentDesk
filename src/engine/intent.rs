@@ -430,9 +430,8 @@ pub fn execute_emit_supervisor_signal(
     signal
         .validate_emit_evidence(&evidence)
         .map_err(anyhow::Error::msg)?;
-    let engine =
-        engine.ok_or_else(|| anyhow::anyhow!("supervisor signal intent requires engine"))?;
-    let supervisor = crate::supervisor::RuntimeSupervisor::new(pg_pool.cloned(), engine.clone());
+    engine.ok_or_else(|| anyhow::anyhow!("supervisor signal intent requires engine"))?;
+    let supervisor = crate::supervisor::RuntimeSupervisor::new(pg_pool.cloned());
     supervisor
         .emit_signal(signal, evidence)
         .map(|_| ())
