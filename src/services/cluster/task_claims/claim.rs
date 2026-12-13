@@ -257,22 +257,6 @@ async fn semaphore_aware_route_candidates_on_pg_tx(
     Ok(candidates)
 }
 
-/// Folds the worker-registry facts that capability matching cannot see into
-/// the claim owner's skip reasons.
-///
-/// `explain_capability_match` answers exactly one question — do this node's
-/// advertised labels/providers/MCP endpoints cover the requirement — and never
-/// reads the node's computed `status`. So the fallback that consults it for an
-/// owner absent from `select_capability_route`'s (online-only) candidate list
-/// returned `eligible: true, reasons: []` for an owner that had stopped
-/// heart-beating, and the operator was left with only
-/// `claim owner is not preferred route owner; selected unknown` while the real
-/// cause was an offline node (#5403).
-///
-/// Diagnostics only. The claim verdict is decided by `selected ==
-/// claim_owner`, and neither an offline nor an unregistered owner can ever be
-/// `selected`, because `select_capability_route` keeps `status = 'online'`
-/// nodes only — so nothing here can flip a claim into or out of existence.
 fn merge_worker_registry_reasons(
     decision: &mut capability_routing::CapabilityRouteDecision,
     owner_node: Option<&Value>,
@@ -298,14 +282,6 @@ fn merge_worker_registry_reasons(
     ));
 }
 
-/// Explains the route selection behind a skip.
-///
-/// `None` means no online node cleared the capability and semaphore checks at
-/// all — the cluster-wide reason, which before #5403 was written only on the
-/// unregistered-owner path and was therefore unreachable whenever the owner
-/// was a registered node. It is appended even when the owner already carries
-/// its own reasons: "you are offline" and "so is everyone else" are different
-/// facts and the operator needs both.
 fn merge_route_selection_reason(
     decision: &mut capability_routing::CapabilityRouteDecision,
     selected: Option<&str>,

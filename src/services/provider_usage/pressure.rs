@@ -3,34 +3,20 @@ use serde::Serialize;
 use serde_json::Value;
 use std::collections::HashMap;
 
-/// Stable reason codes for a gate decision. Serialized as snake_case strings in
-/// the additive `/dispatch-next` and `/api/health/detail` payloads. Additive
-/// only: never remove or retype an existing variant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PressureReasonCode {
-    /// Gate is disabled by runtime config; always allow.
     GateDisabled,
-    /// Fresh telemetry shows utilization below the danger threshold.
     BelowDanger,
-    /// Fresh telemetry shows utilization at or above the danger threshold.
     DangerThreshold,
-    /// No cache row for the provider; allow (fail-open).
     NoTelemetry,
-    /// Cache row is older than the stale window; allow (fail-open).
     StaleTelemetry,
-    /// Cache row is malformed / unparseable; allow (fail-open).
     MalformedTelemetry,
-    /// Provider has no rate-limit telemetry source; allow.
     UnsupportedProvider,
-    /// Provider utilization is structurally unknown (e.g. Gemini); allow.
     UnknownUtilization,
-    /// Could not resolve a provider for the agent; allow (fail-open).
     ProviderUnresolved,
 }
 
-/// Coarse classification of a decision. `allow` -> dispatch may proceed;
-/// `defer` -> dispatch is held (entry stays pending).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PressureVerdict {
@@ -44,24 +30,17 @@ impl PressureVerdict {
     }
 }
 
-/// Serializable decision returned by the evaluator. Stable contract consumed by
-/// the auto-queue activation loop and the additive API payloads.
 #[derive(Debug, Clone, Serialize)]
 pub struct ProviderPressureDecision {
     pub verdict: PressureVerdict,
     pub reason_code: PressureReasonCode,
-    /// Resolved provider, when known (None when unresolved).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
-    /// Observed utilization percent that drove a `defer`, when available.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub utilization_pct: Option<u64>,
-    /// Danger threshold that was applied.
     pub danger_pct: u64,
-    /// Age of the telemetry row in seconds at evaluation time, when known.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cache_age_sec: Option<i64>,
-    /// Best-effort reset timestamp hint (unix seconds) for the busy bucket.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub estimated_reset_at: Option<i64>,
 }
@@ -84,8 +63,6 @@ impl ProviderPressureDecision {
     }
 }
 
-/// Snapshot of one provider's pressure, derived from a `rate_limit_cache` row.
-/// Stored in-memory so the dispatch path never touches Postgres.
 #[derive(Debug, Clone)]
 pub struct PressureBucketSnapshot {
     pub utilization_pct: u64,
@@ -94,28 +71,14 @@ pub struct PressureBucketSnapshot {
 
 #[derive(Debug, Clone)]
 pub struct ProviderPressureSnapshot {
-    /// Highest utilization percent across the provider's buckets, when known.
     pub max_utilization_pct: Option<u64>,
-    /// Latest reset timestamp (unix seconds) among the bucket(s) with the
-    /// highest utilization, when known.
     pub busy_reset_at: Option<i64>,
-    /// Per-bucket utilization/reset facts used by the evaluator. Keeping this
-    /// lets a runtime danger-threshold change evaluate every dangerous bucket
-    /// rather than only the single max-utilization bucket cached at sync time.
     pub pressure_buckets: Vec<PressureBucketSnapshot>,
-    /// Unix-seconds timestamp the underlying cache row was fetched.
     pub fetched_at: i64,
-    /// Provider has no telemetry source — always allow.
     pub unsupported: bool,
-    /// Row existed but no parseable utilization could be derived (e.g. Gemini
-    /// quota-only buckets) — degrade to UnknownAllow.
     pub malformed: bool,
 }
 
-/// Build a [`ProviderPressureSnapshot`] from a single provider's cache-payload
-/// JSON `Value` (the same `{provider, buckets, fetched_at, stale, unsupported}`
-/// shape produced by `build_rate_limit_provider_payloads_pg`). Pure helper so it
-/// is unit-testable without a database.
 pub fn snapshot_from_provider_payload(
     payload: &Value,
 ) -> Option<(String, ProviderPressureSnapshot)> {
@@ -123,7 +86,6 @@ pub fn snapshot_from_provider_payload(
         .get("provider")
         .and_then(Value::as_str)?
         .to_lowercase();
-    // Antigravity usage is display-only.
     if provider == crate::domain::provider::ProviderKind::Antigravity.as_str() {
         return None;
     }
@@ -165,11 +127,6 @@ pub fn snapshot_from_provider_payload(
         ));
     };
 
-    // Derive utilization% from each bucket. Buckets are
-    // `{name, limit, used, remaining, reset}`. Claude/Codex encode utilization
-    // as `used` with `limit == 100`. Gemini encodes quota-only buckets with
-    // `used == 0` and a non-100 `limit`, which is NOT a real utilization signal,
-    // so those are treated as unknown (malformed) and fail open.
     let mut max_util: Option<u64> = None;
     let mut busy_reset: Option<i64> = None;
     let mut pressure_buckets = Vec::new();
@@ -183,14 +140,10 @@ pub fn snapshot_from_provider_payload(
             .and_then(Value::as_i64)
             .filter(|reset| *reset > 0);
         let util = match (limit, used) {
-            // Prefer precise utilization when cache writers provide it. Floor
-            // fractional values so 99.5% is still below the default 100% gate;
-            // exhaustion is represented by 100% or remaining==0.
             _ if bucket.get("utilization").and_then(Value::as_f64).is_some() => bucket
                 .get("utilization")
                 .and_then(Value::as_f64)
                 .map(|value| value.floor().clamp(0.0, 100.0) as u64),
-            // Percent-encoded bucket (Claude/Codex): limit == 100, used is %.
             (Some(100), Some(used)) => {
                 if used >= 100 && remaining.is_some_and(|value| value > 0) {
                     Some(99)
@@ -198,7 +151,6 @@ pub fn snapshot_from_provider_payload(
                     Some(used.clamp(0, 100) as u64)
                 }
             }
-            // Generic ratio bucket: derive percent from used/limit.
             (Some(limit), Some(used)) if limit > 0 && used > 0 => {
                 let percent = ((used as f64 / limit as f64) * 100.0)
                     .floor()
@@ -238,14 +190,11 @@ pub fn snapshot_from_provider_payload(
             pressure_buckets,
             fetched_at,
             unsupported: false,
-            // No bucket carried a usable utilization signal -> unknown.
             malformed: !had_util_bucket,
         },
     ))
 }
 
-/// Convert a list of provider payloads (from
-/// `build_rate_limit_provider_payloads_pg`) into the in-memory pressure map.
 pub fn pressure_snapshot_from_payloads(
     payloads: &[Value],
 ) -> HashMap<String, ProviderPressureSnapshot> {
@@ -262,9 +211,6 @@ pub fn pressure_snapshot_from_payloads(
     map
 }
 
-/// Pure evaluator: given a (possibly absent) provider pressure snapshot and the
-/// effective thresholds, decide whether to allow or defer. No I/O, no globals —
-/// fully unit-testable. `now` is unix seconds.
 pub fn evaluate_provider_pressure(
     provider: &str,
     snapshot: Option<&ProviderPressureSnapshot>,
@@ -347,10 +293,6 @@ pub fn evaluate_provider_pressure(
             .filter_map(|bucket| bucket.reset_at.filter(|reset_at| *reset_at > now))
             .max();
 
-        // Every dangerous bucket has an expired reset timestamp: the pressure
-        // windows the cached utilization describes have expired. If any
-        // dangerous bucket has no reset, keep deferring because expiration cannot
-        // be proven.
         if dangerous_buckets
             .iter()
             .all(|bucket| bucket.reset_at.is_some_and(|reset_at| reset_at <= now))

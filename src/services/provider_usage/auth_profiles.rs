@@ -176,7 +176,6 @@ pub(super) fn agent_fallback_keys(agent_id: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Account selection honors the pressure policy used for this agent's admission.
 pub(crate) fn profile_deferred(
     provider: &crate::services::provider::ProviderKind,
     profile: &str,
