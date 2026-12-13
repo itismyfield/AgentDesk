@@ -13,9 +13,8 @@ pub struct ReadGuard(Rc<()>);
 
 impl Drop for ReadGuard {
     fn drop(&mut self) {
-        let _ = AFTER_READ.try_with(|slot| {
-            slot.borrow_mut().take_if(|(id, _)| Rc::ptr_eq(id, &self.0))
-        });
+        let _ = AFTER_READ
+            .try_with(|slot| slot.borrow_mut().take_if(|(id, _)| Rc::ptr_eq(id, &self.0)));
     }
 }
 

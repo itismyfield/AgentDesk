@@ -704,7 +704,8 @@ async fn check_writer_rejection(fault: PollFault) {
         let _pending = after_next_read(|_| panic!("unused successor fired"));
         drop(consumed);
         assert!(
-            std::panic::catch_unwind(|| after_next_read(|_| panic!("rejected probe fired"))).is_err()
+            std::panic::catch_unwind(|| after_next_read(|_| panic!("rejected probe fired")))
+                .is_err()
         );
     }
     let saved = || {
