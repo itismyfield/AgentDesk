@@ -694,7 +694,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
             asked,
             verified_work: self.verified.as_ref().map_or(0, |log| log.work.len()),
             // A channel no writer counted yet has started no POST in this process.
-            posting: super::deliver::posts_in_flight(channel).unwrap_or(0),
+            posting: self.writer.posts_in_flight().unwrap_or(0),
             captured,
         })
     }

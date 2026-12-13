@@ -19,13 +19,13 @@ if __package__:
     from .ci.rust_test_sources import walk, workspace_lib_roots
     from .crate_split.extract_cfg_test_attach import item_end
     from .generate_inventory_docs import scan_balanced
-    from .rust_cfg import cfg_requires_test
+    from .rust_cfg import cfg_requires_test, cfg_test_evidence
     from .rust_lex import CODE, COMMENT, LITERAL, ParseError, StripState, blank_segments, cfg_item_end, lex_segments
 else:
     from ci.rust_test_sources import walk, workspace_lib_roots
     from crate_split.extract_cfg_test_attach import item_end
     from generate_inventory_docs import scan_balanced
-    from rust_cfg import cfg_requires_test
+    from rust_cfg import cfg_requires_test, cfg_test_evidence
     from rust_lex import CODE, COMMENT, LITERAL, ParseError, StripState, blank_segments, cfg_item_end, lex_segments
 
 
@@ -277,21 +277,11 @@ def check(root: Path, found: dict[str, Finding], base_ref: str, *, prune: bool =
 
 
 PRODUCTION_BASELINE = "scripts/production_cfg_baseline.json"
-INITIAL_PRODUCTION_SHA256 = "27906bca0dc7cf67a8d8da04eaf6498b2d6b577dccd827389e02d943c1207927"
+INITIAL_PRODUCTION_SHA256 = "94ba32f50a39959cc3b04692b0fc95f22b178729ca6674c73e3fea2cd696f14f"
+PREVIOUS_PRODUCTION_SHA256 = "27906bca0dc7cf67a8d8da04eaf6498b2d6b577dccd827389e02d943c1207927"
 SCOPE = re.compile(rf"\b(?:mod|impl|trait|struct|union|enum|fn|static|const)\s+({IDENT})|[][(){{}};]")
 OUTER_VIS = re.compile(r"\s*(pub\b(?:\s*\([^)]*\))?)?\s*")
 BOUNDARY = re.compile(r"::<|[<[({,;>)\]}]")
-
-
-def predicate_key(text: str) -> tuple[bool, str] | None:
-    text = re.sub(r",\s*(?=\)|$)", "", normalized(text)).strip()
-    negative = text.startswith("not ( ") and text.endswith(" )")
-    key = text[6:-2].strip() if negative else text
-    if key == "test":
-        return negative, key
-    if key in ('any ( test , feature = "test-support" )', 'any ( feature = "test-support" , test )'):
-        return negative, "test|test-support"
-    return None
 
 
 def scoped_candidates(code: str):
@@ -318,7 +308,7 @@ def scoped_candidates(code: str):
         yield match, scopes[-1][0], "::".join(names) or "<file>"
 
 
-def branch_end(code: str, start: int, item: re.Match | None) -> int:
+def branch_end(code: str, start: int, item: re.Match | None, *, through: int = 0) -> int:
     if item:
         return item_end(code, item, HEADER_DELIMITER, end_group)
     binding = re.match(r"\s*let\b", code[start:])
@@ -328,7 +318,7 @@ def branch_end(code: str, start: int, item: re.Match | None) -> int:
         char, cursor = token[0], token.end()
         if char in CLOSER:
             cursor = end_group(code, token.start())
-            if char == "{" and not binding and not re.match(
+            if char == "{" and cursor > through and not binding and not re.match(
                 r"\s*(?:else\b|if\b|=>|[.?+*/%&^<>-]|as\b|==|!=)", code[cursor:]
             ):
                 return cursor
@@ -365,7 +355,7 @@ def outer_attributes_start(code: str, start: int) -> int:
 
 
 def production_sites(source: str):
-    if "not" not in source or not HAS_CFG.search(source) or not TEST_WORD.search(source):
+    if not HAS_CFG.search(source) or not TEST_WORD.search(source):
         return
     code, visible = blank_segments(source, {COMMENT, LITERAL}, {COMMENT})
     positives, candidates = {}, []
@@ -379,23 +369,27 @@ def production_sites(source: str):
             skip = end
             continue
         raw = visible[opening + 1:end - 1]
-        predicate = predicate_key(raw)
-        if predicate is None:
-            if match["macro"] or not requires_test(raw, dependency_test=False):
-                continue
-            predicate = False, ""
-        negative, key = predicate
+        evidence = cfg_test_evidence(raw)
+        if evidence is None:
+            continue
+        negative = evidence.production_loss
+        key = evidence.pair_key or ""
+        condition = f"not({key})" if negative and key else key or normalized(raw)
+        label = f"not({key})" if negative and key else f"cfg({condition})"
         if match["macro"]:
-            if not negative:
+            if not (negative or evidence.test_gain):
                 continue
             start = max(code.rfind(c, 0, match.start()) for c in ";{}") + 1
-            stop = branch_end(code, start, None)
-            body = normalized(visible[start:match.start()] + " cfg!(" + key + ")" + visible[end:stop])
+            stop = branch_end(code, start, None, through=end)
+            body = normalized(visible[start:match.start()] + " cfg!(" + (key or condition) + ")" + visible[end:stop])
+            if not (negative and key):
+                label = f"cfg!({condition})"
             visibility = None
         elif match["inner"]:
             stop = end_group(code, parent) - 1 if code[parent] == "{" else len(code)
-            if not negative:
+            if not evidence.production_reachable:
                 skip = stop
+            if not negative:
                 continue
             body, visibility = "#![cfg] " + normalized(visible[end:stop]), None
         else:
@@ -410,17 +404,18 @@ def production_sites(source: str):
             prefix = outer_attributes_start(code, match.start())
             attributes = visible[prefix:match.start()] + visible[after.end():start]
             body = normalized(attributes + " " + visible[vis.end():stop])
-            if not negative:
-                if key:
+            if not evidence.production_reachable:
+                if key and evidence.test_gain:
                     positives.setdefault((parent, key, body), set()).add(visibility)
                 skip = stop
+            if not negative:
                 continue
             if item and (name := re.compile(IDENT).search(code, item.end(), stop)):
                 symbol = name[0] if symbol == "<file>" else f"{symbol}::{name[0]}"
-        candidates.append((match.start(), parent, symbol, key, body, visibility))
+        candidates.append((match.start(), parent, symbol, key, label, body, visibility))
 
-    for offset, parent, symbol, key, body, visibility in candidates:
-        peers = positives.get((parent, key, body), set())
+    for offset, parent, symbol, key, label, body, visibility in candidates:
+        peers = positives.get((parent, key, body), set()) if key else set()
         kind = "behavior"
         proof = visibility or ""
         if visibility is not None and len(peers) == 1 and visibility not in peers:
@@ -428,7 +423,7 @@ def production_sites(source: str):
             proof = f"{visibility or 'private'} ↔ {next(iter(peers)) or 'private'}"
         if len(body) > 120:
             body = body[:110] + "… sha256:" + sha256(body.encode()).hexdigest()
-        signature = " ".join(filter(None, (f"not({key})", proof, body)))
+        signature = " ".join(filter(None, (label, proof, body)))
         yield (symbol, signature, kind), source.count("\n", 0, offset) + 1
 
 
@@ -482,9 +477,13 @@ def production_gate(root: Path, args) -> int:
     text = path.read_text(encoding="utf-8")
     baseline = production_rows(text)
     base = git(root, "rev-parse", "--verify", f"{args.base_ref}^{{commit}}").strip()
+    initial = sha256(text.encode()).hexdigest() == INITIAL_PRODUCTION_SHA256
     if git(root, "ls-tree", "--name-only", base, "--", PRODUCTION_BASELINE):
-        approved = production_rows(git(root, "show", f"{base}:{PRODUCTION_BASELINE}"))
-    elif sha256(text.encode()).hexdigest() == INITIAL_PRODUCTION_SHA256:
+        previous = git(root, "show", f"{base}:{PRODUCTION_BASELINE}")
+        approved = production_rows(previous)
+        if initial and sha256(previous.encode()).hexdigest() == PREVIOUS_PRODUCTION_SHA256:
+            approved = baseline
+    elif initial:
         approved = baseline
     else:
         print("PRODUCTION_CFG_FAIL initial baseline differs from approved snapshot")

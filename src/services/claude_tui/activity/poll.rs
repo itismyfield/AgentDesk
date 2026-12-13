@@ -52,15 +52,10 @@ pub(super) fn start_with(started: &Mutex<bool>, spawn: impl FnOnce(fn()) -> bool
 
 pub(super) fn start() {
     static STARTED: Mutex<bool> = Mutex::new(false);
-    let spawn: fn(fn()) -> bool = if cfg!(any(test, feature = "test-support")) {
-        |_| true
-    } else {
-        |work| {
-            std::thread::Builder::new()
-                .name("claude-activity".into())
-                .spawn(work)
-                .is_ok()
-        }
-    };
-    start_with(&STARTED, spawn);
+    start_with(&STARTED, |work| {
+        std::thread::Builder::new()
+            .name("claude-activity".into())
+            .spawn(work)
+            .is_ok()
+    });
 }

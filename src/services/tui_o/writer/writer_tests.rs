@@ -39,33 +39,33 @@ async fn a_piece_is_prepared_under_ownership_then_posted_once() {
 #[tokio::test(start_paused = true)]
 async fn post_count_is_shared_across_threads_until_request_finishes() {
     use crate::test_support::wait::{WAIT_CAP, join_within, recv_within};
-    use deliver::posts_in_flight;
-    const A: u64 = 9_106_020_101;
-    const B: u64 = 9_106_020_102;
 
-    assert_eq!(posts_in_flight(A), None);
-    let harness = Harness::build_channel(A, |_| Vec::new());
-    let other = Harness::build_channel(B, |_| Vec::new());
-    let _other_writer = other.writer();
+    let harness = Harness::new();
+    let other = Harness::new();
+    assert_eq!(harness.channel_id, other.channel_id);
+    let other_writer = other.writer();
     harness.gate.acquired();
     let mut writer = harness.writer();
-    assert_eq!(posts_in_flight(A), Some(0));
+    assert_eq!(writer.posts_in_flight(), Some(0));
+    assert_eq!(other_writer.posts_in_flight(), Some(0));
     harness.port.lazy.store(true, Ordering::SeqCst);
     let (release, hold) = tokio::sync::oneshot::channel();
     *harness.port.hold.lock().unwrap() = Some(hold);
-    let mut item = piece("shared", "held");
-    let Derived::Piece(work) = &mut item else {
-        unreachable!()
-    };
-    work.unit_key.channel_id = A;
+    let item = piece("shared", "held");
     let (observed, started) = std::sync::mpsc::channel();
     let (finished, done) = std::sync::mpsc::channel();
     let observer = {
         let mut sending = std::pin::pin!(writer.deliver(&item));
         assert!(futures::poll!(&mut sending).is_pending());
         assert_eq!(*harness.port.started.lock().unwrap(), ["http"]);
+        let replacement = harness.writer();
         let observer = std::thread::spawn(move || {
-            let counts = || (posts_in_flight(A), posts_in_flight(B));
+            let counts = || {
+                (
+                    replacement.posts_in_flight(),
+                    other_writer.posts_in_flight(),
+                )
+            };
             observed.send(counts()).unwrap();
             recv_within(&done, WAIT_CAP);
             counts()

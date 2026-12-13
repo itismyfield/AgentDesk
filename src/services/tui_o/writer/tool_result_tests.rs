@@ -382,6 +382,8 @@ async fn tool_image_post_restart_never_reposts_an_attempted_or_committed_image()
     drop(writer);
 
     let mut writer = harness.writer();
+    assert_eq!(writer.posts_in_flight(), Some(1));
+    assert_eq!(Harness::new().writer().posts_in_flight(), Some(0));
     for item in image_work(&mut writer, &new) {
         assert_eq!(writer.deliver(&item).await, Step::Done);
     }
