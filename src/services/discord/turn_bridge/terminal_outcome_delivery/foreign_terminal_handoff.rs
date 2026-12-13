@@ -40,7 +40,7 @@ pub(super) async fn prepare_receipt_disposition(
         let cancel_source = state
             .cancel_token
             .cancel_source()
-            .unwrap_or_else(|| tmux_runtime::ANONYMOUS_TURN_BRIDGE_TEARDOWN_REASON.to_string());
+            .unwrap_or_else(|| turn_stop::ANONYMOUS_TURN_BRIDGE_TEARDOWN_REASON.to_string());
         if ctx.cancelled
             && (ctx.bridge_output_owner.is_some()
                 || receipt_disposition

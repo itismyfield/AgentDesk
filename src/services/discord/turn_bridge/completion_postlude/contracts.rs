@@ -45,7 +45,7 @@ pub(in crate::services::discord::turn_bridge) struct CompletionPostludeState {
     pub(in crate::services::discord::turn_bridge) last_status_panel_text: String,
     pub(in crate::services::discord::turn_bridge) completion_footer_terminal_text: Option<String>,
     pub(in crate::services::discord::turn_bridge) busy_requeue_outcome:
-        Option<super::super::followup_requeue::FollowupRequeueOutcome>,
+        Option<super::super::followup::FollowupRequeueOutcome>,
     pub(in crate::services::discord::turn_bridge) spin_idx: usize,
     pub(in crate::services::discord::turn_bridge) status_panel_generation: u64,
     pub(in crate::services::discord::turn_bridge) preserve_inflight_for_cleanup_retry: bool,

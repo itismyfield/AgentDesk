@@ -151,6 +151,7 @@ pub mod services {
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) use adk_runtime::services::process_boot;
     pub(crate) use adk_runtime::services::provider;
+    pub(crate) mod provider_stream;
     #[cfg(any(test, feature = "test-support"))]
     pub use adk_runtime::services::provider_auth_profile;
     #[cfg(any(test, feature = "test-support"))]
@@ -228,6 +229,8 @@ pub mod services {
         #[cfg(unix)]
         #[path = "execution_identity.rs"]
         pub mod execution_identity;
+        #[path = "../turn_orchestrator/followup/mod.rs"]
+        pub mod followup;
         #[cfg(test)]
         #[path = "mod_tests/followup_retry_requeue_tests.rs"]
         pub mod followup_retry_requeue_tests;
@@ -337,11 +340,13 @@ pub mod services {
         pub mod tui_direct_pending_start;
         pub mod turn_bridge;
         pub mod turn_completion_events;
+        pub mod turn_context;
         pub mod turn_end_summary;
         pub mod turn_end_wip_warning;
         #[allow(clippy::too_many_arguments)]
         pub mod turn_finalizer;
         pub mod turn_presence;
+        pub mod turn_stop;
         pub mod turn_view_reconciler;
         #[path = "watchers/lifecycle_decision.rs"]
         pub mod watcher_lifecycle_decision;
@@ -552,7 +557,9 @@ pub mod services {
             confirmed_now as claude_takeover_confirmed_now,
             test_support::seed_takeover as seed_claude_takeover,
         };
-        use turn_bridge::{TurnBridgeContext, spawn_turn_bridge, tmux_runtime_paths};
+        use turn_bridge::spawn_turn_bridge;
+        use turn_context::TurnBridgeContext;
+        use turn_stop::tmux_runtime_paths;
         pub(in crate::services::discord) use {
             crate::services::discord::health::relay_state::lease::DeliveryLeaseKey,
             relay_health::RelayFrontierMutationGuard,

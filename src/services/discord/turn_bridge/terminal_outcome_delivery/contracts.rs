@@ -111,7 +111,7 @@ pub struct TerminalOutcomeDeliveryOutput {
     pub(in crate::services::discord::turn_bridge) bridge_should_emit_completion: bool,
     pub(in crate::services::discord::turn_bridge) completion_footer_terminal_text: Option<String>,
     pub(in crate::services::discord::turn_bridge) busy_requeue_outcome:
-        Option<followup_requeue::FollowupRequeueOutcome>,
+        Option<followup::FollowupRequeueOutcome>,
     pub(in crate::services::discord::turn_bridge) preserve_inflight_for_cleanup_retry: bool,
     pub(in crate::services::discord::turn_bridge) body_held_for_child_writer: bool,
     pub(in crate::services::discord::turn_bridge) bridge_skip_holder_owns_inflight: bool,
@@ -245,7 +245,7 @@ impl TerminalOutcomeDeliveryOutput {
         &self,
         guard: &mut super::super::guards::CompletionGuard,
     ) {
-        use super::super::context::BridgeCompletionSignal;
+        use crate::services::discord::turn_context::BridgeCompletionSignal;
         guard.note_completion_signal(match &self.outcome {
             TerminalOutcomeDeliveryOutcome::Completed if self.terminal_delivery_committed => {
                 BridgeCompletionSignal::Finalized

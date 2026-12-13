@@ -140,7 +140,7 @@ pub(super) async fn run_completion_postlude(
         let indicator =
             super::super::single_message_panel::single_message_panel_spinner_frame(spin_idx);
         let (terminal_projection_settled, committed) =
-            followup_requeue::TerminalProjectionSettled::after(summary.complete(
+            followup::TerminalProjectionSettled::after(summary.complete(
                 complete_bridge_terminal_footer_or_status_panel(
                     shared_owned.as_ref(),
                     gateway.as_ref(),
@@ -181,7 +181,7 @@ pub(super) async fn run_completion_postlude(
         // No terminal projection is needed, so entry to this branch is itself
         // the settled boundary consumed by both queue-admission paths.
         let (terminal_projection_settled, ()) =
-            followup_requeue::TerminalProjectionSettled::after(async {}).await;
+            followup::TerminalProjectionSettled::after(async {}).await;
         terminal_projection_settled.release_completion_admission(
             &completion_guard,
             busy_requeue_outcome.take(),

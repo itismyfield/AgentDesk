@@ -1,6 +1,6 @@
-use super::context::BridgeCompletionSignal;
 use super::inflight::RelayOwnerKind;
 use super::*;
+use crate::services::discord::turn_context::BridgeCompletionSignal;
 
 // Guard: ensure completion_tx fires even if the task panics or
 // exits early, preventing the parent from hanging on completion_rx.
@@ -11,7 +11,7 @@ use super::*;
 // against a wall-clock deadline. The broadcast send is best-effort
 // — if no subscriber is registered, `send` returns Err and we
 // ignore it.
-pub(super) struct CompletionGuard {
+pub(in crate::services::discord) struct CompletionGuard {
     tx: Option<tokio::sync::oneshot::Sender<BridgeCompletionSignal>>,
     broadcaster: tokio::sync::broadcast::Sender<super::super::inflight::InflightSignal>,
     turn_finalizer: Arc<super::super::turn_finalizer::TurnFinalizer>,
@@ -30,7 +30,7 @@ impl CompletionGuard {
         self.completion_signal
     }
 
-    pub(super) fn note_terminal_projection_settled(&self, allow_queue: bool) {
+    pub(in crate::services::discord) fn note_terminal_projection_settled(&self, allow_queue: bool) {
         self.turn_finalizer.note_terminal_projection_settled(
             self.turn_key,
             allow_queue,
@@ -38,7 +38,10 @@ impl CompletionGuard {
         );
     }
 
-    pub(super) fn note_terminal_disposition_settled(&self, allow_queue: bool) {
+    pub(in crate::services::discord) fn note_terminal_disposition_settled(
+        &self,
+        allow_queue: bool,
+    ) {
         self.turn_finalizer.note_terminal_disposition_settled(
             self.turn_key,
             allow_queue,
@@ -57,7 +60,7 @@ impl CompletionGuard {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub(super) fn for_completion_test(
+    pub(in crate::services::discord) fn for_completion_test(
         shared: Arc<SharedData>,
         channel_id: ChannelId,
         turn_id: u64,

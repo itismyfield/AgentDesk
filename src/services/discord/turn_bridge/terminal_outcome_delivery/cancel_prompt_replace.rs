@@ -96,7 +96,7 @@ pub(super) async fn handle_cancel_prompt_replace(
     match message {
         CancelPromptReplaceMessage::Cancelled => {
         let cancel_source = cancel_token.cancel_source().unwrap_or_else(||
-            tmux_runtime::ANONYMOUS_TURN_BRIDGE_TEARDOWN_REASON.to_string());
+            turn_stop::ANONYMOUS_TURN_BRIDGE_TEARDOWN_REASON.to_string());
         preserve_inflight_for_cleanup_retry |= settle_cancelled_episode_work(
             &shared_owned, dispatch_id.as_deref(), &cancel_source,
             &mut active_background_child_session_ids,

@@ -3,11 +3,11 @@ use crate::services::discord::TmuxWatcherHandle;
 use crate::services::discord::inflight::{
     GuardedSaveOutcome, load_inflight_state, save_inflight_state,
 };
-use crate::services::discord::turn_bridge::WatcherHandoffClaimOutcome;
 use crate::services::discord::turn_bridge::runtime_handoff_loop::{
     RuntimeHandoffLoopMessage,
     handoff_fixture_test_support::{dispatch_process_handoff, runtime_seed},
 };
+use crate::services::discord::turn_context::WatcherHandoffClaimOutcome;
 use crate::services::provider::ProviderKind;
 use poise::serenity_prelude::ChannelId;
 use std::sync::Arc;

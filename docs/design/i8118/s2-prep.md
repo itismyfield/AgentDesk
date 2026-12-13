@@ -144,7 +144,7 @@ S1a·S1b는 소비자만 바꿨다. **Herdr 부모 아래 스레드의 새 실�
 | E51 | /restart | `discord/commands/restart.rs:291`(tmux `:228`) | `restart_channel` | `host_decision`: Hold 거절, Herdr → `restart/herdr.rs` run, Tmux → reset | 실행 없음 → Tmux | A: 실행 없는 스레드의 /restart(E11 연결) | S1 `CmdRestart` |
 | E52 | reset 가드 | `discord/admin_host_guard.rs:96,110,121,140`(호출: `commands/control/provider_reset.rs:16`, `tmux_recreate.rs:104`, `restart.rs:228`, `health/recovery.rs:269`, `health/managed_reset_port.rs:17`) | `managed_reset_refusal`/`reset_refusal` | `configured_refusal` → keyed gate | Herdr/Hold 거절 | B | S1 `CmdTmuxOp` |
 | E53 | 가드 | `admin_host_guard.rs:18,29,289,322-325` | `channel_refusal`/`turn_release_refusal` | hosted 행 + marker + inflight | 행 기준 | B | — |
-| E54 | /stop·취소 | `discord/commands/stop.rs:84-91,98,116` → `discord/turn_bridge/tmux_runtime/judged_stop.rs:365,405,436-449,528` | `begin_stop`/`herdr_turn` | 턴 CancelToken의 Herdr 상태(spawn 때 정해짐) | 턴 사실 | B(Herdr 자식 취소 실기는 DoD 1) | 모델 밖 |
+| E54 | /stop·취소 | `discord/commands/stop.rs:84-91,98,116` → `discord/turn_stop/judged_stop.rs:328,364,384-408,479` | `begin_stop`/`herdr_turn` | 턴 CancelToken의 Herdr 상태(spawn 때 정해짐) | 턴 사실 | B(Herdr 자식 취소 실기는 DoD 1) | 모델 밖 |
 | E55 | terminate | `discord/herdr_terminate/root_replaced.rs:249-262` | `local` | `parent_policy` endpoint ↔ 행 위치 | 부모 기준 | B | — |
 | E56 | terminate | `discord/herdr_terminate/root_replaced/preclaim.rs:24,50` | `before_idle` | `:24` `parent_policy`, `:50` `herdr_server_replaced::local_endpoint`(자기) | `:50` None → server_replaced=false | C | 모델 밖 |
 | E57 | terminate | `discord/herdr_terminate.rs:193,535,595,679`; `herdr_terminate/restart_recovery.rs:71,121` | probe/terminate | 행 위치 | 행 기준 | B | — |

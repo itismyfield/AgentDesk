@@ -433,7 +433,7 @@ pub async fn run_terminal_outcome_delivery(
         // Recovery wrote `claude_tui_busy_requeue_pending` back through its state
         // borrow (now released), so the requeue re-borrows the shared locals here
         // sequentially — never aliased with the recovery call above.
-        let attempt = followup_requeue::BusyAttempt {
+        let attempt = followup::BusyAttempt {
             turn_id: turn_id.as_str(),
             cost: busy_attempt_cost,
         };
