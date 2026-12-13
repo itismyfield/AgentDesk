@@ -1,4 +1,5 @@
 use super::*;
+pub(super) use retire_tests::run_worker;
 
 /// The presence index (`PRESENT`) and the durable store root are PROCESS-WIDE
 /// statics. Any test that calls `persist` / `delete` / `reset_present_for_tests`

@@ -239,7 +239,7 @@ async fn clear_stops_an_entered_worker_and_repeated_old_worker_restore_before_an
     let views = Arc::new(AtomicUsize::new(0));
     let claims = Arc::new(AtomicUsize::new(0));
     let aborts = Arc::new(AtomicUsize::new(0));
-    let worker = pending::run_worker(
+    let worker = pending::tests::run_worker(
         shared.clone(),
         old.clone(),
         finalized_view(views.clone(), Some((entered.clone(), resume.clone()))),
@@ -273,7 +273,7 @@ async fn clear_stops_an_entered_worker_and_repeated_old_worker_restore_before_an
     assert_eq!(aborts.load(Ordering::SeqCst), 0);
     tokio::time::timeout(
         std::time::Duration::from_secs(5),
-        pending::run_worker(
+        pending::tests::run_worker(
             shared,
             old,
             finalized_view(views.clone(), None),

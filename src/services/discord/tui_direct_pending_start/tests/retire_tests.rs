@@ -101,6 +101,48 @@ fn recording_claim(claimed: bool) -> (ClaimFn, Arc<Mutex<Vec<u64>>>) {
     (claim, claims)
 }
 
+pub(in super::super) async fn run_worker(
+    shared: Arc<SharedData>,
+    record: TuiDirectPendingStart,
+    view_fn: ViewFn,
+    claim_fn: ClaimFn,
+    abort_cleanup_fn: AbortCleanupFn,
+    reclaim_orphan_fn: ReclaimOrphanFn,
+) {
+    run_worker_with_idle_probe(
+        shared,
+        record,
+        view_fn,
+        claim_fn,
+        abort_cleanup_fn,
+        reclaim_orphan_fn,
+        Arc::new(restore_gate::idle_unconfirmed),
+    )
+    .await;
+}
+
+async fn run_worker_with_idle_probe(
+    shared: Arc<SharedData>,
+    record: TuiDirectPendingStart,
+    view_fn: ViewFn,
+    claim_fn: ClaimFn,
+    abort_cleanup_fn: AbortCleanupFn,
+    reclaim_orphan_fn: ReclaimOrphanFn,
+    provider_idle: ProviderIdleProbe,
+) {
+    let _active_guard = ActiveWorkerGuard::new(&record.provider, record.channel_id);
+    run_worker_inner(
+        shared,
+        record,
+        view_fn,
+        claim_fn,
+        abort_cleanup_fn,
+        reclaim_orphan_fn,
+        provider_idle,
+    )
+    .await;
+}
+
 fn recording_idle_probe(idle: bool) -> (ProviderIdleProbe, Arc<Mutex<Vec<String>>>) {
     let calls = Arc::new(Mutex::new(Vec::new()));
     let observed = calls.clone();

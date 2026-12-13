@@ -304,50 +304,6 @@ enum WaitOutcome {
     BackstopForeignInflightLive,
 }
 
-#[cfg(test)]
-async fn run_worker(
-    shared: Arc<SharedData>,
-    record: TuiDirectPendingStart,
-    view_fn: ViewFn,
-    claim_fn: ClaimFn,
-    abort_cleanup_fn: AbortCleanupFn,
-    reclaim_orphan_fn: ReclaimOrphanFn,
-) {
-    run_worker_with_idle_probe(
-        shared,
-        record,
-        view_fn,
-        claim_fn,
-        abort_cleanup_fn,
-        reclaim_orphan_fn,
-        Arc::new(restore_gate::idle_unconfirmed),
-    )
-    .await;
-}
-
-#[cfg(test)]
-async fn run_worker_with_idle_probe(
-    shared: Arc<SharedData>,
-    record: TuiDirectPendingStart,
-    view_fn: ViewFn,
-    claim_fn: ClaimFn,
-    abort_cleanup_fn: AbortCleanupFn,
-    reclaim_orphan_fn: ReclaimOrphanFn,
-    provider_idle: ProviderIdleProbe,
-) {
-    let _active_guard = ActiveWorkerGuard::new(&record.provider, record.channel_id);
-    run_worker_inner(
-        shared,
-        record,
-        view_fn,
-        claim_fn,
-        abort_cleanup_fn,
-        reclaim_orphan_fn,
-        provider_idle,
-    )
-    .await;
-}
-
 /// Waits for the prior turn and claims; `true` only when the claim succeeded.
 async fn run_worker_inner(
     shared: Arc<SharedData>,
