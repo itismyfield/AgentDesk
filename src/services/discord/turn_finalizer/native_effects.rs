@@ -12,7 +12,7 @@ use super::{Arc, ChannelId, SharedData};
 use crate::db::turns::TerminalOutcome;
 use crate::services::discord::{
     inflight::{GuardedClearOutcome, InflightTurnState},
-    receipt_settle::{self, NativeReceiptCommitted},
+    receipt_settle,
     turn_view_reconciler::{TurnViewIdentity, TurnViewOwner, TurnViewTarget},
 };
 use crate::services::tui_input::human_frame::history::v2::native::{
@@ -916,12 +916,8 @@ impl<'a> NativeEffectPorts<'a> {
             }
             Step::Projection => {
                 let (provider, base, effect) = projection()?;
-                let receipt = NativeReceiptCommitted::from_ack(claim, &row)
-                    .ok_or("native projection has no committed receipt")?;
                 let (outcome, detail) = tokio::task::spawn_blocking(move || {
-                    GuardedClearOutcome::for_committed_snapshot(
-                        &base, &provider, &row, &receipt, effect,
-                    )
+                    GuardedClearOutcome::for_committed_snapshot(&base, &provider, &row, effect)
                 })
                 .await
                 .map_err(|error| error.to_string())?;

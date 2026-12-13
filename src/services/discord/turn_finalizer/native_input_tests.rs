@@ -149,10 +149,10 @@ fn native_8148_b2b2_runtime_witness_rejects_nonce_aba_under_row_lock() {
     replacement.hosted_execution_nonce = Some("successor-execution".into());
     let bytes = serde_json::to_vec(&replacement).unwrap();
     std::fs::write(&path, &bytes).unwrap();
-    let (outcome, detail) = inflight::GuardedClearOutcome::for_native_snapshot_with_detail(
-        &ProviderKind::Claude,
-        &captured,
-        false,
+    let root = runtime.path().canonicalize().unwrap();
+    let effect = blake3::hash(b"fixture captured projection effect");
+    let (outcome, detail) = inflight::GuardedClearOutcome::for_committed_snapshot(
+        &root, &ProviderKind::Claude, &captured, effect,
     );
     assert_eq!(outcome, inflight::GuardedClearOutcome::UserMsgMismatch);
     assert_eq!(detail.reason, "native_runtime_changed");

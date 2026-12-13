@@ -36,26 +36,6 @@ fn canonical_row_directory(path: &Path) -> bool {
 }
 
 impl GuardedClearOutcome {
-    #[cfg(unix)]
-    pub fn for_native_snapshot_with_detail(
-        provider: &ProviderKind,
-        snapshot: &InflightTurnState,
-        receipt_committed: bool,
-    ) -> (Self, SnapshotClearDetail) {
-        Self::checked(
-            provider,
-            snapshot,
-            None,
-            (receipt_committed, |current: &InflightTurnState| {
-                snapshot
-                    .hosted_execution_nonce
-                    .as_ref()
-                    .is_some_and(|nonce| !nonce.is_empty())
-                    && current.hosted_execution_nonce == snapshot.hosted_execution_nonce
-            }),
-        )
-    }
-
     pub(in crate::services::discord) fn for_downtime(
         provider: &ProviderKind,
         snapshot: &InflightTurnState,
@@ -79,10 +59,9 @@ impl GuardedClearOutcome {
         base: &Path,
         provider: &ProviderKind,
         snapshot: &InflightTurnState,
-        receipt: &crate::services::discord::receipt_settle::NativeReceiptCommitted,
         effect: blake3::Hash,
     ) -> (Self, SnapshotClearDetail) {
-        if snapshot.provider_kind().as_ref() != Some(provider) || !receipt.matches(snapshot) {
+        if snapshot.provider_kind().as_ref() != Some(provider) {
             return (Self::UserMsgMismatch, detail("receipt_mismatch", None));
         }
         let native = NativeSnapshot {

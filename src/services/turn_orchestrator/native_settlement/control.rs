@@ -426,8 +426,8 @@ mod stop_contract {
     }
 
     impl ControlFence {
-        pub fn attempt_ref(&self) -> &AttemptRef {
-            &self.binding
+        pub fn execution_nonce(&self) -> &str {
+            &self.binding.attempt.target.execution_nonce
         }
 
         pub fn episode(&self) -> &Episode {

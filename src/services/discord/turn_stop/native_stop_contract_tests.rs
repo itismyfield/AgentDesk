@@ -298,6 +298,7 @@ fn planned(
 #[test]
 fn durable_native_controls_cannot_act_on_a_successor() {
     let runtime = crate::config::TestRuntimeRootGuard::new();
+    std::fs::create_dir_all(runtime.path().join("runtime")).unwrap();
     let root =
         adk_runtime::services::dcserver_singleton::acquire_for_tests(runtime.path()).unwrap();
     run(async {
@@ -566,6 +567,7 @@ fn durable_native_controls_cannot_act_on_a_successor() {
 #[test]
 fn durable_native_controls_upgrade_and_retire_without_freezing_admission() {
     let runtime = crate::config::TestRuntimeRootGuard::new();
+    std::fs::create_dir_all(runtime.path().join("runtime")).unwrap();
     let root =
         adk_runtime::services::dcserver_singleton::acquire_for_tests(runtime.path()).unwrap();
     run(async {

@@ -515,7 +515,7 @@ async fn terminate_scoped(
             .await
             {
                 Ok(Authority::Claimed(claim))
-                    if claim.fence().attempt_ref().attempt.target.execution_nonce
+                    if claim.fence().execution_nonce()
                         == record.execution_nonce =>
                 {
                     Some(claim)
