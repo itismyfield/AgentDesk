@@ -468,7 +468,10 @@ pub fn mirror_evict_admitted(
             .or(channel_hint)
             .unwrap_or(0);
         let hashes = provider_hashes(shared, provider).await;
-        let lookup = identity_lookup(shared, &hashes, None, provider, channel, tmux_name).await;
+        use tracing::Instrument as _;
+        let lookup = identity_lookup(shared, &hashes, None, provider, channel, tmux_name)
+            .instrument(crate::logging::pg_census::path("host_defer.mirror"))
+            .await;
         let key = super::adk_session::build_namespaced_session_key(
             &shared.token_hash,
             provider,

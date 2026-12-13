@@ -35,34 +35,44 @@ impl Source {
         session: &str,
         binding: impl FnOnce() -> Option<dedupe::TuiRuntimeBinding>,
     ) -> Option<Self> {
+        Self::checked(session, binding).ok()
+    }
+    pub(super) fn checked(
+        session: &str,
+        binding: impl FnOnce() -> Option<dedupe::TuiRuntimeBinding>,
+    ) -> Result<Self, &'static str> {
         let context::SpawnNonceMarker::Known(nonce) = context::observe_spawn_nonce_marker(session)
         else {
-            return None;
+            return Err("no spawn nonce");
         };
-        let ctx = context::execution_context("claude", &nonce).ok()?;
+        let ctx =
+            context::execution_context("claude", &nonce).map_err(|_| "no execution context")?;
         if ctx.tmux_session != session {
-            return None;
+            return Err("execution context names another session");
         }
-        let binding = binding()?;
+        let binding = binding().ok_or("no runtime binding")?;
         if binding.runtime_kind != RuntimeHandoffKind::ClaudeTui {
-            return None;
+            return Err("runtime binding is not Claude TUI");
         }
-        let channel = ctx.channel_id?;
-        let (pin, history) = binding_events::claude_history(channel, session, Some(&nonce)).ok()?;
-        let pin = pin?;
-        let visit = history.current?;
-        if !history.complete
-            || history.awaiting.is_some()
-            || visit.pin.as_ref() != Some(&pin)
-            || binding.session_id.as_deref() != Some(&pin.session_id)
+        let channel = ctx.channel_id.ok_or("execution context has no channel")?;
+        let (pin, history) = binding_events::claude_history(channel, session, Some(&nonce))
+            .map_err(|_| "binding history unreadable")?;
+        let pin = pin.ok_or("no pinned binding event")?;
+        let visit = history.current.ok_or("no current binding visit")?;
+        if !history.complete || history.awaiting.is_some() || visit.pin.as_ref() != Some(&pin) {
+            return Err("binding history is not settled on the pin");
+        }
+        if binding.session_id.as_deref() != Some(&pin.session_id)
             || std::path::Path::new(binding.relay_output_path()) != pin.path
-            || !source_verify::is_top_level_transcript(
-                ctx.provider_root.as_deref()?,
-                &pin.path,
-                &pin.session_id,
-            )
         {
-            return None;
+            return Err("runtime binding differs from the pin");
+        }
+        let root = ctx
+            .provider_root
+            .as_deref()
+            .ok_or("execution context has no provider root")?;
+        if !source_verify::is_top_level_transcript(root, &pin.path, &pin.session_id) {
+            return Err("pinned transcript is not top level under the provider root");
         }
         let source = Self {
             session: session.into(),
@@ -75,13 +85,13 @@ impl Source {
             file: (pin.dev, pin.ino),
             visit: visit.since.unwrap_or(visit.seen).max(ctx.created_at),
         };
-        source.stamp()?;
-        match source_verify::observe_transcript(&source.path).ok()? {
-            OpenedTranscript::Opened {
+        source.stamp().ok_or("pinned transcript file changed")?;
+        match source_verify::observe_transcript(&source.path) {
+            Ok(OpenedTranscript::Opened {
                 file,
                 first: FirstRecord::Session(native),
-            } if identity(file) == Some(source.file) && native == source.native => Some(source),
-            _ => None,
+            }) if identity(file) == Some(source.file) && native == source.native => Ok(source),
+            _ => Err("transcript's first record names another session"),
         }
     }
     pub(super) fn stamp(&self) -> Option<Stamp> {

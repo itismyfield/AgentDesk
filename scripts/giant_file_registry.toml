@@ -356,13 +356,6 @@ deadline = "2027-01-31"
 decompose_issue = "#4710"
 
 [[entry]]
-file = "src/server/routes/escalation.rs"
-decision = "shrink"
-owner = "server-runtime"
-deadline = "2027-01-31"
-decompose_issue = "#4710"
-
-[[entry]]
 file = "src/server/routes/health_api.rs"
 decision = "shrink"
 owner = "server-runtime"
@@ -371,13 +364,6 @@ decompose_issue = "#4710"
 
 [[entry]]
 file = "src/server/routes/kanban.rs"
-decision = "shrink"
-owner = "server-runtime"
-deadline = "2027-01-31"
-decompose_issue = "#4710"
-
-[[entry]]
-file = "src/server/routes/resume.rs"
 decision = "shrink"
 owner = "server-runtime"
 deadline = "2027-01-31"
