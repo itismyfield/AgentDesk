@@ -59,7 +59,7 @@ def prepare(item):
         return declarations, None, None
     code = _production_text(path, parsed=RustSource(text, views, views[0].splitlines()))
     for attr in TEST.finditer(code):
-        end = cfg_item_end(code, attr.start(), scan_balanced)
+        end = cfg_item_end(text, attr.start())
         code = code[:attr.start()] + re.sub(r"[^\n]", " ", code[attr.start():end]) + code[end:]
     symbols = Symbols(module(relative.relative_to("src")), code, views[0], declarations)
     return declarations, symbols, (code, views[1]) if scan else None
