@@ -483,7 +483,9 @@ fn map_send_failure(status: StatusCode, mut body: Value) -> AgentHandoffError {
         }
     } else if lowered.contains("announce bot not configured") {
         return AgentHandoffError::announce_bot_not_configured();
-    } else if status.is_server_error() && lowered.contains("discord send failed") {
+    } else if (status.is_server_error() || status == StatusCode::UNPROCESSABLE_ENTITY)
+        && lowered.contains("discord send failed")
+    {
         let detail = detail.filter(|value| !value.is_empty()).unwrap_or(&error);
         return AgentHandoffError::discord_send_failed(detail.to_string());
     }
@@ -673,6 +675,13 @@ mod tests {
         );
         assert_eq!(error.status(), StatusCode::BAD_GATEWAY);
         assert_eq!(error.body()["discord_status"], 403);
+
+        let refused = map_send_failure(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            json!({"error": "Discord send failed: HTTP 403 {\"message\":\"Missing Access\"}"}),
+        );
+        assert_eq!(refused.status(), StatusCode::BAD_GATEWAY);
+        assert_eq!(refused.body()["discord_status"], 403);
 
         let body = json!({"error": "Discord send failed: input rejected"});
         let rejected = map_send_failure(StatusCode::BAD_REQUEST, body.clone());
