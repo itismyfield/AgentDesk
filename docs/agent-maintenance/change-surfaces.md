@@ -2027,7 +2027,7 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
   `src/github/sync.rs`, `src/reconcile.rs` (dispatch-delivery, auto-queue, and
   queue-review reconciliation), `src/high_risk_recovery.rs` (PG recovery
   harness for delivery
-  outbox/notify), `src/server/task_dispatch_claims.rs` (cluster-aware
+  outbox/notify), `src/services/cluster/task_claims/claim.rs` (cluster-aware
   task-dispatch claim coordination), `src/services/cluster/node_registry.rs`
   (cluster role/leader-failover coordination), `src/server/worker_registry.rs`
   (supervised-worker registry / leader-only lifecycle), and
@@ -2480,6 +2480,7 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/discord/turn_presence/activity.rs`
 - `src/services/discord/turn_presence/supervisor.rs`
 - `src/services/herdr_launch.rs`
+- `src/services/message_outbox.rs`
 - `src/services/onboarding/mod.rs`
 - `src/services/platform/binary_resolver.rs`
 - `src/services/routines/agent_executor.rs`

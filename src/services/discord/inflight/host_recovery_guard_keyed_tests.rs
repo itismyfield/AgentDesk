@@ -40,7 +40,7 @@ async fn keyed_teardown_admits_only_a_found_legacy_row_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    let channel = |n: u64| 1_479_671_301_387_059_400 + n;
+    let channel = |n: u64| 900_000_000_084_785_000 + n;
     let seed = |name: &'static str, n: u64, raw: Option<Value>| {
         let pool = pool.clone();
         async move { seed_session_row(&pool, name, channel(n), raw).await }

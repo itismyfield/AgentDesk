@@ -116,8 +116,8 @@ seconds with content comparison, independently of native filesystem notification
 | `cluster.intake_routing.input_fallback_scope` | live | `src/services/cluster/input_fallback_config.rs` current (config::snapshot per input) |
 | `cluster.intake_routing.input_fallback_pilot_channel_ids` | live | `src/services/cluster/input_fallback_config.rs` current (config::snapshot per input) |
 | `cluster.intake_routing.input_fallback_pair_instance_ids` | live | `src/services/cluster/input_fallback_config.rs` current (config::snapshot per input) |
-| `cluster.semaphores.*.capacity` | live | `src/server/task_dispatch_claims/config_read.rs` claim_task_dispatches (config::snapshot per claim) |
-| `cluster.semaphores.*.scope` | live | `src/server/task_dispatch_claims/config_read.rs` claim_task_dispatches (config::snapshot per claim) |
+| `cluster.semaphores.*.capacity` | live | `src/services/cluster/task_claims/config_read.rs` claim_task_dispatches (config::snapshot per claim) |
+| `cluster.semaphores.*.scope` | live | `src/services/cluster/task_claims/config_read.rs` claim_task_dispatches (config::snapshot per claim) |
 | `kanban.relay_alert_threshold` | seeded-at-boot | `src/services/settings.rs` config_default_seed_actions (applied by services/settings/startup.rs:startup_reseed) -> kv kanban_relay_alert_threshold |
 | `placeholder` | restart | `src/cli/dcserver.rs` handle_dcserver (UiFeatureFlags into SharedData) |
 | `runtime.execution_identity_mode` | live | `src/services/discord/tmux_watcher_registry/fences.rs` execution_identity_mode (current()) |

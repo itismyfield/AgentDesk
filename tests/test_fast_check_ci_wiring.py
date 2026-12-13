@@ -814,6 +814,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
             "src/services/discord/health/relay_state.rs",
             "src/services/discord/health/relay_state/coord.rs",
             "src/services/discord/health/relay_state/lease.rs",
+            "src/services/provider_usage/pressure.rs",
         ):
             with self.subTest(path=path):
                 context = {"github.event.pull_request.draft": False}

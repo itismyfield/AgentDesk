@@ -105,7 +105,6 @@ pub mod services {
     pub(crate) use adk_runtime::services::cluster;
     pub(crate) use adk_runtime::services::codex;
     pub(crate) use adk_runtime::services::codex_tui;
-    pub(crate) use adk_runtime::services::dispatch_gate;
     pub(crate) use adk_runtime::services::git;
     pub(crate) use adk_runtime::services::legacy_body_census;
     pub(crate) use adk_runtime::services::memory;
@@ -118,6 +117,8 @@ pub mod services {
     pub(crate) use adk_runtime::services::provider;
     pub(crate) use adk_runtime::services::provider_auth_profile;
     pub(crate) use adk_runtime::services::provider_cli;
+    pub(crate) use adk_runtime::services::provider_usage;
+    pub(crate) use adk_runtime::services::resident_loops;
     pub(crate) use adk_runtime::services::session_backend;
     pub(crate) use adk_runtime::services::session_forwarding;
     pub(crate) use adk_runtime::services::session_host;

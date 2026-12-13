@@ -4,7 +4,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::config::{Config, RuntimeSettingsConfig};
-use crate::services::dispatch_gate::{DEFAULT_DANGER_PCT, DEFAULT_STALE_SEC};
+use crate::services::provider_usage::policy::{DEFAULT_DANGER_PCT, DEFAULT_STALE_SEC};
 
 /// The layer that supplied a resolved setting value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]

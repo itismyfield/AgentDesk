@@ -13,6 +13,8 @@ use serde_json::{Value, json};
 use super::AppState;
 use crate::error::{AppError, AppResult, ErrorCode};
 
+pub(super) mod assets;
+
 /// The whole PUT body, A2UI messages included, must fit in this many bytes.
 pub const BODY_LIMIT_BYTES: usize = 1024 * 1024;
 
@@ -105,6 +107,11 @@ pub async fn put(
 ) -> AppResult<Json<Value>> {
     let (body, start, end) = validate(body)?;
     let mut tx = state.require_pg_pool()?.begin().await.map_err(database)?;
+    sqlx::query("DELETE FROM release_note_assets WHERE period_end < CURRENT_DATE - $1::int")
+        .bind(RETENTION_DAYS)
+        .execute(&mut *tx)
+        .await
+        .map_err(database)?;
     let expired =
         sqlx::query("DELETE FROM release_notes WHERE period_end < CURRENT_DATE - $1::int")
             .bind(RETENTION_DAYS)
@@ -351,6 +358,126 @@ mod tests {
                 .unwrap();
         assert_eq!(left, 0);
         assert_eq!(listed_titles(&app).await, ["today", "newest", "second"]);
+        drop(pool);
+        fixture.drop().await;
+    }
+
+    async fn asset(
+        app: &Router,
+        name: &str,
+        upload: Option<(&str, &[u8])>,
+    ) -> axum::response::Response {
+        let request = Request::builder()
+            .uri(format!("/release-notes/assets/{name}"))
+            .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"));
+        let request = match upload {
+            Some((mime, bytes)) => request
+                .method(Method::PUT)
+                .header(header::CONTENT_TYPE, mime)
+                .body(Body::from(bytes.to_vec())),
+            None => request.method(Method::GET).body(Body::empty()),
+        };
+        app.clone().oneshot(request.unwrap()).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn release_note_assets_put_get_replace_and_reject_invalid_uploads() {
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+
+        let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = fixture.connect_and_migrate().await;
+        let app = app(Some(pool.clone()));
+        let today: NaiveDate = sqlx::query_scalar("SELECT CURRENT_DATE")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let png = STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABAQAAAAA3bvkkAAAACklEQVQI12NoAAAAggCB3UNq9AAAAABJRU5ErkJggg==").unwrap();
+        let black = STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABAQAAAAA3bvkkAAAACklEQVQI12NgAAAAAgAB4iG8MwAAAABJRU5ErkJggg==").unwrap();
+        let jpeg = STANDARD.decode("/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAMCAgICAgMCAgIDAwMDBAYEBAQEBAgGBgUGCQgKCgkICQkKDA8MCgsOCwkJDRENDg8QEBEQCgwSExIQEw8QEBD/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AVN//2Q==").unwrap();
+        let webp = STANDARD
+            .decode("UklGRiQAAABXRUJQVlA4IBgAAAAwAQCdASoBAAEAAgA0JaQAA3AA/vuUAAA=")
+            .unwrap();
+        let name = format!("{today}-8679-%ED%99%94%EB%A9%B4%201.png");
+        let limit = 2 * 1024 * 1024;
+        let upload = async |file: &str, mime: &str, data: &[u8], expected: StatusCode| {
+            let response = asset(&app, file, Some((mime, data))).await;
+            assert_eq!(response.status(), expected, "{file} {mime}");
+        };
+        let verify = async |file: &str, mime: &str, data: &[u8]| {
+            let get = asset(&app, file, None).await;
+            assert_eq!(get.status(), StatusCode::OK);
+            assert_eq!(get.headers()[header::CONTENT_TYPE], mime);
+            assert_eq!(get.headers()[header::CACHE_CONTROL], "no-store");
+            assert_eq!(get.headers()[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+            let body = to_bytes(get.into_body(), limit).await.unwrap();
+            assert_eq!(body.as_ref(), data);
+        };
+        let jpeg_name = format!("{today}-8679-desktop.JPEG");
+        let webp_name = format!("{}-8679-mobile.webp", today - Days::new(7));
+        for (file, mime, bytes) in [
+            (&name, "image/png", &png),
+            (&jpeg_name, "image/jpeg", &jpeg),
+            (&webp_name, "image/webp", &webp),
+            (&name, "image/png", &black),
+        ] {
+            upload(file, mime, bytes, StatusCode::NO_CONTENT).await;
+            verify(file, mime, bytes).await;
+        }
+        for method in [Method::PUT, Method::GET] {
+            let request = Request::builder()
+                .method(method)
+                .uri(format!("/release-notes/assets/{name}"))
+                .body(Body::empty())
+                .unwrap();
+            let denied = app.clone().oneshot(request).await.unwrap();
+            assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
+        }
+        let wrong_type = StatusCode::UNSUPPORTED_MEDIA_TYPE;
+        upload(&name, "image/jpeg", &jpeg, wrong_type).await;
+        upload(&name, "image/png", &jpeg, wrong_type).await;
+        upload(&name, "image/jpeg", &png, wrong_type).await;
+        let gif = format!("{today}-8679-animated.gif");
+        upload(&gif, "image/gif", b"GIF89a", wrong_type).await;
+        for invalid in [
+            "2026-02-30-8679-example.png",
+            "2026-12-03-0-example.png",
+            "2026-12-03-8679-.png",
+            "2026-12-03-8679-example%2F..%2Fother.png",
+            "2026-12-03-8679-example%5Cother.png",
+        ] {
+            upload(invalid, "image/png", &png, StatusCode::BAD_REQUEST).await;
+        }
+        let mut big = png.clone();
+        big.resize(limit, 0);
+        let other = format!("{today}-8679-large.png");
+        let missing = asset(&app, &other, None).await;
+        assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+        upload(&other, "image/png", &big, StatusCode::NO_CONTENT).await;
+        big.push(0);
+        upload(&name, "image/png", &big, StatusCode::PAYLOAD_TOO_LARGE).await;
+
+        let expired = format!("{}-8679-old.png", today - Days::new(8));
+        upload(&expired, "image/png", &png, StatusCode::NO_CONTENT).await;
+        let hidden = asset(&app, &expired, None).await;
+        assert_eq!(hidden.status(), StatusCode::NOT_FOUND);
+        assert_eq!(hidden.headers()[header::CACHE_CONTROL], "no-store");
+        let expired_exists = async || {
+            sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT 1 FROM release_note_assets WHERE name = $1)",
+            )
+            .bind(&expired)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        };
+        assert!(expired_exists().await);
+        let date = today.to_string();
+        let (status, body) = put_note(&app, note(&date, &date, "published")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["expired_deleted"], 0);
+        assert!(!expired_exists().await);
+        verify(&name, "image/png", &black).await;
+        drop(app);
         drop(pool);
         fixture.drop().await;
     }
