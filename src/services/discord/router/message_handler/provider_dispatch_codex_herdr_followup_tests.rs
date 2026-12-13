@@ -36,7 +36,7 @@ pub(super) async fn settings(
     )
 }
 
-pub(super) fn replacement_owner(row: &HostedRecord) -> claude_tui::owner_input::LaunchGuard {
+pub(super) fn replacement_owner(row: &HostedRecord, prompt: String) -> claude_tui::owner_input::LaunchGuard {
     use claude_tui::owner_input::{Lineage, install_launch};
     let HostedRecord::Known(record) = row else {
         panic!("expected a bound predecessor")
@@ -59,7 +59,7 @@ pub(super) fn replacement_owner(row: &HostedRecord) -> claude_tui::owner_input::
         assert!(admits(&attempt));
         attempt["target"]["execution_nonce"] = json!("another");
         assert!(!admits(&attempt));
-        submit("질문".into()).map_err(|error| error.into_legacy())
+        submit(prompt).map_err(|error| error.into_legacy())
     }))
 }
 
@@ -113,6 +113,9 @@ fn model_selection_replaces_bound_once_and_delivers_both_inputs_pg() {
     let fx = Fixture::admitted("model-change");
     let _config = Guard::remove_after_shared_test_env_lock("AGENTDESK_CONFIG");
     let _home = Guard::set_path_after_shared_test_env_lock("HOME", &fx.home);
+    let _effort = Guard::set_value_after_shared_test_env_lock(
+        "AGENTDESK_CODEX_REASONING_EFFORT", "medium".as_ref()
+    );
     let cache = fx.home.join(".codex/models_cache.json");
     std::fs::create_dir_all(cache.parent().unwrap()).unwrap();
     let cache_window = |tokens: u64| {
@@ -181,6 +184,19 @@ fn model_selection_replaces_bound_once_and_delivers_both_inputs_pg() {
     assert_eq!(launcher.creates.load(Ordering::SeqCst), 2);
     cache_window(340000);
     replace(&fx, &ports);
+    let _next_effort = Guard::set_value_after_shared_test_env_lock(
+        "AGENTDESK_CODEX_REASONING_EFFORT", "high".as_ref()
+    );
+    fx.rig.answer("pane.read", screen("
+› unsent draft
+gpt-5.4 xhigh · /tmp"));
+    let before = fx.rig.sends();
+    let (held, _) = fx.turn(&fx.record(), &ports, || {});
+    assert!(held.unwrap_err().contains("ComposerDraft"));
+    assert_eq!(fx.rig.sends(), before);
+    assert_eq!(fx.row(), Some(HostedState::Bound));
+    fx.rig.answer("pane.read", screen(READY));
+    replace(&fx, &ports);
     let files =
         crate::services::codex_tui::session::CodexTuiSessionFiles::for_tmux_session(fx.logical());
     let fingerprint = files.launch_options_fingerprint_path;
@@ -193,9 +209,10 @@ fn model_selection_replaces_bound_once_and_delivers_both_inputs_pg() {
         .lines()
         .filter(|line| line.contains("launch_options_mismatch"))
         .collect();
-    assert_eq!(changes.len(), 4);
-    assert!(changes[2].contains("missing"));
-    assert!(changes[3].contains("unreadable"));
+    assert_eq!(changes.len(), 6);
+    assert!(changes[2..4].iter().all(|line| line.contains("reasoning_effort: medium -> high")));
+    assert!(changes[4].contains("missing"));
+    assert!(changes[5].contains("unreadable"));
     assert!(changes[0].contains("model: gpt-6-luna -> gpt-6-sol"));
     assert!(changes[1].contains("compact_token_limit: 217600 -> 272000"));
     assert!(!changes[1].contains("model:"));

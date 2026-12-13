@@ -414,7 +414,7 @@ impl Fixture {
                     cancel: Some(token),
                     bootstrap,
                 };
-                let _owner = replacement.then(|| followup::replacement_owner(row));
+                let owner_hook = replacement.then(|| followup::replacement_owner(row, turn.prompt.to_owned()));
                 let strict_pin = if strict || owner_for_strict.contains("strict-") {
                     use crate::services::tui_o::exact_episode::{EpisodeEvidence, EpisodeMetadata};
                     let EpisodeEvidence::Pin(mut pin) = crate::services::tui_o::exact_episode::tests::fixture().remove(0).evidence else { panic!("pin fixture"); };
@@ -426,6 +426,10 @@ impl Fixture {
                 } else { None };
                 let _strict = strict_pin.clone().map(|pin| crate::services::tui_o::exact_submission::install(pool.clone(), pin));
                 let result = crate::services::tui_o::exact_submission::dispatch(|| herdr_turn::execute(turn, ports, sender));
+                let result = match owner_hook {
+                    Some(guard) => guard.finish(result),
+                    None => result,
+                };
                 if let Some(pin) = strict_pin {
                     rt.block_on(async {
                         let mut connection = pool.acquire().await.unwrap();
