@@ -237,7 +237,7 @@ D11 도입 당시 TLC는 변경 전 272개 상태(깊이 13), 변경 후 224개 
 | `NeutralEdit` → `closed` | `recovery_engine/herdr_row_end.rs:369–370`, `http.rs`의 `edit_channel_message`에서 기존 카드 PATCH가 성공하면 그 카드에 안내 한 건이 남는다. |
 | `NeutralEdit` → `noCard` | `recovery_engine/herdr_row_end.rs:371`, `http.rs`의 `is_unknown_message`에서 404와 Discord 코드 10008을 함께 확인한다. |
 | `NeutralEdit` → `edit` | `recovery_engine/herdr_row_end.rs:360–365,372`에서 PATCH 응답이 불명확하면 채널을 조회하고 행을 남긴다. 같은 회차에 POST하지 않는다. 다음 회차의 PATCH도 같은 카드를 편집한다. 삭제가 확인되면 해당 카드의 안내는 더 이상 보이지 않는다. |
-| `NeutralReserve` | `recovery_engine/herdr_row_end.rs:375–385`와 `recovery_engine/restart_notice.rs:108–119`에서 W30과 같은 `reserve_direct`를 사용한다. 채널·제공자·턴 nonce·생성 세대별로 처음 예약한 호출만 `post`로 간다. 저장 오류면 행을 보존한다. |
+| `NeutralReserve` | `recovery_engine/herdr_row_end.rs:375–385`와 `recovery_engine/restart_notice.rs:108–118`에서 W30과 같은 `reserve_direct`를 사용한다. 채널·제공자·턴 nonce·생성 세대별로 처음 예약한 호출만 `post`로 간다. 저장 오류면 행을 보존한다. |
 | `NeutralPost` | `recovery_engine/herdr_row_end.rs:386–389`와 `outbound/confirmation.rs:78–101`에서 단발 게시한다. 확인되면 `closed`가 된다. 응답이 불명이면 채널을 조회하고 행과 예약을 보존한다. 다음 회차에도 카드가 없으면 `noCard`에서 예약을 다시 확인한다. |
 | `NeutralReserve` → `unknown` | 이미 예약된 경우 `NoticeOnly`로 정산한다. 미확정 POST가 반영됐는지와 무관하게 다시 게시하지 않는다. `completion_delivery/commit.rs:23–32`는 `body_withheld`인 선택적 안내를 실패 영수증으로 정산하고 본문 커서를 유지한다. 저장된 `tui_terminal_error`가 있으면 `Delivered`일 때만 안내를 확정한다. |
 | `Queue` | `recovery_engine/herdr_row_end.rs:284–289`에서 미확정 행을 보존한다. 정산 시 299–309행에서 행을 지운 뒤 `queue_io/input_owner/closed.rs:42`를 호출한다. 대기 입력 처리는 `queue_io/input_owner/drive.rs:443`에서 진행한다. |
