@@ -48,12 +48,7 @@ fn resumed_session(
     let profile = &overlay.profile_id;
     let target = (turn.pool, turn.channel_id);
     if !crate::services::tmux_common::claude_session_auth_matches(logical, session, profile)? {
-        announce_herdr(
-            runtime,
-            target,
-            session,
-            Lost::OtherAccount,
-        );
+        announce_herdr(runtime, target, session, Lost::OtherAccount);
         return Ok(None);
     }
     let working_dir = Path::new(turn.working_dir);
@@ -64,12 +59,7 @@ fn resumed_session(
         }
         use crate::services::claude_tui::transcript_tail::claude_transcript_path;
         let missing = claude_transcript_path(working_dir, session, home)?;
-        announce_herdr(
-            runtime,
-            target,
-            session,
-            Lost::Missing(&missing),
-        );
+        announce_herdr(runtime, target, session, Lost::Missing(&missing));
         return Ok(None);
     };
     if selected
@@ -153,12 +143,7 @@ pub(super) fn launched_source(
             .is_some_and(|plan| plan["next_mode"] == "resume");
     if let Some(spent) = spent.as_ref().filter(|_| switched) {
         let target = (turn.pool, turn.channel_id);
-        announce_herdr(
-            runtime,
-            target,
-            &spent.session,
-            Lost::Unresumable,
-        );
+        announce_herdr(runtime, target, &spent.session, Lost::Unresumable);
     }
     let select = |earlier: &mut dyn EarlierExecution| {
         if turn.force_fresh || fence.is_some() || stale {

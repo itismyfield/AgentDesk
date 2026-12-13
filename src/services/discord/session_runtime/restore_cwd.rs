@@ -8,22 +8,22 @@ pub fn session_entry(
     channel_id: ChannelId,
 ) -> &mut DiscordSession {
     sessions
-            .entry(channel_id)
-            .or_insert_with(|| DiscordSession {
-                session_id: None,
-                memento_context_loaded: false,
-                memento_reflected: false,
-                current_path: None,
-                history: Vec::new(),
-                pending_uploads: Vec::new(),
-                cleared: false,
-                channel_id: Some(channel_id.get()),
-                channel_name: None,
-                category_name: None,
-                last_active: tokio::time::Instant::now(),
-                worktree: None,
-                born_generation: crate::services::discord::runtime_store::process_generation(),
-            })
+        .entry(channel_id)
+        .or_insert_with(|| DiscordSession {
+            session_id: None,
+            memento_context_loaded: false,
+            memento_reflected: false,
+            current_path: None,
+            history: Vec::new(),
+            pending_uploads: Vec::new(),
+            cleared: false,
+            channel_id: Some(channel_id.get()),
+            channel_name: None,
+            category_name: None,
+            last_active: tokio::time::Instant::now(),
+            worktree: None,
+            born_generation: crate::services::discord::runtime_store::process_generation(),
+        })
 }
 
 pub fn session_path_is_usable(current_path: &str) -> bool {
