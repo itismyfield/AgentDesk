@@ -57,7 +57,7 @@ pub(crate) enum Commands {
     Docs(DocsArgs),
     /// Inspect or explicitly release one turn lease while preserving its session
     TurnLease(super::turn_lease::TurnLeaseArgs),
-    /// Force-kill a session without HTTP server dependency
+    #[command(about = "Force-kill a session through the loopback Full server")]
     ForceKill(ForceKillArgs),
     /// Monitor status commands for Discord channels
     Monitoring {
@@ -614,6 +614,50 @@ mod tests {
         assert_eq!(output.status.code(), Some(1), "{error}");
         assert_eq!(error.lines().count(), 1, "{error}");
         assert!(error.contains("장애 알림은 discord-sendmessage"), "{error}");
+    }
+
+    #[test]
+    fn force_kill_loopback_requires_full_and_encodes_session_as_one_segment() {
+        let args = [
+            "agentdesk",
+            "--json",
+            "force-kill",
+            "--session-key",
+            "codex/h/host:fixture",
+            "--retry",
+        ];
+        let (_runner, base, requests) = isolated_api("runner");
+        assert_eq!(isolated_cli(&base, &args).status.code(), Some(1));
+        assert!(requests.try_recv().is_err());
+        let (_full, base, requests) = isolated_api("full");
+        assert_cli_success(isolated_cli(&base, &args));
+        let post = requests.try_recv().unwrap();
+        assert_eq!(
+            post["path"],
+            "/api/sessions/codex%2Fh%2Fhost%3Afixture/force-kill"
+        );
+        assert_eq!(
+            post["body"],
+            serde_json::json!({"retry":true,"reason":"CLI force-kill 명령 실행"})
+        );
+        assert!(requests.try_recv().is_err());
+    }
+
+    #[test]
+    fn force_kill_rejects_remote_api_without_direct_execution() {
+        let output = isolated_cli(
+            "http://192.0.2.1:1",
+            &[
+                "agentdesk",
+                "force-kill",
+                "--session-key",
+                "host:fixture",
+                "--retry",
+            ],
+        );
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(output.status.code(), Some(1), "{error}");
+        assert!(error.contains("loopback"), "{error}");
     }
 
     #[test]

@@ -687,6 +687,10 @@ the same delivery key while the server retains its deduplication record. The CLI
 never resends automatically. Check delivery if the response is lost. For outage
 alerts use `discord-sendmessage`. For file attachments use `discord-sendfile`.
 
+`agentdesk force-kill --session-key <KEY> [--retry]` also requires the loopback
+Full server. It forwards the original session key and retry choice to the session
+API. If the server cannot be reached, both commands exit with status 1.
+
 ## API Overview
 
 AgentDesk exposes 270 REST API endpoints. Key groups:

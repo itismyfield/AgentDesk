@@ -50,7 +50,7 @@ mod herdr_kill;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub mod herdr_probe_tests;
 mod hook;
-use force_kill::{Entry, ForceKillRegistry, force_kill_session_impl_with_reason_and_forwarding};
+use force_kill::ForceKillRegistry;
 pub use hook::{HookSessionQuery, hook_session_with_query};
 
 fn spawn_auto_queue_activate_for_agent<R: ManagedResetPort>(state: AppState<R>, agent_id: String) {
@@ -381,24 +381,6 @@ pub struct ForceKillOptions {
     pub reason: Option<String>,
 }
 
-pub async fn force_kill_session_impl_with_reason<R: ForceKillRegistry>(
-    state: &AppState<R>,
-    session_key: &str,
-    retry: bool,
-    reason: &str,
-) -> (StatusCode, Json<serde_json::Value>) {
-    let headers = HeaderMap::new();
-    force_kill_session_impl_with_reason_and_forwarding(
-        state,
-        &headers,
-        session_key,
-        retry,
-        reason,
-        Entry::Direct,
-    )
-    .await
-}
-
 fn classify_session_termination_reason(reason: &str) -> &'static str {
     // #2045 Finding 16 (P3): honor an explicit `auto:` / `manual:` prefix
     // from callers that know their own intent. Substring matching alone
@@ -448,16 +430,7 @@ pub async fn force_kill_session<R: ForceKillRegistry>(
     Json(body): Json<ForceKillOptions>,
 ) -> (StatusCode, Json<serde_json::Value>) {
     let reason = body.reason.as_deref().unwrap_or("force-kill API invoked");
-    let (key, retry) = (&session_key, body.retry);
-    force_kill_session_impl_with_reason_and_forwarding(
-        &state,
-        &headers,
-        key,
-        retry,
-        reason,
-        Entry::Http,
-    )
-    .await
+    force_kill::run(&state, &headers, &session_key, body.retry, reason).await
 }
 
 #[derive(Deserialize)]

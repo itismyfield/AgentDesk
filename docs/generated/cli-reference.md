@@ -42,7 +42,7 @@ Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this 
 | [`agentdesk turn-lease`](#agentdesk-turn-lease) | Inspect or explicitly release one turn lease while preserving its session |  |
 | [`agentdesk turn-lease inspect`](#agentdesk-turn-lease-inspect) | Read the exact active mailbox lease (JSON, no mutation) |  |
 | [`agentdesk turn-lease release`](#agentdesk-turn-lease-release) | Release that lease without stopping or restarting the provider session |  |
-| [`agentdesk force-kill`](#agentdesk-force-kill) | Force-kill a session without HTTP server dependency |  |
+| [`agentdesk force-kill`](#agentdesk-force-kill) | Force-kill a session through the loopback Full server |  |
 | [`agentdesk monitoring`](#agentdesk-monitoring) | Monitor status commands for Discord channels |  |
 | [`agentdesk monitoring start`](#agentdesk-monitoring-start) | Register or refresh a monitor status entry |  |
 | [`agentdesk monitoring stop`](#agentdesk-monitoring-stop) | Remove a monitor status entry |  |
@@ -308,7 +308,7 @@ Usage: `agentdesk turn-lease release [OPTIONS]`
 
 ## `agentdesk force-kill`
 
-Force-kill a session without HTTP server dependency
+Force-kill a session through the loopback Full server
 
 Usage: `agentdesk force-kill [OPTIONS]`
 

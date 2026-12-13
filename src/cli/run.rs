@@ -208,9 +208,14 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
             super::direct::cmd_docs(category.as_deref(), flat),
         )),
         Commands::TurnLease(args) => exit_for_json_cli(super::turn_lease::run(args)),
-        Commands::ForceKill(ForceKillArgs { session_key, retry }) => exit_for_cli(
-            super::direct::run_async(super::direct::cmd_force_kill(&session_key, retry)),
-        ),
+        Commands::ForceKill(ForceKillArgs { session_key, retry }) => {
+            let key = super::utils::encode_url_component(&session_key);
+            exit_for_cli(super::client::post_full(
+                &format!("/api/sessions/{key}/force-kill"),
+                serde_json::json!({"retry": retry, "reason": "CLI force-kill 명령 실행"}),
+                "request",
+            ))
+        }
         Commands::Diag(DiagArgs { identifier }) => {
             exit_for_cli(super::client::cmd_diag(&identifier, json))
         }

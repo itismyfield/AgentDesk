@@ -1,6 +1,3 @@
-//! The session force-kill shared by the HTTP route and the direct CLI: the session read and the
-//! forward fence, then either the Herdr arm or the lifecycle kill with its dispatch failure or retry.
-
 use super::*;
 use crate::services::queue::CancelRegistry;
 
@@ -11,13 +8,6 @@ impl<T: CancelRegistry + ManagedResetPort> ForceKillRegistry for T {}
 pub(super) const FORCE_KILL_RETRY_LIMIT: i64 = 5;
 
 type Reply = (StatusCode, Json<serde_json::Value>);
-
-/// The surface that asked: only the HTTP route may hand a Herdr execution to the terminate service.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Entry {
-    Direct,
-    Http,
-}
 
 /// What the session read and the forward fence settled for a force-kill run on this node.
 pub(super) struct Prepared<'a> {
@@ -37,27 +27,14 @@ pub(super) struct Prepared<'a> {
     pub(super) hosted: Option<dispatched_sessions_db::ForceKillHosted>,
 }
 
-/// The terminate switch decides, before any IO, whether the session read also takes the record.
-fn reads_hosted(entry: Entry) -> bool {
-    #[cfg(unix)]
-    return entry == Entry::Http
-        && crate::services::session_host::operation_policy::terminate_enabled();
-    #[cfg(not(unix))]
-    let _ = entry;
-    #[cfg(not(unix))]
-    return false;
-}
-
-pub(super) async fn force_kill_session_impl_with_reason_and_forwarding<R: ForceKillRegistry>(
+pub(super) async fn run<R: ForceKillRegistry>(
     state: &AppState<R>,
     headers: &HeaderMap,
     session_key: &str,
     retry: bool,
     reason: &str,
-    entry: Entry,
 ) -> Reply {
-    let hosted = reads_hosted(entry);
-    let prepared = match prepare(state, headers, session_key, retry, reason, hosted).await {
+    let prepared = match prepare(state, headers, session_key, retry, reason).await {
         Ok(prepared) => prepared,
         Err(reply) => return reply,
     };
@@ -75,7 +52,6 @@ async fn prepare<'a, R>(
     session_key: &'a str,
     retry: bool,
     reason: &str,
-    hosted: bool,
 ) -> Result<Prepared<'a>, Reply> {
     let malformed = || {
         let error = "invalid session_key format — expected legacy host:tmux or namespaced provider/token/host:tmux";
@@ -94,7 +70,7 @@ async fn prepare<'a, R>(
         ));
     };
     #[cfg(unix)]
-    let loaded = if hosted {
+    let loaded = if crate::services::session_host::operation_policy::terminate_enabled() {
         dispatched_sessions_db::load_force_kill_session_hosted_pg(pool, requested_key)
             .await
             .map(|row| {
@@ -107,7 +83,6 @@ async fn prepare<'a, R>(
     };
     #[cfg(not(unix))]
     let loaded = {
-        let _ = hosted;
         dispatched_sessions_db::load_force_kill_session_pg(pool, requested_key)
             .await
             .map(|row| row.map(|(current, session)| (current, session, ())))

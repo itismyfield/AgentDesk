@@ -8,7 +8,6 @@ use super::AppState;
 use super::respond::{POOL_UNAVAILABLE, error, ok};
 use crate::error::{AppError, AppResult, ErrorCode};
 
-pub(crate) use crate::services::dispatched_sessions::force_kill_session_impl_with_reason;
 pub use crate::services::dispatched_sessions::{
     DeleteSessionQuery, ForceKillOptions, HookSessionBody, HookSessionQuery, KillTmuxOptions,
     ListDispatchedSessionsQuery, TmuxOutputQuery, UpdateDispatchedSessionBody,

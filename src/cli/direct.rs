@@ -256,21 +256,6 @@ pub(crate) async fn cmd_docs(category: Option<&str>, flat: bool) -> Result<(), S
     Ok(())
 }
 
-pub(crate) async fn cmd_force_kill(session_key: &str, retry: bool) -> Result<(), String> {
-    run_command(false, true, |state| async move {
-        let (status, body) =
-            crate::server::routes::dispatched_sessions::force_kill_session_impl_with_reason(
-                &state,
-                session_key,
-                retry,
-                "CLI force-kill 명령 실행",
-            )
-            .await;
-        route_json(status, body)
-    })
-    .await
-}
-
 /// Phase 5 of intake-node-routing: operator-facing "list recent rows"
 /// command. Hits the intake_outbox table directly via the PG pool —
 /// no HTTP server required so operators can run it during deploys.
