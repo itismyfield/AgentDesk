@@ -228,23 +228,22 @@ fn reconnect_pass_is_shared_across_threads_and_isolated_between_fixtures_pg() {
         ..ReconnectCounts::default()
     };
     assert_eq!(first.scope(|| restart_and_reconnect(&fx)), published);
-    let rig = &fx.rig;
-    std::thread::scope(|scope| {
-        let read = scope.spawn(|| {
-            assert_eq!(first.scope(reconnect_counts), published);
-            assert_eq!(other.scope(reconnect_counts), ReconnectCounts::default());
-            assert_eq!(first.scope(local_reconnect_health), None);
-            let _registry = rig.registry_on_this_thread();
-            let (counts, holds) = first.scope(local_reconnect_health).unwrap();
-            assert_eq!(counts, published);
-            assert!(holds.is_some());
-            assert_eq!(
-                other.scope(local_reconnect_health),
-                Some((ReconnectCounts::default(), None))
-            );
-        });
-        read.join().unwrap();
+    let install_registry = fx.rig.thread_installer(NODE, KEY, fx.rig.socket(), SESSION);
+    let read = std::thread::spawn(move || {
+        assert_eq!(first.scope(reconnect_counts), published);
+        assert_eq!(other.scope(reconnect_counts), ReconnectCounts::default());
+        assert_eq!(first.scope(local_reconnect_health), None);
+        install_registry();
+        let (counts, holds) = first.scope(local_reconnect_health).unwrap();
+        assert_eq!(counts, published);
+        assert!(holds.is_some());
+        assert_eq!(
+            other.scope(local_reconnect_health),
+            Some((ReconnectCounts::default(), None))
+        );
+        (first, other)
     });
+    let (first, other) = crate::test_support::wait::join_within(read, LIMIT);
 
     release_herdr_execution(fx.logical(), &nonce);
     fx.rig.restart_shell(&context_of(&nonce));
