@@ -12,46 +12,46 @@ Refs #9123 S1. 구현 기준은 `d38351eb8e6f64451ef26e90251143669459ada8`이다
 
 ## 전이와 구현 좌표
 
-모델 줄은 `WriterWake.tla` 기준이다. 경로의 D는 `src/services/discord`, O는 `src/services/tui_o`, W는 `src/services/tui_o/writer`다.
+모델 줄은 `WriterWake.tla` 기준이다.
 
 | 전이 | 코드 좌표 | 검증 대상 |
 |---|---|---|
-| RestartInit 356 | O/store/spool.rs:406, W/replay.rs:17 | 시작 cursor, 기존 채무 |
-| RestartPhysicalEnd 387 | D/commands/effort_restart/witness.rs:67, W/input_facts.rs:420, O/store/restart_end.rs:287 | 이전 증거 적용과 EOF 저장 |
-| RestartInstall 392 | D/turn_presence/activity/effort_restart.rs:55, W/restart_end.rs:27,133,381 | 과거 binding과 prefix 설치 |
-| RestartReadOld 401 | O/store/restart_end.rs:212,243, W/input_facts.rs:476 | L과 E, 첫 opener |
-| RestartGrow 406 | W/input_facts.rs:304,476, W/restart_end.rs:354, D/turn_presence/activity/effort_restart.rs:27 | 늦은 LF로 낡은 판정 갱신 |
-| RestartBoundary 411 | O/shadow/capture.rs:274,385, O/shadow/capture/observation.rs:54, W/input_facts.rs:320,703, W/restart_end.rs:219 | 실제 종료와 합성 종료 구분 |
-| RestartSeparator 425 | O/shadow/capture.rs:453, W/rotation/retained_capture.rs:131 | 실제 LF와 뒤따르는 행 분리 |
-| RestartReadNew 428 | W/input_facts.rs:547,703, W/restart_end.rs:264 | 뒤 prompt의 opener |
-| RestartSecondCut 436 | D/commands/effort_restart/witness.rs:67, W/input_facts.rs:420 | E1 이후 E2의 실행 귀속 |
-| RestartSecondBoundary 441 | W/restart_end.rs:133,219, W/input_facts.rs:320 | E2의 opener 일치 |
-| RestartSeal 446 | W/rotation/owe.rs:67, W/pieces.rs:239,277, W/deliver.rs:541 | owed 행의 기존 파생과 Prepared |
-| RestartLateInstall 453 | W/actor/publishing.rs:176,205, W/actor.rs:703 | 설치 지연을 가정한 반례 |
-| RestartReplayOld 458 | W/rotation/missing_park.rs:6, W/rotation/retained_capture.rs:176 | 흡수된 prompt도 재생 검증에 포함 |
-| RestartSuccessor 463 | W/rotation/claude_boundary.rs:263, W/rotation/retained_capture.rs:120,123 | 선행 소스 배출 후 후속 소스 진행 |
-| RestartPost 470 | W/deliver.rs:500,541 | Prepared 이후 요청과 불확실 응답 |
-| RestartConfirm 479 | W/deliver.rs:694, W/confirm.rs:132 | 미확정 요청 확인 |
-| RestartHistoryUnavailable 486 | W/confirm.rs:153, W/deliver.rs:766 | 읽을 수 없는 history |
-| RestartRecordMissing 491 | W/deliver.rs:762 | 부재 판정 기록 |
-| RestartPrepareRetry 494 | W/deliver.rs:500,541 | 기존 정책으로 재준비 가능한 경우 |
-| RestartRecordPosted 498 | W/deliver.rs:749,774 | 확인한 메시지 기록 |
-| RestartCrash 503 | O/store/spool.rs:298, W/replay.rs:17 | 영속 채무 및 스풀 보전 |
-| RestartBoot 514 | W/actor/publishing.rs:176,205, W/rotation/readers.rs:51 | 설치와 정렬된 재생 |
-| RestartRest 517 | W/actor/publishing.rs:145 | 작업 없는 주기 |
+| RestartInit 356 | `src/services/tui_o/store/spool.rs:406`, `src/services/tui_o/writer/replay.rs:17` | 시작 cursor, 기존 채무 |
+| RestartPhysicalEnd 387 | `src/services/discord/commands/effort_restart/witness.rs:67`, `src/services/tui_o/writer/input_facts.rs:420`, `src/services/tui_o/store/restart_end.rs:287` | 이전 증거 적용과 EOF 저장 |
+| RestartInstall 392 | `src/services/discord/turn_presence/activity/effort_restart.rs:55`, `src/services/tui_o/writer/restart_end.rs:27,133,381` | 과거 binding과 prefix 설치 |
+| RestartReadOld 401 | `src/services/tui_o/store/restart_end.rs:212,243`, `src/services/tui_o/writer/input_facts.rs:476` | L과 E, 첫 opener |
+| RestartGrow 406 | `src/services/tui_o/writer/input_facts.rs:304,476`, `src/services/tui_o/writer/restart_end.rs:354`, `src/services/discord/turn_presence/activity/effort_restart.rs:27` | 늦은 LF로 낡은 판정 갱신 |
+| RestartBoundary 411 | `src/services/tui_o/shadow/capture.rs:274,385`, `src/services/tui_o/shadow/capture/observation.rs:54`, `src/services/tui_o/writer/input_facts.rs:320,703`, `src/services/tui_o/writer/restart_end.rs:219` | 실제 종료와 합성 종료 구분 |
+| RestartSeparator 425 | `src/services/tui_o/shadow/capture.rs:453`, `src/services/tui_o/writer/rotation/retained_capture.rs:131` | 실제 LF와 뒤따르는 행 분리 |
+| RestartReadNew 428 | `src/services/tui_o/writer/input_facts.rs:547,703`, `src/services/tui_o/writer/restart_end.rs:264` | 뒤 prompt의 opener |
+| RestartSecondCut 436 | `src/services/discord/commands/effort_restart/witness.rs:67`, `src/services/tui_o/writer/input_facts.rs:420` | E1 이후 E2의 실행 귀속 |
+| RestartSecondBoundary 441 | `src/services/tui_o/writer/restart_end.rs:133,219`, `src/services/tui_o/writer/input_facts.rs:320` | E2의 opener 일치 |
+| RestartSeal 446 | `src/services/tui_o/writer/rotation/owe.rs:67`, `src/services/tui_o/writer/pieces.rs:239,277`, `src/services/tui_o/writer/deliver.rs:541` | owed 행의 기존 파생과 Prepared |
+| RestartLateInstall 453 | `src/services/tui_o/writer/actor/publishing.rs:176,205`, `src/services/tui_o/writer/actor.rs:703` | 설치 지연을 가정한 반례 |
+| RestartReplayOld 458 | `src/services/tui_o/writer/rotation/missing_park.rs:6`, `src/services/tui_o/writer/rotation/retained_capture.rs:176` | 흡수된 prompt도 재생 검증에 포함 |
+| RestartSuccessor 463 | `src/services/tui_o/writer/rotation/claude_boundary.rs:263`, `src/services/tui_o/writer/rotation/retained_capture.rs:120,123` | 선행 소스 배출 후 후속 소스 진행 |
+| RestartPost 470 | `src/services/tui_o/writer/deliver.rs:500,541` | Prepared 이후 요청과 불확실 응답 |
+| RestartConfirm 479 | `src/services/tui_o/writer/deliver.rs:694`, `src/services/tui_o/writer/confirm.rs:132` | 미확정 요청 확인 |
+| RestartHistoryUnavailable 486 | `src/services/tui_o/writer/confirm.rs:153`, `src/services/tui_o/writer/deliver.rs:766` | 읽을 수 없는 history |
+| RestartRecordMissing 491 | `src/services/tui_o/writer/deliver.rs:762` | 부재 판정 기록 |
+| RestartPrepareRetry 494 | `src/services/tui_o/writer/deliver.rs:500,541` | 기존 정책으로 재준비 가능한 경우 |
+| RestartRecordPosted 498 | `src/services/tui_o/writer/deliver.rs:749,774` | 확인한 메시지 기록 |
+| RestartCrash 503 | `src/services/tui_o/store/spool.rs:298`, `src/services/tui_o/writer/replay.rs:17` | 영속 채무 및 스풀 보전 |
+| RestartBoot 514 | `src/services/tui_o/writer/actor/publishing.rs:176,205`, `src/services/tui_o/writer/rotation/readers.rs:51` | 설치와 정렬된 재생 |
+| RestartRest 517 | `src/services/tui_o/writer/actor/publishing.rs:145` | 작업 없는 주기 |
 
 ## 판독 및 배출 진입점
 
 | 진입점 | 호출 경로 |
 |---|---|
-| 생산자 | D/commands/effort_restart/tmux.rs:342 → D/commands/effort_restart/witness.rs:67 → W/input_facts.rs:420 |
-| 일반·관찰 reader | D/turn_presence/activity/effort_restart.rs:55 → W/input_facts.rs:476,802 → O/shadow/capture.rs:385 또는 O/shadow/capture/observation.rs:54 |
-| live | W/actor.rs:703 → W/rotation/claude_boundary.rs:263 → W/rotation/retained_capture.rs:7,120. FD가 없는 기존 해제 분기도 32에서 먼저 처리 |
-| 부팅·park 해제 | W/actor/publishing.rs:205 → W/rotation/replay_order.rs:21 → W/rotation/readers.rs:141,164 → W/rotation/missing_park.rs:6,28 |
-| Claude 명시 재귀속·자동 판정 | W/rotation/claude_boundary.rs:51,108 → W/rotation/retained_capture.rs:216,236 |
-| Codex fresh 판정 | W/rotation/codex_fresh.rs:240 → W/rotation/retained_capture.rs:216,236 |
-| 공통 소유권 | W/rotation/retained_capture.rs:131,153,176 → W/rotation/owe.rs:67,129,186 → W/pieces.rs:239,277 → O/store/ledger/input_notices.rs:165 |
-| 중복 억제 | W/replay.rs:17 → W/deliver.rs:694 → W/confirm.rs:132 |
+| 생산자 | `src/services/discord/commands/effort_restart/tmux.rs:342` → `src/services/discord/commands/effort_restart/witness.rs:67` → `src/services/tui_o/writer/input_facts.rs:420` |
+| 일반·관찰 reader | `src/services/discord/turn_presence/activity/effort_restart.rs:55` → `src/services/tui_o/writer/input_facts.rs:476,802` → `src/services/tui_o/shadow/capture.rs:385` 또는 `src/services/tui_o/shadow/capture/observation.rs:54` |
+| live | `src/services/tui_o/writer/actor.rs:703` → `src/services/tui_o/writer/rotation/claude_boundary.rs:263` → `src/services/tui_o/writer/rotation/retained_capture.rs:7,120`. FD가 없는 기존 해제 분기도 32에서 먼저 처리 |
+| 부팅·park 해제 | `src/services/tui_o/writer/actor/publishing.rs:205` → `src/services/tui_o/writer/rotation/replay_order.rs:21` → `src/services/tui_o/writer/rotation/readers.rs:141,164` → `src/services/tui_o/writer/rotation/missing_park.rs:6,28` |
+| Claude 명시 재귀속·자동 판정 | `src/services/tui_o/writer/rotation/claude_boundary.rs:51,108` → `src/services/tui_o/writer/rotation/retained_capture.rs:216,236` |
+| Codex fresh 판정 | `src/services/tui_o/writer/rotation/codex_fresh.rs:240` → `src/services/tui_o/writer/rotation/retained_capture.rs:216,236` |
+| 공통 소유권 | `src/services/tui_o/writer/rotation/retained_capture.rs:131,153,176` → `src/services/tui_o/writer/rotation/owe.rs:67,129,186` → `src/services/tui_o/writer/pieces.rs:239,277` → `src/services/tui_o/store/ledger/input_notices.rs:165` |
+| 중복 억제 | `src/services/tui_o/writer/replay.rs:17` → `src/services/tui_o/writer/deliver.rs:694` → `src/services/tui_o/writer/confirm.rs:132` |
 
 전역 finish 참조는 제거했다. `scripts/check_tui_o_writer_census.py`, `scripts/crate_split/partition.json`, `scripts/crate_split/tests/test_vistool.py`에 이 호출을 세는 항목이 없고 파일 제거와 게시 API 변경도 없다.
 
