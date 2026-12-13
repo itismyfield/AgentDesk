@@ -22,8 +22,8 @@ use crate::services::dispatches::discord_delivery::{
 };
 use crate::services::dispatches::result_header::{
     ResultHeaderMergeStatus, build_review_decision_completion_header,
-    build_review_decision_dispatch_header, build_work_completion_result_header,
-    prepend_result_header, truncate_chars,
+    build_review_decision_dispatch_header, build_work_completion_result_header, json_string_field,
+    metadata_target, prepend_result_header, truncate_chars,
 };
 use crate::services::git::GitCommand;
 
@@ -104,14 +104,6 @@ pub(crate) fn parse_json_value(
             None
         }
     }
-}
-
-fn json_string_field<'a>(value: Option<&'a serde_json::Value>, key: &str) -> Option<&'a str> {
-    value
-        .and_then(|value| value.get(key))
-        .and_then(|value| value.as_str())
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
 }
 
 fn is_work_dispatch_type(dispatch_type: &str) -> bool {
@@ -796,43 +788,11 @@ fn dispatch_reason_suffix(context_json: &serde_json::Value) -> String {
         .unwrap_or_default()
 }
 
-fn trim_context_string<'a>(context_json: &'a serde_json::Value, key: &str) -> Option<&'a str> {
-    context_json
-        .get(key)
-        .and_then(|value| value.as_str())
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-}
-
 pub(crate) fn review_target_hint(
     issue_number: Option<i64>,
     context_json: &serde_json::Value,
 ) -> Option<String> {
-    let mut parts = Vec::new();
-
-    if let Some(repo) = trim_context_string(context_json, "repo")
-        .or_else(|| trim_context_string(context_json, "target_repo"))
-    {
-        parts.push(format!("repo={repo}"));
-    }
-    if let Some(issue_number) = context_json
-        .get("issue_number")
-        .and_then(|value| value.as_i64())
-        .or(issue_number)
-    {
-        parts.push(format!("issue=#{issue_number}"));
-    }
-    if let Some(pr_number) = context_json
-        .get("pr_number")
-        .and_then(|value| value.as_i64())
-    {
-        parts.push(format!("pr=#{pr_number}"));
-    }
-    if let Some(commit) = trim_context_string(context_json, "reviewed_commit") {
-        parts.push(format!("commit={}", truncate_chars(commit, 12)));
-    }
-
-    (!parts.is_empty()).then(|| parts.join(", "))
+    metadata_target(issue_number, Some(context_json), None, None)
 }
 
 pub(crate) fn review_submission_hint(
@@ -843,12 +803,12 @@ pub(crate) fn review_submission_hint(
     match dispatch_type {
         Some("review") => Some(format!(
             "제출: `{}` (`dispatch_id={dispatch_id}`)",
-            trim_context_string(context_json, "verdict_endpoint")
+            json_string_field(Some(context_json), "verdict_endpoint")
                 .unwrap_or("POST /api/reviews/verdict")
         )),
         Some("review-decision") => Some(format!(
             "제출: `{}`",
-            trim_context_string(context_json, "decision_endpoint")
+            json_string_field(Some(context_json), "decision_endpoint")
                 .unwrap_or("POST /api/reviews/decision")
         )),
         _ => None,

@@ -8,7 +8,7 @@ import json
 import sys
 import textwrap
 import unittest
-from contextlib import contextmanager, redirect_stderr
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from datetime import date
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -168,13 +168,20 @@ class ApiDocsCoverageTest(unittest.TestCase):
         self.assertEqual(report.stale, (pair("POST", "/api/stale"),))
 
     def test_path_parameter_names_compare_by_shape(self) -> None:
-        report = CHECKER.build_coverage_report(
-            mounted=[pair("GET", "/api/items/{id}")],
-            docs=[pair("GET", "/api/items/{segment}")],
-            allowlist={},
-        )
+        mounted = pair("GET", "/api/items/{id}")
+        documented = pair("GET", "/api/items/{segment}")
+        for _ in range(2):
+            with patch.object(CHECKER, "normalize_path", wraps=CHECKER.normalize_path) as normalize:
+                report = CHECKER.build_coverage_report(
+                    mounted=[mounted], docs=[documented], allowlist={}
+                )
 
-        self.assertTrue(report.is_clean(), CHECKER.format_report(report))
+            self.assertTrue(report.is_clean(), CHECKER.format_report(report))
+            self.assertEqual(normalize.call_count, 2)
+            self.assertCountEqual(
+                [call.args[0] for call in normalize.call_args_list],
+                [mounted.path, documented.path],
+            )
 
     def test_allowlist_requires_non_empty_reason(self) -> None:
         report = CHECKER.build_coverage_report(
@@ -385,9 +392,30 @@ class ApiDocsCoverageTest(unittest.TestCase):
             )
 
     def test_current_repo_api_docs_coverage_passes(self) -> None:
-        report = CHECKER.build_coverage_report()
+        build_report = CHECKER.build_coverage_report
+        reports = []
 
-        self.assertTrue(report.is_clean(), CHECKER.format_report(report))
+        def record_report() -> CHECKER.CoverageReport:
+            report = build_report()
+            reports.append(report)
+            return report
+
+        with (
+            patch.object(CHECKER, "build_coverage_report", record_report),
+            patch.object(CHECKER, "format_report", wraps=CHECKER.format_report) as formatter,
+            redirect_stdout(io.StringIO()) as stdout,
+        ):
+            status = CHECKER.main()
+
+        output = stdout.getvalue()
+        sys.stdout.write(output)
+        self.assertEqual(status, 0)
+        self.assertEqual(len(reports), 1)
+        report = reports[0]
+        formatter.assert_called_once()
+        self.assertIs(formatter.call_args.args[0], report)
+        self.assertEqual(output, CHECKER.format_report(report) + "\n")
+        self.assertTrue(report.is_clean(), output)
 
 
 class CliSeverityTest(unittest.TestCase):

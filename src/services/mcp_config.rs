@@ -12,6 +12,7 @@ use std::process::Command;
 use crate::config::{Config, McpServerAuthType, McpServerConfig};
 use crate::services::discord::runtime_store::atomic_write;
 use crate::services::provider::ProviderKind;
+use crate::utils::home_path::env_first_home_dir as current_home_dir;
 
 const CODEX_SYNC_STATE_FILE: &str = "codex-mcp-sync-state.json";
 const MEMENTO_SERVER_NAME: &str = "memento";
@@ -450,18 +451,6 @@ mod review_slim_tests {
             assert!(value["mcpServers"]["speech"].is_null());
         });
     }
-}
-
-fn current_home_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("USERPROFILE")
-                .filter(|value| !value.is_empty())
-                .map(PathBuf::from)
-        })
-        .or_else(dirs::home_dir)
 }
 
 fn load_runtime_config() -> Option<Config> {

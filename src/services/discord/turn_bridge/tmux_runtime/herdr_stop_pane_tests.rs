@@ -123,6 +123,7 @@ enum Edit<'a> {
     Append(&'a [u8]),
     /// The same file, inode kept, holding only these bytes.
     Replace(&'a [u8]),
+    Fresh(fn() -> String),
 }
 
 fn stop_over(
@@ -135,9 +136,14 @@ fn stop_over(
     edit: Edit<'_>,
 ) -> (&'static str, usize, Vec<String>) {
     let case = runtime.block_on(Case::new(make, pool, root, provider, n));
+    let fresh;
     let (append, bytes) = match edit {
         Edit::Append(bytes) => (true, bytes),
         Edit::Replace(bytes) => (false, bytes),
+        Edit::Fresh(rows) => {
+            fresh = rows();
+            (true, fresh.as_bytes())
+        }
     };
     let mut transcript = std::fs::OpenOptions::new()
         .append(append)
@@ -376,9 +382,199 @@ fn idle() -> &'static str {
     HerdrStop::Requested(HerdrDelivery::NotSent(HerdrNotSent::Idle)).reply()
 }
 
-// A live screen decides whatever the transcript reads or leaves unread. An idle screen gets no
-// Escape though its text carries the chrome's words; a turn without a prompt row to read needs
-// the interrupt offer.
+#[test]
+fn claude_stop_uses_current_foreground_evidence() {
+    use crate::services::claude_tui::activity::{self, Background, Foreground};
+    use crate::services::claude_tui::hook_server::HookEventKind::{PostToolUse, PreToolUse};
+
+    let unread = HerdrStop::Requested(HerdrDelivery::NotSent(HerdrNotSent::Unobserved)).reply();
+    with_pool(|pool, root, runtime| {
+        let mut writes = Vec::new();
+        for (n, screen) in [(802, "wrapped"), (803, "background"), (804, "unread")] {
+            let (logs, _capture) = capture_stop_events();
+            let case = runtime.block_on(Case::new(make, pool, root, ProviderKind::Claude, n));
+            case.append_claude_row(json!({
+                "type":"assistant","timestamp":chrono::Utc::now(),"sessionId":"parent","message":{"content":[
+                    {"type":"tool_use","id":"fg","name":"Bash","input":{"command":"sleep 15"}},
+                    {"type":"tool_use","id":"bg","name":"Bash","input":{"command":"sleep 60","run_in_background":true}}
+                ]}
+            }));
+            case.claude_tool_hook(PreToolUse, "fg");
+            case.claude_tool_hook(PreToolUse, "bg");
+            let snapshot = activity::observe(&case.owner.logical_key);
+            assert_eq!(snapshot.foreground, Foreground::Tool);
+            let _registry = case.rig.registry_on_this_thread();
+            if screen == "background" {
+                case.append_claude_row(json!({
+                    "type":"progress","timestamp":chrono::Utc::now(),"sessionId":"parent",
+                    "parentToolUseID":"fg","data":{"type":"bash_progress","elapsedTimeSeconds":1}
+                }));
+                assert_eq!(
+                    activity::observe_for_stop(&case.owner.logical_key).foreground,
+                    Foreground::Tool
+                );
+                case.claude_tool_hook(PostToolUse, "fg");
+                assert_eq!(
+                    activity::observe_for_stop(&case.owner.logical_key).foreground,
+                    Foreground::Unknown
+                );
+                case.append_claude_row(json!({
+                    "type":"user","timestamp":chrono::Utc::now(),"sessionId":"parent",
+                    "message":{"content":[{"type":"tool_result","tool_use_id":"fg","content":"done"}]}
+                }));
+                let snapshot = activity::observe(&case.owner.logical_key);
+                assert_eq!(snapshot.foreground, Foreground::Unknown);
+                assert_eq!(snapshot.background, Background::ChildPending);
+                case.screen(true);
+            } else if screen == "unread" {
+                case.rig.answer("pane.read", json!({"type":"ok"}));
+            } else {
+                let wrapped = "⏺ Bash(sleep 15)\n  ⎿  Running\n✽ Running a long foreground\n  command… (3s · esc to\n  interrupt)\n─\n❯\n─";
+                assert!(!claude_tui_stop_pane_evidence(wrapped).1);
+                case.rig.answer("pane.read", json!({"type":"pane_read","read":{"pane_id":PANE,"workspace_id":"w1","tab_id":"w1:1","source":"recent_unwrapped","format":"text","text":wrapped,"revision":3,"truncated":false}}));
+            }
+            let reply =
+                runtime.block_on(run_slash_stop(&case.shared, &case.provider, case.channel));
+            let text = reply.text();
+            runtime.block_on(reply.finish(&case.shared, &case.provider, case.channel));
+            writes.push(case.escapes());
+            if screen == "unread" {
+                assert_eq!(text, unread);
+                assert!(logs.lock().unwrap().iter().any(|event| {
+                    event.contains("herdr_stop_unobserved")
+                        && event.contains(&format!("{:?}", "unread=\"screen\""))
+                }));
+            }
+        }
+        assert_eq!(writes, [1, 0, 0]);
+    });
+}
+
+#[test]
+fn claude_stop_keeps_its_turn_across_records_appended_during_the_pane_read() {
+    use crate::services::claude_tui::hook_server::HookEventKind::PreToolUse;
+    use crate::services::session_host::herdr_socket_rig_tests::HerdrRequest;
+
+    type MakeTranscriptRow = fn() -> serde_json::Value;
+
+    let progress = || json!({"type":"progress","timestamp":chrono::Utc::now(),"sessionId":"parent","data":{"type":"bash_progress","elapsedTimeSeconds":4}});
+    let ended = || json!({"type":"system","subtype":"turn_duration","timestamp":chrono::Utc::now(),"sessionId":"parent"});
+    let next = || json!({"type":"user","uuid":"turn-next","timestamp":chrono::Utc::now(),"sessionId":"parent","message":{"role":"user","content":"next"}});
+    let cases: [(&str, MakeTranscriptRow, usize); 3] = [
+        ("streaming", progress, 1),
+        ("ended", ended, 0),
+        ("next turn", next, 0),
+    ];
+    with_pool(|pool, root, runtime| {
+        let (mut observed, mut expected) = (Vec::new(), Vec::new());
+        for (n, (name, row, escapes)) in cases.into_iter().enumerate() {
+            let case = runtime.block_on(Case::new(
+                make,
+                pool,
+                root,
+                ProviderKind::Claude,
+                806 + n as u64,
+            ));
+            case.append_claude_row(json!({
+                "type":"assistant","timestamp":chrono::Utc::now(),"sessionId":"parent","message":{"content":[
+                    {"type":"tool_use","id":"fg","name":"Bash","input":{"command":"sleep 15"}}
+                ]}
+            }));
+            case.claude_tool_hook(PreToolUse, "fg");
+            let _registry = case.rig.registry_on_this_thread();
+            let wrapped = "⏺ Bash(sleep 15)\n  ⎿  Running\n✽ Running a long foreground\n  command… (3s · esc to\n  interrupt)\n─\n❯\n─";
+            case.rig.answer("pane.read", json!({"type":"pane_read","read":{"pane_id":PANE,"workspace_id":"w1","tab_id":"w1:1","source":"recent_unwrapped","format":"text","text":wrapped,"revision":3,"truncated":false}}));
+            let path = case.path.clone();
+            case.rig.on_reply(move |call| {
+                if matches!(call.request, HerdrRequest::PaneRead { .. }) {
+                    let mut file = std::fs::OpenOptions::new()
+                        .append(true)
+                        .open(&path)
+                        .unwrap();
+                    writeln!(file, "{}", row()).unwrap();
+                }
+            });
+            let reply =
+                runtime.block_on(run_slash_stop(&case.shared, &case.provider, case.channel));
+            case.rig.on_reply(|_| {});
+            let sent = reply.text() == sent();
+            runtime.block_on(reply.finish(&case.shared, &case.provider, case.channel));
+            observed.push((name, case.escapes(), sent));
+            expected.push((name, escapes, escapes == 1));
+        }
+        assert_eq!(observed, expected);
+    });
+}
+
+#[test]
+fn claude_stop_escapes_a_foreground_command_past_its_hook_lease() {
+    use crate::services::claude_tui::activity;
+    use crate::services::claude_tui::hook_server::HookEventKind::PreToolUse;
+
+    with_pool(|pool, root, runtime| {
+        for (n, name, background, nested, expected) in [
+            (805, "Bash", false, false, 1),
+            (820, "Agent", false, false, 1),
+            (821, "Agent", true, false, 0),
+            (822, "mcp__example__run", false, false, 1),
+            (823, "REPL", false, true, 1),
+        ] {
+            let case = runtime.block_on(Case::new(make, pool, root, ProviderKind::Claude, n));
+            case.append_claude_row(json!({
+                "type":"assistant","timestamp":chrono::Utc::now(),"sessionId":"parent","message":{"content":[
+                    {"type":"tool_use","id":"fg","name":name,"input":{"run_in_background":background}}
+                ]}
+            }));
+            case.claude_tool_hook(PreToolUse, "fg");
+            if nested {
+                case.append_claude_row(json!({
+                    "type":"user","timestamp":chrono::Utc::now(),"sessionId":"parent",
+                    "message":{"content":[{"type":"tool_result","tool_use_id":"fg","content":"started"}]}
+                }));
+            }
+            let later = chrono::Duration::seconds(31);
+            activity::advance_clock_for_tests(&case.owner.logical_key, later);
+            if name == "Bash" || nested {
+                case.append_claude_row(json!({
+                    "type":"progress","timestamp":chrono::Utc::now() + later,"sessionId":"parent",
+                    "parentToolUseID":"fg","data":{"type":"bash_progress","elapsedTimeSeconds":31}
+                }));
+            }
+            let _registry = case.rig.registry_on_this_thread();
+            case.screen(true);
+            let reply =
+                runtime.block_on(run_slash_stop(&case.shared, &case.provider, case.channel));
+            runtime.block_on(reply.finish(&case.shared, &case.provider, case.channel));
+            assert_eq!(case.escapes(), expected, "{name} background={background}");
+        }
+    });
+}
+
+#[test]
+fn claude_stop_escapes_a_turn_thinking_past_its_last_record_until_its_stop_hook() {
+    use crate::services::claude_tui::activity;
+    use crate::services::claude_tui::hook_server::HookEventKind::{Stop, UserPromptSubmit};
+
+    with_pool(|pool, root, runtime| {
+        for (n, hooks, expected) in [
+            (824, &[UserPromptSubmit][..], 1),
+            (825, &[UserPromptSubmit, Stop][..], 0),
+        ] {
+            let case = runtime.block_on(Case::new(make, pool, root, ProviderKind::Claude, n));
+            for hook in hooks {
+                activity::deliver_hook_for_tests(&case.owner.logical_key, hook.clone(), None);
+            }
+            let later = chrono::Duration::seconds(31);
+            activity::advance_clock_for_tests(&case.owner.logical_key, later);
+            let _registry = case.rig.registry_on_this_thread();
+            let reply =
+                runtime.block_on(run_slash_stop(&case.shared, &case.provider, case.channel));
+            runtime.block_on(reply.finish(&case.shared, &case.provider, case.channel));
+            assert_eq!(case.escapes(), expected, "{hooks:?}");
+        }
+    });
+}
+
 #[test]
 fn herdr_claude_stop_follows_a_live_screen_past_a_lagging_or_unread_transcript() {
     let live =
@@ -393,7 +589,7 @@ fn herdr_claude_stop_follows_a_live_screen_past_a_lagging_or_unread_transcript()
         json!({"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"started"}]}}),
     ];
     let mode =
-        json!({"type":"permission-mode","permissionMode":"bypassPermissions","sessionId":"s1"});
+        json!({"type":"permission-mode","permissionMode":"bypassPermissions","sessionId":"parent"});
     let marked = [returned[0].clone(), returned[1].clone(), mode];
     let long = [reply(
         json!([{"type":"text","text":"x".repeat(300 * 1024)}]),
@@ -412,14 +608,14 @@ fn herdr_claude_stop_follows_a_live_screen_past_a_lagging_or_unread_transcript()
     let frame = said("It shows:\n  ✻ Thinking… (3s · esc to interrupt)");
     with_pool(|pool, root, runtime| {
         let rows: [(&str, &str, &[serde_json::Value], &str, usize); 11] = [
-            ("returned tool, live", live, &returned, sent(), 1),
-            ("metadata after it, live", live, &marked, sent(), 1),
-            ("ended tail, live", live, &ended[1..], sent(), 1),
+            ("returned tool, live", live, &returned, idle(), 0),
+            ("metadata after it, live", live, &marked, idle(), 0),
+            ("ended tail, live", live, &ended[1..], idle(), 0),
             ("returned tool, idle", idle_pane, &returned, idle(), 0),
             ("asked for the words", &asked, &returned, idle(), 0),
             ("quoted words", &quoted, &returned, idle(), 0),
             ("quoted frame", &frame, &ended[1..], idle(), 0),
-            ("unread, footer", footer, &long, sent(), 1),
+            ("unread, footer", footer, &long, unread, 0),
             (
                 "unread, spinner",
                 claude_capture!("thinking"),
@@ -427,7 +623,7 @@ fn herdr_claude_stop_follows_a_live_screen_past_a_lagging_or_unread_transcript()
                 unread,
                 0,
             ),
-            ("unread, ended", footer, &ended, sent(), 1),
+            ("unread, ended", footer, &ended, unread, 0),
             ("unread, quoted words", &quoted, &long, unread, 0),
         ];
         let (mut observed, mut expected) = (Vec::new(), Vec::new());
@@ -455,22 +651,20 @@ fn herdr_claude_stop_follows_a_live_screen_past_a_lagging_or_unread_transcript()
 /// A Code Mode turn as Claude Code 2.1.328 writes it after the case's own: its prompt, the
 /// turn's context attachments, a `REPL` call that returns at once and its tool's progress.
 fn code_mode_turn(context_bytes: usize) -> String {
-    let prompt = json!({"type":"user","uuid":"turn-b","sessionId":"s1","message":{"role":"user","content":"[User: tester (ID: 1)] Run a 90s foreground Bash."}});
-    let context = json!({"type":"attachment","sessionId":"s1","attachment":{"type":"deferred_tools_delta","addedLines":["x".repeat(32 * 1024)]}});
-    let call = json!({"type":"assistant","sessionId":"s1","message":{"content":[{"type":"tool_use","id":"t1","name":"REPL","input":{"code":"await Bash({command: 'sleep 90'})"}}]}});
-    let returned = json!({"type":"user","sessionId":"s1","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"started"}]}});
+    let prompt = json!({"type":"user","uuid":"turn-b","sessionId":"parent","timestamp":chrono::Utc::now(),"message":{"role":"user","content":"[User: tester (ID: 1)] Run a 90s foreground Bash."}});
+    let context = json!({"type":"attachment","sessionId":"parent","attachment":{"type":"deferred_tools_delta","addedLines":["x".repeat(32 * 1024)]}});
+    let call = json!({"type":"assistant","sessionId":"parent","message":{"content":[{"type":"tool_use","id":"t1","name":"REPL","input":{"code":"await Bash({command: 'sleep 90'})"}}]}});
+    let returned = json!({"type":"user","sessionId":"parent","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"started"}]}});
     let mut rows = vec![prompt];
     rows.extend(std::iter::repeat_n(
         context,
         context_bytes.div_ceil(32 * 1024),
     ));
     rows.extend([call, returned]);
-    rows.extend((1..=5).map(|s| json!({"type":"progress","sessionId":"s1","data":{"type":"bash_progress","elapsedTimeSeconds":s}})));
+    rows.extend((1..=5).map(|s| json!({"type":"progress","timestamp":chrono::Utc::now(),"sessionId":"parent","data":{"type":"bash_progress","elapsedTimeSeconds":s}})));
     rows.iter().map(|row| format!("{row}\n")).collect()
 }
 
-// A live Code Mode turn gets its one Escape with its prompt past the last 256 KiB or its reply
-// row cut inside a character; without a prompt row to read, the same screen gets none.
 #[test]
 fn herdr_claude_code_mode_stop_reads_a_running_or_generating_turn() {
     let live =
@@ -487,8 +681,7 @@ fn herdr_claude_code_mode_stop_reads_a_running_or_generating_turn() {
     );
     let unread = HerdrStop::Requested(HerdrDelivery::NotSent(HerdrNotSent::Unobserved)).reply();
     let running = code_mode_turn(300 * 1024);
-    let reply =
-        r#"{"type":"assistant","sessionId":"s1","message":{"content":[{"type":"text","text":"작업"#;
+    let reply = r#"{"type":"assistant","sessionId":"parent","message":{"content":[{"type":"text","text":"작업"#;
     let mut written = code_mode_turn(0).into_bytes();
     written.extend_from_slice(&reply.as_bytes()[..reply.len() - 1]);
     let (_, promptless) = running.split_once('\n').unwrap();
@@ -497,11 +690,17 @@ fn herdr_claude_code_mode_stop_reads_a_running_or_generating_turn() {
             (
                 "tool running",
                 live,
-                Edit::Append(running.as_bytes()),
+                Edit::Fresh(|| code_mode_turn(300 * 1024)),
                 sent(),
                 1,
             ),
-            ("generating", &generating, Edit::Append(&written), sent(), 1),
+            (
+                "partial row",
+                &generating,
+                Edit::Append(&written),
+                idle(),
+                0,
+            ),
             (
                 "no prompt row",
                 live,
