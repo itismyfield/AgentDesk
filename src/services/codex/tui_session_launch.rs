@@ -169,11 +169,9 @@ pub(super) fn prepare_codex_tui_incarnation(
     overlay: &crate::services::provider_auth_profile::ProviderAuthOverlay,
     resume_root: Option<&std::path::Path>,
 ) -> Result<PreparedIncarnation, CodexTuiLaunchRefused> {
-    let permit = crate::services::herdr_launch::policy_tmux_create_permit(
-        channel,
-        ProviderKind::Codex,
-    )
-    .map_err(|_| CodexTuiLaunchRefused::HerdrNotAdmitted)?;
+    let permit =
+        crate::services::herdr_launch::policy_tmux_create_permit(channel, ProviderKind::Codex)
+            .map_err(|_| CodexTuiLaunchRefused::HerdrNotAdmitted)?;
     prepare_codex_tui_incarnation_with_policy(
         tmux,
         channel,
@@ -194,11 +192,9 @@ pub(super) fn preflight_codex_tui_turn(
     existing: (bool, bool),
     overlay: &crate::services::provider_auth_profile::ProviderAuthOverlay,
 ) -> Result<(Option<PreparedIncarnation>, Option<PathBuf>), CodexTuiLaunchRefused> {
-    let permit = crate::services::herdr_launch::policy_tmux_create_permit(
-        channel,
-        ProviderKind::Codex,
-    )
-    .map_err(|_| CodexTuiLaunchRefused::HerdrNotAdmitted)?;
+    let permit =
+        crate::services::herdr_launch::policy_tmux_create_permit(channel, ProviderKind::Codex)
+            .map_err(|_| CodexTuiLaunchRefused::HerdrNotAdmitted)?;
     preflight_codex_tui_turn_with_policy(
         tmux,
         channel,
@@ -225,10 +221,8 @@ pub fn prepare_codex_tui_launch_script(
     warm: bool,
     overlay: &crate::services::provider_auth_profile::ProviderAuthOverlay,
 ) -> Result<CodexTuiLaunchScript, String> {
-    let permit = crate::services::herdr_launch::policy_tmux_create_permit(
-        report.0,
-        ProviderKind::Codex,
-    )?;
+    let permit =
+        crate::services::herdr_launch::policy_tmux_create_permit(report.0, ProviderKind::Codex)?;
     let (home, _) = codex_tui_home(overlay)?;
     let resume_root = options
         .resume_session_id

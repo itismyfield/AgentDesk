@@ -234,11 +234,7 @@ fn a_returned_resume_without_its_resumed_start_types_nothing() {
         sleep: &|interval| elapsed.set(elapsed.get() + interval),
     };
     let returned_clearance = TeardownClearance::returned(
-        crate::services::herdr_launch::policy_tmux_create_permit(
-            None,
-            ProviderKind::Claude,
-        )
-        .ok(),
+        crate::services::herdr_launch::policy_tmux_create_permit(None, ProviderKind::Claude).ok(),
     );
     let error = execute_streaming_local_tui_tmux(
         "hello",

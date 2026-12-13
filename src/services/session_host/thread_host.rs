@@ -26,7 +26,10 @@ pub enum PolicyHost {
 /// The boot entry of `channel` itself, else of the parent a resolved child follows.
 pub fn parent_policy(channel: u64) -> PolicyHost {
     match policy_endpoint(channel, session_hosts::herdr_endpoint) {
-        Ok(Some((endpoint, via_parent))) => PolicyHost::Herdr { endpoint, via_parent },
+        Ok(Some((endpoint, via_parent))) => PolicyHost::Herdr {
+            endpoint,
+            via_parent,
+        },
         Ok(None) => PolicyHost::Tmux,
         Err(reason) => PolicyHost::Unknown(reason),
     }

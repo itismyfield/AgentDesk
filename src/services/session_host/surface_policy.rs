@@ -30,7 +30,9 @@ pub(crate) fn policy_endpoint<T>(
     match relation(channel) {
         Relation::NotChild => Ok(None),
         Relation::Unresolved => Err("thread parent unresolved"),
-        Relation::Child { parent } => Ok(own_endpoint(parent).map(|endpoint| (endpoint, Some(parent)))),
+        Relation::Child { parent } => {
+            Ok(own_endpoint(parent).map(|endpoint| (endpoint, Some(parent))))
+        }
     }
 }
 

@@ -170,8 +170,8 @@ impl FakeTmux {
 }
 
 use super::TeardownClearance;
-use crate::services::provider::ProviderKind;
 use crate::services::herdr_launch::policy_tmux_create_permit;
+use crate::services::provider::ProviderKind;
 use crate::services::session_host::{
     self, AutomaticEffect, HostWitness, SessionTargetEvidence, SessionTargetEvidenceSource,
     SessionTargetInput, StateChange, clear_legacy_session, resolve_session_target,
