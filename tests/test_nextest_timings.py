@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -223,6 +224,24 @@ command -p grep "$@"
         self.assertEqual(args[0], "--timing-table")
         timings = nci.load_timing_table(args[1])
         self.assertEqual([timings[BIN, f"m::t{i}"] for i in range(WORKERS)], [4.0] * WORKERS)
+
+    def test_validated_timings_streams_direct_cases_and_rejects_trailing_corruption(self):
+        report = self.dir / "junit.xml"
+        xml = """<testsuites>
+            <testsuite name="first">
+                <testcase name="same" time="2"><flakyFailure time="5"/></testcase>
+                <testcase name="same" time="4"/>
+                <properties><testcase name="nested" time="99"/></properties>
+            </testsuite>
+            <testsuite name="second"><testcase name="same" time="3"/></testsuite>
+            <wrapper><testsuite name="other"><testcase name="nested" time="99"/></testsuite></wrapper>
+        </testsuites>"""
+        report.write_text(xml)
+        with patch.object(nci.ET, "parse", side_effect=AssertionError("full JUnit tree")):
+            self.assertEqual(nci.validated_timings([report]), {("first", "same"): 7.0, ("second", "same"): 3.0})
+            report.write_text(xml + "<broken")
+            with self.assertRaisesRegex(nci.PlanError, "cannot parse JUnit"):
+                nci.validated_timings([report])
 
     def test_validated_table_plans_without_the_original_junit(self):
         artifacts = worker_artifacts(7)

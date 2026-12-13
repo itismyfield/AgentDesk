@@ -170,9 +170,39 @@ fn warm_views_follow_receipt_and_barrier_writes() {
         )
         .unwrap();
     assert_eq!(view().receipts, ["row"], "a control transaction's write");
+    let other = Fixture::at(dir.path().join("other.json"), 83850007, true);
+    f.history.prepare(NS, &other.input).unwrap();
+    f.history.prepare_native(NS, &other.ticket).unwrap();
+    let revisions = || {
+        [other.ticket.channel_id, 83850008].map(|c| {
+            f.history
+                .native_classification_revision_for_channel(c)
+                .unwrap()
+        })
+    };
+    let before = revisions();
     let barrier = bar(&f);
+    let opened = revisions();
     let barred = view();
     assert!(!barred.candidate && barred.barrier == Some(barrier));
+    let outcome = Fixture::outcome(Disposition::Cancelled);
+    assert!(
+        f.history
+            .record_native_outcome(NS, &f.ticket, &outcome)
+            .unwrap()
+    );
+    let settled = revisions();
+    assert!(
+        f.history
+            .ack_native_cleanup(NS, &f.ticket, &outcome)
+            .unwrap()
+    );
+    let completed = revisions();
+    for i in 0..2 {
+        assert_ne!(before[i], opened[i]);
+        assert_ne!(opened[i], settled[i]);
+        assert_ne!(settled[i], completed[i]);
+    }
 }
 
 #[test]
@@ -511,6 +541,21 @@ fn channel_views_derive_only_the_requested_channel_and_track_new_bytes() {
     assert_eq!(unchanged.revision, view.revision);
     assert_eq!(unchanged.registrations[0].ticket, second.ticket);
     assert_eq!(history.cached.lock().unwrap().derived, 2);
+
+    let mut replacement = history.json().unwrap();
+    replacement["live"][0]["registration"]["native_settlement"]["ticket"]["key"]["identity"]["primary"] =
+        json!(83850999);
+    swapped(&path, &replacement.to_string());
+    let second_view = || history.native_classification_for_channel(second.ticket.channel_id);
+    assert!(second_view().is_err());
+    history.try_native_not_sent(NS, &second.ticket).unwrap();
+    assert!(second_view().is_err());
+    let mut restored = history.json().unwrap();
+    restored["live"][0]["registration"]["native_settlement"]["ticket"] = json!(first.ticket);
+    swapped(&path, &restored.to_string());
+    let current = second_view().unwrap();
+    assert_eq!(current.registrations[0].ticket, second.ticket);
+    assert!(current.registrations[0].not_sent);
 }
 
 /// A write to one channel's registration leaves another channel's revision and derived results.
@@ -703,4 +748,162 @@ fn indexed_lookups_answer_what_a_linear_scan_answers_through_every_mutation() {
     state.passive.remove(0);
     state.planned.push(template.registration.clone().unwrap());
     assert_indexed_is_linear(state, &probes);
+}
+
+#[derive(Debug, Default)]
+pub(in super::super) struct IndexWork {
+    writer: u64,
+    rebuilds: usize,
+    digest_inputs: usize,
+    visits: usize,
+    reencoded: usize,
+}
+
+impl IndexWork {
+    pub(in super::super) fn visit(&mut self, channel: u64, reencoded: impl FnOnce() -> bool) {
+        if channel != self.writer {
+            self.visits += 1;
+            self.reencoded += usize::from(reencoded());
+        }
+    }
+
+    pub(in super::super) fn rebuild(&mut self) {
+        self.rebuilds += 1;
+    }
+
+    pub(in super::super) fn channel_digest(&mut self, channel: u64, count: usize) {
+        if channel != self.writer {
+            self.digest_inputs += count;
+        }
+    }
+}
+
+fn thread_cpu() -> Duration {
+    let mut time = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: time is writable and valid for the duration of clock_gettime.
+    let rc = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut time) };
+    assert_eq!(rc, 0);
+    Duration::new(time.tv_sec as u64, time.tv_nsec as u32)
+}
+
+#[test]
+fn a_native_write_keeps_other_writers_history_indexed() {
+    let (_runtime, dir) = scratch();
+    let writer = 83850001;
+    let f = Fixture::at(dir.path().join("frames.json"), writer, false);
+    let history = &f.history;
+    history
+        .transaction(|state| {
+            for at in 1..7474 {
+                let mut bound = state.live[0].clone();
+                let r = &mut bound.registration;
+                bound.entry.id = format!("history-{at}");
+                r.key["attempt"]["nonce"] = json!(bound.entry.id);
+                let message = writer + 1 + at;
+                r.key["identity"]["primary"] = json!(message);
+                r.key["identity"]["sources"][0]["message_id"] = json!(message);
+                let s = r.native_settlement.as_mut().unwrap();
+                s.ticket.key = r.key.clone();
+                s.ticket.channel_id = writer + at % 44;
+                if at < 44 {
+                    state.live.push(bound);
+                } else {
+                    s.outcome = Some(Fixture::outcome(Disposition::Executed));
+                    s.cleanup_complete = true;
+                    let mut passive = Passive {
+                        registration: Some(bound.registration),
+                        entry: Some(bound.entry),
+                        state: "settled".into(),
+                        retired_at: None,
+                    };
+                    passive.compact();
+                    state.passive.push(passive.into());
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+    let other = writer + 1;
+    let (before, own) = {
+        let mut cache = history.cached.lock().unwrap();
+        let before = cache.channel_revision(other).unwrap();
+        let own = cache.channel_revision(writer).unwrap();
+        cache.views.work = IndexWork {
+            writer,
+            ..Default::default()
+        };
+        (before, own)
+    };
+    history.try_native_not_sent(NS, &f.ticket).unwrap();
+    let mut cache = history.cached.lock().unwrap();
+    let start = thread_cpu();
+    let after = cache.channel_revision(other).unwrap();
+    let cpu = thread_cpu() - start;
+    let work = &cache.views.work;
+    eprintln!(
+        "history=7474 writers=44 index_cpu_ns={} {work:?}",
+        cpu.as_nanos()
+    );
+    assert_eq!(after, before);
+    assert_eq!(
+        (
+            work.rebuilds,
+            work.visits,
+            work.reencoded,
+            work.digest_inputs
+        ),
+        (0, 0, 0, 0)
+    );
+    assert_ne!(cache.channel_revision(writer).unwrap(), own);
+}
+
+#[test]
+fn classification_follows_the_surviving_ticket_after_projection_and_deletion() {
+    let (_runtime, dir) = scratch();
+    let first = Fixture::at(dir.path().join("frames.json"), 83850101, true);
+    let history = &first.history;
+    let next = Fixture::at_target(
+        dir.path().join("next.json"),
+        83850102,
+        true,
+        json!({"host":"tmux","owner":"history-pane","root":"/tmp","execution_nonce":"spawn"}),
+    );
+    let outcome = Fixture::outcome(Disposition::Cancelled);
+    assert!(
+        history
+            .record_native_outcome(NS, &first.ticket, &outcome)
+            .unwrap()
+    );
+    assert!(
+        history
+            .ack_native_cleanup(NS, &first.ticket, &outcome)
+            .unwrap()
+    );
+    let view = |channel| {
+        history
+            .native_classification_for_channel(channel)
+            .unwrap()
+            .registrations
+    };
+    let channel = next.ticket.channel_id;
+    assert!(view(channel).is_empty());
+    history.prepare(NS, &next.input).unwrap();
+    history.prepare_native(NS, &next.ticket).unwrap();
+    assert_eq!(view(channel)[0].ticket, next.ticket);
+    history
+        .project(&json!({"namespace": NS,
+        "terminal_identities":[{"identity":first.ticket.key["identity"]}]}))
+        .unwrap();
+    assert_eq!(view(channel)[0].ticket, next.ticket);
+    assert_eq!(view(first.ticket.channel_id)[0].ticket, first.ticket);
+    std::fs::remove_file(&first.ticket.source.as_ref().unwrap().transcript).unwrap();
+    history.try_native_not_sent(NS, &next.ticket).unwrap();
+    assert!(view(first.ticket.channel_id).is_empty());
+    let remaining = view(channel);
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].ticket, next.ticket);
+    assert!(remaining[0].not_sent);
 }

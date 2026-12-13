@@ -22,6 +22,10 @@ enum_labels!(
 );
 
 impl IntakeRoutingMode {
+    pub(super) fn is_observe(self) -> bool {
+        matches!(self, Self::Observe)
+    }
+
     fn from_config(mode: ClusterIntakeRoutingMode) -> Self {
         match mode {
             ClusterIntakeRoutingMode::Disabled => Self::Disabled,

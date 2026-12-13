@@ -165,28 +165,6 @@ pub(crate) async fn admit_queued_intake(
         _ => None,
     };
     let local_permit = match admission {
-        #[cfg(unix)]
-        IntakeAdmission::ConsentHeld(hold) => {
-            decision_queue::end(pool, journaled, decision_queue::Ended::WaitsAgain).await;
-            let Some(dispatch_lease) = dispatch_lease else {
-                return QueuedAdmissionDisposition::RejectedRestore;
-            };
-            let owner = QueuedRestoreOwner {
-                original: intervention.clone(),
-                provider: submission.provider.clone(),
-                channel_id,
-                dispatch_lease,
-            };
-            super::super::herdr_consent::admission::restore_then_register(
-                deps,
-                &submission.provider,
-                &submission.request,
-                *hold,
-                owner.restore(deps),
-            )
-            .await;
-            return QueuedAdmissionDisposition::Deferred;
-        }
         IntakeAdmission::ConsumedToHold => {
             tracing::warn!(
                 provider = submission.provider.as_str(),
@@ -546,7 +524,6 @@ async fn finish_admitted(
         return Ok(super::super::IntakeExecution::ConsumedProtected);
     }
     #[cfg(unix)]
-    let original_request = admitted.submission.request.clone();
     match agy_input::with_claim(
         admitted.agy_input,
         finish_admitted_local(deps, permit, admitted.submission),
@@ -564,24 +541,6 @@ async fn finish_admitted(
                     Ok(handoff) => return owner.return_race_lost(deps, *handoff).await,
                     Err(error) => error,
                 };
-                #[cfg(unix)]
-                let error =
-                    match error.downcast::<super::super::herdr_consent::admission::QueuedHold>() {
-                        Ok(hold) => {
-                            let provider = owner.provider.clone();
-                            let outcome =
-                                super::super::herdr_consent::admission::restore_then_register(
-                                    deps,
-                                    &provider,
-                                    &original_request,
-                                    hold.0,
-                                    owner.restore(deps),
-                                )
-                                .await;
-                            return Ok(outcome);
-                        }
-                        Err(error) => error,
-                    };
                 Err(error)
             }
         },

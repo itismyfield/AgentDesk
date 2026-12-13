@@ -29,27 +29,6 @@ pub(crate) async fn execute_intake_turn_core(
         );
         return Ok(IntakeExecution::Deferred);
     }
-    #[cfg(unix)]
-    {
-        let proof = crate::services::cluster::intake_worker::take_before_effects(
-            &request,
-            crate::services::discord::router::checkpoint_waits_for_admission,
-        );
-        let deps = IntakeDeps {
-            http,
-            cache: None,
-            ctx_for_chained_dispatch: None,
-            shared,
-            token,
-        };
-        if crate::services::discord::router::herdr_consent::admission::worker(
-            &deps, &request, proof,
-        )
-        .await
-        {
-            return Ok(IntakeExecution::Deferred);
-        }
-    }
     if let Some(stopped) = worker_replay_admission(shared, &request).await {
         return Ok(stopped);
     }

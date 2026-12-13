@@ -13,6 +13,7 @@ mod identity;
 mod legacy_replay_coordinate;
 mod presence_identity;
 mod serde_adapters;
+mod state_ops;
 mod turn_kinds;
 
 pub use identity::{InflightTurnIdentity, opt_channel_id, opt_message_id, transfer_end};
@@ -239,6 +240,8 @@ pub struct InflightTurnState {
     /// The provider terminal a Herdr admission committed for this turn; `None` is unadmitted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tui_terminal_kind: Option<crate::services::agent_protocol::NativeTerminalKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tui_terminal_error: Option<crate::services::agent_protocol::CodexTurnError>,
     /// The policy receipt of a stop before input started; `None` on every other turn.
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "super::save_store::identity_gate::runtime_stamp::before_start_stop_admission::deserialize_receipt")]
     pub herdr_before_start_stop: Option<super::save_store::identity_gate::runtime_stamp::before_start_stop_admission::BeforeStartReceipt>,
@@ -799,6 +802,7 @@ mod turn_source_tests {
         );
         state.source_message_ids = vec![5_071_401, 5_071_402];
         let mut encoded = serde_json::to_value(&state).expect("serialize source ids");
+        assert!(encoded.get("tui_terminal_error").is_none());
         assert_eq!(
             encoded["source_message_ids"],
             serde_json::json!([5_071_401, 5_071_402])
@@ -817,7 +821,9 @@ mod turn_source_tests {
             legacy.is_ok(),
             "legacy inflight row without source_message_ids must deserialize"
         );
-        assert!(legacy.unwrap().source_message_ids.is_empty());
+        let legacy = legacy.unwrap();
+        assert!(legacy.source_message_ids.is_empty());
+        assert!(legacy.tui_terminal_error.is_none());
     }
 
     #[test]
@@ -852,161 +858,6 @@ mod turn_source_tests {
 }
 
 impl InflightTurnState {
-    /// Adopt the current external lease as one unit, including legacy/unkeyed rows.
-    pub fn restamp_external_turn_lease(
-        &mut self,
-        lease: &crate::services::tui_prompt_dedupe::ExternalInputRelayLease,
-    ) {
-        self.session_key = lease.session_key.clone();
-        self.runtime_kind = lease.runtime_kind;
-        self.external_turn_id = lease.turn_id.clone();
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn new(
-        provider: ProviderKind,
-        channel_id: u64,
-        channel_name: Option<String>,
-        request_owner_user_id: u64,
-        user_msg_id: u64,
-        current_msg_id: u64,
-        user_text: String,
-        session_id: Option<String>,
-        tmux_session_name: Option<String>,
-        output_path: Option<String>,
-        input_fifo_path: Option<String>,
-        last_offset: u64,
-    ) -> Self {
-        let now = now_string();
-        let provider_name = provider.as_str().to_string();
-        let born_generation = super::super::runtime_store::process_generation();
-        let finalizer_turn_id = if user_msg_id != 0 {
-            user_msg_id
-        } else {
-            synthetic_finalizer_turn_id(
-                &provider_name,
-                channel_id,
-                &now,
-                tmux_session_name.as_deref(),
-                output_path.as_deref(),
-                Some(last_offset),
-                last_offset,
-                born_generation,
-            )
-        };
-        let runtime_kind = input_fifo_path
-            .as_deref()
-            .filter(|path| !path.is_empty())
-            .map(|_| RuntimeHandoffKind::LegacyTmuxWrapper);
-        Self {
-            version: INFLIGHT_STATE_VERSION,
-            provider: provider_name,
-            channel_id,
-            channel_name,
-            watcher_owner_channel_id: Some(channel_id),
-            logical_channel_id: Some(channel_id),
-            thread_id: None,
-            thread_title: None,
-            request_owner_user_id,
-            user_msg_id,
-            source_message_ids: Vec::new(),
-            input_origin_ids: Vec::new(),
-            agy_imessage_source_sha256: None,
-            terminal_receipt: None,
-            intake_outbox_id: None,
-            managed_submission: None,
-            native_stop_user_pin: None,
-            native_stop_busy_children: None,
-            managed_submission_capability: None,
-            busy_followup_retry_user_msg_id: user_msg_id,
-            finalizer_turn_id,
-            status_message_id: None,
-            status_panel_generation: 0,
-            current_msg_id,
-            current_msg_len: 0,
-            user_text,
-            session_id,
-            tmux_session_name,
-            output_path,
-            input_fifo_path,
-            runtime_kind,
-            runtime_kind_unknown_on_disk: false,
-            host_locator: None,
-            hosted_record_id: None,
-            hosted_execution_nonce: None,
-            herdr_turn_start: None,
-            worktree_path: None,
-            worktree_branch: None,
-            base_commit: None,
-            last_offset,
-            turn_start_offset: Some(last_offset),
-            full_response: String::new(),
-            response_sent_offset: 0,
-            terminal_delivery_committed: false,
-            pending_circuit_evidence: Vec::new(),
-            tui_terminal_source_file_identity: None,
-            tui_terminal_generation_mtime_ns: None,
-            tui_terminal_kind: None,
-            herdr_before_start_stop: None,
-            stop_notice_message_id: None,
-            anchorless_turn_mode: false,
-            current_tool_line: None,
-            last_tool_name: None,
-            last_tool_summary: None,
-            prev_tool_status: None,
-            task_notification_kind: None,
-            started_at: now.clone(),
-            updated_at: now,
-            save_generation: 0,
-            born_generation,
-            recovery_relay_attempts: 0,
-            // #3918: never reposted / zero send-new attempts at turn birth.
-            anchor_reposted: false,
-            anchor_repost_attempts: 0,
-            // #3976: never confirmed-delivered at turn birth.
-            session_bound_delivered: false,
-            any_tool_used: false,
-            has_post_tool_text: false,
-            session_key: None,
-            external_turn_id: None,
-            native_turn_id: None,
-            delivery_bot: None,
-            silent_turn: false,
-            headless_process_start: false,
-            routine_presentation: Default::default(),
-            dispatch_id: None,
-            turn_nonce: Some(uuid::Uuid::new_v4().to_string()),
-            last_watcher_relayed_offset: None,
-            last_watcher_relayed_generation_mtime_ns: None,
-            restart_mode: None,
-            restart_generation: None,
-            rebind_origin: false,
-            // #3581: only the rebind-origin birth site stamps these.
-            rebind_origin_created_at_unix: None,
-            rebind_origin_deadline_secs: None,
-            rebind_origin_birth_generation: None,
-            // #4002: only the SystemContinuation synthetic birth site sets this.
-            relay_ownership_only: false,
-            // #4370: only the inflight re-adopt site sets this.
-            readopted_from_inflight: false,
-            long_running_placeholder_active: false,
-            watcher_owns_live_relay: false,
-            relay_owner_kind: RelayOwnerKind::None,
-            turn_source: TurnSource::Managed,
-            injected_prompt_message_id: None,
-            followup_reply_context: None,
-            followup_has_reply_boundary: false,
-            followup_merge_consecutive: false,
-            followup_pending_uploads: Vec::new(),
-            followup_preserve_on_cancel: false,
-            streaming_rollover_frozen_msg_ids: Vec::new(),
-            replay_receipt_id: None,
-            replay_hold_reasons: Vec::new(),
-            legacy_replay_coordinate: None,
-            scheduled: crate::services::discord::scheduled_turn::ScheduledTurnMark::NotScheduled,
-        }
-    }
-
     /// Adopt the intake outbox identity at the sole production construction
     /// boundary. Deserialization separately restores persisted state and is not
     /// a runtime wiring entry point. Once present, the identity is immutable so
@@ -1139,11 +990,6 @@ impl InflightTurnState {
                 .is_some_and(|path| !path.trim().is_empty())
     }
 
-    pub fn set_relay_owner_kind(&mut self, kind: RelayOwnerKind) {
-        self.relay_owner_kind = kind;
-        self.watcher_owns_live_relay = matches!(kind, RelayOwnerKind::Watcher);
-    }
-
     pub fn set_watcher_owner_channel_id(&mut self, owner_channel_id: u64) -> bool {
         let normalized = (owner_channel_id != 0).then_some(owner_channel_id);
         let changed = self.watcher_owner_channel_id != normalized;
@@ -1176,16 +1022,6 @@ impl InflightTurnState {
         self.terminal_delivery_committed
     }
 
-    pub fn set_restart_mode(&mut self, restart_mode: InflightRestartMode) {
-        self.restart_mode = Some(restart_mode);
-        self.restart_generation = Some(super::super::runtime_store::process_generation());
-    }
-
-    pub fn clear_restart_mode(&mut self) {
-        self.restart_mode = None;
-        self.restart_generation = None;
-    }
-
     pub fn runtime_kind_for_recovery(&self) -> RuntimeHandoffKind {
         if let Some(kind) = self.runtime_kind {
             return kind;
@@ -1212,40 +1048,145 @@ impl InflightTurnState {
         RuntimeHandoffKind::ProcessBackend
     }
 
-    pub fn set_worktree_context(
-        &mut self,
-        worktree_path: Option<String>,
-        worktree_branch: Option<String>,
-        base_commit: Option<String>,
-    ) {
-        self.worktree_path = worktree_path;
-        self.worktree_branch = worktree_branch;
-        self.base_commit = base_commit;
-    }
-
-    /// FIX #6 (Codex P2): record the originating `Intervention`'s follow-up
-    /// requeue context so a PRE-submit busy-timeout requeue
-    /// (`mailbox_requeue_inflight_for_followup_retry`) can faithfully rebuild
-    /// the retry Intervention (reply context / attachments)
-    /// instead of dropping it. Called at the follow-up turn-start construction
-    /// site; non-follow-up paths leave the defaults (empty/None), which is
-    /// correct.
-    pub fn set_followup_requeue_context(
-        &mut self,
-        reply_context: Option<String>,
-        has_reply_boundary: bool,
-        merge_consecutive: bool,
-        pending_uploads: crate::services::cluster::attachment_transfer::uploads::PendingUploads,
-        // #4247 FIX 2: the genuine-human intake's preserve decision, carried
-        // forward so a PRE-submit busy-timeout requeue can reconstruct a
-        // correctly marked/unmarked `Intervention` (see field doc above).
-        preserve_on_cancel: bool,
-    ) {
-        self.followup_reply_context = reply_context;
-        self.followup_has_reply_boundary = has_reply_boundary;
-        self.followup_merge_consecutive = merge_consecutive;
-        self.followup_pending_uploads = pending_uploads;
-        self.followup_preserve_on_cancel = preserve_on_cancel;
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        provider: ProviderKind,
+        channel_id: u64,
+        channel_name: Option<String>,
+        request_owner_user_id: u64,
+        user_msg_id: u64,
+        current_msg_id: u64,
+        user_text: String,
+        session_id: Option<String>,
+        tmux_session_name: Option<String>,
+        output_path: Option<String>,
+        input_fifo_path: Option<String>,
+        last_offset: u64,
+    ) -> Self {
+        let now = now_string();
+        let provider_name = provider.as_str().to_string();
+        let born_generation = super::super::runtime_store::process_generation();
+        let finalizer_turn_id = if user_msg_id != 0 {
+            user_msg_id
+        } else {
+            synthetic_finalizer_turn_id(
+                &provider_name,
+                channel_id,
+                &now,
+                tmux_session_name.as_deref(),
+                output_path.as_deref(),
+                Some(last_offset),
+                last_offset,
+                born_generation,
+            )
+        };
+        let runtime_kind = input_fifo_path
+            .as_deref()
+            .filter(|path| !path.is_empty())
+            .map(|_| RuntimeHandoffKind::LegacyTmuxWrapper);
+        Self {
+            version: INFLIGHT_STATE_VERSION,
+            provider: provider_name,
+            channel_id,
+            channel_name,
+            watcher_owner_channel_id: Some(channel_id),
+            logical_channel_id: Some(channel_id),
+            thread_id: None,
+            thread_title: None,
+            request_owner_user_id,
+            user_msg_id,
+            source_message_ids: Vec::new(),
+            input_origin_ids: Vec::new(),
+            agy_imessage_source_sha256: None,
+            terminal_receipt: None,
+            intake_outbox_id: None,
+            managed_submission: None,
+            native_stop_user_pin: None,
+            native_stop_busy_children: None,
+            managed_submission_capability: None,
+            busy_followup_retry_user_msg_id: user_msg_id,
+            finalizer_turn_id,
+            status_message_id: None,
+            status_panel_generation: 0,
+            current_msg_id,
+            current_msg_len: 0,
+            user_text,
+            session_id,
+            tmux_session_name,
+            output_path,
+            input_fifo_path,
+            runtime_kind,
+            runtime_kind_unknown_on_disk: false,
+            host_locator: None,
+            hosted_record_id: None,
+            hosted_execution_nonce: None,
+            herdr_turn_start: None,
+            worktree_path: None,
+            worktree_branch: None,
+            base_commit: None,
+            last_offset,
+            turn_start_offset: Some(last_offset),
+            full_response: String::new(),
+            response_sent_offset: 0,
+            terminal_delivery_committed: false,
+            pending_circuit_evidence: Vec::new(),
+            tui_terminal_source_file_identity: None,
+            tui_terminal_generation_mtime_ns: None,
+            tui_terminal_kind: None,
+            tui_terminal_error: None,
+            herdr_before_start_stop: None,
+            stop_notice_message_id: None,
+            anchorless_turn_mode: false,
+            current_tool_line: None,
+            last_tool_name: None,
+            last_tool_summary: None,
+            prev_tool_status: None,
+            task_notification_kind: None,
+            started_at: now.clone(),
+            updated_at: now,
+            save_generation: 0,
+            born_generation,
+            recovery_relay_attempts: 0,
+            anchor_reposted: false,
+            anchor_repost_attempts: 0,
+            session_bound_delivered: false,
+            any_tool_used: false,
+            has_post_tool_text: false,
+            session_key: None,
+            external_turn_id: None,
+            native_turn_id: None,
+            delivery_bot: None,
+            silent_turn: false,
+            headless_process_start: false,
+            routine_presentation: Default::default(),
+            dispatch_id: None,
+            turn_nonce: Some(uuid::Uuid::new_v4().to_string()),
+            last_watcher_relayed_offset: None,
+            last_watcher_relayed_generation_mtime_ns: None,
+            restart_mode: None,
+            restart_generation: None,
+            rebind_origin: false,
+            rebind_origin_created_at_unix: None,
+            rebind_origin_deadline_secs: None,
+            rebind_origin_birth_generation: None,
+            relay_ownership_only: false,
+            readopted_from_inflight: false,
+            long_running_placeholder_active: false,
+            watcher_owns_live_relay: false,
+            relay_owner_kind: RelayOwnerKind::None,
+            turn_source: TurnSource::Managed,
+            injected_prompt_message_id: None,
+            followup_reply_context: None,
+            followup_has_reply_boundary: false,
+            followup_merge_consecutive: false,
+            followup_pending_uploads: Vec::new(),
+            followup_preserve_on_cancel: false,
+            streaming_rollover_frozen_msg_ids: Vec::new(),
+            replay_receipt_id: None,
+            replay_hold_reasons: Vec::new(),
+            legacy_replay_coordinate: None,
+            scheduled: crate::services::discord::scheduled_turn::ScheduledTurnMark::NotScheduled,
+        }
     }
 }
 

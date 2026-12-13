@@ -20,6 +20,7 @@ pub struct HerdrHost<T: HerdrTransport> {
     endpoint: HerdrEndpoint,
     transport: T,
     next_id: AtomicU64,
+    pinned_key_target: Option<super::HerdrTarget>,
 }
 
 /// Herdr writes the typed Enter key as a carriage return.
@@ -65,6 +66,19 @@ impl<T: HerdrTransport> HerdrHost<T> {
             endpoint,
             transport,
             next_id: AtomicU64::new(1),
+            pinned_key_target: None,
+        }
+    }
+
+    #[cfg(unix)]
+    pub(super) fn with_pinned_keys(
+        endpoint: HerdrEndpoint,
+        transport: T,
+        target: super::HerdrTarget,
+    ) -> Self {
+        Self {
+            pinned_key_target: Some(target),
+            ..Self::new(endpoint, transport)
         }
     }
 
@@ -129,7 +143,7 @@ impl<T: HerdrTransport> InteractiveSessionHost for HerdrHost<T> {
         HostCapabilities {
             idle_cleanup: false,
             send_text: false,
-            send_keys: false,
+            send_keys: self.pinned_key_target.is_some(),
             interrupt: false,
             capture_screen: true,
             current_working_dir: true,
@@ -149,7 +163,17 @@ impl<T: HerdrTransport> InteractiveSessionHost for HerdrHost<T> {
         gated()
     }
 
-    fn send_keys(&self, _: HostSessionRef<'_>, _: &[&str]) -> Result<HostMutation, HostError> {
+    fn send_keys(
+        &self,
+        session: HostSessionRef<'_>,
+        keys: &[&str],
+    ) -> Result<HostMutation, HostError> {
+        if let Some(target) = &self.pinned_key_target {
+            if session == HostSessionRef::herdr_pane(target.pane_id()) && keys == ["Escape"] {
+                return target.interrupt();
+            }
+            target.discard_pin();
+        }
         gated()
     }
 

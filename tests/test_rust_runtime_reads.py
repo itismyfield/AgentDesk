@@ -16,6 +16,28 @@ import rust_runtime_reads as readers  # noqa: E402
 
 
 class ScanTests(unittest.TestCase):
+    def test_path_changes_scan_ordered_blob_batches_and_propagate_errors(self) -> None:
+        paths = [f"src/{index:03}.rs" for index in range(257)]
+        listed = b"".join(path.encode() + b"\0" for path in reversed(paths))
+        changed = {"docs/guide.md"}
+
+        def read_batch(root, rev, batch):
+            return {path: 'std::fs::read("docs/guide.md");' if path in paths[-2:] else "" for path in batch}
+
+        with mock.patch.object(readers, "git_bytes", return_value=listed), \
+                mock.patch.object(readers, "read_blobs", side_effect=read_batch) as blobs:
+            hits = readers.runtime_readers(".", "HEAD", set(), set(), path_changes=changed, sites=set())
+            batches = [call.args[2] for call in blobs.call_args_list]
+            self.assertEqual([len(batch) for batch in batches], [256, 1])
+            self.assertEqual([path for batch in batches for path in batch], paths)
+            self.assertEqual(hits, [
+                "src/255.rs:1 runtime reader may read docs/guide.md",
+                "src/256.rs:1 runtime reader may read docs/guide.md",
+            ])
+            blobs.side_effect = [dict.fromkeys(paths[:256], ""), RuntimeError("last batch failed")]
+            with self.assertRaisesRegex(RuntimeError, "last batch failed"):
+                readers.runtime_readers(".", "HEAD", set(), set(), path_changes=changed, sites=set())
+
     def test_unlisted_literal_and_directory_readers_block(self) -> None:
         for body, changed in [
             ('std::fs::read_to_string("docs/guide.md");', "docs/guide.md"),

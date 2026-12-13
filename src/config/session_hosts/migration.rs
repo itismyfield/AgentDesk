@@ -285,6 +285,14 @@ fn blocks(row: &MigrationRow, old: &BootSessionHosts, new: &BootSessionHosts) ->
     }
 }
 
+pub async fn select_for_boot<S: ApprovalStore, R: RowSource>(
+    candidate: BootSessionHosts,
+    store: &S,
+    rows: &R,
+) -> HostsBootSelection {
+    select(candidate, store, rows, &ConsentHolds, false).await
+}
+
 pub async fn select<S: ApprovalStore, R: RowSource, H: HoldSource>(
     candidate: BootSessionHosts,
     store: &S,

@@ -297,7 +297,7 @@ fn scan_watcher_lines_for_turn(
                                         tool_state.mark_thinking();
                                         SessionTranscriptEvent::append(
                                             &mut tool_state.transcript_events,
-                                            redacted_thinking_transcript_event(),
+                                            SessionTranscriptEvent::redacted_thinking(),
                                         );
                                     }
                                 }
@@ -339,7 +339,7 @@ fn scan_watcher_lines_for_turn(
                         tool_state.mark_thinking();
                         SessionTranscriptEvent::append(
                             &mut tool_state.transcript_events,
-                            redacted_thinking_transcript_event(),
+                            SessionTranscriptEvent::redacted_thinking(),
                         );
                     } else if let Some(line) = tool_state.current_tool_line.clone() {
                         if line.starts_with("⚙") {
@@ -583,13 +583,6 @@ mod compact_summary_tests;
 mod tests;
 
 const REDACTED_THINKING_STATUS_LINE: &str = "💭 Thinking...";
-
-fn redacted_thinking_transcript_event() -> SessionTranscriptEvent {
-    SessionTranscriptEvent {
-        status: Some("info".to_string()),
-        ..SessionTranscriptEvent::new(SessionTranscriptEventKind::Thinking)
-    }
-}
 
 fn extract_result_error_text(value: &serde_json::Value) -> String {
     let errors = value
