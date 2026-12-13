@@ -95,9 +95,9 @@ fn capability_false_or_unknown_has_zero_save_stop() {
     });
 }
 
-fn codex_channel(channel: serenity::ChannelId) {
+fn codex_channel(channel: serenity::ChannelId, model: &str, effort: &str) {
     let yaml = format!(
-        "server: {{}}\nagents:\n  - id: lane\n    name: Lane\n    provider: codex\n    channels:\n      codex: {{id: '{channel}', model: {LUNA}, reasoning_effort: low}}\n"
+        "server: {{}}\nagents:\n  - id: lane\n    name: Lane\n    provider: codex\n    channels:\n      codex: {{id: '{channel}', model: {model}, reasoning_effort: {effort}}}\n"
     );
     std::fs::write(crate::config::resolved_config_path(), yaml).unwrap();
 }
@@ -107,11 +107,28 @@ fn codex_channel_yaml_effort_reaches_launch_without_a_saved_level() {
     use crate::services::codex::{CodexLaunchOptions, build_codex_tui_args};
 
     fixture(|shared, channel, _| {
-        codex_channel(channel);
+        codex_channel(channel, LUNA, "low");
         runtime().block_on(async {
             let provider = ProviderKind::Codex;
-            let model = resolve_model_for_turn(shared, channel, &provider).await;
-            let effort = channel_effort_level(shared, &provider, channel).await;
+            let _live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
+            let binding = resolve_role_binding(channel, None);
+            let launch = turn_launch_settings(shared, channel, channel, binding.as_ref()).await;
+            let model = launch.model_for_turn(&provider);
+            codex_channel(channel, ASTRA, "ultra");
+            let reload =
+                crate::config_live_reload::reload_from_path(&crate::config::resolved_config_path());
+            assert!(
+                matches!(
+                    reload,
+                    crate::config_live_reload::ReloadOutcome::Applied { .. }
+                ),
+                "{reload:?}"
+            );
+            let effort = channel_effort_level(launch, &provider, model.as_deref()).await;
+            assert_eq!(
+                channel_model_and_effort(shared, &provider, channel).await,
+                (Some(ASTRA.into()), Some("ultra".into()))
+            );
             let options = CodexLaunchOptions::new("hello")
                 .with_model(model.as_deref())
                 .with_reasoning_effort(effort.as_deref());
@@ -129,7 +146,7 @@ fn codex_channel_yaml_effort_reaches_launch_without_a_saved_level() {
 #[test]
 fn codex_effort_persists_and_restores_on_its_channel() {
     fixture(|shared, channel, _| {
-        codex_channel(channel);
+        codex_channel(channel, LUNA, "low");
         runtime().block_on(async {
             let provider = ProviderKind::Codex;
             assert!(
@@ -163,8 +180,9 @@ fn codex_effort_persists_and_restores_on_its_channel() {
                 Some("ultra")
             );
             assert_eq!(
-                channel_effort_level(shared, &ProviderKind::Codex, channel)
+                channel_model_and_effort(shared, &ProviderKind::Codex, channel)
                     .await
+                    .1
                     .as_deref(),
                 Some("ultra")
             );
@@ -179,8 +197,9 @@ fn codex_effort_persists_and_restores_on_its_channel() {
                     .unwrap()
             );
             assert_eq!(
-                channel_effort_level(shared, &ProviderKind::Codex, channel)
+                channel_model_and_effort(shared, &ProviderKind::Codex, channel)
                     .await
+                    .1
                     .as_deref(),
                 Some("high")
             );
@@ -229,8 +248,9 @@ fn herdr_claude_offers_and_saves_ultra_for_a_supported_model() {
                 "{saved}"
             );
             assert_eq!(
-                channel_effort_level(shared, &provider, channel)
+                channel_model_and_effort(shared, &provider, channel)
                     .await
+                    .1
                     .as_deref(),
                 Some("ultra")
             );
@@ -427,7 +447,7 @@ fn a_launch_drops_a_saved_level_the_current_model_lacks() {
                     .await
                     .unwrap()
             );
-            let launched = || channel_effort_level(shared, &codex, channel);
+            let launched = || async { channel_model_and_effort(shared, &codex, channel).await.1 };
             assert_eq!(launched().await.as_deref(), Some("ultra"));
             model(LUNA);
             assert_eq!(
@@ -435,7 +455,7 @@ fn a_launch_drops_a_saved_level_the_current_model_lacks() {
                 None,
                 "luna lists its levels without ultra"
             );
-            codex_channel(channel);
+            codex_channel(channel, LUNA, "low");
             assert_eq!(launched().await.as_deref(), Some("low"));
             model("unlisted-model");
             assert_eq!(launched().await.as_deref(), Some("ultra"));

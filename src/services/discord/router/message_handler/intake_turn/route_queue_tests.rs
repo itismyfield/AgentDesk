@@ -141,6 +141,16 @@ async fn s2f_lost_claim_replays_its_resolved_route() {
     let ids = Ids::new(6_342_121);
     let workspace = tempfile::tempdir().unwrap();
     let (shared, _api, http) = runtime(&ids, workspace.path()).await;
+    {
+        let _control =
+            crate::services::discord::e2e_control::TestControlGuard::set(true, [ids.thread.get()]);
+        let error = intake(&shared, &http, &ids).await.unwrap_err();
+        assert!(
+            error.to_string().contains("conflicts with E2E channel"),
+            "{error}"
+        );
+        assert_eq!(ids.route(&shared), (None, None));
+    }
     let (resolved, resume) = super::super::hold_route(ids.thread);
     let winner = Arc::new(CancelToken::new());
     let steps = async {
@@ -159,7 +169,7 @@ async fn s2f_lost_claim_replays_its_resolved_route() {
         resume.send(()).unwrap();
     };
     let (returned, ()) = tokio::join!(intake(&shared, &http, &ids), steps);
-    assert!(returned, "C's intake returns");
+    returned.expect("C's intake returns");
     let snapshot = crate::services::discord::mailbox_snapshot(&shared, ids.thread).await;
     assert_eq!(queued_routes(&snapshot), [Some(c_route(&ids))]);
     assert_eq!(

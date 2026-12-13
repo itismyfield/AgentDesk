@@ -99,14 +99,17 @@ fn routine_model(metadata: Option<&serde_json::Value>) -> Option<String> {
 
 pub(super) async fn models_for_turn(
     shared: &Arc<SharedData>,
-    channel: ChannelId,
+    (channel, binding): (ChannelId, Option<&settings::RoleBinding>),
     provider: &ProviderKind,
     metadata: Option<&serde_json::Value>,
     session_key: Option<&str>,
     native_session: Option<&str>,
-) -> (Option<String>, Option<String>) {
+) -> (Option<String>, Option<String>, Option<String>) {
+    use crate::services::discord::commands::{channel_effort_level, turn_launch_settings};
+    let model_channel = metadata_parent_channel_id(metadata).unwrap_or(channel);
+    let launch = turn_launch_settings(shared, channel, model_channel, binding).await;
     let persistent = valid_routine_metadata(metadata).is_some() && !fresh_routine_turn(metadata);
-    if let Some(session) = native_session.filter(|_| persistent) {
+    let (model, published) = if let Some(session) = native_session.filter(|_| persistent) {
         // Claude keeps its own resumed model. Other resumes reuse a recorded model
         // from the matching conversation when available.
         let model = if *provider == ProviderKind::Claude {
@@ -119,27 +122,16 @@ pub(super) async fn models_for_turn(
                     None
                 })
         };
-        return (model, None);
-    }
-
-    let requested = match routine_model(metadata) {
-        Some(model) => Some(model),
-        None => {
-            // Routine model inheritance starts at the agent's parent channel.
-            let model_channel = metadata_parent_channel_id(metadata).unwrap_or(channel);
-            super::super::super::super::commands::resolve_model_for_turn(
-                shared,
-                model_channel,
-                provider,
-            )
-            .await
-        }
+        (model, None)
+    } else {
+        let requested = routine_model(metadata).or_else(|| launch.model_for_turn(provider));
+        let published = requested
+            .clone()
+            .or_else(|| persistent.then(|| "default".to_string()));
+        (requested, published)
     };
-    // A new default-model conversation can occupy the previous conversation's row.
-    let published = requested
-        .clone()
-        .or_else(|| persistent.then(|| "default".to_string()));
-    (requested, published)
+    let effort = channel_effort_level(launch, provider, model.as_deref()).await;
+    (model, published, effort)
 }
 
 async fn resumed_model(
@@ -227,12 +219,14 @@ pub(super) fn routine_metadata_role_binding(
         })
         .unwrap_or_default();
 
+    let launch =
+        channel_binding.filter(|binding| binding.provider.as_ref().is_none_or(|p| p == provider));
     Some(settings::RoleBinding {
         role_id: agent_id.to_string(),
         prompt_file,
         provider: Some(provider.clone()),
-        model: None,
-        reasoning_effort: None,
+        model: launch.and_then(|binding| binding.model.clone()),
+        reasoning_effort: launch.and_then(|binding| binding.reasoning_effort.clone()),
         peer_agents_enabled: true,
         memory: settings::memory_settings_for_role(agent_id),
     })
@@ -262,6 +256,69 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn e2e_thread_inherits_codex_launch_and_checks_effort_against_routine_model() {
+        use crate::services::codex::{CodexLaunchOptions, build_codex_tui_args};
+        use crate::services::discord::{e2e_control, make_shared_data_for_tests};
+        let root = crate::config::TestRuntimeRootGuard::new();
+        let set = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock;
+        let path = root.path().join("thread-fixture.yaml");
+        let _config = set("AGENTDESK_CONFIG", &path);
+        let _home = set("CODEX_HOME", root.path());
+        let thread = ChannelId::new(43892703);
+        let parent = ChannelId::new(43892704);
+        let _control = e2e_control::TestControlGuard::set(true, [thread.get()]);
+        assert!(!e2e_control::channel_is_allowed(parent.get()));
+        let astra = "gpt-6-astra";
+        let luna = "gpt-6-luna";
+        std::fs::write(&path, format!(
+            "server: {{}}\nagents:\n  - id: lane\n    name: Lane\n    provider: codex\n    channels:\n      codex: {{id: '{parent}', model: {astra}, reasoning_effort: ultra}}\n"
+        )).unwrap();
+        std::fs::write(
+            root.path().join("models_cache.json"),
+            serde_json::json!({"models": [
+                {"slug": astra, "supported_reasoning_levels": [{"effort":"ultra"}]},
+                {"slug": luna, "supported_reasoning_levels": [{"effort":"low"}]}
+            ]})
+            .to_string(),
+        )
+        .unwrap();
+        let shared = make_shared_data_for_tests();
+        let resolved = resolve_thread_role_binding(thread, None, Some(&(parent, None)));
+        let role = resolved.role_binding.as_ref().unwrap();
+        let provider = role.provider.as_ref().unwrap();
+        assert_eq!(provider, &ProviderKind::Codex);
+        for (pinned, expected) in [(None, astra), (Some(luna), luna)] {
+            let metadata = serde_json::json!({"routine_id":"r1","agent_id":"lane","model":pinned});
+            let binding =
+                routine_metadata_role_binding(Some(&metadata), provider, Some(role)).unwrap();
+            let (model, _, effort) = models_for_turn(
+                &shared,
+                (thread, Some(&binding)),
+                provider,
+                Some(&metadata),
+                None,
+                None,
+            )
+            .await;
+            let args = build_codex_tui_args(
+                &CodexLaunchOptions::new("hello")
+                    .with_model(model.as_deref())
+                    .with_reasoning_effort(effort.as_deref()),
+            );
+            assert!(
+                args.windows(2).any(|pair| pair == ["-m", expected]),
+                "{args:?}"
+            );
+            assert_eq!(
+                args.iter()
+                    .any(|arg| arg == "model_reasoning_effort=\"ultra\""),
+                pinned.is_none(),
+                "{args:?}"
+            );
+        }
+    }
 
     fn bind(root: &std::path::Path, parent: ChannelId, thread: Option<ChannelId>) {
         let mut channels = serde_json::json!({

@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::cluster::attachment_transfer::uploads::PendingUploads;
 
 /// Refuses a turn on a Herdr-configured channel before it resets, reconciles or clears anything;
 /// `Err` when its input has no session to go back to, so the caller fails the request instead.
@@ -9,11 +10,8 @@ pub(super) async fn admitted_owner_uploads(
     provider: &ProviderKind,
     (channel_id, original_channel_id, queued_drain): (ChannelId, ChannelId, bool),
     owner: Option<&super::super::OwnerTurn>,
-    (uploads, was_cleared): (
-        crate::services::cluster::attachment_transfer::uploads::PendingUploads,
-        Option<bool>,
-    ),
-) -> Result<Option<crate::services::cluster::attachment_transfer::uploads::PendingUploads>, Error> {
+    (uploads, was_cleared): (PendingUploads, Option<bool>),
+) -> Result<Option<PendingUploads>, Error> {
     let session_key = || build_adk_session_key(shared, channel_id, provider, None);
     let pool = shared.pg_pool.as_ref();
     let judged = crate::services::turn_host::intake_refusal_before_turn(
@@ -33,15 +31,7 @@ pub(super) async fn admitted_owner_uploads(
     let _ = owner;
     tracing::warn!(channel_id = channel_id.get(), "{refusal}");
     if queued_drain {
-        // Only the clear flag a redirect took goes back here; each retry stays silent.
-        let restore = super::super::super::super::admin_host_guard::return_intake_input;
-        if let Some(cleared) = was_cleared {
-            restore(shared, original_channel_id, (Vec::new(), Some(cleared))).await;
-        }
-        let handoff = super::super::super::intake_dispatch::QueuedTransitionBusyHandoff {
-            owned_uploads: uploads,
-        };
-        return Err(Box::new(handoff));
+        return Err(queued_refusal(shared, original_channel_id, uploads, was_cleared).await);
     }
     rate_limit_wait(shared, original_channel_id).await;
     if let Err(error) = original_channel_id.say(http, refusal.to_string()).await {
@@ -64,15 +54,26 @@ pub(super) async fn admitted_owner_uploads(
     Ok(None)
 }
 
+pub(super) async fn queued_refusal(
+    shared: &SharedData,
+    original: ChannelId,
+    owned_uploads: PendingUploads,
+    cleared: Option<bool>,
+) -> Error {
+    if cleared.is_some() {
+        let restore = super::super::super::super::admin_host_guard::return_intake_input;
+        restore(shared, original, (Vec::new(), cleared)).await;
+    }
+    use super::super::super::intake_dispatch::QueuedTransitionBusyHandoff;
+    Box::new(QueuedTransitionBusyHandoff { owned_uploads })
+}
+
 pub(super) async fn admitted_uploads(
     http: &Arc<serenity::http::Http>,
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     target: (ChannelId, ChannelId, bool),
-    input: (
-        crate::services::cluster::attachment_transfer::uploads::PendingUploads,
-        Option<bool>,
-    ),
-) -> Result<Option<crate::services::cluster::attachment_transfer::uploads::PendingUploads>, Error> {
+    input: (PendingUploads, Option<bool>),
+) -> Result<Option<PendingUploads>, Error> {
     admitted_owner_uploads(http, shared, provider, target, None, input).await
 }

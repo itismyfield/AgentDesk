@@ -22,8 +22,10 @@ impl Fixture {
 
     /// The level a turn on the channel launches with, as the turn start reads it.
     async fn effort(&self) -> Option<String> {
-        let read = crate::services::discord::commands::channel_effort_level;
-        read(&self.shared, &ProviderKind::Claude, self.channel).await
+        let read = super::super::super::config::channel_model_and_effort;
+        read(&self.shared, &ProviderKind::Claude, self.channel)
+            .await
+            .1
     }
 
     fn stored_effort(&self) -> Option<String> {
@@ -72,8 +74,12 @@ async fn e2e_channel_yaml_overrides_restored_claude_launch_settings_pg() {
     let key = fx.channel.to_string();
     assert_eq!(stored.channel_model_overrides[&key], "sonnet");
     assert_eq!(stored.channel_effort_levels[&key], "high");
-    let model = fx.requested_model().await;
-    let effort = fx.effort().await;
+    let (model, effort) = super::super::super::config::channel_model_and_effort(
+        &fx.shared,
+        &ProviderKind::Claude,
+        fx.channel,
+    )
+    .await;
     let (args, _, _) = fx.launch_with(
         fx.channel,
         &fx.name,

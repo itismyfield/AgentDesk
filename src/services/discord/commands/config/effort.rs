@@ -58,33 +58,43 @@ pub(super) fn check_saved_model(
     Ok(())
 }
 
-pub(in crate::services::discord) async fn channel_effort_level(
+pub(in crate::services::discord) async fn channel_model_and_effort(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: serenity::ChannelId,
+) -> (Option<String>, Option<String>) {
+    channel_launch_settings(shared, channel)
+        .await
+        .model_and_effort(provider)
+        .await
+}
+
+pub(in crate::services::discord) async fn channel_effort_level(
+    settings: ChannelLaunchSettings,
+    provider: &ProviderKind,
+    model: Option<&str>,
 ) -> Option<String> {
     if !matches!(provider, ProviderKind::Claude | ProviderKind::Codex) {
         return None;
     }
     let ChannelLaunchSettings {
-        model,
+        channel,
         saved_effort,
         yaml_effort,
-        cwd,
-    } = channel_launch_settings(shared, channel).await;
+        ..
+    } = settings;
     let mut levels = [saved_effort, yaml_effort]
         .into_iter()
         .flatten()
         .filter(|level| EFFORT_LEVELS.contains(&level.as_str()))
         .peekable();
     levels.peek()?;
-    let model = runtime_model_for_turn(provider, &model.effective, model.source);
+    let model = model.map(str::to_owned);
     let provider = provider.clone();
-    let capability = tokio::task::spawn_blocking(move || {
-        for_model(&provider, model.as_deref(), channel, cwd.as_deref())
-    })
-    .await
-    .ok();
+    let capability =
+        tokio::task::spawn_blocking(move || for_model(&provider, model.as_deref(), channel, None))
+            .await
+            .ok();
     levels.find(|level| {
         let lacks = capability.as_ref().is_some_and(|caps| caps.lacks(level));
         if lacks {
@@ -181,8 +191,8 @@ async fn read_entry_capability<T: Send + 'static>(
     if let Err(error) = shared.check_settings_owner(provider, channel).await {
         return Ok(read(&refused(error.to_string())));
     }
-    let ChannelLaunchSettings { model, cwd, .. } = channel_launch_settings(shared, channel).await;
-    let model = runtime_model_for_turn(provider, &model.effective, model.source);
+    let model = resolve_model_for_turn(shared, channel, provider).await;
+    let (_, cwd) = session_facts(shared, channel).await;
     let herdr = herdr_now(shared, provider, channel).await;
     let codex = herdr_codex(provider, channel, herdr);
     let thread_codex = herdr_codex_thread_refusal(provider, channel, herdr);
