@@ -46,6 +46,13 @@ class ConfigSnapshotReadersTests(unittest.TestCase):
         code = 'fn consumer() { spawn_blocking(crate::config::load_graceful); }'
         self.assertTrue(any('unapproved' in error for error in self.errors(code)))
 
+    def test_scan_without_yaml_parser_visits_paths_once(self):
+        code = 'fn plain() { let _ = 7; }'
+        with patch.object(guard, 'PATH', wraps=guard.PATH) as paths:
+            result = guard.scan_text('src/plain.rs', code)
+        self.assertEqual(result, ([], [], []))
+        paths.finditer.assert_called_once_with(code)
+
     def test_raw_yaml_config_read_is_red(self):
         code = ('fn consumer() { let path = crate::config::config_path::config_path_in(root); '
                 'let bytes = read_optional(path); serde_yaml::from_slice::<Config>(&bytes); }')
