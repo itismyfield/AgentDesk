@@ -12,7 +12,8 @@ use tokio::sync::watch;
 
 use super::ChannelStore;
 use crate::domain::file_sync::fsync_parent_dir;
-use crate::services::tui_o::shadow::{ShadowProvider, SourceId};
+use crate::services::tui_o::shadow::capture::{self, Fingerprint, PrefixConsumer};
+use crate::services::tui_o::shadow::{CapturedRecord, ShadowProvider, SourceId};
 
 pub(crate) const DIR_NAME: &str = "o_restart_ends";
 const SCHEMA: u32 = 1;
@@ -194,40 +195,100 @@ pub fn read_durable(root: &Path, channel: u64) -> Result<Vec<RestartEnd>, String
     Ok(witnesses)
 }
 
-fn verify_source_eof(witness: &RestartEnd) -> Result<(), String> {
-    use crate::services::tui_o::shadow::capture::Fingerprint;
-    use std::io::{Seek, SeekFrom};
+struct LineStart {
+    pos: u64,
+    start: u64,
+}
 
-    let mut file = fs::File::open(&witness.source.path).map_err(|error| error.to_string())?;
-    let before = Fingerprint::of(&file.metadata().map_err(|error| error.to_string())?)
-        .map_err(|error| error.to_string())?;
-    if (before.dev, before.ino) != (witness.source.dev, witness.source.ino)
-        || before.len != witness.cutoff
-    {
-        return Err("restart end source or EOF differs".into());
+impl PrefixConsumer for LineStart {
+    fn prefix_bytes(&mut self, bytes: &[u8]) {
+        if let Some(lf) = bytes.iter().rposition(|b| *b == b'\n') {
+            self.start = self.start.max(self.pos + lf as u64 + 1);
+        }
+        self.pos += bytes.len() as u64;
     }
-    let mut hash = Sha256::new();
-    io::copy(&mut (&mut file).take(witness.cutoff), &mut hash)
-        .map_err(|error| error.to_string())?;
-    file.seek(SeekFrom::Start(witness.cutoff - 1))
-        .map_err(|error| error.to_string())?;
-    let mut last = [0];
-    file.read_exact(&mut last)
-        .map_err(|error| error.to_string())?;
-    let after = Fingerprint::of(&file.metadata().map_err(|error| error.to_string())?)
-        .map_err(|error| error.to_string())?;
-    if last != [b'\n']
-        || hex::encode(hash.finalize()) != witness.prefix_hash
-        || before != after
-        || Fingerprint::path(&witness.source).map_err(|(_, error)| error)? != before
-    {
-        return Err("restart end prefix or complete EOF differs".into());
+}
+
+fn verified_range(
+    file: &fs::File,
+    end: &RestartEnd,
+    previous: u64,
+) -> io::Result<Option<CapturedRecord>> {
+    let mut line = LineStart {
+        pos: 0,
+        start: previous,
+    };
+    let (hash, _) = capture::hash_prefix_into(file, end.cutoff, &mut line)?;
+    if hex::encode(hash.finalize()) != end.prefix_hash || previous >= end.cutoff {
+        return Err(io::Error::other("restart end prefix or range differs"));
     }
-    Ok(())
+    let len = end.cutoff - line.start;
+    if len == 0 {
+        return Ok(None);
+    }
+    if len > capture::MAX_PARTIAL_BYTES as u64 {
+        return Err(io::Error::other("restart tail too large"));
+    }
+    let bytes = capture::read_at(file, line.start, len)?;
+    if bytes.len() as u64 != len || bytes.contains(&b'\n') {
+        return Err(io::Error::other("restart tail changed"));
+    }
+    Ok(Some(CapturedRecord {
+        start: line.start,
+        end: end.cutoff,
+        line: bytes,
+    }))
+}
+
+pub(crate) fn checked_snapshot(
+    end: &RestartEnd,
+    previous: u64,
+) -> io::Result<(Fingerprint, Option<CapturedRecord>)> {
+    let file = fs::File::open(&end.source.path)?;
+    let snapshot = || Fingerprint::of(&file.metadata()?);
+    let before = snapshot()?;
+    if capture::file_match(&end.source, (before.dev, before.ino)) == capture::FileMatch::Other
+        || before.len < end.cutoff
+    {
+        return Err(io::Error::other("restart source or length differs"));
+    }
+    let tail = verified_range(&file, end, previous)?;
+    if snapshot()? != before || Fingerprint::path(&end.source).as_ref().ok() != Some(&before) {
+        return Err(io::Error::other(
+            "restart prefix changed while being verified",
+        ));
+    }
+    Ok((before, tail))
+}
+
+fn verify_source_eof(witness: &RestartEnd, observed: Option<&Fingerprint>) -> Result<(), String> {
+    let exact = match observed {
+        Some(seen) => {
+            seen.len == witness.cutoff
+                && Fingerprint::path(&witness.source).as_ref().ok() == Some(seen)
+        }
+        None => {
+            let (stamp, tail) = checked_snapshot(witness, 0).map_err(|e| e.to_string())?;
+            tail.is_none()
+                && stamp.len == witness.cutoff
+                && (stamp.dev, stamp.ino) == (witness.source.dev, witness.source.ino)
+        }
+    };
+    exact
+        .then_some(())
+        .ok_or_else(|| "restart end source or EOF differs".into())
 }
 
 /// Written by the effort restart once it has confirmed the old process ended.
 pub fn append(root: &Path, witness: &RestartEnd) -> Result<Appended, String> {
+    append_observed(root, witness, None)
+}
+
+pub(crate) fn append_observed(
+    root: &Path,
+    witness: &RestartEnd,
+    observed: Option<&Fingerprint>,
+) -> Result<Appended, String> {
     if !valid(witness, witness.channel) {
         return Err("restart end identity mismatch".into());
     }
@@ -249,7 +310,7 @@ pub fn append(root: &Path, witness: &RestartEnd) -> Result<Appended, String> {
             confirm_durable(&target)?;
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            verify_source_eof(witness)?;
+            verify_source_eof(witness, observed)?;
             super::durable::ensure_dir(&root.join(DIR_NAME)).map_err(|error| error.to_string())?;
             super::durable::ensure_dir(&dir(root, witness.channel))
                 .map_err(|error| error.to_string())?;
