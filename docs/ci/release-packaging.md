@@ -91,6 +91,47 @@ $hubAddress = [System.Net.IPAddress](Read-Host 'Hub IP address')
 포트는 실행 노드의 `server.port`와 같아야 한다. 허브의 고정 IP가 바뀌면 같은 명령을
 새 주소로 다시 실행한다. 네트워크 프로필 전체의 기본 수신 정책은 변경하지 않는다.
 
+## Before the first deployment of PostgreSQL migration 0230
+
+**Hold the first startup or migration against a shared database until every
+execution node has reported zero remaining scheduled snapshot sessions.**
+Migration 0230 drops the delivery records that identify completed snapshots.
+A surviving pane can then cause HTTP 409 `turn_activity_unknown` on an ordinary
+channel after its primary session disconnects (#7513, #8710).
+
+1. Keep the old scheduler stopped across all nodes. Confirm that future fires
+   and active deliveries have drained. Include every node and tmux socket that
+   ran snapshots, even if the node no longer owns the channel. Keep any
+   unreachable node out of service and hold the upgrade until it is checked.
+2. On each node, use the service account and its actual tmux socket. Record the
+   server PID, session ID, creation time and name with
+   `tmux -S "$socket" list-sessions -F '#{pid} #{session_id} #{session_created} #{session_name}'`.
+   Match the inventory against the pre-upgrade snapshot execution records.
+   A failed listing, a partial cluster registry or zero future fires cannot
+   establish absence.
+3. For each candidate, use the pre-upgrade AgentDesk API evidence or its saved
+   export to match the snapshot definition, agent delivery and terminal turn
+   by turn ID, provider, channel, session key and native session ID. Require a
+   terminal outcome with a finish time, no later active attempt, and the latest
+   binding for that session committed between launch and finish. Verify the
+   native transcript identity, current spawn nonce and binding execution nonce
+   agree. Require a successful read showing no inflight turn, no attached user
+   and no other owner. If evidence is missing or ambiguous, stop here.
+4. With launches quiesced, recheck the server, session ID, creation time,
+   binding and nonce immediately before retirement. The operator ends only the
+   verified dedicated session with `tmux -S "$socket" kill-session -t "$session_id"`
+   using its literal tmux ID. Never select by name pattern or remove binding
+   history, inflight files, ordinary sessions, routine sessions or Herdr panes.
+5. Repeat the inventory. Record node, socket, UTC time, before and after counts,
+   retired IDs and unresolved count in the deployment record. Require zero
+   remaining and zero unresolved on **every** node and verify unrelated sessions
+   are unchanged. Then apply 0230. On the designated smoke channel confirm a
+   single ordinary `/turn/start` reaches one provider execution.
+
+The isolated PostgreSQL and tmux regression
+`snapshot_cutover_before_0230_unblocks_turn_start_pg` exercises both deployment
+orders. Its inventory belongs only to the test.
+
 ## Deployment validation and local restart probes
 
 Set `AGENTDESK_POST_DEPLOY_SMOKE_SCOPE=api` to validate API contracts without

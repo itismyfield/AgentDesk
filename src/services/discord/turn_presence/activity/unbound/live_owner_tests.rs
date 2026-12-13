@@ -71,7 +71,7 @@ impl HostSessions {
             _namespace: namespace,
         }
     }
-    fn tmux(&self, args: &[&str]) {
+    fn tmux(&self, args: &[&str]) -> String {
         let output = crate::services::platform::binary_resolver::runtime_command("tmux")
             .unwrap()
             .arg("-S")
@@ -83,9 +83,19 @@ impl HostSessions {
             .output()
             .unwrap();
         assert!(output.status.success(), "{args:?}: {output:?}");
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
     }
-    fn start(&self, name: &str) {
-        self.tmux(&["new-session", "-d", "-s", name, "sleep 600"]);
+    fn start(&self, name: &str) -> String {
+        self.tmux(&[
+            "new-session",
+            "-d",
+            "-P",
+            "-F",
+            "#{session_id}",
+            "-s",
+            name,
+            "sleep 600",
+        ])
     }
 }
 impl Drop for HostSessions {
@@ -337,12 +347,6 @@ async fn post_start(
 /// The turn-start route answers such a channel with a started turn whose provider runs once.
 #[tokio::test(flavor = "current_thread")]
 async fn turn_start_route_runs_one_provider_turn_beside_unrelated_sessions_pg() {
-    use crate::services::discord::router::message_handler::{
-        CLAUDE_LEGACY_PROBE, INPUT_EFFECT_PROBE, InputEffectProbe,
-    };
-    use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
-    use crate::services::discord::turn_bridge::resume_pin_tests::BRIDGE_COMPLETION_PROBE;
-    use std::sync::atomic::{AtomicUsize, Ordering};
     let rig = Rig::new_on(make, 69_183_104, false, false).await;
     let _turn_mode = TestConfirmation::new(rig.channel.get());
     let host = HostSessions::new(&rig).await;
@@ -353,6 +357,138 @@ async fn turn_start_route_runs_one_provider_turn_beside_unrelated_sessions_pg() 
     let pool = rig.shared.pg_pool.clone().unwrap();
     let seed = crate::db::agents::insert_agent_channels_for_tests;
     seed(&pool, "e1-route", Some(&channel.to_string()), None).await;
+    let (app, server) = route_app(&rig).await;
+    assert_starts_once(&rig, &app).await;
+    server.abort();
+}
+
+async fn completed_snapshot_on_disconnected_channel(rig: &Rig, host: &HostSessions) -> String {
+    use crate::services::discord::session_idle_cleanup::mark_session_disconnected_for_idle_cleanup;
+    let pool = rig.shared.pg_pool.as_ref().unwrap();
+    let channel = rig.channel.to_string();
+    crate::db::agents::insert_agent_channels_for_tests(pool, "e1-route", Some(&channel), None)
+        .await;
+    let provider = ProviderKind::Claude;
+    let token = &rig.shared.token_hash;
+    let primary = rig.name();
+    let primary_id = host.start(&primary);
+    let key = adk_session::build_namespaced_session_key(token, &provider, &primary);
+    inflight::seed_session_row_hashed(pool, &key, rig.channel.get(), token, None).await;
+    assert!(mark_session_disconnected_for_idle_cleanup(Some(pool), &key).await);
+    host.tmux(&["kill-session", "-t", &primary_id]);
+
+    let id = "smsg_7513-disconnected";
+    let name = provider.build_tmux_session_name(&format!("scheduled:{id}"));
+    let launched = chrono::Utc::now();
+    let session = host.start(&name);
+    let marker = marker_path(&name, "spawn_nonce");
+    std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
+    std::fs::write(&marker, "old").unwrap();
+    rig.history(&name);
+    let finished = chrono::Utc::now();
+    let key = adk_session::build_namespaced_session_key(token, &provider, &name);
+    sqlx::query("INSERT INTO scheduled_message_context_snapshots (id, source_channel_id, transcript_frontier, rendered_context, pair_count, content_digest) VALUES ('snapshot', $1, 0, 'frozen', 0, repeat('0', 64))")
+        .bind(&channel).execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO scheduled_messages (id, content, target_channel_id, delivery_kind, agent_id, scheduled_at, context_strategy, context_snapshot_id, status) VALUES ($1, 'body', $2, 'agent', 'e1-route', $3, 'snapshot', 'snapshot', 'sent')")
+        .bind(id).bind(&channel).bind(launched).execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO turns (turn_id, session_key, channel_id, provider, session_id, started_at, finished_at) VALUES ('scheduled-turn', $1, $2, 'claude', 'parent', $3, $4)")
+        .bind(&key).bind(&channel).bind(launched).bind(finished).execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO scheduled_message_deliveries (id, scheduled_message_id, fire_scheduled_at, resume_scheduled_at, delivery_kind, status, claim_token, turn_id, launch_committed_at, turn_outcome, turn_outcome_at) VALUES ('delivery', $1, $2, $2, 'agent', 'sent', 'claim', 'scheduled-turn', $2, 'delivered', $3)")
+        .bind(id).bind(launched).bind(finished).execute(pool).await.unwrap();
+    session
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn snapshot_cutover_before_0230_unblocks_turn_start_pg() {
+    use crate::services::tui_prompt_dedupe::binding_events::{BindingTarget, binding_events_since};
+    for (channel, retire) in [(69_183_109, false), (69_183_113, true)] {
+        let live = crate::config_live_reload::test_live_guard(
+            crate::config::test_env_lock::acquire_shared_test_env_lock(),
+        );
+        let rig = Rig::with_schema_on(make, channel, false, false, live, Some(229)).await;
+        let _turn_mode = TestConfirmation::new(channel);
+        let host = HostSessions::new(&rig).await;
+        host.start(MANUAL);
+        host.start(ROUTINE);
+        routine_ran(&rig, ROUTINE, THREAD).await;
+        let session = completed_snapshot_on_disconnected_channel(&rig, &host).await;
+        let pool = rig.shared.pg_pool.as_ref().unwrap();
+        let binding = binding_events_since(channel, 0).unwrap().pop().unwrap();
+        let BindingTarget::Source(source) = &binding.new else {
+            panic!("expected a verified snapshot binding");
+        };
+        let nonce =
+            std::fs::read_to_string(marker_path(&binding.tmux_session, "spawn_nonce")).unwrap();
+        assert_eq!(binding.execution_nonce.as_deref(), Some(nonce.as_str()));
+        let key = adk_session::build_namespaced_session_key(
+            &rig.shared.token_hash,
+            &ProviderKind::Claude,
+            &binding.tmux_session,
+        );
+        let completed: bool = sqlx::query_scalar(
+            "SELECT EXISTS (
+                SELECT 1 FROM scheduled_messages m
+                JOIN scheduled_message_deliveries d ON d.scheduled_message_id = m.id
+                JOIN turns t ON t.turn_id = d.turn_id
+                WHERE m.context_strategy = 'snapshot' AND d.turn_outcome = 'delivered'
+                  AND t.session_key = $1 AND t.session_id = $2 AND t.channel_id = $3
+                  AND $4 BETWEEN d.launch_committed_at AND d.turn_outcome_at
+            )",
+        )
+        .bind(key)
+        .bind(&source.session_id)
+        .bind(channel.to_string())
+        .bind(binding.committed_at)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert!(completed);
+        let target = format!("{session} {}", binding.tmux_session);
+        assert!(
+            host.tmux(&["list-sessions", "-F", "#{session_id} #{session_name}"])
+                .lines()
+                .any(|row| row == target)
+        );
+        assert!(
+            inflight::load_inflight_state_read_only_result(&ProviderKind::Claude, channel)
+                .unwrap()
+                .is_none()
+        );
+        if retire {
+            host.tmux(&["kill-session", "-t", &session]);
+            let names = host.tmux(&["list-sessions", "-F", "#{session_name}"]);
+            assert_eq!(
+                names.lines().collect::<std::collections::BTreeSet<_>>(),
+                [MANUAL, ROUTINE].into()
+            );
+        }
+        crate::db::postgres::migrate(pool).await.unwrap();
+        let dropped: bool =
+            sqlx::query_scalar("SELECT to_regclass('scheduled_message_deliveries') IS NULL")
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        assert!(dropped);
+        let (app, server) = route_app(&rig).await;
+        if retire {
+            assert_eq!(
+                unbound(&rig).await.0,
+                observed(Activity::Idle, "no_session")
+            );
+            assert_starts_once(&rig, &app).await;
+        } else {
+            let (status, body) = post_start(&app, "e1-route").await;
+            assert_eq!(status, axum::http::StatusCode::CONFLICT, "{body}");
+            assert_eq!(body["reason"], "turn_activity_unknown");
+        }
+        server.abort();
+    }
+}
+
+async fn route_app(rig: &Rig) -> (axum::Router, tokio::task::JoinHandle<()>) {
+    use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
+    let channel = rig.channel.get();
+    let pool = rig.shared.pg_pool.clone().unwrap();
     let workspace = rig.root.path().join("workspace");
     std::fs::create_dir_all(&workspace).unwrap();
     let mut core = rig.shared.core.lock().await;
@@ -373,6 +509,29 @@ async fn turn_start_route_runs_one_provider_turn_beside_unrelated_sessions_pg() 
     );
     let registry = Arc::new(HealthRegistry::new());
     registry.register("claude".into(), rig.shared.clone()).await;
+    let config = crate::config::Config::default();
+    let engine = crate::ke_engine_test_host::policy_engine(&config).unwrap();
+    let broadcast = crate::eventbus::new_broadcast();
+    let buffer = crate::eventbus::spawn_batch_flusher(broadcast.clone());
+    let app = crate::server::routes::api_router_with_pg(
+        engine,
+        config,
+        broadcast,
+        buffer,
+        Some(registry),
+        Some(pool),
+    );
+
+    (app, server)
+}
+
+async fn assert_starts_once(rig: &Rig, app: &axum::Router) {
+    use crate::services::discord::router::message_handler::{
+        CLAUDE_LEGACY_PROBE, INPUT_EFFECT_PROBE, InputEffectProbe,
+    };
+    use crate::services::discord::turn_bridge::resume_pin_tests::BRIDGE_COMPLETION_PROBE;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let channel = rig.channel.get();
     let (entered, ran) = tokio::sync::oneshot::channel();
     let (release, wait) = std::sync::mpsc::channel();
     let probe = InputEffectProbe {
@@ -405,22 +564,9 @@ async fn turn_start_route_runs_one_provider_turn_beside_unrelated_sessions_pg() 
             .replace((rig.channel, completed))
             .is_none()
     );
-    let config = crate::config::Config::default();
-    let engine = crate::ke_engine_test_host::policy_engine(&config).unwrap();
-    let broadcast = crate::eventbus::new_broadcast();
-    let buffer = crate::eventbus::spawn_batch_flusher(broadcast.clone());
-    let app = crate::server::routes::api_router_with_pg(
-        engine,
-        config,
-        broadcast,
-        buffer,
-        Some(registry),
-        Some(pool),
-    );
-
     let (status, body) = tokio::time::timeout(
         std::time::Duration::from_secs(30),
-        post_start(&app, "e1-route"),
+        post_start(app, "e1-route"),
     )
     .await
     .expect("turn/start admission exceeded its bound");
@@ -448,7 +594,7 @@ async fn turn_start_route_runs_one_provider_turn_beside_unrelated_sessions_pg() 
         turn_id,
         format!("discord:{channel}:{}", inflight.user_msg_id)
     );
-    let (again, refused) = post_start(&app, "e1-route").await;
+    let (again, refused) = post_start(app, "e1-route").await;
     assert_eq!(again, axum::http::StatusCode::CONFLICT, "{refused}");
     assert!(INPUT_EFFECT_PROBE.lock().unwrap().is_none());
     release.send(()).unwrap();
@@ -459,7 +605,6 @@ async fn turn_start_route_runs_one_provider_turn_beside_unrelated_sessions_pg() 
     assert_eq!(extra_starts.load(Ordering::SeqCst), 0, "duplicate starter");
     CLAUDE_LEGACY_PROBE.lock().unwrap().take();
     eprintln!("E1_ROUTE_START channel={channel} starter=1 extra=0 skip=0");
-    server.abort();
 }
 
 #[tokio::test(flavor = "current_thread")]
