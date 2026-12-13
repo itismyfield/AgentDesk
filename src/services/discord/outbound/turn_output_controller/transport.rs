@@ -36,7 +36,7 @@ pub(super) enum TransportResult {
 /// Drive the gateway transport for the plan. Returns ONLY the transport
 /// outcome — it never touches the lease, so the inline commit in the caller is
 /// the single advance authority (I1).
-pub(super) async fn drive_non_fresh_transport<G, L>(
+pub(super) async fn drive_transport<G, L>(
     gateway: &G,
     ctx: &TurnOutputCtx<'_, L>,
     chunk_count: usize,
@@ -130,7 +130,6 @@ where
             replace_kind: None,
             new_chunks: None,
         },
-        _ => unreachable!("fresh-send transport is owned by the sibling module"),
     }
 }
 

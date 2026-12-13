@@ -1,14 +1,13 @@
 # Discord Outbound Migration — Coverage Map (#1006 v3 / #1280 / #1436 / #1457)
 
-> Last refreshed: 2026-09-02 (manual: #5679 transport extraction and coverage-map refresh).
+> Last refreshed: 2026-12-13 (manual: #8705 removed the unused controller plan).
 >
-> `#5679` extracted the non-fresh transport implementation from
-> `src/services/discord/outbound/turn_output_controller.rs` into
-> `src/services/discord/outbound/turn_output_controller/transport.rs`. The parent
-> remains the public planner/facade and the dormant `SendFresh` path remains in
-> `turn_output_controller/fresh_send.rs`; no production owner or direct Discord
-> callsite was added, so the delivery callsite counts and migration categories
-> below are unchanged.
+> `outbound/turn_output_controller.rs` handles `Replace`, `SendNewChunks` and
+> `NoOp`. The transport in `turn_output_controller/transport.rs` still sends
+> a replacement after an edit failure when revalidation permits it. No production
+> owner constructed the removed plan. Its isolated retry fingerprints are no
+> longer read or written. The shared delivery record and the relay’s
+> `FreshDelivered` handling are unchanged.
 >
 > — **on unix**, the recovery / fresh-send / orphan family joined the shadow
 > journal, at the anchor S5a corrected. Its three confirmed-delivery entry points
@@ -48,10 +47,7 @@
 > behind it found one more anchor with no delivery work, `pipe stream epoch`
 > (`tmux_watcher/turn_stream_collector.rs`), which is carried as a single named
 > exemption pinned to stay empty rather than being silently accepted or fixed out
-> of scope. `fresh_send.rs`'s durable write stays out of the map because
-> `OutputPlan::SendFresh` has no production constructor, pinned so the S1r-2~5
-> owner cutovers must answer it. No Rust changes, no delivery behaviour changes,
-> so the coverage rows below are unchanged.)
+> of scope.)
 
 > Last refreshed: 2026-08-06 (#5071 T1 S3b — the five **no-transport** watcher
 > frontier advances now record themselves. Silent-turn suppression, cancel-tombstone
@@ -723,10 +719,6 @@ changing runtime behavior.
 > Last refreshed: 2026-07-13 (#4225 S2 — routed `send` target grammar is shared by CLI help, resolver failures, and API errors; unsupported colon-prefixed targets are rejected before alias lookup. No outbound delivery verb, transport, or callsite coverage change.)
 
 > Last refreshed: 2026-07-18 (#4486 — outbound send-bot identity is now typed via the extracted `discord::bot_role::UtilityBotRole` enum ({Announce, Notify} with `alias()`/`from_alias()`); `outbound/manual_delivery.rs`, `send_api.rs`, `send_gate.rs`, and `send_to_agent.rs` swap raw announce/notify bot alias strings for `UtilityBotRole::_.alias()`. This is a pure identifier-typing refactor — no delivery verb, transport, dedup identity, target grammar, or callsite coverage change; the production callsite coverage map is unchanged.)
-> Last refreshed: 2026-07-18 (#4046 S1r-1 — `outbound/turn_output_controller.rs` gains a pure-add anchor-less `OutputPlan::SendFresh { range, reference, record }` verb (body threaded via `TurnOutputCtx::body`), housed in the new child module `turn_output_controller/fresh_send.rs`. It is NOT wired to any live owner path yet (dormant; zero production caller), so the production callsite coverage map is unchanged. NoRange is deliver-without-advance: it never invokes the owner `advance` callback, and its body-byte-length pseudo-range is process-local lease serialization only, not offset authority. NoRange records neither durable frontier nor terminal anchor; its current-generation retry fingerprint lives under the dedicated `runtime/discord_fresh_send_records` namespace, physically separate from the watcher-shared `discord_delivery_records` suppression authority. Both range and NoRange refuse a mismatch between the actual POST channel and the record channel before fingerprint lookup, lease acquire, or transport. A confirmed fresh POST returns the explicit `FreshDelivered { committed_to, persistence_recorded }` outcome, so a missing generation marker or frontier/fingerprint write failure is never hidden as ordinary `Delivered`; `committed_to: None` identifies NoRange while `Some(end)` identifies a successfully advanced real range.)
-
-> Last refreshed: 2026-07-18 (#4046 S1r-1 P2 — the sink-side classifier for the (dormant) fresh-send outcome now lives in `session_relay_sink/delivery_outcome_classify.rs`: a `FreshDelivered` short-replace controller outcome (unreachable this stage) maps to `RelaySinkError::Permanent`, mirroring `tmux_watcher/terminal_send.rs`'s conservative non-retry `Skipped`; every other non-delivery stays retriable `Transient`. **This `Permanent` mapping is INTENT-ONLY and does NOT by itself prevent a duplicate POST.** The current sink consumer is error-variant-blind: `stream_relay.rs::deliver_frame` folds `Transient` and `Permanent` into one sink-error marker, and §3.2 reconciliation (`session_bound_ack.rs`) re-POSTs via SendFull whenever `committed < end` regardless of the error variant. The real duplicate vector is that §3.2 `committed < end` SendFull, not a blind sink retry (the original P2 "Transient triggers a blind retry" framing was inaccurate). Actual duplicate-POST prevention is deferred to the S1r-2~5 cutover, which must guarantee `committed == end` or make the consumer honor the error variant — tracked in issue #4623. No delivery verb / API / callsite coverage change; the arm is dormant with zero production caller.)
-
 > Last refreshed: 2026-07-20 (#4657 — outbound send path gains an opt-in `record_transcript` param (snake/camel accepted) threaded HTTP JSON → `handle_send_with_caller` → `ManualOutboundOptions` → `send_gate.rs::send_resolved_manual_message_with_client` → `manual_delivery.rs`. When set (routine channel posts only; default off), after a confirmed `ManualDeliveryOutcome::Sent` the target-channel post is recorded to `session_transcripts` via `persist_turn_db` as a synthetic non-empty turn pair (user=`(routine <label> posted)`, assistant=post body, provider=`routine`, deterministic turn_id `manual-discord:<channel_id>:<message_id>` → ON CONFLICT upsert dedup) so standing-session `channel_recent_context` inherits it. Transcript-record failure only warns and never reverts delivery success. This is an additive opt-in side-effect after delivery: no delivery verb, transport, dedup identity, or target grammar change; utility/status-panel sends stay default-off and unrecorded, so the production callsite coverage map is unchanged.)
 
 > Last refreshed: 2026-07-24 (#4841 — same-path Claude `/compact` recovery adds a conditional durable-frontier reanchor in `outbound/delivery_record.rs`. The idle relay snapshots the exact current-generation frontier END that proved `END > EOF`; under the existing record flock, the reanchor lowers the END only when generation and END still match that snapshot. A concurrent confirmed delivery that replaces/advances the frontier therefore wins and makes the stale reanchor a no-op. This is coordinate-space repair only: it adds no delivery verb, transport, retry, or direct-send callsite, and preserves the frontier's attempt and terminal-anchor metadata.)

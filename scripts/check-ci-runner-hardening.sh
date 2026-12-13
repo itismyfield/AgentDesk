@@ -40,7 +40,7 @@ verify_helper_hash() {
 
 verify_helper_hash scripts/ci/generated_artifact_steps.rb 324d1d1f2f586998e58d048037766be69cd4373f0a69876f1c5638d6e7978423 || exit 1
 verify_helper_hash scripts/ci/main_script_check_shards.rb 1d702b80a54c5c7f0de508ec0c29bcf198cc08b92f5ace8290d25f82051fb52a || exit 1
-verify_helper_hash scripts/ci/reuse_pr_sweep.py 1a7dd3b804f07cd25d4653ab26e3690ed0498f689453a03c0a6b756d956744bb || exit 1
+verify_helper_hash scripts/ci/reuse_pr_sweep.py 28c197bca17f858c77759db2d3fce559eb79cc098dcba304e8e3b11336b4f955 || exit 1
 verify_helper_hash scripts/ci/checks.d/0970-production-pr-cap.sh 0841066415843bcdb33beb4aa95b9a580226ac050fb41a31bfed59ca66198f3b || exit 1
 verify_helper_hash scripts/ci/pr_nextest_wiring.rb 845e51745e4a3c9310e552dcee265ec81ea06b20f1acf2e321c367cf4b90cb94 || exit 1
 verify_helper_hash .github/actions/pr-nextest-setup/action.yml 4d3df9c76238d8616a60090f04ce57580cadc60e11fd8d50a885f371245ab740 || exit 1

@@ -6,7 +6,6 @@ use super::*;
 /// MUST NOT be `discord_inflight` (that dir is the old-binary reaper's scan
 /// target); the isolation proof test asserts this segment differs.
 pub(super) const DELIVERY_RECORDS_DIR: &str = "discord_delivery_records";
-pub(super) const FRESH_SEND_RECORDS_DIR: &str = "discord_fresh_send_records";
 pub(super) const DELIVERY_OWNER_CONTEXT_DIR: &str = "discord_delivery_owner_context";
 pub(super) const RECENT_DELIVERED_CONTENT_LIMIT: usize = 16;
 pub(super) const RECENT_DELIVERED_CONTENT_WINDOW_MS: u64 = 15 * 60 * 1000;
@@ -159,23 +158,12 @@ fn delivery_records_root() -> Option<PathBuf> {
     runtime_store::runtime_root().map(|root| root.join(DELIVERY_RECORDS_DIR))
 }
 
-fn fresh_send_records_root() -> Option<PathBuf> {
-    runtime_store::runtime_root().map(|root| root.join(FRESH_SEND_RECORDS_DIR))
-}
-
 fn delivery_owner_context_root() -> Option<PathBuf> {
     runtime_store::runtime_root().map(|root| root.join(DELIVERY_OWNER_CONTEXT_DIR))
 }
 
 pub fn delivery_record_path(provider: &ProviderKind, channel_id: u64) -> Option<PathBuf> {
     delivery_records_root().map(|root| {
-        root.join(provider.as_str())
-            .join(format!("{channel_id}.json"))
-    })
-}
-
-pub(super) fn fresh_send_record_path(provider: &ProviderKind, channel_id: u64) -> Option<PathBuf> {
-    fresh_send_records_root().map(|root| {
         root.join(provider.as_str())
             .join(format!("{channel_id}.json"))
     })
@@ -508,6 +496,7 @@ pub(super) fn write_delivered_frontier_guarded_at_with_before_lock(
 
 /// Persist a confirmed frontier through the current tmux incarnation guard.
 /// Delayed lower/equal-END writers preserve the existing winning commit whole.
+#[cfg(any(test, feature = "test-support"))]
 pub fn write_delivered_frontier(
     provider: &ProviderKind,
     channel_id: u64,
