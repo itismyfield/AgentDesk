@@ -643,7 +643,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Provision Python 3.11 (tomllib owner for rust_test_sources)
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.11"
 
@@ -712,7 +712,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Provision Python 3.11 (tomllib owner for rust_test_sources)
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.11"
 
@@ -782,7 +782,7 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with: {python-version: "3.11"}
       - shell: pwsh
         run: git cat-file -e "HEAD:scripts/build_token_win32.py" && git cat-file -e "HEAD:tests/test_build_token_win32_5663.py" && python -m unittest -v tests.test_build_token_win32_5663
@@ -1746,7 +1746,7 @@ jobs:
         uses: ./.github/actions/ensure-swap
 
       - name: Setup Python for script checks
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.11"
 
@@ -1853,7 +1853,7 @@ jobs:
           fetch-depth: 0
 
       - name: Setup Python for script checks
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.11"
 
@@ -1892,7 +1892,7 @@ jobs:
           fetch-depth: 0
 
       - name: Setup Python for script checks
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.11"
 
@@ -1931,7 +1931,7 @@ jobs:
           fetch-depth: 0
 
       - name: Setup Python for script checks
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.11"
 
@@ -1970,7 +1970,7 @@ jobs:
           fetch-depth: 0
 
       - name: Setup Python for script checks
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.11"
 
@@ -2026,7 +2026,7 @@ jobs:
           fetch-depth: 0
 
       - name: Setup Python for script checks
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.11"
 
@@ -2065,7 +2065,7 @@ jobs:
           fetch-depth: 0
 
       - name: Setup Python for script checks
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.11"
 
