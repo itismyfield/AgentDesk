@@ -18,7 +18,7 @@ use super::{
     FAILURE_MARKER_WORKER_ENV, HookRelayFailureMarker, HookRelayFailureMarkerWriteRequest,
     NON_WAIT_RELAY_WORKER_ENV, failure_marker_dir, marker_component,
     relay_hook_event_response_with_request_timeout, relay_hook_event_with_request,
-    write_hook_relay_failure_marker,
+    transport_retry::RelayFailure, write_hook_relay_failure_marker,
 };
 use crate::services::claude_tui::hook_server::relay_receipts::{DELIVERY_TTL, LEDGER_RETENTION};
 
@@ -745,17 +745,12 @@ fn process_ordered_hook_relay_request(
             request.binding.as_ref(),
             super::RELAY_TIMEOUT,
         );
-        let pin_mismatch = result
-            .as_ref()
-            .err()
-            .is_some_and(|error| error.contains("HTTP 409"));
-        if result
-            .as_ref()
-            .err()
-            .is_some_and(|error| error.contains("HTTP 425"))
-        {
-            return Ok(OrderedHookRelayProcessOutcome::TooEarly);
-        }
+        let pin_mismatch = match result {
+            Err(RelayFailure::Status(425)) => return Ok(OrderedHookRelayProcessOutcome::TooEarly),
+            Err(RelayFailure::Status(409)) => true,
+            _ => false,
+        };
+        let result = result.map_err(|error| error.to_string());
         let encoded = serde_json::to_vec(&OrderedHookRelayResponse { result })
             .map_err(|err| format!("serialize ordered hook relay response: {err}"))?;
         if may_publish(respond_by, Utc::now()) {
@@ -783,18 +778,17 @@ fn process_ordered_hook_relay_request(
         request.binding.as_ref(),
     ) {
         Ok(()) => Ok(OrderedHookRelayProcessOutcome::Completed),
+        Err(RelayFailure::Status(425)) => Ok(OrderedHookRelayProcessOutcome::TooEarly),
         Err(error) => {
-            if error.contains("HTTP 425") {
-                return Ok(OrderedHookRelayProcessOutcome::TooEarly);
-            }
             if super::transport_retry::retries(&request.provider, &request.event, &error) {
                 return Ok(OrderedHookRelayProcessOutcome::Retry);
             }
-            record_request_failure(&request, &error)?;
-            if error.contains("HTTP 409") {
-                Ok(OrderedHookRelayProcessOutcome::Quarantine(error))
-            } else {
-                Ok(OrderedHookRelayProcessOutcome::Completed)
+            record_request_failure(&request, &error.to_string())?;
+            match error {
+                RelayFailure::Status(409) => Ok(OrderedHookRelayProcessOutcome::Quarantine(
+                    error.to_string(),
+                )),
+                _ => Ok(OrderedHookRelayProcessOutcome::Completed),
             }
         }
     }
