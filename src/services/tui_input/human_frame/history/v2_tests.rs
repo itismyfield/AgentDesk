@@ -834,9 +834,9 @@ fn history_v2_state_copy_preserves_passive_reads() -> Result<(), Box<dyn std::er
     let alias: Value = serde_json::from_slice(&import.stdout)?;
     let path = &history.path;
     let shape = |file: &Path| -> Result<_, String> {
-        let store = reader::append_store(file)?.ok_or("no history")?;
+        let store = reader::append_store(file)?.unwrap_or_default();
         let count = reader::unscoped_store(file)?
-            .ok_or("missing owned")?
+            .unwrap_or_default()
             .entries
             .len();
         let appends = store.entries.iter().filter_map(|e| e.append.as_ref());
@@ -862,7 +862,9 @@ fn history_v2_state_copy_preserves_passive_reads() -> Result<(), Box<dyn std::er
         notices(&raw, "private-session-0")?.len(),
         notices(path, alias["sessions"][0].as_str().ok_or("session")?)?.len()
     );
-    assert_eq!(shape(path)?, shape(&raw)?);
+    let expected = shape(&raw)?;
+    assert_eq!(expected, (6816, 6816, 1704, 1136, 3408));
+    assert_eq!(shape(path)?, expected);
     for i in 0..5 {
         let session = alias["sessions"][i].as_str().ok_or("session")?;
         assert_ne!(session, format!("private-session-{i}"));

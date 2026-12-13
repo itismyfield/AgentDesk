@@ -146,7 +146,8 @@ while not (root/"cooperative-stop").exists() and time.monotonic()<end: time.slee
         return record, capture
 
     def finish_fixture(self):
-        (self.root / "cooperative-stop").write_text("cooperative fixture exit\n")
+        if self.root.exists():
+            (self.root / "cooperative-stop").write_text("cooperative fixture exit\n")
         if self.wrapper is not None:
             try:
                 self.wrapper.communicate(timeout=15)
@@ -168,6 +169,152 @@ while not (root/"cooperative-stop").exists() and time.monotonic()<end: time.slee
 
     def report(self, scenario, result):
         print("KEEPER_ACTUAL " + json.dumps({"scenario": scenario, "result": result}, sort_keys=True), flush=True)
+
+    def measurement_source(self, rows):
+        source = self.scratch / "private-source"
+        source.mkdir(mode=0o700)
+        binary = REPO / "target/debug/agentdesk"
+        env = dict(HOME=str(source), PATH=os.defpath, LC_ALL="C", AGENTDESK_ROOT_DIR=str(source),
+                   AGENTDESK_CONFIG=str(source / "source.json"))
+        data = source / "db"
+        subprocess.run([self.spec["initdb_bin"], "-D", data, "-U", "postgres", "-A", "trust",
+                        "--no-locale", "-E", "UTF8"], check=True, env=env, stdout=subprocess.DEVNULL)
+        ctl = [Path(self.spec["postgres_bin"]).with_name("pg_ctl"), "-D", data, "-w", "-t", "10"]
+        subprocess.run([*ctl, "-l", source / "pg.log", "-o", f"-h '' -k {source} -p 25431", "start"],
+                       check=True, env=env, stdout=subprocess.DEVNULL)
+        self.addCleanup(subprocess.run, [*ctl, "-m", "fast", "stop"], env=env, check=True, stdout=subprocess.DEVNULL)
+        connection = dict(host=str(source), port=25431, database="postgres", role="postgres")
+        config = dict(server={}, data=dict(dir=str(source / "data")),
+                      database=dict(enabled=True, host=str(source), port=25431, user="postgres", dbname="postgres"))
+        Path(env["AGENTDESK_CONFIG"]).write_text(json.dumps(config))
+        subprocess.run([binary, "release-migrate-postgres"], cwd=source, env=env, check=True, stdout=subprocess.DEVNULL)
+        subprocess.run([self.spec["psql_bin"], "-Xqw", "-v", "ON_ERROR_STOP=1", "-h", source,
+                        "-p", "25431", "-U", "postgres", "-d", "postgres"], text=True, env=env, check=True, input="""
+            INSERT INTO intake_session_owners(provider, raw_channel_id, owner_instance_id, generation)
+              VALUES ('claude','7','gateway',4);
+            INSERT INTO intake_outbox(target_instance_id,forwarded_by_instance_id,channel_id,user_msg_id,
+                request_owner_id,user_text,turn_kind,agent_id,provider,status)
+              VALUES ('gateway','hub','7','11','user','private-body','standard','agent','claude','pending');
+            INSERT INTO sessions(session_key,channel_id,provider,status,instance_id)
+              VALUES ('private-key','7','claude','idle','remote');
+            INSERT INTO message_outbox(target,content,source,status)
+              VALUES ('channel:7','private-body','headless_turn','processing');
+        """)
+        runtime = source / "runtime"
+        queue_fixture(runtime)
+        frame = dict(author="private-author", hash="hash", body_hash="body", class_hash="class",
+                     header="private-header", screen_prefix="private-prefix")
+        passive = []
+        for i in range(rows):
+            nonce = f"private-{i}"
+            owner = "private-session"
+            attempt = dict(nonce=nonce, provider="claude", target=dict(owner=owner), source=dict(kind="pre_source"))
+            registration = dict(namespace="private-space", frame=frame, key=dict(attempt=attempt))
+            receipt = dict(row=nonce, start=0, prompt_hash="hash") if i % 4 == 1 else None
+            append = dict(frame_bytes=42, separator=False, target_turn=nonce, incarnation={},
+                          admission="admitted", receipt=receipt)
+            entry = dict(frame, id=nonce, provider="codex", session=owner, file=[1, 2], offset=0,
+                         path="/private-transcript", append=append, events=[dict(key=nonce, kind="receipt")])
+            passive.append(dict(state="retained", registration=None if i % 2 else registration,
+                                entry=entry if i % 2 else None))
+        (runtime / "injected_frames.json").write_text(json.dumps(dict(version=2, live=[], planned=[], passive=passive)))
+        return dict(connection, runtime=str(runtime), local_instance="gateway", provider="claude", channel="7",
+                    generation=4, sessions=["private-session"], origins=["private-accepted", "private-owed", "missing"])
+
+    def measure(self, source, *, failure=None, cache="cold", scenario="activation-history-queue", before=None):
+        self.instance_id = str(uuid.uuid4())
+        tree = self.worktree if failure else REPO
+        self.manifest = prepare(self.base, self.instance_id, tree, profile(), {})
+        self.root = Path(self.manifest["root"])
+        os.utime(self.root / "herdr-home/.config/herdr/config.toml", (time.time()-3, time.time()-3))
+        binary = tree / "target/debug/agentdesk"
+        capture = self.scratch / self.instance_id
+        if failure:
+            binary.write_text(f'''#!{sys.executable}
+import json,os,sys,signal
+from pathlib import Path
+with open({str(capture)!r},"a") as log: print(json.dumps([os.getpid(),*sys.argv[1:]]),file=log)
+if sys.argv[1:]==["release-migrate-postgres"]:
+    if {failure!r}=="migration": sys.exit(17)
+    os.execv({str(REPO / "target/debug/agentdesk")!r},sys.argv)
+if {failure!r}=="timeout": signal.pause()
+sys.exit(18)
+''')
+            binary.chmod(0o700)
+        with binary.open("rb") as artifact:
+            digest = hashlib.file_digest(artifact, "sha256").hexdigest()
+        request = self.scratch / "request.json"
+        request.write_text(json.dumps(source))
+        self.specpath.write_text(json.dumps(dict(self.spec, startup_timeout=6)))
+        args = [sys.executable, "-E", "-s", "-m", "scripts.dev_instance", "measure",
+                "--instance", self.instance_id, "--head", self.manifest["head"], "--binary-sha256", digest,
+                "--wall-timeout", "10" if failure == "timeout" else "50", "--stop-grace", "5",
+                "--resources", str(self.specpath), "--source", str(request), "--scenario", scenario,
+                "--cache", cache, "--key", "i9064"]
+        if before is not None:
+            baseline = self.scratch / "baseline.json"
+            baseline.write_text(json.dumps(before))
+            args.extend(["--before", str(baseline)])
+        run = subprocess.run(args, cwd=REPO, env=dict(PATH=os.defpath, HOME=str(self.home), LC_ALL="C"),
+                             text=True, capture_output=True, timeout=60)
+        self.assertNotIn("private-", run.stdout + run.stderr)
+        self.assertNotIn(str(self.scratch), run.stdout + run.stderr)
+        result = json.loads(run.stdout.splitlines()[-1])
+        self.assertIn(result["status"], ("MEASURED", "UNEVALUABLE", "TIMEOUT"), run.stdout)
+        self.assertEqual(run.returncode == 0, result["status"] == "MEASURED")
+        self.assertFalse(result["gateway_exit_confirmed"])
+        self.assertFalse(result["live_ready"])
+        self.assertTrue(result["known_resources_closed"])
+        self.assertEqual(result["close_order"], self.kinds[::-1])
+        self.assertFalse(self.root.exists())
+        self.assertFalse((self.base / keeper.MARKER_NAME).exists())
+        self.assertTrue(self._lease_free())
+        self.assertFalse(Path(f"/proc/{result['keeper_pid']}").exists())
+        if failure:
+            commands = [json.loads(line) for line in capture.read_text().splitlines()]
+            expected = [["release-migrate-postgres"]]
+            if failure in ("probe", "timeout"):
+                expected.append(["dev-instance", "state-measure"])
+            self.assertEqual([entry[1:] for entry in commands], expected)
+            for pid, *_ in commands:
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(pid, 0)
+        return result, run.stdout
+
+    def test_measurement_resources_close_before_and_after_probe_start(self):
+        source = self.measurement_source(2)
+        for failure in (None, "migration", "copy", "probe", "timeout"):
+            with self.subTest(failure=failure):
+                request = dict(source, database="missing") if failure == "copy" else source
+                result, output = self.measure(request, failure=failure)
+                self.assertEqual(result["status"], "MEASURED" if not failure else
+                                 "TIMEOUT" if failure == "timeout" else "UNEVALUABLE", output)
+                self.assertEqual(result["probe"], "not_started" if failure in ("migration", "copy") else "reaped")
+                self.assertNotIn("DEV_VERIFY", output)
+                self.assertEqual("STATE_COPY " in output, failure not in ("migration", "copy"))
+
+    def test_measurement_reads_product_state_and_pairs_matching_inputs_only(self):
+        source = self.measurement_source(6816)
+        result, output = self.measure(source)
+        self.assertEqual(result["status"], "MEASURED", output)
+        self.assertNotIn("DEV_VERIFY", output)
+        self.assertEqual(result["head"], self.manifest["head"])
+        self.assertEqual(result["facts"]["activation"], [[1, 1], [1, 1, 1], [0, 1, 1], [1, 0, 1]])
+        self.assertEqual(result["facts"]["history"], [6816, 3408, 1704, 3408, [3408]])
+        self.assertEqual(result["facts"]["queue"], ["Accepted", "Owed", "None"])
+        self.assertEqual(set(result["metrics"]), {"activation_ns", "decode_ns", "owned_ns", "append_ns",
+                                                   "notice_ns", "queue_ns"})
+        after, paired = self.measure(source, before=result)
+        self.assertEqual(after["status"], "MEASURED", paired)
+        for name, value in result["metrics"].items():
+            self.assertIn(f"DEV_VERIFY i9064 {after['head'][:10]} OBSERVED metric={name} before={value} "
+                          f"after={after['metrics'][name]} state=prod-copy", paired)
+        for variation in (dict(cache="warm"), dict(scenario="replay"),
+                          dict(source=dict(source, origins=["missing"]))):
+            with self.subTest(variation=variation):
+                mismatch, output = self.measure(**{ "source": source, "before": result, **variation})
+                self.assertEqual(mismatch["status"], "UNEVALUABLE")
+                self.assertNotIn("DEV_VERIFY", output)
 
     def test_actual_caller_down_reaps_in_reverse_order_and_refuses_foreign_nonce(self):
         self.run_wrapper()

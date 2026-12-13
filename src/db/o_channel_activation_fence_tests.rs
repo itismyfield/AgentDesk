@@ -454,15 +454,13 @@ async fn state_copy_preserves_activation_and_owner_facts_pg()
     let receipt:i64 = sqlx::query_scalar("INSERT INTO intake_outbox(target_instance_id,forwarded_by_instance_id,
         channel_id,user_msg_id,request_owner_id,user_text,turn_kind,agent_id,provider,status,
         replay_only,replay_disposition,replay_source_message_ids)
-        VALUES ('gateway','hub','7','receipt','user','private','standard','agent','claude','unknown',
+        VALUES ('gateway','hub','8','receipt','user','private','standard','agent','claude','unknown',
                 TRUE,'withheld',ARRAY['receipt']) RETURNING id").fetch_one(&pool).await?;
-    let delivery = intake(&pool, "7", "accepted").await?;
     sqlx::query(
         "UPDATE intake_outbox SET routing_receipt_id=$1,routing_state='admitted',
-            routing_home_revision=3,routing_not_before=NOW() WHERE id=$2",
+            routing_home_revision=3,routing_not_before=NOW() WHERE channel_id='8' AND status='pending'",
     )
     .bind(receipt)
-    .bind(delivery)
     .execute(&pool)
     .await?;
 
