@@ -1105,6 +1105,11 @@
       "path": "migrations/postgres/0229_github_open_issues.sql",
       "sha256": "bed059f43e19754d3bfbfffa9257d5582f1c4c8e1b256e6a6506dcde7628deba",
       "version": 229
+    },
+    {
+      "path": "migrations/postgres/0230_release_note_assets.sql",
+      "sha256": "d63722e021b37a1b3393353e0d5cee8d196a6ce7c60626ae0ee99253656030f7",
+      "version": 230
     }
   ],
   "version": 1
