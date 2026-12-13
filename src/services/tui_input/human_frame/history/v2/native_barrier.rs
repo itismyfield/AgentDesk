@@ -5,14 +5,16 @@ use super::*;
 pub struct Barrier {
     pub namespace: String,
     pub ticket: Ticket,
-    pub(crate) membership_range: [u64; 2],
-    pub(crate) membership_row: String,
-    pub(crate) foreign_range: [u64; 2],
-    pub(crate) foreign_row: String,
-    pub(crate) foreign_hashes: Vec<String>,
+    pub membership_range: [u64; 2],
+    pub membership_row: String,
+    pub foreign_range: [u64; 2],
+    pub foreign_row: String,
+    pub foreign_hashes: Vec<String>,
     pub through: u64,
-    pub(crate) registrations_fingerprint: String,
+    pub registrations_fingerprint: String,
 }
+
+type ValidateSource = fn(&Source, &Value) -> Result<(), String>;
 
 impl Barrier {
     pub(crate) fn validate(&self, namespace: &str, ticket: &Ticket) -> Result<(), String> {
@@ -23,7 +25,7 @@ impl Barrier {
         &self,
         namespace: &str,
         ticket: &Ticket,
-        validate_source: fn(&Source, &Value) -> Result<(), String>,
+        validate_source: ValidateSource,
     ) -> Result<(), String> {
         let source = ticket.source.as_ref().ok_or("barrier source missing")?;
         validate_source(source, &ticket.key)?;
@@ -66,7 +68,7 @@ impl Settlement {
     fn barrier_with_source(
         &self,
         namespace: &str,
-        validate_source: fn(&Source, &Value) -> Result<(), String>,
+        validate_source: ValidateSource,
     ) -> Result<Option<Barrier>, String> {
         self.extra
             .get("foreign_prompt_barrier")
@@ -101,7 +103,15 @@ impl Barrier {
 impl Settlement {
     /// The stored barrier, only while its raw value is exactly the known shape.
     pub(crate) fn known_barrier(&self, namespace: &str) -> Result<Option<Barrier>, String> {
-        let Some(barrier) = self.barrier(namespace)? else {
+        self.known_with_source(namespace, Source::validate)
+    }
+
+    fn known_with_source(
+        &self,
+        namespace: &str,
+        validate: ValidateSource,
+    ) -> Result<Option<Barrier>, String> {
+        let Some(barrier) = self.barrier_with_source(namespace, validate)? else {
             return Ok(None);
         };
         let raw = serde_json::to_value(&barrier).map_err(|e| e.to_string())?;
@@ -110,29 +120,57 @@ impl Settlement {
 
     /// A native result crosses the barrier stored now only as its exact interrupt supersession.
     pub fn admits_native(&self, namespace: &str, outcome: &Outcome) -> Result<(), String> {
-        let proof = &outcome.extra["native_proof"];
-        let stored = self.extra.contains_key("foreign_prompt_barrier");
-        if !stored && proof["supersedes"].is_null() {
-            return Ok(());
+        self.admitted_barrier(namespace, Some(outcome), Source::validate)
+            .map(drop)
+    }
+
+    pub fn stored_barrier(&self, namespace: &str) -> Result<Option<(Barrier, String)>, String> {
+        self.admitted_barrier(
+            namespace,
+            self.outcome.as_ref(),
+            Source::validate_stored_identity,
+        )
+    }
+
+    fn admitted_barrier(
+        &self,
+        namespace: &str,
+        outcome: Option<&Outcome>,
+        validate: ValidateSource,
+    ) -> Result<Option<(Barrier, String)>, String> {
+        let proof = outcome
+            .and_then(|o| o.extra.get("native_proof"))
+            .unwrap_or(&Value::Null);
+        if !self.extra.contains_key("foreign_prompt_barrier") && proof["supersedes"].is_null() {
+            return Ok(None);
         }
-        let exact = || -> Option<bool> {
-            let barrier = self.known_barrier(namespace).ok()??;
-            let claim: Supersession = serde_json::from_value(proof["supersedes"].clone()).ok()?;
-            Some(
-                outcome.disposition == Disposition::Cancelled
-                    && claim.barrier_digest == barrier.digest().ok()?
-                    && claim.interrupt_row == barrier.foreign_row
-                    && proof["namespace"] == *namespace
-                    && proof["ticket"] == serde_json::to_value(&self.ticket).ok()?
-                    && proof["membership_row"] == *barrier.membership_row
-                    && proof["membership_range"] == json!(barrier.membership_range)
-                    && proof["closer_range"] == json!(barrier.foreign_range),
-            )
-        };
-        if exact() != Some(true) {
-            return Err("native execution crosses foreign prompt barrier".into());
+        let refused = "native execution crosses foreign prompt barrier";
+        let barrier = self
+            .known_with_source(namespace, validate)
+            .ok()
+            .flatten()
+            .ok_or(refused)?;
+        let digest = barrier.digest()?;
+        if let Some(outcome) = outcome {
+            let claim: Supersession =
+                serde_json::from_value(proof["supersedes"].clone()).map_err(|_| refused)?;
+            if outcome.disposition != Disposition::Cancelled
+                || outcome.range != Some([barrier.membership_range[1], barrier.foreign_range[1]])
+                || proof["range"] != json!(outcome.range)
+                || proof["disposition"] != json!(outcome.disposition)
+                || !proof["run"].is_object()
+                || claim.barrier_digest != digest
+                || claim.interrupt_row != barrier.foreign_row
+                || proof["namespace"] != *namespace
+                || proof["ticket"] != json!(self.ticket)
+                || proof["membership_row"] != *barrier.membership_row
+                || proof["membership_range"] != json!(barrier.membership_range)
+                || proof["closer_range"] != json!(barrier.foreign_range)
+            {
+                return Err(refused.into());
+            }
         }
-        Ok(())
+        Ok(Some((barrier, digest)))
     }
 }
 

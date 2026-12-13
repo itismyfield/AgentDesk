@@ -64,7 +64,9 @@ pub(super) async fn kill_tmux_with_context(
         );
     };
     let (current_key, session) =
-        match dispatched_sessions_db::load_force_kill_session_pg(pool, session_key).await {
+        match dispatched_sessions_db::termination::load_force_kill_session_pg(pool, session_key)
+            .await
+        {
             Ok(Some(selected)) => selected,
             Ok(None) => {
                 return (

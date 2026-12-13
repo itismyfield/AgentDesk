@@ -385,7 +385,7 @@ async fn release_on_actor(
             || token.tmux_session_name().is_some_and(|name| {
                 #[cfg(unix)]
                 {
-                    crate::services::discord::turn_bridge::herdr_marked(&name)
+                    crate::services::discord::turn_stop::herdr_marked(&name)
                 }
                 #[cfg(not(unix))]
                 {

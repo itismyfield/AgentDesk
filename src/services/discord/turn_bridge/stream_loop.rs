@@ -76,10 +76,9 @@ pub(super) async fn run_stream_loop(
     #[rustfmt::skip]
     let (mut spin_idx, mut any_tool_used) = (*state.spin_idx, *state.any_tool_used);
     #[rustfmt::skip]
-    let (mut has_post_tool_text, mut tmux_handed_off, mut watcher_owns_assistant_relay) = (*state.has_post_tool_text, *state.tmux_handed_off, *state.watcher_owns_assistant_relay);
+    let (mut has_post_tool_text, mut watcher_owns_assistant_relay) = (*state.has_post_tool_text, *state.watcher_owns_assistant_relay);
     let mut watcher_relay_available_for_turn = *state.watcher_relay_available_for_turn;
     let mut watcher_delivery_pin = state.watcher_delivery_pin.clone();
-    let mut watcher_handoff_claim_outcome = *state.watcher_handoff_claim_outcome;
     let mut standby_relay_owns_output = *state.standby_relay_owns_output;
     let mut last_assistant_text_line = state.last_assistant_text_line.take();
     let mut long_running_placeholder_active = state.long_running_placeholder_active.take();
@@ -131,39 +130,6 @@ pub(super) async fn run_stream_loop(
     let mut stream_tick_expected_identity =
         crate::services::discord::inflight::InflightTurnIdentity::from_state(&inflight_state);
     let mut persisted_inflight_baseline = inflight_state.clone();
-
-    macro_rules! runtime_handoff_ctx {
-        () => {
-            RuntimeHandoffLoopContext {
-                shared_owned: &shared_owned,
-                provider: &provider,
-                channel_id,
-                done,
-                adk_session_name: &adk_session_name,
-                captured_nonce: cancel_token.turn_nonce(),
-            }
-        };
-    }
-    macro_rules! refresh_or_retain_runtime_handoff {
-        ($outcome:expr, $retry_pending:ident, $retry_retained:ident) => {{
-            let outcome = $outcome;
-            refresh_stream_tick_expected_identity_after_handoff(
-                &mut stream_tick_expected_identity,
-                &mut persisted_inflight_baseline,
-                &inflight_state,
-                outcome.guarded_save_outcome,
-            );
-            if let Some(retry_message) = outcome.retry_message {
-                pending_stream_messages.push_front(retry_message.into_stream_message());
-                $retry_pending = true;
-                $retry_retained = true;
-                true
-            } else {
-                $retry_retained = false;
-                false
-            }
-        }};
-    }
 
     // #2289: both cancel guards share this macro to keep inflight sync, cancellation, and child abort atomic without closure borrow conflicts.
     // Callers must then exit `'outer` (explicitly or by fallthrough) into cancel post-processing.
@@ -270,6 +236,47 @@ pub(super) async fn run_stream_loop(
             // leave subsequent frames in `rx` for bridge shutdown to drop.
             if !done && cancel_requested(Some(cancel_token.as_ref())) {
                 break;
+            }
+            macro_rules! stamp_runtime {
+                ($message:expr) => {{
+                    let message = $message;
+                    if !matches!(message, RuntimeHandoffLoopMessage::OutputOffset { .. }) {
+                        *state.entry_watcher_epoch_current = false;
+                    }
+                    let outcome = handle_runtime_handoff_loop_message(
+                        message,
+                        RuntimeHandoffLoopContext {
+                            shared_owned: &shared_owned,
+                            provider: &provider,
+                            channel_id,
+                            done,
+                            adk_session_name: &adk_session_name,
+                            captured_nonce: cancel_token.turn_nonce(),
+                        },
+                        RuntimeHandoffLoopState {
+                            terminal_control_ready_observed: &mut terminal_control_ready_observed,
+                            tmux_last_offset: &mut tmux_last_offset,
+                            inflight_state: &mut inflight_state,
+                            watcher_owner_channel_id: &mut watcher_owner_channel_id,
+                            state_dirty: &mut state_dirty,
+                            terminal_control_drain_until: &mut terminal_control_drain_until,
+                            last_activity_heartbeat_at: &mut last_activity_heartbeat_at,
+                        },
+                    )
+                    .await;
+                    refresh_stream_tick_expected_identity_after_handoff(
+                        &mut stream_tick_expected_identity,
+                        &mut persisted_inflight_baseline,
+                        &inflight_state,
+                        outcome.guarded_save_outcome,
+                    );
+                    runtime_handoff_retry_retained = outcome.retry_message.is_some();
+                    if let Some(retry_message) = outcome.retry_message {
+                        pending_stream_messages.push_front(retry_message.into_stream_message());
+                        runtime_handoff_retry_pending = true;
+                        break;
+                    }
+                }};
             }
             let next_message = if let Some(msg) = pending_stream_messages.pop_front() {
                 Ok(msg)
@@ -625,153 +632,26 @@ pub(super) async fn run_stream_loop(
                             input_fifo_path,
                             tmux_session_name,
                             last_offset,
-                        } => {
-                            *state.entry_watcher_epoch_current = false;
-                            let outcome = handle_runtime_handoff_loop_message(
-                                RuntimeHandoffLoopMessage::TmuxReady {
-                                    output_path,
-                                    input_fifo_path,
-                                    tmux_session_name,
-                                    last_offset,
-                                },
-                                runtime_handoff_ctx!(),
-                                RuntimeHandoffLoopState {
-                                    terminal_control_ready_observed:
-                                        &mut terminal_control_ready_observed,
-                                    tmux_last_offset: &mut tmux_last_offset,
-                                    inflight_state: &mut inflight_state,
-                                    watcher_owner_channel_id: &mut watcher_owner_channel_id,
-                                    watcher_relay_available_for_turn:
-                                        &mut watcher_relay_available_for_turn,
-                                    watcher_delivery_pin: &mut watcher_delivery_pin,
-                                    watcher_handoff_claim_outcome:
-                                        &mut watcher_handoff_claim_outcome,
-                                    tmux_handed_off: &mut tmux_handed_off,
-                                    watcher_owns_assistant_relay: &mut watcher_owns_assistant_relay,
-                                    watcher_adopted_after_done: &mut *state
-                                        .watcher_adopted_after_done,
-                                    state_dirty: &mut state_dirty,
-                                    terminal_control_drain_until: &mut terminal_control_drain_until,
-                                    last_activity_heartbeat_at: &mut last_activity_heartbeat_at,
-                                },
-                            )
-                            .await;
-                            if refresh_or_retain_runtime_handoff!(
-                                outcome,
-                                runtime_handoff_retry_pending,
-                                runtime_handoff_retry_retained
-                            ) {
-                                break;
-                            }
-                        }
+                        } => stamp_runtime!(RuntimeHandoffLoopMessage::TmuxReady {
+                            output_path,
+                            input_fifo_path,
+                            tmux_session_name,
+                            last_offset,
+                        }),
                         StreamMessage::RuntimeReady { handoff } => {
-                            *state.entry_watcher_epoch_current = false;
-                            let outcome = handle_runtime_handoff_loop_message(
-                                RuntimeHandoffLoopMessage::RuntimeReady { handoff },
-                                runtime_handoff_ctx!(),
-                                RuntimeHandoffLoopState {
-                                    terminal_control_ready_observed:
-                                        &mut terminal_control_ready_observed,
-                                    tmux_last_offset: &mut tmux_last_offset,
-                                    inflight_state: &mut inflight_state,
-                                    watcher_owner_channel_id: &mut watcher_owner_channel_id,
-                                    watcher_relay_available_for_turn:
-                                        &mut watcher_relay_available_for_turn,
-                                    watcher_delivery_pin: &mut watcher_delivery_pin,
-                                    watcher_handoff_claim_outcome:
-                                        &mut watcher_handoff_claim_outcome,
-                                    tmux_handed_off: &mut tmux_handed_off,
-                                    watcher_owns_assistant_relay: &mut watcher_owns_assistant_relay,
-                                    watcher_adopted_after_done: &mut *state
-                                        .watcher_adopted_after_done,
-                                    state_dirty: &mut state_dirty,
-                                    terminal_control_drain_until: &mut terminal_control_drain_until,
-                                    last_activity_heartbeat_at: &mut last_activity_heartbeat_at,
-                                },
-                            )
-                            .await;
-                            if refresh_or_retain_runtime_handoff!(
-                                outcome,
-                                runtime_handoff_retry_pending,
-                                runtime_handoff_retry_retained
-                            ) {
-                                break;
-                            }
+                            stamp_runtime!(RuntimeHandoffLoopMessage::RuntimeReady { handoff });
                         }
                         StreamMessage::ProcessReady {
                             output_path,
                             session_name,
                             last_offset,
-                        } => {
-                            *state.entry_watcher_epoch_current = false;
-                            let outcome = handle_runtime_handoff_loop_message(
-                                RuntimeHandoffLoopMessage::ProcessReady {
-                                    output_path,
-                                    session_name,
-                                    last_offset,
-                                },
-                                runtime_handoff_ctx!(),
-                                RuntimeHandoffLoopState {
-                                    terminal_control_ready_observed:
-                                        &mut terminal_control_ready_observed,
-                                    tmux_last_offset: &mut tmux_last_offset,
-                                    inflight_state: &mut inflight_state,
-                                    watcher_owner_channel_id: &mut watcher_owner_channel_id,
-                                    watcher_relay_available_for_turn:
-                                        &mut watcher_relay_available_for_turn,
-                                    watcher_delivery_pin: &mut watcher_delivery_pin,
-                                    watcher_handoff_claim_outcome:
-                                        &mut watcher_handoff_claim_outcome,
-                                    tmux_handed_off: &mut tmux_handed_off,
-                                    watcher_owns_assistant_relay: &mut watcher_owns_assistant_relay,
-                                    watcher_adopted_after_done: &mut *state
-                                        .watcher_adopted_after_done,
-                                    state_dirty: &mut state_dirty,
-                                    terminal_control_drain_until: &mut terminal_control_drain_until,
-                                    last_activity_heartbeat_at: &mut last_activity_heartbeat_at,
-                                },
-                            )
-                            .await;
-                            if refresh_or_retain_runtime_handoff!(
-                                outcome,
-                                runtime_handoff_retry_pending,
-                                runtime_handoff_retry_retained
-                            ) {
-                                break;
-                            }
-                        }
+                        } => stamp_runtime!(RuntimeHandoffLoopMessage::ProcessReady {
+                            output_path,
+                            session_name,
+                            last_offset,
+                        }),
                         StreamMessage::OutputOffset { offset } => {
-                            let outcome = handle_runtime_handoff_loop_message(
-                                RuntimeHandoffLoopMessage::OutputOffset { offset },
-                                runtime_handoff_ctx!(),
-                                RuntimeHandoffLoopState {
-                                    terminal_control_ready_observed:
-                                        &mut terminal_control_ready_observed,
-                                    tmux_last_offset: &mut tmux_last_offset,
-                                    inflight_state: &mut inflight_state,
-                                    watcher_owner_channel_id: &mut watcher_owner_channel_id,
-                                    watcher_relay_available_for_turn:
-                                        &mut watcher_relay_available_for_turn,
-                                    watcher_delivery_pin: &mut watcher_delivery_pin,
-                                    watcher_handoff_claim_outcome:
-                                        &mut watcher_handoff_claim_outcome,
-                                    tmux_handed_off: &mut tmux_handed_off,
-                                    watcher_owns_assistant_relay: &mut watcher_owns_assistant_relay,
-                                    watcher_adopted_after_done: &mut *state
-                                        .watcher_adopted_after_done,
-                                    state_dirty: &mut state_dirty,
-                                    terminal_control_drain_until: &mut terminal_control_drain_until,
-                                    last_activity_heartbeat_at: &mut last_activity_heartbeat_at,
-                                },
-                            )
-                            .await;
-                            if refresh_or_retain_runtime_handoff!(
-                                outcome,
-                                runtime_handoff_retry_pending,
-                                runtime_handoff_retry_retained
-                            ) {
-                                break;
-                            }
+                            stamp_runtime!(RuntimeHandoffLoopMessage::OutputOffset { offset });
                         }
                         StreamMessage::CodexTuiTerminalDone { .. }
                         | StreamMessage::ClaudeTuiTerminalDone { .. } => unreachable!(),
@@ -910,11 +790,9 @@ pub(super) async fn run_stream_loop(
     *state.accumulated_output_tokens = accumulated_output_tokens;
     *state.spin_idx = spin_idx;
     (*state.any_tool_used, *state.has_post_tool_text) = (any_tool_used, has_post_tool_text);
-    *state.tmux_handed_off = tmux_handed_off;
     *state.watcher_owns_assistant_relay = watcher_owns_assistant_relay;
     *state.watcher_relay_available_for_turn = watcher_relay_available_for_turn;
     *state.watcher_delivery_pin = watcher_delivery_pin;
-    *state.watcher_handoff_claim_outcome = watcher_handoff_claim_outcome;
     *state.standby_relay_owns_output = standby_relay_owns_output;
     *state.last_assistant_text_line = last_assistant_text_line;
     *state.long_running_placeholder_active = long_running_placeholder_active;
