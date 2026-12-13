@@ -9,7 +9,10 @@ use crate::services::discord::health::{
 use crate::services::discord::make_shared_data_for_tests_with_storage as make;
 use crate::services::discord::queue_io::human_input::HumanInputRequest;
 use crate::services::discord::turn_presence::activity::unbound::live::fixture_tests::Rig;
-use crate::services::discord::turn_presence::activity::unbound::live::{Snapshot, Stamp, read};
+use crate::services::discord::turn_presence::activity::unbound::live::{
+    Snapshot, Stamp, marker_path, read,
+};
+use crate::services::discord::turn_presence::activity::unbound::{Origin, Scope};
 use crate::services::discord::turn_presence::activity::{
     Activity, LivePorts, Observed, Watch, observed,
 };
