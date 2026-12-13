@@ -468,7 +468,7 @@ fn normalized_channel(value: Option<&str>) -> Option<String> {
         .map(str::to_string)
 }
 
-fn map_send_failure(status: StatusCode, body: Value) -> AgentHandoffError {
+fn map_send_failure(status: StatusCode, mut body: Value) -> AgentHandoffError {
     let error = body
         .get("error")
         .and_then(Value::as_str)
@@ -476,18 +476,16 @@ fn map_send_failure(status: StatusCode, body: Value) -> AgentHandoffError {
         .to_string();
     let lowered = error.to_ascii_lowercase();
 
-    if lowered.contains("announce bot not configured") {
+    let detail = error.strip_prefix("Discord send failed:").map(str::trim);
+    if status == StatusCode::CONFLICT {
+        if let Some(detail) = detail {
+            body["error"] = json!(detail);
+        }
+    } else if lowered.contains("announce bot not configured") {
         return AgentHandoffError::announce_bot_not_configured();
-    }
-    if lowered.contains("discord send failed") {
-        return AgentHandoffError::discord_send_failed(
-            error
-                .strip_prefix("Discord send failed:")
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .unwrap_or(&error)
-                .to_string(),
-        );
+    } else if status.is_server_error() && lowered.contains("discord send failed") {
+        let detail = detail.filter(|value| !value.is_empty()).unwrap_or(&error);
+        return AgentHandoffError::discord_send_failed(detail.to_string());
     }
 
     AgentHandoffError::upstream(status, body)
@@ -675,6 +673,11 @@ mod tests {
         );
         assert_eq!(error.status(), StatusCode::BAD_GATEWAY);
         assert_eq!(error.body()["discord_status"], 403);
+
+        let body = json!({"error": "Discord send failed: input rejected"});
+        let rejected = map_send_failure(StatusCode::BAD_REQUEST, body.clone());
+        assert_eq!(rejected.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(rejected.body(), body);
     }
 
     // ── #3556 turn-trigger handoff ────────────────────────────────────────

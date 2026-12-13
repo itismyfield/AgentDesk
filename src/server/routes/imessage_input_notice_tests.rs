@@ -331,11 +331,14 @@ async fn agent_message_reuses_delivery_id_without_deduping_unkeyed_posts_pg() {
     let mut keyed = unkeyed.clone();
     keyed["correlation_id"] = json!("cli:send");
     keyed["semantic_event_id"] = json!("announce-delivery-fixture");
-    for (body, expected_posts) in [
-        (keyed.clone(), 1),
-        (keyed, 1),
-        (unkeyed.clone(), 2),
-        (unkeyed, 3),
+    let mut conflict = keyed.clone();
+    conflict["message"] = json!("a different announcement");
+    for (body, expected_posts, expected_status) in [
+        (keyed.clone(), 1, StatusCode::OK),
+        (keyed, 1, StatusCode::OK),
+        (conflict, 1, StatusCode::CONFLICT),
+        (unkeyed.clone(), 2, StatusCode::OK),
+        (unkeyed, 3, StatusCode::OK),
     ] {
         let response = fixture.post_announce_json(TOKEN, body).await;
         let status = response.status();
@@ -343,8 +346,15 @@ async fn agent_message_reuses_delivery_id_without_deduping_unkeyed_posts_pg() {
             .await
             .unwrap();
         let response: Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(status, StatusCode::OK, "{response}");
+        assert_eq!(status, expected_status, "{response}");
         assert_eq!(fixture.discord_posts.load(Ordering::SeqCst), expected_posts);
+        if expected_status == StatusCode::CONFLICT {
+            assert_eq!(
+                response["error"],
+                "delivery ID already bound to another plan"
+            );
+            continue;
+        }
         assert_eq!(
             response,
             json!({
