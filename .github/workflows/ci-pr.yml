@@ -876,14 +876,18 @@ jobs:
           ADK_CI_WSL_WORKERS: ${{ vars.ADK_CI_WSL_WORKERS }}
         run: |
           source scripts/ci/nextest-timing-prefetch.sh "$RUNNER_TEMP"
-          NEXTEST_DIR="$RUNNER_TEMP/nextest"
+          export NEXTEST_DIR="$RUNNER_TEMP/nextest"
           mkdir -p "$NEXTEST_DIR" "$RUNNER_TEMP/nextest-census"
           nextest_phase archive-list python3 scripts/ci/nextest_ci.py archive --output "$NEXTEST_DIR" --workspace-remap "$GITHUB_WORKSPACE" \
             --extract-to "$RUNNER_TEMP/nextest-census" --memory-phase "Archive, list, compare and plan"
           mapfile -t archives < "$NEXTEST_DIR/archive-args"
-          nextest_phase relay python3 scripts/check_relay_authority_contract.py --nextest-list "$NEXTEST_DIR/universe.json"
-          nextest_phase source-compare python3 scripts/ci/rust_test_sources.py compare --platform linux --list "$NEXTEST_DIR/universe.json" \
+          nextest_phase relay "$BASH" -euo pipefail -c '
+          python3 scripts/check_relay_authority_contract.py --nextest-list "$NEXTEST_DIR/universe.json"
+          '
+          nextest_phase source-compare "$BASH" -euo pipefail -c '
+          python3 scripts/ci/rust_test_sources.py compare --platform linux --list "$NEXTEST_DIR/universe.json" \
             --json-out "$NEXTEST_DIR/compare.json"
+          '
           nextest_timing_join
           nextest_phase plan python3 scripts/ci/nextest_ci.py plan --universe "$NEXTEST_DIR/universe.json" \
             "${archives[@]}" --workers 12 --sha "$GITHUB_SHA" --scope linux-lib \
@@ -1292,7 +1296,7 @@ jobs:
             fi
           }
           pin scripts/ci/nextest_required.py 34595a04fbcce98fddcc37decacb909c1e7d84ce201a3c42d32a691f4c73c1ad
-          pin scripts/check-ci-runner-hardening.sh d4910e33d5864f0d4160815bc8d207fa17c3278eef00101a3fdcf017fbb38f6a
+          pin scripts/check-ci-runner-hardening.sh c21894523c954b31f778f4654ab689bc0291ce5f14333c242e7553cb5e35fb32
           scripts/check-ci-runner-hardening.sh
           python3 scripts/check_writer_gate_ci_wiring.py
       - name: Mark cancelled run
