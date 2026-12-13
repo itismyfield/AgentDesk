@@ -287,7 +287,7 @@ S8c 활성화 시험은 **`env -i` + 승인된 launchd.env 로더 + 실제 provi
 | `src/services/discord/watchers/lifecycle/restore.rs:79` | 살아남은 provider별 세션 검색, binding channel 복원, thread watcher 재획득 | S/I/B/T/M |
 | `src/services/discord/watchers/lifecycle/restore.rs:128` | 살아남은 provider별 세션 검색, binding channel 복원, thread watcher 재획득 | S/I/B/T/M |
 | `src/services/dispatched_sessions.rs:568` | provider별 native 출력 근거 경로 선택 | S/B/M |
-| `src/services/dispatched_sessions/force_kill.rs:87` | force kill의 canonical row/provider 및 owner host 조회 | S/M |
+| 현재 `src/services/dispatched_sessions/termination/session.rs:76` | force kill의 canonical row/provider 및 owner host 조회 | S/M |
 | `src/services/dispatched_sessions/tmux_cleanup.rs:40` | cleanup row/provider 조회 또는 preserve 로그용 채널 표시 | S/M |
 | `src/services/dispatched_sessions/tmux_cleanup.rs:526` | cleanup row/provider 조회 또는 preserve 로그용 채널 표시 | S/M |
 | `src/services/message_outbox/identity.rs` | DM 이름인지 확인하여 delivery bot provider 선택 | S/B/M |
@@ -453,7 +453,7 @@ Rust 밖 시험 후보: dashboard `AgentDesk-` fixture **7행 / 2파일**, polic
 
 ## 계수 방법
 
-`git grep -n -E 'tmux_name_from_session_key|derive_channel_session_(key|name|identity|keys|locator)' -- src` 원문을 `logs/r2-primary-grep.log`에 보존했다. 시험 파일과 `claude/tui_session_launch.rs:285` 아래 `#[cfg(test)]` 호출을 제외한 **심볼 경계는 25파일**이다. 이 수에는 정의·re-export·parent import·routine의 동명 local helper가 들어 있다. 여기에 리뷰가 명시한 **exact-primary SQL loader** `db/dispatched_sessions/force_kill.rs` 1파일을 합쳐 아래 **26파일 전수표**로 고정한다. 26개 모두가 central helper의 직접 함수 호출이라는 뜻은 아니다. lock/upsert 근거 grep은 `logs/r2-primary-lock-grep.log`에 별도 보존했다.
+`git grep -n -E 'tmux_name_from_session_key|derive_channel_session_(key|name|identity|keys|locator)' -- src` 원문을 `logs/r2-primary-grep.log`에 보존했다. 시험 파일과 `claude/tui_session_launch.rs:285` 아래 `#[cfg(test)]` 호출을 제외한 **심볼 경계는 25파일**이다. 이 수에는 정의·re-export·parent import·routine의 동명 local helper가 들어 있다. 여기에 리뷰가 명시한 **exact-primary SQL loader** 1파일(현재 `db/dispatched_sessions/termination.rs`)을 합쳐 아래 **26파일 전수표**로 고정한다. 26개 모두가 central helper의 직접 함수 호출이라는 뜻은 아니다. lock/upsert 근거 grep은 `logs/r2-primary-lock-grep.log`에 별도 보존했다.
 
 경로는 `src/` 기준. **자동(A)**는 새 목록/DB row primary를 받은 경로의 이름 추출을 고칠 필요가 없다는 뜻이다. **S2/S3 수정**은 HTTP·CLI 등이 저장된 **옛 alias를 직접 입력**할 때 먼저 alias→현재 primary를 resolve해야 하는 작은 경계 적응이다. 이 구분 없이 “A이면 모든 임의 old-key 입력도 자동 해결”이라고 쓰면 안 된다. routine의 실행 ownership token과 historical 출력 key는 의도한 과거 실행 pin이므로 무조건 current로 바꾸지 않는다.
 
@@ -473,7 +473,7 @@ Rust 밖 시험 후보: dashboard `AgentDesk-` fixture **7행 / 2파일**, polic
 | K12 | `services/discord/session_identity.rs:3` | central `SessionIdentity`/tail helper의 re-export | **자동(A)**. re-export 유지, 실행 효과/별도 parse 없음. |
 | K13 | `services/discord/tmux_reaper/host_guard.rs:89` | owned key가 구조적으로 parse되는지 확인한 뒤 keyed teardown guard | current stored primary는 **자동(A)**. old execution pin은 current 이름으로 느슨하게 alias 합치지 않고 기존 nonce/host guard 유지(S5 계약). |
 | K14 | `services/dispatched_sessions.rs:10` | 자식 `force_kill` 등에서 사용하는 central tail helper parent import | **자동(A)** / parent 배선 유지. 실제 old-alias 입력 적응은 K15/K19에서 수행. |
-| K15 | `services/dispatched_sessions/force_kill.rs:73` | HTTP/CLI raw 요청 key를 DB load 전에 parse해 kill 물리 이름으로 보관 | 새 listing primary는 **자동(A)**. **S3**에서 alias load가 찾은 current primary로 물리 name 결정 후 Prepared 생성. raw old tail로 kill하지 않음. provider도 row/marker에서 읽음. |
+| K15 | 현재 `services/dispatched_sessions/termination/session.rs:76` | HTTP/CLI raw 요청 key를 DB load 전에 parse해 kill 물리 이름으로 보관 | 새 listing primary는 **자동(A)**. **S3**에서 alias load가 찾은 current primary로 물리 name 결정 후 Prepared 생성. raw old tail로 kill하지 않음. provider도 row/marker에서 읽음. |
 | K16 | `services/dispatched_sessions/hosted_cleanup/thread_gc.rs:15` | GC row.session_key의 name 하나에 owner marker와 session_presence 보호 probe | **자동(A)**. 새 primary→새 실제 name probe. old 이름 부재가 새 live session 부재로 오인되지 않는 회귀 시험. |
 | K17 | `services/dispatched_sessions/listing.rs:236` | API listing의 key→tmux_session_name 표시 helper | **자동(A)**. primary가 새 name을 표시. S9는 단순 “동일 key 전달” 대신 실제 stop 효과 단언. |
 | K18 | `services/dispatched_sessions/output.rs:163` | row id로 읽은 primary→capture/output name 및 host guard | **자동(A)**. row primary에서 새 name을 얻음. 과거 explicit transcript pin은 별도 원문 보존. |
@@ -484,7 +484,7 @@ Rust 밖 시험 후보: dashboard `AgentDesk-` fixture **7행 / 2파일**, polic
 | K23 | `services/session_host/resolve.rs:162` | supplied matched key 꼬리의 host_kind marker로 host evidence 구성 | current primary는 **자동(A)**. **S2**에서 임의 HTTP alias가 SessionKey 증거로 들어오는 경계는 current primary로 정규화. pinned inflight host locator/nonce는 유지. |
 | K24 | `services/session_resume.rs:226` | raw resume key의 name으로 provider/owner load와 local rebind 대상 결정 | 새 primary는 **자동(A)**. **S3**에서 old alias→current primary를 먼저 resolve; old name으로 rebind하지 않음. |
 | K25 | `services/tmux_turn_liveness/cleanup_host.rs:22` | cleanup row locator key마다 host marker가 absent/tmux인지 확인 | current primary는 **자동(A)**. `locator_keys()`가 갖는 historical/source locator를 무조건 current로 치환하면 host proof를 지우므로 기존 all-locators 검사는 유지. alias 증거가 충돌하면 기존 보존. |
-| K26 | `db/dispatched_sessions/force_kill.rs:68,75` | `resolve_session_locator_pg`가 돌려준 current key로 `WHERE session_key=$1` exact-primary SELECT | **자동(A)**. DB loader는 이미 alias→primary resolve. **S3**의 service층 K15/K19/K24는 이 load 결과 current key를 실제 name 결정에도 사용하도록 전달 적응만 필요. |
+| K26 | 현재 `db/dispatched_sessions/termination.rs:80,88` | `resolve_session_locator_pg`가 돌려준 current key로 `WHERE session_key=$1` exact-primary SELECT | **자동(A)**. DB loader는 이미 alias→primary resolve. **S3**의 service층 K15/K19/K24는 이 load 결과 current key를 실제 name 결정에도 사용하도록 전달 적응만 필요. |
 
 S2 거절 경계 델타: registration CAS 거절은 name-only cleanup과 분리해 Refused/Held로 반환한다. 미등록 fresh 슬롯은 다음 정리까지 남을 수 있으며, incarnation 기반 정리는 S3 계약이다. marker-publication 실패의 기존 cleanup 조건은 유지한다.
 
