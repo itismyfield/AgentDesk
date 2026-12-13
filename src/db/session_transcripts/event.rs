@@ -31,6 +31,8 @@ pub struct SessionTranscriptEvent {
     pub is_error: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub span_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_span_id: Option<String>,
     /// Milliseconds since the opener of the provider run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offset_ms: Option<i64>,
@@ -46,7 +48,15 @@ impl SessionTranscriptEvent {
             status: None,
             is_error: false,
             span_id: None,
+            parent_span_id: None,
             offset_ms: None,
+        }
+    }
+
+    pub fn redacted_thinking() -> Self {
+        Self {
+            status: Some("info".to_string()),
+            ..Self::new(SessionTranscriptEventKind::Thinking)
         }
     }
 

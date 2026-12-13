@@ -8,7 +8,7 @@ use axum::{
 };
 use serde::Deserialize;
 
-use super::{AppState, health_api::local_or_configured_control_endpoint_allowed};
+use super::{AppState, health_api::local_or_configured_control_endpoint_allowed, respond};
 use crate::services::message_outbox_recovery::{
     RecoveryError, inspect_failed_rows, redrive_failed_rows,
 };
@@ -142,6 +142,10 @@ fn normalized_monitor_alert(
     ))
 }
 
+fn pg_pool_unavailable() -> Response {
+    respond::fail(StatusCode::SERVICE_UNAVAILABLE, "pg pool unavailable").into_response()
+}
+
 pub async fn enqueue_monitor_alert(
     State(state): State<AppState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -152,20 +156,10 @@ pub async fn enqueue_monitor_alert(
     }
     let (target, content, action_id, reason_code, bot) = match normalized_monitor_alert(request) {
         Ok(request) => request,
-        Err(error) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({"ok": false, "error": error})),
-            )
-                .into_response();
-        }
+        Err(error) => return respond::fail(StatusCode::BAD_REQUEST, error).into_response(),
     };
     let Some(pool) = state.pg_pool_ref() else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(serde_json::json!({"ok": false, "error": "pg pool unavailable"})),
-        )
-            .into_response();
+        return pg_pool_unavailable();
     };
     let session_key = format!("auto_queue_monitor:{action_id}");
     match crate::services::message_outbox::enqueue_outbox_pg_with_ttl(
@@ -209,20 +203,10 @@ pub async fn list_failed(
     }
     let ids = match query_ids(&query.ids) {
         Ok(ids) => ids,
-        Err(error) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({"ok": false, "error": error})),
-            )
-                .into_response();
-        }
+        Err(error) => return respond::fail(StatusCode::BAD_REQUEST, error).into_response(),
     };
     let Some(pool) = state.pg_pool_ref() else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(serde_json::json!({"ok": false, "error": "pg pool unavailable"})),
-        )
-            .into_response();
+        return pg_pool_unavailable();
     };
     match inspect_failed_rows(pool, &ids).await {
         Ok(rows) => {
@@ -244,28 +228,26 @@ pub async fn redrive_failed(
     }
     let ids = match exact_ids(request.ids) {
         Ok(ids) => ids,
-        Err(error) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({"ok": false, "error": error})),
-            )
-                .into_response();
-        }
+        Err(error) => return respond::fail(StatusCode::BAD_REQUEST, error).into_response(),
     };
     let key = request.idempotency_key.trim();
     let reason = request.reason.trim();
     if key.is_empty() || key.len() > 128 {
-        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"ok": false, "error": "idempotency_key is required and must be at most 128 bytes"}))).into_response();
+        return respond::fail(
+            StatusCode::BAD_REQUEST,
+            "idempotency_key is required and must be at most 128 bytes",
+        )
+        .into_response();
     }
     if reason.is_empty() || reason.len() > 500 {
-        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"ok": false, "error": "reason is required and must be at most 500 bytes"}))).into_response();
+        return respond::fail(
+            StatusCode::BAD_REQUEST,
+            "reason is required and must be at most 500 bytes",
+        )
+        .into_response();
     }
     let Some(pool) = state.pg_pool_ref() else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(serde_json::json!({"ok": false, "error": "pg pool unavailable"})),
-        )
-            .into_response();
+        return pg_pool_unavailable();
     };
     match redrive_failed_rows(pool, &ids, key, reason, request.dry_run).await {
         Ok(results) => Json(serde_json::json!({"ok": true, "dry_run": request.dry_run, "idempotency_key": key, "results": results})).into_response(),
@@ -356,39 +338,63 @@ mod tests {
 
     #[tokio::test]
     async fn protected_message_outbox_routes_are_registered_contract() {
-        let config = crate::config::Config::default();
-        let get_response = app(config.clone())
-            .oneshot(request(
-                "GET",
-                "/message-outbox/failed?ids=13651,13652,13653",
-                "",
-                "127.0.0.1:8791",
-            ))
-            .await
-            .unwrap();
-        assert_eq!(get_response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        async fn status_and_json(
+            response: axum::response::Response,
+        ) -> (StatusCode, serde_json::Value) {
+            let status = response.status();
+            let body = axum::body::to_bytes(response.into_body(), 4096)
+                .await
+                .unwrap();
+            (status, serde_json::from_slice(&body).unwrap())
+        }
 
-        let post_response = app(config)
-            .oneshot(request(
+        let unavailable = status_and_json(super::pg_pool_unavailable()).await;
+        assert_eq!(
+            unavailable,
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                serde_json::json!({"ok": false, "error": "pg pool unavailable"}),
+            )
+        );
+
+        let router = app(crate::config::Config::default());
+        let peer = "127.0.0.1:8791";
+        for (method, uri, body) in [
+            ("GET", "/message-outbox/failed?ids=13651,13652,13653", ""),
+            (
                 "POST",
                 "/message-outbox/failed/redrive",
                 r#"{"ids":[13651],"idempotency_key":"issue-4424-v1","reason":"verified"}"#,
-                "127.0.0.1:8791",
-            ))
-            .await
-            .unwrap();
-        assert_eq!(post_response.status(), StatusCode::SERVICE_UNAVAILABLE);
-
-        let monitor_response = app(crate::config::Config::default())
-            .oneshot(request(
+            ),
+            (
                 "POST",
                 "/message-outbox/monitor-alerts",
                 r#"{"target":"channel:123","content":"alert","action_id":"0123456789abcdef0123456789abcdef","action":"alert","kind":"STUCK"}"#,
-                "127.0.0.1:8791",
-            ))
+            ),
+        ] {
+            let response = router
+                .clone()
+                .oneshot(request(method, uri, body, peer))
+                .await
+                .unwrap();
+            assert_eq!(
+                status_and_json(response).await,
+                unavailable,
+                "{method} {uri}"
+            );
+        }
+
+        let invalid = router
+            .oneshot(request("GET", "/message-outbox/failed?ids=0", "", peer))
             .await
             .unwrap();
-        assert_eq!(monitor_response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            status_and_json(invalid).await,
+            (
+                StatusCode::BAD_REQUEST,
+                serde_json::json!({"ok": false, "error": "ids must contain only positive message_outbox ids"}),
+            )
+        );
     }
 
     #[tokio::test]

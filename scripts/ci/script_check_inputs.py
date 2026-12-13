@@ -9,6 +9,7 @@ import os
 import re
 from collections.abc import Mapping
 from fnmatch import fnmatchcase
+from functools import cache
 from pathlib import Path
 
 
@@ -16,6 +17,7 @@ COMMON_INPUTS = (
     "scripts/ci-script-checks.sh",
     "scripts/ci/checks.d/**",
     "scripts/ci/script_check_inputs.py",
+    "scripts/ci/script_check_gate.py",
     "scripts/ci/script_check_timing.sh",
     "tests/test_script_check_inputs.py",
     ".github/workflows/**",
@@ -112,6 +114,8 @@ SOURCE_SCAN_INPUTS: dict[str, tuple[str, ...]] = {
         "tests/fixtures/legacy_body_census_evidence.json",
         "tests/test_check_tui_o_writer_census.py",
         "tests/test_tui_o_body_probes_7651.py",
+        "scripts/check_p5925_activation.py",
+        "tests/test_check_p5925_activation.py",
         "tests/test_terminal_notice_census.py",
         "tests/test_retired_panel_boot_wiring.py",
         *RUST_SCAN_INPUTS,
@@ -190,18 +194,47 @@ def skipped_checks(env: Mapping[str, str]) -> dict[str, tuple[str, ...]]:
     paths = changed_files(env)
     if paths is None:
         return {}
-    skipped = {}
-    for title, inputs in (SELF_TEST_INPUTS | SOURCE_SCAN_INPUTS).items():
-        all_inputs = COMMON_INPUTS + inputs
-        if not any(fnmatchcase(path, pattern) for path in paths for pattern in all_inputs):
-            skipped[title] = all_inputs
+    unique_paths = dict.fromkeys(paths)
+
+    @cache
+    def matches(pattern: str) -> bool:
+        return any(fnmatchcase(path, pattern) for path in unique_paths)
+
+    if any(map(matches, COMMON_INPUTS)):
+        return {}
+    return {
+        title: COMMON_INPUTS + inputs
+        for title, inputs in (SELF_TEST_INPUTS | SOURCE_SCAN_INPUTS).items()
+        if not any(map(matches, inputs))
+    }
+
+
+GATE_EXCLUSIONS: dict[str, str] = {}
+
+
+def gate_skips(env: Mapping[str, str]) -> set[str]:
+    import yaml
+
+    skipped = set(skipped_checks(env))
+    paths = changed_files(env)
+    if paths:
+        jobs = yaml.safe_load(Path(".github/workflows/ci-pr.yml").read_text())["jobs"]
+        step = next(step for step in jobs["changes"]["steps"] if step.get("id") == "filter")
+        patterns = yaml.safe_load(step["with"]["filters"])["dashboard"]
+        if not any(fnmatchcase(path, pattern) for path in paths for pattern in patterns):
+            skipped.add("dashboard build/test")
     return skipped
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--list-self-tests", action="store_true")
+    parser.add_argument("--gate-selection", action="store_true")
     args = parser.parse_args()
+    if args.gate_selection:
+        skipped = [] if os.environ.get("SCRIPT_CHECK_LIST") else sorted(gate_skips(os.environ))
+        print(json.dumps({"excluded": list(GATE_EXCLUSIONS), "skipped": skipped}))
+        return
     if args.list_self_tests:
         print("\n".join(SELF_TEST_INPUTS))
         return

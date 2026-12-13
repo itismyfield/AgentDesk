@@ -16,7 +16,7 @@ use super::execution_mode::run_attention_in_routine_thread;
 use super::provider_choice::AgentProviderChannels;
 use super::run_diagnostics::formatting::*;
 use super::runtime::RoutineRunOutcome;
-use super::store::{ClaimedRoutineRun, RecoveredRoutineRun, RoutineRecord, RoutineStore};
+use super::store::{RecoveredRoutineRun, RoutineRecord, RoutineStore};
 
 #[cfg(any(test, feature = "test-support"))]
 #[path = "session_control/test_support.rs"]
@@ -378,23 +378,43 @@ impl RoutineDiscordLogger {
             }
         }
 
-        let target = match resolve_agent_channel_target(&self.pool, agent_id).await {
-            Ok(target) => target,
-            Err(error) => {
-                return Err(error);
-            }
-        };
+        self.resolve_primary_log_target(agent_id).await.map(Some)
+    }
 
-        let bot = match resolve_agent_log_bot(&self.pool, self.bot_http.as_deref(), agent_id).await
-        {
-            Ok(bot) => bot,
-            Err(error) => {
-                tracing::warn!("routine log bot resolution failed for {agent_id}: {error}");
-                return Err(error);
-            }
-        };
-
-        Ok(Some(RoutineLogTarget { target, bot }))
+    async fn resolve_primary_log_target(&self, agent_id: &str) -> Result<RoutineLogTarget, String> {
+        let bindings = crate::db::agents::load_agent_channel_bindings_pg(&self.pool, agent_id)
+            .await
+            .map_err(|error| format!("load agent bindings for routine log {agent_id}: {error}"))?
+            .ok_or_else(|| format!("agent {agent_id} not found for routine log"))?;
+        let primary_channel = bindings
+            .primary_channel()
+            .ok_or_else(|| format!("agent {agent_id} has no primary channel for routine log"))?;
+        let channel_id = crate::config::resolve_channel_alias(&primary_channel)
+            .or_else(|| primary_channel.parse::<u64>().ok())
+            .ok_or_else(|| {
+                format!(
+                    "agent {agent_id} primary channel is invalid for routine log: {primary_channel}"
+                )
+            })?;
+        let provider = bindings.resolved_primary_provider_kind();
+        if provider.is_none() {
+            tracing::warn!(
+                "agent {agent_id} has no primary provider for routine log; trying fallback bots"
+            );
+        }
+        let candidates = routine_log_bot_candidates(
+            provider.as_ref().map(|provider| provider.as_str()),
+            Some(agent_id),
+        );
+        let bot = resolve_available_log_bot(self.bot_http.as_deref(), &candidates)
+            .await
+            .inspect_err(|error| {
+                tracing::warn!("routine log bot resolution failed for {agent_id}: {error}")
+            })?;
+        Ok(RoutineLogTarget {
+            target: format!("channel:{channel_id}"),
+            bot,
+        })
     }
 
     async fn send_or_edit_run_log(
@@ -807,53 +827,6 @@ pub(crate) fn stale_paused_session_key(routine_id: &str) -> String {
     format!("routine:{routine_id}:paused_stale")
 }
 
-async fn resolve_agent_channel_target(pool: &PgPool, agent_id: &str) -> Result<String, String> {
-    let bindings = crate::db::agents::load_agent_channel_bindings_pg(pool, agent_id)
-        .await
-        .map_err(|error| format!("load agent bindings for routine log {agent_id}: {error}"))?
-        .ok_or_else(|| format!("agent {agent_id} not found for routine log"))?;
-    let primary_channel = bindings
-        .primary_channel()
-        .ok_or_else(|| format!("agent {agent_id} has no primary channel for routine log"))?;
-    let channel_id = crate::config::resolve_channel_alias(&primary_channel)
-        .or_else(|| primary_channel.parse::<u64>().ok())
-        .ok_or_else(|| {
-            format!(
-                "agent {agent_id} primary channel is invalid for routine log: {primary_channel}"
-            )
-        })?;
-    Ok(format!("channel:{channel_id}"))
-}
-
-async fn resolve_agent_provider_bot(pool: &PgPool, agent_id: &str) -> Result<String, String> {
-    let bindings = crate::db::agents::load_agent_channel_bindings_pg(pool, agent_id)
-        .await
-        .map_err(|error| format!("load agent bindings for routine log {agent_id}: {error}"))?
-        .ok_or_else(|| format!("agent {agent_id} not found for routine log"))?;
-    bindings
-        .resolved_primary_provider_kind()
-        .map(|provider| provider.as_str().to_string())
-        .ok_or_else(|| format!("agent {agent_id} has no primary provider for routine log"))
-}
-
-async fn resolve_agent_log_bot(
-    pool: &PgPool,
-    bot_http: Option<&dyn RoutineBotHttpPort>,
-    agent_id: &str,
-) -> Result<String, String> {
-    let provider_bot = match resolve_agent_provider_bot(pool, agent_id).await {
-        Ok(bot) => Some(bot),
-        Err(error) => {
-            tracing::warn!(
-                "routine log provider bot lookup failed for {agent_id}: {error}; trying fallback bots"
-            );
-            None
-        }
-    };
-    let candidates = routine_log_bot_candidates(provider_bot.as_deref(), Some(agent_id));
-    resolve_available_log_bot(bot_http, &candidates).await
-}
-
 async fn resolve_available_log_bot(
     bot_http: Option<&dyn RoutineBotHttpPort>,
     candidates: &[String],
@@ -976,52 +949,6 @@ fn humanize_secs(secs: i64) -> String {
     }
 }
 
-// #3034: exercised only by the discord_log unit tests below.
-#[allow(dead_code)]
-fn run_started_message(claimed: &ClaimedRoutineRun) -> String {
-    routine_run_progress_message(&run_started_section(claimed))
-}
-
-// #3034: exercised only by the discord_log unit tests below.
-#[allow(dead_code)]
-fn run_js_inputs_message(
-    claimed: &ClaimedRoutineRun,
-    observation_count: usize,
-    automation_inventory_count: usize,
-    checkpoint: Option<&Value>,
-) -> String {
-    routine_run_progress_message(&run_js_inputs_section(
-        claimed,
-        observation_count,
-        automation_inventory_count,
-        checkpoint,
-    ))
-}
-
-// #3034: exercised only by the discord_log unit tests below.
-#[allow(dead_code)]
-fn run_js_action_message(
-    claimed: &ClaimedRoutineRun,
-    action: &str,
-    summary: Option<&str>,
-    prompt: Option<&str>,
-    checkpoint_update: bool,
-) -> String {
-    routine_run_progress_message(&run_js_action_section(
-        claimed,
-        action,
-        summary,
-        prompt,
-        checkpoint_update,
-    ))
-}
-
-// #3034: exercised only by the discord_log unit tests below.
-#[allow(dead_code)]
-fn run_outcome_message(routine: &RoutineRecord, outcome: &RoutineRunOutcome) -> String {
-    routine_run_progress_message(&run_outcome_section(routine, outcome, None))
-}
-
 #[cfg(test)]
 fn render_run_log_sections(sections: &Value) -> String {
     let Some(object) = sections.as_object() else {
@@ -1049,6 +976,7 @@ fn render_run_log_sections(sections: &Value) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::super::store::ClaimedRoutineRun;
     use super::*;
     use chrono::Utc;
     use serde_json::json;
@@ -1167,11 +1095,11 @@ mod tests {
             fresh_context_guaranteed: false,
         };
 
-        let message = run_outcome_message(&routine, &outcome);
+        let message = run_outcome_section(&routine, &outcome, None);
 
         assert!(message.starts_with("["));
-        assert!(message.contains("] 루틴 실행 로그\n```text"));
-        assert!(message.contains("루틴 실행 결과"));
+        assert!(message.contains("] 루틴 실행 결과\n[기본]"));
+        assert!(!message.contains("```"));
         assert!(message.contains("Daily Summary"));
         assert!(message.contains("run: run-1234"));
         assert!(message.contains("action: \"complete\""));
@@ -1219,7 +1147,7 @@ mod tests {
             fresh_context_guaranteed: false,
         };
 
-        let message = run_outcome_message(&routine, &outcome);
+        let message = run_outcome_section(&routine, &outcome, None);
         let api_json = serde_json::to_string(&outcome).unwrap();
         assert!(message.contains("routine_tick_exception"), "{message}");
         assert!(api_json.contains("routine_tick_exception"), "{api_json}");
@@ -1265,7 +1193,7 @@ mod tests {
             fresh_context_guaranteed: false,
         };
 
-        let message = run_outcome_message(&routine, &outcome);
+        let message = run_outcome_section(&routine, &outcome, None);
 
         assert!(message.contains("[요약]"));
         assert!(message.contains("result: 성공 요약: 새 자동화 추천 후보 없음"));
@@ -1309,7 +1237,7 @@ mod tests {
             fresh_context_guaranteed: false,
         };
 
-        let message = run_outcome_message(&routine, &outcome);
+        let message = run_outcome_section(&routine, &outcome, None);
 
         assert!(message.contains("agent: claude"));
         assert!(message.contains("attempt: fallback"));
@@ -1352,7 +1280,7 @@ mod tests {
             fresh_context_guaranteed: false,
         };
 
-        let message = run_outcome_message(&routine, &outcome);
+        let message = run_outcome_section(&routine, &outcome, None);
 
         assert!(message.contains("[에이전트 응답]"));
         assert!(message.contains("preview: 자동화 후보는 보류합니다. / 근거가 부족합니다."));
@@ -1375,22 +1303,22 @@ mod tests {
             lease_expires_at: Utc::now(),
         };
 
-        let message = run_js_action_message(
+        let message = run_js_action_section(
             &claimed,
             "agent",
             Some("agent prompt generated (123 chars)"),
-            Some("# 자동화 후보 추천\n근거: 반복 실패"),
+            Some("# 자동화 후보 추천\n근거: 반복 실패\n```danger```"),
             true,
         );
 
-        assert!(message.contains("루틴 JS 처리 결과"));
-        assert!(message.contains("```text"));
+        assert!(message.contains("] 루틴 JS 처리 결과\n[기본]"));
+        assert!(!message.contains("```"));
         assert!(message.contains("action: \"agent\""));
         assert!(message.contains("checkpoint: 있음"));
         assert!(message.contains("[요약]"));
         assert!(message.contains("js: agent prompt generated"));
         assert!(message.contains("[프롬프트]"));
-        assert!(message.contains("agent: # 자동화 후보 추천 / 근거: 반복 실패"));
+        assert!(message.contains("agent: # 자동화 후보 추천 / 근거: 반복 실패 / '''danger'''"));
     }
 
     #[test]
@@ -1420,8 +1348,10 @@ mod tests {
             }]
         });
 
-        let message = run_js_inputs_message(&claimed, 4, 2, Some(&checkpoint));
+        let message = run_js_inputs_section(&claimed, 4, 2, Some(&checkpoint));
 
+        assert!(message.contains("] 루틴 JS 처리 준비\n[기본]"));
+        assert!(message.contains("observations: 4\ninventory: 2"));
         assert!(message.contains("checkpoint: observing:1 / recommended:1"));
         assert!(message.contains("최근 추천: api-friction:docs-bypass - 실패 요약"));
         assert!(!message.contains("\"candidates\""));
@@ -1444,11 +1374,11 @@ mod tests {
             lease_expires_at: Utc::now(),
         };
 
-        let message = run_started_message(&claimed);
+        let message = run_started_section(&claimed);
 
         assert!(message.starts_with("["));
-        assert!(message.contains("] 루틴 실행 로그\n```text"));
-        assert!(message.contains("루틴 실행 시작"));
+        assert!(message.contains("] 루틴 실행 시작\n[기본]"));
+        assert!(!message.contains("```"));
         assert!(message.contains("routine: monitoring-working-watchdog"));
         assert!(message.contains("run: 21e14c13"));
         assert!(message.contains("script: monitoring / working-watchdog.js"));
@@ -1464,12 +1394,15 @@ mod tests {
         });
 
         let body = render_run_log_sections(&sections);
-        let message = routine_run_progress_message(&body);
 
         assert!(body.find("루틴 실행 시작").unwrap() < body.find("루틴 JS 처리 준비").unwrap());
         assert!(body.find("루틴 JS 처리 준비").unwrap() < body.find("루틴 JS 처리 결과").unwrap());
         assert!(body.find("루틴 JS 처리 결과").unwrap() < body.find("루틴 실행 결과").unwrap());
-        assert!(message.contains("```text"));
+
+        let message = routine_log_block_message("루틴 실행 로그", vec![("기록", vec![body])]);
+        assert!(message.contains("] 루틴 실행 로그\n```text\n"));
+        assert!(message.ends_with("\n```"));
+        assert_eq!(message.matches("```").count(), 2);
         assert!(message.contains("agent: '''danger'''"));
     }
 
@@ -1555,5 +1488,61 @@ mod tests {
     fn checkpoint_state_summary_empty_checkpoint() {
         let cp = serde_json::json!({});
         assert_eq!(checkpoint_state_summary(&cp), "비어 있음");
+    }
+
+    struct AgentBindingSelects(Arc<std::sync::atomic::AtomicUsize>);
+
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for AgentBindingSelects {
+        fn on_event(
+            &self,
+            event: &tracing::Event<'_>,
+            _: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            let mut fields = String::new();
+            event.record(
+                &mut |_: &tracing::field::Field, value: &dyn std::fmt::Debug| {
+                    fields.push_str(&format!("{value:?}"));
+                },
+            );
+            if event.metadata().target() == "sqlx::query" && fields.contains("discord_channel_cdx")
+            {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn primary_channel_log_target_reads_agent_bindings_once_pg() {
+        use tracing::instrument::WithSubscriber as _;
+        use tracing_subscriber::layer::SubscriberExt as _;
+
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        sqlx::query(
+            "INSERT INTO agents (id, name, provider, discord_channel_id, discord_channel_cdx)
+             VALUES ('log-agent', 'log agent', 'codex', '6552001', '6552002')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let logger = RoutineDiscordLogger::new(Arc::new(pool.clone()), None);
+        let selects = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        crate::logging::test_capture::pin_callsite_interest();
+
+        let target = logger
+            .resolve_routine_log_target(None, "routine-1", "Routine", Some("log-agent"), None)
+            .with_subscriber(
+                tracing_subscriber::registry().with(AgentBindingSelects(selects.clone())),
+            )
+            .await;
+        pool.close().await;
+        db.drop().await;
+
+        let target = target.unwrap().unwrap();
+        assert_eq!(
+            (target.target.as_str(), target.bot.as_str()),
+            ("channel:6552002", "codex")
+        );
+        assert_eq!(selects.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 }

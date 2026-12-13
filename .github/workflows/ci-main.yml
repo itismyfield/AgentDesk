@@ -6,6 +6,7 @@ on:
       - main
     paths-ignore:
       - 'prompts/agentdesk-runtime-guide.md'
+      - 'prompts/tool-output-efficiency.md'
   workflow_dispatch:
     inputs:
       cold_build:
@@ -63,7 +64,7 @@ jobs:
         timeout-minutes: 1
         run: |
           python3 -c 'import yaml' 2>/dev/null || python3 -m pip install --quiet --disable-pip-version-check --break-system-packages pyyaml
-          python3 scripts/generate_user_feature_map.py --check --base-ref HEAD
+          python3 scripts/generate_user_feature_map.py --validate --base-ref HEAD
       - name: Publish reused baseline and timings
         id: publish
         if: steps.landed_map.outcome == 'success'
@@ -801,6 +802,38 @@ jobs:
           TEST_LANE_BASELINE_REF: HEAD^1
           SCRIPT_CHECK_SHARD: guards
 
+  scripts_e2e:
+    needs: reuse_pr_sweep
+    if: ${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}
+    name: Main script checks (e2e)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Python for script checks
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install script-test Python deps
+        run: python3 -m pip install --disable-pip-version-check pyyaml
+
+      - name: Install shellcheck
+        run: sudo apt-get install -y shellcheck zsh
+
+      - name: Run script checks
+        run: ./scripts/ci-script-checks.sh
+        env:
+          GFP_EVENT_NAME: ${{ github.event_name }}
+          GFP_REF: ${{ github.ref }}
+          GFP_REF_PROTECTED: ${{ github.ref_protected }}
+          GFP_REPOSITORY: ${{ github.repository }}
+          GFP_CANDIDATE_SHA: ${{ github.sha }}
+          TEST_LANE_BASELINE_REF: HEAD^1
+          SCRIPT_CHECK_SHARD: e2e
+
   scripts_census:
     needs: reuse_pr_sweep
     if: ${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}
@@ -881,7 +914,7 @@ jobs:
           retention-days: 14
 
       - name: Check landed user feature map
-        run: python3 scripts/generate_user_feature_map.py --check --base-ref HEAD
+        run: python3 scripts/generate_user_feature_map.py --validate --base-ref HEAD
 
   scripts_contracts2:
     needs: reuse_pr_sweep

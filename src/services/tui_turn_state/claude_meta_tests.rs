@@ -245,6 +245,30 @@ fn a_closed_reply_survives_route_and_data_flow_metadata() {
     }
 }
 
+#[test]
+fn a_resumed_stop_must_be_quiet_and_still_close_the_current_session() {
+    use TuiTurnState::{Idle, Unknown, UserSubmitted};
+    let summary = |session: &str, context: &[&str]| {
+        serde_json::json!({"type":"system","subtype":"stop_hook_summary","sessionId":session,
+            "toolUseID":"stop1","preventedContinuation":false,"hookErrors":[],
+            "hookAdditionalContext":context})
+        .to_string()
+    };
+    let stop = summary("s1", &[]);
+    for (records, expected) in [
+        (&[TEXT, &stop][..], (Idle, Idle)),
+        (&[TEXT, &summary("s1", &["more"])][..], (Unknown, Unknown)),
+        (&[TEXT, &summary("s2", &[])][..], (Unknown, Unknown)),
+        (&[TEXT, &stop, PROMPT][..], (Unknown, UserSubmitted)),
+    ] {
+        assert_eq!(
+            read_both(&[records, &META].concat()),
+            expected,
+            "{records:?}"
+        );
+    }
+}
+
 // A busy writer reads a prompt or tool result past the markers as running; no other record is.
 #[test]
 fn a_busy_writer_reads_only_an_owed_reply_past_session_metadata() {

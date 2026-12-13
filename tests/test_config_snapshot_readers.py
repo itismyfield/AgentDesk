@@ -46,12 +46,32 @@ class ConfigSnapshotReadersTests(unittest.TestCase):
         code = 'fn consumer() { spawn_blocking(crate::config::load_graceful); }'
         self.assertTrue(any('unapproved' in error for error in self.errors(code)))
 
+    def test_scan_without_yaml_parser_visits_paths_once(self):
+        code = 'fn plain() { let _ = 7; }'
+        with patch.object(guard, 'PATH', wraps=guard.PATH) as paths:
+            result = guard.scan_text('src/plain.rs', code)
+        self.assertEqual(result, ([], [], []))
+        paths.finditer.assert_called_once_with(code)
+
     def test_raw_yaml_config_read_is_red(self):
         code = ('fn consumer() { let path = crate::config::config_path::config_path_in(root); '
                 'let bytes = read_optional(path); serde_yaml::from_slice::<Config>(&bytes); }')
         errors = self.errors(code)
         self.assertTrue(any('raw-config-yaml' in error for error in errors), errors)
         self.assertTrue(any('config_path_in' in error for error in errors), errors)
+
+    def test_direct_reader_scans_paths_once_without_skipping_yaml(self):
+        code = 'fn x(){ crate::config::load(); }'
+        with patch.object(guard, 'PATH', wraps=guard.PATH) as paths:
+            refs, errors, items = guard.scan_text('src/reader.rs', code)
+        self.assertEqual(refs, [(code.index('crate::'), 'crate::config::load')])
+        self.assertEqual(errors, [])
+        self.assertEqual(items, [('x', 0, len(code), 'fnx()')])
+        paths.finditer.assert_called_once_with(code)
+        yaml = 'fn x() { let _: Config = serde_yaml::from_str(text); }'
+        refs, errors, _ = guard.scan_text('src/reader.rs', yaml)
+        self.assertEqual(refs, [(yaml.index('serde_yaml::'), 'raw-config-yaml')])
+        self.assertEqual(errors, [])
 
     def test_absolute_path_raw_yaml_and_config_type_alias_are_red(self):
         for declaration, typename in (('', 'crate::config::Config'),
@@ -124,6 +144,21 @@ class ConfigSnapshotReadersTests(unittest.TestCase):
         sources = {path: code, 'src/bootstrap.rs':
                    'fn initialize() { crate::services::discord_config_audit::load_runtime_config(root); }'}
         return sources, entry
+
+    def test_repeated_wrapper_calls_compute_caller_scopes_once_per_file(self):
+        sources, entry = self.approved_reader()
+        reader_call = 'crate::services::discord_config_audit::load_runtime_config(root); '
+        code = 'fn initialize() { ' + reader_call * 3 + '}\nfn unrelated() {}'
+        sources['src/bootstrap.rs'] = code
+        caller = 'src/bootstrap.rs::initialize'
+        entry['callers'][caller] = 3
+        with patch.object(guard, 'enclosing', wraps=guard.enclosing) as enclosing:
+            self.assertEqual(guard.audit(sources, [entry], required=())[0], [])
+        offsets = [call.args[1] for call in enclosing.call_args_list]
+        self.assertEqual(offsets.count(code.index('fn unrelated')), 1)
+        entry['callers'][caller] -= 1
+        errors, _ = guard.audit(sources, [entry], required=())
+        self.assertEqual(errors, [f"{caller}: caller count mismatch for {entry['file']}:{entry['function']}: 3"])
 
     def test_new_caller_of_approved_fresh_reader_is_red(self):
         sources, entry = self.approved_reader()
@@ -200,6 +235,20 @@ class ConfigSnapshotReadersTests(unittest.TestCase):
         self.assertEqual(self.mount_errors(remount), [])
         self.assertTrue(any('remounts approved reader' in error for error in
                             self.mount_errors(remount, [{'kind': 'boot', 'file': 'src/reader.rs'}])))
+        nested = 'mod services { mod discord { #[path = "../../reader.rs"] mod other; } }'
+        self.assertEqual(self.mount_errors(nested), [])
+        self.assertTrue(any('remounts approved reader' in error for error in
+                            self.mount_errors(nested, [{'kind': 'boot', 'file': 'src/reader.rs'}])))
+        self.assertTrue(any('outside src/' in error for error in
+                            self.mount_errors(nested.replace('reader.rs', '../reader.rs'))))
+        alias = '#[path = "."] pub mod scan_alias { #[path = "extra_tests.rs"] pub mod hidden; }'
+        with self.assertRaisesRegex(RuntimeError, 'production module mounts basename test file'):
+            self.mount_errors(alias)
+        remount = alias.replace('extra_tests.rs', 'reader.rs')
+        self.assertTrue(any('remounts approved reader' in error for error in
+                            self.mount_errors(remount, [{'kind': 'boot', 'file': 'src/reader.rs'}])))
+        self.assertTrue(any('production include!' in error for error in
+                            self.mount_errors('#[path = "other"] mod alias { include!("extra_tests.rs"); }')))
 
     def test_tracked_file_missing_and_empty_tracked_census_fail_closed(self):
         root = Path('/checkout')
@@ -353,11 +402,22 @@ class ConfigSnapshotReadersTests(unittest.TestCase):
             return guard._production_text(path)
 
     def test_nested_cfg_test_does_not_exempt_production_line_four(self):
-        code = self.production('mod nested {\n#![cfg(test)]\n}\n'
-                               'fn bypass() { crate::config::load(); }\n')
-        refs, errors, _ = guard.scan_text('src/reader.rs', code)
-        self.assertEqual(errors, [])
-        self.assertEqual([code[:at].count('\n') + 1 for at, _ in refs], [4])
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'case.rs'
+            for api in ('crate::config::load', 'crate::config::load_graceful'):
+                source = 'mod nested {\n#![cfg(test)]\n}\n' + f'fn bypass() {{ {api}(); }}\n'
+                path.write_text(source, encoding='utf-8')
+                with patch.object(Path, 'read_text', autospec=True, side_effect=Path.read_text) as read:
+                    code = guard._production_text(path)
+                self.assertEqual([call.args[0] for call in read.call_args_list].count(path), 1)
+                refs, errors, _ = guard.scan_text('src/reader.rs', code)
+                self.assertEqual(errors, [])
+                self.assertEqual(refs, [(source.index(api), api)])
+                self.assertEqual([code[:at].count('\n') + 1 for at, _ in refs], [4])
+                parsed = guard.RustSource.read(path)
+                with patch.object(Path, 'read_text', autospec=True, side_effect=Path.read_text) as read:
+                    self.assertEqual(guard._production_text(path, parsed=parsed), code)
+                read.assert_not_called()
 
     def test_file_leading_cfg_test_stays_exempt(self):
         code = self.production('#![cfg(test)]\nfn helper() { crate::config::load(); }\n')
@@ -382,6 +442,21 @@ class ConfigSnapshotReadersTests(unittest.TestCase):
         for source in ('fn f() { "unterminated', '/* comment', 'r###" raw'):
             with self.subTest(source=source):
                 self.assertTrue(guard.lexical_errors('src/case.rs', source))
+
+    def test_production_sources_read_once_and_check_skipped_comments(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'src').mkdir()
+            reader = root / 'src/reader.rs'
+            skipped = root / 'src/reader_tests.rs'
+            reader.write_text('fn live() { crate::config::load(); }\n#[cfg(test)]\nfn fixture() {}\n')
+            skipped.write_text('/*')
+            with patch.object(Path, 'read_text', autospec=True, side_effect=Path.read_text) as read:
+                sources, errors = guard.production_sources(root, [reader, skipped], {skipped}, [])
+            self.assertEqual([call.args[0] for call in read.call_args_list].count(reader), 1)
+            self.assertEqual(list(sources), ['src/reader.rs'])
+            self.assertEqual(sources['src/reader.rs'].strip(), 'fn live() { crate::config::load(); }')
+            self.assertEqual(errors, ['src/reader_tests.rs: unterminated Rust literal/comment'])
 
     def test_basename_production_mount_and_double_mount_are_rejected(self):
         for declarations in ('mod helper_tests;',

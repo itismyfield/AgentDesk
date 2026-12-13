@@ -168,6 +168,26 @@ pub struct IntakeRouterContext<'a> {
     pub attachment_refs: &'a [crate::services::cluster::attachment_transfer::uploads::BundleRef],
 }
 
+pub(super) type OpenRouteLookupRow = (i64, String, String, IntakeOutboxStatus, Option<i64>);
+
+pub(super) fn open_route_decision(
+    route: OpenRouteLookupRow,
+    user_msg_id: &str,
+    resolved_owner: ResolvedSessionOwner,
+) -> IntakeRouterDecision {
+    let (id, target_instance_id, message, status, age) = route;
+    if message == user_msg_id {
+        return IntakeRouterDecision::SkippedDuplicate { resolved_owner };
+    }
+    IntakeRouterDecision::DeferredOpenRoute {
+        target_instance_id,
+        open_route_id: Some(id),
+        open_route_status: Some(status),
+        open_route_age_secs: age.map(|age| age.max(0) as u64),
+        resolved_owner,
+    }
+}
+
 pub(super) fn build_payload_for_insert(
     ctx: &IntakeRouterContext<'_>,
     target: &str,
@@ -205,4 +225,58 @@ pub(super) fn build_payload_for_insert(
         preserve_on_cancel: ctx.preserve_on_cancel,
         agent_id: agent_id.to_string(),
     }
+}
+
+pub(super) fn required_block(detail: String) -> IntakeRouterDecision {
+    IntakeRouterDecision::Blocked {
+        reason: IntakeBlockedReason::RoutingDependencyFailed { detail },
+    }
+}
+
+pub(super) fn apply_observe_mode(
+    mode: IntakeRoutingMode,
+    decision: IntakeRouterDecision,
+) -> IntakeRouterDecision {
+    if !mode.is_observe() {
+        return decision;
+    }
+
+    let outcome = match decision {
+        IntakeRouterDecision::RanLocal {
+            reason: RanLocalReason::LiveSessionOwnerIsLocal,
+        } => ObservedIntakeOutcome::WouldKeepLocalExistingOwner,
+        IntakeRouterDecision::RanLocal { reason } => {
+            ObservedIntakeOutcome::WouldKeepNoOwnerLocal { reason }
+        }
+        IntakeRouterDecision::SkippedDuplicate { resolved_owner } => {
+            ObservedIntakeOutcome::WouldSkipDuplicate { resolved_owner }
+        }
+        IntakeRouterDecision::DeferredOpenRoute {
+            target_instance_id,
+            resolved_owner,
+            ..
+        } => ObservedIntakeOutcome::WouldDeferOpenRoute {
+            target_instance_id,
+            resolved_owner,
+        },
+        IntakeRouterDecision::Blocked { reason } => ObservedIntakeOutcome::WouldBlock { reason },
+        IntakeRouterDecision::Observed { .. } | IntakeRouterDecision::Forwarded { .. } => {
+            unreachable!("observe conversion accepts only a mutation-free routing decision")
+        }
+    };
+    IntakeRouterDecision::Observed { outcome }
+}
+
+pub(super) fn open_route_precheck(
+    lookup: Result<Option<OpenRouteLookupRow>, sqlx::Error>,
+    user_msg_id: &str,
+    resolved_owner: ResolvedSessionOwner,
+    mode: IntakeRoutingMode,
+) -> Option<IntakeRouterDecision> {
+    let decision = match lookup {
+        Ok(None) => return None,
+        Ok(Some(route)) => open_route_decision(route, user_msg_id, resolved_owner),
+        Err(error) => required_block(format!("open route lookup: {error}")),
+    };
+    Some(apply_observe_mode(mode, decision))
 }

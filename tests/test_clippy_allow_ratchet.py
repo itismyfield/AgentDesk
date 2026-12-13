@@ -67,14 +67,23 @@ class ClippyAllowRatchetTest(unittest.TestCase):
                 RATCHET.REPO_ROOT = original_root
 
     def test_only_attributes_are_counted(self) -> None:
-        actual = self._collect_source(
-            "// clippy::too_many_arguments\n"
-            "#[allow(\n    clippy::too_many_arguments,\n    clippy::type_complexity\n)]\n"
-            "fn sample() {}\n"
-        )
+        allow = "#[allow(\n    clippy::too_many_arguments,\n)]"
+        expect = "#[cfg_attr(test, expect(clippy::type_complexity))]"
+        with mock.patch.object(
+            RATCHET, "suppression_bodies", wraps=RATCHET.suppression_bodies
+        ) as analyze:
+            actual = self._collect_source(
+                "// clippy::too_many_arguments\n"
+                "#[inline]\n"
+                '#[doc = "allow(clippy::all) expect(clippy::all)"]\n'
+                "#[cfg(unix)]\n"
+                f"{allow}\n{expect}\n"
+                "fn sample() {}\n"
+            )
         self.assertEqual(actual[("sample.rs", "too_many_arguments")], 1)
         self.assertEqual(actual[("sample.rs", "type_complexity")], 1)
         self.assertEqual(sum(actual.values()), 2)
+        self.assertEqual(analyze.call_args_list, [mock.call(allow), mock.call(expect)])
 
     def test_clippy_all_group_allow_is_ratchet_visible(self) -> None:
         actual = self._collect_source("#![allow(clippy::all)]\nfn sample() {}\n")
@@ -143,6 +152,32 @@ class ClippyAllowRatchetTest(unittest.TestCase):
             "fn sample() {}\n"
         )
         self.assertEqual(actual[("sample.rs", "too_many_arguments")], 1)
+
+    def test_line_comment_spans_preserve_offsets_without_per_character_reads(self) -> None:
+        class IndexedSource(str):
+            reads = 0
+
+            def __getitem__(self, key):
+                if isinstance(key, int):
+                    self.reads += 1
+                return super().__getitem__(key)
+
+        reads = []
+        attribute = "#[expect(clippy::type_complexity)]"
+        for note in ("x", "한글" * 4096):
+            comment = f"// {note} #[allow(clippy::all)]"
+            source = IndexedSource(f"{comment}\r\n{attribute}\n{comment}")
+            cleaned, ambiguous = RATCHET.neutralize_source(source)
+            self.assertFalse(ambiguous)
+            self.assertEqual(len(cleaned), len(source))
+            spaces = " " * len(comment)
+            self.assertEqual(cleaned, f"{spaces} \n{attribute}\n{spaces}")
+            self.assertEqual(
+                [i for i, c in enumerate(cleaned) if c == "\n"],
+                [source.index("\n"), source.rindex("\n")],
+            )
+            reads.append(source.reads)
+        self.assertEqual(reads[0], reads[1])
 
     def test_line_comment_bracket_and_quote_are_neutralized(self) -> None:
         cleaned, ambiguous = RATCHET.neutralize_source('let _ = 0; // ] " ) note\n')

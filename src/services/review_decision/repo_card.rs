@@ -747,6 +747,20 @@ pub(super) async fn evaluate_accept_skip_rework<R>(
 mod tests {
     use super::*;
 
+    #[test]
+    fn no_pending_review_decision_returns_409_with_only_error_and_card_id() {
+        let (status, body) = super::super::no_pending_review_decision("card-8705");
+
+        assert_eq!(status.as_u16(), 409);
+        assert_eq!(
+            body.0,
+            json!({
+                "error": "no pending review-decision dispatch for this card",
+                "card_id": "card-8705",
+            })
+        );
+    }
+
     // ── normalize_optional_commit_sha ────────────────────────────────────
 
     #[test]

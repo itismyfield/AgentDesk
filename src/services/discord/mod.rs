@@ -58,7 +58,6 @@ use adk_discord::services::discord::mailbox_finish;
 use adk_discord::services::discord::mailbox_probe;
 pub(crate) use adk_engine::services::discord::inject_disposition;
 pub(crate) use adk_engine::services::discord::internal_api;
-mod mcp_credential_watcher;
 mod model_catalog;
 mod model_picker_interaction;
 pub(crate) mod monitoring_status;
@@ -222,8 +221,8 @@ use adk_discord::services::discord::tui_direct_pending_start;
 #[cfg(any(unix, test))]
 pub(crate) use herdr_owner_port::HERDR_OWNER_PORT;
 mod tui_prompt_relay;
-use adk_discord::services::discord::turn_bridge;
 use adk_discord::services::discord::turn_finalizer;
+use adk_discord::services::discord::{followup, turn_bridge, turn_context, turn_stop};
 pub(crate) use adk_runtime::services::discord::replay_policy;
 #[cfg(all(test, unix))]
 pub(crate) use tui_prompt_relay::run_codex_rehydrate_pass_for_tests;
@@ -365,7 +364,9 @@ use skills_scan::skill_dir_fingerprint_with_projects;
 use tmux::restore_tmux_watchers;
 #[cfg(unix)]
 use tmux_reaper::{cleanup_orphan_tmux_sessions, reap_dead_tmux_sessions};
-use turn_bridge::{TurnBridgeContext, spawn_turn_bridge, tmux_runtime_paths};
+use turn_bridge::spawn_turn_bridge;
+use turn_context::TurnBridgeContext;
+use turn_stop::tmux_runtime_paths;
 
 pub(crate) use crate::services::turn_orchestrator::has_soft_intervention_at;
 pub(crate) use prompt_builder::{DispatchProfile, PromptProfiles};

@@ -94,16 +94,9 @@ pub async fn run_terminal_outcome_delivery(
         state.cancel_token.turn_nonce(),
     )
     .await;
-    #[cfg(unix)]
     if !ctx.cancelled && !ctx.transport_error && !ctx.is_prompt_too_long && !ctx.recovery_retry {
-        let mut captured = state.inflight_state.clone();
-        captured.full_response = state.full_response.clone();
-        #[cfg(unix)]
-        super::super::outbound::completed_turn_ledger::o_pending::capture(
-            &state.provider,
-            &captured,
-        )
-        .await;
+        completion_proof::capture((&state.provider, &state.inflight_state, &state.full_response))
+            .await;
     }
     let claude_tui_followup_busy_readiness_timeout =
         bridge_claude_tui_followup_busy_readiness_timeout(
@@ -433,7 +426,7 @@ pub async fn run_terminal_outcome_delivery(
         // Recovery wrote `claude_tui_busy_requeue_pending` back through its state
         // borrow (now released), so the requeue re-borrows the shared locals here
         // sequentially — never aliased with the recovery call above.
-        let attempt = followup_requeue::BusyAttempt {
+        let attempt = followup::BusyAttempt {
             turn_id: turn_id.as_str(),
             cost: busy_attempt_cost,
         };
@@ -451,7 +444,13 @@ pub async fn run_terminal_outcome_delivery(
         .await;
         // Ownership is only read here; each Legacy arm below claims at its own transport.
         let direct = can_deliver_directly;
-        let o_body_cut = bridge_o_body_peek_decision(channel_id, &inflight_state, direct);
+        let o_body_cut = completion_proof::terminal_body(
+            channel_id,
+            (&provider, &inflight_state, &full_response),
+            direct,
+            &mut preserve_inflight_for_cleanup_retry,
+        )
+        .await;
         provider_failure = status_panel::provider_failure::is_provider_failure_turn(
             transport_error,
             resume_failure_detected,
@@ -476,8 +475,6 @@ pub async fn run_terminal_outcome_delivery(
         if preparation_wait {
             // The non-turn outbox owns the waiting notice; it commits no answer or footer.
         } else if o_body_cut.is_err() || silent_turn_handled {
-            // The reserved thread writer posts the held body. Keeping an inflight row
-            // would block its next input, and the bridge records no delivery here.
             body_held_for_child_writer =
                 o_body_cut == Err(cutover::IdentityError::ChildDeliveryHeld);
             preserve_inflight_for_cleanup_retry |=

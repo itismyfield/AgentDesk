@@ -13,13 +13,51 @@
 
 use super::*;
 
+pub(super) enum RecoveryPayload<'a> {
+    Text(&'a str),
+    #[cfg(unix)]
+    LiveExecutionEnded,
+}
+
+impl<'a, T: AsRef<str> + ?Sized> From<&'a T> for RecoveryPayload<'a> {
+    fn from(text: &'a T) -> Self {
+        Self::Text(text.as_ref())
+    }
+}
+
+impl RecoveryPayload<'_> {
+    pub(super) fn text(&self) -> &str {
+        match self {
+            Self::Text(text) => text,
+            #[cfg(unix)]
+            Self::LiveExecutionEnded => "",
+        }
+    }
+
+    pub(super) fn marker(
+        &self,
+        state: &inflight::InflightTurnState,
+        owned: bool,
+    ) -> Option<String> {
+        match self {
+            Self::Text(_) if !owned => None,
+            #[cfg(unix)]
+            Self::LiveExecutionEnded if state.restart_mode.is_none() => Some(
+                "⚠️ 공급자 프로세스가 종료되어 진행 중이던 응답을 이어붙이지 못했습니다."
+                    .to_owned(),
+            ),
+            _ => Some(interrupted_recovery_message(state, "")),
+        }
+    }
+}
+
 pub(super) fn interrupted_recovery_message(
     state: &inflight::InflightTurnState,
     saved_response: &str,
 ) -> String {
     state
         .restart_mode
-        .map(|mode| super::turn_bridge::handoff_interrupted_message(mode, saved_response))
+        .map(|mode| super::turn_stop::handoff_interrupted_message(mode, saved_response))
         .unwrap_or_else(|| stale_inflight_message(saved_response))
 }
 
@@ -167,7 +205,7 @@ pub(super) fn restart_report_output_path(
         .filter(|path| !path.is_empty())
         .or_else(|| {
             state.channel_name.as_ref().map(|name| {
-                crate::services::discord::turn_bridge::tmux_runtime_paths(
+                crate::services::discord::turn_stop::tmux_runtime_paths(
                     &provider.build_tmux_session_name(name),
                 )
                 .0

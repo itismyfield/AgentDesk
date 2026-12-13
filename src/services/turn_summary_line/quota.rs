@@ -201,7 +201,11 @@ struct Selection {
 
 static CACHE: LazyLock<RwLock<Cache>> = LazyLock::new(RwLock::default);
 
-pub(crate) fn record_launch(
+pub fn profile_quota_provider(provider: &str) -> Option<&str> {
+    matches!(provider, "codex" | "claude").then_some(provider)
+}
+
+pub fn record_launch(
     channel: Option<u64>,
     overlay: ProviderAuthOverlay,
 ) -> Result<ProviderAuthOverlay, String> {
@@ -213,10 +217,11 @@ pub(crate) fn record_launch(
         .filter(|response| claude(response, now).is_some())
         .and_then(|response| response.active_account_number);
     if let Some(channel) = channel
+        && let Some(provider) = profile_quota_provider(overlay.provider.as_str())
         && let Ok(mut cache) = CACHE.write()
     {
         cache.profiles.insert(
-            (overlay.provider.as_str().to_string(), channel),
+            (provider.to_string(), channel),
             Selection {
                 at: now,
                 profile: overlay.profile_id.clone(),
@@ -228,15 +233,22 @@ pub(crate) fn record_launch(
 }
 
 pub fn publish(provider: &str, profile: &str, data: &str, fetched_at: i64) {
-    if provider != "codex" && provider != "claude" {
+    let Some(provider) = profile_quota_provider(provider) else {
         return;
-    }
+    };
     let Some(fetched) = DateTime::from_timestamp(fetched_at, 0) else {
         return;
     };
     let quota = buckets(data, fetched, provider == "claude");
     if let Ok(mut cache) = CACHE.write() {
         let key = (provider.to_string(), profile.to_string());
+        if cache
+            .quotas
+            .get(&key)
+            .is_some_and(|(held, _)| *held > fetched)
+        {
+            return;
+        }
         if let Some(quota) = quota {
             cache.quotas.insert(key, (fetched, quota));
         } else {

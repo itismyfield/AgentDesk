@@ -8,6 +8,7 @@ import re
 import socket
 import stat
 import subprocess
+import sys
 from pathlib import Path
 
 import yaml
@@ -191,7 +192,10 @@ def child_environment(manifest, ambient):
     if "agy_login" in manifest:
         check_agy_login_home(manifest["agy_login"])
     if "claude_login" in manifest:
-        check_claude_slot(manifest["claude_login"])
+        login = manifest["claude_login"]
+        if sys.platform.startswith("linux") and login["config_dir"] != str(provider_home(root, "claude")):
+            raise InstanceError("Claude runtime data must stay inside the instance")
+        check_claude_slot(login)
     environment = {"PATH": claude_runtime_path(safe_absolute(manifest["worktree"]), "claude_login" in manifest),
                    "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8"}
     flags = validate_profile(manifest["profile"])

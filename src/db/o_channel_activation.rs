@@ -31,6 +31,24 @@ pub struct ActivationRows {
     pub foreign_sessions: i64,
 }
 
+async fn count_foreign_sessions<'e>(
+    executor: impl sqlx::Executor<'e, Database = Postgres>,
+    channel_id: &str,
+    local_instance: &str,
+) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sessions
+          WHERE channel_id = $1
+            AND COALESCE(LOWER(BTRIM(status)), '') NOT IN ('disconnected', 'aborted')
+            AND NULLIF(BTRIM(instance_id), '') IS NOT NULL
+            AND BTRIM(instance_id) <> $2",
+    )
+    .bind(channel_id)
+    .bind(local_instance)
+    .fetch_one(executor)
+    .await
+}
+
 /// Counts the channel's open intake rows and its live sessions owned by any instance other than
 /// `local_instance`, using the owner predicate the intake router resolves owners with.
 pub async fn activation_rows(
@@ -45,20 +63,9 @@ pub async fn activation_rows(
     .bind(channel_id)
     .fetch_one(pool)
     .await?;
-    let foreign_sessions: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM sessions
-          WHERE channel_id = $1
-            AND COALESCE(LOWER(BTRIM(status)), '') NOT IN ('disconnected', 'aborted')
-            AND NULLIF(BTRIM(instance_id), '') IS NOT NULL
-            AND BTRIM(instance_id) <> $2",
-    )
-    .bind(channel_id)
-    .bind(local_instance)
-    .fetch_one(pool)
-    .await?;
     Ok(ActivationRows {
         open_intake,
-        foreign_sessions,
+        foreign_sessions: count_foreign_sessions(pool, channel_id, local_instance).await?,
     })
 }
 
@@ -82,20 +89,9 @@ async fn read_activation_rows(
     .bind(local_instance)
     .fetch_one(&mut *connection)
     .await?;
-    let foreign_sessions: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM sessions
-          WHERE channel_id = $1
-            AND COALESCE(LOWER(BTRIM(status)), '') NOT IN ('disconnected', 'aborted')
-            AND NULLIF(BTRIM(instance_id), '') IS NOT NULL
-            AND BTRIM(instance_id) <> $2",
-    )
-    .bind(channel_id)
-    .bind(local_instance)
-    .fetch_one(&mut *connection)
-    .await?;
     Ok(ActivationRows {
         open_intake,
-        foreign_sessions,
+        foreign_sessions: count_foreign_sessions(connection, channel_id, local_instance).await?,
     })
 }
 
@@ -158,7 +154,13 @@ mod postgres_tests {
         .expect("seed intake row"); // agentdesk-audit: allow-unwrap — PostgreSQL test assertion
     }
 
-    async fn session(pool: &PgPool, key: &str, channel: &str, instance: &str, status: &str) {
+    async fn session<'e>(
+        executor: impl sqlx::Executor<'e, Database = Postgres>,
+        key: &str,
+        channel: &str,
+        instance: &str,
+        status: &str,
+    ) {
         sqlx::query(
             "INSERT INTO sessions (session_key, provider, status, channel_id, instance_id)
              VALUES ($1, 'claude', $2, $3, $4)",
@@ -167,7 +169,7 @@ mod postgres_tests {
         .bind(status)
         .bind(channel)
         .bind(instance)
-        .execute(pool)
+        .execute(executor)
         .await
         .expect("seed session row"); // agentdesk-audit: allow-unwrap — PostgreSQL test assertion
     }
@@ -179,7 +181,8 @@ mod postgres_tests {
     }
 
     #[tokio::test]
-    async fn activation_rows_count_only_open_intake_and_foreign_live_sessions_of_the_channel_pg() {
+    async fn activation_rows_count_only_open_intake_and_foreign_live_sessions_of_the_channel_pg()
+    -> Result<(), sqlx::Error> {
         let pg_db = TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate().await;
         intake(&pool, "7", "done", "done").await;
@@ -197,7 +200,17 @@ mod postgres_tests {
             foreign_sessions: 1,
         };
         assert_eq!(rows(&pool, "7").await, expected);
+
+        let mut transaction = pool.begin().await?;
+        session(&mut *transaction, "extra", "7", "worker", "idle").await;
+        assert_eq!(
+            count_foreign_sessions(&mut *transaction, "7", "gateway").await?,
+            2
+        );
+        transaction.rollback().await?;
+        assert_eq!(rows(&pool, "7").await, expected);
         pool.close().await;
         pg_db.drop().await;
+        Ok(())
     }
 }

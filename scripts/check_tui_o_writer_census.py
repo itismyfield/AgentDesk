@@ -188,7 +188,6 @@ EXPECTED_PRIMITIVES: dict[str, dict[str, int]] = {
     "outbound/serenity_reference.rs": {".send_message": 2},
     "outbound/transport.rs": {".send_message": 1, ".edit_message": 1},
     "outbound/turn_output_controller.rs": {"deliver_turn_output*": 3},
-    "outbound/turn_output_controller/fresh_send.rs": {".send_message": 1},
     "outbound/turn_output_controller/transport.rs": {
         ".edit_message": 1, ".send_message": 2, ".send_notice_once": 1,
         "replace_message_with_outcome": 1, "send_long_message*": 3,
@@ -199,7 +198,7 @@ EXPECTED_PRIMITIVES: dict[str, dict[str, int]] = {
     "queue_io/turn_admission.rs": {"send_channel_message*": 1},
     "recovery_engine/completion_delivery.rs": {"relay_recovered_body_to_placeholder": 3},
     "recovery_engine/herdr_before_start_restart.rs": {"replace_message_with_outcome": 1},
-    "recovery_engine/herdr_row_end.rs": {"relay_recovered_terminal_text_to_placeholder": 2},
+    "recovery_engine/herdr_row_end.rs": {"edit_channel_message*": 1, "send_terminal_notice_http_once": 1},
     "recovery_engine/restart_notice.rs": {"send_terminal_notice_http_once": 1},
     "recovery_engine/restore_inflight.rs": {"relay_recovered_terminal_text_to_placeholder": 2},
     "recovery_engine/terminal_text_idempotency.rs": {"replace_long_message*": 2, "send_long_message*": 2},
@@ -246,7 +245,7 @@ EXPECTED_PRIMITIVES: dict[str, dict[str, int]] = {
     "tui_prompt_relay/synthetic_start_wiring.rs": {"dispatch_channel_message": 3},
     "turn_bridge/before_start_stop.rs": {"replace_message_with_outcome": 1},
     "turn_bridge/bridge_entry_persist.rs": {"TurnGateway::send_message": 1},
-    "turn_bridge/tmux_runtime/native_stop.rs": {"send_terminal_notice_http_once": 1},
+    "turn_stop/native_stop.rs": {"send_terminal_notice_http_once": 1},
     "turn_end_summary.rs": {"send_terminal_notice": 1},
     "turn_bridge/current_message_anchor.rs": {"TurnGateway::send_message": 1},
     "turn_bridge/headless_delivery.rs": {"edit_channel_message*": 1, "send_long_message*": 1},
@@ -308,7 +307,6 @@ CENSUS: dict[str, tuple[str, ...]] = {
     "outbound/serenity_reference.rs": ("W19", "KEEP_TRANSPORT"),
     "outbound/transport.rs": ("W19", "KEEP_TRANSPORT"),
     "outbound/turn_output_controller.rs": ("W19", "KEEP_TRANSPORT"),
-    "outbound/turn_output_controller/fresh_send.rs": ("W19", "KEEP_TRANSPORT"),
     "outbound/turn_output_controller/transport.rs": ("W19", "KEEP_TRANSPORT"),
     "placeholder_controller.rs": ("1-B-panel", "KEEP_NONBODY"),
     "placeholder_controller/queued_card_gate.rs": ("1-B-panel", "KEEP_NONBODY"),
@@ -369,7 +367,7 @@ CENSUS: dict[str, tuple[str, ...]] = {
     "tui_prompt_relay/synthetic_start_wiring.rs": ("W24", "KEEP_NONBODY"),
     "turn_bridge/before_start_stop.rs": ("1-D-notice", "KEEP_NONBODY"),
     "turn_bridge/bridge_entry_persist.rs": ("1-D-notice", "KEEP_NONBODY"),
-    "turn_bridge/tmux_runtime/native_stop.rs": ("native-stop-notice", "KEEP_NONBODY"),
+    "turn_stop/native_stop.rs": ("native-stop-notice", "KEEP_NONBODY"),
     "turn_bridge/current_message_anchor.rs": ("W15", "KEEP_NONBODY"),
     "turn_bridge/headless_delivery.rs": ("W17", "KEEP_36"),
     "turn_bridge/mod.rs": ("W18", "KEEP_NONBODY"),
@@ -411,9 +409,6 @@ EXPECTED_GATES: dict[str, tuple[str, ...]] = {
     "src/services/discord/outbound/completed_turn_ledger/o_pending.rs": ("o_answers_input:peek",),
     "src/services/discord/outbound/turn_output_controller.rs": (
         "deliver_turn_output_inner:claim",
-    ),
-    "src/services/discord/outbound/turn_output_controller/fresh_send.rs": (
-        "deliver:claim",
     ),
     "src/services/discord/recovery_engine/completion_delivery.rs": (
         "o_owns_recovery_body:peek",
@@ -505,19 +500,20 @@ EXPECTED_GATES: dict[str, tuple[str, ...]] = {
     ),
     "src/services/discord/turn_bridge/terminal_outcome_delivery.rs": (
         "run_terminal_outcome_delivery:peek",
-        "run_terminal_outcome_delivery:peek",
     ),
     "src/services/discord/turn_bridge/terminal_outcome_delivery/cancel_prompt_replace.rs": (
         "handle_cancel_prompt_replace:peek",
         # The remaining body claim is reachable only outside Claude/Codex TUI.
         "handle_cancel_prompt_replace:claim",
     ),
+    "src/services/discord/turn_bridge/terminal_outcome_delivery/completion_proof.rs": (
+        "terminal_body:peek",
+    ),
     "src/services/discord/turn_bridge/terminal_outcome_delivery/foreign_terminal_handoff.rs": (
         "handle_known_owner:peek",
         "resume_with_gateway:peek",
         "resume_with_gateway:claim",
     ),
-    "src/services/discord/turn_bridge/watcher_handoff.rs": ("o_body_needs_bridge_terminal:peek",),
     "src/services/discord/turn_finalizer/watcher_backstop.rs": (
         "watcher_backstop_check:peek",
     ),

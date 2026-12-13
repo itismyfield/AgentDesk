@@ -7,10 +7,17 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import call, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 import check_env_flag as guard
 from scripts.ci.script_check_registry import registry_text
+
+
+def commit_baseline(root):
+    guard.git(root, 'init', '-q')
+    guard.git(root, 'add', 'src')
+    guard.git(root, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.com', 'commit', '-qm', 'base')
 
 
 class EnvFlagGuardTests(unittest.TestCase):
@@ -27,6 +34,20 @@ class EnvFlagGuardTests(unittest.TestCase):
                 self.assertEqual(len(guard.sites(f'fn f() {{ let enabled = {expression}; }}')), 1)
         self.assertEqual(len(guard.sites('fn f() { let raw = std::env::var("FLAG").ok(); let normalized = raw.as_deref(); matches!(normalized, Some("yes")) }')), 1)
         self.assertEqual(len(guard.sites('fn f() { std::env::var("F") == Ok("1") || std::env::var("F") == Ok("1") }')), 2)
+
+    def test_skips_idle_statement_and_keeps_aliased_read_location(self):
+        text = '''fn enabled() -> bool {
+            let idle_marker = 42;
+
+
+            let raw = std::env::var("FLAG").ok();
+            let normalized = raw.as_deref();
+            matches!(normalized, Some("yes"))
+        }'''
+        with patch.object(guard, 'BIND', wraps=guard.BIND) as bindings:
+            sites = guard.sites(text)
+        self.assertEqual(sites, [('enabled', '"FLAG"', 5)])
+        self.assertEqual(sum('idle_marker' in c.args[0] for c in bindings.finditer.call_args_list), 0)
 
     def test_import_aliases_cannot_bypass_the_reader_guard(self):
         for imports, call in [
@@ -100,19 +121,41 @@ class EnvFlagGuardTests(unittest.TestCase):
             with self.subTest(body=body):
                 self.assertEqual(len(guard.sites('fn f() { ' + body.replace('PROD', read) + ' }')), 1)
 
+    def test_delta_reuses_unchanged_source_and_reports_uncommitted_read(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / 'src'
+            src.mkdir()
+            unchanged = 'fn old() { std::env::var("OLD").as_deref() == Ok("1"); }'
+            (src / 'stable.rs').write_text(unchanged)
+            changed = src / 'changed.rs'
+            changed.write_text('fn enabled() -> bool { false }')
+            commit_baseline(root)
+            changed.write_text('fn enabled() -> bool {\n    std::env::var("NEW").as_deref() == Ok("1")\n}')
+            output = io.StringIO()
+            with (
+                patch.object(subprocess, 'check_output', wraps=subprocess.check_output) as captured,
+                patch.object(guard, 'sites', wraps=guard.sites) as analyze,
+                contextlib.redirect_stdout(output),
+            ):
+                self.assertEqual(guard.main(['--root', tmp, '--base-ref', 'HEAD']), 1)
+            for invocation in captured.call_args_list:
+                command = invocation.args[0]
+                if command[0] == 'git':
+                    self.assertNotIn('archive', command)
+            self.assertEqual(output.getvalue().splitlines(), [
+                'src/changed.rs:2 enabled: use env_flag(name, default) for "NEW"',
+                'ENV_FLAG FAIL direct=2 base=1 added=1',
+            ])
+            self.assertEqual(analyze.call_args_list.count(call(unchanged)), 1)
+
     def test_delta_rejects_new_read_without_a_baseline_file_and_fails_closed(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            def git(*args):
-                subprocess.run(['git', '-C', tmp, *args], check=True, capture_output=True)
-            git('init', '-q')
-            git('config', 'user.name', 'Fixture')
-            git('config', 'user.email', 'fixture@example.com')
             (root / 'src').mkdir()
             source = root / 'src/a.rs'
             source.write_text('fn old() { std::env::var("OLD").as_deref() == Ok("1"); }')
-            git('add', '.')
-            git('commit', '-qm', 'base')
+            commit_baseline(root)
             ci = registry_text(guard.ROOT)
             registration = re.search(r'if run_check guards "Environment bool single parser"; then\n(.*?)\nfi', ci, re.S)
             self.assertIsNotNone(registration, 'required guards registration missing')

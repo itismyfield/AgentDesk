@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import unittest
+from functools import cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import mock
@@ -24,41 +25,39 @@ sys.modules[_SPEC.name] = GATE
 _SPEC.loader.exec_module(GATE)
 
 
+@cache
+def _mirror_sources() -> tuple[tuple[Path, ...], tuple[tuple[Path, bytes], ...]]:
+    files = {
+        Path("scripts/check_clippy_allow_ratchet.py"),
+        Path("src/services/discord/health/reachability.rs"),
+        *map(Path, GATE.ALLOWED_TREE_REFERENCES),
+        *map(Path, GATE.SANCTIONED_TREE_CONSUMERS),
+        *map(Path, GATE.JUDGMENT_TREE_CONSUMERS),
+    }
+    directories = {path.parent for path in files}
+
+    def collect(directory: Path) -> None:
+        directories.add(directory)
+        for child in (REPO_ROOT / directory).iterdir():
+            relative = directory / child.name
+            if child.is_dir():
+                collect(relative)
+            else:
+                files.add(relative)
+
+    collect(Path("tests/fixtures/relay_obligation"))
+    collect(Path("src/services/discord/health/reachability"))
+    contents = tuple((path, (REPO_ROOT / path).read_bytes()) for path in sorted(files))
+    return tuple(sorted(directories)), contents
+
+
 def _mirror_repo(tmp: str) -> Path:
-    """A synthetic root carrying only what the gate reads.
-
-    Real files rather than hand-written stand-ins: the point of each case below
-    is that ONE thing is wrong, and a from-scratch fixture would differ from the
-    real tree in ways nobody chose.
-    """
     root = Path(tmp)
-    (root / "scripts").mkdir()
-    (root / "tests/fixtures").mkdir(parents=True)
-    (root / "src/services/discord/health").mkdir(parents=True)
-
-    for name in ("check_clippy_allow_ratchet.py",):
-        shutil.copy(REPO_ROOT / "scripts" / name, root / "scripts" / name)
-    shutil.copytree(
-        REPO_ROOT / "tests/fixtures/relay_obligation",
-        root / "tests/fixtures/relay_obligation",
-    )
-    shutil.copy(
-        REPO_ROOT / "src/services/discord/health/reachability.rs",
-        root / "src/services/discord/health/reachability.rs",
-    )
-    shutil.copytree(
-        REPO_ROOT / "src/services/discord/health/reachability",
-        root / "src/services/discord/health/reachability",
-    )
-    for rel in sorted(
-        GATE.ALLOWED_TREE_REFERENCES
-        | GATE.SANCTIONED_TREE_CONSUMERS
-        | GATE.JUDGMENT_TREE_CONSUMERS
-    ):
-        source = REPO_ROOT / rel
-        target = root / rel
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy(source, target)
+    directories, files = _mirror_sources()
+    for directory in directories:
+        (root / directory).mkdir(parents=True, exist_ok=True)
+    for relative, content in files:
+        (root / relative).write_bytes(content)
     return root
 
 
@@ -89,6 +88,10 @@ def _patch(path: Path, before: str, after: str) -> None:
 
 
 class SyntheticRootTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.addClassCleanup(_mirror_sources.cache_clear)
+
     def assertProblem(self, problems: list[str], needle: str) -> None:
         self.assertTrue(
             any(needle in problem for problem in problems),
@@ -96,8 +99,18 @@ class SyntheticRootTests(unittest.TestCase):
         )
 
     def test_the_mirrored_root_is_clean(self):
-        with TemporaryDirectory() as tmp:
-            self.assertEqual(_run(_mirror_repo(tmp)), [])
+        with TemporaryDirectory() as first, TemporaryDirectory() as second:
+            root = _mirror_repo(first)
+            self.assertEqual(_run(root), [])
+            target = root / GATE.OBLIGATION_REL
+            self.assertFalse(target.samefile(REPO_ROOT / GATE.OBLIGATION_REL))
+            original = target.read_bytes()
+            target.write_bytes(b"")
+            with mock.patch.object(sys.modules[__name__], "REPO_ROOT", root / "missing"):
+                fresh = _mirror_repo(second)
+            self.assertEqual((fresh / GATE.OBLIGATION_REL).read_bytes(), original)
+            self.assertEqual(target.read_bytes(), b"")
+            self.assertEqual(_run(fresh), [])
 
     def test_a_consumer_outside_the_tree_is_reported(self):
         with TemporaryDirectory() as tmp:

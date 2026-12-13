@@ -11,9 +11,11 @@ from pathlib import Path
 try:
     from scripts import check_durable_frontier_writer_call_sites as classifier
     from scripts import skip_pin_registry as registry
+    from scripts.rust_lex import RustSource
 except ModuleNotFoundError:
     import check_durable_frontier_writer_call_sites as classifier
     import skip_pin_registry as registry
+    from rust_lex import RustSource
 
 D = "src/services/discord/"
 R = D + "runtime_bootstrap/boot_retirement"
@@ -21,7 +23,7 @@ ENTRIES = {}
 # Boot activation sites are pinned per function so unrelated edits elsewhere in a file pass;
 # "*" pins a whole file.
 PROTECTED = {
-    'src/cli/dcserver.rs': {'handle_dcserver': '0d2f2c91946b4637dd29eb05360cc91651cf5e32cc29d8fe4ed45410707309a7'},
+    'src/cli/dcserver.rs': {'handle_dcserver': '7860270eec07f8af65da8935ec3414e34184c2befd62c820091b8a57932c3ddc'},
     'src/services/discord/runtime_bootstrap.rs': {'run_bot': 'dad345ecc095d454a29b56e7afab23525c5ab5a9783e7969b8a5cbfcc5062cd5',
         'start_standby_runtime': 'fe2e996b7e5fa48866d44cf039ba3d975dd5fbd15fceac68309f5db2b1cd3b6d'},
     'src/services/discord/inflight/removal/boot_reaper.rs': {
@@ -92,16 +94,33 @@ def audit(sources, entries=ENTRIES, protected=PROTECTED, skips=frozenset()):
         if "/legacy_supervision" in path:
             errors.append(f"{path}: deleted RETIRED owner restored")
         pattern = re.compile(SYMBOL.pattern + "|" + RETIRED_GATE.pattern)
-        for match in pattern.finditer(code):
-            owners = FN.findall(code[:match.start()])
-            line = code[:match.start()].count("\n") + 1
-            errors.append(f"{path}:{line}:{owners[-1] if owners else '<item>'}: external {match.group()}")
+        matches = pattern.finditer(code)
+        match = next(matches, None)
+        if match is None:
+            continue
+        functions = FN.finditer(code)
+        function = next(functions, None)
+        owner = "<item>"
+        line = 1
+        previous = 0
+        while match is not None:
+            offset = match.start()
+            while function is not None and function.end() <= offset:
+                owner = function.group(1)
+                function = next(functions, None)
+            line += code.count("\n", previous, offset)
+            previous = offset
+            errors.append(f"{path}:{line}:{owner}: external {match.group()}")
+            match = next(matches, None)
     return errors
 
 def check(root):
     try:
         files, skips = classifier._scan_inputs(root, classifier.PINNED_TEST_ONLY_MODULE_FILES)
-        sources = {p.relative_to(root).as_posix(): classifier._production_text(p) for p in files}
+        sources = {
+            p.relative_to(root).as_posix(): classifier._production_text(p, parsed=RustSource.read(p))
+            for p in files
+        }
         errors = audit(sources, skips={p.relative_to(root).as_posix() for p in skips})
     except (OSError, RuntimeError) as error:
         errors = [str(error)]

@@ -1,5 +1,43 @@
 use super::*;
 
+pub(super) async fn capture(_turn: (&ProviderKind, &InflightTurnState, &str)) {
+    #[cfg(unix)]
+    {
+        let (provider, row, answer) = _turn;
+        let mut captured = row.clone();
+        captured.full_response = answer.to_owned();
+        super::super::super::outbound::completed_turn_ledger::o_pending::capture(
+            provider, &captured,
+        )
+        .await;
+    }
+}
+
+pub(super) async fn terminal_body(
+    channel: ChannelId,
+    turn: (&ProviderKind, &InflightTurnState, &str),
+    direct: bool,
+    preserve: &mut bool,
+) -> Result<bool, cutover::IdentityError> {
+    let (provider, row, answer) = turn;
+    let decision = bridge_o_body_peek_decision(channel, row, direct);
+    if decision == Err(cutover::IdentityError::ChildDeliveryHeld)
+        && *provider == ProviderKind::Claude
+        && row.tmux_session_name.is_some()
+        && !row.has_native_herdr_input()
+        && row.routine_presentation.process_thread.is_none()
+        && row.output_path.is_some()
+        && !answer.trim().is_empty()
+    {
+        if cutover::claude_thread::accept_held_body(channel.get()).await {
+            capture(turn).await;
+            return Ok(true);
+        }
+        *preserve = true;
+    }
+    decision
+}
+
 pub(super) fn input_confirmed(
     provider: &ProviderKind,
     state: &InflightTurnState,

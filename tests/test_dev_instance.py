@@ -10,6 +10,7 @@ import sys
 import tempfile
 import unittest
 import uuid
+from unittest import mock
 
 from scripts.dev_instance.files import InstanceError
 from scripts.dev_instance.manifest import (
@@ -89,9 +90,6 @@ class InstanceDeclarationTests(unittest.TestCase):
         self.worktree = self.home / "worktree"
         self.worktree.mkdir()
         self.git("init", "-q")
-        self.git("config", "user.name", "Test Fixture")
-        self.git("config", "user.email", "test@example.invalid")
-        self.git("config", "commit.gpgsign", "false")
         (self.worktree / "fixture").write_text("committed fixture\n")
         (self.worktree / "policies").mkdir()
         (self.worktree / "policies/default-pipeline.yaml").write_text("name: fixture-pipeline\n")
@@ -101,7 +99,8 @@ class InstanceDeclarationTests(unittest.TestCase):
 
     def git(self, *args):
         return subprocess.check_output(
-            ["git", "-C", str(self.worktree), *args],
+            ["git", "-C", str(self.worktree), "-c", "user.name=Test Fixture",
+             "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", *args],
             env={"PATH": "/usr/bin:/bin", "HOME": str(self.home), "LC_ALL": "C"},
             stderr=subprocess.DEVNULL, text=True).strip()
 
@@ -111,6 +110,14 @@ class InstanceDeclarationTests(unittest.TestCase):
                        ambient if ambient is not None else {}, **ports)
 
     def test_prepare_places_worktree_pipeline_policy_and_requires_it(self):
+        fixture = InstanceDeclarationTests()
+        self.addCleanup(fixture.doCleanups)
+        with mock.patch.object(subprocess, "check_output", wraps=subprocess.check_output) as output:
+            fixture.setUp()
+        commands = [call.args[0] for call in output.call_args_list if call.args[0][0] == "git"]
+        self.assertEqual(len(commands), 3)
+        self.assertFalse(any("config" in command for command in commands))
+        self.assertEqual(fixture.git("log", "-1", "--format=%an <%ae>"), "Test Fixture <test@example.invalid>")
         self.prepare()
         policy = "policies/default-pipeline.yaml"
         self.assertEqual((self.base / self.instance_id / policy).read_bytes(), (self.worktree / policy).read_bytes())
@@ -609,20 +616,12 @@ class InstanceDeclarationTests(unittest.TestCase):
                 self.assertFalse((self.base / self.instance_id).exists())
 
     def test_occupied_loopback_ports_are_rejected(self):
-        for field, pool in (("api_port", range(18791, 18807)), ("pg_port", range(25432, 25448))):
-            with self.subTest(field=field):
-                for port in pool:
-                    listener = socket.socket()
-                    try:
-                        listener.bind(("127.0.0.1", port))
-                    except OSError:
-                        listener.close()
-                        continue
-                    break
-                else:
-                    self.fail("test port pool unavailable; cannot prove occupied-port rejection")
-                with listener:
-                    listener.listen()
+        for field, pool in (("api_port", "API_PORTS"), ("pg_port", "PG_PORTS")):
+            with self.subTest(field=field), socket.socket() as listener:
+                listener.bind(("127.0.0.1", 0))
+                listener.listen()
+                port = listener.getsockname()[1]
+                with mock.patch(f"scripts.dev_instance.manifest.{pool}", (port,)):
                     with self.assertRaisesRegex(InstanceError, "occupied"):
                         self.prepare(**{field: port})
                 self.assertFalse((self.base / self.instance_id).exists())

@@ -49,6 +49,19 @@ struct CardContext {
     blocked_reason: Option<String>,
 }
 
+fn column<'r, T>(
+    row: &'r sqlx::postgres::PgRow,
+    card_id: &str,
+    source: &str,
+    name: &str,
+) -> Result<T, String>
+where
+    T: sqlx::Decode<'r, sqlx::Postgres> + sqlx::Type<sqlx::Postgres>,
+{
+    row.try_get(name)
+        .map_err(|error| format!("decode postgres {source} {name} {card_id}: {error}"))
+}
+
 async fn load_card_summary_pg_async(
     pool: &sqlx::PgPool,
     card_id: &str,
@@ -89,30 +102,14 @@ async fn load_card_summary_pg_async(
     };
 
     Ok(CardEscalationSummary {
-        title: row
-            .try_get("title")
-            .map_err(|error| format!("decode postgres card summary title {card_id}: {error}"))?,
-        issue_number: row.try_get("github_issue_number").map_err(|error| {
-            format!("decode postgres card summary github_issue_number {card_id}: {error}")
-        })?,
-        description: row.try_get("description").map_err(|error| {
-            format!("decode postgres card summary description {card_id}: {error}")
-        })?,
-        status: row
-            .try_get("status")
-            .map_err(|error| format!("decode postgres card summary status {card_id}: {error}"))?,
-        review_status: row.try_get("review_status").map_err(|error| {
-            format!("decode postgres card summary review_status {card_id}: {error}")
-        })?,
-        blocked_reason: row.try_get("blocked_reason").map_err(|error| {
-            format!("decode postgres card summary blocked_reason {card_id}: {error}")
-        })?,
-        dispatch_count: row.try_get("dispatch_count").map_err(|error| {
-            format!("decode postgres card summary dispatch_count {card_id}: {error}")
-        })?,
-        last_agent_id: row.try_get("last_agent_id").map_err(|error| {
-            format!("decode postgres card summary last_agent_id {card_id}: {error}")
-        })?,
+        title: column(&row, card_id, "card summary", "title")?,
+        issue_number: column(&row, card_id, "card summary", "github_issue_number")?,
+        description: column(&row, card_id, "card summary", "description")?,
+        status: column(&row, card_id, "card summary", "status")?,
+        review_status: column(&row, card_id, "card summary", "review_status")?,
+        blocked_reason: column(&row, card_id, "card summary", "blocked_reason")?,
+        dispatch_count: column(&row, card_id, "card summary", "dispatch_count")?,
+        last_agent_id: column(&row, card_id, "card summary", "last_agent_id")?,
     })
 }
 
@@ -277,12 +274,9 @@ async fn load_recent_dispatch_results_pg_async(
 
     let mut results = Vec::new();
     for row in rows {
-        let dispatch_type: Option<String> = row.try_get("dispatch_type").map_err(|error| {
-            format!("decode postgres recent dispatch dispatch_type {card_id}: {error}")
-        })?;
-        let result: Option<String> = row.try_get("result").map_err(|error| {
-            format!("decode postgres recent dispatch result {card_id}: {error}")
-        })?;
+        let dispatch_type: Option<String> =
+            column(&row, card_id, "recent dispatch", "dispatch_type")?;
+        let result: Option<String> = column(&row, card_id, "recent dispatch", "result")?;
         let Some(summary) = result
             .as_deref()
             .and_then(summarize_dispatch_result_text)
@@ -333,20 +327,13 @@ async fn load_card_context_pg_async(
     }
 }
 
-fn load_escalation_emit_inputs_pg(
+async fn load_escalation_emit_inputs_pg(
     pool: &sqlx::PgPool,
     card_id: &str,
 ) -> Result<(CardEscalationSummary, Option<CardContext>), String> {
-    let card_id = card_id.to_string();
-    crate::utils::async_bridge::block_on_pg_result(
-        pool,
-        move |bridge_pool| async move {
-            let summary = load_card_summary_pg_async(&bridge_pool, &card_id).await?;
-            let context = load_card_context_pg_async(&bridge_pool, &card_id, &summary).await?;
-            Ok((summary, context))
-        },
-        |error| error,
-    )
+    let summary = load_card_summary_pg_async(pool, card_id).await?;
+    let context = load_card_context_pg_async(pool, card_id, &summary).await?;
+    Ok((summary, context))
 }
 
 fn render_context_sections(context: Option<&CardContext>) -> Vec<String> {
@@ -495,7 +482,7 @@ async fn emit_escalation_with_base_url(
     body: EmitEscalationBody,
     base_url: &str,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
-    let card_id = body.card_id.trim().to_string();
+    let card_id = body.card_id.trim();
     let reasons = body
         .reasons
         .into_iter()
@@ -512,7 +499,7 @@ async fn emit_escalation_with_base_url(
     let Some(pool) = state.pg_pool_ref() else {
         return Err(pg_unavailable());
     };
-    let (summary, context) = match load_escalation_emit_inputs_pg(pool, &card_id) {
+    let (summary, context) = match load_escalation_emit_inputs_pg(pool, card_id).await {
         Ok(loaded) => loaded,
         Err(error) => {
             tracing::warn!(%error, "[escalation] postgres load failed for {card_id}");
@@ -958,10 +945,10 @@ mod manual_decision_gate_tests {
             reasons: vec!["needs a person".to_string()],
         };
         let base_url = format!("http://{addr}");
-        let (status, Json(response)) =
-            emit_escalation_with_base_url(&test_state(&pool, Some(111)), body(), &base_url)
-                .await
-                .expect("owner DM delivery succeeds");
+        let state = test_state(&pool, Some(111));
+        let (status, Json(response)) = emit_escalation_with_base_url(&state, body(), &base_url)
+            .await
+            .expect("owner DM delivery succeeds");
         assert_eq!(status, StatusCode::OK);
         assert_eq!(response["delivery"], json!("owner_dm"));
         assert_eq!(response["owner_user_id"], json!(111));
@@ -979,8 +966,14 @@ mod manual_decision_gate_tests {
         assert_eq!(mock.dm_recipients.lock().unwrap().len(), 1);
         assert_eq!(mock.sent_messages.lock().unwrap().len(), 1);
 
-        server.abort();
         pool.close().await;
+        let closed = emit_escalation_with_base_url(&state, body(), &base_url).await;
+        server.abort();
         pg_db.drop().await;
+
+        let error = closed.expect_err("a closed shared pool must prevent delivery");
+        assert_eq!(error.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(mock.dm_recipients.lock().unwrap().len(), 1);
+        assert_eq!(mock.sent_messages.lock().unwrap().len(), 1);
     }
 }

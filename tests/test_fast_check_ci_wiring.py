@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -15,6 +16,7 @@ from unittest import mock
 from pathlib import Path, PurePosixPath
 
 import yaml
+from scripts.ci.nextest_required import SCRIPT_JOBS
 from scripts.ci.script_check_registry import registry_text
 
 
@@ -52,7 +54,6 @@ CFG_SHIM_CONSUMERS = (
     "src/services/discord/router/intake_dispatch/tests.rs",
     "src/services/discord/runtime_bootstrap/recovery_flush.rs",
     "src/services/discord/turn_finalizer.rs",
-    "src/services/discord/turn_finalizer/delivery_lease.rs",
     "src/services/discord/destructive_cancel_gate.rs",
     "src/services/discord/placeholder_live_events/tests.rs",
     "src/services/discord/tui_prompt_relay/tests.rs",
@@ -230,28 +231,16 @@ def selects(patterns: list[str], path: str) -> bool:
     return any(glob_matcher(pattern).match(path) for pattern in patterns)
 
 
-def derived_cross_os_consumers(
-    output_format: str = "paths", scope: str = "src/services/discord"
-) -> tuple[str, ...]:
+@functools.cache
+def cross_os_walk() -> dict[str, tuple[str, ...]]:
     completed = subprocess.run(
-        [sys.executable, str(CROSS_OS_CONSUMER_SCRIPT), "--format", output_format, "--scope", scope],
+        [sys.executable, str(CROSS_OS_CONSUMER_SCRIPT), "--format", "combined"],
         capture_output=True,
         text=True,
         check=True,
         cwd=REPO_ROOT,
     )
-    return tuple(completed.stdout.split())
-
-
-def unreachable_rust_files() -> tuple[str, ...]:
-    completed = subprocess.run(
-        [sys.executable, str(CROSS_OS_CONSUMER_SCRIPT), "--format", "unreachable", "--scope", "src"],
-        capture_output=True,
-        text=True,
-        check=True,
-        cwd=REPO_ROOT,
-    )
-    return tuple(completed.stdout.split())
+    return {key: tuple(value) for key, value in json.loads(completed.stdout).items()}
 
 
 def workflow_paths(root: Path = REPO_ROOT) -> tuple[Path, ...]:
@@ -300,7 +289,7 @@ def linux_lib_tests(package: str) -> frozenset[str]:
 class FastCheckCiWiringTests(unittest.TestCase):
     def test_pr_script_tool_install_retries_apt_update_once(self) -> None:
         jobs = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
-        for job_id in ("scripts", "scripts_guards", "scripts_census", "scripts_contracts", "scripts_contracts2", "scripts_contracts3"):
+        for job_id in SCRIPT_JOBS:
             with self.subTest(job=job_id):
                 commands = [
                     step["run"] for step in jobs[job_id]["steps"]
@@ -317,7 +306,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
             "github.event.pull_request.head.repo.full_name": "fork/repo",
         }
         trusted = {**context, "github.event.pull_request.head.repo.full_name": "owner/repo"}
-        for job_id in ("scripts", "scripts_guards", "scripts_census", "scripts_contracts", "scripts_contracts2", "scripts_contracts3"):
+        for job_id in SCRIPT_JOBS:
             with self.subTest(job=job_id):
                 expression = pr[job_id]["runs-on"].removeprefix("${{ fromJSON(").removesuffix(") }}")
                 for event, toggle, expected in (
@@ -410,8 +399,6 @@ class FastCheckCiWiringTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0, result.stderr)
 
     def test_large_file_guard_uses_nul_delimited_tracked_paths(self) -> None:
-        steps = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["scripts"]["steps"]
-        guard = next(step for step in steps if step.get("name") == "Large file guard")
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             (root / "scripts").symlink_to(REPO_ROOT / "scripts", target_is_directory=True)
@@ -423,7 +410,8 @@ class FastCheckCiWiringTests(unittest.TestCase):
             def run_guard(label: str) -> subprocess.CompletedProcess[str]:
                 trace = root / f"{label}.json"
                 result = subprocess.run(
-                    [guard["shell"], "-e", "-c", guard["run"]], cwd=root, capture_output=True, text=True,
+                    ["./scripts/ci-script-checks.sh", "--check", "Large file guard"],
+                    cwd=root, capture_output=True, text=True,
                     env={**env, "GIT_TRACE2_EVENT": str(trace)},
                 )
                 events = map(json.loads, trace.read_bytes().splitlines())
@@ -443,7 +431,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
             large.write_bytes(b"smaller checkout")
             rejected = run_guard("oversize")
             self.assertEqual(rejected.returncode, 1, rejected.stderr)
-            self.assertEqual(rejected.stdout, f"ERROR: tracked file exceeds 10 MiB: {large.name} ({limit + 1} bytes)\n")
+            self.assertIn(f"ERROR: tracked file exceeds 10 MiB: {large.name} ({limit + 1} bytes)\n", rejected.stdout)
             large.unlink()
             accepted = run_guard("at-limit")
             self.assertEqual(accepted.returncode, 0, accepted.stderr)
@@ -849,13 +837,13 @@ class FastCheckCiWiringTests(unittest.TestCase):
         selectors = paths_filter_definitions(workflow)["cross_os_rust"]
         self.assertEqual(
             tuple(path for path in selectors if path.startswith("src/services/discord/")),
-            derived_cross_os_consumers("globs"),
+            cross_os_walk()["relay_globs"],
         )
 
     def test_cfg_consumers_across_src_select_windows(self) -> None:
         workflow = PR_WORKFLOW.read_text(encoding="utf-8")
         filters = paths_filter_definitions(workflow)
-        consumers = derived_cross_os_consumers(scope="src")
+        consumers = cross_os_walk()["src_paths"]
         self.assertTrue(consumers)
         for selector in ("rust_compile", "cross_os_rust"):
             with self.subTest(filter=selector):
@@ -897,7 +885,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
         self.assertNotIn("src/services/discord/**", paths)
         self.assertEqual([pattern for pattern in paths if pattern.startswith("!")], [])
 
-        consumers = derived_cross_os_consumers()
+        consumers = cross_os_walk()["relay_paths"]
         self.assertGreater(len(consumers), 100)
         self.assertEqual([path for path in consumers if not selects(paths, path)], [])
         for path in CFG_SHIM_CONSUMERS:
@@ -926,7 +914,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
         is its own oracle. Pinning the unreached set turns the next resolver gap
         into a failure here rather than a green lane that proves nothing.
         """
-        unreached = unreachable_rust_files()
+        unreached = cross_os_walk()["src_unreachable"]
         expected = [path for path, _ in UNREACHABLE_RUST_FILES]
         expected.append("src/services/discord/health/stall_verdict.rs")
         self.assertEqual(unreached, tuple(sorted(expected)))
@@ -1231,6 +1219,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
                 "GFP_BASE_SHA": "${{ github.event.pull_request.base.sha }}",
                 "GFP_HEAD_SHA": "${{ github.event.pull_request.head.sha }}",
                 "TEST_LANE_BASELINE_REF": "HEAD^1",
+                "PR_CAP_MODE": "${{ vars.PR_CAP_MODE || 'enforce' }}",
                 "SCRIPT_CHECK_SHARD": "cargo",
                 "SCRIPT_CHECK_CHANGES_RESULT": "${{ needs.changes.outputs.sweep_proof == 'true' && 'full-sweep' || needs.changes.result }}",
                 "SCRIPT_CHECK_CHANGED_FILES": "${{ needs.changes.outputs.script_check_files }}",
@@ -1402,7 +1391,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
                 result = self.run_hardening_fixture(mutated)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(
-                    "protected step inventory changed; expected index [11]",
+                    "protected step inventory changed; expected index [10]",
                     result.stderr,
                 )
 
@@ -1482,8 +1471,8 @@ class FastCheckCiWiringTests(unittest.TestCase):
         rust_gate = "${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.outputs.rust_build == 'true' }}"
         cross_os = "${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && needs.changes.outputs.rust_compile == 'true' && needs.changes.outputs.cross_os_rust == 'true' }}"
         expected_if = {
-            "changes": "${{ !github.event.pull_request.draft }}", "required_contexts": JUDGE_IF, "scripts": MIRROR_IF, "scripts_guards": MIRROR_IF, "scripts_census": MIRROR_IF, "scripts_contracts": MIRROR_IF,
-            "scripts_contracts2": MIRROR_IF, "scripts_contracts3": MIRROR_IF,
+            "changes": "${{ !github.event.pull_request.draft }}", "required_contexts": JUDGE_IF,
+            **dict.fromkeys(SCRIPT_JOBS, MIRROR_IF),
             "rust_build": rust_gate, "pg15_owner_proof": n_gate, "base_compare": n_gate, "test_evidence": uncached_gate,
             "test_non_lib": uncached_gate.replace(" }}", " && needs.changes.outputs.rust_tests == 'true' }}"),
             "rust_scope": uncached_build + " && needs.rust_build.outputs.scope_workers != '[]' }}",
@@ -1547,7 +1536,16 @@ class FastCheckCiWiringTests(unittest.TestCase):
             f"| `{job_id}` | {cell(needs)} | {cell([jobs[job_id]['if']] if 'if' in jobs[job_id] else [])} |"
             for job_id, needs in sorted(rows.items())
         ]
-        self.assertEqual([line.strip() for line in blocks[0].splitlines()], expected)
+        shards = SCRIPT_JOBS.keys() - {"scripts"}
+        ordered = [name for name in rows["required_contexts"] if name in shards]
+        self.assertCountEqual(ordered, shards)
+        documented = []
+        for line in blocks[0].splitlines():
+            if line.strip().startswith("| `scripts_*` |"):
+                documented.extend(line.strip().replace("scripts_*", name) for name in sorted(shards))
+            else:
+                documented.append(line.strip().replace("`scripts_*`", cell(ordered)))
+        self.assertEqual(documented, expected)
 
     def test_duplicate_required_job_id_is_rejected_before_last_wins_resolution(self) -> None:
         workflow = PR_WORKFLOW.read_text(encoding="utf-8")
@@ -1683,12 +1681,12 @@ class FastCheckCiWiringTests(unittest.TestCase):
                 if code:
                     self.assertIn("content hash mismatch", result.stdout + result.stderr)
 
-    def test_warning_ceiling_and_cap_adjacency_reject_bypass(self) -> None:
+    def test_warning_ceiling_and_cap_mode_reject_bypass(self) -> None:
         workflow = PR_WORKFLOW.read_text(encoding="utf-8")
         main = MAIN_WORKFLOW.read_text(encoding="utf-8")
         command = 'python3 scripts/check_clippy_warning_count.py --input target/clippy-observation/diagnostics.jsonl --output target/clippy-observation/report.json --baseline scripts/clippy_warning_baseline.json --base-ref '
         variants = (
-            (workflow.replace("      - name: Production PR cap\n", '      - run: echo PR_CAP_CI=0 >> "$GITHUB_ENV"\n\n      - name: Production PR cap\n', 1), main, "production PR cap"),
+            (workflow.replace("          SCRIPT_CHECK_SHARD: cargo", "          SCRIPT_CHECK_SHARD: cargo\n          PR_CAP_CI: '0'", 1), main, "aggregate effective execution changed"),
             (workflow.replace(command + '"$CLIPPY_BASE_REF"', 'true', 1), main, "PR warning ceiling"),
             (workflow, main.replace(command + "HEAD^1", "true", 1), "main Clippy observation"),
         )
@@ -2233,7 +2231,7 @@ puts Digest::SHA256.hexdigest(JSON.generate(canonical))
             (root / "scripts/required-check-mirror.sh").write_text(
                 helper, encoding="utf-8"
             )
-            (root / "scripts/ci").mkdir()
+            shutil.copytree(REPO_ROOT / "scripts/ci/checks.d", root / "scripts/ci/checks.d")
             for helper in ("nextest_required.py", "cargo_test_filters.py", "generated_artifact_steps.rb",
                            "main_script_check_shards.rb", "reuse_pr_sweep.py", Path(PR_NEXTEST_WIRING).name, Path(PR_NEXTEST_WORKER).name,
                            "preinstalled_tools_wiring.rb", "nextest_archives.py", "runner-memory.sh"):
@@ -2374,7 +2372,6 @@ puts Digest::SHA256.hexdigest(JSON.generate(canonical))
     def test_hardening_rejection_catalog_pr_aggregate(self) -> None:
         scripts = "scripts"
         aggregate = "Run script checks"
-        cap = "Production PR cap"
         evidence = "Upload giant-file progress evidence"
         cases = (
             (scripts, aggregate, None, "", 'must retain exactly one "Run script checks" step'),
@@ -2382,7 +2379,7 @@ puts Digest::SHA256.hexdigest(JSON.generate(canonical))
             (scripts, aggregate, "        shell: bash\n", "        shell: bash\n        continue-on-error: true\n", '"Run script checks" step must not continue on error'),
             (scripts, aggregate, "./scripts/ci-script-checks.sh", "true", '"Run script checks" step must run exactly'),
             (scripts, aggregate, "        shell: bash\n", "        shell: sh\n", "Script checks aggregate effective execution changed"),
-            (scripts, cap, "        shell: bash\n", "        shell: bash\n        if: false\n", "production PR cap must retain its unconditional exact post-aggregate execution"),
+            (scripts, aggregate, "vars.PR_CAP_MODE || 'enforce'", "'off'", "aggregate effective execution changed"),
             (scripts, evidence, "        if: always()\n", "        if: success()\n", "giant-file progress evidence upload must remain exact and unconditional"),
             ("scripts_guards", None, "    timeout-minutes: 45\n", "    timeout-minutes: 46\n", "Script checks shard job scripts_guards must retain the exact fixed job surface"),
             # Raw YAML sees the last spelling of shell. Psych treats the tagged key as distinct.

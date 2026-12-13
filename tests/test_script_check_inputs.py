@@ -11,12 +11,14 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
 
 import yaml
 
 from scripts.ci import script_check_inputs as selector
+from scripts.ci.nextest_required import SCRIPT_JOBS
 from scripts.ci.script_check_registry import check_files, registry_text, runner_prelude
 
 
@@ -65,6 +67,27 @@ class ScriptCheckInputSelection(unittest.TestCase):
         self.assertEqual(set(skipped), set(registered))
         for title, inputs in registered.items():
             self.assertEqual(skipped[title], selector.COMMON_INPUTS + inputs)
+
+    def test_skip_tsv_matches_each_shared_glob_once_per_path(self) -> None:
+        paths = ["README.md", "src/unrelated.rs", "README.md"]
+        env = self.env(SCRIPT_CHECK_CHANGED_FILES=json.dumps(paths))
+        selected = {"User feature map static check", "User feature map generation contract"}
+        expected = "".join(
+            f"{title}\t{' '.join(selector.COMMON_INPUTS + inputs)}\n"
+            for title, inputs in selector.SELF_TEST_INPUTS.items() if title not in selected
+        )
+        with (
+            patch.dict(os.environ, env),
+            patch.object(sys, "argv", [str(HELPER)]),
+            patch.object(sys, "stdout", new_callable=StringIO) as output,
+            patch.object(selector, "fnmatchcase", wraps=selector.fnmatchcase) as match,
+        ):
+            selector.main()
+        self.assertEqual(output.getvalue(), expected)
+        pairs = [call.args for call in match.call_args_list]
+        self.assertIn(("src/unrelated.rs", "*.rs"), pairs)
+        self.assertIn(("src/unrelated.rs", "src/**"), pairs)
+        self.assertEqual(len(pairs), len(set(pairs)))
 
     def test_self_test_inventory_is_nonempty_and_independent_of_pr_selection(self) -> None:
         done = subprocess.run([sys.executable, str(HELPER), "--list-self-tests"], cwd=ROOT,
@@ -207,7 +230,7 @@ class ScriptCheckInputSelection(unittest.TestCase):
                 self.assertIn("script_check_files", select(filters, [path]))
         self.assertEqual(changes["outputs"]["script_check_files"],
                          "${{ steps.filter.outputs.script_check_files_files }}")
-        for job_id in ("scripts", "scripts_guards", "scripts_census", "scripts_contracts", "scripts_contracts2", "scripts_contracts3"):
+        for job_id in SCRIPT_JOBS:
             job = jobs[job_id]
             self.assertEqual(job["needs"], "changes")
             self.assertEqual(job["if"], "${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}")
@@ -371,6 +394,11 @@ class ScriptCheckInputSelection(unittest.TestCase):
         calls = [line.strip() for line in blocks[0].split("\nfi", 1)[0].splitlines()[1:]
                  if line.startswith('"$PYTHON"')]
         self.assertEqual(calls.count('"$PYTHON" scripts/check_tui_o_writer_census.py'), 1)
+        self.assertEqual(calls.count('"$PYTHON" -m unittest tests.test_check_tui_o_writer_census'), 1)
+        self.assertEqual(calls.count('"$PYTHON" -m unittest tests.test_terminal_notice_census'), 1)
+        self.assertEqual(aggregate.count("Legacy restart replay activation validator (#5925)"), 0)
+        self.assertEqual(calls.count('"$PYTHON" -m unittest tests.test_check_p5925_activation'), 1)
+        self.assertEqual(aggregate.count("p5925_activation"), 1)
         self.assertEqual([call for call in calls if "legacy_body_gate" in call], [])
 
     def test_isolated_guards_execute_real_declarations_without_rust_tools(self) -> None:
@@ -446,6 +474,8 @@ class ScriptCheckInputSelection(unittest.TestCase):
             "crates/adk-base/Cargo.toml": "Dependency crate test-only cfg ratchet",
             "scripts/config_snapshot_reader_exceptions.json": "Config snapshot disk-reader zero guard",
             "scripts/tui_o_body_probes.json": "TUI O writer census: Legacy send sites and cutover gates",
+            "scripts/check_p5925_activation.py": "TUI O writer census: Legacy send sites and cutover gates",
+            "tests/test_check_p5925_activation.py": "TUI O writer census: Legacy send sites and cutover gates",
             "policies/lib/auto-queue-log.js": "Run-owner raw owner-write allowlist",
             "scripts/ci/test_wait_allowlist.txt": "Rust test source wiring and PG classification",
             "tests/runtime_root.rs": "Rust test source wiring and PG classification",

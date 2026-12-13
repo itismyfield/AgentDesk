@@ -108,6 +108,49 @@ async fn manual_dm_notification_uses_v3_dm_target_and_dedupes_before_resolve() {
 }
 
 #[tokio::test]
+async fn manual_reservation_replays_first_receipt_before_dm_retry() {
+    use std::ops::ControlFlow::Continue;
+
+    let client = MockManualOutboundClient::default();
+    let dedup = OutboundDeduper::new();
+    let id = ManualOutboundDeliveryId {
+        correlation_id: "manual:42",
+        semantic_event_id: "delivery:1",
+    };
+    let key = manual_dedup_key("announce", "dm:42", id);
+    assert!(matches!(
+        reserve_manual_delivery(&dedup, None).await,
+        Continue(None)
+    ));
+    assert!(matches!(
+        reserve_manual_delivery(&dedup, Some(&key)).await,
+        Continue(Some(_))
+    ));
+
+    let retry = "x".repeat(DISCORD_HARD_LIMIT_CHARS + 1);
+    let send = |content| {
+        deliver_manual_dm_notification(&client, &dedup, 42, content, "announce", None, Some(id))
+    };
+    let ManualDeliveryOutcome::Sent {
+        message_id,
+        delivery: None,
+    } = send("hello").await
+    else {
+        panic!("expected an initial DM receipt");
+    };
+    assert_eq!(message_id, "message-1");
+    let duplicate = ManualDeliveryOutcome::Sent {
+        message_id,
+        delivery: Some("duplicate"),
+    };
+    let replay = reserve_manual_delivery(&dedup, Some(&key)).await;
+    assert_eq!(replay.break_value().as_ref(), Some(&duplicate));
+    assert_eq!(send(&retry).await, duplicate);
+    assert_eq!(*client.dm_resolutions.lock().unwrap(), ["42"]);
+    assert_eq!(*client.posts.lock().unwrap(), ["hello"]);
+}
+
+#[tokio::test]
 async fn manual_same_delivery_id_different_target_channel_does_not_dedupe() {
     // The dedupe key includes the resolved target channel, so the same delivery id
     // sent to another channel is a new delivery.

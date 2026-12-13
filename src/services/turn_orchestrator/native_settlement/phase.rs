@@ -1,16 +1,18 @@
 use std::collections::BTreeMap;
 
-use super::AttemptId;
+use serde::{Deserialize, Serialize};
+
+use super::{AttemptId, State};
 
 pub type Receipts = BTreeMap<ReceiptKind, Receipt>;
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct SourceId {
     pub path: String,
     pub ino: u64,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SourceHandle {
     pub owner: u64,
     pub source: SourceId,
@@ -19,19 +21,19 @@ pub struct SourceHandle {
     pub ordinal: u64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Frame {
     pub hash: u64,
     pub offset: u64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum ReceiptKind {
     User,
     Command,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct Receipt {
     pub source: SourceId,
     pub generation: u64,
@@ -39,18 +41,100 @@ pub struct Receipt {
     pub row: u64,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Supersession {
-    pub by: AttemptId,
-    pub receipt: Receipt,
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Supersession {
+    NativeReceipt { by: AttemptId, receipt: Receipt },
+    ForeignInterrupt(VerifiedInterrupt),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Barrier {
-    pub superseded_by: Option<Supersession>,
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VerifiedInterrupt(Box<ForeignWitness>);
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForeignWitness {
+    namespace: String,
+    ticket: crate::domain::human_input::native_source::Ticket,
+    membership_range: [u64; 2],
+    membership_row: String,
+    foreign_range: [u64; 2],
+    foreign_row: String,
+    foreign_hashes: Vec<String>,
+    through: u64,
+    registrations_fingerprint: String,
+    digest: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Barrier {
+    ForeignPrompt(Box<ForeignWitness>),
+    Superseded(Supersession),
+}
+
+impl Barrier {
+    #[cfg(unix)]
+    pub fn from_stored(
+        namespace: &str,
+        saved: &crate::services::tui_input::human_frame::history::v2::native::Settlement,
+    ) -> Result<Option<Self>, String> {
+        let Some((b, digest)) = saved.stored_barrier(namespace)? else {
+            return Ok(None);
+        };
+        let witness = Box::new(ForeignWitness {
+            digest,
+            namespace: b.namespace,
+            ticket: b.ticket,
+            membership_range: b.membership_range,
+            membership_row: b.membership_row,
+            foreign_range: b.foreign_range,
+            foreign_row: b.foreign_row,
+            foreign_hashes: b.foreign_hashes,
+            through: b.through,
+            registrations_fingerprint: b.registrations_fingerprint,
+        });
+        Ok(Some(match saved.outcome {
+            None => Self::ForeignPrompt(witness),
+            Some(_) => Self::Superseded(Supersession::ForeignInterrupt(VerifiedInterrupt(witness))),
+        }))
+    }
+
+    pub(super) fn validate(&self, state: &State, id: &AttemptId) -> Result<(), Refusal> {
+        let valid = match self {
+            Self::Superseded(Supersession::NativeReceipt { by, receipt }) => {
+                let held = state
+                    .attempts
+                    .get(by)
+                    .and_then(|owner| owner.phase.receipts())
+                    .and_then(|receipts| receipts.get(&receipt.kind));
+                by != id && held == Some(receipt)
+            }
+            Self::ForeignPrompt(w)
+            | Self::Superseded(Supersession::ForeignInterrupt(VerifiedInterrupt(w))) => {
+                let attempt = &state.attempts[id];
+                let source = w.ticket.source.as_ref().ok_or(Refusal::ForeignSource)?;
+                let handle = attempt.phase.source().ok_or(Refusal::Unbound)?;
+                let file = &handle.source;
+                let owner = |kind, row| state.rows.get(&(file.clone(), kind, row));
+                let kinds = [ReceiptKind::User, ReceiptKind::Command];
+                w.namespace == id.namespace
+                    && w.ticket.key["attempt"]["nonce"] == id.key
+                    && w.ticket.key["identity"]["primary"] == attempt.ticket.input
+                    && w.ticket.channel_id == handle.owner
+                    && source.transcript == std::path::Path::new(&file.path)
+                    && source.file[1] == file.ino
+                    && w.through <= handle.range[1]
+                    && kinds
+                        .iter()
+                        .any(|&k| owner(k, w.membership_range[0]) == Some(id))
+                    && kinds
+                        .iter()
+                        .all(|&k| owner(k, w.foreign_range[0]).is_none())
+            }
+        };
+        valid.then_some(()).ok_or(Refusal::UnprovenSupersession)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Disposition {
     Executed,
     Withdrawn,
@@ -60,7 +144,7 @@ pub enum Disposition {
     Abstained,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Outcome {
     pub disposition: Disposition,
     pub range: Option<[u64; 2]>,
@@ -82,14 +166,19 @@ pub enum Command {
     RecordBarrier(Barrier),
     CommitOutcome(Outcome),
     CommitControl(Control),
-    CommitSuperseded(Supersession),
-    CommitAbstain { source_idle: bool },
+    CommitSuperseded {
+        proof: Supersession,
+        range: Option<[u64; 2]>,
+    },
+    CommitAbstain {
+        source_idle: bool,
+    },
     AckWithdrawalNotice,
     AckCleanup,
     Retire,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AttemptPhase {
     Planned {
         frame: Frame,
@@ -122,12 +211,14 @@ pub enum AttemptPhase {
     OutcomeCommitted {
         source: Option<SourceHandle>,
         receipts: Receipts,
+        barrier: Option<Barrier>,
         outcome: Outcome,
         withdrawal_notice_acked: bool,
     },
     CleanupDone {
         source: Option<SourceHandle>,
         receipts: Receipts,
+        barrier: Option<Barrier>,
         outcome: Outcome,
     },
     Retired {
@@ -143,7 +234,9 @@ pub enum Refusal {
     StaleEpoch,
     UnknownAttempt,
     AttemptExists,
+    KeyAlreadyIssued,
     AdmissionHeld,
+    OverBudget,
     ForeignSource,
     Unbound,
     InvalidOutcome,
@@ -172,17 +265,6 @@ impl Outcome {
             None => !needs_range,
         }
     }
-
-    fn of(control: Control) -> Self {
-        let disposition = match control {
-            Control::Cancelled => Disposition::Cancelled,
-            Control::OperatorReleased => Disposition::OperatorReleased,
-        };
-        Self {
-            disposition,
-            range: None,
-        }
-    }
 }
 
 impl Command {
@@ -196,7 +278,7 @@ impl Command {
             Self::RecordBarrier(_) => "RecordBarrier",
             Self::CommitOutcome(_) => "CommitOutcome",
             Self::CommitControl(_) => "CommitControl",
-            Self::CommitSuperseded(_) => "CommitSuperseded",
+            Self::CommitSuperseded { .. } => "CommitSuperseded",
             Self::CommitAbstain { .. } => "CommitAbstain",
             Self::AckWithdrawalNotice => "AckWithdrawalNotice",
             Self::AckCleanup => "AckCleanup",
@@ -205,16 +287,15 @@ impl Command {
     }
 
     fn outcome(&self) -> Option<Outcome> {
-        match self {
-            Self::CommitOutcome(outcome) => Some(*outcome),
-            Self::CommitControl(control) => Some(Outcome::of(*control)),
-            Self::CommitSuperseded(_) => Some(Outcome::of(Control::Cancelled)),
-            Self::CommitAbstain { .. } => Some(Outcome {
-                disposition: Disposition::Abstained,
-                range: None,
-            }),
-            _ => None,
-        }
+        let (disposition, range) = match self {
+            Self::CommitOutcome(outcome) => return Some(*outcome),
+            Self::CommitControl(Control::Cancelled) => (Disposition::Cancelled, None),
+            Self::CommitControl(Control::OperatorReleased) => (Disposition::OperatorReleased, None),
+            Self::CommitSuperseded { range, .. } => (Disposition::Cancelled, *range),
+            Self::CommitAbstain { .. } => (Disposition::Abstained, None),
+            _ => return None,
+        };
+        Some(Outcome { disposition, range })
     }
 }
 
@@ -269,6 +350,16 @@ impl AttemptPhase {
         }
     }
 
+    pub fn barrier(&self) -> Option<&Barrier> {
+        match self {
+            Self::Barriered { barrier, .. } => Some(barrier),
+            Self::OutcomeCommitted { barrier, .. } | Self::CleanupDone { barrier, .. } => {
+                barrier.as_ref()
+            }
+            _ => None,
+        }
+    }
+
     pub fn outcome(&self) -> Option<Outcome> {
         match self {
             Self::OutcomeCommitted { outcome, .. } | Self::CleanupDone { outcome, .. } => {
@@ -300,10 +391,22 @@ impl AttemptPhase {
     }
 
     pub(super) fn apply(&self, command: &Command) -> Result<Option<Self>, Refusal> {
+        use AttemptPhase::*;
+        use Command::*;
         let illegal = || Refusal::Illegal {
             phase: self.name(),
             command: command.name(),
         };
+        if let CommitSuperseded { proof, range } = command {
+            if !matches!(self.barrier(), Some(Barrier::Superseded(exact)) if exact == proof) {
+                return Err(illegal());
+            }
+            if let Supersession::ForeignInterrupt(VerifiedInterrupt(w)) = proof
+                && *range != Some([w.membership_range[1], w.foreign_range[1]])
+            {
+                return Err(Refusal::InvalidOutcome);
+            }
+        }
         if let Some(outcome) = command.outcome() {
             if !outcome.valid() {
                 return Err(Refusal::InvalidOutcome);
@@ -315,172 +418,134 @@ impl AttemptPhase {
                     Err(Refusal::OutcomeFixed)
                 };
             }
-        }
-        let committed = |source: Option<&SourceHandle>, receipts: Option<&Receipts>| {
-            let outcome = command.outcome().ok_or_else(illegal)?;
-            Ok(Some(Self::OutcomeCommitted {
-                source: source.cloned(),
-                receipts: receipts.cloned().unwrap_or_default(),
+            use Disposition::*;
+            match (self, command) {
+                (Keyed { .. } | Receipted { .. }, CommitOutcome(_))
+                    if matches!(outcome.disposition, Withdrawn | Transferred) => {}
+                (Receipted { .. }, CommitOutcome(_))
+                    if matches!(outcome.disposition, Executed | Cancelled)
+                        && outcome.range.is_some() => {}
+                (Keyed { .. } | Receipted { .. }, CommitControl(_))
+                | (Barriered { .. }, CommitControl(Control::OperatorReleased))
+                | (
+                    Barriered {
+                        barrier: Barrier::Superseded(Supersession::NativeReceipt { .. }),
+                        ..
+                    },
+                    CommitControl(_),
+                )
+                | (
+                    Barriered { .. },
+                    CommitSuperseded { .. } | CommitAbstain { source_idle: true },
+                ) => {}
+                _ => return Err(illegal()),
+            }
+            return Ok(Some(OutcomeCommitted {
+                source: self.source().cloned(),
+                receipts: self.receipts().cloned().unwrap_or_default(),
+                barrier: self.barrier().cloned(),
                 outcome,
                 withdrawal_notice_acked: false,
-            }))
-        };
+            }));
+        }
         match (self, command) {
-            (Self::Planned { frame }, Command::BindSource(source)) => Ok(Some(Self::Bound {
+            (Planned { frame }, BindSource(source)) => Ok(Some(Bound {
                 source: source.clone(),
                 frame: *frame,
             })),
-            (Self::Planned { frame } | Self::Bound { frame, .. }, Command::MarkKeyed) => {
-                Ok(Some(Self::Keyed {
-                    source: self.source().cloned(),
-                    frame: *frame,
-                }))
-            }
-            (Self::Planned { frame } | Self::Bound { frame, .. }, Command::MarkNotSent) => {
-                Ok(Some(Self::NotSent {
-                    frame_hash: frame.hash,
-                }))
-            }
-            (Self::Planned { frame } | Self::Bound { frame, .. }, Command::MarkAbandoned) => {
-                Ok(Some(Self::Abandoned {
-                    frame_hash: frame.hash,
-                }))
-            }
-            (Self::NotSent { .. }, Command::MarkNotSent)
-            | (Self::Abandoned { .. }, Command::MarkAbandoned)
-            | (Self::Keyed { .. } | Self::Receipted { .. }, Command::MarkKeyed) => Ok(None),
+            (Planned { frame } | Bound { frame, .. }, MarkKeyed) => Ok(Some(Keyed {
+                source: self.source().cloned(),
+                frame: *frame,
+            })),
+            (Planned { frame } | Bound { frame, .. }, MarkNotSent) => Ok(Some(NotSent {
+                frame_hash: frame.hash,
+            })),
+            (Planned { frame } | Bound { frame, .. }, MarkAbandoned) => Ok(Some(Abandoned {
+                frame_hash: frame.hash,
+            })),
+            (NotSent { .. }, MarkNotSent)
+            | (Abandoned { .. }, MarkAbandoned)
+            | (Keyed { .. } | Receipted { .. }, MarkKeyed) => Ok(None),
             (
-                Self::Keyed {
+                Keyed {
                     source: None,
                     frame,
                 },
-                Command::BindSource(source),
-            ) => Ok(Some(Self::Keyed {
+                BindSource(source),
+            ) => Ok(Some(Keyed {
                 source: Some(source.clone()),
                 frame: *frame,
             })),
-            (Self::Keyed { source: None, .. }, Command::RecordReceipt(_)) => Err(Refusal::Unbound),
-            (
-                Self::Keyed {
-                    source: Some(source),
-                    frame,
-                },
-                Command::RecordReceipt(receipt),
-            ) => Ok(Some(Self::Receipted {
-                source: source.clone(),
-                frame: *frame,
-                receipts: Receipts::from([(receipt.kind, receipt.clone())]),
-            })),
-            (
-                Self::Receipted {
-                    source,
-                    frame,
-                    receipts,
-                },
-                Command::RecordReceipt(receipt),
-            ) => {
-                match receipts.get(&receipt.kind) {
-                    Some(held) if held == receipt => return Ok(None),
-                    Some(_) => return Err(Refusal::ReceiptConflict),
-                    None => {}
+            (Keyed { frame, .. } | Receipted { frame, .. }, RecordReceipt(receipt)) => {
+                let source = self.source().ok_or(Refusal::Unbound)?;
+                let mut receipts = self.receipts().cloned().unwrap_or_default();
+                if let Some(held) = receipts.insert(receipt.kind, receipt.clone()) {
+                    return if held == *receipt {
+                        Ok(None)
+                    } else {
+                        Err(Refusal::ReceiptConflict)
+                    };
                 }
-                let mut receipts = receipts.clone();
-                receipts.insert(receipt.kind, receipt.clone());
-                Ok(Some(Self::Receipted {
+                Ok(Some(Receipted {
                     source: source.clone(),
                     frame: *frame,
                     receipts,
                 }))
             }
             (
-                Self::Receipted {
+                Receipted {
                     source,
                     frame,
                     receipts,
                 },
-                Command::RecordBarrier(barrier),
-            ) => Ok(Some(Self::Barriered {
+                RecordBarrier(barrier),
+            ) => Ok(Some(Barriered {
                 source: source.clone(),
                 frame: *frame,
                 receipts: receipts.clone(),
                 barrier: barrier.clone(),
             })),
             (
-                Self::Keyed { .. },
-                Command::CommitOutcome(Outcome {
-                    disposition: Disposition::Withdrawn | Disposition::Transferred,
-                    ..
-                }),
-            )
-            | (Self::Keyed { .. } | Self::Receipted { .. }, Command::CommitControl(_))
-            | (Self::Barriered { .. }, Command::CommitControl(_))
-            | (Self::Barriered { .. }, Command::CommitAbstain { source_idle: true }) => {
-                committed(self.source(), self.receipts())
-            }
-            (
-                Self::Receipted { .. },
-                Command::CommitOutcome(Outcome {
-                    disposition:
-                        Disposition::Executed | Disposition::Withdrawn | Disposition::Transferred,
-                    ..
-                }),
-            ) => committed(self.source(), self.receipts()),
-            (
-                Self::Barriered {
-                    barrier:
-                        Barrier {
-                            superseded_by: Some(exact),
-                        },
-                    ..
-                },
-                Command::CommitSuperseded(evidence),
-            ) if exact == evidence => committed(self.source(), self.receipts()),
-            (
-                Self::OutcomeCommitted {
-                    source,
-                    receipts,
+                OutcomeCommitted {
                     outcome,
                     withdrawal_notice_acked,
+                    ..
                 },
-                Command::AckWithdrawalNotice,
+                AckWithdrawalNotice,
             ) if outcome.disposition == Disposition::Withdrawn => {
                 if *withdrawal_notice_acked {
                     return Ok(None);
                 }
-                Ok(Some(Self::OutcomeCommitted {
-                    source: source.clone(),
-                    receipts: receipts.clone(),
+                Ok(Some(OutcomeCommitted {
+                    source: self.source().cloned(),
+                    receipts: self.receipts().cloned().unwrap_or_default(),
+                    barrier: self.barrier().cloned(),
                     outcome: *outcome,
                     withdrawal_notice_acked: true,
                 }))
             }
             (
-                Self::OutcomeCommitted {
-                    source,
-                    receipts,
-                    outcome,
-                    ..
+                OutcomeCommitted {
+                    outcome, receipts, ..
                 },
-                Command::AckCleanup,
-            ) => Ok(Some(Self::CleanupDone {
-                source: source.clone(),
+                AckCleanup,
+            ) => Ok(Some(CleanupDone {
+                source: self.source().cloned(),
                 receipts: receipts.clone(),
+                barrier: self.barrier().cloned(),
                 outcome: *outcome,
             })),
             (
-                Self::CleanupDone {
-                    source,
-                    receipts,
-                    outcome,
+                CleanupDone {
+                    outcome, receipts, ..
                 },
-                Command::Retire,
-            ) => Ok(Some(Self::Retired {
-                source: source.clone(),
+                Retire,
+            ) => Ok(Some(Retired {
+                source: self.source().cloned(),
                 receipts: receipts.clone(),
                 disposition: outcome.disposition,
             })),
-            (Self::CleanupDone { .. }, Command::AckCleanup)
-            | (Self::Retired { .. }, Command::Retire) => Ok(None),
+            (CleanupDone { .. }, AckCleanup) | (Retired { .. }, Retire) => Ok(None),
             _ => Err(illegal()),
         }
     }

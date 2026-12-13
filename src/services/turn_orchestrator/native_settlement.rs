@@ -1,9 +1,13 @@
+mod evidence;
 mod phase;
 mod retention;
 #[cfg(test)]
 mod settlement_tests;
+mod store;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::{Deserialize, Serialize};
 
 pub use phase::{
     AttemptPhase, Barrier, Command, Control, Disposition, Frame, Outcome, Receipt, ReceiptKind,
@@ -11,20 +15,21 @@ pub use phase::{
 };
 use retention::Obligation;
 pub use retention::{Budget, Provenance};
+pub use store::{ChannelStore, StoreError};
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct AttemptId {
     pub namespace: String,
     pub key: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ticket {
     pub input: u64,
     pub generation: u64,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Attempt {
     pub ticket: Ticket,
     pub phase: AttemptPhase,
@@ -44,6 +49,7 @@ pub enum SettlementEvent {
     CloseSource {
         ordinal: u64,
     },
+    CompactDrain,
 }
 
 type RowKey = (SourceId, ReceiptKind, u64);
@@ -52,7 +58,7 @@ fn row_key(receipt: &Receipt) -> RowKey {
     (receipt.source.clone(), receipt.kind, receipt.row)
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct InputRecord {
     planned: u32,
     no_key: u32,
@@ -61,14 +67,77 @@ struct InputRecord {
     delivered: Option<AttemptId>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct State {
     revision: u64,
+    #[serde(with = "store::pairs")]
     attempts: BTreeMap<AttemptId, Attempt>,
     inputs: BTreeMap<u64, InputRecord>,
     input_fence: u64,
+    #[serde(with = "store::pairs")]
     rows: BTreeMap<RowKey, AttemptId>,
     floor: retention::Floor,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    migration_drain: Option<MigrationDrain>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct MigrationDrain {
+    inputs: BTreeSet<u64>,
+    attempts: BTreeSet<AttemptId>,
+    #[serde(with = "store::pairs")]
+    sources: BTreeMap<SourceId, u64>,
+    normalized_bytes: u64,
+    quota: u64,
+}
+
+impl MigrationDrain {
+    fn freeze(state: &State, normalized_bytes: usize) -> Result<Self, String> {
+        let mut frozen = Self {
+            inputs: state.inputs.keys().copied().collect(),
+            attempts: state.attempts.keys().cloned().collect(),
+            sources: state.floor.sources.clone(),
+            normalized_bytes: normalized_bytes as u64,
+            quota: u64::MAX,
+        };
+        let metadata = serde_json::to_vec(&frozen).map_err(|error| error.to_string())?;
+        let envelope_and_counters = 128 + 21 * frozen.sources.len() as u128;
+        let total = normalized_bytes as u128
+            + metadata.len() as u128
+            + envelope_and_counters
+            + frozen.completion_reserve(state)?;
+        frozen.quota = u64::try_from(total).map_err(|error| error.to_string())?;
+        Ok(frozen)
+    }
+
+    fn permits(&self, state: &State, event: &SettlementEvent) -> bool {
+        match event {
+            SettlementEvent::Plan {
+                attempt, ticket, ..
+            } => {
+                self.inputs.contains(&ticket.input)
+                    && self.attempts.contains(attempt)
+                    && state.attempts.contains_key(attempt)
+            }
+            SettlementEvent::Attempt { attempt, command } => {
+                state.attempts.get(attempt).is_some_and(|held| {
+                    self.attempts.contains(attempt)
+                        && self.inputs.contains(&held.ticket.input)
+                        && match command {
+                            Command::BindSource(handle) => {
+                                matches!(held.phase, AttemptPhase::Keyed { source: None, .. })
+                                    && self.sources.get(&handle.source) == Some(&handle.ordinal)
+                            }
+                            Command::MarkKeyed => held.phase.may_have_sent(),
+                            Command::RecordReceipt(row) => self.sources.contains_key(&row.source),
+                            _ => true,
+                        }
+                })
+            }
+            SettlementEvent::CloseSource { ordinal } => self.sources.values().any(|n| n == ordinal),
+            SettlementEvent::CompactDrain => true,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -93,6 +162,10 @@ impl ChannelSettlement {
         }
     }
 
+    pub fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
     pub fn revision(&self) -> u64 {
         self.committed.revision
     }
@@ -108,6 +181,15 @@ impl ChannelSettlement {
         if epoch != self.epoch {
             return Err(Refusal::StaleEpoch);
         }
+        if self
+            .committed
+            .migration_drain
+            .as_ref()
+            .is_some_and(|drain| !drain.permits(&self.committed, &event))
+        {
+            return Err(Refusal::AdmissionHeld);
+        }
+        let compact = matches!(event, SettlementEvent::CompactDrain);
         let mut next = self.committed.clone();
         let changed = match event {
             SettlementEvent::Plan {
@@ -119,13 +201,22 @@ impl ChannelSettlement {
                 self.transition(&mut next, attempt, &command)?
             }
             SettlementEvent::CloseSource { ordinal } => close_source(&mut next, ordinal)?,
+            SettlementEvent::CompactDrain => {
+                next.migration_drain.is_some()
+                    && next.attempts.values().any(|a| {
+                        retention::obligation(&next.floor, &a.phase) == Obligation::Compressible
+                    })
+            }
         };
         if !changed {
             return Ok(None);
         }
+        self.budget.prune(&mut next, 0);
+        if compact && next == self.committed && !self.budget.admits(&next) {
+            return Ok(None);
+        }
         self.issued += 1;
         next.revision = self.issued;
-        self.budget.prune(&mut next);
         let revision = next.revision;
         self.pending = Some(next);
         Ok(Some(revision))
@@ -196,11 +287,11 @@ impl ChannelSettlement {
         if !next.inputs.contains_key(&ticket.input) && ticket.input <= next.input_fence {
             return Err(Refusal::BelowFloor);
         }
+        next.attempts.insert(attempt, planned);
+        next.inputs.entry(ticket.input).or_default().planned += 1;
         if !self.budget.admits(next) {
             return Err(Refusal::AdmissionHeld);
         }
-        next.attempts.insert(attempt, planned);
-        next.inputs.entry(ticket.input).or_default().planned += 1;
         Ok(true)
     }
 
@@ -244,18 +335,7 @@ impl ChannelSettlement {
                     return Err(Refusal::Contested(rival.key.clone()));
                 }
             }
-            Command::RecordBarrier(Barrier {
-                superseded_by: Some(supersession),
-            }) => {
-                let held = next
-                    .attempts
-                    .get(&supersession.by)
-                    .and_then(|owner| owner.phase.receipts())
-                    .and_then(|receipts| receipts.get(&supersession.receipt.kind));
-                if supersession.by == id || held != Some(&supersession.receipt) {
-                    return Err(Refusal::UnprovenSupersession);
-                }
-            }
+            Command::RecordBarrier(barrier) => barrier.validate(next, &id)?,
             Command::MarkKeyed
                 if matches!(
                     current,

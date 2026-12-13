@@ -120,7 +120,7 @@ fn prune_recent_turn_stops(stops: &mut VecDeque<RecentTurnStop>, now: std::time:
 
 pub fn tmux_output_offset(tmux_session_name: &str) -> Option<u64> {
     let (output_path, _) =
-        crate::services::discord::turn_bridge::tmux_runtime_paths(tmux_session_name);
+        crate::services::discord::turn_stop::tmux_runtime_paths(tmux_session_name);
     std::fs::metadata(output_path).ok().map(|meta| meta.len())
 }
 

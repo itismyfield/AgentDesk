@@ -163,7 +163,8 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
   so a skipped or altered gate fails the job.
 - fixed surfaces: the judge job's `name`, `needs`, job-level `if`, `runs-on`,
   `permissions`, checkout provenance, the pin step and the judge step are
-  pinned by value and by source bytes (pins normalised), so YAML scalar tags and styles such as
+  pinned by value and by source bytes. The hash normalises the verified pins
+  and the exact registered shard block. YAML scalar tags and styles such as
   `!!str`, `no` or `010` stay in the comparison. Each extra shard job runs
   `./scripts/ci-script-checks.sh` exactly once with the `scripts` aggregate's
   effective execution and its own `SCRIPT_CHECK_SHARD`. Plain
@@ -174,8 +175,9 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
   The wiring table below is the single statement of the recursive `needs`
   closure of the judge and of each member's `needs` and job-level `if`;
   `tests/test_fast_check_ci_wiring.py` requires it to equal `ci-pr.yml`
-  exactly. Every member must exist and omit `continue-on-error`, and any edge
-  that expands the closure is a review-triggering gate failure.
+  exactly. The test expands `scripts_*` to every non-cargo shard registered in
+  `scripts/ci/checks.d/` and checks each job separately. Every member must
+  exist and omit `continue-on-error`. Changes to the closure require review.
   <!-- required-gate-wiring -->
   | job | needs | job-level `if` |
   |---|---|---|
@@ -187,16 +189,12 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
   | `lint` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && (needs.changes.outputs.rust_or_policy == 'true' || needs.changes.outputs.relay_contract == 'true') }}` |
   | `pg15_owner_proof` | `changes`, `rust_build` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success' }}` |
   | `relay_authority_mutations` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.outputs.rust_tests_skip != 'true' }}` |
-  | `required_contexts` | `changes`, `rust_build`, `base_compare`, `rust_tests`, `test_non_lib`, `test_evidence`, `lint`, `scripts`, `scripts_guards`, `scripts_census`, `scripts_contracts`, `scripts_contracts2`, `scripts_contracts3`, `dashboard`, `pg15_owner_proof`, `relay_authority_mutations`, `check_fast_cross_os`, `check_fast_cross_os_targets` | `${{ always() }}` |
+  | `required_contexts` | `changes`, `rust_build`, `base_compare`, `rust_tests`, `test_non_lib`, `test_evidence`, `lint`, `scripts`, `scripts_*`, `dashboard`, `pg15_owner_proof`, `relay_authority_mutations`, `check_fast_cross_os`, `check_fast_cross_os_targets` | `${{ always() }}` |
   | `rust_build` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.outputs.rust_build == 'true' }}` |
   | `rust_scope` | `changes`, `rust_build` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache == '' && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success' && needs.rust_build.outputs.scope_workers != '[]' }}` |
   | `rust_tests` | `changes`, `rust_build`, `rust_scope` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache == '' && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success' && (needs.rust_scope.result == 'success' || (needs.rust_scope.result == 'skipped' && needs.rust_build.outputs.scope_workers == '[]')) }}` |
   | `scripts` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}` |
-  | `scripts_census` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}` |
-  | `scripts_contracts` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}` |
-  | `scripts_contracts2` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}` |
-  | `scripts_contracts3` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}` |
-  | `scripts_guards` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}` |
+  | `scripts_*` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}` |
   | `test_evidence` | `changes`, `rust_build`, `rust_scope`, `rust_tests` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache == '' && !cancelled() }}` |
   | `test_non_lib` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache == '' && !cancelled() && needs.changes.outputs.rust_tests == 'true' }}` |
   <!-- /required-gate-wiring -->
@@ -274,7 +272,7 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
 
 ### `discord_outbound`
 
-- canonical_modules: `src/services/discord/outbound/{message,policy,result,decision,delivery,transport,send_to_agent,send_target,send_gate,send_api,manual_delivery}.rs`; `src/services/message_outbox/source_registry.rs`; `src/services/discord/outbound/turn_output_controller/{fresh_send,transport}.rs`
+- canonical_modules: `src/services/discord/outbound/{message,policy,result,decision,delivery,transport,send_to_agent,send_target,send_gate,send_api,manual_delivery}.rs`; `src/services/message_outbox/source_registry.rs`; `src/services/discord/outbound/turn_output_controller/transport.rs`
   (#1006 v3 domain types, pure planner, delivery implementation, shared
   transport/dedup primitives, and the #3038 send-to-agent/manual outbound
   dispatch surface).
@@ -283,10 +281,7 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
 - do_not_edit_without_migration_plan:
   - `src/services/discord/formatting/delivery.rs::send_long_message_raw`
     (ordered-chunk continuation contract not yet modelled in v3).
-  - `src/services/discord/outbound/delivery_record.rs` (giant review surface; +47 from
-    #4046 S1r-1 adding the isolated `discord_fresh_send_records` path,
-    Result-returning fresh-send fingerprint writer, and dedicated current-generation
-    lookup so anchor-less sends cannot enter watcher suppression authority; +60
+  - `src/services/discord/outbound/delivery_record.rs` (giant review surface; +60
     from #4188 EOF-bound frontier guard — thread `current_transcript_eof` through
     the single durable-frontier funnel (`current_generation_durable_frontier_at`)
     + delivered-anchor / effective-committed-offset call-sites so a stale
@@ -1555,12 +1550,12 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
   - `src/services/discord/router/message_handler/headless_turn.rs` (giant review surface; +1 from #4309 threading the provider-known Claude-harness flag into worker-local per-turn prompt assembly; +1 from #4117 delaying the recovery-context take past the goal-lifecycle Consumed return; -207 from #4119 — inline watchdog loop extracted to the shared watchdog.rs timeout-notice helper; #3751 routes paused-watcher attach through owner-channel persistence helper with no net LoC change; +74 from #family-profile-probe DM-fresh provider session: `dm_fresh_routine_turn` discriminator routes a fresh DM routine turn through the shared `/goal fresh` machinery (`force_fresh_provider_session = goal_fresh || dm_fresh`) — thorough clear (in-memory + DB + stale id) + Claude TUI runtime-binding clear (`tui_prompt_dedupe::clear_tmux_runtime_binding`) + DB/live-TUI restore skip + launch fresh flag, so neither the persisted id nor the live tmux pane is reused (codex review P1/R2/R3 — four reuse layers: in-memory, DB, Codex wrapper, Claude TUI runtime-binding recovery); the `/goal` prompt rewrite stays goal-only so the probe prompt is sent verbatim; so a fresh DM routine turn never resumes the accumulated per-channel session (memento caseId is the only cross-run continuity); -45 from #3591 100턴 세션 리셋(AssistantTurnCap) 제거: reset 판정/clear/DB clear/display 블록 삭제; -2 from #3588 idle 세션 리셋 제거(IdleExpired display arm + `now` 인자 정리); +49 from #4305 recording the durable clear boundary for /goal-fresh and DM-fresh plus the routine identity-change path; +8 from #4571 wiring the native typing indicator spawn + per-turn identity into the non-silent headless turn path; +49 from #4658 scheduled-snapshot session isolation (incl. F1 non-disruption fix): `scheduled_snapshot_session_label` derives the ADK session key from the reservation label (not the channel name); the snapshot turn is deliberately kept OUT of `fresh_context_severance` (which records a DURABLE channel clear boundary + wipes the channel's in-memory provider session) and instead cold-starts by dropping the LOCAL session_id and disables live channel_recent_context via a dedicated `scheduled_snapshot_context` gate — so it runs isolated (DB `sessions` writeback is session_key-keyed) and never disturbs the channel's live session/continuity (AC-2);
     headless Discord turn launch/terminal-response path split from the router
     message handler; accepted turns have no elapsed or silence deadline).
-  - `src/services/discord/turn_bridge/tmux_runtime.rs` (below the giant threshold; provider
+  - `src/services/discord/turn_stop/mod.rs` (below the giant threshold; provider
     stop-token/tmux binding runtime + the async interrupt/cancel/hard-stop
     orchestration + session-teardown. #3169: the claude-anonymous-teardown
     SIGINT suppression guard (death #3) lives in the `interrupt_policy` child.
     #3479 initially decomposed the giant 1545 -> 964 by moving three cohesive, verbatim
-    clusters into `tmux_runtime/` child modules (`interrupt_policy.rs`,
+    clusters into `turn_stop/` child modules (`interrupt_policy.rs`,
     `process_table.rs`, `pid_exit.rs` — see their entries below); no longer a
     giant-file. Existing cohesive responsibilities may grow).
   - `src/services/discord/turn_bridge/cancel_finalize_policy.rs` (131 prod
@@ -1635,12 +1630,12 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
     `work_dispatch_completion_context`, `build_work_dispatch_completion_result`,
     and the `noop`/tracked-change context builders. Reads git history + Postgres
     completion hints; not a giant-file).
-  - `src/services/discord/turn_bridge/tmux_runtime.rs` (below the giant threshold; no longer
+  - `src/services/discord/turn_stop/mod.rs` (below the giant threshold; no longer
     a giant-file after #3479 — see the description above and the three child
     entries below).
-  - `src/services/discord/turn_bridge/tmux_runtime/interrupt_policy.rs` (225 prod
+  - `src/services/discord/turn_stop/interrupt_policy.rs` (225 prod
     lines; pure provider turn-interrupt policy decisions + value types extracted
-    verbatim from `tmux_runtime.rs` by #3479: `ProviderTurnInterruptPlan`,
+    verbatim from `turn_stop/mod.rs` by #3479: `ProviderTurnInterruptPlan`,
     `ProviderTurnInterruptOutcome`, `interrupt_sigint_target_missing` (#3029 A),
     `provider_turn_interrupt_plan`, `fallback_sigint_pid_for_provider` (#3021),
     the `#3207` claude session-preserving delivery selection
@@ -1649,16 +1644,16 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
     `ANONYMOUS_TURN_BRIDGE_TEARDOWN_REASON` sentinel +
     `claude_teardown_sigint_suppressed` + their tests. No IO/async; not a
     giant-file).
-  - `src/services/discord/turn_bridge/tmux_runtime/process_table.rs` (248 prod
+  - `src/services/discord/turn_stop/process_table.rs` (248 prod
     lines; `ps`-backed process-table discovery extracted verbatim from
-    `tmux_runtime.rs` by #3479: `ProcessRow`, `provider_cli_pid_in_tmux`,
+    `turn_stop/mod.rs` by #3479: `ProcessRow`, `provider_cli_pid_in_tmux`,
     `pane_foreground_is_provider_wrapper`, `select_provider_pid_in_pane`, the
     descendant-walk/command-match scoring helpers, the wrapper-FIFO writer
     (`write_line_to_wrapper_fifo`), and the `send_sigint` primitive. Depends only
     on `platform::tmux::pane_pid` + `libc`/`std`; not a giant-file).
-  - `src/services/discord/turn_bridge/tmux_runtime/pid_exit.rs` (176 prod lines;
+  - `src/services/discord/turn_stop/pid_exit.rs` (176 prod lines;
     the `#2426` OS-level PID-exit observation family extracted verbatim from
-    `tmux_runtime.rs` by #3479: `wait_for_pid_exit` (kqueue `NOTE_EXIT` on macOS,
+    `turn_stop/mod.rs` by #3479: `wait_for_pid_exit` (kqueue `NOTE_EXIT` on macOS,
     `pidfd_open`+`poll` on Linux, bounded-sleep fallback) + its tests. Depends
     only on `libc`/`std`/`tokio`; not a giant-file).
   - `src/services/discord/turn_bridge/terminal_delivery.rs` (604 prod lines;
@@ -1814,8 +1809,7 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
   outside it, and still reaching an unfenced destructive path in every mode:
   `health/recovery.rs`, `health/relay_auto_heal.rs`,
   `recovery_engine/manual_rebind/`, `tmux_watcher/placeholder_reclaim.rs`,
-  `tmux_watcher/post_stream_exit.rs`, `turn_bridge/runtime_handoff_loop.rs` and
-  its `watcher_handoff.rs` sibling, `watchers/lifecycle/claims.rs`,
+  `tmux_watcher/post_stream_exit.rs`, `watchers/lifecycle/claims.rs`,
   `inflight_heartbeat_sweeper.rs`, `runtime_bootstrap/gateway_lease.rs`,
   `task_supervisor.rs`, `turn_finalizer.rs`,
   `relay_recovery_auto_heal_confirm.rs`, `inflight/destructive_commit.rs`, and
@@ -2460,11 +2454,9 @@ Measured giant paths (planning metadata remains manual):
 - `src/engine/ops/db_ops.rs`
 - `src/pipeline.rs`
 - `src/receipt.rs`
-- `src/server/mod.rs`
 - `src/server/routes/agents_crud.rs`
 - `src/server/routes/health_api.rs`
 - `src/server/routes/kanban.rs`
-- `src/server/routes/resume.rs`
 - `src/services/auto_queue.rs`
 - `src/services/auto_queue/activate_command.rs`
 - `src/services/auto_queue/cleanup_tasks.rs`
@@ -2499,10 +2491,8 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/onboarding/mod.rs`
 - `src/services/platform/binary_resolver.rs`
 - `src/services/routines/agent_executor.rs`
-- `src/services/routines/discord_log.rs`
 - `src/services/session_host/herdr_gate.rs`
 - `src/services/tmux_common.rs`
-- `src/services/tui_o/writer/rotation/owe.rs`
 - `src/services/tui_prompt_dedupe/binding_events.rs`
 - `src/services/tui_prompt_dedupe/runtime_binding/codex_cursor.rs`
 - `src/services/turn_orchestrator.rs`

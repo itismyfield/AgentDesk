@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use super::AppState;
 use crate::db::campaigns::issue_sync::drift_entries;
-use crate::db::campaigns::stale::stale_nodes;
+use crate::db::campaigns::stale::{closed_issue_waits, open_issues_without_node, stale_nodes};
 use crate::db::campaigns::{self, Campaign, CampaignError, CampaignInput, CampaignStatus};
 use crate::error::{AppError, AppResult, ErrorCode};
 
@@ -157,10 +157,12 @@ async fn list_with_live(
         })
         .collect();
     let now = chrono::Utc::now();
+    let closed = closed_issue_waits(pool, &campaigns).await.map_err(error)?;
+    let (without_node, refreshed_at) = open_issues_without_node(pool).await.map_err(error)?;
     let stale: serde_json::Map<String, Value> = campaigns
         .iter()
         .filter_map(|campaign| {
-            let entries = stale_nodes(campaign, now);
+            let entries = stale_nodes(campaign, now, &closed);
             (!entries.is_empty()).then(|| (campaign.id.clone(), json!(entries)))
         })
         .collect();
@@ -168,7 +170,11 @@ async fn list_with_live(
         "campaigns": campaign_list_json(&campaigns, view),
         "live": live,
         "issue_drift": issue_drift,
-        "stale": {"nodes": stale},
+        "stale": {
+            "nodes": stale,
+            "open_issues_without_node": without_node,
+            "open_issues_refreshed_at": refreshed_at,
+        },
     }))
 }
 
@@ -184,7 +190,10 @@ pub async fn get(
         .map_err(error)?;
     let live = live.remove(&campaign.id).unwrap_or_default();
     let issue_drift = drift_entries(&campaign);
-    let stale = stale_nodes(&campaign, chrono::Utc::now());
+    let closed = closed_issue_waits(pool, std::slice::from_ref(&campaign))
+        .await
+        .map_err(error)?;
+    let stale = stale_nodes(&campaign, chrono::Utc::now(), &closed);
     let body =
         json!({ "campaign": campaign, "live": live, "issue_drift": issue_drift, "stale": stale });
     Ok(revalidated_json(&headers, &body))

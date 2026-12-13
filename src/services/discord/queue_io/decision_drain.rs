@@ -153,10 +153,6 @@ async fn receipt(pool: &PgPool, row: &Unsettled) -> Option<bool> {
     Some(receipt.terminal_outcome == "completed")
 }
 
-fn unsent(error: &str) -> bool {
-    error.starts_with("NotSent(") || error.starts_with("Failed(")
-}
-
 async fn step(
     pool: &PgPool,
     row: &Unsettled,
@@ -254,7 +250,11 @@ async fn settle_as(
     };
     let sent =
         matches!(written, Some(Ok(()))) || held == Some(Held::Delivered) || receipt == Some(true);
-    let proven_unsent = written.and_then(|w| w.as_ref().err()).filter(|e| unsent(e));
+    let proven_unsent = match written {
+        #[cfg(unix)]
+        Some(Err(error)) if super::input_owner::effect::surely_unsent(error) => Some(error),
+        _ => None,
+    };
     match (row.state, held) {
         (Closing, _) => fail(pool, mailbox, row, "").await,
         (Resolving | Normalizing, _) if row.stale => {

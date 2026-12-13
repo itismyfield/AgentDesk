@@ -8,8 +8,7 @@ use sqlx::{PgPool, types::Json};
 
 use super::{
     AutoClosedFrom, Campaign, CampaignError, CampaignStatus, DriftReason, EvidenceRecord,
-    IssueDrift, Node, NodeInput, NodePhase, NodeStatus, issue_identity, store_revision,
-    validate_node_plan,
+    IssueDrift, Node, NodePhase, NodeStatus, issue_identity, store_revision,
 };
 use crate::utils::github_links::normalize_github_issue_url;
 
@@ -218,14 +217,6 @@ async fn apply_to_campaign(
     if outcome.changed == 0 {
         return Ok(outcome);
     }
-    let nodes: Vec<NodeInput> = campaign
-        .nodes
-        .iter()
-        .map(|node| node.input.clone())
-        .collect();
-    for node in &nodes {
-        validate_node_plan(node, &nodes)?;
-    }
     campaign.revision = locked_revision
         .checked_add(1)
         .ok_or(CampaignError::Conflict)?;
@@ -355,10 +346,7 @@ fn on_open(
         // Consuming the record is a write, so older reads must not act on this node any more.
         node.auto_closed_from = None;
         node.updated_at = now;
-        let untouched = !auto.manually_changed
-            && node.input.status == auto.to_status
-            && node.input.stage == auto.to_stage;
-        if untouched {
+        if auto.can_restore(&node.input) {
             node.input.status = auto.status;
             node.input.stage = auto.stage.clone();
             node.input.wait = auto.wait.clone();

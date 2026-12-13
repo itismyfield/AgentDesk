@@ -5,22 +5,24 @@ use std::sync::OnceLock;
 
 const OPERATIONAL_ALERT_ORIGIN_LITERAL: &str = "[origin=operational_alert]";
 
+pub fn encode_origin_marker(literal: &str) -> String {
+    literal
+        .bytes()
+        .flat_map(|byte| {
+            (0..8).rev().map(move |shift| {
+                if (byte >> shift) & 1 == 1 {
+                    '\u{200C}'
+                } else {
+                    '\u{200B}'
+                }
+            })
+        })
+        .collect()
+}
+
 fn hidden_operational_alert_origin_marker() -> &'static str {
     static MARKER: OnceLock<String> = OnceLock::new();
-    MARKER.get_or_init(|| {
-        OPERATIONAL_ALERT_ORIGIN_LITERAL
-            .bytes()
-            .flat_map(|byte| {
-                (0..8).rev().map(move |shift| {
-                    if (byte >> shift) & 1 == 1 {
-                        '\u{200C}'
-                    } else {
-                        '\u{200B}'
-                    }
-                })
-            })
-            .collect()
-    })
+    MARKER.get_or_init(|| encode_origin_marker(OPERATIONAL_ALERT_ORIGIN_LITERAL))
 }
 
 /// Prefix an operational alert with a provenance marker removed at intake.
