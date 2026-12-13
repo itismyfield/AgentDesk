@@ -60,7 +60,47 @@ const LEASE_SECONDS: i64 = 30;
 const RETENTION_DAYS: i64 = 7;
 const RETENTION_DELETE_LIMIT: i64 = 64;
 
-#[cfg(not(any(test, feature = "test-support")))]
+enum Store<'a> {
+    Postgres(&'a PgPool),
+    #[cfg(any(test, feature = "test-support"))]
+    Memory,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub(super) struct MemoryStore;
+
+pub(super) struct Sources<'a> {
+    pub(super) pool: Option<&'a PgPool>,
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) memory: Option<MemoryStore>,
+}
+
+impl<'a> From<Option<&'a PgPool>> for Sources<'a> {
+    fn from(pool: Option<&'a PgPool>) -> Self {
+        Self {
+            pool,
+            #[cfg(any(test, feature = "test-support"))]
+            memory: Some(MemoryStore),
+        }
+    }
+}
+
+fn select_store<'a>(sources: impl Into<Sources<'a>>) -> Option<Store<'a>> {
+    let sources = sources.into();
+    if let Some(pool) = sources.pool {
+        return Some(Store::Postgres(pool));
+    }
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(MemoryStore) = sources.memory {
+        return Some(Store::Memory);
+    }
+    None
+}
+
+fn required_store<'a>(sources: impl Into<Sources<'a>>) -> Result<Store<'a>, String> {
+    select_store(sources).ok_or_else(memory_fallback_unavailable)
+}
+
 fn memory_fallback_unavailable() -> String {
     "task card PostgreSQL authority is unavailable without a database pool".to_string()
 }
@@ -111,12 +151,10 @@ pub(super) async fn record_footer_only(
     content: &str,
     content_hash: &str,
 ) -> Result<(), String> {
-    match pool {
-        Some(pool) => record_footer_only_pg(pool, scope, content, content_hash).await,
+    match required_store(pool)? {
+        Store::Postgres(pool) => record_footer_only_pg(pool, scope, content, content_hash).await,
         #[cfg(any(test, feature = "test-support"))]
-        None => record_footer_only_memory(scope, content, content_hash),
-        #[cfg(not(any(test, feature = "test-support")))]
-        None => Err(memory_fallback_unavailable()),
+        Store::Memory => record_footer_only_memory(scope, content, content_hash),
     }
 }
 
@@ -128,8 +166,8 @@ pub(super) async fn claim_card(
     seed_hash: &str,
     intent: StoreIntent,
 ) -> Result<CardClaim, String> {
-    match pool {
-        Some(pool) => {
+    match required_store(pool)? {
+        Store::Postgres(pool) => {
             claim_card_pg(
                 pool,
                 scope,
@@ -141,9 +179,9 @@ pub(super) async fn claim_card(
             .await
         }
         #[cfg(any(test, feature = "test-support"))]
-        None => claim_card_memory(scope, preferred_bot_key, seed_content, seed_hash, intent),
-        #[cfg(not(any(test, feature = "test-support")))]
-        None => Err(memory_fallback_unavailable()),
+        Store::Memory => {
+            claim_card_memory(scope, preferred_bot_key, seed_content, seed_hash, intent)
+        }
     }
 }
 
@@ -154,12 +192,12 @@ pub(super) async fn mark_posted(
     content: &str,
     content_hash: &str,
 ) -> Result<(), String> {
-    match pool {
-        Some(pool) => mark_posted_pg(pool, claimed, message_id, content, content_hash).await,
+    match required_store(pool)? {
+        Store::Postgres(pool) => {
+            mark_posted_pg(pool, claimed, message_id, content, content_hash).await
+        }
         #[cfg(any(test, feature = "test-support"))]
-        None => mark_posted_memory(claimed, message_id, content, content_hash),
-        #[cfg(not(any(test, feature = "test-support")))]
-        None => Err(memory_fallback_unavailable()),
+        Store::Memory => mark_posted_memory(claimed, message_id, content, content_hash),
     }
 }
 
@@ -167,12 +205,10 @@ pub(super) async fn begin_card_post(
     pool: Option<&PgPool>,
     claimed: &ClaimedCard,
 ) -> Result<CardPostAttempt, String> {
-    match pool {
-        Some(pool) => begin_card_post_pg(pool, claimed).await,
+    match required_store(pool)? {
+        Store::Postgres(pool) => begin_card_post_pg(pool, claimed).await,
         #[cfg(any(test, feature = "test-support"))]
-        None => begin_card_post_memory(claimed),
-        #[cfg(not(any(test, feature = "test-support")))]
-        None => Err(memory_fallback_unavailable()),
+        Store::Memory => begin_card_post_memory(claimed),
     }
 }
 
@@ -183,12 +219,12 @@ pub(super) async fn mark_edited(
     content: &str,
     content_hash: &str,
 ) -> Result<(), String> {
-    match pool {
-        Some(pool) => mark_edited_pg(pool, claimed, message_id, content, content_hash).await,
+    match required_store(pool)? {
+        Store::Postgres(pool) => {
+            mark_edited_pg(pool, claimed, message_id, content, content_hash).await
+        }
         #[cfg(any(test, feature = "test-support"))]
-        None => mark_edited_memory(claimed, message_id, content, content_hash),
-        #[cfg(not(any(test, feature = "test-support")))]
-        None => Err(memory_fallback_unavailable()),
+        Store::Memory => mark_edited_memory(claimed, message_id, content, content_hash),
     }
 }
 
@@ -197,12 +233,10 @@ pub(super) async fn mark_post_failure(
     claimed: &ClaimedCard,
     error: &str,
 ) -> Result<(), String> {
-    match pool {
-        Some(pool) => mark_failure_pg(pool, claimed, None, "posting", error).await,
+    match required_store(pool)? {
+        Store::Postgres(pool) => mark_failure_pg(pool, claimed, None, "posting", error).await,
         #[cfg(any(test, feature = "test-support"))]
-        None => mark_failure_memory(claimed, None, MemoryState::Posting, error),
-        #[cfg(not(any(test, feature = "test-support")))]
-        None => Err(memory_fallback_unavailable()),
+        Store::Memory => mark_failure_memory(claimed, None, MemoryState::Posting, error),
     }
 }
 
@@ -212,12 +246,14 @@ pub(super) async fn mark_edit_failure(
     message_id: u64,
     error: &str,
 ) -> Result<(), String> {
-    match pool {
-        Some(pool) => mark_failure_pg(pool, claimed, Some(message_id), "card_posted", error).await,
+    match required_store(pool)? {
+        Store::Postgres(pool) => {
+            mark_failure_pg(pool, claimed, Some(message_id), "card_posted", error).await
+        }
         #[cfg(any(test, feature = "test-support"))]
-        None => mark_failure_memory(claimed, Some(message_id), MemoryState::CardPosted, error),
-        #[cfg(not(any(test, feature = "test-support")))]
-        None => Err(memory_fallback_unavailable()),
+        Store::Memory => {
+            mark_failure_memory(claimed, Some(message_id), MemoryState::CardPosted, error)
+        }
     }
 }
 
@@ -228,14 +264,14 @@ pub(super) async fn prepare_replacement(
     content: &str,
     content_hash: &str,
 ) -> Result<ClaimedCard, String> {
-    let mut replacement = match pool {
-        Some(pool) => {
+    let mut replacement = match required_store(pool)? {
+        Store::Postgres(pool) => {
             prepare_replacement_pg(pool, claimed, missing_message_id, content, content_hash).await
         }
         #[cfg(any(test, feature = "test-support"))]
-        None => prepare_replacement_memory(claimed, missing_message_id, content, content_hash),
-        #[cfg(not(any(test, feature = "test-support")))]
-        None => Err(memory_fallback_unavailable()),
+        Store::Memory => {
+            prepare_replacement_memory(claimed, missing_message_id, content, content_hash)
+        }
     }?;
     replacement.monitor = claimed.monitor.clone();
     replacement.update_count = claimed.update_count;

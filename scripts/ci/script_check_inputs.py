@@ -101,6 +101,7 @@ SOURCE_SCAN_INPUTS: dict[str, tuple[str, ...]] = {
     "Dependency crate test-only cfg ratchet": (
         "scripts/check_crate_cfg_test.py",
         "scripts/crate_cfg_test_baseline.txt",
+        "scripts/production_cfg_baseline.json",
         "scripts/crate_split/cfg_test_attach.tsv",
         "scripts/crate_split/extract_cfg_test_attach.py",
         "tests/test_crate_cfg_test.py",

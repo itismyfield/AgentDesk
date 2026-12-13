@@ -756,30 +756,27 @@ fn disposal_restores_a_foreign_lease_and_leaves_its_identity_alone() {
     );
 }
 
-const COMMIT_LATCH_CHILD_ENV: &str = "AGENTDESK_RESTART_COMMIT_LATCH_CHILD";
+use super::super::commit_latch::CHILD_ENV as COMMIT_LATCH_CHILD_ENV;
 
-/// #5254 D4④ (§9 S2 required gate): run the real commit path in a process of its
-/// own, so the latch is exercised end-to-end with nothing else in the binary
-/// sharing it. What this cannot show is the production *storage*: a test binary
-/// compiles the thread-local twin of the cell (`runtime_bootstrap.rs`), so the
-/// `cfg(not(test))` branch is not exercised here.
 #[test]
 fn a_committed_restart_survives_late_cancellation_in_a_dedicated_process() {
-    let test_name = concat!(
-        "services::discord::runtime_bootstrap::spawns::tests::",
-        "commit_latch_child"
-    );
+    let test_name = "services::discord::runtime_bootstrap::spawns::tests::commit_latch_child";
     let mut child = std::process::Command::new(std::env::current_exe().expect("test binary"))
-        .args(["--exact", test_name, "--nocapture"])
+        .args(["--exact", test_name])
         .env(COMMIT_LATCH_CHILD_ENV, "1")
-        .stdout(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
         .spawn()
         .expect("spawn isolated commit latch test");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     loop {
         if let Some(status) = child.try_wait().expect("poll commit latch child") {
-            assert!(status.success(), "isolated commit latch child failed");
+            let output = child.wait_with_output().unwrap();
+            let text = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                status.success() && text.contains("1 passed; 0 failed"),
+                "{text}"
+            );
             return;
         }
         if std::time::Instant::now() >= deadline {
@@ -817,13 +814,13 @@ fn commit_latch_child() {
         commit_deferred_restart_sentinel(root.path(), &ProviderKind::Codex, nonce, &guard)
             .expect("durable commit")
     );
-    assert_eq!(committed_nonce().as_deref(), Some(nonce));
-    assert!(!latch_commit("a-later-nonce"), "the latch is one-shot");
-    assert_eq!(committed_nonce().as_deref(), Some(nonce));
+    let other = std::thread::spawn(move || {
+        assert_eq!(committed_nonce().as_deref(), Some(nonce));
+        assert!(!latch_commit("a-later-nonce"), "the latch is one-shot");
+        assert_eq!(committed_nonce().as_deref(), Some(nonce));
+    });
+    crate::test_support::wait::join_within(other, crate::test_support::wait::WAIT_CAP);
 
-    // Cancellation published after the point of no return. The guard is still
-    // armed; the latch is the fast path and the identity artifact is the
-    // authority behind it (§E8.1).
     std::fs::write(
         root.path().join("restart_cancelled"),
         format!("nonce={nonce}\n"),

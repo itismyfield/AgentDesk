@@ -196,38 +196,43 @@ impl TurnViewReconciler {
                 || QUEUE_EXIT_FEEDBACK_REACTIONS.contains(&emoji)
                 || INJECTION_REACTIONS.contains(&emoji)
         );
+        let http = &identity.http;
         #[cfg(any(test, feature = "test-support"))]
-        let result = if let Some(route) = self.test_reaction_route.get() {
-            match route {
-                reaction_hook_test_support::Route::Record(_) => {
-                    tokio::task::yield_now().await;
-                    self.record_reaction_op(target, emoji, add, identity);
-                    return TurnViewDelivery::Delivered;
-                }
-                reaction_hook_test_support::Route::Http(_) => {
-                    reaction_hook_test_support::deliver_http(route.http(), target, emoji, add).await
-                }
+        let http = match self.test_reaction_route.get() {
+            Some(reaction_hook_test_support::Route::Http(client)) => client,
+            None if self.test_http_reactions.load(Ordering::Relaxed) => shared
+                .http
+                .cached_serenity_ctx
+                .get()
+                .map_or(http, |ctx| &ctx.http),
+            route => {
+                tokio::task::yield_now().await;
+                let delivery = if route.is_some() {
+                    TurnViewDelivery::Delivered
+                } else {
+                    self.test_deliveries
+                        .lock()
+                        .expect("turn view test delivery lock")
+                        .pop_front()
+                        .unwrap_or(TurnViewDelivery::Delivered)
+                };
+                self.record_reaction_op(target, emoji, add, identity);
+                return delivery;
             }
-        } else if self.test_http_reactions.load(Ordering::Relaxed) {
-            let http = shared
-                .serenity_http_or_token_fallback()
-                .expect("HTTP reaction tests must install a local REST client");
-            reaction_hook_test_support::deliver_http(&http, target, emoji, add).await
-        } else {
-            tokio::task::yield_now().await;
-            let delivery = self
-                .test_deliveries
-                .lock()
-                .expect("turn view test delivery lock")
-                .pop_front()
-                .unwrap_or(TurnViewDelivery::Delivered);
-            self.record_reaction_op(target, emoji, add, identity);
-            return delivery;
         };
-        #[cfg(not(any(test, feature = "test-support")))]
+        #[cfg(any(test, feature = "test-support"))]
+        assert!(
+            http.ratelimiter.is_none()
+                && http
+                    .proxy
+                    .as_deref()
+                    .and_then(|url| url.strip_prefix("http://"))
+                    .and_then(|host| host.parse::<std::net::SocketAddr>().ok())
+                    .is_some_and(|address| address.ip().is_loopback())
+        );
         let result = if add {
             reaction_lifecycle::try_add_reaction_raw_with_shared_detailed(
-                &identity.http,
+                http,
                 shared,
                 target.channel_id,
                 target.message_id,
@@ -237,7 +242,7 @@ impl TurnViewReconciler {
             .await
         } else {
             reaction_lifecycle::try_remove_reaction_raw_with_shared_detailed(
-                &identity.http,
+                http,
                 shared,
                 target.channel_id,
                 target.message_id,
