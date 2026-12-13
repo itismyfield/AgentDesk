@@ -513,7 +513,6 @@ mod routine_result_process_tests {
         Undecided,
         Committed,
         Fenced,
-        Parked,
         WhileRunning,
     }
 
@@ -524,12 +523,11 @@ mod routine_result_process_tests {
 
     /// Brings the thread there and returns the adoption the run must leave it at.
     fn take_thread(fixture: &Fixture, taken: Taken) -> Adoption {
-        use crate::services::tui_o::channel_policy::LegacyRun;
-        use crate::services::tui_o::shadow::{ShadowProvider, binding_reader::source_id_for};
-        use crate::services::tui_o::writer::binding::{BindingEvent, BindingRecord};
         let source = fixture._root.path().join("person.jsonl");
         std::fs::write(&source, "{}\n").unwrap();
-        let source = source_id_for("person", &source).unwrap();
+        let source =
+            crate::services::tui_o::shadow::binding_reader::source_id_for("person", &source)
+                .unwrap();
         match taken {
             Taken::Undecided => {}
             Taken::Committed | Taken::WhileRunning => {
@@ -543,32 +541,11 @@ mod routine_result_process_tests {
                 let file = dir.join(format!("{}.json", THREAD.get()));
                 std::fs::write(file, resumes.to_string()).unwrap();
             }
-            Taken::Parked => {
-                let binding = BindingEvent {
-                    seq: 2,
-                    channel_id: THREAD.get(),
-                    provider: ShadowProvider::Claude,
-                    tmux_session: "person".into(),
-                    execution_nonce: "person".into(),
-                    record: BindingRecord::Resolved {
-                        resolves_seq: 1,
-                        source,
-                    },
-                    committed_at: chrono::Utc::now(),
-                };
-                let run = LegacyRun {
-                    binding,
-                    turn: None,
-                    observed_end: 0,
-                    delivery: None,
-                };
-                assert!(result_thread().release_child_run_for_test(THREAD.get(), run));
-            }
         }
         result_thread().peek()
     }
 
-    fn assert_deferred(kind: RuntimeHandoffKind) {
+    fn assert_pending(kind: RuntimeHandoffKind) {
         let boot = cutover::boot_snapshot().expect("writer selection");
         let child = boot
             .child(THREAD.get())
@@ -576,8 +553,7 @@ mod routine_result_process_tests {
             .expect("verified child");
         assert_eq!(boot.writer_policy_channel(THREAD.get()), PRIMARY.get());
         assert_eq!(boot.kind(THREAD.get()), Some(kind));
-        assert!(child.candidate.late_adopt_origin());
-        assert_eq!(child.candidate.peek(), Adoption::Deferred);
+        assert_eq!(child.candidate.peek(), Adoption::Pending);
     }
 
     async fn publish_process(fixture: &Fixture, kind: RuntimeHandoffKind, order: ThreadOrder) {
@@ -626,9 +602,9 @@ mod routine_result_process_tests {
                     .await
                     .unwrap()
             );
-            assert_deferred(kind);
+            assert_pending(kind);
         }
-        let mut adoption = Adoption::Deferred;
+        let mut adoption = Adoption::Pending;
         if !matches!(taken, Taken::Undecided | Taken::WhileRunning) {
             adoption = take_thread(fixture, taken);
         }
@@ -677,7 +653,7 @@ mod routine_result_process_tests {
             1
         );
         match taken {
-            Taken::Undecided => assert_deferred(kind),
+            Taken::Undecided => assert_pending(kind),
             Taken::WhileRunning => adoption = take_thread(fixture, taken),
             _ => {}
         }
@@ -769,12 +745,7 @@ mod routine_result_process_tests {
         if !test_child("routine_process_on_an_adopted_thread_posts_pg") {
             return;
         }
-        for taken in [
-            Taken::Committed,
-            Taken::Fenced,
-            Taken::Parked,
-            Taken::WhileRunning,
-        ] {
+        for taken in [Taken::Committed, Taken::Fenced, Taken::WhileRunning] {
             let _boot = cutover::test_override::force_candidates(&[(PRIMARY.get(), ClaudeTui)]);
             let fixture = fixture_for(Claude, true).await;
             publish_process_on(&fixture, ClaudeTui, ThreadOrder::MessageBeforeRun, taken).await;
@@ -890,7 +861,7 @@ mod routine_result_process_tests {
                     .await
                     .unwrap()
             );
-            assert_deferred(ClaudeTui);
+            assert_pending(ClaudeTui);
             fixture.db.drop().await;
         }
     }

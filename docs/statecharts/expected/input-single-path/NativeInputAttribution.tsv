@@ -88,3 +88,5 @@ input-single-path/NativeAttributionPrefixHashFixed.cfg	NativeInputAttribution	-	
 input-single-path/NativeAttributionPrefixReadBefore.cfg	NativeInputAttribution	PrefixNoReread	-
 input-single-path/NativeAttributionPrefixReadFixed.cfg	NativeInputAttribution	-	-
 input-single-path/NativeAttributionUnavailable.cfg	NativeInputAttribution	-	EveryInputEventuallySettled,HeadEventuallyInjected,IdleEventuallyReleased
+input-single-path/NativeAttributionWatchdogBefore.cfg	NativeInputAttribution	WatchdogCurrentPage,WatchdogKeepsLease,WatchdogPagesStalled	-
+input-single-path/NativeAttributionWatchdogFixed.cfg	NativeInputAttribution	-	-

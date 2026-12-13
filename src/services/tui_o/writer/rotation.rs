@@ -266,6 +266,19 @@ pub fn binding_baseline(
 }
 
 impl<B: BindingEvents> Sources<B> {
+    pub(super) fn current_source(&self, store: &ChannelStore) -> Option<(SourceId, u64)> {
+        let mut current = store.cursors().filter(|cursor| {
+            !cursor.retired
+                && !self.is_parked(&cursor.source)
+                && !self.current.historical(&cursor.source)
+        });
+        let cursor = current.next()?;
+        current
+            .next()
+            .is_none()
+            .then(|| (cursor.source.clone(), cursor.captured_through))
+    }
+
     pub fn new(channel: u64, provider: ShadowProvider, bindings: Arc<B>) -> Self {
         let notice = bindings.subscribe(channel);
         Self {

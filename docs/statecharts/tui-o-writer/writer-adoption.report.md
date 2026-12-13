@@ -8,17 +8,17 @@ One TUI-bound channel carries one turn; one non-TUI channel in the same config c
 
 | Variable | Values | Code |
 |---|---|---|
-| `sel` | default, explicitOff, listExcl, lateOff, defaultOff | `shadow/tap.rs:61-67`, `channel_policy.rs:73-134` (implicit default off when no cluster ids or a binding is rejected) |
-| `site` | home, foreign | `channel_policy/adoption.rs:384-390`; off the home `seeded` makes no candidate (`channel_policy.rs:316-324`) |
-| `root` | runtime root present or not | `channel_policy/adoption.rs:419-421` reads every channel as `Held` without a root |
+| `sel` | default, explicitOff, listExcl, lateOff, defaultOff | [`shadow::tap` L61–67 (historical)](https://github.com/itismyfield/AgentDesk/blob/42cb82753ca7cc413678e835f4be6378fee866cc/src/services/tui_o/shadow/tap.rs#L61-L67), `channel_policy.rs:73-134` (implicit default off when no cluster ids or a binding is rejected) |
+| `site` | home, foreign | [`channel_policy::adoption` L384–390 (historical)](https://github.com/itismyfield/AgentDesk/blob/42cb82753ca7cc413678e835f4be6378fee866cc/src/services/tui_o/channel_policy/adoption.rs#L384-L390); off the home `seeded` makes no candidate (`channel_policy.rs:316-324`) |
+| `root` | runtime root present or not | [`channel_policy::adoption` L419–421 (historical)](https://github.com/itismyfield/AgentDesk/blob/42cb82753ca7cc413678e835f4be6378fee866cc/src/services/tui_o/channel_policy/adoption.rs#L419-L421) reads every channel as `Held` without a root |
 | `exec` | none, permit, unverifiedHeld | `channel_policy.rs:446-513`, `ownership/execution.rs:72-78`, gate `cutover/channel_gate.rs:461-471` |
-| `bound` | none, fresh, withOutput | `writer/late_adopt/codex.rs:205-207` (no new bind, Retry), `late_adopt/codex/prefix.rs:205-213` with `codex.rs:229-230` (bound rollout already has output, Skip) |
-| `store` | none, init, damaged | `channel_policy/adoption.rs:414-439` |
+| `bound` | none, fresh, withOutput | [`late_adopt::codex` L205–207 (historical)](https://github.com/itismyfield/AgentDesk/blob/42cb82753ca7cc413678e835f4be6378fee866cc/src/services/tui_o/writer/late_adopt/codex.rs#L205-L207) (no new bind, Retry), [`codex::prefix` L205–213 (historical)](https://github.com/itismyfield/AgentDesk/blob/42cb82753ca7cc413678e835f4be6378fee866cc/src/services/tui_o/writer/late_adopt/codex/prefix.rs#L205-L213) with `codex.rs:229-230` (bound rollout already has output, Skip) |
+| `store` | none, init, damaged | [`channel_policy::adoption` L414–439 (historical)](https://github.com/itismyfield/AgentDesk/blob/42cb82753ca7cc413678e835f4be6378fee866cc/src/services/tui_o/channel_policy/adoption.rs#L414-L439) |
 | `adopt` | None, Pending, Deferred, Committed, Held, Released, Refused | `channel_policy/adoption.rs:16-28`; `Refused` is the stage-1 refusal (plan r2 G5) |
-| custody | another turn's row, pending start or open intake; the held turn's own row | `runtime_bootstrap/o_writer_host.rs:306-339`, `writer/deferred.rs:89-92`; the kinds block alike, so the model keeps whose custody it is |
+| custody | another turn's row, pending start or open intake; the held turn's own row | `runtime_bootstrap/o_writer_host.rs:306-339`, [`writer::deferred` L89–92 (historical)](https://github.com/itismyfield/AgentDesk/blob/42cb82753ca7cc413678e835f4be6378fee866cc/src/services/tui_o/writer/deferred.rs#L89-L92); the kinds block alike, so the model keeps whose custody it is |
 | `attempts` | 0..3, tmux absent | `discord/inflight.rs:349-352`, `recovery_paths/shared.rs:156-171` |
 
-Terminal actions map to `terminal_outcome_delivery.rs:452-474`. The live bridge tick has its own D07 model below. Other actions map to restart recovery (`recovery_engine/completion_delivery.rs:117-151`), the watcher dispatch finalizer (`tmux_watcher.rs:2351-2392`), the takeovers (`late_adopt.rs:182-186`, `late_adopt/codex.rs:203-310`), the stale end-of-file handoff (`writer/deferred.rs:26-29`), refusal (`writer/host.rs:659-678`, `host/first_init.rs:79-80`, `writer/activation.rs:223-225`) and headless delivery (`turn_bridge/headless_delivery.rs:588-608`).
+Terminal actions map to `terminal_outcome_delivery.rs:452-474`. The live bridge tick has its own D07 model below. Other actions map to restart recovery (`recovery_engine/completion_delivery.rs:117-151`), the watcher dispatch finalizer (`tmux_watcher.rs:2351-2392`), the takeovers ([`writer::late_adopt` L182–186 (historical)](https://github.com/itismyfield/AgentDesk/blob/1eba338262bbd990fedf70d5ba0295e10480adb1/src/services/tui_o/writer/late_adopt.rs#L182-L186), [`late_adopt::codex` L203–310 (historical)](https://github.com/itismyfield/AgentDesk/blob/1eba338262bbd990fedf70d5ba0295e10480adb1/src/services/tui_o/writer/late_adopt/codex.rs#L203-L310)), the stale end-of-file handoff ([`writer::deferred` L26–29 (historical)](https://github.com/itismyfield/AgentDesk/blob/1eba338262bbd990fedf70d5ba0295e10480adb1/src/services/tui_o/writer/deferred.rs#L26-L29)), refusal (`writer/host.rs:659-678`, `host/first_init.rs:79-80`, `writer/activation.rs:223-225`) and headless delivery (`turn_bridge/headless_delivery.rs:588-608`).
 
 After a restart, `restore_inflight_states` in `recovery_engine/restore_inflight.rs` calls `spawn_turn_bridge` so the bridge can reassess a running turn. A held row waits for recovery once per boot.
 
@@ -149,15 +149,15 @@ Herdr readiness reads the shared output gate in `src/services/herdr_launch.rs`. 
 
 두 cfg만 선택한 `scripts/ci/statecharts_tlc.py` 결과는 `STEP_RC=0`이다.
 
-`src/services/discord/outbound/o_writer_legacy.rs:71`은 메모리 오프셋과 영속 전달 기록을 합친 값을 `Some`으로 반환한다. `delivery_record/frontier.rs:50–84,210–225`에서 기록이 없거나 세대·EOF 검증을 통과하지 못하면 메모리 값만 남는다. 재시작 뒤 확인된 새 전달이 없으면 이 값은 0이다.
+[`outbound::o_writer_legacy` L71 (historical)](https://github.com/itismyfield/AgentDesk/blob/ff148384908ac39256ad26864c89b3cf5172756f/src/services/discord/outbound/o_writer_legacy.rs#L71)은 메모리 오프셋과 영속 전달 기록을 합친 값을 `Some`으로 반환한다. `delivery_record/frontier.rs:50–84,210–225`에서 기록이 없거나 세대·EOF 검증을 통과하지 못하면 메모리 값만 남는다. 재시작 뒤 확인된 새 전달이 없으면 이 값은 0이다.
 
 | 규칙 또는 진입점 | 코드 확인 |
 |---|---|
-| 지연 채택의 EOF 초기화 | `writer/deferred.rs:340–366`에서 안정된 소스를 대상으로 pin한다. `writer/adoption.rs:622–635`에서 frontier를 한 번 읽어 불일치를 판정하고, `At::Cleared`와 같은 분기로 EOF까지의 prefix를 고정한다. |
-| 게시 직전 재검사 | `writer/adoption.rs:795–824`에서 바인딩, 파일 버전, 커서, Legacy tail을 다시 검사한다. EOF 초기화에서는 frontier를 다시 읽지 않는다. EOF가 일치한 pin은 기존 frontier 재검사를 거친다. |
-| 채택 후 게시 및 로그 | `writer/adoption.rs:336–343`에서 고정한 EOF가 O의 전달 시작점이 된다. 일반 지연 채택과 Herdr prelaunch는 커밋 뒤 `Snapshot::log_skipped`로 건너뛴 범위를 한 번 기록한다. 이후 턴은 같은 provider 세션의 EOF 뒤에서 읽으므로 provider 종료가 필요 없다. |
-| Herdr prelaunch | `writer/host/first_init.rs:369–431`은 같은 EOF 초기화 pin을 사용한다. 기존 intake fence와 로컬 custody 검사, 바인딩 재검사를 통과한 뒤 init을 커밋한다. |
-| 스레드 실행 경계 | `writer/late_adopt/child_run.rs:193–202`는 실제 전달 완료가 확인된 settled pin을 사용한다. `writer/deferred.rs:711–729`는 초기화 pin을 전달 완료의 증거로 샘플링하지 않는다. |
+| 지연 채택의 EOF 초기화 | [`writer::deferred` L340–366 (historical)](https://github.com/itismyfield/AgentDesk/blob/43eb66c0ba459bdc10d2816a95a83e9b2a0a540a/src/services/tui_o/writer/deferred.rs#L340-L366)에서 안정된 소스를 대상으로 pin한다. [`writer::adoption` L622–635 (historical)](https://github.com/itismyfield/AgentDesk/blob/43eb66c0ba459bdc10d2816a95a83e9b2a0a540a/src/services/tui_o/writer/adoption.rs#L622-L635)에서 frontier를 한 번 읽어 불일치를 판정하고, `At::Cleared`와 같은 분기로 EOF까지의 prefix를 고정한다. |
+| 게시 직전 재검사 | [`writer::adoption` L795–824 (historical)](https://github.com/itismyfield/AgentDesk/blob/43eb66c0ba459bdc10d2816a95a83e9b2a0a540a/src/services/tui_o/writer/adoption.rs#L795-L824)에서 바인딩, 파일 버전, 커서, Legacy tail을 다시 검사한다. EOF 초기화에서는 frontier를 다시 읽지 않는다. EOF가 일치한 pin은 기존 frontier 재검사를 거친다. |
+| 채택 후 게시 및 로그 | [`writer::adoption` L336–343 (historical)](https://github.com/itismyfield/AgentDesk/blob/d845b4d7c58b82d3838360ee2ea20d6cde273156/src/services/tui_o/writer/adoption.rs#L336-L343)에서 고정한 EOF가 O의 전달 시작점이 된다. 일반 지연 채택과 Herdr prelaunch는 커밋 뒤 `Snapshot::log_skipped`로 건너뛴 범위를 한 번 기록한다. 이후 턴은 같은 provider 세션의 EOF 뒤에서 읽으므로 provider 종료가 필요 없다. |
+| Herdr prelaunch | [`host::first_init` L369–431 (historical)](https://github.com/itismyfield/AgentDesk/blob/d845b4d7c58b82d3838360ee2ea20d6cde273156/src/services/tui_o/writer/host/first_init.rs#L369-L431)은 같은 EOF 초기화 pin을 사용한다. 기존 intake fence와 로컬 custody 검사, 바인딩 재검사를 통과한 뒤 init을 커밋한다. |
+| 스레드 실행 경계 | [`late_adopt::child_run` L193–202 (historical)](https://github.com/itismyfield/AgentDesk/blob/d845b4d7c58b82d3838360ee2ea20d6cde273156/src/services/tui_o/writer/late_adopt/child_run.rs#L193-L202)는 실제 전달 완료가 확인된 settled pin을 사용한다. [`writer::deferred` L711–729 (historical)](https://github.com/itismyfield/AgentDesk/blob/d845b4d7c58b82d3838360ee2ea20d6cde273156/src/services/tui_o/writer/deferred.rs#L711-L729)는 초기화 pin을 전달 완료의 증거로 샘플링하지 않는다. |
 
 수정 전 `late_adopt_zero_frontier_starts_at_eof_without_reposting`은 `Deferred`에 머물러 실패했다. 1건 실행, 0건 통과, 종료 101.
 
@@ -261,7 +261,21 @@ Legacy 전달(`AllOLegacyDelivers`)과 새 세션(`AllONewSession`)에는 공정
 
 | cfg | 대상 | `EventuallyOwned` | `AllOLossOnlyAfterStall` |
 |---|---|---|---|
-| `WriterAdoptionAllOBefore.cfg` | 늦은 예약은 stall EOF 인계를 건너뜀(`deferred.rs:408`), 바인딩이 없으면 새 세션만 기다림 | RED: Claude·소스 있음·Legacy 바쁨에서 stall 뒤에도 Deferred | 유지 |
+| `WriterAdoptionAllOBefore.cfg` | 늦은 예약은 stall EOF 인계를 건너뜀([`writer::deferred` L408 (historical)](https://github.com/itismyfield/AgentDesk/blob/7967de1fd28400c57eb5c3c86c1b1647ea1ca79b/src/services/tui_o/writer/deferred.rs#L408)), 바인딩이 없으면 새 세션만 기다림 | RED: Claude·소스 있음·Legacy 바쁨에서 stall 뒤에도 Deferred | 유지 |
 | `WriterAdoptionAllOAfter.cfg` | 늦은 예약도 stall 뒤 EOF 인계(Claude는 LateClearing 핀, Codex는 변하지 않은 rollout의 끝), 바인딩이 없으면 바로 init | GREEN | 유지: 미전달분은 stall 뒤 EOF 인계에서만 버린다 |
 
-코드 대응: `deferred.rs` EOF 인계와 `pin_late`, `late_adopt.rs` `unbound`, `host/first_init.rs` `prelaunch_once`, `late_adopt/codex/eof.rs`.
+코드 대응: [`writer::deferred` (historical)](https://github.com/itismyfield/AgentDesk/blob/1ec940931ea37731d8dec605348c0fa899176f3f/src/services/tui_o/writer/deferred.rs) EOF 인계와 `pin_late`, [`writer::late_adopt` (historical)](https://github.com/itismyfield/AgentDesk/blob/1ec940931ea37731d8dec605348c0fa899176f3f/src/services/tui_o/writer/late_adopt.rs) `unbound`, `host/first_init.rs` `prelaunch_once`, [`codex::eof` (historical)](https://github.com/itismyfield/AgentDesk/blob/1ec940931ea37731d8dec605348c0fa899176f3f/src/services/tui_o/writer/late_adopt/codex/eof.rs).
+
+## #8705 INF M3: 현행 실행 경계
+
+이 문서 앞부분과 기존 TLC 설정의 Deferred·frontier 인수 경로는 전환 당시의 기록이다. 이 변경 뒤에는 선택된 Claude/Codex TUI에 배포 후 구 응답 게시 경로가 없다.
+
+| 상황 | 현행 진입점과 결과 |
+|---|---|
+| 새 TUI 채널, 이전 전달 의무 없음 | [first_init.rs](../../../src/services/tui_o/writer/host/first_init.rs)의 `start`. PG 입력 펜스를 유지한 채 같은 gateway epoch에서 `init`을 기록한 뒤에만 writer가 입력과 출력을 받는다. |
+| 초기화 전 증거 부족, 이전 전사가 비어 있지 않음 | 같은 초기화 경로가 보류한다. [channel_gate.rs](../../../src/services/tui_o/cutover/channel_gate.rs)의 `decide_with_snapshot`가 Legacy 게시를 허용하지 않는다. |
+| 재시작, 이미 커밋된 store | [recover.rs](../../../src/services/tui_o/writer/host/recover.rs)의 `recover_boot`. 기존 cursor와 writer 원본을 읽고 다시 초기화하지 않는다. |
+| 커밋된 TUI의 정체·종결 | [watchdog_pass.rs](../../../src/services/discord/health/recovery/watchdog_pass.rs)가 O의 ledger와 계정·실행 증거를 사용한다. 기대한 Herdr 실행을 읽지 못한 사실은 실행이 끝났다는 증거가 아니다. |
+| 기존 routine process 결과, AGY, 기타 비 TUI | 검증된 routine child의 process transport 및 비 TUI 복구를 유지한다. TUI writer의 채택 상태나 전사 체크포인트를 이 경로의 전달 증거로 사용하지 않는다. |
+
+배포 전에는 현재 실제 Deferred인 채널만 기존 운영 절차로 초기화하고, 각 채널의 O store가 실제로 `Committed`됐는지 확인한다. 단순 `clear` 성공은 충분하지 않다. 정상 채널과 기존 커밋 store는 초기화하지 않는다. 명시적으로 남은 폐기 설정 `tui_o.writer.late_adopt`가 있다면 배포 전 제거한다. reader의 설정 검증은 느슨하게 만들지 않는다.

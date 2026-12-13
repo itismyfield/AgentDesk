@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 use super::adoption::logged;
 use super::binding::BindingEvents;
 use crate::services::session_host::surface_policy::VerifiedSurface;
-use crate::services::tui_o::channel_policy::{Adoption, Candidate, FirstProof};
+use crate::services::tui_o::channel_policy::{Adoption, Candidate};
 use crate::services::tui_o::shadow::SourceId;
 use crate::services::tui_o::shadow::binding_reader::source_id_for;
 use crate::services::tui_o::shadow::capture::same_file;
@@ -72,49 +72,6 @@ pub fn activate_with(
     candidate: &Candidate,
     sources: impl FnOnce() -> Result<Vec<InitSource>, String>,
 ) -> Result<(), String> {
-    let origin = InitOrigin::Fresh;
-    let plan = || Ok((sources()?, None));
-    activate_as(
-        store,
-        channel,
-        facts,
-        local_custody,
-        candidate,
-        plan,
-        (origin, None),
-    )
-}
-
-/// A Herdr Claude root's first init before its first launch: Legacy's settled sources and binding
-/// prefix as `settled` reads them under the adoption lock. Queued bodies refuse.
-pub(crate) fn activate_prelaunch(
-    store: &OStore,
-    channel: u64,
-    (facts, queued_bodies): (ActivationFacts, i64),
-    local: impl FnOnce() -> Result<bool, String>,
-    candidate: &Candidate,
-    settled: impl FnOnce() -> Result<(Vec<InitSource>, u64), String>,
-) -> Result<(), String> {
-    let plan = || match queued_bodies {
-        0 => settled().map(|(sources, floor)| (sources, Some(floor))),
-        queued => Err(format!("{queued} queued Legacy bodies")),
-    };
-    let origin = (InitOrigin::Fresh, None);
-    activate_as(store, channel, Ok(facts), local, candidate, plan, origin)
-}
-
-/// The init's sources and, for a prelaunch init only, the binding prefix it starts above.
-type Plan = (Vec<InitSource>, Option<u64>);
-
-fn activate_as(
-    store: &OStore,
-    channel: u64,
-    facts: Result<ActivationFacts, String>,
-    local_custody: impl FnOnce() -> Result<bool, String>,
-    candidate: &Candidate,
-    plan: impl FnOnce() -> Result<Plan, String>,
-    (origin, proof): (InitOrigin, Option<&FirstProof>),
-) -> Result<(), String> {
     #[cfg(any(test, feature = "test-support"))]
     test_hook::run(channel, test_hook::Step::BeforeLock)?;
     let asked = Instant::now();
@@ -122,24 +79,15 @@ fn activate_as(
     let mut adoption = candidate.lock();
     let locked = Instant::now();
     let mut spent = Spent::default();
-    let decide = || {
-        adopt(
-            &mut adoption,
-            candidate,
-            store,
-            (channel, facts),
-            local_custody,
-            plan,
-            (origin, &mut spent),
-        )
-    };
-    let result = match proof {
-        Some(proof) => proof.with_current(decide),
-        None => decide(),
-    };
-    if !matches!(*adoption, Adoption::Pending | Adoption::Deferred) {
-        candidate.settle_first();
-    }
+    let result = adopt(
+        &mut adoption,
+        candidate,
+        store,
+        (channel, facts),
+        local_custody,
+        sources,
+        &mut spent,
+    );
     tracing::info!(
         channel,
         adoption = ?*adoption,
@@ -151,55 +99,6 @@ fn activate_as(
         "[tui_o] first activation decided the adoption"
     );
     result
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub fn activate_codex_takeover(
-    store: &OStore,
-    channel: u64,
-    facts: ActivationFacts,
-    queued_bodies: i64,
-    local_custody: impl FnOnce() -> Result<bool, String>,
-    candidate: &Candidate,
-    sources: impl FnOnce() -> Result<Vec<InitSource>, String>,
-) -> Result<(), String> {
-    activate_takeover_proved(
-        store,
-        channel,
-        (facts, queued_bodies),
-        local_custody,
-        candidate,
-        sources,
-        (InitOrigin::LateCodexTakeover, None),
-    )
-}
-
-pub(crate) fn activate_takeover_proved(
-    store: &OStore,
-    channel: u64,
-    (facts, queued_bodies): (ActivationFacts, i64),
-    local_custody: impl FnOnce() -> Result<bool, String>,
-    candidate: &Candidate,
-    sources: impl FnOnce() -> Result<Vec<InitSource>, String>,
-    (origin, proof): (InitOrigin, Option<&FirstProof>),
-) -> Result<(), String> {
-    let facts = ActivationFacts {
-        open_intake: 0,
-        ..facts
-    };
-    let plan = || match queued_bodies {
-        0 => Ok((sources()?, None)),
-        queued => Err(format!("{queued} queued Legacy bodies")),
-    };
-    activate_as(
-        store,
-        channel,
-        Ok(facts),
-        local_custody,
-        candidate,
-        plan,
-        (origin, proof),
-    )
 }
 
 /// Microseconds spent under the lock on the checks, the store write and a failed write's settling.
@@ -225,10 +124,10 @@ fn adopt(
     store: &OStore,
     (channel, facts): (u64, Result<ActivationFacts, String>),
     local_custody: impl FnOnce() -> Result<bool, String>,
-    plan: impl FnOnce() -> Result<Plan, String>,
-    (origin, spent): (InitOrigin, &mut Spent),
+    sources: impl FnOnce() -> Result<Vec<InitSource>, String>,
+    spent: &mut Spent,
 ) -> Result<(), String> {
-    if !matches!(*adoption, Adoption::Pending | Adoption::Deferred) {
+    if *adoption != Adoption::Pending {
         return Err(format!("adoption is already {adoption:?}"));
     }
     if body_in_flight(candidate.sends()) {
@@ -241,15 +140,12 @@ fn adopt(
             true => Err("Legacy retains delivery custody".into()),
             false => Ok(()),
         })
-        .and_then(|()| plan());
+        .and_then(|()| sources());
     spent.check = since(at);
-    let plan = match checked {
-        Ok(plan) => plan,
+    let sources = match checked {
+        Ok(sources) => sources,
         Err(detail) => {
-            // A deferred channel stays deferred: its host decides whether the refusal is final.
-            if *adoption == Adoption::Pending {
-                *adoption = Adoption::Released;
-            }
+            *adoption = Adoption::Released;
             return Err(detail);
         }
     };
@@ -259,7 +155,7 @@ fn adopt(
     let at = Instant::now();
     let created = candidate.init_scope(channel).and_then(|scope| {
         let child = candidate.child_surface();
-        create(store, (channel, child), plan, origin, &scope)
+        create(store, (channel, child), sources, &scope)
     });
     #[cfg(any(test, feature = "test-support"))]
     let created = created.and_then(|()| test_hook::run(channel, test_hook::Step::AfterWrite));
@@ -310,8 +206,7 @@ pub(crate) fn settled(store: &OStore, channel: u64) -> Adoption {
 fn create(
     store: &OStore,
     (channel, child): (u64, Option<VerifiedSurface>),
-    (sources, initial_binding_seq): Plan,
-    origin: InitOrigin,
+    sources: Vec<InitSource>,
     scope: &crate::services::session_host::surface_policy::InitScope,
 ) -> Result<(), String> {
     if store.has_pane_artifacts(channel) {
@@ -324,9 +219,9 @@ fn create(
         initial_anchor: 0,
         build_digest: env!("CARGO_PKG_VERSION").into(),
         at: Utc::now(),
-        initial_binding_seq,
+        initial_binding_seq: None,
     };
-    let created = store.begin_era_as(&init, origin, scope, child.as_ref());
+    let created = store.begin_era_as(&init, InitOrigin::Fresh, scope, child.as_ref());
     created.map_err(|error| format!("init: {error:?}"))?;
     let count = init.sources.len();
     tracing::info!(
@@ -346,6 +241,9 @@ pub(super) fn empty_sources<B: BindingEvents>(
     let events = bindings.binding_events_since(channel, 0);
     let events = events.map_err(|error| format!("binding log: {error}"))?;
     let events = super::renumbered::first_named(events);
+    if events.is_empty() {
+        return Ok(Vec::new());
+    }
     let (bound, named) = logged(&events).map_err(|refused| refused.to_string())?;
     for source in bound.iter().chain(&named) {
         still_empty(source)?;
@@ -387,14 +285,6 @@ pub mod test_hook {
     #[derive(Clone, Copy, PartialEq, Eq)]
     pub enum Step {
         BeforeLegacyStarted,
-        /// As an adoption starts pinning the sources of a channel that already holds output.
-        Snapshot,
-        /// Deferred retry entry; the clocks start at this instant.
-        DeferredStarted,
-        /// Before the next retry sleep, after the preceding cycle finished.
-        DeferredTick,
-        BeforeFence,
-        AfterFence,
         /// A first init's admission is asked for next, after the facts were read Owned.
         BeforeAdmit,
         /// Before the serial and adoption locks are taken.

@@ -1,6 +1,5 @@
 use serde::{Deserialize, Serialize};
 
-/// The `tui_o:` config section; an unset writer selection, late adoption and turn mode default on.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TuiOConfig {
@@ -23,7 +22,6 @@ impl TuiOConfig {
     pub(crate) fn resolved(&self) -> TuiOConfig {
         let mut resolved = self.clone();
         resolved.writer.all_tui = Some(self.writer.all_tui());
-        resolved.writer.late_adopt = Some(self.writer.late_adopt());
         resolved.turn.all_owned = Some(self.turn.all_owned());
         resolved
     }
@@ -49,9 +47,6 @@ pub struct WriterChannelsConfig {
     /// means on unless `channels` lists the selection.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub all_tui: Option<bool>,
-    /// Reserve fresh Claude channels at boot for adoption after a source is bound; unset means on.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub late_adopt: Option<bool>,
     /// Channels allowed to close drained historical source FDs, without selecting a writer.
     #[serde(skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub dormant_channels: std::collections::BTreeSet<u64>,
@@ -60,9 +55,5 @@ pub struct WriterChannelsConfig {
 impl WriterChannelsConfig {
     pub(crate) fn all_tui(&self) -> bool {
         self.all_tui.unwrap_or(self.channels.is_empty())
-    }
-
-    pub fn late_adopt(&self) -> bool {
-        self.late_adopt.unwrap_or(true)
     }
 }

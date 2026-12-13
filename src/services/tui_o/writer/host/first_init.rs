@@ -7,22 +7,20 @@ use std::sync::Arc;
 
 use tokio::sync::watch;
 
-use super::{
-    Custody, HostIo, ReadinessClaim, hold, owned_now, release, stop, unless_stopped, until_owned,
-};
-use crate::services::tui_o::channel_policy::{Adoption, Candidate};
+use super::{Custody, FencedFacts, HostIo, ReadinessClaim, hold, unless_stopped, until_owned};
+use crate::services::tui_o::channel_policy::Candidate;
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::shadow::capture::{FileMatch, file_match};
 use crate::services::tui_o::shadow::{ShadowProvider, SourceId};
 use crate::services::tui_o::store::{ChannelStore, InitSource, OStore};
-use crate::services::tui_o::writer::activation::{self, ActivationFacts};
-use crate::services::tui_o::writer::adoption::{self, LegacyView, logged};
+use crate::services::tui_o::writer::activation;
+use crate::services::tui_o::writer::adoption::logged;
 use crate::services::tui_o::writer::binding::{
     BindingEvent, BindingEvents, BindingRecord, BindingTarget,
 };
 use crate::services::tui_o::writer::codex_adoption::scan::{Scanned, scan};
 use crate::services::tui_o::writer::codex_adoption::{Parse, Suffix};
-use crate::services::tui_o::writer::{deferred, late_adopt, renumbered};
+use crate::services::tui_o::writer::renumbered;
 
 use super::recover::{Recovered, recover_boot};
 
@@ -46,137 +44,48 @@ pub(super) async fn start<I: HostIo>(
 ) -> Option<Started<I::Bindings>> {
     let alarms = io.alarms();
     let log = io.bindings(channel, provider);
-    let owner_fresh = io.execution_permit(channel).is_some_and(|permit| {
-        permit.is_ok_and(|permit| {
-            matches!(
-                permit.session_ref,
-                crate::services::tui_o::ownership::execution::SessionRef::Fresh
-            )
-        })
-    });
-    if owner_fresh {
-        if !Box::pin(activate_owner(
-            io,
-            (channel, provider),
-            &fresh,
-            candidate,
-            &*log,
-            (gate, stopping),
-        ))
-        .await?
-        {
-            return None;
-        }
-    } else if candidate.late_adopt_origin() {
-        let late = late_adopt::activate(&**io, channel, provider, &fresh, &*log, candidate, gate);
-        if unless_stopped(stopping, late).await != Some(true) {
-            return None;
-        }
-    } else {
-        let held = provider == ShadowProvider::Claude && adoption::holds_output(&*log, channel);
-        let legacy = held.then(|| io.legacy());
-        if let Some(legacy) = &legacy
-            && unless_stopped(stopping, adoption::legacy_started(&**legacy)).await != Some(true)
-        {
-            release(candidate, &alarms, channel, "legacy cursor not established");
-            return None;
-        }
-        let created = loop {
-            let facts = loop {
-                unless_stopped(stopping, until_owned(gate)).await?;
-                let facts =
-                    unless_stopped(stopping, io.activation_facts(channel, provider)).await?;
-                // Facts read before a lost gate are not acted on; wait for Owned and read again.
-                if owned_now(gate) {
-                    break facts;
-                }
-            };
-            let local = || Ok(io.local_custody(channel, provider)? != Custody::Free);
-            let decided = match legacy.clone() {
-                None if provider == ShadowProvider::Codex => {
-                    let sources = || codex_sources(&*log, channel);
-                    admitted(channel, gate, || {
-                        activation::activate_with(&fresh, channel, facts, local, candidate, sources)
-                    })
-                }
-                None => admitted(channel, gate, || {
-                    activation::activate(&fresh, channel, facts, &*log, local, candidate)
-                }),
-                Some(legacy) => 'held: {
-                    // Sessions on another node or an override end it before an open turn defers it.
-                    let last = facts.as_ref().ok().and_then(ActivationFacts::final_blocker);
-                    if let Some(detail) = last {
-                        release(candidate, &alarms, channel, &detail);
-                        return None;
-                    }
-                    let events = log.binding_events_since(channel, 0);
-                    let events = events.map_err(|error| format!("binding log: {error}"));
-                    // O's own copy names each file once; the shared log keeps every dev it read.
-                    let events = events.map(renumbered::first_named);
-                    let seq = events.as_ref().map_or(0, |e| e.last().map_or(0, |e| e.seq));
-                    let current = events.as_deref().ok().and_then(adoption::current);
-                    let first = deferred::first(&**io, channel, provider, &legacy, events);
-                    let snapshot = match unless_stopped(stopping, first).await? {
-                        deferred::First::Adopt(snapshot) => snapshot,
-                        deferred::First::Wait(refused) => {
-                            let detail = refused.to_string();
-                            let Some((source, _)) = current else {
-                                release(candidate, &alarms, channel, &detail);
-                                return None;
-                            };
-                            if !candidate.defer(channel) {
-                                release(candidate, &alarms, channel, &detail);
-                                return None;
-                            }
-                            tracing::info!(channel, %refused, "[tui_o] adoption waits for Legacy");
-                            let waiting = deferred::Waiting {
-                                io: &**io,
-                                channel,
-                                provider,
-                                candidate,
-                                gate: &**gate,
-                                store: &fresh,
-                                log: &*log,
-                                legacy,
-                                bound: (source, seq),
-                                late: false,
-                                owed: Vec::new(),
-                            };
-                            let retried = deferred::retry(waiting, refused, seq);
-                            let retried = unless_stopped(stopping, retried).await;
-                            if !matches!(retried, Some(deferred::Retried::Committed)) {
-                                return None;
-                            }
-                            break 'held Some(Ok(()));
-                        }
-                        deferred::First::Leave(refused) => {
-                            release(candidate, &alarms, channel, &refused.to_string());
-                            return None;
-                        }
-                    };
-                    let sources = || {
-                        snapshot
-                            .recheck(&*legacy, &*log, channel)
-                            .map_err(String::from)
-                    };
-                    admitted(channel, gate, || {
-                        activation::activate_with(&fresh, channel, facts, local, candidate, sources)
-                    })
-                }
-            };
-            // A gate closed after the facts were judged wrote nothing; wait for Owned again.
-            if let Some(created) = decided {
-                break created;
+    loop {
+        unless_stopped(stopping, until_owned(gate)).await?;
+        let Some(epoch) = gate.current().epoch() else {
+            continue;
+        };
+        let read = io.prelaunch_fence(channel, provider);
+        let fenced = unless_stopped(stopping, read).await?;
+        let FencedFacts {
+            hold: fence,
+            facts,
+            queued_bodies,
+        } = match fenced {
+            Ok(fenced) => fenced,
+            Err(_) if gate.current().epoch() != Some(epoch) => continue,
+            Err(detail) => {
+                claim.record_startup_failure(&detail);
+                hold(&alarms, channel, &detail);
+                return None;
             }
         };
-        if let Err(detail) = created {
-            stop(
-                candidate,
-                &alarms,
-                channel,
-                &format!("first activation: {detail}"),
-            );
-            return None;
+        let local =
+            || Ok(queued_bodies != 0 || io.local_custody(channel, provider)? != Custody::Free);
+        let init = || match provider {
+            ShadowProvider::Codex => {
+                activation::activate_with(&fresh, channel, Ok(facts), local, candidate, || {
+                    codex_sources(&*log, channel)
+                })
+            }
+            _ => activation::activate(&fresh, channel, Ok(facts), &*log, local, candidate),
+        };
+        let result = admitted(channel, gate, epoch, init);
+        if let Err(error) = fence.release().await {
+            tracing::warn!(channel, %error, "[tui_o] first init fence release failed");
+        }
+        match result {
+            Some(Ok(())) => break,
+            Some(Err(detail)) => {
+                claim.record_startup_failure(&detail);
+                hold(&alarms, channel, &detail);
+                return None;
+            }
+            None => {}
         }
     }
     match recover_boot(runtime_root, channel, stopping).await? {
@@ -203,6 +112,7 @@ pub(super) async fn start<I: HostIo>(
 fn admitted(
     _channel: u64,
     gate: &OwnershipGate,
+    epoch: u64,
     activate: impl FnOnce() -> Result<(), String>,
 ) -> Option<Result<(), String>> {
     #[cfg(any(test, feature = "test-support"))]
@@ -211,14 +121,17 @@ fn admitted(
         if let Err(detail) = run(_channel, Step::BeforeAdmit) {
             return Some(Err(detail));
         }
-        let admitted = gate.admit(|_| activate());
+        let admitted = gate
+            .admit(|current| (current == epoch).then(activate))
+            .flatten();
         if admitted.is_none() {
             note_refused(_channel);
         }
         admitted
     }
     #[cfg(not(any(test, feature = "test-support")))]
-    gate.admit(|_| activate())
+    gate.admit(|current| (current == epoch).then(activate))
+        .flatten()
 }
 
 /// A Codex init judged under the adoption lock: none while the typed log names no source, else
@@ -281,202 +194,4 @@ fn metadata_only(source: &SourceId, budget: &mut u64) -> Result<Scanned, String>
         ));
     }
     Ok(scanned)
-}
-
-async fn activate_owner<I: HostIo>(
-    io: &Arc<I>,
-    (channel, provider): (u64, ShadowProvider),
-    store: &OStore,
-    candidate: &Candidate,
-    log: &I::Bindings,
-    (gate, stopping): (&Arc<OwnershipGate>, &watch::Receiver<bool>),
-) -> Option<bool> {
-    unless_stopped(stopping, until_owned(gate)).await?;
-    let fenced = unless_stopped(stopping, io.intake_fence(channel, provider)).await?;
-    let fenced = match fenced {
-        Ok(fenced) => fenced,
-        Err(reason) => {
-            hold(&io.alarms(), channel, &reason);
-            return Some(false);
-        }
-    };
-    let sources = || {
-        let events = log.binding_events_since(channel, 0)?;
-        if events.is_empty() {
-            Ok(Vec::new())
-        } else if provider == ShadowProvider::Codex {
-            codex_sources(log, channel)
-        } else {
-            activation::empty_sources(log, channel)
-        }
-    };
-    let local = || Ok(io.local_custody(channel, provider)? != Custody::Free);
-    let created = admitted(channel, gate, || {
-        activation::activate_with(store, channel, Ok(fenced.facts), local, candidate, sources)
-    });
-    let released = fenced.hold.release().await;
-    match (created, released) {
-        (Some(Ok(())), Ok(())) => Some(true),
-        (result, released) => {
-            let reason = released
-                .err()
-                .map(|e| e.to_string())
-                .or_else(|| result.and_then(Result::err))
-                .unwrap_or_else(|| "execution gate closed before init".into());
-            hold(&io.alarms(), channel, &reason);
-            Some(false)
-        }
-    }
-}
-
-pub(in crate::services::tui_o::writer) async fn prelaunch<I: HostIo>(
-    io: &I,
-    (channel, provider): (u64, ShadowProvider),
-    store: &OStore,
-    log: &I::Bindings,
-    candidate: &Candidate,
-    gate: &OwnershipGate,
-) -> bool {
-    let mut wake = late_adopt::Wake::new(log, channel);
-    let mut logged = None;
-    while candidate.peek() == Adoption::Deferred {
-        if io.late_adopt_enabled() {
-            until_owned(gate).await;
-            let at = (channel, provider);
-            let detail = match prelaunch_once(io, at, store, log, candidate, (gate, true)).await {
-                Ok(done) => return done,
-                Err(detail) => detail,
-            };
-            if logged.replace(detail.clone()) != Some(detail.clone()) {
-                tracing::info!(channel, detail, "[tui_o] Claude prelaunch init waits");
-            }
-            candidate.observe_late_adoption_reason("Claude prelaunch init waits");
-        }
-        wake.wait().await;
-    }
-    false
-}
-
-pub(in crate::services::tui_o::writer) async fn prelaunch_once<I: HostIo>(
-    io: &I,
-    (channel, provider): (u64, ShadowProvider),
-    store: &OStore,
-    log: &I::Bindings,
-    candidate: &Candidate,
-    (gate, prelaunch): (&OwnershipGate, bool),
-) -> Result<bool, String> {
-    let history = || {
-        if prelaunch {
-            return log.binding_events_since(channel, 0);
-        }
-        let events = log.binding_history(channel)?;
-        if events.iter().any(names_source)
-            || logged(&events).is_err_and(|r| r.hold == adoption::Hold::Binding)
-        {
-            return Err("the binding log names a source or pending launch".into());
-        }
-        Ok(events)
-    };
-    let events = history()?;
-    let legacy = io.legacy();
-    let judged = events.last().map_or(0, |event| event.seq);
-    // A pending bind may still name output: only a log binding no source starts O with none.
-    let dead = || only_dead_pending(&*legacy, &events, channel);
-    let pinned = match logged(&events) {
-        Ok(_) => Some(pin_prelaunch(Arc::clone(&legacy), events, channel).await?),
-        Err(r) if r.hold == adoption::Hold::Binding && !dead() => return Err(r.to_string()),
-        Err(_) => None,
-    };
-    let expected = gate.current();
-    let fenced = match prelaunch {
-        true => io.prelaunch_fence(channel, provider).await?,
-        false => io.intake_fence(channel, provider).await?,
-    };
-    // Facts a fence read under an earlier gateway epoch are not acted on, as late adoption's.
-    let current = gate.current() == expected && owned_now(gate);
-    let blocker = fenced.facts.final_blocker().filter(|_| current);
-    let facts = (fenced.facts, fenced.queued_bodies);
-    let local = || {
-        if settled_prefix(&history()?, channel)? != judged {
-            return Err(format!("the binding log moved past seq {judged}"));
-        }
-        Ok(io.local_custody(channel, provider)? != Custody::Free)
-    };
-    let recheck = |pinned: &adoption::Snapshot| pinned.recheck(&*legacy, log, channel);
-    let settled = || {
-        let sources = pinned.as_ref().map(recheck).transpose()?;
-        Ok((sources.unwrap_or_default(), judged))
-    };
-    let activate =
-        || activation::activate_prelaunch(store, channel, facts, local, candidate, settled);
-    let created = (current && blocker.is_none()).then(|| admitted(channel, gate, activate));
-    if let Err(error) = fenced.hold.release().await {
-        tracing::warn!(channel, %error, "[tui_o] prelaunch fence release failed");
-    }
-    if let Some(detail) = blocker {
-        release(candidate, &io.alarms(), channel, &detail);
-        return Ok(false);
-    }
-    if let Err(detail) = created.flatten().ok_or("gateway ownership changed")? {
-        if candidate.peek() == Adoption::Deferred {
-            return Err(detail);
-        }
-        stop(candidate, &io.alarms(), channel, &detail);
-        return Ok(false);
-    }
-    if let Some(pinned) = pinned {
-        pinned.log_skipped(channel);
-    }
-    Ok(true)
-}
-
-async fn pin_prelaunch(
-    legacy: Arc<dyn adoption::LegacyView>,
-    events: Vec<BindingEvent>,
-    channel: u64,
-) -> Result<adoption::Snapshot, String> {
-    let events = renumbered::first_named(events);
-    let current = adoption::current(&events);
-    let cleared = current.is_some_and(|(_, tmux)| cleared(&*legacy, &tmux, channel));
-    let pinned = tokio::task::spawn_blocking(move || match cleared {
-        true => adoption::pin_at(&*legacy, &events, channel, adoption::At::Cleared),
-        false => adoption::pin_late_clearing(&*legacy, &events, channel, adoption::At::Cursor),
-    });
-    let pinned = pinned.await.map_err(|error| format!("pin task: {error}"))?;
-    pinned.map_err(|refused| format!("Legacy may still owe output: {refused}"))
-}
-
-/// Whether Legacy's session on `tmux` ended with no inflight turn, by `!clear` or not: its pane is
-/// gone, so nothing it ran can still write or deliver, whatever spawn markers it left.
-fn cleared(legacy: &dyn LegacyView, tmux: &str, channel: u64) -> bool {
-    let idle = legacy.late_epoch(channel);
-    let idle = idle.is_ok_and(|epoch| epoch.delivery.is_none() && epoch.turn.is_none());
-    idle && legacy.session_ended(tmux) == Ok(true)
-}
-
-/// Whether `path` holds no byte, where a missing file counts as `absent`.
-fn bare(p: &Path, absent: bool) -> bool {
-    (absent && p.try_exists().is_ok_and(|e| !e)) || std::fs::metadata(p).is_ok_and(|m| m.len() == 0)
-}
-
-/// Whether every Pending in `events` is of a cleared session and no transcript holds a byte:
-/// a launch that died before its transcript leaves nothing for O to start at.
-fn only_dead_pending(legacy: &dyn LegacyView, events: &[BindingEvent], channel: u64) -> bool {
-    let dead = |event: &BindingEvent| match &event.record {
-        BindingRecord::Bound { new, .. } if matches!(new, BindingTarget::Pending { .. }) => {
-            let unwritten = matches!(new, BindingTarget::Pending { payload_transcript_path: p, .. } if bare(p, true));
-            unwritten && cleared(legacy, &event.tmux_session, channel)
-        }
-        _ => crate::services::tui_o::writer::rotation::bound_source(event)
-            .is_none_or(|source| bare(&source.path, false)),
-    };
-    events.iter().all(dead)
-}
-
-/// A gapless log of the channel's own binds, whose last seq a prelaunch init starts above.
-fn settled_prefix(events: &[BindingEvent], channel: u64) -> Result<u64, String> {
-    let mut seqs = events.iter().zip(1..);
-    let gapless = seqs.all(|(event, seq)| event.seq == seq && event.channel_id == channel);
-    let gap = || "the binding log is not one gapless log of the channel".to_owned();
-    gapless.then_some(events.len() as u64).ok_or_else(gap)
 }

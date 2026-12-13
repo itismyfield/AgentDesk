@@ -4,7 +4,6 @@ use super::*;
 use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
 use crate::services::tui_o::cutover;
 use crate::services::tui_o::writer::activation::ActivationFacts;
-use crate::services::tui_o::writer::adoption::{LegacyView, NoLegacy};
 use crate::services::tui_o::writer::host::{
     self, Custody, HostIo, HostParts, ManagedWriterHandle, Readiness,
 };
@@ -75,18 +74,6 @@ impl HostIo for AliasIo {
 
     fn local_custody(&self, _: u64, _: ShadowProvider) -> Result<Custody, String> {
         Ok(Custody::Free)
-    }
-
-    fn legacy(&self) -> Arc<dyn LegacyView> {
-        Arc::new(NoLegacy)
-    }
-
-    fn legacy_busy(&self, _: u64) -> impl Future<Output = bool> + Send {
-        std::future::ready(false)
-    }
-
-    fn relaying(&self, _: u64) -> bool {
-        false
     }
 
     fn repost(&self, _: u64, _: &Arc<FakePort>) -> Option<host::RepostTurn<Self>> {

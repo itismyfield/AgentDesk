@@ -10,9 +10,6 @@ use std::path::{Path, PathBuf};
 #[path = "fixtures/o_writer.rs"]
 mod writer;
 
-#[path = "o_adoption_e2e_tests.rs"]
-mod adoption;
-
 const BODY: &str = "동일한 응답 본문 — delivered by O";
 const TURN_DONE: &str = "-# ✅ 완료";
 const CHILD: &str = "ADK_O_DELIVERY_E2E_CHILD";
@@ -335,94 +332,6 @@ async fn run(turn: Turn) {
         "O delivers the exact consumed body and only its eligible turn summary once"
     );
     assert_eq!(paths.each_ref().map(|p| snapshot(p)), before);
-}
-
-#[tokio::test(start_paused = true)]
-async fn codex_late_eof_waits_for_a_held_answer_then_adopts_without_reposting() {
-    if isolated("codex_late_eof_waits_for_a_held_answer_then_adopts_without_reposting") {
-        run(Turn::LateCodex).await;
-    }
-}
-
-async fn late_codex(
-    root: &Path,
-    shared: &Arc<crate::services::discord::SharedData>,
-    leg: &Leg,
-    frame: &StreamFrame,
-) {
-    use crate::services::discord::recovery_engine::recover_idle_partial_response_from_ready_source as recover;
-    use crate::services::tui_o::channel_policy::{self, Adoption, BootChannels};
-    use crate::services::tui_o::ownership::OwnershipGate;
-    use crate::services::tui_o::store::OStore;
-    use crate::services::tui_o::writer::host::{self, HostParts, Readiness, test_io::TestHost};
-
-    let channel = leg.channel;
-    let config = serde_json::from_value(serde_json::json!({
-        "server": {},
-        "agents": [{"id":"w", "name":"W", "channels":{"codex":{"id":channel.to_string(),"runtime":"tui"}}}],
-        "tui_o": {"writer":{"channels":[channel],"late_adopt":true},"turn":{"channels":[channel]}}
-    })).unwrap();
-    let boot = BootChannels::validate(&config)
-        .unwrap()
-        .seeded_for_test(&config, |channels, _| {
-            Ok(channel_policy::stored(Some(root), channels))
-        })
-        .unwrap();
-    let candidate = boot.candidate(channel).unwrap().clone();
-    assert!(candidate.late_adopt_origin());
-    let _reserved = cutover::test_override::force_boot(boot);
-    let io = TestHost::new([(channel, leg.source())]);
-    io.sessions
-        .lock()
-        .unwrap()
-        .insert(channel, leg.binding.expected_session_name.clone());
-    *io.custody.lock().unwrap() = Some(crate::services::discord::runtime_bootstrap::local_custody);
-    let gate = Arc::new(OwnershipGate::default());
-    gate.acquired();
-    let tasks = host::start(ShadowProvider::Codex, true, || HostParts {
-        io: io.clone(),
-        runtime_root: Some(root.to_owned()),
-        gate: gate.clone(),
-        readiness: Arc::new(Readiness::default()),
-    });
-    tokio::time::sleep(Duration::from_secs(3)).await;
-    assert_eq!(candidate.peek(), Adoption::Deferred);
-    assert_eq!(
-        leg.sink.deliver(frame).await.unwrap(),
-        RelaySinkOutcome::TerminalNotDelivered
-    );
-    let row = inflight::load_inflight_state(&ProviderKind::Codex, channel).unwrap();
-    assert!(row.requires_pinned_terminal_recovery());
-    assert_eq!(row.full_response, leg.body);
-    tokio::time::sleep(Duration::from_secs(39 * 60)).await;
-    assert_eq!(candidate.peek(), Adoption::Deferred);
-    tokio::time::sleep(Duration::from_secs(2 * 60)).await;
-    let init = || OStore::existing(root).unwrap().read_init(channel).unwrap();
-    assert!(
-        init().is_none(),
-        "EOF skipped the unpublished answer: {:?}",
-        candidate.peek()
-    );
-    assert_eq!(leg.legacy_posts(), 0);
-    assert!(io.posts.to(channel).is_empty());
-    let path = Path::new(&leg.binding.expected_rollout_path);
-    let http = shared.serenity_http_or_token_fallback().unwrap();
-    let publish = || recover(&http, shared, &row, path, &*leg.gateway);
-    assert!(publish().await);
-    assert_eq!(leg.legacy_posts(), 1);
-    assert!(!publish().await);
-    assert!(inflight::load_inflight_state(&ProviderKind::Codex, channel).is_none());
-    tokio::time::sleep(Duration::from_secs(41 * 60)).await;
-    assert_eq!(
-        candidate.peek(),
-        Adoption::Committed,
-        "{:?}",
-        io.alarms.0.lock().unwrap()
-    );
-    assert_eq!(init().unwrap().sources[0].delivery_start, row.last_offset);
-    assert_eq!(leg.legacy_posts(), 1);
-    assert!(io.posts.to(channel).is_empty());
-    tasks.iter().for_each(tokio::task::JoinHandle::abort);
 }
 
 #[tokio::test(start_paused = true)]

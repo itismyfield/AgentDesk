@@ -119,7 +119,7 @@ S1a·S1b는 소비자만 바꿨다. **Herdr 부모 아래 스레드의 새 실�
 | E25 | owner 입력 | `provider_dispatch/owner_input.rs:417,639,1159` | `hand_busy`/`into_busy_pane`/`bootstrap_probe` | `for_turn`/`held_look` | 〃 | A | — |
 | E26 | owner 시작 | `provider_dispatch/owner_input_start_wait.rs:50` | `observe` | `for_observation` | 〃 | A | — |
 | E27 | followup | `discord/router/message_handler/tui_followup/nameless_gate.rs:79,180` | promote 판정 | `runs_herdr`; `for_turn == Return` | 판정된 Herdr일 때만 probe 생략 | D | S1 `SyncRead` |
-| E28 | 재개 | `discord/router/message_handler/unverified_thread_resume.rs:43-46` | `replaces` | `for_observation == Tmux` ∧ pane 죽음 | Tmux | A | — |
+| E28 | 재개 | [`message_handler::unverified_thread_resume` L43–46 (historical)](https://github.com/itismyfield/AgentDesk/blob/b04ea56650e5397989d33f1be199be21a83c8d0e/src/services/discord/router/message_handler/unverified_thread_resume.rs#L43-L46) | `replaces` | `for_observation == Tmux` ∧ pane 죽음 | Tmux | A | — |
 | E29 | HTTP | `discord/health/thread_turn.rs:148` | `check_live` | `for_turn` + 행 endpoint 대조 | Bound면 Herdr | B | — |
 | E30 | HTTP | `discord/health/turn_deliver/preflight.rs:20,29` | `host` | `intake_refusal_before_turn` → `runs_herdr` | E9 → JUDGED | A/D | — |
 | E31 | HTTP | `turn_deliver/inject.rs:312,440`; `inject/herdr.rs:48` | `turn_mode_tmux`/`resolve`/`bound_pane` | `runs_herdr` + 행 | JUDGED | D | S1 `SyncRead` |
@@ -131,7 +131,7 @@ S1a·S1b는 소비자만 바꿨다. **Herdr 부모 아래 스레드의 새 실�
 | E37 | busy 주입 | `busy_inject.rs:103-109`(호출 `intake_turn.rs:1123`) | `defer_owned_busy_view` | `!next_is_herdr` | 미판정 → tmux 쪽 | D | S1 `SyncRead` |
 | E38 | busy 재시도 | `discord/router/message_handler/busy_retry.rs:251,269` → `busy_inject.rs:95` | `queued_head_covers` | 판정 없음 | — | E | — |
 | E39 | 세션 생성 | `discord/session_runtime.rs:415-418` | `bootstrap_thread_session` | 스레드 자신의 boot | None → tmux 쪽 세션·worktree 준비 | A? 새 Herdr 자식의 worktree·행 준비(Q14) | S2 입구 |
-| E40 | 관계 기록 | `discord/router/intake_gate.rs:230,239-246`; `session_runtime.rs:426`; `intake_turn/adk_thread.rs:246`; `src/server/routes/discord.rs:125`; `discord/recovery_engine/manual_rebind/mod.rs:298`; `tui_o/cutover/claude_thread.rs:307` → `tui_o/cutover.rs:166,175` | `record_thread_child(_by_id)` | 부모가 O 선택 TUI 채널이어야 Child | E1·E8·E11의 Child 판정 원천 | B/Q14 | S2 입구 |
+| E40 | 관계 기록 | `discord/router/intake_gate.rs:230,239-246`; `session_runtime.rs:426`; `intake_turn/adk_thread.rs:246`; `src/server/routes/discord.rs:125`; `discord/recovery_engine/manual_rebind/mod.rs:298`; [`cutover::claude_thread` L307 (historical)](https://github.com/itismyfield/AgentDesk/blob/b04ea56650e5397989d33f1be199be21a83c8d0e/src/services/tui_o/cutover/claude_thread.rs#L307) → `tui_o/cutover.rs:166,175` | `record_thread_child(_by_id)` | 부모가 O 선택 TUI 채널이어야 Child | E1·E8·E11의 Child 판정 원천 | B/Q14 | S2 입구 |
 | E41 | 정책 채널 | `tui_o/channel_policy/children.rs:476`; `tui_o/cutover.rs:276`; `session_host/surface_policy.rs:12,41` | `policy_channel`/`relation` | child store | 부모 | B | — |
 | E42 | driver | `provider_hosting.rs:247` | driver 선택 | `policy_channel` → 부모 hosting | 부모 설정 | B | — |
 | E43 | /clear | `discord/commands/control.rs:585` → `control/herdr_recovery.rs:30` | `herdr_recovery::clear` | `parent_policy` Herdr → 스레드 정규 행 | 진입 | B | — |
@@ -280,7 +280,7 @@ E34 외의 현재 실행 직접 소비자는 `discord/tui_prompt_relay/synthetic
 1. `src/services/claude_tui/session.rs:498-502`(`write_launch_script` `:475`)가 이 줄을 남긴다. `resumed`는 argv에 `--resume <id>`가 있는지로 정한다.
 2. 호출 경로: `claude_tui/session.rs:398` `prepare_claude_tui_launch_with_continuation_owner` ← `claude/tui_session_launch/prepared.rs:87-88`(`prepare`, `:18`) ← `claude/tui_session_launch.rs:136` ← `prepare_and_create_claude_tui_session`(`:67`) ← `claude.rs:1799`(`execute_streaming_local_tui_tmux`, `:1695`).
 3. tmux 생성 가드는 둘 다 통과한다: `tui_session_launch.rs:91-94`와 `:106-108`. 둘 다 `herdr_configured_for_tui_launch(channel_id)`(`herdr_launch.rs:64`)이고, 이 함수는 `configured`(`:75`) = `session_hosts::herdr_endpoint(channel)`, 곧 **스레드 자신의 boot 항목**만 본다. 그래서 false다.
-4. `resumed=false`인 이유: selector가 지워져 있었다. 이때 `prepared::resolve`(`claude/tui_session_launch/prepared.rs:119-129`)가 `requested_session_id = None`을 받아 새 UUID를 만든다. selector가 있어도 transcript가 없으면 FreshSubstitution(`:140-149`)으로 같은 줄이 나온다(Q2).
+4. `resumed=false`인 이유: selector가 지워져 있었다. 이때 `prepared::resolve`([`tui_session_launch::prepared` L119–129 (historical)](https://github.com/itismyfield/AgentDesk/blob/b04ea56650e5397989d33f1be199be21a83c8d0e/src/services/claude/tui_session_launch/prepared.rs#L119-L129))가 `requested_session_id = None`을 받아 새 UUID를 만든다. selector가 있어도 transcript가 없으면 FreshSubstitution([L140–149](https://github.com/itismyfield/AgentDesk/blob/b04ea56650e5397989d33f1be199be21a83c8d0e/src/services/claude/tui_session_launch/prepared.rs#L140-L149))으로 같은 줄이 나온다(Q2).
 5. 이 driver는 `provider_dispatch.rs:360-362`의 `drive`가 `TurnHost::Tmux`일 때만 고른다.
 6. `TurnHost::Tmux`는 `intake_turn.rs:1940` `for_turn` → `turn_host.rs:200` `resolve`에서 나왔다.
    - `:207-208`: 스레드 자신의 boot 항목 없음.

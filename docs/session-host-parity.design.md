@@ -456,9 +456,9 @@ src/services/discord/router/message_handler/s1_entry_tests.rs:    if rig::native
 src/services/discord/router/message_handler/s1_entry_tests.rs:    if !discord::admin_host_guard::tests::api_child(concat!(
 src/services/discord/router/message_handler/s1_entry_tests.rs:    let api = discord::admin_host_guard::tests::Recorder::start().await;
 src/services/discord/router/message_handler/tui_followup/nameless_gate.rs:79:    if crate::config::session_hosts::herdr_endpoint(channel_id.get()).is_some() {
-src/services/discord/router/message_handler/turn_mark_admission_tests.rs:48:    let api = crate::services::discord::admin_host_guard::tests::Recorder::start().await;
-src/services/discord/router/message_handler/turn_mark_admission_tests.rs:    if !crate::services::discord::admin_host_guard::tests::api_child(concat!(
-src/services/discord/router/message_handler/turn_mark_admission_tests.rs:    if !crate::services::discord::admin_host_guard::tests::api_child(concat!(
+https://github.com/itismyfield/AgentDesk/blob/5b9981c1191efcf1a0aedf336f53b08457d8ddb8/src/services/discord/router/message_handler/turn_mark_admission_tests.rs#L48     let api = crate::services::discord::admin_host_guard::tests::Recorder::start().await;
+https://github.com/itismyfield/AgentDesk/blob/5b9981c1191efcf1a0aedf336f53b08457d8ddb8/src/services/discord/router/message_handler/turn_mark_admission_tests.rs#L250     if !crate::services::discord::admin_host_guard::tests::api_child(concat!(
+https://github.com/itismyfield/AgentDesk/blob/5b9981c1191efcf1a0aedf336f53b08457d8ddb8/src/services/discord/router/message_handler/turn_mark_admission_tests.rs#L261     if !crate::services::discord::admin_host_guard::tests::api_child(concat!(
 src/services/discord/runtime_bootstrap/o_writer_host/fence_tests/b1b_fresh_launch_tests.rs:640:    api: &crate::services::discord::admin_host_guard::tests::Recorder,
 src/services/discord/runtime_bootstrap/o_writer_host/fence_tests/b1b_repeated_absence_tests.rs:50:    api: &crate::services::discord::admin_host_guard::tests::Recorder,
 src/services/discord/runtime_bootstrap/o_writer_host/fence_tests/b1b_repeated_absence_tests.rs:156:    api: &crate::services::discord::admin_host_guard::tests::Recorder,

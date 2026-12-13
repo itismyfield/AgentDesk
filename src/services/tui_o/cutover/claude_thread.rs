@@ -11,130 +11,37 @@ use crate::services::tui_prompt_dedupe::binding_events::claude_fold;
 use crate::services::{agent_protocol::RuntimeHandoffKind, session_host};
 
 #[cfg(unix)]
-pub fn launch_policy(channel: u64) -> Option<String> {
-    use crate::services::tui_o::channel_policy::Adoption;
-    super::test_override::with_channels(|snapshot| {
-        let child = snapshot?.child(channel)?.ok()?;
-        (child.kind == RuntimeHandoffKind::ClaudeTui
-            && child.candidate.late_adopt_origin()
-            && (child.candidate.peek() == Adoption::Deferred || child.candidate.child_parked()))
-        .then(|| BindingContext::claude_thread_writer_policy(child.parent))
-    })
-}
-
-/// Whether a cold tmux resume of `native` in this thread is one the reservation refuses for want
-/// of a hook-verified binding. A history that cannot be read answers false, so the refusal stands.
-#[cfg(unix)]
-pub fn cold_resume_unverified(channel: u64, native: &str) -> bool {
-    launch_policy(channel).is_some()
-        && matches!(claude_fold::names_session(channel, native), Ok(false))
-}
-
-#[cfg(unix)]
 pub fn reserve_resume(
     channel: u64,
     session: &str,
     native: &str,
     path: &std::path::Path,
-    pane: crate::services::claude::tui_session_launch::ResumePane<'_>,
+    nonce: Option<&str>,
 ) -> Result<(), String> {
-    use crate::services::claude::tui_session_launch::ResumePane;
-    use crate::services::session_host::with_tmux_source_authority;
-    let selected = !matches!(
-        pane,
-        ResumePane::BeforeKey {
-            selected: false,
-            ..
-        }
-    );
-    let child = super::test_override::with_channels(|snapshot| snapshot?.child(channel)?.ok())
-        .filter(|child| child.kind == RuntimeHandoffKind::ClaudeTui);
-    let Some(child) = child else {
-        return if selected {
-            Err("the Claude thread policy changed before reservation".into())
-        } else {
-            Ok(())
-        };
+    let Some(child) =
+        super::test_override::with_channels(|snapshot| snapshot?.child(channel)?.ok())
+            .filter(|child| child.kind == RuntimeHandoffKind::ClaudeTui)
+    else {
+        return Ok(());
     };
     let _body_fence = child.candidate.lock_thread_body();
     let adoption = child.candidate.lock();
-    if adoption.owned() {
-        if let ResumePane::BeforeKey {
-            nonce, warm: false, ..
-        } = pane
-        {
-            let expected = nonce
-                .and_then(|nonce| own_context(channel, session, nonce))
-                .filter(|context| context.launch_mode == "resume")
-                .and_then(|context| context.expected_native_session_id);
-            return claude_fold::check_thread_resume(
-                channel,
-                child.parent,
-                session,
-                native,
-                expected.as_deref(),
-                path,
-            )
-            .map_err(|error| error.to_string());
-        }
-        return Ok(());
+    if !adoption.owned() {
+        return Err("the Claude thread writer is not initialized".into());
     }
-    if !selected {
-        return Ok(());
-    }
-    with_tmux_source_authority(session, |authority| {
-        if let ResumePane::BeforeKey { nonce, warm, .. } = pane {
-            let current = observe_spawn_nonce_marker(session);
-            match (nonce, current) {
-                (None, SpawnNonceMarker::Absent) if warm => {}
-                (Some(expected), SpawnNonceMarker::Known(actual)) if expected == actual => {
-                    let context = own_context(channel, session, &actual)
-                        .ok_or("the Claude pane changed before writer reservation")?;
-                    if !warm && context.launch_mode == "resume" {
-                        if context.expected_native_session_id.as_deref() != Some(native) {
-                            return Err(
-                                "the Claude resume native session changed before its first key"
-                                    .into(),
-                            );
-                        }
-                    } else if context.claude_thread_writer_parent() == Some(child.parent)
-                        && context.expected_native_session_id.as_deref() == Some(native)
-                    {
-                        return Ok(());
-                    }
-                }
-                _ => return Err("the Claude pane changed before writer reservation".into()),
-            }
-        }
-        let transcript = (path, matches!(pane, ResumePane::Cold));
-        claude_fold::reserve_thread_resume(
-            channel,
-            child.parent,
-            authority,
-            native,
-            transcript,
-            || {
-                if matches!(pane, ResumePane::BeforeKey { warm: false, .. }) {
-                    return Err(std::io::Error::other(
-                        "the Claude resume source changed before its first key",
-                    ));
-                }
-                let (started, finished) = child.candidate.sends();
-                if started != finished
-                    || crate::services::tui_prompt_dedupe::terminal_custody::retains_channel(
-                        channel,
-                    )
-                    .map_err(std::io::Error::other)?
-                {
-                    return Err(std::io::Error::other(
-                        "the earlier turn still owns delivery",
-                    ));
-                }
-                Ok(())
-            },
-        )
-        .map_err(|error| error.to_string())
-    })
+    let expected = nonce
+        .and_then(|nonce| own_context(channel, session, nonce))
+        .filter(|context| context.launch_mode == "resume")
+        .and_then(|context| context.expected_native_session_id);
+    claude_fold::check_thread_resume(
+        channel,
+        child.parent,
+        session,
+        native,
+        expected.as_deref(),
+        path,
+    )
+    .map_err(|error| error.to_string())
 }
 
 fn tmux_context(channel: u64, session: &str) -> Option<BindingContext> {
@@ -147,23 +54,6 @@ fn tmux_context(channel: u64, session: &str) -> Option<BindingContext> {
     (context.claude_thread_writer_parent().is_some()
         || read_host_kind_marker(session) == HostKindMarker::Known(HostKind::Tmux))
     .then_some(context)
-}
-
-pub async fn accept_held_body(channel: u64) -> bool {
-    use crate::services::tui_o::channel_policy::Adoption;
-    let Some(child) = super::test_override::with_channels(|boot| boot?.child(channel)?.ok()) else {
-        return false;
-    };
-    if child.kind != RuntimeHandoffKind::ClaudeTui || !child.candidate.late_adopt_origin() {
-        return false;
-    }
-    let mut decision = child.candidate.first_changes();
-    while child.candidate.peek() == Adoption::Deferred {
-        if decision.changed().await.is_err() {
-            return false;
-        }
-    }
-    child.candidate.peek() == Adoption::Committed
 }
 
 pub fn restored_kind(
@@ -263,46 +153,6 @@ pub(super) fn holds_body(snapshot: &BootChannels, channel: u64, session: Option<
                     && (known(&event.tmux_session)
                         || protected_for(snapshot, protected_launch(event)))
             })
-        })
-}
-
-/// The transport rechecks the durable reservation under the same fence as publication.
-pub(super) fn resume_fenced(channel: u64, session: Option<&str>, parent: Option<u64>) -> bool {
-    !claude_fold::read_thread_resumes(channel).is_ok_and(|resumes| {
-        !resumes.iter().any(|entry| {
-            parent.is_none_or(|parent| entry.parent == parent)
-                && session.is_none_or(|session| session == entry.tmux)
-        })
-    })
-}
-
-pub(super) fn names_legacy_turn(
-    channel: u64,
-    candidate: &super::channel_policy::Candidate,
-    nonce: Option<[u8; 32]>,
-    source: Option<[u8; 32]>,
-) -> bool {
-    let (Some(nonce), Some(source)) = (nonce, source) else {
-        return false;
-    };
-    let fingerprint = super::channel_policy::first_nonce_id;
-    let Ok(resumes) = claude_fold::read_thread_resumes(channel) else {
-        return false;
-    };
-    candidate
-        .legacy_run()
-        .into_iter()
-        .chain(candidate.owed_runs())
-        .any(|run| {
-            let (Some(turn), Some(delivery)) = (run.turn, run.delivery) else {
-                return false;
-            };
-            turn.4.as_deref().map(fingerprint) == Some(nonce)
-                && delivery.source_path.to_str().map(fingerprint) == Some(source)
-                && resumes.iter().all(|entry| {
-                    entry.source.path != delivery.source_path
-                        || turn.3.is_some_and(|start| start < entry.offset)
-                })
         })
 }
 

@@ -75,6 +75,11 @@ async fn an_o_owned_channel_gets_no_reattach_from_a_watcher_frontier_left_at_zer
         "tmux_alive_relay_dead"
     );
 
+    crate::services::discord::mailbox_snapshot(&seed.shared, channel)
+        .await
+        .cancel_token
+        .expect("seeded turn token")
+        .bind_unmanaged_session_name(&seed.tmux_session);
     let _owned = crate::services::tui_o::cutover::test_override::force_channels(&[(
         channel.get(),
         RuntimeHandoffKind::ClaudeTui,

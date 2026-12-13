@@ -5,7 +5,7 @@ use std::time::Instant;
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::tui_o::{
     alarm::AlarmRouter,
-    channel_policy::{self, BodyClaimed, BootChannels, ClaimReason, LegacySend, SendStage},
+    channel_policy::{BodyClaimed, BootChannels, ClaimReason, LegacySend, SendStage},
     writer::WriterAlarm,
 };
 
@@ -28,6 +28,8 @@ pub enum IdentityError {
     ChildHeld,
     #[error("thread writer is waiting for its verified source and delivery fence")]
     ChildDeliveryHeld,
+    #[error("selected TUI writer has no committed source store")]
+    WriterUnready,
 }
 
 /// How a caller uses the answer: before a body Legacy would send, or only to read ownership.
@@ -42,8 +44,6 @@ enum Use {
 #[derive(Default, Clone, Copy)]
 struct Evidence<'a> {
     session: Option<&'a str>,
-    nonce: Option<[u8; 32]>,
-    source: Option<[u8; 32]>,
     reserved: bool,
     process_thread: Option<ProcessThreadScope>,
 }
@@ -125,8 +125,6 @@ pub struct BodyClaim<'a> {
     channel_id: u64,
     kind: KindOf<'a>,
     direct: bool,
-    nonce: Option<[u8; 32]>,
-    source: Option<[u8; 32]>,
     reserved: bool,
     origin: &'static std::panic::Location<'static>,
 }
@@ -146,8 +144,6 @@ impl<'a> BodyClaim<'a> {
             channel_id,
             kind,
             direct: true,
-            nonce: None,
-            source: None,
             reserved: false,
             origin: std::panic::Location::caller(),
         }
@@ -168,24 +164,8 @@ impl<'a> BodyClaim<'a> {
             channel_id,
             kind,
             direct: true,
-            nonce: None,
-            source: None,
             reserved: false,
             origin: std::panic::Location::caller(),
-        }
-    }
-
-    pub fn for_turn(self, nonce: Option<&str>) -> Self {
-        Self {
-            nonce: nonce.map(channel_policy::first_nonce_id),
-            ..self
-        }
-    }
-
-    pub fn for_source(self, path: Option<&str>) -> Self {
-        Self {
-            source: path.map(channel_policy::first_nonce_id),
-            ..self
         }
     }
 
@@ -231,8 +211,6 @@ impl<'a> BodyClaim<'a> {
             Some(self.origin),
             Evidence {
                 session,
-                nonce: self.nonce,
-                source: self.source,
                 reserved: self.reserved,
                 process_thread,
             },
@@ -307,7 +285,6 @@ pub(crate) async fn claim_then_send_held<T, F: std::future::Future<Output = T>>(
     send: impl FnOnce() -> F,
 ) -> Result<(BodySend<T>, Option<LegacySend>), IdentityError> {
     if let Some(claim) = claim {
-        super::wait_codex_first_id(claim.channel_id, claim.nonce).await;
         claim.check_body_site(None)?;
     }
     let claimed = reserve_body(claim)?;
@@ -451,7 +428,6 @@ pub async fn claim_then_send_held_at<T, F: std::future::Future<Output = T>>(
     send: impl FnOnce() -> F,
 ) -> Result<(BodySend<T>, BodyTransport), IdentityError> {
     if let Some(claim) = claim {
-        super::wait_codex_first_id(claim.channel_id, claim.nonce).await;
         claim.check_body_site(Some(site))?;
     }
     let claimed = reserve_body(claim)?;
@@ -591,56 +567,8 @@ fn decide_with_snapshot(
     if channel_id == 0 {
         return Err(IdentityError::UnknownChannel);
     }
-    // The body and its host share both state and sends.
-    let judged = |candidate: &channel_policy::Candidate| match usage {
-        Use::Body => match origin {
-            Some(origin) => candidate.claim_body_from(channel_id, origin),
-            None => candidate.claim_body(channel_id),
-        },
-        Use::Peek => {
-            let state = candidate.peek();
-            BodyClaimed {
-                owned: state.owned(),
-                send: None,
-                reason: if state == channel_policy::Adoption::Pending {
-                    ClaimReason::NoCandidate
-                } else {
-                    state.claim_reason()
-                },
-            }
-        }
-    };
-    // The inner None is a boot child whose parent has yet to resolve.
-    let fenced = |candidate: &channel_policy::Candidate, thread: Option<Option<u64>>| {
-        let fence = (matches!(usage, Use::Body) && (thread.is_some() || evidence.reserved))
-            .then(|| candidate.lock_thread_body());
-        if fence.is_some()
-            && !candidate.peek().owned()
-            && (evidence.reserved
-                || super::claude_thread::resume_fenced(
-                    channel_id,
-                    evidence.session,
-                    thread.flatten(),
-                ))
-            && !super::claude_thread::names_legacy_turn(
-                channel_id,
-                candidate,
-                evidence.nonce,
-                evidence.source,
-            )
-        {
-            return Err(IdentityError::ChildDeliveryHeld);
-        }
-        Ok(judged(candidate))
-    };
-    // A boot reservation with no parent read yet stays Legacy's; its sends gate the later handoff.
-    if let Some(reserved) = snapshot.unresolved_child(channel_id) {
-        if evidence.reserved
-            || super::claude_thread::holds_body(snapshot, channel_id, evidence.session)
-        {
-            return Err(IdentityError::ChildDeliveryHeld);
-        }
-        return fenced(&reserved, Some(None));
+    if snapshot.unresolved_child(channel_id).is_some() {
+        return Err(IdentityError::ChildHeld);
     }
     // The parent selects the policy. A known thread offers the kind of its own execution.
     let child = match snapshot.child(channel_id) {
@@ -665,20 +593,6 @@ fn decide_with_snapshot(
         }
     };
     let expected = snapshot.kind(channel_id);
-    if expected == Some(RuntimeHandoffKind::ClaudeTui)
-        && let Some(child) = child.as_ref()
-        && !child.candidate.peek().owned()
-        && (evidence.reserved
-            || super::claude_thread::holds_body(snapshot, channel_id, evidence.session))
-        && !super::claude_thread::names_legacy_turn(
-            channel_id,
-            &child.candidate,
-            evidence.nonce,
-            evidence.source,
-        )
-    {
-        return Err(IdentityError::ChildDeliveryHeld);
-    }
     // A committed member without a configured kind keeps Legacy out until its binding returns.
     if expected.is_none() {
         return Ok(BodyClaimed {
@@ -694,34 +608,29 @@ fn decide_with_snapshot(
             actual: kind,
         });
     }
-    // A member's boot kind is always a TUI kind, so from here the channel is selected.
-    // A late child keeps Legacy's open turn, counted, until its own adoption commits.
-    let late_child = child
-        .as_ref()
-        .is_some_and(|child| child.body_owner() == Some(false));
-    if let Some(execution) = snapshot.execution(channel_id)
-        && (execution.permit.is_err() || !late_child)
+    if let Some(view) = snapshot.execution(channel_id)
+        && view.permit.is_err()
     {
         return Ok(BodyClaimed {
             owned: true,
             send: None,
-            reason: if execution.permit.is_err() {
-                ClaimReason::OwnedHeld
-            } else {
-                ClaimReason::OwnedByO
-            },
+            reason: ClaimReason::OwnedHeld,
         });
     }
-    // A child has its own adoption; an undecided one is held, as a claim would release it.
-    if let Some(child) = child {
-        child.body_owner().ok_or(IdentityError::ChildHeld)?;
-        let parent = (child.kind == RuntimeHandoffKind::ClaudeTui).then_some(Some(child.parent));
-        return fenced(&child.candidate, parent);
+    let candidate = child
+        .as_ref()
+        .map(|child| &child.candidate)
+        .or_else(|| snapshot.candidate(channel_id))
+        .ok_or(IdentityError::WriterUnready)?;
+    let state = candidate.peek();
+    if !state.owned() {
+        return Err(IdentityError::WriterUnready);
     }
-    let Some(candidate) = snapshot.candidate(channel_id) else {
-        return Ok(legacy(ClaimReason::NoCandidate));
-    };
-    fenced(candidate, None)
+    Ok(BodyClaimed {
+        owned: true,
+        send: None,
+        reason: state.claim_reason(),
+    })
 }
 
 pub fn selects_process_parent(parent: u64, kind: RuntimeHandoffKind) -> bool {

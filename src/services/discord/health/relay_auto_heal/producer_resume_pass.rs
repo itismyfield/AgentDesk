@@ -1,5 +1,6 @@
 use super::*;
 use crate::services::discord::health::tick_mailboxes::TickMailboxes;
+use crate::services::discord::turn_evidence;
 
 pub(in crate::services::discord::health) async fn run_producer_resume_pass(
     registry: &HealthRegistry,
@@ -17,6 +18,9 @@ pub(in crate::services::discord::health) async fn run_producer_resume_pass(
                     shared.clone(),
                     channel_id,
                 );
+            }
+            if turn_evidence::o_owns(channel_id.get()) {
+                continue;
             }
             if mailbox.is_err() || tick.is_unknown(channel_id) {
                 continue;
@@ -45,6 +49,9 @@ pub(in crate::services::discord::health) async fn run_producer_resume_pass(
                     shared.clone(),
                     channel_id,
                 );
+            }
+            if turn_evidence::o_owns(channel_id.get()) {
+                continue;
             }
             if redrive_undelivered_backlog(registry, provider, shared.clone(), channel_id).await {
                 applied += 1;

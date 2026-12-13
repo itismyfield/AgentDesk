@@ -14,11 +14,7 @@ pub fn start_managed<I: HostIo>(
         ShadowProvider::Antigravity => return Vec::new(),
     };
     let ours = |(channel, channel_kind, candidate): (u64, _, Option<Candidate>)| {
-        Some((
-            channel,
-            candidate
-                .filter(|candidate| channel_kind == Some(kind) && !candidate.child_parked())?,
-        ))
+        Some((channel, candidate.filter(|_| channel_kind == Some(kind))?))
     };
     let channels: Vec<_> = owned.into_iter().filter_map(ours).collect();
     if channels.is_empty() {
@@ -32,12 +28,9 @@ pub fn start_managed<I: HostIo>(
     } = prepare();
     let mut tasks = Vec::new();
     for (channel, candidate) in channels {
-        let Some(claim) = claim(&candidate, &readiness, channel) else {
+        let Some(claim) = readiness.claim(channel) else {
             continue;
         };
-        let keep = Arc::new(AtomicBool::new(false));
-        let reservation = candidate.late_cleanup_guard(channel, runtime_root.clone());
-        let reservation = reservation.map(|guard| guard.kept_by(Arc::clone(&keep)));
         let execution = io.execution_permit(channel);
         let authorized = match &execution {
             Some(Ok(_)) => true,
@@ -53,7 +46,6 @@ pub fn start_managed<I: HostIo>(
             Ok(root) => root,
             Err(detail) => {
                 hold(&io.alarms(), channel, detail);
-                drop(reservation);
                 claim.release();
                 continue;
             }
@@ -88,7 +80,6 @@ pub fn start_managed<I: HostIo>(
                     }
                 }
             }
-            drop(reservation);
             if claim.settled.load(Ordering::SeqCst) {
                 claim.release();
             }
@@ -102,21 +93,7 @@ pub fn start_managed<I: HostIo>(
                 armed: true,
             },
             host,
-            #[cfg(any(test, feature = "test-support"))]
-            keep,
         });
     }
     tasks
-}
-
-fn claim(
-    candidate: &Candidate,
-    readiness: &Arc<Readiness>,
-    channel: u64,
-) -> Option<ReadinessClaim> {
-    let state = candidate.lock();
-    if candidate.child_parked_in(*state) {
-        return None;
-    }
-    readiness.claim(channel)
 }

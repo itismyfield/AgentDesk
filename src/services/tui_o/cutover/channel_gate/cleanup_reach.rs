@@ -12,7 +12,6 @@ pub enum CleanupReach {
 }
 
 /// Peeks ownership without claiming a body or raising an alarm. A channel with no row kind is
-/// judged with its boot kind, so a released or deferred adoption stays Legacy.
 pub fn cleanup_reach(channel: u64, row_kind: Option<RuntimeHandoffKind>) -> CleanupReach {
     if crate::services::tui_o::turn_mode::transcript_turns(channel) {
         return CleanupReach::O;

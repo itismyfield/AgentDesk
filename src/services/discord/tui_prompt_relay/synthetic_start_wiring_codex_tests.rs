@@ -91,7 +91,7 @@ fn assert_no_legacy_start() {
 async fn a_codex_observation_not_yet_awaited_waits_on_the_start_lock_before_persisting() {
     let temp = tempfile::tempdir().unwrap();
     let _env = crate::config::set_agentdesk_root_for_test(temp.path());
-    let deferred = adopted_and_selected(Adoption::Deferred);
+    let pending = adopted_and_selected(Adoption::Pending);
     let shared = crate::services::discord::make_shared_data_for_tests();
     let (prompt, decision, mut lease) = observed(&shared).await;
     let lock = channel_lock("codex", CHANNEL);
@@ -109,7 +109,7 @@ async fn a_codex_observation_not_yet_awaited_waits_on_the_start_lock_before_pers
         );
         tokio::task::yield_now().await;
     }
-    drop(deferred);
+    drop(pending);
     let _committed = adopted_and_selected(Adoption::Committed);
     assert!(turn_mode::confirm(CHANNEL));
     let _confirmed = TestConfirmation::confirmed(CHANNEL);

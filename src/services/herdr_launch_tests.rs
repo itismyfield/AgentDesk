@@ -907,14 +907,14 @@ fn herdr_launch_gate_needs_an_owned_ready_channel_with_a_checkpoint_and_changes_
 // The O store fixture for late ownership requires confirmed parent directory fsync.
 #[cfg(unix)]
 #[test]
-fn a_late_reserved_channel_is_not_o_owned_for_a_herdr_turn() {
+fn an_uninitialized_channel_is_not_o_owned_for_a_herdr_turn() {
     use crate::services::tui_o::channel_policy::{self, BootChannels};
     use crate::services::tui_o::cutover::{self, test_override};
     const LATE: u64 = 9_300_000_000_000_201;
     let root = tempfile::tempdir().unwrap();
     let config: crate::config::Config = serde_json::from_value(serde_json::json!({
         "server": {},
-        "tui_o": {"writer": {"channels": [LATE], "late_adopt": true}},
+        "tui_o": {"writer": {"channels": [LATE]}},
         "agents": [{"id": "late", "name": "Late", "channels": {
             "claude": {"id": LATE.to_string(), "runtime": "tui"}
         }}]
@@ -933,18 +933,15 @@ fn a_late_reserved_channel_is_not_o_owned_for_a_herdr_turn() {
     let candidate = reserved
         .and_then(|(.., candidate)| candidate)
         .expect("a candidate");
-    assert!(
-        candidate.late_adopt_origin(),
-        "the boot reserved it for late adoption"
-    );
+    assert_eq!(candidate.peek(), channel_policy::Adoption::Pending);
     let _accepts = force_writer_accepts(Some(true));
     let (store, era) = o_store_for_test(root.path(), &[LATE]);
     let mut opened = store.open_channel(&era, LATE).unwrap().unwrap();
     opened.set_binding_checkpoint(0).unwrap();
     assert_eq!(
         cutover::peek_o_owns_tui_output_for_channel(LATE, Some(RuntimeHandoffKind::ClaudeTui)),
-        Ok(false),
-        "a late reservation leaves the output Legacy's"
+        Err(cutover::IdentityError::WriterUnready),
+        "an uninitialized writer must not leave TUI output to Legacy"
     );
     assert!(!o_ready_at(
         Some(root.path()),

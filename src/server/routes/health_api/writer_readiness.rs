@@ -13,7 +13,7 @@ pub(super) fn attach(body: &mut Value, detailed: bool) {
     }
     body["tui_o_writer_readiness"] = cutover::boot_ownership()
         .into_iter()
-        .filter_map(|(channel, kind, candidate)| {
+        .filter_map(|(channel, kind, _)| {
             let provider = match kind? {
                 RuntimeHandoffKind::ClaudeTui => "claude",
                 RuntimeHandoffKind::CodexTui => "codex",
@@ -28,21 +28,14 @@ pub(super) fn attach(body: &mut Value, detailed: bool) {
             };
             let pending = progress::read(channel).unwrap_or_default().notice_pending;
             let oldest_age_secs = pending.oldest_since.map(|since| since.elapsed().as_secs());
-            let mut row = json!({
+            Some(json!({
                 "provider": provider,
                 "channel_id": channel.to_string(),
                 "accepts": accepts,
                 "hold_reason": reason,
                 "notice_pending_count": pending.count,
                 "notice_pending_oldest_age_secs": oldest_age_secs,
-            });
-            if provider == "claude"
-                && let Some(reason) =
-                    candidate.and_then(|candidate| candidate.late_adoption_reason())
-            {
-                row["adoption_reason"] = reason.into();
-            }
-            Some(row)
+            }))
         })
         .collect::<Vec<_>>()
         .into();
@@ -93,92 +86,5 @@ mod tests {
         attach(&mut public, false);
         assert!(public.get("tui_o_writer_readiness").is_none());
         drop(boot);
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn writer_readiness_reports_current_late_adoption_reason() {
-        use crate::services::discord::krx_tui_o_test_host::host_start_support::TestIo;
-        use crate::services::tui_o::shadow::{self, ShadowProvider};
-        use crate::services::tui_o::writer::{host::HostIo, late_adopt, test_support::Harness};
-        use crate::services::tui_prompt_dedupe::binding_events as p5;
-
-        let channels = [(865701, RuntimeHandoffKind::ClaudeTui)];
-        let _boot = test_override::force_candidates(&channels);
-        let _probe = intake_route::test_probe::answer_with(|_| false);
-        let (channel, _, candidate) = cutover::boot_ownership().pop().unwrap();
-        let candidate = candidate.unwrap();
-        assert!(candidate.defer_for_test(channel));
-
-        let harness = Harness::new();
-        let io = TestIo::for_late_adoption(&harness);
-        let provider = ShadowProvider::Claude;
-        let root = harness._runtime.path();
-        let transcript = root.join("bound.jsonl");
-        std::fs::write(&transcript, b"").unwrap();
-        let source = shadow::binding_reader::source_id_for("s1", &transcript).unwrap();
-        let event = p5::BindingEvent {
-            seq: 1,
-            channel_id: channel,
-            provider: "claude".into(),
-            tmux_session: "tmux".into(),
-            execution_nonce: None,
-            old: None,
-            new: p5::BindingTarget::Source(source),
-            cause: p5::BindingCause::Startup,
-            parent_hint: None,
-            evidence: p5::BindingEvidence {
-                hook_event: Some("SessionStart".into()),
-                received_at: chrono::Utc::now(),
-            },
-            committed_at: chrono::Utc::now(),
-        };
-        let dir = root.join(p5::BINDING_EVENTS_DIR);
-        std::fs::create_dir_all(&dir).unwrap();
-        let mut line = serde_json::to_vec(&event).unwrap();
-        line.push(b'\n');
-        std::fs::write(dir.join(format!("{channel}.log")), line).unwrap();
-        p5::set_test_root(Some(root));
-        let log = io.bindings(channel, provider);
-        harness.gate.acquired();
-        {
-            let mut attempt = std::pin::pin!(late_adopt::activate(
-                &*io,
-                channel,
-                provider,
-                &harness.store,
-                &*log,
-                &candidate,
-                &harness.gate,
-            ));
-            assert!(futures::poll!(&mut attempt).is_pending());
-        }
-
-        let mut detail = json!({});
-        attach(&mut detail, true);
-        assert_eq!(
-            detail["tui_o_writer_readiness"][0]["adoption_reason"],
-            "no unique transcript bound since the floor"
-        );
-        let mut public = json!({});
-        attach(&mut public, false);
-        assert!(public.get("tui_o_writer_readiness").is_none());
-
-        {
-            let _replacement = test_override::force_candidates(&channels);
-            attach(&mut detail, true);
-            assert!(
-                detail["tui_o_writer_readiness"][0]
-                    .get("adoption_reason")
-                    .is_none()
-            );
-        }
-        assert!(candidate.confirm_store_for_test());
-        attach(&mut detail, true);
-        assert!(
-            detail["tui_o_writer_readiness"][0]
-                .get("adoption_reason")
-                .is_none()
-        );
     }
 }

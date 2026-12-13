@@ -52,7 +52,6 @@ pub(crate) use provider_dispatch::herdr_tests::exact_close_tests::OldTmux as Pri
 mod provider_isolation;
 mod tui_followup;
 mod turn_lifecycle;
-mod unverified_thread_resume;
 pub(in crate::services::discord) use crate::services::discord::turn_presence::typing_indicator;
 mod watchdog;
 #[cfg(all(test, unix))]
@@ -362,9 +361,6 @@ pub(in crate::services::discord) fn hold_input_effect_for_tests(
 
 #[cfg(test)]
 mod session_strategy_lifecycle_tests;
-
-#[cfg(all(test, unix))]
-mod turn_mark_admission_tests;
 
 #[cfg(all(test, unix))]
 pub(in crate::services::discord) mod codex_resume_companion_queue_tests;

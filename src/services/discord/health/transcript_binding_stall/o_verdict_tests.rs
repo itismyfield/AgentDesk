@@ -6,23 +6,6 @@ use crate::services::tui_o::writer::progress::{ChannelProgress, Publisher};
 
 const T: u64 = BOUND_TRANSCRIPT_FROZEN_ALERT_SECS;
 
-fn o_view(
-    witness: OWitness,
-    turn_open: bool,
-    turn_age: u64,
-    idle: u64,
-) -> TranscriptBindingStallView {
-    TranscriptBindingStallView {
-        relay_attached: true,
-        tmux_alive: true,
-        bound_transcript_idle_secs: Some(idle),
-        inflight_present: true,
-        turn_age_secs: Some(turn_age),
-        o: Some(OTurn { witness, turn_open }),
-        ..Default::default()
-    }
-}
-
 fn seen(debt: usize, unsealed: bool, still_secs: u64) -> OWitness {
     OWitness::Seen {
         debt,
@@ -35,7 +18,11 @@ fn seen(debt: usize, unsealed: bool, still_secs: u64) -> OWitness {
 /// further, and the mailbox kept the turn open for 30 minutes.
 #[test]
 fn the_drained_turn_left_open_alerts_as_an_open_mailbox() {
-    let stall = classify_transcript_binding_stall(o_view(seen(0, false, 300), true, 306, 306));
+    let turn = OTurn {
+        witness: seen(0, false, 300),
+        turn_open: true,
+    };
+    let stall = classify_o_turn(turn, Some(306), Some(306));
     assert_eq!(stall, TranscriptBindingStall::ODrainedTurnOpen);
     assert!(stall.is_alerting());
     assert!(stall.describe().contains("mailbox still holds it open"));
@@ -76,9 +63,9 @@ fn a_continuing_stall_warns_once_across_consumers_and_ticks() {
             Some(true),
             TurnFacts {
                 channel_id: 7_333_201,
-                turn_open: true,
                 turn_age_secs: Some(turn_age_secs),
                 inflight_present: true,
+                ..Default::default()
             },
         )
     };
@@ -119,6 +106,15 @@ async fn an_o_delivery_stall_reaches_health_and_leaves_when_o_moves() {
     };
     actor.publish(at(10));
     let read = || {
+        let witness = o_witness::witness_for_tests(
+            channel,
+            crate::services::tui_o::writer::progress::read(channel),
+            tokio::time::Instant::now(),
+        );
+        let turn = OTurn {
+            turn_open: true,
+            witness,
+        };
         resolve_transcript_binding_stall(
             "codex",
             Some("AgentDesk-codex-7333-o-health"),
@@ -128,9 +124,13 @@ async fn an_o_delivery_stall_reaches_health_and_leaves_when_o_moves() {
             Some(true),
             TurnFacts {
                 channel_id: channel,
-                turn_open: true,
                 turn_age_secs: Some(900),
-                inflight_present: false,
+                o: Some(OObservation {
+                    turn,
+                    idle_secs: None,
+                    verdict: classify_o_turn(turn, Some(900), None),
+                }),
+                ..Default::default()
             },
         )
     };

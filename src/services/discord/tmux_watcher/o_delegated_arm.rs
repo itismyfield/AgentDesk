@@ -89,15 +89,10 @@ pub(super) async fn consume_delegated_terminal(
 pub(super) fn watcher_body<'a>(
     channel: ChannelId,
     session: &'a str,
-    source: &str,
-    inflight: Option<&InflightTurnState>,
+    _source: &str,
+    _inflight: Option<&InflightTurnState>,
 ) -> crate::services::tui_o::cutover::BodyClaim<'a> {
-    let nonce = inflight
-        .filter(|row| row.output_path.as_deref() == Some(source))
-        .and_then(|row| row.turn_nonce.as_deref());
     crate::services::tui_o::cutover::BodyClaim::tmux(channel.get(), Some(session))
-        .for_turn(nonce)
-        .for_source(Some(source))
 }
 
 pub(super) fn o_took_channel(claim: crate::services::tui_o::cutover::BodyClaim<'_>) -> bool {

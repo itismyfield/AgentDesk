@@ -55,8 +55,6 @@ impl Child {
         });
         match *state {
             state if state.owned() => Some(true),
-            Adoption::Deferred if self.candidate.late_adopt_origin() => Some(false),
-            Adoption::Released if self.candidate.legacy_run().is_some() => Some(false),
             _ => None,
         }
     }
@@ -64,11 +62,11 @@ impl Child {
 
 impl ChildEntry {
     /// A boot reservation whose parent is still unknown: Legacy's, with its sends counted.
-    fn unresolved_late(&self) -> Option<&Candidate> {
+    fn unresolved_candidate(&self) -> Option<&Candidate> {
         let open = self.parent.is_none() && !self.held && !self.conflict;
         self.candidate
             .as_ref()
-            .filter(|c| open && c.late_adopt_origin())
+            .filter(|_| open && self.boot_discovered)
     }
 }
 
@@ -87,7 +85,7 @@ impl ChildEntry {
 
     /// `None` once the child resolved under a parent O does not select.
     fn read(&self) -> Option<Result<Child, ChildHeld>> {
-        if self.unresolved_late().is_some() || (self.candidate.is_none() && !self.held) {
+        if self.unresolved_candidate().is_some() || (self.candidate.is_none() && !self.held) {
             return None;
         }
         let (Some(parent), false, false) = (self.parent, self.held, self.conflict) else {
@@ -199,13 +197,12 @@ impl ChildEntries {
         entry.kind = expected;
         entry.held = false;
         entry.surface = surface.filter(|_| expected.is_some());
-        let late = entry.boot_discovered || !fresh;
         entry.candidate = expected.map(|_| {
             entry.candidate.take().unwrap_or_else(|| {
-                if late {
-                    Candidate::reserved_late()
-                } else {
+                if fresh {
                     Candidate::new(Adoption::Pending)
+                } else {
+                    Candidate::existing_child()
                 }
             })
         });
@@ -217,7 +214,7 @@ impl ChildEntries {
     fn reserve(&self, channel: u64) {
         let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
         entries.entry(channel).or_insert_with(|| ChildEntry {
-            candidate: Some(Candidate::reserved_late()),
+            candidate: Some(Candidate::existing_child()),
             boot_discovered: true,
             ..ChildEntry::default()
         });
@@ -422,7 +419,7 @@ impl BootChannels {
             .entries
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        entries.get(&channel)?.unresolved_late().cloned()
+        entries.get(&channel)?.unresolved_candidate().cloned()
     }
 
     #[cfg(any(test, feature = "test-support"))]

@@ -118,7 +118,7 @@ fn taken_over(restarted: bool) -> test_override::ChannelsGuard {
         "server": {},
         "agents": [{"id": "w", "name": "W",
             "channels": {"codex": {"id": CHANNEL.to_string(), "runtime": "tui"}}}],
-        "tui_o": {"writer": {"channels": [CHANNEL], "late_adopt": true},
+        "tui_o": {"writer": {"channels": [CHANNEL]},
             "turn": {"channels": [CHANNEL]}}
     }))
     .unwrap();
@@ -127,7 +127,7 @@ fn taken_over(restarted: bool) -> test_override::ChannelsGuard {
     let boot = BootChannels::validate(&config).unwrap();
     let boot = boot.seeded_for_test(&config, seeded).unwrap();
     let candidate = boot.candidate(CHANNEL).unwrap();
-    assert_eq!(candidate.late_adopt_origin(), !restarted);
+    assert_eq!(candidate.peek(), state);
     *candidate.lock_for_test() = Adoption::Committed;
     test_override::force_boot(boot)
 }

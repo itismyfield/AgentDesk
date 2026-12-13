@@ -197,8 +197,6 @@ async fn runtime_hygiene_startup_reclaim_keeps_uncertain_pending_start_owners() 
     drop(root);
 }
 
-// An O channel keeps queue cards, response anchors and bound notices from orphan reclaim; a
-// released channel keeps the earlier policy, with or without an inflight row naming its kind.
 #[tokio::test]
 async fn orphan_reclaim_keeps_o_owned_cards_anchors_and_notices_only_on_o_channels() {
     use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
@@ -211,13 +209,19 @@ async fn orphan_reclaim_keeps_o_owned_cards_anchors_and_notices_only_on_o_channe
     const CH: u64 = 848_301;
     let [card, anchor, notice, unowned] = [848_311, 848_312, 848_313, 848_314];
     let provider = ProviderKind::Claude;
-    for (released, row) in [(false, false), (true, false), (true, true)] {
+    for (selected, ready, row) in [
+        (true, true, false),
+        (true, false, false),
+        (true, false, true),
+        (false, false, false),
+    ] {
         let _root = crate::config::TestRuntimeRootGuard::new();
-        let _boot = match released {
-            false => test_override::force_channels(&[(CH, ClaudeTui)]),
-            true => test_override::force_candidates(&[(CH, ClaudeTui)]),
+        let _boot = match (selected, ready) {
+            (false, _) => test_override::force_channels(&[]),
+            (true, true) => test_override::force_channels(&[(CH, ClaudeTui)]),
+            (true, false) => test_override::force_candidates(&[(CH, ClaudeTui)]),
         };
-        if released {
+        if selected && !ready {
             test_override::with_channels(|boot| {
                 boot.unwrap().candidate(CH).unwrap().release_for_test(CH)
             });
@@ -287,11 +291,14 @@ async fn orphan_reclaim_keeps_o_owned_cards_anchors_and_notices_only_on_o_channe
             .iter()
             .filter_map(|c| c.strip_prefix("DELETE ")?.rsplit('/').next()?.parse().ok())
             .collect();
-        let expected = if released {
+        let expected = if !selected {
             vec![card, anchor, notice, unowned]
         } else {
             vec![unowned]
         };
-        assert_eq!(deleted, expected, "released={released} row={row}");
+        assert_eq!(
+            deleted, expected,
+            "selected={selected} ready={ready} row={row}"
+        );
     }
 }

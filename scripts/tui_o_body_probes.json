@@ -91,7 +91,7 @@
   ],
   "claim_probes": [
     {"id":"CLAIM_GATE_REASON","path":"src/services/tui_o/cutover/channel_gate.rs","entrypoint":"decide_with_snapshot","guard":"CLAIM_REASON_AT_DECISION","status":"VERIFIED","verified_by":["services::tui_o::cutover::channel_gate::tests::claim_reason_follows_gate_returns_without_changing_ownership"]},
-    {"id":"CLAIM_ADOPTION_REASON","path":"src/services/tui_o/channel_policy/adoption.rs","entrypoint":"claim_body_from","guard":"CLAIM_REASON_UNDER_STATE_LOCK","status":"VERIFIED","verified_by":["services::tui_o::cutover::channel_gate::tests::claim_reason_distinguishes_adoption_transition_and_existing_states","services::tui_o::cutover::channel_gate::tests::claim_reason_is_fixed_while_the_existing_adoption_lock_excludes_activation"]},
+    {"id":"CLAIM_ADOPTION_REASON","path":"src/services/tui_o/channel_policy/adoption.rs","entrypoint":"claim_process_body","guard":"CLAIM_REASON_UNDER_STATE_LOCK","status":"VERIFIED","verified_by":["services::tui_o::cutover::channel_gate::tests::only_the_verified_existing_process_child_can_send_while_the_writer_waits_for_init"]},
     {"id":"CLAIM_SITE_NONE_HELD","path":"src/services/tui_o/cutover/channel_gate.rs","entrypoint":"claim_then_send_at/claim_then_send_held_at","guard":"SITE_NONE_HELD_INHERITED_ONLY","status":"VERIFIED","verified_by":["services::discord::outbound::raw_output::tests::claim_held_context_preserves_lifetime_none_guard_and_outer_site","services::discord::outbound::raw_output::tests::claim_api_scopes_no_claim_transport_without_creating_a_tag"]}
   ]
 }

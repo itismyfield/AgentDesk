@@ -29,11 +29,6 @@ EVID_FILE = """pub fn read_receipt() -> bool { lookup_receipt() }
 """
 CUTOVER_FILE = """pub const O_TUI_WRITER: bool = false;
 pub fn o_owns_tui_output(kind: Kind) -> bool { O_TUI_WRITER && kind.is_tui() }
-pub fn admit_codex_first() {
-    token.with_live_admission(|| {
-        test_override::with_channels(|boot| boot.output_candidate(ch).admit_first(ch, read_seq))
-    })
-}
 """
 TURN_START_FILE = """pub async fn log_session_strategy_diagnostic() {
     tokio::task::spawn_blocking(probe);
@@ -41,9 +36,8 @@ TURN_START_FILE = """pub async fn log_session_strategy_diagnostic() {
 """
 INTAKE_FILE = """pub async fn handle_text_message() {
     log_session_strategy_diagnostic().await;
-    let first_admission = cutover::admit_codex_first(ch, provider, session);
     tokio::task::spawn_blocking(move || {
-        let mut first_admission = first_admission;
+        let _original_registration = producer_registration;
         provider_dispatch::execute(turn);
     });
     spawn_turn_bridge(turn);
@@ -286,59 +280,21 @@ pub fn deliver(ch: u64) {{
         ok, message = self.run_gate()
         self.assertTrue(ok, message)
 
-    def test_turn_mark_cannot_move_to_a_different_production_function(self) -> None:
+    def test_retired_first_turn_admission_cannot_return(self) -> None:
         call = "    let first_admission = cutover::admit_codex_first(ch, provider, session);\n"
-        self.write(INTAKE, INTAKE_FILE.replace(call, "") + "fn other() {\n" + call + "}\n")
+        self.write(INTAKE, INTAKE_FILE + "fn other() {\n" + call + "}\n")
         self.assert_fails_with(
-            f"turn mark sites: {INTAKE} has ['other:admit'], expected ['handle_text_message:admit']"
+            f"turn mark sites: {INTAKE} has ['other:admit'], expected []"
         )
 
-    def test_admission_call_moved_after_submit_or_spawn_fails_with_unchanged_sites(self) -> None:
-        call = "    let first_admission = cutover::admit_codex_first(ch, provider, session);\n"
-        for boundary in ("provider_dispatch::execute(turn);", "spawn_turn_bridge(turn);",
-                         "let mut first_admission = first_admission;"):
-            with self.subTest(boundary=boundary):
-                moved = INTAKE_FILE.replace(call, "").replace(boundary, boundary + "\n" + call)
-                self.write(INTAKE, moved)
-                self.assert_fails_with(
-                    f"turn admission: {INTAKE} handle_text_message must order "
-                    "log_session_strategy_diagnostic -> admit_codex_first -> provider_spawn -> "
-                    "provider_dispatch::execute -> spawn_turn_bridge"
-                )
-
-    def test_mark_moved_before_live_admission_guard_fails_with_unchanged_sites(self) -> None:
-        self.write("src/services/tui_o/cutover.rs", CUTOVER_FILE.replace(
-            "token.with_live_admission(|| {", "candidate.admit_first(ch, read_seq); token.with_live_admission(|| {"
-        ).replace("boot.output_candidate(ch).admit_first(ch, read_seq)", "boot.output_candidate(ch)"))
-        self.assert_fails_with(
-            "turn admission: src/services/tui_o/cutover.rs admit_codex_first must order "
-            "with_live_admission -> with_channels -> output_candidate -> admit_first"
-        )
-
-    def test_missing_or_duplicate_first_admission_fails(self) -> None:
-        call = "    let first_admission = cutover::admit_codex_first(ch, provider, session);\n"
-        for copies in (0, 2):
-            with self.subTest(copies=copies):
-                self.write(INTAKE, INTAKE_FILE.replace(call, call * copies))
-                self.assert_fails_with(
-                    f"turn admission: {INTAKE} handle_text_message has {copies}x admit_codex_first, expected 1x"
-                )
-
-    def test_missing_live_admission_guard_fails(self) -> None:
-        self.write("src/services/tui_o/cutover.rs", CUTOVER_FILE.replace("with_live_admission", "without_guard"))
-        self.assert_fails_with("admit_codex_first has 0x with_live_admission, expected 1x")
-
-    def test_admission_inside_provider_closure_fails(self) -> None:
-        call = "    let first_admission = cutover::admit_codex_first(ch, provider, session);\n"
-        moved = INTAKE_FILE.replace(call, "").replace(
-            "let mut first_admission = first_admission;",
-            "let mut first_admission = first_admission;\n" + call,
-        )
-        self.write(INTAKE, moved)
+    def test_spawn_order_guard_rejects_diagnostics_moved_into_provider_closure(self) -> None:
+        call = "    log_session_strategy_diagnostic().await;\n"
+        at = "        let _original_registration = producer_registration;"
+        self.write(INTAKE, INTAKE_FILE.replace(call, "").replace(at, at + "\n" + call))
         self.assert_fails_with(f"turn admission: {INTAKE} handle_text_message must order")
 
-    def test_readiness_probe_before_admission_is_not_provider_start(self) -> None:
-        call = "    let first_admission = cutover::admit_codex_first(ch, provider, session);\n"
+    def test_readiness_probe_before_provider_spawn_is_not_provider_start(self) -> None:
+        call = "    log_session_strategy_diagnostic().await;\n"
         self.write(INTAKE, INTAKE_FILE.replace(call, "    tokio::task::spawn_blocking(readiness);\n" + call))
         ok, message = self.run_gate()
         self.assertTrue(ok, message)
@@ -370,14 +326,13 @@ pub fn deliver(ch: u64) {{
         self.write(rel, "fn early() { candidate.mark_turn_admitted(ch, read_seq); }\n")
         self.assert_fails_with(f"turn mark sites: {rel} has ['early:mark'], expected []")
 
-    def test_turn_mark_prose_and_test_code_do_not_satisfy_production_pins(self) -> None:
+    def test_retired_turn_marks_in_prose_and_test_code_are_not_production(self) -> None:
         call = "    let first_admission = cutover::admit_codex_first(ch, provider, session);"
-        self.write(INTAKE, INTAKE_FILE.replace(call, "    // " + call))
+        self.write(INTAKE, INTAKE_FILE + "    // " + call)
         self.write("src/services/tui_o/mark_test.rs",
                    "#[cfg(test)]\nfn test() { candidate.mark_turn_admitted(ch, read_seq); }\n")
-        self.assert_fails_with(
-            f"turn mark sites: {INTAKE} has [], expected ['handle_text_message:admit']"
-        )
+        ok, message = self.run_gate()
+        self.assertTrue(ok, message)
 
     def test_flag_token_outside_cutover_fails(self) -> None:
         self.write("src/services/discord/other.rs", "fn f() -> bool { cutover::O_TUI_WRITER }\n")

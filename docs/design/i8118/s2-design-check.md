@@ -26,7 +26,7 @@
 | F5 | `herdr_codex`는 자기 boot(`has_herdr_endpoint`)를 보고, `herdr_now`가 이미 읽힌다(Q11③) | `discord/commands/config/effort.rs:135-142`(`herdr_now`), `:146-158`(`herdr_codex`), `:186`(capability가 `herdr_now` 읽음), `:199`, `:258-262`; `discord/commands/tui_passthrough.rs:94,98` | 확인 | prod 호출부 3곳(`effort.rs:199,262`, `tui_passthrough.rs:94`). 시험 `effort_settings_tests.rs`이 `herdr_codex(provider, channel)` 시그니처를 직접 부른다 → 시그니처를 바꾸면 fixture 적응이 필요하다(FILES_AUTO 대상) |
 | F6 | `HostedObservation` 조회에 selector가 없다. 같은 snapshot에 넣을 수 있다(Q2) | `src/db/dispatched_sessions/hosted_execution.rs:204-209`(구조체), `:248-312`(`load_hosted_execution_pg`: id 해석 뒤 `:278-281` 단일 SELECT) | 확인 | `claude_session_id`를 `:279` SELECT에 더하면 hosted 상태와 같은 행 snapshot이 된다. 구조체를 만드는 곳은 prod `:308,:379`과 시험 helper 4곳이다 |
 | F7 | 기존 selector 삭제는 `hosted_execution IS NULL` 행만 대상이다(Q2) | `src/db/dispatched_sessions.rs,2112-2124` | 확인 | — |
-| F8 | FreshSubstitution 위치(Q2·C2) | `claude/tui_session_launch/prepared.rs:119-151` | 확인 | — |
+| F8 | FreshSubstitution 위치(Q2·C2) | [`tui_session_launch::prepared` L119–151 (historical)](https://github.com/itismyfield/AgentDesk/blob/a271814e2a6ad0e355a4d06ed14dc15ad206a50d/src/services/claude/tui_session_launch/prepared.rs#L119-L151) | 확인 | — |
 | F9 | `input_runs_herdr`가 tmux probe를 생략해 Legacy를 관측 없이 Nothing으로 만든다(Q7) | `session_host/host_decision.rs:151-160`(`probe_tmux=false`), `:280-282`(`return Observed::Nothing`) | 확인·주의 | S2a에서는 Nothing이 여전히 Tmux(`:203`)라서 probe를 되살려도 동의 결과가 같다. 바뀌는 것은 Herdr 부모 아래 user_default 스레드 입력마다 tmux probe 1회(3초 상한)가 늘어나는 비용뿐이다(S1b 설계 이탈 6이 줄인 것). 넣는 시점은 계획 Q-P2 |
 | F10 | `host_decision`에 Present/Missing/ProbeFailed 관측이 이미 있다(Q1) | `host_decision.rs:283-289` | 확인 | — |
 | F11 | `turn_host`는 행만 읽고 tmux 생존을 보지 않는다(Q1 상태표의 전제) | `turn_host.rs:200-252`(tmux 관련은 `return_plan`의 marker `:133`뿐) | 확인 | 활성화만 하면 살아 있는 tmux에서 selector가 없는 스레드도 Herdr로 간다. 모델 `S2ExecNaive` `LiveTmuxStaysTmux` RED. S2a "관측 공통화"가 이 공백을 메운다 |
@@ -64,7 +64,7 @@
 - 실행 사실:
   - 입구 `LiveTmuxNoSel`·`SelUnknown`·`RetiredNative`를 더했다.
   - 상태 `Unread`(행 읽기 실패)·`Placed`(위치·pane 채택, 미Bind)를 더했다.
-- fresh 의도와 허가: `late`(late origin / ordinary fresh adoption)로 나눴다. ordinary는 WRITER_HELD로 기다린 뒤 `OrdinaryReady`(`writer/host/first_init.rs:282`)로 진행한다.
+- fresh 의도와 허가: `late`(late origin / ordinary fresh adoption)로 나눴다. ordinary는 WRITER_HELD로 기다린 뒤 `OrdinaryReady`([`host::first_init` L282 (historical)](https://github.com/itismyfield/AgentDesk/blob/a271814e2a6ad0e355a4d06ed14dc15ad206a50d/src/services/tui_o/writer/host/first_init.rs#L282))로 진행한다.
 - 미전송 successor: `unsent`를 더했다. `MutS2NoFreshSuccessor` → `FirstInputResolves` RED.
 - Resolve 추상화: Adopt(`Resolve` → `Placed`)와 `Bind`를 나눴다. `MutS2SeedOnAdopt` → `SeedMatchesBound` RED.
 - current seed와 계획: `judged`를 더했다.

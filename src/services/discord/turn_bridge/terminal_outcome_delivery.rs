@@ -89,11 +89,6 @@ pub async fn run_terminal_outcome_delivery(
     ctx: TerminalOutcomeDeliveryContext,
     mut state: TerminalOutcomeDeliveryState,
 ) -> TerminalOutcomeDeliveryOutput {
-    crate::services::tui_o::cutover::wait_codex_first(
-        ctx.channel_id.get(),
-        state.cancel_token.turn_nonce(),
-    )
-    .await;
     if !ctx.cancelled && !ctx.transport_error && !ctx.is_prompt_too_long && !ctx.recovery_retry {
         completion_proof::capture((&state.provider, &state.inflight_state, &state.full_response))
             .await;

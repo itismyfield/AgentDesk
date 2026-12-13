@@ -10,7 +10,6 @@ use crate::services::tui_o::shadow::binding_reader::source_id_for;
 use crate::services::tui_o::shadow::{ShadowProvider, SourceId};
 use crate::services::tui_o::store::ledger::PieceRecord;
 use crate::services::tui_o::writer::activation::ActivationFacts;
-use crate::services::tui_o::writer::adoption::LegacyView;
 use crate::services::tui_o::writer::binding::ChannelBindingLog;
 use crate::services::tui_o::writer::host::{
     Custody, HostIo, HostParts, Readiness, RepostTurn, start,
@@ -101,11 +100,6 @@ pub struct TestIo {
     pub(super) on_facts: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// The gateway never comes up.
     pub(super) port_down: std::sync::atomic::AtomicBool,
-    pub(super) legacy: Mutex<Option<Arc<dyn LegacyView>>>,
-    pub(super) busy: std::sync::atomic::AtomicBool,
-    pub(super) relaying: std::sync::atomic::AtomicBool,
-    pub(super) relay_shared: Mutex<Option<Arc<crate::services::discord::SharedData>>>,
-    pub(super) late_enabled: std::sync::atomic::AtomicBool,
     /// Each lease handed to a new writer: when, how many writers still held one, and how many
     /// piece leases were back by then.
     pub(super) leases: Mutex<Vec<(tokio::time::Instant, usize, usize)>>,
@@ -136,12 +130,6 @@ impl<W> RepostHook<W> for CountedTurn {
 }
 
 impl TestIo {
-    pub fn for_late_adoption(harness: &Harness) -> Arc<Self> {
-        let io = Self::over(harness);
-        io.late_enabled.store(true, Ordering::SeqCst);
-        io
-    }
-
     pub(super) fn over(harness: &Harness) -> Arc<Self> {
         Arc::new(Self {
             port: Arc::clone(&harness.port),
@@ -155,11 +143,6 @@ impl TestIo {
             fence_error: Mutex::default(),
             on_facts: Mutex::default(),
             port_down: Default::default(),
-            legacy: Mutex::default(),
-            busy: Default::default(),
-            relaying: Default::default(),
-            relay_shared: Mutex::default(),
-            late_enabled: Default::default(),
             leases: Mutex::default(),
             repost_turns: Arc::default(),
         })
@@ -228,10 +211,6 @@ impl HostIo for TestIo {
         }))
     }
 
-    fn late_adopt_enabled(&self) -> bool {
-        self.late_enabled.load(Ordering::SeqCst)
-    }
-
     fn activation_facts(
         &self,
         channel: u64,
@@ -282,31 +261,17 @@ impl HostIo for TestIo {
         }
     }
 
+    fn prelaunch_fence(
+        &self,
+        channel: u64,
+        provider: ShadowProvider,
+    ) -> impl Future<Output = Result<crate::services::tui_o::writer::host::FencedFacts, String>> + Send
+    {
+        self.intake_fence(channel, provider)
+    }
+
     fn local_custody(&self, _: u64, _: ShadowProvider) -> Result<Custody, String> {
         self.custody.lock().unwrap().clone()
-    }
-
-    fn legacy(&self) -> Arc<dyn LegacyView> {
-        let legacy = self.legacy.lock().unwrap().clone();
-        legacy.unwrap_or_else(|| Arc::new(crate::services::tui_o::writer::adoption::NoLegacy))
-    }
-
-    fn legacy_busy(&self, channel: u64) -> impl Future<Output = bool> + Send {
-        self.calls.lock().unwrap().push(("busy", channel));
-        std::future::ready(self.busy.load(Ordering::SeqCst))
-    }
-
-    fn relaying(&self, channel: u64) -> bool {
-        self.relaying.load(Ordering::SeqCst)
-            || self
-                .relay_shared
-                .lock()
-                .unwrap()
-                .as_ref()
-                .is_some_and(|shared| {
-                    shared
-                        .relay_emission_in_flight(poise::serenity_prelude::ChannelId::new(channel))
-                })
     }
 
     fn adopted(&self, channel: u64, _: ShadowProvider) {

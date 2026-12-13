@@ -34,18 +34,16 @@ pub fn boot_snapshot() -> Option<BootChannels> {
     with_boot_channels(|snapshot| snapshot.cloned())
 }
 
-/// Let Claude preserve predecessor evidence for channels reserved for first adoption.
-#[cfg(unix)]
-pub(super) fn install_first_claude_writer_end_policy() {
-    use super::channel_policy::Adoption;
-
-    crate::services::claude::tui_session_launch::first_writer_end::install_selection(|channel| {
-        boot_snapshot()
-            .and_then(|snapshot| snapshot.output_candidate(channel))
-            .is_some_and(|candidate| {
-                candidate.peek() == Adoption::Deferred && candidate.child_surface().is_none()
-            })
-    });
+pub fn tui_output_channel(channel: u64) -> bool {
+    with_boot_channels(|snapshot| {
+        snapshot.is_some_and(|snapshot| {
+            snapshot.tui_bound(channel)
+                || matches!(
+                    snapshot.kind(channel),
+                    Some(RuntimeHandoffKind::ClaudeTui | RuntimeHandoffKind::CodexTui)
+                )
+        })
+    })
 }
 
 /// Each boot-snapshot channel with its boot kind and, where this node may host it, its adoption;
@@ -62,9 +60,9 @@ pub fn boot_ownership() -> Vec<(u64, Option<RuntimeHandoffKind>, Option<Candidat
                 .execution(channel)
                 .is_some_and(|view| view.permit.is_err());
             // A retired or mid-transition child keeps its adoption and gets no writer.
-            let candidate = snapshot.output_candidate(channel).filter(|candidate| {
-                hosted && !blocked && !snapshot.child_dormant(channel) && !candidate.child_parked()
-            });
+            let candidate = snapshot
+                .output_candidate(channel)
+                .filter(|_| hosted && !blocked && !snapshot.child_dormant(channel));
             (channel, kind, candidate)
         };
         snapshot.output_channels().into_iter().map(judged).collect()
@@ -92,15 +90,11 @@ fn owned_kind(channel: u64) -> Option<RuntimeHandoffKind> {
 fn owned_in(snapshot: &BootChannels, channel: u64) -> Option<RuntimeHandoffKind> {
     let kind = snapshot.kind(channel);
     let child = snapshot.child(channel);
-    let late_child = matches!(&child, Some(Ok(c)) if c.body_owner() == Some(false));
-    if let Some(view) = snapshot.execution(channel)
-        && (view.permit.is_err() || !late_child)
-    {
+    if snapshot.execution(channel).is_some() {
         return kind;
     }
-    // A child is O's unless its late reservation still waits for Legacy's open turn.
     let kept = match child {
-        Some(Ok(child)) => child.body_owner() != Some(false),
+        Some(Ok(child)) => child.body_owner() == Some(true),
         _ => snapshot
             .output_candidate(channel)
             .is_some_and(|c| c.peek().owned()),
@@ -283,7 +277,6 @@ fn record_read(
     #[cfg(unix)]
     if hosted && kind == Some(RuntimeHandoffKind::ClaudeTui) {
         crate::services::claude::tui_session_launch::install_thread_writer_policy(
-            claude_thread::launch_policy,
             claude_thread::reserve_resume,
         );
     }
@@ -350,90 +343,6 @@ pub(crate) fn relation(channel: u64) -> crate::services::session_host::surface_p
     })
 }
 
-/// Installs the hold before spawning the provider, only for a fresh local Codex turn.
-pub fn admit_codex_first(
-    channel: u64,
-    provider: &crate::services::provider::ProviderKind,
-    session: Option<&str>,
-    prompt: &str,
-    token: &crate::services::provider::CancelToken,
-    tmux: Option<&str>,
-) -> Option<channel_policy::FirstAdmission> {
-    use super::writer::binding::{BindingEvents, ChannelBindingLog};
-    if *provider != crate::services::provider::ProviderKind::Codex || session.is_some() {
-        return None;
-    }
-    token
-        .with_live_admission(|| {
-            test_override::with_channels(|boot| {
-                let boot = boot.filter(|b| {
-                    b.late_adopt_capable()
-                        && b.site() == &Site::Home
-                        && b.kind(channel) == Some(RuntimeHandoffKind::CodexTui)
-                })?;
-                boot.output_candidate(channel)?.admit_first(
-                    channel,
-                    token.turn_nonce()?,
-                    prompt,
-                    tmux?,
-                    || {
-                        ChannelBindingLog::new(channel, super::shadow::ShadowProvider::Codex)
-                            .binding_events_since(channel, 0)
-                            .map(|events| events.last().map_or(0, |event| event.seq))
-                    },
-                )
-            })
-        })
-        .flatten()
-}
-
-pub(crate) fn attach_codex_first(
-    context: &crate::services::tui_prompt_dedupe::binding_context::BindingContext,
-    prompt: &str,
-    nonce: Option<&str>,
-) {
-    test_override::with_channels(|boot| {
-        if let Some(candidate) = context
-            .channel_id
-            .and_then(|channel| boot?.output_candidate(channel))
-        {
-            candidate.attach_first_execution(context, prompt, nonce);
-        }
-    });
-}
-
-pub fn pause_codex_first(channel: u64) -> Option<channel_policy::FirstPause> {
-    test_override::with_channels(|boot| {
-        let boot = boot.filter(|b| b.kind(channel) == Some(RuntimeHandoffKind::CodexTui))?;
-        Some(boot.output_candidate(channel)?.pause_first())
-    })
-}
-
-pub fn invalidate_codex_first(channel: Option<u64>, nonce: Option<&str>, tmux: Option<&str>) {
-    test_override::with_channels(|boot| {
-        if let Some(boot) = boot {
-            for id in boot.channels() {
-                if channel.is_none_or(|channel| channel == *id)
-                    && let Some(candidate) = boot.output_candidate(*id)
-                {
-                    candidate.invalidate_first(nonce, tmux);
-                }
-            }
-        }
-    });
-}
-
-pub async fn wait_codex_first(channel: u64, nonce: Option<&str>) {
-    wait_codex_first_id(channel, nonce.map(channel_policy::first_nonce_id)).await;
-}
-
-async fn wait_codex_first_id(channel: u64, nonce: Option<[u8; 32]>) {
-    let candidate = test_override::with_channels(|boot| boot?.output_candidate(channel));
-    if let Some(candidate) = candidate {
-        candidate.wait_first(nonce).await;
-    }
-}
-
 /// Before a new placement: a non-home node holds a selected channel, and the home releases a
 /// pending adoption so the placed Legacy turn never shares the channel with O.
 fn claim_for_placement(
@@ -472,12 +381,6 @@ fn claim_for_placement(
             return Err(PlacementHold::Blocked(format!(
                 "O channel {channel} is served only on O home {home}"
             )));
-        }
-        // A placement never releases a child's adoption to Legacy.
-        if let Some(channel) = channel.filter(|_| child.is_none())
-            && let Some(candidate) = snapshot.candidate(channel)
-        {
-            candidate.claim(channel);
         }
         Ok(())
     })
@@ -714,8 +617,6 @@ pub mod test_override {
     fn force_snapshot(snapshot: BootChannels) -> ChannelsGuard {
         super::super::writer::host::install_fresh_start_checks();
         crate::services::session_host::surface_policy::install_relation(super::relation);
-        #[cfg(unix)]
-        super::install_first_claude_writer_end_policy();
         ChannelsGuard {
             previous: CHANNELS.with(|cell| cell.replace(Some(snapshot))),
         }

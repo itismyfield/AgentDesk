@@ -12,13 +12,12 @@ use tokio::task::JoinHandle;
 
 use super::activation::ActivationFacts;
 use super::actor::{self, Demand, Owing, Undelivered};
-use super::adoption::LegacyView;
 use super::binding::BindingEvents;
 use super::deliver::{ChannelWriter, StopCause};
 
 use super::{AlarmSink, DeliveryLease, DiscordPort, ReaderConfig, WriterAlarm, WriterConfig};
 use crate::services::agent_protocol::RuntimeHandoffKind;
-use crate::services::tui_o::channel_policy::{Adoption, Candidate};
+use crate::services::tui_o::channel_policy::Candidate;
 use crate::services::tui_o::cutover;
 use crate::services::tui_o::ownership::{GatewayOwnership, OwnershipGate};
 use crate::services::tui_o::shadow::ShadowProvider;
@@ -89,17 +88,12 @@ pub trait HostIo: Send + Sync + 'static {
     }
     fn alarms(&self) -> Self::Alarms;
     fn bindings(&self, channel: u64, provider: ShadowProvider) -> Arc<Self::Bindings>;
-    /// Enables new late-adoption attempts; a reserved channel stays Legacy while off.
-    fn late_adopt_enabled(&self) -> bool {
-        false
-    }
     /// Asked only for a channel with no store yet, before its first `init`, while the gate is Owned.
     fn activation_facts(
         &self,
         channel: u64,
         provider: ShadowProvider,
     ) -> impl Future<Output = Result<ActivationFacts, String>> + Send;
-    /// Fresh intake facts held through deferred activation; hosts without a fence refuse it.
     fn intake_fence(
         &self,
         _channel: u64,
@@ -107,22 +101,26 @@ pub trait HostIo: Send + Sync + 'static {
     ) -> impl Future<Output = Result<FencedFacts, String>> + Send {
         std::future::ready(Err("this host has no intake fence".into()))
     }
-    /// The fence for a prelaunch init, where an input row nobody claimed yet is held, not run.
     fn prelaunch_fence(
         &self,
         channel: u64,
         provider: ShadowProvider,
     ) -> impl Future<Output = Result<FencedFacts, String>> + Send {
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            async move {
+                Ok(FencedFacts {
+                    hold: crate::db::o_channel_activation::IntakeFence::empty_for_test(),
+                    facts: self.activation_facts(channel, provider).await?,
+                    queued_bodies: 0,
+                })
+            }
+        }
+        #[cfg(not(any(test, feature = "test-support")))]
         self.intake_fence(channel, provider)
     }
     /// Legacy custody under its adoption lock before first `init`; never judges TUI output.
     fn local_custody(&self, channel: u64, provider: ShadowProvider) -> Result<Custody, String>;
-    /// Legacy's relay state, asked only for a Claude channel whose sources already hold output.
-    fn legacy(&self) -> Arc<dyn LegacyView>;
-    /// Whether Legacy's mailbox for the channel holds a turn, an intervention or a pending dispatch.
-    fn legacy_busy(&self, channel: u64) -> impl Future<Output = bool> + Send;
-    /// Whether Legacy's watcher is emitting the channel's terminal delivery or its chrome now.
-    fn relaying(&self, channel: u64) -> bool;
     /// Called once a first activation committed the channel, before it is ready for intake.
     fn adopted(&self, channel: u64, provider: ShadowProvider) {
         let pane = match provider {
@@ -162,7 +160,6 @@ pub struct ReadinessClaim {
 }
 
 impl ReadinessClaim {
-    /// Clears readiness and frees the channel only after its host and actor ended.
     fn release(self) {
         self.clear(true);
     }
@@ -514,8 +511,6 @@ pub struct ManagedWriterHandle {
     settled: Arc<AtomicBool>,
     stop: StopOnDrop,
     host: JoinHandle<()>,
-    #[cfg(any(test, feature = "test-support"))]
-    keep: Arc<AtomicBool>,
 }
 
 struct StopOnDrop {
@@ -548,13 +543,6 @@ impl ManagedWriterHandle {
     #[cfg(any(test, feature = "test-support"))]
     pub fn live(&self) -> bool {
         !self.host.is_finished() && !*self.stop.signal.borrow()
-    }
-
-    /// Leaves the late reservation unsettled when this host ends, for a successor that takes it
-    /// over; set before the stop is signalled.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn keep_reservation(&self) {
-        self.keep.store(true, Ordering::SeqCst);
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -598,29 +586,6 @@ impl ManagedWriterHandle {
 }
 
 pub use managed_start::start_managed;
-
-/// Resolves once the writer is told to stop; a detached writer, whose sender is gone, never is.
-/// A channel not adopted before its first `init` stays Legacy's for this process.
-pub(super) fn release(candidate: &Candidate, alarms: &impl AlarmSink, channel: u64, detail: &str) {
-    candidate.release(channel);
-    let detail = format!("adoption held: {detail}");
-    stop(candidate, alarms, channel, &detail);
-}
-
-/// Names a stop by the adoption it left: a released or deferred channel's output is Legacy's, so
-/// only an owned or undecided channel is held.
-pub(super) fn stop(candidate: &Candidate, alarms: &impl AlarmSink, channel: u64, detail: &str) {
-    if !matches!(candidate.peek(), Adoption::Released | Adoption::Deferred) {
-        return hold(alarms, channel, detail);
-    }
-    tracing::warn!(
-        channel,
-        detail,
-        "[tui_o] writer host left the channel to Legacy"
-    );
-    let detail = format!("writer host: {detail}");
-    alarms.raise(channel, WriterAlarm::Released { detail });
-}
 
 async fn host_channel<I: HostIo>(
     io: Arc<I>,

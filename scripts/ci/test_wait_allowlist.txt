@@ -21,7 +21,6 @@ src/services/claude_tui/hook_relay/ordered_queue.rs
 src/services/claude_tui/hook_relay/ordered_queue/tests/tq_tests.rs
 src/services/claude_tui/hook_server.rs
 src/services/claude_tui/hook_server/observation_ingress_tests.rs
-src/services/claude_tui/hook_server/rehydration_ingress_tests.rs
 src/services/claude_tui/hosting/warm_followup_owner_tests.rs
 src/services/claude_tui/input/first_key_gate_tests.rs
 src/services/claude_tui/input/submission_tests.rs
@@ -73,10 +72,8 @@ src/services/discord/router/message_handler/provider_dispatch_herdr_tests.rs
 src/services/discord/router/message_handler/root_replaced_recovery_tests/preclaim_tests.rs
 src/services/discord/runtime_bootstrap/gateway_handback_mock.rs
 src/services/discord/runtime_bootstrap/o_writer_host/tests/owner_execution/refresh_tests.rs
-src/services/discord/runtime_bootstrap/o_writer_host_takeover_tests.rs
 src/services/discord/runtime_store.rs
 src/services/discord/runtime_store_checkpoint_lock_tests.rs
-src/services/discord/session_relay_sink/o_adoption_e2e_tests.rs
 src/services/discord/tmux_reaper/retirement_await_tests.rs
 src/services/discord/tmux_watcher/o_evidence_tests.rs
 src/services/discord/tmux_watcher/panel_decisions.rs
@@ -122,7 +119,6 @@ src/services/session_host/herdr_gate_tests.rs
 src/services/session_host/herdr_socket_rig_tests.rs
 src/services/tui_input/bounded_tmux_tests.rs
 src/services/tui_input/writer_lease_tests.rs
-src/services/tui_o/cutover/channel_gate/tests.rs
 src/services/tui_o/store/codex_end_tests.rs
 src/services/tui_o/writer/actor/notice_resume_tests.rs
 src/services/tui_o/writer/actor/notice_work_tests.rs

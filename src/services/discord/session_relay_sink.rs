@@ -83,7 +83,6 @@ use self::task_notification_context::ensure_card_and_route;
 use self::terminal_handoff::SessionRelayDeliveryOutcome;
 use self::turn_parser::{SessionRelayDelivery, SessionRelayParser};
 use super::task_notification_delivery::{ResponseDeliveryClaim, ResponseDeliveryClaimOutcome};
-use crate::services::tui_o::channel_policy::Candidate;
 use crate::services::tui_o::cutover::{BodySite, IdentityError, claim_then_send_at};
 
 const IDLE_JSONL_RELAY_POLL_INTERVAL: Duration = Duration::from_millis(500);
@@ -130,94 +129,6 @@ pub(in crate::services::discord) struct SessionBoundDiscordRelaySink {
     test_delivery_outcomes: Option<Arc<Mutex<Vec<SessionRelayDeliveryOutcome>>>>,
     #[cfg(test)]
     test_force_legacy_replace: bool,
-}
-
-fn pin_answer(
-    candidate: Candidate,
-    delivery: &SessionRelayDelivery,
-    row: &InflightTurnState,
-    (start, end): (u64, u64),
-    generation: i64,
-) -> Result<bool, RelaySinkError> {
-    use super::recovery_engine::extract_response_from_output_range as replay;
-    use crate::services::agent_protocol::RuntimeHandoffKind::{ClaudeTui, CodexTui};
-    use crate::services::cluster::stream_relay::SourceFileIdentity;
-    use crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session_under_source_authority as live;
-    let tmux = &delivery.session_name;
-    let provider = &delivery.provider;
-    let pin = inflight::InflightEpisodePin::from_state(row);
-    let stale = || RelaySinkError::Transient("held answer no longer matches its source".into());
-    let mut guard = inflight::lock_inflight_episode(provider, delivery.channel_id, &pin)
-        .map_err(|_| stale())?;
-    let mut fresh = guard.state().clone();
-    if fresh.effective_relay_owner_kind() != RelayOwnerKind::SessionBoundRelay
-        || fresh.restart_mode.is_some()
-        || fresh.rebind_origin
-        || fresh.terminal_delivery_committed
-        || fresh.session_bound_delivered
-        || fresh.response_sent_offset != 0
-        || fresh.last_offset > end
-        || fresh.requires_pinned_terminal_recovery()
-        || !delivery.response_text.starts_with(&fresh.full_response)
-    {
-        return Err(stale());
-    }
-    let retain = || {
-        crate::services::session_host::try_with_tmux_source_authority(tmux, |authority| {
-            let binding = live(authority)?;
-            let (path, cursor) = match (provider, binding.runtime_kind) {
-                (ProviderKind::Claude, ClaudeTui) => {
-                    (binding.relay_output_path(), binding.relay_last_offset())
-                }
-                (ProviderKind::Codex, CodexTui) => {
-                    (binding.output_path.as_str(), binding.last_offset)
-                }
-                _ => return None,
-            };
-            let path = std::fs::canonicalize(path).ok()?;
-            let file = std::fs::File::open(&path).ok()?;
-            let id = SourceFileIdentity::from_open_file(&file);
-            let SourceFileIdentity::Unix { dev, ino } = id else {
-                return None;
-            };
-            let different_path = |p: &String| std::fs::canonicalize(p).ok().as_ref() != Some(&path);
-            if generation != dr::current_generation_mtime_ns(tmux)
-                || !(start..=end).contains(&cursor)
-                || fresh
-                    .runtime_kind
-                    .is_some_and(|k| k != binding.runtime_kind)
-                || fresh.session_id.is_some() && fresh.session_id != binding.session_id
-                || fresh.output_path.as_ref().is_some_and(different_path)
-            {
-                return None;
-            }
-            if let Some(stamp) = delivery.relay_source_stamp {
-                if stamp.file != id {
-                    return None;
-                }
-            } else if replay(&path, start, end, *provider == ProviderKind::Codex).ok()?
-                != delivery.response_text
-            {
-                return None;
-            }
-            fresh.runtime_kind = Some(binding.runtime_kind);
-            fresh.session_id = binding.session_id;
-            fresh.output_path = Some(path.to_str()?.into());
-            fresh.last_offset = end;
-            fresh.full_response.clone_from(&delivery.response_text);
-            fresh.tui_terminal_source_file_identity = Some((dev, ino));
-            fresh.tui_terminal_generation_mtime_ns = Some(generation);
-            fresh.set_relay_owner_kind(RelayOwnerKind::None);
-            inflight::CodexRange::from_retained_tui_terminal(&fresh)?.receipt_source_path()?;
-            Some(guard.persist_verified_under_guard(&fresh, "session_relay_sink::pin_answer"))
-        })
-        .flatten()
-    };
-    match candidate.retain_answer(retain) {
-        None => Ok(false),
-        Some(Some(inflight::GuardedSaveOutcome::Saved)) => Ok(true),
-        _ => Err(stale()),
-    }
 }
 
 impl SessionBoundDiscordRelaySink {
@@ -379,8 +290,6 @@ impl SessionBoundDiscordRelaySink {
             &delivery.session_name,
             &delivery,
         );
-        let first_nonce = offer_row.as_ref().and_then(|row| row.turn_nonce.as_deref());
-        crate::services::tui_o::cutover::wait_codex_first(channel_id, first_nonce).await;
         let census_source = inflight
             .as_ref()
             .map(BodySource::from_state)
@@ -612,56 +521,13 @@ impl SessionBoundDiscordRelaySink {
         let body_claim = crate::services::tui_o::cutover::BodyClaim::tmux(
             channel_id,
             Some(&delivery.session_name),
-        )
-        .for_turn(first_nonce)
-        .for_source(
-            offer_row
-                .as_ref()
-                .and_then(|row| row.output_path.as_deref())
-                .filter(|path| {
-                    use crate::services::cluster::stream_relay::SourceFileIdentity;
-                    provider == ProviderKind::Claude
-                        && delivery.relay_source_stamp.is_some_and(|stamp| {
-                            stamp.file != SourceFileIdentity::Unavailable
-                                && std::fs::File::open(path).is_ok_and(|file| {
-                                    SourceFileIdentity::from_open_file(&file) == stamp.file
-                                })
-                        })
-                }),
         );
-        let retain = || {
-            use SessionBoundTerminalDeliveryRoute::PlaceholderEdit;
-            let (PlaceholderEdit(anchor), Some(row), Some(range)) =
-                (route, &offer_row, cutover_range)
-            else {
-                return Ok(false);
-            };
-            let generation = delivery.relay_generation_mtime_ns.unwrap_or_default();
-            if generation <= 0
-                || row.user_msg_id == 0
-                || row.current_msg_id != anchor.get()
-                || row.turn_nonce.as_deref().is_none_or(str::is_empty)
-            {
-                return Ok(false);
-            }
-            let Some(candidate) = Candidate::awaiting_answer(channel_id) else {
-                return Ok(false);
-            };
-            let short = cutover_short_replace.then(acquire);
-            if matches!(short, Some(None)) {
-                return Err(RelaySinkError::Transient(
-                    "held answer lease unavailable".into(),
-                ));
-            }
-            pin_answer(candidate, &delivery, row, range, generation)
-        };
         if let Some(outcome) = self.settle_o_answer(
             &shared,
             &delivery,
             body_claim,
             task_card_message_id,
             sink_lease_guard.as_ref(),
-            retain,
         )? {
             return Ok(outcome);
         }

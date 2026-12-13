@@ -720,7 +720,7 @@ async fn unowned_long_synthetic_case() {
         "agents": [{"id": "writer", "name": "Writer", "channels": {
             "codex": {"id": DRIVER_CHANNEL_ID.to_string(), "runtime": "tui"}
         }}],
-        "tui_o": {"writer": {"channels": [DRIVER_CHANNEL_ID], "late_adopt": true}}
+        "tui_o": {"writer": {"channels": [DRIVER_CHANNEL_ID]}}
     }))
     .unwrap();
     let boot = BootChannels::validate(&config)
@@ -731,10 +731,13 @@ async fn unowned_long_synthetic_case() {
         .unwrap();
     assert_eq!(
         boot.candidate(DRIVER_CHANNEL_ID).unwrap().peek(),
-        Adoption::Deferred
+        Adoption::Pending
     );
     let _boot = test_override::force_boot(boot);
-    assert_eq!(route("codex", DRIVER_CHANNEL_ID), IntakeRoute::Unselected);
+    assert!(matches!(
+        route("codex", DRIVER_CHANNEL_ID),
+        IntakeRoute::Hold(_)
+    ));
 
     let mut driver =
         TerminalDeliveryDriver::new_on(make_shared_data_for_tests, ReplaceBehaviour::Edited, 0);

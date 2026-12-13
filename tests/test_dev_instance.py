@@ -184,8 +184,11 @@ class InstanceDeclarationTests(unittest.TestCase):
             self.assertEqual(config["discord"]["bots"]["antigravity"]["auth"]["allowed_user_ids"], [900042] if enabled else [])
             self.assertEqual(config["discord"].get("owner_id"), 900042 if enabled else None)
             self.assertEqual(config.get("agy_acp", {}).get("enabled", False), enabled)
-            self.assertEqual(config["tui_o"]["writer"]["channels"], [int(declared)] if enabled else [])
-            self.assertFalse(config["tui_o"]["writer"]["all_tui"])
+            self.assertEqual(config["tui_o"]["writer"], {
+                "channels": [int(declared)] if enabled else [],
+                "all_tui": False,
+                "dormant_channels": [],
+            })
             self.assertEqual((config["server"]["host"], config["server"]["port"]),
                              ("127.0.0.1", manifest["api"]["port"]))
             self.assertEqual((config["database"]["host"], config["database"]["port"]),
@@ -354,9 +357,12 @@ class InstanceDeclarationTests(unittest.TestCase):
         self.assertTrue(config["database"]["enabled"])
         self.assertEqual(config["database"]["user"], pg["role"])
         self.assertEqual(config["database"]["port"], pg["port"])
-        self.assertEqual(config["tui_o"]["writer"]["channels"], [900004, 900005])
+        self.assertEqual(config["tui_o"]["writer"], {
+            "channels": [900004, 900005],
+            "all_tui": False,
+            "dormant_channels": [],
+        })
         self.assertEqual(config["tui_o"]["turn"]["channels"], [900004, 900005])
-        self.assertFalse(config["tui_o"]["writer"]["all_tui"])
         self.assertFalse(config["tui_o"]["turn"]["all_owned"])
         self.assertTrue(config["cluster"]["intake_routing"]["capacity_aware"])
         self.assertTrue(manifest["preferred_node_seed_required"])

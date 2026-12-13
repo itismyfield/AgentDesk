@@ -3206,5 +3206,3 @@ impl SessionBoundDiscordRelaySink {
 }
 
 pub(in crate::services::discord) use idle_replace_tests::idle_relay_harness;
-
-mod first_admission_tests;

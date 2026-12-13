@@ -96,9 +96,8 @@ async fn canonical_alert_session_key(
     channel_fallback
 }
 
-fn owner_mention(inflight: Option<&discord::inflight::InflightTurnState>) -> String {
-    inflight
-        .map(|state| state.request_owner_user_id)
+fn owner_mention(owner: Option<u64>) -> String {
+    owner
         .filter(|owner| {
             *owner != 0 && *owner != discord::tui_prompt_relay::TUI_DIRECT_SYNTHETIC_OWNER_USER_ID
         })
@@ -125,7 +124,7 @@ pub(super) async fn notify_suspected_stall_without_cleanup(
     channel_id: ChannelId,
     inflight: Option<&discord::inflight::InflightTurnState>,
 ) {
-    let mention = owner_mention(inflight);
+    let mention = owner_mention(inflight.map(|row| row.request_owner_user_id));
     let content = format!(
         "⚠️ 스톨 의심: 이 세션이 오래 응답이 없어 보입니다{mention}. 워치독은 더 이상 자동 종료하지 않습니다 — 실제로 멈췄다면 취소해 주시고, 정상 작업 중이면 무시하세요. (채널 {channel_id})"
     );
@@ -134,7 +133,8 @@ pub(super) async fn notify_suspected_stall_without_cleanup(
         (content.as_str(), reason_code),
         STALL_WATCHDOG_MENTION_COOLDOWN_SECS,
     );
-    enqueue_stall_page(shared, provider, channel_id, inflight, page).await;
+    let session_key = canonical_alert_session_key(shared, provider, channel_id, inflight).await;
+    enqueue_stall_page(shared, provider, channel_id, session_key.as_deref(), page).await;
 }
 
 /// One page per O-owned turn the watchdog judges unclosed, naming the turn and why it reads so.
@@ -142,10 +142,10 @@ pub(super) async fn notify_unclosed_o_turn(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: ChannelId,
-    inflight: Option<&discord::inflight::InflightTurnState>,
-    (turn, age_secs, why): (u64, u64, &str),
+    session: &str,
+    (turn, age_secs, owner, why): (u64, u64, Option<u64>, &str),
 ) {
-    let mention = owner_mention(inflight);
+    let mention = owner_mention(owner);
     let content = format!(
         "⚠️ 턴 미종료 의심{mention}: {why}. 턴 {turn}이 {}분째 열려 있습니다. 워치독은 자동 종료하지 않습니다 — 답을 이미 받았다면 취소해 주세요. 이 턴에는 다시 알리지 않습니다. (채널 {channel_id})",
         age_secs / 60
@@ -155,7 +155,9 @@ pub(super) async fn notify_unclosed_o_turn(
         (content.as_str(), reason_code),
         UNCLOSED_TURN_PAGE_DEDUPE_SECS,
     );
-    enqueue_stall_page(shared, provider, channel_id, inflight, page).await;
+    let session_key =
+        discord::adk_session::build_namespaced_session_key(&shared.token_hash, provider, session);
+    enqueue_stall_page(shared, provider, channel_id, Some(&session_key), page).await;
 }
 
 /// Turn ids never repeat; a week outlives any turn the watchdog could still judge.
@@ -165,7 +167,7 @@ async fn enqueue_stall_page(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: ChannelId,
-    inflight: Option<&discord::inflight::InflightTurnState>,
+    session_key: Option<&str>,
     ((content, reason_code), dedupe_secs): ((&str, String), i64),
 ) {
     let Some(pool) = shared.pg_pool.as_ref() else {
@@ -181,7 +183,6 @@ async fn enqueue_stall_page(
     // worker combines it with a provider DM session key to select the Claude or
     // Codex bot; public sessions intentionally keep the configured notify bot.
     let target = format!("channel:{}", channel_id.get());
-    let session_key = canonical_alert_session_key(shared, provider, channel_id, inflight).await;
     match crate::services::message_outbox::enqueue_outbox_pg_with_ttl(
         pool,
         crate::services::message_outbox::OutboxMessage {
@@ -190,7 +191,7 @@ async fn enqueue_stall_page(
             bot: crate::domain::bot_role::UtilityBotRole::Notify.alias(),
             source: "stall_watchdog",
             reason_code: Some(&reason_code),
-            session_key: session_key.as_deref(),
+            session_key,
         },
         dedupe_secs,
     )
@@ -508,15 +509,14 @@ mod tests {
         let shared = discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
         let provider = ProviderKind::Claude;
         let (channel, owner) = (44_610, 900_000_000_000_084_760);
-        let row = inflight_fixture(&provider, channel, owner, "AgentDesk-claude-adk-cc", true);
         let why = "O가 이 턴의 답을 다 보냈는데 턴이 닫히지 않았습니다";
         for turn in [1_568_364_968_263_557_225, 1_568_364_968_263_557_225, 7] {
-            let page = (turn, 3_014, why);
+            let page = (turn, 3_014, Some(owner), why);
             notify_unclosed_o_turn(
                 &shared,
                 &provider,
                 ChannelId::new(channel),
-                Some(&row),
+                "AgentDesk-claude-adk-cc",
                 page,
             )
             .await;

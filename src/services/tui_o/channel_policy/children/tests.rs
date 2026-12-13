@@ -112,13 +112,18 @@ async fn thread_children_gate_never_hands_an_unresolved_or_undecided_child_to_le
     let undecided = boot.child(47).unwrap().unwrap().candidate;
     assert_eq!(
         legacy_sent(47, ClaudeTui).await,
-        Err(IdentityError::ChildHeld)
+        Err(IdentityError::WriterUnready)
     );
     assert_eq!(undecided.peek(), Adoption::Pending);
-    // A late reservation leaves its open turn to Legacy and counts that send.
-    let late = boot.child(48).unwrap().unwrap().candidate;
-    assert_eq!(legacy_sent(48, ClaudeTui).await, Ok(true));
-    assert_eq!((late.peek(), late.sends()), (Adoption::Deferred, (1, 1)));
+    let existing = boot.child(48).unwrap().unwrap().candidate;
+    assert_eq!(
+        legacy_sent(48, ClaudeTui).await,
+        Err(IdentityError::WriterUnready)
+    );
+    assert_eq!(
+        (existing.peek(), existing.sends()),
+        (Adoption::Pending, (0, 0))
+    );
     // A thread whose parent O does not select stays an ordinary Legacy channel.
     assert!(boot.child(49).is_none());
     assert_eq!(legacy_sent(49, ClaudeTui).await, Ok(true));
@@ -343,7 +348,7 @@ async fn thread_child_refused_first_init_is_held_visibly_and_never_handed_to_leg
         ChildEntry {
             parent: Some(42),
             kind: Some(RuntimeHandoffKind::ClaudeTui),
-            candidate: Some(Candidate::reserved_late()),
+            candidate: Some(Candidate::existing_child()),
             held: false,
             conflict: false,
             lookup_failed: false,
@@ -368,7 +373,7 @@ async fn thread_child_refused_first_init_is_held_visibly_and_never_handed_to_leg
     let _forced = test_override::force_boot(boot.clone());
     assert_eq!(
         legacy_sent(CHILD, RuntimeHandoffKind::ClaudeTui).await,
-        Err(crate::services::tui_o::cutover::IdentityError::ChildHeld)
+        Err(crate::services::tui_o::cutover::IdentityError::WriterUnready)
     );
     let halted = format!("tui_o:halted:{CHILD}");
     assert!(crate::services::tui_o::alarm::health_reasons().contains(&halted));

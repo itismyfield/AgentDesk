@@ -148,14 +148,6 @@ pub(super) async fn run_terminal_relay_plan_with_evidence_budget<'a>(
     state: &mut TerminalRelayPlanState<'a>,
     evidence_budget: Duration,
 ) -> TerminalRelayPlanOutcome<'a> {
-    crate::services::tui_o::cutover::wait_codex_first(
-        context.channel_id.get(),
-        context
-            .inflight_before_relay
-            .as_ref()
-            .and_then(|row| row.turn_nonce.as_deref()),
-    )
-    .await;
     let http = context.http;
     let shared = context.shared;
     let channel_id = context.channel_id;
@@ -981,10 +973,10 @@ pub async fn first_terminal_plan(
     };
     let plan = run_terminal_relay_plan(&context, locals, &mut state).await;
     let sent = crate::services::tui_o::cutover::claim_then_send(
-        Some(
-            crate::services::tui_o::cutover::BodyClaim::tmux(channel, Some(&session))
-                .for_turn(nonce),
-        ),
+        Some(crate::services::tui_o::cutover::BodyClaim::tmux(
+            channel,
+            Some(&session),
+        )),
         || async { transports.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1 },
     )
     .await
