@@ -7,6 +7,7 @@ import re
 import subprocess
 from collections import Counter, defaultdict
 from concurrent.futures import ProcessPoolExecutor
+from functools import partial
 from pathlib import Path
 
 from generate_inventory_docs import is_test_file, scan_balanced, test_only_module_files
@@ -20,11 +21,16 @@ BASELINE = "scripts/error_string_baseline.json"
 METHODS = {"contains", "starts_with", "ends_with"}
 ERROR_NAME = re.compile(r"(?:\w+_)?(?:err|error)(?:_text|_msg|_message|_str|_string)?|stderr")
 TEST = re.compile(r"#\s*\[\s*(?:\w+\s*::\s*)?test\s*(?:\([^]]*\))?\s*\]")
-CONVERSIONS = {
-    "as_str", "as_ref", "as_deref", "clone", "to_string", "to_owned", "into_owned",
+STRING_METHODS = {
+    "as_str", "as_deref", "to_string",
     "to_lowercase", "to_ascii_lowercase", "to_uppercase", "to_ascii_uppercase",
-    "trim", "trim_start", "trim_end", "message", "unwrap", "unwrap_or_default",
+    "trim", "trim_start", "trim_end", "message",
 }
+CONVERSIONS = STRING_METHODS | {"as_ref", "clone", "to_owned", "into_owned", "unwrap", "unwrap_or_default"}
+STRING_LITERAL = re.compile(r'(?:r#*)?"')
+STRING_TYPE = re.compile(r"(?:&\s*(?:'\w+\s*)?str|String)\b")
+CONSTANT = re.compile(r"\b(pub(?:\s*\([^)]*\))?\s+)?(?:const|static)\s+(\w+)\s*:\s*")
+IMPORT = re.compile(r"\buse\s+([^;]+);")
 SYNTAX = re.compile(r"\w+|==|=>|::|->|!=|&&|\|\||\S")
 CAPTURE = re.compile(r"(?<!\{)\{(\w+)(?=[:}])")
 BINDING = re.compile(
@@ -32,31 +38,47 @@ BINDING = re.compile(
 )
 PARAM = re.compile(r"\b(\w+)\s*:\s*(?:&\s*(?:'\w+\s*)?(?:mut\s+)?)?(?:\w+\s*::\s*)*(\w*Error|String|str)\b")
 PATTERN = re.compile(r"(?:Err|Some)\s*\(\s*(?:ref\s+)?(?:mut\s+)?(\w+)\s*\)")
+ERROR_CLOSURE = re.compile(r"\(\s*(?:async\s+)?(?:move\s+)?\|\s*(?:mut\s+)?(\w+)\s*(?::\s*([^|]+))?\|")
 
 
-def sites(path: Path, text: str):
-    if not ("==" in text or any(method in text for method in METHODS)):
-        return
-    if "err" not in text and "Err" not in text:
-        return
+def production_views(path: Path, text: str):
     views = blank_segments(text, {COMMENT, LITERAL}, {COMMENT})
     code = _production_text(path, parsed=RustSource(text, views, views[0].splitlines()))
     for attr in TEST.finditer(code):
         end = cfg_item_end(code, attr.start(), scan_balanced)
         code = code[:attr.start()] + re.sub(r"[^\n]", " ", code[attr.start():end]) + code[end:]
+    return code, views[1]
+
+
+def exported_constants(item):
+    path, text = item
+    if not any(m[1] for m in CONSTANT.finditer(text)):
+        return []
+    code, _ = production_views(path, text)
+    return [(m[2], bool(STRING_TYPE.match(code, m.end()))) for m in CONSTANT.finditer(code) if m[1]]
+
+
+def sites(path: Path, text: str, exported):
+    if not ("==" in text or any(method in text for method in METHODS)):
+        return
+    if "err" not in text and "Err" not in text:
+        return
+    code, literals = production_views(path, text)
     if not ("==" in code or any(method in code for method in METHODS)):
         return
-    yield from classifications(code, views[1])
+    yield from classifications(code, literals, exported)
 
 
-def classifications(code, literals):
+def classifications(code, literals, exported):
     matches = list(match_lines(SYNTAX, code))
     words = [m[0] for m, _ in matches] + [""] * 4
     starts = [m.start() for m, _ in matches] + [len(code)]
     positions = {offset: i for i, offset in enumerate(starts)}
-    pairs, stack = {}, []
+    pairs, parents, stack = {}, {}, []
     for i, word in enumerate(words):
         if word in ("(", "{", "["):
+            if stack:
+                parents[i] = stack[-1]
             stack.append(i)
         elif word in (")", "}", "]") and stack:
             opened = stack.pop()
@@ -68,6 +90,9 @@ def classifications(code, literals):
             i = max(i, pairs.get(i, i)) + 1
         return i
 
+    string_constants = {m[2] for m in CONSTANT.finditer(code) if STRING_TYPE.match(code, m.end())}
+    for names in IMPORT.findall(code):
+        string_constants.update(exported.intersection(re.findall(r"\w+", names)))
     bindings = defaultdict(list)
     ends = [len(matches)]
 
@@ -78,7 +103,7 @@ def classifications(code, literals):
         for end, error, string in reversed(bindings.get(name, ())):
             if i < end:
                 return error, string
-        return bool(ERROR_NAME.fullmatch(name)), False
+        return bool(ERROR_NAME.fullmatch(name)), name in string_constants
 
     def is_error(name):
         return binding(name)[0]
@@ -87,12 +112,19 @@ def classifications(code, literals):
         return literals[starts[j] + len(words[j]):starts[j + 1]].strip()
 
     def string_value(j):
+        if words[j - 1] == "::":
+            return words[j] in exported or words[j] in string_constants
         if words[j] == ")" and j in pairs:
             opening = pairs[j]
-            return words[opening - 1] in CONVERSIONS - {"clone", "as_ref", "unwrap", "unwrap_or_default"} or (
-                words[opening - 2:opening] == ["format", "!"]
-            )
-        return words[j].isupper() or binding(words[j])[1]
+            if words[opening - 2:opening] == ["format", "!"]:
+                return True
+            if words[opening - 2] == ".":
+                method = words[opening - 1]
+                return method in STRING_METHODS or method in CONVERSIONS and string_value(opening - 3)
+        return binding(words[j])[1]
+
+    def string_operand(j):
+        return bool(STRING_LITERAL.match(gap(j))) or string_value(j)
 
     def derived(j):
         word = words[j]
@@ -136,9 +168,13 @@ def classifications(code, literals):
                 for name, typ in PARAM.findall(code[starts[i]:starts[body]]):
                     bind(name, pairs.get(body, ends[-1]), typ.endswith("Error"), typ in {"String", "str"})
         elif word in {"Err", "Some"} and (pattern := PATTERN.match(code, starts[i])):
-            after = positions[pattern.end() - 1] + 1
-            while words[after] == ")":
-                after += 1
+            opening = i + 1
+            while opening in parents and words[pairs[opening] + 1] not in {"if", "=>", "="}:
+                parent = parents[opening]
+                if words[parent] != "(" or parent not in pairs:
+                    break
+                opening = parent
+            after = pairs[opening] + 1
             if word == "Err" and words[after] in ("if", "=>"):
                 arrow = boundary(after, {"=>", "}", ")"})
                 end = arrow
@@ -149,35 +185,36 @@ def classifications(code, literals):
             elif words[after] == "=":
                 stop = boundary(after + 1, {"{", ";", "else", "&&"})
                 end = ends[-1]
-                if words[i - 2] in {"if", "while"}:
+                if words[i - 2] in {"if", "while"} or words[opening - 2] in {"if", "while"}:
                     body = boundary(stop, {"{", ";"})
                     end = pairs.get(body, end)
-                bind(pattern[1], end, word == "Err" or derived(stop - 1))
+                bind(pattern[1], end, word == "Err" or derived(stop - 1), word == "Some" and string_value(stop - 1))
         elif word in {"map_err", "is_err_and", "inspect_err", "or_else", "unwrap_or_else"}:
-            if words[i + 1:i + 3] == ["(", "|"] and words[i + 4] == "|":
-                bind(words[i + 3], pairs.get(i + 1, ends[-1]))
+            opening = i + 1
+            if opening in pairs and (closure := ERROR_CLOSURE.match(code, starts[opening])):
+                bind(closure[1], pairs[opening], string=bool(STRING_TYPE.fullmatch((closure[2] or "").strip())))
         elif i in assignments:
             name, start = assignments[i]
-            bind(name, ends[-1], i > start and derived(i - 1), '"' in gap(start - 1) or string_value(i - 1))
+            bind(name, ends[-1], i > start and derived(i - 1), string_operand(i - 1))
         elif word in METHODS and words[i - 1] == "." and words[i + 1] == "(" and derived(i - 2):
-            yield word, line
+            argument = boundary(i + 2, {",", ")"}) - 1
+            if string_value(i - 2) or string_operand(argument):
+                yield word, line
         elif word == "==":
             end = boundary(i + 1, {"||", "&&", ",", ";", ")", "}", "{", "=>"})
             left, right = i - 1, end - 1
-            if derived(left) and ('"' in gap(i) or string_value(right)):
-                yield word, line
-            elif right > i and derived(right) and ('"' in gap(left) or string_value(left)):
+            if (derived(left) or right > i and derived(right)) and (string_operand(left) or string_operand(right)):
                 yield word, line
 
 
-def scan_file(item):
+def scan_file(item, exported):
     path, text = item
-    return path.as_posix(), list(sites(path, text))
+    return path.as_posix(), list(sites(path, text, exported))
 
 
 def collect(root, sources, wanted=None):
-    candidates = [Path(name) for name in sources if wanted is None or name in wanted]
-    if not candidates:
+    candidates = [Path(name) for name in sources]
+    if not candidates or wanted == set():
         return {}
     parents = [root / name for name, text in sources.items() if re.search(r"\bmod\s+\w+\s*;", text)]
     excluded = set()
@@ -191,8 +228,14 @@ def collect(root, sources, wanted=None):
              and "tests" not in p.parts and not p.name.endswith("_test.rs")]
     result = defaultdict(list)
     with ProcessPoolExecutor(max_workers=4) as pool:
-        scans = pool.map(scan_file, files, chunksize=16) if len(files) > 16 else map(scan_file, files)
-        for name, calls in scans:
+        run = partial(pool.map, chunksize=16) if len(files) > 16 else map
+        strings, other = set(), set()
+        for declarations in run(exported_constants, files):
+            for name, is_string in declarations:
+                (strings if is_string else other).add(name)
+        if wanted is not None:
+            files = [item for item in files if item[0].as_posix() in wanted]
+        for name, calls in run(partial(scan_file, exported=strings - other), files):
             for kind, line in calls:
                 result[name, kind].append(line)
     return result

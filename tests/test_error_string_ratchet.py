@@ -14,6 +14,15 @@ BASELINE = "scripts/error_string_baseline.json"
 SOURCE = "src/guard.rs"
 DIRECT = 'fn check(error: &str) -> bool { error.contains("HTTP 409") }'
 CHAIN = 'fn retry(err: &str) -> bool { err.to_string().starts_with("retry") }'
+TYPED = '''
+const RETRY_CODE: u16 = 425;
+fn numeric(result: Result<(), u16>) -> bool {
+    match result { Err(code) => code == RETRY_CODE, _ => false }
+}
+fn collection(result: Result<(), Vec<u16>>) -> bool {
+    match result { Err(codes) => codes.contains(&425), _ => false }
+}
+'''
 
 
 class ErrorStringRatchet(unittest.TestCase):
@@ -45,25 +54,35 @@ class ErrorStringRatchet(unittest.TestCase):
         return result.stdout
 
     def test_guards_reject_new_calls_and_pass_after_revert(self):
-        self.write("fn clean() {}", {})
+        self.write(TYPED, {})
         self.commit()
         checks = runner_root(self.root)
         registration, = (ROOT / "scripts/ci/checks.d").glob("*-error-string-ratchet.sh")
         self_test = '"$PYTHON" -m unittest tests.test_error_string_ratchet\n'
         (checks / registration.name).write_text(registration.read_text().replace(self_test, ""))
         alias = 'fn copied(err: String) -> bool { let text = err; text.to_lowercase()\n.ends_with("busy") }'
-        for code, location in ((DIRECT, "1 contains"), (CHAIN, "1 starts_with"), (alias, "2 ends_with")):
-            self.write(code)
-            failed = run_runner(self.root, "--shard", "guards", **self.env)
-            self.assertEqual(failed.returncode, 1, failed.stdout + failed.stderr)
-            self.assertIn(f"{SOURCE}:{location}", failed.stdout)
-        self.write("fn clean() {}")
+        tuple_arm = '''fn check(result: Result<(), String>, armed: bool) -> bool {
+    match (result, armed) { (Err(cause), false) => cause.starts_with("busy"), _ => false }
+}'''
+        moved = '''fn check(result: Result<(), String>) -> bool {
+    result.is_err_and(move |cause| cause.contains("busy"))
+}'''
+        for code, location in ((DIRECT, "1 contains"), (CHAIN, "1 starts_with"), (alias, "2 ends_with"),
+                               (tuple_arm, "2 starts_with"), (moved, "2 contains")):
+            with self.subTest(code=code):
+                self.write(code)
+                failed = run_runner(self.root, "--shard", "guards", **self.env)
+                self.assertEqual(failed.returncode, 1, failed.stdout + failed.stderr)
+                self.assertIn(f"{SOURCE}:{location}", failed.stdout)
+        self.write(TYPED)
         passed = run_runner(self.root, "--shard", "guards", **self.env)
         self.assertEqual(passed.returncode, 0, passed.stdout + passed.stderr)
         self.assertIn("ratchet PASS", passed.stdout)
 
     def test_error_origins_aliases_and_string_comparisons(self):
+        (self.root / "src/retry.rs").write_text('pub const BUSY: &str = "busy";')
         self.write('''
+use crate::retry::BUSY;
 fn check(result: Result<(), String>, reply: Reply, cause: &io::Error) -> bool {
     let copied = reply.last_error.clone();
     let hit = copied
@@ -97,6 +116,9 @@ fn nested(result: Result<Result<(), String>, JoinError>) -> bool {
         _ => false,
     }
 }
+fn typed(result: Result<(), String>) -> bool {
+    result.is_err_and(move |cause| cause == BUSY)
+}
 fn fallback(result: Result<(), String>, expected: &str) -> bool {
     let Err(value) = result else { return false; };
     let lower = value.to_lowercase();
@@ -107,11 +129,18 @@ fn fallback(result: Result<(), String>, expected: &str) -> bool {
         output = self.check(1)
         for kind in ("contains", "starts_with", "ends_with", "=="):
             self.assertIn(f" {kind}", output)
-        self.write((self.root / SOURCE).read_text(), {"contains": 3, "starts_with": 1, "ends_with": 2, "==": 4})
+        self.write((self.root / SOURCE).read_text(), {"contains": 3, "starts_with": 1, "ends_with": 2, "==": 5})
         self.assertIn("ratchet PASS", self.check(0))
 
     def test_no_prose_test_code_typed_comparisons_or_unrelated_input(self):
-        self.write(r'''
+        self.write(TYPED + r'''
+fn scoped(result: Result<(), String>, cause: &str, armed: bool) -> bool {
+    let hit = match (&result, armed) {
+        (Err(cause), false) => cause.is_empty(),
+        _ => cause.contains("input"),
+    };
+    hit || result.is_err_and(move |cause| cause.is_empty()) || cause.starts_with("input")
+}
 fn check(input: &str, result: Result<(), String>, err: io::Error) -> bool {
     let example = r#"error.contains("HTTP 409")"#;
     /* err.to_string().starts_with("retry") */
