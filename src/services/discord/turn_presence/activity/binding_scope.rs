@@ -23,19 +23,20 @@ mod binding_root {
     }
 }
 
-macro_rules! scoped {
-    ($visibility:vis $(, $guard:ty)?) => {
-        $visibility fn scoped<R>(&self, read: impl FnOnce() -> R) -> R {
-            $(let _scope = <$guard>::enter(self);)?
-            read()
-        }
-    };
-}
-
 impl LivePorts {
+    fn read_scoped<R>(&self, read: impl FnOnce() -> R) -> R {
+        #[cfg(any(test, feature = "test-support"))]
+        let _scope = binding_root::Restore::enter(self);
+        read()
+    }
+
     #[cfg(not(any(test, feature = "test-support")))]
-    scoped!(pub(in crate::services::discord));
+    pub(in crate::services::discord) fn scoped<R>(&self, read: impl FnOnce() -> R) -> R {
+        self.read_scoped(read)
+    }
 
     #[cfg(any(test, feature = "test-support"))]
-    scoped!(pub, binding_root::Restore);
+    pub fn scoped<R>(&self, read: impl FnOnce() -> R) -> R {
+        self.read_scoped(read)
+    }
 }
