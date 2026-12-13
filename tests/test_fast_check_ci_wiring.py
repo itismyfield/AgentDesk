@@ -1715,10 +1715,10 @@ class FastCheckCiWiringTests(unittest.TestCase):
             "step after protected pair": workflow.replace(
                 scripts,
                 scripts.replace(
-                    "      - name: Upload maintainability audit artifact\n",
+                    "      - name: Upload giant-file progress evidence\n",
                     "      - name: Harmless post-protection setup\n"
                     "        run: true\n\n"
-                    "      - name: Upload maintainability audit artifact\n",
+                    "      - name: Upload giant-file progress evidence\n",
                     1,
                 ),
                 1,

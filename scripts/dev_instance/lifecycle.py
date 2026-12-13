@@ -18,8 +18,8 @@ import time
 from .files import InstanceError, _open_parent, safe_absolute, publish_runtime, instance_root, read_regular_text
 from . import identity
 from .lease import LEASE_ENV, LeaseBusy, acquire, open_candidate
-from .manifest import API_PORTS, PG_PORTS, check_port, child_environment, validate, worktree_identity
-from .profile import profile_spec
+from .manifest import API_PORTS, PG_PORTS, check_port, child_environment, read_json, validate, worktree_identity
+from .profile import profile_spec, same_json
 
 MAX_WALL_SECONDS = 600
 MAX_STOP_GRACE_SECONDS = 30
@@ -254,10 +254,16 @@ def _runnable_image(root, binary, source, digest, held):
 
 
 def supervise(base, instance_id, ambient, *, binary_sha256, head, wall_timeout,
-              stop_grace, max_gateway=1, spawn=subprocess.Popen, resources=None, control_stream=None):
+              stop_grace, max_gateway=1, spawn=subprocess.Popen, resources=None, control_stream=None, measurement=None):
     _bounds(wall_timeout, stop_grace, max_gateway)
     started = time.monotonic()
     manifest = validate(base, instance_id, ambient, check_ports=False)
+    if measurement is not None:
+        root = Path(manifest["root"])
+        if (resources is None or control_stream is not None or profile_spec(manifest["profile"])["verified_run"]
+                or "claude_login" in manifest or any((root / "credential").iterdir())
+                or {item.name for item in (root / "runtime").iterdir()} != {"tmux", "herdr"}):
+            raise InstanceError("measurement requires fresh dedicated resources")
     if "claude_login" in manifest and resources is None:
         raise InstanceError('a Claude login requires owned runtime resources')
     if profile_spec(manifest["profile"])["verified_run"]:
@@ -279,11 +285,17 @@ def supervise(base, instance_id, ambient, *, binary_sha256, head, wall_timeout,
     with os.fdopen(descriptor, "rb") as source:
         if hashlib.file_digest(source, "sha256").hexdigest() != binary_sha256:
             raise InstanceError("declared lane binary SHA mismatch")
+        if measurement is not None:
+            from scripts import release_source
+            proof = read_json(release_source.sidecar(binary))
+            if not same_json(proof, release_source.measurement_record(head, binary_sha256)):
+                raise InstanceError("measurement build source mismatch")
         environment = child_environment(manifest, ambient)
         root = Path(manifest["root"])
         observed = identity.probe(root, admission, started+wall_timeout,
                                   declared_roles=manifest["profile"]["bots"]) if admission is not None else None
-        with _acquire_instance(manifest, stop_grace) as owner, ExitStack() as held:
+        authority = acquire(root, instance_id) if measurement is not None else _acquire_instance(manifest, stop_grace)
+        with authority as owner, ExitStack() as held:
             check_port(manifest["api"]["port"], API_PORTS)
             check_port(manifest["postgres"]["port"], PG_PORTS)
             owner.verify()
@@ -303,7 +315,7 @@ def supervise(base, instance_id, ambient, *, binary_sha256, head, wall_timeout,
                 try:
                     return _supervise_resources(manifest, resources, binary, environment, owner,
                                                 started + wall_timeout, stop_grace, spawn, control_stream,
-                                                verification)
+                                                verification, (measurement, source) if measurement is not None else None)
                 except _VerificationRefused:
                     raise InstanceError('runtime witness verification refused') from None
             child = spawn([str(binary), "dcserver"], cwd=str(root), env=environment,
@@ -329,7 +341,7 @@ def supervise(base, instance_id, ambient, *, binary_sha256, head, wall_timeout,
 
 
 def _supervise_resources(manifest, specification, binary, environment, lease, deadline, grace, spawn, control_stream,
-                         verification=None):
+                         verification=None, measurement=None):
     from . import keeper
     from .manifest import resource_spec
     if verification is None and profile_spec(manifest["profile"])["verified_run"]:
@@ -337,7 +349,8 @@ def _supervise_resources(manifest, specification, binary, environment, lease, de
     specification = resource_spec(specification)
     if specification["stop_grace"] != grace or specification["startup_timeout"] > deadline-time.monotonic():
         raise InstanceError("resource bounds exceed supervisor admission")
-    process, control = keeper.launch(manifest, specification, lease.nonce)
+    purpose = "measure" if measurement is not None else "gateway"
+    process, control = keeper.launch(manifest, specification, lease.nonce, purpose)
     child, requested, timed_out, stop_end = None, False, False, None
     cooperative, forced, signal_forwarded = False, False, False
     signal_scope, stop_requested = ExitStack(), None
@@ -365,9 +378,16 @@ def _supervise_resources(manifest, specification, binary, environment, lease, de
             forward_failed.set()
     try:
         ready = keeper.receive(control)
-        if ready.get("state") != "RUNNING":
+        if measurement is None and ready.get("state") != "RUNNING":
             return {**ready, "status": "HOLD", "live_ready": False,
                     "max_gateway": 1, "restarts": 0}
+        if measurement is not None:
+            if ready.get("state") not in ("RUNNING", "STOPPED"):
+                raise CleanupPending(process)
+            from .state_copy import Measurement
+            args, image = measurement
+            run = Measurement(args, image, manifest, binary, environment, specification, lease, deadline, spawn)
+            return run.execute(process, control, ready)
         lease.verify()
         if time.monotonic() >= deadline:
             raise InstanceError("resource startup exhausted wall budget")

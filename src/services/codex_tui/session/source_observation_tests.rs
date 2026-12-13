@@ -8,11 +8,14 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 
 use super::{
-    CodexHookSourceClaim, CodexHookSourceRejection, CodexRolloutSource, before_final_identity,
-    verify_codex_hook_source,
+    CodexHookSourceClaim, CodexHookSourceRejection, CodexRolloutSource, verify_codex_hook_source,
 };
 use crate::services::claude_tui::hook_bundle::{CodexHookActivation, codex_hook_capability};
 use crate::services::codex_tui::rollout_index::lock_cache_for_tests;
+
+fn before_final_identity(hook: impl FnOnce() + 'static) {
+    super::BEFORE_FINAL_IDENTITY.set(Some(Box::new(hook)));
+}
 
 fn fixture() -> Value {
     let path = Path::new(crate::runtime_layout::REPO_ROOT)
@@ -93,6 +96,30 @@ fn captured_ids(fixture: &Value) -> (String, String, String) {
         .collect();
     assert_eq!(ids.len(), 3, "exec, TUI startup, TUI after /clear");
     (ids[0].clone(), ids[1].clone(), ids[2].clone())
+}
+
+#[test]
+fn rollout_rejection_drops_unused_identity_hook() {
+    let fixture = fixture();
+    let dir = tempfile::tempdir().unwrap();
+    let hooks = materialize(dir.path(), &fixture);
+    let (id, path, source) = &hooks[0];
+    let header = meta_for(&runs(&fixture)[0], id);
+    let mut wrong = header.clone();
+    wrong["payload"]["id"] = json!(uuid::Uuid::new_v4().to_string());
+    write_rollout(path, &wrong);
+    let claim = claim(id, Some(path), *source);
+    let calls = std::rc::Rc::new(std::cell::Cell::new(0));
+    let counter = calls.clone();
+    before_final_identity(move || counter.set(counter.get() + 1));
+    assert_eq!(
+        verify_codex_hook_source(dir.path(), &claim),
+        Err(CodexHookSourceRejection::SessionMetaIdMismatch)
+    );
+    write_rollout(path, header);
+    let verified = verify_codex_hook_source(dir.path(), &claim).unwrap();
+    assert_eq!(&verified.session_id, id);
+    assert_eq!(calls.get(), 0);
 }
 
 #[test]

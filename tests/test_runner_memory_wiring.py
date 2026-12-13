@@ -332,8 +332,9 @@ class EvidenceUploadsAreBounded(unittest.TestCase):
         self.assertEqual(parse.call_count, 1)
 
     def steps(self, workflow):
-        steps = workflow_seed(workflow)["jobs"]["scripts"]["steps"]
-        return {step.get("name"): step for step in steps}
+        jobs = workflow_seed(workflow)["jobs"]
+        return {step.get("name"): step for job in ("scripts", "scripts_e2e", "scripts_contracts2")
+                for step in jobs[job]["steps"]}
 
     def test_required_needs_evidence_uploads_are_bounded_and_non_failing(self):
         for workflow, names, non_failing in (("ci-pr.yml", PR_EVIDENCE, True), ("ci-main.yml", MAIN_EVIDENCE, False)):

@@ -41,8 +41,7 @@ impl Host {
         let runtime_root = crate::services::discord::runtime_store::agentdesk_root().unwrap();
         let config_path = crate::runtime_layout::config_file_path(&runtime_root);
         std::fs::create_dir_all(config_path.parent().unwrap()).unwrap();
-        let body =
-            "server: {}\ndata: {dir: data}\nagents: []\nproviders: {claude: {runtime: pipe}}\n";
+        let body = "server: {}\ndata: {dir: data}\nagents: []\nproviders: {claude: {tui_hosting: false}}\n";
         std::fs::write(&config_path, body).unwrap();
         let set = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock;
         let env = vec![
@@ -51,7 +50,7 @@ impl Host {
             set("ADK_TEST_CODEX_PROMOTE_READY", "1".as_ref()),
         ];
         let boot = serde_json::from_value(serde_json::json!({"server": {}, "agents": [],
-            "providers": {"claude": {"runtime": "pipe"}}}))
+            "providers": {"claude": {"tui_hosting": false}}}))
         .unwrap();
         crate::services::tui_o::channel_policy::install(&boot).unwrap();
         crate::services::provider_hosting::install_provider_hosting_config(&boot);

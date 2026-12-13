@@ -7,7 +7,6 @@ high_risk_recovery::
 services::discord::recovery_engine::state_extractors::tests
 services::discord::relay_health::tests
 services::discord::health::session_enrichment::tests
-services::discord::health::relay_dead_reattach::tests
 services::discord::relay_recovery::tests
 services::discord::stall_recovery::ke_queue_tests::hang_forensics::
 services::discord::health::recovery::self_watchdog

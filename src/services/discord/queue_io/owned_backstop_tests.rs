@@ -67,7 +67,7 @@ async fn expect_grant(
 /// for 3 to 60 seconds no backstop kicks it, while an unowned channel's schedule still kicks.
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn no_backstop_schedules_or_fires_a_kick_at_an_owned_queue() {
-    let _root = crate::services::discord::relay_recovery::tests::isolated_agentdesk_root();
+    let _root = crate::services::discord::health::test_support::isolated_runtime_root();
     let shared = crate::services::discord::make_shared_data_for_tests();
     let (owned, plain) = (ChannelId::new(7_676_201), ChannelId::new(7_676_202));
     let provider = ProviderKind::Claude;
@@ -135,7 +135,7 @@ async fn no_backstop_schedules_or_fires_a_kick_at_an_owned_queue() {
 /// schedule coalesces into the cycle's slot: once that cycle ends, the schedule is the owner's wake.
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn a_schedule_coalesced_during_the_slow_cycles_kick_wakes_the_new_owner() {
-    let _root = crate::services::discord::relay_recovery::tests::isolated_agentdesk_root();
+    let _root = crate::services::discord::health::test_support::isolated_runtime_root();
     let shared = crate::services::discord::make_shared_data_for_tests();
     let channel = ChannelId::new(7_676_204);
     let completion = cancel_backstop_test_support::KickoffCompletion::install(channel);
@@ -208,7 +208,7 @@ async fn a_schedule_coalesced_during_the_slow_cycles_kick_wakes_the_new_owner() 
 /// took the channel, wakes that owner exactly once.
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn a_schedule_coalesced_while_the_owner_check_answers_wakes_the_owner_once() {
-    let _root = crate::services::discord::relay_recovery::tests::isolated_agentdesk_root();
+    let _root = crate::services::discord::health::test_support::isolated_runtime_root();
     let shared = crate::services::discord::make_shared_data_for_tests();
     let channel = ChannelId::new(7_676_205);
     let completion = cancel_backstop_test_support::KickoffCompletion::install(channel);
@@ -283,7 +283,7 @@ async fn a_schedule_coalesced_while_the_owner_check_answers_wakes_the_owner_once
 /// Finishing the first kick cannot acknowledge a request that arrived during that kick.
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn a_coalesced_request_is_acknowledged_only_after_its_own_evaluation() {
-    let _root = crate::services::discord::relay_recovery::tests::isolated_agentdesk_root();
+    let _root = crate::services::discord::health::test_support::isolated_runtime_root();
     let shared = crate::services::discord::make_shared_data_for_tests();
     let channel = ChannelId::new(7_676_206);
     let provider = ProviderKind::Claude;

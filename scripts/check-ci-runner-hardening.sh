@@ -38,16 +38,16 @@ verify_helper_hash() {
   early_helper_pins+=("$1" "$2")
 }
 
-verify_helper_hash scripts/ci/generated_artifact_steps.rb 324d1d1f2f586998e58d048037766be69cd4373f0a69876f1c5638d6e7978423 || exit 1
-verify_helper_hash scripts/ci/main_script_check_shards.rb 6f77f42217ddc59c41fd670e6de59cfd624dd1f4601550aaa574cd689a540fea || exit 1
+verify_helper_hash scripts/ci/generated_artifact_steps.rb 14fc52c6633900b8c80c99b39d9b6c75931bb0baf182edd707a4e48f03d3045c || exit 1
+verify_helper_hash scripts/ci/main_script_check_shards.rb 32824c22da10751076c631fefc142e38a5accb1266cd1d80253fa3526cabc265 || exit 1
 verify_helper_hash scripts/ci/reuse_pr_sweep.py f9b47eab7082b6ec36eaadc033373661e8bf20135d354e2d6dbf7f7aaaeef18d || exit 1
 verify_helper_hash scripts/ci/checks.d/0970-production-pr-cap.sh 0841066415843bcdb33beb4aa95b9a580226ac050fb41a31bfed59ca66198f3b || exit 1
-verify_helper_hash scripts/ci/pr_nextest_wiring.rb 07fd23ee53d140f25a33cdfa5a48d33b10d7ba436a0620059e00b73a04167ac2 || exit 1
+verify_helper_hash scripts/ci/pr_nextest_wiring.rb c5c5ac404c41ff15645d8b1d8e6e25ba7d019cd18b7a44630f5c3e15268478a6 || exit 1
 verify_helper_hash .github/actions/pr-nextest-setup/action.yml 4d3df9c76238d8616a60090f04ce57580cadc60e11fd8d50a885f371245ab740 || exit 1
 verify_helper_hash scripts/ci/nextest-timing-prefetch.sh d608823ccf09f863ac459f4a32c47782099b7b264ded6e4e359bf7be6f17fa86 || exit 1
 verify_helper_hash scripts/ci/nextest-pr-worker.sh 7782b3a3a8d3d7dedf68afea6172deb540c4efe260749432dde2cda68c33c197 || exit 1
 verify_helper_hash scripts/ci/nextest_archives.py 5d3f7178a5b9797f38d7eaedcda30d5abe8ff59605b0eabd896f64cb360d401e || exit 1
-verify_helper_hash scripts/ci/runner-memory.sh 8c6fc4591916ffb241b956817aef3a7dc39bc71a5e981baf70196cccc0933cba || exit 1
+verify_helper_hash scripts/ci/runner-memory.sh f1339480543b174fb3e66ed2716a6428e659058af734211482f44ed72fc99d6d || exit 1
 verify_helper_hash scripts/ci/preinstalled_tools_wiring.rb 277aaaa2a32c76dec58a97b9d89f4fa407dce4627d2bb588ed8ca9d01af26538 || exit 1
 
 if ! command -v ruby >/dev/null 2>&1; then
@@ -137,7 +137,9 @@ targets.each do |path, jobs_with_memory|
       errors << "#{path}: job #{job_id} must not contain runner memory observers" unless observer_steps.empty?
       next
     end
-    expected = [specs.fetch("Start runner memory sampler")]
+    start = specs.fetch("Start runner memory sampler")
+    start = start.merge("env" => start["env"].merge("GCP_RUST_BUILD" => PrNextestWiring::GCP_BUILD)) if job_id == "rust_build" && path != nightly_path
+    expected = [start]
     if %w[lint pg15_owner_proof].include?(job_id)
       saved, uploaded = specs.values_at("Save runner memory checkpoint", "Upload runner memory checkpoint")
       expected.concat([saved, uploaded])
@@ -706,6 +708,8 @@ end
 # Test results travel only as the plan artifact and per-attempt worker artifacts the audit reads.
 expected_uploads = {
   "scripts_contracts" => GeneratedArtifactSteps.uploads("pr"),
+  "scripts_contracts2" => GeneratedArtifactSteps.tail("contracts2", "pr"),
+  "scripts_e2e" => GeneratedArtifactSteps.tail("e2e", "pr"),
   "test_evidence" => [{"name" => "Upload PR scope observation", "if" => "${{ !cancelled() }}", "uses" => "actions/upload-artifact@v4", "with" => {"name" => "nextest-pr-scope-attempt-${{ github.run_attempt }}", "path" => "${{ runner.temp }}/scope-observation.json", "if-no-files-found" => "error", "retention-days" => 14}},
     {"name" => "Upload census execution evidence", "if" => "${{ steps.audit.outputs.census_evidence_dir != '' }}", "continue-on-error" => true, "uses" => "actions/upload-artifact@v4", "with" => {"name" => "legacy-body-census-test-evidence-${{ github.run_attempt }}", "path" => "${{ steps.audit.outputs.census_evidence_dir }}", "if-no-files-found" => "warn", "retention-days" => 7}},
     PrNextestWiring.proof_upload],

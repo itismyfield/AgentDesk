@@ -446,17 +446,6 @@ impl RelayHealthSnapshot {
     /// the row (`SessionEnrichment::watcher_owns_live_relay`) and not off the
     /// handle, so the first and third terms are independent observations rather
     /// than one restated twice.
-    ///
-    /// This is exactly the guard `RelayStallClassifier::classify` and
-    /// `relay_recovery::decision::eligible_reattach_watcher` already place to
-    /// the LEFT of their
-    /// [`Self::relay_frontier_never_advanced_with_unread_tail`] call — both now
-    /// spell it through this method. That shared spelling is what makes the
-    /// absorption keeping those two call sites invariant under #5071 relay-tail
-    /// S3 a property of one term instead of a coincidence between three
-    /// duplicated ones: with `A` this method and `U` a measured waiting tail,
-    /// `A || (rest && (U || (!measured && A)))` reduces to `A || (rest && U)`,
-    /// which is what each site decided before S3.
     pub fn watcher_binding_is_not_a_live_relay_owner(&self) -> bool {
         !self.watcher_attached || self.watcher_attached_stale || !self.watcher_owns_live_relay
     }
@@ -509,22 +498,6 @@ impl RelayHealthSnapshot {
     /// #5071 relay-tail S2: the reading of `unread_bytes` that 4987 §-1.4's
     /// second alive witness needs — see the `pane_idle_confirmed` call site in
     /// `health::snapshot`.
-    ///
-    /// The field is three-valued and its `None` is UNMEASURED, not
-    /// measured-empty. `SessionEnrichment::load` measures the in-flight ROW's
-    /// capture coordinate against the channel's relay frontier, so — the same
-    /// enumeration the sibling doc on
-    /// `relay_recovery::unread_tail_is_proven_drained` gives — `None` is produced
-    /// when the row carries no `output_path` (`seed_runtime` leaves it absent for
-    /// a remote profile, a provider with no managed-tmux backend, an unavailable
-    /// tmux binary, an absent tmux session name, or non-unix (the four guarded
-    /// inputs plus the non-unix arm of `provider_isolation::seed_runtime`). A
-    /// resolved but dead session and a Claude-TUI prelaunch also omit the durable
-    /// path in `prelaunch_inflight_runtime_seed_from_paths`. It is also `None` when
-    /// `std::fs::metadata` on that path failed, or when the row's tmux session
-    /// and the watcher binding's disagree so the frontier is not attributable to
-    /// the row.
-    ///
     /// The first arm is the channel with NO row, where none of those three can
     /// even be asked: no row, no `output_path`, no capture coordinate, so the
     /// field is `None` structurally and never carried a measurement. Requiring
@@ -540,16 +513,6 @@ impl RelayHealthSnapshot {
     /// row present the `None` is unknown, and an unknown tail cannot witness
     /// liveness whether the stat failed, the path was absent or the frontier was
     /// unattributable. That is the fail-closed reading.
-    /// [`Self::relay_frontier_never_advanced_with_unread_tail`] takes the same
-    /// one from the other side, in the scope #5071 relay-tail S3 left it: an
-    /// unmeasured tail never carries that FAILURE by itself there either. S3
-    /// did give it a second disjunct that can fire while `unread_bytes` is
-    /// `None`, but what fires it is an independent watcher witness and the
-    /// `None` only permits it — the field still testifies to nothing on either
-    /// side. The row-present `None` that
-    /// `reachability::composite_tests::section_6_2_enrichment` builds is the
-    /// failed-stat one. What `Some(0)` itself does and does not prove is in
-    /// `relay_recovery::unread_tail_is_proven_drained`.
     pub fn idle_witness_tail_is_not_waiting(&self) -> bool {
         if !self.bridge_inflight_present {
             return true;

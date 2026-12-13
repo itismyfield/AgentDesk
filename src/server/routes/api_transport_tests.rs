@@ -825,11 +825,6 @@ async fn tailnet_read_and_control_route_matrix_pg() {
             "{}",
             StatusCode::BAD_REQUEST,
         ),
-        (
-            "/api/channels/1/relay-recovery",
-            "{}",
-            StatusCode::SERVICE_UNAVAILABLE,
-        ),
         ("/api/discord/send", "{}", StatusCode::SERVICE_UNAVAILABLE),
         (
             "/api/discord/send-dm",
