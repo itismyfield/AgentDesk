@@ -148,7 +148,9 @@ class ReleasePackagingTests(unittest.TestCase):
         (self.root / ".git/info/exclude").write_text(
             "/agentdesk.yaml\n/policies/operator-local.yaml\n/dashboard/dist/\n")
         head = packaging.git(self.root, "rev-parse", "HEAD").strip()
-        lock = hashlib.sha256((self.root / "Cargo.lock").read_bytes()).hexdigest()
+        lock = hashlib.sha256(subprocess.check_output(
+            ["git", "--no-replace-objects", "-C", str(self.root), "show", f"{head}:Cargo.lock"],
+            timeout=5)).hexdigest()
         target = "x86_64-pc-windows-msvc"
         binary = self.binary("windows")
         identity = Path(self.temp.name) / "source-record.json"
