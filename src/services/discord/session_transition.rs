@@ -1,8 +1,8 @@
 use poise::serenity_prelude::ChannelId;
 use std::sync::Arc;
 
-use crate::db::dispatched_sessions::hosted_execution::{HostedObservation, HostedOwner};
-use crate::services::{herdr_launch::HerdrLaunchEndpoint, session_host::thread_host, turn_host};
+pub use crate::services::herdr_launch::unplaced::UnplacedLease;
+use crate::services::{session_host::thread_host, turn_host};
 
 pub const SESSION_TRANSITION_LOCK_WAIT_TIMEOUT: std::time::Duration =
     std::time::Duration::from_secs(3);
@@ -75,14 +75,6 @@ impl<'a, S: SessionTransitionHost> SessionTransitionLease<'a, S> {
     }
 }
 
-/// The channel's transition lock held for one unplaced-launch resolution, by the bot whose rows it
-/// may resolve.
-pub struct UnplacedLease {
-    _guard: tokio::sync::OwnedMutexGuard<()>,
-    token_hash: String,
-    channel: ChannelId,
-}
-
 impl UnplacedLease {
     /// Waits as long as any transition claim does.
     pub async fn acquire<S: SessionTransitionHost>(
@@ -113,22 +105,12 @@ impl UnplacedLease {
         Self {
             _guard: guard,
             token_hash: shared.transition_token_hash().to_owned(),
-            channel,
+            channel: channel.get(),
+            is_child: |id| thread_host::recovery_policy(id).1,
+            child_endpoint: |id, row| {
+                thread_host::checked_child_endpoint(id, row).map(turn_host::launch_endpoint)
+            },
         }
-    }
-
-    /// Whether the row `owner` names is this bot's row of this channel.
-    pub(crate) fn covers(&self, owner: &HostedOwner) -> bool {
-        owner.discord_token_hash == self.token_hash && owner.channel_id == self.channel.to_string()
-    }
-
-    pub(crate) fn child_channel(&self) -> Option<u64> {
-        let channel = self.channel.get();
-        thread_host::recovery_policy(channel).1.then_some(channel)
-    }
-
-    pub(crate) fn child_endpoint(&self, row: &HostedObservation) -> Option<HerdrLaunchEndpoint> {
-        thread_host::checked_child_endpoint(self.channel.get(), row).map(turn_host::launch_endpoint)
     }
 }
 

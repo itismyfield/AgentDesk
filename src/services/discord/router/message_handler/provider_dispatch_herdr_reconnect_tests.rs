@@ -368,36 +368,12 @@ fn t_s2_6_t_s2_9_child_boot_holds_replay_until_its_own_pane_and_source_bind_pg()
         assert!(held());
     }
     let pass = || reconnect_restarted_herdr_with_shared(&shared, &shared.provider);
+    fx.rig.answer("session.snapshot", json!({"type":"ok"}));
     pass();
     assert_eq!(fx.record(), HostedRecord::Known(pending.clone()));
     assert!(!thread_host::runs_herdr(CHANNEL));
     assert!(held());
     fx.rig.show_panes(&[PANE]);
-    let mut foreign = pending.clone();
-    foreign.owner.logical_key.push_str("-other");
-    foreign.source_ref.logical_key = foreign.owner.logical_key.clone();
-    let mut wrong_node = pending.clone();
-    wrong_node.owner.owner_node.push_str("-other");
-    let mut other_socket = pending.clone();
-    other_socket
-        .location
-        .as_mut()
-        .unwrap()
-        .socket_addr
-        .push_str("-other");
-    let mut wrong_nonce = pending.clone();
-    wrong_nonce.execution_nonce = NONCE.into();
-    wrong_nonce.source_ref.execution_nonce = NONCE.into();
-    wrong_nonce.expected.as_mut().unwrap().binding_nonce = NONCE.into();
-    for wrong in [foreign, wrong_node, other_socket, wrong_nonce] {
-        fx.store(&wrong);
-        pass();
-        assert_eq!(fx.record(), HostedRecord::Known(wrong));
-        assert!(!thread_host::runs_herdr(CHANNEL));
-        assert!(held());
-    }
-    assert_eq!(WAKES.load(Ordering::SeqCst), 0);
-    fx.store(&pending);
     pass();
     assert_eq!(fx.record(), HostedRecord::Known(bound));
     assert!(thread_host::runs_herdr(CHANNEL));
@@ -417,6 +393,46 @@ fn t_s2_6_t_s2_9_child_boot_holds_replay_until_its_own_pane_and_source_bind_pg()
     assert_eq!(launcher.creates.load(Ordering::SeqCst), 1);
     assert_eq!(fx.rig.sends(), prompt_sends());
     assert_eq!(WAKES.load(Ordering::SeqCst), 1);
+    reset();
+    let mut foreign = pending.clone();
+    foreign.owner.logical_key.push_str("-other");
+    foreign.source_ref.logical_key = foreign.owner.logical_key.clone();
+    let mut wrong_node = pending.clone();
+    wrong_node.owner.owner_node.push_str("-other");
+    let mut other_socket = pending.clone();
+    other_socket
+        .location
+        .as_mut()
+        .unwrap()
+        .socket_addr
+        .push_str("-other");
+    let mut wrong_nonce = pending.clone();
+    wrong_nonce.execution_nonce = NONCE.into();
+    wrong_nonce.source_ref.execution_nonce = NONCE.into();
+    wrong_nonce.expected.as_mut().unwrap().binding_nonce = NONCE.into();
+    for wrong in [foreign, wrong_node, other_socket, wrong_nonce] {
+        fx.store(&wrong);
+        assert!(reconnect_at_boot(&shared));
+        assert_eq!(fx.record(), HostedRecord::Known(wrong));
+        assert!(!thread_host::runs_herdr(CHANNEL));
+        assert!(!held());
+    }
+    fx.store(&pending);
+    fx.rig.answer("session.snapshot", json!({"type":"ok"}));
+    assert!(reconnect_at_boot(&shared));
+    assert!(held());
+    let restart = restart_gate::Gate::begin(&shared, channel).unwrap();
+    drop(restart);
+    assert!(held());
+    assert_eq!(WAKES.load(Ordering::SeqCst), 1);
+    fx.rig.show_panes(&[]);
+    pass();
+    assert_eq!(fx.row(), Some(HostedState::Retired));
+    assert!(!held());
+    pass();
+    assert_eq!(WAKES.load(Ordering::SeqCst), 2);
+    assert_eq!(launcher.creates.load(Ordering::SeqCst), 1);
+    assert_eq!(fx.rig.sends(), prompt_sends());
     reset();
     fx.rt.block_on(async {
         sqlx::query("UPDATE sessions SET hosted_execution = NULL WHERE channel_id = $1")

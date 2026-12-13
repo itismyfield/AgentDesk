@@ -18,7 +18,7 @@ use crate::services::discord::herdr_terminate::root_replaced::{
     self, Recovery, RootReplacedCandidate, missing_marker,
 };
 use crate::services::discord::session_runtime::resolve_thread_parent_and_record;
-use crate::services::discord::{ChannelId, SharedData, queue_io::input_owner::restart_gate::Gate};
+use crate::services::discord::{ChannelId, SharedData, queue_io::input_owner::restart_gate};
 use crate::services::provider::ProviderKind;
 use crate::services::session_host::{
     HerdrExecutionMatch, NoHerdrEndpoint, SocketHerdrReader, herdr_endpoints,
@@ -164,8 +164,6 @@ pub fn reconnect_restarted_herdr_with_shared(shared: &Arc<SharedData>, provider:
     reconnect_pass(shared, provider, false);
 }
 
-static REPLAY: Mutex<BTreeMap<(String, u64), Gate>> = Mutex::new(BTreeMap::new());
-
 pub fn reconnect_at_boot(shared: &Arc<SharedData>) -> bool {
     reconnect_pass(shared, &shared.provider, true)
 }
@@ -173,9 +171,12 @@ pub fn reconnect_at_boot(shared: &Arc<SharedData>) -> bool {
 fn replay_channel(
     runtime: &Handle,
     shared: &SharedData,
-    record: &HostedExecution,
+    row: &HostedObservation,
     boot: bool,
 ) -> Option<u64> {
+    let HostedRecord::Known(record) = &row.record else {
+        return None;
+    };
     let owner = &record.owner;
     if owner.provider != shared.provider.as_str() || owner.discord_token_hash != shared.token_hash {
         return None;
@@ -192,7 +193,19 @@ fn replay_channel(
         let id = ChannelId::new(channel);
         let _ = runtime.block_on(resolve_thread_parent_and_record(&http, id));
     }
-    thread_host::recovery_policy(channel).1.then_some(channel)
+    thread_host::checked_child_endpoint(channel, row)?;
+    if record.state == HostedState::Pending {
+        if owner.provider != "claude" || (record.location.is_some() && record.expected.is_none()) {
+            return None;
+        }
+        crate::services::herdr_launch::unplaced::launch_context(
+            owner,
+            &record.execution_nonce,
+            Some(channel),
+        )
+        .ok()?;
+    }
+    Some(channel)
 }
 
 fn reconnect_pass(shared: &Arc<SharedData>, provider: &ProviderKind, boot: bool) -> bool {
@@ -288,7 +301,7 @@ fn reconnect_pass(shared: &Arc<SharedData>, provider: &ProviderKind, boot: bool)
             }
             continue;
         }
-        let child = replay_channel(&runtime, shared, record, boot);
+        let child = replay_channel(&runtime, shared, row, boot);
         if let Some(channel) = child {
             held.insert(channel);
         } else if boot {
@@ -308,11 +321,10 @@ fn reconnect_pass(shared: &Arc<SharedData>, provider: &ProviderKind, boot: bool)
             match seen {
                 Some(seen) if seen.reconnect.settled() => seen.clone(),
                 // Only this pass's own refusal listed the pane; any other listing is this process's.
-                Some(seen) if seen.reconnect != Reconnect::Pending => fresh(
-                    reconnect_unless_pending(&runtime, pool, record, shared, row),
-                ),
-                // Listed by this process: no restart attach proves its source here.
-                _ if child.is_none() && herdr_execution_listed(&record.owner.logical_key) => {
+                _ if child.is_none()
+                    && seen.is_none_or(|s| s.reconnect == Reconnect::Pending)
+                    && herdr_execution_listed(&record.owner.logical_key) =>
+                {
                     continue;
                 }
                 _ => fresh(reconnect_unless_pending(
@@ -321,7 +333,10 @@ fn reconnect_pass(shared: &Arc<SharedData>, provider: &ProviderKind, boot: bool)
             }
         };
         if let Some(channel) = child
-            && matches!(result.reconnect, Reconnect::Published | Reconnect::Retired)
+            && matches!(
+                result.reconnect,
+                Reconnect::Published | Reconnect::Retired | Reconnect::Refused
+            )
         {
             held.remove(&channel);
         }
@@ -344,24 +359,14 @@ fn reconnect_pass(shared: &Arc<SharedData>, provider: &ProviderKind, boot: bool)
             .retain(|id, result| result.read_by_codex != codex && listed(id));
         pass.results.extend(after);
     });
-    let namespace = format!("{}/{}", provider.as_str(), shared.token_hash);
-    let released = {
-        let mut replay = REPLAY.lock().unwrap_or_else(PoisonError::into_inner);
-        if boot {
-            for &channel in &held {
-                thread_host::record_judged(channel, None);
-                if let Ok(gate) = Gate::begin(shared, ChannelId::new(channel)) {
-                    replay.insert((namespace.clone(), channel), gate);
-                }
-            }
+    if boot {
+        for &channel in &held {
+            thread_host::record_judged(channel, None);
         }
-        replay
-            .extract_if(.., |(key, channel), _| {
-                key == &namespace && !held.contains(channel)
-            })
-            .collect::<Vec<_>>()
-    };
-    drop(released);
+    }
+    if *provider == shared.provider {
+        restart_gate::update_replay(shared, boot, &held);
+    }
     for (channel, provider) in completed {
         // The retired recovery ends a front's wait held on it, so the kickoff starts that front.
         if provider == shared.provider {
@@ -410,12 +415,9 @@ fn resolve_unplaced_rows(
         };
         let owner = &record.owner;
         let channel = owner.channel_id.parse::<u64>().ok().filter(|id| *id != 0);
-        if let Some(channel) = replay_channel(runtime, shared, record, boot) {
+        if let Some(channel) = replay_channel(runtime, shared, row, boot) {
             held.insert(channel);
-            if codex {
-                continue;
-            }
-        } else if boot {
+        } else if boot || channel.is_some_and(|id| thread_host::recovery_policy(id).1) {
             continue;
         }
         let endpoint = channel.and_then(|id| thread_host::recovery_policy(id).0);
@@ -474,7 +476,7 @@ fn unplaced_due(nonce: &str) -> bool {
 
 const UNPLACED_RETRY: std::time::Duration = std::time::Duration::from_secs(30);
 
-fn pending_proven(row: &HostedObservation, record: &HostedExecution, channel: u64) -> Option<()> {
+fn pending_source(record: &HostedExecution, channel: u64) -> Option<()> {
     use crate::services::tui_prompt_dedupe::{
         binding_context,
         binding_events::{self, BindingTarget},
@@ -482,15 +484,6 @@ fn pending_proven(row: &HostedObservation, record: &HostedExecution, channel: u6
     };
     let owner = &record.owner;
     let nonce = &record.execution_nonce;
-    if owner.provider != "claude" || crate::services::session_host::execution_closing(nonce) {
-        return None;
-    }
-    let reader = SocketHerdrReader::of(record)?;
-    if reconcile_hosted(&HostedLookup::Found(row.clone()), &reader)
-        != HostReconcile::Pending(HerdrExecutionMatch::Match)
-    {
-        return None;
-    }
     let context = binding_context::execution_context(&owner.provider, nonce).ok()?;
     let pin = hosted_source::capture_session_in_context(
         &context,
@@ -509,6 +502,20 @@ fn pending_proven(row: &HostedObservation, record: &HostedExecution, channel: u6
         .then_some(())
 }
 
+async fn retire_missing(
+    pool: &PgPool,
+    row: &HostedObservation,
+) -> (Reconnect, Option<RootReplacedCandidate>) {
+    use crate::services::herdr_launch::retire::{self, Scope};
+    match retire::observed(pool, row, Scope::Missing).await {
+        Ok(_) => (Reconnect::Retired, None),
+        Err(error) => {
+            tracing::warn!(?error, "missing herdr execution could not be retired");
+            (Reconnect::Withheld, None)
+        }
+    }
+}
+
 pub fn reconnect_unless_pending(
     runtime: &Handle,
     pool: &PgPool,
@@ -522,7 +529,7 @@ pub fn reconnect_unless_pending(
             return (Reconnect::Unknown, None);
         };
         let child = thread_host::recovery_policy(channel).1;
-        if record.state == HostedState::Pending && !child {
+        if record.state == HostedState::Pending && (!child || record.owner.provider != "claude") {
             return (Reconnect::Pending, None);
         }
         use crate::services::discord::session_transition::SessionTransitionLease;
@@ -543,7 +550,24 @@ pub fn reconnect_unless_pending(
                 return (Reconnect::Withheld, None);
             };
             if record.state == HostedState::Pending {
-                if pending_proven(&current, record, channel).is_none()
+                if crate::services::session_host::execution_closing(&record.execution_nonce) {
+                    return (Reconnect::Pending, None);
+                }
+                if record.expected.is_none() {
+                    return retire_missing(pool, &current).await;
+                }
+                let Some(reader) = SocketHerdrReader::of(record) else {
+                    return (Reconnect::Pending, None);
+                };
+                match reconcile_hosted(&HostedLookup::Found(current.clone()), &reader) {
+                    HostReconcile::Missing => return retire_missing(pool, &current).await,
+                    HostReconcile::Pending(HerdrExecutionMatch::Mismatch(_)) => {
+                        return (Reconnect::Refused, None);
+                    }
+                    HostReconcile::Pending(HerdrExecutionMatch::Match) => {}
+                    _ => return (Reconnect::Pending, None),
+                }
+                if pending_source(record, channel).is_none()
                     || bind_pg(pool, &current, &record.owner, &record.execution_nonce).await
                         != Ok(HostedCasOutcome::Written)
                 {
@@ -580,14 +604,7 @@ pub fn reconnect_unless_pending(
             return (Reconnect::Withheld, None);
         }
         if matches!(attached, HerdrSourceAttach::Refused(HostReconcile::Missing)) {
-            use crate::services::herdr_launch::retire::{self, Scope};
-            return match retire::observed(pool, row, Scope::Missing).await {
-                Ok(_) => (Reconnect::Retired, None),
-                Err(error) => {
-                    tracing::warn!(?error, "missing herdr execution could not be retired");
-                    (Reconnect::Withheld, None)
-                }
-            };
+            return retire_missing(pool, row).await;
         }
         if let Some(candidate) =
             missing_marker::MissingMarkerCandidate::from_refusal(row, &attached)

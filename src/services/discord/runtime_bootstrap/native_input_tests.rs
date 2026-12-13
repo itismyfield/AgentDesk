@@ -74,6 +74,71 @@ async fn held_restore_is_retried_until_ready_and_health_shows_the_wait() {
     assert_eq!(remaining(&claude), 3);
 }
 
+#[test]
+fn herdr_boot_retries_pool_exhaustion_without_repeating_native_restore_pg() {
+    use crate::services::session_host::herdr_socket_rig_tests::{HerdrRig, KEY, NODE, SESSION};
+    use crate::test_support::wait::{WAIT_CAP, await_within, poll_within};
+
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let rig = HerdrRig::start();
+    let install = rig.thread_installer(NODE, KEY, rig.socket(), SESSION);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .on_thread_start(move || {
+            install();
+            std::mem::forget(crate::config::session_hosts::force_for_test(
+                Some(NODE),
+                &[],
+            ));
+        })
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let migrated = db.connect_and_migrate().await;
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .acquire_timeout(Duration::from_millis(250))
+            .connect_lazy_with((*migrated.connect_options()).clone());
+        let connection = pool.acquire().await.unwrap();
+        let shared = crate::services::discord::make_shared_data_for_tests_with_barrier(
+            Some(pool.clone()),
+            Arc::new(AtomicUsize::new(2)),
+        );
+        let (_latch, sigterm) = watch::channel(false);
+        let mut attempts = 0;
+        let boot = await_native_boot(&ProviderKind::Claude, &shared, sigterm, TICK, || {
+            attempts += 1;
+            async { NativeBoot::Ready }
+        });
+        let release = async {
+            poll_within(
+                async || {
+                    claude_reasons()
+                        .iter()
+                        .any(|s| s.ends_with("native_boot_restore_held:Herdr_rows_unreadable"))
+                        .then_some(())
+                        .ok_or_else(|| "Herdr pool hold missing".into())
+                },
+                WAIT_CAP,
+                "Herdr boot hold",
+            )
+            .await
+            .unwrap();
+            assert_eq!(remaining(&shared), 2);
+            drop(connection);
+        };
+        let (ready, ()) = tokio::join!(await_within(boot, WAIT_CAP), release);
+        assert!(ready);
+        assert_eq!(attempts, 1);
+        assert!(claude_reasons().is_empty());
+        assert_eq!(remaining(&shared), 2);
+        pool.close().await;
+        migrated.close().await;
+        db.drop().await;
+    });
+}
+
 #[tokio::test]
 async fn refused_preparation_stops_is_visible_and_gives_up_its_slot() {
     let claude = barrier(3);

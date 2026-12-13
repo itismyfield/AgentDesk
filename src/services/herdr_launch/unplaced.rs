@@ -14,10 +14,9 @@ use super::{
     pane_location, retire_own_unplaced, source_ref,
 };
 use crate::db::dispatched_sessions::hosted_execution::{
-    ExpectedExecution, HostedCasOutcome, HostedExecution, HostedLocation, HostedOwner,
-    HostedRecord, HostedState, ProcessStamp, record_launch_evidence_pg,
+    ExpectedExecution, HostedCasOutcome, HostedExecution, HostedLocation, HostedObservation,
+    HostedOwner, HostedRecord, HostedState, ProcessStamp, record_launch_evidence_pg,
 };
-use crate::services::discord::session_transition::UnplacedLease;
 use crate::services::session_host::{PaneOccupant, ServerWitness, current_tmux_owner_marker};
 use crate::services::tui_prompt_dedupe::binding_context::{
     BindingContext, context_of_env_path, execution_context,
@@ -230,6 +229,24 @@ pub enum Resolution {
     Held(String),
 }
 
+pub struct UnplacedLease {
+    pub(crate) _guard: tokio::sync::OwnedMutexGuard<()>,
+    pub(crate) token_hash: String,
+    pub(crate) channel: u64,
+    pub(crate) is_child: fn(u64) -> bool,
+    pub(crate) child_endpoint: fn(u64, &HostedObservation) -> Option<HerdrLaunchEndpoint>,
+}
+
+impl UnplacedLease {
+    pub(crate) fn covers(&self, owner: &HostedOwner) -> bool {
+        owner.discord_token_hash == self.token_hash && owner.channel_id == self.channel.to_string()
+    }
+
+    fn child_channel(&self) -> Option<u64> {
+        (self.is_child)(self.channel).then_some(self.channel)
+    }
+}
+
 /// One unplaced Pending and where its launch went.
 pub struct Unplaced<'a> {
     pub pool: &'a PgPool,
@@ -259,6 +276,22 @@ pub async fn resolve_unplaced(lease: &UnplacedLease, target: &Unplaced<'_>) -> R
     resolution
 }
 
+pub fn launch_context(
+    owner: &HostedOwner,
+    nonce: &str,
+    child: Option<u64>,
+) -> Result<BindingContext, String> {
+    let ctx = execution_context(&owner.provider, nonce)?;
+    if child.is_some()
+        && (ctx.channel_id != child
+            || ctx.tmux_session != owner.logical_key
+            || ctx.owner_runtime_root != current_tmux_owner_marker())
+    {
+        return Err("another child execution".into());
+    }
+    Ok(ctx)
+}
+
 async fn resolve(lease: &UnplacedLease, target: &Unplaced<'_>) -> Resolution {
     let (owner, nonce) = (target.owner, target.nonce);
     let root = crate::config::runtime_root().map(|root| root.display().to_string());
@@ -275,15 +308,7 @@ async fn resolve(lease: &UnplacedLease, target: &Unplaced<'_>) -> Resolution {
             Ok(false) => return Resolution::Retired,
             Err(why) => return Resolution::Held(why),
         }
-        let created: SystemTime = match execution_context(&owner.provider, nonce) {
-            Ok(ctx)
-                if child.is_some()
-                    && (ctx.channel_id != child
-                        || ctx.tmux_session != owner.logical_key
-                        || ctx.owner_runtime_root != current_tmux_owner_marker()) =>
-            {
-                return Resolution::Held("another child execution".into());
-            }
+        let created: SystemTime = match launch_context(owner, nonce, child) {
             Ok(ctx) => ctx.created_at.into(),
             Err(why) => return Resolution::Held(why),
         };
@@ -381,7 +406,7 @@ async fn unplaced(lease: &UnplacedLease, target: &Unplaced<'_>) -> Result<bool, 
         .await
         .map_err(|error| format!("{error:?}"))?;
     if lease.child_channel().is_some()
-        && lease.child_endpoint(&current).as_ref() != Some(target.endpoint)
+        && (lease.child_endpoint)(lease.channel, &current).as_ref() != Some(target.endpoint)
     {
         return Err("thread launch endpoint or owner changed".into());
     }
