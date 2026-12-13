@@ -427,6 +427,7 @@ mod tests {
     fn current_thread_rt() -> tokio::runtime::Runtime {
         tokio::runtime::Builder::new_current_thread()
             .enable_time()
+            .start_paused(true)
             .build()
             .expect("test runtime")
     }
@@ -617,8 +618,28 @@ mod tests {
         });
     }
 
-    #[test]
-    fn ready_pane_reprobe_freeze_allows_destructive_cancel() {
+    #[cfg(unix)]
+    fn publish_current_frontier(shared: &SharedData, channel: ChannelId, tmux: &str) {
+        let current_generation =
+            crate::services::tmux_common::spawn_markers::read_generation_file_mtime_ns(tmux);
+        assert!(
+            current_generation > 0,
+            "generation marker mtime is observable"
+        );
+        let coord = shared.tmux_relay_coord(channel);
+        coord
+            .confirmed_end_offset
+            .store(4096, std::sync::atomic::Ordering::Release);
+        coord
+            .confirmed_end_generation_mtime_ns
+            .store(current_generation, std::sync::atomic::Ordering::Release);
+    }
+
+    fn ready_pane_reprobe(
+        before_third: impl FnOnce(&SharedData, ChannelId, &str),
+    ) -> DestructiveCancelGate {
+        use std::task::Poll;
+
         let _lock = crate::config::shared_test_env_lock()
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
@@ -629,6 +650,8 @@ mod tests {
             let shared = super::super::make_shared_data_for_tests();
             let provider = ProviderKind::Claude;
             let channel = ChannelId::new(4_035_011);
+            let tmux = "tmux-4035-ready";
+            let generation_path = write_generation_marker(tmux);
             let output_path = root.path().join("ready.jsonl");
             let len = write_jsonl(
                 &output_path,
@@ -638,7 +661,7 @@ mod tests {
                 provider.clone(),
                 channel.get(),
                 4_035_111,
-                "tmux-4035-ready",
+                tmux,
                 &output_path,
                 len,
             );
@@ -649,14 +672,41 @@ mod tests {
                 channel,
             );
 
-            let gate = evaluate(&shared, &provider, channel, channel, &snapshot).await;
+            assert_eq!(snapshot.relay_frontier, None);
+            let start = tokio::time::Instant::now();
+            let mut gate = std::pin::pin!(evaluate(&shared, &provider, channel, channel, &snapshot));
+            assert_eq!(futures::poll!(&mut gate), Poll::Pending);
+            for second in 1..=2 {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                assert_eq!(futures::poll!(&mut gate), Poll::Pending, "after {second}s");
+            }
 
-            assert_eq!(
-                gate.allowed_reason(),
-                Some("capture_and_jsonl_halted"),
-                "ready-for-input evidence plus frozen capture/frontier is sufficient no-progress evidence"
-            );
-        });
+            before_third(&shared, channel, tmux);
+            let decision = gate.await;
+            assert_eq!(start.elapsed(), Duration::from_secs(3));
+            let _ = std::fs::remove_file(generation_path);
+            decision
+        })
+    }
+
+    #[test]
+    fn ready_pane_reprobe_freeze_allows_destructive_cancel() {
+        let gate = ready_pane_reprobe(|_, _, _| {});
+        assert_eq!(
+            gate.allowed_reason(),
+            Some("capture_and_jsonl_halted"),
+            "ready-for-input evidence plus frozen capture/frontier is sufficient no-progress evidence"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn relay_frontier_progress_on_third_reprobe_denies_destructive_cancel() {
+        let gate = ready_pane_reprobe(publish_current_frontier);
+        assert_eq!(
+            gate.denied_reason(),
+            Some("relay_frontier_progress_on_reprobe")
+        );
     }
 
     // #4353: reads tmux generation files via `super::super::tmux` (cfg(unix)).
@@ -749,19 +799,7 @@ mod tests {
             assert_eq!(snapshot.relay_frontier, None);
 
             let generation_path = write_generation_marker(tmux);
-            let current_generation =
-                crate::services::tmux_common::spawn_markers::read_generation_file_mtime_ns(tmux);
-            assert!(
-                current_generation > 0,
-                "generation marker mtime is observable"
-            );
-            let coord = shared.tmux_relay_coord(channel);
-            coord
-                .confirmed_end_offset
-                .store(4096, std::sync::atomic::Ordering::Release);
-            coord
-                .confirmed_end_generation_mtime_ns
-                .store(current_generation, std::sync::atomic::Ordering::Release);
+            publish_current_frontier(&shared, channel, tmux);
 
             let gate = evaluate(&shared, &provider, channel, channel, &snapshot).await;
 
@@ -819,18 +857,7 @@ mod tests {
             assert_eq!(snapshot.relay_frontier, None);
 
             let generation_path = write_generation_marker(tmux);
-            let current_generation = crate::services::tmux_common::spawn_markers::read_generation_file_mtime_ns(tmux);
-            assert!(
-                current_generation > 0,
-                "generation marker mtime is observable"
-            );
-            let coord = shared.tmux_relay_coord(channel);
-            coord
-                .confirmed_end_offset
-                .store(4096, std::sync::atomic::Ordering::Release);
-            coord
-                .confirmed_end_generation_mtime_ns
-                .store(current_generation, std::sync::atomic::Ordering::Release);
+            publish_current_frontier(&shared, channel, tmux);
 
             let gate = evaluate(&shared, &provider, channel, channel, &snapshot).await;
 
