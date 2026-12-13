@@ -231,7 +231,7 @@ impl TraceIo {
             .map(|row| {
                 (
                     row["session_key"].as_str().unwrap().to_owned(),
-                    json!({"repaired": true, "dispatch_rows_affected": 1, "dispatch_error": null}),
+                    json!({"repaired": true}),
                 )
             })
             .collect();
@@ -443,10 +443,10 @@ async fn policy_owner_returns_the_first_hard_io_error_without_running_later_step
 }
 
 #[tokio::test]
-async fn policy_owner_multirow_trace_keeps_processing_after_skipped_rows() {
+async fn policy_maintenance_keeps_processing_after_skipped_rows() {
     let row = |key: &str| {
         json!({"session_key": key, "active_dispatch_id": key,
-        "active_dispatch_status": "pending", "active_turn_nonce": "turn-1"})
+        "active_turn_nonce": "turn-1"})
     };
     let dead = "provider:dead";
     for working in [true, false] {
