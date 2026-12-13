@@ -1,20 +1,36 @@
-use super::{File, Read, Take, io};
 use std::cell::RefCell;
+use std::io;
+use std::rc::Rc;
 
 type AfterRead = Box<dyn FnOnce(&[u8]) -> io::Result<()>>;
 
 thread_local! {
-    static AFTER_READ: RefCell<Option<AfterRead>> = const { RefCell::new(None) };
+    static AFTER_READ: RefCell<Option<(Rc<()>, AfterRead)>> = const { RefCell::new(None) };
 }
 
-pub fn after_next_read(inspect: impl FnOnce(&[u8]) -> io::Result<()> + 'static) {
-    AFTER_READ.with(|hook| assert!(hook.replace(Some(Box::new(inspect))).is_none()));
+#[must_use]
+pub struct ReadGuard(Rc<()>);
+
+impl Drop for ReadGuard {
+    fn drop(&mut self) {
+        let _ = AFTER_READ.try_with(|slot| {
+            slot.borrow_mut().take_if(|(id, _)| Rc::ptr_eq(id, &self.0))
+        });
+    }
 }
 
-pub(super) fn read(reader: &mut Take<&File>, bytes: &mut Vec<u8>) -> io::Result<usize> {
-    let count = reader.read_to_end(bytes)?;
-    if let Some(inspect) = AFTER_READ.with(RefCell::take) {
+pub fn after_next_read(inspect: impl FnOnce(&[u8]) -> io::Result<()> + 'static) -> ReadGuard {
+    let id = Rc::new(());
+    AFTER_READ.with_borrow_mut(|slot| {
+        assert!(slot.is_none(), "a read probe is already registered");
+        *slot = Some((id.clone(), Box::new(inspect)));
+    });
+    ReadGuard(id)
+}
+
+pub(super) fn after_read(bytes: &[u8]) -> io::Result<()> {
+    if let Some((_, inspect)) = AFTER_READ.with(RefCell::take) {
         inspect(bytes)?;
     }
-    Ok(count)
+    Ok(())
 }
