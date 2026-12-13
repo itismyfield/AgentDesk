@@ -11,34 +11,10 @@ use crate::services::provider::ProviderKind;
 use crate::services::session_host::ChannelTeardown;
 #[cfg(unix)]
 use crate::services::tmux_diagnostics::record_tmux_exit_reason;
+pub(super) use adk_runtime::services::provider_teardown::kill_tmux_preserving_claude_end;
 
 const DIRECT_FALLBACK_PATH: &str = "direct-fallback";
 pub const HOST_GUARD_KEPT_PATH: &str = "host-guard-kept";
-
-#[cfg(any(test, feature = "test-support"))]
-static FORCE_KILL_PRESERVE_TMUX_FOR_TESTS: std::sync::LazyLock<
-    std::sync::Mutex<std::collections::HashSet<String>>,
-> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashSet::new()));
-
-#[cfg(any(test, feature = "test-support"))]
-pub fn set_force_kill_preserve_tmux_for_test(tmux_session_name: &str, preserve: bool) {
-    let mut sessions = FORCE_KILL_PRESERVE_TMUX_FOR_TESTS
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    if preserve {
-        sessions.insert(tmux_session_name.to_string());
-    } else {
-        sessions.remove(tmux_session_name);
-    }
-}
-
-#[cfg(any(test, feature = "test-support"))]
-fn force_kill_preserves_tmux_for_test(tmux_session_name: &str) -> bool {
-    FORCE_KILL_PRESERVE_TMUX_FOR_TESTS
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .contains(tmux_session_name)
-}
 
 #[derive(Debug, Clone)]
 pub struct TurnLifecycleTarget {
@@ -122,6 +98,7 @@ async fn stop_turn_preserving_queue_with_cancel_event<R: TurnStopPort>(
             restart_mode: crate::domain::lifecycle::InflightRestartMode::HotSwapHandoff,
         },
         emit_cancel_observability,
+        kill_tmux_preserving_claude_end,
     )
     .await
 }
@@ -191,9 +168,15 @@ async fn force_kill_turn_with_cancel_event<R: TurnStopPort>(
     emit_cancel_observability: bool,
 ) -> TurnLifecycleStopResult {
     let verdict = force_kill_verdict(health_registry, target, row).await;
-    let code = termination_reason_code;
-    let emit = emit_cancel_observability;
-    force_kill_on_verdict(health_registry, verdict, reason, code, emit).await
+    force_kill_on_verdict(
+        health_registry,
+        verdict,
+        reason,
+        termination_reason_code,
+        emit_cancel_observability,
+        kill_tmux_preserving_claude_end,
+    )
+    .await
 }
 
 /// A force-kill's host verdict with the target and tmux name it judged, taken before the
@@ -278,8 +261,32 @@ pub async fn force_kill_turn_with_verdict<R: TurnStopPort>(
     reason: &str,
     termination_reason_code: &'static str,
 ) -> TurnLifecycleStopResult {
-    let code = termination_reason_code;
-    force_kill_on_verdict(health_registry, verdict, reason, code, true).await
+    force_kill_turn_with_verdict_using(
+        health_registry,
+        verdict,
+        reason,
+        termination_reason_code,
+        kill_tmux_preserving_claude_end,
+    )
+    .await
+}
+
+pub(super) async fn force_kill_turn_with_verdict_using<R: TurnStopPort>(
+    health_registry: Option<&R>,
+    verdict: ForceKillVerdict<<R as TurnStopPort>::Shared>,
+    reason: &str,
+    termination_reason_code: &'static str,
+    kill_tmux: impl FnOnce(&str, &str) -> bool + Send,
+) -> TurnLifecycleStopResult {
+    force_kill_on_verdict(
+        health_registry,
+        verdict,
+        reason,
+        termination_reason_code,
+        true,
+        kill_tmux,
+    )
+    .await
 }
 
 async fn force_kill_on_verdict<R: TurnStopPort>(
@@ -288,6 +295,7 @@ async fn force_kill_on_verdict<R: TurnStopPort>(
     reason: &str,
     termination_reason_code: &'static str,
     emit_cancel_observability: bool,
+    kill_tmux: impl FnOnce(&str, &str) -> bool + Send,
 ) -> TurnLifecycleStopResult {
     let target = verdict.target.clone();
     let policy = TmuxCleanupPolicy::CleanupSession {
@@ -301,6 +309,7 @@ async fn force_kill_on_verdict<R: TurnStopPort>(
         reason,
         policy,
         emit,
+        kill_tmux,
     )
     .await
 }
@@ -312,6 +321,7 @@ async fn stop_turn_with_policy<R: TurnStopPort>(
     reason: &str,
     cleanup_policy: TmuxCleanupPolicy,
     emit_cancel_observability: bool,
+    kill_tmux: impl FnOnce(&str, &str) -> bool + Send,
 ) -> TurnLifecycleStopResult {
     // #1672: capture the *observed* tmux session name and the disk/memory
     // pending-queue snapshot before we touch anything. The cancel-API
@@ -481,17 +491,8 @@ async fn stop_turn_with_policy<R: TurnStopPort>(
             record_tmux_exit_reason(kill_target, &format!("explicit cleanup via {reason}"));
         }
 
-        #[cfg(any(test, feature = "test-support"))]
-        let preserve_for_test = force_kill_preserves_tmux_for_test(kill_target);
-        #[cfg(not(any(test, feature = "test-support")))]
-        let preserve_for_test = false;
-        let killed_now = if preserve_for_test {
-            false
-        } else if crate::services::platform::tmux::has_session(kill_target) {
-            adk_runtime::services::provider_teardown::kill_tmux_preserving_claude_end(
-                kill_target,
-                &format!("explicit cleanup via {reason}"),
-            )
+        let killed_now = if crate::services::platform::tmux::has_session(kill_target) {
+            kill_tmux(kill_target, &format!("explicit cleanup via {reason}"))
         } else {
             #[cfg(unix)]
             if tmux_was_alive {
