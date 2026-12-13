@@ -7,6 +7,7 @@ use serde::Serialize;
 
 use super::e2e_cells::E2eCells;
 use super::{HealthStatus, ProviderEntry, ProviderRuntimeRole};
+use crate::services::tui_o::{channel_policy::BootChannels, cutover};
 use crate::services::turn_orchestrator::{ChannelMailboxSnapshot, MailboxObservationFailure};
 
 #[derive(Debug, Serialize)]
@@ -134,7 +135,9 @@ pub(super) fn probe_provider(
         .lock()
         .ok()
         .and_then(|g| g.clone());
-    let gateway_channels = tui_output_gateway(&entry.name, entry.role, e2e_cells);
+    let gateway_channels = cutover::with_boot_channels(|boot| {
+        tui_output_gateway(&entry.name, entry.role, boot, e2e_cells)
+    });
 
     let mut classification = classify_provider(
         &entry.name,
@@ -270,9 +273,9 @@ fn classify_provider(
 fn tui_output_gateway(
     provider_name: &str,
     role: ProviderRuntimeRole,
+    _boot: Option<&BootChannels>,
     e2e_cells: &mut E2eCells,
 ) -> Option<usize> {
-    use crate::services::tui_o::channel_policy::BootChannels;
     use crate::services::tui_o::topology::{self, HostRole};
     let role = match role {
         ProviderRuntimeRole::Gateway => HostRole::Gateway,
@@ -358,6 +361,71 @@ mod tests {
     use crate::services::provider::CancelToken;
 
     static NEXT_STANDBY_TEST_CHANNEL: AtomicU64 = AtomicU64::new(9_700_000_000);
+
+    #[test]
+    fn gateway_channels_follow_supplied_boot() {
+        use super::{BootChannels, E2eCells, cutover, tui_output_gateway};
+        use crate::services::tui_o::cutover::test_override;
+        use ProviderRuntimeRole::{Gateway, Standby, Worker};
+        use serde_json::json;
+
+        if !test_override::in_empty_list_process(concat!(
+            module_path!(),
+            "::gateway_channels_follow_supplied_boot"
+        )) {
+            return;
+        }
+        const REGULAR: u64 = 9_106_001;
+        const CELL: u64 = 9_106_002;
+        let config: crate::config::Config = serde_json::from_value(json!({
+            "server": {},
+            "agents": [
+                {"id": "regular", "name": "Regular", "channels": {
+                    "claude": {"id": REGULAR.to_string(), "runtime": "tui"}
+                }},
+                {"id": "cell", "name": "Cell", "channels": {
+                    "claude": {"id": CELL.to_string(), "runtime": "tui", "e2e_cell": true}
+                }}
+            ],
+            "tui_o": {"writer": {"channels": [REGULAR, CELL]}}
+        }))
+        .unwrap();
+        let selected = BootChannels::validate(&config).unwrap();
+        let lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
+        let _live = crate::config_live_reload::test_live_guard(lock);
+        crate::config_live_reload::install(config);
+        let current = || {
+            cutover::with_boot_channels(|boot| {
+                tui_output_gateway("claude", Worker, boot, &mut E2eCells::new())
+            })
+        };
+        assert_eq!(current(), Some(0));
+        let _outer = test_override::force_channels(&[]);
+        let empty = BootChannels::default();
+        let mixed = Some(&selected);
+        for (provider, role, boot, count, recorded) in [
+            ("claude", Worker, None, None, json!([])),
+            ("claude", Standby, None, None, json!([])),
+            ("claude", Worker, Some(&empty), Some(0), json!([])),
+            ("claude", Worker, mixed, Some(1), json!([CELL])),
+            ("claude", Standby, mixed, Some(1), json!([CELL])),
+            ("claude", Gateway, mixed, Some(0), json!([])),
+            ("claude", Gateway, None, Some(0), json!([])),
+            ("codex", Worker, mixed, Some(0), json!([])),
+            ("other", Worker, None, Some(0), json!([])),
+        ] {
+            let mut cells = E2eCells::new();
+            let actual = tui_output_gateway(provider, role, boot, &mut cells);
+            assert_eq!(actual, count, "{provider} {role:?}");
+            assert_eq!(
+                serde_json::to_value(cells).unwrap()["gateway_only_channels"],
+                recorded,
+                "{provider} {role:?}"
+            );
+        }
+        let _mixed = test_override::force_boot(selected);
+        assert_eq!(current(), Some(1));
+    }
 
     #[tokio::test]
     async fn registered_idle_standby_is_degraded_but_http_ready() {
