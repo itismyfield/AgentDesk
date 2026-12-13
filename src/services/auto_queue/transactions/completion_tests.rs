@@ -691,6 +691,43 @@ async fn marker_claim_skips_locked_or_mismatched_rows_and_consumes_obsolete_once
 }
 
 #[tokio::test]
+async fn standard_and_custom_sibling_markers_settle_independently_pg() {
+    let _isolation = Isolation::new(Some(config("claude", false)));
+    for (first, second) in [("standard", "custom"), ("custom", "standard")] {
+        let (db, pool) = completable_run(first, &["7353401", "7353402"]).await;
+        for (id, kind) in [("standard", "phase-gate"), ("custom", "release-check")] {
+            seed_dispatch(&pool, id, kind, "completed", gate_context()).await;
+            seed_marker(&pool, id, id).await;
+        }
+        publish_gate(&pool, &[first, second], "pending", true).await;
+        assert_eq!(
+            consume_marker(&pool, first).await.unwrap(),
+            CompletionEffect::NativeFinalized,
+            "{first}"
+        );
+        assert_eq!(gate_state(&pool).await, (false, 0));
+        assert_eq!(run_state(&pool).await, ("completed".to_string(), None));
+        assert_eq!(marker_value(&pool, first).await, None);
+        assert_eq!(marker_value(&pool, second).await.as_deref(), Some(second));
+        let delivered = notices(&pool).await;
+        let targets: Vec<_> = delivered.iter().map(|n| n.0.as_str()).collect();
+        assert_eq!(targets, ["channel:7353401", "channel:7353402"]);
+
+        let effect = consume_marker(&pool, second).await.unwrap();
+        let remaining = marker_value(&pool, second).await;
+        assert_eq!(
+            (effect, remaining),
+            (CompletionEffect::Obsolete, None),
+            "sibling {second} after {first}"
+        );
+        assert_eq!(notices(&pool).await, delivered);
+        assert_eq!(run_state(&pool).await, ("completed".to_string(), None));
+        pool.close().await;
+        db.drop().await;
+    }
+}
+
+#[tokio::test]
 async fn compatibility_pending_retains_gate_and_marker_across_retries_pg() {
     let _isolation = Isolation::new(Some(config("claude", false)));
     for case in [
