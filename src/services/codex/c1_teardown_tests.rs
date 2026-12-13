@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::services::provider_teardown::test_support::{
-    FakeTmux, cleared, refusals, take_exit_reason,
+    FakeTmux, cleared_for, refusals_for, take_exit_reason,
 };
 use crate::services::session_host;
 
@@ -18,9 +18,13 @@ fn an_existing_session_is_recreated_only_under_its_clearance() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let tmux = FakeTmux::install(NAME);
     let leftover = session_host::session_temp_path(NAME, "prompt");
-    let cases = std::iter::once(("cleared", Some(cleared(NAME)), true));
+    let cases = std::iter::once((
+        "cleared",
+        Some(cleared_for(NAME, None, ProviderKind::Codex)),
+        true,
+    ));
     let cases = cases.chain(
-        refusals(NAME)
+        refusals_for(NAME, None, ProviderKind::Codex)
             .into_iter()
             .map(|(label, c)| (label, c, false)),
     );

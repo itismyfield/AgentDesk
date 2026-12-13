@@ -15,7 +15,7 @@ pub fn fresh_hold_for_tests(
         sender,
         Some(std::sync::Arc::new(CancelToken::new())),
         session,
-        Some(&TeardownClearance::Unkeyed),
+        Some(&TeardownClearance::unkeyed(None)),
         "held-sid",
         None,
         prompt,

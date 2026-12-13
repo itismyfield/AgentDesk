@@ -109,7 +109,7 @@ def baseline_growth(repo, rows, *, base_ref=None):
         if not entries:
             return []
         paths = {rule: str(DIRECTORY / (rule + ".json")) for rule in sorted(RULES)}
-        if set(entries) != set(paths.values()) or any(kind != "blob" for _, kind, _ in entries.values()):
+        if not set(paths.values()) <= set(entries) or any(kind != "blob" for _, kind, _ in entries.values()):
             return ["PR base contains an incomplete accessor baseline"]
         old = []
         for rule, text in zip(paths, _read_blobs(repo, [entries[path][2] for path in paths.values()])):

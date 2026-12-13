@@ -1,12 +1,13 @@
 use super::super::*;
 use super::posted_for_tests;
-use crate::services::provider_teardown::test_support::{FakeTmux, cleared};
+use crate::services::provider_teardown::test_support::{FakeTmux, cleared_for};
 
 const CHANNEL: u64 = 9_000_000_006_483;
 
 fn launch(name: &str, cwd: &std::path::Path, session: &str) -> String {
     let (tx, _rx) = std::sync::mpsc::channel();
-    let (clearance, endpoint) = (cleared(name), "http://127.0.0.1:9".to_string());
+    let clearance = cleared_for(name, Some(CHANNEL), ProviderKind::Claude);
+    let endpoint = "http://127.0.0.1:9".to_string();
     execute_streaming_local_tui_tmux(
         "hello",
         Some(session),
