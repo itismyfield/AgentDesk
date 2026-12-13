@@ -327,3 +327,131 @@ async fn same_source_open_without_closer_progresses_after_exact_end() {
         assert_eq!(harness.port.posts(), expected);
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn physical_tail_respects_source_boundary_and_notice_ownership() {
+    use crate::services::tui_o::store::rotation::Boundary;
+    use crate::services::tui_o::writer::{
+        actor::Actor,
+        binding::{BindingCause, BindingRecord},
+        input_notices::Projection,
+        pieces::{Derived, UnitDeriver},
+        progress::Publisher,
+        reply_anchor::ReplyRef,
+        rotation::Sources,
+        test_support::{FakeBindings, Harness, append, row},
+    };
+
+    let _runtime = crate::config::TestRuntimeRootGuard::new();
+    let provider = ShadowProvider::Claude;
+    let mut body = row("old", "held historical body");
+    assert_eq!(body.pop(), Some(b'\n'));
+    let input = json!({"type":"user","uuid":"u","promptId":"hook-u","message":{"role":"user","content":"tail input"}}).to_string();
+    let notice = crate::services::discord::input_notice_content("tail input").unwrap();
+    let mut observed = Vec::new();
+    let mut expected = Vec::new();
+    for (channel, cause, tail, id, posts) in [
+        (
+            8_109_220_011,
+            BindingCause::Unknown,
+            body.as_slice(),
+            "u-old",
+            vec![],
+        ),
+        (
+            8_109_220_012,
+            BindingCause::Startup,
+            input.as_bytes(),
+            "u",
+            vec![notice],
+        ),
+        (
+            8_109_220_013,
+            BindingCause::Startup,
+            body.as_slice(),
+            "u-old",
+            vec!["held historical body".into()],
+        ),
+    ] {
+        let fixture = Fixture::new(channel, &[]);
+        let source = &fixture.binding.source;
+        let harness = Harness::build_channel(channel, |_| vec![]);
+        harness.gate.acquired();
+        let bindings = Arc::new(FakeBindings::new());
+        let mut event = fixture
+            .live()
+            .binding_events(channel, provider)
+            .unwrap()
+            .remove(0);
+        let BindingRecord::Bound { cause: bound, .. } = &mut event.record else {
+            panic!()
+        };
+        *bound = cause;
+        bindings.commit(event);
+        let actor = || {
+            Actor::new_for_test(
+                harness.writer(),
+                UnitDeriver::new(channel, provider)
+                    .with_input_notices_for_test(Projection::for_tests()),
+                Sources::new(channel, provider, bindings.clone()),
+                bindings.clone(),
+            )
+        };
+        let progress = Publisher::new(channel);
+        let mut writer = actor();
+        writer.refresh_for_test(provider).await.unwrap();
+        assert!(writer.start_notice_migration_for_test());
+        writer.resume_sources_for_test().unwrap();
+        append(&source.path, tail);
+        let eof = tail.len() as u64;
+        let mut scoped = false;
+        for phase in ["before", "eof", "lf", "replay"] {
+            match phase {
+                "eof" => {
+                    restart_end::append(harness._runtime.path(), &fixture.end(id, eof, eof))
+                        .unwrap();
+                    writer.refresh_for_test(provider).await.unwrap();
+                }
+                "lf" => append(&source.path, b"\n"),
+                "replay" => {
+                    drop(writer);
+                    writer = actor();
+                    writer.refresh_for_test(provider).await.unwrap();
+                    writer.resume_sources_for_test().unwrap();
+                }
+                _ => {}
+            }
+            let fresh = writer.read_sources_for_test();
+            writer.prepare_notices_for_test(&fresh).await;
+            if phase == "eof" {
+                scoped = writer.owed_for_test().iter().any(|item| {
+                    matches!(item, Derived::Piece(piece) if matches!(&piece.reply,
+                        Some(ReplyRef::At(at)) if at.source == *source && at.range == (0..eof)))
+                });
+            }
+            writer.deliver_owed_for_test(&progress).await;
+            assert!(!writer.writer_for_test().is_stopped(), "{channel} {phase}");
+            let store = writer.writer_mut_for_test().store();
+            if cause == BindingCause::Unknown {
+                let rotation = store.rotation().unwrap();
+                assert!(matches!(
+                    rotation.link(source).unwrap().boundary,
+                    Boundary::Pending { .. }
+                ));
+            }
+            let evidence = &store.ledger().input_notices().evidence;
+            let has_notice =
+                evidence.len() == 1 && evidence.contains_key(&(source.clone(), 0, eof));
+            let ended = phase != "before";
+            observed.push((channel, phase, harness.port.posts(), has_notice, scoped));
+            expected.push((
+                channel,
+                phase,
+                if ended { posts.clone() } else { vec![] },
+                ended && id == "u",
+                ended && id == "u-old" && !posts.is_empty(),
+            ));
+        }
+    }
+    assert_eq!(observed, expected);
+}
