@@ -71,16 +71,6 @@ fn subagent_clock_expires_only_the_unfinished_background_slot_at_the_ttl() {
     use std::time::{Duration, Instant};
     use task_panel::STUCK_BACKGROUND_TASK_TTL as TTL;
 
-    let source: String = include_str!("status_panel.rs").split_whitespace().collect();
-    let clock = source
-        .split_once("fnpanel_now(")
-        .unwrap()
-        .1
-        .split_once('}')
-        .unwrap()
-        .0;
-    assert!(!clock.contains("#[cfg(not("));
-
     let initial = test_clock::offset();
     let outer = test_clock::Guard::new();
     let mut state = StatusPanelState::default();

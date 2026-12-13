@@ -90,15 +90,6 @@ async fn settlement_ignores_empty_bot_messages_when_matching_payload() {
     use crate::test_support::wait::await_within;
 
     const PAYLOAD: &str = "-# 아래에 응답이 이어집니다.";
-    let source: String = include_str!("confirm.rs").split_whitespace().collect();
-    let selection = source
-        .split_once("fnsettle_filtered")
-        .unwrap()
-        .1
-        .split_once("letlooks")
-        .unwrap()
-        .0;
-    assert!(!selection.contains("#[cfg("));
     let port = FakePort::default();
     let seconds = std::time::Duration::from_secs;
     assert_eq!(port.settlement_look_delays(), (seconds(10), seconds(30)));

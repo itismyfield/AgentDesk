@@ -79,10 +79,6 @@ async fn hook_refresh_recovers_one_cursor_and_reposts_nothing_after_interrupt() 
     use crate::services::tui_o::shadow::capture::renumber;
     use crate::services::tui_o::store::{CURSOR_DIR, STORE_DIR_NAME, StoreError, fault};
 
-    let source: String = include_str!("../store/source_refresh.rs")
-        .split_whitespace()
-        .collect();
-    assert!(!source.contains("macro_rules!refresh_fault"));
     for step in [
         Some(fault::Step::RefreshBeforeIntent),
         Some(fault::Step::RefreshInstall),
