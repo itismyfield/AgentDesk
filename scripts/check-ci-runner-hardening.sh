@@ -47,7 +47,7 @@ verify_helper_hash .github/actions/pr-nextest-setup/action.yml 4d3df9c76238d8616
 verify_helper_hash scripts/ci/nextest-pr-worker.sh 7782b3a3a8d3d7dedf68afea6172deb540c4efe260749432dde2cda68c33c197 || exit 1
 verify_helper_hash scripts/ci/nextest_archives.py 5d3f7178a5b9797f38d7eaedcda30d5abe8ff59605b0eabd896f64cb360d401e || exit 1
 verify_helper_hash scripts/ci/checks.d/1000-lint-rust-format.sh 18040781a26f86f83f990a421716b18585040e6c4db62651a5224c6782ffe6d9 || exit 1
-verify_helper_hash scripts/ci/checks.d/1010-lint-policy-js.sh 1c2be2a666314cf12687964658b6f6e8ff4ebfb3101f107e955e9cc568e3f763 || exit 1
+verify_helper_hash scripts/ci/checks.d/1010-lint-policy-js.sh bd98304a7a3865c0adfc16f62aa08708810db5a0f4593e9ae1f0685adc68314d || exit 1
 verify_helper_hash scripts/ci/checks.d/1020-lint-clippy-changed-lines.sh 55ea1b4045261666866da5968c5cf451ca918f0a1c2bc10ef38ba9681ce3dfb5 || exit 1
 verify_helper_hash scripts/ci/checks.d/1030-lint-windows-gnu.sh defd81bc494e541131b23d746b2392401235c7f6e55fb43aee5d6d6c19d35cbd || exit 1
 verify_helper_hash scripts/check_clippy_warning_count.py 532027cd33890491208f26afed21bdf168c309e426c11f7b6b8a0dbd29b4e397 || exit 1
