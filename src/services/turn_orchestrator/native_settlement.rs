@@ -1,4 +1,6 @@
 mod evidence;
+#[cfg(all(test, unix))]
+mod evidence_contract_tests;
 mod phase;
 mod retention;
 #[cfg(test)]
