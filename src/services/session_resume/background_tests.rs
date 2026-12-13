@@ -268,7 +268,7 @@ fn a_refused_resume_leaves_no_copy_from_another_home_pg() {
     claude.transcript_homes = vec![other.display().to_string()];
     let _live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
     crate::config_live_reload::install(config);
-    let herdr = 1_479_671_301_387_066_977;
+    let herdr = 900_000_000_084_792_001;
     let _hosts = crate::config::session_hosts::force_for_test(Some("node"), &[(herdr, "node")]);
     let id = uuid::Uuid::new_v4().to_string();
     let missing = cwd.join("removed-worktree");
