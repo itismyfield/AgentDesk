@@ -567,11 +567,7 @@ fn first_prompt(
     lineage: Lineage,
     sender: Sender<StreamMessage>,
 ) -> Result<(), String> {
-    let created = matches!(
-        lineage,
-        Lineage::Created
-            | Lineage::Replaced { .. }
-    );
+    let created = matches!(lineage, Lineage::Created | Lineage::Replaced { .. });
     let submitted = match crate::services::claude_tui::owner_input::launch_hook() {
         // The owner waiting on this thread writes the first prompt as its own effect.
         Some(hook) => {

@@ -633,7 +633,15 @@ mod tests {
             assert_eq!(mismatch.kind(), "changed");
             assert_eq!(
                 mismatch.changed_field_names(),
-                Some(vec!["compact_token_limit","cwd","fast_mode_enabled","goals_enabled","model","readonly_mode","reasoning_effort"])
+                Some(vec![
+                    "compact_token_limit",
+                    "cwd",
+                    "fast_mode_enabled",
+                    "goals_enabled",
+                    "model",
+                    "readonly_mode",
+                    "reasoning_effort"
+                ])
             );
             assert!(
                 mismatch
