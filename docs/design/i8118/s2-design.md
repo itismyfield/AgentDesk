@@ -1,4 +1,4 @@
-<!-- doc-path-refs: removed src/services/discord/router/herdr_consent/admission.rs -->
+<!-- doc-path-refs: removed src/services/discord/router/herdr_consent/admission.rs src/services/discord/turn_presence/activity/unbound/completed_scheduled.rs -->
 # #8118 S2 설계 w2 — Herdr 부모 채널 아래 스레드 세션의 배치·활성화
 
 - 본문은 WebGPT pro 설계 w1(`design-s2-1`, VERDICT: DESIGN_READY)이고, 이 문서에 옮겨 실었다. 그 위에 독립 설계 리뷰 `review-design-s2-1`(WebGPT xh, P0 0 · P1 8, VERDICT: ISSUES)을 반영해 w2로 고쳤다.

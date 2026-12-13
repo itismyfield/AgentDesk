@@ -731,7 +731,7 @@ fn scheduled_queue(channel: u64) -> (std::path::PathBuf, String) {
     v2_queue(&persistence, ChannelId::new(channel)).unwrap()
 }
 
-fn scheduled_message(channel: u64) -> u64 {
+fn routine_message(channel: u64) -> u64 {
     8_000_000_000_000_000_000 + channel
 }
 
@@ -747,13 +747,13 @@ async fn scheduled_snapshot(mailbox: &ChannelMailboxHandle) -> Value {
 }
 
 async fn admit_scheduled(mailbox: &ChannelMailboxHandle, channel: u64) {
-    let message = scheduled_message(channel);
+    let message = routine_message(channel);
     let (mut item, ticket) =
         input_owner::routine::synthetic_original(&message.to_string(), channel, "scheduled", 7)
             .unwrap();
     item.queued_generation = 1;
     let context = json!({"origin":"routine","metadata":{
-        "scheduled_message_id":"schedule", "human_input":{"origin_id":"scheduled-origin"}
+        "routine_id":"schedule", "human_input":{"origin_id":"scheduled-origin"}
     }});
     mailbox
         .v2_admit_ticket_with_context(item, ticket.as_str().to_owned(), context)
@@ -816,7 +816,7 @@ async fn assert_scheduled_retained(mailbox: &ChannelMailboxHandle, channel: u64)
         .await
         .unwrap();
     assert_eq!(owed.len(), 1, "{after}");
-    assert_eq!(owed[0].message_id, scheduled_message(channel));
+    assert_eq!(owed[0].message_id, routine_message(channel));
     assert_eq!(owed[0].outcome, crate::db::turns::TerminalOutcome::Failed);
 }
 

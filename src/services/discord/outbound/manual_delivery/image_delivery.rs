@@ -43,7 +43,7 @@ pub(super) fn preflight(
         .delivery_id
         .and_then(|id| headless_nonce::image_delivery_nonce(notification.source, id))
         .ok_or("binary attachment requires a durable scheduled-message outbox identity")?;
-    if !(1..=crate::db::scheduled_messages::MAX_IMAGE_BYTES).contains(&attachment.data.len())
+    if !(1..=crate::services::message_outbox::MAX_IMAGE_BYTES).contains(&attachment.data.len())
         || notification.content.trim().is_empty()
         || crate::services::discord::formatting::discord_message_units(notification.content)
             > DISCORD_HARD_LIMIT_CHARS

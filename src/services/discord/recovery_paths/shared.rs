@@ -24,6 +24,7 @@ pub enum RecoveryRelayOutcome {
     Delivered,
     /// Recovery can settle the cut turn. The optional notice carries no body evidence.
     NoticeOnly,
+    SettlementPending,
     /// Discord said the channel/message can never come back (404/403/410).
     /// Retrying on every future boot would WARN-loop forever.
     PermanentFailure,
@@ -146,6 +147,7 @@ pub(in crate::services::discord) enum RowDisposition {
     ClearBudgetExhausted,
     /// Preserve the row for the next boot and persist `attempts + 1`.
     PreserveAndCount,
+    Preserve,
 }
 
 /// Decision matrix for the post-relay row disposition.
@@ -166,6 +168,7 @@ pub(in crate::services::discord) fn unrecoverable_relay_disposition(
             RowDisposition::FinishAndClear
         }
         RecoveryRelayOutcome::PermanentFailure => RowDisposition::ClearPermanent,
+        RecoveryRelayOutcome::SettlementPending => RowDisposition::Preserve,
         RecoveryRelayOutcome::TransientFailure => {
             if !tmux_alive && attempts.saturating_add(1) >= budget {
                 RowDisposition::ClearBudgetExhausted
@@ -185,7 +188,9 @@ pub(in crate::services::discord) fn disposition_reason_code(
     match disposition {
         RowDisposition::ClearPermanent => Some("recovery_permanent_relay_failure"),
         RowDisposition::ClearBudgetExhausted => Some("recovery_retry_budget_exhausted"),
-        RowDisposition::FinishAndClear | RowDisposition::PreserveAndCount => None,
+        RowDisposition::FinishAndClear
+        | RowDisposition::PreserveAndCount
+        | RowDisposition::Preserve => None,
     }
 }
 

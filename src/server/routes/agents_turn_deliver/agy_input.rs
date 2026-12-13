@@ -13,9 +13,7 @@ pub(in crate::server::routes) fn start_redirect(
     metadata: Option<&Value>,
 ) -> Option<RouteResponse> {
     if source.map(str::trim) != Some("imessage")
-        || metadata.is_some_and(|value| {
-            value.get("routine_id").is_some() || value.get("scheduled_message_id").is_some()
-        })
+        || metadata.is_some_and(|value| value.get("routine_id").is_some())
         || agy_input::selected(&target.provider, target.channel_id).is_none()
     {
         return None;
