@@ -7,7 +7,7 @@ use crate::services::session_host::{HostedRuntimeLocator, InteractiveSessionHost
 mod contract;
 
 use contract::TerminateProof;
-pub use contract::{HostTerminateEffect, HostTerminateWarrant, TERMINATE_OP};
+pub use contract::{CloseAuthority, HostTerminateEffect, HostTerminateWarrant, TERMINATE_OP};
 
 /// The execution-identity owner's comparison for the target, as it returned it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,47 +50,88 @@ pub fn terminate_hosted_session(
     host.terminate(warrant)
 }
 
-// Its only production caller is the operator termination service.
+impl CloseAuthority {
+    pub(crate) fn permits(&self, target: &crate::services::session_host::HerdrTarget) -> bool {
+        #[cfg(unix)]
+        if let Self::Replacement(proof) = self {
+            return proof.target() == target && self.enabled();
+        }
+        self.enabled()
+    }
+
+    pub fn enabled(&self) -> bool {
+        match self {
+            Self::Operator => crate::services::session_host::operation_policy::terminate_enabled(),
+            #[cfg(unix)]
+            Self::Replacement(proof) => {
+                use crate::services::provider::ProviderKind;
+                !proof.cancelled()
+                    && crate::services::turn_host::herdr_turn_switched_on_for(&ProviderKind::Codex)
+                    && crate::services::herdr_admission::check().is_ok()
+            }
+        }
+    }
+}
+
 #[cfg(unix)]
 pub mod herdr_terminate {
+    use super::{CloseAuthority, HostTerminateWarrant, TerminateProof};
     use crate::services::session_host::herdr_gate::placed_pending::PlacedPendingClose;
     use crate::services::session_host::{HerdrTarget, TerminationFence};
 
     mod contract;
 
-    pub(crate) use contract::OperatorCloseProof;
+    pub(crate) use contract::HerdrCloseProof;
     pub use contract::{HerdrTerminateResult, OperatorTerminateWarrant, TerminateRefusal};
 
     impl<'a> OperatorTerminateWarrant<'a> {
         #[cfg(any(test, feature = "test-support"))]
         pub fn issue(target: HerdrTarget) -> Self {
             Self {
-                proof: OperatorCloseProof::Recorded(target, None),
+                proof: HerdrCloseProof::Recorded(target, None),
             }
         }
         pub fn issue_fenced(target: HerdrTarget, fence: &'a TerminationFence) -> Self {
             Self {
-                proof: OperatorCloseProof::Recorded(target, Some(fence)),
+                proof: HerdrCloseProof::Recorded(target, Some(fence)),
             }
         }
 
         pub fn issue_placed(placed: PlacedPendingClose, fence: &'a TerminationFence) -> Self {
             Self {
-                proof: OperatorCloseProof::Placed(Box::new(placed), fence),
+                proof: HerdrCloseProof::Placed(Box::new(placed), fence),
             }
         }
     }
 
     /// Consumes the operator proof; no locator or cancel verdict can replace it.
     pub fn terminate_herdr_once(warrant: OperatorTerminateWarrant<'_>) -> HerdrTerminateResult {
-        use super::{HostTerminateEffect, HostTerminateWarrant, terminate_hosted_session};
+        terminate(HostTerminateWarrant::from_operator(warrant))
+    }
+
+    pub fn terminate_fenced(
+        target: HerdrTarget,
+        fence: &TerminationFence,
+        authority: CloseAuthority,
+    ) -> HerdrTerminateResult {
+        match authority {
+            CloseAuthority::Operator => {
+                terminate_herdr_once(OperatorTerminateWarrant::issue_fenced(target, fence))
+            }
+            CloseAuthority::Replacement(proof) => terminate(HostTerminateWarrant {
+                proof: TerminateProof::Replacement(proof, fence),
+            }),
+        }
+    }
+
+    fn terminate(warrant: HostTerminateWarrant<'_>) -> HerdrTerminateResult {
+        use super::{HostTerminateEffect, terminate_hosted_session};
         use crate::services::session_host::{HostKind, host_for};
 
-        let warrant = HostTerminateWarrant::from_operator(warrant);
         match terminate_hosted_session(host_for(HostKind::Herdr), warrant) {
             HostTerminateEffect::Close(result) => result,
             HostTerminateEffect::Refused(why) => {
-                unreachable!("an operator warrant always selects the Herdr adapter: {why:?}")
+                unreachable!("a Herdr warrant always selects the Herdr adapter: {why:?}")
             }
         }
     }

@@ -3,7 +3,11 @@
 use std::borrow::Cow;
 
 #[cfg(unix)]
-use super::herdr_terminate::{HerdrTerminateResult, OperatorTerminateWarrant};
+use super::herdr_terminate::{HerdrCloseProof, HerdrTerminateResult, OperatorTerminateWarrant};
+#[cfg(unix)]
+use crate::services::codex::herdr_turn::ChangedOptions;
+#[cfg(unix)]
+use crate::services::session_host::TerminationFence;
 use crate::services::session_host::{HostKind, HostRefusal, HostedRuntimeLocator};
 
 /// Operation name carried by the `Unsupported` refusal.
@@ -15,10 +19,18 @@ pub struct HostTerminateWarrant<'a> {
     pub(super) proof: TerminateProof<'a>,
 }
 
+pub enum CloseAuthority {
+    Operator,
+    #[cfg(unix)]
+    Replacement(ChangedOptions),
+}
+
 pub(super) enum TerminateProof<'a> {
     Identity(Cow<'a, HostedRuntimeLocator>),
     #[cfg(unix)]
     Operator(OperatorTerminateWarrant<'a>),
+    #[cfg(unix)]
+    Replacement(ChangedOptions, &'a TerminationFence),
 }
 
 impl HostTerminateWarrant<'_> {
@@ -26,7 +38,7 @@ impl HostTerminateWarrant<'_> {
         match &self.proof {
             TerminateProof::Identity(target) => target.host_kind,
             #[cfg(unix)]
-            TerminateProof::Operator(_) => HostKind::Herdr,
+            TerminateProof::Operator(_) | TerminateProof::Replacement(..) => HostKind::Herdr,
         }
     }
 }
@@ -43,9 +55,15 @@ impl<'a> HostTerminateWarrant<'a> {
         }
     }
 
-    pub(crate) fn into_operator(self) -> Option<OperatorTerminateWarrant<'a>> {
+    pub(crate) fn into_herdr(self) -> Option<(HerdrCloseProof<'a>, CloseAuthority)> {
         match self.proof {
-            TerminateProof::Operator(warrant) => Some(warrant),
+            TerminateProof::Operator(warrant) => {
+                Some((warrant.into_proof(), CloseAuthority::Operator))
+            }
+            TerminateProof::Replacement(proof, fence) => Some((
+                HerdrCloseProof::Recorded(proof.target().clone(), Some(fence)),
+                CloseAuthority::Replacement(proof),
+            )),
             TerminateProof::Identity(_) => None,
         }
     }

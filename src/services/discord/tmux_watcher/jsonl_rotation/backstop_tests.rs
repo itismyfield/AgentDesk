@@ -14,7 +14,8 @@ const CAP: u64 = crate::services::tmux_common::JSONL_SIZE_CAP_BYTES;
 #[tokio::test]
 async fn an_ordinary_rotation_does_not_arm_the_sticky_retry() {
     let shared = crate::services::discord::make_shared_data_for_tests();
-    let channel_id = ChannelId::new(1_479_662_682_909_970_003);
+    let channel_id = ChannelId::new(900_000_000_084_799_001);
+    assert_eq!(channel_id.get() / 1_000, 900_000_000_084_799);
     clear_sticky_frontier_realign(channel_id);
     assert_eq!(
         shared.committed_relay_offset(channel_id),

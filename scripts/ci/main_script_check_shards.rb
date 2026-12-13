@@ -47,7 +47,8 @@ expected_shards.each do |job_id, shard|
   end
   %w[if continue-on-error].each { |key| errors << "#{label} Run script checks must not set #{key}" if run.key?(key) }
   expected_env = base_env.merge("SCRIPT_CHECK_SHARD" => shard).merge(GeneratedArtifactSteps.env(shard))
-  if shard == "contracts" && steps.drop(steps.index(run) + 1) != GeneratedArtifactSteps.tail(shard, "main")
+  tail = GeneratedArtifactSteps.tail(shard, "main")
+  if !tail.empty? && steps.drop(steps.index(run) + 1) != tail
     errors << "#{label} must publish the configured artifacts after Run script checks"
   end
   errors << "#{label} Run script checks env must equal #{expected_env}" unless run["env"] == expected_env
@@ -62,8 +63,8 @@ unless evidence == [["scripts", {"name" => "Upload giant-file progress evidence"
 end
 clippy_upload = {"name" => "Upload Clippy observation", "uses" => "actions/upload-artifact@v4", "with" => {"name" => "clippy-observation-${{ github.sha }}", "path" => "target/clippy-observation/", "if-no-files-found" => "error"}}
 census_upload = {"name" => "Upload census execution evidence", "if" => "${{ steps.audit.outputs.census_evidence_dir != '' }}", "continue-on-error" => true, "uses" => "actions/upload-artifact@v4", "with" => {"name" => "legacy-body-census-test-evidence-${{ github.run_attempt }}", "path" => "${{ steps.audit.outputs.census_evidence_dir }}", "if-no-files-found" => "warn", "retention-days" => 7}}
-generated_uploads = GeneratedArtifactSteps.uploads("main")
+generated_uploads = expected_shards.transform_values { |shard| GeneratedArtifactSteps.tail(shard, "main") }
 nextest_upload = ->(job_id, step) { %w[rust_build rust_tests].include?(job_id) && step["uses"] == "actions/upload-artifact@v4" && step["with"].to_h["name"].to_s.start_with?("nextest-") }
-errors << "artifact uploads must stay in their approved jobs" unless uploads.all? { |job_id, step| %w[scripts reuse_pr_sweep].include?(job_id) || (job_id == "lint" && step == clippy_upload) || (job_id == "scripts_contracts" && generated_uploads.include?(step)) || nextest_upload.(job_id, step) || (job_id == "test_evidence" && [census_upload, PrNextestWiring.proof_upload].include?(step)) || (%w[rust_build lint scripts test_non_lib].include?(job_id) && step == memory_specs.fetch("Upload runner memory")) || (job_id == "lint" && step == memory_specs.fetch("Upload runner memory checkpoint")) }
+errors << "artifact uploads must stay in their approved jobs" unless uploads.all? { |job_id, step| %w[scripts reuse_pr_sweep].include?(job_id) || (job_id == "lint" && step == clippy_upload) || generated_uploads.fetch(job_id, []).include?(step) || nextest_upload.(job_id, step) || (job_id == "test_evidence" && [census_upload, PrNextestWiring.proof_upload].include?(step)) || (%w[rust_build lint scripts test_non_lib].include?(job_id) && step == memory_specs.fetch("Upload runner memory")) || (job_id == "lint" && step == memory_specs.fetch("Upload runner memory checkpoint")) }
 errors.each { |message| warn "#{path}: #{message}" }
 exit(errors.empty? ? 0 : 1)
