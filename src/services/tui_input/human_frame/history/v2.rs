@@ -922,13 +922,10 @@ pub(super) fn is_v2(path: &Path) -> Result<bool, String> {
 
 /// Live, unabandoned passive and stand-in unbound entries as one V1 list, each beside the passive
 /// slot of a keyless entry (no registration), the only kind a non-scoped writer may change.
-fn owned(state: &Snapshot) -> Vec<(Entry, Option<usize>)> {
-    owned_if(state, |_| true).collect()
-}
-
-fn owned_if(
+fn owned(
     state: &Snapshot,
     include: impl Fn(&OwnedEntry<'_>) -> bool,
+    mut on_materialize: impl FnMut(),
 ) -> impl Iterator<Item = (Entry, Option<usize>)> {
     let live = (state.live.iter()).map(|b| (OwnedEntry::Bound(&b.entry), None));
     let planned = state.planned.iter().map(|r| (OwnedEntry::Unbound(r), None));
@@ -945,7 +942,7 @@ fn owned_if(
     live.chain(planned)
         .chain(passive)
         .filter(move |(candidate, _)| include(candidate))
-        .map(|(candidate, slot)| (materialize(candidate), slot))
+        .map(move |(candidate, slot)| (materialize(candidate, &mut on_materialize), slot))
 }
 
 enum OwnedEntry<'a> {
@@ -953,9 +950,8 @@ enum OwnedEntry<'a> {
     Unbound(&'a Registration),
 }
 
-fn materialize(candidate: OwnedEntry<'_>) -> Entry {
-    #[cfg(test)]
-    checked_tests::record_materialization();
+fn materialize(candidate: OwnedEntry<'_>, on_materialize: impl FnOnce()) -> Entry {
+    on_materialize();
     let r = match candidate {
         OwnedEntry::Bound(entry) => return entry.clone(),
         OwnedEntry::Unbound(r) => r,

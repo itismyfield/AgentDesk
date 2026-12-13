@@ -48,11 +48,11 @@ pub(in super::super) fn screen_frames(path: &Path) -> Option<Vec<(String, String
 }
 
 pub(in super::super) fn unscoped_store(path: &Path) -> Result<Option<Arc<Store>>, String> {
-    owned_store(path, false, |_| true)
+    owned_store(path, false, |_| true, || {})
 }
 
 pub(in super::super) fn append_store(path: &Path) -> Result<Option<Arc<Store>>, String> {
-    owned_store(path, true, |_| true)
+    owned_store(path, true, |_| true, || {})
 }
 
 pub(in super::super) fn observed_store(
@@ -60,6 +60,7 @@ pub(in super::super) fn observed_store(
     provider: &str,
     session: &str,
     hashes: &[String],
+    on_materialize: impl FnMut(),
 ) -> Result<Arc<Store>, String> {
     let include = |candidate: &OwnedEntry<'_>| match candidate {
         OwnedEntry::Bound(e) => {
@@ -74,7 +75,7 @@ pub(in super::super) fn observed_store(
                 && hashes.contains(&r.frame.class_hash)
         }
     };
-    match owned_store(path, false, include)? {
+    match owned_store(path, false, include, on_materialize)? {
         Some(store) => Ok(store),
         None => read(path).map(Arc::new),
     }
@@ -84,6 +85,7 @@ fn owned_store(
     path: &Path,
     append: bool,
     include: impl Fn(&OwnedEntry<'_>) -> bool,
+    on_materialize: impl FnMut(),
 ) -> Result<Option<Arc<Store>>, String> {
     if !is_v2(path)? {
         return Ok(None);
@@ -95,8 +97,9 @@ fn owned_store(
             if append && !entries.clone().any(|e| e.append.is_some()) {
                 return Arc::default();
             }
+            let selected = owned(state, include, on_materialize);
             Arc::new(Store {
-                entries: owned_if(state, include).map(|(entry, _)| entry).collect(),
+                entries: selected.map(|(entry, _)| entry).collect(),
             })
         })
     })

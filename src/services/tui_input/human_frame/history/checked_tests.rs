@@ -84,7 +84,8 @@ fn checked_observation_distinguishes_absence_from_history_failures() {
         Err("history root unavailable".into()),
     ] {
         assert!(
-            observed_at_checked(unreadable.clone(), "claude", "logical", &plain, None).is_err()
+            observed_at_checked(unreadable.clone(), "claude", "logical", &plain, None, || {})
+                .is_err()
         );
         assert!(matches!(
             observed_at(unreadable.clone(), "claude", "logical", &plain, None),
@@ -95,14 +96,6 @@ fn checked_observation_distinguishes_absence_from_history_failures() {
             ObservedAttempt::Pending
         ));
     }
-}
-
-thread_local! {
-    static MATERIALIZED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-pub(super) fn record_materialization() {
-    MATERIALIZED.set(MATERIALIZED.get() + 1);
 }
 
 #[test]
@@ -131,13 +124,14 @@ fn checked_observation_materializes_only_matching_history_before_judging_rows() 
         e
     };
     let check = |provider: &str, prompt: &str, row: &str, expected: &str, count: usize| {
-        MATERIALIZED.set(0);
+        let mut materialized = 0;
         let result = observed_at_checked(
             Ok(file.clone()),
             provider,
             "owner",
             &[prompt.into()],
             Some(row),
+            || materialized += 1,
         )
         .unwrap();
         let actual = match result {
@@ -146,7 +140,7 @@ fn checked_observation_materializes_only_matching_history_before_judging_rows() 
             ObservedAttempt::None => "none".into(),
         };
         assert_eq!(actual, expected, "{provider} {prompt} {row}");
-        assert_eq!(MATERIALIZED.get(), count, "{provider} {prompt} {row}");
+        assert_eq!(materialized, count, "{provider} {prompt} {row}");
     };
     let others = (0..4000)
         .map(|n| {
@@ -204,7 +198,8 @@ fn checked_observation_materializes_only_matching_history_before_judging_rows() 
             "claude",
             "owner",
             &["same".into()],
-            Some("shared")
+            Some("shared"),
+            || {},
         )
         .is_err()
     );
@@ -238,12 +233,19 @@ fn checked_observation_keeps_append_suffix_and_receipt_until_file_replacement() 
     };
     assert!(matches!(observe("row"), ObservedAttempt::Pending));
     for (provider, owner) in [("claude", session), ("codex", "other")] {
-        MATERIALIZED.set(0);
+        let mut materialized = 0;
         assert!(matches!(
-            observed_attempt_checked(provider, owner, std::slice::from_ref(&prompt), None),
+            observed_at_checked(
+                path(),
+                provider,
+                owner,
+                std::slice::from_ref(&prompt),
+                None,
+                || materialized += 1
+            ),
             Ok(ObservedAttempt::None)
         ));
-        assert_eq!(MATERIALIZED.get(), 0);
+        assert_eq!(materialized, 0);
     }
     let record = serde_json::json!({"type":"event_msg","payload":{"type":"item_completed",
         "item":{"type":"UserMessage","id":"row","content":[{"type":"text","text":prompt}]}}});
