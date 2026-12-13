@@ -8,6 +8,7 @@ use crate::services::discord::formatting::discord_message_units;
 
 #[derive(Clone, Default)]
 pub(super) struct MockManualOutboundClient {
+    pub(super) stall_and_fail_second: bool,
     pub(super) posts: Arc<Mutex<Vec<String>>>,
     pub(super) post_targets: Arc<Mutex<Vec<String>>>,
     pub(super) dm_resolutions: Arc<Mutex<Vec<String>>>,
@@ -19,13 +20,23 @@ impl DiscordOutboundClient for MockManualOutboundClient {
         target_channel: &str,
         content: &str,
     ) -> Result<String, DispatchMessagePostError> {
-        let mut posts = self.posts.lock().unwrap();
-        self.post_targets
-            .lock()
-            .unwrap()
-            .push(target_channel.to_string());
-        posts.push(content.to_string());
-        Ok(format!("message-{}", posts.len()))
+        let attempt = {
+            let mut posts = self.posts.lock().unwrap();
+            self.post_targets
+                .lock()
+                .unwrap()
+                .push(target_channel.to_string());
+            posts.push(content.to_string());
+            posts.len()
+        };
+        if self.stall_and_fail_second && attempt == 2 {
+            tokio::time::sleep(std::time::Duration::from_secs(6)).await;
+            return Err(DispatchMessagePostError::new(
+                super::DispatchMessagePostErrorKind::Other,
+                "second post failed".into(),
+            ));
+        }
+        Ok(format!("message-{attempt}"))
     }
 
     async fn resolve_dm_channel(&self, user_id: &str) -> Result<String, DispatchMessagePostError> {

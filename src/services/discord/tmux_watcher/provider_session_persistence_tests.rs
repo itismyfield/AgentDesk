@@ -1,5 +1,5 @@
 use super::*;
-use crate::services::discord::scheduled_turn::ChannelEffects;
+use crate::services::discord::channel_effects::ChannelEffects;
 
 const CHANNEL: u64 = 7_420_201;
 

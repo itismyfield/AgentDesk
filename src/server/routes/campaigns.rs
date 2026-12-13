@@ -277,6 +277,21 @@ pub async fn delete(
     ))
 }
 
+pub async fn get_node(
+    State(state): State<AppState>,
+    Path((id, node_id)): Path<(String, String)>,
+) -> AppResult<Json<Value>> {
+    let campaign = campaigns::get(state.require_pg_pool()?, &id)
+        .await
+        .map_err(error)?;
+    let node = campaign
+        .nodes
+        .into_iter()
+        .find(|node| node.input.id == node_id)
+        .ok_or_else(|| AppError::not_found("campaign node not found"))?;
+    Ok(Json(json!({ "node": node })))
+}
+
 pub async fn patch_node(
     State(state): State<AppState>,
     Path((id, node_id)): Path<(String, String)>,

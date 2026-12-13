@@ -28,7 +28,6 @@ pub use retained::permanent_no_key;
 pub(crate) mod retry_wait;
 pub mod rotation;
 pub(crate) mod routine_settlement;
-mod scheduled_settlement;
 pub mod source_admission;
 pub mod sources;
 pub(crate) mod start_failure;
@@ -118,8 +117,7 @@ impl ChannelMailboxHandle {
             context["origin"] == "imessage"
                 || (context["origin"] == "headless"
                     && (context["source"] == "imessage" || Self::decision_input(context))
-                    && context["metadata"].get("routine_id").is_none()
-                    && context["metadata"].get("scheduled_message_id").is_none())
+                    && context["metadata"].get("routine_id").is_none())
         })
     }
 

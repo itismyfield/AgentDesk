@@ -13,7 +13,9 @@ pub mod routine_incident;
 use diagnostics::{warn_lifecycle_enqueue_failure, warn_outbox_enqueue_failure};
 mod session_notice;
 pub mod source_registry;
-pub use attachments::{OutboxAttachment, StoredOutboxAttachment, decode_claimed_attachment};
+pub use attachments::{
+    MAX_IMAGE_BYTES, OutboxAttachment, StoredOutboxAttachment, decode_claimed_attachment,
+};
 pub use session_notice::enqueue_session_notice_pg_on_tx;
 
 pub use identity::{
