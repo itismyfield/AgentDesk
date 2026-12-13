@@ -68,6 +68,7 @@ afterEach(() => {
   host?.remove();
   root = null;
   host = null;
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
@@ -115,6 +116,94 @@ describe("ReleaseNoteSurface", () => {
   it("does not load images named in note markdown", async () => {
     const view = await draw(note(model(26), [{ id: "img", component: "Text", text: "![추적](https://example.com/a.png) 본문" }]));
     await vi.waitFor(() => expect(view.textContent).toContain("본문"));
+    expect(view.querySelector("img")).toBeNull();
+  });
+
+  it("binds only valid verification captures, folds tall previews and opens the original", async () => {
+    const observers = new Map<Element, () => void>();
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(private readonly measure: () => void) {}
+      observe(target: Element) {
+        observers.set(target, this.measure);
+      }
+      disconnect() {
+        for (const [target, measure] of observers) {
+          if (measure === this.measure) observers.delete(target);
+        }
+      }
+    });
+    const capture = { issue: 8679, caption: "모바일에서 펼친 화면", assetName: "2026-12-03-8679-모바일 화면.webp" };
+    const block = { id: "probe", component: "VerificationCapture", capture: { "@path": "/captures/0" } };
+    const missing = { ...capture, caption: "누락된 화면", assetName: "2026-12-03-8679-missing.png" };
+    const view = await draw(note({ ...model(26), captures: [missing] }, [...BLOCKS, block]));
+    await vi.waitFor(() => expect(view.textContent).toContain(missing.caption));
+    const pending = view.querySelector("img")!;
+    const pendingTrigger = pending.closest("button")!;
+    expect(pendingTrigger.disabled).toBe(true);
+    await act(async () => pendingTrigger.click());
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    act(() => { pending.dispatchEvent(new Event("error")); });
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(view.querySelector('[role="status"]')).not.toBeNull();
+
+    await draw(note({ ...model(26), captures: [capture] }, [...BLOCKS, block]));
+    await vi.waitFor(() => expect(view.textContent).toContain(capture.caption));
+    expect(view.textContent).toContain("#8679");
+    const image = view.querySelector("img")!;
+    const url = `/api/release-notes/assets/${encodeURIComponent(capture.assetName)}`;
+    expect(image.getAttribute("src")).toBe(url);
+    expect(image.alt).toContain(capture.caption);
+    const trigger = image.closest("button")!;
+    const toggle = () => view.querySelector<HTMLButtonElement>("button[aria-expanded]");
+    const resize = () => observers.get(image)?.();
+    const bounds = vi.spyOn(image, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 358, 716));
+    act(() => resize());
+    expect(trigger.style.maxHeight).toBe("320px");
+    expect(trigger.disabled).toBe(true);
+    expect(trigger.labels?.length).toBe(0);
+    expect(toggle()).toBeNull();
+    await act(async () => trigger.click());
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+
+    act(() => { image.dispatchEvent(new Event("load")); });
+    expect(trigger.disabled).toBe(false);
+    expect(trigger.labels?.length).toBe(1);
+    expect(toggle()?.getAttribute("aria-expanded")).toBe("false");
+    expect(trigger.style.maxHeight).toBe("320px");
+    act(() => toggle()!.click());
+    expect(toggle()?.getAttribute("aria-expanded")).toBe("true");
+    expect(trigger.style.maxHeight).toBe("");
+    act(() => toggle()!.click());
+    expect(trigger.style.maxHeight).toBe("320px");
+    bounds.mockReturnValue(new DOMRect(0, 0, 160, 320));
+    act(() => resize());
+    expect(toggle()).toBeNull();
+    expect(trigger.style.maxHeight).toBe("");
+    bounds.mockReturnValue(new DOMRect(0, 0, 161, 322));
+    act(() => resize());
+    expect(trigger.style.maxHeight).toBe("320px");
+    trigger.focus();
+    await act(async () => trigger.click());
+    const dialog = document.querySelector('[role="dialog"]')!;
+    expect(dialog.querySelector("img")?.getAttribute("src")).toBe(url);
+    await act(async () => dialog.querySelector("button")!.click());
+    await vi.waitFor(() => expect(document.activeElement).toBe(trigger));
+    act(() => { image.dispatchEvent(new Event("error")); });
+    expect(view.querySelector("img")).toBeNull();
+    expect(view.querySelector('[role="status"]')).not.toBeNull();
+    expect(byTestId(view, "release-note-stats")).not.toBeNull();
+
+    const invalid = [
+      "https://example.com/a.png", "../a.png", "2026-12-03-8679-a/b.png", "2026-12-03-8679-a\\b.png",
+      "2026-12-03-8679-%2Fetc.png", "2026-12-03-8679-a.svg", "2026-02-30-8679-a.png", "2026-12-03-99-a.jpeg",
+    ].map((assetName) => ({ ...capture, assetName }));
+    invalid.push({ ...capture, caption: " " });
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    await draw(note({ captures: invalid }, [
+      { id: "text", component: "Text", text: "다른 블록" },
+      ...invalid.map((_, i) => ({ ...block, id: `bad${i}`, capture: { "@path": `/captures/${i}` } })),
+    ]));
+    await vi.waitFor(() => expect(view.textContent).toContain("다른 블록"));
     expect(view.querySelector("img")).toBeNull();
   });
 });
