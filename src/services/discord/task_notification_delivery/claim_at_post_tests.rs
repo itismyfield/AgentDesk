@@ -266,7 +266,13 @@ async fn a_task_response_stays_counted_across_its_chunks_until_the_transport_dro
             inner: DiscordResponseChunkTransport::new(&http, &shared),
             seen: Default::default(),
         };
-        let transport = claim_at_post(&sink, BodyClaim::new(channel, Some(crate::services::agent_protocol::RuntimeHandoffKind::LegacyTmuxWrapper)));
+        let transport = claim_at_post(
+            &sink,
+            BodyClaim::new(
+                channel,
+                Some(crate::services::agent_protocol::RuntimeHandoffKind::LegacyTmuxWrapper),
+            ),
+        );
         let tag = json!({"case":case,"site":"W21","output_class":"LegacyBody","binding_mode":"TUI", "actual_runtime":"claude_tui","body_owner":"Legacy"});
         let blocker = std::fs::OpenOptions::new()
             .read(true)

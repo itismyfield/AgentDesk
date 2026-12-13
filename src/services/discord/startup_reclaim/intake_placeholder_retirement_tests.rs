@@ -209,7 +209,12 @@ async fn orphan_reclaim_keeps_o_owned_cards_anchors_and_notices_only_on_o_channe
     const CH: u64 = 848_301;
     let [card, anchor, notice, unowned] = [848_311, 848_312, 848_313, 848_314];
     let provider = ProviderKind::Claude;
-    for (selected, ready, row) in [(true, true, false), (true, false, false), (true, false, true), (false, false, false)] {
+    for (selected, ready, row) in [
+        (true, true, false),
+        (true, false, false),
+        (true, false, true),
+        (false, false, false),
+    ] {
         let _root = crate::config::TestRuntimeRootGuard::new();
         let _boot = match (selected, ready) {
             (false, _) => test_override::force_channels(&[]),
@@ -291,6 +296,9 @@ async fn orphan_reclaim_keeps_o_owned_cards_anchors_and_notices_only_on_o_channe
         } else {
             vec![unowned]
         };
-        assert_eq!(deleted, expected, "selected={selected} ready={ready} row={row}");
+        assert_eq!(
+            deleted, expected,
+            "selected={selected} ready={ready} row={row}"
+        );
     }
 }
