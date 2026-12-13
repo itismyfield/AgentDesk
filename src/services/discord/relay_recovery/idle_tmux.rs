@@ -237,8 +237,6 @@ pub(crate) fn unread_tail_is_proven_drained(unread_bytes: Option<u64>) -> bool {
     unread_bytes == Some(0)
 }
 
-pub(in crate::services::discord) use crate::services::discord::health::idle_tmux_repair_has_unrelayed_tail_answer;
-
 /// The decision sites that read `unread_bytes` as destructive permission, as the refusal record names them.
 pub(crate) const UNREAD_TAIL_SITE_MANUAL_REATTACH: &str = "manual_reattach_idle_clear";
 pub(crate) const UNREAD_TAIL_SITE_STALE_MAILBOX: &str = "stale_mailbox_idle_tmux";

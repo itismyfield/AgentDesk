@@ -105,6 +105,8 @@ mod unadopted_answer;
 // #3834 r2: behavior-preserving extraction of the restart-path inflight recovery
 // scan (`restore_inflight_turns`) plus its tmux retry/output-path helpers into a
 // leaf module. Entry points are re-exported below so external paths stay stable.
+#[path = "recovery_engine/boot_settlement.rs"]
+mod boot_settlement;
 #[cfg(any(test, feature = "test-support"))]
 #[path = "recovery_engine/o_cut_recorder.rs"]
 pub mod o_cut_recorder;
@@ -113,6 +115,8 @@ pub mod o_cut_recorder;
 mod o_recovery_cut_tests;
 #[path = "recovery_engine/restore_inflight.rs"]
 pub mod restore_inflight;
+#[path = "recovery_engine/routine_settlement.rs"]
+mod routine_settlement;
 pub use completion_delivery::CapturedReadyDeliveryCommit;
 #[cfg(unix)]
 #[path = "recovery_engine/consent_endpoint.rs"]
@@ -236,9 +240,10 @@ pub(in crate::services::discord) use self::completion_delivery::{
 };
 // `detect_live_tmux_output_path` exists only under `#[cfg(unix)]` in the child;
 // a by-name import of a cfg'd-out item is a hard E0432 on non-unix targets.
+pub use self::boot_settlement::restore_inflight_turns;
 #[cfg(unix)]
 use self::restore_inflight::detect_live_tmux_output_path;
-pub use self::restore_inflight::{finish_recovered_turn_mailbox, restore_inflight_turns};
+pub use self::restore_inflight::finish_recovered_turn_mailbox;
 use self::restore_persist_outcome::{RestorePersistOutcome, restore_codex_rollout_output_path};
 pub use self::runtime::reregister_active_turn_from_inflight;
 pub use self::terminal_text_idempotency::RecoveryDeliveryContext;

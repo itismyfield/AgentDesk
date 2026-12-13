@@ -20,7 +20,7 @@ pub(super) enum ReplayLookup {
     Unverified { projected: bool, reason: String },
 }
 
-pub(super) async fn hydrate_replay_hold(
+pub(in crate::services::discord::recovery_engine) async fn hydrate_replay_hold(
     pool: Option<&sqlx::PgPool>,
     state: &mut inflight::InflightTurnState,
     root: Option<&crate::domain::replay_evidence::recovery::root::OwnedRuntimeRoot>,

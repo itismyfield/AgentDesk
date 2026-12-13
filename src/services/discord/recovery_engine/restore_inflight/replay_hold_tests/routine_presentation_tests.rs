@@ -169,7 +169,7 @@ fn restored(
                 let task_shared = shared.clone();
                 let task_row = serialized.clone();
                 let task = tokio::spawn(async move {
-                    crate::services::discord::recovery_engine::restore_inflight::settle_routine_no_visible(
+                    crate::services::discord::recovery_engine::routine_settlement::settle_routine_no_visible(
                         &task_shared,
                         &ProviderKind::Claude,
                         &task_row,

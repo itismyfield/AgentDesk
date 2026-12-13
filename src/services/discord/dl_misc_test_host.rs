@@ -285,7 +285,7 @@ mod o_recovery_cut_tests {
     #[tokio::test(flavor = "current_thread")]
     async fn routine_process_restored_body_posts_on_an_adopted_thread_pg() {
         use crate::services::discord::health::routine_ports::build_routine_agent_executor;
-        use crate::services::discord::recovery_engine::restore_inflight::restore_inflight_turns;
+        use crate::services::discord::recovery_engine::restore_inflight_turns;
         use crate::services::routines::{NewRoutine, RoutineStore};
         use crate::services::tui_o::channel_policy::Adoption;
         use crate::services::tui_o::cutover::{

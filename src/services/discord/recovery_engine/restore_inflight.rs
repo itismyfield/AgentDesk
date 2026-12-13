@@ -31,31 +31,15 @@ mod output_paths;
 #[cfg(unix)]
 pub(super) use output_paths::detect_live_tmux_output_path;
 #[path = "restore_inflight/replay_hold.rs"]
-mod replay_hold;
-#[path = "restore_inflight/routine_presentation.rs"]
-mod routine_presentation;
+pub(super) mod replay_hold;
 #[path = "restore_inflight/runtime_kind_skip.rs"]
 mod runtime_kind_skip;
-pub(super) use routine_presentation::adopt_quiet_drain_restart;
-pub use routine_presentation::settle_routine_no_visible;
+use super::routine_settlement::settle_routine_no_visible;
+use crate::services::discord::queue_io::input_owner::recovery::restore_admitted_native_stop_pin;
 use runtime_kind_skip::SkipReason;
 
 #[path = "restore_inflight/replay_decision.rs"]
 mod replay_decision;
-use replay_decision::observe_restore_inflight_snapshot;
-
-async fn restore_admitted_native_stop_pin(
-    shared: &Arc<SharedData>,
-    state: &inflight::InflightTurnState,
-) {
-    let snapshot = super::mailbox_snapshot(shared, ChannelId::new(state.channel_id)).await;
-    if snapshot.active_user_message_id.map(|id| id.get())
-        == Some(state.effective_finalizer_turn_id())
-        && let Some(token) = snapshot.cancel_token
-    {
-        super::inflight::restore_native_stop_pin(state, &token);
-    }
-}
 
 fn consume_refused_o_restart_marker(
     shared: &SharedData,
@@ -77,31 +61,6 @@ fn consume_refused_o_restart_marker(
             shared.restart.current_generation,
         );
     }
-}
-
-pub async fn restore_inflight_turns(
-    http: &Arc<serenity::Http>,
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-) {
-    let states = inflight::load_inflight_states(provider);
-    let (states, mut boot) = super::receipt_settle::settle_boot(shared, states).await;
-    observe_restore_inflight_snapshot(
-        provider,
-        &states,
-        shared.restart.recovery_started_at.elapsed(),
-    );
-    if states.is_empty() {
-        replay_decision::spawn_pg_only(shared.pg_pool.as_ref(), provider.as_str());
-        return;
-    }
-
-    Box::pin(restore_inflight_states(
-        http, shared, provider, states, &mut boot,
-    ))
-    .await;
-    boot.settle_cleared(shared, provider).await;
-    replay_decision::spawn_pg_only(shared.pg_pool.as_ref(), provider.as_str());
 }
 
 pub async fn restore_inflight_states(

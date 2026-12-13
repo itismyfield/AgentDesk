@@ -224,7 +224,7 @@ async fn restore_and_hold(
 
     #[cfg(test)]
     held::pause_after_queue_merges().await;
-    restore_inflight_turns(http, shared, provider).await;
+    recovery_engine::restore_inflight_turns(http, shared, provider).await;
 
     if !restored_dispatch_markers.is_empty() {
         let mut added = 0usize;

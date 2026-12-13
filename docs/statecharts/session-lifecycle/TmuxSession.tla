@@ -135,7 +135,7 @@ Boot ==
     /\ srv' = "boot"
     /\ UNCHANGED <<sess, exitKind, row, turn, msg, delivered, restored, crashes, deaths, probeFails>>
 
-\* restore_inflight_turns (runtime_bootstrap/recovery_flush.rs:48 -> recovery_engine/restore_inflight.rs).
+\* restore_inflight_turns (runtime_bootstrap/queued_recovery.rs -> recovery_engine/boot_settlement.rs).
 \* Live pane: reattach the watcher and re-own the turn (restore_inflight.rs:1773-1789, 2193).
 RestoreReattach ==
     /\ UNCHANGED effort

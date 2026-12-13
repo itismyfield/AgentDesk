@@ -35,7 +35,7 @@ mod body_restore_tests {
     use crate::services::discord::inflight;
     use crate::services::discord::outbound::restart_report_types::RestartReportContext;
     use crate::services::discord::recovery_engine::o_cut_recorder;
-    use crate::services::discord::recovery_engine::restore_inflight::restore_inflight_turns;
+    use crate::services::discord::recovery_engine::restore_inflight_turns;
     use crate::services::discord::restart_report;
     use crate::services::provider::ProviderKind;
     use crate::services::session_host::test_support::{

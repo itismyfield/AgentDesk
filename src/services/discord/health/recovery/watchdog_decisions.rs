@@ -147,27 +147,6 @@ pub(crate) fn completed_stale_no_answer_orphan_should_clean(
     !terminal_delivery_committed && this_turn_user_msg_id != 0
 }
 
-pub(in crate::services::discord) fn idle_tmux_repair_has_unrelayed_tail_answer(
-    state: &discord::inflight::InflightTurnState,
-) -> bool {
-    let Some(output_path) = state
-        .output_path
-        .as_deref()
-        .map(str::trim)
-        .filter(|path| !path.is_empty())
-    else {
-        return false;
-    };
-
-    if discord::recovery::success_result_end_offset_after_offset(output_path, state.last_offset)
-        .is_none()
-    {
-        return false;
-    }
-    let tail = discord::recovery::extract_response_from_output_pub(output_path, state.last_offset);
-    !tail.trim().is_empty()
-}
-
 /// Converges inside ~1 cycle of the `2x` staleness window while staying well
 /// below the gateway-lease keepalive cadence.
 pub(crate) const STALL_WATCHDOG_INTERVAL_SECS: u64 = 30;

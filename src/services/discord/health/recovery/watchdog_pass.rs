@@ -147,7 +147,7 @@ pub(crate) async fn run_stall_watchdog_pass(
         // #3668 F2: if JSONL still holds an unrelayed final answer after
         // `last_offset`, skip destructive watchdog branches this tick.
         if let Some(state) = discord::inflight::load_inflight_state(provider, channel_id.get())
-            && watchdog_decisions::idle_tmux_repair_has_unrelayed_tail_answer(&state)
+            && discord::destructive_cancel_gate::idle_tmux_readiness::idle_tmux_repair_has_unrelayed_tail_answer(&state)
         {
             continue;
         }

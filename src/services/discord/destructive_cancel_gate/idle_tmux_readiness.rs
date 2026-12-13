@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+use crate::services::discord;
 use crate::services::discord::inflight::{InflightTurnState, load_inflight_state};
 use crate::services::provider::ProviderKind;
 
@@ -100,4 +101,25 @@ pub fn idle_tmux_repair_snapshot_ready_for_input(
         crate::services::tui_turn_state::TuiReadyState::Busy
         | crate::services::tui_turn_state::TuiReadyState::Unknown => false,
     }
+}
+
+pub(in crate::services::discord) fn idle_tmux_repair_has_unrelayed_tail_answer(
+    state: &InflightTurnState,
+) -> bool {
+    let Some(output_path) = state
+        .output_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
+    else {
+        return false;
+    };
+
+    if discord::recovery::success_result_end_offset_after_offset(output_path, state.last_offset)
+        .is_none()
+    {
+        return false;
+    }
+    let tail = discord::recovery::extract_response_from_output_pub(output_path, state.last_offset);
+    !tail.trim().is_empty()
 }

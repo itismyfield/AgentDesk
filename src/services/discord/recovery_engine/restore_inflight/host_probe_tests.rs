@@ -10,7 +10,7 @@ use crate::services::discord::host_teardown_gate::test_support::{
 };
 use crate::services::discord::inflight;
 use crate::services::discord::recovery_engine::o_cut_recorder;
-use crate::services::discord::recovery_engine::restore_inflight::restore_inflight_turns;
+use crate::services::discord::recovery_engine::restore_inflight_turns;
 use crate::services::provider::ProviderKind;
 
 #[tokio::test(flavor = "current_thread")]

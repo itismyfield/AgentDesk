@@ -36,6 +36,7 @@ use std::time::Duration;
 use poise::serenity_prelude::ChannelId;
 use serde::Serialize;
 
+use super::destructive_cancel_gate::idle_tmux_readiness::idle_tmux_repair_has_unrelayed_tail_answer;
 use super::health::HealthRegistry;
 #[cfg(test)]
 use super::relay_health::DurableFrontierObservation;

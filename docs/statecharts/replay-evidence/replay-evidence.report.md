@@ -64,7 +64,7 @@ RecoverHold의 withheld guard만 제거하면 root/proof/current-owner guard가 
 - WrongRoot/OwnProcess: service의 `LocalSnapshot::load`가 adapter root의 `covers`를
   호출한 뒤에만 snapshot key를 만든다. DB `write/hold_notice.rs`는 신규 settlement 안에서
   snapshot의 S24 incarnation을 읽어 현재 owner를 거절한다. 기존 withheld 복원에는 적용하지 않는다.
-- RootlessNeedsProof: `recovery_engine/restore_inflight/replay_decision.rs`의 PG-only 호출은
+- RootlessNeedsProof: `recovery_engine/boot_settlement/pg_replay.rs`의 PG-only 호출은
   proof=None이고 DB `write/hold_notice.rs`는 기존 withheld를 복원한다. 잘못 추가한
   proof 요구는 해당 경로의 진행성을 깨므로 현재 버그로 보고하지 않는다.
 

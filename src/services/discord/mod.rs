@@ -346,7 +346,6 @@ use queue_dispatch::{
     mailbox_abandon_unclaimed_dispatch_after_success, mailbox_take_next_automatic_intervention,
 };
 use queue_dispatch::{mailbox_requeue_intervention_front, mailbox_restore_dequeued_head};
-use recovery_engine::restore_inflight_turns;
 use restart_report::flush_restart_reports;
 use serenity::{ChannelId, MessageId, UserId};
 use session_idle_cleanup::maybe_cleanup_sessions;
