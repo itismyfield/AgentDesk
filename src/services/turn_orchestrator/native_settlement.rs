@@ -11,9 +11,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
+use control::NativeControls;
 pub use control::{
     ClearAck, ClearEpisode, ClearEvent, ClearFence, ClearHostResult, ClearPermit, ClearProgress,
     ClearTargets, SelectorExpectation, SelectorResult,
+};
+pub use control::{
+    ControlFence, NativeControlEvent, NativeControlKind, NativeControlPermit, NativeControlResult,
 };
 pub use effects::{
     EffectCapture, EffectClaim, EffectConfirmation, EffectDebt, EffectEvent, EffectReason,
@@ -69,6 +73,7 @@ pub enum SettlementEvent {
     },
     Effect(EffectEvent),
     Clear(ClearEvent),
+    NativeControl(NativeControlEvent),
     CompactDrain,
 }
 
@@ -107,6 +112,8 @@ struct State {
     effects: BTreeMap<AttemptId, EffectDebt>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     clear: Option<ClearProgress>,
+    #[serde(default, skip_serializing_if = "NativeControls::is_empty")]
+    controls: NativeControls,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -164,7 +171,7 @@ impl MigrationDrain {
             }
             SettlementEvent::CloseSource { ordinal } => self.sources.values().any(|n| n == ordinal),
             SettlementEvent::Effect(event) => self.attempts.contains(event.attempt()),
-            SettlementEvent::Clear(_) => true,
+            SettlementEvent::Clear(_) | SettlementEvent::NativeControl(_) => true,
             SettlementEvent::CompactDrain => true,
             #[cfg(unix)]
             SettlementEvent::Restore(_) => false,
@@ -261,6 +268,7 @@ impl ChannelSettlement {
             SettlementEvent::CloseSource { ordinal } => close_source(&mut next, ordinal)?,
             SettlementEvent::Effect(event) => self.apply_effect(&mut next, event)?,
             SettlementEvent::Clear(event) => self.apply_clear(&mut next, event)?,
+            SettlementEvent::NativeControl(event) => self.apply_native_control(&mut next, event)?,
             SettlementEvent::CompactDrain => {
                 next.migration_drain.is_some()
                     && next.attempts.values().any(|a| {
@@ -515,10 +523,11 @@ impl Attempt {
 
 impl State {
     fn check_floor(&self, input: u64) -> Result<(), Refusal> {
-        if self
-            .clear
-            .as_ref()
-            .is_some_and(|clear| clear.protects_input(input))
+        if self.controls.cancelled(input)
+            || self
+                .clear
+                .as_ref()
+                .is_some_and(|clear| clear.protects_input(input))
             || input <= self.input_fence && !self.inputs.contains_key(&input)
         {
             return Err(Refusal::BelowFloor);

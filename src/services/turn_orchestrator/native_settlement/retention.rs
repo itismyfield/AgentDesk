@@ -181,15 +181,17 @@ impl Budget {
             .sum();
         let clear_bytes = state.clear.as_ref().map_or(0, packed_size);
         held.len() <= self.debt
-            && held.iter().sum::<usize>() + effect_bytes + clear_bytes <= self.debt_bytes
+            && held.iter().sum::<usize>() + effect_bytes + clear_bytes + state.controls.size()
+                <= self.debt_bytes
     }
 
     pub(super) fn prune(&self, state: &mut State, excess: usize) {
         let mut compressible: Vec<(bool, u64, AttemptId, usize)> = state
             .attempts
             .iter()
-            .filter(|(_, attempt)| {
+            .filter(|(id, attempt)| {
                 obligation(&state.floor, &attempt.phase) == Obligation::Compressible
+                    && !state.controls.pending(id)
             })
             .map(|(id, attempt)| {
                 let no_key = matches!(
@@ -226,6 +228,13 @@ impl Budget {
             }
             kept
         });
+        let inputs = &state.inputs;
+        let attempts = &state.attempts;
+        state.controls.retain(
+            state.input_fence,
+            |input| inputs.contains_key(&input),
+            |attempt| attempts.contains_key(attempt),
+        );
     }
 }
 
