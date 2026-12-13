@@ -1,6 +1,6 @@
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::SystemTime;
 
 use serde_json::Value;
@@ -448,6 +448,17 @@ impl Snapshot {
                 .map_err(|detail| Refused::new(Hold::Final, detail))?;
         }
         Ok(self.pinned.iter().map(Pinned::init).collect())
+    }
+}
+
+fn event_binds(event: &BindingEvent, source: &SourceId) -> bool {
+    match &event.record {
+        BindingRecord::Bound {
+            new: BindingTarget::Source(bound),
+            ..
+        }
+        | BindingRecord::Resolved { source: bound, .. } => bound == source,
+        _ => false,
     }
 }
 
