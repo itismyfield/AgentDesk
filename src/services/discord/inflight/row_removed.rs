@@ -96,15 +96,8 @@ pub fn when_channel_row_clears(
     Some(rx)
 }
 
-// An exact-episode cleanup still needs its identity, even when a channel-level recheck is due.
 #[cfg(unix)]
-pub(super) fn capture(path: &Path) -> Option<InflightEpisodePin> {
-    let bytes = fs::read_to_string(path).ok()?;
-    let row = parse_inflight_state_content(&bytes).ok()?;
-    Some(InflightEpisodePin::from_state(&row))
-}
-#[cfg(unix)]
-pub(super) fn removed(path: &Path, pin: Option<InflightEpisodePin>) {
+pub(in crate::services::discord) fn removed(path: &Path, pin: Option<InflightEpisodePin>) {
     let key = normalized_key(path);
     if let Some((_, tx)) = CHANNEL_WAITS.remove(&key) {
         let _ = tx.send(());
@@ -228,7 +221,7 @@ mod symlink_tests {
                 Err(tokio::sync::oneshot::error::TryRecvError::Empty)
             ));
 
-            let pin = capture(&canonical).unwrap();
+            let pin = InflightEpisodePin::from_state(&row);
             fs::rename(&canonical, canonical.with_extension("retired")).unwrap();
             assert!(!canonical.exists());
             let notified_path = if notify_alias { &path } else { &canonical };

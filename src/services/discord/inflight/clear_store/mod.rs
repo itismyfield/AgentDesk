@@ -272,7 +272,7 @@ pub(super) fn archive_inflight_state_if_matches_identity_generation_in_root(
     if super::raw_before_start_receipt(&data) {
         return GuardedClearOutcome::IoError;
     }
-    let Ok(state) = serde_json::from_str::<InflightTurnState>(&data) else {
+    let Ok(state) = parse_inflight_state_content(&data) else {
         return GuardedClearOutcome::IoError;
     };
     if !expected.matches_state(&state)
@@ -312,13 +312,11 @@ pub(super) fn archive_inflight_state_if_matches_identity_generation_in_root(
         "archive_inflight_state_if_matches_identity_generation",
         &path,
     );
-    #[cfg(unix)]
-    let removed_pin = super::row_removed::capture(&path);
     match rename_locked_row(&path, &archive_path) {
         Ok(()) => {
             sync_moved(root.parent().unwrap_or(root), &path, &archive_path);
             #[cfg(unix)]
-            super::row_removed::removed(&path, removed_pin);
+            super::row_removed::removed(&path, Some(InflightEpisodePin::from_state(&state)));
             GuardedClearOutcome::Cleared
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => GuardedClearOutcome::Missing,
@@ -605,11 +603,11 @@ fn remove_row(path: &std::path::Path) -> std::io::Result<GuardedClearOutcome> {
     }
 }
 
-fn unlink_locked_row(path: &Path) -> std::io::Result<()> {
+pub(in crate::services::discord) fn unlink_locked_row(path: &Path) -> std::io::Result<()> {
     fs::remove_file(path)
 }
 
-fn rename_locked_row(from: &Path, to: &Path) -> std::io::Result<()> {
+pub(in crate::services::discord) fn rename_locked_row(from: &Path, to: &Path) -> std::io::Result<()> {
     fs::rename(from, to)
 }
 

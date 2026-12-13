@@ -11,7 +11,7 @@ use super::terminal_handler::native_supply::native_completion::{CompletionPayloa
 use super::{Arc, ChannelId, SharedData};
 use crate::db::turns::TerminalOutcome;
 use crate::services::discord::{
-    inflight::{GuardedClearOutcome, InflightTurnState},
+    inflight::InflightTurnState,
     receipt_settle,
     turn_view_reconciler::{TurnViewIdentity, TurnViewOwner, TurnViewTarget},
 };
@@ -27,6 +27,8 @@ use crate::services::turn_orchestrator::native_settlement::{
     EffectClaim, EffectConfirmation, EffectReason, EffectStep, Outcome, ReceiptKind, SourceBinding,
     SourceGrant, SourceId, SourceRelease, SourceSeal,
 };
+
+pub(super) mod projection;
 
 type Channel = Arc<ChannelOwner>;
 
@@ -856,9 +858,6 @@ impl<'a> NativeEffectPorts<'a> {
         }
         let row = claim_row(claim)?;
         let projection = || {
-            let provider = row
-                .provider_kind()
-                .ok_or("native projection provider missing")?;
             let exact = serde_json::to_vec(&(
                 claim.attempt(),
                 claim.execution_nonce(),
@@ -866,7 +865,7 @@ impl<'a> NativeEffectPorts<'a> {
                 row.save_generation,
             ))
             .map_err(|error| error.to_string())?;
-            Ok::<_, String>((provider, base.to_path_buf(), blake3::hash(&exact)))
+            Ok::<_, String>((base.to_path_buf(), blake3::hash(&exact)))
         };
         match claim.step() {
             Step::TerminalReceipt => {
@@ -915,27 +914,15 @@ impl<'a> NativeEffectPorts<'a> {
                 Ok(Confirm::Done)
             }
             Step::Projection => {
-                let (provider, base, effect) = projection()?;
-                let (outcome, detail) = tokio::task::spawn_blocking(move || {
-                    GuardedClearOutcome::for_committed_snapshot(&base, &provider, &row, effect)
-                })
-                .await
-                .map_err(|error| error.to_string())?;
-                match outcome {
-                    GuardedClearOutcome::Cleared => Ok(Confirm::ProjectionRetired),
-                    GuardedClearOutcome::UserMsgMismatch if detail.durable_successor => {
-                        Ok(Confirm::ProjectionSuperseded)
-                    }
-                    _ => Err(format!(
-                        "native projection retirement unconfirmed: {}",
-                        detail.reason
-                    )),
-                }
+                let (base, effect) = projection()?;
+                tokio::task::spawn_blocking(move || projection::stage(&base, &row, effect))
+                    .await
+                    .map_err(|error| error.to_string())?
             }
             Step::ReleaseLease => {
-                let (provider, base, effect) = projection()?;
+                let (base, effect) = projection()?;
                 let row = tokio::task::spawn_blocking(move || {
-                    GuardedClearOutcome::discard_retired_snapshot(&base, &provider, &row, effect)?;
+                    projection::discard(&base, &row, effect)?;
                     Ok::<_, String>(row)
                 })
                 .await

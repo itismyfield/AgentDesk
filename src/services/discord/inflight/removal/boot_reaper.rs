@@ -144,16 +144,15 @@ async fn reap_boot_pass(
         };
     }
     let owned = provider.clone();
-    let excluded = protected.clone();
     let reap = move || {
         inflight_runtime_root()
-            .inspect(|root| super::boot_custody::preserve_except(root, &owned, &excluded))
-            .map(|root| reap_inflight_rows_except(&root, &owned, &excluded))
+            .inspect(|root| super::boot_custody::preserve_except(root, &owned, &protected))
+            .map(|root| reap_inflight_rows_except(&root, &owned, &protected))
             .unwrap_or_default()
     };
     let report = guard.run_once(provider, reap).await;
     if !report.already_ran {
-        super::custody_notice::spawn_boot_custody_notice_except(provider, pg_pool, protected);
+        super::custody_notice::spawn_boot_custody_notice(provider, pg_pool);
     }
     let provider = provider.as_str();
     tracing::info!(
@@ -230,20 +229,9 @@ fn reap_inflight_rows_except(
     let mut rows = Vec::new();
     // Check sidecars before retiring any paired JSON rows during this pass.
     for path in entries.flatten().map(|entry| entry.path()) {
-        let row = if path
-            .extension()
-            .is_some_and(|extension| extension == "lock")
-        {
-            path.with_extension("")
-        } else {
-            path.clone()
-        };
-        if protected.contains(&channel_id_from_path(&row)) {
-            continue;
-        }
         match path.extension().and_then(|ext| ext.to_str()) {
-            Some("json") => rows.push(path),
-            Some("lock") => {
+            Some("json") if !protected.contains(&channel_id_from_path(&path)) => rows.push(path),
+            Some("lock") if !protected.contains(&channel_id_from_path(&path.with_extension(""))) => {
                 report.reaped_orphan_sidecars += usize::from(reap_orphan_sidecar(&path, cutoff));
             }
             _ => {}

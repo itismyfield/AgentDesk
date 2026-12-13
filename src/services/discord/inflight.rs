@@ -248,6 +248,8 @@ pub use self::save_store::{
 // Clear/Abandon cluster re-exports (original visibility mirrored).
 #[cfg(unix)]
 pub(in crate::services::discord) use self::clear_store::clear_admitted_restart_terminal;
+#[cfg(unix)]
+pub(in crate::services::discord) use self::clear_store::{rename_locked_row, unlink_locked_row};
 #[cfg(test)]
 pub(crate) use self::clear_store::request_inflight_abandon_if_matches_zero_owned;
 pub use self::clear_store::{
@@ -277,8 +279,9 @@ pub use self::clear_store::{
 use self::clear_store::normalize_response_sent_offset;
 #[cfg(any(test, feature = "test-support"))]
 pub use self::clear_store::refresh_inflight_last_offset_if_matches_identity_in_root;
+pub(in crate::services::discord) use finalizer_identity::parse_inflight_state_content;
 use finalizer_identity::{
-    backfill_finalizer_turn_id_under_lock, parse_inflight_state_content,
+    backfill_finalizer_turn_id_under_lock,
     parse_inflight_state_content_with_finalizer_backfill, read_inflight_state_content,
 };
 use std::fs;
