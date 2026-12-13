@@ -279,10 +279,20 @@ publication baseline used successive durable events because S1 had no batch API.
 | p4_uncertain_reservation_cannot_be_reissued_without_key_history | ② | One callback instead of zero after queue adoption. Check send classifications and reject mismatched nonce, identity, discard, frame and no-key evidence. |
 | p4_legacy_interrupt_supersession_preserves_barrier_and_cancelled_range | ② | Conflict left attempts, inputs, rows and revision at (1,1,1,5) instead of (0,0,0,0). Compare permutations, repeated input, missing transcript, stored witness, exact closer range, pending operator release, cleanup, ownership and callback count after reopen. |
 
-Before the review changes, commit `123a050ed789016b7afc2991da3f91716cf0adf7`
-passed the workspace check, 33 settlement tests and the one stored-interrupt
-PostgreSQL test in the agentdesk library. The added compaction, follower,
-control and closer cases require a separate run on the review revision.
+GREEN commit `541a8c7ef970277a37272e8fabd0f92844696aa4` passed the workspace
+library and test check on Linux. The GCP job `i9054-p4-input-attribution-rv1-rg`
+ran each suite with one test thread.
+
+| Suite | Selected | Passed | Failed | Ignored | Exit |
+|---|---:|---:|---:|---:|---:|
+| adk-engine settlement, including the three extended regressions above | 33 | 33 | 0 | 0 | 0 |
+| adk-runtime writer terminal evidence | 2 | 2 | 0 | 0 | 0 |
+| agentdesk PostgreSQL recovery | 2 | 2 | 0 | 0 | 0 |
+
+The PostgreSQL tests exercised the legacy recovery paths in
+`native_8148_terminal_stored_interrupt_barrier_replays_live_and_after_boot_pg`
+and `hold_bound_native_control_recovers_notice_after_release_commit_interruption_pg`.
+The settlement tests exercised candidate restore, compaction and reopen.
 
 The historical receipt UUID and its authenticated byte interval are inputs from
 P3b2. This layer checks their consistency with the registration and proof.
