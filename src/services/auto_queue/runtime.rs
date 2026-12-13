@@ -296,8 +296,14 @@ pub async fn reset_slot_thread_bindings_excluding_pg(
     exclude_entry_id: Option<&str>,
 ) -> Result<(usize, usize, usize), String> {
     rotate_slot_threads_pg(
-        row_guard, pool, agent_id, slot_index, None, (exclude_dispatch_id, exclude_entry_id),
-    ).await
+        row_guard,
+        pool,
+        agent_id,
+        slot_index,
+        None,
+        (exclude_dispatch_id, exclude_entry_id),
+    )
+    .await
 }
 
 pub(crate) async fn rotate_current_slot_thread_pg(
@@ -312,9 +318,14 @@ pub(crate) async fn rotate_current_slot_thread_pg(
         return Ok(false);
     };
     let (_, _, rotated) = rotate_slot_threads_pg(
-        row_guard, pool, &binding.agent_id, binding.slot_index, Some((parent, thread)),
+        row_guard,
+        pool,
+        &binding.agent_id,
+        binding.slot_index,
+        Some((parent, thread)),
         (Some(dispatch_id), entry_id),
-    ).await?;
+    )
+    .await?;
     Ok(rotated == 1)
 }
 
@@ -354,12 +365,17 @@ impl RotationRow {
     }
 
     fn can_rotate(&self) -> bool {
-        !self.replay_held && !self.turn_active
+        !self.replay_held
+            && !self.turn_active
             && (!self.is_native() || self.active_dispatch_id.is_none())
     }
 
     fn clear_selector(&self) -> bool {
-        self.is_native() || self.status.as_deref().is_some_and(|status| SLOT_RESET_STATUSES.contains(&status))
+        self.is_native()
+            || self
+                .status
+                .as_deref()
+                .is_some_and(|status| SLOT_RESET_STATUSES.contains(&status))
     }
 }
 
@@ -391,8 +407,11 @@ async fn rotation_rows_pg<'e>(
 }
 
 fn slot_thread_id(value: &serde_json::Value) -> Option<u64> {
-    value.as_str().and_then(|v| v.trim().parse::<u64>().ok())
-        .or_else(|| value.as_u64()).filter(|id| *id != 0)
+    value
+        .as_str()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .or_else(|| value.as_u64())
+        .filter(|id| *id != 0)
 }
 
 async fn rotation_authorized(
@@ -412,7 +431,10 @@ async fn rotation_authorized(
         }
         let channel = thread.parse::<u64>().map_err(|e| e.to_string())?;
         if !selected().any(RotationRow::is_native)
-            && host_decision_for_rows(pool, channel).await.tmux_refusal().is_some()
+            && host_decision_for_rows(pool, channel)
+                .await
+                .tmux_refusal()
+                .is_some()
         {
             return Ok(false);
         }
@@ -423,14 +445,43 @@ async fn rotation_authorized(
             let Some(name) = tmux_name_from_session_key(key) else {
                 return Ok(false);
             };
-            if row_guard(pool, row.provider.as_deref(), Some(thread), key, &name, "auto_queue_slot_reset")
-                .await.is_some()
+            if row_guard(
+                pool,
+                row.provider.as_deref(),
+                Some(thread),
+                key,
+                &name,
+                "auto_queue_slot_reset",
+            )
+            .await
+            .is_some()
             {
                 return Ok(false);
             }
         }
     }
     Ok(true)
+}
+
+type SlotSnapshot = (Option<String>, Option<i64>, Option<serde_json::Value>);
+
+async fn rotation_slot_pg<'e>(
+    conn: impl sqlx::Executor<'e, Database = sqlx::Postgres>,
+    agent_id: &str,
+    slot_index: i64,
+    lock: bool,
+) -> Result<Option<SlotSnapshot>, String> {
+    let lock_clause = if lock { " FOR UPDATE" } else { "" };
+    let sql = format!(
+        "SELECT assigned_run_id, assigned_thread_group, thread_id_map
+         FROM auto_queue_slots WHERE agent_id = $1 AND slot_index = $2{lock_clause}"
+    );
+    sqlx::query_as::<_, SlotSnapshot>(sqlx::AssertSqlSafe(sql))
+        .bind(agent_id)
+        .bind(slot_index)
+        .fetch_optional(conn)
+        .await
+        .map_err(|error| format!("read slot ownership and map: {error}"))
 }
 
 async fn rotate_slot_threads_pg(
@@ -441,16 +492,12 @@ async fn rotate_slot_threads_pg(
     only_binding: Option<(u64, &str)>,
     (exclude_dispatch, exclude_entry): (Option<&str>, Option<&str>),
 ) -> Result<(usize, usize, usize), String> {
-    let old_map: Option<serde_json::Value> = sqlx::query_scalar(
-        "SELECT thread_id_map FROM auto_queue_slots WHERE agent_id = $1 AND slot_index = $2",
-    )
-    .bind(agent_id)
-    .bind(slot_index)
-    .fetch_optional(pool)
-    .await
-    .map_err(|error| format!("read slot map: {error}"))?
-    .flatten();
-    let old_map = old_map.unwrap_or_else(|| serde_json::json!({}));
+    let slot = rotation_slot_pg(pool, agent_id, slot_index, false).await?;
+    let old_map = slot
+        .as_ref()
+        .and_then(|(_, _, map)| map.as_ref())
+        .cloned()
+        .unwrap_or_else(|| serde_json::json!({}));
     let Some(map) = old_map.as_object() else {
         return Err("slot thread map is not an object".into());
     };
@@ -475,25 +522,41 @@ async fn rotate_slot_threads_pg(
     threads.sort_unstable();
     threads.dedup();
     let keys: Vec<_> = threads.iter().map(u64::to_string).collect();
-    let observed = if keys.is_empty() { Vec::new() } else {
+    let observed = if keys.is_empty() {
+        Vec::new()
+    } else {
         rotation_rows_pg(pool, &keys, false).await?
     };
-    let authorized = !keys.is_empty() && rotation_authorized(row_guard, pool, &keys, &observed).await?;
+    let authorized =
+        !keys.is_empty() && rotation_authorized(row_guard, pool, &keys, &observed).await?;
 
     let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
     lock_slot_pg_tx(&mut tx, agent_id, slot_index).await?;
+    let locked_slot = rotation_slot_pg(&mut *tx, agent_id, slot_index, true).await?;
     if slot_has_active_dispatch_excluding_pg_tx(
-        &mut tx, agent_id, slot_index, exclude_dispatch, exclude_entry,
-    ).await? {
-        return Err(format!("slot {slot_index} for agent {agent_id} has active dispatch"));
+        &mut tx,
+        agent_id,
+        slot_index,
+        exclude_dispatch,
+        exclude_entry,
+    )
+    .await?
+    {
+        return Err(format!(
+            "slot {slot_index} for agent {agent_id} has active dispatch"
+        ));
     }
-    if !authorized {
+    if !authorized || slot != locked_slot {
         return Ok((0, 0, 0));
     }
     if rotation_rows_pg(&mut *tx, &keys, true).await? != observed {
         return Ok((0, 0, 0));
     }
-    let ids: Vec<_> = observed.iter().filter(|row| row.clear_selector()).map(|row| row.id).collect();
+    let ids: Vec<_> = observed
+        .iter()
+        .filter(|row| row.clear_selector())
+        .map(|row| row.id)
+        .collect();
     let updated = sqlx::query(
         "UPDATE sessions
          SET status = 'idle', active_dispatch_id = NULL, session_info = $1,
@@ -548,14 +611,23 @@ async fn rotate_slot_threads_pg(
     let mut archive = Vec::new();
     for (thread, key) in threads.into_iter().zip(&keys) {
         let authority = |rows: &[RotationRow]| {
-            rows.iter().filter(|row| row.names(key)).map(|row| {
-                (row.id, row.session_key.clone(), row.hosted_execution.clone())
-            }).collect::<Vec<_>>()
+            rows.iter()
+                .filter(|row| row.names(key))
+                .map(|row| {
+                    (
+                        row.id,
+                        row.session_key.clone(),
+                        row.hosted_execution.clone(),
+                    )
+                })
+                .collect::<Vec<_>>()
         };
         if authority(&observed) == authority(&now)
             && !crate::services::dispatches::thread_archive_defer::should_defer_thread_archive_pg(
-                Some(pool), key,
-            ).await?
+                Some(pool),
+                key,
+            )
+            .await?
         {
             archive.push(thread);
         }

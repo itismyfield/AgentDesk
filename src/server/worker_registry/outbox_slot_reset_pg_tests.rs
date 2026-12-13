@@ -382,12 +382,14 @@ async fn check_outbox_reset(explicit: bool) {
                 pool,
                 "UPDATE auto_queue_slots SET thread_id_map = '{}'::jsonb WHERE agent_id = $1",
                 &[Some(agent)],
-            ).await;
+            )
+            .await;
             exec(
                 pool,
                 "UPDATE kanban_cards SET active_thread_id = $2 WHERE id = $1",
                 &[Some(agent), Some(&(parent + 1).to_string())],
-            ).await;
+            )
+            .await;
         }
         expected_actions.push((dispatch_id.clone(), "notify".to_owned()));
         if matches!(agent, "hosted" | "unknown" | "unreadable") {
@@ -423,7 +425,9 @@ async fn check_outbox_reset(explicit: bool) {
             let all_resolved = rows.len() == expected_actions.len()
                 && rows.iter().all(|(id, _, status, delivery, error)| {
                     if blocked.contains(id) {
-                        status != "done" && delivery.as_deref() != Some("success") && error.is_some()
+                        status != "done"
+                            && delivery.as_deref() != Some("success")
+                            && error.is_some()
                     } else {
                         status == "done"
                     }
@@ -487,7 +491,11 @@ async fn check_outbox_reset(explicit: bool) {
             "REST archive PATCHes for {agent}"
         );
         if should_clear {
-            assert_eq!(reads, if agent == "locked" { 3 } else { 1 }, "reset branch for {agent}");
+            assert_eq!(
+                reads,
+                if agent == "locked" { 3 } else { 1 },
+                "reset branch for {agent}"
+            );
             assert_session_cleared(pool, thread).await;
         } else {
             assert_eq!(thread_rows(pool, thread).await, original, "{agent} session");
@@ -499,7 +507,10 @@ async fn check_outbox_reset(explicit: bool) {
         assert_eq!(maps.len(), 1);
         let map: Value = serde_json::from_str(&maps[0]).unwrap();
         if agent == "released" {
-            assert_eq!(reads, 0, "a released slot does not reuse the old card thread");
+            assert_eq!(
+                reads, 0,
+                "a released slot does not reuse the old card thread"
+            );
         }
         let expected = if should_clear || agent == "released" {
             json!({(parent.to_string()): (parent + 2).to_string()})

@@ -371,14 +371,28 @@ async fn inspect_slot_thread(
     parent: u64,
     thread_id: &str,
 ) -> Result<serde_json::Value, String> {
-    let url = discord_api_url(&transport.discord_api_base, &format!("/channels/{thread_id}"));
-    let info: serde_json::Value = client.get(url)
+    let url = discord_api_url(
+        &transport.discord_api_base,
+        &format!("/channels/{thread_id}"),
+    );
+    let info: serde_json::Value = client
+        .get(url)
         .header("Authorization", format!("Bot {token}"))
-        .send().await.and_then(reqwest::Response::error_for_status)
+        .send()
+        .await
+        .and_then(reqwest::Response::error_for_status)
         .map_err(|error| format!("inspect slot thread {thread_id}: {error}"))?
-        .json().await.map_err(|error| format!("decode slot thread {thread_id}: {error}"))?;
-    if info["parent_id"].as_str().and_then(|id| id.parse::<u64>().ok()) != Some(parent) {
-        return Err(format!("slot thread {thread_id} does not belong to {parent}"));
+        .json()
+        .await
+        .map_err(|error| format!("decode slot thread {thread_id}: {error}"))?;
+    if info["parent_id"]
+        .as_str()
+        .and_then(|id| id.parse::<u64>().ok())
+        != Some(parent)
+    {
+        return Err(format!(
+            "slot thread {thread_id} does not belong to {parent}"
+        ));
     }
     Ok(info)
 }
@@ -390,13 +404,25 @@ async fn release_slot_thread(
     dispatch_id: &str,
     entry_id: Option<&str>,
 ) -> Result<(), String> {
-    let pool = transport.pg_pool().ok_or("postgres pool required for slot rotation")?;
+    let pool = transport
+        .pg_pool()
+        .ok_or("postgres pool required for slot rotation")?;
     if crate::services::auto_queue::runtime::rotate_current_slot_thread_pg(
-        transport.slot_row_guard, pool, binding, parent, dispatch_id, entry_id,
-    ).await? {
+        transport.slot_row_guard,
+        pool,
+        binding,
+        parent,
+        dispatch_id,
+        entry_id,
+    )
+    .await?
+    {
         Ok(())
     } else {
-        Err(format!("slot {} for {} still holds its thread", binding.slot_index, binding.agent_id))
+        Err(format!(
+            "slot {} for {} still holds its thread",
+            binding.slot_index, binding.agent_id
+        ))
     }
 }
 
@@ -409,7 +435,10 @@ pub(super) async fn reset_bound_slot_thread(
     parent: u64,
     entry_id: Option<&str>,
 ) -> Result<(), String> {
-    let thread_id = binding.thread_id.as_deref().ok_or("slot has no bound thread")?;
+    let thread_id = binding
+        .thread_id
+        .as_deref()
+        .ok_or("slot has no bound thread")?;
     inspect_slot_thread(transport, client, token, parent, thread_id).await?;
     release_slot_thread(transport, binding, parent, dispatch_id, entry_id).await
 }
@@ -430,18 +459,29 @@ pub async fn reset_stale_slot_thread_if_needed(
     let total_message_sent = thread_info
         .get("total_message_sent")
         .and_then(|value| value.as_u64())
-        .or_else(|| thread_info.get("message_count").and_then(|value| value.as_u64()))
+        .or_else(|| {
+            thread_info
+                .get("message_count")
+                .and_then(|value| value.as_u64())
+        })
         .unwrap_or(0);
     let message_limit_hit = total_message_sent > SLOT_THREAD_RESET_MESSAGE_LIMIT;
-    let age_limit_hit = discord_thread_created_at(thread_id, &thread_info)
-        .is_some_and(|created_at| {
+    let age_limit_hit =
+        discord_thread_created_at(thread_id, &thread_info).is_some_and(|created_at| {
             chrono::Utc::now().signed_duration_since(created_at)
                 > chrono::Duration::days(SLOT_THREAD_RESET_MAX_AGE_DAYS)
         });
     if !message_limit_hit && !age_limit_hit {
         return Ok(false);
     }
-    release_slot_thread(transport, slot_binding, parent, dispatch_id, exclude_entry_id).await?;
+    release_slot_thread(
+        transport,
+        slot_binding,
+        parent,
+        dispatch_id,
+        exclude_entry_id,
+    )
+    .await?;
     Ok(true)
 }
 

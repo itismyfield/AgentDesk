@@ -598,9 +598,9 @@ async fn terminate_scoped(
     let exclusion = (transition, fence);
     let (transition, fence) =
         settle_and_release(&shared, &provider, &nonce, turn, exclusion).await?;
-    let child_row_id = crate::services::session_host::thread_host::checked_child_endpoint(
-        channel.get(), &row,
-    ).map(|_| row.session_id());
+    let child_row_id =
+        crate::services::session_host::thread_host::checked_child_endpoint(channel.get(), &row)
+            .map(|_| row.session_id());
     let parts = (transition, fence, actor, token);
     let held = RetiredExclusion::new(
         parts,

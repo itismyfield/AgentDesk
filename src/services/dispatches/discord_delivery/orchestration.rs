@@ -5,9 +5,8 @@ use super::thread_reuse::{
 use super::transport::reset_bound_slot_thread;
 use super::{
     DispatchNotifyDeliveryResult, DispatchTransport, ReviewFollowupKind,
-    maybe_add_owner_to_dispatch_thread,
-    post_dispatch_message_to_channel_with_delivery, reset_stale_slot_thread_if_needed,
-    send_dispatch_with_delivery_guard,
+    maybe_add_owner_to_dispatch_thread, post_dispatch_message_to_channel_with_delivery,
+    reset_stale_slot_thread_if_needed, send_dispatch_with_delivery_guard,
 };
 use crate::db::dispatches::{
     CardIssueInfo, DispatchDeliveryMetadata, SlotThreadBinding, dispatch_context_value,
@@ -688,13 +687,27 @@ async fn send_dispatch_to_discord_inner_with_context_pg(
     if let Some(binding) = slot_binding.as_mut() {
         let rotated = if binding.thread_id.is_some() && reset_slot_thread_before_reuse {
             reset_bound_slot_thread(
-                transport, &client, token, dispatch_id, binding, channel_id_num, exclude_entry_id,
-            ).await?;
+                transport,
+                &client,
+                token,
+                dispatch_id,
+                binding,
+                channel_id_num,
+                exclude_entry_id,
+            )
+            .await?;
             true
         } else {
             reset_stale_slot_thread_if_needed(
-                transport, &client, token, dispatch_id, binding, channel_id_num, exclude_entry_id,
-            ).await?
+                transport,
+                &client,
+                token,
+                dispatch_id,
+                binding,
+                channel_id_num,
+                exclude_entry_id,
+            )
+            .await?
         };
         if rotated {
             binding.thread_id = None;
@@ -711,7 +724,9 @@ async fn send_dispatch_to_discord_inner_with_context_pg(
             .await?;
     let thread = match &slot_binding {
         Some(slot) => slot.thread_id.clone(),
-        None if !independent_slot_thread => get_thread_for_channel_pg(pool, card_id, channel_id_num).await?,
+        None if !independent_slot_thread => {
+            get_thread_for_channel_pg(pool, card_id, channel_id_num).await?
+        }
         None => None,
     };
     if let Some(existing_tid) = thread.as_deref() {
@@ -769,7 +784,9 @@ async fn send_dispatch_to_discord_inner_with_context_pg(
             Ok(None) => {}
             Err(error)
                 if error.is_length_error()
-                    || slot_binding.as_ref().is_some_and(|slot| slot.thread_id.is_some()) =>
+                    || slot_binding
+                        .as_ref()
+                        .is_some_and(|slot| slot.thread_id.is_some()) =>
             {
                 return Err(error.to_string());
             }
@@ -785,8 +802,15 @@ async fn send_dispatch_to_discord_inner_with_context_pg(
         && binding.thread_id.is_some()
     {
         reset_bound_slot_thread(
-            transport, &client, token, dispatch_id, binding, channel_id_num, exclude_entry_id,
-        ).await?;
+            transport,
+            &client,
+            token,
+            dispatch_id,
+            binding,
+            channel_id_num,
+            exclude_entry_id,
+        )
+        .await?;
         binding.thread_id = None;
     }
 

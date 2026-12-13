@@ -548,7 +548,9 @@ pub async fn upsert_slot_thread_id_pg(
     .await
     .map_err(|error| format!("save postgres slot map for {agent_id}:{slot_index}: {error}"))?;
     if updated.rows_affected() != 1 {
-        return Err(format!("slot binding changed for {agent_id}:{slot_index}:{channel_id}"));
+        return Err(format!(
+            "slot binding changed for {agent_id}:{slot_index}:{channel_id}"
+        ));
     }
     tx.commit().await.map_err(|error| error.to_string())
 }

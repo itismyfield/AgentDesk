@@ -287,7 +287,15 @@ pub async fn slot_row_refusal(
             };
         }
     }
-    row_host_refusal(pool, stored_provider, channel_id, session_key, tmux_name, caller).await
+    row_host_refusal(
+        pool,
+        stored_provider,
+        channel_id,
+        session_key,
+        tmux_name,
+        caller,
+    )
+    .await
 }
 
 /// The runtime the nameless gate admits for a teardown holding no tmux name; `None` keeps it,
