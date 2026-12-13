@@ -821,7 +821,7 @@ fn a_verified_clear_waits_for_its_held_attempts_own_unwind_pg() {
             inflight::load_inflight_state_read_only(&ProviderKind::Claude, CHANNEL)
                 .is_some_and(|live| live.turn_nonce == row.turn_nonce)
         );
-        let since = std::time::Instant::now();
+        let mut watched_generation = None;
         for _ in 0..2 {
             let (_, observed) =
                 crate::services::discord::queue_io::input_owner::held_watch::watch_observed(
@@ -832,13 +832,18 @@ fn a_verified_clear_waits_for_its_held_attempts_own_unwind_pg() {
                 .await
                 .unwrap()
                 .unwrap();
+            assert_ne!(read.generation, 0);
+            assert_eq!(read.message, original.message_id);
+            assert_eq!(
+                *watched_generation.get_or_insert(read.generation),
+                read.generation
+            );
             assert_eq!(
                 read.verdict,
                 crate::services::discord::queue_io::input_owner::held_watch::Verdict::Keep,
                 "a ready clear cannot spend its wake on its own unfinished attempt"
             );
         }
-        assert!(since.elapsed() >= Duration::from_secs(2));
         assert_eq!(intake.mailbox.has_active_turn().await, Ok(true));
         assert!(
             inflight::load_inflight_state_read_only(&ProviderKind::Claude, CHANNEL)

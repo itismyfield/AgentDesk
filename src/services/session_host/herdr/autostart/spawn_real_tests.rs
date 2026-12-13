@@ -18,6 +18,52 @@ fn context(home: &Home, grace_rounds: usize) -> Context {
     }
 }
 
+#[test]
+fn scoped_autostart_context_restores_outer_socket() {
+    use crate::services::session_host::autostart::spawn::{scoped_context, supported};
+
+    let dir = tempfile::tempdir().unwrap();
+    let a = dir.path().join("a.sock");
+    let b = dir.path().join("b.sock");
+    let platform = cfg!(target_os = "macos");
+    let fixture = |supported| Context {
+        env: Environment::default(),
+        local_node: None,
+        records: None,
+        grace_rounds: 0,
+        lock_wait: Duration::ZERO,
+        ready_wait: Duration::ZERO,
+        supported,
+    };
+    let observed = || (supported(&a), supported(&b));
+    let outer = scoped_context(&a, fixture(!platform));
+    let other = scoped_context(&b, fixture(!platform));
+    assert_eq!(observed(), (!platform, !platform));
+    {
+        let _inner = scoped_context(&a, fixture(platform));
+        assert_eq!(observed(), (platform, !platform));
+    }
+    assert_eq!(observed(), (!platform, !platform));
+
+    let middle = scoped_context(&a, fixture(platform));
+    let latest = scoped_context(&a, fixture(!platform));
+    drop(middle);
+    assert_eq!(observed(), (!platform, !platform));
+    drop(latest);
+    assert_eq!(observed(), (!platform, !platform));
+
+    let unwind = std::panic::catch_unwind(|| {
+        let _inner = scoped_context(&a, fixture(platform));
+        std::panic::resume_unwind(Box::new(()))
+    });
+    assert!(unwind.is_err());
+    assert_eq!(observed(), (!platform, !platform));
+    drop(outer);
+    assert_eq!(observed(), (platform, !platform));
+    drop(other);
+    assert_eq!(observed(), (platform, platform));
+}
+
 fn spawns(home: &Home) -> Vec<record::Spawn> {
     record::load(&home.records(), &home.socket())
         .unwrap()
