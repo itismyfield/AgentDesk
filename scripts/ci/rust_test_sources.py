@@ -912,14 +912,8 @@ def _macro_end(tokens, opener):
 
 
 def wait_allowlist(repo_root):
-    """({path: file holding its row}, problems) of the unbounded-wait allowlist list and per-row files."""
+    """({path: file holding its row}, problems) of the unbounded-wait base list and fragments."""
     return _wait_allow_entries().read_tree(repo_root)
-
-
-def parse_wait_allowlist(contents):
-    """(every row in order, duplicates kept, and problems) of the legacy list text; the list merge driver pairs
-    the rows with its data lines and reports the duplicate problem itself."""
-    return _wait_allow_entries().parse_list(contents)
 
 
 def _wait_allow_entries():
@@ -969,7 +963,7 @@ def test_wait_findings(repo_root, inventory, violations=None):
 
 
 def base_allowlist(repo_root, rev):
-    """Allowlist paths at git `rev`; None when it has neither the list nor its per-row files (first introduction)."""
+    """Allowlist paths at git `rev`; None when it has neither the base list nor its fragments (first introduction)."""
     return _wait_allow_entries().read_rev(repo_root, rev)
 
 

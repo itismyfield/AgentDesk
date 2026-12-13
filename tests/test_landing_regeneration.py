@@ -18,7 +18,9 @@ from unittest.mock import patch
 import yaml
 
 from scripts.ci.script_check_registry import registry_text
-from scripts.ci.test_list_merge import FORMATS
+from scripts.ci.list_fragments import (
+    LISTS, REMOVALS, RELOCATIONS, SOURCE_GUARDS, WAITS, fragment_dir, merged_text, rows, validate,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts/landing/regen_after_merge.py"
@@ -182,124 +184,69 @@ p.write_text(json.dumps(data)+'\\n')
         self.run_regen()
         self.assertEqual(REGEN.snapshot(self.root), expected)
 
-    def test_landing_prepares_a_pr_head_mergeable_without_the_driver(self) -> None:
-        for name in (".gitattributes", "scripts/setup-merge-drivers.sh", "scripts/landing/merge_pr_base.sh"):
+    def test_landing_merges_independent_list_fragments_without_a_driver(self) -> None:
+        for name in (".gitattributes", "scripts/landing/merge_pr_base.sh"):
             self.write(name, (ROOT / name).read_text())
-        for name in ("list_merge.py", "list_merge_guard.py", "merge_candidate.py", "nextest_removal.py",
-                     "rust_test_sources.py", "rust_test_relocations.py", "source_guard_rows.py", "statecharts_tlc.py",
-                     "wait_allow_entries.py"):
-            path = f"scripts/ci/{name}"
-            self.write(path, (ROOT / path).read_text())
+        templates = {
+            REMOVALS: ("", "agentdesk {key}::test | removed | fixture reason\n"),
+            RELOCATIONS: ("", "adk-old src/old.rs {key}::test adk-new src/new.rs {key}::moved\n"),
+            WAITS: ("", "src/{key}.rs\n"),
+            SOURCE_GUARDS: ("# Guards\n# Coverage\n", "agentdesk {key}::test | lexer | fixture reason\n"),
+        }
+        def line(path, key):
+            return templates[path][1].format(key=key)
 
-        wanted = {}
-        self.git("switch", "-c", "list-base")
-        for branch, keys in (("list-base", "bc"), ("pr", "cdf"), ("target", "abf")):
-            if branch != "list-base":
-                self.git("switch", "-c", branch, "list-base")
-            for path, (header, pattern) in FORMATS.items():
-                self.write(path, header + "".join(pattern.format(key=key, value="base") for key in keys))
-                wanted[path] = (header + "".join(pattern.format(key=key, value="base") for key in "adf")).encode()
+        for path in LISTS:
+            self.write(path, templates[path][0] + line(path, "seed"))
+        for branch in ("left", "right"):
+            self.write(str(fragment_dir(WAITS) / f"{branch}.txt"), line(WAITS, branch))
+        self.git("add", ".")
+        self.git("commit", "-m", "original lists")
+        base = self.git("rev-parse", "HEAD").stdout.strip()
+        for branch in ("left", "right"):
+            self.git("switch", "-c", branch, base)
+            for path in LISTS:
+                entry = str(fragment_dir(path) / f"{branch}.txt")
+                if path == WAITS:
+                    self.git("rm", "--", entry)
+                else:
+                    self.write(entry, line(path, branch))
             self.git("add", ".")
             self.git("commit", "-m", branch)
-
-        source = self.root
-        landing, ci = source / "landing", source / "ci"
-        self.git("clone", "-qb", "pr", str(source), str(landing))
-        self.git("clone", "-qb", "target", str(source), str(ci))
-        self.root = landing
-        self.git("config", "user.name", "Landing fixture")
-        self.git("config", "user.email", "landing@example.invalid")
-        self.git("config", "--get", "merge.agentdesk-list.driver", expected=1)
-        done = subprocess.run(["bash", "scripts/landing/merge_pr_base.sh", "origin/target"], cwd=landing,
-                              capture_output=True, text=True)
+        self.assertEqual(self.git("check-attr", "merge", "--", *LISTS).stdout.splitlines(),
+                         [f"{path}: merge: unspecified" for path in LISTS])
+        tree = self.git("merge-tree", "--write-tree", "right", "left").stdout.strip()
+        done = subprocess.run(["bash", "scripts/landing/merge_pr_base.sh", "left"],
+                              cwd=self.root, capture_output=True, text=True)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        prepared = self.git("rev-parse", "HEAD").stdout.strip()
-        prepared_tree = self.git("rev-parse", "HEAD^{tree}").stdout.strip()
+        self.assertEqual(self.git("rev-parse", "HEAD^{tree}").stdout.strip(), tree)
+        self.assertEqual(validate(self.root, base), {path: 1 if path == WAITS else 3 for path in LISTS})
+        for path in LISTS:
+            with self.subTest(path=path):
+                keys = ("seed",) if path == WAITS else ("seed", "left", "right")
+                expected = {line(path, key).strip(): 1 for key in keys}
+                self.assertEqual(rows(merged_text(self.root, path)), expected)
 
-        self.root = ci
-        self.git("config", "user.name", "CI fixture")
-        self.git("config", "user.email", "ci@example.invalid")
-        self.git("config", "--get", "merge.agentdesk-list.driver", expected=1)
-        target = self.git("rev-parse", "HEAD").stdout.strip()
-        self.git("fetch", str(landing), "pr")
-        candidate_tree = self.git("merge-tree", "--write-tree", target, prepared).stdout.strip()
-        self.assertEqual(candidate_tree, prepared_tree)
-        self.git("merge", "--no-ff", "--no-edit", "FETCH_HEAD")
-        self.assertEqual(self.git("rev-parse", "HEAD^{tree}").stdout.strip(), candidate_tree)
-        self.assertEqual(REGEN.snapshot(ci, FORMATS), wanted)
-        guard = subprocess.run(
-            [sys.executable, "scripts/ci/list_merge_guard.py", "--ci"], cwd=ci, text=True, capture_output=True,
-            env={**os.environ, "GFP_EVENT_NAME": "pull_request", "GFP_BASE_SHA": target,
-                 "GFP_HEAD_SHA": prepared, "GFP_CANDIDATE_SHA": self.git("rev-parse", "HEAD").stdout.strip()},
-        )
-        self.assertEqual(guard.returncode, 0, guard.stdout + guard.stderr)
-
-    def test_check_detects_a_resurrected_list_row_in_a_merge_commit(self) -> None:
-        name = "scripts/ci/test_wait_allowlist.txt"
-        header, pattern = FORMATS[name]
-        rows = {key: pattern.format(key=key, value="base") for key in "abcd"}
-        self.write(name, header + rows["b"] + rows["c"])
         self.run_regen()
-        self.git("add", "--", *REGEN.OUTPUTS, name)
-        self.git("commit", "-m", "canonical base")
-        self.git("branch", "theirs")
-        self.git("switch", "-c", "ours")
-        self.write(name, header + rows["c"] + rows["d"])
-        self.git("commit", "-am", "remove b and add d")
-        self.git("switch", "theirs")
-        self.write(name, header + rows["a"] + rows["b"] + rows["c"])
-        self.git("commit", "-am", "add a")
-        self.git("switch", "ours")
-        self.git("merge", "--no-commit", "theirs", expected=1)
-        self.run_regen()
-        self.git("commit", "-m", "canonical merge")
-        self.assertEqual(self.run_regen(check=True)["status"], "REGEN_OK")
-
-        tampered = header + "".join(rows.values())
-        self.write(name, tampered)
-        self.git("commit", "-a", "--amend", "-m", "merge that resurrects b")
-        for pr_head in (False, True):
-            with self.subTest(pr_head=pr_head):
-                report = self.run_regen(expected=1, check=True, pr_head=pr_head)
-                self.assertEqual(report["status"], "DRIFT")
-                diff = self.root / f"artifacts/{self.count}/head.diff"
-                self.assertIn(f"+++ b/{name}\n", diff.read_text())
-                self.assertIn("-" + rows["b"], diff.read_text())
-        self.assertEqual(self.git("show", f":{name}").stdout, tampered)
-
-    def test_a_row_removed_before_its_move_to_an_entry_file_drops_the_file(self) -> None:
-        listed, entry = "scripts/ci/test_wait_allowlist.txt", "scripts/ci/test_wait_allowlist.d/src__a.rs.txt"
-        self.write(listed, "src/a.rs\nsrc/b.rs\n")
-        self.run_regen()
-        self.git("add", "--", *REGEN.OUTPUTS, listed)
-        self.git("commit", "-m", "canonical base")
-        self.git("branch", "theirs")
-        self.git("switch", "-c", "ours")
-        self.write(listed, "src/b.rs\n")
-        self.write(entry, "src/a.rs\n")
-        self.git("add", ".")
-        self.git("commit", "-m", "move a into its own file")
-        self.git("switch", "theirs")
-        self.write(listed, "src/b.rs\n")
-        self.git("commit", "-am", "a waits with a cap now")
-        self.git("switch", "ours")
-        self.git("merge", "--no-commit", "theirs")
-        self.run_regen()
-        self.assertFalse((self.root / entry).exists())
-        self.assertEqual(self.git("ls-files", "--", entry).stdout, "")
-        self.git("commit", "-m", "canonical merge")
-        self.assertEqual(self.run_regen(check=True)["status"], "REGEN_OK")
-        self.write(entry, "src/a.rs\n")
-        self.git("add", entry)
-        self.git("commit", "--amend", "-m", "merge that keeps the dropped row")
-        # Each check deletes the file from the worktree; HEAD still has it, so later checks must keep failing.
-        for pr_head in (False, False, True):
-            self.assertEqual(self.run_regen(expected=1, check=True, pr_head=pr_head)["status"], "DRIFT")
-        # An empty file kept in HEAD is drift too, not equal to the absent one.
-        self.write(entry, "")
-        self.git("add", entry)
-        self.git("commit", "--amend", "-m", "merge that keeps an empty dropped row file")
-        self.assertEqual(self.run_regen(expected=1, check=True)["status"], "DRIFT")
+        self.assertFalse(self.git("diff", "--name-only", "--", *LISTS,
+                                  *(str(fragment_dir(path)) for path in LISTS)).stdout)
+        for path in LISTS:
+            with self.subTest(path=path):
+                base_file = self.root / path
+                original = base_file.read_text()
+                base_file.write_text(original + line(path, "old_list_addition"))
+                try:
+                    with self.assertRaisesRegex(ValueError, "added row.*base list"):
+                        validate(self.root, base)
+                finally:
+                    base_file.write_text(original)
+                duplicate = fragment_dir(path) / "duplicate.txt"
+                self.write(str(duplicate), line(path, "seed"))
+                try:
+                    with self.assertRaisesRegex(ValueError, "listed twice|duplicate entry|more than one row"):
+                        validate(self.root, base)
+                finally:
+                    (self.root / duplicate).unlink()
 
     def test_a_pending_merge_that_already_removed_an_entry_file_regenerates_twice(self) -> None:
         listed, entry = "scripts/ci/test_wait_allowlist.txt", "scripts/ci/test_wait_allowlist.d/src__a.rs.txt"

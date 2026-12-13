@@ -19,11 +19,13 @@ from dataclasses import dataclass
 from pathlib import Path
 
 try:
+    from ci.list_fragments import SOURCE_GUARDS, fragment_dir, merged_text
     from ci.rust_test_inflow import audit_test_files, is_rust_source
     from ci.rust_test_sources import lib_inventory
     from ci.source_guard_rows import parse_source_guard_rows
     from rust_cfg import file_is_test_only, find_test_only_cfg_attribute
 except ModuleNotFoundError:  # imported from a repo-root unittest
+    from scripts.ci.list_fragments import SOURCE_GUARDS, fragment_dir, merged_text
     from scripts.ci.rust_test_inflow import audit_test_files, is_rust_source
     from scripts.ci.rust_test_sources import lib_inventory
     from scripts.ci.source_guard_rows import parse_source_guard_rows
@@ -606,7 +608,7 @@ def audit_mutant_hooks(
 
 # Test-policy rule 2: added test lines reading `.rs` text pass only in a listed guard or a non-test fn of its file.
 # Not caught: a new test calling an existing helper that reads source, and paths built at run time.
-SOURCE_GUARD_ALLOWLIST = Path("scripts/ci/source_text_guard_allowlist.txt")
+SOURCE_GUARD_ALLOWLIST = Path(SOURCE_GUARDS)
 # The lexer's own file may name it; its other source reads are still checked.
 SOURCE_LEXER_DEFINITION = "src/test_support.rs"
 SOURCE_LEXER_RE = re.compile(
@@ -631,16 +633,16 @@ TEST_ATTRIBUTE_RE = re.compile(r"#\[\s*(?:[A-Za-z_][A-Za-z0-9_]*::)*test\b")
 FN_DECLARATION_RE = re.compile(r"\bfn\s+([A-Za-z_][A-Za-z0-9_]*)")
 SOURCE_GUARD_HINT = (
     "tests do not read Rust source (docs/agent-maintenance/test-policy.md rule 2): assert behavior, "
-    f"or list a kept guard in {SOURCE_GUARD_ALLOWLIST} with coordinator approval"
+    f"or list a kept guard in {fragment_dir(SOURCE_GUARD_ALLOWLIST)}/ with coordinator approval"
 )
 
 
 def load_source_guard_allowlist(path: Path = SOURCE_GUARD_ALLOWLIST) -> tuple[set[str], list[str]]:
     """Allowlisted test names and format findings: two `# ` header lines, then one row per test."""
     try:
-        text = path.read_text(encoding="utf-8")
-    except OSError:
-        return set(), [f"{path}: missing; it lists the source-text guards kept on purpose"]
+        text = merged_text(path.parent, path.name)
+    except (OSError, ValueError) as error:
+        return set(), [str(error)]
     rows, findings = parse_source_guard_rows(text, path)
     return {test_id.rsplit("::", 1)[-1] for _, test_id in rows}, findings
 

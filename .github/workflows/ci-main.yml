@@ -461,6 +461,7 @@ jobs:
     runs-on: ubuntu-24.04
     env:
       CARGO_BUILD_JOBS: "2"
+      CARGO_TARGET_DIR: target
     steps:
       - uses: actions/checkout@v4
         with:
@@ -477,11 +478,13 @@ jobs:
         with:
           toolchain: "1.94.1"
           components: clippy, rustfmt
+          targets: x86_64-pc-windows-gnu
 
-      - name: Install just
-        uses: taiki-e/install-action@v2
-        with:
-          tool: just@1.51.0
+      - name: Install MinGW for Windows GNU
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64 libclang-dev
 
       - name: Setup sccache
         uses: ./.github/actions/sccache-or-nothing
@@ -499,12 +502,6 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version-file: ".nvmrc"
-
-      - name: Policy JS unit tests
-        run: npm run test:policies
-
-      - name: just fmt-check
-        run: just fmt-check
 
       # Workspace clippy can exhaust hosted-runner memory; swap pages it instead of killing the runner.
       - name: Ensure swap for clippy
@@ -535,11 +532,13 @@ jobs:
         run: bash scripts/ci/runner-memory.sh begin "$MEMORY_STEP"
       - name: just lint
         shell: bash
-        run: |
-          set -o pipefail
-          mkdir -p target/clippy-observation
-          cargo clippy --workspace --all-targets --features adk-base/test-support --message-format=json -- -W clippy::all | tee target/clippy-observation/diagnostics.jsonl
-          python3 scripts/check_clippy_warning_count.py --input target/clippy-observation/diagnostics.jsonl --output target/clippy-observation/report.json --baseline scripts/clippy_warning_baseline.json --base-ref HEAD^1
+        run: ./scripts/ci-script-checks.sh
+        env:
+          BASH_ENV: /dev/null
+          PYTHON: python3
+          GFP_EVENT_NAME: ${{ github.event_name }}
+          SCRIPT_CHECK_SHARD: lint
+          CLIPPY_BASE_REF: HEAD^1
 
       - name: End runner memory step
         if: always()

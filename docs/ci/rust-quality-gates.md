@@ -55,34 +55,20 @@ and the command line. Workspace library and binary roots leave
 and `suspicious_open_options` unsuppressed. An individual exception takes
 precedence at the function or statement that declares it and must include a reason.
 
-Main and PR lint run this same invocation once, adding only Cargo's JSON output
-format. `check_clippy_warning_count.py` counts compiler warning diagnostics
-(including Rust warnings), requires successful `build-finished`, and records
-SHA, runner, actual rustc/Clippy versions, host, source and the protected argv.
-Compilation still fails the step through pipefail. Invalid observations fail
-the gate, never producing a valid zero. Main uploads the observation. The count
-is compiler-emitted diagnostics, not source occurrences or a deduplicated
-cross-target debt estimate.
+PR lint, Main lint, and `ci-script-checks.sh --gate` use the same four registered
+lint checks: the `just fmt-check` command, policy JavaScript tests, staged Clippy
+with Cargo JSON output, and a Windows GNU workspace check. Compilation and
+invalid or incomplete observations fail the gate. The Lint runner saves the
+Clippy comparison report and main uploads it.
 
-The warning-total gate uses `scripts/clippy_warning_baseline.json`: **290**
-diagnostics, measured locally on WSL at
-`6330b17f93a7852c42580e65df8f0c90752a1765` after reducing the previous 342-warning
-ceiling. The observation records its local WSL source, commit SHA and diagnostics
-digest. It used Rust 1.94.1 on x86_64 Linux and enabled all workspace features.
-The staged command now selects the same feature set explicitly. Main and PR CI
-measure again in that Linux environment and reject warning growth or
-invalid/mismatched observations. PR CI observes the merge ref with main, so the
-combined change needs a fresh observation when it lands. The existing required
-`Lint` mirror owns PR enforcement; no required context is added.
-
-Lower the baseline with a valid observation when warning debt decreases.
-Admission compares the committed PR base (main uses its first parent) and
-rejects baseline increases. The checker accepts the explicit feature selection
-rollout when `command_rollout_from` matches the base command and the other
-environment fields match. Further environment changes require a separately
-reviewed rollout. Existing suppression-occurrence
-ratchets remain separate from warning totals. B3 (`lint-strict` required CI) remains
-deferred until warning debt is zero under the authoritative environment.
+A warning fails only when a primary span intersects an added or modified line
+in `git diff -U0` from the merge base to the compiled `HEAD`. Git rename
+detection preserves unchanged lines when a file moves. Secondary spans and
+warnings only on unchanged lines do not fail. The report records the comparison
+SHA, all warning count, and the changed-line findings. PR uses
+`CLIPPY_BASE_REF` from the PR base; main uses `HEAD^1`. Local `--gate` uses its
+validated candidate base. There is no warning-total baseline. Suppression
+ratchets and the strict zero-warning target remain separate.
 
 The dead-code suppression ratchet freezes the observed per-file counts in
 `src/**/*.rs`, including tests: 389 suppression bodies across 179 files.
@@ -96,7 +82,7 @@ This is not permission to add more suppression or proof that dead code was
 removed. Relocations to a new path require a separately reviewed admission
 change that removes the old allocation; the default gate rejects new allocations.
 No automatic baseline
-rewrite is exposed. The baseline is suppression debt, not B2 warning debt.
+rewrite is exposed. The baseline is suppression debt, not Clippy warning debt.
 
 `unwrap`, `expect`, and `panic` lint gates are intentionally deferred. The
 current tree has many uses in tests, fixtures, and some existing runtime paths,
@@ -120,7 +106,7 @@ See [known-flaky-retry.md](known-flaky-retry.md).
 The PR-only `base_compare` job compares the plan with the comparison base in
 parallel with the workers. `CI required` needs it as part of N.
 
-The `lint` job runs fmt, clippy, and the policy JS tests. CI Main and CI PR
+The `lint` job runs all four registered lint checks. CI Main and CI PR
 run `--bins --test '*'` and the `ClaudeBinary` compile-fail doctests in
 `test_non_lib`. Nightly Windows uses `scripts/ci/nextest-native.sh` to
 compare, plan, preflight, record and audit the non-PG lib tests selected by
@@ -170,35 +156,27 @@ is advisory (`continue-on-error`) and not a required context;
 rust-cache inputs equal to the PR Windows jobs so both hash to the same keys,
 and rejects a second warm job in `ci-main.yml`.
 
-### Local Windows GNU compile check from macOS
+### Windows GNU workspace compile check
 
-Use the repository's pinned Rust toolchain and install the cross compiler:
+PR and Main lint install the pinned toolchain's `x86_64-pc-windows-gnu` target,
+MinGW and libclang on Ubuntu. The check runs in Lint, including landing PRs;
+it is not subject to native Windows deferral or to the narrower
+`cross_os_rust` path filter. Cargo shares its dependency and compiler caches,
+and keeps cross-target outputs separate from the host under `CARGO_TARGET_DIR`.
+
+For `--gate` on Ubuntu install `gcc-mingw-w64-x86-64` and `libclang-dev`.
+On macOS install `mingw-w64` and LLVM/libclang. Use the repository's pinned
+Rust toolchain and run the same registered check:
 
 ```bash
 rustup target add x86_64-pc-windows-gnu
-brew install mingw-w64
-cargo check --target x86_64-pc-windows-gnu --all-targets
+./scripts/ci-script-checks.sh --check "Windows GNU workspace check"
 ```
 
-`--all-targets` is load-bearing, not optional: the required lane
-(`Fast check + non-PG tests (windows-latest)`) runs
-`cargo check --workspace --all-targets`, and most of this repo's code lives in
-`#[cfg(test)]` targets that `--lib` never compiles -- including
-`src/services/discord/tmux_watcher_registry_restore_tests.rs`, which is
-declared `#[cfg(test)] mod` with no unix gate and so is a Windows target only
-under `--all-targets`. Pre-checking with `--lib` can pass while the required
-lane fails. `--workspace` is a no-op here (`Cargo.toml` declares no
-`[workspace]` section), so it is omitted above.
-
-If bindgen cannot locate the target headers, set the target-specific include
-path before retrying (adjust it to the installed MinGW sysroot):
-
-```bash
-export BINDGEN_EXTRA_CLANG_ARGS_x86_64_pc_windows_gnu="-I$(brew --prefix mingw-w64)/toolchain-x86_64/x86_64-w64-mingw32/include"
-```
-
-This checks `cfg(windows)` / `not(unix)` compilation, not native Windows
-execution. GNU is not MSVC; the PR's native Windows lane is still required.
+This runs `cargo check --workspace --all-targets --target x86_64-pc-windows-gnu
+--features adk-base/test-support`. Do not substitute `--lib`: it misses the
+test targets. It checks `cfg(windows)` and `not(unix)`, not native execution.
+GNU does not replace the native Windows/MSVC CI lane.
 
 ## Strict Clippy Debt
 

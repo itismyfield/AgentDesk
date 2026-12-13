@@ -1,12 +1,13 @@
-"""Read historical and per-test Rust relocation records."""
+"""Read the Rust test relocation list and its fragments."""
 
-import hashlib
 from collections import Counter, defaultdict
 from functools import cache
 
 
-RELOCATIONS = "scripts/ci/rust_test_relocations.txt"
-RELOCATION_DIR = RELOCATIONS.removesuffix(".txt")
+if __package__:
+    from .list_fragments import RELOCATIONS, working_parts
+else:
+    from list_fragments import RELOCATIONS, working_parts
 
 
 def _parse_rows(text, source):
@@ -27,39 +28,12 @@ def _check_duplicates(rows, source):
         raise ValueError(f"{source}: a test ID appears in more than one row")
 
 
-def parse_relocations(text):
-    """Parse the historical list in its original row order for the merge driver."""
-    rows = _parse_rows(text, RELOCATIONS)
-    _check_duplicates(rows, RELOCATIONS)
-    return rows
-
-
 def read_relocations(root):
-    """Read both formats from a checkout."""
-    legacy = root / RELOCATIONS
-    return parse_relocation_records(legacy.read_text("utf-8") if legacy.is_file() else "",
-                                    read_relocation_files(root))
-
-
-def read_relocation_files(root):
-    directory = root / RELOCATION_DIR
-    return {path.name: path.read_text("utf-8") for path in directory.iterdir()} if directory.exists() else {}
-
-
-def parse_relocation_records(legacy, records):
-    """Validate the records and enforce uniqueness across both formats."""
-    rows = _parse_rows(legacy, RELOCATIONS)
-    for name, text in sorted(records.items()):
-        source = f"{RELOCATION_DIR}/{name}"
-        item = _parse_rows(text, source)
-        if len(item) != 1:
-            raise ValueError(f"{source}: expected exactly one relocation row")
-        binary, _, test_id = item[0][0]
-        digest = hashlib.sha256(f"{binary} {test_id}".encode("utf-8")).hexdigest()
-        if name != f"{digest}.txt":
-            raise ValueError(f"{source}: expected filename {digest}.txt for {binary} {test_id}")
-        rows.extend(item)
-    _check_duplicates(rows, f"{RELOCATIONS} and {RELOCATION_DIR}/")
+    parts, problems = working_parts(root, RELOCATIONS)
+    if problems:
+        raise ValueError("\n".join(problems))
+    rows = [row for source, text in parts for row in _parse_rows(text, source)]
+    _check_duplicates(rows, RELOCATIONS)
     return sorted(rows, key=lambda row: row[0][0::2])
 
 
