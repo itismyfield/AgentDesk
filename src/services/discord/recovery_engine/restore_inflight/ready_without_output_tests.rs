@@ -327,6 +327,7 @@ async fn restore_quota_after_body_ack(
         let runtime = Arc::get_mut(&mut shared).unwrap();
         Arc::get_mut(&mut runtime.engine).unwrap().provider = ProviderKind::Codex;
         runtime.runtime_ports.load_restart_report = |_, _| None;
+        runtime.restart.current_generation = super::super::runtime_store::process_generation();
         {
             let mut settings = shared.settings.write().await;
             settings.provider = ProviderKind::Codex;
@@ -353,6 +354,55 @@ async fn restore_quota_after_body_ack(
         discord.calls().last().unwrap().reply_to,
         Some(later.user_msg_id.to_string())
     );
+
+    #[cfg(unix)]
+    {
+        use super::super::runtime_store::{
+            allocate_and_publish_process_generation_for_tests, load_generation,
+        };
+        use crate::domain::lifecycle::InflightRestartMode::{DrainRestart, HotSwapHandoff};
+        let _old_boot = allocate_and_publish_process_generation_for_tests(true);
+        later.born_generation = load_generation();
+        assert_ne!(later.born_generation, 0);
+        later.turn_nonce = Some("quota-across-drain".into());
+        later.user_msg_id += 1;
+        later.terminal_delivery_committed = false;
+        later.terminal_receipt = None;
+        inflight::save_inflight_state(&later).unwrap();
+
+        assert!(load().owes_quota_notice());
+        let before_mark = serde_json::to_value(load()).unwrap();
+        let mark = inflight::mark_restart_mode_blocking(provider, DrainRestart).await;
+        assert_eq!(mark.skipped_receipt, [later.channel_id]);
+        assert_eq!(serde_json::to_value(load()).unwrap(), before_mark);
+
+        later.set_restart_mode(HotSwapHandoff);
+        inflight::save_inflight_state(&later).unwrap();
+        let hot_swap = serde_json::to_value(load()).unwrap();
+        let _new_boot = allocate_and_publish_process_generation_for_tests(true);
+        assert!(load_generation() > later.born_generation);
+        let allowed = later.logical_channel_id.unwrap();
+        restore_bot(allowed).await;
+        assert_eq!(serde_json::to_value(load()).unwrap(), hot_swap);
+        assert_eq!(discord.contents().len(), 2);
+
+        later.restart_mode = Some(DrainRestart);
+        inflight::save_inflight_state(&later).unwrap();
+        assert_eq!(load().restart_mode, Some(DrainRestart));
+        restore_bot(allowed).await;
+        assert!(
+            f.load().is_none(),
+            "the prior drain must not strand the quota notice"
+        );
+        assert_eq!(discord.contents().len(), 3);
+        assert!(discord.contents()[2].contains("2026-12-13 10:29:00 KST"));
+        assert_eq!(
+            discord.calls().last().unwrap().reply_to,
+            Some(later.user_msg_id.to_string())
+        );
+        restore_bot(allowed).await;
+        assert_eq!(discord.contents().len(), 3);
+    }
 }
 
 #[tokio::test(flavor = "current_thread")]

@@ -29,6 +29,8 @@ use super::state_extractors::{
 
 #[cfg(unix)]
 use super::herdr_row_end::held_at_restore;
+#[cfg(unix)]
+use crate::domain::lifecycle::InflightRestartMode;
 
 #[path = "restore_inflight/kickoff_identity.rs"]
 pub mod kickoff_identity;
@@ -291,6 +293,20 @@ pub async fn restore_inflight_states(
                 route.classify(&state, tmux.as_deref()).await,
                 routing_orphan::Destination::Owned(_)
             ) {
+                #[cfg(unix)]
+                if state.restart_mode == Some(InflightRestartMode::DrainRestart) {
+                    let mailbox = super::mailbox_snapshot(shared, channel_id).await;
+                    if mailbox.cancel_token.is_some() {
+                        continue;
+                    }
+                    let provider = provider.clone();
+                    let current = super::runtime_store::process_generation();
+                    let take = move || state.take_drain_restart(&provider, current);
+                    let Ok(Some(taken)) = tokio::task::spawn_blocking(take).await else {
+                        continue;
+                    };
+                    state = taken;
+                }
                 settle_ready_without_output(http, shared, provider, &state).await;
             }
             continue;

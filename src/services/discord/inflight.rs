@@ -752,7 +752,7 @@ fn set_inflight_restart_mode_under_lock(
         return Failed;
     };
     // An execution whose terminal awaits its receipt has nothing to resume after the restart.
-    if state.terminal_receipt.is_some() {
+    if state.retain_for_terminal_settlement() {
         return SkippedPolicyReceipt;
     }
     state.set_restart_mode(restart_mode);

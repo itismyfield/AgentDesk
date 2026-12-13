@@ -928,11 +928,13 @@ async fn terminal_error_live_notice_survives_mirror_and_settles_failed_pg() {
 
     let provider = ProviderKind::Codex;
     let channel = ChannelId::new(DRIVER_CHANNEL_ID);
-    for (i, (owned, anchor)) in [
-        (true, 0),
-        (true, DRIVER_CURRENT_MSG_ID),
-        (false, 0),
-        (false, DRIVER_CURRENT_MSG_ID),
+    for (i, (owned, anchor, published_prefix)) in [
+        (true, 0, ""),
+        (true, DRIVER_CURRENT_MSG_ID, ""),
+        (false, 0, ""),
+        (false, DRIVER_CURRENT_MSG_ID, ""),
+        (false, DRIVER_CURRENT_MSG_ID, "already published"),
+        (false, DRIVER_USER_MSG_ID, ""),
     ]
     .into_iter()
     .enumerate()
@@ -941,7 +943,7 @@ async fn terminal_error_live_notice_survives_mirror_and_settles_failed_pg() {
         let _o = test_override::force_channels(if owned { &channels } else { &[] });
         let mut driver =
             TerminalDeliveryDriver::new_on(make_shared_data_for_tests, ReplaceBehaviour::Edited, 0)
-                .with_body(String::new());
+                .with_body(published_prefix.to_owned());
         let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::try_create(
             "agentdesk_i9075_live",
             "terminal quota notice",
@@ -977,11 +979,18 @@ async fn terminal_error_live_notice_survives_mirror_and_settles_failed_pg() {
         driver.inflight.provider = provider.as_str().into();
         driver.inflight.runtime_kind = Some(RuntimeHandoffKind::CodexTui);
         let (mut ctx, mut state) = driver.parts_for_long_delivery(provider.clone(), None, dispatch);
-        let user = MessageId::new(DRIVER_USER_MSG_ID + 100 + i as u64);
+        let user = MessageId::new(if anchor == DRIVER_USER_MSG_ID {
+            anchor
+        } else {
+            DRIVER_USER_MSG_ID + 100 + i as u64
+        });
         let origin = format!("terminal-quota-{i}");
         ctx.user_msg_id = Some(user);
+        state.response_sent_offset = published_prefix.len();
         let row = &mut state.inflight_state;
         row.user_msg_id = user.get();
+        row.full_response = published_prefix.to_owned();
+        row.response_sent_offset = published_prefix.len();
         row.input_origin_ids = vec![origin.clone()];
         row.anchorless_turn_mode = anchor == 0;
         row.turn_nonce = Some(origin.clone());
@@ -1034,6 +1043,16 @@ async fn terminal_error_live_notice_survives_mirror_and_settles_failed_pg() {
         assert!(!notices[0].contains("응답 내용 없이"));
         assert_eq!(discord.calls()[0].reply_to, Some(user.to_string()));
         assert_eq!(driver.completed_publications(), 0);
+        let deletes = driver
+            .observations()
+            .into_iter()
+            .filter(|call| call.call == DriverCall::Delete)
+            .count();
+        assert_eq!(
+            deletes,
+            usize::from(anchor != 0 && anchor != user.get() && published_prefix.is_empty()),
+            "O={owned}, anchor={anchor}, published_prefix={published_prefix:?}"
+        );
         assert!(!output.preserves_inflight());
         assert!(output.status_panel_terminal_committed());
         if let Some(id) = dispatch {
@@ -1072,6 +1091,8 @@ async fn terminal_error_live_notice_survives_mirror_and_settles_failed_pg() {
             crate::db::turns::TerminalOutcome::Failed
         );
         assert!(!durable.terminal_delivery_committed);
+        assert_eq!(durable.response_sent_offset, published_prefix.len());
+        assert_eq!(durable.full_response, published_prefix);
         run_postlude(&driver, output, false, false).await;
         let edits = driver
             .observations()

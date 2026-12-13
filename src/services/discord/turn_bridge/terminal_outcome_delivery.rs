@@ -248,6 +248,13 @@ pub async fn run_terminal_outcome_delivery(
     if let Some(guidance) = notice {
         provider_failure = true;
         terminal_delivery_committed = !preserve_inflight_for_cleanup_retry;
+        if terminal_delivery_committed
+            && response_sent_offset == 0
+            && optional_durable_current_msg_id_from_detached(current_msg_id)
+                .is_some_and(|id| id != inflight_state.user_msg_id)
+        {
+            let _ = gateway.delete_message(channel_id, current_msg_id).await;
+        }
         epilogue_response = Some(guidance);
     } else if already_receipted {
         (terminal_delivery_committed, terminal_body_visible) = (true, true);
