@@ -83,7 +83,6 @@ SPLIT_INVENTORY = (
     ('contracts', 'New production file comment-ratio gate'),
     ('contracts', 'Process-global Mutex<()> poison-recovery gate (#5185)'),
     ('contracts', 'Test ROOT file-reference policy'),
-    ('contracts', 'Scheduled-message PG path-filter wiring contract'),
     ('contracts', 'High-risk recovery path-filter selection contract (#5232)'),
     ('contracts', 'Scratch file guard'),
     ('contracts', 'Path integrity check'),
