@@ -73,7 +73,7 @@ pub(super) fn cancel_notification(session: &str) -> Value {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum StopReason {
+pub enum StopReason {
     EndTurn,
     MaxTokens,
     MaxTurnRequests,
@@ -117,17 +117,41 @@ pub(super) enum Update {
 
 const TOOL_TEXT_BYTES: usize = 2000;
 
-/// Reads one `session/update` notification for `session`; another session's update is `None`.
-/// `executing` keeps the ids of calls announced as commands until they settle.
+pub(super) enum SessionUpdate<'a> {
+    Text(String),
+    Thought(String),
+    Tool(&'a Value),
+    Usage(&'a Value),
+    Config(&'a Value),
+    Other,
+}
+
+pub(super) fn session_update<'a>(params: &'a Value, session: &str) -> Option<SessionUpdate<'a>> {
+    if params.get("sessionId")?.as_str()? != session {
+        return None;
+    }
+    let update = params.get("update")?;
+    Some(match update["sessionUpdate"].as_str()? {
+        "agent_message_chunk" => SessionUpdate::Text(flatten_content(&update["content"])),
+        "agent_thought_chunk" => SessionUpdate::Thought(flatten_content(&update["content"])),
+        "tool_call" | "tool_call_update" => SessionUpdate::Tool(update),
+        "usage_update" => SessionUpdate::Usage(update),
+        "config_option_update" => SessionUpdate::Config(update),
+        _ => SessionUpdate::Other,
+    })
+}
+
 pub(super) fn parse_update(
     params: &Value,
     session: &str,
     executing: &mut HashSet<String>,
 ) -> Option<Update> {
-    if params.get("sessionId")?.as_str()? != session {
-        return None;
-    }
-    let update = params.get("update")?;
+    let update = match session_update(params, session)? {
+        SessionUpdate::Text(text) => return Some(Update::Text(text)),
+        SessionUpdate::Thought(_) => return Some(Update::Thought),
+        SessionUpdate::Tool(update) => update,
+        _ => return Some(Update::Other),
+    };
     let field = |key: &str| update.get(key).unwrap_or(&Value::Null);
     let id = field("toolCallId").as_str().map(str::to_owned);
     let call = ToolCall::from_update(update);
@@ -135,8 +159,6 @@ pub(super) fn parse_update(
         executing.insert(call.id.to_owned());
     }
     Some(match field("sessionUpdate").as_str().unwrap_or("") {
-        "agent_message_chunk" => Update::Text(flatten_content(field("content"))),
-        "agent_thought_chunk" => Update::Thought,
         "tool_call" => {
             let title = field("title").as_str().or(field("kind").as_str());
             let input = bounded(&field("rawInput").to_string());
@@ -182,7 +204,7 @@ fn flatten_content(content: &Value) -> String {
     }
 }
 
-fn bounded(text: &str) -> String {
+pub(super) fn bounded(text: &str) -> String {
     if text.len() <= TOOL_TEXT_BYTES {
         return text.to_owned();
     }

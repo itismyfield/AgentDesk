@@ -403,29 +403,41 @@ pub fn set_kv_value(key: &str, value: &str) -> Result<(), String> {
     )
 }
 
+fn direct_pg_pool() -> Result<sqlx::PgPool, String> {
+    load_context()?
+        .pg_pool
+        .ok_or_else(|| "direct runtime pg context is unavailable".to_string())
+}
+
 pub fn get_kv_value(key: &str) -> Result<Option<String>, String> {
-    let ctx = load_context()?;
-    let Some(pool) = ctx.pg_pool.as_ref() else {
-        return Err("direct runtime pg context is unavailable".to_string());
-    };
+    let pool = direct_pg_pool()?;
     let key = key.to_string();
     crate::utils::async_bridge::block_on_pg_result(
-        pool,
-        move |bridge_pool| async move {
-            sqlx::query_scalar::<_, String>(
-                "SELECT value
-                 FROM kv_meta
-                 WHERE key = $1
-                   AND (expires_at IS NULL OR expires_at > NOW())
-                 LIMIT 1",
-            )
-            .bind(&key)
-            .fetch_optional(&bridge_pool)
-            .await
-            .map_err(|err| format!("load pg kv_meta {key}: {err}"))
-        },
+        &pool,
+        move |pool| async move { get_kv_value_async(Some(&pool), &key).await },
         |error| error,
     )
+}
+
+pub async fn get_kv_value_async(
+    pool: Option<&sqlx::PgPool>,
+    key: &str,
+) -> Result<Option<String>, String> {
+    let pool = match pool {
+        Some(pool) => pool.clone(),
+        None => direct_pg_pool()?,
+    };
+    sqlx::query_scalar::<_, String>(
+        "SELECT value
+         FROM kv_meta
+         WHERE key = $1
+           AND (expires_at IS NULL OR expires_at > NOW())
+         LIMIT 1",
+    )
+    .bind(key)
+    .fetch_optional(&pool)
+    .await
+    .map_err(|err| format!("load pg kv_meta {key}: {err}"))
 }
 
 pub fn take_kv_value(key: &str) -> Result<Option<String>, String> {

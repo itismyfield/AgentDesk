@@ -80,14 +80,14 @@ fn writer_state_with_busy(
     let dir = crate::config::runtime_root()
         .unwrap()
         .join(format!("c-native-{channel}"));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("native.jsonl");
+    std::fs::create_dir_all(dir.join("project")).unwrap();
+    let path = dir.join("project").join("persisted-sid.jsonl");
     let session = match busy {
         Some(_) => format!("native-stop-restart-{channel}"),
         None => format!("AgentDesk-claude-c-native-{channel}"),
     };
     let line = |uuid: &str| {
-        serde_json::json!({"type":"user","uuid":uuid,"sessionId":"persisted-sid","message":{"role":"user","content":"own"}}).to_string() + "\n"
+        serde_json::json!({"type":"user","uuid":uuid,"sessionId":"persisted-sid","timestamp":chrono::Utc::now(),"message":{"role":"user","content":"own"}}).to_string() + "\n"
     };
     let past = line("same-text-past") + "{\"type\":\"system\",\"subtype\":\"turn_duration\"}\n";
     std::fs::write(&path, &past).unwrap();
@@ -120,6 +120,9 @@ fn writer_state_with_busy(
         },
     );
     crate::services::claude_tui::readiness::test_support::pre_source(&session, &path);
+    if busy.is_some() {
+        crate::services::claude_tui::activity::bind_source_for_tests(&session);
+    }
     let token = Arc::new(CancelToken::new());
     let old_actor = Arc::downgrade(&token);
     token.bind_claude_tmux_session(&session);
@@ -432,6 +435,10 @@ fn actual_busy_input_restart_and_native_stop_keep_only_the_birth_episode_pg() {
         "AGENTDESK_INSTANCE_ID",
         std::ffi::OsStr::new("native-stop-busy-fixture"),
     );
+    let events = crate::config::runtime_root().unwrap();
+    let install =
+        move || crate::services::tui_prompt_dedupe::binding_events::set_test_root(Some(&events));
+    install();
     let fixture = Fixture::after_shared_test_env_lock();
     let shim = fixture.root.path().join("tmux");
     let script = std::fs::read_to_string(&shim).unwrap().replacen("#!/bin/sh\n", &format!(
@@ -474,7 +481,11 @@ fn actual_busy_input_restart_and_native_stop_keep_only_the_birth_episode_pg() {
         tui_prompt_dedupe::clear_tmux_runtime_binding(state.tmux_session_name.as_deref().unwrap());
         states.push((state, case));
     }
-    let rt = runtime();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .on_thread_start(install)
+        .build()
+        .unwrap();
     let recovered = rt.block_on(Box::pin(async {
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
@@ -538,6 +549,11 @@ fn actual_busy_input_restart_and_native_stop_keep_only_the_birth_episode_pg() {
             );
             let before = std::fs::read_to_string(fixture.root.path().join("native-stop-keys"))
                 .unwrap_or_default();
+            crate::services::claude_tui::activity::deliver_hook_for_tests(
+                session,
+                crate::services::claude_tui::hook_server::HookEventKind::PreToolUse,
+                Some("busy-c-tool"),
+            );
             let result =
                 begin_user_stop(&shared, &ProviderKind::Claude, channel, true, "!stop").await;
             let CommandStop::Native(stop) = result else {

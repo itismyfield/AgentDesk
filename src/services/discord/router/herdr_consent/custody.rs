@@ -47,7 +47,7 @@ impl LiveSink {
         })
     }
 
-    /// The exact original payload may pass admission after release, before consent acknowledgement.
+    #[cfg(test)]
     pub(super) async fn released(&self, intent: &IntentRef) -> Result<bool, String> {
         let key = SettlementKey {
             nonce: "eligibility".into(),

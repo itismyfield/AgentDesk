@@ -8,6 +8,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
+
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
@@ -42,9 +44,9 @@ class GateReviewWiring(unittest.TestCase):
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(text)
 
-    def drift(self, root=None):
+    def drift(self, root=None, *, env=None):
         return subprocess.run([sys.executable, str(ROOT / "scripts/check_generated_doc_drift.py"),
-                               "--repo-root", str(root or self.root)], capture_output=True, text=True)
+                               "--repo-root", str(root or self.root)], capture_output=True, text=True, env=env)
 
     def test_drift_warns_with_candidate_and_exact_files(self):
         self.write(DOCS[3], "regenerated\n")
@@ -66,15 +68,23 @@ class GateReviewWiring(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn("::warning", result.stdout)
 
-    def test_diff_exception_is_not_classified_as_drift(self):
+    def drift_with_git(self, script):
         probe = self.root / "bin/git"
         probe.parent.mkdir()
-        probe.write_text("#!/bin/sh\ncase \"$3\" in\nrev-parse) echo " + self.base +
-                         ";;\n*) echo 'fixture git diff crashed' >&2; exit 128;;\nesac\n")
+        probe.write_text("#!/bin/sh\n" + script)
         probe.chmod(0o755)
-        result = subprocess.run([sys.executable, str(ROOT / "scripts/check_generated_doc_drift.py"),
-                                 "--repo-root", str(self.root)], capture_output=True, text=True,
-                                env={**os.environ, "PATH": f"{probe.parent}:{os.environ['PATH']}"})
+        return self.drift(env={**os.environ, "PATH": f"{probe.parent}:{os.environ['PATH']}",
+                               "REAL_GIT": shutil.which("git")})
+
+    def test_clean_checkout_runs_only_git_diff(self):
+        result = self.drift_with_git('echo "$3" >> "$2/git-calls"\nexec "$REAL_GIT" "$@"\n')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("::warning", result.stdout + result.stderr)
+        self.assertEqual((self.root / "git-calls").read_text().splitlines(), ["diff"])
+
+    def test_diff_exception_is_not_classified_as_drift(self):
+        result = self.drift_with_git("case \"$3\" in\nrev-parse) echo " + self.base +
+                                     ";;\n*) echo 'fixture git diff crashed' >&2; exit 128;;\nesac\n")
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn("::warning", result.stdout)
         self.assertIn("fixture git diff crashed", result.stderr)
@@ -204,16 +214,17 @@ pub enum Commands { Fixture }
                 if path.is_file() and ".git" not in path.relative_to(self.root).parts}
 
     def assert_real_output_scope(self, *, weekly):
+        if weekly:
+            workflow = yaml.safe_load((ROOT / ".github/workflows/regen-docs.yml").read_text())
+            weekly_run = next(step["run"] for step in workflow["jobs"]["regen"]["steps"]
+                              if step.get("name") == "Generate inventory docs")
         for existing in (False, True):
             with self.subTest(existing_snapshots=existing):
                 self.real_generator_fixture(existing_snapshots=existing)
                 before = self.all_file_bytes()
                 env = {**os.environ, "PYTHON": sys.executable, "PYTHONDONTWRITEBYTECODE": "1"}
                 if weekly:
-                    workflow = yaml.safe_load((ROOT / ".github/workflows/regen-docs.yml").read_text())
-                    step = next(step for step in workflow["jobs"]["regen"]["steps"]
-                                if step.get("name") == "Generate inventory docs")
-                    result = subprocess.run(["bash", "-euo", "pipefail", "-c", step["run"]],
+                    result = subprocess.run(["bash", "-euo", "pipefail", "-c", weekly_run],
                                             cwd=self.root, env=env, capture_output=True, text=True)
                 else:
                     head = self.git("rev-parse", "HEAD").stdout.strip()
@@ -231,7 +242,9 @@ pub enum Commands { Fixture }
         self.assert_real_output_scope(weekly=False)
 
     def test_weekly_real_generators_write_only_five_docs(self):
-        self.assert_real_output_scope(weekly=True)
+        with mock.patch.object(yaml, "safe_load", wraps=yaml.safe_load) as parse:
+            self.assert_real_output_scope(weekly=True)
+        parse.assert_called_once()
 
     def test_document_only_push_warns_for_each_generated_path_without_changing_head(self):
         self.real_generator_fixture(existing_snapshots=True)

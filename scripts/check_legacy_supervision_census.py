@@ -11,9 +11,11 @@ from pathlib import Path
 try:
     from scripts import check_durable_frontier_writer_call_sites as classifier
     from scripts import skip_pin_registry as registry
+    from scripts.rust_lex import RustSource
 except ModuleNotFoundError:
     import check_durable_frontier_writer_call_sites as classifier
     import skip_pin_registry as registry
+    from rust_lex import RustSource
 
 D = "src/services/discord/"
 R = D + "runtime_bootstrap/boot_retirement"
@@ -92,16 +94,33 @@ def audit(sources, entries=ENTRIES, protected=PROTECTED, skips=frozenset()):
         if "/legacy_supervision" in path:
             errors.append(f"{path}: deleted RETIRED owner restored")
         pattern = re.compile(SYMBOL.pattern + "|" + RETIRED_GATE.pattern)
-        for match in pattern.finditer(code):
-            owners = FN.findall(code[:match.start()])
-            line = code[:match.start()].count("\n") + 1
-            errors.append(f"{path}:{line}:{owners[-1] if owners else '<item>'}: external {match.group()}")
+        matches = pattern.finditer(code)
+        match = next(matches, None)
+        if match is None:
+            continue
+        functions = FN.finditer(code)
+        function = next(functions, None)
+        owner = "<item>"
+        line = 1
+        previous = 0
+        while match is not None:
+            offset = match.start()
+            while function is not None and function.end() <= offset:
+                owner = function.group(1)
+                function = next(functions, None)
+            line += code.count("\n", previous, offset)
+            previous = offset
+            errors.append(f"{path}:{line}:{owner}: external {match.group()}")
+            match = next(matches, None)
     return errors
 
 def check(root):
     try:
         files, skips = classifier._scan_inputs(root, classifier.PINNED_TEST_ONLY_MODULE_FILES)
-        sources = {p.relative_to(root).as_posix(): classifier._production_text(p) for p in files}
+        sources = {
+            p.relative_to(root).as_posix(): classifier._production_text(p, parsed=RustSource.read(p))
+            for p in files
+        }
         errors = audit(sources, skips={p.relative_to(root).as_posix() for p in skips})
     except (OSError, RuntimeError) as error:
         errors = [str(error)]

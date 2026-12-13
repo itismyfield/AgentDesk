@@ -36,6 +36,7 @@ class RepoCase(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.root = Path(self._tmp.name)
+        self._initialized = False
         for rel, body in TREE.items():
             self.write(rel, body)
 
@@ -49,7 +50,9 @@ class RepoCase(unittest.TestCase):
 
     def findings(self, doc_body: str, doc: str = "docs/page.md") -> list[str]:
         self.write(doc, doc_body)
-        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
+        if not self._initialized:
+            subprocess.run(["git", "init", "-q", str(self.root)], check=True)
+            self._initialized = True
         subprocess.run(["git", "-C", str(self.root), "add", "-A"], check=True)
         return [f.render() for f in CHECKER.scan_repo(self.root)]
 
@@ -61,8 +64,13 @@ class PathExistenceTest(RepoCase):
         self.assertIn("src/services/kanban.rs -> path missing", found[0])
 
     def test_extensionless_token_outside_code_is_prose(self) -> None:
-        self.assertEqual(self.findings("Route via the dashboard/API layer.\n"), [])
-        found = self.findings("Lives under `src/nowhere/`.\n")
+        with mock.patch.object(subprocess, "run", wraps=subprocess.run) as run:
+            self.assertEqual(self.findings("Route via the dashboard/API layer.\n"), [])
+            found = self.findings("Lives under `src/nowhere/`.\n")
+        commands = [call.args[0] for call in run.call_args_list
+                    if call.args[0][0] == "git" and str(self.root) in call.args[0]]
+        self.assertEqual(sum("init" in command for command in commands), 1)
+        self.assertEqual(sum("add" in command for command in commands), 2)
         self.assertIn("src/nowhere -> path missing", found[0])
 
     def test_glob_needs_its_literal_directory(self) -> None:
@@ -71,6 +79,19 @@ class PathExistenceTest(RepoCase):
         self.assertIn("directory missing", found[0])
 
     def test_partial_rust_path_matches_by_suffix(self) -> None:
+        files = [
+            "src/services/discord/turn_bridge/mod.rs",
+            "src/other_turn_bridge/mod.rs",
+            "crates/turn_bridge/mod.rs",
+        ]
+        index = CHECKER.RepoIndex(files, self.root)
+        self.assertEqual(sum(map(len, index.by_basename.values())), len(files))
+        self.assertEqual(index.resolve("docs/page.md", "turn_bridge/mod.rs"), [files[0], files[2]])
+        body = "<!-- doc-path-refs: removed `turn_bridge/mod.rs/` ./turn_bridge/mod.rs bridge/mod.rs -->"
+        self.assertEqual(
+            CHECKER.scan_doc("docs/page.md", body, index),
+            [CHECKER.Finding("docs/page.md", 1, "turn_bridge/mod.rs", "declared removed/proposed but exists")],
+        )
         self.assertEqual(self.findings("Edit `turn_bridge/mod.rs` only.\n"), [])
         found = self.findings("Edit `dod.rs` only.\n")
         self.assertIn("dod.rs -> no tracked .rs file ends with this", found[0])

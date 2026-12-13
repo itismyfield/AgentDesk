@@ -15,7 +15,7 @@ pub struct OwnedRuntimeRoot {
 }
 
 impl OwnedRuntimeRoot {
-    pub(crate) fn covers(&self, root: &Path) -> bool {
+    pub fn covers(&self, root: &Path) -> bool {
         root.canonicalize().is_ok_and(|root| root == self.root)
     }
 }

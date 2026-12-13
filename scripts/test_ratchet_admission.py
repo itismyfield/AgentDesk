@@ -158,6 +158,28 @@ class HotfileRatchetTest(unittest.TestCase):
         self.assertEqual(rc, 0, err)
         self.assertIn(f"WARNING: giant growth: {self.grown}: +1 raw lines (90 -> 91)", err)
 
+    def test_mixed_hotfiles_use_one_blob_batch_and_warn_in_path_order(self):
+        existing = hotfile.REQUIRED_HOTFILES[1]
+        (self.root / existing).write_text("가\r\n나\u2028다", encoding="utf-8")
+        self.init_git(inherited=90)
+        added = "src/new file.rs"
+        self.caps[added] = 2
+        self.write_caps()
+        self.write_size(added, 3)
+        self.write_size(self.grown, 91)
+        with mock.patch.object(subprocess, "run", wraps=subprocess.run) as run:
+            rc, out, err = self.run_check()
+        self.assertEqual(rc, 0, err)
+        self.assertIn(f"OK: {existing} = 3 lines (base {self.base} 3).", out)
+        self.assertEqual(err.splitlines(), [
+            f"WARNING: giant growth: {added}: +1 raw lines (2 -> 3); ceiling is advisory.",
+            f"WARNING: giant growth: {self.grown}: +1 raw lines (90 -> 91); base {self.base} is advisory.",
+        ])
+        commands = [call.args[0] for call in run.call_args_list]
+        shows = [cmd for cmd in commands if "show" in cmd and cmd[-1].startswith(f"{self.base}:src/")]
+        batches = [cmd for cmd in commands if "cat-file" in cmd and "--batch" in cmd]
+        self.assertEqual((len(shows), len(batches)), (0, 1))
+
     def test_git_source_equal_shrink_and_growth_boundary(self):
         self.init_git()
         for size in (100, 99, 101):

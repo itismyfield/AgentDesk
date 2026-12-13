@@ -1,3 +1,4 @@
+use crate::utils::async_bridge::run_async_bridge_pg;
 use rquickjs::{Ctx, Function, Object, Result as JsResult};
 use sqlx::{PgPool, Postgres, QueryBuilder, Row as SqlxRow};
 
@@ -843,17 +844,6 @@ async fn resolve_pipeline_on_pg_tx(
         repo_override.as_ref(),
         agent_override.as_ref(),
     ))
-}
-
-fn run_async_bridge_pg<F, T>(
-    pool: &PgPool,
-    future_factory: impl FnOnce(PgPool) -> F + Send + 'static,
-) -> Result<T, String>
-where
-    F: std::future::Future<Output = Result<T, String>> + Send + 'static,
-    T: Send + 'static,
-{
-    crate::utils::async_bridge::block_on_pg_result(pool, future_factory, |error| error)
 }
 
 pub(super) fn review_state_sync_with_backends(pg_pool: Option<&PgPool>, json_str: &str) -> String {

@@ -13,6 +13,7 @@ use std::time::Duration;
 // async orchestration + session-teardown logic stays here and reaches the
 // moved items by their original bare names via these glob/explicit re-imports.
 pub mod claude_stop_delivery;
+mod claude_stop_foreground;
 pub mod claude_stop_identity;
 pub mod claude_stop_pane;
 mod native_stop;

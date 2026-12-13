@@ -4,7 +4,7 @@
 use sha2::{Digest, Sha256};
 
 use super::super::claude_stop_pane as pane;
-use super::classify_tui_interrupt_phase;
+use super::ClaudeTuiInterruptPhase;
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::tmux_common as screen_state;
 use crate::services::tui_prompt_dedupe::TuiRuntimeBinding;
@@ -52,9 +52,9 @@ impl IdleEvidence {
         at: (u64, &str, &str),
         sources: (&TuiRuntimeBinding, &TuiRuntimeBinding),
         judged: Judged,
+        phase: ClaudeTuiInterruptPhase,
         screen: &str,
     ) -> Self {
-        let (structured, ready, active, draft) = judged;
         let (tail, below_composer_lines) = tail(screen);
         Self {
             channel: at.0,
@@ -71,7 +71,7 @@ impl IdleEvidence {
             foreground_tool_running: pane::foreground_tool_running(screen),
             exact_empty_composer:
                 screen_state::tmux_capture_indicates_claude_tui_exact_empty_composer(screen),
-            phase: classify_tui_interrupt_phase(structured, ready || draft, active).as_str(),
+            phase: phase.as_str(),
             screen_bytes: screen.len(),
             screen_lines: screen.lines().count(),
             screen_sha: sha_hex(screen)[..12].to_owned(),

@@ -98,6 +98,58 @@ async fn watcher_offset_at_eof_preserves_unsent_body_on_failed_delivery_then_ret
     assert!(fixture.load().is_none());
 }
 
+async fn claim_actor(fixture: &Fixture) -> (ChannelId, Arc<CancelToken>) {
+    fixture.claim().await;
+    let channel = ChannelId::new(fixture.state.channel_id);
+    let snapshot = mailbox_snapshot(&fixture.shared, channel).await;
+    (channel, snapshot.cancel_token.expect("captured actor"))
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn terminal_error_round_trip_and_notice_ack_fences() {
+    use super::super::completion_delivery::commit_captured_ready_delivery as commit;
+    use RecoveryRelayOutcome::{Delivered, NoticeOnly, PermanentFailure, TransientFailure};
+    let _guard = crate::config::test_env_lock::acquire_shared_test_env_lock();
+    let mut f = ready_fixture(5_071_907);
+    let key = "tui_terminal_error";
+    let error = serde_json::json!({"message":"reset at 03:00","code":"usage_limit_exceeded"});
+    let mut row = serde_json::to_value(&f.state).unwrap();
+    row["provider"] = "codex".into();
+    row[key] = error.clone();
+    f.state = serde_json::from_value(row).unwrap();
+    let (channel, old) = claim_actor(&f).await;
+    let load = || f.load().unwrap();
+    let first = load();
+    assert_eq!(serde_json::to_value(&first).unwrap()[key], error);
+    let mailbox = f.shared.mailbox(channel);
+    let nonce = first.turn_nonce.clone();
+    let next = Arc::new(CancelToken::from_persisted_turn_nonce(nonce));
+    let owner = UserId::new(first.request_owner_user_id);
+    let user = MessageId::new(first.user_msg_id);
+    mailbox.restore_active_turn(next.clone(), owner, user).await;
+    let notice = |state, actor, outcome| CapturedReadyDeliveryCommit {
+        shared: f.shared.clone(),
+        state,
+        actor: Some(actor),
+        quiet_restart_generation: None,
+        delivery: CapturedRecoveryDelivery::without_anchor(outcome, true),
+    };
+    let ack = |payload| commit(&mailbox, payload);
+    assert!(ack(notice(first.clone(), old, Delivered)).await.is_none());
+    for outcome in [NoticeOnly, PermanentFailure, TransientFailure] {
+        assert!(ack(notice(load(), next.clone(), outcome)).await.is_none());
+    }
+    assert!(ack(notice(first, next.clone(), Delivered)).await.is_none());
+    assert!(load().terminal_receipt.is_none());
+    ack(notice(load(), next, Delivered)).await.unwrap();
+    let kept = load();
+    let stamp = kept.terminal_receipt.unwrap();
+    assert_eq!(stamp.outcome, crate::db::turns::TerminalOutcome::Failed);
+    assert_eq!(kept.response_sent_offset, f.state.response_sent_offset);
+    assert!(!kept.terminal_delivery_committed);
+    assert_eq!(serde_json::to_value(kept).unwrap()[key], error);
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn captured_live_partial_eof_preserves_failures_then_commits_and_clears_current_generation() {
     verify_live_captured_commit(false).await;
@@ -110,12 +162,7 @@ async fn verify_live_captured_commit(adopt_v2: bool) {
     crate::services::discord::runtime_store::set_process_generation_for_tests(Some(5_071_900));
     let mut fixture = Fixture::with_root(5_071_806, root.path(), make_shared_data_for_tests());
     fixture.state.born_generation = 5_071_900;
-    fixture.claim().await;
-    let channel = ChannelId::new(fixture.state.channel_id);
-    let actor = mailbox_snapshot(&fixture.shared, channel)
-        .await
-        .cancel_token
-        .expect("captured actor");
+    let (channel, actor) = claim_actor(&fixture).await;
     if adopt_v2 {
         fixture
             .shared
@@ -173,12 +220,7 @@ async fn committed_partial_cas_cannot_clear_successor_inserted_during_finalizer_
     let _guard = crate::config::test_env_lock::acquire_shared_test_env_lock();
     let mut fixture = ready_fixture(5_071_815);
     fixture.state.turn_nonce = None;
-    fixture.claim().await;
-    let channel = ChannelId::new(fixture.state.channel_id);
-    let original = mailbox_snapshot(&fixture.shared, channel)
-        .await
-        .cancel_token
-        .expect("A actor");
+    let (channel, original) = claim_actor(&fixture).await;
     let mut committed = fixture.load().expect("A row");
     committed.terminal_delivery_committed = true;
     committed.response_sent_offset = committed.full_response.len();
@@ -254,13 +296,8 @@ async fn partial_eof_actual_fallback_uses_own_anchor_snapshot_and_refuses_foreig
     for successor_stage in 0..6 {
         let mut fixture = ready_fixture(5_072_820 + successor_stage);
         fixture.state.turn_nonce = (successor_stage == 5).then(|| "same-nonce".to_string());
-        fixture.claim().await;
+        let (channel, actor) = claim_actor(&fixture).await;
         let state = fixture.load().expect("captured A");
-        let channel = ChannelId::new(state.channel_id);
-        let actor = mailbox_snapshot(&fixture.shared, channel)
-            .await
-            .cancel_token
-            .expect("A actor");
         let context = RecoveryDeliveryContext::from_state(
             &fixture.shared,
             &ProviderKind::Claude,

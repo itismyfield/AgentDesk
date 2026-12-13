@@ -17,6 +17,7 @@ to verify. Deterministic (sorted); stdlib only.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 from pathlib import Path, PurePosixPath
@@ -142,15 +143,30 @@ def unreachable(root: Path, compiled: dict[str, bool], scope: str) -> list[str]:
     return sorted(rel for p, rel in below if p.is_file() and rel not in walked)
 
 
+def walk_once(root: Path, scope: str = DEFAULT_SCOPE) -> dict[str, list[str]]:
+    compiled, gated = scan(root)
+    src_paths = consumers(root, compiled, gated, "src")
+    relay_paths = [rel for rel in src_paths if rel.startswith(f"{scope}/")]
+    return {
+        "src_paths": src_paths,
+        "relay_paths": relay_paths,
+        "relay_globs": globs(compiled, scope, relay_paths),
+        "src_unreachable": unreachable(root, compiled, "src"),
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--scope", default=DEFAULT_SCOPE)
     parser.add_argument(
-        "--format", choices=("paths", "globs", "unreachable"), default="paths"
+        "--format", choices=("paths", "globs", "unreachable", "combined"), default="paths"
     )
     args = parser.parse_args()
     scope = args.scope.rstrip("/")
+    if args.format == "combined":
+        print(json.dumps(walk_once(args.root, scope), indent=1))
+        return 0
     compiled, gated = scan(args.root)
     if args.format == "unreachable":
         print("\n".join(unreachable(args.root, compiled, scope)))

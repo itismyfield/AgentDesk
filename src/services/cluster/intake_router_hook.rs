@@ -18,7 +18,6 @@ use crate::db::intake_outbox::{
     IntakeInsertConflict, classify_insert_pending_error, insert_pending,
 };
 use crate::db::intake_outbox_open_status::INTAKE_OUTBOX_OPEN_STATUSES_SQL;
-use crate::db::intake_outbox_status::IntakeOutboxStatus;
 use crate::services::tui_o::cutover::intake_route::{self, IntakeRoute};
 use sqlx::PgPool;
 
@@ -47,11 +46,11 @@ pub use super::intake_routing_config::{
 
 mod model;
 mod placement;
-use model::build_payload_for_insert;
 pub use model::{
     IntakeBlockedReason, IntakeRouterContext, IntakeRouterDecision, IntakeRoutingBasis,
     ObservedIntakeOutcome, RanLocalReason, ResolvedSessionOwner, TransientIntake,
 };
+use model::{apply_observe_mode, build_payload_for_insert, open_route_precheck, required_block};
 use placement::route_by_preference;
 
 /// How long a fallback switch waits for the old owner before its cleanup fallback.
@@ -69,12 +68,6 @@ fn worker_heartbeat_lease_secs() -> u64 {
         .map(|config| config.cluster.lease_ttl_secs)
         .unwrap_or_else(|| crate::config::ClusterConfig::default().lease_ttl_secs)
         .max(1)
-}
-
-fn required_block(detail: String) -> IntakeRouterDecision {
-    IntakeRouterDecision::Blocked {
-        reason: IntakeBlockedReason::RoutingDependencyFailed { detail },
-    }
 }
 
 fn required_node_reasons(
@@ -271,42 +264,9 @@ async fn route_intake(pool: &PgPool, ctx: &IntakeRouterContext<'_>) -> IntakeRou
             unreachable!("owner fail-safe outcomes return before the open-route fence")
         }
     };
-    match existing_open_route(pool, ctx.channel_id).await {
-        Ok(Some((_, _, existing_user_msg_id, _, _))) if existing_user_msg_id == ctx.user_msg_id => {
-            return apply_observe_mode(
-                ctx.mode,
-                IntakeRouterDecision::SkippedDuplicate { resolved_owner },
-            );
-        }
-        Ok(Some((
-            open_route_id,
-            target_instance_id,
-            _,
-            open_route_status,
-            open_route_age_secs,
-        ))) => {
-            return apply_observe_mode(
-                ctx.mode,
-                IntakeRouterDecision::DeferredOpenRoute {
-                    target_instance_id,
-                    open_route_id: Some(open_route_id),
-                    open_route_status: Some(open_route_status),
-                    open_route_age_secs: open_route_age_secs.map(|age| age as u64),
-                    resolved_owner,
-                },
-            );
-        }
-        Ok(None) => {}
-        Err(error) => {
-            return apply_observe_mode(
-                ctx.mode,
-                IntakeRouterDecision::Blocked {
-                    reason: IntakeBlockedReason::RoutingDependencyFailed {
-                        detail: format!("open route lookup: {error}"),
-                    },
-                },
-            );
-        }
+    let route = existing_open_route(pool, ctx.channel_id).await;
+    if let Some(decision) = open_route_precheck(route, ctx.user_msg_id, resolved_owner, ctx.mode) {
+        return decision;
     }
 
     match owner {
@@ -502,44 +462,10 @@ enum ObserveTargetKind {
     PreferredLabels,
 }
 
-fn apply_observe_mode(
-    mode: IntakeRoutingMode,
-    decision: IntakeRouterDecision,
-) -> IntakeRouterDecision {
-    if !matches!(mode, IntakeRoutingMode::Observe) {
-        return decision;
-    }
-
-    let outcome = match decision {
-        IntakeRouterDecision::RanLocal {
-            reason: RanLocalReason::LiveSessionOwnerIsLocal,
-        } => ObservedIntakeOutcome::WouldKeepLocalExistingOwner,
-        IntakeRouterDecision::RanLocal { reason } => {
-            ObservedIntakeOutcome::WouldKeepNoOwnerLocal { reason }
-        }
-        IntakeRouterDecision::SkippedDuplicate { resolved_owner } => {
-            ObservedIntakeOutcome::WouldSkipDuplicate { resolved_owner }
-        }
-        IntakeRouterDecision::DeferredOpenRoute {
-            target_instance_id,
-            resolved_owner,
-            ..
-        } => ObservedIntakeOutcome::WouldDeferOpenRoute {
-            target_instance_id,
-            resolved_owner,
-        },
-        IntakeRouterDecision::Blocked { reason } => ObservedIntakeOutcome::WouldBlock { reason },
-        IntakeRouterDecision::Observed { .. } | IntakeRouterDecision::Forwarded { .. } => {
-            unreachable!("observe conversion accepts only a mutation-free routing decision")
-        }
-    };
-    IntakeRouterDecision::Observed { outcome }
-}
-
 async fn existing_open_route(
     pool: &PgPool,
     channel_id: &str,
-) -> Result<Option<(i64, String, String, IntakeOutboxStatus, Option<i64>)>, sqlx::Error> {
+) -> Result<Option<model::OpenRouteLookupRow>, sqlx::Error> {
     let query = format!(
         "SELECT id, target_instance_id, user_msg_id, status,
                 GREATEST(0, EXTRACT(EPOCH FROM (NOW() - created_at)))::BIGINT
@@ -580,36 +506,9 @@ async fn route_to_instance(
         | ObserveTargetKind::AgentDefault
         | ObserveTargetKind::PreferredLabels => ResolvedSessionOwner::NoOwner,
     };
-    match existing_open_route(pool, ctx.channel_id).await {
-        Ok(Some((_, _, existing_user_msg_id, _, _))) if existing_user_msg_id == ctx.user_msg_id => {
-            return apply_observe_mode(
-                ctx.mode,
-                IntakeRouterDecision::SkippedDuplicate { resolved_owner },
-            );
-        }
-        Ok(Some((open_route_id, existing_target, _, open_route_status, open_route_age_secs))) => {
-            return apply_observe_mode(
-                ctx.mode,
-                IntakeRouterDecision::DeferredOpenRoute {
-                    target_instance_id: existing_target,
-                    open_route_id: Some(open_route_id),
-                    open_route_status: Some(open_route_status),
-                    open_route_age_secs: open_route_age_secs.map(|age| age as u64),
-                    resolved_owner,
-                },
-            );
-        }
-        Ok(None) => {}
-        Err(error) => {
-            return apply_observe_mode(
-                ctx.mode,
-                IntakeRouterDecision::Blocked {
-                    reason: IntakeBlockedReason::RoutingDependencyFailed {
-                        detail: format!("open route lookup: {error}"),
-                    },
-                },
-            );
-        }
+    let route = existing_open_route(pool, ctx.channel_id).await;
+    if let Some(decision) = open_route_precheck(route, ctx.user_msg_id, resolved_owner, ctx.mode) {
+        return decision;
     }
 
     // Recheck immediately before creating work, including explicit overrides
@@ -673,7 +572,7 @@ async fn route_to_instance(
         );
     }
 
-    if matches!(ctx.mode, IntakeRoutingMode::Observe) {
+    if ctx.mode.is_observe() {
         let outcome = match observe_target_kind {
             ObserveTargetKind::LiveForeignOwner => {
                 ObservedIntakeOutcome::WouldForwardLiveForeignOwner {
@@ -719,24 +618,9 @@ async fn route_to_instance(
         Err(error) => match classify_insert_pending_error(&error) {
             Some(IntakeInsertConflict::OpenRoutePerChannel) => {
                 match existing_open_route(pool, ctx.channel_id).await {
-                    Ok(Some((_, _, existing_user_msg_id, _, _)))
-                        if existing_user_msg_id == ctx.user_msg_id =>
-                    {
-                        IntakeRouterDecision::SkippedDuplicate { resolved_owner }
+                    Ok(Some(route)) => {
+                        model::open_route_decision(route, ctx.user_msg_id, resolved_owner)
                     }
-                    Ok(Some((
-                        open_route_id,
-                        existing_target,
-                        _,
-                        open_route_status,
-                        open_route_age_secs,
-                    ))) => IntakeRouterDecision::DeferredOpenRoute {
-                        target_instance_id: existing_target,
-                        open_route_id: Some(open_route_id),
-                        open_route_status: Some(open_route_status),
-                        open_route_age_secs: open_route_age_secs.map(|age| age as u64),
-                        resolved_owner,
-                    },
                     Ok(None) => IntakeRouterDecision::DeferredOpenRoute {
                         target_instance_id: target.to_string(),
                         open_route_id: None,
@@ -1563,6 +1447,8 @@ pub mod pg_tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn distinct_open_route_never_executes_local_pg() {
+        use crate::db::intake_outbox_status::IntakeOutboxStatus;
+
         let pg_db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate().await;
 

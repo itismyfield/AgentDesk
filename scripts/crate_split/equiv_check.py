@@ -44,6 +44,7 @@ import os
 import re
 import subprocess
 import sys
+from bisect import bisect_left
 from dataclasses import dataclass, field
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -62,6 +63,7 @@ MINGW_INCLUDE = "/opt/homebrew/opt/mingw-w64/toolchain-x86_64/x86_64-w64-mingw32
 OLD_MOVED, NEW_MOVED = "\x1b[35m", "\x1b[36m"
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 HUNK = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+STRING_LITERAL = re.compile(r'b?r(#*)"[\s\S]*?"\1|b?"(?:\\.|[^"\\])*"')
 PLATFORM_WORD = re.compile(r"\b(?:unix|windows|target_os|target_family)\b")
 PLATFORM_CFG = re.compile(
     r"cfg!?\s*\(.*\b(?:unix|windows|target_os|target_family)\b|std::os::(?:unix|windows)"
@@ -383,9 +385,8 @@ def close_of(text: str, start: int):
     """Index of the bracket closing text[start] (one of `([{`); strings are skipped."""
     pairs, stack, i = {"(": ")", "[": "]", "{": "}"}, [], start
     while i < len(text):
-        lit = re.match(r'b?r(#*)"[\s\S]*?"\1|b?"(?:\\.|[^"\\])*"', text[i:]) if text[i] in 'br"' else None
-        if lit and lit.end():
-            i += lit.end()
+        if text[i] in 'br"' and (lit := STRING_LITERAL.match(text, i)):
+            i = lit.end()
             continue
         if text[i] in pairs:
             stack.append(pairs[text[i]])
@@ -400,7 +401,15 @@ def close_of(text: str, start: int):
 def platform_lines(text: str) -> set:
     """1-based lines inside a platform cfg (`#[cfg(..)]`, `#[cfg_attr(..)]`, `cfg!(..)` naming unix, windows,
     target_os or target_family), including the whole item an attribute gates (KR-C1 review P2-4)."""
-    out, line_at = set(), lambda pos: text.count("\n", 0, pos) + 1
+    out = set()
+    newlines = None
+
+    def line_at(pos: int) -> int:
+        nonlocal newlines
+        if newlines is None:
+            newlines = [match.start() for match in re.finditer("\n", text)]
+        return bisect_left(newlines, pos) + 1
+
     for m in re.finditer(r"#(!?)\[\s*cfg(?:_attr)?\s*\(|\bcfg!\s*\(", text):
         end = close_of(text, m.end() - 1)
         if end is None or not PLATFORM_WORD.search(text[m.end():end]):

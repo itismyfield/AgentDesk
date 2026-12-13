@@ -299,6 +299,170 @@ async fn reject_first_receipt(
 }
 
 #[tokio::test]
+async fn journal_reopens_only_the_recorded_delivery_plan() {
+    use serde_json::{Value, json};
+    use std::fs;
+
+    let fixture = Fixture::new();
+    let gate = &fixture.gate;
+    let epoch = fixture.epoch();
+    let key = TurnKey {
+        nonce: "14ba134f-3da8-4e80-81e6-e294c4908d19".parse().unwrap(),
+        ..fixture.key
+    };
+    let lease = TurnLease {
+        key,
+        ..fixture.lease
+    };
+    let origin = serde_json::from_value(json!({
+        "delivery": 42, "provider": "antigravity", "channel": "7", "executor": "executor",
+        "generation": 3, "receipt": 41, "nonce": "episode", "incarnation": "original",
+        "binding": {"native": "original"}
+    }))
+    .unwrap();
+    let body = "short answer";
+    let plan = Plan::derive(
+        Seal {
+            key,
+            last_seq: 8,
+            terminal: Terminal::Done {
+                conversation: "41ba1a3e-af8b-4bf8-9046-5d6cce583862".parse().unwrap(),
+                body: body.into(),
+                sha256: hash(body),
+                split_version: 1,
+            },
+        },
+        Some(&origin),
+    )
+    .unwrap();
+    let path = fixture.dir().join("100.json");
+    let read = || serde_json::from_slice::<Value>(&fs::read(&path).unwrap()).unwrap();
+    let restore = || {
+        serde_json::from_slice::<State>(&fs::read(&path).unwrap())
+            .unwrap()
+            .restore_plan()
+    };
+    let wire = Wire::default();
+    let effects = Effects::default();
+    let mut store = fixture.open_store();
+    let mut replay = Replay::open(&mut store, gate, epoch, lease, &plan).unwrap();
+    assert_eq!(
+        replay.advance(&wire, &Delivery, &effects).await.unwrap(),
+        Progress::More
+    );
+    let prepared = read();
+    assert_eq!(
+        prepared["recorded"]["terminal"]["Done"]["body"], body,
+        "missing terminal source before POST"
+    );
+    assert_eq!(prepared["recorded"]["output_origin"], json!(origin));
+    assert_eq!(prepared["version"], 3);
+    *wire.next.lock().unwrap() = Some(Post::Unknown);
+    assert!(matches!(
+        replay.advance(&wire, &Delivery, &effects).await.unwrap(),
+        Progress::Held(_)
+    ));
+    drop(replay);
+    drop(store);
+    let handed = read();
+    assert_eq!(handed["version"], 3);
+    let restored = restore().unwrap();
+    assert_eq!(restored, plan);
+    let mut store = fixture.open_store();
+    let mut replay = Replay::recover(&mut store, gate, epoch, &restored).unwrap();
+    finish(&mut replay, &wire, &effects).await;
+    assert_eq!(wire.calls.load(Ordering::Relaxed), 2);
+    drop(replay);
+    let complete = read();
+    assert_eq!(complete["ended"], "Complete");
+    assert_eq!(restore().unwrap(), plan);
+    let stale = TurnLease {
+        revision: id(2),
+        ..lease
+    };
+    assert!(matches!(
+        Replay::open(&mut store, gate, epoch, stale, &plan),
+        Err(Error::Store(StoreError::Halt(_)))
+    ));
+    for (snapshot, pointer, replacement) in [
+        (&handed, "/attempt", json!("HandedOff")),
+        (&handed, "/ended", json!("Footer")),
+        (&complete, "/version", json!(2)),
+        (&complete, "/recorded", Value::Null),
+        (&complete, "/key/nonce", json!(Uuid::new_v4())),
+        (&complete, "/key/id", json!(101)),
+        (&complete, "/key/destination", json!(8)),
+        (&complete, "/recorded/output_origin/generation", json!(4)),
+        (
+            &complete,
+            "/recorded/terminal/Done/body",
+            json!("another reply"),
+        ),
+        (
+            &complete,
+            "/recorded/terminal/Done/sha256",
+            json!(hash("another reply")),
+        ),
+        (&complete, "/last_seq", json!(9)),
+        (&complete, "/recorded/terminal/Done/split_version", json!(2)),
+        (&complete, "/fingerprint", json!(hash("other plan"))),
+        (&complete, "/receipts", json!([])),
+        (&complete, "/footer", Value::Null),
+        (&complete, "/attempt", json!("Prepared")),
+        (&complete, "/ended", json!("Footer")),
+    ] {
+        let mut damaged = snapshot.clone();
+        *damaged.pointer_mut(pointer).unwrap() = replacement;
+        fs::write(&path, serde_json::to_vec(&damaged).unwrap()).unwrap();
+        assert!(matches!(restore(), Err(StoreError::Halt(_))), "{pointer}");
+        assert!(
+            matches!(
+                Replay::recover(&mut store, gate, epoch, &plan),
+                Err(Error::Store(StoreError::Halt(_)))
+            ),
+            "{pointer}"
+        );
+    }
+    assert_eq!(
+        plan.body[0].correlation,
+        "agy:d1b1bc77844b20fbd5014fdad725cd98"
+    );
+    assert_eq!(
+        plan.footer.correlation,
+        "agy:263db32850725de60bbcb098ddb2ad1c"
+    );
+    let wire = Wire::default();
+    let effects = Effects::default();
+    for (version, mut legacy) in [(2, handed), (1, complete)] {
+        legacy.as_object_mut().unwrap().remove("recorded");
+        legacy["version"] = json!(version);
+        legacy["fingerprint"] = json!([
+            238, 195, 187, 242, 162, 62, 219, 228, 168, 98, 1, 233, 138, 123, 95, 24, 211, 224,
+            146, 45, 105, 159, 146, 30, 118, 92, 196, 122, 241, 193, 34, 120
+        ]);
+        let bytes = serde_json::to_vec_pretty(&legacy).unwrap();
+        fs::write(&path, &bytes).unwrap();
+        assert!(restore().is_err());
+        let mut replay = Replay::recover(&mut store, gate, epoch, &plan).unwrap();
+        if version == 1 {
+            assert_eq!(
+                replay.advance(&wire, &Delivery, &effects).await.unwrap(),
+                Progress::Complete
+            );
+        } else {
+            assert!(matches!(
+                replay.journal.state().attempt,
+                Some(Attempt::HandedOffWithHistory { .. })
+            ));
+        }
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+    }
+    assert_eq!(wire.calls.load(Ordering::Relaxed), 0);
+    assert!(effects.calls.borrow().is_empty());
+    assert_eq!(effects.wake_requests.get(), 0);
+}
+
+#[tokio::test]
 async fn receipt_write_rejection_recovers_the_exact_post() {
     let fixture = Fixture::new();
     let plan = fixture.plan("short answer");
@@ -527,5 +691,53 @@ async fn agy_queue_completion_requires_durable_evidence() {
     assert_eq!(effects.wake_requests.get(), 3);
     assert_eq!(effects.claims.get(), 1);
     assert_eq!(effects.releases.get(), 1);
+    assert_eq!(wire.calls.load(Ordering::Relaxed), plan.body.len() + 1);
+}
+
+#[tokio::test]
+async fn restart_confirms_later_piece_minted_below_prior_receipt_in_same_millisecond() {
+    let fixture = Fixture::new();
+    let plan = fixture.plan(&"long answer\n".repeat(400));
+    assert!(plan.body.len() > 1);
+    let wire = Wire::default();
+    let millisecond = 1_700_000_000_000_u64 << 22;
+    let effects = Effects::default();
+    let mut store = fixture.open_store();
+    let mut replay = Replay::open(
+        &mut store,
+        &fixture.gate,
+        fixture.epoch(),
+        fixture.lease,
+        &plan,
+    )
+    .unwrap();
+    *wire.minted.lock().unwrap() = Some(id(millisecond | 5));
+    for _ in 0..3 {
+        assert_eq!(
+            replay.advance(&wire, &Delivery, &effects).await.unwrap(),
+            Progress::More
+        );
+    }
+    assert_eq!(replay.journal.state().receipts.len(), 1);
+    let posted = id(millisecond | 3);
+    *wire.minted.lock().unwrap() = Some(posted);
+    *wire.next.lock().unwrap() = Some(Post::Unknown);
+    assert!(matches!(
+        replay.advance(&wire, &Delivery, &effects).await.unwrap(),
+        Progress::Held(_)
+    ));
+    drop(replay);
+    drop(store);
+    let mut store = fixture.open_store();
+    let mut replay = Replay::recover(&mut store, &fixture.gate, fixture.epoch(), &plan).unwrap();
+    assert_eq!(
+        replay.advance(&wire, &Delivery, &effects).await.unwrap(),
+        Progress::More
+    );
+    let receipts = &replay.journal.state().receipts;
+    assert_eq!(receipts.len(), 2);
+    assert_eq!(receipts[1].message, posted);
+    assert_eq!(wire.calls.load(Ordering::Relaxed), 2);
+    finish(&mut replay, &wire, &effects).await;
     assert_eq!(wire.calls.load(Ordering::Relaxed), plan.body.len() + 1);
 }

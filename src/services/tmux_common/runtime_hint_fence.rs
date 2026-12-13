@@ -5,6 +5,7 @@ use crate::services::session_host::{
     self, TmuxSourceAuthority, agentdesk_temp_dir, current_tmux_owner_marker,
     persistent_sessions_dir, try_with_tmux_source_authority, with_tmux_source_authority,
 };
+#[cfg(unix)]
 use std::{
     collections::HashMap,
     ffi::CString,
@@ -300,6 +301,7 @@ impl RuntimeHintFence {
         #[cfg(unix)]
         Self::reject_reentry(session)?;
         if initialize {
+            #[cfg(unix)]
             let _ = agentdesk_temp_dir();
         }
         let acquired = match tokio::runtime::Handle::try_current()
@@ -322,6 +324,7 @@ impl RuntimeHintFence {
         Self::reject_reentry(session)?;
         let blocking_session = session.to_owned();
         let fence = tokio::task::spawn_blocking(move || {
+            #[cfg(unix)]
             let _ = agentdesk_temp_dir();
             Self::acquire_mode(&blocking_session, false)
         })
