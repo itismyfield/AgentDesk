@@ -168,12 +168,17 @@ pub fn reconnect_at_boot(shared: &Arc<SharedData>) -> bool {
     reconnect_pass(shared, &shared.provider, true)
 }
 
+enum ReplayChannel {
+    Child(u64),
+    AwaitParent(u64),
+}
+
 fn replay_channel(
     runtime: &Handle,
     shared: &SharedData,
     row: &HostedObservation,
     boot: bool,
-) -> Option<u64> {
+) -> Option<ReplayChannel> {
     let HostedRecord::Known(record) = &row.record else {
         return None;
     };
@@ -182,16 +187,23 @@ fn replay_channel(
         return None;
     }
     let channel = owner.channel_id.parse::<u64>().ok().filter(|id| *id != 0)?;
-    if let (Some(_), false) = thread_host::recovery_policy(channel) {
+    if crate::services::turn_host::expected_owner(&shared.provider, channel, row.session_key())
+        .as_ref()
+        != Some(owner)
+        || matches!(thread_host::recovery_policy(channel), (Some(_), false))
+    {
         return None;
     }
-    let relation = relation(channel);
-    if !matches!(relation, Relation::Child { .. })
-        && (boot || relation == Relation::Unresolved)
+    let prior = relation(channel);
+    if !matches!(prior, Relation::Child { .. })
+        && (boot || prior == Relation::Unresolved)
         && let Some(http) = shared.serenity_http_or_token_fallback()
     {
         let id = ChannelId::new(channel);
         let _ = runtime.block_on(resolve_thread_parent_and_record(&http, id));
+    }
+    if relation(channel) == Relation::Unresolved {
+        return Some(ReplayChannel::AwaitParent(channel));
     }
     thread_host::checked_child_endpoint(channel, row)?;
     if record.state == HostedState::Pending {
@@ -205,7 +217,7 @@ fn replay_channel(
         )
         .ok()?;
     }
-    Some(channel)
+    Some(ReplayChannel::Child(channel))
 }
 
 fn reconnect_pass(shared: &Arc<SharedData>, provider: &ProviderKind, boot: bool) -> bool {
@@ -286,7 +298,7 @@ fn reconnect_pass(shared: &Arc<SharedData>, provider: &ProviderKind, boot: bool)
             reconnect,
             candidate,
         };
-        let child = replay_channel(&runtime, shared, row, boot);
+        let replay = replay_channel(&runtime, shared, row, boot);
         if record.state == HostedState::Retired {
             if boot {
                 continue;
@@ -302,11 +314,18 @@ fn reconnect_pass(shared: &Arc<SharedData>, provider: &ProviderKind, boot: bool)
             }
             continue;
         }
-        if let Some(channel) = child {
-            held.insert(channel);
-        } else if boot {
-            continue;
-        }
+        let child = match replay {
+            Some(ReplayChannel::Child(channel)) => {
+                held.insert(channel);
+                Some(channel)
+            }
+            Some(ReplayChannel::AwaitParent(channel)) => {
+                held.insert(channel);
+                continue;
+            }
+            None if boot => continue,
+            None => None,
+        };
         let bound = !boot && record.state == HostedState::Bound;
         let seen = seen.filter(|_| child.is_none_or(|id| bound && thread_host::runs_herdr(id)));
         let result = if let Some(candidate) = root_replaced::candidate_for(row) {
@@ -415,10 +434,18 @@ fn resolve_unplaced_rows(
         };
         let owner = &record.owner;
         let channel = owner.channel_id.parse::<u64>().ok().filter(|id| *id != 0);
-        if let Some(channel) = replay_channel(runtime, shared, row, boot) {
-            held.insert(channel);
-        } else if boot || channel.is_some_and(|id| thread_host::recovery_policy(id).1) {
-            continue;
+        match replay_channel(runtime, shared, row, boot) {
+            Some(ReplayChannel::Child(channel)) => {
+                held.insert(channel);
+            }
+            Some(ReplayChannel::AwaitParent(channel)) => {
+                held.insert(channel);
+                continue;
+            }
+            None if boot || channel.is_some_and(|id| thread_host::recovery_policy(id).1) => {
+                continue;
+            }
+            None => {}
         }
         let endpoint = channel.and_then(|id| thread_host::recovery_policy(id).0);
         let (Some(channel), Some(endpoint)) = (channel, endpoint) else {

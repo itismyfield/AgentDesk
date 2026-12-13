@@ -225,6 +225,10 @@ pub fn result_for_test(row: &HostedObservation) -> Option<Recovery> {
             .map(|entry| entry.result.clone())
     })
 }
+fn unplaced_retired(record: &HostedExecution) -> bool {
+    record.state == HostedState::Retired && record.location.is_none() && record.expected.is_none()
+}
+
 fn local(
     shared: &SharedData,
     record: &HostedExecution,
@@ -250,15 +254,18 @@ fn local(
     if owner.discord_token_hash != shared.token_hash
         || owner.owner_node != node
         || owner.runtime_root != root.display().to_string()
-        || record.location.as_ref().is_none_or(|at| {
-            at.host != "herdr"
-                || at.execution_node != node
-                || endpoint.execution_node != node
-                || at.endpoint_config_key != endpoint.key
-                || std::path::Path::new(&at.socket_addr) != endpoint.socket_path
-                || at.named_session != endpoint.herdr_session
-                || at.pane_id.is_empty()
-        })
+        || endpoint.execution_node != node
+        || record.location.as_ref().map_or_else(
+            || !unplaced_retired(record),
+            |at| {
+                at.host != "herdr"
+                    || at.execution_node != node
+                    || at.endpoint_config_key != endpoint.key
+                    || std::path::Path::new(&at.socket_addr) != endpoint.socket_path
+                    || at.named_session != endpoint.herdr_session
+                    || at.pane_id.is_empty()
+            },
+        )
     {
         return Err("local owner or endpoint differs".into());
     }
@@ -353,14 +360,15 @@ pub(in crate::services::discord) fn settlement_confirmed(row: &HostedObservation
         return false;
     };
     record.state == HostedState::Retired
-        && cache(|entries| {
-            entries.get(&row.session_id()).is_some_and(|old| {
-                old.row == *row
-                    && old.row.session_key() == row.session_key()
-                    && old.result == Recovery::Retired
-            })
-        })
-        && crate::services::claude::herdr_turn::input_held(&record.execution_nonce) == Ok(false)
+        && (unplaced_retired(record)
+            || cache(|entries| {
+                entries.get(&row.session_id()).is_some_and(|old| {
+                    old.row == *row
+                        && old.row.session_key() == row.session_key()
+                        && old.result == Recovery::Retired
+                })
+            }))
+        && crate::services::claude::herdr_turn::not_held(&record.execution_nonce).is_ok()
 }
 
 pub(super) async fn publish_scoped_settlement(
@@ -392,6 +400,9 @@ pub async fn recover_retired(
     };
     if record.state != HostedState::Retired {
         return Recovery::Held("execution is not Retired".into());
+    }
+    if unplaced_retired(record) {
+        return recover_inner(shared, pool, row, transition, false).await;
     }
     if transition.is_none() && settlement_confirmed(row) {
         return Recovery::Retired;
@@ -476,6 +487,12 @@ async fn recover_inner(
         }
         if let Err(e) = quiet(shared, &provider, channel, &record.owner.logical_key).await {
             return held(e);
+        }
+        if unplaced_retired(record) {
+            return match crate::services::claude::herdr_turn::not_held(&record.execution_nonce) {
+                Ok(()) => Recovery::Retired,
+                Err(reason) => held(reason),
+            };
         }
         return cleanup(shared, &provider, row, record).await;
     }

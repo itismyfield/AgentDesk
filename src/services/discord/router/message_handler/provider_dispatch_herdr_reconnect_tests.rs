@@ -212,14 +212,17 @@ fn t_r1_a_restart_reconnects_a_matched_bound_pane_and_its_next_turn_prompts_once
 
 #[test]
 fn t_s2_6_t_s2_9_child_boot_holds_replay_until_its_own_pane_and_source_bind_pg() {
+    use crate::services::agent_protocol::RuntimeHandoffKind;
     use crate::services::discord::queue_io::input_owner::restart_gate;
     use crate::services::discord::recovery_engine::herdr_reader::reconnect_at_boot;
     use crate::services::discord::router::intake_dispatch::WRITER_HELD;
     use crate::services::discord::session_transition::UnplacedLease;
+    use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
     use crate::services::session_host::{
-        surface_policy::{Relation, force_relation_for_test},
+        surface_policy::{Relation, relation},
         thread_host,
     };
+    use crate::services::tui_o::cutover::test_override;
     use poise::serenity_prelude::ChannelId;
 
     static WAKES: AtomicUsize = AtomicUsize::new(0);
@@ -256,11 +259,22 @@ fn t_s2_6_t_s2_9_child_boot_holds_replay_until_its_own_pane_and_source_bind_pg()
     let _runtime = fx.rt.enter();
     let _registry = fx.rig.registry_on_this_thread();
     let _hosts = crate::config::session_hosts::force_config_for_test(&config);
-    let _relation = force_relation_for_test(CHANNEL, Relation::Child { parent });
+    let writer_boot = test_override::force_candidates(&[(parent, RuntimeHandoffKind::ClaudeTui)]);
+    let mock = discord_mock::DiscordMockState::new();
+    mock.allow_channel(CHANNEL);
+    mock.allow_channel(parent);
+    mock.name_channel(parent, "parent");
+    mock.add_thread(CHANNEL, parent);
+    mock.fail_channel(CHANNEL);
+    let (ctx, server) = fx.rt.block_on(async {
+        let (proxy, gateway, server) = discord_mock::start(mock.clone()).await;
+        (discord_mock::serenity_context(proxy, gateway).await, server)
+    });
     let mut shared =
         crate::services::discord::make_shared_data_for_tests_with_storage(Some(fx.pool.clone()));
     let data = Arc::get_mut(&mut shared).unwrap();
     data.token_hash = TOKEN.into();
+    data.http.cached_serenity_ctx.set(ctx).unwrap();
     data.router_ports.owner_wake = |_, id| {
         assert_eq!(id.get(), CHANNEL);
         WAKES.fetch_add(1, Ordering::SeqCst);
@@ -271,8 +285,12 @@ fn t_s2_6_t_s2_9_child_boot_holds_replay_until_its_own_pane_and_source_bind_pg()
     fx.rig.show_panes(&[]);
     let channel = ChannelId::new(CHANNEL);
     let busy = UnplacedLease::try_acquire(shared.as_ref(), channel).unwrap();
+    assert_eq!(relation(CHANNEL), Relation::NotChild);
     assert!(reconnect_at_boot(&shared));
-    drop(busy);
+    assert!(mock.failed_channel_reads() > 0);
+    assert_eq!(relation(CHANNEL), Relation::Unresolved);
+    assert!(held());
+    reconnect_restarted_herdr_with_shared(&shared, &shared.provider);
     assert!(held());
     assert_eq!(fx.record(), HostedRecord::Known(unplaced.clone()));
     assert_eq!(
@@ -327,6 +345,10 @@ fn t_s2_6_t_s2_9_child_boot_holds_replay_until_its_own_pane_and_source_bind_pg()
             .await
             .unwrap();
     });
+    mock.heal_channel(CHANNEL);
+    assert!(reconnect_at_boot(&shared));
+    assert_eq!(relation(CHANNEL), Relation::Child { parent });
+    drop(busy);
     {
         use crate::services::herdr_launch::unplaced::{
             ChannelPane, Resolution, Unplaced, resolve_unplaced,
@@ -433,6 +455,8 @@ fn t_s2_6_t_s2_9_child_boot_holds_replay_until_its_own_pane_and_source_bind_pg()
     assert_eq!(WAKES.load(Ordering::SeqCst), 2);
     assert_eq!(launcher.creates.load(Ordering::SeqCst), 1);
     assert_eq!(fx.rig.sends(), prompt_sends());
+    server.abort();
+    drop(writer_boot);
     reset();
     fx.rt.block_on(async {
         sqlx::query("UPDATE sessions SET hosted_execution = NULL WHERE channel_id = $1")

@@ -306,11 +306,18 @@ pub async fn reset_slot_thread_bindings_excluding_pg(
     .await
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SlotThreadReset {
+    Archive,
+    Missing,
+    Foreign,
+}
+
 pub(crate) async fn rotate_current_slot_thread_pg(
     row_guard: SlotRowGuard,
     pool: &PgPool,
     binding: &SlotThreadBinding,
-    parent: u64,
+    (parent, reset): (u64, SlotThreadReset),
     dispatch_id: &str,
     entry_id: Option<&str>,
 ) -> Result<bool, String> {
@@ -322,7 +329,7 @@ pub(crate) async fn rotate_current_slot_thread_pg(
         pool,
         &binding.agent_id,
         binding.slot_index,
-        Some((parent, thread)),
+        Some((parent, thread, reset)),
         (Some(dispatch_id), entry_id),
     )
     .await?;
@@ -489,7 +496,7 @@ async fn rotate_slot_threads_pg(
     pool: &PgPool,
     agent_id: &str,
     slot_index: i64,
-    only_binding: Option<(u64, &str)>,
+    only_binding: Option<(u64, &str, SlotThreadReset)>,
     (exclude_dispatch, exclude_entry): (Option<&str>, Option<&str>),
 ) -> Result<(usize, usize, usize), String> {
     let slot = rotation_slot_pg(pool, agent_id, slot_index, false).await?;
@@ -501,7 +508,7 @@ async fn rotate_slot_threads_pg(
     let Some(map) = old_map.as_object() else {
         return Err("slot thread map is not an object".into());
     };
-    let selected = if let Some((parent, thread)) = only_binding {
+    let selected = if let Some((parent, thread, _)) = only_binding {
         let id = thread.parse::<u64>().ok().filter(|id| *id != 0);
         if id.is_none() || map.get(&parent.to_string()).and_then(slot_thread_id) != id {
             return Ok((0, 0, 0));
@@ -510,25 +517,36 @@ async fn rotate_slot_threads_pg(
     } else {
         None
     };
+    let reset = only_binding.map_or(SlotThreadReset::Archive, |(_, _, reset)| reset);
+    let detaching_parent = only_binding
+        .filter(|_| reset == SlotThreadReset::Foreign)
+        .map(|(parent, _, _)| parent.to_string());
     let mut remaining = map.clone();
     let mut threads = Vec::new();
     for (parent, value) in map {
         let id = slot_thread_id(value).ok_or("slot map names an invalid thread")?;
-        if selected.is_none_or(|selected| id == selected) {
+        if selected.is_none_or(|selected| id == selected)
+            && detaching_parent.as_ref().is_none_or(|bound_parent| parent == bound_parent)
+        {
             threads.push(id);
             remaining.remove(parent);
         }
     }
     threads.sort_unstable();
     threads.dedup();
-    let keys: Vec<_> = threads.iter().map(u64::to_string).collect();
+    let keys: Vec<_> = if reset == SlotThreadReset::Foreign {
+        Vec::new()
+    } else {
+        threads.iter().map(u64::to_string).collect()
+    };
     let observed = if keys.is_empty() {
         Vec::new()
     } else {
         rotation_rows_pg(pool, &keys, false).await?
     };
-    let authorized =
-        !keys.is_empty() && rotation_authorized(row_guard, pool, &keys, &observed).await?;
+    let authorized = !threads.is_empty()
+        && (reset == SlotThreadReset::Foreign
+            || rotation_authorized(row_guard, pool, &keys, &observed).await?);
 
     let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
     lock_slot_pg_tx(&mut tx, agent_id, slot_index).await?;
@@ -549,7 +567,7 @@ async fn rotate_slot_threads_pg(
     if !authorized || slot != locked_slot {
         return Ok((0, 0, 0));
     }
-    if rotation_rows_pg(&mut *tx, &keys, true).await? != observed {
+    if !keys.is_empty() && rotation_rows_pg(&mut *tx, &keys, true).await? != observed {
         return Ok((0, 0, 0));
     }
     let ids: Vec<_> = observed
@@ -557,7 +575,8 @@ async fn rotate_slot_threads_pg(
         .filter(|row| row.clear_selector())
         .map(|row| row.id)
         .collect();
-    let updated = sqlx::query(
+    if !ids.is_empty() {
+        let updated = sqlx::query(
         "UPDATE sessions
          SET status = 'idle', active_dispatch_id = NULL, session_info = $1,
              claude_session_id = NULL, tokens = 0, last_heartbeat = NOW(),
@@ -581,8 +600,9 @@ async fn rotate_slot_threads_pg(
     .execute(&mut *tx)
     .await
     .map_err(|error| format!("clear exact slot sessions: {error}"))?;
-    if updated.rows_affected() != ids.len() as u64 {
-        return Ok((0, 0, 0));
+        if updated.rows_affected() != ids.len() as u64 {
+            return Ok((0, 0, 0));
+        }
     }
     let released = sqlx::query(
         "UPDATE auto_queue_slots AS slot
@@ -608,6 +628,9 @@ async fn rotate_slot_threads_pg(
         return Ok((0, 0, 0));
     }
     tx.commit().await.map_err(|error| error.to_string())?;
+    if reset != SlotThreadReset::Archive {
+        return Ok((0, ids.len(), 1));
+    }
     let now = rotation_rows_pg(pool, &keys, false).await?;
     let mut archive = Vec::new();
     for (thread, key) in threads.into_iter().zip(&keys) {

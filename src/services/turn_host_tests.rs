@@ -160,6 +160,17 @@ async fn an_unmapped_local_claude_row_returns_to_tmux_until_its_move_back_finish
         judge(ProviderKind::Claude).await,
         TurnHost::Return(_)
     ));
+    {
+        use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
+
+        let relation = force_relation_for_test(CHANNEL, Relation::Unresolved);
+        let host = judge(ProviderKind::Claude).await;
+        assert!(matches!(host, TurnHost::Return(_)));
+        let permit = host.tmux_create_permit(CHANNEL, &ProviderKind::Claude);
+        assert!(TmuxCreatePermit::require(Some(permit.as_ref()), Some(CHANNEL), ProviderKind::Claude).is_ok());
+        assert!(TmuxCreatePermit::require(Some(permit.as_ref()), Some(CHANNEL + 1), ProviderKind::Claude).is_err());
+        drop(relation);
+    }
     assert!(matches!(
         refusal(judge(ProviderKind::Codex).await),
         HerdrRefusal::HostedHerdrUnconfigured { .. }

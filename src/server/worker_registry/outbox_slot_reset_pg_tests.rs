@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::OsStr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -61,6 +61,7 @@ struct RestThread {
     parent: u64,
     locked: bool,
     unreadable: bool,
+    read_statuses: VecDeque<StatusCode>,
     messages: u64,
     age_minutes: i64,
     reads: usize,
@@ -78,6 +79,11 @@ async fn read_thread(
     thread.reads += 1;
     if thread.unreadable {
         return Err(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    if let Some(status) = thread.read_statuses.pop_front()
+        && status != StatusCode::OK
+    {
+        return Err(status);
     }
     let created = chrono::Utc::now() - chrono::Duration::minutes(thread.age_minutes);
     Ok(Json(json!({
@@ -493,7 +499,7 @@ async fn check_outbox_reset(explicit: bool) {
         if should_clear {
             assert_eq!(
                 reads,
-                if agent == "locked" { 3 } else { 1 },
+                if agent == "locked" { 2 } else { 1 },
                 "reset branch for {agent}"
             );
             assert_session_cleared(pool, thread).await;
@@ -539,6 +545,109 @@ async fn outbox_explicit_reset_archives_only_allowed_slot_threads_pg() {
 #[tokio::test]
 async fn outbox_stale_reset_archives_only_allowed_slot_threads_pg() {
     check_outbox_reset(false).await;
+}
+
+#[tokio::test]
+async fn outbox_releases_missing_or_foreign_slot_without_touching_foreign_thread_pg() {
+    use crate::services::dispatches::discord_delivery::{DispatchTransport, HttpDispatchTransport};
+
+    let root = TestRuntimeRootGuard::new();
+    let config = TestEnvVarGuard::remove_after_shared_test_env_lock("AGENTDESK_CONFIG");
+    let db = TestPostgresDb::create().await;
+    let fixture = Fixture::new(&root, &db, OUTBOX_PARENT_BASE).await;
+    let pool = &fixture.pool;
+    exec(
+        pool,
+        "INSERT INTO auto_queue_runs (id, repo, status) VALUES ('guard-run', 'guard-repo', 'active')",
+        &[],
+    )
+    .await;
+    let transport = HttpDispatchTransport::from_runtime_with_pg(Some(pool.clone()), observe_row_guard);
+    for (offset, (agent, explicit, locked, statuses)) in [
+        ("missing", false, false, vec![StatusCode::NOT_FOUND]),
+        ("foreign", false, false, vec![]),
+        ("missing-explicit", true, false, vec![StatusCode::NOT_FOUND]),
+        ("missing-at-reuse", false, true, vec![StatusCode::OK, StatusCode::NOT_FOUND]),
+        ("limited-at-reuse", false, true, vec![StatusCode::OK, StatusCode::TOO_MANY_REQUESTS]),
+        ("unavailable-at-reuse", false, true, vec![StatusCode::OK, StatusCode::SERVICE_UNAVAILABLE]),
+        ("malformed-parent", false, false, vec![]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let parent = OUTBOX_PARENT_BASE + 100 + (offset as u64) * 10;
+        let thread = parent + 1;
+        fixture.seed_slot((agent, Stored::Legacy, "claude"), parent, 40, 1).await;
+        let dispatch_id = fixture.seed_outbox(agent, explicit).await;
+        {
+            let mut threads = fixture.threads.lock().unwrap();
+            let observed = threads.get_mut(&thread).unwrap();
+            observed.locked = locked;
+            observed.read_statuses = statuses.into();
+            if agent == "foreign" {
+                observed.parent = parent + 4;
+            } else if agent == "malformed-parent" {
+                observed.parent = 0;
+            }
+        }
+        let actual_parent = parent + 4;
+        if agent == "foreign" {
+            slot(pool, "foreign-owner", &[]).await;
+            crate::db::dispatches::upsert_slot_thread_id_pg(
+                pool, "foreign-owner", 0, actual_parent, &thread.to_string(),
+            ).await.unwrap();
+            exec(
+                pool,
+                "UPDATE sessions SET status = 'working', last_heartbeat = NOW() WHERE thread_channel_id = $1",
+                &[Some(&thread.to_string())],
+            ).await;
+        }
+        let rows = thread_rows(pool, thread).await;
+        if agent == "foreign" {
+            assert_eq!(serde_json::from_str::<Value>(&rows[0]).unwrap()["status"], "working");
+        }
+        let original_map = slot_map(pool, agent).await;
+        let delivery = transport
+            .send_dispatch(agent.into(), agent.into(), agent.into(), dispatch_id)
+            .await;
+        let (patches, reads) = {
+            let threads = fixture.threads.lock().unwrap();
+            (threads[&thread].patches, threads[&thread].reads)
+        };
+        assert_eq!(patches, 0, "{agent} must not archive the old thread");
+        assert_eq!(reads, if locked { 2 } else { 1 }, "{agent}");
+        match agent {
+            "missing" | "missing-explicit" | "missing-at-reuse" => {
+                assert_eq!(delivery.unwrap().target_channel_id, Some((parent + 2).to_string()));
+                assert_session_cleared(pool, thread).await;
+                let map: Value = serde_json::from_str(&slot_map(pool, agent).await[0]).unwrap();
+                assert_eq!(map, json!({(parent.to_string()): (parent + 2).to_string()}));
+            }
+            "foreign" => {
+                assert_eq!(delivery.unwrap().target_channel_id, Some((parent + 2).to_string()));
+                assert_eq!(thread_rows(pool, thread).await, rows);
+                let map: Value = serde_json::from_str(&slot_map(pool, agent).await[0]).unwrap();
+                assert_eq!(
+                    map,
+                    json!({
+                        (parent.to_string()): (parent + 2).to_string(),
+                        (actual_parent.to_string()): thread.to_string(),
+                    }),
+                );
+                let owner: Value = serde_json::from_str(&slot_map(pool, "foreign-owner").await[0]).unwrap();
+                assert_eq!(owner, json!({(actual_parent.to_string()): thread.to_string()}));
+            }
+            _ => {
+                assert!(delivery.is_err(), "{agent}");
+                assert_eq!(slot_map(pool, agent).await, original_map);
+                assert_eq!(thread_rows(pool, thread).await, rows);
+            }
+        }
+    }
+    pool.close().await;
+    drop(fixture);
+    db.drop().await;
+    drop(config);
 }
 
 #[tokio::test]

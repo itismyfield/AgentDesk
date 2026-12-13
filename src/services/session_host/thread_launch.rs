@@ -11,7 +11,7 @@ use crate::domain::session_identity::tmux_name_from_session_key;
 use crate::services::herdr_launch::{HERDR_NOT_ADMITTED, TmuxCreatePermit};
 use crate::services::provider::ProviderKind;
 use crate::services::turn_host::{
-    expected_owner, is_live_thread_endpoint, read_row, returned, thread_location_matches,
+    expected_owner, is_live_thread_endpoint, returned, thread_location_matches,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -248,26 +248,4 @@ impl ThreadLaunch {
             Self::Herdr { .. } | Self::Hold(_) => Err(HERDR_NOT_ADMITTED),
         }
     }
-}
-
-pub async fn turn_tmux_create_permit(
-    pool: Option<&sqlx::PgPool>,
-    provider: &ProviderKind,
-    channel_id: u64,
-    session_key: Option<&str>,
-) -> Option<TmuxCreatePermit> {
-    let facts = ThreadLaunchFacts::new(channel_id, ThreadLaunchQuery::Turn);
-    let row = match &facts.policy {
-        PolicyHost::Herdr {
-            via_parent: Some(_),
-            ..
-        } => read_row(pool, session_key).await,
-        PolicyHost::Tmux => Ok(None),
-        _ => return None,
-    };
-    facts
-        .with_observation(session_key, &row)
-        .judge(provider)
-        .tmux_create_permit(Some(channel_id), provider.clone())
-        .ok()
 }

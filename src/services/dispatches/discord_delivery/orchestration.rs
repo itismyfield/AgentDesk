@@ -684,8 +684,8 @@ async fn send_dispatch_to_discord_inner_with_context_pg(
     let reset_slot_thread_before_reuse =
         context_reset_slot_thread_before_reuse(dispatch_context_json.as_ref());
     let exclude_entry_id = context_entry_id(dispatch_context_json.as_ref());
-    if let Some(binding) = slot_binding.as_mut() {
-        let rotated = if binding.thread_id.is_some() && reset_slot_thread_before_reuse {
+    let verified_slot_thread = if let Some(binding) = slot_binding.as_mut() {
+        let verified = if binding.thread_id.is_some() && reset_slot_thread_before_reuse {
             reset_bound_slot_thread(
                 transport,
                 &client,
@@ -696,7 +696,7 @@ async fn send_dispatch_to_discord_inner_with_context_pg(
                 exclude_entry_id,
             )
             .await?;
-            true
+            None
         } else {
             reset_stale_slot_thread_if_needed(
                 transport,
@@ -709,10 +709,13 @@ async fn send_dispatch_to_discord_inner_with_context_pg(
             )
             .await?
         };
-        if rotated {
+        if verified.is_none() {
             binding.thread_id = None;
         }
-    }
+        verified
+    } else {
+        None
+    };
 
     let slot_index = slot_binding
         .as_ref()
@@ -742,6 +745,7 @@ async fn send_dispatch_to_discord_inner_with_context_pg(
             dispatch_id,
             card_id,
             Some(pool),
+            verified_slot_thread,
         )
         .await
         {

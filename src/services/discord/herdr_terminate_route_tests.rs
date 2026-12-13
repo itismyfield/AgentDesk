@@ -519,6 +519,99 @@ fn act_child_clear_closes_only_the_captured_pane_pg() {
     });
 }
 
+#[test]
+fn unplaced_retired_child_clear_and_slot_require_absent_input_hold_pg() {
+    use crate::config::TestEnvVarGuard;
+    use crate::db::dispatched_sessions::hosted_execution::{HostedCasOutcome, install_pending_pg};
+    use crate::ke_assembly_test_host::{
+        archive_fixture::ArchiveFixture,
+        slot_reset_host_pg_tests::host::{slot, slot_map},
+    };
+    use crate::services::auto_queue::runtime::reset_slot_thread_bindings_excluding_pg;
+    use crate::services::claude::herdr_turn::{self, HoldRelease};
+    use crate::services::discord::commands::control::clear_channel_session_state_with_session_key;
+    use crate::services::discord::health::slot_row_host_refusal;
+    use crate::services::discord::herdr_terminate::{load, root_replaced};
+    use crate::services::herdr_launch::retire_own_unplaced;
+    use crate::services::provider::ProviderKind;
+    use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
+
+    let name = "unplaced_retired_child_clear_and_slot_require_absent_input_hold_pg";
+    let Some((rig, runtime)) = rig_child(name) else {
+        return;
+    };
+    let root = crate::config::TestRuntimeRootGuard::new();
+    runtime.block_on(async {
+        crate::services::discord::install_engine_probes();
+        let node = Node::store(&rig, None, Stored::Legacy).await;
+        let archive = ArchiveFixture::install(root.path()).await;
+        let base = format!("http://{}", archive.address());
+        let rest = TestEnvVarGuard::set_value_after_shared_test_env_lock(
+            "AGENTDESK_DISCORD_API_BASE_URL",
+            std::ffi::OsStr::new(&base),
+        );
+        let http = Arc::new(poise::serenity_prelude::HttpBuilder::new("test-token")
+            .proxy(base)
+            .ratelimiter_disabled(true)
+            .build());
+        let child = CHANNEL + 1;
+        let relation = force_relation_for_test(child, Relation::Child { parent: CHANNEL });
+        let selector = "81180000-0000-4000-8000-000000000003";
+        sqlx::query(
+            "UPDATE sessions SET channel_id=$2, claude_session_id=$3, raw_provider_session_id=$3 WHERE session_key=$1",
+        )
+        .bind(&node.key).bind(child.to_string()).bind(selector).execute(&node.pool).await.unwrap();
+        let selectors = || {
+            sqlx::query_as::<_, (Option<String>, Option<String>)>(
+                "SELECT claude_session_id, raw_provider_session_id FROM sessions WHERE session_key=$1",
+            )
+            .bind(&node.key).fetch_one(&node.pool)
+        };
+        let mut pending = rig.record_as(
+            (&node.shared.token_hash, &node.key), herdr::HostedState::Pending, "claude",
+        );
+        pending.owner.channel_id = child.to_string();
+        pending.source_ref.channel = child.to_string();
+        pending.location = None;
+        pending.expected = None;
+        let row = load(&node.pool, &node.key).await.unwrap();
+        assert_eq!(install_pending_pg(&node.pool, &row, pending.clone()).await.unwrap(), HostedCasOutcome::Written);
+        let agent = "herdr-unplaced-child";
+        slot(&node.pool, agent, &[child]).await;
+        let map = slot_map(&node.pool, agent).await;
+        let rotate = || reset_slot_thread_bindings_excluding_pg(
+            slot_row_host_refusal, &node.pool, agent, 0, None, None,
+        );
+        assert_eq!(rotate().await.unwrap(), (0, 0, 0));
+        assert_eq!(retire_own_unplaced(&node.pool, &pending.owner, &pending.execution_nonce).await.unwrap(),
+            HostedCasOutcome::Written);
+        let retired = load(&node.pool, &node.key).await.unwrap();
+        let clear = || clear_channel_session_state_with_session_key(
+            &http, &node.shared, &ProviderKind::Claude, ChannelId::new(child), "/clear", Some(&node.key),
+        );
+        herdr_turn::hold(&pending.execution_nonce).unwrap();
+        assert_eq!(rotate().await.unwrap(), (0, 0, 0));
+        assert_eq!(slot_map(&node.pool, agent).await, map);
+        assert!(!clear().await.unwrap().confirmed());
+        assert_eq!(selectors().await.unwrap(), (Some(selector.into()), Some(selector.into())));
+        assert!(archive.take_patches().is_empty());
+        assert_eq!(herdr_turn::release_hold(&pending.execution_nonce), HoldRelease::Released);
+
+        let report = clear().await.unwrap();
+        assert!(report.confirmed(), "{report:?}");
+        assert_eq!(selectors().await.unwrap(), (None, None));
+        assert_eq!(rotate().await.unwrap(), (1, 1, 1));
+        assert_eq!(rotate().await.unwrap(), (0, 0, 0));
+        assert_eq!(archive.take_patches(), [child]);
+        assert_eq!(closes(&rig), 0);
+        assert!(!node.marker().exists());
+        assert_eq!(root_replaced::result_for_test(&retired), None);
+        drop(relation);
+        drop(rest);
+        node.finish().await;
+    });
+}
+
 // The endpoint vanishing once the close was sent is a 500, never a refusal that reads as an
 // untouched pane; the row and hold stay for a rerun and no second close is sent.
 #[test]

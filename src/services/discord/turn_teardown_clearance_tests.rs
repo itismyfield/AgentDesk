@@ -14,7 +14,8 @@ fn key(name: &str) -> String {
 
 async fn verdict(pool: Option<&PgPool>, key: Option<&str>, tmux: Option<&str>) -> String {
     use crate::services::provider_teardown::TeardownVerdict;
-    match for_turn(pool, &ProviderKind::Claude, CHANNEL, key, tmux)
+    let host = crate::services::turn_host::for_turn(pool, &ProviderKind::Claude, CHANNEL, key).await;
+    match for_turn(pool, &ProviderKind::Claude, CHANNEL, key, tmux, &host)
         .await
         .as_ref()
         .map(TeardownClearance::verdict)
@@ -172,7 +173,7 @@ fn tmux_launch_creates_no_session_for_herdr_or_hold_judgements_pg() {
                 Some(Some(HostedState::Pending)),
                 false,
             ),
-            ("unresolved_child", 8_118_713, None, false),
+            ("unresolved_child", 8_118_713, None, true),
             ("tmux_child", 8_118_714, Some(None), true),
             ("legacy_herdr_child", 8_118_715, Some(None), true),
         ];
@@ -224,12 +225,17 @@ fn tmux_launch_creates_no_session_for_herdr_or_hold_judgements_pg() {
             }
             let tmux = format!("AgentDesk-claude-s2g-{label}");
             let session_key = format!("claude/{TOKEN}/test-node:{tmux}");
+            let provider = ProviderKind::Claude;
+            let host =
+                crate::services::turn_host::for_turn(Some(&pool), &provider, *channel, Some(&session_key)).await;
+            assert_eq!(matches!(host, TurnHost::Tmux), *admitted, "claude {label}: {host:?}");
             let clearance = for_turn(
                 Some(&pool),
-                &ProviderKind::Claude,
+                &provider,
                 *channel,
                 Some(&session_key),
                 Some(&tmux),
+                &host,
             )
             .await
             .expect(label);
@@ -263,12 +269,17 @@ fn tmux_launch_creates_no_session_for_herdr_or_hold_judgements_pg() {
         for (label, channel, _, admitted) in &rows {
             let tmux = format!("AgentDesk-claude-s2g-{label}");
             let session_key = format!("claude/{TOKEN}/test-node:{tmux}");
+            let provider = ProviderKind::Codex;
+            let host =
+                crate::services::turn_host::for_turn(Some(&pool), &provider, *channel, Some(&session_key)).await;
+            assert_eq!(matches!(host, TurnHost::Tmux), *admitted, "codex {label}: {host:?}");
             let clearance = for_turn(
                 Some(&pool),
-                &ProviderKind::Codex,
+                &provider,
                 *channel,
                 Some(&session_key),
                 Some(&tmux),
+                &host,
             )
             .await
             .expect(label);

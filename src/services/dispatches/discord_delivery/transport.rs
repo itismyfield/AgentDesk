@@ -3,6 +3,7 @@ use sqlx::PgPool;
 use super::HttpDispatchTransport;
 
 use crate::domain::outbound::port::{DispatchMessagePostError, DispatchMessagePostErrorKind};
+use crate::services::auto_queue::runtime::SlotThreadReset;
 
 pub use adk_runtime::services::discord_http::raw_message::{
     DISCORD_RATE_LIMIT_MAX_BACKOFF, discord_error_code_from_body, edit_raw_message_once,
@@ -364,43 +365,54 @@ fn discord_thread_created_at(
     chrono::DateTime::<chrono::Utc>::from_timestamp_millis(timestamp_ms as i64)
 }
 
+enum SlotThreadInspection {
+    Present(serde_json::Value),
+    Stale(SlotThreadReset),
+}
+
 async fn inspect_slot_thread(
     transport: &HttpDispatchTransport,
     client: &reqwest::Client,
     token: &str,
     parent: u64,
     thread_id: &str,
-) -> Result<serde_json::Value, String> {
+) -> Result<SlotThreadInspection, String> {
     let url = discord_api_url(
         &transport.discord_api_base,
         &format!("/channels/{thread_id}"),
     );
-    let info: serde_json::Value = client
+    let response = client
         .get(url)
         .header("Authorization", format!("Bot {token}"))
         .send()
         .await
-        .and_then(reqwest::Response::error_for_status)
-        .map_err(|error| format!("inspect slot thread {thread_id}: {error}"))?
+        .map_err(|error| format!("inspect slot thread {thread_id}: {error}"))?;
+    match response.status() {
+        reqwest::StatusCode::NOT_FOUND => {
+            return Ok(SlotThreadInspection::Stale(SlotThreadReset::Missing));
+        }
+        reqwest::StatusCode::OK => {}
+        status => return Err(format!("inspect slot thread {thread_id}: HTTP {status}")),
+    }
+    let info: serde_json::Value = response
         .json()
         .await
         .map_err(|error| format!("decode slot thread {thread_id}: {error}"))?;
-    if info["parent_id"]
+    let actual_parent = info["parent_id"]
         .as_str()
         .and_then(|id| id.parse::<u64>().ok())
-        != Some(parent)
-    {
-        return Err(format!(
-            "slot thread {thread_id} does not belong to {parent}"
-        ));
+        .filter(|id| *id != 0)
+        .ok_or_else(|| format!("slot thread {thread_id} has no valid parent"))?;
+    if actual_parent != parent {
+        return Ok(SlotThreadInspection::Stale(SlotThreadReset::Foreign));
     }
-    Ok(info)
+    Ok(SlotThreadInspection::Present(info))
 }
 
 async fn release_slot_thread(
     transport: &HttpDispatchTransport,
     binding: &crate::db::dispatches::SlotThreadBinding,
-    parent: u64,
+    (parent, reset): (u64, SlotThreadReset),
     dispatch_id: &str,
     entry_id: Option<&str>,
 ) -> Result<(), String> {
@@ -411,7 +423,7 @@ async fn release_slot_thread(
         transport.slot_row_guard,
         pool,
         binding,
-        parent,
+        (parent, reset),
         dispatch_id,
         entry_id,
     )
@@ -439,8 +451,11 @@ pub(super) async fn reset_bound_slot_thread(
         .thread_id
         .as_deref()
         .ok_or("slot has no bound thread")?;
-    inspect_slot_thread(transport, client, token, parent, thread_id).await?;
-    release_slot_thread(transport, binding, parent, dispatch_id, entry_id).await
+    let reset = match inspect_slot_thread(transport, client, token, parent, thread_id).await? {
+        SlotThreadInspection::Present(_) => SlotThreadReset::Archive,
+        SlotThreadInspection::Stale(reset) => reset,
+    };
+    release_slot_thread(transport, binding, (parent, reset), dispatch_id, entry_id).await
 }
 
 pub async fn reset_stale_slot_thread_if_needed(
@@ -451,11 +466,24 @@ pub async fn reset_stale_slot_thread_if_needed(
     slot_binding: &crate::db::dispatches::SlotThreadBinding,
     parent: u64,
     exclude_entry_id: Option<&str>,
-) -> Result<bool, String> {
+) -> Result<Option<serde_json::Value>, String> {
     let Some(thread_id) = slot_binding.thread_id.as_deref() else {
-        return Ok(false);
+        return Ok(None);
     };
-    let thread_info = inspect_slot_thread(transport, client, token, parent, thread_id).await?;
+    let thread_info = match inspect_slot_thread(transport, client, token, parent, thread_id).await? {
+        SlotThreadInspection::Present(info) => info,
+        SlotThreadInspection::Stale(reset) => {
+            release_slot_thread(
+                transport,
+                slot_binding,
+                (parent, reset),
+                dispatch_id,
+                exclude_entry_id,
+            )
+            .await?;
+            return Ok(None);
+        }
+    };
     let total_message_sent = thread_info
         .get("total_message_sent")
         .and_then(|value| value.as_u64())
@@ -472,17 +500,17 @@ pub async fn reset_stale_slot_thread_if_needed(
                 > chrono::Duration::days(SLOT_THREAD_RESET_MAX_AGE_DAYS)
         });
     if !message_limit_hit && !age_limit_hit {
-        return Ok(false);
+        return Ok(Some(thread_info));
     }
     release_slot_thread(
         transport,
         slot_binding,
-        parent,
+        (parent, SlotThreadReset::Archive),
         dispatch_id,
         exclude_entry_id,
     )
     .await?;
-    Ok(true)
+    Ok(None)
 }
 
 pub use crate::services::auto_queue::runtime::archive_slot_threads as archive_duplicate_slot_threads;

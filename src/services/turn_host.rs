@@ -13,7 +13,7 @@ use crate::services::agy_acp::plan::RecordedStdio;
 use crate::services::codex::fresh_start::writer_refusal;
 use crate::services::codex_tui::canary::CANARY_TMUX;
 use crate::services::herdr_admission::{self, StopCause};
-use crate::services::herdr_launch::{HerdrLaunchEndpoint, o_bootstrap_base, o_writer_ready};
+use crate::services::herdr_launch::{HerdrLaunchEndpoint, TmuxCreatePermit, o_bootstrap_base, o_writer_ready};
 use crate::services::provider::ProviderKind;
 use crate::services::session_host::host_decision::HoldReason;
 use crate::services::session_host::thread_host;
@@ -31,6 +31,17 @@ pub enum TurnHost {
     /// finished moving back: that execution ends and its session returns to tmux first.
     Return(Box<ReturnPlan>),
     Refused(HerdrRefusal),
+}
+
+impl TurnHost {
+    pub(crate) fn tmux_create_permit(
+        &self,
+        channel_id: u64,
+        provider: &ProviderKind,
+    ) -> Option<TmuxCreatePermit> {
+        matches!(self, Self::Tmux | Self::Return(_))
+            .then(|| TmuxCreatePermit::granted(Some(channel_id), provider.clone()))
+    }
 }
 
 #[derive(Debug)]

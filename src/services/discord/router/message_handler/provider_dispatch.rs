@@ -323,6 +323,13 @@ fn execute_inner(
     } else {
         start
     };
+    let returning = match turn.host {
+        TurnHost::Return(plan) => Some((
+            plan,
+            TeardownClearance::returned(turn.host.tmux_create_permit(turn.channel_id, turn.provider)),
+        )),
+        _ => None,
+    };
     // Spent before any driver, Herdr included, so a protected start's first input needs its permit.
     let target = EffectTarget::ProviderStart {
         provider: turn.provider.as_str().to_string(),
@@ -332,15 +339,9 @@ fn execute_inner(
         .spend(&target, turn.prompt, &turn.cancel)
         .map_err(|refusal| format!("replay start refused: {refusal:?}"))?;
     let (tmux, mut turn) = (TurnHost::Tmux, turn);
-    let returned;
-    if let TurnHost::Return(plan) = turn.host {
-        let permit = crate::services::herdr_launch::policy_tmux_create_permit(
-            Some(turn.channel_id),
-            turn.provider.clone(),
-        )?;
+    if let Some((plan, clearance)) = returning.as_ref() {
         return_to_tmux(&turn, plan)?;
-        returned = TeardownClearance::returned(Some(permit));
-        (turn.host, turn.teardown) = (&tmux, Some(&returned));
+        (turn.host, turn.teardown) = (&tmux, Some(clearance));
     }
     #[cfg(unix)]
     if let Some(owner) = owner {

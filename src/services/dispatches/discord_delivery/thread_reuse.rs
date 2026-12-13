@@ -540,6 +540,7 @@ pub(crate) async fn try_reuse_thread(
     dispatch_id: &str,
     card_id: &str,
     pg_pool: Option<&PgPool>,
+    verified_slot_thread: Option<serde_json::Value>,
 ) -> Result<Option<(bool, Option<super::DispatchMessagePostOutcome>)>, DispatchMessagePostError> {
     // #1968: Refuse to reuse a thread that already has a *different* active
     // dispatch. Two dispatches assigned to the same Discord thread results in
@@ -585,35 +586,38 @@ pub(crate) async fn try_reuse_thread(
         discord_api_base.trim_end_matches('/'),
         thread_id
     );
-    let resp = client
-        .get(&thread_info_url)
-        .header("Authorization", format!("Bot {}", token))
-        .send()
-        .await
-        .map_err(|error| {
+    let body: serde_json::Value = if let Some(info) = verified_slot_thread {
+        info
+    } else {
+        let resp = client
+            .get(&thread_info_url)
+            .header("Authorization", format!("Bot {}", token))
+            .send()
+            .await
+            .map_err(|error| {
+                DispatchMessagePostError::new(
+                    DispatchMessagePostErrorKind::Other,
+                    format!("failed to inspect reusable thread {thread_id}: {error}"),
+                )
+            })?;
+
+        if !resp.status().is_success() {
+            tracing::info!("[dispatch] Thread {thread_id} no longer accessible, will create new");
+            if let Some(pool) = pg_pool {
+                clear_thread_for_channel_pg(pool, card_id, expected_parent)
+                    .await
+                    .ok();
+            }
+            return Ok(None);
+        }
+
+        resp.json().await.map_err(|error| {
             DispatchMessagePostError::new(
                 DispatchMessagePostErrorKind::Other,
-                format!("failed to inspect reusable thread {thread_id}: {error}"),
+                format!("failed to parse reusable thread {thread_id}: {error}"),
             )
-        })?;
-
-    if !resp.status().is_success() {
-        tracing::info!("[dispatch] Thread {thread_id} no longer accessible, will create new");
-        // Clear stale thread for this channel (PG-only after #843 / #1239).
-        if let Some(pool) = pg_pool {
-            clear_thread_for_channel_pg(pool, card_id, expected_parent)
-                .await
-                .ok();
-        }
-        return Ok(None);
-    }
-
-    let body: serde_json::Value = resp.json().await.map_err(|error| {
-        DispatchMessagePostError::new(
-            DispatchMessagePostErrorKind::Other,
-            format!("failed to parse reusable thread {thread_id}: {error}"),
-        )
-    })?;
+        })?
+    };
 
     // Check parent_id — only reuse threads from the same channel.
     // Each channel independently manages its own thread per card.
@@ -792,6 +796,7 @@ mod fail_closed_tests {
             "dispatch-1",
             "card-1",
             Some(&pool),
+            None,
         )
         .await
         .expect("a failed guard query refuses reuse instead of probing Discord");

@@ -1158,6 +1158,7 @@ async fn start_reserved_headless_turn_admitted(
             channel_id.get(),
             adk_session_key.as_deref(),
             tmux_session_name.as_deref(),
+            &turn_host,
         )
         .await;
         super::typing_indicator::start_launched_turn(

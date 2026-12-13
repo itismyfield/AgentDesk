@@ -2046,6 +2046,7 @@ pub(super) async fn handle_text_message(
             channel_id.get(),
             adk_session_key.as_deref(),
             tmux_session_name.as_deref(),
+            &turn_host,
         )
         .await;
         let first_admission = matches!(turn_host, crate::services::turn_host::TurnHost::Tmux).then(|| {
