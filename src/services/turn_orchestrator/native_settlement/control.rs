@@ -404,13 +404,8 @@ mod stop_contract {
             self.exact_queued_cancel.contains(&input)
         }
 
-        pub fn pending(&self, attempt: &AttemptId) -> bool {
-            self.active.get(attempt).is_some_and(|intent| {
-                !matches!(
-                    intent.result,
-                    Some(NativeControlResult::Ended | NativeControlResult::ProviderAlive)
-                )
-            })
+        pub fn retire(&mut self, attempt: &AttemptId) {
+            self.active.remove(attempt);
         }
 
         pub fn size(&self) -> usize {
@@ -672,8 +667,10 @@ mod stop_contract {
                             return Ok(false);
                         }
                         if held.fence != fence
-                            || held.kind != Stop
-                            || kind != Terminate
+                            || !matches!(
+                                (held.kind, kind),
+                                (Cancel, Stop | Terminate) | (Stop, Terminate)
+                            )
                             || held.result == Some(Ended)
                         {
                             return Err(Refusal::ForeignSource);

@@ -4,8 +4,15 @@ use crate::services::discord::turn_bridge::bridge_entry_persist::entry_abort_mai
     Shown, seed_context,
 };
 use crate::services::discord::{self as discord, Data};
+use crate::services::turn_orchestrator::native_settlement::{
+    AttemptId, AttemptPhase, Budget, ChannelStore, Command, Control, Frame, FrameHash,
+    NativeControlKind::{Cancel, Stop, Terminate},
+    NativeControlResult::{Ended, InterruptAccepted, ProviderAlive, Unconfirmed},
+    Refusal, SettlementEvent, SourceHandle, SourceId, StoreError, Ticket,
+};
 use crate::test_support::wait::{WAIT_CAP, join_within};
 use poise::serenity_prelude as serenity;
+use serde_json::json;
 use std::io::Write;
 
 fn run<F: std::future::Future>(future: F) -> F::Output {
@@ -248,22 +255,48 @@ fn preserve_stop_failed_command_notice_once_and_reader_continues() {
     });
 }
 
+fn commit(store: &mut ChannelStore, event: SettlementEvent) -> Option<u64> {
+    let revision = store.apply(store.settlement().epoch(), event).unwrap();
+    assert_eq!(store.wait_commit().unwrap(), revision);
+    revision
+}
+
+fn planned(
+    key: &str,
+    input: u64,
+    generation: u64,
+    actor: &Arc<CancelToken>,
+) -> (AttemptId, SettlementEvent) {
+    let attempt = AttemptId {
+        namespace: "claude".into(),
+        key: key.into(),
+    };
+    let attribution = serde_json::from_value(json!({
+        "key": {
+            "identity": {"primary": input, "queued_generation":generation,
+                "sources":[{"message_id":input,"queued_generation":generation}]},
+            "attempt": {"nonce":key,"provider":"claude","source":{"kind":"pre_source"},
+                "target":{"host":"herdr","owner":"pane","root":"/test",
+                    "execution_nonce":format!("execution-{key}")}},
+        },
+        "owning_episode":{"user_message_id":input,"turn_nonce":actor.turn_nonce().unwrap(),
+            "generation":generation}
+    }))
+    .unwrap();
+    let event = SettlementEvent::Plan {
+        attempt: attempt.clone(),
+        ticket: Ticket { input, generation },
+        frame: Frame {
+            hash: FrameHash::LegacyBlake3(input),
+            offset: 0,
+        },
+        attribution: Some(attribution),
+    };
+    (attempt, event)
+}
+
 #[test]
 fn durable_native_controls_cannot_act_on_a_successor() {
-    use crate::services::turn_orchestrator::native_settlement::{
-        AttemptId, AttemptPhase, Budget, ChannelStore, Command, Frame, FrameHash,
-        NativeControlKind::{Cancel, Stop, Terminate},
-        NativeControlResult::{Ended, InterruptAccepted, ProviderAlive, Unconfirmed},
-        SettlementEvent, Ticket,
-    };
-    use serde_json::json;
-
-    fn commit(store: &mut ChannelStore, event: SettlementEvent) -> Option<u64> {
-        let revision = store.apply(store.settlement().epoch(), event).unwrap();
-        assert_eq!(store.wait_commit().unwrap(), revision);
-        revision
-    }
-
     let runtime = crate::config::TestRuntimeRootGuard::new();
     let root =
         adk_runtime::services::dcserver_singleton::acquire_for_tests(runtime.path()).unwrap();
@@ -295,33 +328,6 @@ fn durable_native_controls_cannot_act_on_a_successor() {
             let old = bound_token(&ProviderKind::Claude, name);
             start(&shared, channel, &old).await;
             let mailbox = shared.mailbox(channel);
-            let planned = |key: &str, input: u64, generation: u64, actor: &Arc<CancelToken>| {
-                let attempt = AttemptId {
-                    namespace: "claude".into(),
-                    key: key.into(),
-                };
-                let attribution = serde_json::from_value(json!({
-                    "key": {
-                        "identity": {"primary": input, "queued_generation":generation,
-                            "sources":[{"message_id":input,"queued_generation":generation}]},
-                        "attempt": {"nonce":key,"provider":"claude","source":{"kind":"pre_source"},
-                            "target":{"host":"herdr","owner":"pane","root":"/test",
-                                "execution_nonce":format!("execution-{key}")}},
-                    },
-                    "owning_episode":{"user_message_id":input,"turn_nonce":actor.turn_nonce().unwrap(),
-                        "generation":generation}
-                })).unwrap();
-                let event = SettlementEvent::Plan {
-                    attempt: attempt.clone(),
-                    ticket: Ticket { input, generation },
-                    frame: Frame {
-                        hash: FrameHash::LegacyBlake3(input),
-                        offset: 0,
-                    },
-                    attribution: Some(attribution),
-                };
-                (attempt, event)
-            };
             let (a, plan) = planned("a", channel.get() + 1, 1, &old);
             commit(&mut store, plan);
             commit(
@@ -553,6 +559,159 @@ fn durable_native_controls_cannot_act_on_a_successor() {
                     .outcome()
                     .is_none()
             );
+        }
+    });
+}
+
+#[test]
+fn durable_native_controls_upgrade_and_retire_without_freezing_admission() {
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let root =
+        adk_runtime::services::dcserver_singleton::acquire_for_tests(runtime.path()).unwrap();
+    run(async {
+        for (case, initial, upgrade, result) in [
+            (0, Stop, None, Some(InterruptAccepted)),
+            (1, Stop, None, Some(Unconfirmed)),
+            (2, Cancel, None, None),
+            (3, Cancel, Some(Stop), Some(InterruptAccepted)),
+            (4, Cancel, Some(Terminate), Some(Ended)),
+        ] {
+            let channel = ChannelId::new(5_340_651_000 + case * 10);
+            let open = || {
+                ChannelStore::open(
+                    &root,
+                    runtime.path(),
+                    "claude",
+                    channel.get(),
+                    Budget {
+                        passive: 0,
+                        ..Budget::default()
+                    },
+                )
+                .unwrap()
+            };
+            let shared = discord::make_shared_data_for_tests();
+            let actor = bound_token(&ProviderKind::Claude, "AgentDesk-claude-p6b-retire");
+            start(&shared, channel, &actor).await;
+            let current = shared.mailbox(channel).try_snapshot().await.unwrap();
+            let mut store = open();
+            let path = store
+                .runtime_base()
+                .join(format!("runtime/native-settlement/claude/{channel}.json"));
+            let snapshot = || {
+                serde_json::from_slice::<serde_json::Value>(&std::fs::read(&path).unwrap()).unwrap()
+            };
+            let (attempt, plan) = planned("retiring", channel.get() + 1, 1, &actor);
+            commit(&mut store, plan);
+            let apply = |store: &mut ChannelStore, command| {
+                assert!(
+                    commit(
+                        store,
+                        SettlementEvent::Attempt {
+                            attempt: attempt.clone(),
+                            command
+                        }
+                    )
+                    .is_some()
+                );
+            };
+            apply(
+                &mut store,
+                Command::BindSource(SourceHandle {
+                    owner: channel.get(),
+                    source: SourceId {
+                        path: "test-projection".into(),
+                        ino: 1,
+                    },
+                    generation: 1,
+                    range: [0, 10],
+                    ordinal: 1,
+                }),
+            );
+            apply(&mut store, Command::MarkKeyed);
+            let fence = store.settlement().control_fence(&attempt).unwrap();
+            let request = |store: &ChannelStore, kind| {
+                store
+                    .settlement()
+                    .request_native_control(fence.clone(), &current, kind)
+                    .unwrap()
+            };
+            let intent = request(&store, initial);
+            assert!(commit(&mut store, intent).is_some());
+            if initial == Cancel {
+                assert!(store.claim_native_control(&fence, &current).await.is_err());
+            }
+            if let Some(upgrade) = upgrade {
+                let intent = request(&store, upgrade);
+                assert!(commit(&mut store, intent).is_some());
+                let downgrade = request(&store, Cancel);
+                assert!(matches!(
+                    store.apply(store.settlement().epoch(), downgrade),
+                    Err(StoreError::Refused(Refusal::ForeignSource))
+                ));
+            }
+            if let Some(result) = result {
+                let permit = store.claim_native_control(&fence, &current).await.unwrap();
+                let event = permit
+                    .perform(
+                        store.settlement(),
+                        &fence,
+                        &current,
+                        |_| true,
+                        |_, kind| {
+                            assert_eq!(kind, upgrade.unwrap_or(initial));
+                            result
+                        },
+                    )
+                    .unwrap();
+                assert!(commit(&mut store, event).is_some());
+                assert_eq!(
+                    store.settlement().native_control_result(&attempt),
+                    Some(result)
+                );
+            }
+            assert!(matches!(
+                store.apply(
+                    store.settlement().epoch(),
+                    SettlementEvent::CloseSource { ordinal: 1 }
+                ),
+                Err(StoreError::Refused(Refusal::SourceLive))
+            ));
+            apply(
+                &mut store,
+                Command::CommitControl(Control::Cancelled { row: None }),
+            );
+            apply(&mut store, Command::AckCleanup);
+            assert_eq!(
+                snapshot()["state"]["controls"]["active"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                1
+            );
+            apply(&mut store, Command::Retire);
+            assert!(matches!(
+                store.settlement().attempt(&attempt).unwrap().phase,
+                AttemptPhase::Retired { .. }
+            ));
+            assert!(snapshot()["state"].get("controls").is_none());
+            assert!(commit(&mut store, SettlementEvent::CloseSource { ordinal: 1 }).is_some());
+            assert!(store.settlement().attempt(&attempt).is_none());
+            let epoch = store.settlement().epoch();
+            drop(store);
+
+            let mut reopened = open();
+            assert!(reopened.settlement().epoch() > epoch);
+            assert!(snapshot()["state"].get("migration_drain").is_none());
+            assert!(snapshot()["state"].get("controls").is_none());
+            assert!(reopened.settlement().attempt(&attempt).is_none());
+            let (_, replay) = planned("replayed", channel.get() + 1, 2, &actor);
+            assert!(matches!(
+                reopened.apply(reopened.settlement().epoch(), replay),
+                Err(StoreError::Refused(Refusal::BelowFloor))
+            ));
+            let (_, plan) = planned("next", channel.get() + 2, 2, &actor);
+            assert!(commit(&mut reopened, plan).is_some());
         }
     });
 }

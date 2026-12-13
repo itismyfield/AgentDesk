@@ -496,6 +496,7 @@ impl ChannelSettlement {
         }
         if matches!(phase, AttemptPhase::Retired { .. }) {
             next.effects.remove(id);
+            next.controls.retire(id);
         }
         if let Some(attempt) = next.attempts.get_mut(id) {
             attempt.phase = phase;
