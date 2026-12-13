@@ -653,11 +653,6 @@
       "count": 1
     },
     {
-      "path": "src/services/discord/turn_finalizer/delivery_lease.rs",
-      "lint": "too_many_arguments",
-      "count": 1
-    },
-    {
       "path": "src/services/discord/turn_view_reconciler/apply.rs",
       "lint": "too_many_arguments",
       "count": 1
