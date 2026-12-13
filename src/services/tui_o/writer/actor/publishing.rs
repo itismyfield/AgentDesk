@@ -205,16 +205,6 @@ where
                 Some(log) => actor.sources.resume(writer, deriver, log),
                 None => actor.sources.resume(writer, deriver, &mut actor.owed),
             };
-            match &mut actor.verified {
-                Some(log) => {
-                    writer::restart_end::finish(actor.writer.store(), &mut actor.deriver, log)
-                }
-                None => writer::restart_end::finish(
-                    actor.writer.store(),
-                    &mut actor.deriver,
-                    &mut actor.owed,
-                ),
-            }
             let restored = restored.and_then(|()| actor.sources.follow(&mut actor.writer));
             if let Err(alarm) = restored {
                 actor.writer.stop(alarm);
