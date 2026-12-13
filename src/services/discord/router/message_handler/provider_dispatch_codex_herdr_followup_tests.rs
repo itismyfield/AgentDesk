@@ -5,3 +5,120 @@ mod t14_composed;
 
 #[path = "provider_dispatch_codex_herdr_activation_tests.rs"]
 mod activation;
+
+use crate::services::discord::{self, SharedData, commands};
+use crate::services::provider::ProviderRuntimeExt;
+use poise::serenity_prelude::ChannelId;
+
+pub(super) async fn settings(shared: &Arc<SharedData>) -> (Option<String>, Option<String>, Option<bool>, Option<bool>, Option<u64>) {
+    let channel = ChannelId::new(CHANNEL);
+    let provider = ProviderKind::Codex;
+    let model = commands::resolve_model_for_turn(shared, channel, &provider).await;
+    let window = provider.resolve_context_window(model.as_deref());
+    let limit = provider.compact_cli_config(80, window)[0].1.parse().unwrap();
+    (
+        model,
+        commands::channel_effort_level(shared, &provider, channel).await,
+        commands::channel_fast_mode_setting(shared, channel).await,
+        commands::channel_codex_goals_setting(shared, channel).await,
+        Some(limit),
+    )
+}
+
+fn replace(fx: &Fixture, ports: &Ports<'_>) -> PathBuf {
+    let launcher = &ports.launcher;
+    let launched = launcher.nonces.lock().unwrap().len();
+    let before = fx.rig.sends().len();
+    let old = launcher.nonces.lock().unwrap()[launched-1].clone();
+    let mut rollout = None;
+    let (result, messages) = fx.turn(&fx.record(), ports, || {
+        if !wait_for(&fx.finished, "exit", || fx.rig.sends().len() >= before+2) {
+            return;
+        }
+        assert_eq!(fx.rig.sends()[before..], [
+            json!({"pane_id": PANE, "text": "/exit"}),
+            json!({"pane_id": PANE, "keys": ["enter"]}),
+        ]);
+        fx.rig.provider_seen(&context_of(&old), false);
+        fx.rig.show_panes(&[]);
+        if !wait_for(&fx.finished, "replacement", || launcher.nonces.lock().unwrap().len() > launched) {
+            return;
+        }
+        let nonce = launcher.nonces.lock().unwrap()[launched].clone();
+        assert_ne!(nonce, old);
+        fx.rig.run_provider(&context_of(&nonce), false);
+        fx.rig.show_panes(&[PANE]);
+        if wait_for(&fx.finished, "first prompt", || fx.rig.sends().len() >= before+4) {
+            let id = uuid::Uuid::new_v4().to_string();
+            let path = fx.rollout(&id);
+            assert_eq!(fx.session_start(&context_of(&nonce), &id, &path), 202);
+            append(&path, &answer_lines());
+            rollout = Some(path);
+        }
+    });
+    assert_eq!(result, Ok(()));
+    assert_eq!(texts(&messages), ["답"]);
+    assert_eq!(fx.rig.sends()[before+2..], prompt_sends());
+    assert_eq!(fx.row(), Some(HostedState::Bound));
+    rollout.unwrap()
+}
+
+#[test]
+fn model_selection_replaces_bound_once_and_delivers_both_inputs_pg() {
+    let fx = Fixture::admitted("model-change");
+    let _config = Guard::remove_after_shared_test_env_lock("AGENTDESK_CONFIG");
+    let _home = Guard::set_path_after_shared_test_env_lock("HOME", &fx.home);
+    let cache = fx.home.join(".codex/models_cache.json");
+    std::fs::create_dir_all(cache.parent().unwrap()).unwrap();
+    let cache_window = |tokens: u64| {
+        let models = json!({"models":[{"slug":"gpt-6-sol","context_window":tokens}]});
+        std::fs::write(&cache, models.to_string()).unwrap();
+    };
+    cache_window(272000);
+    let local = crate::services::cluster::node_registry::resolve_self_instance_id_without_config();
+    let channel = ChannelId::new(CHANNEL);
+    let mut shared = discord::make_shared_data_for_tests();
+    let data = Arc::get_mut(&mut shared).unwrap();
+    data.provider = ProviderKind::Codex;
+    data.token_hash = TOKEN.into();
+    fx.rt.block_on(discord::host_defer_gate::tests::map_channel(&shared, channel, "model-change"));
+    let select = |model: &str| {
+        let _hosts = crate::config::session_hosts::force_for_test(Some(&local), &[(CHANNEL, &local)]);
+        assert!(fx.rt.block_on(commands::update_channel_model_override(
+            &shared, "test-token", channel, &ProviderKind::Codex, Some(model.into()),
+        )).unwrap());
+        assert!(!shared.overrides.session_reset_pending.contains(&channel));
+    };
+    let launcher = Arc::new(Launcher::default());
+    let mut ports = fx.ports(&launcher);
+    ports.boot.shared = Some(&shared);
+    select("gpt-6-luna");
+    fx.rig.show_panes(&[PANE]);
+    let (first, _) = fx.turn(&HostedRecord::Legacy, &ports, || {
+        if let Some(nonce) = fx.start_provider(&launcher, true) {
+            let _ = fx.answer(&nonce);
+        }
+    });
+    assert_eq!(first, Ok(()));
+    select("gpt-6-sol");
+    let log = tempfile::NamedTempFile::new().unwrap();
+    crate::logging::test_capture::pin_callsite_interest();
+    let subscriber = tracing_subscriber::fmt().with_ansi(false).with_writer(log.reopen().unwrap()).finish();
+    let _capture = tracing::subscriber::set_default(subscriber);
+    let path = replace(&fx, &ports);
+    let script = std::fs::read_to_string(session_host::session_temp_path(fx.logical(), "sh")).unwrap();
+    assert!(script.lines().any(|line| line.starts_with("exec ") && line.contains("gpt-6-sol")));
+    let (next, messages) = fx.turn(&fx.record(), &ports, || reply(&fx, &path, 8, "t2", "후속"));
+    assert_eq!(next, Ok(()));
+    assert_eq!(texts(&messages), ["후속"]);
+    assert_eq!(fx.rig.sends()[6..], prompt_sends());
+    assert_eq!(launcher.creates.load(Ordering::SeqCst), 2);
+    cache_window(340000);
+    replace(&fx, &ports);
+    let logs = std::fs::read_to_string(log.path()).unwrap();
+    let changes: Vec<_> = logs.lines().filter(|line| line.contains("launch_options_mismatch")).collect();
+    assert_eq!(changes.len(), 2);
+    assert!(changes[0].contains("model: gpt-6-luna -> gpt-6-sol"));
+    assert!(changes[1].contains("compact_token_limit: 217600 -> 272000"));
+    assert!(!changes[1].contains("model:"));
+}

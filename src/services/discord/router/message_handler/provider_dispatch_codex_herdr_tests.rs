@@ -105,6 +105,13 @@ impl CodexHerdrPorts for Ports<'_> {
         Some(self.launcher.clone())
     }
 
+    fn unplaced_lease(
+        &self,
+        owner: &HostedOwner,
+    ) -> Result<crate::services::discord::session_transition::UnplacedLease, String> {
+        CodexHerdrPorts::unplaced_lease(&self.boot, owner)
+    }
+
     fn attach(
         &self,
         owner: &HostedOwner,
@@ -363,8 +370,14 @@ impl Fixture {
         let token = cancel.clone();
         let (strict, attempts) = (self.strict.load(Ordering::SeqCst), &self.attempts);
         let bootstrap = self.bootstrap.load(Ordering::SeqCst);
+        let dispatch = tracing::dispatcher::get_default(Clone::clone);
+        let (model, effort, fast_mode, goals, compact_token_limit) = match ports.boot.shared {
+            Some(shared) => rt.block_on(followup::settings(shared)),
+            None => Default::default(),
+        };
         std::thread::scope(|scope| {
             let executor = scope.spawn(move || {
+                let _capture = tracing::dispatcher::set_default(&dispatch);
                 let _runtime = rt.enter();
                 crate::services::tui_prompt_dedupe::binding_events::set_test_root(
                     log_root.as_deref(),
@@ -383,11 +396,11 @@ impl Fixture {
                     working_dir: cwd.to_str().unwrap(),
                     system_prompt: None,
                     allowed_tools: &[],
-                    model: None,
-                    effort: None,
-                    fast_mode: None,
-                    goals: None,
-                    compact_token_limit: None,
+                    model: model.as_deref(),
+                    effort: effort.as_deref(),
+                    fast_mode,
+                    goals,
+                    compact_token_limit,
                     cancel: Some(token),
                     bootstrap,
                 };
