@@ -272,7 +272,7 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
 
 ### `discord_outbound`
 
-- canonical_modules: `src/services/discord/outbound/{message,policy,result,decision,delivery,transport,send_to_agent,send_target,send_gate,send_api,manual_delivery}.rs`; `src/services/message_outbox/source_registry.rs`; `src/services/discord/outbound/turn_output_controller/{fresh_send,transport}.rs`
+- canonical_modules: `src/services/discord/outbound/{message,policy,result,decision,delivery,transport,send_to_agent,send_target,send_gate,send_api,manual_delivery}.rs`; `src/services/message_outbox/source_registry.rs`; `src/services/discord/outbound/turn_output_controller/transport.rs`
   (#1006 v3 domain types, pure planner, delivery implementation, shared
   transport/dedup primitives, and the #3038 send-to-agent/manual outbound
   dispatch surface).
@@ -281,10 +281,7 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
 - do_not_edit_without_migration_plan:
   - `src/services/discord/formatting/delivery.rs::send_long_message_raw`
     (ordered-chunk continuation contract not yet modelled in v3).
-  - `src/services/discord/outbound/delivery_record.rs` (giant review surface; +47 from
-    #4046 S1r-1 adding the isolated `discord_fresh_send_records` path,
-    Result-returning fresh-send fingerprint writer, and dedicated current-generation
-    lookup so anchor-less sends cannot enter watcher suppression authority; +60
+  - `src/services/discord/outbound/delivery_record.rs` (giant review surface; +60
     from #4188 EOF-bound frontier guard — thread `current_transcript_eof` through
     the single durable-frontier funnel (`current_generation_durable_frontier_at`)
     + delivered-anchor / effective-committed-offset call-sites so a stale
