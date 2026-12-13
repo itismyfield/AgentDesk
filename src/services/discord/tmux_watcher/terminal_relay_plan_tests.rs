@@ -820,7 +820,7 @@ fn frames_outside_the_i17_denial_scope_do_not_increment_the_cause_counter_5988()
     let root = tempfile::tempdir().expect("isolated runtime root");
     let _root = crate::config::set_agentdesk_root_for_test(root.path());
     let shared = crate::services::discord::make_shared_data_for_tests();
-    let channel = serenity::ChannelId::new(1_479_671_298_497_183_838);
+    let channel = serenity::ChannelId::new(900_000_000_084_799_003);
     for (boundary, facts) in [
         (
             "authorized",
