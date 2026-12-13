@@ -4,6 +4,7 @@ use crate::logging::observation::{Change, record};
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::tui_input::human_frame::history::v2::native::Disposition;
 use crate::services::tui_o::shadow::capture::Fingerprint;
+use crate::services::tui_o::store::spool::source_key;
 use std::time::Duration;
 use tokio::time::Instant;
 
@@ -105,10 +106,17 @@ pub(super) struct Stamp {
 }
 
 /// One job's last try: what differed per job, and the backoff of a transient failure.
-struct Tried {
-    pool: Option<bool>,
-    offer: Option<Offered>,
-    backoff: Option<(Instant, Duration)>,
+enum Tried {
+    Settlement {
+        pool: Option<bool>,
+        offer: Option<Box<Offered>>,
+        backoff: Option<(Instant, Duration)>,
+    },
+    Receipt {
+        revisions: Vec<u64>,
+        observed: Box<Observation>,
+        origin: NoticeOrigin,
+    },
 }
 
 /// The shared state is kept once, so each try compares it once rather than per entry.
@@ -137,6 +145,43 @@ impl Memo {
 pub(super) struct Seen(Mutex<Memo>);
 
 impl Seen {
+    pub(super) fn holds_receipt(
+        &self,
+        observed: &Observation,
+        origin: &NoticeOrigin,
+        revisions: &[u64],
+    ) -> bool {
+        let id = source_key(&origin.record.source);
+        let memo = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        matches!(memo.tried.get(&id), Some(Tried::Receipt { revisions: kept, observed: last, origin: owner })
+            if kept == revisions && owner == origin && last.generation == observed.generation
+                && last.devices == observed.devices
+                && last.registrations_fingerprint == observed.registrations_fingerprint
+                && last.receipts.first() == observed.receipts.first())
+    }
+
+    pub(super) fn record_receipt(
+        &self,
+        mut observed: Observation,
+        origin: NoticeOrigin,
+        revisions: Vec<u64>,
+    ) {
+        let id = source_key(&origin.record.source);
+        observed.evidence = Vec::new();
+        observed.receipts.truncate(1);
+        observed.receipts.shrink_to_fit();
+        let mut memo = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        memo.tried.retain(|_, tried| !matches!(tried, Tried::Receipt { revisions: kept, .. } if *kept != revisions));
+        memo.tried.insert(
+            id,
+            Tried::Receipt {
+                revisions,
+                observed: Box::new(observed),
+                origin,
+            },
+        );
+    }
+
     pub(super) fn forget(&self, id: &str) {
         let mut memo = self.0.lock().unwrap_or_else(|e| e.into_inner());
         memo.tried.remove(id);
@@ -146,11 +191,9 @@ impl Seen {
     pub(super) fn holds(&self, id: &str, stamp: &Stamp) -> bool {
         let mut memo = self.0.lock().unwrap_or_else(|e| e.into_inner());
         memo.same_state(&stamp.state)
-            && memo.tried.get(id).is_some_and(|tried| {
-                tried.pool == stamp.pool
-                    && tried.offer == stamp.offer
-                    && tried.backoff.is_none_or(|(at, wait)| at.elapsed() < wait)
-            })
+            && matches!(memo.tried.get(id), Some(Tried::Settlement { pool, offer, backoff })
+                if *pool == stamp.pool && offer.as_deref() == stamp.offer.as_ref()
+                    && backoff.is_none_or(|(at, wait)| at.elapsed() < wait))
     }
 
     /// Finish and unconfirmed publication clear the memo entry. Other held jobs wait for a stamp
@@ -164,7 +207,8 @@ impl Seen {
     ) {
         let mut memo = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if !memo.same_state(&stamp.state) {
-            memo.tried.clear();
+            memo.tried
+                .retain(|_, tried| matches!(tried, Tried::Receipt { .. }));
             memo.state = Some(stamp.state.clone());
         }
         // Recheck the flush on the next poll. Its success leaves the classification unchanged.
@@ -199,18 +243,22 @@ impl Seen {
         } else {
             (database_failed || registry_busy).then(|| {
                 let wait = match memo.tried.get(&id) {
-                    Some(tried) if tried.pool == stamp.pool && tried.offer == stamp.offer => {
-                        tried.backoff.map_or(FIRST_WAIT, |(_, wait)| wait * 2)
+                    Some(Tried::Settlement {
+                        pool,
+                        offer,
+                        backoff,
+                    }) if *pool == stamp.pool && offer.as_deref() == stamp.offer.as_ref() => {
+                        backoff.map_or(FIRST_WAIT, |(_, wait)| wait * 2)
                     }
                     _ => FIRST_WAIT,
                 };
                 (Instant::now(), wait.min(LONGEST_WAIT))
             })
         };
-        let (pool, offer) = (stamp.pool, stamp.offer);
+        let (pool, offer) = (stamp.pool, stamp.offer.map(Box::new));
         memo.tried.insert(
             id,
-            Tried {
+            Tried::Settlement {
                 pool,
                 offer,
                 backoff,

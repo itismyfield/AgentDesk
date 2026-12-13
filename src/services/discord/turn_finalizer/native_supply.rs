@@ -269,7 +269,7 @@ impl Port {
         &self,
         observed: Observation,
         current: Observation,
-        index: usize,
+        revisions: Vec<u64>,
         origin: NoticeOrigin,
     ) -> Result<(), String> {
         self.origin(&origin)?;
@@ -283,7 +283,7 @@ impl Port {
         }
         let receipt = current
             .receipts
-            .get(index)
+            .first()
             .ok_or("native receipt offer missing")?
             .clone();
         let (namespace, ticket) = receipt.identity();
@@ -308,9 +308,10 @@ impl Port {
                     .and_then(Result::ok)
             })
             .ok_or("native receipt domain custody missing")?;
-        let fence = self.fence(origin);
-        let result = tokio::task::spawn_blocking(move || {
-            fence.commit(|| {
+        let fence = self.fence(origin.clone());
+        let (result, rejected) = tokio::task::spawn_blocking(move || {
+            let mut rejected = false;
+            let result = fence.commit(|| {
                 let (namespace, ticket) = receipt.identity();
                 let (kind, row, range, hash) = receipt.record();
                 history.try_scoped_native_receipt(
@@ -318,13 +319,18 @@ impl Port {
                     ticket,
                     (kind, row, range, current.through, hash),
                     (&current.registrations_fingerprint, &current.devices),
+                    &mut rejected,
                 )
-            })
+            });
+            (result, rejected)
         })
         .await
         .map_err(|e| e.to_string())?;
         #[cfg(any(test, feature = "test-support"))]
         RECEIPT_SUBMISSIONS.with_borrow_mut(|calls| calls.push(result.clone()));
+        if rejected || result.is_ok() {
+            self.offered.record_receipt(observed, origin, revisions);
+        }
         result
     }
     async fn submit(&self, id: &str, job: Job) -> Result<bool, String> {
@@ -749,14 +755,22 @@ impl EvidencePort for Port {
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + '_>> {
         Box::pin(Port::abstain(self, observed, current, proofs, idle, origin))
     }
+    fn receipt_held(
+        &self,
+        observed: &Observation,
+        origin: &NoticeOrigin,
+        revisions: &[u64],
+    ) -> bool {
+        self.offered.holds_receipt(observed, origin, revisions)
+    }
     fn receipt(
         &self,
         observed: Observation,
         current: Observation,
-        index: usize,
+        revisions: Vec<u64>,
         origin: NoticeOrigin,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + '_>> {
-        Box::pin(self.receipt_input(observed, current, index, origin))
+        Box::pin(self.receipt_input(observed, current, revisions, origin))
     }
     fn terminal(
         &self,

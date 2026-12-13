@@ -818,6 +818,12 @@ impl<B: BindingEvents> Sources<B> {
                 };
                 let seq = origin.binding_seq;
                 observed.binding_seq = seq;
+                if port
+                    .inner
+                    .receipt_held(&observed, &origin, &registry_revisions)
+                {
+                    continue;
+                }
                 let Ok((current, _)) = port
                     .inner
                     .snapshot(origin.clone())
@@ -832,7 +838,7 @@ impl<B: BindingEvents> Sources<B> {
                 };
                 if let Err(error) = port
                     .inner
-                    .receipt(observed, current, 0, origin.clone())
+                    .receipt(observed, current, registry_revisions, origin.clone())
                     .await
                 {
                     note(seq, "receipt_submit")(&error);

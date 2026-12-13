@@ -771,7 +771,8 @@ fn a_keyed_open_record_settles_after_its_device_number_changes() {
     let devices = [dev, dev + 1];
     let frame_hash = hash(f.input["payload"]["frame"].as_str().unwrap());
     let row = ("user", "own", (0, 4), 4, frame_hash.as_str());
-    let received = history.try_scoped_native_receipt(ns, &ticket, row, (&stamp(), &devices));
+    let received =
+        history.try_scoped_native_receipt(ns, &ticket, row, (&stamp(), &devices), &mut false);
     assert_eq!(received, Ok(()), "its own row still confirms delivery");
     let mut outcome = Fixture::outcome(Disposition::Executed);
     let proof = json!({"membership_row":"own"});

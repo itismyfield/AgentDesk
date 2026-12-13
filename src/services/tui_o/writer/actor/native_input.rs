@@ -54,11 +54,19 @@ pub trait EvidencePort: Send + Sync {
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + '_>> {
         Box::pin(async { Err("native abstention unavailable".into()) })
     }
+    fn receipt_held(
+        &self,
+        _observed: &super::super::input_facts::native::Observation,
+        _origin: &super::super::input_notices::NoticeOrigin,
+        _revisions: &[u64],
+    ) -> bool {
+        false
+    }
     fn receipt(
         &self,
         _observed: super::super::input_facts::native::Observation,
         _current: super::super::input_facts::native::Observation,
-        _index: usize,
+        _revisions: Vec<u64>,
         _origin: super::super::input_notices::NoticeOrigin,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + '_>> {
         Box::pin(async { Err("native receipt unavailable".into()) })

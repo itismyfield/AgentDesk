@@ -1,5 +1,6 @@
 //! A kept port is still driven on the polls whose observation the memo answers.
 use super::*;
+use crate::services::discord::turn_finalizer::terminal_handler::native_supply::RECEIPT_SUBMISSIONS;
 use crate::services::tui_o::writer::actor::native_input::{
     EvidencePort, NativePort, Snapshot, Terminal,
 };
@@ -16,6 +17,7 @@ struct Counted {
     inner: Arc<dyn EvidencePort>,
     calls: [AtomicUsize; 4],
     rejected_offers: AtomicUsize,
+    receipt_lock: Mutex<Option<std::fs::File>>,
     stamp: std::sync::Mutex<Option<String>>,
 }
 impl EvidencePort for Counted {
@@ -68,15 +70,31 @@ impl EvidencePort for Counted {
         self.calls[3].fetch_add(1, Ordering::SeqCst);
         self.inner.abstain(observed, current, proofs, idle, origin)
     }
+    fn receipt_held(
+        &self,
+        observed: &Observation,
+        origin: &NoticeOrigin,
+        revisions: &[u64],
+    ) -> bool {
+        self.inner.receipt_held(observed, origin, revisions)
+    }
     fn receipt(
         &self,
         observed: Observation,
         current: Observation,
-        index: usize,
+        revisions: Vec<u64>,
         origin: NoticeOrigin,
     ) -> Held<'_, Result<(), String>> {
         self.calls[3].fetch_add(1, Ordering::SeqCst);
-        self.inner.receipt(observed, current, index, origin)
+        Box::pin(async move {
+            let lock = self.receipt_lock.lock().unwrap().take();
+            if let Some(file) = &lock {
+                file.try_lock().unwrap();
+            }
+            self.inner
+                .receipt(observed, current, revisions, origin)
+                .await
+        })
     }
     fn terminal(
         &self,
@@ -140,6 +158,7 @@ impl Rig {
             inner: real.inner,
             calls: Default::default(),
             rejected_offers: Default::default(),
+            receipt_lock: Default::default(),
             stamp: Default::default(),
         });
         let port = NativePort {
@@ -934,7 +953,6 @@ async fn restored_receipt(
 
 #[tokio::test]
 async fn unchanged_restored_receipt_is_submitted_once() {
-    use crate::services::discord::turn_finalizer::terminal_handler::native_supply::RECEIPT_SUBMISSIONS;
     let runtime = crate::config::TestRuntimeRootGuard::new();
     let (f, mut capture, port) = restored_receipt(&runtime.path().join("runtime"), 8926001).await;
     for _ in 0..4 {
@@ -950,6 +968,59 @@ async fn unchanged_restored_receipt_is_submitted_once() {
         f.history.native_classification_registrations().unwrap()[0]
             .receipts
             .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn restored_receipt_resubmits_once_when_its_key_arrives() {
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let (f, mut capture, port) = restored_receipt(&runtime.path().join("runtime"), 8926002).await;
+    poll(&mut capture, &port).await;
+    let before = RECEIPT_SUBMISSIONS.take();
+    assert!(matches!(before.as_slice(), [Err(_)]));
+    f.history
+        .note_native_any_key("native-fixture", &f.ticket)
+        .unwrap();
+    for _ in 0..3 {
+        poll(&mut capture, &port).await;
+    }
+    assert_eq!(RECEIPT_SUBMISSIONS.take(), [Ok(())]);
+    assert_eq!(
+        f.history.native_classification_registrations().unwrap()[0].receipts,
+        ["own"]
+    );
+}
+
+#[tokio::test]
+async fn busy_restored_receipt_retries_on_the_next_poll() {
+    use crate::services::tui_input::human_frame::history::v2::Registry;
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let root = runtime.path().join("runtime");
+    let (f, mut capture, real) = restored_receipt(&root, 8926003).await;
+    f.history
+        .note_native_any_key("native-fixture", &f.ticket)
+        .unwrap();
+    let file = std::fs::File::open(root.join("injected_frames.lock")).unwrap();
+    let port = NativePort {
+        inner: Arc::new(Counted {
+            inner: real.inner,
+            calls: Default::default(),
+            rejected_offers: Default::default(),
+            stamp: Default::default(),
+            receipt_lock: Mutex::new(Some(file)),
+        }),
+    };
+    poll(&mut capture, &port).await;
+    let first = RECEIPT_SUBMISSIONS.take();
+    assert!(
+        matches!(first.as_slice(), [Err(e)] if Registry::is_native_control_busy(e)),
+        "{first:?}"
+    );
+    poll(&mut capture, &port).await;
+    assert_eq!(RECEIPT_SUBMISSIONS.take(), [Ok(())]);
+    assert_eq!(
+        f.history.native_classification_registrations().unwrap()[0].receipts,
+        ["own"]
     );
 }
 
@@ -1000,6 +1071,7 @@ async fn a_refused_boot_record_is_tried_once_until_its_input_changes_pg() {
         inner: real.inner,
         calls: Default::default(),
         rejected_offers: Default::default(),
+        receipt_lock: Default::default(),
         stamp: std::sync::Mutex::new(Some("stale".into())),
     });
     let port = NativePort {
