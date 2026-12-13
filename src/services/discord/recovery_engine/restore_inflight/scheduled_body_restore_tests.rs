@@ -231,6 +231,7 @@ async fn an_answerless_recovered_turn_records_empty_before_its_row_goes_pg() {
 #[cfg(unix)]
 #[tokio::test]
 async fn downtime_tui_interrupts_without_reposting_and_hands_off_the_original_once_pg() {
+    use crate::domain::lifecycle::InflightRestartMode;
     use crate::services::agent_protocol::RuntimeHandoffKind::{ClaudeTui, CodexTui};
     use crate::services::discord::outbound::completed_turn_ledger::settled_user_msg_ids;
     use crate::services::discord::queue_io::cancel_backstop_test_support::set_owner_wake_for_tests;
@@ -492,12 +493,16 @@ async fn downtime_tui_interrupts_without_reposting_and_hands_off_the_original_on
         let resumed = inflight::load_channel_inflight_for_probe(&provider, id)
             .unwrap()
             .expect("unsettled restart must survive the next boot");
+        assert_eq!(
+            resumed.restart_mode,
+            Some(InflightRestartMode::DrainRestart)
+        );
         assert_eq!(resumed.restart_attempt.as_deref(), Some(attempt.as_str()));
+        let marker = interrupted_recovery_message_for_test(&resumed, "");
         restore_inflight_turns(&discord.http, &shared, &provider).await;
         if let Some(did) = row.dispatch_id.as_deref() {
             assert_eq!(dispatch_state(did).await, ("completed".into(), 1));
         }
-        let marker = interrupted_recovery_message_for_test(&row, "");
         let observed = poll_within(
             async || {
                 let writes: Vec<_> = discord
