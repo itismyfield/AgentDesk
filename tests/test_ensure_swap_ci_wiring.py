@@ -74,7 +74,7 @@ def needs_swap(step: dict, job: dict) -> bool:
         return True
     # The cargo Script checks shard keeps Rust for the lib inventory fallback.
     shard = (step.get("env") or {}).get("SCRIPT_CHECK_SHARD")
-    return "ci-script-checks.sh" in run and shard == "cargo"
+    return RUNNER.name in run and shard in ("cargo", "lint")
 
 
 def runs_on_ubuntu(job: dict) -> bool:
@@ -242,15 +242,14 @@ class SwapStepWiring(unittest.TestCase):
             with self.subTest(workflow=workflow):
                 job = workflow_document(REPO_ROOT / workflow)["jobs"]["lint"]
                 self.assertEqual(job["runs-on"], "ubuntu-24.04")
-                actions = {SWAP_ACTION, "Swatinem/rust-cache@v2", SCCACHE_ACTION, "taiki-e/install-action@v2"}
-                known_actions = actions | {MOZILLA_SCCACHE_ACTION}
+                actions = {SWAP_ACTION, "Swatinem/rust-cache@v2", SCCACHE_ACTION}
+                known_actions = actions | {MOZILLA_SCCACHE_ACTION, "taiki-e/install-action@v2"}
                 hosted_steps = [step for step in job["steps"] if step.get("uses") in known_actions]
                 self.assertEqual({step["uses"] for step in hosted_steps}, actions)
                 self.assertEqual(len(hosted_steps), len(actions))
                 for step in hosted_steps:
                     self.assertNotIn("if", step)
                 inputs = {step["uses"]: step.get("with") for step in hosted_steps}
-                self.assertEqual(inputs["taiki-e/install-action@v2"], {"tool": "just@1.51.0"})
                 self.assertEqual(inputs["Swatinem/rust-cache@v2"], {
                     "cache-targets": False,
                     "cache-bin": False,
