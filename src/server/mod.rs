@@ -30,7 +30,6 @@ mod routine_runtime;
 mod routine_script_audit;
 pub(crate) mod routine_services;
 mod startup_preflight;
-pub(crate) mod task_dispatch_claims;
 pub(crate) mod test_phase_runs;
 mod validation;
 mod web_surface;
@@ -546,9 +545,9 @@ pub(crate) async fn trigger_claude_rate_limit_refresh_if_leader(
 /// This only warms the leader; followers refresh lazily via `refresh_snapshots_if_stale`.
 async fn refresh_dispatch_gate_snapshots(pg_pool: &PgPool) {
     let now = chrono::Utc::now().timestamp();
-    crate::services::dispatch_gate::refresh_snapshots_from_db(pg_pool, now).await;
+    crate::services::provider_usage::snapshots::refresh_snapshots_from_db(pg_pool, now).await;
     // Keeps the activation-path throttle from redundantly re-reading the cache.
-    crate::services::dispatch_gate::mark_snapshots_refreshed(now);
+    crate::services::provider_usage::snapshots::mark_snapshots_refreshed(now);
 }
 
 #[cfg(test)]

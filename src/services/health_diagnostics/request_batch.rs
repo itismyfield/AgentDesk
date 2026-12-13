@@ -58,9 +58,10 @@ pub struct HealthKvMeta {
 impl HealthKvMeta {
     /// The dispatch-gate enabled and danger overrides persisted in `runtime-config`.
     pub fn dispatch_gate_overrides(&self) -> (Option<bool>, Option<u64>) {
-        let (enabled, danger, _stale) = crate::services::dispatch_gate::persisted_runtime_overrides(
-            self.runtime_config.as_ref(),
-        );
+        let (enabled, danger, _stale) =
+            crate::services::provider_usage::policy::persisted_runtime_overrides(
+                self.runtime_config.as_ref(),
+            );
         (enabled, danger)
     }
 }
