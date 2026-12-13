@@ -260,7 +260,8 @@ async fn codex_lifecycle_fallback_respects_the_supplied_pool_pg() {
         Some("closed"),
         "codex_local_control",
         body,
-    ).await;
+    )
+    .await;
     let closed_rows: i64 = sqlx::query_scalar("SELECT count(*) FROM message_outbox")
         .fetch_one(&observer)
         .await

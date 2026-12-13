@@ -5,7 +5,9 @@ use sqlx::PgPool;
 use std::time::Instant;
 
 fn skip_roster(report: &mut ConfigAuditReport) {
-    report.actions.push("skipped DB agent audit because PostgreSQL is not enabled".to_string());
+    report
+        .actions
+        .push("skipped DB agent audit because PostgreSQL is not enabled".to_string());
 }
 
 pub(super) fn audit_db_agents(mut audit: AuditRunOutcome) -> Result<AuditRunOutcome, String> {
@@ -16,7 +18,10 @@ pub(super) fn audit_db_agents(mut audit: AuditRunOutcome) -> Result<AuditRunOutc
     let deadline = crate::utils::bridge_deadline::current();
     crate::utils::async_bridge::block_on_result(
         async move {
-            audit_db_agents_with(&audit.config, &mut audit.report, deadline, || crate::db::postgres::connect(&audit.config)).await;
+            audit_db_agents_with(&audit.config, &mut audit.report, deadline, || {
+                crate::db::postgres::connect(&audit.config)
+            })
+            .await;
             Ok(audit)
         },
         |error| error,
@@ -70,7 +75,13 @@ pub(super) async fn audit_with_pool(audit: &mut AuditRunOutcome, pool: &PgPool) 
     if !crate::db::postgres::database_enabled(&audit.config) {
         return skip_roster(&mut audit.report);
     }
-    audit_roster(&audit.config, &mut audit.report, pool, crate::utils::bridge_deadline::current()).await;
+    audit_roster(
+        &audit.config,
+        &mut audit.report,
+        pool,
+        crate::utils::bridge_deadline::current(),
+    )
+    .await;
 }
 
 async fn audit_roster(
@@ -216,13 +227,9 @@ async fn load_db_agents_pg(pool: &PgPool) -> Result<BTreeMap<String, ComparableA
                 provider: normalize_provider(bindings.provider.as_deref())
                     .unwrap_or_else(|| "claude".to_string()),
                 discord_channel_id: normalize_optional_string(bindings.discord_channel_id),
-                discord_channel_alt: normalize_optional_string(
-                    bindings.discord_channel_alt,
-                ),
+                discord_channel_alt: normalize_optional_string(bindings.discord_channel_alt),
                 discord_channel_cc: normalize_optional_string(bindings.discord_channel_cc),
-                discord_channel_cdx: normalize_optional_string(
-                    bindings.discord_channel_cdx,
-                ),
+                discord_channel_cdx: normalize_optional_string(bindings.discord_channel_cdx),
             },
         );
     }

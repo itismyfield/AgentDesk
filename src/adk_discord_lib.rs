@@ -512,7 +512,8 @@ pub mod services {
         };
         pub(crate) use settings::resolve_role_binding as resolve_channel_role_binding;
         use settings::{
-            RoleBinding, load_last_session_path_async, validate_bot_channel_routing_with_provider_channel,
+            RoleBinding, load_last_session_path_async,
+            validate_bot_channel_routing_with_provider_channel,
         };
         pub use settings::{
             load_discord_bot_launch_configs, resolve_discord_bot_provider,

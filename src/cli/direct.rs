@@ -118,9 +118,13 @@ async fn build_app_state(with_health_registry: bool) -> Result<AppState, String>
             if let Some(root) = runtime_root.as_ref() {
                 let loaded = crate::services::discord_config_audit::load_runtime_config(root)
                     .map_err(|e| format!("reload runtime config after pg migration: {e}"))?;
-                config = crate::services::discord_config_audit::audit_and_reconcile_config_with_pool(root, loaded, false, pool).await
-                .map_err(|e| format!("persist runtime config audit after pg migration: {e}"))?
-                .config;
+                config =
+                    crate::services::discord_config_audit::audit_and_reconcile_config_with_pool(
+                        root, loaded, false, pool,
+                    )
+                    .await
+                    .map_err(|e| format!("persist runtime config audit after pg migration: {e}"))?
+                    .config;
             }
             Ok(())
         })

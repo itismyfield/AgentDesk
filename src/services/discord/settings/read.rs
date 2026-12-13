@@ -281,7 +281,9 @@ pub async fn load_last_session_path_async(
     let direct = internal_api::get_kv_value_async(None, &key);
     let value = match before_deadline(deadline, direct).await? {
         Ok(value) => value,
-        Err(_) => before_deadline(deadline, kv_meta_value(pg_pool?, &key)).await?.ok()?,
+        Err(_) => before_deadline(deadline, kv_meta_value(pg_pool?, &key))
+            .await?
+            .ok()?,
     };
     value.filter(|path| !path.trim().is_empty())
 }

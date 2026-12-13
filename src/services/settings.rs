@@ -687,7 +687,8 @@ pub async fn seed_runtime_config_defaults_pg(
     .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
     .and_then(|value| value.as_object().cloned());
     let target = seeded_runtime_config_map(saved_obj, config);
-    let value_str = serde_json::to_string(&Value::Object(target)).unwrap_or_else(|_| "{}".to_string());
+    let value_str =
+        serde_json::to_string(&Value::Object(target)).unwrap_or_else(|_| "{}".to_string());
     write_runtime_config_pg_async(pool, &value_str)
         .await
         .map_err(|error| error.to_string())

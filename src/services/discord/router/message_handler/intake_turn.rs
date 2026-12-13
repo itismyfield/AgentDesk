@@ -423,25 +423,9 @@ pub(super) async fn handle_text_message(
                                 if let Some(info) = load_session_runtime_state(&mut data.sessions, channel_id) {
                                     break 'auto_start (info.0, info.1, info.2, false);
                                 }
-                                let session = data.sessions.entry(channel_id).or_insert_with(|| {
-                                    DiscordSession {
-                                        session_id: None,
-                                        memento_context_loaded: false,
-                                        memento_reflected: false,
-                                        current_path: None,
-                                        history: Vec::new(),
-                                        pending_uploads: Vec::new(),
-                                        cleared: false,
-                                        channel_name: None,
-                                        category_name: None,
-                                        channel_id: Some(channel_id.get()),
-                                        last_active: tokio::time::Instant::now(),
-                                        worktree: None,
-
-                                        born_generation:
-                                            super::super::super::runtime_store::process_generation(),
-                                    }
-                                });
+                                let session = super::super::super::session_runtime::restore_cwd::session_entry(
+                                    &mut data.sessions, channel_id,
+                                );
                                 session.current_path = Some(eff_path.clone());
                                 session.channel_name = ch_name;
                                 session.category_name = cat_name;

@@ -3,6 +3,29 @@ use super::*;
 use crate::services::discord::session_locator::{before_deadline, candidates_pg};
 use std::time::Instant;
 
+pub fn session_entry(
+    sessions: &mut std::collections::HashMap<ChannelId, DiscordSession>,
+    channel_id: ChannelId,
+) -> &mut DiscordSession {
+    sessions
+            .entry(channel_id)
+            .or_insert_with(|| DiscordSession {
+                session_id: None,
+                memento_context_loaded: false,
+                memento_reflected: false,
+                current_path: None,
+                history: Vec::new(),
+                pending_uploads: Vec::new(),
+                cleared: false,
+                channel_id: Some(channel_id.get()),
+                channel_name: None,
+                category_name: None,
+                last_active: tokio::time::Instant::now(),
+                worktree: None,
+                born_generation: crate::services::discord::runtime_store::process_generation(),
+            })
+}
+
 pub fn session_path_is_usable(current_path: &str) -> bool {
     std::path::Path::new(current_path).is_dir()
 }
@@ -163,9 +186,12 @@ async fn cwd_keys(
     let raw = crate::services::discord::adk_session::build_session_key_candidates(
         token_hash, provider, &tmux_name,
     );
-    before_deadline(deadline, candidates_pg(pool, token_hash, provider, raw, Some(channel_id)))
-        .await?
-        .ok()
+    before_deadline(
+        deadline,
+        candidates_pg(pool, token_hash, provider, raw, Some(channel_id)),
+    )
+    .await?
+    .ok()
 }
 
 async fn find_cwd(
@@ -177,7 +203,15 @@ async fn find_cwd(
     deadline: Option<Instant>,
     require_path: bool,
 ) -> Option<RestoredCwd> {
-    let keys = cwd_keys(pool, token_hash, provider, channel_name, channel_id, deadline).await?;
+    let keys = cwd_keys(
+        pool,
+        token_hash,
+        provider,
+        channel_name,
+        channel_id,
+        deadline,
+    )
+    .await?;
     let channel = channel_id.to_string();
     for key in keys {
         let query = resolve_cwd_for_session_key(pool, &key, &channel);
@@ -198,7 +232,16 @@ pub async fn restore_session_cwd_from_db(
     channel_id: u64,
     deadline: Option<Instant>,
 ) -> Option<RestoredCwd> {
-    find_cwd(pg_pool?, token_hash, provider, channel_name, channel_id, deadline, false).await
+    find_cwd(
+        pg_pool?,
+        token_hash,
+        provider,
+        channel_name,
+        channel_id,
+        deadline,
+        false,
+    )
+    .await
 }
 
 /// #3216 GAP 2: correct `sessions.cwd` to the live tmux pane cwd, scoped by
@@ -217,32 +260,42 @@ pub(super) async fn correct_session_cwd_to_tmux(
     let Some(pool) = pg_pool else {
         return;
     };
-    let Some(session_keys) = cwd_keys(pool, token_hash, provider, channel_name, channel_id, deadline).await else {
+    let Some(session_keys) = cwd_keys(
+        pool,
+        token_hash,
+        provider,
+        channel_name,
+        channel_id,
+        deadline,
+    )
+    .await
+    else {
         return;
     };
     let channel_id_str = channel_id.to_string();
     let result = async {
-            let mut total = 0u64;
-            for session_key in session_keys {
-                let update = sqlx::query(
-                    "UPDATE sessions \
+        let mut total = 0u64;
+        for session_key in session_keys {
+            let update = sqlx::query(
+                "UPDATE sessions \
                      SET cwd = $1, channel_id = $2 \
                      WHERE session_key = $3 \
                        AND (channel_id = $2 OR channel_id IS NULL)",
-                )
-                .bind(tmux_cwd)
-                .bind(&channel_id_str)
-                .bind(&session_key)
-                .execute(pool);
-                let updated = before_deadline(deadline, update)
+            )
+            .bind(tmux_cwd)
+            .bind(&channel_id_str)
+            .bind(&session_key)
+            .execute(pool);
+            let updated = before_deadline(deadline, update)
                 .await
                 .ok_or("bridge deadline exceeded during async bridge operation")?
                 .map_err(|err| format!("reconcile cwd for {session_key}: {err}"))?
                 .rows_affected();
-                total += updated;
-            }
-            Ok::<_, String>(total)
-        }.await;
+            total += updated;
+        }
+        Ok::<_, String>(total)
+    }
+    .await;
     match result {
         Ok(updated) if updated > 0 => tracing::info!(
             "  ↻ #3216 reconciled DB cwd to live tmux pane for channel {} ({} row(s))",
@@ -277,6 +330,15 @@ pub async fn restore_thread_worktree_path_from_db(
     channel_id: u64,
     deadline: Option<Instant>,
 ) -> Option<String> {
-    let restored = find_cwd(pg_pool?, token_hash, provider, channel_name, channel_id, deadline, true).await?;
+    let restored = find_cwd(
+        pg_pool?,
+        token_hash,
+        provider,
+        channel_name,
+        channel_id,
+        deadline,
+        true,
+    )
+    .await?;
     Some(restored.path)
 }

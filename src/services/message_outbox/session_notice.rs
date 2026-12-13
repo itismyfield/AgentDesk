@@ -21,9 +21,15 @@ pub fn enqueue_lifecycle_notification_best_effort_async(
             return false;
         };
         let enqueue = async {
-            super::enqueue_lifecycle_notification_pg(pool, target, session_key, reason_code, content)
-                .await
-                .map_err(|error| format!("enqueue lifecycle notification via postgres: {error}"))
+            super::enqueue_lifecycle_notification_pg(
+                pool,
+                target,
+                session_key,
+                reason_code,
+                content,
+            )
+            .await
+            .map_err(|error| format!("enqueue lifecycle notification via postgres: {error}"))
         };
         let result = match deadline {
             None => enqueue.await,
@@ -38,7 +44,13 @@ pub fn enqueue_lifecycle_notification_best_effort_async(
         match result {
             Ok(enqueued) => enqueued,
             Err(error) => {
-                super::warn_lifecycle_enqueue_failure("postgres", target, session_key, reason_code, error);
+                super::warn_lifecycle_enqueue_failure(
+                    "postgres",
+                    target,
+                    session_key,
+                    reason_code,
+                    error,
+                );
                 false
             }
         }

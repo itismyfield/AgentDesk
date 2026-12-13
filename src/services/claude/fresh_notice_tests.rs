@@ -68,7 +68,7 @@ async fn herdr_resume_notice_respects_the_supplied_pool_pg() {
         let requested = requested.to_owned();
         let runtime = tokio::runtime::Handle::current();
         tokio::task::spawn_blocking(move || {
-            super::announce_herdr(&runtime, &pool, CHANNEL, &requested, lost);
+            super::announce_herdr(&runtime, (&pool, CHANNEL), &requested, lost);
         })
         .await
         .unwrap();

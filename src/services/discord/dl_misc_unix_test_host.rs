@@ -48,7 +48,8 @@ mod restore_cwd_locator_tests {
             "unrelated-preferred-name",
             rig.channel.get(),
             None,
-        ).await;
+        )
+        .await;
         let additional = connections.load(Ordering::Relaxed) - initial;
         pool.close().await;
         let cwd = cwd.unwrap();

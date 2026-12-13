@@ -103,7 +103,9 @@ pub(super) async fn before_deadline<T>(
     if Instant::now() >= limit {
         return None;
     }
-    let result = tokio::time::timeout_at(limit.into(), operation).await.ok()?;
+    let result = tokio::time::timeout_at(limit.into(), operation)
+        .await
+        .ok()?;
     (Instant::now() < limit).then_some(result)
 }
 

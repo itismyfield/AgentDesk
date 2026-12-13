@@ -82,21 +82,22 @@ pub(super) fn announce(
 
 pub(super) fn announce_herdr(
     runtime: &tokio::runtime::Handle,
-    pool: &sqlx::PgPool,
-    channel: u64,
+    (pool, channel): (&sqlx::PgPool, u64),
     requested: &str,
     lost: Lost<'_>,
 ) {
     let Some(notice) = prepare(Some(channel), requested, lost) else {
         return;
     };
-    runtime.block_on(crate::services::message_outbox::enqueue_lifecycle_notification_best_effort_async(
-        Some(pool),
-        &notice.target,
-        Some(&notice.session_key),
-        REASON,
-        &notice.content,
-    ));
+    runtime.block_on(
+        crate::services::message_outbox::enqueue_lifecycle_notification_best_effort_async(
+            Some(pool),
+            &notice.target,
+            Some(&notice.session_key),
+            REASON,
+            &notice.content,
+        ),
+    );
 }
 
 /// Logs that the thread's stored session `requested` has no hook-verified binding to resume under,

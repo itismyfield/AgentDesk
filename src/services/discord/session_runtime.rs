@@ -208,8 +208,11 @@ pub async fn auto_restore_session_force(
                 ch,
                 channel_id.get(),
                 deadline,
-            ).await
-        } else { None };
+            )
+            .await
+        } else {
+            None
+        };
         // #3219: capture ownership from the resolver's exact `channel_id = $2`
         // match BEFORE the path-usability filter — a stale/unusable persisted cwd
         // does not change WHO owns the row. Only a channel-scoped cwd may outrank
@@ -267,7 +270,8 @@ pub async fn auto_restore_session_force(
                     channel_id.get(),
                     &reconciled,
                     deadline,
-                ).await;
+                )
+                .await;
                 db_cwd = Some(reconciled);
                 // #3219: do NOT recompute channel-ownership here. Reconcile only
                 // changes a row's cwd VALUE, not WHO owns the row, so we preserve
@@ -281,13 +285,16 @@ pub async fn auto_restore_session_force(
                 // it self-heals to an exact match on the next heartbeat.)
             }
         }
-        let persisted_path = if has_path { None } else {
+        let persisted_path = if has_path {
+            None
+        } else {
             load_last_session_path_async(
                 shared.pg_pool.as_ref(),
                 &shared.token_hash,
                 channel_id.get(),
                 deadline,
-            ).await
+            )
+            .await
         };
 
         // #3219: validate whether the restored DB cwd is the channel's own
@@ -350,24 +357,7 @@ pub async fn auto_restore_session_force(
     {
         // Session ID is restored from DB (sessions.claude_session_id column)
         // which is already loaded into DiscordSession.session_id at startup.
-        let session = data
-            .sessions
-            .entry(channel_id)
-            .or_insert_with(|| DiscordSession {
-                session_id: None,
-                memento_context_loaded: false,
-                memento_reflected: false,
-                current_path: None,
-                history: Vec::new(),
-                pending_uploads: Vec::new(),
-                cleared: false,
-                channel_id: Some(channel_id.get()),
-                channel_name: restore_ch_name.clone(),
-                category_name: cat_name.clone(),
-                last_active: tokio::time::Instant::now(),
-                worktree: None,
-                born_generation: runtime_store::process_generation(),
-            });
+        let session = restore_cwd::session_entry(&mut data.sessions, channel_id);
         session.channel_id = Some(channel_id.get());
         session.last_active = tokio::time::Instant::now();
         session.channel_name = restore_ch_name.clone();
@@ -416,7 +406,13 @@ pub async fn bootstrap_thread_session(
         // Not a thread (shouldn't happen here) — fall back to resolved name
         thread_title
     };
-    if shared.core.lock().await.sessions.contains_key(&thread_channel_id) {
+    if shared
+        .core
+        .lock()
+        .await
+        .sessions
+        .contains_key(&thread_channel_id)
+    {
         return false;
     }
     // Prefer restoring the worktree persisted for this thread session across a
@@ -435,31 +431,17 @@ pub async fn bootstrap_thread_session(
         thread_channel_id.get(),
         parent_path,
         deadline,
-    ).await;
+    )
+    .await;
     let mut data = shared.core.lock().await;
     if data.sessions.contains_key(&thread_channel_id) {
         return false;
     }
 
     // Session ID comes from DB (sessions.claude_session_id), not from file.
-    let session = data
-        .sessions
-        .entry(thread_channel_id)
-        .or_insert_with(|| DiscordSession {
-            session_id: None,
-            memento_context_loaded: false,
-            memento_reflected: false,
-            current_path: None,
-            history: Vec::new(),
-            pending_uploads: Vec::new(),
-            cleared: false,
-            channel_id: Some(thread_channel_id.get()),
-            channel_name: ch_name,
-            category_name: cat_name,
-            last_active: tokio::time::Instant::now(),
-            worktree: None,
-            born_generation: runtime_store::process_generation(),
-        });
+    let session = restore_cwd::session_entry(&mut data.sessions, thread_channel_id);
+    session.channel_name = ch_name;
+    session.category_name = cat_name;
     // Only honor the restore when a branch is recoverable. A detached / unknown
     // branch would yield no `WorktreeInfo`, so in that case fall through to
     // create a fresh, well-formed worktree instead.
@@ -709,7 +691,8 @@ mod worktree_reuse_channel_isolation_tests {
             collide_name,
             channel_a,
             None,
-        ).await;
+        )
+        .await;
         assert_eq!(
             owner.as_deref(),
             Some(owner_cwd),
@@ -725,7 +708,8 @@ mod worktree_reuse_channel_isolation_tests {
             collide_name,
             channel_b,
             None,
-        ).await;
+        )
+        .await;
         assert_eq!(
             cross, None,
             "a different channel sharing the same session_key must NOT resolve \
@@ -763,7 +747,8 @@ mod worktree_reuse_channel_isolation_tests {
             channel_name,
             channel_id,
             None,
-        ).await;
+        )
+        .await;
         assert_eq!(
             resolved.as_deref(),
             Some(cwd),
@@ -806,7 +791,8 @@ mod worktree_reuse_channel_isolation_tests {
             channel_name,
             requester_channel,
             None,
-        ).await;
+        )
+        .await;
         assert_eq!(
             resolved, None,
             "a single row with a different non-null channel_id must not be \
@@ -848,7 +834,8 @@ mod worktree_reuse_channel_isolation_tests {
             collide_name,
             channel_a,
             None,
-        ).await;
+        )
+        .await;
         assert_eq!(
             owner.as_ref().map(|r| r.path.as_str()),
             Some(owner_cwd),
@@ -868,7 +855,8 @@ mod worktree_reuse_channel_isolation_tests {
             collide_name,
             channel_b,
             None,
-        ).await;
+        )
+        .await;
         assert!(
             cross.is_none(),
             "a different channel sharing the same session_key must NOT resolve \
@@ -903,7 +891,8 @@ mod worktree_reuse_channel_isolation_tests {
             channel_name,
             channel_id,
             None,
-        ).await;
+        )
+        .await;
         assert_eq!(
             resolved.as_ref().map(|r| r.path.as_str()),
             Some(cwd),
@@ -955,7 +944,8 @@ mod worktree_reuse_channel_isolation_tests {
             channel_name,
             channel_id,
             None,
-        ).await;
+        )
+        .await;
         assert!(
             resolved.as_ref().map(|r| r.channel_scoped).unwrap_or(false),
             "an exact channel-owned row must be channel_scoped even when its cwd \
@@ -1049,7 +1039,8 @@ mod worktree_reuse_channel_isolation_tests {
             channel_id,
             live,
             None,
-        ).await;
+        )
+        .await;
 
         let (cwd, stamped): (Option<String>, Option<String>) =
             sqlx::query_as("SELECT cwd, channel_id FROM sessions WHERE session_key = $1")
