@@ -149,13 +149,17 @@ pub(super) fn commit_deferred_restart_sentinel(
     {
         return Ok(false);
     }
-    restart_request_artifact_path(root, "restart_persisted", nonce).ok_or_else(|| {
-        std::io::Error::new(std::io::ErrorKind::InvalidInput, "restart-nonce-unsafe")
-    })?;
-    super::super::restart_report::record_committed_handoff(&request, nonce)
+    let identity =
+        restart_request_artifact_path(root, "restart_persisted", nonce).ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "restart-nonce-unsafe")
+        })?;
+    if identity.try_exists()? {
+        return Ok(terminal_proof(root, nonce) == TerminalProof::Proven);
+    }
+    let handoff = super::super::restart_report::prepare_handoff(&request, nonce)
         .map_err(std::io::Error::other)?;
     let body = format!(
-        "nonce={nonce}\nprovider={}\ncommitted_at={}\n",
+        "nonce={nonce}\nprovider={}\ncommitted_at={}\n{handoff}",
         provider.as_str(),
         chrono::Utc::now().to_rfc3339()
     );

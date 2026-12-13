@@ -1,8 +1,9 @@
 //! Binary payloads share the existing durable outbox identity and lease.
 
-use crate::db::scheduled_messages::MAX_IMAGE_BYTES;
 use sqlx::Row;
 use std::{fmt, sync::Arc};
+
+pub const MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Clone, Copy)]
 pub struct OutboxAttachment<'a> {
@@ -70,21 +71,6 @@ pub(super) fn parts(
     attachment
         .map(|a| (Some(a.filename), Some(a.content_type), Some(a.data)))
         .unwrap_or((None, None, None))
-}
-
-impl<'a> TryFrom<&'a crate::db::scheduled_messages::ScheduledMessageImage>
-    for OutboxAttachment<'a>
-{
-    type Error = std::io::Error;
-    fn try_from(
-        image: &'a crate::db::scheduled_messages::ScheduledMessageImage,
-    ) -> Result<Self, Self::Error> {
-        Ok(Self {
-            filename: &image.filename,
-            content_type: &image.content_type,
-            data: image.require_loaded()?,
-        })
-    }
 }
 
 impl fmt::Debug for OutboxAttachment<'_> {

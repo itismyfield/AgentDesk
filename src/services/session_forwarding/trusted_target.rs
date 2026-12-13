@@ -9,7 +9,7 @@ use url::Url;
 
 use crate::config::{ClusterConfig, ClusterNodeConfig};
 
-const FORWARD_TIMEOUT_SECS: u64 = 10;
+pub(crate) const FORWARD_TIMEOUT_SECS: u64 = 10;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TrustedTargetError {

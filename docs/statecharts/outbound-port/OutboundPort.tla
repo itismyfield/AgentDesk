@@ -15,9 +15,18 @@ Keys == {Key(i) : i \in Intents}
 Outcomes == {"none", "sent", "duplicate", "skip", "transient", "permanent"}
 
 VARIABLES pc, outcome, shown, retried, dedup, holder, store, posts, nonceSeen, restarts, unreserved
-vars == <<pc, outcome, shown, retried, dedup, holder, store, posts, nonceSeen, restarts, unreserved>>
+VARIABLES scenario, manual, kill
+baseVars == <<pc, outcome, shown, retried, dedup, holder, store, posts, nonceSeen, restarts, unreserved>>
+
+vars == <<baseVars, scenario, manual, kill>>
 
 Init ==
+    /\ scenario \in IF Mut \in {"before_plan", "bound_plan"} THEN {"base","manual","kill"} ELSE {"base"}
+    /\ manual = [stage |-> "new", bound |-> "none", request |-> "a", ack |-> 0,
+                 cursor |-> 0, retries |-> 0, mixed |-> FALSE, mismatchPosts |-> 0,
+                 repeated |-> FALSE, rejected |-> FALSE]
+    /\ kill = [stage |-> "entry", http |-> FALSE, issued |-> FALSE, used |-> FALSE,
+               same |-> TRUE, legacy |-> TRUE, effects |-> 0, retries |-> 0]
     /\ pc = [r \in Reqs |-> "idle"]
     /\ outcome = [r \in Reqs |-> "none"]
     /\ shown = [r \in Reqs |-> "none"]
@@ -139,15 +148,101 @@ Restart ==
     /\ pc' = [r \in Reqs |-> IF pc[r] = "done" THEN "done" ELSE "idle"]
     /\ UNCHANGED <<outcome, shown, retried, posts, nonceSeen, unreserved>>
 
-Next ==
+BaseNext ==
     \/ \E r \in Reqs: Reserve(r) \/ Wait(r) \/ SendOk(r) \/ SendFail(r)
                       \/ SendAmbiguous(r) \/ Retry(r)
     \/ Restart
-    \/ (\A r \in Reqs: pc[r] = "done") /\ UNCHANGED vars
+    \/ (\A r \in Reqs: pc[r] = "done") /\ UNCHANGED baseVars
+
+ManualReserve ==
+    /\ manual.stage = "new"
+    /\ manual' = [manual EXCEPT !.stage = "sending", !.bound = manual.request]
+
+ManualPost ==
+    /\ manual.stage = "sending"
+    /\ manual' = [manual EXCEPT !.stage = "posted",
+          !.repeated = @ \/ manual.cursor < manual.ack,
+          !.mismatchPosts = IF manual.request # manual.bound THEN @ + 1 ELSE @]
+
+ManualReceipt ==
+    /\ manual.stage = "posted"
+    /\ manual' = [manual EXCEPT !.ack = @ + 1, !.cursor = @ + 1,
+                  !.stage = IF manual.ack = 1 THEN "complete" ELSE "sending"]
+
+ManualRelease ==
+    /\ manual.stage = "posted" /\ manual.retries = 0
+    /\ manual' = [manual EXCEPT !.stage = "released"]
+
+ManualRetry(plan) ==
+    /\ manual.stage \in {"sending","posted","released","complete"}
+    /\ (manual.retries = 0 \/ (manual.rejected /\ manual.stage = "released" /\ plan = manual.bound))
+    /\ IF plan # manual.bound /\ Mut = "bound_plan"
+       THEN manual' = [manual EXCEPT !.rejected = TRUE, !.retries = 1]
+       ELSE IF manual.stage \in {"sending","posted"}
+            THEN manual' = [manual EXCEPT !.retries = 1]
+            ELSE manual' = [manual EXCEPT !.request = plan, !.retries = 1,
+                 !.mixed = manual.ack > 0 /\ manual.bound # plan,
+                 !.cursor = manual.ack,
+                 !.stage = IF manual.ack = 2 THEN "complete" ELSE "sending"]
+
+ManualNext ==
+    \/ ManualReserve \/ ManualPost \/ ManualReceipt \/ ManualRelease
+    \/ \E plan \in Intents: ManualRetry(plan)
+    \/ manual.stage = "complete" /\ UNCHANGED manual
+
+Entry ==
+    /\ kill.stage = "entry"
+    /\ \E legacy \in BOOLEAN, via \in {"http","full","untrusted"}:
+        kill' = [kill EXCEPT !.legacy = legacy, !.http = (via = "http"),
+                 !.issued = (via = "full"),
+                 !.stage = CASE via = "http" -> "ready" [] via = "full" -> "issued" [] OTHER -> "reject"]
+Forward ==
+    /\ kill.stage = "issued"
+    /\ \E dest \in {"local","owner","old"}:
+        kill' = [kill EXCEPT !.stage = CASE dest = "local" -> "ready"
+                 [] dest = "owner" -> "wire" [] OTHER -> "reject"]
+Verify ==
+    /\ kill.stage = "wire"
+    /\ \E valid \in BOOLEAN:
+        kill' = [kill EXCEPT !.stage = IF valid /\ ~kill.used THEN "verified" ELSE "reject"]
+Consume ==
+    /\ kill.stage = "verified"
+    /\ kill' = [kill EXCEPT !.used = TRUE, !.stage = "ready"]
+Replace ==
+    /\ kill.effects = 0
+    /\ kill.stage \in {"issued","wire","verified","ready"} /\ kill.same
+    /\ kill' = [kill EXCEPT !.same = FALSE]
+Apply ==
+    /\ kill.stage = "ready"
+    /\ IF kill.same /\ (kill.http \/ kill.legacy)
+       THEN \E retry \in 0..1: kill' = [kill EXCEPT !.stage = "done",
+              !.effects = @ + 1, !.retries = @ + retry]
+       ELSE kill' = [kill EXCEPT !.stage = "reject"]
+Replay ==
+    /\ kill.stage = "done" /\ kill.used
+    /\ kill' = [kill EXCEPT !.stage = "wire"]
+KillNext ==
+    \/ Entry \/ Forward \/ Verify \/ Consume \/ Replace \/ Apply \/ Replay
+    \/ kill.stage \in {"done","reject"} /\ UNCHANGED kill
+
+Next ==
+    \/ scenario = "base" /\ BaseNext /\ UNCHANGED <<manual,kill,scenario>>
+    \/ scenario = "manual" /\ ManualNext /\ UNCHANGED <<baseVars,kill,scenario>>
+    \/ scenario = "kill" /\ KillNext /\ UNCHANGED <<baseVars,manual,scenario>>
 
 Spec == Init /\ [][Next]_vars
-        /\ \A r \in Reqs: WF_vars(Reserve(r)) /\ WF_vars(Wait(r))
-                          /\ WF_vars(SendOk(r) \/ SendFail(r) \/ SendAmbiguous(r))
+        /\ \A r \in Reqs: WF_baseVars(scenario = "base" /\ Reserve(r))
+                         /\ WF_baseVars(scenario = "base" /\ Wait(r))
+                         /\ WF_baseVars(scenario = "base" /\ (SendOk(r) \/ SendFail(r) \/ SendAmbiguous(r)))
+        /\ WF_manual(scenario = "manual" /\ ManualNext)
+        /\ WF_kill(scenario = "kill" /\ KillNext)
+
+NoMixedReceipts == ~manual.mixed
+MismatchNoPost == manual.mismatchPosts = 0
+ReuseConfirmed == ~manual.repeated /\ manual.ack <= 2
+PermitSafety ==
+    /\ kill.retries <= kill.effects /\ kill.effects <= 1
+    /\ kill.effects > 0 => kill.same /\ (kill.http \/ (kill.issued /\ kill.legacy))
 
 NoDuplicatePost == \A i \in Intents: posts[i] <= 1
 NoSuccessWithoutReceipt ==
@@ -157,5 +252,8 @@ NoSilentLoss ==
     \A i \in Intents:
         (\A n \in Tries: pc[<<i, n>>] = "done")
             => posts[i] >= 1 \/ \E n \in Tries: outcome[<<i, n>>] \in {"transient", "permanent"}
-EveryRequestSettles == <>(\A r \in Reqs: pc[r] = "done")
+EveryRequestSettles ==
+    <>(CASE scenario = "base" -> (\A r \in Reqs: pc[r] = "done")
+       [] scenario = "manual" -> manual.stage = "complete"
+       [] OTHER -> kill.stage \in {"done","reject"})
 =============================================================================
