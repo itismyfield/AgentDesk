@@ -139,6 +139,47 @@ async fn call_queued_inputs(
     )
 }
 
+#[tokio::test]
+async fn channel_routes_reject_invalid_ids_before_registry_lookup() {
+    use super::super::respond::channel_id;
+    use serde_json::json;
+
+    assert_eq!(channel_id(" 42 ").unwrap().get(), 42);
+    let app = app_with(crate::config::Config::default(), None, None, "holder-a");
+    for raw in ["0", "18446744073709551616"] {
+        assert!(channel_id(raw).is_err());
+        for (method, route, body) in [
+            ("POST", "clear", Some(json!({"reason": "test"}))),
+            ("POST", "clear", Some(json!({}))),
+            ("GET", "queued-inputs", None),
+            ("POST", "queued-inputs/cancel", Some(json!({}))),
+        ] {
+            let uri = format!("/channels/{raw}/{route}");
+            assert_eq!(
+                call_queued_inputs(&app, method, &uri, body).await,
+                (
+                    StatusCode::BAD_REQUEST,
+                    json!({"error": "invalid channel_id"})
+                ),
+                "{method} {uri}"
+            );
+        }
+    }
+    let (status, body) = call_queued_inputs(
+        &app,
+        "POST",
+        "/channels/0/queued-inputs/cancel",
+        Some(json!({"unknown": 1})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(
+        body["error"]
+            .as_str()
+            .is_some_and(|msg| msg.starts_with("invalid body: "))
+    );
+}
+
 /// Both endpoints are mounted on the protected runtime API and listed under `/api/docs` queue.
 #[tokio::test]
 async fn queued_input_routes_are_mounted_and_documented() {
