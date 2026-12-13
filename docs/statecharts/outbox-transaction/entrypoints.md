@@ -275,7 +275,7 @@ S14d부터 DB 함수는 완료 직전 지점에서 멈추고(`PreparedCompletion
 |`src/services/provider/runtime.rs:22`|관측 leaf/경로: 위 표 참조|
 |`src/services/provider/runtime.rs:46`|관측 leaf/경로: 위 표 참조|
 |`src/services/tui_o/cutover/channel_gate.rs:297`|공유 reader/정의/시험; outbox INSERT tx 밖의 기존 send/relay/task context. 대상 서비스 인수 또는 test fixture|
-|`src/services/tui_o/cutover/channel_gate/tests.rs:253`|공유 reader/정의/시험; outbox INSERT tx 밖의 기존 send/relay/task context. 대상 서비스 인수 또는 test fixture|
+|[`channel_gate::tests` L253 (historical)](https://github.com/itismyfield/AgentDesk/blob/92c480f00afc91d795607e4d15bf992d99a4f8c4/src/services/tui_o/cutover/channel_gate/tests.rs#L253)|공유 reader/정의/시험; outbox INSERT tx 밖의 기존 send/relay/task context. 대상 서비스 인수 또는 test fixture|
 
 ## 시험 fixture 좌표 (production 집계 제외)
 
@@ -359,8 +359,8 @@ S14d부터 DB 함수는 완료 직전 지점에서 멈추고(`PreparedCompletion
 |`src/services/message_outbox/source_registry.rs:186`|extra-calls.git-grep.txt|`original_external_contract_and_fail_closed_variants_are_pinned`|fixture가 pool API에 위임; fixture 자체 관측 없음|
 |`src/services/message_outbox/source_registry.rs:194`|extra-calls.git-grep.txt|`original_external_contract_and_fail_closed_variants_are_pinned`|fixture가 pool API에 위임; fixture 자체 관측 없음|
 |`src/services/discord/relay_recovery_circuit_alert_producer.rs:274`|extra-calls.git-grep.txt|`activate_unknown_status_fails_safe_without_reopen_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|
-|`src/services/discord/runtime_bootstrap/o_writer_host_custody_tests.rs:133`|dto.git-grep.txt|`takeover`|fixture가 pool API에 위임; fixture 자체 관측 없음|
-|`src/services/discord/runtime_bootstrap/o_writer_host_custody_tests.rs:141`|i7353-d1314-calls.txt|`takeover`|fixture가 pool API에 위임; fixture 자체 관측 없음|
+|[`runtime_bootstrap::o_writer_host_custody_tests` L133 (historical)](https://github.com/itismyfield/AgentDesk/blob/92c480f00afc91d795607e4d15bf992d99a4f8c4/src/services/discord/runtime_bootstrap/o_writer_host_custody_tests.rs#L133)|dto.git-grep.txt|`takeover`|fixture가 pool API에 위임; fixture 자체 관측 없음|
+|[`runtime_bootstrap::o_writer_host_custody_tests` L141 (historical)](https://github.com/itismyfield/AgentDesk/blob/92c480f00afc91d795607e4d15bf992d99a4f8c4/src/services/discord/runtime_bootstrap/o_writer_host_custody_tests.rs#L141)|i7353-d1314-calls.txt|`takeover`|fixture가 pool API에 위임; fixture 자체 관측 없음|
 |`src/services/discord/terminal_delivery_custody/pg_tests.rs:30`|i7353-d1314-calls.txt|`foreign_terminal_custody_pg_failure_restart_and_exact_dedupe`|fixture가 pool API에 위임; fixture 자체 관측 없음|
 |`src/services/discord/terminal_delivery_custody/pg_tests.rs:32`|dto.git-grep.txt|`foreign_terminal_custody_pg_failure_restart_and_exact_dedupe`|fixture가 pool API에 위임; fixture 자체 관측 없음|
 |`src/services/discord/tmux_watcher/discrete_trigger_marker.rs:214`|i7353-d1314-calls.txt|`background_marker_provider_outbox_survives_restart_replay_pg`|fixture가 pool API에 위임; fixture 자체 관측 없음|

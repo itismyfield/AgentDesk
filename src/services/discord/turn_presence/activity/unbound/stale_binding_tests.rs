@@ -677,7 +677,8 @@ async fn s1_hosted_records_and_nonlocal_registration_are_not_recovered_pg() {
                 let crate::config::AgentChannel::Detailed(binding) = &mut channel else {
                     panic!("detailed local registration")
                 };
-                binding.runtime = Some("pipe".into());
+                binding.runtime = None;
+                binding.tui_hosting = Some(false);
                 config.agents[0].channels.insert("claude", channel);
                 fixture.install_config(config);
             }

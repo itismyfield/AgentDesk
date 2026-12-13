@@ -600,7 +600,7 @@ Codex effort 설정은 `/fast`의 candidate-save·owner·thread scope 계약을 
 | Codex wrapper | codex.rs:332-358,499-516 | env effort→--reasoning-effort, --resume-session-id |
 | Codex tmux TUI resume argv | codex/tui_session_launch/launch_policy.rs:147-162 | resume 먼저, common options, ID 마지막 |
 | Codex warm/absence launch | codex/absence_launch.rs:121-138,171-198,326-395 | env effort, same session selection/preflight, new incarnation, launch, resume proof |
-| Codex process launch | codex/process_session_launch.rs:110 | env effort로만 시작 |
+| Codex process launch | `codex/process_session_launch.rs` (removed) | env effort로만 시작 |
 | Codex Herdr launch options | codex/herdr_turn.rs:182-193 | turn.model + env effort; channel effort 없음 |
 | Codex Herdr identity | codex/herdr_turn.rs:196-203 | expected_native_session_id=None, resume=false |
 | Codex Herdr fresh guard | codex/tui_session_launch/launch_policy.rs:176-180,208-212,227-258 | resume launch 거절(다음 단락 참조) |

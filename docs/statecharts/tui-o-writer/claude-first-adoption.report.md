@@ -6,10 +6,10 @@
 
 | 경계 | 구현 |
 | --- | --- |
-| tmux 새 실행 및 정리 | `claude/tui_session_launch/first_writer_end.rs`가 nonce 표지를 읽을 수 있을 때 종료 증거를 보관한다. 기존 `TmuxHost`가 세션 부재, pane liveness 및 PID를 관측한다. kill 경로는 옛 PID와 프로세스 그룹의 종료도 확인한다. |
+| tmux 새 실행 및 정리 | [`tui_session_launch::first_writer_end` (historical)](https://github.com/itismyfield/AgentDesk/blob/f83ab2a45e2889d5193c04e823d53214e4fe5cd9/src/services/claude/tui_session_launch/first_writer_end.rs)가 nonce 표지를 읽을 수 있을 때 종료 증거를 보관한다. 기존 `TmuxHost`가 세션 부재, pane liveness 및 PID를 관측한다. kill 경로는 옛 PID와 프로세스 그룹의 종료도 확인한다. |
 | `!clear` | `tui_o/store/clear_end.rs`가 기존 `confirmed_clear` 증거와 별도 파일의 launch 종료 증거를 첫 채택에 제공한다. |
-| 부팅과 실행 교체 | `tui_o/writer/late_adopt/claude/first_successor.rs`가 선행 종료와 후계의 고유 바인딩을 대조한다. 기존 채택 경로에서 건너뛴 후계에 적용한다. |
-| 스레드 | `tui_o/writer/late_adopt/claude.rs`의 보호된 자식 스레드가 별도 진입 경로를 사용한다. |
+| 부팅과 실행 교체 | [`claude::first_successor` (historical)](https://github.com/itismyfield/AgentDesk/blob/f83ab2a45e2889d5193c04e823d53214e4fe5cd9/src/services/tui_o/writer/late_adopt/claude/first_successor.rs)가 선행 종료와 후계의 고유 바인딩을 대조한다. 기존 채택 경로에서 건너뛴 후계에 적용한다. |
+| 스레드 | [`late_adopt::claude` (historical)](https://github.com/itismyfield/AgentDesk/blob/f83ab2a45e2889d5193c04e823d53214e4fe5cd9/src/services/tui_o/writer/late_adopt/claude.rs)의 보호된 자식 스레드가 별도 진입 경로를 사용한다. |
 
 ## 검사
 

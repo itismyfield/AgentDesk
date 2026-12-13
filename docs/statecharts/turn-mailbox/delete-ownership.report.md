@@ -12,7 +12,7 @@ O·Unknown 도달 채널에서 startup reclaim(E1)과 orphan drain(E2)이 어떤
 
 | 값·전이 | 코드 |
 |---|---|
-| `reach`(Legacy·O·Unknown) | `tui_o/cutover/channel_gate/cleanup_reach.rs:16-41` |
+| `reach`(Legacy·O·Unknown) | [`channel_gate::cleanup_reach` L16–41 (historical)](https://github.com/itismyfield/AgentDesk/blob/d5e602e4a46bb66850c2599fa4469a27ac640c3f/src/services/tui_o/cutover/channel_gate/cleanup_reach.rs#L16-L41) |
 | `Active`, `ExtentOf` | `delete_ownership.rs:50-60`(extent_for), `:76-93`(delete_permitted) |
 | `CheckHead` / `CheckIf` / `CheckTail` | `delete_ownership.rs:115-133` / `:135-151` / `:154-183` |
 | `E1Plan` | `startup_reclaim.rs:116-177`(스캔 계획), `:280-349`(정리), 마지막 판정 `:312-321` |

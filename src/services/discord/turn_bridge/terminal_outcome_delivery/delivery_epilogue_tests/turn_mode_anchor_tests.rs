@@ -5,19 +5,17 @@ use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
 
 const LISTED_CHANNEL_ID: u64 = DRIVER_CHANNEL_ID + 7;
 
-/// A boot config binding the driver channel as a Claude TUI or a pipe runtime beside a second TUI
-/// binding, under the `writer` selection.
 fn bound(
     driver_tui: bool,
     writer: serde_json::Value,
 ) -> crate::services::tui_o::channel_policy::BootChannels {
-    let runtime = if driver_tui { "tui" } else { "pipe" };
-    let binding = |id: u64, runtime: &str| serde_json::json!({"claude": {"id": id.to_string(), "runtime": runtime}});
     let config: crate::config::Config = serde_json::from_value(serde_json::json!({
         "server": {},
         "agents": [
-            {"id": "driver", "name": "Driver", "channels": binding(DRIVER_CHANNEL_ID, runtime)},
-            {"id": "listed", "name": "Listed", "channels": binding(LISTED_CHANNEL_ID, "tui")},
+            {"id": "driver", "name": "Driver", "channels":
+                {"claude": {"id": DRIVER_CHANNEL_ID.to_string(), "tui_hosting": driver_tui}}},
+            {"id": "listed", "name": "Listed", "channels":
+                {"claude": {"id": LISTED_CHANNEL_ID.to_string(), "runtime": "tui"}}},
         ],
         "tui_o": {"writer": writer, "turn": {"all_owned": false}},
     }))

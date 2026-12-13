@@ -151,7 +151,7 @@ Legacy의 selector: 기존 tmux 연속성. 있으면 Tmux.
 Herdr Retired의 native ID: 기존 Herdr 실행 계열의 연속성. Herdr 후속 실행에 사용한다.
 FreshSubstitution: 이미 Tmux로 선택된 실행의 transcript가 없어 새 UUID를 쓰는 처리. 호스트를 다시 선택하지 않는다.
 
-현재 selector 삭제도 hosted_execution IS NULL인 행을 대상으로 하므로 두 출처를 구별할 근거가 있다(src/db/dispatched_sessions.rs). FreshSubstitution 자체는 claude/tui_session_launch/prepared.rs:119–151이다. 
+현재 selector 삭제도 hosted_execution IS NULL인 행을 대상으로 하므로 두 출처를 구별할 근거가 있다(src/db/dispatched_sessions.rs). FreshSubstitution 자체는 [`tui_session_launch::prepared` L119–151 (historical)](https://github.com/itismyfield/AgentDesk/blob/b52e052e24e13781569050ec940eb35b9496ed54/src/services/claude/tui_session_launch/prepared.rs#L119-L151)이다.
 
 S3를 다시 여는 두 경로도 닫는다.
 
@@ -184,7 +184,7 @@ tmux Missing과 selector 부재를 확인했다.
 child가 late origin이며 adoption이 Deferred 또는 child_parked()다.
 ordinary o_writer_ready(child)가 false라서 이 예외가 실제로 필요하다.
 
-late 조건의 현재 근거는 tui_o/cutover/claude_thread.rs:14–22, parked 조건은 channel_policy/adoption/child_run.rs:60–68이다. 정상 fresh dispatch는 children.rs:205–212에서 Adoption::Pending으로 만들어진다. 이 O adoption의 Pending은 예외 허가 대상이 아니다. DB의 HostedState::Pending과도 구별한다.
+late 조건의 현재 근거는 tui_o/cutover/claude_thread.rs:14–22, parked 조건은 [`adoption::child_run` L60–68 (historical)](https://github.com/itismyfield/AgentDesk/blob/b52e052e24e13781569050ec940eb35b9496ed54/src/services/tui_o/channel_policy/adoption/child_run.rs#L60-L68)이다. 정상 fresh dispatch는 children.rs:205–212에서 Adoption::Pending으로 만들어진다. 이 O adoption의 Pending은 예외 허가 대상이 아니다. DB의 HostedState::Pending과도 구별한다.
 
 ordinary readiness는 O ownership·writer acceptance·binding checkpoint를 요구한다(herdr_launch.rs:79–118). 현재 Claude는 이것이 false면 configured_plan에서 바로 거절된다. 
 
@@ -593,7 +593,7 @@ E1~E31 — 판정·입력·생성
 | E25 | provider_dispatch/owner_input.rs:417,639,1159 | 바꿈(공통). Pending wait·정확한 현재 실행; 본체 추가 없음 |
 | E26 | owner_input_start_wait.rs:50 | 바꿈(공통). 관측만 수행 |
 | E27 | tui_followup/nameless_gate.rs:79,180 | 남김. boot gate 뒤 current 판정 소비 |
-| E28 | unverified_thread_resume.rs:43–46 | 바꿈(공통). ChildFresh가 Tmux resume 보정에 진입하지 않음 |
+| E28 | [`message_handler::unverified_thread_resume` L43–46 (historical)](https://github.com/itismyfield/AgentDesk/blob/b52e052e24e13781569050ec940eb35b9496ed54/src/services/discord/router/message_handler/unverified_thread_resume.rs#L43-L46) | 바꿈(공통). ChildFresh가 Tmux resume 보정에 진입하지 않음 |
 | E29 | health/thread_turn.rs:148 | 남김. HTTP live-only 계약 유지 |
 | E30 | turn_deliver/preflight.rs:20,29 | 바꿈(공통). authoritative host 판정 후 current 사용 |
 | E31 | turn_deliver/inject.rs:312,440 | 남김. boot gate와 Bound 검증 뒤 주입 |
