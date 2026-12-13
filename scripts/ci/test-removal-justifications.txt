@@ -1950,6 +1950,7 @@ adk-engine services::campaign_execution::view::tests::failed_blocked_running_and
 adk-engine services::campaign_execution::view::tests::main_integration_does_not_imply_final_acceptance_or_campaign_success | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-engine services::campaign_execution::view::tests::planned_or_claimed_work_is_not_displayed_as_actual_execution | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-engine services::campaign_execution::view::tests::successors_distinguish_edges_from_dependency_and_resource_eligibility | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
+adk-engine services::codex_tmux_wrapper::* | removed | #8705: The codex-tmux-wrapper CLI command and module are retired; Codex runs only through the TUI and direct readers.
 adk-engine services::decision_gate::tests::config_legacy_defaults_normalization_and_validation | removed | Renamed to config_legacy_defaults_and_validation after removing repository normalization. API defaults and validation assertions remain.
 adk-engine services::decision_gate::tests::partial_feature_settings_keep_per_feature_defaults_and_explicit_repo_overrides | removed | Independent feature defaults and explicit repository overrides were removed. The API partial YAML assertion remains in config_legacy_defaults_and_validation.
 adk-engine services::decision_gate::tests::policy_projects_switches_aliases_and_independent_deadlines | removed | Repository aliases and independent feature policies were removed. Runtime tests cover the API switches and deadline.
@@ -1993,6 +1994,7 @@ adk-engine services::scheduled_messages::provider_targets::* | removed | #8710: 
 adk-engine services::scheduled_messages::tests::* | removed | #8710: removed the scheduled message API and execution worker.
 adk-engine services::scheduled_messages::turn_completion::tests::a_late_record_on_a_canceled_delivery_revives_nothing_pg | removed | #8710 예약 메시지 기능 제거
 adk-engine services::scheduled_messages::turn_completion::tests::record_binds_the_first_outcome_to_the_launched_running_turn_only_pg | removed | #8710 예약 메시지 기능 제거
+adk-engine services::tmux_wrapper::* | removed | #8705: The tmux-wrapper CLI command and module are retired; Claude runs only through the TUI host.
 adk-engine services::turn_orchestrator::queued_head::v2::unit_tests::expired_unkeyed_evidence_leaves_on_the_next_commit_without_a_tick | removed | #8720: unkeyed evidence no longer has a 24h at_ms expiry; it leaves in the commit that takes its original out, covered by unkeyed_evidence_leaves_in_the_commit_that_takes_its_original_out.
 adk-engine services::turn_orchestrator::registry_purge::tests::enqueue_closed_retry_lands_on_a_fresh_actor_after_purge | removed | #8997: enqueue_with_closed_retry was removed. enqueue_during_purge_lands_on_the_successor checks that the enqueue reaches the successor and leaves the retired actor empty.
 adk-runtime config::config_path::tests::config_file_paths_are_built_only_by_the_resolver | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
@@ -3586,6 +3588,7 @@ adk-store provider_session_prompts::tests::system_prompt_concurrent_starts_remai
 adk-store provider_session_prompts::tests::system_prompt_sixth_session_retains_five_and_original_is_immutable_pg | removed | Refs #8462, #8463. Serial retention, immutability, provider and channel isolation, and clock rollback are covered by provider_session_prompts::tests::system_prompt_retention_serial_and_concurrent_pg.
 agentdesk cli::args::tests::global_json_reaches_text_only_commands | removed | Renamed to global_json_is_accepted_for_advance after removing the cards, queue, and terminations CLI commands.
 agentdesk cli::args::tests::legacy_queue_help_directs_users_to_query_without_changing_compatibility_contract | removed | Removed with the legacy top-level queue CLI command.
+agentdesk cli::args::tests::provider_wrappers_accept_process_backend_pipe_arguments | removed | #8705: Both wrapper commands are retired; removed_top_level_commands_are_rejected_by_clap now pins their rejection.
 agentdesk cli::channel_provider::tests::onboarding_routing_cli_reads_config_and_rejects_unknown_keys | removed | #8709 Retired the offline session name command and its dedicated YAML provider lookup.
 agentdesk cli::direct::create_from_issue_pg_tests::create_from_issue_inserts_new_card_with_labels_pg | removed | #8705 E①b 직접 CLI 칸반 카드 생성 경로 제거.
 agentdesk cli::direct::create_from_issue_pg_tests::create_from_issue_on_existing_card_replaces_only_labels_pg | removed | #8705 E①b 직접 CLI 칸반 카드 생성 경로 제거.
@@ -5385,6 +5388,3 @@ tests.test_fast_check_ci_wiring FastCheckCiWiringTests::test_script_checks_prote
 tests.test_fast_check_ci_wiring FastCheckCiWiringTests::test_script_checks_run_accepts_equivalent_scalar_and_block_forms::scalar | removed | keep-essential-tests-1202: 규칙별 대표 1개 — 대표 test_hardening_accepts_every_repository_workflow::unmodified-workflows
 tests.test_fast_check_ci_wiring FastCheckCiWiringTests::test_writer_gate_wiring_step_is_direct_and_exact::hardening-deleted | removed | keep-essential-tests-1202: 규칙별 대표 1개 — 대표 test_writer_gate_wiring_step_is_direct_and_exact::command-drift
 tests.test_mcp_credential_watch_scope McpCredentialWatchScope::test_no_native_filesystem_subscription | removed | #8705 N-D1. The removed Claude MCP watcher no longer polls or subscribes to files.
-adk-engine services::codex_tmux_wrapper::* | removed | #8705: The codex-tmux-wrapper CLI command and module are retired; Codex runs only through the TUI and direct readers.
-adk-engine services::tmux_wrapper::* | removed | #8705: The tmux-wrapper CLI command and module are retired; Claude runs only through the TUI host.
-agentdesk cli::args::tests::provider_wrappers_accept_process_backend_pipe_arguments | removed | #8705: Both wrapper commands are retired; removed_top_level_commands_are_rejected_by_clap now pins their rejection.
