@@ -72,7 +72,7 @@ fn writer_channels_disk_loader_rejects_invalid_membership_and_identity() {
         (
             "non_tui_runtime",
             "[41]",
-            "claude: {id: '41', runtime: pipe}",
+            "claude: {id: '41', tui_hosting: false}",
             "{}",
         ),
         (
@@ -103,13 +103,13 @@ fn writer_channels_disk_loader_rejects_invalid_membership_and_identity() {
             "normalized_provider_non_tui",
             "[41]",
             "claude: {id: '41'}",
-            "{' CLAUDE ': {runtime: pipe}}",
+            "{' CLAUDE ': {tui_hosting: false}}",
         ),
         (
             "ambiguous_provider_aliases",
             "[41]",
             "claude: {id: '41', runtime: tui}",
-            "{claude: {runtime: tui}, ' CLAUDE ': {runtime: pipe}}",
+            "{claude: {runtime: tui}, ' CLAUDE ': {tui_hosting: false}}",
         ),
     ];
     let mut accepted = Vec::new();
@@ -145,7 +145,7 @@ fn writer_all_tui_selects_only_tui_bindings_and_applies_on_restart() {
         let agents = "agents:\n  - id: tui\n    name: TUI\n    channels:\n      \
             claude: {id: '41', runtime: tui}\n      codex: {id: '42', runtime: tui}\n      \
             gemini: {id: '43'}\n  - id: pipe\n    name: Pipe\n    channels:\n      \
-            claude: {id: '44', runtime: pipe}\n      codex: {id: '45'}\n";
+            claude: {id: '44', tui_hosting: false}\n      codex: {id: '45', tui_hosting: false}\n";
         let yaml = format!("server: {{}}\ndata:\n  dir: {data_dir}\n{cluster}{agents}{writer}\n");
         std::fs::write(&path, yaml).unwrap();
         load_from_path(&path)
@@ -231,7 +231,7 @@ fn readers_s1b_dormant_disk_loader_rejects_zero_invalid_and_unselected_ids() {
 #[test]
 fn readers_s1b_dormant_disk_loader_validates_actual_all_tui_selection() {
     let root = tempfile::tempdir_in(crate::runtime_layout::REPO_ROOT).unwrap();
-    let bindings = "claude: {id: '41', runtime: tui}\n      codex: {id: '42', runtime: pipe}";
+    let bindings = "claude: {id: '41', runtime: tui}\n      codex: {id: '42', tui_hosting: false}";
     let config = load_fixture(
         root.path(),
         "tui_o: {writer: {all_tui: true, dormant_channels: [41, 41]}}",
