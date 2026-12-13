@@ -188,7 +188,6 @@ EXPECTED_PRIMITIVES: dict[str, dict[str, int]] = {
     "outbound/serenity_reference.rs": {".send_message": 2},
     "outbound/transport.rs": {".send_message": 1, ".edit_message": 1},
     "outbound/turn_output_controller.rs": {"deliver_turn_output*": 3},
-    "outbound/turn_output_controller/fresh_send.rs": {".send_message": 1},
     "outbound/turn_output_controller/transport.rs": {
         ".edit_message": 1, ".send_message": 2, ".send_notice_once": 1,
         "replace_message_with_outcome": 1, "send_long_message*": 3,
@@ -308,7 +307,6 @@ CENSUS: dict[str, tuple[str, ...]] = {
     "outbound/serenity_reference.rs": ("W19", "KEEP_TRANSPORT"),
     "outbound/transport.rs": ("W19", "KEEP_TRANSPORT"),
     "outbound/turn_output_controller.rs": ("W19", "KEEP_TRANSPORT"),
-    "outbound/turn_output_controller/fresh_send.rs": ("W19", "KEEP_TRANSPORT"),
     "outbound/turn_output_controller/transport.rs": ("W19", "KEEP_TRANSPORT"),
     "placeholder_controller.rs": ("1-B-panel", "KEEP_NONBODY"),
     "placeholder_controller/queued_card_gate.rs": ("1-B-panel", "KEEP_NONBODY"),
@@ -411,9 +409,6 @@ EXPECTED_GATES: dict[str, tuple[str, ...]] = {
     "src/services/discord/outbound/completed_turn_ledger/o_pending.rs": ("o_answers_input:peek",),
     "src/services/discord/outbound/turn_output_controller.rs": (
         "deliver_turn_output_inner:claim",
-    ),
-    "src/services/discord/outbound/turn_output_controller/fresh_send.rs": (
-        "deliver:claim",
     ),
     "src/services/discord/recovery_engine/completion_delivery.rs": (
         "o_owns_recovery_body:peek",
