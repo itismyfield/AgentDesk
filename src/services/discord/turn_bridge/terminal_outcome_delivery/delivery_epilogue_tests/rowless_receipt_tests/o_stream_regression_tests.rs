@@ -465,6 +465,7 @@ async fn live_case(mut body: String, tool: bool, control: &str) {
                         },
                     ),
                     kind: crate::services::agent_protocol::NativeTerminalKind::Completed,
+                    error: None,
                 }
                 } else {
                     StreamMessage::Done { result, session_id }

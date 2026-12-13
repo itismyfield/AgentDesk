@@ -115,6 +115,7 @@ impl Fixture {
                     actor: Arc::downgrade(&self.actor),
                 }),
                 kind: crate::services::agent_protocol::NativeTerminalKind::Completed,
+                error: None,
             };
         }
         StreamMessage::ClaudeTuiTerminalDone {

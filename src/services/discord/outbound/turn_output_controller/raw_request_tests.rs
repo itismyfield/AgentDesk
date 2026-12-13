@@ -586,6 +586,7 @@ use crate::services::provider::ProviderKind;
                                 },
                             ),
                             kind: crate::services::agent_protocol::NativeTerminalKind::Completed,
+                            error: None,
                         }
                     } else {
                         frame
@@ -905,6 +906,7 @@ mod discord_retained_token_proof_tests {
                 actor: Arc::downgrade(&actor),
             }),
             kind: NativeTerminalKind::Completed,
+            error: None,
         };
         let mut baseline = fixture.state.clone();
         let identity = inflight::InflightTurnIdentity::from_state(&fixture.state);

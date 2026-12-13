@@ -277,7 +277,7 @@ fn tail_source_with_clock<L: Into<PaneLiveness>>(
     sender.source_pin = source_pin.clone();
     sender.source_identity = source_identity;
     let accept = parser::RecordAcceptance::new(cancel_token.as_ref());
-    let accept = accept.with_own_turn(own_turn.as_deref(), &mut state);
+    let accept = accept.with_own_turn(own_turn.as_deref(), terminal_range_eligible, &mut state);
 
     if let Some(ready) = ready {
         ready

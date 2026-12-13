@@ -86,6 +86,7 @@ impl InflightTurnState {
             complete_record_end,
             captured_source: None,
             kind,
+            ..
         } = message
         else {
             return (message, None, false);
@@ -801,6 +802,7 @@ mod tests {
                 source_start: start,
                 complete_record_end: end,
                 kind: NativeTerminalKind::Completed,
+                error: None,
             };
             let rejected = local.admit_codex_tui_terminal_frame(
                 &mut baseline,
@@ -1011,6 +1013,7 @@ impl InflightTurnState {
                     actor,
                 }),
             kind,
+            ..
         }) = message
         else {
             let admitted = captured_terminal_admission::admit_uncaptured_terminal(
