@@ -2649,7 +2649,7 @@ async fn request_json_with_review_enter_policy(
         .uri(path.clone())
         .header(header::AUTHORIZATION, format!("Bearer {auth_token}"));
     if path == "/api/reviews/verdict" {
-        builder = builder.header("x-agentdesk-preflight-suppress-followup-outbox", "1");
+        builder = builder.extension(crate::server::routes::review_verdict::preflight());
     }
     let request_body = match body {
         Some(value) => {

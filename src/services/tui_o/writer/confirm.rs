@@ -159,9 +159,6 @@ pub(crate) async fn settle_filtered<P: DiscordPort>(
     proof_ids: &[u64],
     excluded: impl Fn(&SeenMessage) -> bool,
 ) -> Verdict {
-    #[cfg(not(any(test, feature = "test-support")))]
-    let (first_look, last_look) = (FIRST_LOOK, LAST_LOOK);
-    #[cfg(any(test, feature = "test-support"))]
     let (first_look, last_look) = port.settlement_look_delays();
     let looks = async {
         tokio::time::sleep(first_look).await;

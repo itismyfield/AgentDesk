@@ -118,7 +118,6 @@ pub trait DiscordPort: Send + Sync + 'static {
             "writer port has no card editing".into(),
         ))
     }
-    #[cfg(any(test, feature = "test-support"))]
     fn settlement_look_delays(&self) -> (std::time::Duration, std::time::Duration) {
         (confirm::FIRST_LOOK, confirm::LAST_LOOK)
     }

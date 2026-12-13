@@ -11,6 +11,7 @@ mod compat;
 mod compat_tests;
 #[cfg(all(test, unix))]
 mod input_notice_memo_tests;
+mod ledger_path;
 #[cfg(unix)]
 pub mod native_row;
 pub mod notice_owner;
@@ -92,30 +93,7 @@ fn class_hashes(text: &str) -> Vec<String> {
 }
 
 fn path() -> Result<PathBuf, String> {
-    #[cfg(any(test, feature = "test-support"))]
-    {
-        // Test subprocesses reopen their parent's temporary ledger to verify restart replay.
-        if let Some(path) = std::env::var_os("ADK_TEST_FRAME_LEDGER_PATH") {
-            let path = PathBuf::from(path);
-            return path
-                .starts_with(std::env::temp_dir())
-                .then_some(path)
-                .ok_or_else(|| "frame ledger test path outside temporary directory".into());
-        }
-        if let Some(root) = crate::config::runtime_root()
-            && root.starts_with(std::env::temp_dir())
-        {
-            return Ok(root.join("runtime/injected_frames.json"));
-        }
-        thread_local! {
-            static ROOT: tempfile::TempDir = tempfile::tempdir().expect("frame ledger test root");
-        }
-        return Ok(ROOT.with(|root| root.path().join("injected_frames.json")));
-    }
-    #[cfg(not(any(test, feature = "test-support")))]
-    crate::config::runtime_root()
-        .map(|root| root.join("runtime/injected_frames.json"))
-        .ok_or_else(|| "frame ledger root unavailable".into())
+    ledger_path::current()
 }
 
 fn read(path: &Path) -> Result<Store, String> {

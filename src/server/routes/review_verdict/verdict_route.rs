@@ -1,9 +1,5 @@
 pub(crate) use crate::runtime_layout::is_valid_commit_sha;
-use axum::{
-    Json,
-    extract::State,
-    http::{HeaderMap, StatusCode},
-};
+use axum::{Extension, Json, extract::State, http::StatusCode};
 use serde_json::{Value, json};
 
 use super::super::{AppState, respond};
@@ -15,9 +11,13 @@ use crate::services::provider::ProviderKind;
 // services path.
 use crate::services::review_decision::SubmitVerdictBody;
 
+#[derive(Clone)]
+pub struct Preflight(());
+
 #[cfg(test)]
-const PREFLIGHT_SUPPRESS_FOLLOWUP_OUTBOX_HEADER: &str =
-    "x-agentdesk-preflight-suppress-followup-outbox";
+pub(in crate::server::routes) fn preflight() -> Preflight {
+    Preflight(())
+}
 
 fn verdict_error(status: StatusCode, body: serde_json::Value) -> AppError {
     let serde_json::Value::Object(body) = body else {
@@ -66,25 +66,8 @@ fn validate_reviewer(context: &Value, provider: Option<&str>) -> AppResult<()> {
     Ok(())
 }
 
-fn request_suppresses_followup_outbox(headers: &HeaderMap) -> bool {
-    #[cfg(test)]
-    {
-        return headers
-            .get(PREFLIGHT_SUPPRESS_FOLLOWUP_OUTBOX_HEADER)
-            .and_then(|value| value.to_str().ok())
-            .is_some_and(|value| {
-                matches!(
-                    value.trim().to_ascii_lowercase().as_str(),
-                    "1" | "true" | "yes"
-                )
-            });
-    }
-
-    #[cfg(not(test))]
-    {
-        let _ = headers;
-        false
-    }
+fn request_suppresses_followup_outbox(marker: Option<Extension<Preflight>>) -> bool {
+    marker.is_some()
 }
 
 /// Write a review-passed marker file for the reviewed commit.
@@ -286,7 +269,7 @@ async fn emit_card_updated(state: &AppState, card_id: &str) {
 /// POST /api/reviews/verdict
 pub async fn submit_verdict(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    marker: Option<Extension<Preflight>>,
     Json(body): Json<SubmitVerdictBody>,
 ) -> AppResult<respond::Reply> {
     // #116: accept removed — it's a review-decision action, not a counter-model verdict.
@@ -427,7 +410,7 @@ pub async fn submit_verdict(
         .await;
 
         if let Some(pool) = state.pg_pool_ref()
-            && !request_suppresses_followup_outbox(&headers)
+            && !request_suppresses_followup_outbox(marker)
         {
             if let Err(error) = crate::services::dispatches_followup::queue_dispatch_followup_pg(
                 pool,
@@ -463,6 +446,32 @@ pub async fn submit_verdict(
 #[cfg(test)]
 mod commit_validation_tests {
     use super::stamp_review_passed_marker;
+
+    #[tokio::test]
+    async fn only_the_internal_verdict_request_marker_suppresses_followup() {
+        use axum::{Extension, extract::FromRequestParts, http::Request};
+        async fn suppressed(request: Request<()>) -> bool {
+            let (mut parts, _) = request.into_parts();
+            let marker = Option::<Extension<super::Preflight>>::from_request_parts(&mut parts, &())
+                .await
+                .unwrap();
+            super::request_suppresses_followup_outbox(marker)
+        }
+        for value in ["1", "true", "yes", " "] {
+            let request = Request::builder()
+                .header("x-agentdesk-preflight-suppress-followup-outbox", value)
+                .body(())
+                .unwrap();
+            assert!(!suppressed(request).await);
+        }
+        assert!(!suppressed(Request::new(())).await);
+        let preflight = Request::builder()
+            .extension(super::preflight())
+            .body(())
+            .unwrap();
+        assert!(suppressed(preflight).await);
+        assert!(!suppressed(Request::new(())).await);
+    }
 
     #[test]
     fn stamp_marker_refuses_non_sha_commit() {

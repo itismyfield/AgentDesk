@@ -89,22 +89,10 @@ fn note_posted(channel: u64, msg_id: u64) {
 
 type Counts = Mutex<BTreeMap<u64, Arc<AtomicUsize>>>;
 
-/// POSTs started per channel in this process and not ended yet. A channel's
-/// writers share one count, so a POST that outlives its writer still counts. Tests keep one per thread.
-#[cfg(not(any(test, feature = "test-support")))]
 static IN_FLIGHT: Counts = Mutex::new(BTreeMap::new());
-#[cfg(any(test, feature = "test-support"))]
-thread_local! {
-    static IN_FLIGHT: Counts = const { Mutex::new(BTreeMap::new()) };
-}
 
 fn with_in_flight<R>(use_counts: impl FnOnce(&mut BTreeMap<u64, Arc<AtomicUsize>>) -> R) -> R {
-    let locked =
-        |counts: &Counts| use_counts(&mut counts.lock().unwrap_or_else(PoisonError::into_inner));
-    #[cfg(not(any(test, feature = "test-support")))]
-    return locked(&IN_FLIGHT);
-    #[cfg(any(test, feature = "test-support"))]
-    IN_FLIGHT.with(locked)
+    use_counts(&mut IN_FLIGHT.lock().unwrap_or_else(PoisonError::into_inner))
 }
 
 /// The POSTs of `channel` started and not ended in this process; `None` until a writer of the
