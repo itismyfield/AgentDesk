@@ -10,8 +10,8 @@ use serde_json::json;
 use sqlx::PgPool;
 
 use crate::db::dispatched_sessions::{
-    self as dispatched_sessions_db, SessionRebindContext, load_force_kill_session_pg,
-    load_session_rebind_context_pg, rebind_session_provider_by_id_pg,
+    self as dispatched_sessions_db, SessionRebindContext, load_session_rebind_context_pg,
+    rebind_session_provider_by_id_pg, termination::load_force_kill_session_pg,
 };
 use crate::domain::session_identity::tmux_name_from_session_key;
 use crate::services::discord::health::health_port::{ResumePorts, ResumeRuntimePort, TurnStopPort};

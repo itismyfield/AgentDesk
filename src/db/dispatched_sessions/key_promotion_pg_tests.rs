@@ -324,7 +324,9 @@ async fn seed_conflicting_alias(pool: &PgPool, primary: &str) {
 #[tokio::test]
 async fn native_completion_selector_borrows_one_connection_pg() {
     use crate::db::dispatched_sessions::rotation_selector::store_provider_selector_pg;
-    use crate::db::session_transcripts::record_channel_clear_boundary;
+    use crate::db::session_transcripts::{
+        clear_fence_pg_tests::CLEARED, record_recent_context_boundary,
+    };
     use crate::logging::pg_census::test_access::{acquire_census, census_pool};
     use tracing::instrument::WithSubscriber as _;
 
@@ -352,7 +354,7 @@ async fn native_completion_selector_borrows_one_connection_pg() {
     .unwrap();
     assert_eq!(stored, ("completed-run".into(), "completed-run".into()));
 
-    record_channel_clear_boundary(Some(&pool), CHANNEL)
+    record_recent_context_boundary(Some(&pool), CHANNEL, &CLEARED)
         .await
         .unwrap();
     let before_clear_retry = state(&pool).await;

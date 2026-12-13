@@ -227,3 +227,6 @@ pub fn recent_delivered_content_matches_for_generation(
         now_epoch_ms(),
     )
 }
+
+#[cfg(test)]
+mod witness_tests;

@@ -1,3 +1,5 @@
+use crate::domain::dispatch_route::session_policy;
+
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct DispatchContextHints {
     pub(super) worktree_path: Option<String>,
@@ -50,7 +52,7 @@ pub(super) fn parse_dispatch_context_hints(
         .filter(|value| !value.is_empty())
         .map(String::from);
     let strategy =
-        crate::dispatch::dispatch_session_strategy_from_context(parsed.as_ref(), dispatch_type);
+        session_policy::dispatch_session_strategy_from_context(parsed.as_ref(), dispatch_type);
     DispatchContextHints {
         worktree_path: requested_worktree_path
             .as_deref()
@@ -123,7 +125,7 @@ pub(super) fn dispatch_session_path_should_update(
     if has_worktree_path {
         return true;
     }
-    if crate::dispatch::dispatch_type_requires_fresh_worktree(dispatch_type)
+    if session_policy::dispatch_type_requires_fresh_worktree(dispatch_type)
         && bootstrapped_fresh_thread_session
     {
         return false;
@@ -138,5 +140,5 @@ pub(super) fn dispatch_should_recover_session_worktree(
 ) -> bool {
     has_dispatch
         && !has_worktree_path
-        && crate::dispatch::dispatch_type_requires_fresh_worktree(dispatch_type)
+        && session_policy::dispatch_type_requires_fresh_worktree(dispatch_type)
 }

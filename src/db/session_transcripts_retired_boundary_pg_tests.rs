@@ -2,22 +2,36 @@ use super::*;
 
 const CHANNEL: &str = "retired-boundary";
 
+pub(super) async fn advance_legacy_boundary(
+    mut tx: Transaction<'_, Postgres>,
+    channel_id: &str,
+) -> Result<()> {
+    lock_channel_transcript_clear_fence(&mut tx, channel_id).await?;
+    let result = sqlx::query(
+        "UPDATE channel_session_clear_boundaries
+         SET cleared_at = NOW(), clear_generation = clear_generation + 1,
+             cleared_through_id = (SELECT MAX(id) FROM session_transcripts WHERE channel_id = $1)
+         WHERE channel_id = $1",
+    )
+    .bind(channel_id)
+    .execute(&mut *tx)
+    .await?;
+    assert_eq!(result.rows_affected(), 1);
+    tx.commit().await?;
+    Ok(())
+}
+
 async fn snapshot(
     pool: &PgPool,
 ) -> Result<(
     Vec<ChannelTranscriptPair>,
-    i64,
-    Vec<ChannelTranscriptPair>,
+    Option<RecentContextBoundaryKind>,
     ChannelClearFence,
 )> {
-    let recent = fetch_recent_channel_pairs(pool, CHANNEL, 10).await?;
-    let mut tx = pool.begin().await?;
-    let frontier = fetch_channel_frontier_tx(&mut tx, CHANNEL).await?;
-    let bounded = fetch_channel_pairs_up_to_frontier_tx(&mut tx, CHANNEL, frontier, 10).await?;
-    tx.commit().await?;
+    let (pairs, boundary) = fetch_recent_channel_prompt_context(pool, CHANNEL, 10).await?;
     let fence = capture_channel_clear_fence(Some(pool), CHANNEL).await;
     assert!(fence.generation > 0, "boundary observation must succeed");
-    Ok((recent, frontier, bounded, fence))
+    Ok((pairs, boundary.map(|b| b.kind), fence))
 }
 
 type NativeMarker = (
@@ -117,7 +131,7 @@ async fn clear_prompt_context_survives_upgrade_and_expires_at_the_next_legacy_cl
     assert_eq!(pairs[0].user_message, "fresh input");
 
     // The pre-migration writer advances the fence while leaving the previous JSON in place.
-    record_channel_clear_boundary(Some(&pool), CHANNEL).await?;
+    advance_legacy_boundary(begin_channel_clear_boundary_tx(&pool).await?, CHANNEL).await?;
     let (pairs, boundary) = fetch_recent_channel_prompt_context(&pool, CHANNEL, 3).await?;
     assert!(pairs.is_empty() && boundary.is_none());
     record_recent_context_boundary(Some(&pool), CHANNEL, &fresh).await?;
@@ -156,7 +170,7 @@ async fn unresolved_retired_marker_preserves_general_clear_readers_and_turn_fenc
             assistant_message: "answer".into()
         }]
     );
-    assert_eq!(legacy.2, legacy.0);
+    assert!(legacy.1.is_none());
     set_native_marker(&pool, true).await?;
     let marker = native_marker(&pool).await?;
     assert_eq!(marker, (Some(1), Some(serde_json::json!({})), None));
@@ -166,29 +180,29 @@ async fn unresolved_retired_marker_preserves_general_clear_readers_and_turn_fenc
         "native marker must not affect general readers or intake fence"
     );
     assert!(
-        persist_turn_db_with_clear_fence(Some(&pool), entry("admitted"), Some(legacy.3.clone()))
+        persist_turn_db_with_clear_fence(Some(&pool), entry("admitted"), Some(legacy.2.clone()))
             .await?,
         "unresolved marker must not block an admitted turn"
     );
 
-    for transactional in [true, false] {
-        if transactional {
-            let tx = begin_channel_clear_boundary_tx(&pool).await?;
-            finish_channel_clear_boundary_tx(tx, CHANNEL).await?;
-        } else {
-            record_channel_clear_boundary(Some(&pool), CHANNEL).await?;
-        }
+    for (generation, kind, expected_pairs) in [
+        (2, RecentContextBoundaryKind::Cleared, 4),
+        (3, RecentContextBoundaryKind::ContextSevered, 5),
+    ] {
+        let boundary = RecentContextBoundary {
+            kind,
+            previous_session: None,
+        };
+        record_recent_context_boundary(Some(&pool), CHANNEL, &boundary).await?;
         assert_eq!(
             native_marker(&pool).await?,
             marker,
             "ordinary clear must preserve retired columns"
         );
         let native = snapshot(&pool).await?;
-        assert!(
-            native.0.is_empty() && native.2.is_empty(),
-            "ordinary clear must cover all committed pairs"
-        );
-        assert_eq!(native.3.generation, if transactional { 2 } else { 3 });
+        assert_eq!(native.1, Some(kind));
+        assert_eq!(native.2.generation, generation);
+        assert_eq!(native.0.len(), expected_pairs);
         set_native_marker(&pool, false).await?;
         assert_eq!(
             snapshot(&pool).await?,
@@ -197,19 +211,23 @@ async fn unresolved_retired_marker_preserves_general_clear_readers_and_turn_fenc
         );
         set_native_marker(&pool, true).await?;
         assert!(
-            !persist_turn_db_with_clear_fence(Some(&pool), entry("stale"), Some(legacy.3.clone()))
+            !persist_turn_db_with_clear_fence(Some(&pool), entry("stale"), Some(legacy.2.clone()))
                 .await?,
             "ordinary clear must still fence an earlier turn"
         );
         assert!(
             persist_turn_db_with_clear_fence(
                 Some(&pool),
-                entry(if transactional { "fresh-2" } else { "fresh-3" }),
-                Some(native.3)
+                entry(&format!("fresh-{generation}")),
+                Some(native.2)
             )
             .await?,
             "fresh input must pass with an unresolved retired marker"
         );
+        let (pairs, pending) = fetch_recent_channel_prompt_context(&pool, CHANNEL, 10).await?;
+        assert!(pending.is_none());
+        assert_eq!(pairs.len(), 1);
+        assert_eq!(pairs[0].user_message, "fresh input");
     }
     pool.close().await;
     db.drop().await;
