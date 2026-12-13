@@ -103,6 +103,15 @@ class HighRiskRecoveryPathFilterTests(unittest.TestCase):
         cls.addClassCleanup(workflow_files.cache_clear)
         cls.filters = cls.workflow(WORKFLOW_PATH).lane_filters()
 
+    def test_image_outbox_children_trigger_high_risk_lane(self) -> None:
+        for path in (
+            "src/services/message_outbox/attachments.rs",
+            "src/server/outbox_worker.rs",
+            "src/server/outbox_worker/claim.rs",
+        ):
+            with self.subTest(path=path):
+                self.assertIn(LANE, select(self.filters, [path]))
+
     def test_lane_and_workflow_scan_share_filters_across_jobs(self) -> None:
         text = (
             "jobs:\n"
