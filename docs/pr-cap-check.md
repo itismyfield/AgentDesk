@@ -10,20 +10,24 @@ ambiguous/non-commit ref, merge-base and producer errors fail closed.
 
 ## Measurement and CI
 
-The cap is **30 production files with a code change / net +1500 code lines**
-(raised from +800 on 2026-10-13 so dependent slices can be reviewed together).
+The only size limit is **net +5000 code lines, no file cap**.
+The check reports the production file count but never uses it to reject a PR.
+A change of 40 production files and net +100 lines passes, as does net +5000;
+net +5001 fails.
 Code deletions offset code additions. Blank/comment-only lines, matching tests,
 fixtures, generated paths and documentation do not count. Rust inline
 `#[cfg(test)] mod name { ... }` blocks are excluded using rustfmt indentation;
 a test-module declaration without an inline body does not hide following code.
 
-`scripts/pr_cap_prod.py` is an unchanged copy of the campaign skill's producer.
-Its `EXCLUDE` tuple is the precise path policy: `tests/*`, `*/tests/*`,
-`*_tests.rs`, `*_test.rs`, `*/test_*.py`, `test_*.py`, `*/fixtures/*`,
+`scripts/pr_cap_prod.py` uses the same net limit as the campaign skill.
+Its `EXCLUDE` tuple skips: `tests/*`, `*/tests/*`,
+`*_tests.rs`, `*_test.rs`, `*/fixtures/*`,
 `*/testdata/*`, `*.snap`, `docs/*`, `*.md`,
 `scripts/lib_test_inventory_manifest.txt`, `scripts/pg_test_lane_manifest.txt`,
-`scripts/sql_execution_surface_inventory.json` (removed), and `*/generated/*`.
-Other generated-looking paths are not implicitly exempt.
+`scripts/sql_execution_surface_inventory.json`, and `*/generated/*`.
+Outside those paths, `test_*.py` files must define tests to qualify for exclusion.
+Only eligible data matching a valid `scripts/cap_generated_data.tsv` row
+gets the additional generated-data exemption.
 
 The required Script checks runner invokes the cap unconditionally after its
 protected aggregate. `PR_CAP_CI=1` reads the actual head and declared base SHA
@@ -32,8 +36,9 @@ Stacked PRs therefore count the child delta, not their parent's changes. Both
 commits must already exist in the checkout (`fetch-depth: 0`); CI does not
 fetch unrelated `origin/main`. Local mode still requires the fresh fetch.
 
-`CAP: PASS` means both production limits passed. A measured violation prints
-`CAP: FAIL` and exits nonzero unless explicitly advisory or exempt. Binary
+`CAP: PASS` means the measured net increase is at most 5000 code lines.
+A measured violation prints `CAP: FAIL` and exits nonzero unless explicitly
+advisory or exempt. Binary
 entries fail instead of inventing line counts, including binaries on otherwise
 excluded paths. Measurement errors cannot be converted to exemptions or warnings.
 
@@ -76,18 +81,14 @@ python3 -m unittest scripts.test_pr_cap_check tests.test_pr_cap_ci_wiring
 
 The fixtures run real local bare remotes, including clean exact boundaries,
 planted violations, exclusions, net deletions, error handling and actual PR
-head/stacked-base selection. The canonical-copy SHA256 is pinned in the suite;
-recent landed PR outputs were also compared with the external skill producer.
+head/stacked-base selection. The suite pins the SHA256 of the repository producer.
 
-The copied producer uses line-oriented Git numstat and `--no-renames`: a rename
+The producer uses line-oriented Git numstat and `--no-renames`: a rename
 can count both old and new production paths. Git-quoted paths, including non-ASCII and
 tab/newline filenames, are not reliably counted. Lockfiles and the generated
 `migrations/postgres/immutable-checksums.json` still consume the budget.
-Comment/test classification is lexical, not a Rust parser, and the producer
-treats `git show` failures as empty content. These
-canonical limitations were preserved rather than silently changing campaign
-measurement. The repository copy is byte-identical to the skill's canonical producer
-(its digest is pinned in `scripts/test_pr_cap_check.py`); changes need parity
-evidence and a reviewed policy.
+Rust comment/test classification is lexical, not a Rust parser.
+The repository producer uses `git cat-file --batch` and is not a byte-for-byte
+copy of the skill. Policy changes need parity evidence and review.
 The historical operator patch in `docs/operator-patches/5758-pr-cap-helper.patch`
 is not the current production-cap policy.
