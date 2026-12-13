@@ -1107,9 +1107,14 @@
       "version": 229
     },
     {
-      "path": "migrations/postgres/0230_release_note_assets.sql",
-      "sha256": "d63722e021b37a1b3393353e0d5cee8d196a6ce7c60626ae0ee99253656030f7",
+      "path": "migrations/postgres/0230_drop_scheduled_messages.sql",
+      "sha256": "a00ac687060c9601d7aa8de2cf96d1aceb39cb791a78352b321cef35494e55d1",
       "version": 230
+    },
+    {
+      "path": "migrations/postgres/0232_release_note_assets.sql",
+      "sha256": "d63722e021b37a1b3393353e0d5cee8d196a6ce7c60626ae0ee99253656030f7",
+      "version": 232
     }
   ],
   "version": 1

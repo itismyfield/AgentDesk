@@ -1,7 +1,5 @@
 //! Shared output-file polling for provider streams.
 
-#[cfg(any(test, feature = "test-support"))]
-use super::read_fault;
 use super::{
     CancelToken, ReadOutputResult, ReadyForInputIdleState, ReadyForInputIdleTracker,
     cancel_requested,
@@ -50,13 +48,13 @@ pub fn poll_output_file_until_result<
     start_offset: u64,
     cancel_token: Option<std::sync::Arc<CancelToken>>,
     state: &mut State,
-    mut is_alive: IsAlive,
-    mut is_ready_for_input: IsReady,
-    mut emit_output_offset: EmitOffset,
-    mut process_line: ProcessLine,
+    is_alive: IsAlive,
+    is_ready_for_input: IsReady,
+    emit_output_offset: EmitOffset,
+    process_line: ProcessLine,
     has_final: HasFinal,
-    mut emit_synthetic_done: EmitSyntheticDone,
-    mut emit_deferred_error: EmitDeferredError,
+    emit_synthetic_done: EmitSyntheticDone,
+    emit_deferred_error: EmitDeferredError,
     opened_file: OpenedFile,
 ) -> Result<ReadOutputResult, ReadOutputFailure>
 where
@@ -69,8 +67,85 @@ where
     EmitDeferredError: FnMut(&State),
     OpenedFile: FnOnce(&std::fs::File),
 {
+    poll_output_file_with_check(
+        output_path,
+        start_offset,
+        cancel_token,
+        state,
+        OutputCallbacks {
+            is_alive,
+            is_ready_for_input,
+            emit_output_offset,
+            process_line,
+            has_final,
+            emit_synthetic_done,
+            emit_deferred_error,
+            opened_file,
+        },
+        |path, offset| {
+            #[cfg(any(test, feature = "test-support"))]
+            super::read_fault::check(path, offset)?;
+            default_read_check(path, offset)
+        },
+    )
+}
+
+pub(super) fn default_read_check(_: &str, _: u64) -> std::io::Result<()> {
+    Ok(())
+}
+
+pub(super) struct OutputCallbacks<Alive, Ready, Offset, Line, Final, Done, Error, Opened> {
+    pub(super) is_alive: Alive,
+    pub(super) is_ready_for_input: Ready,
+    pub(super) emit_output_offset: Offset,
+    pub(super) process_line: Line,
+    pub(super) has_final: Final,
+    pub(super) emit_synthetic_done: Done,
+    pub(super) emit_deferred_error: Error,
+    pub(super) opened_file: Opened,
+}
+
+pub(super) fn poll_output_file_with_check<
+    State,
+    Alive,
+    Ready,
+    Offset,
+    Line,
+    Final,
+    Done,
+    Error,
+    Opened,
+>(
+    output_path: &str,
+    start_offset: u64,
+    cancel_token: Option<std::sync::Arc<CancelToken>>,
+    state: &mut State,
+    callbacks: OutputCallbacks<Alive, Ready, Offset, Line, Final, Done, Error, Opened>,
+    mut before_read: impl FnMut(&str, u64) -> std::io::Result<()>,
+) -> Result<ReadOutputResult, ReadOutputFailure>
+where
+    Alive: FnMut() -> bool,
+    Ready: FnMut() -> bool,
+    Offset: FnMut(u64),
+    Line: FnMut(&str, &mut State) -> bool,
+    Final: Fn(&State) -> bool,
+    Done: FnMut(&State) -> bool,
+    Error: FnMut(&State),
+    Opened: FnOnce(&std::fs::File),
+{
     use std::io::{Read, Seek, SeekFrom};
     use std::time::{Duration, Instant};
+
+    let OutputCallbacks {
+        mut is_alive,
+        mut is_ready_for_input,
+        mut emit_output_offset,
+        mut process_line,
+        has_final,
+        mut emit_synthetic_done,
+        mut emit_deferred_error,
+        opened_file,
+    } = callbacks;
 
     let tap =
         crate::services::discord::replay_policy::live::RawTap::for_file(cancel_token.as_deref());
@@ -139,10 +214,8 @@ where
             });
         }
 
-        #[cfg(any(test, feature = "test-support"))]
-        let read_result = read_fault::read(output_path, current_offset, || file.read(&mut buf));
-        #[cfg(not(any(test, feature = "test-support")))]
-        let read_result = file.read(&mut buf);
+        let read_result =
+            before_read(output_path, current_offset).and_then(|()| file.read(&mut buf));
         match read_result {
             Ok(0) => {
                 if crate::services::tmux_common::rotation_target_was_swapped(

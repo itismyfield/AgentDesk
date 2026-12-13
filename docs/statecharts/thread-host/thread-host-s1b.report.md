@@ -1,4 +1,4 @@
-<!-- doc-path-refs: removed src/services/discord/router/herdr_consent/admission.rs -->
+<!-- doc-path-refs: removed src/services/discord/router/herdr_consent/admission.rs src/services/discord/turn_presence/activity/unbound/completed_scheduled.rs -->
 # Thread host decision consumers, S1b (#8118)
 
 Model `ThreadHostS1b.tla`, written against `2668bdeefd` (S1a head) plus the S1b change.

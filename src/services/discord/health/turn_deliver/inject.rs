@@ -11,6 +11,7 @@ pub(in crate::services) mod queued_owner;
 mod queued_provider;
 pub(in crate::services) mod queued_reconcile;
 mod queued_support;
+mod settings;
 
 use futures::FutureExt;
 use std::path::PathBuf;
@@ -97,15 +98,14 @@ pub(crate) enum Origin {
 
 impl Origin {
     pub(crate) fn queued_head_ready(provider: &ProviderKind, channel: ChannelId) -> bool {
-        let supported = *provider == ProviderKind::Claude;
-        #[cfg(test)]
-        let supported = supported
-            || (test_hook::codex_enabled(channel.get())
-                && queued_provider::QueuedProvider::select(provider, channel.get()).is_some());
+        let input = settings::channel(channel.get());
+        let supported = *provider == ProviderKind::Claude
+            || (input.settings.codex
+                && queued_provider::QueuedProvider::select(provider, input.id).is_some());
         !cfg!(windows)
             && supported
-            && mode(channel.get()) != InjectMode::Off
-            && queued_head_enabled(channel.get())
+            && input.mode() != InjectMode::Off
+            && input.queued_head_enabled()
     }
 
     pub(crate) fn queued_head_gate_enabled(
@@ -118,35 +118,13 @@ impl Origin {
     }
 }
 
-/// Tests never read the process env; a channel injects only when a test forces it.
 pub(super) fn mode(channel_id: u64) -> InjectMode {
-    #[cfg(test)]
-    return test_hook::forced(channel_id).map_or(InjectMode::Off, |(mode, _)| mode);
-    #[cfg(not(test))]
-    {
-        static PROCESS: std::sync::OnceLock<InjectMode> = std::sync::OnceLock::new();
-        let _ = channel_id;
-        *PROCESS.get_or_init(|| InjectMode::parse(std::env::var(INJECT_ENV).ok().as_deref()))
-    }
+    settings::channel(channel_id).mode()
 }
 
-fn queued_head_enabled(channel: u64) -> bool {
-    #[cfg(all(test, unix))]
-    return test_hook::queued_head_enabled(channel);
-    #[cfg(not(all(test, unix)))]
-    {
-        let _ = channel;
-        crate::services::discord::queue_io::queued_head_inject::queued_head_env_enabled()
-    }
-}
-
-/// Require the requested channel itself; intake permission from its parent is insufficient.
 fn codex_enabled(channel_id: u64) -> bool {
-    #[cfg(test)]
-    if test_hook::codex_enabled(channel_id) {
-        return true;
-    }
-    live_intake_inject_covers(ChannelId::new(channel_id), None)
+    settings::channel(channel_id).settings.codex
+        || live_intake_inject_covers(ChannelId::new(channel_id), None)
 }
 
 /// Who holds the channel at one read: the mailbox claim and the durable row.
@@ -968,21 +946,8 @@ fn unconfirmed(
     InjectAttempt::Unconfirmed { turn_id, detail }
 }
 
-/// Tests reach only the scripted tmux their channel forced, never the real server.
 fn pane(channel_id: u64, session: &str) -> Result<busy_inject::Pane, String> {
-    #[cfg(all(test, unix))]
-    let program = test_hook::forced(channel_id).map_or_else(
-        || "agentdesk-no-tmux".into(),
-        |f| crate::services::platform::tmux::session_identity_tests::managed_fixture_program(f.1),
-    );
-    #[cfg(all(test, not(unix)))]
-    let program = test_hook::forced(channel_id).map_or_else(|| "agentdesk-no-tmux".into(), |f| f.1);
-    #[cfg(not(test))]
-    let program = {
-        let _ = channel_id;
-        PathBuf::from("tmux")
-    };
-    busy_inject::Pane::with_program(session, program)
+    busy_inject::Pane::with_program(session, settings::channel(channel_id).program())
 }
 
 /// Per-channel mode and tmux program for tests, so parallel tests never share a switch.

@@ -2,7 +2,7 @@ use axum::{
     Router,
     extract::DefaultBodyLimit,
     middleware::map_response,
-    routing::{get, patch, post, put},
+    routing::{get, post, put},
 };
 
 use super::super::{
@@ -27,7 +27,7 @@ fn campaign_router() -> ApiRouter {
         .route("/campaigns/{id}/history", get(campaigns::history))
         .route(
             "/campaigns/{id}/nodes/{node_id}",
-            patch(campaigns::patch_node),
+            get(campaigns::get_node).patch(campaigns::patch_node),
         )
         .layer(DefaultBodyLimit::max(campaigns::LEDGER_BODY_LIMIT_BYTES))
         .layer(map_response(campaigns::body_limit_envelope))
