@@ -26,24 +26,38 @@ pub(super) enum CommitStage {
     ReadBack,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 type CommitHook = Box<dyn FnMut(CommitStage) -> std::io::Result<()>>;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
-    pub(super) static COMMIT_HOOK: std::cell::RefCell<Option<CommitHook>> = const { std::cell::RefCell::new(None) };
+    static COMMIT_HOOK: std::cell::RefCell<Option<CommitHook>> = const { std::cell::RefCell::new(None) };
 }
 
-fn stage(stage: CommitStage) -> std::io::Result<()> {
-    #[cfg(test)]
-    return COMMIT_HOOK.with(|hook| match hook.borrow_mut().as_mut() {
-        Some(hook) => hook(stage),
-        None => Ok(()),
-    });
-    #[cfg(not(test))]
-    {
-        let _ = stage;
-        Ok(())
+#[cfg(test)]
+pub(super) mod commit_hook {
+    use super::{COMMIT_HOOK, CommitHook, CommitStage};
+
+    #[must_use]
+    pub struct Guard(Option<CommitHook>);
+
+    pub fn install(hook: impl FnMut(CommitStage) -> std::io::Result<()> + 'static) -> Guard {
+        Guard(COMMIT_HOOK.replace(Some(Box::new(hook))))
     }
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            drop(COMMIT_HOOK.replace(self.0.take()));
+        }
+    }
+}
+
+fn stage(_stage: CommitStage) -> std::io::Result<()> {
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(result) = COMMIT_HOOK.with_borrow_mut(|slot| slot.as_mut().map(|hook| hook(_stage)))
+    {
+        result?;
+    }
+    Ok(())
 }
 
 fn sync_parent(path: &std::path::Path) -> std::io::Result<()> {
