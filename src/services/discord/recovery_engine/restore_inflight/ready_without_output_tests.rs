@@ -105,23 +105,23 @@ async fn claim_actor(fixture: &Fixture) -> (ChannelId, Arc<CancelToken>) {
     (channel, snapshot.cancel_token.expect("captured actor"))
 }
 
-fn relay_quota<'a>(
-    http: &'a Arc<serenity::Http>,
-    shared: &'a Arc<SharedData>,
-    state: &'a inflight::InflightTurnState,
-    text: &'a str,
-) -> impl std::future::Future<Output = CapturedRecoveryDelivery> + 'a {
-    Box::pin(relay_captured_recovery_terminal_notice(
-        http,
-        shared,
-        &ProviderKind::Codex,
-        state,
-        text,
-    ))
+#[test]
+fn terminal_error_round_trip_and_notice_ack_fences() {
+    std::thread::Builder::new()
+        .stack_size(16 << 20)
+        .spawn(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(verify_captured_quota_recovery());
+        })
+        .unwrap()
+        .join()
+        .unwrap();
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn terminal_error_round_trip_and_notice_ack_fences() {
+async fn verify_captured_quota_recovery() {
     use super::super::completion_delivery::commit_captured_ready_delivery as commit;
     use RecoveryRelayOutcome::{Delivered, NoticeOnly, PermanentFailure, TransientFailure};
     let _guard = crate::config::test_env_lock::acquire_shared_test_env_lock();
@@ -159,6 +159,7 @@ async fn terminal_error_round_trip_and_notice_ack_fences() {
     let ack = |payload| commit(&mailbox, payload);
     assert!(ack(notice(first.clone(), old, Delivered)).await.is_none());
     let discord = super::super::o_cut_recorder::start(channel.get()).await;
+    let provider = ProviderKind::Codex;
     {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let blocked = Arc::new(
@@ -167,13 +168,21 @@ async fn terminal_error_round_trip_and_notice_ack_fences() {
                 .ratelimiter_disabled(true)
                 .build(),
         );
-        let pending = relay_quota(&blocked, &f.shared, &first, "");
+        let pending =
+            relay_captured_recovery_terminal_notice(&blocked, &f.shared, &provider, &first, "");
         tokio::pin!(pending);
         let _connection = tokio::select! {
             result = listener.accept() => result.unwrap(),
             _ = &mut pending => panic!("first POST must still be pending"),
         };
-        let skipped = relay_quota(&discord.http, &f.shared, &first, "").await;
+        let skipped = relay_captured_recovery_terminal_notice(
+            &discord.http,
+            &f.shared,
+            &provider,
+            &first,
+            "",
+        )
+        .await;
         assert_eq!(skipped.outcome, NoticeOnly);
         assert!(
             ack(CapturedReadyDeliveryCommit {
@@ -204,9 +213,10 @@ async fn terminal_error_round_trip_and_notice_ack_fences() {
     assert!(load().terminal_receipt.is_none());
     assert!(recovery_has_post_work_ready_evidence(&successor));
     let relay = |text: String| {
-        let (http, shared, state) = (&discord.http, &f.shared, &successor);
+        let (http, shared, state, provider) = (&discord.http, &f.shared, &successor, &provider);
         async move {
-            let delivery = relay_quota(http, shared, state, &text).await;
+            let delivery =
+                relay_captured_recovery_terminal_notice(http, shared, provider, state, &text).await;
             shared
                 .mailbox(channel)
                 .restore_active_turn(
@@ -220,7 +230,7 @@ async fn terminal_error_round_trip_and_notice_ack_fences() {
             delivery
         }
     };
-    assert!(Box::pin(f.settle(&successor, relay)).await);
+    assert!(f.settle(&successor, relay).await);
     assert!(load().terminal_receipt.is_none());
     assert_eq!(load().save_generation, successor.save_generation);
     assert_eq!(discord.contents().len(), 1);
@@ -228,7 +238,14 @@ async fn terminal_error_round_trip_and_notice_ack_fences() {
         .await
         .cancel_token
         .unwrap();
-    let delivery = relay_quota(&discord.http, &f.shared, &successor, "").await;
+    let delivery = relay_captured_recovery_terminal_notice(
+        &discord.http,
+        &f.shared,
+        &provider,
+        &successor,
+        "",
+    )
+    .await;
     ack(CapturedReadyDeliveryCommit {
         delivery,
         ..notice(load(), current, Delivered)
@@ -250,7 +267,7 @@ async fn terminal_error_round_trip_and_notice_ack_fences() {
         .await
     );
     assert!(f.load().is_none());
-    Box::pin(restore_quota_after_body_ack(&f, &discord, &kept)).await;
+    restore_quota_after_body_ack(&f, &discord, &kept).await;
 }
 
 async fn restore_quota_after_body_ack(
@@ -281,7 +298,7 @@ async fn restore_quota_after_body_ack(
         .await
     );
     assert_eq!(serde_json::to_value(load()).unwrap(), before);
-    Box::pin(restore_inflight_turns(&discord.http, &f.shared, &provider)).await;
+    restore_inflight_turns(&discord.http, &f.shared, &provider).await;
     assert!(f.load().is_none());
     assert_eq!(discord.contents().len(), 2);
     #[cfg(unix)]
