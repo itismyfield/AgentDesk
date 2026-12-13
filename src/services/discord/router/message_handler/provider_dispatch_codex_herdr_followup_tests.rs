@@ -116,12 +116,8 @@ fn replace(fx: &Fixture, ports: &Ports<'_>) -> PathBuf {
 #[test]
 fn model_selection_replaces_bound_once_and_delivers_both_inputs_pg() {
     let fx = Fixture::admitted("model-change");
-    let _config = Guard::remove_after_shared_test_env_lock("AGENTDESK_CONFIG");
-    let _home = Guard::set_path_after_shared_test_env_lock("HOME", &fx.home);
-    let _effort = Guard::set_value_after_shared_test_env_lock(
-        "AGENTDESK_CODEX_REASONING_EFFORT",
-        "medium".as_ref(),
-    );
+    let (_config, _home) = fx.model_selection_env();
+    let _effort = fx.reasoning_effort("medium");
     let cache = fx.home.join(".codex/models_cache.json");
     std::fs::create_dir_all(cache.parent().unwrap()).unwrap();
     let cache_window = |tokens: u64| {
@@ -190,10 +186,7 @@ fn model_selection_replaces_bound_once_and_delivers_both_inputs_pg() {
     assert_eq!(launcher.creates.load(Ordering::SeqCst), 2);
     cache_window(340000);
     replace(&fx, &ports);
-    let _next_effort = Guard::set_value_after_shared_test_env_lock(
-        "AGENTDESK_CODEX_REASONING_EFFORT",
-        "high".as_ref(),
-    );
+    let _next_effort = fx.reasoning_effort("high");
     fx.rig.answer(
         "pane.read",
         screen(

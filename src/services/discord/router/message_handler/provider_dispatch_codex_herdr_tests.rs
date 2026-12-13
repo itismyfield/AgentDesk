@@ -253,6 +253,20 @@ impl Fixture {
         Self::new(tag, "--dangerously-bypass-hook-trust --no-daemon")
     }
 
+    fn model_selection_env(&self) -> (Guard, Guard) {
+        (
+            Guard::remove_after_shared_test_env_lock("AGENTDESK_CONFIG"),
+            Guard::set_path_after_shared_test_env_lock("HOME", &self.home),
+        )
+    }
+
+    fn reasoning_effort(&self, effort: &str) -> Guard {
+        Guard::set_value_after_shared_test_env_lock(
+            "AGENTDESK_CODEX_REASONING_EFFORT",
+            effort.as_ref(),
+        )
+    }
+
     fn logical(&self) -> &str {
         &self.owner.logical_key
     }
