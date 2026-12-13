@@ -327,6 +327,7 @@ async fn cluster_nodes_show_a_peer_build_only_for_its_registered_boot_pg() {
 #[tokio::test]
 async fn node_readiness_reprobe_refreshes_only_verified_target_pg() {
     use crate::services::cluster::readiness::ProbeFlightForTests;
+    use crate::test_support::wait::{WAIT_CAP, recv_within};
     use axum::{
         Json,
         body::{Body, to_bytes},
@@ -532,7 +533,7 @@ async fn node_readiness_reprobe_refreshes_only_verified_target_pg() {
     let (release, gate) = std::sync::mpsc::channel();
     let mut first = flight.subscribe(move || {
         use crate::services::process::{self, GroupStop, ProcessGroupProbe};
-        let ticket = gate.recv().unwrap();
+        let ticket = recv_within(&gate, WAIT_CAP);
         let mut command = std::process::Command::new("sleep");
         command.arg("30");
         process::configure_child_process_group(&mut command);
