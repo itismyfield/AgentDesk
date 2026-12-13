@@ -1083,7 +1083,7 @@ mod cases {
             };
             let fx = Fixture::new(channel, user_msg_id, options).await;
             // Queued without an enqueue kick: every kick counted below is the close's.
-            let waiting = discord::relay_recovery::tests::orphan_token_finish::queued(channel + 1);
+            let waiting = discord::health::test_support::queued(channel + 1);
             let context = discord::queue_persistence_context(&fx.shared, &PROVIDER, fx.channel);
             let mailbox = fx.shared.mailbox(fx.channel);
             mailbox.replace_queue(vec![waiting], context).await;
