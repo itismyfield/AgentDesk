@@ -239,10 +239,12 @@ pub(super) mod inline_contract_tests;
 #[cfg(test)]
 mod tests;
 
-use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 
 use crate::services::agent_protocol::TaskNotificationKind;
+use crate::services::discord::outbound::{
+    outbound_fingerprint as fingerprint, outbound_full_fingerprint as full_fingerprint,
+};
 use crate::services::session_backend::{StreamLineState, classify_task_notification_kind};
 
 use self::card_post::deliver_card_post_claim;
@@ -1104,19 +1106,6 @@ pub(super) fn stable_nonce(scope: &TaskCardScope, revision: i32) -> String {
 
 fn content_hash(content: &str) -> String {
     full_fingerprint(&[content])
-}
-
-fn fingerprint(parts: &[&str]) -> String {
-    full_fingerprint(parts).chars().take(16).collect()
-}
-
-fn full_fingerprint(parts: &[&str]) -> String {
-    let mut hasher = Sha256::new();
-    for part in parts {
-        hasher.update(part.as_bytes());
-        hasher.update([0]);
-    }
-    format!("{:x}", hasher.finalize())
 }
 
 fn clean_line(value: &str) -> String {

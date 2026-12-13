@@ -497,7 +497,7 @@ fn claude_takeover_commits_while_a_discord_turn_holds_the_mailbox_and_its_row_pg
 #[cfg(unix)]
 async fn busy_takeover() {
     use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
-    use crate::services::provider::{CancelToken, ProviderKind};
+    use crate::services::provider::CancelToken;
     use crate::services::tui_o::cutover::{BodyClaim, BodySend, claim_then_send};
     use crate::services::tui_o::shadow::{UnitKey, UnitKind};
     use crate::services::tui_o::store::{InitOrigin, delivery_evidence};
@@ -576,14 +576,7 @@ async fn busy_takeover() {
     let claim = crate::services::discord::mailbox_try_start_turn;
     let claimed = claim(&shared, ChannelId::new(channel), token, owner, message);
     assert!(claimed.await, "the new Discord turn claims the mailbox");
-    let inflight = crate::services::discord::inflight::inflight_runtime_root().unwrap();
-    let row = crate::services::discord::inflight::inflight_state_path(
-        &inflight,
-        &ProviderKind::Claude,
-        channel,
-    );
-    std::fs::create_dir_all(row.parent().unwrap()).unwrap();
-    std::fs::write(&row, "{}").unwrap();
+    test_host::save_claude_row(channel);
     assert!(io.legacy_busy(channel).await);
     assert_eq!(io.local_custody(channel, Claude), Ok(Custody::Row));
 

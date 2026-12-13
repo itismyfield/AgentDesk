@@ -33,7 +33,7 @@ fn gate_not_passed<T>(assessment: &StageAssessment) -> Result<T, Rejection> {
     })
 }
 
-fn current_run(state: &CampaignState) -> Result<&Run, Rejection> {
+pub(super) fn current_run(state: &CampaignState) -> Result<&Run, Rejection> {
     state
         .run
         .as_ref()

@@ -1,6 +1,7 @@
 //! Session-kill and repair test on the DL key-promotion rig.
 #![cfg(unix)]
 use crate::services::discord::session_locator_fixture_test_support::PromotionRig;
+use crate::services::stale_turn_reconciler::host_repair::{RepairRequest, repair_stale_session_pg};
 use rquickjs::Object;
 use serde_json::Value;
 
@@ -35,10 +36,10 @@ async fn key_promotion_current_primary_policy_kill_and_repair_have_effect_pg() {
             rig.others().is_empty(),
             "alias={alias}: policy kill must end the new physical session: {result}"
         );
-        let repaired = crate::engine::ops::timeouts_ops::host_repair::repair_stale_session_pg(
+        let repaired = repair_stale_session_pg(
             &rig.pool,
             &asked,
-            crate::engine::ops::timeouts_ops::host_repair::RepairRequest {
+            RepairRequest {
                 session_id: rig.id,
                 active_dispatch_id: None,
                 active_turn_nonce: Some("new".into()),

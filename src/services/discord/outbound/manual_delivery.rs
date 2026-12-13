@@ -3,6 +3,7 @@
 //! the #2363 bot+target-scoped dedupe reservation protocol and the v3
 //! outbound delegation shims.
 
+use std::ops::ControlFlow::{self, Break, Continue};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -285,24 +286,9 @@ async fn deliver_manual_notification<C: ManualOutboundClient>(
     // The dedupe key includes the target channel and sending bot: callers set delivery ids
     // freely, so one bot or channel must not suppress another's send as a duplicate.
     let dedup_key = delivery_id.map(|delivery_id| manual_dedup_key(bot, channel_id, delivery_id));
-    let reservation = if let Some(key) = dedup_key.as_deref() {
-        match reserve_manual_delivery(dedup, key).await {
-            ManualDedupReservation::Duplicate(existing_message_id) => {
-                return ManualDeliveryOutcome::Sent {
-                    message_id: existing_message_id,
-                    delivery: Some("duplicate"),
-                };
-            }
-            ManualDedupReservation::InFlight => {
-                return ManualDeliveryOutcome::Sent {
-                    message_id: String::new(),
-                    delivery: Some("in_flight"),
-                };
-            }
-            ManualDedupReservation::Reserved(reservation) => Some(reservation),
-        }
-    } else {
-        None
+    let reservation = match reserve_manual_delivery(dedup, dedup_key.as_deref()).await {
+        Continue(reservation) => reservation,
+        Break(outcome) => return outcome,
     };
 
     if let Some(attachment) = attachment {
@@ -378,24 +364,9 @@ pub(super) async fn deliver_manual_dm_notification<C: ManualOutboundClient>(
     let dm_target_label = format!("dm:{user_id}");
     let dedup_key =
         delivery_id.map(|delivery_id| manual_dedup_key(bot, &dm_target_label, delivery_id));
-    let reservation = if let Some(key) = dedup_key.as_deref() {
-        match reserve_manual_delivery(dedup, key).await {
-            ManualDedupReservation::Duplicate(existing_message_id) => {
-                return ManualDeliveryOutcome::Sent {
-                    message_id: existing_message_id,
-                    delivery: Some("duplicate"),
-                };
-            }
-            ManualDedupReservation::InFlight => {
-                return ManualDeliveryOutcome::Sent {
-                    message_id: String::new(),
-                    delivery: Some("in_flight"),
-                };
-            }
-            ManualDedupReservation::Reserved(reservation) => Some(reservation),
-        }
-    } else {
-        None
+    let reservation = match reserve_manual_delivery(dedup, dedup_key.as_deref()).await {
+        Continue(reservation) => reservation,
+        Break(outcome) => return outcome,
     };
 
     let content_len = crate::services::discord::formatting::discord_message_units(content);
@@ -450,32 +421,31 @@ pub(super) async fn deliver_manual_dm_notification<C: ManualOutboundClient>(
     result
 }
 
-enum ManualDedupReservation {
-    Reserved(OutboundDedupReservation),
-    Duplicate(String),
-    InFlight,
-}
-
-async fn reserve_manual_delivery(dedup: &OutboundDeduper, key: &str) -> ManualDedupReservation {
-    loop {
-        match dedup.reserve(key) {
-            OutboundDedupClaim::Reserved(reservation) => {
-                return ManualDedupReservation::Reserved(reservation);
-            }
-            OutboundDedupClaim::Duplicate(message_id) => {
-                return ManualDedupReservation::Duplicate(message_id);
-            }
+async fn reserve_manual_delivery(
+    dedup: &OutboundDeduper,
+    key: Option<&str>,
+) -> ControlFlow<ManualDeliveryOutcome, Option<OutboundDedupReservation>> {
+    let Some(key) = key else {
+        return Continue(None);
+    };
+    let (message_id, delivery) = loop {
+        let status = match dedup.reserve(key) {
+            OutboundDedupClaim::Reserved(reservation) => return Continue(Some(reservation)),
+            OutboundDedupClaim::Duplicate(message_id) => OutboundDedupWait::Delivered(message_id),
             OutboundDedupClaim::InFlight(in_flight) => {
-                match in_flight.wait_for_delivery(Duration::from_secs(5)).await {
-                    OutboundDedupWait::Delivered(message_id) => {
-                        return ManualDedupReservation::Duplicate(message_id);
-                    }
-                    OutboundDedupWait::Released => continue,
-                    OutboundDedupWait::TimedOut => return ManualDedupReservation::InFlight,
-                }
+                in_flight.wait_for_delivery(Duration::from_secs(5)).await
             }
+        };
+        match status {
+            OutboundDedupWait::Delivered(message_id) => break (message_id, "duplicate"),
+            OutboundDedupWait::Released => continue,
+            OutboundDedupWait::TimedOut => break (String::new(), "in_flight"),
         }
-    }
+    };
+    Break(ManualDeliveryOutcome::Sent {
+        message_id,
+        delivery: Some(delivery),
+    })
 }
 
 /// A durable caller supplies the nonce of its historical event; an empty receipt is not a send.

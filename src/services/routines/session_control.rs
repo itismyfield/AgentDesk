@@ -415,20 +415,7 @@ impl RoutineSessionController {
         .await
         .map_err(|error| anyhow!("load routine thread session for {agent_id}: {error}"))?;
 
-        row.map(|row| {
-            Ok(RoutineSessionRow {
-                id: row
-                    .try_get("id")
-                    .map_err(|error| anyhow!("decode routine session id: {error}"))?,
-                session_key: row
-                    .try_get("session_key")
-                    .map_err(|error| anyhow!("decode routine session_key: {error}"))?,
-                thread_channel_id: row
-                    .try_get("thread_channel_id")
-                    .map_err(|error| anyhow!("decode routine thread_channel_id: {error}"))?,
-            })
-        })
-        .transpose()
+        Self::decode_session_row(row)
     }
 
     /// Loads the single session row a recovered fresh run owns (#3022), scoped
@@ -475,6 +462,10 @@ impl RoutineSessionController {
             anyhow!("load routine owned session {ownership_token} for {agent_id}: {error}")
         })?;
 
+        Self::decode_session_row(row)
+    }
+
+    fn decode_session_row(row: Option<sqlx::postgres::PgRow>) -> Result<Option<RoutineSessionRow>> {
         row.map(|row| {
             Ok(RoutineSessionRow {
                 id: row

@@ -1509,6 +1509,34 @@ W21DeferredResponseSettles ==
 W21TaskAnswered == (turn = "running") ~> (op = 1 \/ attempts = 1)
 W21OwnedTaskAnswered == (turn = "running" /\ Answer = "owned") ~> (op = 1)
 
+W20Pending == adopt \in {"Pending", "Deferred"} /\ W21Pending
+
+W20ReleasedLegacyAnswer ==
+    /\ turn = "running" /\ adopt = "Released" /\ ~waitMark
+    /\ D08TerminalLong(FALSE)
+
+W20Retained == waitMark /\ D08RetainedRecovery
+
+W20HeldNext(pin) ==
+    /\ (Input \/ D08TerminalLong(TRUE) \/ D08FreshAdopt \/ Reject \/ OPost \/ OtherTurnEnds
+        \/ Restart \/ HeadlessInput \/ HeadlessTerminal \/ Rest \/ D08LateAdopt
+        \/ W20Pending \/ W20ReleasedLegacyAnswer \/ (pin /\ W20Retained))
+    /\ UNCHANGED <<lateVars, agy>>
+
+W20Fair ==
+    /\ D08LongFair(TRUE) /\ WF_vars(W20Pending) /\ WF_vars(W20ReleasedLegacyAnswer)
+    /\ WF_vars(D08LateAdopt)
+
+W20HeadSpec == D08CohortInit /\ adopt = "Pending"
+               /\ [][W20HeldNext(FALSE)]_<<vars, lateVars, agy>> /\ W20Fair
+W20AfterSpec == D08CohortInit /\ [][W20HeldNext(TRUE)]_<<vars, lateVars, agy>>
+                /\ W20Fair /\ WF_vars(W20Retained)
+W20AnswerAtMostOnce == lp + op + attempts <= 1
+W20LegacyBodyOnlyReleased == lp >= 1 => adopt = "Released"
+W20ReleasedAnswered == (adopt = "Released" /\ waitMark) ~> (attempts = 1)
+W20DeferredAnswered == (adopt = "Deferred" /\ waitMark) ~> (attempts = 1)
+W20AnswerEventuallyPosted == (turn = "running") ~> (lp + op + attempts = 1)
+
 LateFrontierInit ==
     /\ LegacyIdle /\ QuietLate
     /\ \E frontier \in {0, 2} :
@@ -1577,4 +1605,56 @@ ChildDeliveryVerifiedSource ==
 
 ChildDeliveryHeldEventuallyReleased == (agy.state = "Halted") ~> (agy.state = "Owned")
 ChildDeliveryEventuallyAnswered == <>(agy.posted = agy.actual)
+
+AllOFixed == Fix = "allOAfter"
+
+AllOInit ==
+    /\ LegacyIdle /\ QuietLate
+    /\ \E provider \in {"claude", "codex"}, log \in {"empty", "source"},
+          legacyIdle \in BOOLEAN :
+        agy = [adoption |-> "Deferred", provider |-> provider, log |-> log,
+               legacyIdle |-> legacyIdle, owed |-> (log = "source"), stalled |-> FALSE,
+               newBind |-> FALSE, lost |-> FALSE]
+
+AllOUnchanged == UNCHANGED <<vars, lateVars>>
+
+AllOStall ==
+    /\ AllOUnchanged /\ agy.adoption = "Deferred" /\ agy.log = "source" /\ ~agy.stalled
+    /\ agy' = [agy EXCEPT !.stalled = TRUE]
+
+AllOLegacyDelivers ==
+    /\ AllOUnchanged /\ agy.adoption = "Deferred" /\ agy.owed /\ agy.legacyIdle
+    /\ agy' = [agy EXCEPT !.owed = FALSE]
+
+AllONewSession ==
+    /\ AllOUnchanged /\ agy.adoption = "Deferred" /\ ~agy.newBind
+    /\ agy' = [agy EXCEPT !.newBind = TRUE, !.log = "source"]
+
+AllOTakeover ==
+    /\ AllOUnchanged /\ agy.adoption = "Deferred" /\ agy.newBind
+    /\ agy' = [agy EXCEPT !.adoption = "Committed"]
+
+AllOCursorPin ==
+    /\ AllOUnchanged /\ agy.adoption = "Deferred" /\ agy.provider = "claude"
+    /\ agy.log = "source" /\ agy.legacyIdle /\ ~agy.owed
+    /\ agy' = [agy EXCEPT !.adoption = "Committed"]
+
+AllOUnbound ==
+    /\ AllOFixed /\ AllOUnchanged /\ agy.adoption = "Deferred" /\ agy.log = "empty"
+    /\ agy' = [agy EXCEPT !.adoption = "Committed"]
+
+AllOEof ==
+    /\ AllOFixed /\ AllOUnchanged /\ agy.adoption = "Deferred" /\ agy.stalled
+    /\ agy' = [agy EXCEPT !.adoption = "Committed", !.lost = agy.owed]
+
+AllONext ==
+    AllOStall \/ AllOLegacyDelivers \/ AllONewSession \/ AllOTakeover \/ AllOCursorPin
+    \/ AllOUnbound \/ AllOEof \/ UNCHANGED <<vars, lateVars, agy>>
+
+AllOSpec == AllOInit /\ [][AllONext]_<<vars, lateVars, agy>>
+    /\ WF_agy(AllOStall) /\ WF_agy(AllOTakeover) /\ WF_agy(AllOCursorPin)
+    /\ WF_agy(AllOUnbound) /\ WF_agy(AllOEof)
+
+AllOLossOnlyAfterStall == agy.lost => agy.stalled
+EventuallyOwned == <>(agy.adoption = "Committed")
 ====

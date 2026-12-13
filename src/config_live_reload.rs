@@ -817,10 +817,6 @@ mod tests {
         );
     }
 
-    // Each boot-bound section is surfaced as restart-required, so editing e.g. a
-    // Discord binding, a provider runtime, an MCP server, the credential watcher,
-    // or the memory backend in `agentdesk.yaml` is reported rather than silently
-    // swapped into the snapshot with no running effect.
     #[test]
     fn restart_required_changes_flags_boot_bound_sections() {
         let base = Config::default();
@@ -851,10 +847,6 @@ mod tests {
             restart_required_changes(&base, &mcp_servers),
             vec!["mcp_servers"]
         );
-
-        let mut mcp = base.clone();
-        mcp.mcp.watch_credentials = !base.mcp.watch_credentials;
-        assert_eq!(restart_required_changes(&base, &mcp), vec!["mcp"]);
 
         // Memory backend paths and endpoints are re-read from disk per call.
         let mut memory = base.clone();

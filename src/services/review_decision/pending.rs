@@ -220,13 +220,7 @@ async fn decision_route_resolve_pending_scope_mismatch_resume<R>(
             } else {
                 // No dispatch_id supplied — refuse with the generic 409
                 // rather than disclosing the prior close.
-                return Err((
-                    StatusCode::CONFLICT,
-                    Json(json!({
-                        "error": "no pending review-decision dispatch for this card",
-                        "card_id": body.card_id,
-                    })),
-                ));
+                return Err(super::no_pending_review_decision(&body.card_id));
             }
 
             // Determine whether the card already reached terminal in a
@@ -484,13 +478,7 @@ async fn decision_route_resolve_pending_stale_state<R>(
         // Without dispatch_id, return the generic legacy 409 — no card-
         // history-specific body shapes, no probing oracle.
         let Some(submitted_did) = body.dispatch_id.as_deref() else {
-            return Err((
-                StatusCode::CONFLICT,
-                Json(json!({
-                    "error": "no pending review-decision dispatch for this card",
-                    "card_id": body.card_id,
-                })),
-            ));
+            return Err(super::no_pending_review_decision(&body.card_id));
         };
 
         let finalized = finalized_review_decision_info_pg_first(state, &body.card_id).await;
@@ -503,13 +491,7 @@ async fn decision_route_resolve_pending_stale_state<R>(
             .as_deref()
             .is_some_and(|id| id == submitted_did);
         if !matches_latest {
-            return Err((
-                StatusCode::CONFLICT,
-                Json(json!({
-                    "error": "no pending review-decision dispatch for this card",
-                    "card_id": body.card_id,
-                })),
-            ));
+            return Err(super::no_pending_review_decision(&body.card_id));
         }
 
         if let Some(pending_decision) = finalized.pending_side_effects_decision() {
@@ -579,13 +561,7 @@ async fn decision_route_resolve_pending_stale_state<R>(
                     pending_decision = %pending_decision,
                     "[review-decision] rejecting decision-mismatch replay against side-effects-pending dispatch"
                 );
-                return Err((
-                    StatusCode::CONFLICT,
-                    Json(json!({
-                        "error": "no pending review-decision dispatch for this card",
-                        "card_id": body.card_id,
-                    })),
-                ));
+                return Err(super::no_pending_review_decision(&body.card_id));
             }
         } else if let Some(proven) = finalized.proven_finalized_decision() {
             if proven == body.decision.as_str() {
@@ -620,13 +596,7 @@ async fn decision_route_resolve_pending_stale_state<R>(
             // Originating dispatch matches but proof of finalization is missing
             // (e.g. status=failed, missing completion_source, or recorded decision
             // does not match). Return the legacy 409.
-            return Err((
-                StatusCode::CONFLICT,
-                Json(json!({
-                    "error": "no pending review-decision dispatch for this card",
-                    "card_id": body.card_id,
-                })),
-            ));
+            return Err(super::no_pending_review_decision(&body.card_id));
         }
     }
 

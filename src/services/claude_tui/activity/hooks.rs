@@ -2,6 +2,8 @@
 use super::{Source, entry, fold, installable, ledger, read_source};
 use crate::services::claude_tui::hook_server::HookEventKind;
 use crate::services::tui_prompt_dedupe::binding_context::{self as context, CapturedContext};
+#[cfg(any(test, feature = "test-support"))]
+use crate::services::tui_prompt_dedupe::{self as dedupe, binding_events};
 use axum::http::HeaderMap;
 use chrono::{DateTime, Utc};
 use serde_json::Value;
@@ -89,8 +91,11 @@ pub fn note_hook(
     let before = entry.clone();
     fold(entry, &frame);
     if !entry.tainted {
-        if continuing && *kind == HookEventKind::Stop {
-            entry.continuation = frame.stamp.len;
+        match kind {
+            HookEventKind::Stop if continuing => entry.continuation = frame.stamp.len,
+            HookEventKind::Stop => entry.prompted = None,
+            HookEventKind::UserPromptSubmit => entry.prompted = Some(frame.stamp.len),
+            _ => {}
         }
         if matches!(kind, HookEventKind::PreToolUse | HookEventKind::PostToolUse)
             && (!frame.caught_up() || frame.terminal == 0)
@@ -109,5 +114,68 @@ pub fn note_hook(
     if *entry != before {
         entry.revision += 1;
         super::poll::CHANGED.notify_one();
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn deliver_hook_for_tests(session: &str, kind: HookEventKind, tool_use_id: Option<&str>) {
+    let context::SpawnNonceMarker::Known(nonce) = context::observe_spawn_nonce_marker(session)
+    else {
+        panic!("{session} has no spawn nonce for its hooks");
+    };
+    let source = Source::checked(session, || {
+        dedupe::runtime_binding_for_tmux_session(session)
+    })
+    .unwrap_or_else(|why| panic!("{session} has no bound activity source for its hooks: {why}"));
+    let envelope = context::HookBindingEnvelope {
+        context: CapturedContext::Captured(Box::new(
+            context::execution_context("claude", &nonce).unwrap(),
+        )),
+        observed: Default::default(),
+    }
+    .encode()
+    .unwrap();
+    let mut headers = HeaderMap::new();
+    headers.insert(context::BINDING_HEADER, envelope.parse().unwrap());
+    headers.insert(
+        "x-agentdesk-relay-published-at",
+        Utc::now().to_rfc3339().parse().unwrap(),
+    );
+    let payload = serde_json::json!({"session_id": source.native,
+        "transcript_path": source.path, "tool_use_id": tool_use_id});
+    note_hook(true, &headers, "claude", &kind, &payload, false);
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn bind_source_for_tests(session: &str) {
+    let binding = dedupe::runtime_binding_for_tmux_session(session)
+        .unwrap_or_else(|| panic!("{session} has no runtime binding to pin"));
+    let context::SpawnNonceMarker::Known(nonce) = context::observe_spawn_nonce_marker(session)
+    else {
+        panic!("{session} has no spawn nonce to pin");
+    };
+    let channel = context::execution_context("claude", &nonce)
+        .unwrap()
+        .channel_id;
+    let path = std::path::PathBuf::from(binding.relay_output_path());
+    let (dev, ino) =
+        crate::services::tui_o::shadow::capture::file_identity(&std::fs::metadata(&path).unwrap());
+    let pin = binding_events::SourceId {
+        session_id: binding.session_id.clone().unwrap(),
+        path,
+        dev,
+        ino,
+    };
+    let proposal = binding_events::Proposal::for_binding_for_test(
+        channel,
+        session,
+        &binding,
+        None,
+        binding_events::CauseSource::Launch,
+    )
+    .unwrap();
+    binding_events::record_verified(&proposal, &pin).unwrap();
+    if let Err(why) = Source::checked(session, || Some(binding)) {
+        panic!("{session} pinned no activity source: {why}");
     }
 }

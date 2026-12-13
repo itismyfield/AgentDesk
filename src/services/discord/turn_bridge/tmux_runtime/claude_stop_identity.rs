@@ -143,6 +143,10 @@ enum Later {
 }
 
 impl ClaudeStopTurnIdentity {
+    pub(super) fn names_transcript(&self, path: &str) -> bool {
+        self.output_path == path
+    }
+
     pub fn capture(output_path: &str) -> Option<Self> {
         latest_claude_user_turn_identity(Path::new(output_path))
     }

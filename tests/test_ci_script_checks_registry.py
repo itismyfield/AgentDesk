@@ -21,7 +21,6 @@ SPLIT_INVENTORY = (
     ('guards', 'Rust dependency advisories'),
     ('guards', 'Isolated instance declaration tests'),
     ('guards', 'Claude login binding tests'),
-    ('guards', 'MCP credential watch scope'),
     ('cargo', 'Isolated instance credential binary tests'),
     ('guards', 'PG audit guard'),
     ('guards', 'Writer namespace Windows exact-target runner fixtures (#5670)'),

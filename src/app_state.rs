@@ -54,10 +54,6 @@ impl<R> AppState<R> {
         })
     }
 
-    pub fn dispatch_service(&self) -> crate::services::dispatches::DispatchService {
-        crate::services::dispatches::DispatchService::new(self.engine.clone())
-    }
-
     pub fn auto_queue_service(&self) -> crate::services::auto_queue::AutoQueueService {
         crate::services::auto_queue::AutoQueueService::new(self.engine.clone())
     }

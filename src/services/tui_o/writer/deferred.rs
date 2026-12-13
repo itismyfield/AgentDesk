@@ -17,6 +17,19 @@ use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::shadow::{ShadowProvider, SourceId};
 use crate::services::tui_o::store::OStore;
 
+impl Candidate {
+    pub fn awaiting_answer(channel: u64) -> Option<Self> {
+        let candidate =
+            crate::services::tui_o::cutover::boot_snapshot()?.output_candidate(channel)?;
+        matches!(candidate.peek(), Adoption::Pending | Adoption::Deferred).then_some(candidate)
+    }
+
+    pub fn retain_answer<R>(&self, save: impl FnOnce() -> R) -> Option<R> {
+        let adoption = self.lock();
+        matches!(*adoption, Adoption::Pending | Adoption::Deferred).then(save)
+    }
+}
+
 /// How often a deferred channel is looked at again.
 const RETRY: Duration = Duration::from_secs(5);
 /// How long the current source stays unchanged before a retry, so Legacy's chrome lands first.
@@ -24,7 +37,7 @@ const QUIET: Duration = Duration::from_secs(10);
 /// How long a refusal with nothing cheaper to watch waits, unless the current source moves.
 const REREAD: Duration = Duration::from_secs(60);
 /// No delivery progress for longer than Legacy's first redrive cycle permits an EOF handoff.
-const STALLED: Duration = Duration::from_secs(40 * 60);
+pub(super) const STALLED: Duration = Duration::from_secs(40 * 60);
 /// Frontier progress alone resets this cap, so failed sends or redrive churn cannot defer forever.
 const STALLED_HARD: Duration = Duration::from_secs(80 * 60);
 
@@ -88,11 +101,8 @@ pub(super) async fn first<I: HostIo>(
                 return First::Wait(Refused::retry(owed.to_string()));
             }
             return match io.local_custody(channel, provider) {
-                Ok(Custody::Row | Custody::PendingStart | Custody::Active) => {
-                    First::Wait(Refused::retry("Legacy retains delivery custody"))
-                }
-                // A failed read refuses under the adoption lock.
                 Ok(Custody::Free) | Err(_) => First::Adopt(snapshot),
+                Ok(_) => First::Wait(Refused::retry("Legacy retains delivery custody")),
             };
         }
         Err(refused) => refused,
@@ -120,6 +130,18 @@ pub(super) async fn pin(
     });
     let pinned = pinned.await.map_err(|error| format!("pin task: {error}"));
     pinned.map_err(Refused::retry).and_then(|pinned| pinned)
+}
+
+async fn pin_late(
+    legacy: Arc<dyn LegacyView>,
+    events: Vec<BindingEvent>,
+    channel: u64,
+    at: At,
+) -> Result<Snapshot, Refused> {
+    tokio::task::spawn_blocking(move || adoption::pin_late_clearing(&*legacy, &events, channel, at))
+        .await
+        .map_err(|error| Refused::retry(format!("late pin task: {error}")))
+        .and_then(|pinned| pinned)
 }
 
 /// Delivery progress, independent of transcript growth and Legacy's activity markers.
@@ -338,27 +360,14 @@ pub(super) async fn retry<I: HostIo>(
                 _ => refused.may_pass(&*waiting.legacy, channel),
             };
         if settled && (moved || due) && idle(&waiting, current.as_ref()).await {
-            if let Some(rebased) = rebased(&waiting, &observed, sample.as_ref()) {
-                return Retried::Rebase(rebased);
-            }
-            if let Some(detail) = rotation(&waiting, &observed) {
-                if super::late_adopt::child_run::normalize(&waiting, &observed) {
-                    return Retried::Left;
-                }
-                release(candidate, &alarms, channel, &detail);
-                return Retried::Left;
+            if let Some(exit) = rotated(&waiting, &alarms, &observed, sample.as_ref()) {
+                return exit;
             }
             seq = observed.last().map_or(0, |event| event.seq);
             (pinned_at, read_at) = (Instant::now(), version);
             let pinned = if waiting.late {
                 let legacy = Arc::clone(&waiting.legacy);
-                let read = observed.clone();
-                let pinned = tokio::task::spawn_blocking(move || {
-                    adoption::pin_late_clearing(&*legacy, &read, channel)
-                })
-                .await
-                .map_err(|error| Refused::retry(format!("late pin task: {error}")))
-                .and_then(|pinned| pinned);
+                let pinned = pin_late(legacy, observed.clone(), channel, At::Cursor).await;
                 sample = sampled(&waiting, &observed, sends, &pinned).or(sample);
                 pinned.and_then(|snapshot| match owing(&waiting, &observed) {
                     Some(detail) => Err(Refused::retry(detail)),
@@ -389,13 +398,8 @@ pub(super) async fn retry<I: HostIo>(
                 },
                 Err(again) => again,
             };
-            // The fenced recheck refuses a moved source as final; a late reservation rebases.
-            let now = events(&waiting).ok();
-            if let Some(rebased) = now.and_then(|now| rebased(&waiting, &now, sample.as_ref())) {
-                return Retried::Rebase(rebased);
-            }
-            if leaves(&waiting, &alarms, &again) {
-                return Retried::Left;
+            if let Some(exit) = leaves(&waiting, &alarms, &again, sample.as_ref()) {
+                return exit;
             }
             note_wait(
                 channel,
@@ -405,16 +409,15 @@ pub(super) async fn retry<I: HostIo>(
             );
             refused = again;
         }
-        if waiting.late || clocks.expired().is_none() {
+        if clocks.expired().is_none() {
             continue;
         }
         // A failed normal commit may have changed a source; EOF handoff still waits for quiet.
         let Ok(observed) = events(&waiting) else {
             continue;
         };
-        if let Some(detail) = rotation(&waiting, &observed) {
-            release(candidate, &alarms, channel, &detail);
-            return Retried::Left;
+        if let Some(exit) = rotated(&waiting, &alarms, &observed, sample.as_ref()) {
+            return exit;
         }
         let current = adoption::current(&observed);
         let version = current
@@ -447,47 +450,46 @@ pub(super) async fn retry<I: HostIo>(
             note_wait(channel, &again, &mut last_logged, true);
             continue;
         }
-        let pinned = pin(Arc::clone(&waiting.legacy), Ok(observed), channel, At::End).await;
-        let snapshot = match pinned {
-            Ok(snapshot) => snapshot,
-            Err(again) => {
-                if leaves(&waiting, &alarms, &again) {
-                    return Retried::Left;
+        let legacy = Arc::clone(&waiting.legacy);
+        let pinned = match waiting.late {
+            true => pin_late(legacy, observed, channel, At::End).await,
+            false => pin(legacy, Ok(observed), channel, At::End).await,
+        };
+        let again = match pinned {
+            Err(again) => again,
+            Ok(snapshot) => {
+                let version_after_pin = current
+                    .as_ref()
+                    .and_then(|(source, _)| ReadVersion::of(&source.path));
+                if !quiet.settled(&version_after_pin) {
+                    continue;
                 }
-                note_wait(channel, &again, &mut last_logged, true);
-                handoff_refused = Some(again);
-                continue;
+                let activated =
+                    commit(&waiting, &snapshot, Some((&token, kind)), current.as_ref()).await;
+                match activated {
+                    Ok(()) => {
+                        tracing::info!(
+                            channel,
+                            kind = kind.name(),
+                            stalled_secs = clocks.elapsed(kind).as_secs(),
+                            ?relaxed,
+                            "[tui_o] Legacy delivered nothing through the stall; O starts at the source's end"
+                        );
+                        committed(&waiting, &alarms, &snapshot);
+                        return Retried::Committed;
+                    }
+                    Err(again) => {
+                        clocks.observe(latest_progress(&waiting));
+                        again
+                    }
+                }
             }
         };
-        // An EOF repin may observe fresh output after this tick's quiet check.
-        let version_after_pin = current
-            .as_ref()
-            .and_then(|(source, _)| ReadVersion::of(&source.path));
-        if !quiet.settled(&version_after_pin) {
-            continue;
+        if let Some(exit) = leaves(&waiting, &alarms, &again, sample.as_ref()) {
+            return exit;
         }
-        let activated = commit(&waiting, &snapshot, Some((&token, kind)), current.as_ref()).await;
-        match activated {
-            Ok(()) => {
-                tracing::info!(
-                    channel,
-                    kind = kind.name(),
-                    stalled_secs = clocks.elapsed(kind).as_secs(),
-                    ?relaxed,
-                    "[tui_o] Legacy delivered nothing through the stall; O starts at the source's end"
-                );
-                committed(&waiting, &alarms, &snapshot);
-                return Retried::Committed;
-            }
-            Err(again) => {
-                clocks.observe(latest_progress(&waiting));
-                if leaves(&waiting, &alarms, &again) {
-                    return Retried::Left;
-                }
-                note_wait(channel, &again, &mut last_logged, true);
-                handoff_refused = Some(again);
-            }
-        }
+        note_wait(channel, &again, &mut last_logged, true);
+        handoff_refused = Some(again);
     }
 }
 
@@ -587,9 +589,12 @@ async fn commit<I: HostIo>(
                 detail
             })
         };
+        let mut retained_at_end = false;
         let local = || {
             let custody = io.local_custody(channel, provider)?;
-            Ok((end.is_none() && custody.active())
+            retained_at_end = end.is_some() && custody == Custody::RetainedTerminal;
+            Ok(retained_at_end
+                || (end.is_none() && custody.active())
                 || relay_blocks(end.map(|(_, kind)| kind), io.relaying(channel)))
         };
         let result = waiting
@@ -609,6 +614,10 @@ async fn commit<I: HostIo>(
             .flatten();
         match result {
             Some(Ok(())) => Ok(()),
+            Some(Err(_)) if retained_at_end => Err(Refused::new(
+                Hold::Final,
+                "retained terminal awaiting delivery",
+            )),
             Some(Err(detail)) => Err(rechecked.unwrap_or_else(|| Refused::retry(detail))),
             None => Err(Refused::retry(
                 "gateway ownership changed before O activation",
@@ -731,38 +740,47 @@ fn sampled<I: HostIo>(
     })
 }
 
-fn leaves<I: HostIo>(waiting: &Waiting<'_, I>, alarms: &I::Alarms, again: &Refused) -> bool {
-    if waiting.candidate.peek() != Adoption::Deferred {
-        stop(
-            waiting.candidate,
-            alarms,
-            waiting.channel,
-            &format!("first activation: {again}"),
-        );
-        return true;
+fn rotated<I: HostIo>(
+    waiting: &Waiting<'_, I>,
+    alarms: &I::Alarms,
+    observed: &[BindingEvent],
+    sample: Option<&Sample>,
+) -> Option<Retried> {
+    let detail = rotation(waiting, observed)?;
+    if let Some(next) = rebased(waiting, observed, sample) {
+        return Some(Retried::Rebase(next));
     }
-    if let Hold::Rotation(events) = &again.hold {
-        if super::late_adopt::child_run::normalize(waiting, events) {
-            return true;
+    if !super::late_adopt::child_run::normalize(waiting, observed) {
+        release(waiting.candidate, alarms, waiting.channel, &detail);
+    }
+    Some(Retried::Left)
+}
+
+fn leaves<I: HostIo>(
+    waiting: &Waiting<'_, I>,
+    alarms: &I::Alarms,
+    again: &Refused,
+    sample: Option<&Sample>,
+) -> Option<Retried> {
+    let (candidate, channel) = (waiting.candidate, waiting.channel);
+    if candidate.peek() != Adoption::Deferred {
+        let detail = format!("first activation: {again}");
+        stop(candidate, alarms, channel, &detail);
+    } else if let Hold::Rotation(observed) = &again.hold {
+        return rotated(waiting, alarms, observed, sample);
+    } else {
+        if waiting.late
+            && let Ok(now) = events(waiting)
+            && let Some(next) = rebased(waiting, &now, sample)
+        {
+            return Some(Retried::Rebase(next));
         }
-        release(
-            waiting.candidate,
-            alarms,
-            waiting.channel,
-            &again.to_string(),
-        );
-        return true;
+        if again.hold != Hold::Final {
+            return None;
+        }
+        release(candidate, alarms, channel, &again.to_string());
     }
-    if again.hold == Hold::Final {
-        release(
-            waiting.candidate,
-            alarms,
-            waiting.channel,
-            &again.to_string(),
-        );
-        return true;
-    }
-    false
+    Some(Retried::Left)
 }
 
 fn note_wait(channel: u64, again: &Refused, last: &mut Option<String>, stalled: bool) {

@@ -10,6 +10,7 @@ set. Any TLC end that is not a named rule breaking or a clean finish fails.
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import os
 import re
@@ -416,11 +417,18 @@ def module_dependencies(text: str) -> set[str]:
     return names
 
 
+def configs_on_disk(root: Path) -> set[str]:
+    return {path.relative_to(root).as_posix() for path in root.rglob("*.cfg")}
+
+
 def select_configs(root: Path, expected: dict[str, tuple[str, set[str]]],
                    changed_paths: list[str] | None,
-                   previous_expected: dict[str, str] | None = None) -> list[str]:
+                   previous_expected: dict[str, str] | None = None, *,
+                   on_disk: set[str] | None = None) -> list[str]:
     """Select existing configs from repository-relative changed paths; None means all."""
-    configs = {path.relative_to(root).as_posix() for path in root.rglob("*.cfg")} & set(expected)
+    if on_disk is None:
+        on_disk = configs_on_disk(root)
+    configs = on_disk.intersection(expected)
     if changed_paths is None or CHECKER_PATHS.intersection(changed_paths):
         return sorted(configs)
     changed = set()
@@ -466,12 +474,60 @@ def select_configs(root: Path, expected: dict[str, tuple[str, set[str]]],
     return sorted(selected)
 
 
+def _selection_git(*arguments: str, data: bytes | None = None) -> bytes:
+    result = subprocess.run(["git", "-C", str(REPO_ROOT), *arguments], input=data, capture_output=True, check=False)
+    if result.returncode:
+        raise CheckError(f"git selection failed: {result.stderr.decode('utf-8', errors='replace').strip()}")
+    return result.stdout
+
+
+def _previous_expected(comparison_base: str, changed: set[str]) -> dict[str, str]:
+    tree = _selection_git("ls-tree", "-rz", comparison_base, "--", EXPECTED_REPO_PATH.as_posix()).decode("utf-8")
+    if tree and not tree.endswith("\0"):
+        raise CheckError(f"{comparison_base}: incomplete git ls-tree output")
+    blobs = {}
+    for record in tree.split("\0")[:-1]:
+        metadata, _, path = record.partition("\t")
+        if not path:
+            raise CheckError(f"{comparison_base}: invalid git ls-tree entry")
+        if path in changed:
+            blob = re.fullmatch(r"[0-7]{6} blob ([0-9a-f]{40}|[0-9a-f]{64})", metadata)
+            if not blob:
+                raise CheckError(f"{comparison_base}:{path}: expected a git ls-tree blob")
+            blobs[path] = blob[1].encode("ascii")
+    if not blobs:
+        return {}
+
+    paths = sorted(blobs)
+    requests = b"".join(blobs[path] + b"\n" for path in paths)
+    batch = io.BytesIO(_selection_git("cat-file", "--batch", data=requests))
+    previous = {}
+    for path in paths:
+        source = f"{comparison_base}:{path}"
+        header = re.fullmatch(rb"([0-9a-f]+) blob ([0-9]+)\n", batch.readline())
+        if not header or header[1] != blobs[path]:
+            raise CheckError(f"{source}: invalid git cat-file blob header")
+        try:
+            size = int(header[2])
+            body = batch.read(size)
+        except (ValueError, OverflowError) as error:
+            raise CheckError(f"{source}: invalid git cat-file size") from error
+        if len(body) != size or batch.read(1) != b"\n":
+            raise CheckError(f"{source}: incomplete git cat-file blob")
+        try:
+            text = body.decode("utf-8")
+        except UnicodeDecodeError as error:
+            raise CheckError(f"{source}: {error}") from error
+        parse_expected(text, source)
+        previous.update(expected_rows(text))
+    if batch.read(1):
+        raise CheckError(f"{comparison_base}: unexpected trailing git cat-file output")
+    return previous
+
+
 def git_selection(base: str, head: str) -> tuple[list[str] | None, dict[str, str]]:
     def git(*arguments: str) -> str:
-        result = subprocess.run(["git", "-C", str(REPO_ROOT), *arguments], capture_output=True, check=False)
-        if result.returncode:
-            raise CheckError(f"git selection failed: {result.stderr.decode('utf-8', errors='replace').strip()}")
-        return result.stdout.decode("utf-8")
+        return _selection_git(*arguments).decode("utf-8")
 
     try:
         comparison_base = git("merge-base", base, head).strip()
@@ -486,13 +542,7 @@ def git_selection(base: str, head: str) -> tuple[list[str] | None, dict[str, str
     if not CHECKER_PATHS.intersection(paths):
         changed = {path for path in paths if is_expected_file(path)}
         if changed:
-            tracked = git("ls-tree", "-rz", "--name-only", comparison_base, "--",
-                          EXPECTED_REPO_PATH.as_posix()).split("\0")
-            for path in sorted(changed.intersection(tracked)):
-                source = f"{comparison_base}:{path}"
-                text = git("show", source)
-                parse_expected(text, source)
-                previous.update(expected_rows(text))
+            previous = _previous_expected(comparison_base, changed)
     return [path for path in paths if path], previous
 
 
@@ -606,13 +656,13 @@ def main(argv: list[str] | None = None) -> int:
     try:
         expected = read_expected(root / EXPECTED_DIR)
         paths, previous = git_selection(args.base, args.head) if args.base else (None, None)
-        selected = select_configs(root, expected, paths, previous)
+        on_disk = configs_on_disk(root)
+        selected = select_configs(root, expected, paths, previous, on_disk=on_disk)
     except (CheckError, OSError) as error:
         print(f"FAIL {error}", file=sys.stderr)
         return 1
-    on_disk = {p.relative_to(root).as_posix() for p in root.rglob("*.cfg")}
-    problems = [f"{cfg}: config not listed in expectations" for cfg in sorted(on_disk - set(expected))]
-    problems += [f"{cfg}: listed in expectations but the file is gone" for cfg in sorted(set(expected) - on_disk)]
+    problems = [f"{cfg}: config not listed in expectations" for cfg in sorted(on_disk - expected.keys())]
+    problems += [f"{cfg}: listed in expectations but the file is gone" for cfg in sorted(expected.keys() - on_disk)]
     if not selected and (paths is None or any(
         is_expected_file(path) or (path.endswith((".tla", ".cfg")) and Path(path).is_relative_to(STATECHARTS_PATH))
         for path in paths

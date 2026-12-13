@@ -21,7 +21,7 @@ pub(crate) fn stop(channel: u64, key: &str) -> Result<(), String> {
         "DELETE",
         &format!(
             "/api/channels/{channel}/monitoring/{}",
-            encode_path_segment(key)
+            super::utils::encode_url_component(key)
         ),
         None,
     )?;
@@ -116,20 +116,4 @@ fn print_json(value: &Value) {
         Ok(rendered) => println!("{rendered}"),
         Err(_) => println!("{value}"),
     }
-}
-
-fn encode_path_segment(value: &str) -> String {
-    let mut encoded = String::with_capacity(value.len());
-    for byte in value.bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
-                encoded.push(byte as char);
-            }
-            _ => {
-                encoded.push('%');
-                encoded.push_str(&format!("{byte:02X}"));
-            }
-        }
-    }
-    encoded
 }
