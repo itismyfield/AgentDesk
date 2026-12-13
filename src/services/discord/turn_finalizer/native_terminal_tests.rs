@@ -977,6 +977,7 @@ async fn native_effects_db_wait_and_late_ack_isolated_pg() {
     };
     let runtime = crate::config::TestRuntimeRootGuard::new();
     let root = runtime.path().join("runtime");
+    fs::create_dir_all(&root).unwrap();
     let authority =
         adk_runtime::services::dcserver_singleton::acquire_for_tests(runtime.path()).unwrap();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;

@@ -1,4 +1,5 @@
 use std::{
+    cmp::Ordering,
     fs::File,
     io::{Read, Seek, SeekFrom},
 };
@@ -14,8 +15,11 @@ use super::terminal_handler::{
 use super::{Arc, ChannelId, SharedData};
 use crate::db::turns::TerminalOutcome;
 use crate::services::discord::{
-    inflight::{InflightTurnState, clear_store::NativeProjectionRetirement},
-    receipt_settle::{self, NativeReceiptCommitted},
+    inflight::{
+        InflightTurnState, PersistedHostLocator, clear_store::NativeProjectionRetirement,
+        parse_started_at_unix,
+    },
+    receipt_settle,
     turn_view_reconciler::{TurnViewIdentity, TurnViewOwner, TurnViewTarget},
 };
 use crate::services::tui_input::human_frame::history::v2::native::{
@@ -401,11 +405,16 @@ impl<'a> NativeEffectPorts<'a> {
                 let provider = row
                     .provider_kind()
                     .ok_or("native projection provider missing")?;
-                let receipt = NativeReceiptCommitted::from_ack(claim, &row)
-                    .ok_or("native projection has no committed receipt")?;
+                if !native_projection_identity(&row) {
+                    return Err("native projection retirement unconfirmed".into());
+                }
                 let base = store.runtime_base().to_path_buf();
                 let retirement = store
-                    .effect_io(move || row.retire_native_projection(&base, &provider, &receipt))
+                    .effect_io(move || {
+                        row.retire_native_projection(&base, &provider, |current| {
+                            projection_relation(&row, current)
+                        })
+                    })
                     .await
                     .map_err(|error| error.to_string())??;
                 match retirement {
@@ -593,16 +602,51 @@ fn claim_row(claim: &EffectClaim) -> Result<InflightTurnState, String> {
         .row
         .as_ref()
         .ok_or("native primary row missing")?;
-    let row: InflightTurnState =
-        serde_json::from_value(row.clone()).map_err(|error| error.to_string())?;
-    let episode = claim.episode().ok_or("native primary episode missing")?;
-    if claim.channel() != row.channel_id
-        || episode.user_message_id != row.user_msg_id
-        || episode.generation != row.born_generation
-        || row.turn_nonce.as_deref() != Some(episode.turn_nonce.as_str())
-        || row.hosted_execution_nonce.as_deref() != Some(claim.execution_nonce())
+    serde_json::from_value(row.clone()).map_err(|error| error.to_string())
+}
+
+fn projection_relation(
+    before: &InflightTurnState,
+    current: &InflightTurnState,
+) -> Option<Ordering> {
+    if !native_projection_identity(current)
+        || current.provider != before.provider
+        || current.channel_id != before.channel_id
+        || current.rebind_origin
     {
-        return Err("native primary row changed".into());
+        return None;
     }
-    Ok(row)
+    if current.turn_nonce != before.turn_nonce {
+        let order = |row: &InflightTurnState| {
+            Some((
+                row.born_generation,
+                parse_started_at_unix(&row.started_at)?,
+                row.user_msg_id,
+                row.save_generation,
+            ))
+        };
+        return (order(current)? > order(before)?).then_some(Ordering::Greater);
+    }
+    (current.session_key == before.session_key
+        && current.hosted_execution_nonce == before.hosted_execution_nonce
+        && current.hosted_record_id == before.hosted_record_id
+        && current.host_locator == before.host_locator
+        && current.pending_circuit_evidence.is_empty()
+        && (current.restart_mode.is_none()
+            || current.drain_before(crate::services::discord::runtime_store::process_generation())))
+    .then_some(Ordering::Equal)
+}
+
+fn native_projection_identity(row: &InflightTurnState) -> bool {
+    row.channel_id != 0
+        && row.effective_finalizer_turn_id() != 0
+        && row.born_generation != 0
+        && row.save_generation != 0
+        && !row.started_at.is_empty()
+        && !row.updated_at.is_empty()
+        && !row.runtime_kind_unknown_on_disk
+        && !matches!(row.host_locator, Some(PersistedHostLocator::Unknown(_)))
+        && [&row.turn_nonce, &row.hosted_execution_nonce]
+            .into_iter()
+            .all(|nonce| nonce.as_ref().is_some_and(|value| !value.trim().is_empty()))
 }

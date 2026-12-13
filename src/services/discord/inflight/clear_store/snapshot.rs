@@ -83,7 +83,7 @@ impl InflightTurnState {
         &self,
         runtime_base: &std::path::Path,
         provider: &ProviderKind,
-        receipt: &crate::services::discord::receipt_settle::NativeReceiptCommitted,
+        relation: impl FnOnce(&InflightTurnState) -> Option<std::cmp::Ordering>,
     ) -> Result<NativeProjectionRetirement, String> {
         use crate::services::discord::runtime_store::durable_publish::{
             FlushStatus, flush_chain_before_publish,
@@ -91,12 +91,6 @@ impl InflightTurnState {
         use NativeProjectionRetirement::{Retired, Superseded, Unconfirmed};
         use std::io::Read;
 
-        if self.provider_kind().as_ref() != Some(provider)
-            || !native_projection_identity(self)
-            || !receipt.matches(self)
-        {
-            return Ok(Unconfirmed);
-        }
         let root = runtime_base.join("runtime/discord_inflight");
         let path = inflight_state_path(&root, provider, self.channel_id);
         let parent = path.parent().ok_or("native projection directory missing")?;
@@ -118,52 +112,27 @@ impl InflightTurnState {
             .map_err(|error| format!("read native projection: {error}"))?;
         let current = super::super::finalizer_identity::parse_inflight_state_content(&data)
             .map_err(|error| format!("decode native projection: {error}"))?;
-        if !native_projection_identity(&current)
-            || current.provider != self.provider
-            || current.channel_id != self.channel_id
-            || current.rebind_origin
-            || super::super::raw_before_start_receipt(&data)
-        {
+        if super::super::raw_before_start_receipt(&data) {
             return Ok(Unconfirmed);
-        }
-        if self.turn_nonce != current.turn_nonce {
-            let order = |row: &InflightTurnState| {
-                Some((
-                    row.born_generation,
-                    parse_started_at_unix(&row.started_at)?,
-                    row.user_msg_id,
-                    row.save_generation,
-                ))
-            };
-            if !order(&current)
-                .zip(order(self))
-                .is_some_and(|(new, old)| new > old)
-            {
-                return Ok(Unconfirmed);
-            }
-            projection
-                .sync_all()
-                .map_err(|error| format!("sync native successor projection: {error}"))?;
-            return match flush_chain_before_publish(runtime_base, &path) {
-                FlushStatus::Flushed => Ok(Superseded),
-                status => Err(format!(
-                    "native successor projection durability: {status:?}"
-                )),
-            };
         }
         let pin = InflightEpisodePin::from_state(self);
-        if current.request_owner_user_id != self.request_owner_user_id
-            || current.session_key != self.session_key
-            || !pin.matches_state(&current)
-            || self.hosted_execution_nonce != current.hosted_execution_nonce
-            || self.hosted_record_id != current.hosted_record_id
-            || self.host_locator != current.host_locator
-            || self.save_generation != current.save_generation
-            || self.updated_at != current.updated_at
-            || !current.pending_circuit_evidence.is_empty()
-            || (current.restart_mode.is_some() && !current.prior_drain_restart())
-        {
-            return Ok(Unconfirmed);
+        match relation(&current) {
+            Some(std::cmp::Ordering::Greater) => {
+                projection
+                    .sync_all()
+                    .map_err(|error| format!("sync native successor projection: {error}"))?;
+                return match flush_chain_before_publish(runtime_base, &path) {
+                    FlushStatus::Flushed => Ok(Superseded),
+                    status => Err(format!(
+                        "native successor projection durability: {status:?}"
+                    )),
+                };
+            }
+            Some(std::cmp::Ordering::Equal)
+                if pin.matches_state(&current)
+                    && current.save_generation == self.save_generation
+                    && current.updated_at == self.updated_at => {}
+            _ => return Ok(Unconfirmed),
         }
         match super::remove_locked_row(&path, Some((runtime_base, pin))) {
             Ok(GuardedClearOutcome::Cleared) => Ok(Retired),
@@ -194,24 +163,6 @@ fn open_native_projection(path: &std::path::Path) -> Result<Option<fs::File>, St
         return Err("native projection is not a regular file".into());
     }
     Ok(Some(projection))
-}
-
-#[cfg(unix)]
-fn native_projection_identity(row: &InflightTurnState) -> bool {
-    row.channel_id != 0
-        && row.effective_finalizer_turn_id() != 0
-        && row.born_generation != 0
-        && row.save_generation != 0
-        && !row.started_at.is_empty()
-        && !row.updated_at.is_empty()
-        && !row.runtime_kind_unknown_on_disk
-        && !matches!(
-            row.host_locator,
-            Some(super::super::host_locator::PersistedHostLocator::Unknown(_))
-        )
-        && [&row.turn_nonce, &row.hosted_execution_nonce]
-            .into_iter()
-            .all(|nonce| nonce.as_ref().is_some_and(|value| !value.trim().is_empty()))
 }
 
 impl InflightTurnState {

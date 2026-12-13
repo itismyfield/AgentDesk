@@ -362,10 +362,6 @@ mod stop_contract {
     }
 
     impl ControlFence {
-        pub fn attempt_ref(&self) -> &AttemptRef {
-            &self.binding
-        }
-
         pub fn episode(&self) -> &Episode {
             &self.episode
         }

@@ -32,6 +32,7 @@ impl CompletionFixture {
 
     async fn in_runtime(runtime: TestRuntimeRootGuard) -> Self {
         let root = runtime.path().join("runtime");
+        std::fs::create_dir_all(&root).unwrap();
         let db = TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         Self {

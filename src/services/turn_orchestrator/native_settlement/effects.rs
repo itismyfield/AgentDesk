@@ -377,13 +377,6 @@ impl ChannelSettlement {
         })
     }
 
-    pub fn eligible_wakes(&self) -> impl Iterator<Item = &AttemptId> {
-        self.committed
-            .effects
-            .keys()
-            .filter(|attempt| self.queue_eligible(attempt))
-    }
-
     pub fn queue_eligible(&self, attempt: &AttemptId) -> bool {
         self.committed.effects.get(attempt).is_some_and(|debt| {
             debt.next.is_none()
