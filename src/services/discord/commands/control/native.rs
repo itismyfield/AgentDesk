@@ -57,7 +57,7 @@ mod settlement {
         AttemptPhase, ClearAck, ClearEpisode, ClearEvent, ClearFence, ClearHostResult,
         ClearHostTarget, ClearTargets, Control, SelectorExpectation,
     };
-    use serenity::ChannelId;
+    use serenity::{ChannelId, MessageId};
 
     pub(in crate::services::discord) async fn clear(
         shared: &Arc<SharedData>,
@@ -102,6 +102,45 @@ mod settlement {
                 Err(detail) => unconfirmed(&detail),
             },
         )
+    }
+
+    pub(in crate::services::discord) async fn commit_verified_clear_host(
+        shared: &Arc<SharedData>,
+        channel: ChannelId,
+        owner: &ChannelOwner,
+        request: uuid::Uuid,
+        result: ClearHostResult,
+    ) -> Result<(), String> {
+        let discarded = {
+            let state = owner.lock().await;
+            let clear = state.settlement().clear_fence()
+                .filter(|clear| clear.fence().request == request)
+                .ok_or("native clear fence changed")?;
+            if clear.host_result() == Some(&result) {
+                return Ok(());
+            }
+            if clear.selector_result().is_none() || clear.host_result().is_some() {
+                return Err("native clear selector or host changed".into());
+            }
+            clear.discarded().ok_or("native clear removal unconfirmed")?.clone()
+        };
+
+        super::clear_session_memory(shared, channel).await;
+        super::clear_process_reset_pending(shared, channel).await;
+        crate::services::discord::catch_up::retry_state::discard_cleared_backlog(
+            shared, &ProviderKind::Claude, channel,
+            &crate::services::turn_orchestrator::ClearChannelResult {
+                discarded_message_ids: discarded.into_iter().map(MessageId::new).collect(),
+                ..Default::default()
+            },
+        );
+
+        let mut state = owner.lock().await;
+        let permit = state.settlement().clear_permit()
+            .filter(|_| state.settlement().clear_fence().is_some_and(|clear| clear.fence().request == request))
+            .ok_or("native clear permit changed")?;
+        state.commit_clear(ClearEvent::Ack(permit, ClearAck::Host(result)))
+            .await.map(|_| ()).map_err(|error| format!("{error:?}"))
     }
 
     fn unconfirmed(detail: &str) -> super::super::ClearReport {
@@ -390,20 +429,10 @@ mod settlement {
             .clear_fence()
             .and_then(|clear| clear.host_result())
             .is_some();
-        if !finished_host && fence.host.is_none() {
-            let permit = state
-                .settlement()
-                .clear_permit()
-                .ok_or("native clear permit unavailable")?;
-            state
-                .commit_clear(ClearEvent::Ack(
-                    permit,
-                    ClearAck::Host(ClearHostResult::VerifiedAbsent),
-                ))
-                .await
-                .map_err(|e| format!("{e:?}"))?;
-        }
         drop(state);
+        if !finished_host && fence.host.is_none() {
+            commit_verified_clear_host(shared, channel, owner, fence.request, ClearHostResult::VerifiedAbsent).await?;
+        }
         drop(transition);
         if let Some(host) = fence.host
             && !finished_host
@@ -432,22 +461,12 @@ mod settlement {
             .ok_or("native clear fence changed")?;
         let mut report = super::super::ClearReport::from_native(progress);
         if progress.confirmed() {
-            let result = crate::services::turn_orchestrator::ClearChannelResult {
-                discarded_message_ids: report.discarded.iter().flatten().copied().collect(),
-                ..Default::default()
-            };
             report.conversation_reset = true;
             report.turn_removed = fence.episode.is_some();
-            drop(state);
-            super::clear_session_memory(shared, channel).await;
-            super::clear_process_reset_pending(shared, channel).await;
-            crate::services::discord::catch_up::retry_state::discard_cleared_backlog(
-                shared, provider, channel, &result,
-            );
         }
         Ok(report)
     }
 }
 
 #[cfg(unix)]
-pub(in crate::services::discord) use settlement::clear as native_clear;
+pub(in crate::services::discord) use settlement::{clear as native_clear, commit_verified_clear_host};

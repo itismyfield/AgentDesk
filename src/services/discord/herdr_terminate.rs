@@ -680,9 +680,7 @@ async fn settle_owned_termination(
     claim: Option<super::turn_finalizer::native_control::Claim>,
 ) -> Result<bool, TerminationResult> {
     use super::turn_finalizer::{native_control::cancel_owned, native_effects::NativeEffectPorts};
-    use crate::services::turn_orchestrator::native_settlement::{
-        ClearAck, ClearEvent, ClearHostResult, NativeControlResult,
-    };
+    use crate::services::turn_orchestrator::native_settlement::{ClearHostResult, NativeControlResult};
     let Some(owners) = shared.restart.native_channel_owners.get() else {
         return Ok(false);
     };
@@ -712,6 +710,7 @@ async fn settle_owned_termination(
                 expected.state = execution.state;
                 (host.row == persisted.session_id() && expected == *execution).then(|| {
                     (
+                        clear.fence().request,
                         host.clone(),
                         clear
                             .fence()
@@ -722,21 +721,10 @@ async fn settle_owned_termination(
                 })
             })
     };
-    if let Some((host, id)) = target {
-        {
-            let mut state = owner.lock().await;
-            let permit = state
-                .settlement()
-                .clear_permit()
-                .ok_or_else(|| failure("native clear permit absent".into()))?;
-            state
-                .commit_clear(ClearEvent::Ack(
-                    permit,
-                    ClearAck::Host(ClearHostResult::ExactEnd(host)),
-                ))
-                .await
-                .map_err(|error| failure(format!("{error:?}")))?;
-        }
+    if let Some((request, host, id)) = target {
+        crate::services::discord::commands::control::native::commit_verified_clear_host(
+            shared, channel, &owner, request, ClearHostResult::ExactEnd(host),
+        ).await.map_err(failure)?;
         if let Some(id) = id {
             NativeEffectPorts::new(shared)
                 .drive(&owner, &id)

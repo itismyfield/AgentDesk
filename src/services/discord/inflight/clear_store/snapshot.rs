@@ -54,6 +54,17 @@ impl GuardedClearOutcome {
         .0
     }
 
+    pub(in crate::services::discord) fn for_completed_delivery(
+        provider: &ProviderKind,
+        snapshot: &InflightTurnState,
+    ) -> Self {
+        let nonce = snapshot.hosted_execution_nonce.as_deref();
+        Self::checked(provider, snapshot, None, (
+            nonce.is_some_and(|nonce| !nonce.is_empty()),
+            |current| current.hosted_execution_nonce.as_deref() == nonce,
+        )).0
+    }
+
     #[cfg(unix)]
     pub(in crate::services::discord) fn for_committed_snapshot(
         base: &Path,

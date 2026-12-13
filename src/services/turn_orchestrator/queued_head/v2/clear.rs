@@ -6,7 +6,8 @@ use crate::services::turn_orchestrator::{
     clear_channel::ActivePolicy,
     clear_pending_user_dispatch, pending_queue_item_to_intervention,
     pending_queue_persistence::{
-        load_channel_pending_dispatch_marker_checked, remove_channel_pending_dispatch_marker,
+        capture_clear_marker, clear_exact_marker, load_channel_pending_dispatch_marker_checked,
+        remove_channel_pending_dispatch_marker,
     },
     release_active_turn_anchor,
 };
@@ -289,10 +290,20 @@ impl Owner {
     }
 }
 
-pub(in crate::services::turn_orchestrator) fn identity_for_clear(
-    item: &PendingQueueItem,
-) -> QueueIdentity {
-    sources::identity(item)
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct ClearMarker {
+    identity: QueueIdentity,
+    digest: String,
+}
+
+fn clear_marker(
+    provider: &ProviderKind,
+    token: &str,
+    channel: ChannelId,
+) -> Result<Option<ClearMarker>, String> {
+    capture_clear_marker(provider, token, channel).map(|marker| marker.map(|(item, digest)| {
+        ClearMarker { identity: sources::identity(&item), digest }
+    }))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -300,7 +311,7 @@ pub struct NativeQueueClear {
     originals: Vec<QueueIdentity>,
     reservation: Option<AttemptRef>,
     retained: Vec<(AttemptRef, Vec<QueueIdentity>)>,
-    marker: Option<crate::services::turn_orchestrator::pending_queue_persistence::ClearMarker>,
+    marker: Option<ClearMarker>,
 }
 
 impl NativeQueueClear {
@@ -331,7 +342,6 @@ impl Owner {
         persistence: &QueuePersistenceContext,
         channel: ChannelId,
     ) -> Result<NativeQueueClear, String> {
-        use crate::services::turn_orchestrator::pending_queue_persistence::capture_clear_marker;
         self.recover()?;
         if self
             .snapshot
@@ -386,7 +396,7 @@ impl Owner {
                 .collect(),
             reservation,
             retained,
-            marker: capture_clear_marker(&persistence.provider, &persistence.token_hash, channel)?,
+            marker: clear_marker(&persistence.provider, &persistence.token_hash, channel)?,
         })
     }
 
@@ -397,22 +407,20 @@ impl Owner {
         request: uuid::Uuid,
         expected: &NativeQueueClear,
     ) -> Result<(), String> {
-        use crate::services::turn_orchestrator::pending_queue_persistence::{
-            capture_clear_marker, clear_exact_marker,
-        };
         self.recover()?;
         let (provider, token) = (&persistence.provider, persistence.token_hash.as_str());
         let bytes = serde_json::to_vec(expected).map_err(|error| error.to_string())?;
         let digest = blake3::hash(&bytes).to_hex().to_string();
+        let marker_digest = expected.marker.as_ref().map(|marker| marker.digest.as_str());
         if let Some((prior, proof)) = &self.snapshot.native_clear
             && *prior == request
         {
             if proof != &digest {
                 return Err("native clear removal proof changed".into());
             }
-            return clear_exact_marker(provider, token, channel, expected.marker.as_ref());
+            return clear_exact_marker(provider, token, channel, marker_digest);
         }
-        if capture_clear_marker(provider, token, channel)? != expected.marker {
+        if clear_marker(provider, token, channel)? != expected.marker {
             return Err("native clear marker superseded before removal".into());
         }
         let mut next = self.snapshot.clone();
@@ -493,6 +501,6 @@ impl Owner {
         self.commit(next)?;
         self.revoke_front();
         self.project_slots();
-        clear_exact_marker(provider, token, channel, expected.marker.as_ref())
+        clear_exact_marker(provider, token, channel, marker_digest)
     }
 }

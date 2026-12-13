@@ -10,7 +10,6 @@ mod attempt;
 pub(crate) mod claude_handoff;
 pub(crate) mod clear;
 pub use clear::NativeQueueClear;
-pub(in crate::services::turn_orchestrator) use clear::identity_for_clear;
 #[cfg(unix)]
 mod cold_source;
 mod commit;
