@@ -1,3 +1,4 @@
+use crate::db::dispatched_sessions::termination::KillExecution;
 use std::sync::Arc;
 
 use poise::serenity_prelude::ChannelId;
@@ -200,6 +201,7 @@ async fn force_kill_turn_with_cancel_event<R: TurnStopPort>(
 /// caller changes anything; the kill it admits runs on these values without judging again.
 #[must_use]
 pub struct ForceKillVerdict<S> {
+    execution: Option<KillExecution>,
     target: TurnLifecycleTarget,
     observed: Option<String>,
     backfill: bool,
@@ -207,6 +209,18 @@ pub struct ForceKillVerdict<S> {
 }
 
 impl<S> ForceKillVerdict<S> {
+    pub(crate) fn bind_execution(&mut self, execution: &KillExecution) -> bool {
+        if self.kept()
+            || self.observed.as_deref() != Some(self.target.tmux_name.as_str())
+            || self.host.approved(&self.target.tmux_name).is_none()
+        {
+            return false;
+        }
+        self.execution = Some(execution.clone());
+        self.backfill = false;
+        true
+    }
+
     /// The host guard keeps the session: the caller must change nothing for this kill.
     pub fn kept(&self) -> bool {
         matches!(self.host, ForceKillHost::Gate(ChannelTeardown::Kept, _))
@@ -229,6 +243,7 @@ pub async fn force_kill_verdict<R: TurnStopPort>(
             let host = ForceKillHost::Gate(ChannelTeardown::Kept, None);
             let (target, observed, backfill) = (target.clone(), None, false);
             return ForceKillVerdict {
+                execution: None,
                 target,
                 observed,
                 backfill,
@@ -241,6 +256,7 @@ pub async fn force_kill_verdict<R: TurnStopPort>(
     let host = force_kill_host_gate(health_registry, target, row, &name).await;
     let target = target.clone();
     ForceKillVerdict {
+        execution: None,
         target,
         observed,
         backfill,
@@ -342,12 +358,17 @@ async fn stop_turn_with_policy<R: TurnStopPort>(
         }
         return result;
     }
-    let (tmux_session_observed, backfill, host) = match verdict {
-        Some(verdict) => (verdict.observed, verdict.backfill, verdict.host),
+    let (tmux_session_observed, backfill, host, execution) = match verdict {
+        Some(verdict) => (
+            verdict.observed,
+            verdict.backfill,
+            verdict.host,
+            verdict.execution,
+        ),
         None if cleanup_policy.should_cleanup_tmux() => return kept_by_host_guard(None),
         None => {
             let observed = resolve_tmux_session_observed(health_registry, target).await;
-            (observed, false, ForceKillHost::NotKill)
+            (observed, false, ForceKillHost::NotKill, None)
         }
     };
     let probe_session_owned = tmux_session_observed
@@ -406,7 +427,7 @@ async fn stop_turn_with_policy<R: TurnStopPort>(
             };
             match approved {
                 Some((shared, name)) => {
-                    let approved = Some(name);
+                    let approved = (Some(name), execution.as_ref());
                     let stop = registry.stop_channel_runtime(
                         shared, provider, channel_id, reason, policy, approved,
                     );

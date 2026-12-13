@@ -1,6 +1,5 @@
 use super::*;
 use crate::services::discord::outbound::confirmation::send_terminal_notice_http_once;
-use crate::services::discord::scheduled_turn::ScheduledTurnMark;
 use crate::services::tui_o::shadow::ShadowProvider;
 use crate::services::tui_o::store::restart_notice::{Intent, reserve_direct};
 
@@ -29,7 +28,6 @@ pub(super) fn downtime_provider(
     if row.silent_turn
         || row.headless_process_start
         || super::super::is_synthetic_headless_message_id_raw(row.user_msg_id)
-        || matches!(row.scheduled, ScheduledTurnMark::Scheduled { .. })
         || row.provider_kind().as_ref() != Some(provider)
     {
         return None;

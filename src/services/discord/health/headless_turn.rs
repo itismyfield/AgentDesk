@@ -418,19 +418,14 @@ impl ThreadTurnRuntime {
         source: Option<String>,
         metadata: Option<serde_json::Value>,
     ) -> Result<router::HeadlessTurnStartOutcome, router::HeadlessTurnStartError> {
-        if [
-            "routine_id",
-            "routine_run_id",
-            "routine_run_mode",
-            "scheduled_message_id",
-            "scheduled_snapshot_session_label",
-        ]
-        .iter()
-        .any(|key| {
-            metadata
-                .as_ref()
-                .is_some_and(|value| value.get(*key).is_some())
-        }) {
+        if ["routine_id", "routine_run_id", "routine_run_mode"]
+            .iter()
+            .any(|key| {
+                metadata
+                    .as_ref()
+                    .is_some_and(|value| value.get(*key).is_some())
+            })
+        {
             return Err(router::HeadlessTurnStartError::InvalidTarget(
                 "thread input cannot select a separate execution".into(),
             ));
