@@ -114,6 +114,7 @@ type Results = BTreeMap<i64, RowResult>;
 
 /// The latest pass: its result per sessions row with the execution it read, and the input holds
 /// it counted.
+#[derive(Default)]
 struct Pass {
     results: Results,
     holds: Option<Result<usize, String>>,
@@ -134,6 +135,22 @@ fn with_pass<R>(use_it: impl FnOnce(&mut Pass) -> R) -> R {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner),
     )
+}
+
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Default)]
+pub struct ReconnectFixture(std::sync::Arc<std::sync::Mutex<Pass>>);
+
+#[cfg(any(test, feature = "test-support"))]
+tokio::task_local! {
+    static FIXTURE: std::sync::Arc<std::sync::Mutex<Pass>>;
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl ReconnectFixture {
+    pub fn scope<R>(&self, run: impl FnOnce() -> R) -> R {
+        FIXTURE.sync_scope(self.0.clone(), run)
+    }
 }
 
 #[cfg(any(test, feature = "test-support"))]
