@@ -228,10 +228,8 @@ fn acp_usage_is_scoped_to_current_turn_and_not_terminal() {
 
 #[test]
 fn agy_completed_footer_matches_shared_tui_format() {
-    use crate::services::tui_o::store::agy_delivery::{Seal, Terminal, TurnKey};
-    use crate::services::tui_o::writer::agy_delivery::Plan;
+    use super::output::ContextUsage;
     use crate::services::turn_summary_line::{Footer, Model, Outcome, render};
-    use std::num::NonZeroU64;
 
     let model = |id: &str| {
         update(
@@ -282,23 +280,56 @@ fn agy_completed_footer_matches_shared_tui_format() {
     assert_eq!(turn.model.as_ref().unwrap().id, "one");
     let context = turn.usage.as_ref().unwrap();
     assert_eq!((context.used, context.size), (2, 3));
-    let plan = Plan::derive(
-        Seal {
-            key: TurnKey {
-                destination: NonZeroU64::new(41).unwrap(),
-                id: NonZeroU64::new(1).unwrap(),
-                nonce: Uuid::new_v4(),
-            },
-            last_seq: 1,
-            terminal: Terminal::Done {
-                conversation: Uuid::new_v4(),
-                body: turn.body.clone(),
-                sha256: hash(&turn.body),
-                split_version: 1,
-            },
-        },
-        None,
-    )
-    .unwrap();
-    assert_eq!(plan.footer.payload, expected);
+    assert_eq!(turn.completed_footer(Some(2000), started, ended), expected);
+
+    let end = log.prefix.position();
+    let first = std::mem::take(&mut log.output.turn);
+    let second = log.append(&[
+        prompt(2),
+        usage(10, 0),
+        rpc::response(
+            &json!(2),
+            json!({"stopReason":"end_turn",
+            "usage":{"inputTokens":4,"outputTokens":5,"totalTokens":9}}),
+        ),
+    ]);
+    assert!(second.responses[&2].1.is_some());
+    let second = std::mem::take(&mut log.output.turn);
+
+    let mut prefix = Prefix::open(&log.relay.dir, &log.relay.header).unwrap();
+    let mut replay = SessionOutput::new("s");
+    while let Some(entry) = prefix.next_until(end).unwrap() {
+        replay.observe(&entry);
+    }
+    let unsafe_id = log.append(&[prompt(3), model("other\n-# injected"), done(3)]);
+    let with_usage = |used, size| TurnOutput {
+        usage: Some(ContextUsage {
+            used,
+            size,
+            cost: None,
+        }),
+        ..TurnOutput::default()
+    };
+    let empty = TurnOutput::default();
+    let timed = (Some(2000), started, ended);
+    let untimed = (None, None, None);
+    for (snapshot, (elapsed_ms, start, end), line) in [
+        (&first, timed, expected.as_str()),
+        (&replay.turn, timed, expected.as_str()),
+        (&second, untimed, "-# ✅ · two"),
+        (unsafe_id, untimed, "-# ✅ 완료"),
+        (&with_usage(1, 0), untimed, "-# ✅ 완료"),
+        (&with_usage(0, 10), untimed, "-# ✅ · 📦 0%"),
+        (
+            &with_usage(u64::MAX - 1, u64::MAX),
+            untimed,
+            "-# ✅ · 📦 99%",
+        ),
+        (&with_usage(u64::MAX, 1), untimed, "-# ✅ · 📦 100%"),
+        (&empty, untimed, "-# ✅ 완료"),
+        (&empty, (None, None, ended), "-# ✅ 완료 (00:00)"),
+        (&empty, (Some(2000), None, None), "-# ⏱️ 2초"),
+    ] {
+        assert_eq!(snapshot.completed_footer(elapsed_ms, start, end), line);
+    }
 }
