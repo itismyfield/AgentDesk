@@ -1,5 +1,6 @@
 """Explicit real-resource caller acceptance; only synthetic Gateway credentials."""
 
+import contextlib
 import hashlib
 import json
 import os
@@ -11,6 +12,7 @@ import sys
 import time
 import unittest
 import uuid
+from urllib.parse import unquote, urlsplit
 
 from scripts.dev_instance import keeper, lease
 from scripts.dev_instance.files import InstanceError
@@ -21,11 +23,53 @@ from tests.test_dev_instance_lifecycle import ResourceFixture
 REPO = Path(__file__).resolve().parents[1]
 
 
+def queue_fixture(runtime):
+    provider = runtime / "discord_pending_queue/claude"
+    token = provider / "private-token"
+    token.mkdir(parents=True)
+    empty = dict(version=2, items=[], retained_inputs=[], terminal_identities=[])
+    item = dict(author_id=1, message_id=11, source_message_ids=[11], channel_id=7,
+                queued_generation=5, text="private-text")
+    bind = dict(receipt="private-receipt", at=dict(kind="queued", index=0, item="digest"),
+                context=dict(execution=dict(metadata=dict(human_input=dict(origin_id="private-accepted")))))
+    owed = dict(message_id=12, origins=["private-owed"], outcome="cancelled", at_ms=1)
+    (token / "7.json").write_text(json.dumps(dict(empty, items=[item], admission_binds=[bind])))
+    (provider / "7.json").write_text(json.dumps(dict(empty, owed_drop_receipts=[owed])))
+
+
+def install_history_fixture():
+    from scripts.dev_instance import state_copy
+    root, stage = map(Path, sys.argv[1:])
+    queue_fixture(stage / "runtime")
+    files = stage / "files"
+    files.mkdir()
+    state_copy._copy_runtime(stage / "runtime", files / "runtime")
+    with state_copy._install_runtime(root, files):
+        print(json.dumps(dict(channel=int(state_copy.alias("7")), origin=state_copy.alias("private-accepted"),
+                              sessions=[state_copy.alias(f"private-session-{i}") for i in range(5)])))
+
+
+def import_activation_fixture():
+    from scripts.dev_instance import state_copy
+    url = urlsplit(os.environ["FIXTURE_SOURCE"])
+    stage = Path(sys.argv[1])
+    source = dict(host=url.hostname, role=unquote(url.username), port=url.port,
+                  database=url.path.lstrip("/"), local_instance="gateway")
+    if url.password:
+        password = stage / "pass"
+        password.write_text("*:*:*:*:" + unquote(url.password) + "\n")
+        password.chmod(0o600)
+        source["passfile"] = str(password)
+    target = dict(host=str(stage), role="postgres", port=25432, database="postgres")
+    state_copy._copy_tables(source, target, str(stage / "data"), stage, contextlib.nullcontext)
+    print(json.dumps([[state_copy.alias(channel), state_copy.alias("gateway")] for channel in ("7", "8")]))
+
+
 class RealKeeperTests(ResourceFixture):
     def setUp(self):
         super().setUp()
         for _ in range(64):
-            self.home = Path("/private/tmp") / ("k" + uuid.uuid4().hex[:4])
+            self.home = Path("/private/tmp" if sys.platform == "darwin" else "/tmp") / ("k" + uuid.uuid4().hex[:4])
             try:
                 self.home.mkdir(mode=0o700)
                 break
@@ -43,6 +87,7 @@ class RealKeeperTests(ResourceFixture):
             value = os.environ.get("ADK_TEST_" + field.upper())
             self.assertIsNotNone(value, "explicit private-resource binary required: " + field)
             self.spec[field] = str(Path(value))
+        self.kinds = ["postgres"] + (["tmux"] if shutil.which("tmux", path="/usr/bin:/bin") else []) + ["herdr"]
         self.binary = self.worktree / "target/debug/agentdesk"
         self.binary.parent.mkdir(parents=True)
         (self.worktree / ".git/info/exclude").write_text("target/\n")
@@ -95,7 +140,7 @@ while not (root/"cooperative-stop").exists() and time.monotonic()<end: time.slee
         capture = self.wait_for(lambda: json.loads((self.root / "child-capture.json").read_text()), "Gateway capture")
         self.assertFalse(record["live_ready"])
         self.assertFalse(record["known_resources_closed"])
-        self.assertEqual(len(record["resources"]), 2)
+        self.assertEqual([item["kind"] for item in record["resources"]], self.kinds)
         self.assertNotIn("SYNTHETIC_NEVER_FORWARD", json.dumps(capture))
         with self.assertRaises(lease.LeaseBusy):
             lease.acquire(self.root, self.instance_id)
@@ -141,7 +186,7 @@ while not (root/"cooperative-stop").exists() and time.monotonic()<end: time.slee
         self.assertEqual(result["state"], "STOPPED")
         self.assertTrue(result["gateway_exit_confirmed"])
         self.assertTrue(result["known_resources_closed"])
-        self.assertEqual(result["close_order"], ["herdr", "postgres"])
+        self.assertEqual(result["close_order"], self.kinds[::-1])
         self.assertFalse(result["live_ready"])
         self.assertTrue(all(item["exitcode"] is not None for item in result["resources"]))
         self.assertFalse((self.base / keeper.MARKER_NAME).exists())
@@ -169,7 +214,7 @@ while not (root/"cooperative-stop").exists() and time.monotonic()<end: time.slee
         exited = self.wait_for(lambda: json.loads((self.root / "child-exit.json").read_text()), "cooperative Gateway exit")
         self.assertEqual(exited["pid"], capture["pid"])
         self.wait_for(self._lease_free, "independent reacquire")
-        self.assertEqual(held["close_order"], ["herdr", "postgres"])
+        self.assertEqual(held["close_order"], self.kinds[::-1])
         self.report("wrapper-sigkill-hold", held)
 
     def test_foreign_tcp_listener_prevents_sql_and_resource_adoption(self):
@@ -200,7 +245,7 @@ while not (root/"cooperative-stop").exists() and time.monotonic()<end: time.slee
         self.assertFalse(record["live_ready"])
         self.assertTrue(record["known_resources_closed"])
         self.assertTrue(all(item["exitcode"] is not None for item in record["resources"]))
-        self.assertEqual(record["close_order"], ["herdr", "postgres"])
+        self.assertEqual(record["close_order"], self.kinds[::-1])
         self.assertFalse((self.root / "child-capture.json").exists())
         self.assertFalse((self.base / keeper.MARKER_NAME).exists())
         self.report("caller-partial-start-rollback", record)
@@ -213,7 +258,7 @@ while not (root/"cooperative-stop").exists() and time.monotonic()<end: time.slee
         self.assertEqual(self.wrapper.returncode, 0, stderr)
         result = json.loads(stdout)
         self.assertEqual(result["status"], "STOPPED")
-        self.assertEqual(result["close_order"], ["herdr", "postgres"])
+        self.assertEqual(result["close_order"], self.kinds[::-1])
         self.assertTrue(result["known_resources_closed"])
         self.report("normal-caller-reap", result)
 
@@ -243,7 +288,7 @@ while not (root/"cooperative-stop").exists() and time.monotonic()<end: time.slee
             with self.assertRaises(InstanceError):
                 keeper.ResourceLock(self.root, str(uuid.uuid4()))
             self.assertTrue(all(child.poll() is None for child in owner.items))
-            self.assertEqual(len(owner.items), 2)
+            self.assertEqual(len(owner.items), len(self.kinds))
         finally:
             owner.close(time.monotonic() + 10)
             owner_lock.close()

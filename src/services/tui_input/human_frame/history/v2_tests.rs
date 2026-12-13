@@ -763,3 +763,180 @@ fn history_v2_next_write_drops_evidence_of_a_deleted_transcript() {
 
 #[path = "v2/s4_tests.rs"]
 mod s4;
+
+#[test]
+fn history_v2_state_copy_preserves_passive_reads() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::services::turn_orchestrator::queued_head::{Waiting, waiting_origin};
+    let root = TestRuntimeRootGuard::new();
+    let (stage, transcript, history) = setup();
+    let runtime = stage.path().join("runtime");
+    std::fs::create_dir_all(root.path().join("runtime"))?;
+    std::fs::create_dir(&runtime)?;
+    let raw = runtime.join("injected_frames.json");
+    let mut passive = Slots::default();
+    for id in 1..=6816 {
+        let planned = id % 4 == 0;
+        let mut k = key(id, &transcript, planned);
+        let provider = if id % 3 == 0 { "codex" } else { "claude" };
+        let session = format!("private-session-{}", id % 5);
+        k["attempt"]["provider"] = json!(provider);
+        k["attempt"]["target"]["owner"] = json!(session);
+        let mut src = source(&k, &transcript);
+        src.provider = provider.into();
+        let frame = Frame::new("private-author", &format!("private prompt {id}"));
+        let mut entry = frame.bind(&k, &src);
+        if id % 2 == 1 {
+            entry.events.push(Event {
+                key: format!("event-{id}"),
+                row: Some(format!("row-{id}")),
+                kind: "receipt".into(),
+            });
+        }
+        if id % 3 == 0 {
+            let receipt = (id%2==1).then(||json!({"row":format!("row-{id}"),"start":1,"prompt_hash":"hash","turn":"private-turn"}));
+            entry.append = Some(serde_json::from_value(
+                json!({"frame_bytes":423,"separator":false,
+                "target_turn":"private-turn","message_id":id,"incarnation":{"nonce":"private-execution"},
+                "admission":"admitted","receipt":receipt,"decision":null}),
+            )?);
+        }
+        let registration = Registration {
+            namespace: "private-space".into(),
+            key: k,
+            frame,
+            source: (!planned).then_some(src),
+            native_settlement: None,
+        };
+        passive.push(
+            Passive {
+                entry: (!planned).then_some(entry),
+                registration: (id % 7 != 0 || planned).then_some(registration),
+                state: if id % 11 == 0 { "settled" } else { "retained" }.into(),
+                retired_at: None,
+            }
+            .into(),
+        );
+    }
+    let snapshot = Snapshot {
+        version: 2,
+        passive,
+        ..Default::default()
+    };
+    std::fs::write(&raw, snapshot.encode()?)?;
+    let import = std::process::Command::new("python3")
+        .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+        .args(["-c","from tests.dev_instance_keeper_real import install_history_fixture; install_history_fixture()"])
+        .arg(root.path()).arg(stage.path()).output()?;
+    assert!(
+        import.status.success(),
+        "{}",
+        String::from_utf8_lossy(&import.stderr)
+    );
+    let alias: Value = serde_json::from_slice(&import.stdout)?;
+    let path = &history.path;
+    let shape = |file: &Path| -> Result<_, String> {
+        let store = reader::append_store(file)?.ok_or("no history")?;
+        let count = reader::unscoped_store(file)?
+            .ok_or("missing owned")?
+            .entries
+            .len();
+        let appends = store.entries.iter().filter_map(|e| e.append.as_ref());
+        Ok((
+            count,
+            store.entries.len(),
+            appends.clone().count(),
+            appends.filter(|a| a.receipt_start().is_some()).count(),
+            store.entries.iter().map(|e| e.events.len()).sum::<usize>(),
+        ))
+    };
+    let notices = |file: &Path, session: &str| -> Result<_, String> {
+        Ok(reader::notice_rows(file, session)?
+            .ok_or("no notices")?
+            .into_iter()
+            .map(|(entry, registration)| (entry.is_some(), !registration.is_null()))
+            .collect::<Vec<_>>())
+    };
+    let waiting = waiting_origin(
+        "claude",
+        alias["channel"].as_u64().ok_or("channel")?,
+        alias["origin"].as_str().ok_or("origin")?,
+    )?;
+    eprintln!(
+        "source={:?} copy={:?} notices={}/{} queue={waiting:?}",
+        shape(&raw)?,
+        shape(path)?,
+        notices(&raw, "private-session-0")?.len(),
+        notices(path, alias["sessions"][0].as_str().ok_or("session")?)?.len()
+    );
+    assert_eq!(shape(path)?, shape(&raw)?);
+    assert_eq!(waiting, Some(Waiting::Accepted));
+    for i in 0..5 {
+        let session = alias["sessions"][i].as_str().ok_or("session")?;
+        assert_ne!(session, format!("private-session-{i}"));
+        assert_eq!(
+            notices(path, session)?,
+            notices(&raw, &format!("private-session-{i}"))?
+        );
+    }
+    let bytes = std::fs::read_to_string(path)?;
+    assert!(!bytes.contains("private-") && !bytes.contains(&*transcript.to_string_lossy()));
+    let mut copy: Snapshot = serde_json::from_str(&bytes)?;
+    copy.drop_lost();
+    assert_eq!(copy.passive.len(), 6816);
+    for (original, p) in snapshot.passive.iter().zip(copy.passive.iter()) {
+        assert_eq!(p.state, original.state);
+        assert_eq!(p.registration.is_some(), original.registration.is_some());
+        assert_eq!(p.entry.is_some(), original.entry.is_some());
+        if let (Some(old), Some(e)) = (&original.entry, &p.entry) {
+            assert!(e.path.as_os_str().is_empty() && e.file == [0, 0]);
+            assert_eq!(old.provider, e.provider);
+            assert_eq!(
+                old.events.iter().map(|v| &v.kind).collect::<Vec<_>>(),
+                e.events.iter().map(|v| &v.kind).collect::<Vec<_>>()
+            );
+            assert_eq!(
+                old.append.as_ref().map(|a| a.receipt_start().is_some()),
+                e.append.as_ref().map(|a| a.receipt_start().is_some())
+            );
+        }
+        if let Some(r) = &p.registration {
+            assert!(r.native_settlement.is_none());
+            assert_eq!(
+                r.source.is_some(),
+                original
+                    .registration
+                    .as_ref()
+                    .is_some_and(|r| r.source.is_some())
+            );
+            if let Some(source) = &r.source {
+                assert!(source.transcript.as_os_str().is_empty() && source.file == [0, 0]);
+                assert_eq!(r.key["attempt"]["source"]["transcript"], "");
+                assert!(source.validate(&r.key).is_err());
+            }
+            if let Some(e) = &p.entry {
+                assert_eq!(r.key["attempt"]["nonce"], e.id);
+                assert_eq!(r.key["attempt"]["target"]["owner"], e.session);
+            }
+        }
+    }
+    for i in [0, 3, 6815] {
+        let class = |p: &Passive| {
+            p.entry
+                .as_ref()
+                .map(|e| e.class_hash.clone())
+                .or_else(|| p.registration.as_ref().map(|r| r.frame.class_hash.clone()))
+                .ok_or("missing frame")
+        };
+        assert_eq!(
+            reader::known(path, &[class(&copy.passive[i])?]),
+            reader::known(&raw, &[class(&snapshot.passive[i])?])
+        );
+    }
+    let e = copy.passive[2].entry.as_ref().ok_or("missing append")?;
+    assert!(append::projection(&e.provider, &e.session, &e.id).is_none());
+    assert_eq!(append::replay_start(&e.session, &e.path), None);
+    for provider in ["codex", "claude"] {
+        assert!(native::boot_records(path, provider)?.is_empty());
+    }
+    Ok(())
+}
