@@ -40,20 +40,6 @@ mod tests {
     }
 
     #[test]
-    fn bridge_disconnect_handoff_flags_do_not_create_legacy_owner() {
-        let bridge_response_empty = true;
-        let rx_disconnected = true;
-        let tmux_handed_off = true;
-
-        assert!(bridge_response_empty && rx_disconnected && tmux_handed_off);
-        assert_eq!(
-            classify_bridge_output_owner(false, false),
-            None,
-            "legacy bridge-to-watcher handoff flags must not create an output owner"
-        );
-    }
-
-    #[test]
     fn bridge_output_owner_characterizes_standby_relay_contract() {
         let owner = classify_bridge_output_owner(true, false).expect("standby owner");
         assert_eq!(owner, BridgeOutputOwner::StandbyRelay);

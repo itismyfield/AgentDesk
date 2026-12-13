@@ -57,7 +57,7 @@ pub(super) fn interrupted_recovery_message(
 ) -> String {
     state
         .restart_mode
-        .map(|mode| super::turn_bridge::handoff_interrupted_message(mode, saved_response))
+        .map(|mode| super::turn_stop::handoff_interrupted_message(mode, saved_response))
         .unwrap_or_else(|| stale_inflight_message(saved_response))
 }
 
@@ -205,7 +205,7 @@ pub(super) fn restart_report_output_path(
         .filter(|path| !path.is_empty())
         .or_else(|| {
             state.channel_name.as_ref().map(|name| {
-                crate::services::discord::turn_bridge::tmux_runtime_paths(
+                crate::services::discord::turn_stop::tmux_runtime_paths(
                     &provider.build_tmux_session_name(name),
                 )
                 .0

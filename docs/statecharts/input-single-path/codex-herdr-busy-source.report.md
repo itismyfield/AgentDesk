@@ -15,7 +15,7 @@ clear 뒤 바쁜 턴에 들어온 사람 입력은 다음 둘 중 하나로 끝�
 | 모델 값·행동 | 코드 좌표 (`b08f35f2a0`) | 의미 |
 |---|---|---|
 | `rowPath=Absent` after `Clear` | `router/message_handler/provider_isolation.rs:340-369`(`:167`, `:354`) | intake seed는 tmux pane 생존으로 경로를 정한다. Herdr 논리 키와 clear 직후 tmux에는 pane이 없어 None이다. |
-| 턴 뒤에만 경로 stamp | `codex/herdr_turn.rs:836-850` → `turn_bridge/runtime_handoff_loop/watcher_handoff.rs:86` | 턴 도중에는 행 경로가 비어 있다. |
+| 턴 뒤에만 경로 stamp | `codex/herdr_turn.rs:836-850` → `turn_bridge/runtime_handoff_loop/guarded_save.rs:122` | 턴 도중에는 행 경로가 비어 있다. |
 | `binding` stays `Old` after `Clear` | `herdr_terminate.rs:228-238`(withhold만), `commands/control/managed_reset.rs:140-150`(temp 파일만), `tui_prompt_dedupe.rs:32`(TTL 24h) | clear는 runtime binding을 지우지 않는다. |
 | Legacy 정책은 binding을 검사 없이 읽음 | `tui_prompt_dedupe/runtime_binding/codex_verified.rs:453-491`(`:467-468`) | `consumer_allowed`는 Legacy에서 Permitted다. |
 | `Prove`: binding=Current, Herdr bound | `tui_prompt_relay/herdr_source.rs:211-224`, `runtime_binding/codex_hook.rs:303-` | 새 hook이 원천을 발행한다. attach는 live binding이 새 Source와 같을 때만 admit하고 Bound로 만든다. |
