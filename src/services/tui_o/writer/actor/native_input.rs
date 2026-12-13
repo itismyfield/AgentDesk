@@ -1,5 +1,12 @@
 //! The host supplies one source-bound input port to the existing writer poll.
+#[cfg(unix)]
+use super::super::{
+    input_facts::native::{MembershipReceipt, Observation},
+    input_notices::NoticeOrigin,
+};
 use super::*;
+#[cfg(unix)]
+use crate::services::tui_input::human_frame::history::v2::native::{ReceiptDecision, ReceiptProbe};
 
 #[derive(Clone)]
 pub struct NativePort {
@@ -12,8 +19,45 @@ pub struct Snapshot {
     pub generation: u64,
     pub registrations: Vec<super::super::input_facts::native::Registration>,
     pub registry_revisions: Vec<u64>,
-    pub control_revisions: Vec<u64>,
+    pub receipt_decision: Option<Arc<ReceiptHold>>,
     pub has_open_barrier: bool,
+}
+
+#[cfg(unix)]
+pub struct ReceiptHold {
+    pub decision: ReceiptDecision,
+    pub receipt: MembershipReceipt,
+    pub origin: NoticeOrigin,
+    pub generation: u64,
+    pub devices: Vec<u64>,
+    pub fingerprint: String,
+}
+
+#[cfg(unix)]
+impl ReceiptHold {
+    pub fn probe(&self) -> ReceiptProbe<'_> {
+        (
+            &self.decision,
+            self.receipt.identity(),
+            self.receipt.record(),
+            &self.devices,
+        )
+    }
+
+    pub(in crate::services::tui_o::writer) fn holds(
+        &self,
+        observed: &Observation,
+        origin: &NoticeOrigin,
+    ) -> bool {
+        self.origin.record.source == origin.record.source
+            && self.origin.binding_seq == origin.binding_seq
+            && self.origin.logical_session == origin.logical_session
+            && self.origin.execution_nonce == origin.execution_nonce
+            && self.generation == observed.generation
+            && self.devices == observed.devices
+            && self.fingerprint == observed.registrations_fingerprint
+            && Some(&self.receipt) == observed.receipts.first()
+    }
 }
 
 #[cfg(unix)]
@@ -54,14 +98,6 @@ pub trait EvidencePort: Send + Sync {
         _origin: super::super::input_notices::NoticeOrigin,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + '_>> {
         Box::pin(async { Err("native abstention unavailable".into()) })
-    }
-    fn receipt_held(
-        &self,
-        _observed: &super::super::input_facts::native::Observation,
-        _origin: &super::super::input_notices::NoticeOrigin,
-        _revisions: (&[u64], &[u64]),
-    ) -> bool {
-        false
     }
     fn receipt(
         &self,

@@ -2,11 +2,11 @@
 use super::*;
 use crate::logging::observation::{Change, record};
 use crate::services::provider::{CancelToken, ProviderKind};
-use crate::services::tui_input::human_frame::history::v2::native::{Disposition, ReceiptRevision};
+use crate::services::tui_input::human_frame::history::v2::native::{Disposition, ReceiptDecision};
 use crate::services::tui_o::shadow::SourceId;
 use crate::services::tui_o::shadow::capture::Fingerprint;
 use crate::services::tui_o::store::spool::source_key;
-use crate::services::tui_o::writer::input_facts::native::MembershipReceipt;
+use crate::services::tui_o::writer::actor::native_input::ReceiptHold;
 use std::time::Duration;
 use tokio::time::Instant;
 
@@ -114,17 +114,7 @@ enum Tried {
         offer: Option<Box<Offered>>,
         backoff: Option<(Instant, Duration)>,
     },
-    Receipt {
-        revision: ReceiptRevision,
-        receipt: Box<MembershipReceipt>,
-        source: SourceId,
-        binding_seq: u64,
-        logical_session: String,
-        execution_nonce: String,
-        generation: u64,
-        devices: Vec<u64>,
-        fingerprint: String,
-    },
+    Receipt(Arc<ReceiptHold>),
 }
 
 /// The shared state is kept once, so each try compares it once rather than per entry.
@@ -153,71 +143,50 @@ impl Memo {
 pub(super) struct Seen(Mutex<Memo>);
 
 impl Seen {
-    pub(super) fn holds_receipt(
-        &self,
-        observed: &Observation,
-        origin: &NoticeOrigin,
-        (channels, controls): (&[u64], &[u64]),
-    ) -> bool {
-        let current = |revision: &ReceiptRevision| match revision {
-            ReceiptRevision::Channel(r) => channels.contains(r),
-            ReceiptRevision::Control(r) => controls.contains(r),
-        };
-        let id = source_key(&origin.record.source);
-        let mut memo = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(Tried::Receipt {
-            revision,
-            receipt,
-            source,
-            binding_seq,
-            logical_session,
-            execution_nonce,
-            generation,
-            devices,
-            fingerprint,
-        }) = memo.tried.get(&id)
-            && current(revision)
-            && *source == origin.record.source
-            && *binding_seq == origin.binding_seq
-            && *logical_session == origin.logical_session
-            && *execution_nonce == origin.execution_nonce
-            && *generation == observed.generation
-            && *devices == observed.devices
-            && *fingerprint == observed.registrations_fingerprint
-            && Some(receipt.as_ref()) == observed.receipts.first()
-        {
-            return true;
+    pub(super) fn receipt_probe(&self, source: &SourceId) -> Option<Arc<ReceiptHold>> {
+        let memo = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        match memo.tried.get(&source_key(source)) {
+            Some(Tried::Receipt(receipt)) if receipt.origin.record.source == *source => {
+                Some(receipt.clone())
+            }
+            _ => None,
         }
-        memo.tried.retain(
-            |_, tried| !matches!(tried, Tried::Receipt {revision, ..} if !current(revision)),
-        );
-        false
     }
 
     pub(super) fn record_receipt(
         &self,
         observed: Observation,
         origin: NoticeOrigin,
-        revision: ReceiptRevision,
+        decision: ReceiptDecision,
+        (live, boot): &Custody,
     ) {
         let Some(receipt) = observed.receipts.into_iter().next() else {
             return;
         };
         let id = source_key(&origin.record.source);
         let mut memo = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        memo.tried.retain(|_, t| match t {
+            Tried::Receipt(r) => {
+                let (ns, ticket) = r.receipt.identity();
+                live.iter()
+                    .any(|p| p.namespace == ns && p.ticket.key == ticket.key)
+                    || boot.iter().any(|p| {
+                        let (owner, key) = p.identity();
+                        owner == ns && key.key == ticket.key
+                    })
+            }
+            _ => true,
+        });
         memo.tried.insert(
             id,
-            Tried::Receipt {
-                revision,
-                receipt: Box::new(receipt),
-                source: origin.record.source,
-                binding_seq: origin.binding_seq,
-                logical_session: origin.logical_session,
-                execution_nonce: origin.execution_nonce,
+            Tried::Receipt(Arc::new(ReceiptHold {
+                decision,
+                receipt,
+                origin,
                 generation: observed.generation,
                 devices: observed.devices,
                 fingerprint: observed.registrations_fingerprint,
-            },
+            })),
         );
     }
 
@@ -247,7 +216,7 @@ impl Seen {
         let mut memo = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if !memo.same_state(&stamp.state) {
             memo.tried
-                .retain(|_, tried| matches!(tried, Tried::Receipt { .. }));
+                .retain(|_, tried| matches!(tried, Tried::Receipt(_)));
             memo.state = Some(stamp.state.clone());
         }
         // Recheck the flush on the next poll. Its success leaves the classification unchanged.
@@ -414,7 +383,7 @@ impl Port {
     ) -> Result<Stamp, String> {
         let epoch = RETRIES.get(&self.channel).map_or(0, |retry| retry.epoch);
         let mut registries = Vec::new();
-        for history in registries_of(live, !boot.is_empty())? {
+        for history in registries_of(live, !boot.is_empty())?.0 {
             registries.push(history.native_classification_revision()?);
         }
         let mut custody = Vec::new();
@@ -477,7 +446,10 @@ impl Port {
 }
 
 /// Each registry the custody names once; boot custody lives in the runtime registry.
-pub(super) fn registries_of(live: &[NativePrepared], boot: bool) -> Result<Vec<Registry>, String> {
+pub(super) fn registries_of(
+    live: &[NativePrepared],
+    boot: bool,
+) -> Result<(Vec<Registry>, Option<Registry>), String> {
     let mut histories: Vec<Registry> = Vec::new();
     for input in live {
         if !histories
@@ -487,11 +459,11 @@ pub(super) fn registries_of(live: &[NativePrepared], boot: bool) -> Result<Vec<R
             histories.push(input.history.clone());
         }
     }
-    if boot {
-        let history = Registry::runtime()?;
-        if !histories.iter().any(|h| h.same_control_registry(&history)) {
-            histories.push(history);
-        }
+    let boot = boot.then(Registry::runtime).transpose()?;
+    if let Some(history) = &boot
+        && !histories.iter().any(|h| h.same_control_registry(history))
+    {
+        histories.push(history.clone());
     }
-    Ok(histories)
+    Ok((histories, boot))
 }

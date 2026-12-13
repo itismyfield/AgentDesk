@@ -763,7 +763,7 @@ impl<B: BindingEvents> Sources<B> {
                     continue;
                 }
             };
-            let control_revisions = std::mem::take(&mut snapshot.control_revisions);
+            let receipt_decision = snapshot.receipt_decision.take();
             let registry_revisions = snapshot.registry_revisions.clone();
             let has_open_barrier = snapshot.has_open_barrier;
             let Some(native) = self.native.as_ref() else {
@@ -819,11 +819,7 @@ impl<B: BindingEvents> Sources<B> {
                 };
                 let seq = origin.binding_seq;
                 observed.binding_seq = seq;
-                if port.inner.receipt_held(
-                    &observed,
-                    &origin,
-                    (&registry_revisions, &control_revisions),
-                ) {
+                if receipt_decision.is_some_and(|decision| decision.holds(&observed, &origin)) {
                     continue;
                 }
                 let Ok((current, _)) = port
