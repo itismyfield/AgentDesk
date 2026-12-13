@@ -1,15 +1,14 @@
 use crate::services::session_host;
 use crate::services::agent_protocol::{RuntimeHandoffKind, StreamMessage};
 use crate::services::discord::inflight::{self, InflightTurnState};
-use crate::services::discord::turn_bridge::BridgeCompletionSignal;
+use crate::services::discord::turn_context::BridgeCompletionSignal;
 use crate::services::discord::make_shared_data_for_tests;
 use crate::services::discord::turn_bridge::terminal_outcome_delivery::delivery_epilogue_test_support::{
     DRIVER_BODY, DRIVER_CHANNEL_ID, DRIVER_CURRENT_MSG_ID, DRIVER_TMUX_SESSION, DRIVER_USER_MSG_ID,
     ReplaceBehaviour, TerminalDeliveryDriver,
 };
-use crate::services::discord::turn_bridge::{
-    STREAM_TEST_EVENTS, TurnBridgeContext, spawn_turn_bridge,
-};
+use crate::services::discord::turn_context::TurnBridgeContext;
+use crate::services::discord::turn_bridge::{STREAM_TEST_EVENTS,spawn_turn_bridge};
 use crate::services::discord::{health, mailbox_snapshot, mailbox_try_start_turn};
 use crate::services::memory::TokenUsage;
 use crate::services::provider::{CancelToken, ProviderKind};
@@ -438,13 +437,11 @@ async fn live_case(mut body: String, tool: bool, control: &str) {
     }
     for message in frames {
         if let StreamMessage::Done { result, session_id } = message {
-            let message = if control == "native"
-                || control == "nonprefix"
-                || control == "empty_stream"
-            {
-                use std::os::unix::fs::MetadataExt;
-                let metadata = std::fs::metadata(&path).unwrap();
-                StreamMessage::CodexTuiTerminalDone {
+            let message =
+                if control == "native" || control == "nonprefix" || control == "empty_stream" {
+                    use std::os::unix::fs::MetadataExt;
+                    let metadata = std::fs::metadata(&path).unwrap();
+                    StreamMessage::CodexTuiTerminalDone {
                     result: if control == "nonprefix" {
                         "replacement 답".into()
                     } else {
@@ -459,7 +456,7 @@ async fn live_case(mut body: String, tool: bool, control: &str) {
                     captured_source: Some(
                         crate::services::agent_protocol::CapturedTuiTerminalSource {
                             generation_mtime_ns:
-                                crate::services::discord::turn_bridge::tmux_generation_file_mtime_ns(
+                                crate::services::discord::turn_stop::tmux_generation_file_mtime_ns(
                                     DRIVER_TMUX_SESSION,
                                 ),
                             source_file_dev: metadata.dev(),
@@ -469,9 +466,9 @@ async fn live_case(mut body: String, tool: bool, control: &str) {
                     ),
                     kind: crate::services::agent_protocol::NativeTerminalKind::Completed,
                 }
-            } else {
-                StreamMessage::Done { result, session_id }
-            };
+                } else {
+                    StreamMessage::Done { result, session_id }
+                };
             tx.send(message).unwrap();
         }
     }

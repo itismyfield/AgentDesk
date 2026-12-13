@@ -235,6 +235,20 @@ class ConfigSnapshotReadersTests(unittest.TestCase):
         self.assertEqual(self.mount_errors(remount), [])
         self.assertTrue(any('remounts approved reader' in error for error in
                             self.mount_errors(remount, [{'kind': 'boot', 'file': 'src/reader.rs'}])))
+        nested = 'mod services { mod discord { #[path = "../../reader.rs"] mod other; } }'
+        self.assertEqual(self.mount_errors(nested), [])
+        self.assertTrue(any('remounts approved reader' in error for error in
+                            self.mount_errors(nested, [{'kind': 'boot', 'file': 'src/reader.rs'}])))
+        self.assertTrue(any('outside src/' in error for error in
+                            self.mount_errors(nested.replace('reader.rs', '../reader.rs'))))
+        alias = '#[path = "."] pub mod scan_alias { #[path = "extra_tests.rs"] pub mod hidden; }'
+        with self.assertRaisesRegex(RuntimeError, 'production module mounts basename test file'):
+            self.mount_errors(alias)
+        remount = alias.replace('extra_tests.rs', 'reader.rs')
+        self.assertTrue(any('remounts approved reader' in error for error in
+                            self.mount_errors(remount, [{'kind': 'boot', 'file': 'src/reader.rs'}])))
+        self.assertTrue(any('production include!' in error for error in
+                            self.mount_errors('#[path = "other"] mod alias { include!("extra_tests.rs"); }')))
 
     def test_tracked_file_missing_and_empty_tracked_census_fail_closed(self):
         root = Path('/checkout')
