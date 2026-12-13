@@ -72,6 +72,7 @@ fn replace(fx: &Fixture, ports: &Ports<'_>) -> PathBuf {
     let before = fx.rig.sends().len();
     let old = launcher.nonces.lock().unwrap()[launched - 1].clone();
     let mut rollout = None;
+    fx.rig.answer_after_key("enter", "pane.read", Value::Null);
     let (result, messages) = fx.drive(&fx.record(), ports, true, || {
         if !wait_for(&fx.finished, "exit", || fx.rig.sends().len() >= before + 2) {
             return;
@@ -94,6 +95,7 @@ fn replace(fx: &Fixture, ports: &Ports<'_>) -> PathBuf {
         assert_ne!(nonce, old);
         fx.rig.run_provider(&context_of(&nonce), false);
         fx.rig.show_panes(&[PANE]);
+        fx.rig.answer("pane.read", screen(READY));
         if wait_for(&fx.finished, "first prompt", || {
             fx.rig.sends().len() >= before + 4
         }) {
@@ -104,7 +106,7 @@ fn replace(fx: &Fixture, ports: &Ports<'_>) -> PathBuf {
             rollout = Some(path);
         }
     });
-    assert_eq!(result, Ok(()));
+    assert_eq!(result, Ok(()), "replacing execution {launched}");
     assert_eq!(texts(&messages), ["답"]);
     assert_eq!(fx.rig.sends()[before + 2..], prompt_sends());
     assert_eq!(fx.row(), Some(HostedState::Bound));
