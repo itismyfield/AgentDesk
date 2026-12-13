@@ -1,3 +1,4 @@
+use super::super::tests::legacy_launch;
 use super::*;
 use crate::services::discord::inflight::RelayOwnerKind;
 use crate::services::discord::queue_io::input_owner::admission::{AdmissionTicket, admit};
@@ -106,12 +107,12 @@ fn first_claude_input_after_clear_reaches_the_new_tmux_execution() {
     )
     .unwrap();
     registration.native = Some(Producer::at(shared, key, None));
-    let hook = created(
+    let hook = legacy_launch(created(
         registration,
         prompt.into(),
         (scope::Lineage::Created, Some(name.into())),
         (None, reply_once(None)),
-    );
+    ));
     frame_renderer(
         &fixture,
         name,
@@ -371,8 +372,7 @@ async fn native_8148_b2b2_created_primary_and_follower_ack_before_key() {
             ),
             WAIT_CAP,
         )
-        .await
-        .map(effect::OwnedCompletion::into_legacy);
+        .await;
         if foreign >= 3 {
             assert!(matches!(result, Ok(Completion::NotSent(_))), "{result:?}");
             assert!(mailbox.snapshot().await.cancel_token.is_none());
@@ -576,8 +576,7 @@ async fn no_key_round(
         WAIT_CAP,
     )
     .await
-    .unwrap()
-    .into_legacy();
+    .unwrap();
     assert!(mailbox.snapshot().await.cancel_token.is_none());
     assert_eq!(
         shared
@@ -832,10 +831,7 @@ mod pre_key_row {
             let claim = Some(claim);
             let submitted =
                 pump::submit_native_front(&mailbox, claim, prepared, intent, clock, wrapped);
-            let submitted = await_within(submitted, WAIT_CAP)
-                .await
-                .unwrap()
-                .into_legacy();
+            let submitted = await_within(submitted, WAIT_CAP).await.unwrap();
             assert_eq!(submitted, Completion::NotSent("composer running".into()));
             assert!(
                 token.is_completion_cleanup()

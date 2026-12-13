@@ -88,11 +88,13 @@ pub(super) fn wall_ms(channel: u64) -> u64 {
     chrono::Utc::now().timestamp_millis().max(0) as u64
 }
 
+pub type HoldCheckFuture = Pin<Box<dyn Future<Output = ()> + Send>>;
+
 /// The runtime's hold check, connected by the intake owner.
 pub struct HoldBoundHooks {
     pub sync_front: fn(u64, &ChannelMailboxHandle, Option<&Front>),
     pub due: fn(&Drive) -> Option<Instant>,
-    pub check: fn(Arc<Drive>) -> Pin<Box<dyn Future<Output = ()> + Send>>,
+    pub check: fn(Arc<Drive>) -> HoldCheckFuture,
 }
 
 static HOLD_BOUND: OnceLock<HoldBoundHooks> = OnceLock::new();

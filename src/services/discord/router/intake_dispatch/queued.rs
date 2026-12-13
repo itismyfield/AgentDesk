@@ -416,10 +416,7 @@ pub(crate) async fn start_owner_front(
         IntakeAdmission::DeferredWriterBoot(_) => refused(Tag::WriterBoot, super::WRITER_HELD),
         IntakeAdmission::Transient(reason) => {
             super::boot_custody::watch_transient(deps, &submission, reason);
-            refused(
-                Tag::TransientIntake,
-                crate::services::discord::router::TRANSIENT_HELD,
-            )
+            refused(Tag::TransientIntake, super::TRANSIENT_HELD)
         }
         IntakeAdmission::DeferredTurnMode(_) => {
             refused(Tag::TurnModeAwaited, super::TURN_MODE_AWAITED)

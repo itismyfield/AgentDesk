@@ -644,6 +644,12 @@ fn prepared_before_launch(rig: &Rig) -> Registration {
     }
 }
 
+pub(super) fn legacy_launch(hook: cold_retry::CreateInput) -> scope::LaunchHook {
+    Box::new(move |lineage, target, source, writer, submit| {
+        hook(lineage, target, source, writer, submit).map_err(String::from)
+    })
+}
+
 /// The created pane's first prompt through the owner's launch hook: the driver's submit on the
 /// target read from the created pane.
 fn created_first_prompt(rig: &Rig) -> Result<(), String> {
@@ -654,7 +660,7 @@ fn created_first_prompt(rig: &Rig) -> Result<(), String> {
         (None, reply_once(None)),
     );
     let _entered = rig.runtime.enter();
-    submit_on_created_pane(hook, &rig.name, &rig.transcript())
+    submit_on_created_pane(legacy_launch(hook), &rig.name, &rig.transcript())
 }
 
 fn submit_on_created_pane(hook: scope::LaunchHook, name: &str, path: &Path) -> Result<(), String> {
@@ -721,12 +727,12 @@ impl Rig {
     /// A fresh launch of this rig's pane whose first prompt the dispatch owner takes; `writer`
     /// replaces the physical writer the launch handed over.
     fn fresh_owned(&self, owner: &Path, writer: Option<&str>) -> Result<(), String> {
-        let hook = created(
+        let hook = legacy_launch(created(
             prepared_before_launch(self),
             PROMPT.into(),
             (scope::Lineage::Created, None),
             (None, reply_once(None)),
-        );
+        ));
         let writer = writer.map(str::to_owned);
         let _hook = scope::install_launch(match writer {
             Some(writer) => Box::new(move |lineage, target, source, _, submit| {
