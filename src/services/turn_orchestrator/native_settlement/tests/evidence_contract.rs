@@ -853,10 +853,12 @@ async fn p4_legacy_interrupt_supersession_preserves_barrier_and_cancelled_range(
         Some((native_id("z-owner"), owner.membership[0].receipt.clone()));
     cancelled_record.saved.outcome = Some(legacy_cancel([end + 10, end + 20]));
 
-    let mut a = sibling("a", 46, Some(member("a", [20, 30])));
-    let b = sibling("z-owner", 47, Some(member("z", [30, 40])));
-    a.superseded_by = Some((native_id("z-owner"), b.membership[0].receipt.clone()));
-    resume_v4(channel, a, b);
+    for missing_end in [true, false] {
+        let mut a = sibling("a", 46, Some(member("a", [20, 30])));
+        let b = sibling("z-owner", 47, Some(member("z", [30, 40])));
+        a.superseded_by = Some((native_id("z-owner"), b.membership[0].receipt.clone()));
+        resume_v4(channel, a, b, missing_end);
+    }
 
     let (_dir, root, _) = owned_root();
     let _env = crate::config::set_agentdesk_root_for_test(&root.1);
@@ -955,7 +957,7 @@ async fn p4_legacy_interrupt_supersession_preserves_barrier_and_cancelled_range(
     rejected_replays(&root, channel, &mut restored, KeyAlreadyIssued).await;
 }
 
-fn resume_v4(channel: u64, mut a: HistoryRecord, b: HistoryRecord) {
+fn resume_v4(channel: u64, mut a: HistoryRecord, b: HistoryRecord, missing_end: bool) {
     let (_dir, root, _) = owned_root();
     let mut wire = json!(replay_in_new_store(channel, vec![a.clone(), b.clone()]));
     let attempts = wire["attempts"].as_array_mut().unwrap();
@@ -963,10 +965,12 @@ fn resume_v4(channel: u64, mut a: HistoryRecord, b: HistoryRecord) {
         pair[1].as_object_mut().unwrap().remove("attribution");
         let phase = &mut pair[1]["phase"][name];
         phase["frame"]["hash"] = json!(17);
-        let row = &mut phase["receipts"]["User"];
-        row.as_object_mut().unwrap().remove("end").unwrap();
-        if let Some(row) = phase.pointer_mut("/barrier/Superseded/NativeReceipt/receipt") {
+        if missing_end {
+            let row = &mut phase["receipts"]["User"];
             row.as_object_mut().unwrap().remove("end").unwrap();
+            if let Some(row) = phase.pointer_mut("/barrier/Superseded/NativeReceipt/receipt") {
+                row.as_object_mut().unwrap().remove("end").unwrap();
+            }
         }
     }
     let path = fixtures::path(&root, channel);
@@ -976,18 +980,16 @@ fn resume_v4(channel: u64, mut a: HistoryRecord, b: HistoryRecord) {
     let mut store = open_native(&root, channel);
     a.saved.outcome = Some(legacy_cancel([30, 40]));
     blocked(&mut store, vec![a.clone()]);
-    let mut conflict = b.clone();
-    conflict.membership[0].receipt.end -= 1;
-    blocked(&mut store, vec![a.clone(), conflict]);
     let batch = vec![a, b];
+    let mut wrong = batch.clone();
+    wrong[1].membership[0].receipt.end -= 1;
+    blocked(&mut store, wrong.clone());
     let before = store.settlement().committed.clone();
     assert_eq!(restore(&mut store, batch.clone()), Ok(Some(2)));
     assert_eq!(store.settlement().committed, before);
     assert_eq!(store.wait_commit(), Ok(Some(2)));
     drop(store);
     let mut store = open_native(&root, channel);
-    let mut wrong = batch.clone();
-    wrong[1].membership[0].receipt.end -= 1;
     blocked(&mut store, wrong);
     assert_eq!(restore(&mut store, batch), Ok(None));
     let after = &store.settlement().committed;
