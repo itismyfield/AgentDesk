@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from copy import deepcopy
 import importlib
+import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -27,6 +29,10 @@ class LowLevelAccessorsTest(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.repo = Path(self.temp.name)
         self.write("src/lib.rs", "mod consumer;\n")
+        self.write("scripts/audit_maintainability/baselines/pg_bridge_calls.json", json.dumps({
+            "schema_version": 1,
+            "counts": {"run_async_bridge_pg": 0, "block_on_pg_result": 0, "block_on_pg_result_before": 0},
+        }))
 
     def write(self, name, text):
         path = self.repo / name
@@ -81,8 +87,10 @@ class LowLevelAccessorsTest(unittest.TestCase):
                 with mock.patch.object(self.check.common, "REPO_ROOT", self.repo), \
                         mock.patch.object(self.check, "scan", return_value=[]) as scan:
                     findings = list(self.check._run(set()))
-                self.assertEqual([(finding.rule, finding.severity) for finding in findings],
+                self.assertEqual([(finding.rule, finding.severity) for finding in findings
+                                  if finding.rule == "low_level_accessors"],
                                  [("low_level_accessors", "warn")])
+                self.assertFalse([f for f in findings if f.severity == "error"])
                 scan.assert_not_called()
                 self.assertEqual(list(baseline.glob("*.json")), [])
 
@@ -106,9 +114,9 @@ raise SystemExit(HARNESS.main(['--check', '--format', 'json', '--allowlist', str
                                 cwd=ROOT, text=True, capture_output=True, check=False)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         lines = result.stderr.splitlines()
-        self.assertEqual(len(lines), 1, result.stderr)
-        self.assertIn("warning", lines[0])
-        self.assertIn("low_level_accessors", lines[0])
+        self.assertEqual(len(lines), 2, result.stderr)
+        self.assertTrue(any("accessor baseline missing" in line for line in lines), result.stderr)
+        self.assertTrue(any("PG bridge calls: 0" in line for line in lines), result.stderr)
 
     def test_audit_runner_returns_error_for_present_malformed_baseline(self):
         generator = importlib.import_module("audit_maintainability.checks.low_level_accessor_baseline")
@@ -121,6 +129,83 @@ raise SystemExit(HARNESS.main(['--check', '--format', 'json', '--allowlist', str
         self.assertTrue(any(finding.rule == "low_level_accessors" and finding.severity == "error"
                             for finding in findings), findings)
         self.assertFalse(any(finding.severity == "warn" for finding in findings), findings)
+
+    def test_pg_bridge_counts_are_exact_and_can_only_fall(self):
+        baseline = "scripts/audit_maintainability/baselines/pg_bridge_calls.json"
+        self.write("src/lib.rs", "mod utils { pub mod async_bridge; } mod relay; mod consumer;")
+        self.write("src/relay.rs", "pub use crate::utils::async_bridge::block_on_pg_result_before as timed;")
+        self.write("src/utils/async_bridge.rs", """
+            pub fn block_on_pg_result() {}
+            pub fn block_on_pg_result_before() { block_on_pg_result(); }
+            pub fn run_async_bridge_pg() { crate::utils::async_bridge::block_on_pg_result(); }
+        """)
+        source = """
+            use crate::utils::async_bridge::block_on_pg_result as direct;
+            use crate::relay as forwarded;
+            fn caller() {
+                crate::utils::async_bridge::run_async_bridge_pg();
+                forwarded::timed :: <u64> ();
+                let _ = "direct();";
+                /* direct(); */
+                fn block_on_pg_result() {}
+                block_on_pg_result();
+                { fn direct() {} direct(); }
+            }
+            #[cfg(test)] fn ignored() { direct(); }
+        """
+        base = source.replace("fn caller() {", "fn caller() { direct();", 1)
+        extra = base.replace("fn caller() {", "fn caller() { direct();", 1)
+        consumer = self.write("src/consumer.rs", base)
+        def git(*args):
+            return subprocess.check_output(["git", "-C", str(self.repo), *args],
+                                           text=True, stderr=subprocess.PIPE).strip()
+        def fix(count):
+            return self.write(baseline, json.dumps({"schema_version": 1, "counts": {
+                "block_on_pg_result": count, "block_on_pg_result_before": 1, "run_async_bridge_pg": 1,
+            }}))
+        (self.repo / baseline).unlink()
+        git("init", "-q")
+        git("add", ".")
+        git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+            "commit", "-qm", "base")
+        git("branch", "-M", "main")
+        def audit():
+            with mock.patch.object(self.check.common, "REPO_ROOT", self.repo), \
+                    mock.patch.dict(os.environ, {"GFP_EVENT_NAME": "", "RATCHET_ADMISSION_BASE_REF": "main"}):
+                return [f for f in self.check._run(set()) if f.rule == "pg_bridge_calls"]
+        def errors():
+            return [finding.message for finding in audit() if finding.severity == "error"]
+        fix(1)
+        consumer.write_text(extra, "utf-8")
+        self.assertTrue(errors(), "an imported alias adds a fourth external bridge call")
+        fix(2)
+        self.assertTrue(errors(), "first adoption cannot raise the actual base count")
+        fix(1)
+        consumer.write_text(base, "utf-8")
+        self.assertFalse(errors())
+        git("add", baseline)
+        git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+            "commit", "-qm", "baseline")
+        git("switch", "-qc", "candidate")
+        fix(2)
+        self.assertTrue(errors(), "a hand-edited baseline must match the collector")
+        consumer.write_text(extra, "utf-8")
+        self.assertTrue(errors(), "even a matching manual increase may not exceed the base")
+        fix(0)
+        consumer.write_text(source, "utf-8")
+        self.assertFalse(errors())
+        sites = [f for f in audit() if f.severity == "info" and f.line is not None]
+        self.assertEqual({f.extra["symbol"] for f in sites},
+                         {"block_on_pg_result_before", "run_async_bridge_pg"})
+        self.assertEqual(len(sites), 2)
+        fixture = fix(0)
+        fixture.write_text("{", "utf-8")
+        self.assertTrue(errors(), "malformed bridge baseline cannot be skipped")
+        fixture.unlink()
+        self.assertTrue(errors(), "missing bridge baseline cannot be skipped")
+        (self.repo / "src/utils/async_bridge.rs").unlink()
+        fix(0)
+        self.assertTrue(errors(), "an unreadable production module cannot pass as zero calls")
 
     def test_new_site_and_same_total_replacement_are_errors(self):
         old = self.scan("fn old() { crate::config::session_hosts::herdr_endpoint(channel); }")
