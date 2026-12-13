@@ -87,32 +87,35 @@ def pairs(ts):
 
 
 def _namespaces(ts, matched):
-    modules, namespaces = {}, {}
+    associated, namespaces = set(), {}
     for i, token in enumerate(ts[:-2]):
         if token.kind != "code":
             continue
-        if token.value in {"mod", "trait"} and ts[i + 2].value == "{":
+        if token.value == "mod" and ts[i + 2].value == "{":
             namespaces[i + 2] = ts[i + 1].value
-            if token.value == "mod":
-                modules[i + 2] = ts[i + 1].value
-        elif token.value == "impl" and (i == 0 or ts[i - 1].value in {"{", "}", ";", "]", "unsafe", "default"}):
+        elif token.value == "trait" or (token.value == "impl" and (
+                i == 0 or ts[i - 1].value in {"{", "}", ";", "]", "unsafe", "default"})):
             j, angle = i + 1, 0
             while j < len(ts):
                 value = ts[j].value
                 if value == "{" and angle == 0:
-                    namespaces[j] = "impl " + " ".join(t.value for t in ts[i + 1:j])
+                    associated.add(j)
+                    if token.value == "impl":
+                        namespaces[j] = "impl " + " ".join(t.value for t in ts[i + 1:j])
+                    elif j == i + 2:
+                        namespaces[j] = ts[i + 1].value
                     break
                 if value == ";":
                     break
                 if value in {"(", "[", "{"}:
                     j = matched[j] + 1
                     continue
-                angle += (value == "<") - (value == ">")
+                angle = max(0, angle + (value == "<") - (value == ">"))
                 j += 1
-    return modules, namespaces
+    return associated, namespaces
 
 
-def scopes(ts, matched):
+def scopes(ts, matched, *, functions=None):
     """Assign lexical scopes and restore the outer function after nested items."""
     declarations, names, openings = set(), {}, {}
     for i, token in enumerate(ts[:-1]):
@@ -123,7 +126,7 @@ def scopes(ts, matched):
                 j = matched[j] + 1 if ts[j].value in {"(", "["} else j + 1
             if j < len(ts) and ts[j].value == "{":
                 openings[j] = ts[i + 1].value
-    _, namespaces = _namespaces(ts, matched)
+    associated, namespaces = _namespaces(ts, matched)
     metadata, stack = [], []
     for i, token in enumerate(ts):
         function = "::".join(names[x] for x in stack if x in names) or "<module>"
@@ -135,6 +138,11 @@ def scopes(ts, matched):
                 names[i] = openings[i]
         elif token.kind == "code" and token.value == "}":
             stack.pop()
+    if functions is not None:
+        for i in declarations:
+            scope = metadata[i][0]
+            if not scope or scope[-1] not in associated:
+                functions.add((scope, ts[i].value))
     return metadata, declarations
 
 
@@ -167,7 +175,7 @@ def imports(ts, production_offsets, metadata):
             while cursor < end and values[cursor] != "}":
                 path = list(prefix)
                 while cursor < end and values[cursor] not in {"{", "}", ",", "as"}:
-                    if values[cursor] != "::":
+                    if not path or values[cursor] != "::":
                         path.append(values[cursor])
                     cursor += 1
                 if cursor < end and values[cursor] == "{":
@@ -193,62 +201,70 @@ def imports(ts, production_offsets, metadata):
 
 def _absolute(names, context):
     names = list(names)
-    if names[:1] == ["crate"]:
-        return names[1:]
     if names[:1] == ["self"]:
-        return list(context) + names[1:]
+        return ["crate", *context, *names[1:]]
     if names[:1] == ["super"]:
         context = list(context)
         while names[:1] == ["super"]:
             names.pop(0)
             context = context[:-1]
-        return context + names
+        return ["crate", *context, *names]
     return names
 
 
-def exports_for(ts, metadata, aliases, module, *, exports=None):
-    """Expose module-level import bindings for lexical cross-file resolution."""
-    result = {}
-    for (scope, name), target in aliases.items():
-        if scope in getattr(aliases, "module_scopes", {()}):
-            key = (*module, *module_context(ts, scope), name)
-            result[key] = _absolute(resolve(target, scope, aliases, module=module, exports=exports),
-                                    (*module, *module_context(ts, scope)))
-    return result
-
-
-def resolve(names, scope, aliases, *, module=(), exports=None, functions=()):
-    """Resolve lexical imports and explicit module aliases without following call bodies."""
+def _module_bindings(aliases, module):
     contexts = getattr(aliases, "contexts", {})
     cache = getattr(aliases, "bindings_cache", {})
-    if tuple(module) not in cache:
-        cache[tuple(module)] = {
-            (*module, *contexts.get(binding_scope, ()), name):
-                _absolute(target, (*module, *contexts.get(binding_scope, ())))
+    module = tuple(module)
+    if module not in cache:
+        cache[module] = {
+            (*module, *contexts.get(binding_scope, ()), name): target
             for (binding_scope, name), target in aliases.items()
             if binding_scope in getattr(aliases, "module_scopes", {()})}
-    bindings = ChainMap(exports or {}, cache[tuple(module)])
+    return cache[module]
+
+
+def exports_for(ts, metadata, aliases, module):
+    """Anchor explicit module paths and defer alias expansion until all exports are available."""
+    return {key: _absolute(target, key[:-1]) for key, target in _module_bindings(aliases, module).items()}
+
+
+def resolve(names, scope, aliases, *, module=(), exports=None, functions=(), external_root=None):
+    """Resolve lexical imports and explicit module aliases without following call bodies."""
+    contexts = getattr(aliases, "contexts", {})
+    bindings = ChainMap(exports or {}, _module_bindings(aliases, module))
     original = list(names)
     names, seen, lexical = list(names), set(), True
+    context = (*module, *contexts.get(scope, ()))
     while names:
-        keys = ((scope[:n], names[0]) for n in range(len(scope), -1, -1))
-        local = functions if len(names) == 1 else ()
-        binding = next((key for key in keys if key in aliases or key in local), None) if lexical else None
-        if binding in local:
-            return names
+        rooted = names[0] in {"::", "crate", "self", "super"}
+        binding = None
+        if lexical and not rooted:
+            keys = ((scope[:n], names[0]) for n in range(len(scope), -1, -1))
+            local = functions if len(names) == 1 else ()
+            binding = next((key for key in keys if key in aliases or key in local), None)
+            if binding in local:
+                return names
         if binding is not None:
             marker = ("lexical", binding)
             if marker in seen:
                 break
             seen.add(marker)
             names, scope = aliases[binding] + names[1:], binding[0]
+            context = (*module, *contexts.get(scope, ()))
             continue
-        context = (*module, *contexts.get(scope, ()))
         names = _absolute(names, context)
+        if names[0] == "crate":
+            names = names[1:]
+        elif names[0] == "::":
+            if names[1:2] != [external_root]:
+                break
+            names = names[2:]
+        elif names[0] == external_root and (*context, external_root) not in bindings:
+            names, rooted = names[1:], True
         candidates = [tuple(names)]
-        relative = (*context, *names)
-        if relative != tuple(names):
-            candidates.insert(0, relative)
+        if context and not rooted:
+            candidates.insert(0, (*context, *names))
         found = next(((path[:n], path[n:]) for path in candidates
                       for n in range(len(path), 0, -1) if path[:n] in bindings), None)
         if found is None:
@@ -258,6 +274,7 @@ def resolve(names, scope, aliases, *, module=(), exports=None, functions=()):
         if marker in seen:
             break
         seen.add(marker)
+        context = key[:-1]
         names, lexical = list(bindings[key]) + list(tail), False
     return names or original
 

@@ -132,8 +132,22 @@ raise SystemExit(HARNESS.main(['--check', '--format', 'json', '--allowlist', str
 
     def test_pg_bridge_counts_are_exact_and_can_only_fall(self):
         baseline = "scripts/audit_maintainability/baselines/pg_bridge_calls.json"
-        self.write("src/lib.rs", "mod utils { pub mod async_bridge; } mod relay; mod consumer;")
-        self.write("src/relay.rs", "pub use crate::utils::async_bridge::block_on_pg_result_before as timed;")
+        self.write("src/lib.rs", """
+            mod utils { pub mod async_bridge; } mod relay; mod consumer; mod probe;
+            pub mod pg_probe_9102 {
+                pub use crate::utils::async_bridge::block_on_pg_result;
+                pub use self::block_on_pg_result as forwarded;
+            }
+            mod other {
+                pub mod pg_probe_9102 { pub fn block_on_pg_result() {} }
+            }
+        """)
+        probe = self.write("src/probe.rs", "")
+        self.write("src/relay.rs", """
+            pub use crate::utils::async_bridge::block_on_pg_result_before as timed;
+            use crate::other as adk_runtime;
+            pub use ::adk_runtime::pg_probe_9102::{forwarded as relayed};
+        """)
         self.write("src/utils/async_bridge.rs", """
             pub fn block_on_pg_result() {}
             pub fn block_on_pg_result_before() { block_on_pg_result(); }
@@ -176,15 +190,45 @@ raise SystemExit(HARNESS.main(['--check', '--format', 'json', '--allowlist', str
         def errors():
             return [finding.message for finding in audit() if finding.severity == "error"]
         fix(1)
-        for call in ("{ use crate::utils::async_bridge::block_on_pg_result; block_on_pg_result(); }",
-                     "::adk_runtime::utils::async_bridge::block_on_pg_result();"):
-            with self.subTest(call=call):
-                consumer.write_text(base.replace("fn caller() {", "fn caller() { " + call, 1), "utf-8")
+        direct = "use crate::utils::async_bridge::block_on_pg_result as direct;"
+        external = "adk_runtime::pg_probe_9102::block_on_pg_result"
+        local = "use crate::other as adk_runtime;"
+        shadow = "use crate::other::pg_probe_9102;"
+        for setup, item, added in (
+            ("", "fn f() { use crate::utils::async_bridge::block_on_pg_result; block_on_pg_result(); }", 1),
+            ("", "fn f() { ::adk_runtime::utils::async_bridge::block_on_pg_result(); }", 1),
+            (direct, "struct S; impl S { fn direct() {} fn f() { direct(); } }", 1),
+            (direct, "trait T { fn direct(); fn f() { direct(); } }", 1),
+            (direct, "trait T<A>: Sized where A: Copy { fn direct(); fn f() { direct(); } }", 1),
+            (direct, "struct S; impl S { fn f() { { fn direct() {} direct(); } } }", 0),
+            (direct, "struct S; impl S { fn f() { fn direct() {} { " + direct + " direct(); } } }", 1),
+            (direct, "struct S; impl S { fn direct() {} fn f() { Self::direct(); S::direct(); } }", 0),
+            (direct, "trait T { fn direct(); }", 0),
+            ("", f"fn f() {{ ::{external}(); }}", 1),
+            ("", f"fn f() {{ {external}(); }}", 1),
+            (f"use {external} as alias;", "fn f() { alias(); }", 1),
+            (f"{local} use ::{external} as alias;", "fn f() { alias(); }", 1),
+            (local, f"fn f() {{ {external}(); }}", 0),
+            (shadow, f"fn f() {{ ::{external}(); }}", 1),
+            ("", "fn f() { crate::relay::relayed(); }", 1),
+            (shadow, "fn f() { crate::pg_probe_9102::block_on_pg_result(); }", 1),
+            (shadow, "fn f() { super::pg_probe_9102::block_on_pg_result(); }", 1),
+        ):
+            with self.subTest(setup=setup, item=item):
+                probe.write_text(f"{setup}\n{item}", "utf-8")
                 findings = audit()
-                self.assertTrue(any(f.severity == "error" and "PG bridge calls grew" in f.message
-                                    and "3 -> 4" in f.message for f in findings), findings)
-                self.assertEqual(sum(f.extra.get("symbol") == "block_on_pg_result"
-                                     for f in findings if f.line is not None), 2)
+                self.assertEqual([f.extra for f in findings if f.severity == "info" and f.line is None],
+                                 [{"run_async_bridge_pg": 1, "block_on_pg_result": 1 + added,
+                                   "block_on_pg_result_before": 1}])
+                self.assertCountEqual([(f.file, f.line) for f in findings
+                                       if f.extra.get("symbol") == "block_on_pg_result"],
+                                      [("src/consumer.rs", 4)] + [("src/probe.rs", 2)] * added)
+                failures = [f.message for f in findings if f.severity == "error"]
+                if added:
+                    self.assertTrue(any("PG bridge calls grew" in m and "3 -> 4" in m for m in failures), failures)
+                else:
+                    self.assertFalse(failures)
+        probe.write_text("", "utf-8")
         consumer.write_text(extra, "utf-8")
         self.assertTrue(errors(), "an imported alias adds a fourth external bridge call")
         fix(2)

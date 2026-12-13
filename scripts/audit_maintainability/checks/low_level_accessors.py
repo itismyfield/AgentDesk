@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from functools import partial
 from hashlib import sha256
 from io import BytesIO
 import json
@@ -36,6 +37,7 @@ RULES = {
 PG_SYMBOLS = ("run_async_bridge_pg", "block_on_pg_result", "block_on_pg_result_before")
 PG_OWNER = "src/utils/async_bridge.rs"
 PG_BASELINE = Path("scripts/audit_maintainability/baselines/pg_bridge_calls.json")
+_resolve_bridge = partial(resolve, external_root="adk_runtime")
 
 
 def owned(path, paths):
@@ -135,9 +137,10 @@ def _syntax(source):
     return ts
 
 
-def _bridge_sites(ts, metadata, declared, aliases, excluded, module, exports):
+def _bridge_sites(ts, aliases, excluded, module, exports):
     values = [t.value for t in ts]
-    functions = {(metadata[i][0], values[i]) for i in declared}
+    functions = set()
+    metadata, declared = scopes(ts, pairs(ts), functions=functions)
     for i, token in enumerate(ts):
         if token.kind != "code" or i in excluded or i in declared or not token.value.isidentifier():
             continue
@@ -149,10 +152,9 @@ def _bridge_sites(ts, metadata, declared, aliases, excluded, module, exports):
         if start and values[start - 1] == ".":
             continue
         names = values[start:i + 1:2]
-        if not start or values[start - 1] != "::":
-            names = resolve(names, metadata[i][0], aliases, module=module, exports=exports, functions=functions)
-        if names[:1] == ["adk_runtime"]:
-            names = names[1:]
+        if start and values[start - 1] == "::":
+            names.insert(0, "::")
+        names = _resolve_bridge(names, metadata[i][0], aliases, module=module, exports=exports, functions=functions)
         if names[:-1] == ["utils", "async_bridge"] and names[-1] in PG_SYMBOLS:
             yield names[-1], token.line
 
@@ -189,11 +191,11 @@ def _scan(repo, *, accessors=True, bridges=True):
     bridge_names = set(PG_SYMBOLS)
     bridge_exports = {key: target for key, target in exports.items()
                       if key not in inventory.logical_modules}
-    for key, target in exports.items():
-        if resolve(target, (), {}, exports=exports)[-1] in names:
+    for key in exports:
+        if resolve(("crate", *key), (), {}, exports=exports)[-1] in names:
             names.add(key[-1])
-    for key, target in bridge_exports.items():
-        if resolve(target, (), {}, exports=bridge_exports)[-1] in PG_SYMBOLS:
+    for key in bridge_exports:
+        if _resolve_bridge(("crate", *key), (), {}, exports=bridge_exports)[-1] in PG_SYMBOLS:
             bridge_names.add(key[-1])
     rows, calls = [], []
     for path, production in sorted(sources.items()):
@@ -204,9 +206,8 @@ def _scan(repo, *, accessors=True, bridges=True):
             rows.extend(_sites(relative, inventory.source_texts[path], production,
                                module=module, exports=exports))
         if bridges and relative != PG_OWNER and present & bridge_names:
-            metadata, declared = scopes(ts, pairs(ts))
             calls.extend((relative, symbol, line) for symbol, line in
-                         _bridge_sites(ts, metadata, declared, aliases, excluded, module, bridge_exports))
+                         _bridge_sites(ts, aliases, excluded, module, bridge_exports))
     return sorted(rows, key=identity), calls
 
 
