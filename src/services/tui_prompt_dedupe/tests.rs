@@ -657,6 +657,8 @@ fn watcher_snapshot_generation_clear_preserves_newer_same_key_lease() {
 /// operation fails and clears it only after the operation succeeds.
 #[test]
 fn external_lease_fence_preserves_failure_and_clears_success() {
+    use unit_fixtures::with_external_input_relay_lease_if_matches;
+
     let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     reset_state();
     let other = record_external_input_turn_lease(
