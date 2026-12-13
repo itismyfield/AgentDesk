@@ -1126,6 +1126,18 @@ async fn terminal_error_live_notice_survives_mirror_and_settles_failed_pg() {
                 .timestamp_micros()
         );
         assert_eq!(discord.contents(), notices);
-        assert_eq!(driver.completed_publications(), 0);
+        assert!(driver.publish_entries().is_empty());
+        let summaries = driver.published_bodies.lock().unwrap();
+        assert_eq!(
+            summaries.len(),
+            usize::from(!owned),
+            "O={owned}, anchor={anchor}: {summaries:?}"
+        );
+        assert!(
+            summaries
+                .iter()
+                .all(|text| text.starts_with("-# ⚠️ 오류 · ")),
+            "{summaries:?}"
+        );
     }
 }

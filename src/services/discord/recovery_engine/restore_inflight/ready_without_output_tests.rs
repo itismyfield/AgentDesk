@@ -322,13 +322,22 @@ async fn restore_quota_after_body_ack(
         .await
     );
     assert_eq!(serde_json::to_value(load()).unwrap(), before);
-    let sibling = make_shared_data_for_tests();
-    sibling.settings.write().await.allowed_channel_ids = vec![later.channel_id];
-    restore_inflight_turns(&discord.http, &sibling, &provider).await;
+    let restore_bot = |allowed| async move {
+        let mut shared = make_shared_data_for_tests();
+        let runtime = Arc::get_mut(&mut shared).unwrap();
+        Arc::get_mut(&mut runtime.engine).unwrap().provider = ProviderKind::Codex;
+        runtime.runtime_ports.load_restart_report = |_, _| None;
+        {
+            let mut settings = shared.settings.write().await;
+            settings.provider = ProviderKind::Codex;
+            settings.allowed_channel_ids = vec![allowed];
+        }
+        restore_inflight_turns(&discord.http, &shared, &ProviderKind::Codex).await;
+    };
+    restore_bot(later.channel_id).await;
     assert_eq!(serde_json::to_value(load()).unwrap(), before);
     assert_eq!(discord.contents().len(), 1);
-    f.shared.settings.write().await.allowed_channel_ids = vec![later.logical_channel_id.unwrap()];
-    restore_inflight_turns(&discord.http, &f.shared, &provider).await;
+    restore_bot(later.logical_channel_id.unwrap()).await;
     assert!(f.load().is_none());
     assert_eq!(discord.contents().len(), 2);
     #[cfg(unix)]
