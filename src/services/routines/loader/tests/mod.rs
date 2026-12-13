@@ -898,6 +898,8 @@ fn load_dir_prunes_removed_scripts_and_keeps_failed_seen_script() {
 
 #[test]
 fn read_failure_emits_one_error_during_backoff() {
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("unreadable.js");
     std::fs::write(
@@ -907,17 +909,11 @@ fn read_failure_emits_one_error_during_backoff() {
     .unwrap();
 
     let loader = RoutineScriptLoader::new().unwrap();
-    let read_attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let read_attempts = Arc::new(AtomicUsize::new(0));
     let observed_attempts = Arc::clone(&read_attempts);
-    *loader
-        .source_reader
-        .lock()
-        .unwrap_or_else(recover_poisoned_lock) = Some(Arc::new(move |_| {
-        observed_attempts.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        Err(std::io::Error::new(
-            std::io::ErrorKind::PermissionDenied,
-            "test read failure",
-        ))
+    *loader.source_reader.lock().unwrap() = Some(Arc::new(move |_| {
+        observed_attempts.fetch_add(1, Relaxed);
+        Err(io::ErrorKind::PermissionDenied.into())
     }));
 
     let logs = capture_debug_logs(|| {
@@ -931,14 +927,10 @@ fn read_failure_emits_one_error_during_backoff() {
         "logs={logs}"
     );
     assert_eq!(
-        loader
-            .state
-            .load_error_emissions
-            .load(std::sync::atomic::Ordering::Relaxed),
+        loader.state.load_error_emissions.load(Relaxed),
         1,
         "only the first failed read may emit an ERROR during backoff"
     );
-    assert_eq!(read_attempts.load(std::sync::atomic::Ordering::Relaxed), 2);
     let failure = loader
         .state
         .failed_scripts
@@ -949,6 +941,12 @@ fn read_failure_emits_one_error_during_backoff() {
         .clone();
     assert_eq!(failure.source_version, None);
     assert_eq!(failure.consecutive_failures, 1);
+
+    let loaded = loader.load_dir(dir.path()).unwrap();
+    assert_eq!(read_attempts.load(Relaxed), 2);
+    assert_eq!(loaded, 1);
+    assert!(loader.has_script("unreadable.js").unwrap());
+    assert!(loader.state.failed_scripts.lock().unwrap().is_empty());
 }
 
 #[test]
