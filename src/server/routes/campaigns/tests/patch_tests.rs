@@ -787,7 +787,20 @@ async fn postgres_campaign_stale_reports_satisfied_waits_and_overdue_nodes_pg() 
 #[tokio::test]
 async fn postgres_campaign_stale_reports_legacy_blocked_node_pg() {
     let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
-    let pool = fixture.connect_and_migrate().await;
+    let pool = crate::db::postgres::connect_test_pool(&fixture.database_url, "legacy campaign")
+        .await
+        .unwrap();
+    let migrations = sqlx::migrate!("./migrations/postgres");
+    sqlx::migrate::Migrator::with_migrations(
+        migrations
+            .iter()
+            .filter(|m| m.version < 230)
+            .cloned()
+            .collect(),
+    )
+    .run(&pool)
+    .await
+    .unwrap();
     let app = app(pool.clone());
     let legacy = json!({"id": "legacy", "title": "Legacy", "description": "", "status": "active",
     "round": 1, "revision": 1, "auto_queue": false,
@@ -814,10 +827,14 @@ async fn postgres_campaign_stale_reports_legacy_blocked_node_pg() {
             .unwrap();
     }
 
+    migrations.run(&pool).await.unwrap();
     let (_, read) = request(&app, Method::GET, "/campaigns/legacy", None, true).await;
     let mut update = read["campaign"].clone();
     update["expected_revision"] = json!(1);
     update["nodes"][1]["title"] = json!("Other, renamed");
+    update["nodes"][1]["phase"] = json!("deploy_check");
+    update["nodes"][1]["head_sha"] = json!("abc1234");
+    update["nodes"][1]["checks"] = json!([{"kind":"ci","cmd":"check","due_h":1}]);
     let (status, saved) = request(&app, Method::PUT, "/campaigns/legacy", Some(update), true).await;
     assert_eq!(
         status,
@@ -826,7 +843,29 @@ async fn postgres_campaign_stale_reports_legacy_blocked_node_pg() {
     );
     assert_eq!(saved["campaign"]["nodes"][0]["status"], "blocked");
 
+    let mut old_write = saved["campaign"].clone();
+    old_write["revision"] = json!(3);
+    for node in old_write["nodes"].as_array_mut().unwrap() {
+        for key in ["wait", "due_at", "checks"] {
+            node.as_object_mut().unwrap().remove(key);
+        }
+    }
+    for status in ["pending", "completed"] {
+        old_write["nodes"][1]["status"] = json!(status);
+        let error = sqlx::query(
+            "UPDATE campaigns SET revision = 3, document = $1 WHERE id = 'legacy' AND revision = 2",
+        )
+        .bind(&old_write)
+        .execute(&pool)
+        .await
+        .expect_err("old manual and sync writes must not discard the deploy check");
+        assert_eq!(
+            error.as_database_error().unwrap().constraint(),
+            Some("campaigns_node_plans")
+        );
+    }
     let (_, read) = request(&app, Method::GET, "/campaigns/legacy", None, true).await;
+    assert_eq!(read["campaign"], saved["campaign"]);
     assert_eq!(
         read["stale"],
         json!([{"node_id": "old-hold", "issue_url": null, "status": "blocked",
