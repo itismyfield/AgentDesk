@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::services::tui_o::shadow::capture::record_delimiter;
 use crate::services::tui_o::shadow::{ShadowProvider, SourceId, SourceRange, UnitKey, UnitKind};
 use crate::services::tui_prompt_dedupe::{
     ClaudeWriterInput, extract_claude_writer_input_with_entry_id, is_claude_absorbed_remove,
@@ -163,12 +164,9 @@ impl NoticeEvidence {
     }
 
     fn validate(&self) -> Result<(), String> {
-        if self.record.start >= self.record.end
-            || self.record.end - self.record.start != self.raw_record.len() as u64 + 1
-            || self.raw_record.is_empty()
-        {
-            return Err("input notice has no complete record evidence".into());
-        }
+        let delimiter = record_delimiter(self.record.start, self.record.end, &self.raw_record)
+            .filter(|_| !self.raw_record.is_empty())
+            .ok_or("input notice has no complete record evidence")?;
         if let Some(digest) = &self.prompt_sha256 {
             let expected = self
                 .prompt
@@ -185,7 +183,7 @@ impl NoticeEvidence {
         {
             return Err("input notice has an invalid native key".into());
         }
-        if self.prompt.is_some() || self.unit_key.is_some() {
+        if delimiter.is_empty() || self.prompt.is_some() || self.unit_key.is_some() {
             let input = classified_input(&self.raw_record)?;
             if self
                 .prompt

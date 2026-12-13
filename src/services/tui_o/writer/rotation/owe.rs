@@ -64,6 +64,32 @@ impl<B: BindingEvents> Sources<B> {
         );
     }
 
+    pub(super) fn finish(
+        &mut self,
+        store: &super::ChannelStore,
+        deriver: &mut UnitDeriver,
+        owed: &mut impl Owe,
+        bindings: Option<&[BindingEvent]>,
+    ) {
+        for cursor in store.cursors() {
+            let source = &cursor.source;
+            let key = source_key(source);
+            let through = cursor.captured_through;
+            if let Some(record) = deriver.restart_projection().pending_tail(source, through) {
+                self.owe_with_binding_log(
+                    deriver,
+                    owed,
+                    (source, &key),
+                    &record,
+                    (crate::services::tui_o::shadow::IDENTITY_VERSION, bindings),
+                );
+            }
+            if let Some(ended) = deriver.restart_projection().take(source, &key, through) {
+                owed.owe(source, &ended.record, deriver.end_projection(&ended));
+            }
+        }
+    }
+
     pub(super) fn owe_with_binding_log(
         &mut self,
         deriver: &mut UnitDeriver,
@@ -73,26 +99,32 @@ impl<B: BindingEvents> Sources<B> {
         (identity_version, bindings): (u32, Option<&[BindingEvent]>),
     ) {
         let mut derive = || {
-            deriver.derive_owed((source, key), record, identity_version, || match bindings {
-                Some(events) => self.notice_origin_from(source, record, events),
-                None => self.notice_origin(source, record),
+            deriver.derive_owed((source, key), record, identity_version, owed, |record| {
+                match bindings {
+                    Some(events) => self.notice_origin_from(source, record, events),
+                    None => self.notice_origin(source, record),
+                }
             })
         };
         let Some(link) = self.rotation.links.get(key) else {
-            return owed.owe(source, record, derive());
+            return derive();
         };
         match link.boundary {
             Boundary::Pending { .. } => {}
             Boundary::Owed { from } => {
-                if record.start >= from {
-                    let derived = match self.masked(link, record) {
-                        Ok(false) => derive(),
-                        Ok(true) => return,
-                        Err(reason) => vec![Derived::Blocked {
+                if record.start < from {
+                    return;
+                }
+                match self.masked(link, record) {
+                    Ok(false) => derive(),
+                    Ok(true) => {}
+                    Err(reason) => owed.owe(
+                        source,
+                        record,
+                        vec![Derived::Blocked {
                             reason: reason.into(),
                         }],
-                    };
-                    owed.owe(source, record, derived);
+                    ),
                 }
             }
             Boundary::Undecided => {
@@ -108,7 +140,7 @@ impl<B: BindingEvents> Sources<B> {
                         self.prefix_seen.insert(key.to_owned());
                     }
                     Some(Class::New) if self.prefix_seen.contains(key) => {
-                        owed.owe(source, record, derive());
+                        derive();
                         self.decide(key, Boundary::Owed { from: record.start });
                     }
                     _ => self.pend(key, record.start),

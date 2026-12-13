@@ -704,14 +704,8 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         let (writer, deriver) = (&mut self.writer, &mut self.deriver);
         let read = (self.sources.follow(writer))
             .and_then(|()| match &mut self.verified {
-                Some(log) => self
-                    .sources
-                    .capture(writer, deriver, log)
-                    .map(|()| super::restart_end::finish(writer.store(), deriver, log)),
-                None => self
-                    .sources
-                    .capture(writer, deriver, &mut self.owed)
-                    .map(|()| super::restart_end::finish(writer.store(), deriver, &mut self.owed)),
+                Some(log) => self.sources.capture(writer, deriver, log),
+                None => self.sources.capture(writer, deriver, &mut self.owed),
             })
             .and_then(|()| self.sources.tend(writer));
         if let Err(alarm) = read {

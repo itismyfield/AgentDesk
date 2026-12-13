@@ -9,10 +9,9 @@ use sha2::{Digest, Sha256};
 use super::binding::{BindingEvent, BindingEvents, BindingRecord, BindingTarget};
 use super::deliver::ChannelWriter;
 use super::pieces::UnitDeriver;
-use super::rotation::Owe;
 use super::{AlarmSink, DeliveryLease, DiscordPort, WriterAlarm};
 use crate::services::tui_o::shadow::capture::{
-    FileMatch, Fingerprint, file_identity, file_match, hash_record,
+    FileMatch, Fingerprint, file_identity, file_match, hash_record, record_delimiter,
 };
 use crate::services::tui_o::shadow::identity::{RecordFact, row_key};
 use crate::services::tui_o::shadow::seal::{TurnEvent, TurnTracker};
@@ -20,7 +19,6 @@ use crate::services::tui_o::shadow::{
     CapturedRecord, ShadowProvider, SourceBinding, SourceId, UnitKey,
 };
 use crate::services::tui_o::store::restart_end::{self, RestartEnd};
-use crate::services::tui_o::store::spool::source_key;
 
 pub(crate) fn same_source(left: &SourceId, right: &SourceId) -> bool {
     left.session_id == right.session_id
@@ -227,6 +225,11 @@ impl Default for Window {
     }
 }
 
+pub(super) enum RecordEnd {
+    Before(Option<Ended>),
+    After(Ended),
+}
+
 pub(super) struct Ended {
     pub source: SourceId,
     pub record: CapturedRecord,
@@ -243,7 +246,7 @@ pub(super) struct Projection {
 }
 
 impl Projection {
-    fn take(&mut self, source: &SourceId, key: &str, through: u64) -> Option<Ended> {
+    pub(super) fn take(&mut self, source: &SourceId, key: &str, through: u64) -> Option<Ended> {
         for end in &self.ends {
             if same_source(&end.source, source)
                 && through > end.cutoff
@@ -285,7 +288,7 @@ impl Projection {
         })
     }
 
-    pub(super) fn before(
+    fn before(
         &mut self,
         (channel_id, provider): (u64, ShadowProvider),
         (source, key): (&SourceId, &str),
@@ -376,25 +379,58 @@ impl Projection {
         })
     }
 
-    pub(super) fn late_delimiter(
-        &self,
-        source: &SourceId,
-        record: &CapturedRecord,
-    ) -> Option<(u64, bool)> {
-        let end = &self.ends[self.tail_before(source, record.start)?];
-        (record.end == end.cutoff.saturating_add(1) && record.line == end.tail())
-            .then(|| (end.cutoff, self.applied.contains(&end.end_id)))
+    pub(super) fn pending_tail(&self, source: &SourceId, start: u64) -> Option<CapturedRecord> {
+        let end = &self.ends[self.tail_before(source, start)?];
+        (!self.applied.contains(&end.end_id)).then(|| CapturedRecord {
+            start,
+            end: end.cutoff,
+            line: end.tail().to_vec(),
+        })
     }
 
-    pub(super) fn consume_tail(
+    pub(super) fn fold(
         &mut self,
+        owner: (u64, ShadowProvider),
+        (source, key): (&SourceId, &str),
+        record: &CapturedRecord,
+        parsed: Option<&(serde_json::Value, Vec<RecordFact>)>,
+    ) -> Option<RecordEnd> {
+        if let Some(index) = self.tail_before(source, record.start)
+            && record.line == self.ends[index].tail()
+            && let Some(delimiter) = record_delimiter(record.start, record.end, &record.line)
+        {
+            let ended = self.consume_tail(index, source, key, record, parsed);
+            if delimiter.is_empty() {
+                return ended.map(RecordEnd::After);
+            }
+            if self.applied.contains(&self.ends[index].end_id) {
+                let late = CapturedRecord {
+                    start: self.ends[index].cutoff,
+                    end: record.end,
+                    line: Vec::new(),
+                };
+                self.before(owner, (source, key), &late, None);
+                return ended.map(RecordEnd::After);
+            }
+        }
+        Some(RecordEnd::Before(self.before(
+            owner,
+            (source, key),
+            record,
+            parsed,
+        )))
+    }
+
+    fn consume_tail(
+        &mut self,
+        index: usize,
         source: &SourceId,
         key: &str,
-        start: u64,
-    ) -> Option<(Ended, bool)> {
-        let index = self.tail_before(source, start)?;
+        record: &CapturedRecord,
+        parsed: Option<&(serde_json::Value, Vec<RecordFact>)>,
+    ) -> Option<Ended> {
         if self.applied.contains(&self.ends[index].end_id)
-            || self.windows.get(key).map_or(0, |window| window.through) != start
+            || self.windows.get(key).map_or(0, |window| window.through) != record.start
         {
             return None;
         }
@@ -402,40 +438,28 @@ impl Projection {
             self.ends[index] = self.ends[index].renewed()?;
         }
         let end = &self.ends[index];
-        let (channel, provider) = (end.channel, end.provider);
         let cutoff = end.cutoff;
-        let line = end.tail().to_vec();
-        let value = serde_json::from_slice::<serde_json::Value>(&line).ok();
         if end
             .native_turn_id
             .as_deref()
-            .zip(
-                value
-                    .as_ref()
-                    .and_then(|value| value["payload"]["turn_id"].as_str()),
-            )
+            .zip(parsed.and_then(|(value, _)| value["payload"]["turn_id"].as_str()))
             .is_some_and(|(open, record)| open != record)
         {
             return None;
         }
-        let parsed = value.map(|value| {
-            let facts = crate::services::tui_o::shadow::identity::classify(provider, &value);
-            (value, facts)
-        });
-        let complete = parsed.is_some();
         let prior = self.windows.get(key).cloned();
         self.before(
-            (channel, provider),
+            (end.channel, end.provider),
             (source, key),
             &CapturedRecord {
-                start,
+                start: record.start,
                 end: cutoff,
-                line,
+                line: record.line.clone(),
             },
-            parsed.as_ref(),
+            parsed,
         );
         if let Some(ended) = self.take(source, key, cutoff) {
-            return Some((ended, complete));
+            return Some(ended);
         }
         match prior {
             Some(window) => {
@@ -446,10 +470,6 @@ impl Projection {
             }
         }
         None
-    }
-
-    pub(super) fn through(&mut self, source: &SourceId, through: u64) -> Option<Ended> {
-        self.take(source, &source_key(source), through)
     }
 }
 
@@ -541,28 +561,4 @@ where
     projection.ends = checked;
     projection.version = Some(version);
     Ok(())
-}
-
-pub(super) fn finish(
-    store: &crate::services::tui_o::store::ChannelStore,
-    deriver: &mut UnitDeriver,
-    owed: &mut impl Owe,
-) {
-    for cursor in store.cursors() {
-        if let Some((record, derived)) = deriver.derive_physical_tail(
-            &cursor.source,
-            &source_key(&cursor.source),
-            cursor.captured_through,
-            crate::services::tui_o::shadow::IDENTITY_VERSION,
-        ) {
-            owed.owe(&cursor.source, &record, derived);
-        }
-        if let Some(ended) = deriver
-            .restart_projection()
-            .through(&cursor.source, cursor.captured_through)
-        {
-            let derived = deriver.end_projection(&ended);
-            owed.owe(&ended.source, &ended.record, derived);
-        }
-    }
 }

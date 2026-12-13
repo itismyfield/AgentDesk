@@ -223,16 +223,20 @@ fn take_physical_tail(
     }))
 }
 
+pub(crate) fn record_delimiter(start: u64, end: u64, line: &[u8]) -> Option<&'static [u8]> {
+    match end.checked_sub(start)?.checked_sub(line.len() as u64)? {
+        0 => Some(b""),
+        1 => Some(b"\n"),
+        _ => None,
+    }
+}
+
 pub(crate) fn hash_record(hash: &mut Sha256, record: &CapturedRecord) -> bool {
-    let len = record.end - record.start;
-    let raw = record.line.len() as u64;
-    if len != raw && len != raw + 1 {
+    let Some(delimiter) = record_delimiter(record.start, record.end, &record.line) else {
         return false;
-    }
+    };
     hash.update(&record.line);
-    if len != raw {
-        hash.update(b"\n");
-    }
+    hash.update(delimiter);
     true
 }
 

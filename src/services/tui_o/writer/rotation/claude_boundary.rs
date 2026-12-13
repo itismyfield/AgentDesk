@@ -307,6 +307,7 @@ impl<B: BindingEvents> Sources<B> {
             }
         }
         self.reevaluate_boundaries(writer, deriver, owed, true)?;
+        self.finish(writer.store(), deriver, owed, None);
         self.flush(writer)?;
         if let Some(source) = self.stalled(deriver) {
             return Err(WriterAlarm::RotationStalled { source });

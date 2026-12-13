@@ -233,6 +233,7 @@ impl<B: BindingEvents> Sources<B> {
         }
         replay.begin_postprocess();
         self.restore_legacy_hops(writer)?;
+        self.finish(writer.store(), deriver, owed, bindings);
         self.flush(writer)?;
         for index in 0..self.readers.len() {
             let reader = &self.readers[index];
