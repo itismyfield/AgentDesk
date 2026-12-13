@@ -7,9 +7,9 @@
 | 모델 | 뜻 | 코드 |
 |---|---|---|
 | `tail` = `idle`/`user_submitted`/`streaming`/`unknown` | transcript 꼬리의 구조화 상태. `unknown`은 세션 메타데이터가 꼬리에 붙은 경우 | `tui_turn_state::runtime_binding_turn_state` (`src/services/tui_turn_state.rs:339`), `claude_meta::past_marker_envelope` |
-| `identity` = `read`/`unread` | 최근 user 행을 꼬리 256 KiB에서 찾았는가 | `ClaudeStopTurnIdentity::capture` (`src/services/discord/turn_bridge/tmux_runtime/claude_stop_identity.rs:146`) |
+| `identity` = `read`/`unread` | 최근 user 행을 꼬리 256 KiB에서 찾았는가 | `ClaudeStopTurnIdentity::capture` (`src/services/discord/turn_stop/claude_stop_identity.rs:146`) |
 | `screen` = `idle`/`words`/`spinner`/`footer` | 화면 증거. `words`는 실행 표시는 없고 프롬프트나 응답 본문에 chrome 낱말(`current work`, `esc to interrupt`)만 있는 유휴 화면 | `claude_stop_pane::chrome_rows`, `legacy_evidence`, `interrupt_offered` |
-| `Live`/`Offered` | stop 전용 판독: chrome 행의 스피너 프레임·interrupt 표시만 본다 | `claude_stop_pane.rs:61`, `:79`, `:90` |
+| `Live`/`Offered` | stop 전용 판독: chrome 행의 스피너 프레임·interrupt 표시만 본다 | `turn_stop/claude_stop_pane.rs`의 `chrome_rows`와 `legacy_evidence` |
 | `WideLive`/`WideOffered` | 수리 전 판독: 일반 busy 판독과 문자열 포함 검사라 `words`도 active로 읽는다 | `tmux_common::tmux_capture_indicates_claude_tui_actively_streaming` |
 | `Sends` | Esc 전달 판정 | `classify_tui_interrupt_phase` (`claude_stop_delivery.rs:179`), Herdr `deliver` (`codex_stop_delivery.rs:719`, `:791`) |
 
@@ -86,7 +86,7 @@ stateDiagram-v2
 
 ### 모델 전이와 코드 좌표
 
-표의 `tmux_runtime/`은 `src/services/discord/turn_bridge/tmux_runtime/`이다.
+표의 `turn_stop/`은 `src/services/discord/turn_stop/`이다.
 
 | 전이 | 코드 |
 |---|---|

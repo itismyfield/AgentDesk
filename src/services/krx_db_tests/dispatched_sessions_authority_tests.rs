@@ -3,7 +3,7 @@
 use crate::db::dispatched_sessions::selector_cleanup_tests::{
     TestPostgresDb, assert_cleanup_preserved_selectors, seed_session_with_selectors, session_state,
 };
-use crate::db::dispatched_sessions::*;
+use crate::db::dispatched_sessions::termination::disconnect_session_and_prepare_retry_pg;
 
 #[tokio::test]
 async fn disconnect_session_and_prepare_retry_pg_preserves_provider_selectors() {

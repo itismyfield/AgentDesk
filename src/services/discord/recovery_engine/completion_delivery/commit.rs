@@ -20,8 +20,10 @@ impl CapturedReadyDeliveryCommit {
         {
             return None;
         }
-        let delivered = matches!(self.delivery.outcome, RecoveryRelayOutcome::Delivered);
-        let withheld = delivered && self.delivery.body_withheld;
+        let delivered = self.delivery.outcome.delivered();
+        let optional_notice = self.delivery.outcome == RecoveryRelayOutcome::NoticeOnly
+            && self.state.tui_terminal_error.is_none();
+        let withheld = self.delivery.body_withheld && (delivered || optional_notice);
         if withheld {
             let stamp = inflight::TerminalReceiptStamp {
                 outcome: crate::db::turns::TerminalOutcome::Failed,
