@@ -55,6 +55,7 @@ SPLIT_INVENTORY = (
     ('guards', 'Hotfile LOC ratchet guard (#3565)'),
     ('guards', 'Dead-code suppression ratchet'),
     ('guards', 'Const bool switch ratchet'),
+    ('guards', 'try_get swallow ratchet (#9104)'),
     ('guards', 'Environment bool single parser'),
     ('guards', 'Discord log field-key drift guard (#4218)'),
     ('guards', 'Inflight blind-save ratchet guard (#4259)'),
