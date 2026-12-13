@@ -219,4 +219,118 @@ fn a_herdr_reply_never_takes_another_turns_fallback_body() {
     let (result, frames) = read_rollout(&fallback, &token, true, |_, _| true);
     assert!(matches!(result, ReadOutputResult::Completed { .. }));
     assert_eq!(terminal_frames(&frames), ["native:Completed:own partial"]);
+
+    use crate::services::agent_protocol::{CodexTurnError, NativeTerminalKind};
+    let message = "Usage limit reached. Try again at 2026-12-13T10:29:00+09:00.";
+    let code = "usage_limit_exceeded";
+    let quota = |turn: Option<&str>, message: &str, fallback: Option<&str>| {
+        record(
+            json!({"type": "event_msg", "payload": {"type": "task_complete",
+            "turn_id": turn, "last_agent_message": fallback,
+            "error": {"message": message, "codex_error_info": code}}}),
+        )
+    };
+    let before = running_turn()
+        + &quota(Some("t0"), "foreign error", Some("foreign fallback"))
+        + &quota(None, "anonymous error", Some("anonymous fallback"));
+    let expected = CodexTurnError {
+        code: code.into(),
+        message: message.into(),
+    };
+    for (ending, text, error) in [
+        (
+            quota(Some("t1"), message, Some("own partial")),
+            "own partial",
+            Some(&expected),
+        ),
+        (complete("t1", "normal partial"), "normal partial", None),
+    ] {
+        let accepted = before.clone() + &ending;
+        let end = accepted.len() as u64;
+        let bytes = accepted.clone() + &quota(Some("t2"), "later error", None);
+        std::fs::write(&fallback, &bytes).unwrap();
+        let (result, frames) = read_rollout(&fallback, &token, true, |_, _| true);
+        assert_eq!(result, ReadOutputResult::Completed { offset: end });
+        assert_eq!(
+            terminal_frames(&frames),
+            [format!("native:Completed:{text}")]
+        );
+        assert!(
+            !frames
+                .iter()
+                .any(|frame| matches!(frame, StreamMessage::Error { .. }))
+        );
+        let Some(StreamMessage::CodexTuiTerminalDone {
+            kind,
+            error: actual,
+            complete_record_end,
+            ..
+        }) = frames.last()
+        else {
+            panic!("{frames:?}");
+        };
+        assert_eq!(actual.as_ref(), error);
+        let mut file = std::fs::File::open(&fallback).unwrap();
+        let override_ =
+            &crate::services::provider::cancel_token_claude_interrupt::HERDR_SETTLEMENT_OVERRIDE;
+        let was = override_.replace(true);
+        let replay = super::RolloutRecordDecoder::replay_herdr_turn(
+            &mut file,
+            0,
+            bytes.len() as u64,
+            &token,
+        );
+        override_.set(was);
+        let replay = replay.unwrap();
+        assert_eq!(
+            (
+                replay.kind,
+                replay.end,
+                replay.error.as_ref(),
+                replay.result.as_str()
+            ),
+            (*kind, *complete_record_end, error, text)
+        );
+
+        let (tx, rx) = mpsc::channel();
+        let sender = super::RelaySuppressionSender::new(&tx, None);
+        let mut state = super::RolloutParseState::default();
+        let accept = super::RecordAcceptance::new(None).with_own_turn(Some("t1"), &mut state);
+        for line in accepted.split_inclusive('\n') {
+            assert_eq!(accept.accept_next_record(&state), super::NextRecord::Accept);
+            state.record(line.len());
+            super::process_rollout_line_bytes(line.as_bytes(), &sender, &mut state);
+        }
+        state.tmux_session_name = Some(LOGICAL.into());
+        assert_eq!(
+            super::native_turn_eof(
+                &sender,
+                &mut state,
+                &fallback,
+                (0, Some("nonce"), true),
+                &accept
+            ),
+            Some(ReadOutputResult::Completed { offset: end })
+        );
+        let ordinary = rx.try_iter().collect::<Vec<_>>();
+        let Some(StreamMessage::CodexTuiTerminalDone {
+            kind: NativeTerminalKind::Completed,
+            error: actual,
+            complete_record_end,
+            result,
+            ..
+        }) = ordinary.last()
+        else {
+            panic!("{ordinary:?}");
+        };
+        assert_eq!(
+            (actual.as_ref(), *complete_record_end, result.as_str()),
+            (error, end, text)
+        );
+        assert!(
+            !ordinary
+                .iter()
+                .any(|frame| matches!(frame, StreamMessage::Error { .. }))
+        );
+    }
 }

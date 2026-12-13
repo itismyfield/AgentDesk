@@ -7,7 +7,9 @@ use super::{
     NextRecord, RecordAcceptance, RelaySuppressionSender, RolloutParseState, herdr_terminal_kind,
     promote_own_task_complete_fallback_text,
 };
-use crate::services::agent_protocol::{NativeTerminalKind, StreamMessage, codex_payload_turn_id};
+use crate::services::agent_protocol::{
+    CodexTurnError, NativeTerminalKind, StreamMessage, codex_payload_turn_id,
+};
 #[cfg(unix)]
 use crate::services::claude::herdr_turn::EndedTurn;
 use crate::services::provider::CancelToken;
@@ -17,6 +19,7 @@ use crate::services::provider::CancelToken;
 pub struct ReplayedTerminal {
     pub kind: NativeTerminalKind,
     pub end: u64,
+    pub error: Option<CodexTurnError>,
     pub(crate) result: String,
 }
 
@@ -100,6 +103,7 @@ impl super::RolloutRecordDecoder {
         Some(ReplayedTerminal {
             kind,
             end: start.saturating_add(state.bytes_read),
+            error: state.terminal_error().cloned(),
             result: state.final_text,
         })
     }

@@ -1,7 +1,7 @@
 use super::*;
 use crate::services::session_host::with_tmux_source_authority;
 
-pub(super) async fn admit_uncaptured_terminal(
+async fn admit_uncaptured_terminal(
     local: &mut InflightTurnState,
     baseline: &mut InflightTurnState,
     expected: &InflightTurnIdentity,
@@ -17,14 +17,6 @@ pub(super) async fn admit_uncaptured_terminal(
     ) {
         return Ok((message, None, false));
     }
-    let requires_admission = matches!(
-        &message,
-        StreamMessage::CodexTuiTerminalDone {
-            kind: crate::services::agent_protocol::NativeTerminalKind::Aborted,
-            ..
-        }
-    ) || (can_deliver_directly
-        && matches!(&message, StreamMessage::CodexTuiTerminalDone { result, .. } if result.is_empty()));
     let mut owned_local = local.clone();
     let mut owned_baseline = baseline.clone();
     let expected = expected.clone();
@@ -42,11 +34,290 @@ pub(super) async fn admit_uncaptured_terminal(
     .map_err(|_| GuardedSaveOutcome::IoError)?;
     *local = owned_local;
     *baseline = owned_baseline;
-    // Direct empty completions and aborts keep their obligation when source proof is rejected.
-    match admitted {
-        (_, None, _) if requires_admission => Err(GuardedSaveOutcome::AuthorityPinned),
-        admitted => Ok(admitted),
+    admitted
+}
+
+impl InflightTurnState {
+    /// Captured native completions require the reader's file, generation and
+    /// original actor. Invalid evidence never degrades to an unpinned Done;
+    /// Codex callers without a captured source retain their established gate.
+    pub async fn admit_tui_terminal_frame(
+        &mut self,
+        baseline: &mut InflightTurnState,
+        expected: &InflightTurnIdentity,
+        can_deliver_directly: bool,
+        actor_authority: (
+            &SharedData,
+            &std::sync::Arc<crate::services::provider::CancelToken>,
+        ),
+        observed_response: &str,
+        message: StreamMessage,
+    ) -> Result<
+        (
+            StreamMessage,
+            Option<TuiTerminalRange>,
+            bool,
+            Option<NativeTerminalKind>,
+        ),
+        GuardedSaveOutcome,
+    > {
+        let (provider, runtime, error) = match &message {
+            StreamMessage::CodexTuiTerminalDone {
+                captured_source: Some(_),
+                error,
+                ..
+            } => (
+                ProviderKind::Codex,
+                RuntimeHandoffKind::CodexTui,
+                error.clone(),
+            ),
+            _ => (ProviderKind::Claude, RuntimeHandoffKind::ClaudeTui, None),
+        };
+        let (StreamMessage::ClaudeTuiTerminalDone {
+            result,
+            session_id,
+            transcript_path,
+            tmux_session_name,
+            turn_nonce,
+            source_start,
+            complete_record_end,
+            generation_mtime_ns,
+            source_file_dev,
+            source_file_ino,
+            actor,
+            kind,
+        }
+        | StreamMessage::CodexTuiTerminalDone {
+            result,
+            session_id,
+            rollout_path: transcript_path,
+            tmux_session_name,
+            turn_nonce,
+            source_start,
+            complete_record_end,
+            captured_source:
+                Some(crate::services::agent_protocol::CapturedTuiTerminalSource {
+                    generation_mtime_ns,
+                    source_file_dev,
+                    source_file_ino,
+                    actor,
+                }),
+            kind,
+            error: _,
+        }) = message
+        else {
+            let admitted =
+                admit_uncaptured_terminal(self, baseline, expected, can_deliver_directly, message);
+            return admitted
+                .await
+                .map(|(msg, range, terminal)| (msg, range, terminal, None));
+        };
+        let (shared, bridge_actor) = actor_authority;
+        let result = if result.trim().is_empty() {
+            observed_response.to_owned()
+        } else {
+            result
+        };
+        let mismatch = GuardedSaveOutcome::SuccessorOwned;
+        let captured = actor.upgrade().ok_or(mismatch)?;
+        if !std::sync::Arc::ptr_eq(&captured, bridge_actor)
+            || bridge_actor.turn_nonce() != Some(turn_nonce.as_str())
+        {
+            return Err(mismatch);
+        }
+        let mailbox = shared
+            .mailbox_peek(serenity::all::ChannelId::new(self.channel_id))
+            .ok_or(mismatch)?;
+        if !mailbox
+            .snapshot()
+            .await
+            .cancel_token
+            .as_ref()
+            .is_some_and(|current| std::sync::Arc::ptr_eq(current, &captured))
+        {
+            return Err(mismatch);
+        }
+        if generation_mtime_ns == 0
+            && crate::services::provider::herdr_provider_terminal_only(Some(bridge_actor)).is_some()
+        {
+            let frame = herdr_terminal_admission::HerdrFrame {
+                provider,
+                result,
+                session_id,
+                path: transcript_path,
+                logical: tmux_session_name,
+                turn_nonce,
+                source_start,
+                end: complete_record_end,
+                file: (source_file_dev, source_file_ino),
+                kind,
+                error,
+            };
+            return self
+                .admit_herdr_terminal(baseline, expected, can_deliver_directly, captured, frame)
+                .await;
+        }
+        #[cfg(any(test, feature = "test-support"))]
+        let hook = crate::services::discord::turn_bridge::TERMINAL_PREPARE_TEST_HOOK
+            .lock()
+            .unwrap()
+            .clone();
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(hook) = hook
+            && hook.channel_id == self.channel_id
+            && hook.before_admission
+        {
+            hook.entered.notify_one();
+            hook.release.notified().await;
+        }
+        let admission = CapturedTerminalAdmission {
+            provider,
+            runtime,
+            result,
+            session_id,
+            transcript_path,
+            tmux_session_name,
+            turn_nonce,
+            source_start,
+            complete_record_end,
+            generation_mtime_ns,
+            source_file_dev,
+            source_file_ino,
+            captured,
+            can_deliver_directly,
+            kind,
+            error,
+        };
+        let mut local = self.clone();
+        let mut persisted = baseline.clone();
+        let expected = expected.clone();
+        // Keep the complete lock-held transaction off the scheduler, including release.
+        let (outcome, local, persisted) = tokio::task::spawn_blocking(move || {
+            let outcome = admission.admit(&mut local, &mut persisted, &expected);
+            (outcome, local, persisted)
+        })
+        .await
+        .map_err(|_| GuardedSaveOutcome::IoError)?;
+        *self = local;
+        *baseline = persisted;
+        outcome.map(|(msg, range, terminal)| (msg, range, terminal, None))
     }
+
+    pub(in crate::services::discord) fn admit_codex_tui_terminal_frame(
+        &mut self,
+        persisted_baseline: &mut InflightTurnState,
+        expected: &InflightTurnIdentity,
+        can_deliver_directly: bool,
+        message: StreamMessage,
+    ) -> Result<(StreamMessage, Option<CodexRange>, bool), GuardedSaveOutcome> {
+        let StreamMessage::CodexTuiTerminalDone {
+            result,
+            session_id,
+            rollout_path,
+            tmux_session_name,
+            turn_nonce,
+            source_start,
+            complete_record_end,
+            captured_source: None,
+            kind,
+            error,
+        } = message
+        else {
+            return Ok((message, None, false));
+        };
+        let done = StreamMessage::Done {
+            result: result.clone(),
+            session_id: session_id.clone(),
+        };
+        let required = error.is_some()
+            || kind == NativeTerminalKind::Aborted
+            || (can_deliver_directly && result.is_empty());
+        let admitted = inflight_runtime_root()
+            .ok_or(GuardedSaveOutcome::AuthorityPinned)
+            .and_then(|root| {
+                admit_codex_terminal_range_in_root(
+                    &root,
+                    (self, persisted_baseline),
+                    expected,
+                    can_deliver_directly,
+                    (&result, session_id.as_deref(), &rollout_path, kind, error),
+                    (&tmux_session_name, &turn_nonce),
+                    (source_start, complete_record_end),
+                )
+            });
+        let range = match admitted {
+            Ok(range) => Some(range),
+            Err(_) if required => return Err(GuardedSaveOutcome::AuthorityPinned),
+            Err(_) => None,
+        };
+        Ok((done, range, true))
+    }
+}
+
+fn admit_codex_terminal_range_in_root(
+    root: &Path,
+    states: (&mut InflightTurnState, &mut InflightTurnState),
+    expected: &InflightTurnIdentity,
+    can_deliver_directly: bool,
+    frame: (
+        &str,
+        Option<&str>,
+        &str,
+        NativeTerminalKind,
+        Option<CodexTurnError>,
+    ),
+    authority: (&str, &str),
+    range: (u64, u64),
+) -> Result<CodexRange, GuardedSaveOutcome> {
+    let (local, baseline) = states;
+    let (result, session, rollout, kind, error) = frame;
+    let (tmux, nonce) = authority;
+    let (start, end) = range;
+    let session = nonempty(session).ok_or(GuardedSaveOutcome::Unnameable)?;
+    let tmux = nonempty(Some(tmux)).ok_or(GuardedSaveOutcome::Unnameable)?;
+    let nonce = nonempty(Some(nonce)).ok_or(GuardedSaveOutcome::Unnameable)?;
+    if !can_deliver_directly
+        || local.provider_kind() != Some(ProviderKind::Codex)
+        || local.runtime_kind != Some(RuntimeHandoffKind::CodexTui)
+        || !StreamRelayAuthority::from_state(local).bridge_owns_relay()
+        || local.response_sent_offset != 0
+        || !body_admissible(result)
+        || end <= start
+    {
+        return Err(GuardedSaveOutcome::AuthorityPinned);
+    }
+    let path = inflight_state_path(root, &ProviderKind::Codex, local.channel_id);
+    let _lock = lock_inflight_state_path(&path).map_err(|_| GuardedSaveOutcome::IoError)?;
+    let fresh = read_inflight_state_for_guarded_write(
+        &path,
+        &ProviderKind::Codex,
+        local.channel_id,
+        expected,
+        "turn_bridge::codex_terminal_range",
+    )?;
+    if !expected.matches_state(&fresh)
+        || fresh.runtime_kind != Some(RuntimeHandoffKind::CodexTui)
+        || fresh.tmux_session_name.as_deref() != Some(tmux)
+        || !nonce_matches(&fresh, nonce)
+        || !range_matches(&fresh, start)
+        || fresh.response_sent_offset != 0
+        || fresh.restart_mode.is_some()
+        || fresh.rebind_origin
+        || fresh.terminal_delivery_committed
+        || !StreamRelayAuthority::from_state(&fresh).bridge_owns_relay()
+    {
+        return Err(GuardedSaveOutcome::from_durable_authority(&fresh));
+    }
+    let (canonical, generation) = legacy_source(&fresh, rollout, tmux, session, (start, end))?;
+    persist_terminal_range(
+        root,
+        &path,
+        (local, baseline),
+        fresh,
+        can_deliver_directly,
+        (result, canonical, session, kind, error),
+        ((start, end), generation, None),
+    )
 }
 
 pub(super) fn nonce_matches(row: &InflightTurnState, nonce: &str) -> bool {
@@ -93,26 +364,27 @@ pub(super) fn legacy_source(
     Ok((canonical, generation))
 }
 
-pub(super) struct CapturedTerminalAdmission {
-    pub(super) provider: ProviderKind,
-    pub(super) runtime: RuntimeHandoffKind,
-    pub(super) result: String,
-    pub(super) session_id: Option<String>,
-    pub(super) transcript_path: String,
-    pub(super) tmux_session_name: String,
-    pub(super) turn_nonce: String,
-    pub(super) source_start: u64,
-    pub(super) complete_record_end: u64,
-    pub(super) generation_mtime_ns: i64,
-    pub(super) source_file_dev: u64,
-    pub(super) source_file_ino: u64,
-    pub(super) captured: std::sync::Arc<crate::services::provider::CancelToken>,
-    pub(super) can_deliver_directly: bool,
-    pub(super) kind: crate::services::agent_protocol::NativeTerminalKind,
+struct CapturedTerminalAdmission {
+    provider: ProviderKind,
+    runtime: RuntimeHandoffKind,
+    result: String,
+    session_id: Option<String>,
+    transcript_path: String,
+    tmux_session_name: String,
+    turn_nonce: String,
+    source_start: u64,
+    complete_record_end: u64,
+    generation_mtime_ns: i64,
+    source_file_dev: u64,
+    source_file_ino: u64,
+    captured: std::sync::Arc<crate::services::provider::CancelToken>,
+    can_deliver_directly: bool,
+    kind: NativeTerminalKind,
+    error: Option<CodexTurnError>,
 }
 
 impl CapturedTerminalAdmission {
-    pub(super) fn admit(
+    fn admit(
         self,
         local: &mut InflightTurnState,
         baseline: &mut InflightTurnState,
@@ -134,6 +406,7 @@ impl CapturedTerminalAdmission {
             captured,
             can_deliver_directly,
             kind,
+            error,
         } = self;
         let mismatch = GuardedSaveOutcome::SuccessorOwned;
         let root = inflight_runtime_root().ok_or(mismatch)?;
@@ -225,7 +498,7 @@ impl CapturedTerminalAdmission {
                 (local, &mut *baseline),
                 fresh,
                 can_deliver_directly,
-                (&result, canonical, &session),
+                (&result, canonical, &session, kind, error),
                 (
                     (source_start, complete_record_end),
                     generation_mtime_ns,
@@ -244,7 +517,7 @@ impl CapturedTerminalAdmission {
             crate::services::tui_prompt_dedupe::register_tmux_runtime_binding_under_source_authority(authority, binding);
             Ok((
                 StreamMessage::Done { result, session_id },
-                Some(range.of_kind(kind)),
+                Some(range),
                 true,
             ))
         })

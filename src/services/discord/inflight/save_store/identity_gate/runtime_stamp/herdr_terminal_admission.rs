@@ -16,6 +16,7 @@ pub(super) struct HerdrFrame {
     pub(super) end: u64,
     pub(super) file: (u64, u64),
     pub(super) kind: NativeTerminalKind,
+    pub(super) error: Option<CodexTurnError>,
 }
 
 /// A turn's first terminal as the provider's own reader policy accepts it.
@@ -23,6 +24,52 @@ struct Replayed {
     kind: NativeTerminalKind,
     start: u64,
     end: u64,
+    error: Option<CodexTurnError>,
+}
+
+impl InflightTurnState {
+    /// A Herdr typed terminal: admitted, it becomes the turn's Done carrying its kind; refused, it
+    /// stays an error, so no Herdr terminal degrades to a terminal-capable plain Done.
+    pub(super) async fn admit_herdr_terminal(
+        &mut self,
+        baseline: &mut InflightTurnState,
+        expected: &InflightTurnIdentity,
+        can_deliver_directly: bool,
+        actor: std::sync::Arc<crate::services::provider::CancelToken>,
+        frame: HerdrFrame,
+    ) -> Result<
+        (
+            StreamMessage,
+            Option<TuiTerminalRange>,
+            bool,
+            Option<NativeTerminalKind>,
+        ),
+        GuardedSaveOutcome,
+    > {
+        let (mut local, mut persisted, expected) =
+            (self.clone(), baseline.clone(), expected.clone());
+        let done = StreamMessage::Done {
+            result: frame.result.clone(),
+            session_id: frame.session_id.clone(),
+        };
+        #[cfg(any(test, feature = "test-support"))]
+        let binding_root = crate::services::tui_prompt_dedupe::binding_events::test_root();
+        // The marker, binding log and transcript reads and the lock-held commit stay off the scheduler.
+        let (admitted, local, persisted) = tokio::task::spawn_blocking(move || {
+            #[cfg(any(test, feature = "test-support"))]
+            crate::services::tui_prompt_dedupe::binding_events::set_test_root(
+                binding_root.as_deref(),
+            );
+            let states = (&mut local, &mut persisted);
+            let admitted = frame.admit(states, &expected, can_deliver_directly, &actor);
+            (admitted, local, persisted)
+        })
+        .await
+        .map_err(|_| GuardedSaveOutcome::IoError)?;
+        *self = local;
+        *baseline = persisted;
+        admitted.map(|kind| (done, None, true, Some(kind)))
+    }
 }
 
 impl HerdrFrame {
@@ -133,6 +180,9 @@ impl HerdrFrame {
             if replayed.kind != self.kind {
                 return Err(self.refuse("kind", Some(&replayed), refused));
             }
+            if replayed.error != self.error {
+                return Err(self.refuse("error", Some(&replayed), refused));
+            }
             if fresh.turn_nonce.as_deref() != Some(self.turn_nonce.as_str())
                 || fresh.rebind_origin
                 || fresh.restart_mode.is_some()
@@ -146,7 +196,8 @@ impl HerdrFrame {
                     GuardedSaveOutcome::from_durable_authority(&fresh),
                 ));
             }
-            fresh.tui_terminal_kind = Some(self.kind);
+            fresh.tui_terminal_kind = Some(replayed.kind);
+            fresh.tui_terminal_error.clone_from(&replayed.error);
             // The bridge ends on this kind before any runtime handoff, so the row names its TUI
             // here: the body's owner is judged from it.
             fresh.runtime_kind = fresh.runtime_kind.or(match self.provider {
@@ -186,6 +237,9 @@ impl HerdrFrame {
             }
             baseline.clone_from(&persisted);
             local.tui_terminal_kind = persisted.tui_terminal_kind;
+            local
+                .tui_terminal_error
+                .clone_from(&persisted.tui_terminal_error);
             local.runtime_kind = persisted.runtime_kind;
             local.save_generation = persisted.save_generation;
             Ok(self.kind)
@@ -218,6 +272,7 @@ impl HerdrFrame {
             kind: NativeTerminalKind::Aborted,
             start: turn.start,
             end: self.end,
+            error: None,
         };
         (turn.start == self.source_start).then_some((replayed, turn.prompt))
     }
@@ -365,13 +420,19 @@ fn replay(
                 kind: terminal.kind,
                 start: start.offset,
                 end: terminal.end,
+                error: terminal.error,
             })
         }
         #[cfg(unix)]
         ProviderKind::Claude => {
             let replay = crate::services::claude::herdr_turn::replay_herdr_turn;
             let (start, kind, end) = replay(file, start.submitted_at?, len)?;
-            Some(Replayed { kind, start, end })
+            Some(Replayed {
+                kind,
+                start,
+                end,
+                error: None,
+            })
         }
         _ => None,
     }

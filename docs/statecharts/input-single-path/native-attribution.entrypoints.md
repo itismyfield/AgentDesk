@@ -474,11 +474,11 @@ main `984d802d9f`에서 아래 4개 시험 파일이 삭제됐다. 이 파일의
 | `src/services/discord/inflight/save_store/identity_gate/captured_nonce.rs:76` | `read_owned_row_for_guarded_write` | ProjectionSave / ProjectionClear (공통 lock·identity 구현과 alias) |
 | `src/services/discord/inflight/save_store/identity_gate/completion_preserve.rs:129` | `save_inflight_state_if_matches_identity_in_root` | ProjectionSave / ProjectionClear (공통 lock·identity 구현과 alias) |
 | `src/services/discord/inflight/save_store/identity_gate/heartbeat.rs:61` | `touch_inflight_state_if_matches_identity_in_root` | ProjectionSave / ProjectionClear (공통 lock·identity 구현과 alias) |
-| `src/services/discord/inflight/save_store/identity_gate/runtime_stamp.rs:254` | `persist_terminal_range` | ProjectionSave / ProjectionClear (공통 lock·identity 구현과 alias) |
-| `src/services/discord/inflight/save_store/identity_gate/runtime_stamp.rs:585` | `stamp_runtime_handoff_if_matches_identity_in_root` | ProjectionSave / ProjectionClear (공통 lock·identity 구현과 alias) |
-| `src/services/discord/inflight/save_store/identity_gate/runtime_stamp.rs:688` | `stamp_runtime_handoff_if_matches_identity_in_root` | ProjectionSave / ProjectionClear (공통 lock·identity 구현과 alias) |
-| `src/services/discord/inflight/save_store/identity_gate/runtime_stamp/herdr_terminal_admission.rs:151` | `admit` | ProjectionSave / ProjectionClear (공통 lock·identity 구현과 alias) |
-| `src/services/discord/inflight/save_store/identity_gate/runtime_stamp/herdr_terminal_admission.rs:207` | `take_drain_restart` | ProjectionSave / ProjectionClear (공통 lock·identity 구현과 alias) |
+| `src/services/discord/inflight/save_store/identity_gate/runtime_stamp.rs:164` | `persist_terminal_range` | ProjectionSave / ProjectionClear (공통 lock·identity 구현과 alias) |
+| `src/services/discord/inflight/save_store/identity_gate/runtime_stamp.rs:460` | `stamp_runtime_handoff_if_matches_identity_in_root` | ProjectionSave / ProjectionClear (공통 lock·identity 구현과 alias) |
+| `src/services/discord/inflight/save_store/identity_gate/runtime_stamp.rs:587` | `stamp_runtime_handoff_if_matches_identity_in_root` | ProjectionSave / ProjectionClear (공통 lock·identity 구현과 alias) |
+| `src/services/discord/inflight/save_store/identity_gate/runtime_stamp/herdr_terminal_admission.rs:219` | `admit` | ProjectionSave / ProjectionClear (공통 lock·identity 구현과 alias) |
+| `src/services/discord/inflight/save_store/identity_gate/runtime_stamp/herdr_terminal_admission.rs:327` | `take_drain_restart` | ProjectionSave / ProjectionClear (공통 lock·identity 구현과 alias) |
 | `src/services/discord/inflight/save_store/identity_gate/stream_loop_patch.rs:153` | `save_stream_tick_state_preserving_current_message_races_in_root_with_mode` | ProjectionSave / ProjectionClear (공통 lock·identity 구현과 alias) |
 | `src/services/discord/inflight/save_store/identity_gate/stream_loop_patch.rs:389` | `save_stream_tick_state_preserving_current_message_races_in_root_with_mode` | ProjectionSave / ProjectionClear (공통 lock·identity 구현과 alias) |
 | `src/services/discord/inflight/save_store/identity_gate/stream_loop_patch.rs:503` | `patch_restart_mode_if_matches_identity_in_root` | ProjectionSave / ProjectionClear (공통 lock·identity 구현과 alias) |
@@ -497,6 +497,18 @@ main `984d802d9f`에서 아래 4개 시험 파일이 삭제됐다. 이 파일의
 | `src/services/discord/recovery_engine/herdr_admitted_restart.rs:178` | `settle_checked` | ProjectionSave / ProjectionClear (공통 lock·identity 구현과 alias) |
 | `src/services/discord/tui_direct_pending_start/turn_retirement.rs:115` | `retire_channel` | ProjectionSave / ProjectionClear (공통 lock·identity 구현과 alias) |
 | `src/services/discord/turn_finalizer/episode/row_retirement.rs:105` | `retire_drifted_row` | ProjectionSave / ProjectionClear (공통 lock·identity 구현과 alias) |
+
+### Codex 자기 턴 오류의 승인과 재시작 (#9075)
+
+| 동작 | 코드 좌표 | 모델 대응 |
+|---|---|---|
+| 자기 턴 종료 오류 생산 | `src/services/codex_tui/rollout_tail/parser.rs:526–552,747,857`, `parser/herdr_replay.rs:92–110` | 동일 turn_id의 첫 `task_complete`를 단일 종료 frame에 묶는다. 재생도 같은 판정을 사용한다. |
+| Herdr 승인 | `src/services/discord/inflight/save_store/identity_gate/runtime_stamp/herdr_terminal_admission.rs:148–242` | ProjectionSave: 원본 파일·actor·nonce·range와 재생 결과를 확인한다. 원본의 종료 종류와 오류를 동일 snapshot에 저장한다. 불일치는 쓰기·안내 없이 거절한다. |
+| 공용 native 승인 | `src/services/discord/inflight/save_store/identity_gate/runtime_stamp/captured_terminal_admission.rs:44,206,257,387`, `runtime_stamp.rs:155–174` | ProjectionSave: 포착한 실행 증거의 기존 관문 또는 기존 비포착 범위 관문을 사용한다. 오류가 있으면 부분 본문도 승인 없는 Done으로 바꾸지 않는다. |
+| 저장 직후 정지와 재시작 | `src/services/discord/recovery_engine/herdr_admitted_restart.rs:120–133`, `completion_delivery/native_terminal_notice.rs:127–166` | 승인 저장에 Failed 영수증은 없다. 이전 프로세스의 snapshot이 안내의 근거다. Skip·전송 실패에는 기존 행을 보존한다. |
+| ACK 직후 정지와 정산 | `src/services/discord/recovery_engine/herdr_admitted_restart.rs:174–204`, `src/services/discord/inflight/clear_store/identity.rs:336–389` | ObserveProof → Settle → ProjectionClear: 실제 안내 ACK 뒤 Failed 영수증을 확정하고 일치하는 행만 해제한다. 이미 ACK된 안내는 다시 쓰지 않는다. |
+
+`NativeInputAttribution.tla:126–143`의 승인 증명·정산·해제 순서는 바뀌지 않는다. 모델에서 생략한 두 정지 경계는 기존 `herdr_terminal_restart_tests.rs::an_admitted_ack_outlives_a_stop_before_cleanup_pg`의 O 양쪽 subprocess가 대조한다.
 
 ## kick: 173행 (시험·주석 제외 293행)
 

@@ -712,6 +712,7 @@ fn forward_idle_stream_into_bridge_with_logging(
                             },
                         ),
                         kind: crate::services::agent_protocol::NativeTerminalKind::Completed,
+                        error: None,
                     }
                 } else {
                     StreamMessage::ClaudeTuiTerminalDone {

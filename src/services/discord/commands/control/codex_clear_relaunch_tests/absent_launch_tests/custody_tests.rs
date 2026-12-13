@@ -76,6 +76,7 @@ pub(in crate::services::discord) async fn admitted_terminal(
             actor: Arc::downgrade(&actor),
         }),
         kind: NativeTerminalKind::Completed,
+        error: None,
     };
     let mut baseline = local.clone();
     let (_, range, terminal, _) = local

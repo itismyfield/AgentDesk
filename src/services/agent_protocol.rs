@@ -246,6 +246,7 @@ pub enum StreamMessage {
         complete_record_end: u64,
         captured_source: Option<CapturedTuiTerminalSource>,
         kind: NativeTerminalKind,
+        error: Option<CodexTurnError>,
     },
     /// Claude terminal read from the captured file descriptor and actor.
     ClaudeTuiTerminalDone {

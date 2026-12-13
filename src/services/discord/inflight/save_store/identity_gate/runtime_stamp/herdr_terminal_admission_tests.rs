@@ -351,6 +351,84 @@ async fn a_herdr_codex_terminal_is_admitted_only_from_this_tokens_own_turn() {
         assert_eq!(case.admit(forged).await, None, "{body}");
         assert_eq!(case.durable_kind(), None);
     }
+
+    let message = "Usage limit reached. Try again at 2026-12-13T10:29:00+09:00.";
+    let error = CodexTurnError {
+        message: message.into(),
+        code: "usage_limit_exceeded".into(),
+    };
+    let terminal = serde_json::json!({"type":"event_msg","payload":{"type":"task_complete",
+        "turn_id":"t1","last_agent_message":"own partial","error":{
+            "message": message,"codex_error_info":error.code.as_str()}}});
+    let body = codex("task_started", Some("t1")) + &reply("partial") + &format!("{terminal}\n");
+    let mut case = Case::new(temp.path(), 8, ProviderKind::Codex, &body, 0, None).await;
+    let frame = case.read(0);
+    let channel = case.channel;
+    let durable = || {
+        crate::services::discord::inflight::load_inflight_state(&ProviderKind::Codex, channel)
+            .unwrap()
+    };
+    for axis in ["source", "actor", "nonce", "error"] {
+        let mut altered = frame.clone();
+        let StreamMessage::CodexTuiTerminalDone {
+            result,
+            error,
+            rollout_path,
+            captured_source,
+            turn_nonce,
+            ..
+        } = &mut altered
+        else {
+            unreachable!();
+        };
+        assert_eq!(result.as_str(), "own partial");
+        match axis {
+            "source" => *rollout_path = temp.path().join("different.jsonl").display().to_string(),
+            "actor" => captured_source.as_mut().unwrap().actor = std::sync::Weak::new(),
+            "nonce" => *turn_nonce = "another-turn".into(),
+            "error" => error.as_mut().unwrap().code = "different_error".into(),
+            _ => unreachable!(),
+        }
+        assert_eq!(case.admit(altered).await, None, "{axis}");
+        let row = durable();
+        assert!(
+            row.tui_terminal_kind.is_none() && row.tui_terminal_error.is_none(),
+            "{axis}"
+        );
+        assert!(
+            row.native_terminal_notice().is_none() && row.terminal_receipt.is_none(),
+            "{axis}"
+        );
+    }
+    assert_eq!(case.admit(frame).await, Some(Completed));
+    assert_eq!(durable().tui_terminal_error.as_ref(), Some(&error));
+    assert_eq!(case.baseline.tui_terminal_error.as_ref(), Some(&error));
+    assert!(durable().terminal_receipt.is_none());
+
+    let mut captured = super::super::claude_terminal_fixture_tests::Fixture::new(
+        temp.path(),
+        9075,
+        ProviderKind::Codex,
+        make_shared_data_for_tests(),
+    )
+    .await;
+    std::fs::write(&captured.transcript, &body).unwrap();
+    captured.end = body.len() as u64;
+    let mut frame = captured.frame();
+    let StreamMessage::CodexTuiTerminalDone {
+        error: terminal_error,
+        ..
+    } = &mut frame
+    else {
+        unreachable!();
+    };
+    *terminal_error = Some(error.clone());
+    assert!(captured.admit(frame).await.unwrap().1.is_some());
+    let row: InflightTurnState = serde_json::from_slice(&captured.durable()).unwrap();
+    assert_eq!(row.tui_terminal_kind, Some(Completed));
+    assert_eq!(row.tui_terminal_error.as_ref(), Some(&error));
+    assert_eq!(row.last_offset, body.len() as u64);
+    assert!(row.tui_terminal_source_file_identity.is_some() && row.terminal_receipt.is_none());
 }
 
 #[tokio::test(flavor = "current_thread")]

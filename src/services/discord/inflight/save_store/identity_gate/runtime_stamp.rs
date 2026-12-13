@@ -1,5 +1,5 @@
 use super::*;
-use crate::services::agent_protocol::{NativeTerminalKind, StreamMessage};
+use crate::services::agent_protocol::{CodexTurnError, NativeTerminalKind, StreamMessage};
 use crate::services::discord::inflight::store::persist_under_lock_with_snapshot;
 use crate::services::discord::outbound::delivery_record::ExactJsonlSourceIdentity;
 use crate::services::discord::turn_stop::{tmux_generation_file_mtime_ns, tmux_runtime_paths};
@@ -67,107 +67,6 @@ impl InflightTurnState {
             _ => false,
         }
     }
-
-    #[allow(dead_code)]
-    pub(in crate::services::discord) fn admit_codex_tui_terminal_frame(
-        &mut self,
-        persisted_baseline: &mut InflightTurnState,
-        expected: &InflightTurnIdentity,
-        can_deliver_directly: bool,
-        message: StreamMessage,
-    ) -> (StreamMessage, Option<CodexRange>, bool) {
-        let StreamMessage::CodexTuiTerminalDone {
-            result,
-            session_id,
-            rollout_path,
-            tmux_session_name,
-            turn_nonce,
-            source_start,
-            complete_record_end,
-            captured_source: None,
-            kind,
-        } = message
-        else {
-            return (message, None, false);
-        };
-        let done = StreamMessage::Done {
-            result: result.clone(),
-            session_id: session_id.clone(),
-        };
-        let Some(root) = inflight_runtime_root() else {
-            return (done, None, true);
-        };
-        let admitted = admit_codex_terminal_range_in_root(
-            &root,
-            (self, persisted_baseline),
-            expected,
-            can_deliver_directly,
-            (&result, session_id.as_deref(), &rollout_path),
-            (&tmux_session_name, &turn_nonce),
-            (source_start, complete_record_end),
-        );
-        (done, admitted.ok().map(|range| range.of_kind(kind)), true)
-    }
-}
-fn admit_codex_terminal_range_in_root(
-    root: &Path,
-    states: (&mut InflightTurnState, &mut InflightTurnState),
-    expected: &InflightTurnIdentity,
-    can_deliver_directly: bool,
-    frame: (&str, Option<&str>, &str),
-    authority: (&str, &str),
-    range: (u64, u64),
-) -> Result<CodexRange, GuardedSaveOutcome> {
-    let (local, baseline) = states;
-    let (result, session, rollout) = frame;
-    let (tmux, nonce) = authority;
-    let (start, end) = range;
-    let session = nonempty(session).ok_or(GuardedSaveOutcome::Unnameable)?;
-    let tmux = nonempty(Some(tmux)).ok_or(GuardedSaveOutcome::Unnameable)?;
-    let nonce = nonempty(Some(nonce)).ok_or(GuardedSaveOutcome::Unnameable)?;
-    if !can_deliver_directly
-        || local.provider_kind() != Some(ProviderKind::Codex)
-        || local.runtime_kind != Some(RuntimeHandoffKind::CodexTui)
-        || !StreamRelayAuthority::from_state(local).bridge_owns_relay()
-        || local.response_sent_offset != 0
-        || !captured_terminal_admission::body_admissible(result)
-        || end <= start
-    {
-        return Err(GuardedSaveOutcome::AuthorityPinned);
-    }
-    let path = inflight_state_path(root, &ProviderKind::Codex, local.channel_id);
-    let _lock = lock_inflight_state_path(&path).map_err(|_| GuardedSaveOutcome::IoError)?;
-    let fresh = read_inflight_state_for_guarded_write(
-        &path,
-        &ProviderKind::Codex,
-        local.channel_id,
-        expected,
-        "turn_bridge::codex_terminal_range",
-    )?;
-    if !expected.matches_state(&fresh)
-        || fresh.runtime_kind != Some(RuntimeHandoffKind::CodexTui)
-        || fresh.tmux_session_name.as_deref() != Some(tmux)
-        || !captured_terminal_admission::nonce_matches(&fresh, nonce)
-        || !captured_terminal_admission::range_matches(&fresh, start)
-        || fresh.response_sent_offset != 0
-        || fresh.restart_mode.is_some()
-        || fresh.rebind_origin
-        || fresh.terminal_delivery_committed
-        || !StreamRelayAuthority::from_state(&fresh).bridge_owns_relay()
-    {
-        return Err(GuardedSaveOutcome::from_durable_authority(&fresh));
-    }
-    let (canonical, generation) =
-        captured_terminal_admission::legacy_source(&fresh, rollout, tmux, session, (start, end))?;
-    persist_terminal_range(
-        root,
-        &path,
-        (local, baseline),
-        fresh,
-        can_deliver_directly,
-        (result, canonical, session),
-        ((start, end), generation, None),
-    )
 }
 
 fn persist_terminal_range(
@@ -176,11 +75,17 @@ fn persist_terminal_range(
     states: (&mut InflightTurnState, &mut InflightTurnState),
     mut fresh: InflightTurnState,
     can_deliver_directly: bool,
-    frame: (&str, PathBuf, &str),
+    frame: (
+        &str,
+        PathBuf,
+        &str,
+        NativeTerminalKind,
+        Option<CodexTurnError>,
+    ),
     source: ((u64, u64), i64, Option<(u64, u64)>),
 ) -> Result<TuiTerminalRange, GuardedSaveOutcome> {
     let (local, baseline) = states;
-    let (result, canonical, session) = frame;
+    let (result, canonical, session, kind, error) = frame;
     let (range, generation, source_file_identity) = source;
     let canonical = canonical.display().to_string();
     #[cfg(any(test, feature = "test-support"))]
@@ -252,6 +157,10 @@ fn persist_terminal_range(
     fresh.last_offset = range.1;
     fresh.tui_terminal_source_file_identity = source_file_identity;
     fresh.tui_terminal_generation_mtime_ns = Some(generation);
+    if let Some(error) = error {
+        fresh.tui_terminal_kind = Some(kind);
+        fresh.tui_terminal_error = Some(error);
+    }
     let persisted = persist_under_lock_with_snapshot(
         root,
         path,
@@ -269,6 +178,10 @@ fn persist_terminal_range(
     local.session_id.clone_from(&persisted.session_id);
     local.tui_terminal_source_file_identity = persisted.tui_terminal_source_file_identity;
     local.tui_terminal_generation_mtime_ns = persisted.tui_terminal_generation_mtime_ns;
+    local.tui_terminal_kind = persisted.tui_terminal_kind;
+    local
+        .tui_terminal_error
+        .clone_from(&persisted.tui_terminal_error);
     local.last_offset = persisted.last_offset;
     local.save_generation = persisted.save_generation;
     #[cfg(any(test, feature = "test-support"))]
@@ -286,7 +199,7 @@ fn persist_terminal_range(
     Ok(TuiTerminalRange {
         retained_codex_terminal: false,
         parked: None,
-        kind: NativeTerminalKind::Completed,
+        kind,
         identity: InflightTurnIdentity::from_state(&persisted),
         result: result.to_string(),
         rollout_path: canonical,
@@ -330,10 +243,6 @@ impl TuiTerminalRange {
             parked: None,
             kind: NativeTerminalKind::Completed,
         }
-    }
-
-    fn of_kind(self, kind: NativeTerminalKind) -> Self {
-        Self { kind, ..self }
     }
 
     /// Reconstruct only previously admitted evidence; live validation remains
@@ -801,19 +710,48 @@ mod tests {
                 source_start: start,
                 complete_record_end: end,
                 kind: NativeTerminalKind::Completed,
+                error: None,
             };
-            let rejected = local.admit_codex_tui_terminal_frame(
-                &mut baseline,
-                &expected,
-                true,
-                frame("wrong"),
-            );
+            let rejected = local
+                .admit_codex_tui_terminal_frame(&mut baseline, &expected, true, frame("wrong"))
+                .unwrap();
             assert!(rejected.1.is_none());
+            let error = CodexTurnError {
+                message: "Usage limit reached".into(),
+                code: "usage_limit_exceeded".into(),
+            };
+            let quota = |nonce| {
+                let mut frame = frame(nonce);
+                if let StreamMessage::CodexTuiTerminalDone {
+                    error: captured, ..
+                } = &mut frame
+                {
+                    *captured = Some(error.clone());
+                }
+                frame
+            };
+            assert!(
+                local
+                    .admit_codex_tui_terminal_frame(&mut baseline, &expected, true, quota("wrong"),)
+                    .is_err()
+            );
+            assert!(
+                load(&root, &ProviderKind::Codex, local.channel_id)
+                    .tui_terminal_error
+                    .is_none()
+            );
             let latch = local
-                .admit_codex_tui_terminal_frame(&mut baseline, &expected, true, frame("turn-nonce"))
+                .admit_codex_tui_terminal_frame(&mut baseline, &expected, true, quota("turn-nonce"))
+                .unwrap()
                 .1
                 .unwrap();
             let mut persisted = load(&root, &ProviderKind::Codex, local.channel_id);
+            assert_eq!(persisted.tui_terminal_error, Some(error));
+            assert_eq!(
+                persisted.tui_terminal_kind,
+                Some(NativeTerminalKind::Completed)
+            );
+            assert!(persisted.terminal_receipt.is_none());
             assert_eq!(persisted.full_response, "answer");
             assert_eq!(persisted.last_offset, end);
             assert_eq!(persisted.response_sent_offset, 0);
@@ -938,222 +876,6 @@ fn file_identity(path: &Path) -> Option<(u64, u64)> {
     {
         let _ = path;
         None
-    }
-}
-
-impl InflightTurnState {
-    /// Captured native completions require the reader's file, generation and
-    /// original actor. Invalid evidence never degrades to an unpinned Done;
-    /// Codex callers without a captured source retain their established gate.
-    pub async fn admit_tui_terminal_frame(
-        &mut self,
-        baseline: &mut InflightTurnState,
-        expected: &InflightTurnIdentity,
-        can_deliver_directly: bool,
-        actor_authority: (
-            &SharedData,
-            &std::sync::Arc<crate::services::provider::CancelToken>,
-        ),
-        observed_response: &str,
-        message: StreamMessage,
-    ) -> Result<
-        (
-            StreamMessage,
-            Option<TuiTerminalRange>,
-            bool,
-            Option<NativeTerminalKind>,
-        ),
-        GuardedSaveOutcome,
-    > {
-        let provider = if matches!(
-            &message,
-            StreamMessage::CodexTuiTerminalDone {
-                captured_source: Some(_),
-                ..
-            }
-        ) {
-            ProviderKind::Codex
-        } else {
-            ProviderKind::Claude
-        };
-        let runtime = if provider == ProviderKind::Codex {
-            RuntimeHandoffKind::CodexTui
-        } else {
-            RuntimeHandoffKind::ClaudeTui
-        };
-        let (StreamMessage::ClaudeTuiTerminalDone {
-            result,
-            session_id,
-            transcript_path,
-            tmux_session_name,
-            turn_nonce,
-            source_start,
-            complete_record_end,
-            generation_mtime_ns,
-            source_file_dev,
-            source_file_ino,
-            actor,
-            kind,
-        }
-        | StreamMessage::CodexTuiTerminalDone {
-            result,
-            session_id,
-            rollout_path: transcript_path,
-            tmux_session_name,
-            turn_nonce,
-            source_start,
-            complete_record_end,
-            captured_source:
-                Some(crate::services::agent_protocol::CapturedTuiTerminalSource {
-                    generation_mtime_ns,
-                    source_file_dev,
-                    source_file_ino,
-                    actor,
-                }),
-            kind,
-        }) = message
-        else {
-            let admitted = captured_terminal_admission::admit_uncaptured_terminal(
-                self,
-                baseline,
-                expected,
-                can_deliver_directly,
-                message,
-            );
-            return admitted
-                .await
-                .map(|(msg, range, terminal)| (msg, range, terminal, None));
-        };
-        let (shared, bridge_actor) = actor_authority;
-        let result = if result.trim().is_empty() {
-            observed_response.to_owned()
-        } else {
-            result
-        };
-        let mismatch = GuardedSaveOutcome::SuccessorOwned;
-        let captured = actor.upgrade().ok_or(mismatch)?;
-        if !std::sync::Arc::ptr_eq(&captured, bridge_actor)
-            || bridge_actor.turn_nonce() != Some(turn_nonce.as_str())
-        {
-            return Err(mismatch);
-        }
-        let mailbox = shared
-            .mailbox_peek(serenity::all::ChannelId::new(self.channel_id))
-            .ok_or(mismatch)?;
-        if !mailbox
-            .snapshot()
-            .await
-            .cancel_token
-            .as_ref()
-            .is_some_and(|current| std::sync::Arc::ptr_eq(current, &captured))
-        {
-            return Err(mismatch);
-        }
-        if generation_mtime_ns == 0
-            && crate::services::provider::herdr_provider_terminal_only(Some(bridge_actor)).is_some()
-        {
-            let frame = herdr_terminal_admission::HerdrFrame {
-                provider,
-                result,
-                session_id,
-                path: transcript_path,
-                logical: tmux_session_name,
-                turn_nonce,
-                source_start,
-                end: complete_record_end,
-                file: (source_file_dev, source_file_ino),
-                kind,
-            };
-            return self
-                .admit_herdr_terminal(baseline, expected, can_deliver_directly, captured, frame)
-                .await;
-        }
-        #[cfg(any(test, feature = "test-support"))]
-        let hook = crate::services::discord::turn_bridge::TERMINAL_PREPARE_TEST_HOOK
-            .lock()
-            .unwrap()
-            .clone();
-        #[cfg(any(test, feature = "test-support"))]
-        if let Some(hook) = hook
-            && hook.channel_id == self.channel_id
-            && hook.before_admission
-        {
-            hook.entered.notify_one();
-            hook.release.notified().await;
-        }
-        let admission = captured_terminal_admission::CapturedTerminalAdmission {
-            provider,
-            runtime,
-            result,
-            session_id,
-            transcript_path,
-            tmux_session_name,
-            turn_nonce,
-            source_start,
-            complete_record_end,
-            generation_mtime_ns,
-            source_file_dev,
-            source_file_ino,
-            captured,
-            can_deliver_directly,
-            kind,
-        };
-        let mut local = self.clone();
-        let mut persisted = baseline.clone();
-        let expected = expected.clone();
-        // Keep the complete lock-held transaction off the scheduler, including release.
-        let (outcome, local, persisted) = tokio::task::spawn_blocking(move || {
-            let outcome = admission.admit(&mut local, &mut persisted, &expected);
-            (outcome, local, persisted)
-        })
-        .await
-        .map_err(|_| GuardedSaveOutcome::IoError)?;
-        *self = local;
-        *baseline = persisted;
-        outcome.map(|(msg, range, terminal)| (msg, range, terminal, None))
-    }
-
-    /// A Herdr typed terminal: admitted, it becomes the turn's Done carrying its kind; refused, it
-    /// stays an error, so no Herdr terminal degrades to a terminal-capable plain Done.
-    async fn admit_herdr_terminal(
-        &mut self,
-        baseline: &mut InflightTurnState,
-        expected: &InflightTurnIdentity,
-        can_deliver_directly: bool,
-        actor: std::sync::Arc<crate::services::provider::CancelToken>,
-        frame: herdr_terminal_admission::HerdrFrame,
-    ) -> Result<
-        (
-            StreamMessage,
-            Option<TuiTerminalRange>,
-            bool,
-            Option<NativeTerminalKind>,
-        ),
-        GuardedSaveOutcome,
-    > {
-        let (mut local, mut persisted, expected) =
-            (self.clone(), baseline.clone(), expected.clone());
-        let done = StreamMessage::Done {
-            result: frame.result.clone(),
-            session_id: frame.session_id.clone(),
-        };
-        #[cfg(any(test, feature = "test-support"))]
-        let binding_root = crate::services::tui_prompt_dedupe::binding_events::test_root();
-        // The marker, binding log and transcript reads and the lock-held commit stay off the scheduler.
-        let (admitted, local, persisted) = tokio::task::spawn_blocking(move || {
-            #[cfg(any(test, feature = "test-support"))]
-            crate::services::tui_prompt_dedupe::binding_events::set_test_root(
-                binding_root.as_deref(),
-            );
-            let states = (&mut local, &mut persisted);
-            let admitted = frame.admit(states, &expected, can_deliver_directly, &actor);
-            (admitted, local, persisted)
-        })
-        .await
-        .map_err(|_| GuardedSaveOutcome::IoError)?;
-        *self = local;
-        *baseline = persisted;
-        admitted.map(|kind| (done, None, true, Some(kind)))
     }
 }
 
