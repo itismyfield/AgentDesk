@@ -22,8 +22,15 @@ pub struct SourceHandle {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum FrameHash {
+    LegacyBlake3(u64),
+    Sha256([u8; 32]),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Frame {
-    pub hash: u64,
+    pub hash: FrameHash,
     pub offset: u64,
 }
 
@@ -39,6 +46,12 @@ pub struct Receipt {
     pub generation: u64,
     pub kind: ReceiptKind,
     pub row: u64,
+    #[serde(default, skip_serializing_if = "missing_end")]
+    pub end: u64,
+}
+
+fn missing_end(end: &u64) -> bool {
+    *end == 0
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -105,7 +118,20 @@ impl Barrier {
                     .get(by)
                     .and_then(|owner| owner.phase.receipts())
                     .and_then(|receipts| receipts.get(&receipt.kind));
-                by != id && held == Some(receipt)
+                let phase = &state.attempts[id].phase;
+                by != id
+                    && by.namespace == id.namespace
+                    && held == Some(receipt)
+                    && phase.source().is_some_and(|source| {
+                        receipt.source == source.source
+                            && receipt.generation == source.generation
+                            && receipt.row < receipt.end
+                            && receipt.end <= source.range[1]
+                    })
+                    && phase.receipts().is_some_and(|rows| {
+                        rows.values()
+                            .any(|own| own.row < own.end && own.end <= receipt.row)
+                    })
             }
             Self::ForeignPrompt(w)
             | Self::Superseded(Supersession::ForeignInterrupt(VerifiedInterrupt(w))) => {
@@ -150,10 +176,15 @@ pub struct Outcome {
     pub range: Option<[u64; 2]>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Control {
-    Cancelled,
-    OperatorReleased,
+    Cancelled {
+        row: Option<serde_json::Value>,
+    },
+    OperatorReleased {
+        row: Option<serde_json::Value>,
+        hold_bound_notice: Option<uuid::Uuid>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -188,10 +219,10 @@ pub enum AttemptPhase {
         frame: Frame,
     },
     NotSent {
-        frame_hash: u64,
+        frame_hash: FrameHash,
     },
     Abandoned {
-        frame_hash: u64,
+        frame_hash: FrameHash,
     },
     Keyed {
         source: Option<SourceHandle>,
@@ -213,6 +244,8 @@ pub enum AttemptPhase {
         receipts: Receipts,
         barrier: Option<Barrier>,
         outcome: Outcome,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        control: Option<Control>,
         withdrawal_notice_acked: bool,
     },
     CleanupDone {
@@ -220,6 +253,8 @@ pub enum AttemptPhase {
         receipts: Receipts,
         barrier: Option<Barrier>,
         outcome: Outcome,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        control: Option<Control>,
     },
     Retired {
         source: Option<SourceHandle>,
@@ -290,8 +325,10 @@ impl Command {
     fn outcome(&self) -> Option<Outcome> {
         let (disposition, range) = match self {
             Self::CommitOutcome(outcome) => return Some(*outcome),
-            Self::CommitControl(Control::Cancelled) => (Disposition::Cancelled, None),
-            Self::CommitControl(Control::OperatorReleased) => (Disposition::OperatorReleased, None),
+            Self::CommitControl(Control::Cancelled { .. }) => (Disposition::Cancelled, None),
+            Self::CommitControl(Control::OperatorReleased { .. }) => {
+                (Disposition::OperatorReleased, None)
+            }
             Self::CommitSuperseded { range, .. } => (Disposition::Cancelled, *range),
             Self::CommitAbstain { .. } => (Disposition::Abstained, None),
             _ => return None,
@@ -370,6 +407,15 @@ impl AttemptPhase {
         }
     }
 
+    pub fn control(&self) -> Option<&Control> {
+        match self {
+            Self::OutcomeCommitted { control, .. } | Self::CleanupDone { control, .. } => {
+                control.as_ref()
+            }
+            _ => None,
+        }
+    }
+
     pub fn unresolved(&self) -> bool {
         matches!(
             self,
@@ -402,9 +448,20 @@ impl AttemptPhase {
             if !matches!(self.barrier(), Some(Barrier::Superseded(exact)) if exact == proof) {
                 return Err(illegal());
             }
-            if let Supersession::ForeignInterrupt(VerifiedInterrupt(w)) = proof
-                && *range != Some([w.membership_range[1], w.foreign_range[1]])
-            {
+            let exact = match proof {
+                Supersession::ForeignInterrupt(VerifiedInterrupt(w)) => {
+                    *range == Some([w.membership_range[1], w.foreign_range[1]])
+                }
+                Supersession::NativeReceipt { receipt, .. } => range.is_some_and(|[start, end]| {
+                    end == receipt.end
+                        && start <= receipt.row
+                        && self.receipts().is_some_and(|rows| {
+                            rows.values()
+                                .any(|own| own.row < own.end && own.end == start)
+                        })
+                }),
+            };
+            if !exact {
                 return Err(Refusal::InvalidOutcome);
             }
         }
@@ -412,8 +469,12 @@ impl AttemptPhase {
             if !outcome.valid() {
                 return Err(Refusal::InvalidOutcome);
             }
+            let control = match command {
+                CommitControl(control) => Some(control),
+                _ => None,
+            };
             if let Some(fixed) = self.outcome() {
-                return if fixed == outcome {
+                return if fixed == outcome && self.control() == control {
                     Ok(None)
                 } else {
                     Err(Refusal::OutcomeFixed)
@@ -427,7 +488,7 @@ impl AttemptPhase {
                     if matches!(outcome.disposition, Executed | Cancelled)
                         && outcome.range.is_some() => {}
                 (Keyed { .. } | Receipted { .. }, CommitControl(_))
-                | (Barriered { .. }, CommitControl(Control::OperatorReleased))
+                | (Barriered { .. }, CommitControl(Control::OperatorReleased { .. }))
                 | (
                     Barriered {
                         barrier: Barrier::Superseded(Supersession::NativeReceipt { .. }),
@@ -446,6 +507,7 @@ impl AttemptPhase {
                 receipts: self.receipts().cloned().unwrap_or_default(),
                 barrier: self.barrier().cloned(),
                 outcome,
+                control: control.cloned(),
                 withdrawal_notice_acked: false,
             }));
         }
@@ -522,6 +584,7 @@ impl AttemptPhase {
                     receipts: self.receipts().cloned().unwrap_or_default(),
                     barrier: self.barrier().cloned(),
                     outcome: *outcome,
+                    control: self.control().cloned(),
                     withdrawal_notice_acked: true,
                 }))
             }
@@ -535,6 +598,7 @@ impl AttemptPhase {
                 receipts: receipts.clone(),
                 barrier: self.barrier().cloned(),
                 outcome: *outcome,
+                control: self.control().cloned(),
             })),
             (
                 CleanupDone {

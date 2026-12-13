@@ -105,6 +105,16 @@ pub(super) mod fixtures {
         nonce: &'static str,
         sources: &'static [u64],
     ) -> (ChannelMailboxHandle, AttemptRef, PendingQueueItem) {
+        reserve_frame(root, channel, nonce, sources, None).await
+    }
+
+    pub async fn reserve_frame(
+        root: &Root,
+        channel: u64,
+        nonce: &'static str,
+        sources: &'static [u64],
+        follower: Option<u64>,
+    ) -> (ChannelMailboxHandle, AttemptRef, PendingQueueItem) {
         use crate::services::turn_orchestrator::queued_head::v2_types::PreparedPayload;
         use serde_json::json;
         use sha2::{Digest, Sha256};
@@ -123,11 +133,17 @@ pub(super) mod fixtures {
                 "source_message_queued_generations":generations
             })).unwrap();
             assert!(owner.enqueue(&item)?);
+            if let Some(id) = follower {
+                let second = serde_json::from_value(json!({
+                    "author_id":7,"message_id":id,"channel_id":channel,"text":"follower","queued_generation":8
+                })).unwrap();
+                assert!(owner.enqueue(&second)?);
+            }
             let attempt = serde_json::from_value(json!({
                 "nonce":nonce,"provider":"claude","source":{"kind":"pre_source"},
                 "target":{"host":"herdr","owner":format!("p4b-{channel}"),"root":"/test","execution_nonce":"run"}
             })).unwrap();
-            let key = if nonce == "first" {
+            let key = if nonce == "first" || follower.is_some() {
                 owner.reserve_unit(attempt, |i| Some(("a".into(), i.text.clone())))?
             } else {
                 let attribution = json!({"native_intent":{"Primary":{
@@ -166,7 +182,37 @@ pub(super) mod fixtures {
     }
 }
 
-const BODY: &str = "한국어 원본 입력";
+fn prepared(dir: &std::path::Path, channel: u64) -> (Registry, native::Ticket) {
+    let target =
+        json!({"host":"herdr","owner":"fixture-pane","execution_nonce":"run","root":"/test"});
+    let mut f = Fixture::at_message(dir.join("base.json"), channel, 42, true, target);
+    let history = Registry::at(dir.join("injected_frames.json"));
+    let identity = json!({"primary":42,"queued_generation":5,"sources":[
+        {"message_id":42,"queued_generation":5},{"message_id":43,"queued_generation":6}]});
+    f.input["identity"] = identity.clone();
+    f.ticket.key["identity"] = identity;
+    let episode = f.ticket.owning_episode.as_mut().unwrap();
+    episode.generation = 91;
+    episode.extra.insert("origin".into(), json!({"id":17}));
+    let ticket = &f.ticket;
+    history.prepare(NS, &f.input).unwrap();
+    history.prepare_native(NS, ticket).unwrap();
+    (history, f.ticket)
+}
+
+fn handle_for(ticket: &native::Ticket, end: u64) -> SourceHandle {
+    let file = ticket.source.as_ref().unwrap();
+    let source = SourceId {
+        path: file.transcript.display().to_string(),
+        ino: file.file[1],
+    };
+    SourceHandle {
+        owner: ticket.channel_id,
+        source,
+        range: [0, end],
+        ..handle(1)
+    }
+}
 
 fn stored_interrupt() -> (
     native::Settlement,
@@ -178,23 +224,11 @@ fn stored_interrupt() -> (
     let root = runtime.path().join("runtime");
     std::fs::create_dir_all(&root).unwrap();
     let dir = tempfile::tempdir_in(root).unwrap();
-    let target =
-        json!({"host":"herdr","owner":"fixture-pane","execution_nonce":"run","root":"/test"});
-    let mut f = Fixture::at_message(dir.path().join("base.json"), 81480481, 42, true, target);
-    let history = Registry::at(dir.path().join("injected_frames.json"));
-    let identity = json!({"primary":42,"queued_generation":5,"sources":[
-        {"message_id":42,"queued_generation":5},{"message_id":43,"queued_generation":6}]});
-    f.input["identity"] = identity.clone();
-    f.ticket.key["identity"] = identity;
-    let episode = f.ticket.owning_episode.as_mut().unwrap();
-    episode.generation = 91;
-    episode.extra.insert("origin".into(), json!({"id":17}));
-    let ticket = &f.ticket;
-    history.prepare(NS, &f.input).unwrap();
-    history.prepare_native(NS, ticket).unwrap();
+    let (history, ticket) = prepared(dir.path(), 81480481);
+    let ticket = &ticket;
     let source = ticket.source.as_ref().unwrap();
     let mark = "[Request interrupted by user]";
-    let body = BODY;
+    let body = "한국어 원본 입력";
     let rows = [
         json!({"type":"user","uuid":"own","sessionId":"native","message":{"content":body}}),
         json!({"type":"user","uuid":"stop","sessionId":"native","message":{"content":[{"type":"text","text":mark}]}}),
@@ -273,19 +307,15 @@ fn stored_interrupt() -> (
     (pending, saved, [own, end], registrations[0].clone())
 }
 
-fn receipted(ticket: &native::Ticket, end: u64) -> (ChannelSettlement, AttemptId, SourceId) {
-    let source = ticket.source.as_ref().unwrap();
-    let id = AttemptId {
-        namespace: NS.into(),
-        key: ticket.key["attempt"]["nonce"].as_str().unwrap().into(),
-    };
+fn receipted(
+    ticket: &native::Ticket,
+    [own, end]: [u64; 2],
+) -> (ChannelSettlement, AttemptId, SourceId) {
+    let file = handle_for(ticket, end).source;
+    let id = native_id(ticket.key["attempt"]["nonce"].as_str().unwrap());
     let mut channel = ChannelSettlement::new(ticket.channel_id, 1, Budget::default());
-    let file = SourceId {
-        path: source.transcript.display().to_string(),
-        ino: source.file[1],
-    };
     let input = ticket.key["identity"]["primary"].as_u64().unwrap();
-    record_member(&mut channel, &id, input, &file, [source.offset, end]);
+    record_member(&mut channel, &id, input, &file, [0, own], end);
     (channel, id, file)
 }
 
@@ -295,34 +325,21 @@ fn record_member(
     input: u64,
     file: &SourceId,
     range: [u64; 2],
+    through: u64,
 ) -> Receipt {
-    let plan = SettlementEvent::Plan {
-        attribution: None,
-        attempt: id.clone(),
-        ticket: Ticket {
-            input,
-            generation: 1,
-        },
-        frame: Frame {
-            hash: input,
-            offset: range[0],
-        },
-    };
-    let revision = channel.apply(1, plan).unwrap().unwrap();
-    assert!(channel.commit_ack(revision));
+    let plan = native_plan(id.clone(), input, range[0]);
+    durable(channel, plan).unwrap().unwrap();
     let receipt = Receipt {
         source: file.clone(),
-        generation: 1,
-        kind: ReceiptKind::User,
-        row: range[0],
+        end: range[1],
+        ..receipt(1, range[0])
     };
     for command in [
         Command::BindSource(SourceHandle {
             owner: channel.channel,
             source: file.clone(),
-            generation: 1,
-            range,
-            ordinal: 1,
+            range: [range[0], through],
+            ..handle(1)
         }),
         Command::MarkKeyed,
         Command::RecordReceipt(receipt.clone()),
@@ -341,8 +358,7 @@ fn commit(
         attempt: id.clone(),
         command,
     };
-    let revision = channel.apply(1, event)?.unwrap();
-    assert!(channel.commit_ack(revision));
+    durable(channel, event)?.unwrap();
     Ok(())
 }
 
@@ -375,22 +391,18 @@ fn legacy_interrupt_supersession_preserves_barrier_and_cancelled_range() {
     corrupt.extra["foreign_prompt_barrier"]["ticket"] = json!(corrupt.ticket);
     assert!(Barrier::from_stored(NS, &corrupt).is_err());
     let mut unproven = saved.clone();
-    unproven
-        .outcome
-        .as_mut()
-        .unwrap()
-        .extra
-        .remove("native_proof");
+    let proof = unproven.outcome.as_mut().unwrap();
+    proof.extra.remove("native_proof");
     assert!(Barrier::from_stored(NS, &unproven).is_err());
 
     let prompt = Barrier::from_stored(NS, &pending).unwrap().unwrap();
     assert_eq!(json!(prompt)["ForeignPrompt"], original);
-    let (mut blocked, id, _) = receipted(&pending.ticket, end);
+    let (mut blocked, id, _) = receipted(&pending.ticket, [own, end]);
     commit(&mut blocked, &id, Command::RecordBarrier(prompt.clone())).unwrap();
     for command in [
         superseded(outcome.range),
         Command::CommitOutcome(cancelled),
-        Command::CommitControl(Control::Cancelled),
+        Command::CommitControl(Control::Cancelled { row: None }),
     ] {
         assert!(commit(&mut blocked, &id, command).is_err());
     }
@@ -398,7 +410,7 @@ fn legacy_interrupt_supersession_preserves_barrier_and_cancelled_range() {
     assert!(matches!(phase, AttemptPhase::Barriered { .. }));
     assert_eq!(phase.barrier(), Some(&prompt));
 
-    let (mut channel, id, file) = receipted(&saved.ticket, end);
+    let (mut channel, id, file) = receipted(&saved.ticket, [own, end]);
     commit(&mut channel, &id, Command::RecordBarrier(barrier.clone())).unwrap();
     for range in [None, Some([0, end]), Some([own, end - 1])] {
         assert_eq!(
@@ -430,12 +442,10 @@ fn legacy_interrupt_supersession_preserves_barrier_and_cancelled_range() {
 #[test]
 fn owned_closer_requires_native_receipt_and_preserves_its_cancelled_range() {
     let (_, saved, range @ [own, end], _) = stored_interrupt();
-    let (mut channel, id, file) = receipted(&saved.ticket, end);
-    let by = AttemptId {
-        namespace: NS.into(),
-        key: "other".into(),
-    };
-    let receipt = record_member(&mut channel, &by, saved.ticket.channel_id + 2, &file, range);
+    let (mut channel, id, file) = receipted(&saved.ticket, [own, end]);
+    let by = native_id("other");
+    let input = saved.ticket.channel_id + 2;
+    let receipt = record_member(&mut channel, &by, input, &file, range, end);
     let foreign = Barrier::from_stored(NS, &saved).unwrap().unwrap();
     assert_eq!(
         commit(&mut channel, &id, Command::RecordBarrier(foreign)),
@@ -445,31 +455,53 @@ fn owned_closer_requires_native_receipt_and_preserves_its_cancelled_range() {
         by: by.clone(),
         receipt,
     };
+    let other = native_id("elsewhere");
+    let receipt = record_member(&mut channel, &other, input + 1, &source(90), range, end);
+    let wrong = Supersession::NativeReceipt { by: other, receipt };
+    let command = Command::RecordBarrier(Barrier::Superseded(wrong));
+    assert_eq!(
+        commit(&mut channel, &id, command),
+        Err(Refusal::UnprovenSupersession)
+    );
     let barrier = Barrier::Superseded(proof.clone());
     commit(&mut channel, &id, Command::RecordBarrier(barrier.clone())).unwrap();
-    commit(
-        &mut channel,
-        &id,
-        Command::CommitSuperseded {
-            proof,
-            range: Some(range),
-        },
-    )
-    .unwrap();
+    let close = Command::CommitSuperseded {
+        proof,
+        range: Some(range),
+    };
+    commit(&mut channel, &id, close).unwrap();
     commit(&mut channel, &id, Command::AckCleanup).unwrap();
     let phase = &channel.attempt(&id).unwrap().phase;
     assert_eq!(phase.barrier(), Some(&barrier));
-    assert_eq!(
-        phase.outcome(),
-        Some(Outcome {
-            disposition: Disposition::Cancelled,
-            range: Some(range)
-        })
-    );
+    assert_eq!(phase.outcome(), cancelled(range));
     assert_eq!(
         channel.provenance(&file, ReceiptKind::User, own),
         Provenance::Attempt(by)
     );
+}
+
+fn native_plan(attempt: AttemptId, input: u64, offset: u64) -> SettlementEvent {
+    let ticket = Ticket {
+        input,
+        generation: 5,
+    };
+    let frame = Frame {
+        hash: FrameHash::LegacyBlake3(input),
+        offset,
+    };
+    SettlementEvent::Plan {
+        attempt,
+        ticket,
+        frame,
+        attribution: None,
+    }
+}
+
+fn cancelled(range: [u64; 2]) -> Option<Outcome> {
+    Some(Outcome {
+        disposition: Disposition::Cancelled,
+        range: Some(range),
+    })
 }
 
 fn native_id(nonce: &str) -> AttemptId {
@@ -481,13 +513,7 @@ fn native_id(nonce: &str) -> AttemptId {
 
 fn check_originals(store: &ChannelStore, id: &AttemptId, key: &AttemptRef) {
     let held = store.settlement().attempt(id).unwrap();
-    assert_eq!(
-        held.ticket,
-        Ticket {
-            input: 42,
-            generation: 5
-        }
-    );
+    assert_eq!((held.ticket.input, held.ticket.generation), (42, 5));
     let attribution = held.attribution.as_ref().unwrap();
     assert_eq!(&attribution.key, key);
     assert_eq!(key.identity.sources[1].queued_generation, 6);
@@ -509,28 +535,20 @@ fn blocked(store: &mut ChannelStore, records: Vec<HistoryRecord>) {
     assert!(store.settlement().pending.is_none());
 }
 
-async fn rejected_replays(root: &Root, channel: u64, store: &mut ChannelStore) {
+async fn rejected_replays(root: &Root, channel: u64, store: &mut ChannelStore, reason: Refusal) {
     let mut callbacks = 0;
     let epoch = store.settlement().epoch();
-    let mut results = vec![];
     for (nonce, sources) in [
         ("primary", &[42][..]),
         ("split", &[43][..]),
         ("merged", &[44, 43][..]),
     ] {
         let (mailbox, key, item) = reserve_sources(root, channel, nonce, sources).await;
-        results.push(
-            store
-                .with_first_key(epoch, &mailbox, &key, &item, |_, _, _| callbacks += 1)
-                .await,
-        );
-    }
-    assert_eq!(
-        callbacks, 0,
-        "first keys for primary, split and merged sources: {results:?}"
-    );
-    for result in results {
-        assert_eq!(result, Err(StoreError::Refused(Refusal::KeyAlreadyIssued)));
+        let result = store
+            .with_first_key(epoch, &mailbox, &key, &item, |_, _, _| callbacks += 1)
+            .await;
+        assert_eq!(callbacks, 0, "{nonce}: {result:?}");
+        assert_eq!(result, Err(StoreError::Refused(reason.clone())));
     }
 }
 
@@ -549,18 +567,7 @@ async fn p4_originals_share_first_key_and_delivery_ownership() {
         attempt: native_id(nonce),
         command,
     };
-    let plan = |nonce: &str, input| SettlementEvent::Plan {
-        attribution: None,
-        attempt: native_id(nonce),
-        ticket: Ticket {
-            input,
-            generation: 5,
-        },
-        frame: Frame {
-            hash: input,
-            offset: 0,
-        },
-    };
+    let plan = |nonce: &str, input| native_plan(native_id(nonce), input, 0);
     for (nonce, input) in [("no-primary", 42), ("no-secondary", 43)] {
         fixtures::commit(&mut store, plan(nonce, input)).unwrap();
         fixtures::commit(&mut store, on(nonce, Command::MarkNotSent)).unwrap();
@@ -568,7 +575,7 @@ async fn p4_originals_share_first_key_and_delivery_ownership() {
     drop(store);
     let mut restored = open_native(&root, channel);
     check_originals(&restored, &native_id("unit"), &key);
-    rejected_replays(&root, channel, &mut restored).await;
+    rejected_replays(&root, channel, &mut restored, Refusal::KeyAlreadyIssued).await;
     fixtures::commit(&mut restored, plan("thief", 43)).unwrap();
     for (nonce, ordinal) in [("unit", 1), ("thief", 2)] {
         let bind = Command::BindSource(SourceHandle {
@@ -590,19 +597,58 @@ async fn p4_originals_share_first_key_and_delivery_ownership() {
             .provenance(&source(2), ReceiptKind::User, 20),
         Provenance::Unknown
     );
-    let channel = channel + 10;
-    let budget = Budget {
-        passive: 0,
-        ..Budget::default()
-    };
-    let mut fenced = ChannelStore::open(&root.0, &root.1, NS, channel, budget).unwrap();
-    fixtures::commit(&mut fenced, plan("old", 43)).unwrap();
-    fixtures::commit(&mut fenced, on("old", Command::MarkNotSent)).unwrap();
-    let (mailbox, key, item) = reserve_sources(&root, channel, "fenced", &[44, 43]).await;
-    let result = fenced
-        .with_first_key(EPOCH, &mailbox, &key, &item, |_, _, _| ())
-        .await;
-    assert_eq!(result, Err(StoreError::Refused(Refusal::BelowFloor)));
+    for (channel, sources, follower) in [
+        (channel + 10, &[42, 43][..], None),
+        (channel + 11, &[42][..], Some(43)),
+    ] {
+        let budget = Budget {
+            passive: 0,
+            ..Budget::default()
+        };
+        let open = || ChannelStore::open(&root.0, &root.1, NS, channel, budget).unwrap();
+        let mut store = open();
+        let (mailbox, key, item) =
+            fixtures::reserve_frame(&root, channel, "held", sources, follower).await;
+        let hash = store
+            .with_first_key(EPOCH, &mailbox, &key, &item, |_, text, _| {
+                Sha256::digest(text.as_bytes())
+            })
+            .await
+            .unwrap();
+        let held = store.settlement().attempt(&native_id("held")).unwrap();
+        assert_eq!(
+            held.phase.frame().unwrap().hash,
+            FrameHash::Sha256(hash.into())
+        );
+        if follower.is_some() {
+            let members = &held.attribution.as_ref().unwrap().followers;
+            assert_eq!((members[0].primary, members[0].queued_generation), (43, 8));
+            rejected_replays(&root, channel, &mut store, Refusal::KeyAlreadyIssued).await;
+            fixtures::commit(&mut store, plan("later", 44)).unwrap();
+            fixtures::commit(&mut store, on("later", Command::MarkNotSent)).unwrap();
+            assert_eq!(store.settlement().committed.input_fence, 44);
+        }
+        for cmd in [
+            Command::BindSource(SourceHandle {
+                owner: channel,
+                ..handle(1)
+            }),
+            accept(1),
+            executed(21),
+            Command::AckCleanup,
+            Command::Retire,
+        ] {
+            fixtures::commit(&mut store, on("held", cmd)).unwrap();
+        }
+        fixtures::commit(&mut store, SettlementEvent::CloseSource { ordinal: 1 }).unwrap();
+        drop(store);
+        let mut reopened = open();
+        assert!(reopened.settlement().committed.attempts.is_empty());
+        if follower.is_none() {
+            assert_eq!(reopened.settlement().committed.input_fence, 43);
+            rejected_replays(&root, channel, &mut reopened, Refusal::BelowFloor).await;
+        }
+    }
 }
 
 #[tokio::test]
@@ -627,7 +673,7 @@ async fn p4_uncertain_reservation_cannot_be_reissued_without_key_history() {
     assert!(!saved.extra.contains_key("any_key") && !saved.not_sent());
     let mut settlement = open_native(&root, channel);
     let reg = &history.native_classification_registrations().unwrap()[0];
-    let mut reserved = HistoryRecord::new(reg, saved, item.text.clone());
+    let mut reserved = HistoryRecord::new(reg, saved);
     reserved.queue = Some((
         key.clone(),
         serde_json::from_value(raw["head_injection"]["phase"].clone()).unwrap(),
@@ -646,7 +692,7 @@ async fn p4_uncertain_reservation_cannot_be_reissued_without_key_history() {
         let mut original = reserved.saved.clone();
         original.ticket = registration.ticket.clone();
         let attempt: AttemptRef = serde_json::from_value(original.ticket.key.clone()).unwrap();
-        let mut record = HistoryRecord::new(&registration, original, item.text.clone());
+        let mut record = HistoryRecord::new(&registration, original);
         record.queue = Some((attempt.clone(), phase));
         if state == "NotSent" {
             record.saved.extra.insert("not_sent".into(), json!(true));
@@ -670,7 +716,7 @@ async fn p4_uncertain_reservation_cannot_be_reissued_without_key_history() {
         };
         let mut bad = reserved.saved.clone();
         bad.ticket = altered.ticket.clone();
-        let other = HistoryRecord::new(&altered, bad, item.text.clone());
+        let other = HistoryRecord::new(&altered, bad);
         blocked(&mut settlement, vec![reserved.clone(), other]);
     }
     let mut conflict = reserved.clone();
@@ -688,19 +734,24 @@ async fn p4_uncertain_reservation_cannot_be_reissued_without_key_history() {
         invalid.queue.as_mut().unwrap().1 = HeadPhase::MayHaveSent;
         blocked(&mut settlement, vec![invalid]);
     }
-    let mut changed = reserved.clone();
-    changed.text.push('!');
+    let mut bad_hash = (**reg).clone();
+    bad_hash.exact_frame_hash = hex::encode(Sha256::digest(b"different"));
+    let changed = HistoryRecord::new(&bad_hash, reserved.saved.clone());
+    blocked(&mut settlement, vec![reserved.clone(), changed]);
+    bad_hash.exact_frame_hash.pop();
+    let changed = HistoryRecord::new(&bad_hash, reserved.saved.clone());
     blocked(&mut settlement, vec![changed]);
     assert_eq!(settlement.restore_history(EPOCH, records), Ok(Some(1)));
     assert_eq!(settlement.wait_commit(), Ok(Some(1)));
+    let state = settlement.settlement();
     for (id, name) in expected {
-        assert_eq!(
-            settlement.settlement().attempt(&id).unwrap().phase.name(),
-            name
-        );
+        assert_eq!(state.committed.attempts[&id].phase.name(), name);
     }
-    assert!(settlement.settlement().committed.rows.is_empty());
-    assert!(!settlement.settlement().input_not_sent(42));
+    let held = &state.committed.attempts[&native_id("old")];
+    let exact = FrameHash::Sha256(Sha256::digest(item.text.as_bytes()).into());
+    assert_eq!(held.phase.frame().unwrap().hash, exact);
+    assert!(state.committed.rows.is_empty());
+    assert!(!state.input_not_sent(42));
     let path = root.1.join(format!("runtime/queue-{channel}-old.json"));
     mailbox.v2_adopt(path, NS.into()).await.unwrap();
     let next = mailbox
@@ -724,12 +775,50 @@ async fn p4_uncertain_reservation_cannot_be_reissued_without_key_history() {
     assert_eq!(result, Err(StoreError::Refused(Refusal::KeyAlreadyIssued)));
 }
 
+fn check_release(root: &Root, channel: u64) {
+    let (history, ticket) = prepared(&root.1.join("runtime"), channel);
+    let ticket = &ticket;
+    history.note_native_any_key(NS, ticket).unwrap();
+    let reg = &history.native_classification_registrations().unwrap()[0];
+    let file = ticket.source.as_ref().unwrap();
+    let episode = ticket.owning_episode.as_ref().unwrap();
+    let row = json!({"provider":"claude","channel_id":channel,"user_msg_id":episode.user_message_id,
+        "born_generation":episode.generation,"turn_nonce":episode.turn_nonce,"session_id":file.session_id,
+        "output_path":file.transcript,"hosted_execution_nonce":"run","started_at":"2026-12-01T00:00:00Z","turn_start_offset":3});
+    let notice = uuid::Uuid::new_v4();
+    history
+        .try_native_control_with_notice(
+            NS,
+            ticket,
+            native::Disposition::OperatorReleased,
+            Some(row.clone()),
+            Some(notice),
+        )
+        .unwrap();
+    let saved = history.native_settlement(NS, ticket).unwrap();
+    assert!(!saved.cleanup_complete);
+    let mut record = HistoryRecord::new(reg, saved);
+    record.source = Some(handle_for(ticket, 13));
+    let state = replay_in_new_store(channel, vec![record]);
+    let id = native_id(&format!("attempt-{channel}"));
+    let phase = &state.attempts[&id].phase;
+    assert_eq!(phase.name(), "OutcomeCommitted");
+    assert_eq!(
+        phase.control(),
+        Some(&Control::OperatorReleased {
+            row: Some(row),
+            hold_bound_notice: Some(notice)
+        })
+    );
+}
+
 fn replay_in_new_store(channel: u64, records: Vec<HistoryRecord>) -> State {
     let (_dir, root, _) = owned_root();
     let mut store = open_native(&root, channel);
     assert_eq!(store.restore_history(EPOCH, records), Ok(Some(1)));
     assert_eq!(store.wait_commit(), Ok(Some(1)));
-    store.settlement().committed.clone()
+    drop(store);
+    open_native(&root, channel).settlement().committed.clone()
 }
 
 #[tokio::test]
@@ -741,26 +830,18 @@ async fn p4_legacy_interrupt_supersession_preserves_barrier_and_cancelled_range(
     let id = native_id(&key.attempt.nonce);
     let file = ticket.source.as_ref().unwrap();
     assert!(!file.transcript.exists());
-    let source = SourceId {
-        path: file.transcript.display().to_string(),
-        ino: file.file[1],
-    };
-    let handle = SourceHandle {
-        owner: channel,
-        source: source.clone(),
-        range: [0, end + 20],
-        ..handle(1)
-    };
+    let handle = handle_for(ticket, end + 20);
+    let source = &handle.source;
     let member = |uuid: &str, range: [u64; 2]| Membership {
         uuid: uuid.into(),
-        range,
         receipt: Receipt {
+            end: range[1],
             source: source.clone(),
             ..receipt(1, range[0])
         },
     };
     let barrier = Barrier::from_stored(NS, &saved).unwrap().unwrap();
-    let mut interrupt = HistoryRecord::new(&reg, saved.clone(), BODY.into());
+    let mut interrupt = HistoryRecord::new(&reg, saved.clone());
     interrupt.source = Some(handle.clone());
     interrupt.membership.push(member("own", [0, own]));
     let mut unresolved = interrupt.clone();
@@ -774,21 +855,11 @@ async fn p4_legacy_interrupt_supersession_preserves_barrier_and_cancelled_range(
     let ordinary_state = replay_in_new_store(channel, vec![ordinary]);
     let phase = &ordinary_state.attempts[&id].phase;
     assert_eq!(phase.barrier(), None);
-    assert_eq!(
-        phase.outcome(),
-        Some(Outcome {
-            disposition: Disposition::Cancelled,
-            range: Some([own, end])
-        })
-    );
+    assert_eq!(phase.outcome(), cancelled([own, end]));
     let held = replay_in_new_store(channel, vec![unresolved]);
-    assert!(matches!(
-        held.attempts[&id].phase,
-        AttemptPhase::Barriered {
-            barrier: Barrier::ForeignPrompt(_),
-            ..
-        }
-    ));
+    let phase = &held.attempts[&id].phase;
+    assert_eq!(phase.name(), "Barriered");
+    assert!(matches!(phase.barrier(), Some(Barrier::ForeignPrompt(_))));
 
     let sibling = |nonce: &str, input, membership: Option<Membership>| {
         let mut registration = (*reg).clone();
@@ -806,7 +877,7 @@ async fn p4_legacy_interrupt_supersession_preserves_barrier_and_cancelled_range(
         if membership.is_some() {
             original.extra.insert("any_key".into(), json!(true));
         }
-        let mut record = HistoryRecord::new(&registration, original, BODY.into());
+        let mut record = HistoryRecord::new(&registration, original);
         record.source = Some(handle.clone());
         record.membership.extend(membership);
         record
@@ -817,9 +888,10 @@ async fn p4_legacy_interrupt_supersession_preserves_barrier_and_cancelled_range(
     let mut unsent = sibling("unsent", 42, None);
     unsent.saved.extra.insert("not_sent".into(), json!(true));
     let owner = sibling("z-owner", 47, Some(member("z", [end + 10, end + 20])));
-    let mut cancelled = sibling("a", 46, Some(member("a", [end, end + 10])));
-    cancelled.superseded_by = Some((native_id("z-owner"), owner.membership[0].receipt.clone()));
-    cancelled.saved.outcome = Some(native::Outcome {
+    let mut cancelled_record = sibling("a", 46, Some(member("a", [end, end + 10])));
+    cancelled_record.superseded_by =
+        Some((native_id("z-owner"), owner.membership[0].receipt.clone()));
+    cancelled_record.saved.outcome = Some(native::Outcome {
         disposition: native::Disposition::Cancelled,
         range: Some([end + 10, end + 20]),
         extra: Default::default(),
@@ -828,27 +900,29 @@ async fn p4_legacy_interrupt_supersession_preserves_barrier_and_cancelled_range(
     let (_dir, root, _) = owned_root();
     let _env = crate::config::set_agentdesk_root_for_test(&root.1);
     let mut store = open_native(&root, channel);
+    check_release(&root, channel + 1);
     let mut conflict = sibling(&key.attempt.nonce, 45, None);
     blocked(&mut store, vec![interrupt.clone(), conflict.clone()]);
-    let state = &store.settlement().committed;
-    assert_eq!(
-        (
-            state.attempts.len(),
-            state.inputs.len(),
-            state.rows.len(),
-            state.revision
-        ),
-        (0, 0, 0, 0),
-        "conflicting history published a partial candidate"
-    );
+    assert_eq!(store.settlement().committed, State::default());
     conflict = sibling("thief", 43, Some(member("thief", [end, end + 1])));
     blocked(&mut store, vec![interrupt.clone(), conflict]);
-    blocked(&mut store, vec![cancelled.clone()]);
+    blocked(&mut store, vec![cancelled_record.clone()]);
+    for range in [None, Some([end + 10, end + 19]), Some([end + 9, end + 20])] {
+        let mut bad = cancelled_record.clone();
+        bad.saved.outcome.as_mut().unwrap().range = range;
+        blocked(&mut store, vec![bad, owner.clone()]);
+    }
+    let mut other = owner.clone();
+    other.source.as_mut().unwrap().generation += 1;
+    other.membership[0].receipt.generation += 1;
+    let mut bad = cancelled_record.clone();
+    bad.superseded_by = Some((native_id("z-owner"), other.membership[0].receipt.clone()));
+    blocked(&mut store, vec![bad, other]);
     for change in 0..7 {
         let mut bad = interrupt.clone();
         match change {
             0 => bad.membership[0].receipt.generation += 1,
-            1 => bad.membership[0].range[1] -= 1,
+            1 => bad.membership[0].receipt.end -= 1,
             2 => bad.membership[0].uuid.push('!'),
             3 => bad.source.as_mut().unwrap().source.ino += 1,
             4 => bad.source.as_mut().unwrap().range[1] = own - 1,
@@ -856,12 +930,8 @@ async fn p4_legacy_interrupt_supersession_preserves_barrier_and_cancelled_range(
                 bad.saved.extra.remove("any_key");
             }
             _ => {
-                bad.saved
-                    .outcome
-                    .as_mut()
-                    .unwrap()
-                    .extra
-                    .remove("native_proof");
+                let outcome = bad.saved.outcome.as_mut().unwrap();
+                outcome.extra.remove("native_proof");
             }
         }
         blocked(&mut store, vec![possible.clone(), bad]);
@@ -875,7 +945,7 @@ async fn p4_legacy_interrupt_supersession_preserves_barrier_and_cancelled_range(
     let delayed = |registration: &native::EvidenceRegistration| {
         let mut raw = possible.saved.clone();
         raw.ticket = registration.ticket.clone();
-        let mut record = HistoryRecord::new(registration, raw, BODY.into());
+        let mut record = HistoryRecord::new(registration, raw);
         record.source = Some(handle.clone());
         record
     };
@@ -896,7 +966,7 @@ async fn p4_legacy_interrupt_supersession_preserves_barrier_and_cancelled_range(
         .unwrap()
         .reverse();
     blocked(&mut store, vec![delayed(&cold), delayed(&reversed)]);
-    let mut records = vec![cancelled, interrupt.clone(), owner, possible, unsent];
+    let mut records = vec![cancelled_record, interrupt.clone(), owner, possible, unsent];
     let expected = replay_in_new_store(channel, records.clone());
     records.reverse();
     records.push(interrupt);
@@ -913,37 +983,17 @@ async fn p4_legacy_interrupt_supersession_preserves_barrier_and_cancelled_range(
     let phase = &state.attempt(&id).unwrap().phase;
     assert_eq!(phase.name(), "CleanupDone");
     assert_eq!(phase.barrier(), Some(&barrier));
+    assert_eq!(phase.outcome(), cancelled([own, end]));
     assert_eq!(
-        phase.outcome(),
-        Some(Outcome {
-            disposition: Disposition::Cancelled,
-            range: Some([own, end])
-        })
-    );
-    assert_eq!(
-        state.provenance(&source, ReceiptKind::User, 0),
+        state.provenance(source, ReceiptKind::User, 0),
         Provenance::Attempt(id)
     );
     for kind in [ReceiptKind::User, ReceiptKind::Command] {
-        assert_eq!(state.provenance(&source, kind, own), Provenance::Unknown);
+        assert_eq!(state.provenance(source, kind, own), Provenance::Unknown);
     }
-    assert_eq!(
-        state.attempt(&native_id("possible")).unwrap().phase.name(),
-        "Keyed"
-    );
-    assert_eq!(
-        state.attempt(&native_id("unsent")).unwrap().phase.name(),
-        "NotSent"
-    );
-    assert_eq!(
-        state
-            .attempt(&native_id("a"))
-            .unwrap()
-            .phase
-            .outcome()
-            .unwrap()
-            .range,
-        Some([end + 10, end + 20])
-    );
-    rejected_replays(&root, channel, &mut restored).await;
+    let phase = |nonce| &state.committed.attempts[&native_id(nonce)].phase;
+    assert_eq!(phase("possible").name(), "Keyed");
+    assert_eq!(phase("unsent").name(), "NotSent");
+    assert_eq!(phase("a").outcome(), cancelled([end + 10, end + 20]));
+    rejected_replays(&root, channel, &mut restored, Refusal::KeyAlreadyIssued).await;
 }

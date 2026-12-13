@@ -239,7 +239,7 @@ input against earlier keys. `Receipt` also considers a competing historical writ
 and checks every input against delivery owners. `TypeOK` checks `SingleOwner` for
 both sets. The six cfg files exercise Spec, StoreSpec and DrainSpec. They do
 not execute PermitSpec or model the Rust batch permutations, UUID mapping,
-transaction failures within normalization or the callback count.
+transaction failures within normalization, compaction of input records or the callback count.
 
 ### Transition and entry point inventory
 
@@ -253,18 +253,18 @@ Paths are relative to `src/services/`. The settlement module is
 | Lock, FollowLock, StallIo, Publish, FollowPublish | tui_input/human_frame/history/v2.rs:337–427 holds the legacy lock. native_settlement.rs:187–250 and store.rs:118–183,194–221 admit one pending candidate per channel and wait for its own worker. |
 | ClearTry, ClearAdmit, ClearBusy | discord/queue_io.rs:149–276 handles the existing clear result. P6 owns live cutover. |
 | Submit, Take, StallDb, DbDone | discord/turn_finalizer/actor_state.rs:313–408 and discord/turn_finalizer/terminal_handler.rs:573–590,816–818 submit and consume the live terminal work. |
-| Plan, FirstKeyForPlan, FirstKey, ReplaceReservation | evidence.rs:14–101,105–166, native_settlement.rs:295–323,416–474, turn_orchestrator/queued_head/v2.rs:324–352,449–476, turn_orchestrator/queued_head/v2/attempt.rs:83–116 and turn_orchestrator/queued_head/v2/readiness_hold.rs:508–530 check source IDs, input fence, prior send, reservation and durable intent before the callback. |
-| Notice, input_not_sent | native_settlement.rs:276–282,440–474 combines retained primary counters and live secondary attempts. discord/inflight/removal/custody_notice/input_evidence.rs:33–59 is the legacy consumer. |
-| HistoryRecord::new, ChannelStore::restore_history | evidence.rs:216–300,493–528 and native_settlement.rs:187–230 check namespace, channel, identity, original evidence and duplicates before replay. The original record digest stays with the attempt for retries across reopen. |
-| Plan → Planned, BindSource → Bound or late Keyed binding | evidence.rs:302–343,529–550, tui_input/human_frame/history/v2/native_validation.rs:13–48, native_settlement.rs:295–343 and phase.rs:453–479 compare source expectations and frame. |
-| Planned/Bound → NotSent, Abandoned, Keyed | evidence.rs:352–382, phase.rs:457–469. Exact no-key or matching pre-key discard permits the corresponding no-key state. Unknown, MayHaveSent and unresolved Reserved become Keyed even without any_key. Missing key history cannot authorize a receipt or terminal. |
-| Receipt → Receipted, provenance | evidence.rs:344–350,551–555, native_settlement.rs:284–293,344–393,491–508 and phase.rs:480–495. Only history membership skips live rival inference. Ownership, generation, source, range and floor still apply. |
-| RecordBarrier → Barriered | evidence.rs:260–285,556–561, tui_input/human_frame/history/v2/native_barrier.rs:105–174 and phase.rs:75–133,496–510 validate stored witnesses and owners after all memberships. An unconfirmed foreign prompt stays Barriered. |
-| CommitSuperseded, CommitOutcome, CommitControl → OutcomeCommitted | evidence.rs:384–489,562–564 and phase.rs:290–301,394–451 dispatch by proof. For a foreign interrupt the result starts at membership end and ends at closer end. A normal cancellation may also carry a range. |
-| AckWithdrawalNotice, AckCleanup → CleanupDone | evidence.rs:565–572 and phase.rs:511–541 replay saved acknowledgements only. Replay never retires an attempt. |
+| Plan, FirstKeyForPlan, FirstKey, ReplaceReservation | evidence.rs:16–169, native_settlement.rs:297–325,427–461, turn_orchestrator/queued_head/v2.rs:332–374,471–498,799–805, turn_orchestrator/queued_head/v2/actor.rs:100–112, turn_orchestrator/queued_head/v2/attempt.rs:83–116 and turn_orchestrator/queued_head/v2/readiness_hold.rs:508–530 check the head and ordered followers, every source ID, input fence, prior send, reservation stamp and durable intent before the callback. |
+| Notice, input_not_sent | native_settlement.rs:276–284,319–324,397–417 updates and queries one durable record per original. retention.rs:172–213 keeps all live members and advances the input fence when the last attempt leaves. discord/inflight/removal/custody_notice/input_evidence.rs:33–59 is the legacy consumer. |
+| HistoryRecord::new, ChannelStore::restore_history | evidence.rs:217–298,493–531 and native_settlement.rs:187–230 check namespace, channel, identity, original evidence and duplicates before replay. The original record digest stays with the attempt for retries across reopen. |
+| Plan → Planned, BindSource → Bound or late Keyed binding | evidence.rs:300–339,532–553, tui_input/human_frame/history/v2/native_validation.rs:13–48, native_settlement.rs:297–345 and phase.rs:515–541 compare source expectations and frame. New reservations and recovered registrations use the exact SHA-256 digest. The numeric v4 hash has its own variant in phase.rs:24–35. |
+| Planned/Bound → NotSent, Abandoned, Keyed | evidence.rs:349–379, phase.rs:519–534. Exact no-key or matching pre-key discard permits the corresponding no-key state. Unknown, MayHaveSent and unresolved Reserved become Keyed even without any_key. Missing key history cannot authorize a receipt or terminal. |
+| Receipt → Receipted, provenance | evidence.rs:341–347,554–558, native_settlement.rs:286–295,345–391,476–496 and phase.rs:542–556. Only history membership skips live rival inference. Ownership, generation, source, range and floor still apply. |
+| RecordBarrier → Barriered | evidence.rs:259–283,559–563, tui_input/human_frame/history/v2/native_barrier.rs:105–174 and phase.rs:88–155,557–573 validate stored witnesses and owners after all memberships. An unconfirmed foreign prompt stays Barriered. |
+| CommitSuperseded, CommitOutcome, CommitControl → OutcomeCommitted | evidence.rs:381–489,564–566, tui_input/human_frame/history/v2/native_proof.rs:10–65 and phase.rs:325–337,440–513 dispatch by proof. Both supersession kinds require a range from membership end to closer end. The native closer must belong to the same source and generation. Control retains the verified row and notice UUID through cleanup. A normal cancellation may also carry a range. |
+| AckWithdrawalNotice, AckCleanup → CleanupDone | evidence.rs:567–572 and phase.rs:574–602 replay saved acknowledgements only. Replay never retires an attempt. |
 | Issue, Rename, FailRename, SyncFail | native_settlement.rs:232–274 and store.rs:118–183,194–221,263–305 stage once, publish once, commit on matching acknowledgement, discard on confirmed failure and hold an uncertain write. |
 | Close, Crash, Reopen | store.rs:45–49,68–113,187–192,240–261,307–340 join the worker and reconstruct the next epoch from the confirmed file. |
-| DrainInit, DrainSettle, DrainBind | native_settlement.rs:103–150,325–411, store.rs:240–261, retention.rs:103–159 freeze and enforce existing drain rights. A history batch cannot bypass a frozen drain. |
+| DrainInit, DrainSettle, DrainBind | native_settlement.rs:103–150,327–418, store.rs:240–261, retention.rs:103–159 freeze and enforce existing drain rights. A history batch cannot bypass a frozen drain. |
 | Stage, Finish, DrainPublish, DrainRestart | native_settlement.rs:187–274, store.rs:118–183,240–340 stage and publish quota changes in the same revision and reload them on reopen. |
 
 ### Behavioral evidence
@@ -275,9 +275,14 @@ publication baseline used successive durable events because S1 had no batch API.
 
 | New test in native_settlement/tests/evidence_contract.rs | Test policy | RED observation and acceptance assertion |
 |---|---|---|
-| p4_originals_share_first_key_and_delivery_ownership | ② | Two callbacks instead of zero. Check the split and merged reservations, generation 5, episode 91 and extra fields, secondary floor and rejected ownership transfer. |
+| p4_originals_share_first_key_and_delivery_ownership | ② | Two callbacks instead of zero. Check the split and merged reservations, generation 5, episode 91 and extra fields, secondary floor, rejected ownership transfer, independent followers and compaction before and after source closure. |
 | p4_uncertain_reservation_cannot_be_reissued_without_key_history | ② | One callback instead of zero after queue adoption. Check send classifications and reject mismatched nonce, identity, discard, frame and no-key evidence. |
-| p4_legacy_interrupt_supersession_preserves_barrier_and_cancelled_range | ② | Conflict left attempts, inputs, rows and revision at (1,1,1,5) instead of (0,0,0,0). Compare permutations, repeated input, missing transcript, stored witness, confirmed range, cleanup, ownership and callback count after reopen. |
+| p4_legacy_interrupt_supersession_preserves_barrier_and_cancelled_range | ② | Conflict left attempts, inputs, rows and revision at (1,1,1,5) instead of (0,0,0,0). Compare permutations, repeated input, missing transcript, stored witness, exact closer range, pending operator release, cleanup, ownership and callback count after reopen. |
+
+Before the review changes, commit `123a050ed789016b7afc2991da3f91716cf0adf7`
+passed the workspace check, 33 settlement tests and the one stored-interrupt
+PostgreSQL test in the agentdesk library. The added compaction, follower,
+control and closer cases require a separate run on the review revision.
 
 The historical receipt UUID and its authenticated byte interval are inputs from
 P3b2. This layer checks their consistency with the registration and proof.

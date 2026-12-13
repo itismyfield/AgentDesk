@@ -8,15 +8,12 @@ const CHANNEL: u64 = 7;
 const EPOCH: u64 = 1;
 
 fn limited(passive: usize, debt: usize) -> ChannelSettlement {
-    ChannelSettlement::new(
-        CHANNEL,
-        EPOCH,
-        Budget {
-            passive,
-            debt,
-            ..Budget::default()
-        },
-    )
+    let budget = Budget {
+        passive,
+        debt,
+        ..Budget::default()
+    };
+    ChannelSettlement::new(CHANNEL, EPOCH, budget)
 }
 
 fn id(key: &str) -> AttemptId {
@@ -49,7 +46,15 @@ fn receipt(ordinal: u64, row: u64) -> Receipt {
         generation: 1,
         kind: ReceiptKind::User,
         row,
+        end: row + 1,
     }
+}
+
+fn release() -> Command {
+    Command::CommitControl(Control::OperatorReleased {
+        row: None,
+        hold_bound_notice: None,
+    })
 }
 
 fn executed(row: u64) -> Command {
@@ -78,7 +83,10 @@ fn plan_for(key: &str, input: u64, hash: u64) -> SettlementEvent {
             input,
             generation: 1,
         },
-        frame: Frame { hash, offset: 10 },
+        frame: Frame {
+            hash: FrameHash::LegacyBlake3(hash),
+            offset: 10,
+        },
     }
 }
 
@@ -190,7 +198,7 @@ fn control_and_result_race_fixes_one_outcome() {
     keyed_with_receipt(&mut settlement, "x", 1, 20);
     keyed_with_receipt(&mut settlement, "y", 2, 30);
 
-    let cancel = Command::CommitControl(Control::Cancelled);
+    let cancel = Command::CommitControl(Control::Cancelled { row: None });
     let event = on("x", cancel.clone());
     let revision = settlement.apply(EPOCH, event.clone()).unwrap().unwrap();
     assert_eq!(
@@ -211,7 +219,7 @@ fn control_and_result_race_fixes_one_outcome() {
         );
     }
     run(&mut settlement, "y", executed(30)).unwrap();
-    let release = on("y", Command::CommitControl(Control::OperatorReleased));
+    let release = on("y", release());
     assert_eq!(
         settlement.apply(EPOCH, release.clone()),
         Err(Refusal::OutcomeFixed)
@@ -221,7 +229,7 @@ fn control_and_result_race_fixes_one_outcome() {
         Err(Refusal::StaleEpoch)
     );
     plan(&mut settlement, "z", 3, 3).unwrap();
-    keyed_with_receipt(&mut settlement, "z", 3, 40);
+    keyed_with_receipt(&mut settlement, "z", 2, 29);
     let supersession = |by: &str, ordinal, row| Supersession::NativeReceipt {
         by: id(by),
         receipt: receipt(ordinal, row),
@@ -252,7 +260,7 @@ fn control_and_result_race_fixes_one_outcome() {
         "z",
         Command::CommitSuperseded {
             proof: supersession("y", 2, 30),
-            range: None,
+            range: Some([30, 31]),
         },
     )
     .unwrap();
@@ -379,11 +387,7 @@ fn operator_release_without_a_live_turn_settles_only_its_attempt() {
         Err(Refusal::AdmissionHeld)
     );
 
-    for command in [
-        Command::CommitControl(Control::OperatorReleased),
-        Command::AckCleanup,
-        Command::Retire,
-    ] {
+    for command in [release(), Command::AckCleanup, Command::Retire] {
         run(&mut settlement, "x", command).unwrap();
     }
     durable(&mut settlement, SettlementEvent::CloseSource { ordinal: 1 }).unwrap();
@@ -943,7 +947,7 @@ mod store {
         let replay = again.with_first_key(EPOCH + 1, &ma, &ka, &a, |_, _, _| {
             keys.fetch_add(1, Ordering::SeqCst)
         });
-        let duplicate = StoreError::Refused(Refusal::KeyAlreadyIssued);
+        let duplicate = StoreError::Reservation("stale native reservation".into());
         assert_eq!(replay.await, Err(duplicate));
         assert_eq!(keys.load(Ordering::SeqCst), 1);
     }

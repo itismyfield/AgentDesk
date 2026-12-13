@@ -39,6 +39,14 @@ pub use commit::Fault;
 use source_admission::AdmitError;
 pub(crate) use source_admission::Ticket;
 
+#[derive(PartialEq, Eq)]
+pub(crate) struct NativeReservation {
+    stamp: uuid::Uuid,
+    pub frame: String,
+    pub followers: Vec<QueueIdentity>,
+    pub episode: Option<crate::domain::human_input::native_source::Episode>,
+}
+
 pub struct Owner {
     pub snapshot: SnapshotV2,
     pub path: PathBuf,
@@ -326,7 +334,7 @@ impl Owner {
         key: &AttemptRef,
         original: &PendingQueueItem,
         namespace: &str,
-    ) -> Result<(uuid::Uuid, String), String> {
+    ) -> Result<NativeReservation, String> {
         let head = self
             .snapshot
             .head_injection
@@ -340,15 +348,29 @@ impl Owner {
             || self.snapshot.namespace.as_deref() != Some(namespace)
             || namespace.split('/').next() != Some(key.attempt.provider.as_str())
             || !same(&head.original, original)
+            || head
+                .members()
+                .any(|member| member.channel_id != original.channel_id)
             || !front_holds(&self.snapshot.items, head)
         {
             return Err("stale native reservation".into());
         }
         let payload = head.payload.as_ref().ok_or("unprepared reservation")?;
+        let episode = payload
+            .attribution
+            .get("native_intent")
+            .map(|_| self.native_intent())
+            .transpose()?
+            .flatten();
         let stamp = self
             .native_reservation
             .get_or_insert_with(uuid::Uuid::new_v4);
-        Ok((*stamp, payload.frame.clone()))
+        Ok(NativeReservation {
+            stamp: *stamp,
+            frame: payload.frame.clone(),
+            followers: head.members().skip(1).map(sources::identity).collect(),
+            episode,
+        })
     }
 
     pub fn reserve(

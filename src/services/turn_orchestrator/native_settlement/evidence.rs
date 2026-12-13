@@ -4,11 +4,13 @@ use crate::services::tui_input::human_frame::history::v2::native;
 use crate::services::turn_orchestrator::{
     ChannelMailboxHandle, PendingQueueItem,
     queued_head::{
+        QueueIdentity,
         v2::WriterLease,
         v2_types::{AttemptRef, AttemptSource},
     },
 };
 use Refusal::ImportBlocked;
+use sha2::{Digest, Sha256};
 
 impl ChannelStore {
     pub async fn with_first_key<R>(
@@ -27,43 +29,35 @@ impl ChannelStore {
             return Err(StoreError::Refused(Refusal::ForeignSource));
         }
         let namespace = self.namespace.clone();
-        let (active, item, scope) = (key.clone(), original.clone(), namespace.clone());
-        for source in &key.identity.sources {
-            let input = source.message_id;
-            state
-                .committed
-                .check_floor(input)
-                .map_err(StoreError::Refused)?;
-            let held = state.committed.observed(input);
-            if held.may_have_sent || held.delivered.is_some() {
-                return Err(StoreError::Refused(Refusal::KeyAlreadyIssued));
-            }
-        }
-        let (expected, episode) = mailbox
-            .v2_request(move |slot| {
-                let owner = slot.as_mut().ok_or("V2 not adopted")?;
-                let reservation = owner.native_reservation(&active, &item, &scope)?;
-                let intent = owner
-                    .snapshot
-                    .head_injection
-                    .as_ref()
-                    .and_then(|h| h.payload.as_ref())
-                    .and_then(|p| p.attribution.get("native_intent"));
-                let episode = intent.map(|_| owner.native_intent()).transpose()?.flatten();
-                Ok((reservation, episode))
-            })
+        let expected = mailbox
+            .v2_native_reservation(key, original, &namespace)
             .await
             .map_err(StoreError::Reservation)?;
         let attribution = Attribution {
             key: key.clone(),
-            owning_episode: episode,
+            followers: expected.followers.clone(),
+            owning_episode: expected.episode.clone(),
             history_digest: None,
         };
+        for input in attribution.originals() {
+            state
+                .committed
+                .check_floor(input)
+                .map_err(StoreError::Refused)?;
+            if state
+                .committed
+                .inputs
+                .get(&input)
+                .is_some_and(|held| held.may_have_sent || held.delivered.is_some())
+            {
+                return Err(StoreError::Refused(Refusal::KeyAlreadyIssued));
+            }
+        }
         let (attempt, ticket) = attribution.ids(&namespace);
         let plan = SettlementEvent::Plan {
             attempt: attempt.clone(),
             ticket,
-            frame: attribution.frame(&expected.1),
+            frame: attribution.frame(Sha256::digest(expected.frame.as_bytes()).into()),
             attribution: Some(Box::new(attribution)),
         };
         self.commit_new(epoch, plan).await?;
@@ -93,7 +87,7 @@ impl ChannelStore {
                 let clock = || chrono::Utc::now().timestamp_millis().max(0) as u64;
                 let permit = owner.arm_bootstrap(&active, clock())?;
                 owner.approve_first_key(&active, &clock)?;
-                Ok((expected.1, permit.consume(&active)?))
+                Ok((expected.frame, permit.consume(&active)?))
             })
             .await
             .map_err(StoreError::Reservation)?;
@@ -104,14 +98,22 @@ impl ChannelStore {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Attribution {
     pub key: AttemptRef,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub followers: Vec<QueueIdentity>,
     pub owning_episode: Option<Episode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     history_digest: Option<String>,
 }
 
 impl Attribution {
+    fn members(&self) -> impl Iterator<Item = &QueueIdentity> {
+        std::iter::once(&self.key.identity).chain(&self.followers)
+    }
+
     pub(super) fn originals(&self) -> impl Iterator<Item = u64> + '_ {
-        self.key.identity.sources.iter().map(|s| s.message_id)
+        self.members()
+            .flat_map(|m| &m.sources)
+            .map(|s| s.message_id)
     }
 
     fn ids(&self, namespace: &str) -> (AttemptId, Ticket) {
@@ -128,15 +130,13 @@ impl Attribution {
         )
     }
 
-    fn frame(&self, text: &str) -> Frame {
+    fn frame(&self, digest: [u8; 32]) -> Frame {
         let offset = match &self.key.attempt.source {
             AttemptSource::Existing { offset, .. } => *offset,
             AttemptSource::PreSource { .. } => 0,
         };
-        let mut bytes = [0; 8];
-        bytes.copy_from_slice(&blake3::hash(text.as_bytes()).as_bytes()[..8]);
         Frame {
-            hash: u64::from_le_bytes(bytes),
+            hash: FrameHash::Sha256(digest),
             offset,
         }
     }
@@ -148,12 +148,15 @@ impl Attribution {
             || id.namespace.trim().is_empty()
             || id.namespace.split('/').next() != Some(attempt.provider.as_str())
             || self.ids(&id.namespace) != (id.clone(), ticket)
-            || self.key.identity.sources.iter().any(|s| {
-                s.message_id == 0
-                    || !inputs.insert(s.message_id)
-                    || (s.message_id == ticket.input && s.queued_generation != ticket.generation)
+            || self.members().any(|member| {
+                !member.sources.iter().any(|s| {
+                    s.message_id == member.primary
+                        && s.queued_generation == member.queued_generation
+                }) || member
+                    .sources
+                    .iter()
+                    .any(|s| s.message_id == 0 || !inputs.insert(s.message_id))
             })
-            || !inputs.contains(&ticket.input)
         {
             return Err(ImportBlocked);
         }
@@ -172,15 +175,13 @@ pub use history::{HistoryBatch, HistoryRecord, Membership};
 #[cfg(unix)]
 mod history {
     use super::*;
-    use crate::services::tui_o::writer::input_facts::native::Evidence;
     use crate::services::turn_orchestrator::queued_head::HeadPhase;
     use native::Disposition as Legacy;
-    use sha2::{Digest, Sha256};
+    use native::proof::Evidence;
 
     #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
     pub struct Membership {
         pub uuid: String,
-        pub range: [u64; 2],
         pub receipt: Receipt,
     }
 
@@ -190,7 +191,7 @@ mod history {
         registration: native::Ticket,
         frame_hash: String,
         rows: Vec<String>,
-        pub text: String,
+        pub followers: Vec<QueueIdentity>,
         pub saved: native::Settlement,
         pub queue: Option<(AttemptRef, HeadPhase)>,
         pub pre_key_discard: Option<AttemptRef>,
@@ -213,17 +214,13 @@ mod history {
     }
 
     impl HistoryRecord {
-        pub fn new(
-            reg: &native::EvidenceRegistration,
-            saved: native::Settlement,
-            text: String,
-        ) -> Self {
+        pub fn new(reg: &native::EvidenceRegistration, saved: native::Settlement) -> Self {
             Self {
                 namespace: reg.namespace.clone(),
                 registration: reg.ticket.clone(),
                 frame_hash: reg.exact_frame_hash.clone(),
                 rows: reg.receipts.clone(),
-                text,
+                followers: Vec::new(),
                 saved,
                 queue: None,
                 pre_key_discard: None,
@@ -240,8 +237,6 @@ mod history {
             if channel == 0
                 || reg.channel_id != channel
                 || reg != &self.saved.ticket
-                || self.text.is_empty()
-                || self.frame_hash != hex::encode(Sha256::digest(self.text.as_bytes()))
                 || key.attempt.target.execution_nonce.is_empty()
                 || self.queue.as_ref().is_some_and(|(other, _)| other != &key)
                 || self
@@ -254,12 +249,15 @@ mod history {
             let bytes = serde_json::to_vec(self).map_err(|_| ImportBlocked)?;
             let attribution = Box::new(Attribution {
                 key,
+                followers: self.followers.clone(),
                 owning_episode: reg.owning_episode.clone(),
                 history_digest: Some(blake3::hash(&bytes).to_hex().to_string()),
             });
             let (id, ticket) = attribution.ids(&self.namespace);
             attribution.validate(&id, ticket)?;
-            let frame = attribution.frame(&self.text);
+            let mut digest = [0; 32];
+            hex::decode_to_slice(&self.frame_hash, &mut digest).map_err(|_| ImportBlocked)?;
+            let frame = attribution.frame(digest);
             self.validate_source(&attribution.key, frame)?;
             let send = self.send()?;
             let mut barrier =
@@ -326,11 +324,10 @@ mod history {
             }
             let mut rows = BTreeSet::new();
             for member in &self.membership {
-                let [begin, end] = member.range;
+                let (begin, end) = (member.receipt.row, member.receipt.end);
                 if member.uuid.is_empty()
                     || !rows.insert(&member.uuid)
                     || !self.rows.contains(&member.uuid)
-                    || begin != member.receipt.row
                     || begin < frame.offset
                     || begin >= end
                     || end > handle.range[1]
@@ -344,7 +341,7 @@ mod history {
         fn member(&self, uuid: &str, range: [u64; 2]) -> Result<(), Refusal> {
             self.membership
                 .iter()
-                .any(|m| m.uuid == uuid && m.range == range)
+                .any(|m| m.uuid == uuid && [m.receipt.row, m.receipt.end] == range)
                 .then_some(())
                 .ok_or(ImportBlocked)
         }
@@ -405,8 +402,11 @@ mod history {
                     return Err(ImportBlocked);
                 }
                 return Ok(Command::CommitControl(match outcome.disposition {
-                    Legacy::Cancelled => Control::Cancelled,
-                    Legacy::OperatorReleased => Control::OperatorReleased,
+                    Legacy::Cancelled => Control::Cancelled { row: intent.row },
+                    Legacy::OperatorReleased => Control::OperatorReleased {
+                        row: intent.row,
+                        hold_bound_notice: intent.hold_bound_notice,
+                    },
                     _ => return Err(ImportBlocked),
                 }));
             }
@@ -414,6 +414,12 @@ mod history {
                 let proof: Evidence =
                     serde_json::from_value(value.clone()).map_err(|_| ImportBlocked)?;
                 self.validate_proof(outcome, &proof)?;
+                if let Some(Barrier::Superseded(Supersession::NativeReceipt { receipt, .. })) =
+                    barrier
+                    && proof.closer_range != Some((receipt.row, receipt.end))
+                {
+                    return Err(ImportBlocked);
+                }
             } else if !matches!(
                 barrier,
                 Some(Barrier::Superseded(Supersession::NativeReceipt { .. }))
@@ -422,12 +428,6 @@ mod history {
             }
             if let Some(Barrier::Superseded(proof)) = barrier {
                 if outcome.disposition != Legacy::Cancelled {
-                    return Err(ImportBlocked);
-                }
-                if let Some([start, end]) = range
-                    && (!self.membership.iter().any(|m| m.range[1] == start)
-                        || end > self.source.as_ref().ok_or(ImportBlocked)?.range[1])
-                {
                     return Err(ImportBlocked);
                 }
                 return Ok(Command::CommitSuperseded {

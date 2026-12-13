@@ -1,6 +1,0 @@
-schema_version = 1
-issue = 9054
-summary = "P4의 v2 정산 복원에서 저장된 증거를 해석하고 RawWitness::seals로 대조하기 위해 기존 writer의 Evidence 타입을 한 번 가져온다."
-increase = [
-  { section = "reverse_dependencies", id = "ef9ed80d4ecfae26c01be410b2c010c98d7cb6ab009934e81582ace19c69ed0b", source = "src/adk_engine_lib.rs::crate::services::turn_orchestrator::native_settlement::evidence::history", target = "src/adk_runtime_lib.rs::crate::services::tui_o::writer::input_facts::native", kind = "import", max_count = 1, reason = "accepted-debt" },
-]
