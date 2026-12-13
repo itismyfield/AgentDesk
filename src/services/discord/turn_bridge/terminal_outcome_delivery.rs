@@ -486,10 +486,8 @@ pub async fn run_terminal_outcome_delivery(
                 o_body_cut.is_err() && !body_held_for_child_writer;
         } else if delivery_response.trim().is_empty() {
             if empty_sink_commits_fully_consumed_response(&full_response, response_sent_offset) {
-                if o_body_cut == Ok(true)
-                    && optional_durable_current_msg_id_from_detached(current_msg_id).is_some()
-                {
-                    let _ = gateway.delete_message(channel_id, current_msg_id).await;
+                if o_body_cut == Ok(true) {
+                    retire_o_placeholder(gateway.as_ref(), channel_id, current_msg_id).await;
                 }
                 (terminal_delivery_committed, terminal_body_visible) = (true, true);
             } else if empty_sink_preserves_retry(
@@ -544,9 +542,7 @@ pub async fn run_terminal_outcome_delivery(
                 banner.format_and_prefix(response_sent_offset == 0, &delivery_response)
             };
             if o_body_cut == Ok(true) && !o_notice {
-                if optional_durable_current_msg_id_from_detached(current_msg_id).is_some() {
-                    let _ = gateway.delete_message(channel_id, current_msg_id).await;
-                }
+                retire_o_placeholder(gateway.as_ref(), channel_id, current_msg_id).await;
                 (terminal_delivery_committed, terminal_body_visible) = (true, true);
             } else if o_notice
                 && current_message_anchor::turn_mode_anchorless(channel_id, current_msg_id)
@@ -1075,5 +1071,15 @@ pub async fn run_terminal_outcome_delivery(
         terminal_full_replay_cleanup_msg_ids,
         response_sent_offset,
         turn_start,
+    }
+}
+
+async fn retire_o_placeholder(
+    gateway: &dyn TurnGateway,
+    channel_id: ChannelId,
+    current_msg_id: MessageId,
+) {
+    if optional_durable_current_msg_id_from_detached(current_msg_id).is_some() {
+        let _ = gateway.delete_message(channel_id, current_msg_id).await;
     }
 }
