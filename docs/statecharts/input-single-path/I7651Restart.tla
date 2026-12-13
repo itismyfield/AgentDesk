@@ -11,7 +11,8 @@ restartVars == <<vars, restartNotices, restartState, codexSource>>
 D16 == Mut \in {"d16Before", "d16After"}
 Episodes == IF D16 THEN {1} ELSE 1..2
 WatcherProviders == {"claude", "codex", "agy"}
-NoticeSources == IF Mut \in {"none", "beforeD20", "beforeD21"} THEN {"boot"} \cup WatcherProviders ELSE {"boot"}
+NoticeSources == {"boot"} \cup (IF Mut \in {"none", "beforeD20", "beforeD21"} THEN WatcherProviders ELSE {})
+                          \cup (IF Mut = "none" THEN {"neutral"} ELSE {})
 D11 == Mut \in {"d11Before", "d11After"}
 CodexCanLook == codexSource \in {"ready", "watcherReady"}
 W35 == Mut \in {"w35Before", "w35After"}
@@ -22,7 +23,9 @@ LiveReceiptSettled == liveHandoff \in {"outside", "settled", "restartCut"}
 CBSweepInit == CompletionWakeInit /\ CB.op = (IF D16 THEN "finalizer" ELSE "staleCancel") /\ CB.wake
 CBSweepClear == CBCloseRow \/ CBLifecycleClears
 CBSweepRecover == IF Mut = "cbNoSweep" THEN FALSE ELSE CBSweepClear \/ CBCloseBarrier
-SweepReady == committedAnchor \in {"outside", "mailboxDone"}
+SweepReady == /\ committedAnchor \in {"outside", "mailboxDone"}
+              /\ \A e \in Episodes : restartNotices[e].source = "neutral" =>
+                     restartNotices[e].phase \in {"closed", "unknown"}
 CBSweepNext == (CodexCanLook /\ CBLook) \/ CBNativeEnds \/ CBPaste \/ CBSettle \/ CBNothingLeft
         \/ (SweepReady /\ CBSweepRecover)
 
@@ -36,10 +39,12 @@ RestartInit == /\ CBSweepInit /\ boots = 0 /\ owner = "session"
         /\ \E interrupted \in (IF D11 THEN {{}} ELSE SUBSET Episodes), source \in NoticeSources :
              restartNotices = [e \in Episodes |-> [interrupted |-> e \in interrupted,
                  source |-> source, phase |-> "unseen", copies |-> 0, mayMiss |-> TRUE,
-                 dispatch |-> IF D16 THEN "pending" ELSE "outside", partialPosted |-> FALSE]]
+                 dispatch |-> IF D16 THEN "pending" ELSE "outside",
+                 partialPosted |-> FALSE, postReserved |-> FALSE]]
 
 RecoverNotice(e) ==
     /\ restartNotices[e].phase = "unseen"
+    /\ restartNotices[e].source # "neutral"
     /\ LET notice == restartNotices[e]
        IN IF notice.interrupted /\ notice.source \in WatcherProviders
           THEN \E result \in {"acked", "unknownLanded", "unknownMissed"} :
@@ -51,6 +56,42 @@ RecoverNotice(e) ==
           ELSE restartNotices' = [restartNotices EXCEPT ![e].phase =
               IF notice.interrupted /\ Mut # "noNotice" THEN "owed" ELSE "closed"]
     /\ UNCHANGED <<vars, restartState>>
+
+NeutralBegin(e) ==
+    /\ restartNotices[e].source = "neutral" /\ restartNotices[e].phase = "unseen"
+    /\ \E card \in BOOLEAN :
+         restartNotices' = [restartNotices EXCEPT ![e].phase =
+             IF ~restartNotices[e].interrupted THEN "closed" ELSE IF card THEN "edit" ELSE "noCard"]
+    /\ UNCHANGED <<vars, restartState>>
+
+NeutralEdit(e) ==
+    /\ restartNotices[e].phase = "edit"
+    /\ \E result \in {"acked", "gone", "unknownLanded", "unknownMissed"} :
+         restartNotices' = [restartNotices EXCEPT
+             ![e].phase = CASE result = "gone" -> "noCard"
+                            [] result = "acked" -> "closed"
+                            [] OTHER -> "edit",
+             ![e].copies = CASE result = "gone" -> 0
+                             [] result = "unknownMissed" -> @
+                             [] OTHER -> 1]
+    /\ UNCHANGED <<vars, restartState>>
+
+NeutralReserve(e) ==
+    /\ restartNotices[e].phase = "noCard"
+    /\ restartNotices' = [restartNotices EXCEPT
+           ![e].phase = IF restartNotices[e].postReserved THEN "unknown" ELSE "post",
+           ![e].postReserved = TRUE]
+    /\ UNCHANGED <<vars, restartState>>
+
+NeutralPost(e) ==
+    /\ restartNotices[e].phase = "post"
+    /\ \E result \in {"acked", "unknownLanded", "unknownMissed"} :
+         restartNotices' = [restartNotices EXCEPT
+             ![e].phase = IF result = "acked" THEN "closed" ELSE "noCard",
+             ![e].copies = @ + (IF result = "unknownMissed" THEN 0 ELSE 1)]
+    /\ UNCHANGED <<vars, restartState>>
+
+NeutralNotice(e) == NeutralBegin(e) \/ NeutralEdit(e) \/ NeutralReserve(e) \/ NeutralPost(e)
 
 Prepare(e) ==
     /\ restartNotices[e].phase = "owed"
@@ -93,7 +134,9 @@ Reboot ==
     /\ boots = 0
     /\ boots' = 1
     /\ restartNotices' = [e \in Episodes |->
-        IF restartNotices[e].phase = "uncertain" /\ Mut = "blindRetry"
+        IF restartNotices[e].phase = "post"
+        THEN [restartNotices[e] EXCEPT !.phase = "noCard"]
+        ELSE IF restartNotices[e].phase = "uncertain" /\ Mut = "blindRetry"
         THEN [restartNotices[e] EXCEPT !.phase = "prepared"]
         ELSE IF restartNotices[e].phase = "prepared"
              THEN [restartNotices[e] EXCEPT !.phase = "owed"]
@@ -202,7 +245,7 @@ RestartCore(allowReattach) == Queue \/ Live \/ Reboot \/ DropInput \/ Reattach \
         \/ DecideCommittedAnchor \/ FinishCommittedMailbox
         \/ WatchdogNativeCandidate \/ ProbeTick \/ NudgeExisting \/ NudgeUnavailable \/ SettleProbe(allowReattach)
         \/ \E e \in Episodes : RecoverNotice(e) \/ Prepare(e) \/ Create(e) \/ MissBeforeCreate(e) \/ Resolve(e)
-            \/ GiveUp(e)
+            \/ GiveUp(e) \/ NeutralNotice(e)
 (* Boot restore sees no transcript. Late discovery publishes the local owner and source;
    before D11 only a subsequent watcher retry lets presence admit the queued head. *)
 CodexBootRestore ==
@@ -236,6 +279,8 @@ RestartFairness ==
     /\ WF_observer(QueueStep(CBSettle) /\ UNCHANGED codexSource)
     /\ WF_observer(QueueStep(SweepReady /\ CBSweepRecover) /\ UNCHANGED codexSource)
     /\ \A e \in Episodes : WF_restartNotices(RecoverNotice(e) /\ UNCHANGED codexSource)
+                          /\ ("neutral" \in NoticeSources =>
+                                WF_restartNotices(NeutralNotice(e) /\ UNCHANGED codexSource))
                           /\ WF_restartNotices(Prepare(e) /\ UNCHANGED codexSource)
                           /\ WF_restartNotices(Create(e) /\ UNCHANGED codexSource)
                           /\ WF_restartNotices((Resolve(e) \/ GiveUp(e)) /\ UNCHANGED codexSource)

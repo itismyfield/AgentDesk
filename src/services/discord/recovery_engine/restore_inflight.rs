@@ -1735,7 +1735,7 @@ pub async fn restore_inflight_states(
         let cancel_token = Arc::new(CancelToken::from_persisted_turn_nonce(
             state.turn_nonce.clone(),
         ));
-        super::turn_bridge::bind_cancel_token_tmux_runtime(
+        super::turn_stop::bind_cancel_token_tmux_runtime(
             provider,
             &cancel_token,
             &tmux_session_name,

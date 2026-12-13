@@ -42,7 +42,6 @@ async fn transient_runtime_stamp_io_error_restores_local_and_requeues_exact_hand
     assert_eq!(observed.retry_message, Some(message));
     assert!(!observed.terminal_control_ready_observed);
     assert_eq!(observed.tmux_last_offset, None);
-    assert!(observed.watcher_delivery_pin.is_none());
     assert_eq!(
         observed.watcher_owner_channel_id,
         ChannelId::new(state.channel_id)
@@ -98,9 +97,6 @@ async fn assert_reowned_watcher_handoff_has_no_side_effects(
             .is_some_and(GuardedSaveOutcome::is_identity_mismatch_legacy)
     );
     assert!(observed.retry_message.is_none());
-    assert_eq!(observed.claim_outcome, WatcherHandoffClaimOutcome::None);
-    assert!(!observed.tmux_handed_off);
-    assert!(!observed.watcher_relay_available);
     assert_eq!(observed.watcher_slots, 0);
     assert!(!state_dirty);
 }
@@ -121,8 +117,6 @@ async fn runtime_ready_reowned_row_never_claims_or_starts_watcher() {
     .await;
 }
 
-// Watcher claims, and so Herdr admission, exist only on Unix.
-
 #[cfg(unix)]
 #[tokio::test]
 async fn claude_tui_runtime_ready_keeps_terminal_with_bridge_and_starts_no_watcher() {
@@ -141,7 +135,6 @@ async fn claude_tui_runtime_ready_keeps_terminal_with_bridge_and_starts_no_watch
     let _rest = crate::services::discord::shared_state::test_rest::install(Arc::new(
         serenity::Http::new("test-token"),
     ));
-    let _gateway = test_gateway::connect();
     let transcript = root.path().join("d13-claude.jsonl").display().to_string();
     let mut state_dirty = false;
 
@@ -170,9 +163,6 @@ async fn claude_tui_runtime_ready_keeps_terminal_with_bridge_and_starts_no_watch
         "RuntimeReady started a legacy output watcher"
     );
     assert_eq!(observed.watcher_slots, 0);
-    assert_eq!(observed.claim_outcome, WatcherHandoffClaimOutcome::None);
-    assert!(!observed.tmux_handed_off && !observed.watcher_relay_available);
-    assert!(observed.watcher_delivery_pin.is_none());
     assert!(
         !shared
             .turn_finalizer

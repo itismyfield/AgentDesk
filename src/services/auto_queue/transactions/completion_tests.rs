@@ -2,8 +2,16 @@
 //! completing writes and every notice, census metadata failures and racing callers.
 
 use super::{finalize_run_if_ready_on_pg_tx, finalize_run_if_ready_pg};
-use crate::db::auto_queue::{ENTRY_STATUS_SKIPPED, EntryStatusUpdateOptions, RunCompletionOutcome};
+use crate::db::auto_queue::{
+    ENTRY_STATUS_SKIPPED, EntryStatusUpdateOptions, PhaseGateReconciliation, PhaseGateStateWrite,
+    RunCompletionOutcome, pause_run_on_pg, save_phase_gate_state_on_pg,
+};
 use crate::db::test_postgres_db::TestPostgresDb;
+use crate::services::auto_queue::cancel_run::terminalize_selected_runs_on_pg_tx_for_test;
+use crate::services::auto_queue::transactions::{
+    CompletionEffect, consume_native_dispatch_completion_pg as consume_marker,
+    reconcile_phase_gate_for_terminal_dispatch_on_pg_tx, repair_phase_gates_for_run_on_pg,
+};
 use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -119,6 +127,274 @@ async fn seed_entry(pool: &PgPool, entry_id: &str, agent_id: &str, status: &str)
     .execute(pool)
     .await
     .unwrap();
+}
+
+fn gate_context() -> Value {
+    let mut gate = crate::phase_gate::resolve_declaration_value("pr-confirm").unwrap();
+    gate["run_id"] = json!("run-1");
+    gate["batch_phase"] = json!(0);
+    json!({"phase_gate": gate})
+}
+
+async fn seed_dispatch(pool: &PgPool, id: &str, kind: &str, status: &str, context: Value) {
+    let result = json!({
+        "verdict": "phase_gate_passed",
+        "checks": {"merge_verified": "pass", "issue_closed": "pass", "build_passed": "pass"}
+    });
+    sqlx::query(
+        "INSERT INTO task_dispatches (id, to_agent_id, dispatch_type, status, context, result)
+         VALUES ($1, 'agent-0', $2, $3, CAST($4 AS jsonb), CAST($5 AS jsonb))",
+    )
+    .bind(id)
+    .bind(kind)
+    .bind(status)
+    .bind(context.to_string())
+    .bind(result.to_string())
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+async fn publish_gate(pool: &PgPool, ids: &[&str], status: &str, final_phase: bool) {
+    sqlx::query(
+        "UPDATE auto_queue_runs SET phase_gate_grace_until = NOW() + INTERVAL '30 seconds'
+         WHERE id = 'run-1' AND status <> 'completed'",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    save_phase_gate_state_on_pg(
+        pool,
+        "run-1",
+        0,
+        &PhaseGateStateWrite {
+            status: status.to_string(),
+            anchor_card_id: Some("card-entry-0".to_string()),
+            dispatch_ids: ids.iter().map(|id| id.to_string()).collect(),
+            final_phase,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+}
+
+async fn gate_state(pool: &PgPool) -> (bool, i64) {
+    sqlx::query_as(
+        "SELECT phase_gate_grace_until IS NOT NULL,
+                (SELECT COUNT(*) FROM auto_queue_phase_gates WHERE run_id = r.id AND phase = 0)
+         FROM auto_queue_runs r WHERE id = 'run-1'",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+async fn seed_marker(pool: &PgPool, id: &str, value: &str) {
+    sqlx::query("INSERT INTO kv_meta (key, value) VALUES ($1, $2)")
+        .bind(format!("reconcile_dispatch:{id}"))
+        .bind(value)
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+async fn marker_value(pool: &PgPool, id: &str) -> Option<String> {
+    sqlx::query_scalar("SELECT value FROM kv_meta WHERE key = $1")
+        .bind(format!("reconcile_dispatch:{id}"))
+        .fetch_optional(pool)
+        .await
+        .unwrap()
+}
+
+async fn reconcile_gate(pool: &PgPool, id: &str) -> PhaseGateReconciliation {
+    let mut tx = pool.begin().await.unwrap();
+    let (status, context, result): (String, String, String) = sqlx::query_as(
+        "SELECT status, context::text, result::text FROM task_dispatches WHERE id = $1 FOR UPDATE",
+    )
+    .bind(id)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    let outcome = reconcile_phase_gate_for_terminal_dispatch_on_pg_tx(
+        &mut tx,
+        id,
+        &status,
+        Some(&context),
+        Some(&result),
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    outcome
+}
+
+#[tokio::test]
+async fn persisted_final_gate_completes_during_grace_pg() {
+    let _isolation = Isolation::new(Some(config("claude", false)));
+    let (db, pool) = completable_run("final gate", &["7353401", "7353402"]).await;
+    let context = gate_context();
+    assert!(context["phase_gate"].get("final_phase").is_none());
+    seed_dispatch(&pool, "gate-a", "phase-gate", "completed", context).await;
+    publish_gate(&pool, &["gate-a"], "pending", true).await;
+
+    let outcome = reconcile_gate(&pool, "gate-a").await;
+    assert_eq!(
+        run_state(&pool).await,
+        ("completed".to_string(), None),
+        "{outcome:?}"
+    );
+    assert!(matches!(
+        outcome,
+        PhaseGateReconciliation::Cleared {
+            final_phase: true,
+            run_finalized: true,
+            ..
+        }
+    ));
+    assert_eq!(gate_state(&pool).await, (false, 0));
+    let targets: Vec<_> = notices(&pool).await.into_iter().map(|n| n.0).collect();
+    assert_eq!(targets, ["channel:7353401", "channel:7353402"]);
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn final_gate_repair_accepts_context_after_failed_gate_pg() {
+    let _isolation = Isolation::new(Some(config("claude", false)));
+    let (db, pool) = completable_run("repair", &["7353401"]).await;
+    let mut context = gate_context();
+    context["phase_gate"]["final_phase"] = json!(true);
+    seed_dispatch(&pool, "gate-a", "phase-gate", "completed", context).await;
+    publish_gate(&pool, &["gate-a"], "failed", false).await;
+    assert!(pause_run_on_pg(&pool, "run-1").await.unwrap());
+    assert_eq!(
+        reconcile_gate(&pool, "gate-a").await,
+        PhaseGateReconciliation::AlreadyFailed
+    );
+    assert_eq!(gate_state(&pool).await, (true, 1));
+
+    let repair = repair_phase_gates_for_run_on_pg(&pool, "run-1", Default::default())
+        .await
+        .unwrap();
+    assert_eq!(repair.cleared_gates, 1);
+    assert!(repair.outcomes[0].run_resumed && repair.outcomes[0].run_finalized);
+    assert_eq!(gate_state(&pool).await, (false, 0));
+    assert_eq!(run_state(&pool).await, ("completed".to_string(), None));
+    assert_eq!(notices(&pool).await.len(), 1);
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn late_final_gate_preserves_terminal_run_and_notices_pg() {
+    let _isolation = Isolation::new(Some(config("claude", false)));
+    for terminal in ["completed", "cancelled"] {
+        let (db, pool) = completable_run(terminal, &["7353401"]).await;
+        if terminal == "completed" {
+            assert_eq!(
+                finalize_run_if_ready_pg(&pool, "run-1").await.unwrap(),
+                RunCompletionOutcome::Completed
+            );
+        } else {
+            let mut tx = pool.begin().await.unwrap();
+            terminalize_selected_runs_on_pg_tx_for_test(
+                &mut tx,
+                &["run-1".to_string()],
+                "auto_queue_cancel",
+            )
+            .await
+            .unwrap();
+            tx.commit().await.unwrap();
+        }
+        let before = notices(&pool).await;
+        seed_dispatch(&pool, "gate-a", "phase-gate", "completed", gate_context()).await;
+        seed_dispatch(
+            &pool,
+            "gate-b",
+            "release-check",
+            "completed",
+            gate_context(),
+        )
+        .await;
+        seed_marker(&pool, "gate-b", "gate-b").await;
+        publish_gate(&pool, &["gate-a", "gate-b"], "passed", true).await;
+        assert!(matches!(
+            reconcile_gate(&pool, "gate-a").await,
+            PhaseGateReconciliation::Cleared {
+                run_resumed: false,
+                run_finalized: true,
+                ..
+            }
+        ));
+        assert_eq!(
+            consume_marker(&pool, "gate-b").await.unwrap(),
+            CompletionEffect::Obsolete
+        );
+        assert_eq!(marker_value(&pool, "gate-b").await, None);
+        assert_eq!(run_state(&pool).await, (terminal.to_string(), None));
+        assert_eq!(notices(&pool).await, before);
+        pool.close().await;
+        db.drop().await;
+    }
+}
+
+#[tokio::test]
+async fn gate_pass_respects_siblings_grace_and_run_blockers_pg() {
+    let _isolation = Isolation::new(Some(config("claude", false)));
+    for case in [
+        "sibling",
+        "nonfinal",
+        "pending",
+        "user_cancelled",
+        "other_gate",
+    ] {
+        let (db, pool) = completable_run(case, &["7353401"]).await;
+        seed_dispatch(&pool, "gate-a", "phase-gate", "completed", gate_context()).await;
+        let mut ids = vec!["gate-a"];
+        match case {
+            "sibling" => {
+                seed_dispatch(&pool, "gate-b", "phase-gate", "pending", gate_context()).await;
+                ids.push("gate-b");
+            }
+            "other_gate" => {
+                save_phase_gate_state_on_pg(&pool, "run-1", 1, &PhaseGateStateWrite::default())
+                    .await
+                    .unwrap();
+            }
+            "nonfinal" => {}
+            status => seed_entry(&pool, "blocked", "agent-0", status).await,
+        }
+        publish_gate(&pool, &ids, "pending", case != "nonfinal").await;
+        let outcome = reconcile_gate(&pool, "gate-a").await;
+        if case == "sibling" {
+            assert!(matches!(
+                outcome,
+                PhaseGateReconciliation::AwaitingSiblings {
+                    pending_count: 1,
+                    ..
+                }
+            ));
+            assert_eq!(gate_state(&pool).await, (true, 2));
+        } else {
+            assert!(matches!(
+                outcome,
+                PhaseGateReconciliation::Cleared {
+                    run_finalized: false,
+                    ..
+                }
+            ));
+            assert_eq!(gate_state(&pool).await, (case == "nonfinal", 0));
+        }
+        assert_eq!(
+            run_state(&pool).await,
+            ("active".to_string(), Some("run-1".to_string())),
+            "{case}"
+        );
+        assert!(notices(&pool).await.is_empty());
+        pool.close().await;
+        db.drop().await;
+    }
 }
 
 /// Row trigger on `message_outbox` that runs `action` for rows whose target is `target`.
@@ -248,7 +524,10 @@ async fn completion_and_every_notice_commit_or_roll_back_together_pg() {
         "reject_second",
         "BEFORE INSERT",
         "channel:7353402",
-        "RAISE EXCEPTION 'second notice rejected by test'",
+        "IF NOT EXISTS (SELECT 1 FROM notice_probe WHERE xid = txid_current()) THEN
+             RAISE EXCEPTION 'first notice missing';
+         END IF;
+         RAISE EXCEPTION 'second notice rejected by test'",
     )
     .await;
 
@@ -270,7 +549,7 @@ async fn completion_and_every_notice_commit_or_roll_back_together_pg() {
         "the first notice rolled back with the completion"
     );
 
-    sqlx::query("DROP TRIGGER reject_second ON message_outbox")
+    sqlx::query("ALTER TABLE message_outbox DISABLE TRIGGER reject_second")
         .execute(&pool)
         .await
         .unwrap();
@@ -305,8 +584,270 @@ async fn completion_and_every_notice_commit_or_roll_back_together_pg() {
         ("active".to_string(), Some("run-1".to_string()))
     );
     assert!(notices(&pool).await.is_empty());
+
+    sqlx::query("ALTER TABLE message_outbox ENABLE TRIGGER reject_second")
+        .execute(&pool)
+        .await
+        .unwrap();
+    seed_dispatch(&pool, "gate-a", "phase-gate", "completed", gate_context()).await;
+    publish_gate(&pool, &["gate-a"], "pending", true).await;
+    seed_marker(&pool, "gate-a", "gate-a").await;
+    sqlx::query(
+        "INSERT INTO kv_meta (key, value)
+         VALUES ('phase_gate_failure:card-entry-0:0', '2'), ('phase_gate_failure:card-entry-1:0', '1')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let error = consume_marker(&pool, "gate-a").await.unwrap_err();
+    assert!(
+        error.to_string().contains("second notice rejected by test"),
+        "{error}"
+    );
+    assert!(notices(&pool).await.is_empty());
+    assert_eq!(gate_state(&pool).await, (true, 1));
+    assert_eq!(
+        run_state(&pool).await,
+        ("active".to_string(), Some("run-1".to_string()))
+    );
+    assert_eq!(
+        marker_value(&pool, "gate-a").await.as_deref(),
+        Some("gate-a"),
+        "second notice rejection must preserve the completion marker"
+    );
+    assert_eq!(failure_counts(&pool).await, ["2", "1"]);
+
+    sqlx::query("DROP TRIGGER reject_second ON message_outbox")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        consume_marker(&pool, "gate-a").await.unwrap(),
+        CompletionEffect::NativeFinalized
+    );
+    assert_eq!(gate_state(&pool).await, (false, 0));
+    assert_eq!(run_state(&pool).await, ("completed".to_string(), None));
+    assert_eq!(marker_value(&pool, "gate-a").await, None);
+    assert_eq!(failure_counts(&pool).await, ["1"]);
+    let delivered = notices(&pool).await;
+    let targets: Vec<_> = delivered.iter().map(|n| n.0.as_str()).collect();
+    assert_eq!(targets, ["channel:7353401", "channel:7353402"]);
+    assert_eq!(
+        consume_marker(&pool, "gate-a").await.unwrap(),
+        CompletionEffect::NotClaimed
+    );
+    assert_eq!(notices(&pool).await, delivered);
     pool.close().await;
     db.drop().await;
+}
+
+async fn failure_counts(pool: &PgPool) -> Vec<String> {
+    sqlx::query_scalar(
+        "SELECT value FROM kv_meta WHERE starts_with(key, 'phase_gate_failure:') ORDER BY key",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn marker_claim_skips_locked_or_mismatched_rows_and_consumes_obsolete_once_pg() {
+    let _isolation = Isolation::new(Some(config("claude", false)));
+    let (db, pool) = completable_run("claim", &["7353401"]).await;
+    for status in ["failed", "cancelled"] {
+        seed_dispatch(&pool, status, "phase-gate", status, gate_context()).await;
+    }
+    for id in ["failed", "cancelled", "missing"] {
+        seed_marker(&pool, id, id).await;
+    }
+    seed_marker(&pool, "mismatch", "failed").await;
+    for lock in [
+        "SELECT id FROM task_dispatches WHERE id = 'failed' FOR UPDATE",
+        "SELECT key FROM kv_meta WHERE key = 'reconcile_dispatch:failed' FOR UPDATE",
+    ] {
+        let mut owner = pool.begin().await.unwrap();
+        sqlx::query(lock).fetch_one(&mut *owner).await.unwrap();
+        assert_eq!(
+            await_within(consume_marker(&pool, "failed"), WAIT_CAP)
+                .await
+                .unwrap(),
+            CompletionEffect::NotClaimed
+        );
+        assert_eq!(
+            marker_value(&pool, "failed").await.as_deref(),
+            Some("failed")
+        );
+        owner.rollback().await.unwrap();
+    }
+    assert_eq!(
+        consume_marker(&pool, "mismatch").await.unwrap(),
+        CompletionEffect::NotClaimed
+    );
+    for id in ["failed", "cancelled", "missing"] {
+        assert_eq!(
+            consume_marker(&pool, id).await.unwrap(),
+            CompletionEffect::Obsolete
+        );
+        assert_eq!(marker_value(&pool, id).await, None);
+        assert_eq!(
+            consume_marker(&pool, id).await.unwrap(),
+            CompletionEffect::NotClaimed
+        );
+    }
+    assert_eq!(
+        marker_value(&pool, "mismatch").await.as_deref(),
+        Some("failed")
+    );
+    assert!(notices(&pool).await.is_empty());
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn standard_and_custom_sibling_markers_settle_independently_pg() {
+    let _isolation = Isolation::new(Some(config("claude", false)));
+    for (first, second) in [("standard", "custom"), ("custom", "standard")] {
+        let (db, pool) = completable_run(first, &["7353401", "7353402"]).await;
+        for (id, kind) in [("standard", "phase-gate"), ("custom", "release-check")] {
+            seed_dispatch(&pool, id, kind, "completed", gate_context()).await;
+            seed_marker(&pool, id, id).await;
+        }
+        publish_gate(&pool, &[first, second], "pending", true).await;
+        assert_eq!(
+            consume_marker(&pool, first).await.unwrap(),
+            CompletionEffect::NativeFinalized,
+            "{first}"
+        );
+        assert_eq!(gate_state(&pool).await, (false, 0));
+        assert_eq!(run_state(&pool).await, ("completed".to_string(), None));
+        assert_eq!(marker_value(&pool, first).await, None);
+        assert_eq!(marker_value(&pool, second).await.as_deref(), Some(second));
+        let delivered = notices(&pool).await;
+        let targets: Vec<_> = delivered.iter().map(|n| n.0.as_str()).collect();
+        assert_eq!(targets, ["channel:7353401", "channel:7353402"]);
+
+        let effect = consume_marker(&pool, second).await.unwrap();
+        let remaining = marker_value(&pool, second).await;
+        assert_eq!(
+            (effect, remaining),
+            (CompletionEffect::Obsolete, None),
+            "sibling {second} after {first}"
+        );
+        assert_eq!(notices(&pool).await, delivered);
+        assert_eq!(run_state(&pool).await, ("completed".to_string(), None));
+        pool.close().await;
+        db.drop().await;
+    }
+}
+
+#[tokio::test]
+async fn stale_custom_marker_requires_terminal_run_and_no_other_owner_pg() {
+    let _isolation = Isolation::new(Some(config("claude", false)));
+    let (db, pool) = completable_run("stale", &["7353401"]).await;
+    let mut missing_run = gate_context();
+    missing_run["phase_gate"]["run_id"] = json!("unknown");
+    for (id, context) in [
+        ("missing-run", missing_run),
+        ("unclear", json!({"phase_gate": {"run_id": "run-1"}})),
+        ("late", gate_context()),
+        ("moved", gate_context()),
+    ] {
+        seed_dispatch(&pool, id, "release-check", "completed", context).await;
+        seed_marker(&pool, id, id).await;
+    }
+    for id in ["missing-run", "unclear", "late"] {
+        assert_eq!(
+            consume_marker(&pool, id).await.unwrap(),
+            CompletionEffect::CompatibilityPending
+        );
+        assert_eq!(marker_value(&pool, id).await.as_deref(), Some(id));
+    }
+    assert_eq!(
+        finalize_run_if_ready_pg(&pool, "run-1").await.unwrap(),
+        RunCompletionOutcome::Completed
+    );
+    let delivered = notices(&pool).await;
+    save_phase_gate_state_on_pg(
+        &pool,
+        "run-1",
+        1,
+        &PhaseGateStateWrite {
+            status: "passed".into(),
+            dispatch_ids: vec!["moved".into()],
+            final_phase: true,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        consume_marker(&pool, "moved").await.unwrap(),
+        CompletionEffect::CompatibilityPending
+    );
+    assert_eq!(marker_value(&pool, "moved").await.as_deref(), Some("moved"));
+    seed_dispatch(&pool, "owner", "phase-gate", "completed", gate_context()).await;
+    publish_gate(&pool, &["owner"], "passed", true).await;
+    assert_eq!(
+        consume_marker(&pool, "late").await.unwrap(),
+        CompletionEffect::CompatibilityPending
+    );
+    assert_eq!(gate_state(&pool).await, (false, 1));
+    assert_eq!(marker_value(&pool, "late").await.as_deref(), Some("late"));
+    assert_eq!(notices(&pool).await, delivered);
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn compatibility_pending_retains_gate_and_marker_across_retries_pg() {
+    let _isolation = Isolation::new(Some(config("claude", false)));
+    for case in [
+        "pending",
+        "nonfinal",
+        "blocked",
+        "review",
+        "review-decision",
+        "implementation",
+        "rework",
+        "consultation",
+    ] {
+        let (db, pool) = completable_run(case, &["7353401"]).await;
+        let kind = match case {
+            "pending" | "nonfinal" | "blocked" => "phase-gate",
+            _ => case,
+        };
+        let status = if case == "pending" {
+            "pending"
+        } else {
+            "completed"
+        };
+        seed_dispatch(&pool, "gate-a", kind, status, gate_context()).await;
+        if case == "blocked" {
+            seed_entry(&pool, "blocked", "agent-0", "pending").await;
+        }
+        publish_gate(&pool, &["gate-a"], "pending", case != "nonfinal").await;
+        seed_marker(&pool, "gate-a", "gate-a").await;
+        for _ in 0..2 {
+            assert_eq!(
+                consume_marker(&pool, "gate-a").await.unwrap(),
+                CompletionEffect::CompatibilityPending,
+                "{case}"
+            );
+            assert_eq!(
+                marker_value(&pool, "gate-a").await.as_deref(),
+                Some("gate-a")
+            );
+            assert_eq!(gate_state(&pool).await, (true, 1));
+            assert_eq!(
+                run_state(&pool).await,
+                ("active".to_string(), Some("run-1".to_string()))
+            );
+            assert!(notices(&pool).await.is_empty());
+        }
+        pool.close().await;
+        db.drop().await;
+    }
 }
 
 /// An entry writer whose try-lock loses to a waiting explicit completion leaves the run to it;

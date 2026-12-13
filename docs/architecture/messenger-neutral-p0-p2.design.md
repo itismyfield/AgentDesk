@@ -348,7 +348,7 @@ C1의 승인된 감사 동기화는 skip pin·destructive/const-bool 기준선·
 - `src/services/discord/outbound/turn_output_controller/raw_request_tests.rs`
 - `src/services/discord/outbound/turn_output_controller/transport.rs`
 - `src/services/discord/turn_bridge/bridge_entry_persist.rs`
-- `src/services/discord/turn_bridge/context.rs`
+- `src/services/discord/turn_context.rs`
 - `src/services/discord/turn_bridge/current_message_anchor.rs`
 - `src/services/discord/turn_bridge/entry_abort_mailbox_tests.rs`
 - `src/services/discord/turn_bridge/finalize_epilogue.rs`

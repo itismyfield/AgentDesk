@@ -2,9 +2,23 @@
 
 use crate::config::session_hosts::{self, EndpointMode};
 use crate::services::herdr_launch::HerdrLaunchEndpoint;
+use crate::services::session_host::thread_host::{
+    PolicyHost, current_execution_cached, parent_policy,
+};
 
 /// This pure guard precedes custom-ID parsing, command policy and every store lookup.
-pub fn endpoint(channel: u64) -> Option<HerdrLaunchEndpoint> {
+pub fn endpoint(destination: u64) -> Option<HerdrLaunchEndpoint> {
+    let PolicyHost::Herdr {
+        endpoint,
+        via_parent,
+    } = parent_policy(destination)
+    else {
+        return None;
+    };
+    if via_parent.is_some() && current_execution_cached(destination).endpoint()? != endpoint {
+        return None;
+    }
+    let channel = via_parent.unwrap_or(destination);
     session_hosts::with_boot(|boot| {
         let boot = boot?;
         let mapped = boot.herdr_endpoint(channel)?;
