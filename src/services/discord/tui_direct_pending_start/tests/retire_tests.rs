@@ -2,6 +2,7 @@
 //! new episode: neither its waiting worker nor a restart restore may claim it.
 use super::*;
 use std::sync::atomic::{AtomicU32, Ordering};
+use tokio::sync::{Barrier, Notify};
 
 const CHANNEL: u64 = 1_900_000_000_000_847_682;
 const TMUX: &str = "AgentDesk-claude-adk-cc";
@@ -14,7 +15,7 @@ struct Rig {
 }
 
 impl Rig {
-    fn new(idle: bool) -> Self {
+    fn new() -> Self {
         let worker = worker_test_lock();
         let env_lock = crate::config::shared_test_env_lock()
             .lock()
@@ -24,9 +25,6 @@ impl Rig {
         unsafe { std::env::set_var("AGENTDESK_ROOT_DIR", temp.path()) };
         reset_present_for_tests();
         POST_ABORT_PROMOTE_CALLS.store(0, Ordering::SeqCst);
-        *super::super::restore_gate::PROVIDER_IDLE_PROBE_FOR_TESTS
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner()) = (idle, 0);
         Self {
             _worker: worker,
             _env_lock: env_lock,
@@ -34,22 +32,12 @@ impl Rig {
             _temp: temp,
         }
     }
-
-    fn probe_calls(&self) -> u32 {
-        super::super::restore_gate::PROVIDER_IDLE_PROBE_FOR_TESTS
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .1
-    }
 }
 
 impl Drop for Rig {
     fn drop(&mut self) {
         reset_present_for_tests();
         POST_ABORT_PROMOTE_CALLS.store(0, Ordering::SeqCst);
-        *super::super::restore_gate::PROVIDER_IDLE_PROBE_FOR_TESTS
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner()) = (false, 0);
     }
 }
 
@@ -73,7 +61,7 @@ fn adk_record(anchor: u64, generation: u64) -> TuiDirectPendingStart {
 
 #[test]
 fn post_abort_promote_arguments() {
-    let _rig = Rig::new(false);
+    let _rig = Rig::new();
     let shared = shared_at_generation(140);
     let mut pending = adk_record(1_553_362_498_563_084_318, 140);
     let mut calls = 0;
@@ -113,6 +101,30 @@ fn recording_claim(claimed: bool) -> (ClaimFn, Arc<Mutex<Vec<u64>>>) {
     (claim, claims)
 }
 
+fn recording_idle_probe(idle: bool) -> (ProviderIdleProbe, Arc<Mutex<Vec<String>>>) {
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let observed = calls.clone();
+    let probe: ProviderIdleProbe = Arc::new(move |session| {
+        observed.lock().unwrap().push(session.to_owned());
+        idle
+    });
+    (probe, calls)
+}
+
+fn finalized_after_barrier(barrier: Arc<Barrier>, entered: Option<Arc<Notify>>) -> ViewFn {
+    Box::new(move |_, _| {
+        let barrier = barrier.clone();
+        let entered = entered.clone();
+        Box::pin(async move {
+            if let Some(entered) = entered {
+                entered.notify_one();
+            }
+            barrier.wait().await;
+            Some(obs(base_view()))
+        })
+    })
+}
+
 fn finalized_view() -> ViewFn {
     Box::new(|_shared, _record| Box::pin(async move { Some(obs(base_view())) }))
 }
@@ -138,9 +150,11 @@ fn durable_anchors() -> Vec<u64> {
 
 /// Restart with the three finished 2026-09-26 records while the provider is
 /// idle: no claim, no ABORT, and the next real turn is the only claimant.
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn restored_finished_records_retire_without_claim_or_abort() {
-    let rig = Rig::new(true);
+    use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
+
+    let _rig = Rig::new();
     let shared = shared_at_generation(140);
     let anchors = [
         1_553_362_498_563_084_318u64,
@@ -159,18 +173,63 @@ async fn restored_finished_records_retire_without_claim_or_abort() {
     let claim = Arc::new(claim);
     let (abort_cleanup, abort_calls, _) = recording_abort_cleanup();
     let abort_cleanup = Arc::new(abort_cleanup);
-    for record in load_all() {
+    let run = |record, view, probe| {
         let claim = claim.clone();
         let abort_cleanup = abort_cleanup.clone();
-        run_worker(
+        run_worker_with_idle_probe(
             shared.clone(),
             record,
-            finalized_view(),
+            view,
             Box::new(move |shared, record| claim(shared, record)),
             Box::new(move |shared, record, foreign| abort_cleanup(shared, record, foreign)),
             never_reclaim_orphan(),
+            probe,
         )
-        .await;
+    };
+    let barrier = Arc::new(Barrier::new(2));
+    let idle_at_view = Arc::new(Notify::new());
+    let (idle_probe, idle_calls) = recording_idle_probe(true);
+    let idle_worker = tokio::spawn(run(
+        adk_record(anchors[0], 139),
+        finalized_after_barrier(barrier.clone(), Some(idle_at_view.clone())),
+        idle_probe,
+    ));
+    await_within(idle_at_view.notified(), WAIT_CAP).await;
+
+    let busy = TuiDirectPendingStart {
+        generation: 139,
+        ..record("claude", CHANNEL + 1, anchors[0] + 1)
+    };
+    let busy_anchor = busy.anchor_message_id;
+    let busy_session = busy.tmux_session_name.clone();
+    persist(&busy).unwrap();
+    let (busy_claim, busy_claims) = recording_claim(true);
+    let (busy_abort, busy_aborts, _) = recording_abort_cleanup();
+    let (busy_probe, busy_calls) = recording_idle_probe(false);
+    let busy_worker = tokio::spawn(run_worker_with_idle_probe(
+        shared.clone(),
+        busy,
+        finalized_after_barrier(barrier, None),
+        busy_claim,
+        busy_abort,
+        never_reclaim_orphan(),
+        busy_probe,
+    ));
+    await_within(idle_worker, WAIT_CAP).await.unwrap();
+    await_within(busy_worker, WAIT_CAP).await.unwrap();
+
+    assert_eq!(*idle_calls.lock().unwrap(), vec![TMUX.to_owned()]);
+    assert_eq!(*busy_calls.lock().unwrap(), vec![busy_session]);
+    assert!(claims.lock().unwrap().is_empty(), "the idle worker retired");
+    assert_eq!(*busy_claims.lock().unwrap(), vec![busy_anchor]);
+    assert_eq!(busy_aborts.load(Ordering::SeqCst), 0);
+    assert!(records_for_channel("claude", CHANNEL + 1).is_empty());
+    assert_eq!(durable_anchors().as_slice(), &anchors[1..]);
+
+    for record in load_all() {
+        let (probe, calls) = recording_idle_probe(true);
+        run(record, finalized_view(), probe).await;
+        assert_eq!(*calls.lock().unwrap(), vec![TMUX.to_owned()]);
     }
 
     assert!(
@@ -184,36 +243,43 @@ async fn restored_finished_records_retire_without_claim_or_abort() {
         "retired through the runtime path"
     );
     assert!(!pending_synthetic_start_present("claude", CHANNEL));
-    assert_eq!(
-        rig.probe_calls(),
-        3,
-        "one idle proof per record claim instant"
-    );
 
     let next_turn = 1_553_380_238_036_312_147u64;
-    persist(&adk_record(next_turn, 140)).unwrap();
-    run_worker(
-        shared.clone(),
-        adk_record(next_turn, 140),
-        finalized_view(),
-        Box::new(move |shared, record| claim(shared, record)),
-        Box::new(move |shared, record, foreign| abort_cleanup(shared, record, foreign)),
-        never_reclaim_orphan(),
-    )
-    .await;
+    let (excluded_probe, excluded_calls) = recording_idle_probe(true);
+    let next = adk_record(next_turn, 140);
+    persist(&next).unwrap();
+    run(next, finalized_view(), excluded_probe.clone()).await;
     assert_eq!(
         *claims.lock().unwrap(),
         vec![next_turn],
         "the next turn is the only claimant"
     );
+
+    for pending in [
+        adk_record(next_turn + 1, 0),
+        TuiDirectPendingStart {
+            captured_source: Some(("transcript.jsonl".to_owned(), 42)),
+            ..adk_record(next_turn + 2, 139)
+        },
+    ] {
+        persist(&pending).unwrap();
+        run(pending, finalized_view(), excluded_probe.clone()).await;
+    }
+    assert!(excluded_calls.lock().unwrap().is_empty());
+    assert_eq!(
+        *claims.lock().unwrap(),
+        vec![next_turn, next_turn + 1, next_turn + 2]
+    );
     assert_eq!(abort_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(POST_ABORT_PROMOTE_CALLS.load(Ordering::SeqCst), 0);
+    assert!(durable_anchors().is_empty());
 }
 
 /// A retire that lands while the last backstop cycle awaits the orphan reclaim
 /// must not leave an abort marker on the already completed anchor.
 #[tokio::test(start_paused = true)]
 async fn retire_during_final_orphan_reclaim_skips_the_abort() {
-    let _rig = Rig::new(false);
+    let _rig = Rig::new();
     let shared = shared_at_generation(140);
     let finished = adk_record(1_553_373_830_309_744_762, 140);
     persist(&finished).unwrap();
@@ -274,7 +340,7 @@ async fn retire_during_final_orphan_reclaim_skips_the_abort() {
 /// that anchor's record, and its live worker never claims afterwards.
 #[tokio::test(start_paused = true)]
 async fn visibly_completed_anchor_retires_record_and_stops_its_worker() {
-    let _rig = Rig::new(false);
+    let _rig = Rig::new();
     let shared = shared_at_generation(140);
     let finished = adk_record(1_553_373_830_309_744_762, 140);
     let captured = TuiDirectPendingStart {

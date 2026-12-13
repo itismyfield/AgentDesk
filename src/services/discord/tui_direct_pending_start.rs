@@ -47,6 +47,7 @@ pub const TUI_DIRECT_SYNTHETIC_OWNER_USER_ID: u64 = 1;
 mod watcher_cancel;
 
 mod restore_gate;
+use restore_gate::ProviderIdleProbe;
 
 mod state;
 #[allow(unused_imports)]
@@ -241,6 +242,12 @@ pub fn spawn_worker(
     abort_cleanup_fn: AbortCleanupFn,
     reclaim_orphan_fn: ReclaimOrphanFn,
 ) {
+    let provider_idle = crate::services::tmux_turn_liveness::provider_session_is_proven_idle;
+    #[cfg(any(test, feature = "test-support"))]
+    let provider_idle = {
+        let _: fn(&str) -> bool = provider_idle;
+        restore_gate::idle_unconfirmed
+    };
     let active_guard = active_worker_guard_for_spawn(&record.provider, record.channel_id);
     let native_turn = WorkerNativeTurn {
         provider: record.provider.clone(),
@@ -259,6 +266,7 @@ pub fn spawn_worker(
             claim_fn,
             abort_cleanup_fn,
             reclaim_orphan_fn,
+            Arc::new(provider_idle),
         )
         .await;
     });
@@ -305,6 +313,28 @@ async fn run_worker(
     abort_cleanup_fn: AbortCleanupFn,
     reclaim_orphan_fn: ReclaimOrphanFn,
 ) {
+    run_worker_with_idle_probe(
+        shared,
+        record,
+        view_fn,
+        claim_fn,
+        abort_cleanup_fn,
+        reclaim_orphan_fn,
+        Arc::new(restore_gate::idle_unconfirmed),
+    )
+    .await;
+}
+
+#[cfg(test)]
+async fn run_worker_with_idle_probe(
+    shared: Arc<SharedData>,
+    record: TuiDirectPendingStart,
+    view_fn: ViewFn,
+    claim_fn: ClaimFn,
+    abort_cleanup_fn: AbortCleanupFn,
+    reclaim_orphan_fn: ReclaimOrphanFn,
+    provider_idle: ProviderIdleProbe,
+) {
     let _active_guard = ActiveWorkerGuard::new(&record.provider, record.channel_id);
     run_worker_inner(
         shared,
@@ -313,6 +343,7 @@ async fn run_worker(
         claim_fn,
         abort_cleanup_fn,
         reclaim_orphan_fn,
+        provider_idle,
     )
     .await;
 }
@@ -325,6 +356,7 @@ async fn run_worker_inner(
     claim_fn: ClaimFn,
     abort_cleanup_fn: AbortCleanupFn,
     reclaim_orphan_fn: ReclaimOrphanFn,
+    provider_idle: ProviderIdleProbe,
 ) -> bool {
     let lock = channel_lock(&record.provider, record.channel_id);
     let _guard = lock.lock().await;
@@ -491,7 +523,9 @@ async fn run_worker_inner(
         }
 
         // ---- Claim. Only delete the durable record on a SUCCESSFUL claim. ----
-        if restore_gate::already_finished(&shared, &record).await && take_retired(&record) {
+        if restore_gate::already_finished(&shared, &record, &provider_idle).await
+            && take_retired(&record)
+        {
             return false;
         }
         let claimed = claim_fn(&shared, &record).await;
