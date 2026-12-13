@@ -100,6 +100,23 @@ struct Outcome {
     finished: chrono::DateTime<chrono::Utc>,
 }
 
+pub(super) const OUTCOMES: &str =
+    "SELECT t.session_key, m.id AS definition, t.channel_id AS channel,
+                t.provider, t.session_id AS native, d.launch_committed_at AS launched,
+                d.turn_outcome_at AS finished
+         FROM scheduled_messages m
+         JOIN scheduled_message_deliveries d ON d.scheduled_message_id = m.id
+         JOIN turns t ON t.turn_id = d.turn_id
+         WHERE m.context_strategy = 'snapshot' AND d.delivery_kind = 'agent'
+           AND t.session_id IS NOT NULL AND t.provider IS NOT NULL
+           AND d.launch_committed_at IS NOT NULL AND d.turn_outcome_at IS NOT NULL
+           AND d.turn_outcome IN ('delivered', 'no_reply', 'provider_error', 'empty_response')
+           AND NOT EXISTS (
+               SELECT 1 FROM scheduled_message_deliveries active
+               WHERE active.scheduled_message_id = m.id AND active.status = 'running'
+                 AND active.launch_committed_at IS NOT NULL AND active.turn_outcome IS NULL
+           )";
+
 pub(super) async fn collect(
     pool: &sqlx::PgPool,
     routines: &Result<RoutineEvidence, String>,
@@ -123,27 +140,12 @@ pub(super) async fn collect(
     if keys.is_empty() {
         return Ok(Vec::new());
     }
-    let rows: Vec<Outcome> = sqlx::query_as(
-        "SELECT t.session_key, m.id AS definition, t.channel_id AS channel,
-                t.provider, t.session_id AS native, d.launch_committed_at AS launched,
-                d.turn_outcome_at AS finished
-         FROM scheduled_messages m
-         JOIN scheduled_message_deliveries d ON d.scheduled_message_id = m.id
-         JOIN turns t ON t.turn_id = d.turn_id
-         WHERE m.context_strategy = 'snapshot' AND d.delivery_kind = 'agent'
-           AND t.session_key = ANY($1) AND t.session_id IS NOT NULL AND t.provider IS NOT NULL
-           AND d.launch_committed_at IS NOT NULL AND d.turn_outcome_at IS NOT NULL
-           AND d.turn_outcome IN ('delivered', 'no_reply', 'provider_error', 'empty_response')
-           AND NOT EXISTS (
-               SELECT 1 FROM scheduled_message_deliveries active
-               WHERE active.scheduled_message_id = m.id AND active.status = 'running'
-                 AND active.launch_committed_at IS NOT NULL AND active.turn_outcome IS NULL
-           )",
-    )
-    .bind(keys.keys().cloned().collect::<Vec<_>>())
-    .fetch_all(pool)
-    .await
-    .map_err(|error| format!("scheduled ownership read: {error}"))?;
+    let sql = format!("{OUTCOMES} AND t.session_key = ANY($1)");
+    let rows: Vec<Outcome> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .bind(keys.keys().cloned().collect::<Vec<_>>())
+        .fetch_all(pool)
+        .await
+        .map_err(|error| format!("scheduled ownership read: {error}"))?;
     tokio::task::spawn_blocking(move || {
         ports.scoped(|| {
             let mut proofs: BTreeMap<String, Option<Proof>> = BTreeMap::new();

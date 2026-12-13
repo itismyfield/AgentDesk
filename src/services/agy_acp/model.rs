@@ -68,7 +68,24 @@ impl ModelOptions {
         })
     }
 
+    #[cfg(unix)]
+    pub(super) fn selected(&self) -> Option<SelectedModel> {
+        let id = self.current().filter(|s| !s.is_empty())?;
+        let name = self
+            .options()
+            .find(|o| o["value"] == id)
+            .and_then(|o| o["name"].as_str());
+        Some(SelectedModel {
+            id: id.into(),
+            name: name.map(str::to_owned),
+        })
+    }
+
     fn values(&self) -> impl Iterator<Item = &str> {
+        self.options().filter_map(|option| option["value"].as_str())
+    }
+
+    fn options(&self) -> impl Iterator<Item = &Value> {
         self.config()
             .and_then(|config| config["options"].as_array())
             .into_iter()
@@ -83,7 +100,6 @@ impl ModelOptions {
                         .unwrap_or_default()
                 }
             })
-            .filter_map(|option| option["value"].as_str())
     }
 
     fn config(&self) -> Option<&Value> {
@@ -92,4 +108,11 @@ impl ModelOptions {
             .find(|option| option["id"] == MODEL_CONFIG)
             .filter(|option| option["type"] == "select")
     }
+}
+
+#[cfg(unix)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SelectedModel {
+    pub id: String,
+    pub name: Option<String>,
 }

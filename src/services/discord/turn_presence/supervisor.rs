@@ -307,6 +307,9 @@ pub enum Action {
 #[async_trait]
 pub trait Effects: Send + Sync + 'static {
     fn channels(&self) -> Vec<u64>;
+    fn supervises(&self, channel: u64) -> bool {
+        self.channels().contains(&channel)
+    }
     /// Whether an effect point is reading the channel; a read now would supersede it.
     fn effect_read_pending(&self, _channel: u64) -> bool {
         false
@@ -404,10 +407,9 @@ impl<E: Effects> Supervisor<E> {
 
     /// A worker ends once its channel leaves the supervised set, taking typing and heartbeats along.
     fn still_supervised(&self) -> bool {
-        let supervised = self.effects.channels();
         self.channels
             .keys()
-            .all(|channel| supervised.contains(channel))
+            .all(|&channel| self.effects.supervises(channel))
     }
 
     async fn observe(&self) {
@@ -463,10 +465,10 @@ impl<E: Effects> Supervisor<E> {
     }
 
     pub(in crate::services::discord) async fn tick(&self, now: Instant) {
-        for channel in self.effects.channels() {
-            let Some(presence) = self.channels.get(&channel).cloned() else {
+        for (&channel, presence) in &self.channels {
+            if !self.effects.supervises(channel) {
                 continue;
-            };
+            }
             if self.effects.effect_read_pending(channel) {
                 tracing::debug!(
                     channel,
@@ -505,7 +507,7 @@ impl<E: Effects> Supervisor<E> {
             // A judgment a later read or rebuild already moved past is never published.
             let published = reading
                 .publish_if_current(|| {
-                    let mut presence = lock(&presence);
+                    let mut presence = lock(presence);
                     let actions = apply(
                         &mut presence,
                         channel,
@@ -529,9 +531,9 @@ impl<E: Effects> Supervisor<E> {
                 tracing::debug!(channel, "[turn_presence] superseded reading not published");
                 continue;
             };
-            self.watch_target(channel, &presence, &reading).await;
+            self.watch_target(channel, presence, &reading).await;
             for action in actions {
-                self.act(channel, &presence, action).await;
+                self.act(channel, presence, action).await;
             }
             // An unchanged Idle or unbound hold reads PG again only at the refresh.
             #[cfg(unix)]
@@ -911,6 +913,13 @@ impl Effects for LiveEffects {
 
     fn channels(&self) -> Vec<u64> {
         registered(&self.provider)
+    }
+
+    fn supervises(&self, channel: u64) -> bool {
+        lock(&REGISTERED)
+            .get(self.provider.as_str())
+            .is_some_and(|set| set.contains(&channel))
+            && supervised(channel)
     }
 
     fn effect_read_pending(&self, channel: u64) -> bool {
