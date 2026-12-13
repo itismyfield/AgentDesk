@@ -139,14 +139,6 @@ pub(in crate::services::discord) fn render_section(
     } else {
         PromptContentVisibility::AdkProvided
     };
-    #[cfg(test)]
-    let path = if path.starts_with(root.join("prompts")) && !root.join("prompts").exists() {
-        Path::new(crate::runtime_layout::REPO_ROOT)
-            .join("prompts")
-            .join(file)
-    } else {
-        path
-    };
     let raw = std::fs::read_to_string(path)
         .map_err(|_| {
             tracing::warn!(
@@ -238,5 +230,71 @@ pub(super) fn append_tool_output_efficiency(
             "tool_output_efficiency",
             None,
         );
+    }
+}
+
+#[cfg(test)]
+pub(in crate::services::discord) mod template_fixtures {
+    use super::{
+        Bindings, PromptContentVisibility, PromptSection, TOOL_OUTPUT_FILE, render_section,
+    };
+    use crate::config::TestRuntimeRootGuard;
+    use std::fs;
+    use std::path::Path;
+
+    fn install(root: &Path, files: &[&str]) {
+        let source = Path::new(crate::runtime_layout::REPO_ROOT).join("prompts");
+        let target = root.join("prompts");
+        fs::create_dir_all(&target).unwrap();
+        for &file in files {
+            fs::copy(source.join(file), target.join(file)).unwrap();
+        }
+    }
+
+    pub(in crate::services::discord) fn install_prompt_templates(root: &Path) {
+        install(
+            root,
+            &[
+                "base-discord.md",
+                "context-compression.md",
+                "shared-agent-rules-index.md",
+                "adk-api-usage.md",
+                "proactive-memory-guidance.md",
+                "peer-agent-directory.md",
+            ],
+        );
+    }
+
+    pub(in crate::services::discord) fn runtime_with_prompt_templates() -> TestRuntimeRootGuard {
+        let root = TestRuntimeRootGuard::new();
+        install_prompt_templates(root.path());
+        root
+    }
+
+    pub(in crate::services::discord) fn runtime_with_tool_output_template() -> TestRuntimeRootGuard
+    {
+        let root = TestRuntimeRootGuard::with_isolated_config();
+        install_prompt_templates(root.path());
+        install(root.path(), &[TOOL_OUTPUT_FILE]);
+        root
+    }
+
+    #[test]
+    fn registered_template_reads_only_the_installed_root() {
+        let root = TestRuntimeRootGuard::with_isolated_config();
+        let render = || render_section(PromptSection::Compression, &Bindings::default());
+        assert!(
+            render().is_none(),
+            "an empty runtime root has no registered template"
+        );
+
+        install_prompt_templates(root.path());
+        let registered = render().expect("registered template installed in the runtime root");
+        assert_eq!(
+            Path::new(&registered.source),
+            Path::new("prompts/context-compression.md")
+        );
+        assert_eq!(registered.visibility, PromptContentVisibility::AdkProvided);
+        assert!(registered.text.contains("[Context Compression]"));
     }
 }

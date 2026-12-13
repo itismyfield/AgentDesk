@@ -91,6 +91,7 @@ impl MemoryScopeVm {
 
 #[cfg(test)]
 mod tests {
+    use super::super::runtime_guide::template_fixtures::install_prompt_templates;
     use super::*;
 
     fn file_settings(memento_fallback: bool) -> ResolvedMemorySettings {
@@ -108,6 +109,7 @@ mod tests {
         // rather than committing them to the degraded store.
         use crate::services::discord::response_sanitizer::sanitize_hidden_context;
         let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        install_prompt_templates(root.path());
         let render = |settings: &ResolvedMemorySettings| {
             proactive_memory_guidance(
                 Some(settings),
@@ -192,6 +194,8 @@ mod tests {
 
     #[test]
     fn non_full_file_profile_suppresses_guidance() {
+        let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        install_prompt_templates(root.path());
         // File/fallback guidance stays gated to Full; only an available
         // Memento backend needs the cross-profile automatic-recall override.
         let settings = file_settings(true);
@@ -211,7 +215,8 @@ mod tests {
 
     #[test]
     fn family_memento_guidance_preserves_confirmed_facts_without_repeated_writes() {
-        let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        install_prompt_templates(root.path());
         let settings = ResolvedMemorySettings {
             backend: MemoryBackendKind::Memento,
             ..ResolvedMemorySettings::default()

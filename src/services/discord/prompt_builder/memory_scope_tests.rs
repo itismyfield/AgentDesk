@@ -2,31 +2,12 @@ use super::*;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub(super) fn install_prompt_templates(root: &Path) {
-    let src = Path::new(crate::runtime_layout::REPO_ROOT).join("prompts");
-    let dst = root.join("prompts");
-    fs::create_dir_all(&dst).unwrap();
-    for file in [
-        "base-discord.md",
-        "tool-output-efficiency.md",
-        "context-compression.md",
-        "shared-agent-rules-index.md",
-        "adk-api-usage.md",
-        "proactive-memory-guidance.md",
-        "peer-agent-directory.md",
-    ] {
-        fs::copy(src.join(file), dst.join(file)).unwrap();
-    }
-}
-
 fn full_memento_prompt(
     current_path: &Path,
     channel_id: u64,
     role_binding: Option<&RoleBinding>,
 ) -> String {
-    let runtime_root = tempfile::tempdir().expect("runtime root");
-    let _runtime_guard = crate::config::set_agentdesk_root_for_test(runtime_root.path());
-    install_prompt_templates(runtime_root.path());
+    let _runtime = runtime_with_tool_output_template();
     let current_path = current_path.to_string_lossy().replace('\\', "/");
     let settings = ResolvedMemorySettings {
         backend: MemoryBackendKind::Memento,
@@ -107,9 +88,7 @@ fn assert_agentdesk_workspace_spelling(prompt: &str) {
 
 #[test]
 fn memory_group_full_dispatch_prompt_uses_role_scoped_group() {
-    let root = tempfile::tempdir().unwrap();
-    let _guard = crate::config::set_agentdesk_root_for_test(root.path());
-    install_prompt_templates(root.path());
+    let _runtime = runtime_with_tool_output_template();
     let mut binding = test_role_binding("ch-td");
     binding.memory.backend = MemoryBackendKind::Memento;
     binding.memory.memory_group = Some("cookingheart".into());

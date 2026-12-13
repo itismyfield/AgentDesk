@@ -1,10 +1,12 @@
 use super::*;
 use crate::config::snapshot_reader_support::{Fixture, isolated};
+use crate::services::discord::prompt_builder::runtime_guide::template_fixtures::install_prompt_templates;
 
 #[test]
 fn peer_guidance_reloads_snapshot_even_when_disk_mtime_already_matches_cache() {
     isolated(|| {
         let fixture = Fixture::new();
+        install_prompt_templates(fixture.root());
         fixture.install(
             "agents:\n  - {id: self, name: Self, provider: claude}\n  - {id: peer-a, name: Snapshot Peer, provider: claude, peer_keywords: [snapshot-domain]}\n",
             "agents:\n  - {id: self, name: Self, provider: claude}\n  - {id: peer-b, name: Disk Peer, provider: claude, peer_keywords: [disk-domain]}\n",

@@ -3,6 +3,9 @@ use super::manifest::{
     prompt_manifest_content_sha256, recovery_context_manifest_layer,
     truncate_prompt_manifest_preview,
 };
+use super::runtime_guide::template_fixtures::{
+    install_prompt_templates, runtime_with_prompt_templates, runtime_with_tool_output_template,
+};
 use super::*;
 use crate::db::prompt_manifests::PromptContentVisibility;
 use crate::domain::memory::MemoryBackendKind;
@@ -93,6 +96,7 @@ fn secretary_channel_replaces_peer_directory() {
 
     isolated(|| {
         let fixture = Fixture::new();
+        install_prompt_templates(fixture.root());
         let config = "discord: {secretary_channels: ['7378902']}\n\
                       agents:\n  - {id: triage, name: Triage, provider: claude}\n  \
                       - {id: build-specialist, name: Build Specialist, provider: claude, peer_keywords: [build-failures]}";
@@ -168,8 +172,7 @@ fn secretary_channel_replaces_peer_directory() {
 
 #[test]
 fn issue_4310_role_and_sak_layers_survive_memento_health_changes() {
-    let temp = tempfile::tempdir().expect("prompt dir");
-    let _runtime_guard = crate::config::set_agentdesk_root_for_test(temp.path());
+    let temp = runtime_with_prompt_templates();
     let prompt_path = temp.path().join("role.md");
     std::fs::write(&prompt_path, "ISSUE 4310 ROLE PROMPT").expect("write role prompt");
     let mut binding = test_role_binding("issue-4310-role");
@@ -358,8 +361,7 @@ fn current_task_dispatch_layer_is_recorded_with_redacted_preview_only() {
 
 #[test]
 fn full_prompt_manifest_records_shared_knowledge_and_longterm_catalog() {
-    let runtime_root = tempfile::tempdir().expect("runtime root");
-    let _runtime_guard = crate::config::set_agentdesk_root_for_test(runtime_root.path());
+    let _runtime = runtime_with_prompt_templates();
     let binding = test_role_binding("manifest-inventory-agent");
     let built = build_system_prompt_with_manifest(
         "ctx",
@@ -582,8 +584,7 @@ fn phase_gate_contract_requires_verdict_and_checks() {
 mod memory_scope_tests;
 
 fn build_codex_memento_prompt_for_issue_4309() -> BuiltSystemPrompt {
-    let runtime_root = tempfile::tempdir().expect("runtime root");
-    let _runtime_guard = crate::config::set_agentdesk_root_for_test(runtime_root.path());
+    let _runtime = runtime_with_prompt_templates();
     let settings = ResolvedMemorySettings {
         backend: MemoryBackendKind::Memento,
         ..ResolvedMemorySettings::default()
@@ -617,8 +618,7 @@ fn review_lite_prompt_keeps_review_contract_while_trimming_full_sections() {
 
     // Keep this Full-only section-size contract independent from the ambient
     // file-backed shared prompt; profile routing has its own fixture matrix.
-    let runtime_root = tempfile::tempdir().expect("runtime root");
-    let _runtime_guard = crate::config::set_agentdesk_root_for_test(runtime_root.path());
+    let _runtime = runtime_with_prompt_templates();
     let binding = RoleBinding {
         role_id: "project-agentdesk".to_string(),
         prompt_file: "/nonexistent".to_string(),
@@ -739,6 +739,7 @@ fn fresh_codex_turn_receives_provider_portable_memento_contract() {
 
 #[test]
 fn review_lite_and_lite_prompts_omit_tool_feedback_contract() {
+    let _runtime = runtime_with_prompt_templates();
     // #4306: the tool_feedback contract lives inside the Full-only Proactive
     // Memory Guidance block. ReviewLite/Lite must show zero output change — the
     // whole block (and thus the contract) stays absent even with the memento
@@ -822,12 +823,6 @@ fn build_shared_prompt_profile_for_test(
 }
 
 const TOOL_TEMPLATE: &str = "prompts/tool-output-efficiency.md";
-
-fn runtime_with_tool_output_template() -> crate::config::TestRuntimeRootGuard {
-    let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
-    memory_scope_tests::install_prompt_templates(root.path());
-    root
-}
 
 #[test]
 fn tool_output_efficiency_reads_runtime_template() {
@@ -1053,8 +1048,7 @@ fn runtime_guide_is_rendered_for_new_discord_sessions() {
 
 #[test]
 fn shared_prompt_gate_on_selects_full_review_lite_and_headless_profiles() {
-    let runtime_root = tempfile::tempdir().expect("runtime root");
-    let _runtime_guard = crate::config::set_agentdesk_root_for_test(runtime_root.path());
+    let runtime_root = runtime_with_prompt_templates();
     let shared_prompt_path = crate::runtime_layout::shared_prompt_path(runtime_root.path());
     std::fs::create_dir_all(shared_prompt_path.parent().expect("shared prompt parent"))
         .expect("create shared prompt parent");
@@ -1146,8 +1140,7 @@ fn shared_prompt_gate_on_selects_full_review_lite_and_headless_profiles() {
 
 #[test]
 fn file_backed_shared_rules_obey_prompt_section_dedupe() {
-    let runtime_root = tempfile::tempdir().expect("runtime root");
-    let _runtime_guard = crate::config::set_agentdesk_root_for_test(runtime_root.path());
+    let runtime_root = runtime_with_prompt_templates();
     let shared_prompt_path = crate::runtime_layout::shared_prompt_path(runtime_root.path());
     std::fs::create_dir_all(shared_prompt_path.parent().expect("shared prompt parent"))
         .expect("create shared prompt parent");
@@ -1185,8 +1178,7 @@ fn file_backed_shared_rules_obey_prompt_section_dedupe() {
 
 #[test]
 fn foreign_workspace_full_prompt_omits_repo_relative_doc_paths() {
-    let runtime_root = tempfile::tempdir().expect("runtime root");
-    let _runtime_guard = crate::config::set_agentdesk_root_for_test(runtime_root.path());
+    let _runtime = runtime_with_prompt_templates();
     // #4314 (end-to-end anchor): a Full-profile agent whose cwd is NOT an
     // AgentDesk checkout (no docs/source-of-truth.md / docs/memory-scope.md
     // under it) must never get the repo-relative doc references injected into
@@ -1287,8 +1279,7 @@ fn implementation_and_rework_render_one_pr_merge_contract_for_every_merge_strate
 
 #[test]
 fn system_prompt_inspection_preserves_pending_restore_for_the_next_turn() {
-    let root = tempfile::tempdir().unwrap();
-    let _root = crate::config::set_agentdesk_root_for_test(root.path());
+    let root = runtime_with_prompt_templates();
     let channel = ChannelId::new(7_378_901);
     let id = channel.get().to_string();
     let packet = "pending owner restore packet for inspection";
@@ -1358,8 +1349,7 @@ fn peer_directory_prompt() -> String {
 
 #[test]
 fn peer_directory_shared_keywords_are_not_voice_aliases_or_meeting_keywords() {
-    let root = tempfile::tempdir().unwrap();
-    let _guard = crate::config::set_agentdesk_root_for_test(root.path());
+    let root = runtime_with_prompt_templates();
     let path = crate::runtime_layout::config_file_path(root.path());
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(
@@ -1399,8 +1389,7 @@ fn peer_directory_shared_keywords_are_not_voice_aliases_or_meeting_keywords() {
 
 #[test]
 fn peer_directory_excludes_meeting_only_and_hidden_agents() {
-    let root = tempfile::tempdir().unwrap();
-    let _guard = crate::config::set_agentdesk_root_for_test(root.path());
+    let root = runtime_with_prompt_templates();
     let path = crate::runtime_layout::config_file_path(root.path());
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let mut yaml = "server: {}\ndatabase: {enabled: false}\nagents:\n  - {id: family-counsel, name: Counsel}\n  - {id: chef-goat, name: Chef, name_ko: 셰프, peer_keywords: [요리]}\n  - {id: english-only, name: English}\n  - {id: blank-ko, name: Fallback, name_ko: ' '}\n".to_string();
