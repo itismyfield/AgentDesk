@@ -470,7 +470,6 @@ jobs:
               # Cover Windows-compiled cfg consumers outside the relay tree;
               # the source-wide derivation test rejects newly uncovered owners.
               - 'src/services/herdr_launch/**'
-              - 'src/services/kakao/**'
               - 'src/services/maintenance/**'
               - 'src/services/memory/**'
               - 'src/services/observability/**'
@@ -1290,7 +1289,7 @@ jobs:
             fi
           }
           pin scripts/ci/nextest_required.py 34595a04fbcce98fddcc37decacb909c1e7d84ce201a3c42d32a691f4c73c1ad
-          pin scripts/check-ci-runner-hardening.sh a20cf14f2e82f5e694f0555792b35219879a5959d0db7ffdbf7971c688dcceaa
+          pin scripts/check-ci-runner-hardening.sh 15ea8068a2ec3d1002b488a0f9c99558e380503240d43fa1107cff024164c9c2
           scripts/check-ci-runner-hardening.sh
           python3 scripts/check_writer_gate_ci_wiring.py
       - name: Mark cancelled run
