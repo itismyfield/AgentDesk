@@ -54,7 +54,6 @@ CFG_SHIM_CONSUMERS = (
     "src/services/discord/router/intake_dispatch/tests.rs",
     "src/services/discord/runtime_bootstrap/recovery_flush.rs",
     "src/services/discord/turn_finalizer.rs",
-    "src/services/discord/turn_finalizer/delivery_lease.rs",
     "src/services/discord/destructive_cancel_gate.rs",
     "src/services/discord/placeholder_live_events/tests.rs",
     "src/services/discord/tui_prompt_relay/tests.rs",
