@@ -204,7 +204,7 @@ impl InputRefusal {
                 use crate::services::claude_tui::{
                     host_input::InputRefusal as Host, readiness::WaitCause,
                 };
-                use crate::services::tui_input::submission::Refusal as Composer;
+                use crate::services::tui_input::SubmissionRefusal as Composer;
                 match refusal {
                     Host::Waits(WaitCause::Modal) => Hold::Dialog,
                     Host::Waits(

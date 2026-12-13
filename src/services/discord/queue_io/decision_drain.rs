@@ -258,9 +258,9 @@ async fn settle_as(
     let proven_unsent = written
         .and_then(|result| result.as_ref().err())
         .filter(|error| error.no_content());
-    match (row.state, held) {
-        (Closing, _) => fail(pool, mailbox, row, "").await,
-        (Resolving | Normalizing, _) if row.stale => {
+    match (row.state, held, proven_unsent) {
+        (Closing, _, _) => fail(pool, mailbox, row, "").await,
+        (Resolving | Normalizing, _, _) if row.stale => {
             let fence = (row.state, Closing);
             if end_abandoned(pool, row, fence, Some(INTERRUPTED), run).await? {
                 discard(mailbox, row).await?;
@@ -268,26 +268,26 @@ async fn settle_as(
             }
             Ok(())
         }
-        (NormalWait | MayHaveSent, _) if sent => step(pool, row, (row.state, Delivered), None)
+        (NormalWait | MayHaveSent, _, _) if sent => step(pool, row, (row.state, Delivered), None)
             .await
             .map(drop),
-        (NormalWait | MayHaveSent, Some(Held::NotSent(reason))) => {
+        (NormalWait | MayHaveSent, Some(Held::NotSent(reason)), _) => {
             fail(pool, mailbox, row, &reason).await
         }
-        (NormalWait, Some(Held::Gone)) => fail(pool, mailbox, row, "original_removed").await,
-        (MayHaveSent, Some(Held::InFlight)) => Ok(()),
+        (NormalWait, Some(Held::Gone), _) => fail(pool, mailbox, row, "original_removed").await,
+        (MayHaveSent, Some(Held::InFlight), _) => Ok(()),
         // The owner put the original back on a proof that no key was sent: it waits again.
-        (MayHaveSent, Some(Held::Waiting)) if proven_unsent.is_some() => {
+        (MayHaveSent, Some(Held::Waiting), Some(_)) => {
             step(pool, row, (MayHaveSent, NormalWait), None)
                 .await
                 .map(drop)
         }
-        (MayHaveSent, Some(Held::Gone)) if let Some(error) = proven_unsent => {
+        (MayHaveSent, Some(Held::Gone), Some(error)) => {
             fail(pool, mailbox, row, &error.to_string()).await
         }
         // No proof either way: a write the owner never confirmed, a turn that ended incomplete
         // or a journal whose holder's run is over closes without another write.
-        (MayHaveSent, held)
+        (MayHaveSent, held, _)
             if row.stale || held == Some(Held::Unconfirmed) || receipt == Some(false) =>
         {
             let end = (MayHaveSent, UnknownClosed);

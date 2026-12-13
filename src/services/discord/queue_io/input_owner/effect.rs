@@ -318,10 +318,10 @@ fn preparation_tag(hold: &crate::services::claude_tui::input::PreparationHold) -
 fn guarded(error: crate::services::claude_tui::guarded_outcome::SubmissionError) -> InputRefusal {
     use crate::services::claude_tui::guarded_outcome::SubmissionError;
     use crate::services::claude_tui::host_input::{InputRefusal as HostRefusal, InputRun};
-    use crate::services::tui_input::submission::Refusal;
+    use crate::services::tui_input::SubmissionRefusal;
     let tag = match &error {
         SubmissionError::Guarded(InputRun::Refused(HostRefusal::Composer(
-            Refusal::InvalidPrompt,
+            SubmissionRefusal::InvalidPrompt,
         ))) => Tag::InvalidPrompt,
         SubmissionError::Guarded(InputRun::Refused(refusal)) => Tag::ClaudeHost(*refusal),
         SubmissionError::Guarded(
