@@ -923,18 +923,42 @@ pub(super) fn is_v2(path: &Path) -> Result<bool, String> {
 /// Live, unabandoned passive and stand-in unbound entries as one V1 list, each beside the passive
 /// slot of a keyless entry (no registration), the only kind a non-scoped writer may change.
 fn owned(state: &Snapshot) -> Vec<(Entry, Option<usize>)> {
-    let unbound = |r: &Registration| Entry {
-        id: r.key["attempt"]["nonce"]
-            .as_str()
-            .unwrap_or_default()
-            .into(),
-        provider: r.key["attempt"]["provider"]
-            .as_str()
-            .unwrap_or_default()
-            .into(),
-        session: (r.key["attempt"]["target"]["owner"].as_str())
-            .unwrap_or_default()
-            .into(),
+    let live = (state.live.iter()).map(|b| (OwnedEntry::Bound(&b.entry), None));
+    let planned = state.planned.iter().map(|r| (OwnedEntry::Unbound(r), None));
+    let passive = state.passive.iter().enumerate().filter_map(|(at, p)| {
+        if p.state == collision::ABANDONED {
+            return None;
+        }
+        match (&p.entry, &p.registration) {
+            (Some(e), r) => Some((OwnedEntry::Bound(e), r.is_none().then_some(at))),
+            (None, Some(r)) => Some((OwnedEntry::Unbound(r), None)),
+            (None, None) => None,
+        }
+    });
+    live.chain(planned)
+        .chain(passive)
+        .map(|(candidate, slot)| (materialize(candidate), slot))
+        .collect()
+}
+
+enum OwnedEntry<'a> {
+    Bound(&'a Entry),
+    Unbound(&'a Registration),
+}
+
+fn materialize(candidate: OwnedEntry<'_>) -> Entry {
+    #[cfg(test)]
+    checked_tests::record_materialization();
+    let r = match candidate {
+        OwnedEntry::Bound(entry) => return entry.clone(),
+        OwnedEntry::Unbound(r) => r,
+    };
+    let attempt = &r.key["attempt"];
+    let owner = attempt["target"]["owner"].as_str().unwrap_or_default();
+    Entry {
+        id: attempt["nonce"].as_str().unwrap_or_default().into(),
+        provider: attempt["provider"].as_str().unwrap_or_default().into(),
+        session: owner.into(),
         path: PathBuf::new(),
         file: [0, 0],
         offset: 0,
@@ -946,21 +970,7 @@ fn owned(state: &Snapshot) -> Vec<(Entry, Option<usize>)> {
         screen_prefix: r.frame.screen_prefix.clone(),
         events: vec![],
         append: None,
-    };
-    let live = state.live.iter().map(|b| (b.entry.clone(), None));
-    let planned = state.planned.iter().map(|r| (unbound(r), None));
-    let passive = state.passive.iter().enumerate().filter_map(|(at, p)| {
-        if p.state == collision::ABANDONED {
-            return None;
-        }
-        match (&p.entry, &p.registration) {
-            (Some(entry), None) => Some((entry.clone(), Some(at))),
-            (Some(entry), _) => Some((entry.clone(), None)),
-            (None, Some(r)) => Some((unbound(r), None)),
-            (None, None) => None,
-        }
-    });
-    live.chain(planned).chain(passive).collect()
+    }
 }
 
 // Writer fixtures require Unix file identity and confirmed parent directory fsync.

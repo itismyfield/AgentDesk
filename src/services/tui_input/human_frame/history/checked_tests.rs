@@ -96,3 +96,162 @@ fn checked_observation_distinguishes_absence_from_history_failures() {
         ));
     }
 }
+
+thread_local! {
+    static MATERIALIZED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+pub(super) fn record_materialization() {
+    MATERIALIZED.set(MATERIALIZED.get() + 1);
+}
+
+#[test]
+fn checked_observation_materializes_only_matching_history_before_judging_rows() {
+    use serde_json::{Value, json};
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join("history");
+    let install = |live: Value, planned: Value, passive: Value| {
+        let raw =
+            format!(r#"{{"version":2,"live":{live},"planned":{planned},"passive":{passive}}}"#);
+        std::fs::write(&file, raw).unwrap();
+    };
+    let entry = |id: &str, owner: &str, text: &str, row: &str| {
+        json!({"id":id, "provider":"claude", "session":owner, "path":"", "file":[0,0],
+            "offset":0, "author":"7", "hash":hash(text), "body_hash":hash(text),
+            "class_hash":hash(text), "header":"", "screen_prefix":"",
+            "events":[{"key":format!("user:{row}"), "row":row, "kind":"user"}]})
+    };
+    let registration = |id: &str, owner: &str, text: &str| {
+        json!({"namespace":"checked", "frame":entry(id,owner,text,""),
+            "key":{"attempt":{"nonce":id, "provider":"claude","target":{"owner":owner}}}})
+    };
+    let bound = |id: &str, row: &str| {
+        let mut e = entry(id, "owner", "same", row);
+        e["registration"] = registration(id, "owner", "same");
+        e
+    };
+    let check = |provider: &str, prompt: &str, row: &str, expected: &str, count: usize| {
+        MATERIALIZED.set(0);
+        let result = observed_at_checked(
+            Ok(file.clone()),
+            provider,
+            "owner",
+            &[prompt.into()],
+            Some(row),
+        )
+        .unwrap();
+        let actual = match result {
+            ObservedAttempt::Known(id) => id,
+            ObservedAttempt::Pending => "pending".into(),
+            ObservedAttempt::None => "none".into(),
+        };
+        assert_eq!(actual, expected, "{provider} {prompt} {row}");
+        assert_eq!(MATERIALIZED.get(), count, "{provider} {prompt} {row}");
+    };
+    let others = (0..4000)
+        .map(|n| {
+            let e = entry(&format!("id{n}"), &format!("other{n}"), "same", "shared");
+            json!({"state":"settled", "entry":e})
+        })
+        .collect();
+    install(
+        json!([bound("first", "shared")]),
+        json!([]),
+        Value::Array(others),
+    );
+    check("claude", "same", "shared", "first", 1);
+    check("claude", "absent", "shared", "none", 0);
+    check("codex", "same", "shared", "none", 0);
+    install(
+        json!([bound("new", "shared"), bound("second", "specific")]),
+        json!([
+            registration("p", "owner", "planned"),
+            registration("x", "other", "planned")
+        ]),
+        json!([
+            {"state":"settled","entry":entry("old","owner","same","shared")},
+            {"state":"retained","entry":entry("kept","owner","same","older"), "registration":registration("kept","owner","same")},
+            {"state":"retained","registration":registration("unbound","owner","waiting")},
+            {"state":"abandoned","entry":entry("gone","owner","same","discarded")},
+            {"state":"abandoned","registration":registration("lost","owner","not sent")}
+        ]),
+    );
+    check("claude", "same", "shared", "new", 4);
+    check("claude", "same", "specific", "second", 4);
+    check("claude", "same", "older", "kept", 4);
+    check("claude", "same", "discarded", "pending", 4);
+    check("claude", "planned", "unknown", "pending", 1);
+    check("claude", "waiting", "unknown", "pending", 1);
+    check("claude", "not sent", "unknown", "none", 0);
+    check("codex", "planned", "unknown", "none", 0);
+    check("codex", "waiting", "unknown", "none", 0);
+    let pasted = "<pasted_content id=\"0ace\">\nsame\n</pasted_content id=\"0ace\">";
+    check("claude", pasted, "shared", "new", 4);
+    let registry = v2::Registry::at(file.clone());
+    let second = registration("second", "owner", "same");
+    v2::with_attempt(&registry, "checked", &second["key"], || {
+        check("claude", "same", "shared", "pending", 0);
+        check("claude", "same", "specific", "second", 0);
+    })
+    .unwrap();
+    std::fs::write(&file, br#"{"version":2,"live":["#).unwrap();
+    assert!(
+        observed_at_checked(
+            Ok(file.clone()),
+            "claude",
+            "owner",
+            &["same".into()],
+            Some("shared")
+        )
+        .is_err()
+    );
+    let v1 = json!({"entries":[entry("legacy","owner","same","shared")]});
+    std::fs::write(&file, v1.to_string()).unwrap();
+    check("claude", "same", "shared", "legacy", 0);
+}
+
+#[test]
+fn checked_observation_keeps_append_suffix_and_receipt_until_file_replacement() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("native.jsonl");
+    std::fs::write(&file, "").unwrap();
+    let frame = "[User: ann (ID: 7)] suffix";
+    let prompt = format!("draft\n{frame}");
+    let session = "append-checked";
+    append::register(
+        (session, "appended", "7"),
+        &file,
+        0,
+        frame,
+        "target",
+        None,
+        true,
+    )
+    .unwrap();
+    let observe = |row: &str| {
+        observed_attempt_checked("codex", session, std::slice::from_ref(&prompt), Some(row))
+            .unwrap()
+    };
+    assert!(matches!(observe("row"), ObservedAttempt::Pending));
+    for (provider, owner) in [("claude", session), ("codex", "other")] {
+        MATERIALIZED.set(0);
+        assert!(matches!(
+            observed_attempt_checked(provider, owner, std::slice::from_ref(&prompt), None),
+            Ok(ObservedAttempt::None)
+        ));
+        assert_eq!(MATERIALIZED.get(), 0);
+    }
+    let record = serde_json::json!({"type":"event_msg","payload":{"type":"item_completed",
+        "item":{"type":"UserMessage","id":"row","content":[{"type":"text","text":prompt}]}}});
+    std::fs::write(&file, format!("{record}\n")).unwrap();
+    append::bind_record(session, &file, 0, &record).unwrap();
+    assert!(matches!(observe("row"), ObservedAttempt::Known(id) if id == "appended"));
+    assert!(matches!(observe("other"), ObservedAttempt::Pending));
+    #[cfg(unix)]
+    {
+        std::fs::rename(&file, dir.path().join("old")).unwrap();
+        std::fs::write(&file, format!("{record}\n")).unwrap();
+        assert!(matches!(observe("row"), ObservedAttempt::None));
+    }
+}
