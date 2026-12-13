@@ -94,7 +94,7 @@ impl<B: BindingEvents> Sources<B> {
                     let read = |events: &[BindingEvent]| {
                         self.notice_origin_from(source, record, events, true)
                             .ok()
-                            .map(|origin| (origin.binding_seq, origin.execution_nonce))
+                            .map(|origin| (origin.logical_session, origin.execution_nonce))
                     };
                     match bindings {
                         Some(events) => read(events),

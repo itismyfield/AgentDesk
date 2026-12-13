@@ -79,7 +79,7 @@ struct UserUploads {
 #[derive(Default)]
 struct ClassifierScope {
     through: Option<u64>,
-    execution: Option<(u64, String)>,
+    execution: Option<(String, String)>,
     turn: (Option<(String, Option<String>, bool)>, bool),
 }
 
@@ -249,7 +249,7 @@ impl UnitDeriver {
         record: &CapturedRecord,
         version: u32,
         notice_origin: impl Fn() -> Result<NoticeOrigin, String>,
-        classifier_execution: impl Fn() -> Option<(u64, String)>,
+        classifier_execution: impl Fn() -> Option<(String, String)>,
     ) -> Vec<Derived> {
         self.enter_source(source);
         let mut parsed = self.classify_record(record, IDENTITY_VERSION);
@@ -347,7 +347,7 @@ impl UnitDeriver {
         record: &CapturedRecord,
         identity_version: u32,
         logical_session: impl Fn() -> Option<String>,
-        execution: impl Fn() -> Option<(u64, String)>,
+        execution: impl Fn() -> Option<(String, String)>,
         parsed: serde_json::Result<(serde_json::Value, Vec<RecordFact>)>,
     ) -> Vec<Derived> {
         let (value, facts) = match parsed {
@@ -510,7 +510,7 @@ impl UnitDeriver {
         record: &CapturedRecord,
         row: &serde_json::Value,
         version: u32,
-        execution: impl Fn() -> Option<(u64, String)>,
+        execution: impl Fn() -> Option<(String, String)>,
     ) -> Vec<Derived> {
         if self.provider != ShadowProvider::Claude {
             return Vec::new();
@@ -541,7 +541,8 @@ impl UnitDeriver {
         let target = TuiTurnState::claude_classifier_step(row, session, &mut scope.turn);
         let task = scope.turn.0.as_ref().is_some_and(|(_, _, task)| *task);
         if !was_task && task {
-            scope.execution = execution().filter(|(seq, nonce)| *seq != 0 && !nonce.is_empty());
+            scope.execution =
+                execution().filter(|(pane, nonce)| !pane.is_empty() && !nonce.is_empty());
         } else if !task {
             scope.execution = None;
         }
