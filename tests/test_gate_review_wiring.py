@@ -8,6 +8,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
+
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
@@ -212,16 +214,17 @@ pub enum Commands { Fixture }
                 if path.is_file() and ".git" not in path.relative_to(self.root).parts}
 
     def assert_real_output_scope(self, *, weekly):
+        if weekly:
+            workflow = yaml.safe_load((ROOT / ".github/workflows/regen-docs.yml").read_text())
+            weekly_run = next(step["run"] for step in workflow["jobs"]["regen"]["steps"]
+                              if step.get("name") == "Generate inventory docs")
         for existing in (False, True):
             with self.subTest(existing_snapshots=existing):
                 self.real_generator_fixture(existing_snapshots=existing)
                 before = self.all_file_bytes()
                 env = {**os.environ, "PYTHON": sys.executable, "PYTHONDONTWRITEBYTECODE": "1"}
                 if weekly:
-                    workflow = yaml.safe_load((ROOT / ".github/workflows/regen-docs.yml").read_text())
-                    step = next(step for step in workflow["jobs"]["regen"]["steps"]
-                                if step.get("name") == "Generate inventory docs")
-                    result = subprocess.run(["bash", "-euo", "pipefail", "-c", step["run"]],
+                    result = subprocess.run(["bash", "-euo", "pipefail", "-c", weekly_run],
                                             cwd=self.root, env=env, capture_output=True, text=True)
                 else:
                     head = self.git("rev-parse", "HEAD").stdout.strip()
@@ -239,7 +242,9 @@ pub enum Commands { Fixture }
         self.assert_real_output_scope(weekly=False)
 
     def test_weekly_real_generators_write_only_five_docs(self):
-        self.assert_real_output_scope(weekly=True)
+        with mock.patch.object(yaml, "safe_load", wraps=yaml.safe_load) as parse:
+            self.assert_real_output_scope(weekly=True)
+        parse.assert_called_once()
 
     def test_document_only_push_warns_for_each_generated_path_without_changing_head(self):
         self.real_generator_fixture(existing_snapshots=True)
