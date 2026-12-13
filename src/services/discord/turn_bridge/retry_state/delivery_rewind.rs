@@ -2,21 +2,14 @@
 
 use super::*;
 use crate::services::discord::inflight::StreamRelayAuthority;
-
-fn normalized_response_sent_offset(full_response: &str, response_sent_offset: usize) -> usize {
-    let mut offset = response_sent_offset.min(full_response.len());
-    while offset > 0 && !full_response.is_char_boundary(offset) {
-        offset -= 1;
-    }
-    offset
-}
+use crate::utils::format::floor_char_boundary;
 
 pub(in crate::services::discord::turn_bridge) fn sync_response_delivery_state(
     full_response: &str,
     response_sent_offset: &mut usize,
     inflight_state: &mut InflightTurnState,
 ) {
-    *response_sent_offset = normalized_response_sent_offset(full_response, *response_sent_offset);
+    *response_sent_offset = floor_char_boundary(full_response, *response_sent_offset);
     inflight_state.full_response = full_response.to_string();
     inflight_state.response_sent_offset = *response_sent_offset;
 }
