@@ -545,6 +545,61 @@ mod verified_adoption {
         slot
     }
 
+    #[test]
+    fn nested_source_authority_contention() {
+        use crate::services::session_host::{
+            SOURCE_AUTHORITY_CONTENDED, source_authority_contention_key_for_tests as observe,
+            with_session_temp_source_authority,
+        };
+        use crate::test_support::wait::{WAIT_CAP, join_within, recv_within};
+        use std::cell::Cell;
+        use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+        use std::rc::Rc;
+        use std::sync::mpsc;
+
+        let key = uuid();
+        let held = key.clone();
+        let (ready, started) = mpsc::channel();
+        let (release, released) = mpsc::channel();
+        let holder = std::thread::spawn(move || {
+            with_session_temp_source_authority(&held, || {
+                ready.send(()).unwrap();
+                released.recv_timeout(WAIT_CAP)
+            })
+        });
+
+        let calls = Rc::new(Cell::new(0));
+        let counted = calls.clone();
+        let mut entered = 0;
+        let previous = SOURCE_AUTHORITY_CONTENDED.take();
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            recv_within(&started, WAIT_CAP);
+            observe(|| {
+                let mut acquire = || with_session_temp_source_authority(&key, || entered += 1);
+                assert_eq!(observe(&mut acquire).as_deref(), Some(key.as_str()));
+                let other =
+                    catch_unwind(|| observe(|| resume_unwind(Box::new("other")))).unwrap_err();
+                assert_eq!(other.downcast_ref::<&str>(), Some(&"other"));
+                assert_eq!(observe(|| {}), None);
+                SOURCE_AUTHORITY_CONTENDED.set(Some(Box::new(move || {
+                    counted.set(counted.get() + 1);
+                    release.send(()).unwrap();
+                })));
+                acquire();
+            })
+        }));
+        let consumed = SOURCE_AUTHORITY_CONTENDED.replace(previous).is_none();
+        let released = join_within(holder, WAIT_CAP);
+
+        let observed = result.unwrap_or_else(|payload| resume_unwind(payload));
+        assert_eq!(observed.as_deref(), Some(key.as_str()));
+        assert_eq!(entered, 0);
+        assert_eq!(calls.get(), 1);
+        assert!(consumed);
+        assert_eq!(released, Ok(()));
+        assert!(with_session_temp_source_authority(&key, || true));
+    }
+
     /// The pane's bound source, its pin and its log's current all name `session`'s `path`, and no
     /// record after `since` names `left` again.
     fn settled_on(

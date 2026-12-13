@@ -109,6 +109,62 @@ fn test_builds_never_resolve_the_home_release_config() {
     assert_eq!(resolved_config_path(), config_file_path(&root));
 }
 
+#[test]
+fn injected_home_policy_preserves_production_and_isolated_resolution() {
+    use crate::config::runtime_root_guard;
+
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let release = home.join(".adk").join("release");
+    let empty = dir.path().join("empty");
+    std::fs::create_dir(&empty).unwrap();
+    write_config(&config_file_path(&release), 1);
+
+    let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
+    let _home = set_env("HOME", Some(home.as_os_str()));
+    let _explicit = set_env(EXPLICIT_ENV, None);
+    let temporary = std::sync::OnceLock::new();
+    let production = HomePolicy::new(false, false);
+    let isolated = HomePolicy::new(true, false);
+    let child = HomePolicy::new(false, true);
+    let fake_home = || Some(home.clone());
+    let root = |policy| runtime_root_guard::resolve_with_policy(policy, fake_home, &temporary);
+    let config = |policy| resolve_with_policy(policy, fake_home, Some(empty.clone()), None);
+    for value in [None, Some(""), Some(" \t ")] {
+        let _root = set_env("AGENTDESK_ROOT_DIR", value.map(std::ffi::OsStr::new));
+        assert_eq!(root(production), Some(release.clone()));
+        assert_eq!(config(production), config_file_path(&release));
+        let temp = root(isolated).unwrap();
+        assert!(temp.starts_with(std::env::temp_dir()));
+        assert!(!temp.starts_with(&release));
+        assert_eq!(config(isolated), config_file_path(&empty));
+        assert_eq!(root(child), Some(temp));
+        assert_eq!(config(child), config_file_path(&release));
+    }
+
+    assert_eq!(
+        resolve_with_policy(isolated, || panic!(), Some(empty.clone()), None),
+        config_file_path(&empty)
+    );
+    let explicit = format!("  {}  ", empty.display());
+    for policy in [production, isolated, child] {
+        let _root = set_env("AGENTDESK_ROOT_DIR", Some(explicit.as_ref()));
+        let selected = runtime_root_guard::resolve_with_policy(policy, || panic!(), &temporary);
+        assert_eq!(selected, Some(empty.clone()));
+    }
+    let _root = set_env("AGENTDESK_ROOT_DIR", None);
+    assert_eq!(
+        runtime_root_guard::resolve_with_policy(production, || None, &temporary),
+        None
+    );
+    for policy in [production, isolated] {
+        assert_eq!(
+            resolve_with_policy(policy, || None, Some(empty.clone()), None),
+            config_file_path(&empty)
+        );
+    }
+}
+
 /// Sets or removes one variable while the caller holds the shared env lock.
 fn set_env(key: &'static str, value: Option<&std::ffi::OsStr>) -> crate::config::TestEnvVarGuard {
     let guard = crate::config::TestEnvVarGuard::capture_after_shared_test_env_lock(key);

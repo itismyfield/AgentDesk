@@ -32,7 +32,7 @@ VARIABLES
     cleanup,      \* native cleanup: Idle | Queued | DbWait | Done
     dbStalled,    \* channels whose terminal receipt DB write never returns
     sibling,      \* the NoKey attempt of the shared original: NotSent
-    receipt,      \* the writer-confirmed sibling's receipt: Idle | Accepted | Refused
+    receipt,
     notice,       \* an InputNotSent notice was raised for the original
     open,         \* a ChannelStore owns the channel's file
     epoch,        \* epoch of the newest owner
@@ -78,6 +78,28 @@ DbBlockers(c) == IF After THEN active \cap {c} ELSE active
 
 Rivals == IF After THEN Unresolved ELSE Unresolved \cup {"NotSent", "Abandoned"}
 
+Proofs == {"NativeReceipt", "ForeignInterrupt"}
+
+Claims == Proofs \cup {"ForeignPrompt"}
+
+Owners(kind) == IF kind = "NativeReceipt" THEN {"own", "other"} ELSE {"own"}
+
+CancelRanges(kind) ==
+    CASE kind = "NativeReceipt" -> {<<>>, <<1, 3>>}
+      [] kind = "ForeignInterrupt" -> {<<1, 3>>}
+      [] OTHER -> {<<>>}
+
+EvidencePreserved ==
+    /\ receipt.phase \in {"Idle", "Refused", "Receipted", "Barriered", "OutcomeCommitted", "CleanupDone"}
+    /\ receipt.phase \in {"Barriered", "OutcomeCommitted", "CleanupDone"} =>
+         /\ receipt.barrier = receipt.original
+         /\ receipt.owners = Owners(receipt.original)
+         /\ receipt.phase # "Barriered" =>
+              /\ receipt.original \in Proofs
+              /\ receipt.outcome = "Cancelled"
+              /\ receipt.range = receipt.requested
+              /\ receipt.range \in CancelRanges(receipt.original)
+
 TypeOK ==
     /\ writing \subseteq Channels
     /\ commit \in [Channels -> Phases]
@@ -89,7 +111,7 @@ TypeOK ==
     /\ cleanup \in [Channels -> {"Idle", "Queued", "DbWait", "Done"}]
     /\ dbStalled \subseteq Stuck
     /\ sibling = "NotSent"
-    /\ receipt \in {"Idle", "Accepted", "Refused"}
+    /\ EvidencePreserved
     /\ notice \in BOOLEAN
     /\ open \in [Channels -> BOOLEAN]
     /\ epoch \in [Channels -> 1..MaxEpoch]
@@ -141,7 +163,8 @@ Init ==
     /\ cleanup = [c \in Channels |-> "Idle"]
     /\ dbStalled = {}
     /\ sibling = "NotSent"
-    /\ receipt = "Idle"
+    /\ receipt = [phase |-> "Idle", original |-> "", barrier |-> "", owners |-> {},
+                  requested |-> <<>>, range |-> <<>>, outcome |-> ""]
     /\ notice = FALSE
     /\ open = [c \in Channels |-> TRUE]
     /\ epoch = [c \in Channels |-> 1]
@@ -264,12 +287,37 @@ ReceiptOnly == UNCHANGED <<writing, commit, follow, ioStalled, clear, unknown, f
                            cleanup, dbStalled, sibling, storeVars>>
 
 Receipt ==
-    /\ receipt = "Idle"
-    /\ receipt' = IF sibling \in Rivals THEN "Refused" ELSE "Accepted"
+    /\ receipt.phase = "Idle"
+    /\ IF sibling \in Rivals THEN receipt' = [receipt EXCEPT !.phase = "Refused"]
+          ELSE \E held \in {{"own"}, {"own", "other"}} :
+                   receipt' = [receipt EXCEPT !.phase = "Receipted", !.owners = held]
+    /\ UNCHANGED notice /\ ReceiptOnly
+
+RecordBarrier ==
+    /\ After /\ receipt.phase = "Receipted"
+    /\ \E kind \in Claims :
+          /\ receipt.owners = Owners(kind)
+          /\ \E requested \in CancelRanges(kind) :
+                receipt' = [receipt EXCEPT !.phase = "Barriered",
+                            !.original = kind, !.barrier = kind, !.requested = requested]
+    /\ UNCHANGED notice /\ ReceiptOnly
+
+CommitSuperseded ==
+    /\ receipt.phase = "Barriered"
+    /\ \E proof \in Proofs, span \in {<<>>, <<0, 3>>, <<1, 3>>} :
+          /\ proof = receipt.barrier
+          /\ span = receipt.requested
+          /\ receipt' = [receipt EXCEPT !.phase = "OutcomeCommitted",
+                         !.outcome = "Cancelled", !.range = span]
+    /\ UNCHANGED notice /\ ReceiptOnly
+
+AckCleanup ==
+    /\ receipt.phase = "OutcomeCommitted"
+    /\ receipt' = [receipt EXCEPT !.phase = "CleanupDone"]
     /\ UNCHANGED notice /\ ReceiptOnly
 
 Notice ==
-    /\ receipt = "Refused"
+    /\ receipt.phase = "Refused"
     /\ ~notice
     /\ notice' = TRUE
     /\ UNCHANGED receipt /\ ReceiptOnly
@@ -281,6 +329,7 @@ Next ==
           \/ ClearTry(c) \/ ClearAdmit(c) \/ ClearBusy(c)
           \/ Submit(c) \/ Take(c) \/ StallDb(c) \/ DbDone(c)
     \/ Receipt
+    \/ RecordBarrier \/ CommitSuperseded \/ AckCleanup
     \/ Notice
 
 StoreOnly == UNCHANGED <<oldVars, drainVars>>
@@ -472,7 +521,7 @@ ClearCountKnown == \A c \in Channels : clear[c] = "Done" => ~unknown[c]
 NoOvertakeUncommitted ==
     \A c \in Channels : sent[c].committed /\ (follow[c] = "Durable" => commit[c] = "Durable")
 
-NoNotSentRival == receipt # "Refused"
+NoNotSentRival == receipt.phase # "Refused"
 
 NoFalseInputNotSent == ~notice
 

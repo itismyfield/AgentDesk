@@ -5,10 +5,10 @@ use futures::FutureExt;
 use futures::future::BoxFuture;
 use sqlx::PgPool;
 
-use super::super::force_kill::{activates_auto_queue, fail_or_retry};
 use super::super::spawn_auto_queue_activate_for_agent;
+use super::super::termination::task_effects::{activates_auto_queue, fail_or_retry};
 use crate::app_state::AppState;
-use crate::db::dispatched_sessions::prepare_force_kill_retry_pg;
+use crate::db::dispatched_sessions::termination::prepare_force_kill_retry_pg;
 use crate::dispatch::set_dispatch_status_on_pg_boxed;
 use crate::domain::tmux_cleanup::TmuxCleanupPolicy;
 use crate::services::discord::health::health_port::{ManagedResetPort, QueueCancelPort};

@@ -1,4 +1,4 @@
-<!-- doc-path-refs: removed src/services/discord/router/herdr_consent/admission.rs -->
+<!-- doc-path-refs: removed src/services/discord/router/herdr_consent/admission.rs src/services/discord/turn_presence/activity/unbound/completed_scheduled.rs src/services/scheduled_messages.rs -->
 # #8118 S2 설계 준비 — Herdr 부모 채널 아래 스레드 세션의 Herdr 배치
 
 - 기준: `origin/main` = `b04ea56650e5397989d33f1be199be21a83c8d0e`. 이 문서와 상태 차트 말고는 코드 변경이 없다.
@@ -84,7 +84,7 @@ S1a·S1b는 소비자만 바꿨다. **Herdr 부모 아래 스레드의 새 실�
 - "S2 뒤 기대" 기호:
   - **A**: 활성화로 답이 바뀐다. 새 스레드(selector 없음)는 Herdr다.
   - **B**: 행·턴 사실로 판정하므로 그대로다.
-  - **C**: 자기 boot만 읽는다. 그래서 Herdr 자식에게 틀린 답을 낸다. S2가 바꾸거나, 남기는 근거를 적어야 한다.
+  - **C**: 자기 boot만 읽던 소비자다. 아래 C행은 `s2-design.md` Q8의 13개를 S2-C 기준으로 다시 대조했다. 다른 행은 최초 조사 시점이며, C행 밖의 직접 판독까지 §3.1에서 센다.
   - **D**: `JUDGED`(프로세스 메모리)를 읽는다. 재시작 뒤 seed가 필요하다(S1b `RestoredBeforeRead`).
   - **E**: 판정이 없다. 받은 endpoint를 쓴다.
   - **F**: tmux 생성 가드다. `next_host` = Herdr이면 거절해야 한다(델타 4 #46-48).
@@ -111,7 +111,7 @@ S1a·S1b는 소비자만 바꿨다. **Herdr 부모 아래 스레드의 새 실�
 | E17 | tmux 가드 | `claude/tui_session_launch.rs:91-94,106-108` | `prepare_and_create_claude_tui_session` | `herdr_configured_for_tui_launch`(`herdr_launch.rs:64,75` 자기 boot) | false → tmux 생성 | **F** | S2 `Launch`(Tmux 분기) |
 | E18 | tmux 가드 | `claude.rs:2602` | `execute_streaming_local_tmux` | 같음 | false | F | 〃 |
 | E19 | tmux 가드 | `codex.rs:1435,1536`; `codex/absence_launch.rs:80,297`; `codex/tui_session_launch/first_input.rs:265`; `codex/tui_session_launch/launch_policy.rs:70` | Codex launch | 같음 | false | F(Codex: Q9) | 모델 밖 |
-| E20 | tmux 가드 | `discord/codex_absence.rs:31` | `local_tui` | 같음 | 로컬 TUI | C(Codex) | 모델 밖 |
+| E20 | tmux 가드 | `discord/codex_absence.rs:28–48` | `local_tui` | `herdr_launch.rs:88–90,105–106` | Codex의 로컬 부재 분류 | C 남김 근거: 생성 허가는 S2-G, Codex 스레드 분류는 S4. 여기서 실행을 허가하지 않는다 | 모델 밖 |
 | E21 | headless | `discord/router/message_handler/headless_turn/admission.rs:48,51`; `headless_turn.rs:993` | 시작 판정 | `(intake_)refusal_before_turn`, 그다음 `for_turn` | Tmux | A | S2 `Launch` |
 | E22 | owner 입력 | `discord/queue_io/input_owner/claude_handoff.rs:261-286` | `judge` | 스위치 ∧ `next_is_herdr` → `for_turn` | 미판정 → handoff 없음 | D | S1 |
 | E23 | owner 입력 | `claude_handoff.rs:64,290,530` | `prepare`/`recover` | `left_herdr` | false(journal 유지) | B | S1 |
@@ -123,11 +123,11 @@ S1a·S1b는 소비자만 바꿨다. **Herdr 부모 아래 스레드의 새 실�
 | E29 | HTTP | `discord/health/thread_turn.rs:148` | `check_live` | `for_turn` + 행 endpoint 대조 | Bound면 Herdr | B | — |
 | E30 | HTTP | `discord/health/turn_deliver/preflight.rs:20,29` | `host` | `intake_refusal_before_turn` → `runs_herdr` | E9 → JUDGED | A/D | — |
 | E31 | HTTP | `turn_deliver/inject.rs:312,440`; `inject/herdr.rs:48` | `turn_mode_tmux`/`resolve`/`bound_pane` | `runs_herdr` + 행 | JUDGED | D | S1 `SyncRead` |
-| E32 | HTTP | `src/server/routes/agents_turn_deliver/origin_admission.rs:19` | admission | thread 인자 또는 `has_herdr_endpoint`(자기) | — | C | 모델 밖 |
-| E33 | 입력 동의 | `discord/router/herdr_consent/admission.rs:31-49` | `check` | Child → `endpoint(parent)` + `input_runs_herdr` | Bound일 때만 동의 대상 | A: 새 자식 입력의 부모 proof 대기(델타 5 W2-3·W2-5) | S1 `Input` |
-| E34 | 입력 동의 | `discord/router/herdr_consent.rs:31`(호출 `:133,:216`, `return_input.rs:14,31`) | `endpoint` | 자기 boot(user_default) | None | C | 모델 밖 |
-| E35 | intake | `discord/router/intake_dispatch.rs:587,617,896` | checkpoint 대기 | `herdr_consent::endpoint`(자기) | false | C | 모델 밖 |
-| E36 | busy 주입 | `discord/router/intake_gate/busy_inject.rs:86-92` | `covers` | 자기 또는 Discord 부모가 boot Herdr이면 false | **실제가 tmux여도 false** | C(현재 실행 기준으로 바꿀지: Q8) | 모델 밖 |
+| E32 | HTTP | `src/server/routes/agents_turn_deliver/origin_admission.rs:16–26,39–41` | `deliver` | thread 없음일 때만 자기 boot로 기존 전달 선택 | thread가 있으면 preflight 후 준비 | C 남김 근거: 스레드는 자기 boot 분기를 타지 않는다 | 모델 밖 |
+| E33 | 입력 동의 | `discord/router/intake_dispatch.rs:203–220` | `dispatch_live_text_intake` | 옛 동의 admission 모듈은 삭제됨 | E35의 수용 대기 | 옛 판독을 복원하지 않는다 | S1 `Input` |
+| E34 | 입력 동의 | `discord/recovery_engine/consent_endpoint.rs:10–32` | `endpoint` | 자기 매핑 우선, 부모 경유 시 현재 실행과 endpoint 일치 필수 | 확인된 Herdr 자식만 부모의 user-default 서버 사용 | C 판정 사용: `parent_policy` + `current_execution_cached`. 부모는 서버 선택에만 사용 | 모델 밖 |
+| E35 | intake | `discord/router/intake_dispatch.rs:203–220,278–301,310–359` | `admission_waits_for_custody` / `finish_deferred` | 보류 또는 owner 인수 판정이 `Ok(false)`가 아니면 대기 | 보관 성공 뒤 checkpoint 전진 | C 판정 사용: 자기 boot 대신 custody 결과. 오류·owner Pending·WriterBlocked에서는 미전진 | 모델 밖 |
+| E36 | busy 주입 | `discord/router/intake_gate/busy_inject.rs:87–110` | `covers` / `queued_head_covers` | 자기·부모 중 하나라도 Herdr 설정이면 legacy live 제안 제외 | 기존 tmux라도 owner·큐 경로는 유지 | C 남김 근거: 즉시 제안만 보수적으로 제외. `next_is_herdr`는 busy 표시 지연 판단 | 모델 밖 |
 | E37 | busy 주입 | `busy_inject.rs:103-109`(호출 `intake_turn.rs:1123`) | `defer_owned_busy_view` | `!next_is_herdr` | 미판정 → tmux 쪽 | D | S1 `SyncRead` |
 | E38 | busy 재시도 | `discord/router/message_handler/busy_retry.rs:251,269` → `busy_inject.rs:95` | `queued_head_covers` | 판정 없음 | — | E | — |
 | E39 | 세션 생성 | `discord/session_runtime.rs:415-418` | `bootstrap_thread_session` | 스레드 자신의 boot | None → tmux 쪽 세션·worktree 준비 | A? 새 Herdr 자식의 worktree·행 준비(Q14) | S2 입구 |
@@ -137,8 +137,8 @@ S1a·S1b는 소비자만 바꿨다. **Herdr 부모 아래 스레드의 새 실�
 | E43 | /clear | `discord/commands/control.rs:585` → `control/herdr_recovery.rs:30` | `herdr_recovery::clear` | `parent_policy` Herdr → 스레드 정규 행 | 진입 | B | — |
 | E44 | /clear | `control.rs:607` → `control/clear_teardown/resume_fence.rs:23-24` | `set_channel` | Claude ∧ `host_decision_of.is_herdr` | Bound일 때만 fence | **P2-1** | S1 `CmdTmuxOp` |
 | E45 | /clear | `control.rs:654` → `control/clear_teardown.rs:72-73`(`end_herdr` `:148`) | `end_session` | `is_herdr` → `end_herdr`, 아니면 tmux | Pending·Retired·Hold에서 건너뜀 | **P2-1** | 〃 |
-| E46 | /clear | `clear_teardown.rs:126` | canary 분기 | 자기 boot + canary | 해당 없음 | B | — |
-| E47 | /clear | `discord/commands/control/clear_report.rs:147` | `settle_consents` | `herdr_consent::endpoint`(자기) | 정산 안 함 | C | 모델 밖 |
+| E46 | /clear | `discord/commands/control/clear_teardown.rs:146–157` | canary 분기 | 자기 boot + 고정 Codex canary | 해당 없음 | B 남김 근거: 코어 대상도 없는 canary의 이전 실행 정리만 허용 | — |
+| E47 | /clear | `discord/commands/control/clear_report.rs:169–233` | `settle_consents` | `herdr_consent::endpoint` | 자식 mailbox·디스크·marker·진행 중 입력 재확인 | C 판정 사용: E34. 실패 없이 지운 정확한 provider·자식·source·generation만 정산 | 모델 밖 |
 | E48 | /clear 경로 | `control/clear_teardown/execution_cleanup.rs:272` | `normal_end` | `host_decision_of` | E11 | B | S1 |
 | E49 | relaunch | `control.rs:245-246` → `discord/commands/config/provider_settings.rs:211` | `pending_relaunch` | `host_decision_of` | E11 | B | S1 `CmdRelaunch` |
 | E50 | relaunch | `control.rs:396` | `relaunch_on_fast_drift` | `host_decision_of == Tmux` | E11 | B | S1 `CmdRelaunch` |
@@ -147,11 +147,11 @@ S1a·S1b는 소비자만 바꿨다. **Herdr 부모 아래 스레드의 새 실�
 | E53 | 가드 | `admin_host_guard.rs:18,29,289,322-325` | `channel_refusal`/`turn_release_refusal` | hosted 행 + marker + inflight | 행 기준 | B | — |
 | E54 | /stop·취소 | `discord/commands/stop.rs:84-91,98,116` → `discord/turn_stop/judged_stop.rs:328,364,384-408,479` | `begin_stop`/`herdr_turn` | 턴 CancelToken의 Herdr 상태(spawn 때 정해짐) | 턴 사실 | B(Herdr 자식 취소 실기는 DoD 1) | 모델 밖 |
 | E55 | terminate | `discord/herdr_terminate/root_replaced.rs:249-262` | `local` | `parent_policy` endpoint ↔ 행 위치 | 부모 기준 | B | — |
-| E56 | terminate | `discord/herdr_terminate/root_replaced/preclaim.rs:24,50` | `before_idle` | `:24` `parent_policy`, `:50` `herdr_server_replaced::local_endpoint`(자기) | `:50` None → server_replaced=false | C | 모델 밖 |
+| E56 | terminate | `discord/herdr_terminate/root_replaced/preclaim.rs:24–54` | `before_idle` | `parent_policy` → 로컬 Bound·현재 행 확인 → `local_endpoint` | 이전 후보 없을 때 교체 서버 증거 확인 | C 판정 사용: E74의 서버와 자식의 실행 nonce를 대조 | 모델 밖 |
 | E57 | terminate | `discord/herdr_terminate.rs:193,535,595,679`; `herdr_terminate/restart_recovery.rs:71,121` | probe/terminate | 행 위치 | 행 기준 | B | — |
 | E58 | /effort | `discord/commands/config/effort.rs:135-142` | `herdr_now` | `host_decision_of.is_herdr` | E11 | B | — |
-| E59 | /effort | `effort.rs:146-155,184-205` | `herdr_codex`/`read_entry_capability` | `has_herdr_endpoint`(자기) | Codex Herdr 자식 → `:202` 거절 | **첫 커밋 계약(1121i P2-1)** | 모델 밖 |
-| E60 | /effort | `effort.rs:257-262`; `discord/commands/tui_passthrough.rs:94,98` | `update_channel_effort`/`effort_save_notice` | `local_tui(herdr_now)` ∨ `herdr_codex` | Codex 자식 → not_local | 첫 커밋 계약 | 모델 밖 |
+| E59 | /effort | `discord/commands/config/effort.rs:147–187,211–221` | `herdr_now` / `read_entry_capability` | `host_decision_of`의 현재 호스트 사용 | Codex Herdr 자식은 명시 거절 | C 판정 사용: 자기 매핑 부재는 현재 Herdr인 Codex의 자식 거절에만 사용 | 모델 밖 |
+| E60 | /effort | `discord/commands/config/effort.rs:278–285`, `discord/commands/tui_passthrough.rs:91–106` | `update_channel_effort` / `effort_save_notice` | 저장·재시작 전에 E59 재판정 | 도중에 Herdr가 된 Codex 자식도 거절 | C 판정 사용: 재개할 수 없는 자식 pane을 종료하지 않는다 | 모델 밖 |
 | E61 | /effort·/fast pane | `discord/commands/tui_passthrough/herdr_settings.rs:20-80` | `target` | 행 Bound + 행 위치 | 행 기준 | B | — |
 | E62 | /model | `provider_settings.rs:194,237-238,263` | `update_channel_model_override` | `host_decision_of` → Tmux일 때 relaunch | E11 | B | S1 `CmdRelaunch` |
 | E63 | 설정 owner | `provider_settings.rs:119-131` | `check_settings_owner` | `host_decision_of`(Herdr → 실행 노드, Hold 거절) | E11 | B | — |
@@ -164,8 +164,8 @@ S1a·S1b는 소비자만 바꿨다. **Herdr 부모 아래 스레드의 새 실�
 | E70 | reaper | `discord/tmux_reaper/host_guard.rs:75,92` | 가드 | keyed teardown | 행 기준 | B | — |
 | E71 | resume | `session_resume.rs:406-413` | rebind | `host_decision_for_key` → 행 | E11 | B | S1 `CmdTmuxOp` |
 | E72 | 재시작 재연결 | `discord/recovery_engine/herdr_reader.rs:184-215` | `reconnect_pass` | 로컬 Herdr 행 | 행 기준 | B + JUDGED seed 후보(Q10) | S1 `BootRestore` |
-| E73 | Pending 복구 | `herdr_reader.rs:363-366` | `resolve_unplaced_rows` | `herdr_endpoint(owner.channel_id)`(자기) | **스레드 Pending은 건너뜀** | **A/C: 부모 endpoint로 복구**(Q5) | S2 `Resolve`(boot), `Rejudge` |
-| E74 | 서버 교체 | `discord/recovery_engine/herdr_server_replaced.rs:27-44`(호출 `:35,:42,:177`; `recovery_engine/herdr_row_end.rs:171`; `herdr_row_end/owner.rs:67,88,96`; `intake_gate/stale_turn.rs:323`) | `local_endpoint`/`demand`/`ensure_server`/`recover` | `herdr_consent::endpoint`(자기) | demand no-op, hold 없음 | C(Q8) | 모델 밖 |
+| E73 | Pending 복구 | `discord/recovery_engine/herdr_reader.rs:325–380` | `resolve_unplaced_rows` | owner 채널의 자기 boot 조회 | 자기 매핑 없는 Pending은 건너뜀 | C 남김 근거: 부팅 때 아직 실행 판정이 없는 Pending의 부모 복구는 S2-B1. E34로 대체 불가 | S2 `Resolve`, `Rejudge` |
+| E74 | 서버 교체 | `discord/recovery_engine/herdr_server_replaced.rs:27–94,232–253`, `intake_gate/stale_turn.rs`의 `restarted_row_holds` | `local_endpoint` / `demand` / `ensure_server` / `recover` | runtime 포트로 E34를 읽고 로컬 노드 확인 | 부모 서버, 자식 canonical 행과 nonce | C 판정 사용: provider·token·자식 ID와 서버 증거를 함께 확인 | 모델 밖 |
 | E75 | 재시작 probe | `recovery_engine/tmux_probe.rs` (removed); `herdr_row_end.rs:78`; `herdr_reader.rs:189` | `hosted_provider` | provider 스위치만 | 채널 무관 | B | — |
 | E76 | thread_gc | `dispatched_sessions/hosted_cleanup/thread_gc.rs:50-96`; `src/db/dispatched_sessions/thread_gc.rs:55-75,92-118`; `migrations/postgres/0131_sessions_hosted_execution.sql:7` | `gc_stale_thread_sessions_retiring_pg` | tmux Missing ∧ deletable(NULL 또는 retired) | Bound/Pending 행은 지우지 않음 | B(Retired만 지움) | S2 `Gc` |
 | E77 | selector 지움 | `src/db/dispatched_sessions.rs,2123` | `clear_stale_session_id_pg`/`clear_session_id_by_key_pg` | 설정 채널 목록 vs 행 채널 | 행 모양에 따라 다름 | Q2(selector 출처) | 모델 밖 |
@@ -175,11 +175,11 @@ S1a·S1b는 소비자만 바꿨다. **Herdr 부모 아래 스레드의 새 실�
 | E81 | 출력 | `discord/tui_prompt_relay/synthetic_start/admission_fence.rs:168` | `read_current` | `current_execution_cached` | 미판정 → None | D | 〃 |
 | E82 | 출력 | `tui_prompt_dedupe/hosted_source.rs:63` | `herdr_evidence` | `runs_herdr` ∨ 목록 ∨ marker ∨ 행 | 보완됨 | B | — |
 | E83 | presence | `discord/turn_presence/activity/unbound/herdr_bound.rs:19`; `unbound/completed_scheduled.rs:162` | `admitted`/`collect` | `current_execution_cached`/`next_is_herdr` | JUDGED | D | 〃 |
-| E84 | presence | `discord/turn_presence/activity/unbound.rs:305,534` | `host_scope_result`/`local_registration` | `herdr_endpoint`(자기) | tmux/inventory | C(R2 유지 결정. 자식 ID는 `:267-288`에서 먼저 걸러짐) | 모델 밖 |
+| E84 | presence | `discord/turn_presence/activity/unbound.rs:252,271,530–575` | `host_scope_result` / `local_registration` | 등록은 자기 또는 확인한 부모. 로컬 경로는 양쪽 모두 Herdr가 아니어야 함 | 자식 Bound는 `unbound/herdr_bound.rs:19–24,51–61`에서 따로 검증 | C 남김 근거: 등록·inventory 필터를 실행 판정으로 바꾸지 않는다 | 모델 밖 |
 | E85 | writer | `tui_o/writer/actor.rs:462,469-470` | `run_publishing` | `runs_herdr` | 미판정 → unsettled 미전송 | D | 〃 |
 | E86 | writer | `tui_o/writer/input_notices/admission.rs:131` | `admit_notice` | `current_execution_cached` | 미판정 → fence 없음 | D | 〃 |
-| E87 | writer | `tui_o/writer/rotation/readers.rs:806` | `aged_replacements` | `has_herdr_endpoint`(자기) | false | C | 모델 밖 |
-| E88 | queue | `discord/queue_dispatch.rs:253` | 자동 개입 | 자기 boot + canary | 해당 없음 | B | — |
+| E87 | writer | `tui_o/writer/rotation/idle_reader.rs:124–145` | `aged_replacement_due` | Codex만 자기 boot로 무응답 기준 선택 | Claude는 별도 대화 경과 기준 | C 남김 근거: Codex 자식은 S4. 종료 증거나 대기 시간 변경 없음 | 모델 밖 |
+| E88 | queue | `discord/queue_dispatch.rs:262–268` | `cleared_canary_launch` | 자기 boot + 고정 Codex canary | 해당 없음 | B 남김 근거: 신원 미확정이고 clear 재실행이 열린 canary의 예외만 유지 | — |
 | E89 | Herdr launch | `herdr_launch.rs:550` → `src/db/dispatched_sessions/hosted_execution.rs:419` | `install_pending_pg` | 판정 없음(plan endpoint) | 도달 안 함 | E: 자식 owner·부모 배치 근거 | S2 `Launch`(Pending) |
 | E90 | Herdr 배치 | `session_host/herdr/launch_host.rs:619`(`WorkspaceCreate`); `session_host/herdr/model.rs:238` | create | 채널별 workspace(tab 생성 요청 없음) | 도달 안 함 | A: 부모 workspace tab(Q4) | S2 `Create` |
 | E91 | Pending 복구 | `herdr_launch/unplaced.rs:229,316`(호출 `claude/herdr_turn/pending.rs:108`, `codex/herdr_turn.rs:312`) | `resolve_unplaced` | 받은 endpoint + workspace marker | 도달 안 함 | A: tab marker(Q4) | S2 `Resolve`(같은 프로세스), `MutS2TabNoMarker` |
@@ -187,6 +187,56 @@ S1a·S1b는 소비자만 바꿨다. **Herdr 부모 아래 스레드의 새 실�
 | E93 | 첫 입력 | `claude/herdr_turn/first_input.rs`(`submit_owned`) | 첫 입력 제출 | 판정 없음 | 도달 안 함 | A: 첫 키 전 fence(개정 3 §2.2-5) | S2 `SubmitHerdr` |
 
 행 수: 93(E1~E93).
+
+### 3.1 S2-C: 실행 판정과 직접 읽기의 대조
+
+기준 `6d568758de` + S2-C. S2-J(`8d76856679`), S2-R(`3f3febef21`), S2-W(`24ed019dd9`)를 포함한다.
+Q8의 C행 13개 중 판정 사용은 E34·35·47·56·59·60·74, 남김 근거는 E20·32·36·73·84·87이다.
+`session_host/thread_launch.rs:114–116`의 fresh 인자는 여전히 false다. S2-ON·부팅 seed·새 탭 생성은 포함하지 않는다.
+
+#### 서버 선택과 자식 신원
+
+- `session_host/thread_host.rs:24–44,90–120`: 자기 매핑이 없으면 관계가 확인된 부모만 후보가 된다. 후보만으로 실행을 허가하지 않는다. 자식에 대한 마지막 판정이 없거나 다른 호스트이거나 endpoint가 다르면 E34는 None이다. 부팅 때 검증한 매핑의 설정 키를 다시 찾아 user-default만 받는다(`src/config/session_hosts.rs:151–173,270–311`).
+- `discord/router/herdr_consent.rs:23`의 재노출과 `discord/runtime_bootstrap/shared_data.rs:14`의 포트는 같은 E34다. `herdr_consent.rs:31–57,119–146,202–232,277–289`에서 원격 적용을 막고 owner·카드·사용자와 노드·소켓·세션을 확인한다. 부모 ID는 카드 채널이나 intent의 대상 ID가 아니다.
+- E47은 자식의 source와 queued generation을 지운 항목과 맞추고 아직 살아 있는 입력을 뺀다. E56·74는 부모 서버를 골라도 HostedOwner와 실행 nonce를 부모 것으로 바꾸지 않는다. `discord/router/herdr_consent/return_input.rs:14–31`은 이와 달리 자기 binding을 되돌리는 명령이다.
+- E35에서 O 전용 사전 경로(`discord/router/intake_dispatch.rs:226–244`)는 writer boot·일시 보류·writer 차단만 기다린다. 일반 경로의 보관은 `:310–315,348,359`, 열려 있는 경로의 owner Pending 오류는 `:333–335`다. 대기 대상 외의 기존 효과 전 checkpoint는 유지한다.
+
+#### 직접 판독 전수표
+
+`git grep -nwE 'herdr_endpoint|has_herdr_endpoint' -- src/server src/services`의 줄 단위 결과다.
+42행 중 경로에 `_tests`, `/tests`, `test_fixture`, `test_support`가 들어간 시험 21행을 뺀다.
+남은 21행에서 인라인 시험 `discord/router/message_handler/provider_dispatch.rs:956,1023`과
+`discord_config_audit.rs:573`, import인 `discord/turn_presence/activity/unbound.rs:572`를 제외한다.
+제품 판독 17행 = 아래 17행. 공통 판정·선택한 서버 검증 2행과 남김 15행을 구별한다.
+남김 15행 중 자기 ID를 직접 읽는 곳은 12행이고, 나머지 3행은 인자로 받은 채널·부모 힌트·등록 채널 각 1행이다.
+함수 포인터도 한 행으로 세며, 설정 모듈 자체와 간접 호출은 중복 집계하지 않는다.
+
+| 직접 읽는 위치 | 대상 | 판정 사용 또는 남김 근거 |
+|---|---|---|
+| `session_host/thread_host.rs:26` | 자기·부모 | 판정 사용: E1이 정책 선택을 소유한다 |
+| `discord/recovery_engine/consent_endpoint.rs:24` | 선택한 서버 채널 | 판정 사용: E34가 고른 매핑의 설정과 모드 확인. 자식 ID 고정 조회가 아니다 |
+| `herdr_launch.rs:106` | 인자로 받은 채널 | 남김 근거: E17–20·36의 설정 여부와 canary 분류. 생성 허가는 S2-G |
+| `src/server/routes/agents_turn_deliver/origin_admission.rs:19` | 자기 | 남김 근거: E32 비스레드 전용 |
+| `discord/commands/config/effort.rs:187` | 자기 | 남김 근거: E59·60 현재 Codex Herdr 중 부모 경유 거절 |
+| `discord/commands/control/clear_teardown.rs:149` | 자기 | 남김 근거: E46 고정 canary |
+| `discord/queue_dispatch.rs:266` | 자기 | 남김 근거: E88 고정 canary |
+| `discord/recovery_engine/herdr_reader.rs:350` | 자기 | 남김 근거: E73 부팅 Pending은 S2-B1 |
+| `discord/router/herdr_consent/return_input.rs:14` | 자기 | 남김 근거: 부모 binding rollback 금지 |
+| `discord/router/message_handler/headless_turn/persistent_thread_key.rs:35` | 부모·힌트 | 남김 근거: legacy 선택 억제만 한다. 실제 키는 `:29–62`의 부모 정책과 메타데이터 일치가 필요하다 |
+| `discord/turn_presence/activity/unbound.rs:271` | 자기 | 남김 근거: E84 등록된 TUI의 자기 endpoint·로컬 owner 검사 |
+| `discord/turn_presence/activity/unbound.rs:574` | 자기 | 남김 근거: E84 로컬 등록에서 자기 Herdr 제외 |
+| `discord/turn_presence/activity/unbound.rs:575` | 등록 채널 | 남김 근거: E84 로컬 등록에서 부모 Herdr도 제외 |
+| `discord/turn_presence/activity/unbound/live.rs:389` | 자기 | 남김 근거: 등록 TUI의 binding만 남은 비매핑 채널에서 canonical 대상 수집 |
+| `discord/turn_presence/activity/unbound/live.rs:413` | 자기 | 남김 근거: 매핑 채널에 파일 행이 없고 exact와 canonical이 같은 Legacy면 대상 수집 |
+| `discord/turn_presence/activity/unbound/live_scope.rs:100` | 자기 | 남김 근거: 위 대상의 disconnected 증거로 과거 inventory만 분류 |
+| `tui_o/writer/rotation/idle_reader.rs:135` | 자기 | 남김 근거: E87 Codex 무응답 기준은 S4 |
+
+`git grep -nwE 'consent_endpoint|herdr_consent::endpoint|current_execution_cached|next_is_herdr' -- src/server src/services`로 간접 경계도 대조한다.
+E34 외의 현재 실행 직접 소비자는 `discord/tui_prompt_relay/synthetic_start/admission_fence.rs:170`,
+`discord/turn_presence/activity/unbound/exact_bound.rs:58`, `discord/turn_presence/activity/unbound/herdr_bound.rs:19`,
+`tui_o/writer/input_notices/admission.rs:160`이다. 다음 실행 판정은
+`discord/queue_io/input_owner/claude_handoff.rs:273`, `discord/router/intake_gate/busy_inject.rs:110`,
+`discord/turn_presence/activity/unbound/completed_scheduled.rs:164`에서 사용하며 동의 권한의 근거로 쓰지 않는다.
 
 ## 4. 입력 출처 분류표
 

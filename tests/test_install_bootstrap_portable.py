@@ -173,18 +173,40 @@ INSTALL_COMMITTED=1
                 path = ROOT / ".github" / "workflows" / filename
                 workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
                 job = workflow["jobs"]["dashboard"]
-                verify_steps = [step for step in job["steps"] if command.search(step.get("run", ""))]
+                if filename == "ci-pr.yml":
+                    from tests.test_ci_script_checks_registry import run_runner, runner_root
+
+                    verify_steps = [step for step in job["steps"] if step.get("name") == "dashboard build/test"]
+                    with tempfile.TemporaryDirectory() as raw:
+                        root = Path(raw)
+                        block = "0990-dashboard.sh"
+                        (runner_root(root) / block).write_bytes((ROOT / "scripts/ci/checks.d" / block).read_bytes())
+                        self.write_executable(root / "scripts/verify-dashboard.sh", 'test -z "${DASHBOARD_AUDIT_WAIVER:-}"\nexit 42')
+                        for step in verify_steps:
+                            result = subprocess.run(["bash", "-ec", step["run"]], cwd=root, capture_output=True)
+                            self.assertEqual(result.returncode, 42, result.stderr)
+                        full = run_runner(root)
+                        self.assertEqual(full.returncode, 42, full.stderr)
+                        shard = run_runner(root, "--shard", "guards")
+                        self.assertEqual(shard.returncode, 0, shard.stderr)
+                        self.assertIn("skipped:", shard.stdout)
+                        self.assertNotIn("SCRIPT_CHECK_TIME", shard.stdout)
+                else:
+                    verify_steps = [step for step in job["steps"] if command.search(step.get("run", ""))]
                 self.assertTrue(verify_steps, "Dashboard verification step is required")
                 for context in (workflow, job, *verify_steps):
                     self.assertNotIn("DASHBOARD_AUDIT_WAIVER", context.get("env", {}))
 
     def test_dashboard_filter_owns_all_toolchain_guard_inputs(self):
+        from scripts.ci.script_check_inputs import COMMON_INPUTS
+
         workflow = (ROOT / ".github" / "workflows" / "ci-pr.yml").read_text(encoding="utf-8")
         dashboard_filter = workflow.split("            dashboard:\n", 1)[1].split(
             "            high_risk_recovery:\n", 1
         )[0]
 
         for path in (
+            *COMMON_INPUTS,
             ".nvmrc",
             "dashboard/**",
             "scripts/check-dashboard-install-state.mjs",
@@ -427,17 +449,22 @@ INSTALL_COMMITTED=1
         self.write_executable(fakebin / "uname", r"""
             case "${1:-}" in
               -s) echo Darwin ;;
-              -m) echo arm64 ;;
+              -m) echo "${FIXTURE_ARCH:-arm64}" ;;
               *) /usr/bin/uname "$@" ;;
             esac
         """)
         self.write_executable(fakebin / "git", r"""
             if [[ "${1:-}" == "clone" ]]; then
+              printf '%s\n' clone >> "$FIXTURE_RELEASE_LOG"
               target="${@: -1}"
               cp -R "$FIXTURE_ROOT" "$target"
               exit 0
             fi
             /usr/bin/git "$@"
+        """)
+        self.write_executable(fakebin / "tar", r"""
+            printf '%s\n' tar >> "$FIXTURE_RELEASE_LOG"
+            exec "$FIXTURE_REAL_TAR" "$@"
         """)
         self.write_executable(fakebin / "cargo", r"""
             if [[ "${1:-}" == "build" ]]; then
@@ -521,9 +548,26 @@ if "raw.githubusercontent.com/" in request:
     else:
         sys.stdout.write(source.read_text())
 elif "releases/latest" in request:
-    if os.environ["FIXTURE_MODE"] == "source":
+    url = next(arg for arg in args if arg.startswith("https://api.github.com/"))
+    with pathlib.Path(os.environ["FIXTURE_RELEASE_LOG"]).open("a") as log:
+        log.write(url + "\n")
+    if os.environ.get("FIXTURE_RELEASE_TRANSPORT_FAILURE"):
+        sys.exit(7)
+    status = os.environ.get("FIXTURE_RELEASE_STATUS",
+                            "404" if os.environ["FIXTURE_MODE"] == "source" else "200")
+    metadata = json.dumps({
+        "tag_name": "v1.0.0",
+        "assets": [{"name": "agentdesk-darwin-aarch64.tar.gz"}, {"name": "checksums.txt"}],
+    }, indent=2) if status == "200" else '{"message": "Not Found"}'
+    payload = os.environ.get("FIXTURE_RELEASE_DATA", metadata)
+    if "-o" in args:
+        pathlib.Path(args[args.index("-o") + 1]).write_text(payload, encoding="utf-8")
+    else:
+        print(payload)
+    if "-w" in args or "--write-out" in args:
+        print(status, end="")
+    elif status != "200":
         sys.exit(22)
-    print(json.dumps({"tag_name": "v1.0.0"}))
 elif "/api/health/detail" in request:
     counter = pathlib.Path(os.environ["FIXTURE_LAUNCH_COUNT"])
     if not counter.exists():
@@ -566,8 +610,18 @@ console.log(JSON.stringify(rows));'''
             counter.write_text(str(int(counter.read_text()) + 1))
             marker.touch()
     print(json.dumps({"policies": policies}))
-elif "-o" in args:
-    shutil.copyfile(os.environ["FIXTURE_ARCHIVE"], args[args.index("-o") + 1])
+elif "https://github.com/example/AgentDesk/releases/download/" in request:
+    url = next(arg for arg in args if arg.startswith("https://github.com/"))
+    with pathlib.Path(os.environ["FIXTURE_RELEASE_LOG"]).open("a") as log:
+        log.write(url + "\n")
+    prefix = "https://github.com/example/AgentDesk/releases/download/v1.0.0/"
+    assets = {
+        prefix + "agentdesk-darwin-aarch64.tar.gz": "FIXTURE_ARCHIVE",
+        prefix + "checksums.txt": "FIXTURE_CHECKSUMS",
+    }
+    if url not in assets or url.rsplit("/", 1)[-1] == os.environ.get("FIXTURE_UNAVAILABLE_ASSET"):
+        sys.exit(22)
+    shutil.copyfile(os.environ[assets[url]], args[args.index("-o") + 1])
 else:
     sys.exit(22)
 """
@@ -582,6 +636,9 @@ else:
             "AGENTDESK_INSTALL_REPO": "example/AgentDesk", "AGENTDESK_INSTALL_DIR": str(runtime),
             "AGENTDESK_CODESIGN_IDENTITY": "-", "FIXTURE_ROOT": str(fixture), "FIXTURE_MODE": mode,
             "FIXTURE_ARCHIVE": str(temp / "release.tar.gz"),
+            "FIXTURE_CHECKSUMS": str(temp / "checksums.txt"),
+            "FIXTURE_REAL_TAR": shutil.which("tar") or "/usr/bin/tar",
+            "FIXTURE_RELEASE_LOG": str(temp / "release-requests"),
             "FIXTURE_LAUNCH_COUNT": str(temp / "launch-count"),
             "FIXTURE_FAILURE_LOG": str(temp / "injected-failure"),
             "FIXTURE_SUPPORT_LOG": str(temp / "support-requests"),
@@ -624,6 +681,11 @@ else:
                         filter=lambda info: None if ".git" in Path(info.name).parts or (
                             env.get("FIXTURE_LEGACY_ARTIFACT") and Path(info.name).name in
                             ("install_runtime_assets.py", "runtime-assets.txt")) else info)
+        digest = hashlib.sha256(Path(env["FIXTURE_ARCHIVE"]).read_bytes()).hexdigest()
+        checksum_text = env.get("FIXTURE_CHECKSUM_TEMPLATE", "{digest}  {name}\n").format(
+            digest=digest, name="agentdesk-darwin-aarch64.tar.gz",
+        )
+        Path(env["FIXTURE_CHECKSUMS"]).write_text(checksum_text, encoding="utf-8")
         script = Path(env["TMPDIR"]) / "installer-snapshot.sh"
         script_text = INSTALL_SCRIPT.read_text(encoding="utf-8")
         if timeout := env.get("FIXTURE_READINESS_TIMEOUT"):
@@ -669,8 +731,67 @@ else:
 
     @unittest.skipIf(os.name == "nt" or shutil.which("node") is None, "POSIX installer fixture requires Node")
     def test_release_installs_all_assets_into_fresh_sandbox(self):
-        _, runtime, fixture, env = self.installer_sandbox("release")
-        self.assert_installed_fixture(runtime, self.install_fixture(fixture, env))
+        latest = "https://api.github.com/repos/example/AgentDesk/releases/latest"
+        release = "https://github.com/example/AgentDesk/releases/download/v1.0.0/"
+        name = "agentdesk-darwin-aarch64.tar.gz"
+        archive, checksums = release + name, release + "checksums.txt"
+        downloads = (latest, archive, checksums)
+        cases = (
+            ("arm64", {}, (*downloads, "tar"), None),
+            ("intel_no_asset", {"FIXTURE_ARCH": "x86_64"}, (latest, "clone"), None),
+            ("other_filename", {"FIXTURE_CHECKSUM_TEMPLATE": "{digest}  {name}.bak\n"}, downloads,
+             "Expected one checksum"),
+            ("mismatch", {"FIXTURE_CHECKSUM_TEMPLATE": "0" * 64 + "  {name}\n"}, downloads,
+             "Checksum mismatch"),
+            ("duplicate", {"FIXTURE_CHECKSUM_TEMPLATE": "{digest}  {name}\n" * 2}, downloads,
+             "Expected one checksum"),
+            ("malformed_checksum", {"FIXTURE_CHECKSUM_TEMPLATE": "not-a-hash  {name}\n"}, downloads,
+             "Malformed checksums.txt"),
+            ("checksum_download", {"FIXTURE_UNAVAILABLE_ASSET": "checksums.txt"}, downloads,
+             "Checksum download failed"),
+            ("archive_download", {"FIXTURE_UNAVAILABLE_ASSET": name}, (latest, archive),
+             "Download failed"),
+            ("malformed_json", {"FIXTURE_RELEASE_DATA": "{not-json"}, (latest,),
+             "Invalid latest release metadata"),
+            ("missing_assets", {"FIXTURE_RELEASE_DATA": '{"tag_name": "v1.0.0"}'}, (latest,),
+             "Invalid latest release metadata"),
+            ("http_failure", {"FIXTURE_RELEASE_STATUS": "503"}, (latest,), "HTTP 503"),
+            ("invalid_missing_release", {"FIXTURE_RELEASE_STATUS": "404",
+                                         "FIXTURE_RELEASE_DATA": "<html>proxy error</html>"}, (latest,),
+             "Invalid latest release metadata"),
+            ("transport_failure", {"FIXTURE_RELEASE_TRANSPORT_FAILURE": "1"}, (latest,),
+             "Cannot query latest GitHub release"),
+        )
+        for case, overrides, expected_requests, error in cases:
+            with self.subTest(case=case):
+                _, runtime, fixture, env = self.installer_sandbox("release")
+                previous = {
+                    "bin/agentdesk": b"previous binary\n",
+                    "bin/agentdesk.source.json": b"previous provenance\n",
+                    "policies/lib/shared.js": b"module.exports = { priority: 7 };\n",
+                }
+                if error:
+                    for relative, content in previous.items():
+                        path = runtime / relative
+                        path.parent.mkdir(parents=True, exist_ok=True)
+                        path.write_bytes(content)
+                result = self.install_fixture(fixture, {**env, **overrides})
+                log = result.stdout + result.stderr
+                if error:
+                    self.assertNotEqual(result.returncode, 0, log)
+                    self.assertIn(error, log)
+                    self.assertNotIn("Installation Complete", log)
+                    files = {p.relative_to(runtime).as_posix(): p.read_bytes()
+                             for p in runtime.rglob("*") if p.is_file()}
+                    self.assertEqual(files, previous)
+                    self.assertFalse(Path(env["FIXTURE_LAUNCH_COUNT"]).exists())
+                else:
+                    self.assert_installed_fixture(runtime, result)
+                    if case == "intel_no_asset":
+                        self.assertIn("Built and installed from source", log)
+                requests = Path(env["FIXTURE_RELEASE_LOG"]).read_text().splitlines()
+                self.assertEqual(requests, list(expected_requests), log)
+                self.assertFalse(list(Path(env["TMPDIR"]).glob("agentdesk-install.*")), log)
 
     @unittest.skipUnless(sys.platform == "darwin" and shutil.which("node"), "real macOS immutable flags and Node required")
     def test_real_chflags_reinstall_preserves_operator_files(self):

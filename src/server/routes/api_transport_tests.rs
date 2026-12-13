@@ -825,11 +825,6 @@ async fn tailnet_read_and_control_route_matrix_pg() {
             "{}",
             StatusCode::BAD_REQUEST,
         ),
-        (
-            "/api/channels/1/relay-recovery",
-            "{}",
-            StatusCode::SERVICE_UNAVAILABLE,
-        ),
         ("/api/discord/send", "{}", StatusCode::SERVICE_UNAVAILABLE),
         (
             "/api/discord/send-dm",
@@ -1517,6 +1512,35 @@ mod pg_less_contracts {
             status,
             serde_json::from_slice(&bytes).unwrap_or(Value::Null),
         )
+    }
+
+    #[tokio::test]
+    async fn health_detail_counts_only_matched_route_templates() {
+        let app = pg_less();
+        let detail = "/api/health/detail";
+        let route = "/api/campaigns/{id}/nodes/{node_id}";
+        let (_, before) = call(&app.router, "GET", detail, "").await;
+        for (method, path) in [
+            (
+                "GET",
+                "/api/campaigns/private-a/nodes/private-b?q=private-c",
+            ),
+            ("PATCH", "/api/campaigns/private-d/nodes/private-e"),
+            ("GET", "/api/private-unknown"),
+        ] {
+            call(&app.router, method, path, "{}").await;
+        }
+        let (_, after) = call(&app.router, "GET", detail, "").await;
+        let counts = &after["route_calls"];
+        assert!(
+            counts[route].as_u64().unwrap()
+                >= before["route_calls"][route].as_u64().unwrap_or(0) + 2
+        );
+        assert!(!counts.to_string().contains("private-a"));
+        assert!(!counts.to_string().contains("private-c"));
+        assert!(!counts.to_string().contains("private-unknown"));
+        let (_, public) = call(&app.router, "GET", "/api/health", "").await;
+        assert!(public.get("route_calls").is_none());
     }
 
     async fn assert_cases(cases: Vec<(&str, &str, &str, StatusCode, Value)>) {

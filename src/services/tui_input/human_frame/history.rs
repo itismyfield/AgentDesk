@@ -17,6 +17,7 @@ pub mod notice_owner;
 mod screen;
 #[cfg(test)]
 mod screen_tests;
+pub mod state_measure;
 pub mod v2;
 use v2::native::same_file_at_path;
 
@@ -428,7 +429,7 @@ pub fn observed_attempt_checked(
     prompts: &[String],
     row: Option<&str>,
 ) -> Result<ObservedAttempt, String> {
-    observed_at_checked(path(), provider, logical_session, prompts, row)
+    observed_at_checked(path(), provider, logical_session, prompts, row, || {})
 }
 
 fn observed_at(
@@ -438,7 +439,7 @@ fn observed_at(
     prompts: &[String],
     row: Option<&str>,
 ) -> ObservedAttempt {
-    observed_at_checked(path, provider, session, prompts, row).unwrap_or_else(|_| {
+    observed_at_checked(path, provider, session, prompts, row, || {}).unwrap_or_else(|_| {
         let plain = prompts
             .iter()
             .flat_map(|prompt| std::iter::once(prompt.trim()).chain(class_inner(prompt)))
@@ -469,15 +470,16 @@ fn observed_at_checked(
     session: &str,
     prompts: &[String],
     row: Option<&str>,
+    on_materialize: impl FnMut(),
 ) -> Result<ObservedAttempt, String> {
     if let Some(observed) = v2::scoped_observed(provider, session, prompts, row) {
         return Ok(observed);
     }
-    let store = path.and_then(|path| readable(&path))?;
     let hashes: Vec<_> = prompts
         .iter()
         .flat_map(|prompt| class_hashes(prompt))
         .collect();
+    let store = v2::reader::observed_store(&path?, provider, session, &hashes, on_materialize)?;
     let matching = |entry: &Entry| {
         entry.append.is_none()
             && entry.provider == provider

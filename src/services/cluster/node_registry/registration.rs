@@ -22,6 +22,13 @@ pub(super) struct WorkerNodeRegistration<'a> {
 
 pub(super) async fn upsert_worker_node(
     pool: &PgPool,
+    row: WorkerNodeRegistration<'_>,
+) -> Result<(), String> {
+    register(pool, row, super::force_kill::current().as_deref()).await
+}
+
+pub(super) async fn register(
+    pool: &PgPool,
     WorkerNodeRegistration {
         instance_id,
         hostname,
@@ -32,7 +39,12 @@ pub(super) async fn upsert_worker_node(
         capabilities,
         registering,
     }: WorkerNodeRegistration<'_>,
+    boot: Option<&super::force_kill::Authority>,
 ) -> Result<(), String> {
+    let mut capabilities = registration_capabilities(capabilities);
+    if let Some(boot) = boot {
+        boot.publish(instance_id, &mut capabilities);
+    }
     // Retain a coherent previous gateway observation at boot. Its embedded
     // probe expiry still applies, and it is only read by gateway admission.
     sqlx::query(
@@ -64,6 +76,8 @@ pub(super) async fn upsert_worker_node(
             last_heartbeat_at = EXCLUDED.last_heartbeat_at,
             started_at = EXCLUDED.started_at,
             updated_at = NOW()
+        WHERE $9 OR worker_nodes.capabilities #>> '{running_build,boot_id}' =
+                    EXCLUDED.capabilities #>> '{running_build,boot_id}'
         "#,
     )
     .bind(instance_id)
@@ -72,7 +86,7 @@ pub(super) async fn upsert_worker_node(
     .bind(configured_role.registry_value())
     .bind(effective_role.registry_value())
     .bind(labels)
-    .bind(registration_capabilities(capabilities))
+    .bind(capabilities)
     .bind(process_started_at())
     .bind(registering)
     .execute(pool)

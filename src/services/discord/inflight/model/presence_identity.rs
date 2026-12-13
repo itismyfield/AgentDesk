@@ -85,6 +85,7 @@ impl super::InflightTurnState {
             last_watcher_relayed_generation_mtime_ns,
             restart_mode,
             restart_generation,
+            restart_attempt,
             rebind_origin,
             rebind_origin_created_at_unix: _,
             rebind_origin_deadline_secs: _,
@@ -105,7 +106,6 @@ impl super::InflightTurnState {
             replay_receipt_id,
             replay_hold_reasons: _,
             legacy_replay_coordinate,
-            scheduled,
         } = self;
         macro_rules! identity {
             ($($field:ident),+ $(,)?) => {
@@ -152,6 +152,7 @@ impl super::InflightTurnState {
             last_watcher_relayed_generation_mtime_ns,
             restart_mode,
             restart_generation,
+            restart_attempt,
             rebind_origin,
             rebind_origin_birth_generation,
             relay_ownership_only,
@@ -162,7 +163,6 @@ impl super::InflightTurnState {
             injected_prompt_message_id,
             replay_receipt_id,
             legacy_replay_coordinate,
-            scheduled,
         )
     }
 }

@@ -1,7 +1,6 @@
 use anyhow::{Result, anyhow};
 use poise::serenity_prelude::MessageId;
 use sqlx::{PgPool, Postgres, Transaction};
-use std::future::Future;
 
 use crate::db::session_agent_resolution::resolve_agent_id_for_session_pg;
 
@@ -14,33 +13,6 @@ pub use channel_clear_boundary::{
     PreviousProviderSession, RecentContextBoundary, RecentContextBoundaryKind,
     fetch_recent_channel_prompt_context, record_recent_context_boundary,
 };
-
-const FETCH_RECENT_CHANNEL_PAIRS_SQL: &str = "SELECT transcript.user_message,
-            transcript.assistant_message,
-            transcript.created_at,
-            clear_boundary.cleared_at,
-            transcript.id,
-            clear_boundary.cleared_through_id
-     FROM session_transcripts AS transcript
-     LEFT JOIN channel_session_clear_boundaries AS clear_boundary
-       ON clear_boundary.channel_id = transcript.channel_id
-     WHERE transcript.channel_id = $1
-       AND transcript.channel_context
-       AND BTRIM(transcript.user_message) <> ''
-       AND BTRIM(transcript.assistant_message) <> ''
-       AND (clear_boundary.cleared_through_id IS NULL
-            OR transcript.id > clear_boundary.cleared_through_id)
-     ORDER BY transcript.created_at DESC, transcript.id DESC
-     LIMIT $2";
-
-type ChannelTranscriptPairRow = (
-    String,
-    String,
-    Option<chrono::DateTime<chrono::Utc>>,
-    Option<chrono::DateTime<chrono::Utc>>,
-    i64,
-    Option<i64>,
-);
 
 #[derive(Debug, Clone)]
 pub struct PersistSessionTranscript<'a> {
@@ -69,23 +41,6 @@ pub fn discord_message_started_at_millis(message_id: Option<MessageId>) -> Optio
     message_id.map(|message_id| message_id.created_at().timestamp_millis())
 }
 
-pub async fn record_channel_clear_boundary(
-    pg_pool: Option<&PgPool>,
-    channel_id: &str,
-) -> Result<()> {
-    let pool = pg_pool
-        .ok_or_else(|| anyhow!("postgres pool is required to persist a channel clear boundary"))?;
-    let channel_id = channel_id.trim();
-    if channel_id.is_empty() {
-        return Err(anyhow!(
-            "channel clear boundary requires non-empty channel_id"
-        ));
-    }
-
-    let tx = begin_channel_clear_boundary_tx(pool).await?;
-    finish_channel_clear_boundary_tx(tx, channel_id).await
-}
-
 /// #5707 phase 1 of a boundary write: open the transaction, take no lock yet.
 /// The transaction's `NOW()` — the value that becomes `cleared_at` — is already
 /// frozen here, which is why it can be earlier than a transcript this clear
@@ -94,164 +49,6 @@ pub async fn begin_channel_clear_boundary_tx(pool: &PgPool) -> Result<Transactio
     pool.begin()
         .await
         .map_err(|error| anyhow!("begin channel clear boundary transaction failed: {error}"))
-}
-
-/// #5707 phase 2: take the channel lock, advance both durable markers, commit.
-/// `cleared_through_id` is `MAX(session_transcripts.id)` read after the lock, so
-/// it covers every transcript row serialized before this clear.
-pub async fn finish_channel_clear_boundary_tx(
-    mut tx: Transaction<'_, Postgres>,
-    channel_id: &str,
-) -> Result<()> {
-    let channel_id = channel_id.trim();
-    if channel_id.is_empty() {
-        return Err(anyhow!(
-            "channel clear boundary requires non-empty channel_id"
-        ));
-    }
-    lock_channel_transcript_clear_fence(&mut tx, channel_id)
-        .await
-        .map_err(|error| anyhow!("lock channel clear boundary failed: {error}"))?;
-    sqlx::query(
-        "INSERT INTO channel_session_clear_boundaries (
-             channel_id, cleared_at, cleared_through_id, clear_generation
-         )
-         SELECT $1, NOW(), COALESCE(MAX(id), 0), 1
-           FROM session_transcripts
-          WHERE channel_id = $1
-         ON CONFLICT (channel_id) DO UPDATE SET
-             cleared_at = GREATEST(
-                 channel_session_clear_boundaries.cleared_at,
-                 EXCLUDED.cleared_at
-             ),
-             cleared_through_id = GREATEST(
-                 channel_session_clear_boundaries.cleared_through_id,
-                 EXCLUDED.cleared_through_id
-             ),
-             clear_generation = channel_session_clear_boundaries.clear_generation + 1",
-    )
-    .bind(channel_id)
-    .execute(&mut *tx)
-    .await
-    .map_err(|error| anyhow!("record channel clear boundary failed: {error}"))?;
-    tx.commit()
-        .await
-        .map_err(|error| anyhow!("commit channel clear boundary failed: {error}"))?;
-
-    Ok(())
-}
-
-pub async fn fetch_recent_channel_pairs(
-    pool: &PgPool,
-    channel_id: &str,
-    limit: u64,
-) -> Result<Vec<ChannelTranscriptPair>> {
-    fetch_recent_channel_pairs_from_rows(async {
-        sqlx::query_as::<_, ChannelTranscriptPairRow>(FETCH_RECENT_CHANNEL_PAIRS_SQL)
-            .bind(channel_id)
-            .bind(limit.min(i64::MAX as u64) as i64)
-            .fetch_all(pool)
-            .await
-            .map_err(|error| anyhow!("recent channel transcript lookup failed: {error}"))
-    })
-    .await
-}
-
-async fn fetch_recent_channel_pairs_from_rows<F>(rows: F) -> Result<Vec<ChannelTranscriptPair>>
-where
-    F: Future<Output = Result<Vec<ChannelTranscriptPairRow>>>,
-{
-    let rows = rows.await?;
-    Ok(chronological_channel_pairs_from_desc(
-        channel_pairs_after_clear_boundary(rows),
-    ))
-}
-
-const FETCH_CHANNEL_PAIRS_UP_TO_FRONTIER_SQL: &str = "SELECT transcript.user_message,
-            transcript.assistant_message,
-            transcript.created_at,
-            clear_boundary.cleared_at,
-            transcript.id,
-            clear_boundary.cleared_through_id
-     FROM session_transcripts AS transcript
-     LEFT JOIN channel_session_clear_boundaries AS clear_boundary
-       ON clear_boundary.channel_id = transcript.channel_id
-     WHERE transcript.channel_id = $1
-       AND transcript.channel_context
-       AND transcript.id <= $2
-       AND BTRIM(transcript.user_message) <> ''
-       AND BTRIM(transcript.assistant_message) <> ''
-       AND (clear_boundary.cleared_through_id IS NULL
-            OR transcript.id > clear_boundary.cleared_through_id)
-     ORDER BY transcript.created_at DESC, transcript.id DESC
-     LIMIT $3";
-
-/// The last `session_transcripts.id` for a channel, or 0 when it has none.
-/// Runs on a caller-owned transaction so the frontier is consistent with a
-/// subsequent [`fetch_channel_pairs_up_to_frontier_tx`] read.
-pub async fn fetch_channel_frontier_tx(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    channel_id: &str,
-) -> Result<i64> {
-    sqlx::query_scalar::<_, i64>(
-        "SELECT COALESCE(MAX(id), 0) FROM session_transcripts
-          WHERE channel_id = $1 AND channel_context",
-    )
-    .bind(channel_id)
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(|error| anyhow!("channel transcript frontier lookup failed: {error}"))
-}
-
-/// Recent channel pairs at or before `frontier`, clear-boundary filtered and
-/// returned oldest-first (same ordering contract as `fetch_recent_channel_pairs`).
-pub async fn fetch_channel_pairs_up_to_frontier_tx(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    channel_id: &str,
-    frontier: i64,
-    limit: u64,
-) -> Result<Vec<ChannelTranscriptPair>> {
-    let rows =
-        sqlx::query_as::<_, ChannelTranscriptPairRow>(FETCH_CHANNEL_PAIRS_UP_TO_FRONTIER_SQL)
-            .bind(channel_id)
-            .bind(frontier)
-            .bind(limit.min(i64::MAX as u64) as i64)
-            .fetch_all(&mut **tx)
-            .await
-            .map_err(|error| {
-                anyhow!("frontier-bounded channel transcript lookup failed: {error}")
-            })?;
-    Ok(chronological_channel_pairs_from_desc(
-        channel_pairs_after_clear_boundary(rows),
-    ))
-}
-
-// #5707: two independent conditions, both required.
-//
-// `created_at > cleared_at` is the legacy timestamp axis and stays. It cannot
-// see a clear that froze `NOW()` before a transcript committed but only took
-// the channel lock afterwards, because both values are transaction-begin times
-// and neither follows the lock order.
-//
-// SQL applies `id > cleared_through_id` before LIMIT: the clear reads
-// `MAX(session_transcripts.id)` while holding the lock, so any row it was
-// serialized after is at or below the recorded frontier. Rows written before
-// migration 0114 compare against the `0` default, which every id exceeds.
-fn channel_pairs_after_clear_boundary(
-    rows: Vec<ChannelTranscriptPairRow>,
-) -> Vec<ChannelTranscriptPair> {
-    rows.into_iter()
-        .filter(|(_, _, created_at, cleared_at, ..)| match cleared_at {
-            None => true,
-            Some(cleared_at) => created_at.is_some_and(|created_at| created_at > *cleared_at),
-        })
-        .map(
-            |(user_message, assistant_message, ..)| ChannelTranscriptPair {
-                user_message,
-                assistant_message,
-            },
-        )
-        .collect()
 }
 
 pub fn chronological_channel_pairs_from_desc(
@@ -367,6 +164,39 @@ pub async fn routine_run_claimed_headless_pg(
     .bind(run_id)
     .fetch_optional(pool)
     .await
+}
+
+pub async fn persist_dispatch_evidence(
+    pool: &PgPool,
+    entry: PersistSessionTranscript<'_>,
+) -> Result<bool> {
+    let Some(row) = prepare_persist_entry_pg(pool, &entry).await? else {
+        return Ok(false);
+    };
+    let mut tx = pool.begin().await?;
+    let inserted = sqlx::query(
+        "INSERT INTO session_transcripts (turn_id, session_key, channel_id, agent_id, provider,
+            dispatch_id, user_message, assistant_message, events_json, channel_context)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'[]'::jsonb,false) ON CONFLICT (turn_id) DO NOTHING",
+    )
+    .bind(&row.turn_id)
+    .bind(&row.session_key)
+    .bind(&row.channel_id)
+    .bind(&row.agent_id)
+    .bind(&row.provider)
+    .bind(&row.dispatch_id)
+    .bind(&row.user_message)
+    .bind(&row.assistant_message)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    let confirmed = inserted == 1 || sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (SELECT 1 FROM session_transcripts WHERE turn_id = $1 AND channel_id = $2
+            AND provider = $3 AND dispatch_id = $4 AND BTRIM(assistant_message) <> '')"
+    ).bind(&row.turn_id).bind(&row.channel_id).bind(&row.provider).bind(&row.dispatch_id)
+        .fetch_one(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(confirmed)
 }
 
 pub async fn persist_turn_db(
@@ -905,102 +735,88 @@ mod tests {
         assert_eq!(discord_message_started_at_millis(None), None);
     }
 
-    #[test]
-    fn recent_channel_pairs_query_breaks_created_at_ties_by_desc_id() {
-        assert!(
-            FETCH_RECENT_CHANNEL_PAIRS_SQL
-                .contains("ORDER BY transcript.created_at DESC, transcript.id DESC"),
-            "equal created_at values must use the primary key as a deterministic newest-first tie-breaker"
-        );
-    }
-
-    #[test]
-    fn persisted_clear_boundary_filters_preclear_pairs_without_in_memory_flag() {
-        let cleared_at = chrono::DateTime::parse_from_rfc3339("2026-07-14T12:00:00Z")
-            .unwrap()
-            .with_timezone(&chrono::Utc);
-        let before = cleared_at - chrono::Duration::seconds(1);
-        let after = cleared_at + chrono::Duration::seconds(1);
-        let rows = vec![
-            (
-                "post-clear".to_string(),
-                "allowed".to_string(),
-                Some(after),
-                Some(cleared_at),
-                7,
-                Some(5),
-            ),
-            (
-                "at-boundary".to_string(),
-                "blocked".to_string(),
-                Some(cleared_at),
-                Some(cleared_at),
-                4,
-                Some(5),
-            ),
-            (
-                "pre-clear".to_string(),
-                "blocked".to_string(),
-                Some(before),
-                Some(cleared_at),
-                3,
-                Some(5),
-            ),
-        ];
-
-        // No in-memory `session_was_cleared` state is involved here: this
-        // models a fresh process loading only the persisted database boundary.
-        let pairs = chronological_channel_pairs_from_desc(channel_pairs_after_clear_boundary(rows));
-
-        assert_eq!(
-            pairs,
-            vec![ChannelTranscriptPair {
-                user_message: "post-clear".to_string(),
-                assistant_message: "allowed".to_string(),
-            }],
-            "a later fresh session must not cross the persisted timestamp boundary"
-        );
-        assert!(
-            FETCH_RECENT_CHANNEL_PAIRS_SQL
-                .contains("LEFT JOIN channel_session_clear_boundaries AS clear_boundary")
-        );
+    #[tokio::test]
+    async fn recent_channel_pairs_query_breaks_created_at_ties_by_desc_id() -> Result<()> {
+        let (db, pool) = clear_fence_pg_tests::create_pool().await;
+        sqlx::query(
+            "INSERT INTO session_transcripts (turn_id, channel_id, user_message, assistant_message)
+             VALUES ('first', 'tied', 'first', 'one'), ('second', 'tied', 'second', 'two'),
+                    ('third', 'tied', 'third', 'three')",
+        )
+        .execute(&pool)
+        .await?;
+        let (pairs, boundary) = fetch_recent_channel_prompt_context(&pool, "tied", 2).await?;
+        assert!(boundary.is_none());
+        assert_eq!(pairs.len(), 2);
+        assert_eq!(pairs[0].user_message, "second");
+        assert_eq!(pairs[1].user_message, "third");
+        pool.close().await;
+        db.drop().await;
+        Ok(())
     }
 
     #[tokio::test]
-    async fn goal_fresh_boundary_blocks_prior_pairs_after_restart_through_fetch_pipeline() {
-        let cleared_at = chrono::DateTime::parse_from_rfc3339("2026-07-14T12:00:00Z")
-            .unwrap()
-            .with_timezone(&chrono::Utc);
-        let rows = vec![
-            (
-                "at-goal-fresh".to_string(),
-                "blocked".to_string(),
-                Some(cleared_at),
-                Some(cleared_at),
-                2,
-                Some(0),
-            ),
-            (
-                "before-goal-fresh".to_string(),
-                "blocked".to_string(),
-                Some(cleared_at - chrono::Duration::seconds(1)),
-                Some(cleared_at),
-                1,
-                Some(0),
-            ),
-        ];
+    async fn persisted_clear_boundary_filters_preclear_pairs_without_in_memory_flag() -> Result<()>
+    {
+        use clear_fence_pg_tests::{CLEARED, create_pool, entry};
 
-        // This uses the same post-query pipeline as `fetch_recent_channel_pairs`
-        // with no in-memory force-fresh/session-cleared flag, modeling the first
-        // plain fresh turn after dcserver restarts during `/goal fresh`.
-        let pairs = fetch_recent_channel_pairs_from_rows(async { Ok(rows) })
-            .await
-            .unwrap();
-
-        assert!(
-            pairs.is_empty(),
-            "a restarted fresh session must not fetch pairs at or before the durable /goal fresh boundary"
+        let (db, pool) = create_pool().await;
+        let channel = "persisted";
+        let before = entry("before", channel, 0);
+        assert!(persist_turn_db(Some(&pool), before).await?);
+        record_recent_context_boundary(Some(&pool), channel, &CLEARED).await?;
+        let (pairs, boundary) = fetch_recent_channel_prompt_context(&pool, channel, 10).await?;
+        assert_eq!(
+            boundary.map(|b| b.kind),
+            Some(RecentContextBoundaryKind::Cleared)
         );
+        assert_eq!(pairs.len(), 1);
+        assert_eq!(pairs[0].user_message, "secret before clear");
+
+        let fence = capture_channel_clear_fence(Some(&pool), channel).await;
+        let mut after = entry("after", channel, 0);
+        after.user_message = "post-clear";
+        assert!(persist_turn_db_with_clear_fence(Some(&pool), after, Some(fence)).await?);
+        let (pairs, boundary) = fetch_recent_channel_prompt_context(&pool, channel, 10).await?;
+        assert!(boundary.is_none());
+        assert_eq!(pairs.len(), 1);
+        assert_eq!(pairs[0].user_message, "post-clear");
+        pool.close().await;
+        db.drop().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn goal_fresh_boundary_blocks_prior_pairs_after_restart_through_fetch_pipeline()
+    -> Result<()> {
+        let (db, pool) = clear_fence_pg_tests::create_pool().await;
+        let fresh = RecentContextBoundary {
+            kind: RecentContextBoundaryKind::ContextSevered,
+            previous_session: None,
+        };
+        record_recent_context_boundary(Some(&pool), "goal", &fresh).await?;
+        let inserted = sqlx::query(
+            "INSERT INTO session_transcripts (turn_id, channel_id, user_message, assistant_message, created_at)
+             SELECT label, channel_id, label, 'blocked', cleared_at - age
+             FROM channel_session_clear_boundaries
+             CROSS JOIN (VALUES ('at', INTERVAL '0'), ('before', INTERVAL '1 second')) AS turns(label, age)
+             WHERE channel_id = 'goal'",
+        )
+        .execute(&pool)
+        .await?;
+        assert_eq!(inserted.rows_affected(), 2);
+        pool.close().await;
+
+        let reopened = db.connect_and_migrate().await;
+        let (pairs, boundary) = fetch_recent_channel_prompt_context(&reopened, "goal", 10).await?;
+        assert!(pairs.is_empty());
+        assert_eq!(
+            boundary.map(|b| b.kind),
+            Some(RecentContextBoundaryKind::ContextSevered)
+        );
+        reopened.close().await;
+        db.drop().await;
+        Ok(())
     }
 
     #[test]
@@ -1028,6 +844,11 @@ pub mod clear_fence_pg_tests {
     use super::*;
     #[cfg(test)]
     use std::sync::Arc;
+
+    pub const CLEARED: RecentContextBoundary = RecentContextBoundary {
+        kind: RecentContextBoundaryKind::Cleared,
+        previous_session: None,
+    };
 
     pub async fn create_pool() -> (crate::db::dispatch_test_db::DispatchPostgresTestDb, PgPool) {
         let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
@@ -1170,9 +991,10 @@ pub mod clear_fence_pg_tests {
     }
 
     pub async fn channel_pairs(pool: &PgPool, channel_id: &str) -> Vec<ChannelTranscriptPair> {
-        fetch_recent_channel_pairs(pool, channel_id, 10)
+        fetch_recent_channel_prompt_context(pool, channel_id, 10)
             .await
             .expect("fetch recent pairs") // agentdesk-audit: allow-unwrap — test assertion in #[cfg(test)] module
+            .0
     }
 
     #[cfg(test)]
@@ -1194,7 +1016,7 @@ pub mod clear_fence_pg_tests {
         let (db, pool) = create_pool().await;
         let channel_id = "4533001";
         let turn_started_at = chrono::Utc::now() - chrono::Duration::minutes(1);
-        record_channel_clear_boundary(Some(&pool), channel_id)
+        record_recent_context_boundary(Some(&pool), channel_id, &CLEARED)
             .await
             .expect("record clear boundary"); // agentdesk-audit: allow-unwrap — test assertion in #[cfg(test)] module
 
@@ -1222,7 +1044,7 @@ pub mod clear_fence_pg_tests {
         let (db, pool) = create_pool().await;
         let channel_id = "4533002";
         let pre_clear_user_msg_id = MessageId::new(1);
-        record_channel_clear_boundary(Some(&pool), channel_id)
+        record_recent_context_boundary(Some(&pool), channel_id, &CLEARED)
             .await
             .expect("record clear boundary"); // agentdesk-audit: allow-unwrap — test assertion in #[cfg(test)] module
         let post_clear_user_msg_id = MessageId::new(u64::MAX);
@@ -1308,8 +1130,7 @@ pub mod clear_fence_pg_tests {
         let (db, pool) = create_pool().await;
         let channel_id = "4533004";
 
-        // Seed a boundary so the clear under test takes the ON CONFLICT branch.
-        record_channel_clear_boundary(Some(&pool), channel_id)
+        record_recent_context_boundary(Some(&pool), channel_id, &CLEARED)
             .await
             .expect("seed clear boundary"); // agentdesk-audit: allow-unwrap — test assertion in #[cfg(test)] module
 
@@ -1338,7 +1159,7 @@ pub mod clear_fence_pg_tests {
             "the transcript must commit before the clear takes the channel lock"
         );
 
-        finish_channel_clear_boundary_tx(clear_tx, channel_id)
+        retired_boundary_pg_tests::advance_legacy_boundary(clear_tx, channel_id)
             .await
             .expect("finish clear boundary transaction"); // agentdesk-audit: allow-unwrap — test assertion in #[cfg(test)] module
 
@@ -1373,7 +1194,7 @@ pub mod clear_fence_pg_tests {
         let mut observed: Vec<(i64, i64)> = Vec::new();
 
         for round in 0..3 {
-            record_channel_clear_boundary(Some(&pool), channel_id)
+            record_recent_context_boundary(Some(&pool), channel_id, &CLEARED)
                 .await
                 .expect("record clear boundary"); // agentdesk-audit: allow-unwrap — test assertion in #[cfg(test)] module
             observed.push(boundary_markers(&pool, channel_id).await);
@@ -1418,6 +1239,7 @@ pub mod clear_fence_pg_tests {
     async fn clear_frontier_filters_before_limit_preserving_later_commit_pg() -> Result<()> {
         let (db, pool) = create_pool().await;
         let channel_id = "4533006";
+        record_recent_context_boundary(Some(&pool), channel_id, &CLEARED).await?;
         let clear_tx = begin_channel_clear_boundary_tx(&pool).await?;
         let mut writer_b = pool.begin().await?;
         let b_started = sqlx::query_scalar::<_, chrono::DateTime<chrono::Utc>>("SELECT NOW()")
@@ -1426,7 +1248,7 @@ pub mod clear_fence_pg_tests {
         let mut a = entry("limit-A", channel_id, b_started.timestamp_millis());
         a.user_message = "A must be excluded";
         assert!(persist_turn_db(Some(&pool), a).await?);
-        finish_channel_clear_boundary_tx(clear_tx, channel_id).await?;
+        retired_boundary_pg_tests::advance_legacy_boundary(clear_tx, channel_id).await?;
         let (_, covered_id) = boundary_markers(&pool, channel_id).await;
         assert!(covered_id > 0);
         // B resumes the production lock + INSERT path only after C commits.
@@ -1439,9 +1261,9 @@ pub mod clear_fence_pg_tests {
         persist_turn_pg_on(&mut *writer_b, &prepared).await?;
         writer_b.commit().await?;
 
-        let rows = sqlx::query_as::<_, ChannelTranscriptPairRow>(
-            "SELECT t.user_message, t.assistant_message, t.created_at, b.cleared_at,
-                    t.id, b.cleared_through_id FROM session_transcripts t
+        let rows = sqlx::query_as::<_, (i64, chrono::DateTime<chrono::Utc>, bool)>(
+            "SELECT t.id, t.created_at, t.created_at > b.cleared_at
+             FROM session_transcripts t
              JOIN channel_session_clear_boundaries b ON b.channel_id = t.channel_id
              WHERE t.channel_id = $1 ORDER BY t.created_at DESC, t.id DESC",
         )
@@ -1449,19 +1271,18 @@ pub mod clear_fence_pg_tests {
         .fetch_all(&pool)
         .await?;
         assert_eq!(rows.len(), 2);
-        assert_eq!(rows[0].4, covered_id); // A equals the excluded frontier.
-        assert!(rows[1].4 > covered_id);
-        assert!(rows[0].2 > rows[1].2 && rows[1].2 > rows[1].3);
-        let mut tx = pool.begin().await?;
-        let recent = fetch_recent_channel_pairs(&pool, channel_id, 1).await?;
-        let bounded =
-            fetch_channel_pairs_up_to_frontier_tx(&mut tx, channel_id, rows[1].4, 1).await?;
-        let expected = vec![ChannelTranscriptPair {
-            user_message: "B must survive".to_string(),
-            assistant_message: "private answer".to_string(),
-        }];
-        assert_eq!((recent, bounded), (expected.clone(), expected));
-        tx.commit().await?;
+        assert_eq!(rows[0].0, covered_id);
+        assert!(rows[1].0 > covered_id);
+        assert!(rows[0].1 > rows[1].1 && rows[1].2);
+        let (recent, pending) = fetch_recent_channel_prompt_context(&pool, channel_id, 1).await?;
+        assert!(pending.is_none());
+        assert_eq!(
+            recent,
+            vec![ChannelTranscriptPair {
+                user_message: "B must survive".to_string(),
+                assistant_message: "private answer".to_string(),
+            }]
+        );
         pool.close().await;
         db.drop().await;
         Ok(())
