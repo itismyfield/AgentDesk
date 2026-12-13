@@ -16,13 +16,13 @@ try:
     from scripts.rust_production import _production_text
     from scripts import test_only_module_skip_pin as skip_pin
     from scripts.ci import rust_test_sources
-    from scripts.generate_inventory_docs import _file_module_dir
+    from scripts.generate_inventory_docs import _module_file_declarations
 except ModuleNotFoundError:
     from rust_lex import RustSource, StripState, strip_line
     from rust_production import _production_text
     import test_only_module_skip_pin as skip_pin
     from ci import rust_test_sources
-    from generate_inventory_docs import _file_module_dir
+    from generate_inventory_docs import _module_file_declarations
 
 REGISTRY = 'scripts/config_snapshot_reader_exceptions.json'
 ANCHORS = ('src/lib.rs', 'src/config.rs', 'src/config/config_path.rs', 'src/config_live_reload.rs')
@@ -346,7 +346,9 @@ def scan_text(path, code, wrappers=None):
 def mount_errors(root, path, raw, production, skipped, wrapper_files):
     """Reject production include!/#[path] that could hide a skipped file or rename a wrapper module."""
     errors, lines = [], raw.splitlines()
-    spans = scope_spans(production) if PATH_ATTR.search(production) else []
+    path_targets = {}
+    if PATH_ATTR.search(production):
+        _module_file_declarations(path, raw, path_targets=path_targets)
     starts = [0]
     for line in production.split('\n'):
         starts.append(starts[-1] + len(line) + 1)
@@ -356,16 +358,10 @@ def mount_errors(root, path, raw, production, skipped, wrapper_files):
             column = match.start() - starts[row]
             literal = re.match(r'(?:include\s*!\s*[(\[{]|#\s*\[\s*path\s*=)\s*"([^"\\]+)"', lines[row][column:])
             where = f'{path.relative_to(root).as_posix()}:{row + 1}'
-            if not literal:
+            if not literal or (kind == '#[path]' and match.start() not in path_targets):
                 errors.append(f'{where}: unresolved production {kind} target')
                 continue
-            base = path.parent
-            if kind == '#[path]':
-                scopes = enclosing(spans, match.start())
-                modules = [scope[1] for scope in scopes if scope and scope[0] == 'mod']
-                if modules:
-                    base = _file_module_dir(path).joinpath(*modules)
-            target = (base / literal.group(1)).resolve()
+            target = path_targets[match.start()] if kind == '#[path]' else (path.parent / literal.group(1)).resolve()
             if not target.is_relative_to((root / 'src').resolve()):
                 errors.append(f'{where}: production {kind} target is outside src/')
             elif target in skipped:
