@@ -8,6 +8,7 @@ use crate::config::{ClusterConfig, ClusterRole, Config};
 use crate::db::postgres::AdvisoryLockLease;
 use crate::services::cluster::session_routing::worker_api_base_url_from_capabilities;
 
+pub mod force_kill;
 mod leader_lease;
 mod registration;
 use leader_lease::LeaderLease;
@@ -116,6 +117,12 @@ fn auto_node_can_attempt_leadership(config: &Config) -> bool {
 }
 
 pub async fn bootstrap(config: &Config, pg_pool: Option<PgPool>) -> ClusterRuntime {
+    let instance_id = if config.cluster.enabled && pg_pool.is_some() {
+        resolve_instance_id(&config.cluster)
+    } else {
+        "single-node".to_owned()
+    };
+    force_kill::initialize(&instance_id, config.cluster.runtime_profile.is_full());
     if !config.cluster.enabled {
         tracing::info!("[cluster] disabled; running in standalone hub mode");
         return ClusterRuntime::single_node();
@@ -126,7 +133,6 @@ pub async fn bootstrap(config: &Config, pg_pool: Option<PgPool>) -> ClusterRunti
         return ClusterRuntime::single_node();
     };
 
-    let instance_id = resolve_instance_id(&config.cluster);
     // Share the registered instance ID with the intake-routing leader hook.
     let _ = SELF_INSTANCE_ID.set(instance_id.clone());
     let hostname = crate::services::platform::hostname_short();

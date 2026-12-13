@@ -39,7 +39,7 @@ async fn stop(
             inflight_state: &None,
             inflight_before_relay: &None,
             full_response: &String::new(),
-            channel_effects: crate::services::discord::scheduled_turn::ChannelEffects::Allowed,
+            channel_effects: crate::services::discord::channel_effects::ChannelEffects::Allowed,
             watcher_turn_nonce: &None,
             terminal_delivery_committed: true,
             watcher_tui_gate_outcome: TuiCompletionGateOutcome::NotGated,
@@ -283,7 +283,7 @@ async fn exercise_zero_id_cleanup(name: &str, newer: bool) {
                     inflight_before_relay: &None,
                     full_response: &String::new(),
                     channel_effects:
-                        crate::services::discord::scheduled_turn::ChannelEffects::Allowed,
+                        crate::services::discord::channel_effects::ChannelEffects::Allowed,
                     watcher_turn_nonce: &watcher_nonce,
                     terminal_delivery_committed: true,
                     watcher_tui_gate_outcome: TuiCompletionGateOutcome::NotGated,

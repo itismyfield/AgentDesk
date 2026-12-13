@@ -193,7 +193,7 @@ E행은 설계 기준 코드 좌표, N행은 새 지점이다(`NEW`). 기존 mes
 
 | ID | 기존 file:line / 신규 예정 지점 | 모델 행동·값과 배선 |
 |---|---|---|
-| E01 | 기존 CLI src/cli/args.rs:408, src/cli/run.rs:367, src/cli/direct.rs:772 | PostBegin 전 포럼 생성. 현 Text 전용·동시성 잠금 없음 |
+| E01 | 기존 CLI src/cli/args.rs:408, src/cli/run.rs:367, `src/cli/direct.rs`의 `cmd_discord_channel_create` | PostBegin 전 포럼 생성. 현 Text 전용·동시성 잠금 없음 |
 | E02 | 기존 src/cli/discord_thread_create.rs:308 | PostFinish; forum starter payload 재사용 후보. CLI는 announce HTTP이므로 결정 게시에 직접 호출 금지 |
 | E03 | 기존 API src/server/routes/agents.rs:660 | 단일 workflow 내부 idle start. 원래 session ID는 조건 아님, 현재 route와 실행권 확인 |
 | E04 | 기존 API src/server/routes/agents_turn_deliver.rs:126 | Submit; 사람 입력의 idle/busy 처리 공통 경로 |
@@ -268,7 +268,7 @@ E행은 설계 기준 코드 좌표, N행은 새 지점이다(`NEW`). 기존 mes
 | E53 | 기존 src/server/routes/auth.rs:213, :260 | HumanInputCaller는 host/server 인증이며 requester ownership 증거는 아님 |
 | E54 | 기존 src/services/tui_prompt_dedupe/binding_context.rs:113, :207, :272 | CLI 현재 agent/channel namespace 선택에 사용. base64 context만으로 후속 API 권한 부여 금지 |
 | E55 | 기존 src/services/discord/http.rs:174, src/services/discord/outbound/transport.rs:22 | 동일 후속 메시지 nonce 재사용. recent nonce만으로 재시작 후 영구 중복 방지를 주장하지 않음 |
-| E56 | 기존 src/services/discord/health.rs:469, src/cli/direct.rs:697 | announce REST client는 scoped thread archive/unlock/lock에만 재사용, 글/버튼/답글은 provider |
+| E56 | 기존 src/services/discord/health.rs:469, `src/cli/direct.rs`의 `cmd_discord_thread_archive` | announce REST client는 scoped thread archive/unlock/lock에만 재사용, 글/버튼/답글은 provider |
 | N21 | 신규 src/services/discord/decisions/classify.rs:NEW classify_reply | 숫자/표시 이름 exact match는 선택, 나머지 원문은 의견, 봇·비운영자 무시 |
 | N22 | 확장 src/services/discord/decisions/ingress.rs:NEW handle_message | GatewayObserve. 등록된 decision thread는 일반 agent intake로 절대 fallthrough하지 않음 |
 | N23 | 신규 src/services/discord/decisions/scan.rs:NEW scan_threads | PeriodicScan. 창 anchor/before/covered cursor와 재스캔, 이미 처리한 message key는 실행하지 않음 |

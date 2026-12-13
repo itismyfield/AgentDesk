@@ -1,3 +1,4 @@
+<!-- doc-path-refs: removed src/services/discord/router/herdr_consent/admission.rs src/services/discord/turn_presence/activity/unbound/completed_scheduled.rs -->
 <!-- doc-path-refs: removed src/services/discord/router/herdr_consent/admission.rs -->
 <!-- doc-path-refs: removed src/dispatch/dispatch_context.rs src/services/auto_queue/runtime.rs -->
 # Thread host decision consumers, S1b (#8118)

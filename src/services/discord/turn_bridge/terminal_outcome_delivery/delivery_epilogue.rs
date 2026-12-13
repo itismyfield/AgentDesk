@@ -103,7 +103,6 @@ pub(super) async fn handle_delivery_epilogue(
     let (dispatch_id, turn_id) = (ctx.dispatch_id, ctx.turn_id);
     let full_response = ctx.full_response.clone();
     let delivery_response = ctx.delivery_response.clone();
-    let cancelled = ctx.cancelled;
     let transport_error = ctx.transport_error;
     let claude_tui_followup_pre_submit_requeue_candidate =
         ctx.claude_tui_followup_pre_submit_requeue_candidate;
@@ -145,16 +144,6 @@ pub(super) async fn handle_delivery_epilogue(
             inflight_state.response_sent_offset = response_sent_offset;
             inflight_state.terminal_delivery_committed = true;
             inflight_state.full_response = full_response.clone();
-            // The scheduled outcome is mirrored with the commit so a crash before the
-            // postlude record still settles this exact turn.
-            let scheduled_outcome = crate::services::scheduled_messages::turn_completion::classify(
-                &full_response,
-                ctx.transcript_terminal_error,
-                ctx.provider_failure,
-            );
-            inflight_state
-                .scheduled
-                .set_outcome(scheduled_outcome.filter(|_| !cancelled));
             let mirror_outcome =
                 crate::services::discord::inflight::save_inflight_state_if_identity_unchanged(
                     &mut *inflight_state,

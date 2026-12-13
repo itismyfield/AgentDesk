@@ -23,11 +23,6 @@
       "count": 2
     },
     {
-      "path": "src/db/scheduled_messages.rs",
-      "lint": "too_many_arguments",
-      "count": 2
-    },
-    {
       "path": "src/server/routes/agents_crud.rs",
       "lint": "result_large_err",
       "count": 1
@@ -205,7 +200,7 @@
     {
       "path": "src/services/discord/outbound/send_gate.rs",
       "lint": "too_many_arguments",
-      "count": 4
+      "count": 3
     },
     {
       "path": "src/services/discord/placeholder_live_events/mod.rs",

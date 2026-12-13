@@ -350,10 +350,13 @@ else:
             health_registry: Some(registry),
             cluster_instance_id: None,
         };
-        let killed = crate::services::dispatched_sessions::force_kill_session_impl_with_reason(
-            &state,
-            &row.0,
-            "manual: isolated pipe primary",
+        let killed = crate::services::dispatched_sessions::force_kill_session(
+            axum::extract::State(state),
+            Default::default(),
+            axum::extract::Path(row.0.clone()),
+            axum::Json(crate::services::dispatched_sessions::ForceKillOptions {
+                reason: Some("manual: isolated pipe primary".into()),
+            }),
         )
         .await;
         assert_eq!(killed.0, axum::http::StatusCode::OK);

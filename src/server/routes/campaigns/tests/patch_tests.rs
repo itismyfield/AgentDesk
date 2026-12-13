@@ -73,6 +73,26 @@ async fn postgres_campaign_node_patch_preserves_full_document_and_history_pg() {
     );
     let (_, read) = request(&app, Method::GET, "/campaigns/patch", None, true).await;
     assert_eq!(read["campaign"], expected);
+    let path = "/campaigns/patch/nodes/second";
+    assert_eq!(
+        request(&app, Method::GET, path, None, false).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    let (status, single) = request(&app, Method::GET, path, None, true).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(single, json!({"node": expected["nodes"][1]}));
+    assert_eq!(
+        request(
+            &app,
+            Method::GET,
+            "/campaigns/patch/nodes/missing",
+            None,
+            true
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND
+    );
     let (_, history) = request(&app, Method::GET, "/campaigns/patch/history", None, true).await;
     assert_eq!(history["revisions"], json!([expected, created["campaign"]]));
 

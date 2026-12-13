@@ -73,10 +73,13 @@ async fn key_promotion_current_primary_force_kill_has_physical_effect_pg() {
         let rig = PromotionRig::new(channel).await;
         let before = rig.queue().await;
         let state = rig.app_state();
-        let result = crate::services::dispatched_sessions::force_kill_session_impl_with_reason(
-            &state,
-            rig.asked(alias),
-            "manual: isolated stop",
+        let result = crate::services::dispatched_sessions::force_kill_session(
+            axum::extract::State(state),
+            Default::default(),
+            axum::extract::Path(rig.asked(alias).to_owned()),
+            axum::Json(crate::services::dispatched_sessions::ForceKillOptions {
+                reason: Some("manual: isolated stop".into()),
+            }),
         )
         .await;
         assert_eq!(result.0, axum::http::StatusCode::OK, "{:?}", result.1);

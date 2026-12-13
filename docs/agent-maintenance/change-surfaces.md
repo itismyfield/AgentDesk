@@ -2464,7 +2464,6 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/discord/commands/control.rs`
 - `src/services/discord/health/relay_state/lease.rs`
 - `src/services/discord/health/snapshot.rs`
-- `src/services/discord/outbound/turn_output_controller.rs`
 - `src/services/discord/recovery_engine/restore_inflight.rs`
 - `src/services/discord/router/intake_gate.rs`
 - `src/services/discord/router/message_handler/headless_turn.rs`

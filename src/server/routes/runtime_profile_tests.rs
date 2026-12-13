@@ -25,8 +25,8 @@ async fn worker_profile_routes_preserve_execution_auth_and_remove_admin_methods(
     config.data.dir = dir.path().join("data");
     config.server.auth_token = Some("profile-test-token".into());
     for profile in [
-        crate::config::RuntimeProfile::Full,
         crate::config::RuntimeProfile::Runner,
+        crate::config::RuntimeProfile::Full,
     ] {
         config.cluster.runtime_profile = profile;
         let state = AppState {
@@ -38,6 +38,39 @@ async fn worker_profile_routes_preserve_execution_auth_and_remove_admin_methods(
             cluster_instance_id: None,
         };
         let app = compose_api_router(state.clone()).with_state(state);
+        let kill = "/sessions/host:fixture/force-kill";
+        let mut ordinary = request("POST", kill, true);
+        ordinary
+            .headers_mut()
+            .insert("content-type", "application/json".parse().unwrap());
+        *ordinary.body_mut() = Body::from(r#"{"retry":true}"#);
+        assert_eq!(
+            app.clone().oneshot(ordinary).await.unwrap().status(),
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+        for (forwarded, local) in [(true, false), (false, false), (false, true)] {
+            let mut cli = request("POST", kill, true);
+            if local {
+                cli.extensions_mut().insert(super::auth::loopback_peer());
+            }
+            cli.headers_mut().insert(
+                "content-type",
+                "application/vnd.agentdesk.force-kill.v1".parse().unwrap(),
+            );
+            *cli.body_mut() = Body::from(r#"{"retry":true}"#);
+            if forwarded {
+                cli.headers_mut()
+                    .insert("x-agentdesk-forwarded-by", "full".parse().unwrap());
+                cli.headers_mut()
+                    .insert("x-agentdesk-session-owner", "owner".parse().unwrap());
+            }
+            let response = app.clone().oneshot(cli).await.unwrap();
+            assert_eq!(
+                response.status(),
+                StatusCode::FORBIDDEN,
+                "{profile:?} forwarded={forwarded}"
+            );
+        }
         for (method, path) in [
             ("GET", "/health/detail"),
             ("GET", "/quotas/local"),

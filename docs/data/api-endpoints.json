@@ -103,7 +103,7 @@
   {
     "category": "ops",
     "curl_example": "curl http://localhost:8787/api/health/detail",
-    "description": "Local/protected detailed health with provider diagnostics and latest startup doctor detail. decision_gate.calls counts each judgement sent to Gemini once, including failures and fallback under the same deadline. decision_gate.input_tokens sums the input usage Gemini reports. Both counters accumulate since server start and include the issue-duplicate check. mailboxes[].reachability.coverage (schema_version 1) reports first-observed uncovered/unproven/pending counts, observation state, cursor/observed EOF/commit time and exact-receipt/frontier-prefix/mixed provenance, including reachable grace; unavailable counts are null. Cumulative incomplete-observation history keeps coverage incomplete even at EOF, preserving known counts; it does not distinguish temporary cap lag from skipped records or change the verdict. Legacy reachability.uncovered_ranges presence and value follow the in-band variant: Degraded/Unreachable publish held counts, Reachable omits the field. An external tier worsening the final verdict neither creates nor recalculates this legacy field (rowless_active_turn retains its existing uncovered-only exception).",
+    "description": "Detailed health returns 200 or 503 according to server health, 401 for missing required credentials and 403 for disallowed peers. It includes provider diagnostics and the latest startup doctor detail. route_calls maps matched API path templates to cumulative request counts since process start across methods and statuses. It excludes query strings and concrete path parameter values. decision_gate.calls counts each judgement sent to Gemini once, including failures and fallback under the same deadline. decision_gate.input_tokens sums the input usage Gemini reports. Both counters accumulate since server start and include the issue-duplicate check. mailboxes[].reachability.coverage (schema_version 1) reports first-observed uncovered/unproven/pending counts, observation state, cursor/observed EOF/commit time and exact-receipt/frontier-prefix/mixed provenance, including reachable grace; unavailable counts are null. Cumulative incomplete-observation history keeps coverage incomplete even at EOF, preserving known counts; it does not distinguish temporary cap lag from skipped records or change the verdict. Legacy reachability.uncovered_ranges presence and value follow the in-band variant: Degraded/Unreachable publish held counts, Reachable omits the field. An external tier worsening the final verdict neither creates nor recalculates this legacy field (rowless_active_turn retains its existing uncovered-only exception).",
     "error_example": {
       "request": {},
       "response": {
@@ -217,6 +217,10 @@
             "latest_postgres_migration_missing"
           ],
           "observation_status": "partial"
+        },
+        "route_calls": {
+          "/api/campaigns/{id}/nodes/{node_id}": 12,
+          "/api/health/detail": 3
         },
         "server_up": true,
         "status": "healthy"
@@ -3472,7 +3476,7 @@
   },
   {
     "category": "dispatches",
-    "description": "Force-kill session. With the P11 terminate switch on, a Claude/Codex Herdr execution the session row owns is retired through the terminate service instead of the tmux kill; only then is the session disconnected, and the reply adds `termination` with `lifecycle_path: herdr-terminate`.",
+    "description": "Force-kill a session without retrying a legacy dispatch. The Full loopback CLI uses a boot-bound permit that preserves Herdr executions. With the P11 terminate switch on, a regular request retires a Claude/Codex Herdr execution the session row owns before disconnecting the session; the reply adds `termination` with `lifecycle_path: herdr-terminate`.",
     "example": {
       "request": {
         "body": {
@@ -4743,11 +4747,22 @@
     "description": "Claim a token-enabled routine from loopback or the tailnet without an API bearer token. Maximum body size is 64 KiB. An unknown, disabled or unauthorized routine returns the same 404. A duplicate returns skip without a run ID. A new delivery during an active run returns 409 with Retry-After: 60.",
     "example": {
       "request": {
-        "body": {"event": "ready"},
-        "headers": {"Idempotency-Key": "delivery-1"},
-        "path_params": {"id": "routine-1", "token": "<attach token>"}
+        "body": {
+          "event": "ready"
+        },
+        "headers": {
+          "Idempotency-Key": "delivery-1"
+        },
+        "path_params": {
+          "id": "routine-1",
+          "token": "<attach token>"
+        }
       },
-      "response": {"action": "complete", "run_id": "run-1", "status": "succeeded"},
+      "response": {
+        "action": "complete",
+        "run_id": "run-1",
+        "status": "succeeded"
+      },
       "scenario": "happy",
       "status": 200
     },
@@ -7152,6 +7167,99 @@
       }
     },
     "path": "/api/campaigns/{id}",
+    "subcategory": "campaigns"
+  },
+  {
+    "category": "queue",
+    "curl_example": "curl -H \"Authorization: Bearer $ADK_AUTH_TOKEN\" \"$ADK_URL/api/campaigns/release-a/nodes/review\"",
+    "description": "Read one stored campaign node with its full details, evidence and evidence records. Returns 200 on success, 401 for missing or invalid credentials when authentication is required, 404 for an unknown campaign or node, 503 without a PostgreSQL pool and 500 on a database error.",
+    "error_example": {
+      "request": {
+        "path": {
+          "id": "release-a",
+          "node_id": "missing"
+        }
+      },
+      "response": {
+        "code": "not_found",
+        "context": {},
+        "error": "campaign node not found"
+      },
+      "scenario": "error",
+      "status": 404
+    },
+    "example": {
+      "request": {
+        "path": {
+          "id": "release-a",
+          "node_id": "review"
+        }
+      },
+      "response": {
+        "node": {
+          "acceptance": [],
+          "assignee": null,
+          "attempts": null,
+          "benefit": null,
+          "blocker": null,
+          "checks": [],
+          "dependencies": [],
+          "details": "Check the release build.",
+          "due_at": null,
+          "evidence": [
+            "Review log"
+          ],
+          "evidence_records": [
+            {
+              "command": null,
+              "head_sha": null,
+              "recorded_at": null,
+              "references": [
+                "Build log"
+              ],
+              "result": "Passed",
+              "summary": "Build"
+            }
+          ],
+          "findings": [],
+          "group": null,
+          "head_sha": null,
+          "id": "review",
+          "issue_url": null,
+          "next_action": null,
+          "phase": null,
+          "post_merge_hold": null,
+          "pr_url": null,
+          "provider": null,
+          "round": 1,
+          "session_id": null,
+          "stage": "review",
+          "status": "running",
+          "summary": null,
+          "title": "Review",
+          "updated_at": "2026-09-20T00:00:00Z",
+          "wait": null
+        }
+      },
+      "scenario": "happy",
+      "status": 200
+    },
+    "method": "GET",
+    "params": {
+      "id": {
+        "description": "Campaign ID.",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      },
+      "node_id": {
+        "description": "Node ID within the campaign.",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/campaigns/{id}/nodes/{node_id}",
     "subcategory": "campaigns"
   },
   {

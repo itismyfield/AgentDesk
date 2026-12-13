@@ -3,5 +3,3 @@
 
 #[path = "db/dispatched_sessions/canonical_identity_pg_tests.rs"]
 pub(crate) mod canonical_identity_pg;
-#[path = "db/scheduled_messages/attachments_pg_tests.rs"]
-mod scheduled_messages_attachments_pg;

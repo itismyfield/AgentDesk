@@ -28,21 +28,31 @@ pub async fn load_force_kill_session_pg(
 
 /// The selected row's own key, identity columns (provider, identity kind, token hash, channel)
 /// and hosted execution record, as the same read returned them.
-#[cfg(unix)]
 pub struct ForceKillHosted {
+    pub execution: KillExecution,
     pub session_key: String,
     pub identity: [Option<String>; 4],
     pub hosted: Option<serde_json::Value>,
 }
 
 /// [`load_force_kill_session_pg`]'s read with the selected row's hosted record.
-#[cfg(unix)]
 pub async fn load_force_kill_session_hosted_pg(
     pool: &PgPool,
     session_key: &str,
 ) -> Result<Option<(ForceKillSession, ForceKillHosted)>, String> {
     select(pool, session_key, |row| {
         Ok(ForceKillHosted {
+            execution: KillExecution {
+                row_id: row.try_get("id")?,
+                primary: row.try_get("session_key")?,
+                owner: row.try_get("instance_id")?,
+                nonce: row.try_get("active_turn_nonce")?,
+                dispatch: row.try_get("active_dispatch_id")?,
+                status: row.try_get("status")?,
+                channel: row.try_get("thread_channel_id")?,
+                agent: row.try_get("agent_id")?,
+                provider: row.try_get("provider")?,
+            },
             session_key: row.try_get("session_key")?,
             identity: [
                 row.try_get("provider")?,
@@ -67,7 +77,7 @@ async fn select<R>(
         return Ok(None);
     };
     let row = sqlx::query(
-        "SELECT active_dispatch_id, agent_id, thread_channel_id, provider, instance_id,
+        "SELECT id, active_turn_nonce, status, active_dispatch_id, agent_id, thread_channel_id, provider, instance_id,
                 session_key, identity_kind, discord_token_hash, channel_id, hosted_execution
          FROM sessions
          WHERE session_key = $1",
@@ -135,6 +145,83 @@ async fn select<R>(
         instance_id,
     );
     Ok(Some((session, read)))
+}
+
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KillExecution {
+    row_id: i64,
+    pub primary: String,
+    pub owner: Option<String>,
+    pub nonce: Option<String>,
+    pub dispatch: Option<String>,
+    status: Option<String>,
+    channel: Option<String>,
+    agent: Option<String>,
+    provider: Option<String>,
+}
+
+pub struct LockedExecution(sqlx::Transaction<'static, sqlx::Postgres>);
+
+impl KillExecution {
+    pub fn active(&self) -> bool {
+        self.status.as_deref() == Some("turn_active")
+            && self
+                .nonce
+                .as_deref()
+                .is_some_and(|nonce| !nonce.trim().is_empty())
+    }
+
+    pub async fn lock(
+        &self,
+        pool: &PgPool,
+        hosted: Option<&serde_json::Value>,
+    ) -> Option<LockedExecution> {
+        let mut tx = pool.begin().await.ok()?;
+        sqlx::query(
+            "SELECT id FROM sessions WHERE id=$1 AND session_key=$2 AND status='turn_active'
+            AND active_turn_nonce=$3 AND active_dispatch_id IS NOT DISTINCT FROM $4
+            AND instance_id IS NOT DISTINCT FROM $5 AND thread_channel_id IS NOT DISTINCT FROM $6
+            AND agent_id IS NOT DISTINCT FROM $7 AND provider IS NOT DISTINCT FROM $8 AND hosted_execution IS NOT DISTINCT FROM $9
+            FOR UPDATE NOWAIT",
+        )
+        .bind(self.row_id)
+        .bind(&self.primary)
+        .bind(&self.nonce)
+        .bind(&self.dispatch)
+        .bind(&self.owner)
+        .bind(&self.channel)
+        .bind(&self.agent)
+        .bind(&self.provider)
+        .bind(hosted)
+        .fetch_one(&mut *tx)
+        .await
+        .ok()?;
+        Some(LockedExecution(tx))
+    }
+}
+
+impl LockedExecution {
+    pub async fn disconnect(mut self, execution: &KillExecution) -> Result<(), String> {
+        sqlx::query(
+            "UPDATE sessions SET status='disconnected', active_dispatch_id=NULL
+            WHERE id=$1 AND session_key=$2 AND active_turn_nonce=$3 AND status='turn_active'
+            AND active_dispatch_id IS NOT DISTINCT FROM $4 AND instance_id IS NOT DISTINCT FROM $5
+            RETURNING id",
+        )
+        .bind(execution.row_id)
+        .bind(&execution.primary)
+        .bind(&execution.nonce)
+        .bind(&execution.dispatch)
+        .bind(&execution.owner)
+        .fetch_one(&mut *self.0)
+        .await
+        .map_err(|_| "force-kill execution changed".to_owned())?;
+        self.0
+            .commit()
+            .await
+            .map_err(|_| "force-kill commit failed".to_owned())
+    }
 }
 
 pub async fn disconnect_session_pg(pool: &PgPool, session_key: &str) -> Result<(), String> {

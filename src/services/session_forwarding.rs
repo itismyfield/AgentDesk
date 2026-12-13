@@ -10,7 +10,7 @@ use crate::error::{AppError as ServiceError, AppResult as ServiceResult, ErrorCo
 pub mod acp_cancel;
 mod cancel_lookup;
 pub mod probe;
-mod trusted_target;
+pub(crate) mod trusted_target;
 #[cfg(test)]
 use cancel_lookup::legacy_session_key_matches_channel;
 #[cfg(unix)]
@@ -316,8 +316,9 @@ pub async fn forward_force_kill(
         "/api/sessions/{}/force-kill",
         encode_path_segment(session_key)
     );
+    let body = json!({ "reason": reason });
     let request = match trusted_request(state, target, reqwest::Method::POST, &endpoint) {
-        Ok(request) => request.json(&json!({ "reason": reason })),
+        Ok(request) => request.json(&body),
         Err(response) => return response,
     };
     forward_json_response(request, "force-kill", target).await
@@ -692,7 +693,7 @@ pub async fn forward_json_response(
     (status, Json(body))
 }
 
-fn encode_path_segment(raw: &str) -> String {
+pub(crate) fn encode_path_segment(raw: &str) -> String {
     let mut encoded = String::with_capacity(raw.len());
     for byte in raw.bytes() {
         match byte {

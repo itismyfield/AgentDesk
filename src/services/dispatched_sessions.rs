@@ -49,7 +49,6 @@ pub mod herdr_probe_tests;
 mod hook;
 mod termination;
 pub use hook::{HookSessionQuery, hook_session_with_query};
-use termination::session::{Entry, force_kill_session_impl_with_reason_and_forwarding};
 
 // ── Query / Body types ────────────────────────────────────────
 
@@ -350,30 +349,8 @@ pub async fn update_dispatched_session<R>(
     Err(AppError::internal("postgres pool unavailable").with_code(ErrorCode::Database))
 }
 
-#[derive(Deserialize)]
-pub struct ForceKillOptions {
-    /// Human-readable reason for the kill (e.g. "idle timeout", "slot reclaim").
-    #[serde(default)]
-    pub reason: Option<String>,
-}
-
-pub async fn force_kill_session_impl_with_reason<
-    R: crate::services::queue::CancelRegistry + 'static,
->(
-    state: &AppState<R>,
-    session_key: &str,
-    reason: &str,
-) -> (StatusCode, Json<serde_json::Value>) {
-    let headers = HeaderMap::new();
-    force_kill_session_impl_with_reason_and_forwarding(
-        state,
-        &headers,
-        session_key,
-        reason,
-        Entry::Direct,
-    )
-    .await
-}
+pub use crate::services::cluster::node_registry::force_kill::ForceKillOptions;
+pub use termination::session::force_kill_cli;
 
 fn classify_session_termination_reason(reason: &str) -> &'static str {
     // #2045 Finding 16 (P3): honor an explicit `auto:` / `manual:` prefix
@@ -419,15 +396,7 @@ pub async fn force_kill_session<R: crate::services::queue::CancelRegistry + 'sta
     Path(session_key): Path<String>,
     Json(body): Json<ForceKillOptions>,
 ) -> (StatusCode, Json<serde_json::Value>) {
-    let reason = body.reason.as_deref().unwrap_or("force-kill API invoked");
-    force_kill_session_impl_with_reason_and_forwarding(
-        &state,
-        &headers,
-        &session_key,
-        reason,
-        Entry::Http,
-    )
-    .await
+    termination::session::run(&state, &headers, &session_key, &body, None).await
 }
 
 #[derive(Deserialize)]

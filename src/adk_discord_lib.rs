@@ -105,7 +105,6 @@ pub mod services {
     pub(crate) use adk_engine::services::maintenance;
     pub(crate) use adk_engine::services::message_outbox_circuit_authority;
     pub(crate) use adk_engine::services::queue;
-    pub(crate) use adk_engine::services::scheduled_messages;
     #[cfg(any(test, feature = "test-support"))]
     pub use adk_engine::services::session_activity;
     pub(crate) use adk_engine::services::stale_turn_reconciler;
@@ -211,6 +210,7 @@ pub mod services {
         pub mod answer_flush_barrier;
         pub mod bot_runtime;
         pub mod bot_settings_state;
+        pub mod channel_effects;
         pub mod compact_turn_authority;
         pub mod completion_footer_metadata;
         pub mod delete_ownership;
@@ -297,7 +297,6 @@ pub mod services {
         pub mod relay_owner_observability;
         pub mod replace_outcome_policy;
         pub mod routine_presentation;
-        pub mod scheduled_turn;
         pub mod semantic_boundaries;
         pub mod session_banner;
         pub mod session_canonical_identity;

@@ -23,52 +23,6 @@ use crate::services::provider::ProviderKind;
 
 use crate::services::message_outbox::source_registry::{SendCallerClass, validate_send_source_for};
 
-/// Handle POST /api/discord/send — agent-to-agent native routing.
-/// Accepts JSON: {"target":"channel:<id>|channel:<name>|agent:<roleId>", "content":"...", "source":"role-id", "bot":"announce|notify", "summary":"..."}
-///
-/// `summary` is optional minimal fallback content if Discord rejects the
-/// length-truncated primary send.
-pub async fn send_message_with_backends(
-    registry: &(impl RuntimeHealth + ChannelRuntimeHttp),
-    pg_pool: Option<&PgPool>,
-    target: &str,
-    content: &str,
-    source: &str,
-    bot: &str,
-    summary: Option<&str>,
-) -> (&'static str, String) {
-    send_message_with_backends_and_delivery_id(
-        registry, pg_pool, target, content, source, bot, summary, None,
-    )
-    .await
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) async fn send_message_with_backends_and_delivery_id(
-    registry: &(impl RuntimeHealth + ChannelRuntimeHttp),
-    pg_pool: Option<&PgPool>,
-    target: &str,
-    content: &str,
-    source: &str,
-    bot: &str,
-    summary: Option<&str>,
-    delivery_id: Option<ManualOutboundDeliveryId<'_>>,
-) -> (&'static str, String) {
-    send_message_with_backends_and_delivery_options_for_caller(
-        registry,
-        pg_pool,
-        target,
-        content,
-        source,
-        bot,
-        summary,
-        delivery_id,
-        ManualOutboundOptions::default(),
-        SendCallerClass::LoopbackInternal,
-    )
-    .await
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn send_message_with_backends_and_delivery_id_for_caller(
     registry: &(impl RuntimeHealth + ChannelRuntimeHttp),

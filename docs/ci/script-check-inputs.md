@@ -1,6 +1,6 @@
 # Script checks 입력과 자체 시험 선택
 
-`scripts/ci-script-checks.sh`의 현재 소스 검사(a)는 모든 PR에서 실행한다. 검사기·CI 배선·스크립트 자체 시험(b)은 PR 변경 목록과 입력이 겹칠 때 실행한다. 입력을 확정하지 못한 혼합 묶음과 실제 Rust 소스에 대한 독립 oracle는 a로 유지한다. 현재 73묶음(a 56, b 17)이며 과거 76묶음에서 퇴역한 시험을 복원하지 않는다.
+`scripts/ci-script-checks.sh`의 현재 소스 검사(a)는 모든 PR에서 실행한다. 검사기·CI 배선·스크립트 자체 시험(b)은 PR 변경 목록과 입력이 겹칠 때 실행한다. 입력을 확정하지 못한 혼합 묶음과 실제 Rust 소스에 대한 독립 oracle는 a로 유지한다. 현재 72묶음(a 56, b 16)이며 과거 76묶음에서 퇴역한 시험을 복원하지 않는다.
 
 선택 입력의 정본은 각 검사 파일(`scripts/ci/checks.d/*.sh`) 블록 안의 `# self-test-inputs:` 선언이고, `scripts/ci/script_check_inputs.py`가 이를 읽는다. 표의 b 경로에는 다음 공통 입력을 항상 더한다. 넓은 scripts/tests glob은 import·source·fixture 복사의 전이 의존성을 보수적으로 포함한다.
 
@@ -78,7 +78,6 @@ main은 기존 세 shard에서 a+b 전체를 실행한다. nightly는 기존 정
 | contracts: New production file comment-ratio gate | a | `src/**`; `scripts/**`; `tests/**`와 현재 tree의 scanner/manifest 입력 | 2.707 | `scripts/ci/checks.d/0670-new-production-file-comment-ratio-gate.sh`; 현재 diff comment ratio |
 | contracts: Process-global Mutex<()> poison-recovery gate (#5185) | a | `src/**`; `scripts/**`; `tests/**`와 현재 tree의 scanner/manifest 입력 | 63.194 | `scripts/ci/checks.d/0680-process-global-mutex-poison-recovery-gate-5185.sh`; 현재 src/**/*.rs poison recovery |
 | contracts: Test ROOT file-reference policy | a | `src/**`; `scripts/**`; `tests/**`와 현재 tree의 scanner/manifest 입력 | 5.165 | `scripts/ci/checks.d/0690-test-root-file-reference-policy.sh`; 현재 source ROOT lock reference |
-| contracts: Scheduled-message PG path-filter wiring contract | b | `tests/test_scheduled_messages_ci_wiring.py` | 0.035 | `scripts/ci/checks.d/0700-scheduled-message-pg-path-filter-wiring-contract.sh`; test_scheduled_messages_ci_wiring.py:9,24 |
 | contracts: High-risk recovery path-filter selection contract (#5232) | b | `tests/test_high_risk_recovery_path_filter.py`; `docs/ci/release-gates.md` | 0.670 | `scripts/ci/checks.d/0710-high-risk-recovery-path-filter-selection-contract-5232.sh`; test_high_risk_recovery_path_filter.py:20,39,126 |
 | contracts: Scratch file guard | a | root scratch 파일; 전체 tracked 경로 | 0.295 | `scripts/ci/checks.d/0720-scratch-file-guard.sh`; 현재 tracked 파일 및 root scratch 파일 |
 | contracts: Path integrity check | a | `Cargo.toml`; `policies/**` | 0.002 | `scripts/ci/checks.d/0730-path-integrity-check.sh`; Cargo.toml 및 필수 policy 파일 |
