@@ -11,12 +11,16 @@ use crate::services::tui_o::{cutover, shadow::IDENTITY_VERSION, store::delivery_
 use std::sync::Arc;
 use tokio::time::Instant;
 
+const PENDING_BYTES: usize = 8 * 1024 * 1024;
+
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Pending {
     version: u8,
     id: u64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     source_ids: Vec<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    origins: Vec<String>,
     nonce: String,
     session: Option<String>,
     path: Option<PathBuf>,
@@ -41,7 +45,7 @@ fn read(path: &Path) -> Option<Vec<Pending>> {
     if !path.exists() {
         return Some(Vec::new());
     }
-    let pending: Vec<Pending> = delivery_evidence::json(path, 8 * 1024 * 1024)?;
+    let pending: Vec<Pending> = delivery_evidence::json(path, PENDING_BYTES as u64)?;
     pending.iter().all(|p| p.version == 1).then_some(pending)
 }
 
@@ -58,19 +62,25 @@ fn load(path: &Path) -> Option<Vec<Pending>> {
     })
 }
 
-fn publish(path: &Path, mut pending: Vec<Pending>) -> Option<()> {
-    while serde_json::to_vec(&pending).ok()?.len() > 8 * 1024 * 1024 {
-        if pending.is_empty() {
-            return None;
-        }
-        pending.remove(0);
+fn publish(path: &Path, mut pending: Vec<Pending>, captured: Pending) -> Option<()> {
+    let now = now_epoch_ms();
+    pending.retain(|p| {
+        !p.origins.is_empty() || now.saturating_sub(p.captured_ms) <= LEDGER_RETENTION_MS
+    });
+    pending.push(captured);
+    let mut bytes = serde_json::to_vec(&pending).ok()?.len();
+    while pending.len() > LEDGER_ENTRY_CAP || bytes > PENDING_BYTES {
+        let oldest = pending[..pending.len() - 1]
+            .iter()
+            .position(|entry| entry.origins.is_empty())?;
+        bytes -= serde_json::to_vec(&pending.remove(oldest)).ok()?.len() + 1;
     }
     save(path, &pending)
 }
 
 fn save(path: &Path, pending: &[Pending]) -> Option<()> {
     let data = serde_json::to_string(pending).ok()?;
-    if data.len() > 8 * 1024 * 1024 {
+    if data.len() > PENDING_BYTES {
         return None;
     }
     runtime_store::atomic_write(path, &data).ok()?;
@@ -164,21 +174,23 @@ pub(in crate::services::discord) async fn mark_done(
     done(shared, channel, message, row.born_generation, source).await;
 }
 
-pub async fn capture(provider: &ProviderKind, row: &InflightTurnState) {
+pub async fn capture(provider: &ProviderKind, row: &InflightTurnState) -> bool {
     if !o_answers_input(row) {
-        return;
+        return false;
     }
     let (provider, row) = (provider.clone(), row.clone());
     let deadline = Instant::now() + std::time::Duration::from_millis(250);
-    let _ = tokio::task::spawn_blocking(move || capture_blocking(&provider, &row, deadline)).await;
+    tokio::task::spawn_blocking(move || capture_blocking(&provider, &row, deadline))
+        .await
+        .unwrap_or(false)
 }
 
-fn capture_blocking(provider: &ProviderKind, row: &InflightTurnState, deadline: Instant) {
+fn capture_blocking(provider: &ProviderKind, row: &InflightTurnState, deadline: Instant) -> bool {
     let Some(nonce) = row.turn_nonce.as_ref().filter(|n| !n.is_empty()) else {
-        return;
+        return false;
     };
     let Some(path) = path(provider, row.channel_id) else {
-        return;
+        return false;
     };
     let file = row.tui_terminal_source_file_identity.or_else(|| {
         let file = std::fs::File::open(row.output_path.as_ref()?).ok()?;
@@ -190,6 +202,7 @@ fn capture_blocking(provider: &ProviderKind, row: &InflightTurnState, deadline: 
         version: 1,
         id: row.user_msg_id,
         source_ids: row.source_message_ids.clone(),
+        origins: row.input_origin_ids.clone(),
         nonce: nonce.clone(),
         session: row.session_id.clone(),
         path: row.output_path.as_ref().map(PathBuf::from),
@@ -205,37 +218,40 @@ fn capture_blocking(provider: &ProviderKind, row: &InflightTurnState, deadline: 
         fs::create_dir_all(path.parent()?).ok()?;
         let _lock = delivery_record::lock_record_path(&path).ok()?;
         let mut pending = load(&path)?;
-        pending.retain(|p| now_epoch_ms().saturating_sub(p.captured_ms) <= LEDGER_RETENTION_MS);
-        if let Some(old) = pending
-            .iter_mut()
-            .find(|p| p.id == captured.id && p.nonce == captured.nonce)
+        if let Some(index) = pending
+            .iter()
+            .position(|p| p.id == captured.id && p.nonce == captured.nonce)
         {
-            if old.path == captured.path
-                && old.file == captured.file
-                && old.start == captured.start
-                && old.input == captured.input
+            let mut old = pending.remove(index);
+            if old.session != captured.session
+                || old.body != captured.body
+                || old.path != captured.path
+                || old.file != captured.file
+                || old.start != captured.start
+                || old.input != captured.input
+                || matches!((&old.manifest, &captured.manifest), (Some(a), Some(b)) if a != b)
             {
-                if old.manifest.is_none() {
-                    old.manifest = captured.manifest;
-                }
-                old.source_ids.extend(captured.source_ids);
-                old.source_ids.sort_unstable();
-                old.source_ids.dedup();
+                return None;
             }
-        } else {
-            pending.push(captured);
+            old.manifest = old.manifest.or(captured.manifest);
+            old.source_ids.extend(captured.source_ids);
+            old.source_ids.sort_unstable();
+            old.source_ids.dedup();
+            old.origins.extend(captured.origins);
+            old.origins.sort();
+            old.origins.dedup();
+            captured = old;
         }
-        if pending.len() > LEDGER_ENTRY_CAP {
-            pending.drain(..pending.len() - LEDGER_ENTRY_CAP);
-        }
-        publish(&path, pending)
+        publish(&path, pending, captured)
     };
     if publish().is_none() {
         tracing::warn!(
             channel_id = row.channel_id,
             "O input context capture unconfirmed"
         );
+        return false;
     }
+    true
 }
 
 fn insert(ledger: &mut CompletedTurnLedger, pending: &Pending, posted_ms: u64) {
@@ -274,9 +290,12 @@ async fn publish_shared_delivery(
     sources.extend(&captured.source_ids);
     sources.sort_unstable();
     sources.dedup();
-    let origins =
-        crate::services::discord::receipt_settle::delivery_origins(channel, captured.id, &sources)
-            .collect::<Vec<_>>();
+    let mut origins = captured.origins.clone();
+    origins.extend(crate::services::discord::receipt_settle::delivery_origins(
+        channel,
+        captured.id,
+        &sources,
+    ));
     let confirmed_at = i64::try_from(posted_ms)
         .ok()
         .and_then(chrono::DateTime::from_timestamp_millis)
@@ -376,6 +395,7 @@ pub async fn project(shared: &SharedData, provider: &ProviderKind, channel: u64)
                 }
                 matches!(result, Ok(Ok(())))
             }
+            (None, Some(_)) => captured.origins.is_empty(),
             _ => true,
         };
         let (path, provider) = (path.clone(), provider.clone());

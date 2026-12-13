@@ -433,6 +433,7 @@ pub async fn settle_marked_row(
 }
 
 /// The managed rows a boot restore was handed, to settle any it removes without an ending.
+#[derive(Default)]
 pub struct BootReceipts {
     watched: Vec<InflightTurnState>,
 }
@@ -467,6 +468,11 @@ pub async fn settle_boot(
 }
 
 impl BootReceipts {
+    pub(in crate::services::discord) fn handled(&mut self, state: &InflightTurnState) {
+        self.watched
+            .retain(|row| row.channel_id != state.channel_id || row.turn_nonce != state.turn_nonce);
+    }
+
     /// After the restore: a handed row it removed while no row of the same execution remains
     /// ended without a recorded terminal, so it failed. An earlier receipt wins over this one.
     pub(in crate::services::discord) async fn settle_cleared(
