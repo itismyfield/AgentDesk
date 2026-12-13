@@ -44,13 +44,19 @@ def main(argv=None):
     down = commands.add_parser("down", help="Stop and remove one isolated instance")
     down.add_argument("--instance", required=True)
     up = commands.add_parser("up")
-    up.add_argument("--instance", required=True)
-    up.add_argument("--head", required=True)
-    up.add_argument("--binary-sha256", required=True)
-    up.add_argument("--wall-timeout", type=float, required=True)
-    up.add_argument("--stop-grace", type=float, required=True)
+    measure = commands.add_parser("measure")
+    for run in (up, measure):
+        run.add_argument("--instance", required=True)
+        run.add_argument("--head", required=True)
+        run.add_argument("--binary-sha256", required=True)
+        run.add_argument("--wall-timeout", type=float, required=True)
+        run.add_argument("--stop-grace", type=float, required=True)
+        run.add_argument("--resources", required=run is measure, help="Resource specification JSON")
     up.add_argument("--max-gateway", type=int, default=1)
-    up.add_argument("--resources", help="Explicit non-secret resource specification JSON")
+    for name in ("source", "scenario", "cache", "key"):
+        measure.add_argument("--" + name, required=True)
+    measure.add_argument("--before")
+    args = None
     try:
         args = parser.parse_args(argv)
         base = safe_absolute(Path.home() / ".adk/dev/instances")
@@ -62,12 +68,18 @@ def main(argv=None):
                              discover_agy_login(Path.home(), instance_root(base, instance_id)) if args.agy_login else None)
         elif args.command == "down":
             result = remove(base, args.instance, os.environ)
-        elif args.command == "up":
+        elif args.command in ("up", "measure"):
             result = supervise(base, args.instance, os.environ, binary_sha256=args.binary_sha256,
                                head=args.head, wall_timeout=args.wall_timeout,
-                               stop_grace=args.stop_grace, max_gateway=args.max_gateway,
+                               stop_grace=args.stop_grace, max_gateway=getattr(args, "max_gateway", 1),
                                resources=read_json(safe_absolute(args.resources)) if args.resources else None,
-                               control_stream=sys.stdin if args.resources else None)
+                               control_stream=sys.stdin if args.command == "up" and args.resources else None,
+                               measurement=args if args.command == "measure" else None)
+            for line in result.pop("evidence", ()):
+                print(line)
+            if result["status"] == "UNEVALUABLE":
+                print(json.dumps(result, sort_keys=True))
+                return 3
         else:
             result = validate(base, args.instance, os.environ,
                               require_credentials=getattr(args, "require_credentials", False))
@@ -101,6 +113,9 @@ def main(argv=None):
         print(json.dumps({"status": "UNEVALUABLE(precondition)"}))
         return 3
     except (InstanceError, OSError, ValueError, TypeError) as error:
+        if getattr(args, "command", None) == "measure":
+            print(json.dumps({"status": "UNEVALUABLE", "live_ready": False}))
+            return 3
         reason = str(error) or "invalid isolated instance declaration"
         print(json.dumps({"status": "REJECTED", "reason": reason}))
         return 2
