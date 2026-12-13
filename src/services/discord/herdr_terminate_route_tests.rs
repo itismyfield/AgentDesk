@@ -130,9 +130,9 @@ fn rig_child(name: &str) -> Option<(herdr::P11TerminationRig, tokio::runtime::Ru
 fn closes(rig: &herdr::P11TerminationRig) -> usize {
     let writes = rig.writes_with_params();
     assert!(
-        writes
-            .iter()
-            .all(|(method, params)| method == "pane.close" && *params == json!({"pane_id": PANE})),
+        writes.iter().all(|(method, params)| {
+            method == herdr::SINGLE_PANE_TERMINATION && *params == json!({"pane_id": PANE})
+        }),
         "only closes of the rig's pane: {writes:?}"
     );
     writes.len()

@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};
 
-use super::surface_policy::{Relation, policy_endpoint, relation};
+use super::surface_policy::{Relation, relation};
 use crate::config::session_hosts::{self, ChannelEndpoint};
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedObservation, HostedRecord, HostedState,
@@ -25,7 +25,7 @@ pub enum PolicyHost {
 
 /// The boot entry of `channel` itself, else of the parent a resolved child follows.
 pub fn parent_policy(channel: u64) -> PolicyHost {
-    match policy_endpoint(channel, session_hosts::herdr_endpoint) {
+    match session_hosts::configured_route_endpoint(channel) {
         Ok(Some((endpoint, via_parent))) => PolicyHost::Herdr {
             endpoint,
             via_parent,

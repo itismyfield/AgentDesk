@@ -443,6 +443,12 @@ pub fn herdr_endpoint(channel: u64) -> Option<ChannelEndpoint> {
     with_boot(|boot| boot.and_then(|boot| boot.herdr_endpoint(channel)).cloned())
 }
 
+pub(crate) fn configured_route_endpoint(
+    channel: u64,
+) -> Result<Option<(ChannelEndpoint, Option<u64>)>, &'static str> {
+    crate::services::session_host::surface_policy::policy_endpoint(channel, herdr_endpoint)
+}
+
 /// Whether boot config routes this channel to a Herdr endpoint; callers outside the host-policy owners ask this instead of reading the endpoint.
 pub fn has_herdr_endpoint(channel: u64) -> bool {
     with_boot(|boot| boot.is_some_and(|boot| boot.herdr_endpoint(channel).is_some()))
