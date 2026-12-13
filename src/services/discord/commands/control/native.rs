@@ -113,7 +113,9 @@ mod settlement {
     ) -> Result<(), String> {
         let discarded = {
             let state = owner.lock().await;
-            let clear = state.settlement().clear_fence()
+            let clear = state
+                .settlement()
+                .clear_fence()
                 .filter(|clear| clear.fence().request == request)
                 .ok_or("native clear fence changed")?;
             if clear.host_result() == Some(&result) {
@@ -122,13 +124,18 @@ mod settlement {
             if clear.selector_result().is_none() || clear.host_result().is_some() {
                 return Err("native clear selector or host changed".into());
             }
-            clear.discarded().ok_or("native clear removal unconfirmed")?.clone()
+            clear
+                .discarded()
+                .ok_or("native clear removal unconfirmed")?
+                .clone()
         };
 
         super::clear_session_memory(shared, channel).await;
         super::clear_process_reset_pending(shared, channel).await;
         crate::services::discord::catch_up::retry_state::discard_cleared_backlog(
-            shared, &ProviderKind::Claude, channel,
+            shared,
+            &ProviderKind::Claude,
+            channel,
             &crate::services::turn_orchestrator::ClearChannelResult {
                 discarded_message_ids: discarded.into_iter().map(MessageId::new).collect(),
                 ..Default::default()
@@ -136,11 +143,21 @@ mod settlement {
         );
 
         let mut state = owner.lock().await;
-        let permit = state.settlement().clear_permit()
-            .filter(|_| state.settlement().clear_fence().is_some_and(|clear| clear.fence().request == request))
+        let permit = state
+            .settlement()
+            .clear_permit()
+            .filter(|_| {
+                state
+                    .settlement()
+                    .clear_fence()
+                    .is_some_and(|clear| clear.fence().request == request)
+            })
             .ok_or("native clear permit changed")?;
-        state.commit_clear(ClearEvent::Ack(permit, ClearAck::Host(result)))
-            .await.map(|_| ()).map_err(|error| format!("{error:?}"))
+        state
+            .commit_clear(ClearEvent::Ack(permit, ClearAck::Host(result)))
+            .await
+            .map(|_| ())
+            .map_err(|error| format!("{error:?}"))
     }
 
     fn unconfirmed(detail: &str) -> super::super::ClearReport {
@@ -431,7 +448,14 @@ mod settlement {
             .is_some();
         drop(state);
         if !finished_host && fence.host.is_none() {
-            commit_verified_clear_host(shared, channel, owner, fence.request, ClearHostResult::VerifiedAbsent).await?;
+            commit_verified_clear_host(
+                shared,
+                channel,
+                owner,
+                fence.request,
+                ClearHostResult::VerifiedAbsent,
+            )
+            .await?;
         }
         drop(transition);
         if let Some(host) = fence.host
@@ -469,4 +493,6 @@ mod settlement {
 }
 
 #[cfg(unix)]
-pub(in crate::services::discord) use settlement::{clear as native_clear, commit_verified_clear_host};
+pub(in crate::services::discord) use settlement::{
+    clear as native_clear, commit_verified_clear_host,
+};

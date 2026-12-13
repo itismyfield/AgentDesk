@@ -19,7 +19,8 @@ impl GuardedClearOutcome {
         };
         Self::checked(provider, snapshot, true, |current| {
             !nonce.is_empty() && current.hosted_execution_nonce.as_deref() == Some(nonce)
-        }).0
+        })
+        .0
     }
 
     pub(in crate::services::discord) fn for_downtime(

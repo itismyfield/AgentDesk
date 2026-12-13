@@ -18,9 +18,18 @@ fn with_paths<T>(
     effect: blake3::Hash,
     body: impl FnOnce(&ProviderKind, &Path, &Path) -> Result<T, String>,
 ) -> Result<T, String> {
-    let provider = row.provider_kind().ok_or("native projection provider missing")?;
-    let path = inflight::inflight_state_path(&base.join("runtime/discord_inflight"), &provider, row.channel_id);
-    if !path.parent().is_some_and(|parent| parent.canonicalize().as_deref().ok() == Some(parent)) {
+    let provider = row
+        .provider_kind()
+        .ok_or("native projection provider missing")?;
+    let path = inflight::inflight_state_path(
+        &base.join("runtime/discord_inflight"),
+        &provider,
+        row.channel_id,
+    );
+    if !path
+        .parent()
+        .is_some_and(|parent| parent.canonicalize().as_deref().ok() == Some(parent))
+    {
         return Err("unverified_directory".into());
     }
     let _lock = inflight::lock_inflight_state_path(&path)?;
@@ -34,7 +43,10 @@ fn read(path: &Path) -> io::Result<(InflightTurnState, File)> {
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)?;
     if !file.metadata()?.is_file() {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "projection is not a regular file"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "projection is not a regular file",
+        ));
     }
     let mut raw = String::new();
     file.read_to_string(&mut raw)?;
@@ -55,7 +67,8 @@ fn ordered(row: &InflightTurnState) -> Option<(u64, i64, u64, u64)> {
         || row.updated_at.is_empty()
         || row.runtime_kind_unknown_on_disk
         || matches!(row.host_locator, Some(PersistedHostLocator::Unknown(_)))
-        || [&row.turn_nonce, &row.hosted_execution_nonce].into_iter()
+        || [&row.turn_nonce, &row.hosted_execution_nonce]
+            .into_iter()
             .any(|nonce| nonce.as_ref().is_none_or(|nonce| nonce.trim().is_empty()))
     {
         return None;
@@ -127,11 +140,16 @@ pub(in crate::services::discord::turn_finalizer) fn stage(
         }
         file.sync_all().map_err(|error| error.to_string())?;
         if !staged {
-            if !matches!(fs::symlink_metadata(retired), Err(error) if error.kind() == io::ErrorKind::NotFound) {
+            if !matches!(fs::symlink_metadata(retired), Err(error) if error.kind() == io::ErrorKind::NotFound)
+            {
                 return Err("native projection retirement name already exists".into());
             }
             inflight::log_inflight_remove(
-                provider, row.channel_id, row.user_msg_id, "native_projection_retirement", path,
+                provider,
+                row.channel_id,
+                row.user_msg_id,
+                "native_projection_retirement",
+                path,
             );
             inflight::rename_locked_row(path, retired).map_err(|error| error.to_string())?;
         }
@@ -141,7 +159,11 @@ pub(in crate::services::discord::turn_finalizer) fn stage(
     })
 }
 
-pub(super) fn discard(base: &Path, expected: &InflightTurnState, effect: blake3::Hash) -> Result<(), String> {
+pub(super) fn discard(
+    base: &Path,
+    expected: &InflightTurnState,
+    effect: blake3::Hash,
+) -> Result<(), String> {
     with_paths(base, expected, effect, |_, path, retired| {
         match read(retired) {
             Ok((row, _)) if same_row(expected, &row) => {

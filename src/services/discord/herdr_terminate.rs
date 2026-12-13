@@ -515,8 +515,7 @@ async fn terminate_scoped(
             .await
             {
                 Ok(Authority::Claimed(claim))
-                    if claim.fence().execution_nonce()
-                        == record.execution_nonce =>
+                    if claim.fence().execution_nonce() == record.execution_nonce =>
                 {
                     Some(claim)
                 }
@@ -680,7 +679,9 @@ async fn settle_owned_termination(
     claim: Option<super::turn_finalizer::native_control::Claim>,
 ) -> Result<bool, TerminationResult> {
     use super::turn_finalizer::{native_control::cancel_owned, native_effects::NativeEffectPorts};
-    use crate::services::turn_orchestrator::native_settlement::{ClearHostResult, NativeControlResult};
+    use crate::services::turn_orchestrator::native_settlement::{
+        ClearHostResult, NativeControlResult,
+    };
     let Some(owners) = shared.restart.native_channel_owners.get() else {
         return Ok(false);
     };
@@ -723,8 +724,14 @@ async fn settle_owned_termination(
     };
     if let Some((request, host, id)) = target {
         crate::services::discord::commands::control::native::commit_verified_clear_host(
-            shared, channel, &owner, request, ClearHostResult::ExactEnd(host),
-        ).await.map_err(failure)?;
+            shared,
+            channel,
+            &owner,
+            request,
+            ClearHostResult::ExactEnd(host),
+        )
+        .await
+        .map_err(failure)?;
         if let Some(id) = id {
             NativeEffectPorts::new(shared)
                 .drive(&owner, &id)

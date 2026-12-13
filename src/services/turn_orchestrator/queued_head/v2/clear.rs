@@ -301,9 +301,12 @@ fn clear_marker(
     token: &str,
     channel: ChannelId,
 ) -> Result<Option<ClearMarker>, String> {
-    capture_clear_marker(provider, token, channel).map(|marker| marker.map(|(item, digest)| {
-        ClearMarker { identity: sources::identity(&item), digest }
-    }))
+    capture_clear_marker(provider, token, channel).map(|marker| {
+        marker.map(|(item, digest)| ClearMarker {
+            identity: sources::identity(&item),
+            digest,
+        })
+    })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -411,7 +414,10 @@ impl Owner {
         let (provider, token) = (&persistence.provider, persistence.token_hash.as_str());
         let bytes = serde_json::to_vec(expected).map_err(|error| error.to_string())?;
         let digest = blake3::hash(&bytes).to_hex().to_string();
-        let marker_digest = expected.marker.as_ref().map(|marker| marker.digest.as_str());
+        let marker_digest = expected
+            .marker
+            .as_ref()
+            .map(|marker| marker.digest.as_str());
         if let Some((prior, proof)) = &self.snapshot.native_clear
             && *prior == request
         {

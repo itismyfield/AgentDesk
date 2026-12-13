@@ -107,7 +107,8 @@ pub async fn reap_inflight_rows_at_boot_blocking(
         pg_pool.clone(),
         prepare,
         protected,
-    ).await
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -231,7 +232,9 @@ fn reap_inflight_rows_except(
     for path in entries.flatten().map(|entry| entry.path()) {
         match path.extension().and_then(|ext| ext.to_str()) {
             Some("json") if !protected.contains(&channel_id_from_path(&path)) => rows.push(path),
-            Some("lock") if !protected.contains(&channel_id_from_path(&path.with_extension(""))) => {
+            Some("lock")
+                if !protected.contains(&channel_id_from_path(&path.with_extension(""))) =>
+            {
                 report.reaped_orphan_sidecars += usize::from(reap_orphan_sidecar(&path, cutoff));
             }
             _ => {}

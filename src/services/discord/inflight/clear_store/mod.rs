@@ -607,7 +607,10 @@ pub(in crate::services::discord) fn unlink_locked_row(path: &Path) -> std::io::R
     fs::remove_file(path)
 }
 
-pub(in crate::services::discord) fn rename_locked_row(from: &Path, to: &Path) -> std::io::Result<()> {
+pub(in crate::services::discord) fn rename_locked_row(
+    from: &Path,
+    to: &Path,
+) -> std::io::Result<()> {
     fs::rename(from, to)
 }
 

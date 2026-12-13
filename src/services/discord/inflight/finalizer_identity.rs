@@ -4,7 +4,9 @@ use std::path::Path;
 use super::{InflightTurnState, lock_inflight_state_path, persist_under_lock};
 use crate::services::provider::ProviderKind;
 
-pub(in crate::services::discord) fn parse_inflight_state_content(content: &str) -> serde_json::Result<InflightTurnState> {
+pub(in crate::services::discord) fn parse_inflight_state_content(
+    content: &str,
+) -> serde_json::Result<InflightTurnState> {
     parse_inflight_state_content_with_finalizer_backfill(content).map(|(state, _)| state)
 }
 
