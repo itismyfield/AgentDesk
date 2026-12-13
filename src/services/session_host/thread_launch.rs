@@ -257,17 +257,14 @@ pub async fn turn_tmux_create_permit(
     session_key: Option<&str>,
 ) -> Option<TmuxCreatePermit> {
     let facts = ThreadLaunchFacts::new(channel_id, ThreadLaunchQuery::Turn);
-    let row = match &facts.policy {
-        PolicyHost::Herdr {
-            via_parent: Some(_),
-            ..
-        } => read_row(pool, session_key).await,
-        PolicyHost::Tmux => Ok(None),
-        _ => return None,
+    let launch = match facts.preflight(Some(provider)) {
+        Some(launch) => launch,
+        None => {
+            let row = read_row(pool, session_key).await;
+            facts.with_observation(session_key, &row).judge(provider)
+        }
     };
-    facts
-        .with_observation(session_key, &row)
-        .judge(provider)
+    launch
         .tmux_create_permit(Some(channel_id), provider.clone())
         .ok()
 }

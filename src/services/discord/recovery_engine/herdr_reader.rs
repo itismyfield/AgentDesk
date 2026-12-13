@@ -193,6 +193,9 @@ fn replay_channel(
         let id = ChannelId::new(channel);
         let _ = runtime.block_on(resolve_thread_parent_and_record(&http, id));
     }
+    if relation(channel) == Relation::Unresolved {
+        return Some(channel);
+    }
     thread_host::checked_child_endpoint(channel, row)?;
     if record.state == HostedState::Pending {
         if owner.provider != "claude" || (record.location.is_some() && record.expected.is_none()) {
@@ -304,6 +307,9 @@ fn reconnect_pass(shared: &Arc<SharedData>, provider: &ProviderKind, boot: bool)
         }
         if let Some(channel) = child {
             held.insert(channel);
+            if relation(channel) == Relation::Unresolved {
+                continue;
+            }
         } else if boot {
             continue;
         }

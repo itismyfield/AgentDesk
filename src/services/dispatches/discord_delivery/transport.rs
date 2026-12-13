@@ -370,31 +370,28 @@ async fn inspect_slot_thread(
     token: &str,
     parent: u64,
     thread_id: &str,
-) -> Result<serde_json::Value, String> {
+) -> Result<Option<serde_json::Value>, String> {
     let url = discord_api_url(
         &transport.discord_api_base,
         &format!("/channels/{thread_id}"),
     );
-    let info: serde_json::Value = client
+    let response = client
         .get(url)
         .header("Authorization", format!("Bot {token}"))
         .send()
         .await
-        .and_then(reqwest::Response::error_for_status)
+        .map_err(|error| format!("inspect slot thread {thread_id}: {error}"))?;
+    if response.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(None);
+    }
+    let info: serde_json::Value = response
+        .error_for_status()
         .map_err(|error| format!("inspect slot thread {thread_id}: {error}"))?
         .json()
         .await
         .map_err(|error| format!("decode slot thread {thread_id}: {error}"))?;
-    if info["parent_id"]
-        .as_str()
-        .and_then(|id| id.parse::<u64>().ok())
-        != Some(parent)
-    {
-        return Err(format!(
-            "slot thread {thread_id} does not belong to {parent}"
-        ));
-    }
-    Ok(info)
+    let parent_id = info["parent_id"].as_str().and_then(|id| id.parse().ok());
+    Ok((parent_id == Some(parent)).then_some(info))
 }
 
 async fn release_slot_thread(
@@ -455,7 +452,19 @@ pub async fn reset_stale_slot_thread_if_needed(
     let Some(thread_id) = slot_binding.thread_id.as_deref() else {
         return Ok(false);
     };
-    let thread_info = inspect_slot_thread(transport, client, token, parent, thread_id).await?;
+    let Some(thread_info) =
+        inspect_slot_thread(transport, client, token, parent, thread_id).await?
+    else {
+        release_slot_thread(
+            transport,
+            slot_binding,
+            parent,
+            dispatch_id,
+            exclude_entry_id,
+        )
+        .await?;
+        return Ok(true);
+    };
     let total_message_sent = thread_info
         .get("total_message_sent")
         .and_then(|value| value.as_u64())

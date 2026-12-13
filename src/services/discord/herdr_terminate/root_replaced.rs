@@ -250,15 +250,18 @@ fn local(
     if owner.discord_token_hash != shared.token_hash
         || owner.owner_node != node
         || owner.runtime_root != root.display().to_string()
-        || record.location.as_ref().is_none_or(|at| {
-            at.host != "herdr"
-                || at.execution_node != node
-                || endpoint.execution_node != node
-                || at.endpoint_config_key != endpoint.key
-                || std::path::Path::new(&at.socket_addr) != endpoint.socket_path
-                || at.named_session != endpoint.herdr_session
-                || at.pane_id.is_empty()
-        })
+        || record
+            .location
+            .as_ref()
+            .map_or(!never_placed(record), |at| {
+                at.host != "herdr"
+                    || at.execution_node != node
+                    || endpoint.execution_node != node
+                    || at.endpoint_config_key != endpoint.key
+                    || std::path::Path::new(&at.socket_addr) != endpoint.socket_path
+                    || at.named_session != endpoint.herdr_session
+                    || at.pane_id.is_empty()
+            })
     {
         return Err("local owner or endpoint differs".into());
     }
@@ -353,14 +356,19 @@ pub(in crate::services::discord) fn settlement_confirmed(row: &HostedObservation
         return false;
     };
     record.state == HostedState::Retired
-        && cache(|entries| {
-            entries.get(&row.session_id()).is_some_and(|old| {
-                old.row == *row
-                    && old.row.session_key() == row.session_key()
-                    && old.result == Recovery::Retired
-            })
-        })
+        && (never_placed(record)
+            || cache(|entries| {
+                entries.get(&row.session_id()).is_some_and(|old| {
+                    old.row == *row
+                        && old.row.session_key() == row.session_key()
+                        && old.result == Recovery::Retired
+                })
+            }))
         && crate::services::claude::herdr_turn::input_held(&record.execution_nonce) == Ok(false)
+}
+
+fn never_placed(record: &HostedExecution) -> bool {
+    record.state == HostedState::Retired && record.location.is_none() && record.expected.is_none()
 }
 
 pub(super) async fn publish_scoped_settlement(
