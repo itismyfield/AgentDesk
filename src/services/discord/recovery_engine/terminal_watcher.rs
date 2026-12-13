@@ -26,6 +26,23 @@ fn terminal_success_watcher_stop_allowed(
     confirmed_end >= tmux_tail_offset && quiet_for >= TERMINAL_SUCCESS_DRAIN_QUIET_PERIOD
 }
 
+pub(super) async fn drained_result<'a>(
+    path: Option<&'a str>,
+    row: &super::inflight::InflightTurnState,
+    session: Option<&str>,
+) -> Option<(&'a str, u64)> {
+    let path = path?;
+    let end = super::success_result_end_offset_after_offset(path, row.last_offset)?;
+    if terminal_success_output_drained_for_recovery(path, end, session).await {
+        return Some((path, end));
+    }
+    tracing::warn!(
+        channel_id = row.channel_id,
+        "recovery: output still draining after terminal success; reattaching watcher"
+    );
+    None
+}
+
 pub(super) async fn terminal_success_output_drained_for_recovery(
     output_path: &str,
     confirmed_end: u64,

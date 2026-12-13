@@ -5,7 +5,7 @@ pub(in crate::services::discord) const RUNTIME_PORTS: RuntimePorts = RuntimePort
     catch_up_retry_sweep: crate::services::discord::catch_up::catch_up_missed_messages_for_retry,
     clear_restart_report_for_orphan:
         crate::services::discord::restart_report::clear_restart_report_for_orphan,
-    load_restart_report: crate::services::discord::restart_report::load_restart_report,
+    load_restart_report: crate::services::discord::restart_report::load_for_restore,
     clear_loaded_restart_report:
         crate::services::discord::restart_report::clear_loaded_restart_report,
     idle_tmux_repair_ready_for_input:
