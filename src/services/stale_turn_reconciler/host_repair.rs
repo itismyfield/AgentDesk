@@ -9,11 +9,13 @@ use crate::db::dispatched_sessions::hosted_execution::{
 };
 use crate::domain::session_identity::tmux_name_from_session_key;
 use crate::services::session_host::{
-    AutomaticEffect, GuardVerdict, HostKind, HostLiveness, HostSessionRef, HostWitness,
-    ResolvedSessionTarget, SessionTargetEvidence, SessionTargetEvidenceSource, SessionTargetInput,
-    StateChange, TargetHost, TmuxHost, UnknownHost, guard_first_state_change, probe_for_policy,
+    AutomaticEffect, GuardVerdict, HostKind, HostLiveness, HostWitness, ResolvedSessionTarget,
+    SessionTargetEvidence, SessionTargetEvidenceSource, SessionTargetInput, StateChange,
+    TargetHost, TmuxHost, UnknownHost, guard_first_state_change, probe_for_policy,
     resolve_session_target, session_record_witness,
 };
+
+use super::policy_maintenance::MaintenanceDeadline;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Deferral {
@@ -101,16 +103,6 @@ fn policy_target(session_key: &str, lookup: HostedLookup) -> Result<LegacyTarget
     }
 }
 
-fn resolve_blocking(pool: &PgPool, session_key: &str) -> Result<LegacyTarget, Deferral> {
-    let key = session_key.to_string();
-    crate::utils::async_bridge::block_on_pg_result(
-        pool,
-        move |bridge_pool| async move { Ok(resolve_policy_target_pg(&bridge_pool, &key).await) },
-        |error| error,
-    )
-    .unwrap_or_else(|error| Err(defer("lookup_failed", error)))
-}
-
 fn deferred(deferral: Deferral) -> Value {
     json!({ "state": "unknown", "reason": deferral.reason, "detail": deferral.detail })
 }
@@ -123,37 +115,41 @@ pub(super) fn valid_session_key(session_key: &str) -> Result<String, String> {
     Ok(trimmed.to_string())
 }
 
-pub(crate) fn observe_session_host(pool: &PgPool, session_key: &str) -> Result<Value, String> {
-    observe_session_host_with(pool, session_key, |session, budget| {
-        TmuxHost.liveness_within(session, budget)
-    })
-}
-
-pub(crate) fn observe_session_host_with(
+pub(super) async fn observe_session_host(
     pool: &PgPool,
     session_key: &str,
-    probe: impl FnOnce(HostSessionRef<'_>, Duration) -> HostLiveness,
+    deadline: MaintenanceDeadline,
 ) -> Result<Value, String> {
     let session_key = valid_session_key(session_key)?;
-    let legacy = match resolve_blocking(pool, &session_key) {
-        Ok(legacy) => legacy,
-        Err(deferral) => return Ok(deferred(deferral)),
+    let legacy = match deadline
+        .run(resolve_policy_target_pg(pool, &session_key))
+        .await
+    {
+        Ok(Ok(legacy)) => legacy,
+        Ok(Err(deferral)) => return Ok(deferred(deferral)),
+        Err(error) => return Ok(deferred(defer("lookup_failed", error))),
     };
-    let budget = crate::utils::bridge_deadline::remaining()
-        .unwrap_or(Duration::from_secs(2))
-        .min(Duration::from_secs(2));
-    let answer = probe_for_policy(&legacy.target, |session| match budget.is_zero() {
-        true => HostLiveness::ProbeError,
-        false => probe(session, budget),
-    });
-    Ok(match answer.js_state() {
-        "unknown" => deferred(defer("probe_failed", session_key)),
-        state => json!({
-            "state": state,
-            "session_id": legacy.session_id,
-            "tmux_name": legacy.tmux_name(),
-        }),
+    let observed = tokio::task::spawn_blocking(move || {
+        let max = Duration::from_secs(2);
+        let budget = deadline.remaining().unwrap_or(max).min(max);
+        let answer = probe_for_policy(&legacy.target, |session| {
+            if budget.is_zero() {
+                HostLiveness::ProbeError
+            } else {
+                TmuxHost.liveness_within(session, budget)
+            }
+        });
+        match answer.js_state() {
+            "unknown" => deferred(defer("probe_failed", session_key)),
+            state => json!({
+                "state": state,
+                "session_id": legacy.session_id,
+                "tmux_name": legacy.tmux_name(),
+            }),
+        }
     })
+    .await;
+    Ok(observed.unwrap_or_else(|error| deferred(defer("probe_failed", error.to_string()))))
 }
 
 #[derive(Debug, Deserialize)]
