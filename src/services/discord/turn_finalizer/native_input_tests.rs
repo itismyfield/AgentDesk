@@ -772,6 +772,7 @@ mod native_redesign_red {
         },
     };
     use crate::services::tui_input::human_frame::history::v2::Registry;
+    use crate::services::turn_orchestrator::pending_queue_persistence::pending_queue_file_path;
     use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
     use serde_json::{Value, json};
     use std::path::{Path, PathBuf};
@@ -926,10 +927,7 @@ mod native_redesign_red {
             port_for_tests(channel(0), shared.clone(), recovered.bindings.clone()),
         );
         let follow = port.clone();
-        let latched = tokio::spawn(async move {
-            recovered.poll_port(&port).await;
-            recovered
-        });
+        let latched = tokio::spawn(async move { recovered.poll_port(&port).await });
         assert!(pause.entered(WAIT_CAP).await);
         assert_eq!(a_receipt.receipt_counts(), (1, 0));
         let same_channel = pending_retry(follow, WAIT_CAP).await;
@@ -1639,6 +1637,8 @@ mod native_redesign_red {
                 }
                 assert_eq!(receipt.calls().submissions, 0);
                 r3_keyed(&shared, channel, &id, &key).await;
+                let queue = pending_queue_file_path(&ProviderKind::Claude, &shared.token_hash, ChannelId::new(channel)).unwrap();
+                let original = std::fs::read(&queue).unwrap();
                 let path = root.join(format!(
                     "runtime/native-settlement/claude~{}/{channel}.json",
                     shared.token_hash
@@ -1672,6 +1672,7 @@ mod native_redesign_red {
                     Some(&fixture.ticket)
                 );
                 assert_eq!(phase(&owner, &id).await.receipts().unwrap().len(), 1);
+                assert_eq!(std::fs::read(queue).unwrap(), original);
                 (calls.snapshots, calls.registrations, snapshots[0].len())
             });
             work.push(await_within(job, WAIT_CAP).await.unwrap());
