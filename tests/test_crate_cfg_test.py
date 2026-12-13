@@ -371,6 +371,25 @@ fn helper() {}
         result = self.run_gate("HEAD^1")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_baseline_and_attach_share_one_tree_lookup(self):
+        self.snapshot()
+        self.write(ATTACH_LIST, ATTACH_ROW)
+        self.commit_base()
+        self.write(ATTACH_PATH, ATTACH_ITEM + "\n")
+        found = gate.scan(self.root)
+
+        with patch.object(gate, "git", wraps=gate.git) as git, redirect_stdout(StringIO()):
+            self.assertEqual(gate.check(self.root, found, "HEAD"), 0)
+        lookups = [entry.args for entry in git.call_args_list if entry.args[1] == "ls-tree"]
+        self.assertEqual(len(lookups), 1)
+        self.assertEqual(lookups[0][-3:], ("--", gate.BASELINE, ATTACH_LIST))
+
+        added = ATTACH_ROW.replace("\tprobe\t", "\tsecond\t")
+        self.write(ATTACH_LIST, ATTACH_ROW + added)
+        with redirect_stdout(StringIO()) as output:
+            self.assertEqual(gate.check(self.root, found, "HEAD"), 1)
+        self.assertIn(f"CFG_TEST_ATTACH_FAIL added row {added}", output.getvalue())
+
     def test_attach_rejects_a_one_character_change(self):
         self.snapshot()
         self.write(ATTACH_LIST, ATTACH_ROW)

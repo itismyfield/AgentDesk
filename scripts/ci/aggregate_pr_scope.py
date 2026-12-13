@@ -30,13 +30,19 @@ def positive_int(value, field):
 
 
 def exact_ids(value, field):
-    if not isinstance(value, list) or any(
-        not isinstance(row, list) or len(row) != 2
-        or any(not isinstance(part, str) or not part for part in row)
-        for row in value
-    ):
-        raise ValueError(f"{field} must contain [binary ID, test name] pairs")
-    ids = frozenset(map(tuple, value))
+    error = f"{field} must contain [binary ID, test name] pairs"
+    if not isinstance(value, list):
+        raise ValueError(error)
+
+    def pair(row):
+        if not isinstance(row, list) or len(row) != 2:
+            raise ValueError(error)
+        binary, name = row
+        if not isinstance(binary, str) or not binary or not isinstance(name, str) or not name:
+            raise ValueError(error)
+        return binary, name
+
+    ids = frozenset(map(pair, value))
     if len(ids) != len(value):
         raise ValueError(f"{field} contains duplicate test IDs")
     return ids

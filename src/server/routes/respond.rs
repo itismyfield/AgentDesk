@@ -1,6 +1,7 @@
 //! JSON reply shapes shared by route handlers.
 
 use axum::{Json, http::StatusCode};
+use poise::serenity_prelude::ChannelId;
 use serde_json::{Value, json};
 
 use crate::error::{AppError, ErrorCode};
@@ -12,6 +13,13 @@ pub(super) const POOL_UNAVAILABLE: &str = "postgres pool unavailable";
 /// `{"error"}` with `status`; the body is the shared `utils::api` error body.
 pub(super) fn error(status: StatusCode, error: impl std::fmt::Display) -> Reply {
     (status, crate::utils::api::bad_request(error).1)
+}
+
+pub(super) fn channel_id(raw: &str) -> Result<ChannelId, Reply> {
+    match raw.trim().parse::<u64>() {
+        Ok(id) if id != 0 => Ok(ChannelId::new(id)),
+        _ => Err(error(StatusCode::BAD_REQUEST, "invalid channel_id")),
+    }
 }
 
 pub(super) fn ok(body: Value) -> Reply {

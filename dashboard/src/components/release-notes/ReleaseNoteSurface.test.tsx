@@ -4,7 +4,6 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ReleaseNote } from "../../api/releaseNotes";
 import ReleaseNoteSurface from "./ReleaseNoteSurface";
-import { RELEASE_NOTES_CATALOG_ID } from "./releaseNotesCatalog";
 
 const tr = (ko: string) => ko;
 const SURFACE = "release-notes-20261203";
@@ -26,7 +25,7 @@ function note(dataModel: Record<string, unknown> | null, components: object[] = 
     created_at: "2026-12-03T00:00:00Z",
     updated_at: "2026-12-03T00:00:00Z",
     messages: [
-      { version: "1.0", createSurface: { surfaceId: SURFACE, catalogId: RELEASE_NOTES_CATALOG_ID } },
+      { version: "1.0", createSurface: { surfaceId: SURFACE, catalogId: "https://agentdesk.local/a2ui/catalogs/release-notes/v1/catalog.json" } },
       {
         version: "1.0",
         updateComponents: {

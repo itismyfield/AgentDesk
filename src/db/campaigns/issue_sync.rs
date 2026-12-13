@@ -8,7 +8,7 @@ use sqlx::{PgPool, types::Json};
 
 use super::{
     AutoClosedFrom, Campaign, CampaignError, CampaignStatus, DriftReason, EvidenceRecord,
-    IssueDrift, Node, NodeStatus, issue_identity, store_revision,
+    IssueDrift, Node, NodePhase, NodeStatus, issue_identity, store_revision,
 };
 use crate::utils::github_links::normalize_github_issue_url;
 
@@ -109,6 +109,10 @@ fn is_finished(status: NodeStatus) -> bool {
     matches!(status, NodeStatus::Completed | NodeStatus::Skipped)
 }
 
+fn held_after_merge(node: &Node) -> bool {
+    node.input.post_merge_hold.is_some() || node.input.phase == Some(NodePhase::DeployCheck)
+}
+
 /// Issue number of a node linked to an issue of `repo`.
 fn linked_number(node: &Node, repo: &str) -> Option<i64> {
     let (node_repo, number) = issue_identity(node.input.issue_url.as_deref())?;
@@ -145,7 +149,7 @@ pub fn fetch_targets(
                 // Only a fresh read may clear a drift report.
                 node.issue_drift.is_some()
                     || !is_finished(node.input.status)
-                        && node.input.post_merge_hold.is_none()
+                        && !held_after_merge(node)
                         && node
                             .auto_closed_from
                             .as_ref()
@@ -286,7 +290,7 @@ fn on_closed(
     } else {
         Decision::Unchanged
     };
-    if is_finished(node.input.status) || node.input.post_merge_hold.is_some() {
+    if is_finished(node.input.status) || held_after_merge(node) {
         return unchanged;
     }
     // A node a person reopened after the automatic close stays open for that closing.
@@ -316,6 +320,7 @@ fn on_closed(
         issue_closed_at: fact.closed_at,
         synced_at: now,
         manually_changed: false,
+        wait: node.input.wait.take(),
     });
     node.input.status = to_status;
     node.input.stage = to_stage.to_owned();
@@ -341,12 +346,10 @@ fn on_open(
         // Consuming the record is a write, so older reads must not act on this node any more.
         node.auto_closed_from = None;
         node.updated_at = now;
-        let untouched = !auto.manually_changed
-            && node.input.status == auto.to_status
-            && node.input.stage == auto.to_stage;
-        if untouched {
+        if auto.can_restore(&node.input) {
             node.input.status = auto.status;
             node.input.stage = auto.stage.clone();
+            node.input.wait = auto.wait.clone();
             node.issue_drift = None;
             node.input.evidence_records.push(EvidenceRecord {
                 summary: format!(

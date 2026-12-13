@@ -67,13 +67,20 @@ class RealTreeTests(unittest.TestCase):
 
 class DetectionTests(FixtureTree):
     def test_only_lexes_candidates_and_reports_mixed_case_owner_write(self):
-        writer = rust_sql("UPDATE AuTo_QuEuE_EnTrIeS SET dispatch_id = $1 WHERE id = $2")
-        files = {"src/db/other.rs": rust_sql("UPDATE jobs SET status = $1"), PROD: writer}
-        with patch.object(guard, "lex_rust", wraps=guard.lex_rust) as lex:
+        unrelated = "UPDATE jobs SET status = $1"
+        writer = f'const OTHER: &str = "{unrelated}";\n' + rust_sql(
+            "UPDATE\nAuTo_QuEuE_EnTrIeS SET dispatch_id = $1 WHERE id = $2"
+        )
+        files = {"src/db/other.rs": rust_sql(unrelated), PROD: writer}
+        with (
+            patch.object(guard, "lex_rust", wraps=guard.lex_rust) as lex,
+            patch.object(guard, "owner_writes", wraps=guard.owner_writes) as writes,
+        ):
             hits = self.hits(files)
-        self.assertEqual(hits, {(PROD, guard.UPDATE_ENTRY_DISPATCH): [3]})
+        self.assertEqual(hits, {(PROD, guard.UPDATE_ENTRY_DISPATCH): [4]})
         self.assertTrue(guard.violations(hits, {}))
         lex.assert_called_once_with(writer)
+        writes.assert_called_once()
 
     def test_new_production_dispatch_insert_is_red(self):
         """T9b: a raw dispatch INSERT outside the guard writes fails the gate."""
