@@ -1472,26 +1472,7 @@ pub async fn tmux_output_watcher_with_restore(
                 turn_data_start_offset,
                 last_observed_generation_mtime_ns,
                 runtime_binding_candidate_offset.unwrap_or(current_offset),
-                crate::services::scheduled_messages::turn_completion::classify(
-                    &full_response,
-                    crate::services::scheduled_messages::turn_completion::terminal_error_event(
-                        &tool_state.transcript_events,
-                    ),
-                    false,
-                ),
             );
-        // Record the scheduled outcome before the pre-panel release can drop the row.
-        if terminal_delivery_committed && let Some(pin) = inflight_before_relay.as_ref() {
-            path_b_record::settle_committed_range(
-                shared.pg_pool.as_ref(),
-                (pin, pin_held),
-                (&tmux_session_name, current_offset),
-                &full_response,
-                &tool_state.transcript_events,
-            )
-            .await;
-        }
-
         // #3646 OBSERVATION-ONLY (event 1/3 — terminal_body_commit): emit once the
         // body commit decision is in hand. The `if terminal_output_committed` guard
         // only GATES the emit, never the cleanup; `inflight_relay_owner` (snapshot)
@@ -2049,11 +2030,10 @@ pub async fn tmux_output_watcher_with_restore(
         );
         let late_held = path_b_record::native_held(&shared, inflight_state.as_ref()).await;
         let watcher_session_id = state.last_session_id.clone();
-        let channel_effects = crate::services::discord::scheduled_turn::channel_effects(
-            shared.pg_pool.as_ref(),
-            &[inflight_before_relay.as_ref(), inflight_state.as_ref()],
-        )
-        .await;
+        let channel_effects = crate::services::discord::channel_effects::for_rows(&[
+            inflight_before_relay.as_ref(),
+            inflight_state.as_ref(),
+        ]);
         if terminal_output_committed {
             persist_watcher_provider_session_id(
                 &shared,
@@ -2252,10 +2232,7 @@ pub async fn tmux_output_watcher_with_restore(
                             assistant_message: &full_response,
                             events: &tool_state.transcript_events,
                             channel_effects,
-                            completion_range: (&tmux_session_name, current_offset),
-                            settle_pin: inflight_before_relay.as_ref(),
                             native_held: (pin_held, late_held),
-                            herdr_held,
                         },
                         || async {
                             crate::services::discord::adk_session::lookup_pending_dispatch_for_thread(

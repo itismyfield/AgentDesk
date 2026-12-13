@@ -2,11 +2,8 @@ use crate::services::discord::turn_finalizer::terminal_handler::native_supply::n
 use super::*;
 use crate::config::TestRuntimeRootGuard;
 use crate::db::test_postgres_db::TestPostgresDb;
-use crate::services::discord::{inflight, scheduled_turn::ScheduledTurnMark};
+use crate::services::discord::inflight;
 use crate::services::discord::{receipt_settle, turn_finalizer::native_prepare::BootInputs};
-use crate::services::scheduled_messages::turn_completion::{
-    ScheduledTurnOutcome, tests::launch_agent_delivery,
-};
 use crate::services::tui_input::human_frame::history::v2::native::{Outcome, Settlement};
 use crate::services::tui_o::writer::input_facts::native::Evidence;
 use serde_json::json;
@@ -176,14 +173,6 @@ async fn transcript(pool: &PgPool, turn_id: &str) -> Option<(String, bool)> {
     .unwrap()
 }
 
-async fn scheduled(
-    pool: &PgPool,
-    turn_id: &str,
-) -> Option<(String, chrono::DateTime<chrono::Utc>)> {
-    sqlx::query_as("SELECT turn_outcome, turn_outcome_at FROM scheduled_message_deliveries WHERE turn_id = $1 AND turn_outcome IS NOT NULL")
-        .bind(turn_id).fetch_optional(pool).await.unwrap()
-}
-
 #[tokio::test]
 async fn native_8148_completion_records_only_its_own_run_once_pg() {
     use crate::db::session_transcripts::{
@@ -198,15 +187,15 @@ async fn native_8148_completion_records_only_its_own_run_once_pg() {
         kind: RecentContextBoundaryKind::Cleared,
         previous_session: None,
     };
-    for (index, (case, outcome, context)) in [
-        ("shared", Some("delivered"), Some(true)),
-        ("scheduled-isolated", Some("delivered"), Some(true)),
-        ("covered", Some("delivered"), Some(true)),
-        ("clear-fence", Some("delivered"), Some(false)),
-        ("cancelled", None, None),
-        ("replaced", None, None),
-        ("cleared", None, None),
-        ("unreadable", None, None),
+    for (index, (case, context)) in [
+        ("shared", Some(true)),
+        ("routine", Some(false)),
+        ("covered", Some(true)),
+        ("clear-fence", Some(false)),
+        ("cancelled", None),
+        ("replaced", None),
+        ("cleared", None),
+        ("unreadable", None),
     ]
     .into_iter()
     .enumerate()
@@ -218,17 +207,14 @@ async fn native_8148_completion_records_only_its_own_run_once_pg() {
             true,
         );
         let mut row = b2b_row(&f);
+        if case == "routine" {
+            row.routine_presentation = row.routine_presentation.clone().isolate_run();
+        }
         let key = TurnKey::new(channel, row.user_msg_id, row.born_generation)
             .with_episode_nonce(row.turn_nonce.as_deref());
         let channel = channel.to_string();
         let clear = || record_recent_context_boundary(Some(pool), &channel, &boundary);
         let turn_id = turn(&row);
-        launch_agent_delivery(pool, case, &turn_id, false, "fail").await;
-        row.scheduled = ScheduledTurnMark::Scheduled {
-            turn_id: turn_id.clone(),
-            isolated: case == "scheduled-isolated",
-            outcome: Some(ScheduledTurnOutcome::ProviderError),
-        };
         inflight::save_inflight_state(&row).unwrap();
         let disposition = if case == "cancelled" {
             Disposition::Cancelled
@@ -237,7 +223,7 @@ async fn native_8148_completion_records_only_its_own_run_once_pg() {
         };
         let evidence = proof(&f, Some("own answer"), disposition);
         let settlement = durable(&f, &evidence);
-        if case == "scheduled-isolated" {
+        if case == "routine" {
             sqlx::query("INSERT INTO routines (id, script_ref, name) VALUES ('native-completion', 'fixture', 'fixture')").execute(pool).await.unwrap();
             sqlx::query("INSERT INTO routine_runs (id, routine_id, turn_id, result_json) VALUES ('run', 'native-completion', $1, $2)")
                 .bind(&turn_id).bind(json!({"channel_id":channel})).execute(pool).await.unwrap();
@@ -267,8 +253,6 @@ async fn native_8148_completion_records_only_its_own_run_once_pg() {
             .fetch_all(pool)
         };
         replay().await;
-        let first = scheduled(pool, &turn_id).await;
-        assert_eq!(first.as_ref().map(|r| r.0.as_str()), outcome, "{case}");
         let saved = rows().await.unwrap();
         assert_eq!(saved.len(), usize::from(context.is_some()), "{case}");
         if let Some(expected) = context {
@@ -290,7 +274,6 @@ async fn native_8148_completion_records_only_its_own_run_once_pg() {
                 clear().await.unwrap();
             }
             replay().await;
-            assert_eq!(scheduled(pool, &turn_id).await, first, "{case}");
             assert_eq!(rows().await.unwrap(), saved, "{case}");
             if matches!(case, "covered" | "clear-fence") {
                 let (pairs, pending) = fetch_recent_channel_prompt_context(pool, &channel, 3)
@@ -565,12 +548,6 @@ async fn native_8148_completion_empty_boot_ignores_watcher_mirror_and_retries_on
     let pool = &fixture.pool;
     let mut row = b2b_row(&f);
     let turn_id = turn(&row);
-    launch_agent_delivery(pool, "native-empty", &turn_id, false, "fail").await;
-    row.scheduled = ScheduledTurnMark::Scheduled {
-        turn_id: turn_id.clone(),
-        isolated: false,
-        outcome: Some(ScheduledTurnOutcome::ProviderError),
-    };
     row.terminal_delivery_committed = true;
     row.full_response = "wrong watcher outcome".into();
     row.user_text = "DISPATCH: unrelated native boot quote".into();
@@ -585,12 +562,6 @@ async fn native_8148_completion_empty_boot_ignores_watcher_mirror_and_retries_on
         "native row reached legacy restore dispatch inference"
     );
     assert!(on_disk(row.channel_id).is_some());
-    assert_eq!(
-        scheduled(pool, &turn_id).await,
-        None,
-        "native row's old mirror cannot settle it at boot"
-    );
-
     let mut row = on_disk(row.channel_id).unwrap();
     row.input_origin_ids = vec!["native-receipt-origin".into()];
     inflight::save_inflight_state(&row).unwrap();
@@ -627,12 +598,7 @@ async fn native_8148_completion_empty_boot_ignores_watcher_mirror_and_retries_on
 
     durable(&f, &evidence);
     fixture.restore(&shared).await;
-    let first = scheduled(pool, &turn_id)
-        .await
-        .expect("empty scheduled outcome");
-    assert_eq!(first.0, "empty_response");
     fixture.restore(&shared).await;
-    assert_eq!(scheduled(pool, &turn_id).await, Some(first));
     assert_eq!(transcript(pool, &turn_id).await, None);
     assert!(cleanup_complete(&f));
     fixture.close().await;
@@ -656,7 +622,6 @@ async fn native_8148_fix1_boot_dynamic_channel_transcript_pg() {
         ("alias", "new-primary", 0, true),
         ("foreign", "foreign", 500, false),
         ("unregistered-key", "different-primary", 0, false),
-        ("scheduled-snapshot", "scheduled-snapshot", 0, false),
     ]
     .into_iter()
     .enumerate()
@@ -695,13 +660,6 @@ async fn native_8148_fix1_boot_dynamic_channel_transcript_pg() {
         }
         row.session_key = Some(key);
         let turn_id = turn(&row);
-        if case == "scheduled-snapshot" {
-            row.scheduled = ScheduledTurnMark::Scheduled {
-                turn_id: turn_id.clone(),
-                isolated: true,
-                outcome: None,
-            };
-        }
         inflight::save_inflight_state(&row).unwrap();
         durable(
             &f,
@@ -825,14 +783,7 @@ async fn native_8148_fix1_live_record_survives_registry_contention_pg() {
     let f = fixture.input(81480535);
     let shared = fixture.shared(1);
     let (key, actor) = b2b_active(&f, &shared).await;
-    let mut row = b2b_row(&f);
-    let turn_id = turn(&row);
-    launch_agent_delivery(&fixture.pool, "native-contention", &turn_id, false, "fail").await;
-    row.scheduled = ScheduledTurnMark::Scheduled {
-        turn_id: turn_id.clone(),
-        isolated: false,
-        outcome: None,
-    };
+    let row = b2b_row(&f);
     inflight::save_inflight_state(&row).unwrap();
     let prepared =
         NativePrepared::capture(&f.history, NS, f.ticket.clone(), key, Some(actor), &shared)
@@ -854,14 +805,6 @@ async fn native_8148_fix1_live_record_survives_registry_contention_pg() {
         .unwrap()
     );
     assert!(cleanup_complete(&f) && on_disk(row.channel_id).is_none());
-    assert_eq!(
-        scheduled(&fixture.pool, &turn_id)
-            .await
-            .map(|(status, _)| status)
-            .as_deref(),
-        Some("empty_response"),
-        "registry contention skipped native completion before cleanup"
-    );
     fixture.close().await;
 }
 

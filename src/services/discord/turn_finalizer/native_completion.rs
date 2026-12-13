@@ -1,5 +1,3 @@
-//! A native-owned turn's completion records, read from its own proven run instead of the bridge
-//! body: the first input reaction, transcript, session selector, scheduled outcome and work dispatch.
 use super::*;
 use crate::db::session_transcripts::{PersistSessionTranscript, SessionTranscriptEvent};
 use crate::services::claude_tui::transcript_tail::claude_transcript_line_timestamp;
@@ -7,9 +5,6 @@ use crate::services::discord::inflight::InflightTurnState;
 use crate::services::discord::outbound::completed_turn_ledger::o_pending;
 use crate::services::discord::turn_finalizer::transcript_lines::{
     WatcherToolState, process_watcher_lines,
-};
-use crate::services::scheduled_messages::turn_completion::{
-    ScheduledTurnOutcome, classify, terminal_error_event,
 };
 use crate::services::tui_input::human_frame::history::v2::Source;
 use crate::services::tui_input::human_frame::history::v2::native::{Disposition, Settlement};
@@ -360,7 +355,7 @@ async fn write(
     let dispatch = row.dispatch_id.as_deref().filter(|_| answered);
     let owns_channel = !isolated && !isolated_run;
     let unprotected = row.replay_receipt_id.is_none() && !row.replay_rerun_blocked();
-    let ordinary = if !row.scheduled.may_settle() && dispatch.is_none() {
+    let ordinary = if dispatch.is_none() {
         // No outcome is classified here, so only an unprotected turn's session is recorded.
         owns_channel && unprotected && actor.and_then(|actor| actor.replay_attempt()).is_none()
     } else {
@@ -380,15 +375,6 @@ async fn write(
     }
     if owns_channel {
         record_selector(shared, row, session).await;
-    }
-    if row.scheduled.may_settle() {
-        let outcome = if answered {
-            // Native terminal evidence has no provider failure flag.
-            classify(body, terminal_error_event(events), false)
-        } else {
-            Some(ScheduledTurnOutcome::EmptyResponse)
-        };
-        crate::services::discord::scheduled_turn::settle(pool, row, outcome).await;
     }
     if dispatch.is_some() {
         crate::services::discord::turn_bridge::complete_work_dispatch_on_turn_end(
