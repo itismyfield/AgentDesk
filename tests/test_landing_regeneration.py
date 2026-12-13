@@ -665,7 +665,7 @@ class LandingRequiredCI(unittest.TestCase):
                       registry_text(ROOT))
 
     def test_head_check_recovers_expired_runner_temp_and_cleans_up_on_reuse(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="landing reuse ") as raw:
+        with tempfile.TemporaryDirectory(prefix="landing reuse ") as raw, patch.dict(os.environ):
             root = Path(raw).resolve()
             repo = root / "repo"
             runner_temp = root / "temp"
@@ -691,12 +691,14 @@ class LandingRequiredCI(unittest.TestCase):
             from tests.test_ci_script_checks_registry import runner_root, run_runner
 
             (runner_root(repo) / self.block.name).write_bytes(self.block.read_bytes())
-            for _ in range(2):
+            os.environ.pop("RUNNER_TEMP", None)
+            hosted = {"RUNNER_TEMP": str(runner_temp)}
+            for runner_env in (hosted, hosted, {}):
                 result = run_runner(repo, "--check", "Check generated documentation at PR head",
-                                    RUNNER_TEMP=str(runner_temp), GFP_HEAD_SHA=sha, GFP_EVENT_NAME="pull_request")
+                                    TMPDIR=str(runner_temp), GFP_HEAD_SHA=sha, GFP_EVENT_NAME="pull_request", **runner_env)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertFalse(worktree.exists())
-                self.assertNotIn(str(worktree), git(["git", "worktree", "list", "--porcelain"]))
+                self.assertEqual(list(runner_temp.iterdir()), [])
+                self.assertNotIn(str(runner_temp), git(["git", "worktree", "list", "--porcelain"]))
 
 
 if __name__ == "__main__":

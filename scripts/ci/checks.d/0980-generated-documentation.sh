@@ -1,8 +1,10 @@
 if run_check e2e "Check generated documentation at PR head"; then
 if [[ ${GFP_EVENT_NAME:-} == pull_request ]]; then
 (
-  worktree="$RUNNER_TEMP/landing-regen-head"
-  if [[ ! -e "$worktree" && ! -L "$worktree" ]] &&
+  worktree="${RUNNER_TEMP:+$RUNNER_TEMP/landing-regen-head}"
+  if [[ -z "$worktree" ]]; then
+    worktree=$(mktemp -d "${TMPDIR:-/tmp}/landing-regen-head.XXXXXX")
+  elif [[ ! -e "$worktree" && ! -L "$worktree" ]] &&
      git worktree list --porcelain | grep -Fx "worktree $worktree" >/dev/null; then
     git worktree remove "$worktree"
   fi
