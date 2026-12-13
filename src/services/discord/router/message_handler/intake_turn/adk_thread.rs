@@ -180,6 +180,10 @@ mod route_claim_tests {
                 return;
             }
             let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+            let _mode = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
+                "ADK_INTAKE_ROUTING_MODE",
+                std::ffi::OsStr::new("disabled"),
+            );
             let _generation =
                 discord::runtime_store::allocate_and_publish_process_generation_for_tests(true);
             let boot =
@@ -253,6 +257,9 @@ mod route_claim_tests {
                     .await
                     .unwrap();
                 assert_eq!(front.1.message_id, expected);
+                if expected == first {
+                    assert_eq!(front.1.pending_uploads, ["queued"]);
+                }
                 let start = discord::router::message_handler::start_idle_for_test(
                     shared.clone(),
                     channel,
