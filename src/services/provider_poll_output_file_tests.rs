@@ -82,12 +82,41 @@ fn existing_output_file_emits_start_offset_before_new_bytes() {
 
 #[test]
 fn default_read_leaves_one_shot_fault_for_public_reader() {
+    use super::output_reader::{OutputCallbacks, default_read_check, poll_output_file_with_check};
+
     let dir = tempfile::tempdir().unwrap();
     let output_path = dir.path().join("stream.jsonl");
     let record = "DONE\n";
     std::fs::write(&output_path, record).unwrap();
     let _fault = super::read_fault::after_offset(&output_path, 0);
     let path = output_path.to_str().unwrap();
+    let process_line = |line: &str, done: &mut bool| {
+        *done = line == "DONE";
+        true
+    };
+    let completed = ReadOutputResult::Completed {
+        offset: record.len() as u64,
+    };
+
+    let result = poll_output_file_with_check(
+        path,
+        0,
+        None,
+        &mut false,
+        OutputCallbacks {
+            is_alive: || false,
+            is_ready_for_input: || false,
+            emit_output_offset: |_| {},
+            process_line,
+            has_final: |done: &bool| *done,
+            emit_synthetic_done: |_: &bool| true,
+            emit_deferred_error: |_: &bool| panic!("unexpected deferred error"),
+            opened_file: |_: &std::fs::File| {},
+        },
+        default_read_check,
+    )
+    .unwrap();
+    assert_eq!(result, completed);
 
     let poll = || {
         let mut deferred_errors = 0;
@@ -99,10 +128,7 @@ fn default_read_leaves_one_shot_fault_for_public_reader() {
             || false,
             || false,
             |_| {},
-            |line, done| {
-                *done = line == "DONE";
-                true
-            },
+            process_line,
             |done| *done,
             |_| true,
             |_| deferred_errors += 1,
@@ -112,10 +138,6 @@ fn default_read_leaves_one_shot_fault_for_public_reader() {
         (result, deferred_errors)
     };
 
-    let completed = ReadOutputResult::Completed {
-        offset: record.len() as u64,
-    };
-    assert_eq!(poll(), (completed.clone(), 0));
     assert_eq!(poll(), (ReadOutputResult::SessionDied { offset: 0 }, 1));
     assert_eq!(poll(), (completed, 0));
 }
