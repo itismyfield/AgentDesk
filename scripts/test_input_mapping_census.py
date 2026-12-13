@@ -123,7 +123,6 @@ def revival_paths(root):
 
 
 EXPECTED = {
-    "commands/system_prompt/reconstruct.rs": {"contains_key": 1},
     "health/snapshot.rs": {"get": 1, "iter": 2, "contains_key": 1},
     "reaction_lifecycle.rs": {"declare": 1, "into_iter": 1, "iter": 1},
     "relay_recovery/apply.rs": {"len": 2, "retain": 1},

@@ -1049,6 +1049,13 @@ mod thread_role_inheritance_tests {
     fn thread_inherits_parent_role_workspace_and_memory_scope_by_default() {
         let root = tempfile::tempdir().unwrap();
         let _env = crate::config::set_agentdesk_root_for_test(root.path());
+        let memory_prompt = "prompts/proactive-memory-guidance.md";
+        std::fs::create_dir_all(root.path().join("prompts")).unwrap();
+        std::fs::copy(
+            std::path::Path::new(crate::runtime_layout::REPO_ROOT).join(memory_prompt),
+            root.path().join(memory_prompt),
+        )
+        .unwrap();
         let prompt = root.path().join("parent-role.md");
         let workspace = root.path().join("parent-memory-workspace");
         std::fs::write(&prompt, "PARENT ROLE PROMPT").unwrap();

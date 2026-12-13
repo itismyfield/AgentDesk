@@ -39,12 +39,17 @@ pub(super) async fn build(
         } else {
             None
         };
+    let is_dm = ctx.guild_id().is_none();
+    let is_thread = !is_dm
+        && super::super::super::resolve_thread_parent(&ctx.serenity_context().http, channel)
+            .await
+            .is_some();
     let context = ChannelContext::new(
         name.as_deref(),
         category.as_deref(),
         provider,
-        ctx.guild_id().is_none(),
-        shared.dispatch.thread_parents.contains_key(&channel),
+        is_dm,
+        is_thread,
     );
     let built = build_system_prompt_with_manifest(
         context,
