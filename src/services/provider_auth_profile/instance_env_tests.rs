@@ -467,30 +467,3 @@ pub fn fake_provider(root: &Path, provider: &str) -> PathBuf {
     std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
     binary
 }
-
-pub(crate) fn capturing_tmux(root: &Path) {
-    use std::os::unix::fs::PermissionsExt;
-    let tmux = root.join("fixture-worktree/target/debug/tmux");
-    std::fs::write(
-        &tmux,
-        r#"#!/bin/bash
-while [ "$1" = -u ] || [ "$1" = -S ]; do
-  if [ "$1" = -S ]; then shift 2; else shift; fi
-done
-printf '%s\n' "$*" >> "$AGENTDESK_ROOT_DIR/tmux.calls"
-case "$1" in
-new-session|respawn-pane)
-  for command in "$@"; do :; done
-  /bin/bash -c "$command" > "$AGENTDESK_ROOT_DIR/native.capture" || exit 42
-  touch "$AGENTDESK_ROOT_DIR/native.executed"
-  echo 'synthetic tmux refusal after child capture' >&2
-  exit 1 ;;
-list-panes) echo 1 ;;
-has-session) exit 1 ;;
-*) exit 0 ;;
-esac
-"#,
-    )
-    .unwrap();
-    std::fs::set_permissions(&tmux, std::fs::Permissions::from_mode(0o700)).unwrap();
-}
