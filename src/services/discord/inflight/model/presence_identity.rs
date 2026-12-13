@@ -105,7 +105,6 @@ impl super::InflightTurnState {
             replay_receipt_id,
             replay_hold_reasons: _,
             legacy_replay_coordinate,
-            scheduled,
         } = self;
         macro_rules! identity {
             ($($field:ident),+ $(,)?) => {
@@ -162,7 +161,6 @@ impl super::InflightTurnState {
             injected_prompt_message_id,
             replay_receipt_id,
             legacy_replay_coordinate,
-            scheduled,
         )
     }
 }
