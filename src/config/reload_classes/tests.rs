@@ -208,8 +208,8 @@ fn every_config_field_is_classified_exactly_once() {
             problems.push(format!("{leaf} is covered by {covering} rows"));
         }
     }
-    let example = std::path::Path::new(crate::runtime_layout::REPO_ROOT)
-        .join("agentdesk.example.yaml");
+    let example =
+        std::path::Path::new(crate::runtime_layout::REPO_ROOT).join("agentdesk.example.yaml");
     let example = std::fs::read_to_string(example).expect("read agentdesk.example.yaml");
     let active: BTreeMap<String, serde_yaml::Value> =
         serde_yaml::from_str(&example).expect("agentdesk.example.yaml must be a top-level mapping");
