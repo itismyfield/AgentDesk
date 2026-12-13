@@ -78,7 +78,6 @@ async fn key_promotion_current_primary_force_kill_has_physical_effect_pg() {
             Default::default(),
             axum::extract::Path(rig.asked(alias).to_owned()),
             axum::Json(crate::services::dispatched_sessions::ForceKillOptions {
-                cli_legacy_only: true,
                 retry: false,
                 reason: Some("manual: isolated stop".into()),
             }),

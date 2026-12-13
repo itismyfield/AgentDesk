@@ -370,17 +370,8 @@ pub async fn update_dispatched_session<R>(
     Err(AppError::internal("postgres pool unavailable").with_code(ErrorCode::Database))
 }
 
-#[derive(Deserialize)]
-pub struct ForceKillOptions {
-    #[serde(default)]
-    pub cli_legacy_only: bool,
-    /// If true, mark the dispatch as 'failed' and create a retry dispatch.
-    #[serde(default)]
-    pub retry: bool,
-    /// Human-readable reason for the kill (e.g. "idle timeout", "slot reclaim").
-    #[serde(default)]
-    pub reason: Option<String>,
-}
+pub use crate::services::cluster::node_registry::force_kill::ForceKillOptions;
+pub use termination::session::force_kill_cli;
 
 fn classify_session_termination_reason(reason: &str) -> &'static str {
     // #2045 Finding 16 (P3): honor an explicit `auto:` / `manual:` prefix
@@ -430,16 +421,7 @@ pub async fn force_kill_session<R: ForceKillRegistry>(
     Path(session_key): Path<String>,
     Json(body): Json<ForceKillOptions>,
 ) -> (StatusCode, Json<serde_json::Value>) {
-    if body.cli_legacy_only
-        && !state.config.cluster.runtime_profile.is_full()
-        && !crate::services::session_forwarding::is_forwarded_request(&headers)
-    {
-        return (
-            StatusCode::FORBIDDEN,
-            Json(json!({"error": "loopback Full server required"})),
-        );
-    }
-    termination::session::run(&state, &headers, &session_key, body).await
+    termination::session::run(&state, &headers, &session_key, &body, None).await
 }
 
 #[derive(Deserialize)]

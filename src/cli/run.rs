@@ -6,7 +6,7 @@ use super::args::{
     ConfigAction, DcserverArgs, DiagArgs, DiscordSenddmArgs, DiscordSendfileArgs,
     DiscordSendmessageArgs, DispatchAction, DocsArgs, DoctorArgs, DoctorProfileArg, ForceKillArgs,
     IntakeOutboxAction, IsmcptoolArgs, MonitoringAction, QueryAction, QueryArgs, ReportProvider,
-    RestartDcserverArgs, SendArgs, SendToAgentArgs, TmuxWrapperArgs,
+    RestartDcserverArgs, SendArgs, TmuxWrapperArgs,
 };
 use crate::domain::agent_handoff::AgentHandoffChannelKind;
 
@@ -190,28 +190,20 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
             Ok(())
         }
         Commands::Send(args) => exit_for_cli(send(args)),
-        Commands::SendToAgent(SendToAgentArgs {
-            from_agent_id,
-            to_agent_id,
-            message,
-            channel_kind,
-            no_prefix,
-            expect_reply,
-            start_turn,
-        }) => {
-            let id = super::utils::encode_url_component(&to_agent_id);
+        Commands::SendToAgent(args) => {
+            let id = super::utils::encode_url_component(&args.to_agent_id);
             let mut body = serde_json::json!({
-                "from_agent_id": from_agent_id,
-                "channel_kind": agent_handoff_channel_kind(channel_kind).as_str(),
-                "prefix": !no_prefix,
-                "expect_reply": expect_reply,
+                "from_agent_id": args.from_agent_id,
+                "channel_kind": agent_handoff_channel_kind(args.channel_kind).as_str(),
+                "prefix": !args.no_prefix,
+                "expect_reply": args.expect_reply,
             });
-            let endpoint = if start_turn {
+            let endpoint = if args.start_turn {
                 body["source"] = "cli:send-to-agent".into();
-                body["prompt"] = message.into();
+                body["prompt"] = args.message.into();
                 "handoff"
             } else {
-                body["message"] = message.into();
+                body["message"] = args.message.into();
                 "message"
             };
             exit_for_cli(super::client::post_full(
@@ -228,7 +220,7 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
             let key = super::utils::encode_url_component(&session_key);
             exit_for_cli(super::client::post_full(
                 &format!("/api/sessions/{key}/force-kill"),
-                serde_json::json!({"retry": retry, "reason": "CLI force-kill 명령 실행", "cli_legacy_only": true}),
+                serde_json::json!({"retry": retry, "reason": "CLI force-kill 명령 실행"}),
                 "request",
             ))
         }

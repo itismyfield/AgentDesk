@@ -359,7 +359,6 @@ else:
             Default::default(),
             axum::extract::Path(row.0.clone()),
             axum::Json(crate::services::dispatched_sessions::ForceKillOptions {
-                cli_legacy_only: true,
                 retry: false,
                 reason: Some("manual: isolated pipe primary".into()),
             }),

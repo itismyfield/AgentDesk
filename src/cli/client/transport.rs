@@ -134,7 +134,12 @@ pub(crate) fn post_full(path: &str, body: Value, action: &str) -> Result<(), Str
             "Full 서버 응답을 확인할 수 없습니다. 장애 알림은 discord-sendmessage"
         }
     };
-    let (status, reply) = post_json_local_at(&base, path, &body).map_err(failure)?;
+    let media = path.ends_with("/force-kill").then_some((
+        "Content-Type",
+        crate::services::cluster::node_registry::force_kill::CLI_MEDIA,
+    ));
+    let (status, reply) =
+        post_local_with(&base, path, &body, LOCAL_POST_READ, media).map_err(failure)?;
     if !(200..300).contains(&status) {
         if action == "send-to-agent"
             && let Some(line) = crate::domain::agent_handoff::one_line(&reply)

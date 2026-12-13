@@ -1,20 +1,65 @@
 # outbound-port: intent → reservation → nonce → 게시 → receipt
 
-코드 SHA `92ef5b00b205679965c24c5c017f7237e8b5d57f`. 모델 `OutboundPort.tla`.
+모델 `OutboundPort.tla`.
 Discord outbound 값 계약(dedup key·결과·receipt·port)을 Discord 모듈 밖으로 옮길 때,
 dedup·nonce 권한과 receipt 기록 순서가 그대로인지 확인한다. `Conv`는 dedup key를 어느 쪽 ID로 만드는지만 바꾼다.
 
-## 진입점과 값 범위
+## 수동 게시와 종료 인가 회귀
 
-| 모델 값 | 범위 | 코드 |
-|---|---|---|
-| 예약 결과 | Reserved / Duplicate / InFlight | `src/services/discord/outbound/transport.rs:188,192,195,204` |
-| 대기 결과 | Delivered / Released / TimedOut(→Skip) | `transport.rs:308,309,317`; `delivery.rs:98,114` |
-| receipt 기록 | 게시 성공 뒤에만 `record` | `delivery.rs:277,329,475,641`; `transport.rs:168,271` |
-| 예약 해제 | 실패·취소·Drop | `transport.rs:219,285`; `delivery.rs:659` |
-| nonce | 없음 / 강제(`enforce_nonce=true`) 단일 메시지만, split이면 거절 | `delivery.rs:201,204,520,542`; 생산자 `gateway.rs:320`, `manual_delivery.rs:547,612`, `serenity_reference.rs:50` |
-| 전송 실패 분류 | transient(응답 없음·5xx·429·408) / permanent | `dispatches/discord_delivery/transport.rs:77`; `delivery.rs:570` |
-| 재시작 | 프로세스 메모리 deduper 소실 | `outbound/mod.rs` `shared_outbound_deduper` |
+기준 커밋은 `3b25c1357274c2aba954c728dcdf19aa0f99bd42`, 시험 전용 커밋은
+`7055d30f88eecca0e633a1c880fdc20cc830cd02`이다. 한 번의 모델 실행은
+기본 전달, 한 작업의 두 청크, 세션 종료 중 하나를 고른다. 기본 전달에서는
+부모가 다른 두 스레드와 두 요청을 유지한다. 수동 게시는 봇, 실제 대상,
+correlation ID, semantic event ID로 구분한 한 작업을 대표한다.
+`a`와 `b`는 같은 작업에 제출된 서로 다른 계획이다. 요청자가 명시적으로
+재시도할 때만 다음 시도가 시작된다.
+
+### 진입점 전수표
+
+| 범위 | 진입과 합류 지점 |
+|---|---|
+| CLI send | `src/cli/run.rs:20,192` → `src/cli/client/transport.rs:128` → `src/services/discord/outbound/send_api.rs:21,29` |
+| CLI send-to-agent | `src/cli/run.rs:193`에서 message와 handoff를 선택한다. 실패는 `src/cli/client/transport.rs:143` → `src/domain/agent_handoff.rs:20` 또는 공통 렌더러로 간다. 서버 측은 `src/services/discord/agent_handoff.rs:128`에서 공유한다. |
+| 채널, 스레드, 내부 발송, 첨부 | `src/services/discord/outbound/send_gate.rs:27,140,180,389` → `manual_delivery/resolved.rs:180,37,112` → `manual_delivery.rs:275,311` |
+| DM | `src/services/discord/outbound/send_api.rs:124,163` → `manual_delivery.rs:283,311` |
+| 일반 v3, 저장 nonce | `src/services/discord/outbound/delivery.rs:48,67`, `manual_delivery.rs:437`. 수동 인라인은 `manual_delivery.rs:470`에서 이미 취득한 예약을 사용한다. |
+| 공통 종료 경로 | `src/server/routes/domains/runtime.rs:84` → `src/server/routes/dispatched_sessions.rs:136` |
+| HTTP JSON, 기존 HTTP 전달 | `src/services/dispatched_sessions.rs:418` → `dispatched_sessions/termination/session.rs:43,68` → `src/services/session_forwarding.rs:309` 또는 `src/services/dispatched_sessions/herdr_kill.rs:21`과 기존 legacy 경로 |
+| CLI 로컬 및 서명 전달 | `src/cli/run.rs:219` → `src/cli/client/transport.rs:137`. 두 미디어 형식은 `src/services/cluster/node_registry/force_kill.rs:20,21,195` → `src/services/dispatched_sessions/termination/session.rs:34`에서 합류한다. |
+
+### 전이와 코드 좌표
+
+아래 표의 게시 파일은 `src/services/discord/outbound/` 기준이다.
+종료의 `force_kill.rs`는 `src/services/cluster/node_registry/force_kill.rs`이다.
+
+| 모델 전이 | 코드와 관측값 |
+|---|---|
+| Init, Restart | `mod.rs:69`, `transport.rs:94`. 프로세스별 빈 예약표로 시작한다. |
+| Reserve, Wait | `delivery.rs:89,98`, `transport.rs:111,116,235`. 선점, 완료 재생, 대기와 해제를 구분한다. |
+| PostAttempt, Created | `delivery.rs:485`, `transport.rs:39`. nonce 적용은 Discord의 외부 계약으로 가정한다. |
+| SendOk, Finish | `delivery.rs:623,642`, `transport.rs:209`. 성공 영수증을 기록한다. |
+| SendFail, SendAmbiguous, Release | `delivery.rs:571,660`, `transport.rs:150,214`. HTTP 응답 유실과 생성 실패는 호출자가 구별하지 못할 수 있다. |
+| Retry | `delivery.rs:48,571`. 일시 실패를 받은 호출자의 다음 진입이다. |
+| ManualReserve | `manual_delivery.rs:376,406`, `transport.rs:116`. 계획 지문을 한 행에 고정한다. |
+| ManualPost | `manual_delivery.rs:584,606`, `manual_delivery/image_delivery.rs:6`. 확인한 청크를 건너뛴다. |
+| ManualReceipt | `manual_delivery.rs:617,558`, `transport.rs:201,209`. 게시 응답이 확인돼야 진행하거나 완료한다. |
+| ManualRelease | `transport.rs:150,214`. 진행 수와 계획을 남기고 점유만 해제한다. |
+| ManualRetry | `manual_delivery.rs:408`, `transport.rs:116,235`. 불일치는 409로 끝나며 `manual_delivery/resolved.rs:119`의 성공 기록에 도달하지 않는다. |
+| Entry | `src/services/cluster/node_registry.rs:130`, `node_registry/registration.rs:30`, `force_kill.rs:48,63,216`. 부팅 키와 실제 loopback을 확인한다. HTTP는 별도 진입이다. |
+| Forward | `force_kill.rs:292,351,365,369`, `src/services/session_forwarding.rs:583,649`. 현행 owner로 한 번 전달한다. |
+| Verify | `force_kill.rs:160,178,235,259`. 두 등록, 기존 인증, 요청 범위와 서명을 검증한다. 모델의 valid는 이 검사의 합성 결과다. |
+| Consume, Replay | `force_kill.rs:265,273,274`. 만료 시각 전까지 ID를 보관하고 재사용을 거절한다. |
+| Replace | `src/db/dispatched_sessions/termination.rs:54,190`, `src/services/turn_lifecycle.rs:212`, `src/services/discord/health/recovery/stop_judgement.rs:116,129`. 선택, 행 잠금, 실행 직전의 교체를 거절한다. |
+| Apply | `src/services/dispatched_sessions/termination/session.rs:177,222,255`, `src/db/dispatched_sessions/termination.rs:220,278`. 동일 실행만 갱신하고 기존 retry 경로를 사용한다. |
+
+### 검증 기록
+
+- Before에서 계획 a의 두 영수증 뒤 계획 b가 완료를 재사용해 `NoMixedReceipts`가 깨졌다.
+- After의 plain TLC는 692,212개 상태를 생성하고 서로 다른 상태 173,448개를 확인했다. `NoMixedReceipts`, `MismatchNoPost`, `ReuseConfirmed`, `PermitSafety`와 기존 안전성 및 종료 속성이 통과했다. 암호 구현과 실제 네트워크는 모델 범위 밖이다.
+- RED에서 workspace check가 통과했다. 진행 중, 부분 확인, 완료 뒤 변경 요청의 응답은 각각 500, 200, 200이었다. 두 번째 요청에서 추가 게시 1회가 발생했다. DM도 바뀐 본문에 기존 영수증을 반환했다.
+- 새 시험 `send_to_agent_preserves_structured_errors`는 ① 실제 회귀, ⑤ CLI 외부 계약이다. 두 경로에서 대상, 사용 가능한 채널 종류, Discord 거절 상세가 사라졌다. 공통 오류 대조군은 두 경로 모두 `Error: denied` 한 줄이었다.
+- 기존 `manual_chunk_retry_requires_receipts_and_resumes_after_last_ack`과 DM·첨부 시험은 ①②⑤, `force_kill_loopback_requires_full_and_encodes_session_as_one_segment`, `worker_profile_routes_preserve_execution_auth_and_remove_admin_methods`, `e08_force_kill_retires_then_applies_effects_once_pg`, `e08_non_owner_real_forward_once_pg`는 ①④⑤다. RED에서 구 JSON 서버는 성공했고 Runner의 전달 표시는 PG 진입까지 허용했다. 원격 CLI가 Herdr 검사까지 도달했고 구 capability에 1회 전달됐다.
+- 설치본의 실제 봇, 접두, 회신 여부, 턴 시작, 장문과 첨부의 동등성은 별도 E2E 대상이다. 메모리 예약은 프로세스 재시작이나 Discord ACK 유실 구간의 중복 방지를 보장하지 않는다.
 
 ## 규칙
 
@@ -28,8 +73,8 @@ dedup·nonce 권한과 receipt 기록 순서가 그대로인지 확인한다. `C
 
 | cfg | Conv / Nonce / 응답 없는 생성 / 변형 / 재시작 | 깨진 규칙 |
 |---|---|---|
-| Before | serenity / enforced / 있음 / 없음 / 1 | - |
-| After | domain / enforced / 있음 / 없음 / 1 | - |
+| Before | serenity / enforced / 있음 / 계획 미고정 / 1 | NoMixedReceipts |
+| After | domain / enforced / 있음 / 계획 고정 / 1 | - |
 | AfterInProcess | domain / none / 없음 / 없음 / 0 | - |
 | AfterNoNonceAmbiguous | domain / none / 있음 / 없음 / 0 | NoDuplicatePost |
 | AfterNoNonceRestart | domain / none / 없음 / 없음 / 1 | NoDuplicatePost |

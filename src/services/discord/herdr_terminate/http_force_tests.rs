@@ -92,6 +92,14 @@ impl Node {
         state: herdr::HostedState,
         dispatch: Option<&str>,
     ) -> Self {
+        Self::bind_execution(rig, Some(state), dispatch).await
+    }
+
+    async fn bind_execution(
+        rig: &herdr::P11TerminationRig,
+        state: Option<herdr::HostedState>,
+        dispatch: Option<&str>,
+    ) -> Self {
         let root = crate::config::runtime_root().unwrap();
         let context = format!("runtime/binding_contexts/claude/{}.json", herdr::EXECUTION);
         let _ = std::fs::remove_file(root.join(context));
@@ -103,12 +111,19 @@ impl Node {
         let registry = Arc::new(HealthRegistry::new());
         Arc::get_mut(&mut shared).unwrap().health_registry = (&registry).into();
         registry.register("claude".into(), shared.clone()).await;
-        let key = format!(
-            "claude/{}/{}:AgentDesk-claude-e07",
-            shared.token_hash,
-            herdr::NODE
-        );
-        let _switches = rig.bind(&pool, &shared.token_hash, &key, state).await;
+        let name = if state.is_some() {
+            "AgentDesk-claude-e07"
+        } else {
+            "AgentDesk-claude-e08legacy"
+        };
+        let key = format!("claude/{}/{}:{name}", shared.token_hash, herdr::NODE);
+        let _switches = match state {
+            Some(state) => rig.bind(&pool, &shared.token_hash, &key, state).await,
+            None => {
+                crate::services::session_host::record_tmux_host_marker(name);
+                rig.bind_legacy(&pool, &shared.token_hash, &key).await
+            }
+        };
         let node = Self {
             db,
             pool,
