@@ -1,4 +1,6 @@
 use super::*;
+use crate::services::herdr_launch::TmuxCreatePermit;
+use crate::services::session_host::thread_launch::require_tmux_create_permit;
 use crate::services::tui_prompt_dedupe::clear_relaunch;
 use crate::services::{discord::codex_absence::InflightObs, session_host};
 
@@ -44,6 +46,7 @@ pub(super) struct LocalTuiTurn<'a> {
     pub sender: Sender<StreamMessage>,
     pub cancel_token: Option<std::sync::Arc<CancelToken>>,
     pub tmux_session_name: &'a str,
+    pub carried_create_permit: Option<Option<&'a TmuxCreatePermit>>,
     pub report_channel_id: Option<u64>,
     pub report_provider: Option<ProviderKind>,
     pub developer_instructions: Option<&'a str>,
@@ -67,6 +70,7 @@ pub(super) fn execute_observed(
         sender,
         cancel_token,
         tmux_session_name,
+        carried_create_permit,
         report_channel_id,
         report_provider,
         developer_instructions,
@@ -74,8 +78,8 @@ pub(super) fn execute_observed(
         compact_token_limit,
         force_fresh_provider_session,
     } = turn;
-    let create_permit = crate::services::herdr_launch::TmuxCreatePermit::require(
-        teardown.map(|clearance| clearance.create_permit()),
+    let create_permit = require_tmux_create_permit(
+        carried_create_permit,
         report_channel_id,
         ProviderKind::Codex,
     )?;

@@ -1451,7 +1451,7 @@ fn execute_streaming_local_tui_tmux(
     hook_endpoint: String,
 ) -> Result<(), String> {
     host_gate::tmux_turn_admitted(tmux_session_name)?;
-    let create_permit = crate::services::herdr_launch::TmuxCreatePermit::require(
+    let create_permit = crate::services::session_host::thread_launch::require_tmux_create_permit(
         teardown.map(|clearance| clearance.create_permit()),
         report_channel_id,
         ProviderKind::Claude,

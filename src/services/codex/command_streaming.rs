@@ -37,7 +37,7 @@ pub fn execute_command_streaming_observed(
         cancel_token,
         remote_profile,
         tmux_session_name,
-        teardown: _,
+        teardown,
         report_channel_id,
         report_provider,
         model,
@@ -58,7 +58,7 @@ pub fn execute_command_streaming_observed(
     #[cfg(not(unix))]
     let entrypoint_supports_tui_hosting = false;
     #[cfg(not(unix))]
-    let _ = observation;
+    let _ = (observation, teardown);
     let session_selection =
         crate::services::provider_hosting::resolve_provider_session_selection_with_channel(
             &ProviderKind::Codex,
@@ -112,6 +112,7 @@ pub fn execute_command_streaming_observed(
                 "codex.execute_command_streaming",
                 CodexRuntimeKind::DirectTui,
             );
+            let carried_create_permit = teardown.map(TeardownClearance::create_permit);
             if observation.is_none() {
                 return execute_streaming_local_tui_tmux(
                     &prompt,
@@ -124,6 +125,7 @@ pub fn execute_command_streaming_observed(
                     sender,
                     cancel_token,
                     tmux_name,
+                    carried_create_permit,
                     report_channel_id,
                     report_provider,
                     developer_instructions.as_deref(),
@@ -144,6 +146,7 @@ pub fn execute_command_streaming_observed(
                     sender,
                     cancel_token,
                     tmux_session_name: tmux_name,
+                    carried_create_permit,
                     report_channel_id,
                     report_provider,
                     developer_instructions: developer_instructions.as_deref(),

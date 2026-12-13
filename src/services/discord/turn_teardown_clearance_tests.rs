@@ -116,6 +116,7 @@ fn tmux_launch_creates_no_session_for_herdr_or_hold_judgements_pg() {
     use crate::services::provider::CancelToken;
     use crate::services::provider_teardown::test_support::FakeTmux;
     use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
+    use crate::services::session_host::thread_launch::require_tmux_create_permit;
     use std::os::unix::fs::PermissionsExt;
     use std::sync::Arc;
 
@@ -215,7 +216,7 @@ fn tmux_launch_creates_no_session_for_herdr_or_hold_judgements_pg() {
         let cwd = root.path().to_str().unwrap();
         for (label, channel, _, admitted) in &rows {
             for provider in [ProviderKind::Claude, ProviderKind::Codex] {
-                let direct = crate::services::herdr_launch::TmuxCreatePermit::require(
+                let direct = require_tmux_create_permit(
                     None,
                     Some(*channel),
                     provider,

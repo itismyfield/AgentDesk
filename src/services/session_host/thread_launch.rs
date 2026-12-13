@@ -263,6 +263,20 @@ pub fn policy_tmux_create_permit(
     }
 }
 
+pub fn require_tmux_create_permit(
+    carried: Option<Option<&TmuxCreatePermit>>,
+    channel_id: Option<u64>,
+    provider: ProviderKind,
+) -> Result<TmuxCreatePermit, &'static str> {
+    match carried {
+        Some(permit) => permit
+            .filter(|permit| permit.admits(channel_id, &provider))
+            .cloned()
+            .ok_or(HERDR_NOT_ADMITTED),
+        None => policy_tmux_create_permit(channel_id, provider),
+    }
+}
+
 pub async fn turn_tmux_create_permit(
     pool: Option<&sqlx::PgPool>,
     provider: &ProviderKind,
