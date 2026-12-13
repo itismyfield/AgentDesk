@@ -1,6 +1,7 @@
-import { lazy, Suspense, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
 import { ExternalLink, MessageSquare, Repeat2, X } from "lucide-react";
 import type { RoutineRecord, RoutineRunRecord } from "../../api";
+import { getClusterNodes, type ClusterNode } from "../../api/clusterNodes";
 import { Badge } from "../../kit/free/badge-clean";
 import { Button } from "../../kit/free/button-clean";
 import { Loading, Skeleton } from "../../kit/free/skeleton-clean";
@@ -150,12 +151,96 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
+function RoutineExecutionNode({ saved, saving, onSave, t }: {
+  saved: string | null;
+  saving: boolean;
+  onSave: (node: string | null) => void;
+  t: TFunction;
+}) {
+  const [nodes, setNodes] = useState<ClusterNode[] | "loading" | "error">("loading");
+  const [draft, setDraft] = useState<string>();
+  useEffect(() => {
+    const controller = new AbortController();
+    void getClusterNodes(controller.signal).then(
+      ({ nodes }) => { if (!controller.signal.aborted) setNodes(nodes); },
+      () => { if (!controller.signal.aborted) setNodes("error"); },
+    );
+    return () => controller.abort();
+  }, []);
+  const choices = new Map<string, string>();
+  if (Array.isArray(nodes)) {
+    for (const { instance_id, labels } of nodes) {
+      if (instance_id.trim()) choices.set(instance_id, [instance_id, ...(labels ?? [])].join(" · "));
+    }
+  }
+  if (saved && !choices.has(saved)) choices.set(saved, saved);
+  const selected = draft ?? saved ?? "";
+  const changed = selected !== (saved ?? "");
+  const label = t({ ko: "실행 노드", en: "Execution node", ja: "実行ノード", zh: "执行节点" });
+  return (
+    <form className={cx(card, "space-y-2 px-3 py-2")} onSubmit={(event) => {
+      event.preventDefault();
+      if (!changed || saving) return;
+      setDraft(undefined);
+      onSave(selected || null);
+    }}>
+      <div className="flex flex-wrap items-end gap-2">
+        <label className="flex min-w-0 flex-1 flex-col gap-1 text-xs text-[var(--fg-muted)]">
+          {label}
+          <select data-testid="routine-execution-node" value={selected} disabled={saving}
+            className={cx("min-h-11 w-full truncate rounded-[var(--r-sm)] border border-[var(--line)] bg-[var(--bg-1)] px-2 text-sm text-[var(--fg)]", focusRing)}
+            onChange={(event) => setDraft(event.currentTarget.value)}>
+            <option value="">{t({ ko: "미지정", en: "Unassigned", ja: "未指定", zh: "未指定" })}</option>
+            {Array.from(choices, ([value, name]) => <option key={value} value={value}>{name}</option>)}
+          </select>
+        </label>
+        <Button type="submit" size="sm" disabled={!changed || saving} loading={saving}>
+          {changed && !selected
+            ? t({ ko: "지정 해제", en: "Clear assignment", ja: "指定解除", zh: "取消指定" })
+            : t({ ko: "저장", en: "Save", ja: "保存", zh: "保存" })}
+        </Button>
+      </div>
+      {nodes === "loading" ? (
+        <p role="status" className="m-0 text-xs text-[var(--fg-muted)]">{t({ ko: "노드 목록을 불러오는 중", en: "Loading nodes", ja: "ノード一覧を読み込み中", zh: "正在加载节点列表" })}</p>
+      ) : nodes === "error" ? (
+        <p role="status" className="m-0 text-xs text-[var(--fg-muted)]">{t({ ko: "노드 목록을 불러오지 못했어요.", en: "Could not load nodes.", ja: "ノード一覧を読み込めませんでした。", zh: "无法加载节点列表。" })}</p>
+      ) : null}
+    </form>
+  );
+}
+
+function RunPlacement({ run, t }: { run: RoutineRunRecord; t: TFunction }) {
+  const placement = run.run_spec?.placement;
+  const unknown = t({ ko: "미확인", en: "Unknown", ja: "未確認", zh: "未知" });
+  if (!placement) return <p className="mt-1 text-xs text-[var(--fg-muted)]">
+    {t({ ko: "실행 위치 미확인", en: "Run placement unknown", ja: "実行先未確認", zh: "运行位置未知" })}
+  </p>;
+  const { requested_node, execution_instance_id, fallback_reason } = placement;
+  const requested = requested_node === null
+    ? t({ ko: "미지정", en: "Unassigned", ja: "未指定", zh: "未指定" })
+    : typeof requested_node === "string" ? requested_node : unknown;
+  const reason = fallback_reason === "placement_inactive"
+    ? t({ ko: "지정 배치가 활성화되지 않았어요.", en: "Requested placement was not active.", ja: "指定した配置は有効ではありませんでした。", zh: "指定的运行位置未生效。" })
+    : fallback_reason === null
+      ? t({ ko: "없음", en: "None", ja: "なし", zh: "无" })
+      : typeof fallback_reason === "string" ? fallback_reason : unknown;
+  return (
+    <dl className="m-0 mt-1 grid gap-1 text-xs text-[var(--fg-muted)] [overflow-wrap:anywhere]">
+      <div><dt className="inline">{t({ ko: "요청 노드", en: "Requested node", ja: "指定ノード", zh: "请求节点" })}: </dt><dd className="inline">{requested}</dd></div>
+      <div><dt className="inline">{t({ ko: "실제 실행 노드", en: "Actual execution node", ja: "実際の実行ノード", zh: "实际执行节点" })}: </dt><dd className="inline">{typeof execution_instance_id === "string" ? execution_instance_id : unknown}</dd></div>
+      <div><dt className="inline">{t({ ko: "대체 사유", en: "Fallback reason", ja: "代替理由", zh: "回退原因" })}: </dt><dd className="inline">{reason}</dd></div>
+    </dl>
+  );
+}
+
 export interface RoutineDetailBodyProps {
   routine: RoutineRecord;
   threadUrl: string | null;
   runs: RoutineRunRecord[];
   runsLoading: boolean;
   runsError: boolean;
+  savingNode: boolean;
+  onSaveNode: (node: string | null) => void;
   t: TFunction;
   localeTag: string;
   language: "ko" | "en" | "ja" | "zh";
@@ -163,7 +248,7 @@ export interface RoutineDetailBodyProps {
 }
 
 /** Detail in the kit order: identity and actions, latest result, next run, settings, then run history. */
-export function RoutineDetailBody({ routine, threadUrl, runs, runsLoading, runsError, t, localeTag, language, now }: RoutineDetailBodyProps) {
+export function RoutineDetailBody({ routine, threadUrl, runs, runsLoading, runsError, savingNode, onSaveNode, t, localeTag, language, now }: RoutineDetailBodyProps) {
   const lastResult = routine.last_result?.trim() ?? "";
   const due = parseTime(routine.next_due_at);
   const paused = routine.status !== "enabled";
@@ -249,6 +334,7 @@ export function RoutineDetailBody({ routine, threadUrl, runs, runsLoading, runsE
             <DetailField label={t({ ko: "멈춘 이유", en: "Why paused", ja: "停止理由", zh: "暂停原因" })} value={routine.pause_reason} />
           ) : null}
         </dl>
+        <RoutineExecutionNode key={routine.id} saved={routine.execution_node ?? null} saving={savingNode} onSave={onSaveNode} t={t} />
         <details className={cx(card, "px-3")}>
           <summary className={cx("flex min-h-11 cursor-pointer select-none items-center rounded-md text-sm font-medium text-[var(--fg-dim)]", focusRing)}>
             {t({ ko: "고급 정보", en: "Advanced", ja: "詳細情報", zh: "高级信息" })}
@@ -289,6 +375,7 @@ export function RoutineDetailBody({ routine, threadUrl, runs, runsLoading, runsE
                     {runStatusLabel(run.status, t)?.replace(/^(최근|Last|前回|最近)\s?/, "") ?? run.status}
                   </Badge>
                 </div>
+                <RunPlacement run={run} t={t} />
                 <RoutineRunResultPayload error={run.error} result={run.result_json} t={t} />
               </li>
             ))}

@@ -13,7 +13,7 @@ fn config(channel: u64, bound: bool) -> crate::config::Config {
         );
     }
     serde_json::from_value(json!({
-        "server": {}, "providers": {"claude": {"runtime": "pipe"}},
+        "server": {}, "providers": {"claude": {"tui_hosting": false}},
         "cluster": {"enabled": true, "instance_id": "mac-a", "gateway_preferred_instance_id": "mac-a"},
         "agents": agents, "tui_o": {"writer": {"channels": [channel + 1]}}
     }))

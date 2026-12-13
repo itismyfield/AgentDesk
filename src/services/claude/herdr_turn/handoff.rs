@@ -1,4 +1,5 @@
 //! Forward launch preparation preserves the existing source/account and resume checks.
+use super::super::fresh_notice::{Lost, announce_herdr};
 use super::*;
 use crate::db::dispatched_sessions::hosted_execution::resume_plan;
 use crate::services::herdr_launch::{ResumePreparation, launch_with_preparation};
@@ -36,18 +37,18 @@ fn launch_error(stage: &str, error: String) -> String {
 /// its transcript exists under the overlay's home and O reads that file; otherwise a new one.
 fn resumed_session(
     turn: &HerdrTurn<'_>,
+    runtime: &Handle,
     overlay: &ProviderAuthOverlay,
     selected: &Selection,
 ) -> Result<Option<events::SourceId>, String> {
-    use super::super::fresh_notice::{Lost, announce};
     let Some(session) = selected.session.as_deref() else {
         return Ok(None);
     };
     let logical = &turn.owner.logical_key;
-    let (pool, channel) = (Some(turn.pool), Some(turn.channel_id));
     let profile = &overlay.profile_id;
+    let target = (turn.pool, turn.channel_id);
     if !crate::services::tmux_common::claude_session_auth_matches(logical, session, profile)? {
-        announce(pool, channel, session, Lost::OtherAccount);
+        announce_herdr(runtime, target, session, Lost::OtherAccount);
         return Ok(None);
     }
     let working_dir = Path::new(turn.working_dir);
@@ -58,7 +59,7 @@ fn resumed_session(
         }
         use crate::services::claude_tui::transcript_tail::claude_transcript_path;
         let missing = claude_transcript_path(working_dir, session, home)?;
-        announce(pool, channel, session, Lost::Missing(&missing));
+        announce_herdr(runtime, target, session, Lost::Missing(&missing));
         return Ok(None);
     };
     if selected
@@ -141,9 +142,8 @@ pub(super) fn launched_source(
             .as_ref()
             .is_some_and(|plan| plan["next_mode"] == "resume");
     if let Some(spent) = spent.as_ref().filter(|_| switched) {
-        use super::super::fresh_notice::{Lost, announce};
-        let channel = Some(turn.channel_id);
-        announce(Some(turn.pool), channel, &spent.session, Lost::Unresumable);
+        let target = (turn.pool, turn.channel_id);
+        announce_herdr(runtime, target, &spent.session, Lost::Unresumable);
     }
     let select = |earlier: &mut dyn EarlierExecution| {
         if turn.force_fresh || fence.is_some() || stale {
@@ -158,8 +158,8 @@ pub(super) fn launched_source(
             .map_err(|e| launch_error("current_session", e))
     };
     let first = select(earlier.as_mut())?;
-    let prior =
-        resumed_session(turn, &overlay, &first).map_err(|e| launch_error("resume_source", e))?;
+    let prior = resumed_session(turn, runtime, &overlay, &first)
+        .map_err(|e| launch_error("resume_source", e))?;
     if prior.is_some() && !first.retired && earlier.liveness() != session_handoff::Liveness::Ended {
         runtime
             .block_on(session_handoff::pinned_tmux::end(
@@ -171,8 +171,8 @@ pub(super) fn launched_source(
             .map_err(|e| launch_error("close_legacy", e))?;
     }
     let selected = select(earlier.as_mut())?;
-    let resumed =
-        resumed_session(turn, &overlay, &selected).map_err(|e| launch_error("resume_source", e))?;
+    let resumed = resumed_session(turn, runtime, &overlay, &selected)
+        .map_err(|e| launch_error("resume_source", e))?;
     let home = overlay.home.as_deref();
     let session_id = if let Some(source) = &resumed {
         source.session_id.clone()

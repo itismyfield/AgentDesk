@@ -160,6 +160,29 @@ pub fn audit_runtime_config(
 
 pub fn audit_and_reconcile_config_only(
     root: &Path,
+    config: Config,
+    yaml_path: PathBuf,
+    yaml_present: bool,
+    dry_run: bool,
+) -> Result<AuditRunOutcome, String> {
+    let mut audit = prepare_audit(root, config, yaml_path, yaml_present, dry_run)?;
+    audit_db_agents(&audit.config, &mut audit.report);
+    Ok(finish_audit(audit))
+}
+
+pub async fn audit_and_reconcile_config_with_pool(
+    root: &Path,
+    loaded: LoadedRuntimeConfig,
+    dry_run: bool,
+    pool: &sqlx::PgPool,
+) -> Result<AuditRunOutcome, String> {
+    let mut audit = prepare_audit(root, loaded.config, loaded.path, loaded.existed, dry_run)?;
+    audit_with_pool(&mut audit, pool).await;
+    Ok(finish_audit(audit))
+}
+
+fn prepare_audit(
+    root: &Path,
     mut config: Config,
     yaml_path: PathBuf,
     yaml_present: bool,
@@ -183,7 +206,11 @@ pub fn audit_and_reconcile_config_only(
         write_runtime_config(root, &config)?;
     }
 
-    audit_db_agents(&config, yaml_present, dry_run, &mut report)?;
+    Ok(AuditRunOutcome { config, report })
+}
+
+fn finish_audit(audit: AuditRunOutcome) -> AuditRunOutcome {
+    let AuditRunOutcome { config, mut report } = audit;
     report.finalize();
 
     for warning in &report.warnings {
@@ -193,11 +220,11 @@ pub fn audit_and_reconcile_config_only(
         tracing::info!("[config-audit] {action}");
     }
 
-    if !dry_run {
+    if !report.dry_run {
         persist_report(&config, &report);
     }
 
-    Ok(AuditRunOutcome { config, report })
+    AuditRunOutcome { config, report }
 }
 
 fn direct_api_context_unavailable(error: &str) -> bool {
@@ -388,6 +415,110 @@ mod db_agent_drift_tests {
     }
 
     #[test]
+    fn expired_roster_deadline_returns_a_completed_audit_warning() {
+        let root = tempfile::tempdir().unwrap();
+        let mut config = Config::default();
+        config.database.enabled = true;
+        let _deadline =
+            crate::utils::bridge_deadline::ScopedBridgeDeadline::install(std::time::Instant::now());
+        let outcome = audit_and_reconcile_config_only(
+            root.path(),
+            config,
+            runtime_layout::config_file_path(root.path()),
+            true,
+            true,
+        )
+        .expect("a roster deadline must not abort the config audit");
+        assert!(outcome.config.database.enabled);
+        assert_eq!(outcome.report.status, "warn");
+        assert_eq!(outcome.report.storage.synced_agents, None);
+        assert_eq!(outcome.report.warnings_count, 1);
+        assert_eq!(
+            outcome.report.warnings,
+            [
+                "Failed to load agents from PostgreSQL during config audit: bridge deadline passed before async bridge started; legacy fallback disabled"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn config_audit_roster_reuses_one_pool_pg() {
+        use crate::config::ClusterRole;
+        use crate::db::test_postgres_db::TestPostgresDb;
+
+        let db = TestPostgresDb::create().await;
+        let observer = db.connect_and_migrate().await;
+        let original = yaml_agent_with_provider_channel("claude", "");
+        crate::db::postgres::sync_agents_from_config_pg(&observer, &[original])
+            .await
+            .unwrap();
+        let roster = || async {
+            crate::db::agents::load_all_agent_channel_bindings_pg(&observer)
+                .await
+                .unwrap()
+                .into_keys()
+                .collect::<Vec<_>>()
+        };
+        let mut config = Config::default();
+        config.cluster.enabled = true;
+        config.agents = vec![yaml_agent_with_provider_channel("codex", "")];
+        for (enabled, role, yaml, dry_run) in [
+            (false, ClusterRole::Hub, true, false),
+            (true, ClusterRole::Hub, true, true),
+            (true, ClusterRole::Hub, false, false),
+            (true, ClusterRole::Runner, true, false),
+            (true, ClusterRole::Hub, true, false),
+        ] {
+            config.database.enabled = enabled;
+            config.cluster.role = role;
+            let mut report = ConfigAuditReport {
+                sources: ConfigAuditSources {
+                    yaml_present: yaml,
+                    ..Default::default()
+                },
+                dry_run,
+                ..Default::default()
+            };
+            let requests = std::cell::Cell::new(0);
+            audit_db_agents_with(&config, &mut report, None, || async {
+                requests.set(requests.get() + 1);
+                if requests.get() != 1 {
+                    return Err("second audit pool requested".to_owned());
+                }
+                sqlx::PgPool::connect(&db.database_url)
+                    .await
+                    .map(Some)
+                    .map_err(|error| error.to_string())
+            })
+            .await;
+            assert_eq!(requests.get(), usize::from(enabled), "{report:?}");
+            if enabled && role == ClusterRole::Hub && yaml && !dry_run {
+                assert_eq!(roster().await, ["codex"]);
+                assert_eq!(
+                    report.storage,
+                    ConfigAuditDbSummary {
+                        synced_agents: Some(1),
+                        ..Default::default()
+                    }
+                );
+                assert!(report.warnings.is_empty(), "{report:?}");
+            } else {
+                assert_eq!(roster().await, ["claude"]);
+                assert_eq!(report.storage.synced_agents, None);
+                if enabled {
+                    assert_eq!(report.storage.missing_agents, ["codex"]);
+                    assert_eq!(report.storage.extra_agents.len(), usize::from(yaml));
+                } else {
+                    assert!(report.actions.iter().any(|a| a.contains("not enabled")));
+                }
+                assert_eq!(!report.warnings.is_empty(), dry_run);
+            }
+        }
+        observer.close().await;
+        db.drop().await;
+    }
+
+    #[test]
     fn db_agent_drift_reports_mismatch_before_sync() {
         let yaml_agents = BTreeMap::from([(
             "chef-goat".to_string(),
@@ -526,7 +657,7 @@ mod config_secret_write_tests {
                 "claude": {"id": "41", "runtime": "tui"},
                 "codex": {"id": "42", "runtime": "tui"},
                 "gemini": {"id": "43"},
-                "claude_pipe": {"id": "44", "provider": "claude", "runtime": "pipe"}
+                "claude_pipe": {"id": "44", "provider": "claude", "tui_hosting": false}
             }}],
             "session_hosts": {"herdr": {"endpoints": {
                 "local": endpoint("mac-mini"), "pinned": endpoint("mac-book")
