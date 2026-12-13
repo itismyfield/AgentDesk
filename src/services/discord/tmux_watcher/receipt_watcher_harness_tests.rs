@@ -7,6 +7,7 @@ use crate::services::discord::make_shared_data_for_tests_with_storage as make;
 use crate::services::discord::tmux::tmux_watcher::fixture_test_support::streaming_harness_tests::{
     CLAUDE, Harness, field, isolated_in_module, said, stop, user,
 };
+use crate::services::session_host;
 use poise::serenity_prelude::{self as serenity, ChannelId};
 use std::sync::{Arc, atomic::Ordering};
 
@@ -323,7 +324,7 @@ async fn streaming_turn(
 
 /// Points the session's runtime output, where a stop reads its offset, at the transcript.
 fn link_runtime_output(h: &Harness) {
-    let runtime = crate::services::tmux_common::session_temp_path(&h.tmux, "jsonl");
+    let runtime = session_host::session_temp_path(&h.tmux, "jsonl");
     std::fs::hard_link(&h.path, runtime).unwrap();
 }
 
@@ -654,7 +655,7 @@ mod committed_placeholder_cleanup {
             let channel = ChannelId::new(4_508_100 + index);
             let (placeholder, delivered) = (MessageId::new(4_508_200), 4_508_300);
             let tmux = format!("committed-edit-failure-{index}");
-            let generation = crate::services::tmux_common::session_temp_path(&tmux, "generation");
+            let generation = crate::services::session_host::session_temp_path(&tmux, "generation");
             std::fs::create_dir_all(std::path::Path::new(&generation).parent().unwrap()).unwrap();
             std::fs::write(&generation, b"1").unwrap();
             let transcript = root.path().join(format!("{tmux}.jsonl"));

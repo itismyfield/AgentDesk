@@ -1,5 +1,6 @@
 use super::*;
 use crate::services::agent_protocol::RuntimeHandoffKind;
+use crate::services::session_host;
 use crate::services::tui_input::human_frame::history;
 use crate::services::tui_prompt_dedupe::{self, TuiRuntimeBinding};
 use serde_json::json;
@@ -29,7 +30,7 @@ impl Fixture {
         let path = dir.path().join("busy-native.jsonl");
         std::fs::write(&path, "").unwrap();
         let session = format!("AgentDesk-claude-busy-pin-{channel}");
-        let marker = crate::services::tmux_common::session_temp_path(&session, "spawn_nonce");
+        let marker = session_host::session_temp_path(&session, "spawn_nonce");
         std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
         std::fs::write(marker, "busy-pin-incarnation").unwrap();
         Self::bind(&session, &path, SID);

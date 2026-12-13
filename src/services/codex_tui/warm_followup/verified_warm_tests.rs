@@ -1,5 +1,6 @@
 use super::test_support::install_clear_end;
 use crate::config::TestEnvVarGuard;
+use crate::services::session_host;
 use crate::services::{
     claude_tui::hook_server::observation_ingress::observe_binding_hook,
     codex_tui::{
@@ -56,7 +57,7 @@ fn actual_verified_warm_consumes_ticket_without_sealing_or_later_reuse() {
         execution_nonce: uuid::Uuid::new_v4().simple().to_string(),
         tmux_session: pane.into(),
         channel_id: Some(channel),
-        owner_runtime_root: tc::current_tmux_owner_marker(),
+        owner_runtime_root: session_host::current_tmux_owner_marker(),
         host: None,
         expected_native_session_id: None,
         launch_mode: "fresh".into(),
@@ -70,11 +71,11 @@ fn actual_verified_warm_consumes_ticket_without_sealing_or_later_reuse() {
         &context,
         dedupe::codex_verified::DeliveryPermission::Allowed,
     );
-    let marker = tc::session_temp_path(pane, "spawn_nonce");
+    let marker = session_host::session_temp_path(pane, "spawn_nonce");
     fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
     fs::write(marker, &context.execution_nonce).unwrap();
     fs::write(
-        tc::session_temp_path(pane, tc::TMUX_RUNTIME_KIND_TEMP_EXT),
+        session_host::session_temp_path(pane, tc::TMUX_RUNTIME_KIND_TEMP_EXT),
         crate::services::agent_protocol::RuntimeHandoffKind::CodexTui.as_str(),
     )
     .unwrap();
@@ -181,7 +182,7 @@ fn actual_verified_warm_consumes_ticket_without_sealing_or_later_reuse() {
         "watchdog cancellation is not verified warm success: {result:?}"
     );
     assert!(result.is_ok(), "{result:?}; {:?}", spy.calls());
-    tc::with_tmux_source_authority(pane, |authority| {
+    session_host::with_tmux_source_authority(pane, |authority| {
         assert_eq!(
             attempt::phase_under(&id, authority),
             Some(Phase::Bound {

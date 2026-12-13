@@ -38,7 +38,7 @@ never persisted, so each restart rebases them to zero.
 The logs: `Match` → `debug!` `execution_identity_nonce_match`; `Mismatch` →
 `info!` `execution_identity_nonce_mismatch`; `Unknown` → `debug!`
 `execution_identity_nonce_unknown`; target
-`agentdesk::services::discord::tmux::execution_identity`, fields `site`
+`adk_discord::services::discord::execution_identity`, fields `site`
 (`relay_recovery_dead_frontier_cancel` / `tui_direct_stale_foreign_cancel`) and
 `session_key`. `logging::tracing_env_filter` adds an `agentdesk=info` directive
 on top of `EnvFilter::from_default_env()`, so only the mismatch line ships.
@@ -113,7 +113,7 @@ Zero implementation cost and no permanent surface — but the mechanism is
 unverified. `logging::tracing_env_filter` calls `EnvFilter::from_default_env()`
 and then `add_directive("agentdesk=info")`, so a blanket
 `RUST_LOG=agentdesk=debug` is re-pinned to `info`. A module-scoped directive
-(`RUST_LOG=agentdesk::services::discord::tmux::execution_identity=debug`) is more
+(`RUST_LOG=adk_discord::services::discord::execution_identity=debug`) is more
 specific and should survive, but **no test in this repository proves that
 precedence**, and it rests on `tracing-subscriber` internals rather than AgentDesk
 code. `logging::init_dcserver_tracing` also builds the filter once behind a

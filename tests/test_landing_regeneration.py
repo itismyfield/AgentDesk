@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ast
 from functools import partial
+import hashlib
 import importlib.util
 import json
 import os
@@ -16,6 +17,7 @@ from unittest.mock import patch
 
 import yaml
 
+from scripts.ci.script_check_registry import registry_text
 from scripts.ci.test_list_merge import FORMATS
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -233,7 +235,7 @@ p.write_text(json.dumps(data)+'\\n')
         self.assertEqual(guard.returncode, 0, guard.stdout + guard.stderr)
 
     def test_check_detects_a_resurrected_list_row_in_a_merge_commit(self) -> None:
-        name = "docs/statecharts/expected.tsv"
+        name = "scripts/ci/test_wait_allowlist.txt"
         header, pattern = FORMATS[name]
         rows = {key: pattern.format(key=key, value="base") for key in "abcd"}
         self.write(name, header + rows["b"] + rows["c"])
@@ -480,6 +482,21 @@ p.write_text(json.dumps(data)+'\\n')
         missing = self.run_regen(expected=1, check=True)
         self.assertEqual(missing["head_missing_outputs"], [name])
 
+    def test_pr_head_check_accepts_stale_generated_docs_but_fails_on_generator_error(self) -> None:
+        self.run_regen()
+        self.git("add", "--", *REGEN.OUTPUTS)
+        self.git("commit", "-qm", "current generated outputs")
+        self.write("docs/generated/route-inventory.md", "stale\n")
+        architecture = self.root / "ARCHITECTURE.md"
+        architecture.write_text(architecture.read_text().replace("canonical", "stale", 1))
+        self.git("commit", "-qam", "stale generated docs only")
+        self.assertEqual(self.run_regen(check=True, pr_head=True)["status"], "REGEN_OK")
+        self.assertEqual(self.run_regen(expected=1, check=True)["status"], "DRIFT")
+        self.write("scripts/generate_cli_reference.py", "raise SystemExit(9)\n")
+        report = self.run_regen(expected=2, check=True, pr_head=True)
+        self.assertEqual(report["status"], "CHECK_FAIL")
+        self.assertIn("exit status 9", report["error"])
+
     def test_landing_rejects_successful_writer_without_feature_map_output(self) -> None:
         self.run_regen()
         self.git("add", "ARCHITECTURE.md", "docs")
@@ -581,12 +598,48 @@ p.write_text(json.dumps(data)+'\\n')
         p.write_text("from pathlib import Path\nPath('docs/generated/README.md').write_text('oops')\n")
         self.run_regen(expected=2)
 
+    def test_large_tracked_file_is_hashed_in_chunks_and_tail_write_fails(self) -> None:
+        data = bytes(range(256)) * 8192 + b"x"
+        tracked = self.root / "large.bin"
+        tracked.write_bytes(data)
+        self.write("scripts/generate_cli_reference.py",
+                   "with open('large.bin', 'r+b') as f:\n    f.seek(-1, 2)\n    f.write(b'y')\n")
+        self.git("add", ".")
+        self.git("commit", "-m", "track large binary and tail-writing generator")
+        original_open = Path.open
+
+        def bounded_open(path, *args, **kwargs):
+            stream = original_open(path, *args, **kwargs)
+            if path == tracked:
+                read, readinto = stream.read, stream.readinto
+
+                def bounded_read(size=-1):
+                    self.assertTrue(0 < size < len(data), f"whole-file read: {size}")
+                    return read(size)
+
+                def bounded_readinto(buffer):
+                    self.assertLess(len(buffer), len(data))
+                    return readinto(buffer)
+
+                stream.read = bounded_read
+                stream.readinto = bounded_readinto
+            return stream
+
+        artifact = self.root / "artifacts"
+        with patch.object(Path, "open", new=bounded_open):
+            hashes = REGEN.outside_hashes(self.root, REGEN.OUTPUTS)
+            self.assertEqual(hashes[tracked.name], hashlib.sha256(data).hexdigest())
+            self.assertEqual(REGEN.regenerate(self.root, artifact, check=True, pr_head=True), 2)
+        report = json.loads((artifact / "manifest.json").read_text())
+        self.assertEqual(report["error"], "generator changed an unowned tracked path")
+
 
 class LandingRequiredCI(unittest.TestCase):
     def setUp(self) -> None:
         self.jobs = yaml.safe_load((ROOT / ".github/workflows/ci-pr.yml").read_text())["jobs"]
         self.steps = self.jobs["scripts"]["steps"]
-        self.gate = next(step for step in self.steps if step.get("name") == "Check generated documentation at PR head")
+        self.gate = next(step for step in self.steps if step.get("name") == "Run script checks")
+        self.block = ROOT / "scripts/ci/checks.d/0980-generated-documentation.sh"
 
     def test_head_check_and_diff_upload_are_required_and_unconditional(self) -> None:
         self.assertIn("scripts", self.jobs["required_contexts"]["needs"])
@@ -595,10 +648,13 @@ class LandingRequiredCI(unittest.TestCase):
         gate = self.gate
         self.assertNotIn("if", gate)
         self.assertNotIn("continue-on-error", gate)
-        self.assertIn("set -euo pipefail", gate["run"])
-        self.assertIn('git worktree add --detach "$worktree" "$PR_HEAD_SHA"', gate["run"])
-        self.assertEqual(gate["env"]["PR_HEAD_SHA"], "${{ github.event.pull_request.head.sha }}")
-        self.assertIn("python3 scripts/landing/regen_after_merge.py --check --pr-head", gate["run"])
+        self.assertEqual(gate["run"], "./scripts/ci-script-checks.sh")
+        self.assertEqual(gate["env"]["SCRIPT_CHECK_SHARD"], "cargo")
+        block = self.block.read_text()
+        self.assertIn('if run_check cargo "Check generated documentation at PR head"; then', block)
+        self.assertIn('git worktree add --detach "$worktree" "$GFP_HEAD_SHA"', block)
+        self.assertEqual(gate["env"]["GFP_HEAD_SHA"], "${{ github.event.pull_request.head.sha }}")
+        self.assertIn('"$PYTHON" scripts/landing/regen_after_merge.py --check --pr-head', block)
         upload = next(step for step in self.steps if step.get("name") == "Upload landing regeneration diff")
         self.assertEqual(upload["if"], "always()")
         self.assertEqual(upload["uses"], "actions/upload-artifact@v4")
@@ -606,7 +662,7 @@ class LandingRequiredCI(unittest.TestCase):
         self.assertEqual(upload["with"]["if-no-files-found"], "error")
         self.assertIn('if run_check contracts "Landing regeneration contracts"; then\n'
                       '"$PYTHON" -m unittest -v tests.test_landing_regeneration\nfi',
-                      (ROOT / "scripts/ci-script-checks.sh").read_text())
+                      registry_text(ROOT))
 
     def test_head_check_recovers_expired_runner_temp_and_cleans_up_on_reuse(self) -> None:
         with tempfile.TemporaryDirectory(prefix="landing reuse ") as raw:
@@ -617,18 +673,27 @@ class LandingRequiredCI(unittest.TestCase):
             runner_temp.mkdir()
             git = partial(subprocess.check_output, cwd=repo, text=True)
             git(["git", "init", "-q"])
+            (repo / "FEATURES.md").write_text("stale\n")
+            git(["git", "add", "FEATURES.md"])
             git(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
-                 "commit", "--allow-empty", "-qm", "fixture"])
+                 "commit", "-qm", "fixture"])
             sha = git(["git", "rev-parse", "HEAD"]).strip()
             worktree = runner_temp / "landing-regen-head"
             git(["git", "worktree", "add", "--detach", str(worktree), sha], stderr=subprocess.PIPE)
             shutil.rmtree(worktree)  # Simulate RUNNER_TEMP cleanup after a cancelled job.
             script = repo / "scripts/landing/regen_after_merge.py"
             script.parent.mkdir(parents=True)
-            script.write_text("import sys\nfrom pathlib import Path\nassert Path(sys.argv[4], '.git').is_file()\n")
-            env = {**os.environ, "RUNNER_TEMP": str(runner_temp), "PR_HEAD_SHA": sha}
+            script.write_text(
+                "import sys\nfrom pathlib import Path\n"
+                "assert Path(sys.argv[4], '.git').is_file()\n"
+                "Path(sys.argv[4], 'FEATURES.md').write_text('regenerated\\n')\n"
+            )
+            from tests.test_ci_script_checks_registry import runner_root, run_runner
+
+            (runner_root(repo) / self.block.name).write_bytes(self.block.read_bytes())
             for _ in range(2):
-                result = subprocess.run(["bash", "-c", self.gate["run"]], cwd=repo, env=env, capture_output=True, text=True)
+                result = run_runner(repo, "--check", "Check generated documentation at PR head",
+                                    RUNNER_TEMP=str(runner_temp), GFP_HEAD_SHA=sha, GFP_EVENT_NAME="pull_request")
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertFalse(worktree.exists())
                 self.assertNotIn(str(worktree), git(["git", "worktree", "list", "--porcelain"]))

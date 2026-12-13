@@ -14,6 +14,7 @@ import os
 import re
 import subprocess
 import sys
+from bisect import bisect_left
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -374,9 +375,9 @@ def test_region_lines(path: str) -> set[int]:
     return result
 
 
-def inline_test_region(source: str) -> set[int]:
+def inline_test_region(source: str, *, code: str | None = None) -> set[int]:
     result: set[int] = set()
-    code_lines = strip_rust_non_code(source).splitlines()
+    code_lines = (strip_rust_non_code(source) if code is None else code).splitlines()
     raw_lines = source.splitlines()
 
     depth = 0
@@ -644,9 +645,10 @@ def load_source_guard_allowlist(path: Path = SOURCE_GUARD_ALLOWLIST) -> tuple[se
     return {test_id.rsplit("::", 1)[-1] for _, test_id in rows}, findings
 
 
-def source_read_lines(source: str) -> dict[int, str]:
+def source_read_lines(source: str, *, code: str | None = None) -> dict[int, str]:
     """Lines whose code reads Rust source text, with the kind of read."""
-    code = strip_rust_non_code(source)
+    if code is None:
+        code = strip_rust_non_code(source)
     rooted = any(not code[m.start()].isspace() for m in SOURCE_ROOT_RE.finditer(source))
     tree_patterns = SOURCE_TREE_RES + (SOURCE_ROOTED_TREE_RES if rooted else ())
     found: dict[int, str] = {}
@@ -679,10 +681,12 @@ def source_read_lines(source: str) -> dict[int, str]:
     return found
 
 
-def rust_test_functions(source: str) -> list[tuple[int, int, str, bool]]:
+def rust_test_functions(source: str, *, code: str | None = None) -> list[tuple[int, int, str, bool]]:
     """(first line, last line, name, is a test) of every fn with a body."""
-    code = strip_rust_non_code(source)
+    if code is None:
+        code = strip_rust_non_code(source)
     functions: list[tuple[int, int, str, bool]] = []
+    newlines = [match.start() for match in re.finditer("\n", code)]
     for decl in FN_DECLARATION_RE.finditer(code):
         body = re.compile(r"[{;]").search(code, decl.end())
         if body is None or body.group(0) == ";":
@@ -698,9 +702,9 @@ def rust_test_functions(source: str) -> list[tuple[int, int, str, bool]]:
                     break
         item_start = max(code.rfind(ch, 0, decl.start()) for ch in "{};") + 1
         is_test = TEST_ATTRIBUTE_RE.search(code, item_start, decl.start()) is not None
-        functions.append(
-            (code.count("\n", 0, decl.start()) + 1, code.count("\n", 0, end) + 1, decl.group(1), is_test)
-        )
+        first = bisect_left(newlines, decl.start()) + 1
+        last = bisect_left(newlines, end) + 1
+        functions.append((first, last, decl.group(1), is_test))
     return functions
 
 
@@ -716,8 +720,10 @@ def audit_source_text_guards(lines: list[AddedLine], allowlist: Path = SOURCE_GU
         except OSError:
             source = ""
         file_lines = source.splitlines()
-        reads = source_read_lines(source)
-        functions = rust_test_functions(source)
+        code = strip_rust_non_code(source)
+        reads = source_read_lines(source, code=code)
+        functions = rust_test_functions(source, code=code)
+        regions = None
         hosts_guard = any(is_test and name in allowed for _, _, name, is_test in functions)
         for added in added_lines:
             current = added.line_no <= len(file_lines) and file_lines[added.line_no - 1] == added.text
@@ -727,7 +733,10 @@ def audit_source_text_guards(lines: list[AddedLine], allowlist: Path = SOURCE_GU
             enclosing = [f for f in functions if current and f[0] <= added.line_no <= f[1]]
             test = next((name for *_, name, is_test in sorted(enclosing, reverse=True) if is_test), None)
             test_code = test is not None or is_test_path(path) or path.startswith("tests/")
-            test_code = test_code or is_test_region(path, added.line_no)
+            if not test_code:
+                if regions is None:
+                    regions = inline_test_region(source, code=code)
+                test_code = added.line_no in regions
             if not test_code or test is None and hosts_guard or test in allowed:
                 continue
             owner = f"test `{test}`" if test else "code outside any allowlisted guard's file"
@@ -735,14 +744,9 @@ def audit_source_text_guards(lines: list[AddedLine], allowlist: Path = SOURCE_GU
     return findings
 
 
-def audit_source_guard_rows(root: Path, allowlist: Path = SOURCE_GUARD_ALLOWLIST) -> list[str]:
+def audit_source_guard_rows(root: Path, declared: set[str], allowlist: Path = SOURCE_GUARD_ALLOWLIST) -> list[str]:
     """Every allowlisted name is still a fn under src/ or tests/; a stale row would admit a new guard."""
     allowed, _ = load_source_guard_allowlist(root / allowlist)
-    declared: set[str] = set()
-    for base in SQL_ESCAPE_RUST_ROOTS:
-        if (root / base).is_dir():
-            for path in (root / base).rglob("*.rs"):
-                declared.update(FN_DECLARATION_RE.findall(path.read_text(encoding="utf-8", errors="replace")))
     return [f"{allowlist}: `{name}` names no fn under src/ or tests/; drop its row" for name in sorted(allowed - declared)]
 
 # PostgreSQL 17 reads E'\v' as U+000B; 16 and older read it as the letter v.
@@ -914,16 +918,27 @@ def sql_escape_targets(root: Path) -> tuple[list[Path], list[Path]]:
     return rust, migrations
 
 
-def audit_sql_version_dependent_escapes(root: Path) -> tuple[list[str], int]:
+def audit_sql_version_dependent_escapes(root: Path, declared: set[str] | None = None) -> tuple[list[str], int]:
     """Scan runtime Rust SQL and PostgreSQL migrations; return findings and files scanned."""
 
     rust, migrations = sql_escape_targets(root)
-    findings: list[str] = []
+
+    def read_rust(path: Path) -> str:
+        source = path.read_text(encoding="utf-8", errors="replace")
+        if declared is not None:
+            declared.update(FN_DECLARATION_RE.findall(source))
+        return source
+
     if not rust or not migrations:
+        if declared is not None:
+            for path in rust:
+                read_rust(path)
         return [
             f"SQL escape audit found {len(rust)} Rust and {len(migrations)} migration files under {root}; "
             "run it from the repository root"
         ], 0
+
+    findings: list[str] = []
 
     def report(rel: str, line_no: int, letter: str) -> None:
         findings.append(
@@ -941,7 +956,7 @@ def audit_sql_version_dependent_escapes(root: Path) -> tuple[list[str], int]:
         for offset, letter in sql_version_dependent_escapes(sql):
             report(rel, sql.count("\n", 0, offset) + 1, letter)
     for path in rust:
-        source = path.read_text(encoding="utf-8", errors="replace")
+        source = read_rust(path)
         if not SQL_ESCAPE_PREFILTER_RE.search(source):
             continue
         rel = path.relative_to(root).as_posix()
@@ -954,7 +969,8 @@ def audit_sql_version_dependent_escapes(root: Path) -> tuple[list[str], int]:
 def main() -> int:
     base = merge_base()
     lines = collect_added_lines()
-    sql_findings, sql_files = audit_sql_version_dependent_escapes(Path("."))
+    declared: set[str] = set()
+    sql_findings, sql_files = audit_sql_version_dependent_escapes(Path("."), declared)
     findings = (
         audit_unwrap_panic(lines)
         + audit_migration_integers(lines)
@@ -962,7 +978,7 @@ def main() -> int:
         + audit_source_text_guards(lines)
         + audit_test_files(base, lambda source: bool(inline_test_region(source))
                            or any(test for *_, test in rust_test_functions(source)))
-        + audit_source_guard_rows(Path("."))
+        + audit_source_guard_rows(Path("."), declared)
         + sql_findings
     )
     if findings:

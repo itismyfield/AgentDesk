@@ -140,6 +140,9 @@ pub(super) async fn try_apply(
     ) {
         return ReattachLaneOutcome::Untouched;
     }
+    if snapshot_episode_is_native_tui(provider, channel_id, snapshot) {
+        return ReattachLaneOutcome::HandledWithoutRepair;
+    }
     #[cfg(test)]
     run_reattach_apply_hook_for_tests(ReattachApplyHookPoint::CandidateAccepted);
     match discord::relay_recovery::auto_apply_relay_recovery_for_shared(
@@ -168,6 +171,20 @@ pub(super) async fn try_apply(
             ReattachLaneOutcome::Untouched
         }
     }
+}
+
+fn snapshot_episode_is_native_tui(
+    provider: &ProviderKind,
+    channel_id: ChannelId,
+    snapshot: &WatcherStateSnapshot,
+) -> bool {
+    discord::inflight::load_inflight_state_read_only(provider, channel_id.get()).is_some_and(
+        |row| {
+            snapshot.inflight_identity.as_ref()
+                == Some(&discord::inflight::InflightTurnIdentity::from_state(&row))
+                && row.is_confirmed_claude_or_codex_tui(channel_id.get())
+        },
+    )
 }
 
 /// Split the recovery response into the two questions the stall-watchdog tick
@@ -307,6 +324,7 @@ mod tests {
     /// `relay_recovery::tests::post_gate_relay_emission_no_longer_blocks_dead_frontier_watcher_cancel`.
     #[tokio::test]
     async fn relay_dead_reattach_no_longer_fences_on_live_relay_emission() {
+        let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
         let now = chrono::Utc::now().timestamp();
         let stale = local_string(now - (recovery::STALL_WATCHDOG_THRESHOLD_SECS as i64) - 1);
         let channel = ChannelId::new(50_220_004);
@@ -351,6 +369,145 @@ mod tests {
             accepted.load(Ordering::Acquire),
             "an in-flight relay emission must no longer block the non-destructive reattach lane"
         );
+    }
+
+    #[tokio::test]
+    async fn native_turn_skips_stall_watchdog_legacy_reattach() {
+        use crate::services::agent_protocol::RuntimeHandoffKind;
+        use crate::services::discord::inflight::{InflightTurnIdentity, InflightTurnState};
+        use crate::services::discord::relay_recovery::tests::orphan_token_finish::queued;
+        use poise::serenity_prelude::MessageId;
+
+        let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
+        let tmp = tempfile::tempdir().expect("temp runtime root");
+        let _env = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+            "AGENTDESK_ROOT_DIR",
+            tmp.path(),
+        );
+        let now = chrono::Utc::now().timestamp();
+        let stale = local_string(now - (recovery::STALL_WATCHDOG_THRESHOLD_SECS as i64) - 1);
+        let mut registry = HealthRegistry::new();
+        registry.started_at_unix = now - (recovery::STALL_WATCHDOG_THRESHOLD_SECS as i64) - 100;
+        let accepted = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let hook_accepted = Arc::clone(&accepted);
+        let _hook = set_reattach_hook(Arc::new(move |point| match point {
+            ReattachApplyHookPoint::CandidateAccepted => {
+                hook_accepted.fetch_add(1, Ordering::AcqRel);
+            }
+        }));
+
+        for (provider, kind, same_episode, expect_requests, channel_id) in [
+            (
+                ProviderKind::Claude,
+                RuntimeHandoffKind::ClaudeTui,
+                true,
+                0,
+                7_651_150,
+            ),
+            (
+                ProviderKind::Codex,
+                RuntimeHandoffKind::CodexTui,
+                true,
+                0,
+                7_651_151,
+            ),
+            (
+                ProviderKind::Codex,
+                RuntimeHandoffKind::CodexTui,
+                false,
+                1,
+                7_651_152,
+            ),
+            (
+                ProviderKind::Codex,
+                RuntimeHandoffKind::LegacyTmuxWrapper,
+                true,
+                1,
+                7_651_153,
+            ),
+        ] {
+            let channel = ChannelId::new(channel_id);
+            let session = format!("AgentDesk-{}-{channel_id}", provider.as_str());
+            let mut row = InflightTurnState::new(
+                provider.clone(),
+                channel_id,
+                None,
+                1,
+                channel_id + 1,
+                channel_id + 2,
+                "waiting turn".into(),
+                None,
+                Some(session.clone()),
+                Some(format!("/tmp/{session}.jsonl")),
+                None,
+                0,
+            );
+            row.started_at = stale.clone();
+            row.updated_at = stale.clone();
+            row.runtime_kind = Some(kind);
+            crate::services::discord::inflight::save_inflight_state(&row).expect("persist row");
+            let mut identity = InflightTurnIdentity::from_state(&row);
+            if !same_episode {
+                identity.user_msg_id += 1;
+            }
+            let shared = crate::services::discord::make_shared_data_for_tests();
+            let next = MessageId::new(channel_id + 3);
+            let enqueued = crate::services::discord::mailbox_enqueue_intervention(
+                &shared,
+                &provider,
+                channel,
+                queued(next.get()),
+            )
+            .await;
+            assert!(enqueued.enqueued && enqueued.persistence_error.is_none());
+            let base = snapshot(&stale);
+            let before = accepted.load(Ordering::Acquire);
+
+            let outcome = try_apply(
+                &registry,
+                shared.clone(),
+                &provider,
+                channel,
+                &WatcherStateSnapshot {
+                    provider: provider.as_str().to_string(),
+                    tmux_session: Some(session.clone()),
+                    watcher_owner_channel_id: Some(channel_id),
+                    inflight_identity: Some(identity),
+                    relay_health: RelayHealthSnapshot {
+                        channel_id,
+                        watcher_owner_channel_id: Some(channel_id),
+                        ..base.relay_health.clone()
+                    },
+                    ..base
+                },
+                now,
+            )
+            .await;
+
+            let label = format!("{provider:?} {kind:?} same_episode={same_episode}");
+            assert_eq!(
+                accepted.load(Ordering::Acquire) - before,
+                expect_requests,
+                "{label}: legacy ReattachWatcher requests"
+            );
+            if expect_requests == 0 {
+                assert_eq!(
+                    outcome,
+                    ReattachLaneOutcome::HandledWithoutRepair,
+                    "{label}"
+                );
+            }
+            assert!(
+                crate::services::turn_orchestrator::queue_holds_source(
+                    &provider,
+                    &shared.token_hash,
+                    channel,
+                    next
+                )
+                .expect("waiting source"),
+                "{label}: the waiting input must survive the watchdog tick"
+            );
+        }
     }
 
     #[test]

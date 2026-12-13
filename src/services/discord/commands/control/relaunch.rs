@@ -1,6 +1,7 @@
 //! A pending launch-setting change applied to a live Claude TUI by restarting it on the session it
 //! already runs: the next turn's launch resumes that session with the new settings.
 
+use crate::services::session_host::session_temp_path;
 use std::path::Path;
 use std::sync::LazyLock;
 
@@ -170,7 +171,7 @@ fn resumable(_: serenity::ChannelId, _: &Target, _: &str, _: &str) -> Resume {
 /// when that file does not name `session`, so it cannot be tied to the process running it.
 fn launched_fast(tmux: &str, session: &str) -> Option<Option<bool>> {
     let ext = crate::services::tmux_common::CLAUDE_TUI_HOOK_SETTINGS_TEMP_EXT;
-    let path = crate::services::tmux_common::session_temp_path(tmux, ext);
+    let path = session_temp_path(tmux, ext);
     let settings: serde_json::Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
     let commands = settings["hooks"]
         .as_object()?

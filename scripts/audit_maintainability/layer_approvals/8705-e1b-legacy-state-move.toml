@@ -1,0 +1,6 @@
+schema_version = 1
+issue = 8705
+summary = "Transfer the existing engine legacy state dependency to its Discord health module path."
+move = [
+  { section = "reverse_dependencies", old_id = "287190f06f5c6a34612497d583cb9929a5803fee255580897f83bbac3d4271e6", new_id = "9b7978525170892e50ed41d24a25230b2ed4438ef0d427f1ebe4f59f3431d6be", reason = "The relocated legacy state keeps the same layer, reference kind, target, and single occurrence." },
+]

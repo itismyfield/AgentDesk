@@ -28,7 +28,7 @@ fn reconcile<T>(
     state: &mut Snapshot,
     apply: impl FnOnce(&mut Store) -> Result<T, String>,
 ) -> Result<T, String> {
-    let owned = owned(state);
+    let owned: Vec<_> = owned(state, |_| true, || {}).collect();
     let mut before = HashMap::new();
     for (entry, slot) in &owned {
         let bytes = encoded_digest(entry)?;
@@ -74,7 +74,7 @@ fn reconcile<T>(
         }
     }
     for (at, _, entry) in changed {
-        state.passive[at] = keyless(entry).into();
+        *state.passive.item_mut(at) = keyless(entry).into();
     }
     removed.sort_unstable_by(|a, b| b.cmp(a));
     for at in removed {

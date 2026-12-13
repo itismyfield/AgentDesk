@@ -1,6 +1,7 @@
 //! A clear records a Claude pane's end for O only once it confirmed that end, without taking the
 //! pane's source authority twice; any other end leaves no record.
 
+use crate::services::session_host;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 
@@ -9,7 +10,6 @@ use poise::serenity_prelude::ChannelId;
 use super::*;
 use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
 use crate::services::provider_teardown::test_support::FakeTmux;
-use crate::services::tmux_common as tc;
 use crate::services::tui_o::store::clear_end;
 use crate::services::tui_prompt_dedupe::binding_context::{BindingContext, PreparedIncarnation};
 use crate::services::tui_prompt_dedupe::binding_events::{self as p5, BindingTarget};
@@ -61,7 +61,7 @@ impl Pane {
             execution_nonce: nonce.clone(),
             tmux_session: tmux.clone(),
             channel_id: Some(channel),
-            owner_runtime_root: tc::current_tmux_owner_marker(),
+            owner_runtime_root: session_host::current_tmux_owner_marker(),
             host: None,
             expected_native_session_id: Some("s1".into()),
             launch_mode: "fresh".into(),
@@ -71,7 +71,11 @@ impl Pane {
             resume_start: None,
         })
         .unwrap();
-        std::fs::write(tc::session_temp_path(&tmux, "spawn_nonce"), &nonce).unwrap();
+        std::fs::write(
+            session_host::session_temp_path(&tmux, "spawn_nonce"),
+            &nonce,
+        )
+        .unwrap();
         let transcript = dir.join(format!("{}.jsonl", id.simple()));
         std::fs::write(&transcript, b"{}\n").unwrap();
         dedupe::register_tmux_channel(&tmux, channel);
@@ -93,7 +97,7 @@ impl Pane {
             .enable_all()
             .build()
             .unwrap();
-        tc::source_authority_contention_key_for_tests(|| {
+        session_host::source_authority_contention_key_for_tests(|| {
             runtime.block_on(async {
                 let shared =
                     crate::services::discord::make_shared_data_for_tests_with_storage(None);

@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::db::dispatched_sessions::provider_resume_fence as fence;
+use crate::services::session_host;
 use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
 use crate::services::tui_prompt_dedupe::{self as dedupe, binding_events as events};
 use std::os::unix::fs::MetadataExt;
@@ -19,7 +20,7 @@ fn native_source(fx: &Fixture, verified: bool) -> (String, HostedRecord) {
     .unwrap();
     let nonce = &prepared.context.execution_nonce;
     for (extension, text) in [("spawn_nonce", nonce.as_str()), ("host_kind", "herdr")] {
-        let marker = crate::services::tmux_common::session_temp_path(fx.logical(), extension);
+        let marker = session_host::session_temp_path(fx.logical(), extension);
         std::fs::write(marker, text).unwrap();
     }
     let mut retired = pending_on(&fx.owner, nonce, None, Some(expected(nonce)));

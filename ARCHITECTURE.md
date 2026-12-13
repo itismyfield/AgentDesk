@@ -85,7 +85,7 @@ Run `python3 scripts/generate_inventory_docs.py --top-level-map` for the current
 ### Session died or output stopped
 
 1. `src/services/discord/tmux.rs` — watcher, session kill, resume, orphan handling.
-2. `src/services/discord/turn_bridge/tmux_runtime.rs` — active token and watcher handoff helpers.
+2. `src/services/discord/turn_stop/mod.rs` — active turn cancellation and provider interruption.
 3. `src/services/tmux_diagnostics.rs` / `src/services/process.rs` — exit diagnostics and process-tree cleanup.
 4. `src/services/discord/recovery_engine.rs` — restart-time restoration.
 
@@ -154,12 +154,12 @@ script (`.sh`), and an owner marker (`.owner`). These files live in a
 restart does not render a still-alive tmux pane "unusable":
 
 - **Persistent path:** `runtime_root()/runtime/sessions/` (mode `0o700`),
-  resolved via `tmux_common::session_temp_path(session_name, ext)`. The
+  resolved via `session_host::session_temp_path(session_name, ext)`. The
   directory is created at dcserver startup in `src/cli/dcserver.rs` and
   lazily re-created inside `agentdesk_temp_dir()` for early callers.
 - **Legacy `/tmp/` fallback:** wrappers spawned before this migration
   still hold open fds on `/tmp/agentdesk-*` files. Readers go through
-  `tmux_common::resolve_session_temp_path` which prefers the new path
+  `session_host::resolve_session_temp_path` which prefers the new path
   and falls back to the legacy `/tmp` location so `session_usable`
   checks (`claude::execute_streaming_local_tmux`,
   `codex::execute_streaming_local_tmux`,

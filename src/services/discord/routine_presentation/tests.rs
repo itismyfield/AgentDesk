@@ -58,3 +58,39 @@ fn i8117_policy_and_exact_terminal_negative_matrix() {
         TerminalPresentation::Full
     );
 }
+
+#[test]
+fn i8216_final_only_needs_an_explicit_routine_thread() {
+    for (source, explicit, final_only) in [
+        (Some("routine"), true, true),
+        (Some("routine"), false, false),
+        (None, true, false),
+        (Some("api"), true, false),
+    ] {
+        let mut policy = RoutinePresentation::at_start(&ProviderKind::Codex, source, true)
+            .show_final_only(&ProviderKind::Codex, explicit);
+        policy.observe_message("진행");
+        policy.observe_message("\n\n최종");
+        policy.observe_terminal("진행\n\n최종");
+        assert_eq!(policy.holds_body(), final_only);
+        let expected = if final_only {
+            "최종"
+        } else {
+            "진행\n\n최종"
+        };
+        assert_eq!(policy.final_body("진행\n\n최종"), expected);
+    }
+}
+
+#[test]
+fn i8216_claude_terminal_result_outranks_an_earlier_message() {
+    let mut policy = RoutinePresentation::at_start(&ProviderKind::Claude, Some("routine"), true)
+        .show_final_only(&ProviderKind::Claude, true);
+    policy.observe_message("보고");
+    policy.observe_terminal("NO_REPLY");
+    assert_eq!(
+        policy.terminal_presentation(),
+        TerminalPresentation::NoVisibleResult
+    );
+    assert_eq!(policy.result_status(), NO_REPLY_RESULT_STATUS);
+}

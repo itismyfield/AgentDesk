@@ -1,6 +1,7 @@
 //! Discovery through the idle entry while the real O host keeps reading its original source.
 use super::*;
 use crate::services::provider_teardown::test_support::FakeTmux;
+use crate::services::session_host;
 use crate::services::tmux_common as tc;
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::shadow::{ShadowProvider, binding_reader::source_id_for};
@@ -132,7 +133,7 @@ impl Pane {
             resume_start: None,
         };
         let prepared = PreparedIncarnation::create(context).unwrap();
-        let script = tc::session_temp_path(&tmux, tc::CLAUDE_TUI_LAUNCH_SCRIPT_TEMP_EXT);
+        let script = session_host::session_temp_path(&tmux, tc::CLAUDE_TUI_LAUNCH_SCRIPT_TEMP_EXT);
         std::fs::write(
             &script,
             format!(
@@ -143,11 +144,11 @@ impl Pane {
         )
         .unwrap();
         std::fs::write(
-            tc::session_temp_path(&tmux, "spawn_nonce"),
+            session_host::session_temp_path(&tmux, "spawn_nonce"),
             &prepared.context.execution_nonce,
         )
         .unwrap();
-        std::fs::write(tc::session_temp_path(&tmux, tc::CLAUDE_TUI_HOOK_SETTINGS_TEMP_EXT),
+        std::fs::write(session_host::session_temp_path(&tmux, tc::CLAUDE_TUI_HOOK_SETTINGS_TEMP_EXT),
             serde_json::json!({"hooks":{"SessionStart":[{"hooks":[{"command":format!("adk hook --session-id {a}")}]}]}}).to_string()).unwrap();
         modified(Path::new(&script), 1800);
         std::fs::write(

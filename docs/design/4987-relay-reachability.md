@@ -29,7 +29,7 @@
 #### R1. `TuiRuntimeBinding::relay_output_path()`는 독립 좌표가 아니다 — **수용**
 
 `relay_output_path`가 비면 자기 `output_path`로 fallback하고, Codex 생성부는
-`tmux_common::session_temp_path(...)` 즉 **행과 같은 wrapper 계열**이다.
+`session_host::session_temp_path(...)` 즉 **행과 같은 wrapper 계열**이다.
 1라운드 §6.2가 이걸 "이미 있는 제2 좌표"라고 쓴 것은 **틀렸다. 철회한다.**
 
 **개정**: 독립 좌표의 출처를 **워처 레지스트리 엔트리**로 교체한다.

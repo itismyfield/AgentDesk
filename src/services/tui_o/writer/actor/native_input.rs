@@ -76,37 +76,6 @@ pub trait EvidencePort: Send + Sync {
     fn retry(&self) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>>;
 }
 
-/// Publishes [`Unsettled`] and [`Owing`]; `None` keeps legacy readers without cleanup policy.
-pub fn spawn_projecting<P, L, A, B>(
-    config: &WriterConfig,
-    readers: Option<ReaderConfig>,
-    writer: ChannelWriter<P, L, A>,
-    provider: ShadowProvider,
-    bindings: Arc<B>,
-    (stop, resumed, unsettled, owing): (
-        watch::Receiver<bool>,
-        watch::Sender<bool>,
-        Unsettled,
-        Owing,
-    ),
-) -> Option<JoinHandle<Option<StopCause>>>
-where
-    P: DiscordPort,
-    L: DeliveryLease + 'static,
-    A: AlarmSink + 'static,
-    B: BindingEvents,
-{
-    spawn_native(
-        config,
-        readers,
-        writer,
-        provider,
-        bindings,
-        (stop, resumed, unsettled, owing),
-        None,
-    )
-}
-
 pub fn spawn_native<P, L, A, B>(
     config: &WriterConfig,
     readers: Option<ReaderConfig>,

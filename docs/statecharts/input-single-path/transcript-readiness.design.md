@@ -146,7 +146,7 @@ binding_events는 tui_prompt_dedupe/다. 같은 이름의 Discord owner와 구�
 | provider.rs:628, :784, :804; pane_readiness.rs | 일반/legacy wrapper fallback. ClaudeTui scrape 금지 계약은 이미 있음 |
 | claude/host_gate.rs:151; discord/tmux_watcher/terminal_readiness.rs:586; turn_stream_collector/idle_read.rs:39 | watcher/completion/idle cleanup는 #8081. 새 input proof가 cleanup 권한이 되지 않음 |
 | discord/turn_presence/activity.rs:1039 | presence final_prompt_ready는 #8081 |
-| discord/turn_bridge/tmux_runtime/claude_stop_pane.rs:58, claude_stop_delivery.rs:712 | /stop 판정은 #8081 |
+| discord/turn_stop/claude_stop_pane.rs:56, claude_stop_delivery.rs:225 | /stop 판정은 #8081 |
 | claude/herdr_turn/composer.rs:95, :111; claude/herdr_return.rs:178; claude/session_handoff.rs:122 | reverse /exit의 기존 composer/stash 보호 유지. forward exact close를 되돌리지 않음 |
 | discord/commands/tui_passthrough/herdr_settings.rs:103, :110 | 사용자가 요청한 model/fast/effort UI. 선택/focus 확인은 필요하지만 일반 prompt readiness fallback으로 사용하지 않음 |
 | claude_tui/hosting/host_draft.rs:209; `followup_support.rs`의 `claude_tui_unknown_transcript_draft_recreate_allowed` | 보류 정책5의 기존 own-draft 복구 후보 판정 |
@@ -197,8 +197,8 @@ daemon만 재시작하고 provider는 살아 있으면 새 Start를 기다리지
 ### Terminal whitelist와 continuation/suppression 최소 계약 (P2)
 
 공유 tui_turn_state.rs:612는 system/stop_hook_summary·turn_duration·init를 모두 Idle로 분류한다.
-반면 discord/tmux_output_stream.rs:610-626은 stop_hook_summary를 SoftStopHookSummary candidate로만 내고
-:918-940 시험은 그 뒤 late assistant text를 같은 응답에 합친다. 이 두 계약은 다르다.
+반면 discord/turn_finalizer/transcript_lines.rs:463-475은 stop_hook_summary를 SoftStopHookSummary candidate로만 내고
+`turn_finalizer/transcript_lines/tests.rs`의 `process_watcher_lines_treats_stop_hook_summary_as_soft_terminal_candidate` 시험은 그 뒤 late assistant text를 같은 응답에 합친다. 이 두 계약은 다르다.
 readiness 전용 wrapper는 공유 observer/stream parser를 바꾸지 않고 아래 추가 조건을 적용한다.
 
 구현 A 추가 진입점: hook_server.rs의 output guard Hold/Blocked 조기 응답도 root Stop이면 공통 continuation 기록 함수를 호출한다. SubagentStop은 parent latch를 변경하지 않는다.

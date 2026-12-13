@@ -1,4 +1,7 @@
 use super::*;
+use crate::services::session_host::{
+    TmuxSourceAuthority, current_tmux_owner_marker, with_tmux_source_authority,
+};
 use crate::services::tui_prompt_dedupe::binding_context::{
     self, CapturedContext, HookBindingEnvelope, SpawnNonceMarker,
 };
@@ -9,7 +12,7 @@ mod codex_launch_cause;
 /// Purges expired entries and drops the restore scope of a binding that just expired.
 pub(super) fn purge_expired_under_authority(
     state: &mut TuiPromptDedupeState,
-    authority: &crate::services::tmux_common::TmuxSourceAuthority<'_>,
+    authority: &TmuxSourceAuthority<'_>,
 ) {
     let had_runtime = state.runtime_by_tmux.contains_key(authority.session());
     state.purge_expired();
@@ -75,7 +78,7 @@ pub fn register_judged_claude_pane(
     // Offsets move under a live relay; only the source a pass judged from is compared.
     let source =
         |b: &TuiRuntimeBinding| (b.runtime_kind, b.session_id.clone(), b.output_path.clone());
-    let unmoved = |authority: &crate::services::tmux_common::TmuxSourceAuthority<'_>| {
+    let unmoved = |authority: &TmuxSourceAuthority<'_>| {
         runtime_binding_for_tmux_session_under_source_authority(authority)
             .as_ref()
             .map(source)
@@ -96,7 +99,7 @@ pub fn register_owned_claude_launch(
 ) -> Result<bool, String> {
     use binding_events::BindingTarget;
 
-    crate::services::tmux_common::with_tmux_source_authority(tmux, |authority| {
+    with_tmux_source_authority(tmux, |authority| {
         if launch_cause(authority, channel, &binding, Some(context_path))
             != Some(CauseSource::Launch)
             || binding_context::observe_spawn_nonce_marker(tmux)
@@ -156,7 +159,7 @@ pub fn register_owned_claude_launch(
 }
 
 pub fn register_rehydrated_tmux_runtime_binding_under_source_authority(
-    authority: &crate::services::tmux_common::TmuxSourceAuthority<'_>,
+    authority: &TmuxSourceAuthority<'_>,
     provider: &str,
     channel_id: u64,
     binding: TuiRuntimeBinding,
@@ -221,12 +224,12 @@ fn register_claude_pane_judged(
     binding: TuiRuntimeBinding,
     record: Record,
     context_path: Option<&std::path::Path>,
-    unmoved: impl FnOnce(&crate::services::tmux_common::TmuxSourceAuthority<'_>) -> bool,
+    unmoved: impl FnOnce(&TmuxSourceAuthority<'_>) -> bool,
 ) -> Option<Persisted> {
     let key = pane_key(tmux);
     begin_pane_registration(&key, &binding);
     let mut moved = false;
-    let registered = crate::services::tmux_common::with_tmux_source_authority(tmux, |authority| {
+    let registered = with_tmux_source_authority(tmux, |authority| {
         if !unmoved(authority) {
             moved = true;
             return None;
@@ -248,7 +251,7 @@ fn register_claude_pane_judged(
 // The selector and context path come from the same launch script observation.
 // Refuse replaced executions while keeping same-execution continuations observed.
 fn launch_cause(
-    authority: &crate::services::tmux_common::TmuxSourceAuthority<'_>,
+    authority: &TmuxSourceAuthority<'_>,
     channel: u64,
     binding: &TuiRuntimeBinding,
     context_path: Option<&std::path::Path>,
@@ -273,7 +276,7 @@ fn launch_cause(
         || binding_context::pane_context(tmux, &nonce).as_ref() != Some(context.as_ref())
         || binding.runtime_kind != RuntimeHandoffKind::ClaudeTui
         || context.channel_id != Some(channel)
-        || context.owner_runtime_root != crate::services::tmux_common::current_tmux_owner_marker()
+        || context.owner_runtime_root != current_tmux_owner_marker()
     {
         return None;
     }
@@ -291,7 +294,7 @@ fn launch_cause(
 /// `register_claude_pane_with` for a caller that holds the pane's source authority across its
 /// own judgment, so the registration and its completion land in that same hold.
 pub fn register_claude_pane_under_source_authority(
-    authority: &crate::services::tmux_common::TmuxSourceAuthority<'_>,
+    authority: &TmuxSourceAuthority<'_>,
     channel: u64,
     binding: TuiRuntimeBinding,
     record: Record,
@@ -313,7 +316,7 @@ pub fn register_claude_pane_under_source_authority(
 /// A restart's restore of a Codex pane's logged `source`, for a caller holding its source
 /// authority: published only while the path still names that file, and nothing new is logged.
 pub fn register_restored_codex_pane_under_source_authority(
-    authority: &crate::services::tmux_common::TmuxSourceAuthority<'_>,
+    authority: &TmuxSourceAuthority<'_>,
     channel: u64,
     binding: TuiRuntimeBinding,
     source: binding_events::SourceId,
@@ -347,7 +350,7 @@ pub fn note_claude_pane_registration(tmux: &str, launch: Option<&str>, ok: bool)
 
 /// `note_claude_pane_registration(.., true)` for a caller holding the pane's source authority.
 pub(crate) fn note_claude_pane_registered_under_source_authority(
-    authority: &crate::services::tmux_common::TmuxSourceAuthority<'_>,
+    authority: &TmuxSourceAuthority<'_>,
     launch: Option<&str>,
 ) {
     if launch.is_some_and(|s| !s.trim().is_empty()) {
@@ -393,7 +396,7 @@ fn begin_registration(key: &Pane, launch: &str) {
 }
 
 fn finish_registration(key: &Pane, ok: bool) {
-    crate::services::tmux_common::with_tmux_source_authority(&key.0, |_| {
+    with_tmux_source_authority(&key.0, |_| {
         finish_under_authority(key, ok);
     });
 }

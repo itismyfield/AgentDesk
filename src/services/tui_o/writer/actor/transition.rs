@@ -9,7 +9,7 @@ use tokio::time::Instant;
 
 use super::transition_snapshot::{Common, Probe};
 use super::*;
-use crate::services::tmux_common::try_with_tmux_source_authority;
+use crate::services::session_host::{self, try_with_tmux_source_authority};
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::shadow::capture::Fingerprint;
 use crate::services::tui_o::shadow::{SourceAnomalyKind, SourceId};
@@ -553,7 +553,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         job: &Job,
         key: &str,
         unsettled: &Unsettled,
-        authority: &crate::services::tmux_common::TmuxSourceAuthority<'_>,
+        authority: &session_host::TmuxSourceAuthority<'_>,
         context: &Context,
         prepared_legacy: Option<super::transition_snapshot::LegacyHops>,
     ) -> Outcome {

@@ -4,6 +4,7 @@ use crate::services::discord::placeholder_live_events::{
     PlaceholderLiveEvents, status_events_from_json,
 };
 use crate::services::provider::ProviderKind;
+use crate::services::session_host;
 use poise::serenity_prelude::ChannelId;
 use std::os::unix::fs::PermissionsExt;
 
@@ -213,7 +214,7 @@ async fn present_claude_never_captures_or_kills_for_idle_busy_unknown_or_ps_fail
         assert_eq!(collector::observe(&r.session).foreground, expected);
         assert_eq!(
             crate::services::platform::tmux::session_presence(&r.session),
-            crate::services::platform::tmux::SessionPresence::Present
+            session_host::SessionPresence::Present
         );
         assert_eq!(keep(&r), "UnprovenInteractiveState");
     }

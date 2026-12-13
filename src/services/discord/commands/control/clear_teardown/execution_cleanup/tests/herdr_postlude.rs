@@ -3,6 +3,7 @@ use crate::services::discord::commands::control::codex_clear_relaunch_tests::{
     assert_case_child, selected_case,
 };
 use crate::services::discord::krx_session_host_test_host::herdr_termination_rig as herdr;
+use crate::services::session_host;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Selector {
@@ -29,7 +30,7 @@ fn case(name: &str, channel: u64, interrupted: bool, selector: Selector) {
         let logical = "AgentDesk-claude-e07";
         let key = format!("claude/{hash}/{}:{logical}", herdr::NODE);
         let binding = json!({"host":"herdr","endpoint":herdr::NODE,"owner":logical,
-            "root":crate::services::tmux_common::current_tmux_owner_marker(),"execution_nonce":herdr::EXECUTION});
+            "root":session_host::current_tmux_owner_marker(),"execution_nonce":herdr::EXECUTION});
         let fx = Fixture::on_executor(channel, "claude", Some(binding), herdr::NODE).await;
         let mut shared = discord::make_shared_data_for_tests_with_storage(Some(fx.pool.clone()));
         Arc::get_mut(&mut shared).unwrap().token_hash = hash.into();

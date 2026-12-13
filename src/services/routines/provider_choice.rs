@@ -135,6 +135,10 @@ impl AgentProviderChannels {
 
     /// More than one provider owns a channel here, so one bot's refusal proves no owner.
     pub(super) fn splits_providers(&self) -> bool {
+        self.owner_providers().len() > 1
+    }
+
+    pub(super) fn owner_providers(&self) -> Vec<ProviderKind> {
         let configured = self
             .configured
             .as_ref()
@@ -151,7 +155,7 @@ impl AgentProviderChannels {
                 owners.push(provider);
             }
         }
-        owners.len() > 1
+        owners
     }
 
     /// No choice keeps the primary provider and channel; a chosen provider without a channel of

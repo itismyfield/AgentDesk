@@ -1,6 +1,5 @@
 name: Statecharts TLC
 
-# PRs check affected configs; nightly/manual runs check all against expected.tsv.
 # Alert only: not a required check.
 on:
   pull_request:
@@ -85,7 +84,7 @@ jobs:
         if: ${{ matrix.shard == 0 }}
         run: python3 -m unittest tests.test_statecharts_tlc
 
-      - name: Check models against expected.tsv
+      - name: Check models against per-model expectations
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
@@ -179,5 +178,5 @@ jobs:
           else
             gh issue create --title "$title" --body "$body
 
-          The model check found a rule set different from \`docs/statecharts/expected.tsv\`, or TLC could not finish. Later nightly failures comment here until this issue is closed."
+          The model check found a rule set different from the expectations under \`docs/statecharts/expected/\`, or TLC could not finish. Later nightly failures comment here until this issue is closed."
           fi

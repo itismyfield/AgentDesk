@@ -530,7 +530,7 @@ PR1은 P2-C/H의 새 mode/incident 기능을 선행 구현하지 않는다. 현�
 
 <!-- doc-path-refs: proposed src/services/routines/agent_executor/channel.rs scripts/report.sh -->
 <!-- doc-path-refs: proposed src/services/routines/store/diagnostics.rs -->
-<!-- doc-path-refs: proposed src/services/routines/agent_executor/channel_settlement.rs src/services/routines/command_runner.rs src/services/routines/command_runner/output.rs src/services/routines/runner_spec.rs -->
+<!-- doc-path-refs: proposed src/services/routines/agent_executor/channel_settlement.rs src/services/routines/command_runner/output.rs src/services/routines/runner_spec.rs -->
 
 <!-- doc-path-refs: proposed src/services/routines/prejudge.rs -->
 

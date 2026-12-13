@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::session_host::resolve_session_temp_path;
 
 pub(crate) fn claude_tui_transcript_fallback_path(
     provider: &crate::services::provider::ProviderKind,
@@ -81,9 +82,7 @@ fn claude_tui_restore_fallback_modified_since(
         crate::services::tmux_common::TMUX_RUNTIME_KIND_TEMP_EXT,
     ]
     .into_iter()
-    .filter_map(|ext| {
-        crate::services::tmux_common::resolve_session_temp_path(tmux_session_name, ext)
-    })
+    .filter_map(|ext| resolve_session_temp_path(tmux_session_name, ext))
     .filter_map(|path| {
         std::fs::metadata(path)
             .and_then(|metadata| metadata.modified())

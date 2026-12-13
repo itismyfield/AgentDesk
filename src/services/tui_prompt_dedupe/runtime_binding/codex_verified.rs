@@ -15,7 +15,7 @@ use crate::services::codex_tui::session::{
         verify_codex_hook_source,
     },
 };
-use crate::services::tmux_common::{self as tc, TmuxSourceAuthority};
+use crate::services::session_host::{self, TmuxSourceAuthority};
 use binding_events::codex::{Claim, ClaimEvidence, Decision, Fold, VerifiedProof};
 use std::{io, path::Path};
 
@@ -167,8 +167,10 @@ pub(super) fn observed_context(
             .transpose()?
             .flatten();
         if recovered.is_none() {
-            let marker =
-                tc::session_temp_path(authority.session(), tc::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT);
+            let marker = session_host::session_temp_path(
+                authority.session(),
+                session_host::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT,
+            );
             if std::fs::read(marker)
                 .ok()
                 .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
@@ -439,7 +441,10 @@ fn source_read_decision(
     let Ok(proof) = proof_for_binding(authority, &context, binding) else {
         return SourceReadDecision::Unavailable;
     };
-    let path = tc::session_temp_path(authority.session(), tc::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT);
+    let path = session_host::session_temp_path(
+        authority.session(),
+        session_host::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT,
+    );
     if std::fs::read(path)
         .ok()
         .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
@@ -513,7 +518,7 @@ pub fn record_executed_resume(
     selected_rollout_path: &Path,
     start_offset: u64,
 ) -> io::Result<bool> {
-    tc::with_tmux_source_authority(&context.tmux_session, |authority| {
+    session_host::with_tmux_source_authority(&context.tmux_session, |authority| {
         validate_context(authority, context)?;
         let fold = executed_resume(
             authority,
@@ -602,7 +607,7 @@ pub fn observe_verified_codex_hook(
     if !matches!(hook.event.as_str(), "session_start" | "user_prompt_submit") {
         return Some(IngressOutcome::Proceed(ProceedReason::NoSessionSwitch));
     }
-    Some(tc::with_tmux_source_authority(
+    Some(session_host::with_tmux_source_authority(
         &context.tmux_session,
         |authority| {
             if validate_context(authority, context).is_err() {
@@ -709,14 +714,14 @@ pub fn resolve_registered_claims() {
         state.channel_by_tmux.keys().cloned().collect::<Vec<_>>()
     };
     for tmux in sessions {
-        tc::with_tmux_source_authority(&tmux, |authority| {
+        session_host::with_tmux_source_authority(&tmux, |authority| {
             let _ = resolve_under_authority(authority);
         });
     }
 }
 
 pub fn codex_verified_discovered_channel(tmux: &str) -> Option<u64> {
-    tc::with_tmux_source_authority(tmux, |authority| {
+    session_host::with_tmux_source_authority(tmux, |authority| {
         current_context(authority).ok().flatten()?.channel_id
     })
 }
@@ -743,7 +748,7 @@ pub fn channel_allowed_under_source_authority(
 }
 
 pub fn recover_discovered_codex_binding(tmux: &str, channel: u64) -> bool {
-    tc::with_tmux_source_authority(tmux, |authority| {
+    session_host::with_tmux_source_authority(tmux, |authority| {
         recover_discovered_codex_binding_under_source_authority(authority, channel)
     })
 }
@@ -798,7 +803,7 @@ pub(crate) fn historical_source_proven(
     event: &crate::services::tui_o::writer::binding::BindingEvent,
     source: &binding_events::SourceId,
 ) -> bool {
-    tc::with_tmux_source_authority(&event.tmux_session, |authority| {
+    session_host::with_tmux_source_authority(&event.tmux_session, |authority| {
         let Ok(Some(context)) = current_context(authority) else {
             return false;
         };

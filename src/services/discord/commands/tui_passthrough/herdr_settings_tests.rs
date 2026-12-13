@@ -1,6 +1,7 @@
 //! The effort command through exact sessions lookup, the Input gate and a recording Herdr socket.
 #![cfg(unix)]
 
+use crate::services::session_host;
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
@@ -68,7 +69,7 @@ impl Fixture {
         shared.settings.write().await.agent = Some("settings-agent".into());
         let logical = ProviderKind::Claude.build_tmux_session_name("herdr-effort");
         std::fs::write(
-            crate::services::tmux_common::session_temp_path(&logical, "host_kind"),
+            session_host::session_temp_path(&logical, "host_kind"),
             "herdr",
         )
         .unwrap();
@@ -801,7 +802,7 @@ fn herdr_first_input_and_effort_never_submit_mixed_content_pg() {
             }
         });
         let done_rx = std::sync::Mutex::new(done_rx);
-        let target = crate::services::session_host::herdr_endpoints().target(&fx.bound).unwrap();
+        let target = session_host::herdr_endpoints().target(&fx.bound).unwrap();
         let _actions = crate::services::claude_tui::host_input::watch_actions(target, move |action| {
             if matches!(action, crate::services::claude_tui::input::TuiInputAction::Literal(text) if text == "/effort") {
                 literal_tx.send(()).unwrap();
@@ -956,9 +957,7 @@ fn herdr_effort_on_long_history_names_read_failure_and_closes_selector_pg() {
             "{notice}"
         );
         // The next first input reaches the composer instead of answering a selector.
-        let target = crate::services::session_host::herdr_endpoints()
-            .target(&fx.bound)
-            .unwrap();
+        let target = session_host::herdr_endpoints().target(&fx.bound).unwrap();
         use crate::services::claude_tui::input::TuiInputAction::{Enter, Literal};
         let plan = [Literal("next prompt".into()), Enter];
         let logical = fx.logical.clone();

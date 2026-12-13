@@ -3,6 +3,7 @@
 use crate::services::claude::herdr_turn::{regression_attached, write_for_test};
 use crate::services::claude_tui::guarded_outcome;
 use crate::services::discord::queue_io::v2_cold_fixture_test_support::v2_cold_fixture;
+use crate::services::session_host;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -30,7 +31,7 @@ fn herdr_composer_refusal_keeps_real_owner_proof_and_wake_then_submits_once() {
     let entered = runtime.enter();
     let channel = 727487;
     let logical = "herdr-held-regression";
-    let marker = crate::services::tmux_common::session_temp_path(logical, "host_kind");
+    let marker = session_host::session_temp_path(logical, "host_kind");
     std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
     std::fs::write(marker, "herdr").unwrap();
     let transcript = root.path().join("not-created.jsonl");

@@ -103,7 +103,17 @@ fi
 run_bounded() {
     # (deadline_secs, out_path, command-string) -> rc, 124 on deadline.
     local deadline="$1" out="$2" cmd="$3"
-    ( eval "$cmd" ) > "$out" 2>&1 &
+    (
+        sleep() {
+            [ ! -e "$TMP_ROOT/poll.wait" ] || exit 1
+            printf '%s\n' "$*" > "$TMP_ROOT/poll.wait"
+            {
+                printf '%s\n' '✗ Cluster deploy: 1/2 peer(s) did not prove promotion: mac-mini'
+                printf '%s\n' '═══ DEPLOY FAILED (exit=1) ═══'
+            } >> "$log_path"
+        }
+        eval "$cmd"
+    ) > "$out" 2>&1 &
     local pid=$! waited=0
     while kill -0 "$pid" 2>/dev/null; do
         if [ "$waited" -ge "$deadline" ]; then
@@ -132,20 +142,14 @@ else
         printf '%s\n' '═══ Cluster Deploy → Peers ═══'
         printf '%s\n' '  ✓ mac-air — ═══ Deploy Complete ═══; repo_head 4ee96e55e'
     } > "$log_path"
-    (
-        sleep 4
-        {
-            printf '%s\n' '✗ Cluster deploy: 1/2 peer(s) did not prove promotion: mac-mini'
-            printf '%s\n' '═══ DEPLOY FAILED (exit=1) ═══'
-        } >> "$log_path"
-    ) &
-    writer_pid=$!
     poll_rc=0
     run_bounded 40 "$TMP_ROOT/poll.out" "$poll_cmd" || poll_rc=$?
-    wait "$writer_pid" 2>/dev/null || true
+    if ! cmp -s "$TMP_ROOT/poll.wait" <(printf '3\n'); then
+        fail_test "polling must request exactly one three-second wait before the verdict"
+    fi
     if [ "$poll_rc" -eq 124 ]; then
         fail_test "the advised polling command never terminated on a log that reached a terminal marker"
-    elif ! grep -q '═══ DEPLOY FAILED (exit=1) ═══' "$TMP_ROOT/poll.out"; then
+    elif [ "$poll_rc" -ne 0 ] || ! cmp -s "$TMP_ROOT/poll.out" <(printf '%s\n' '═══ DEPLOY FAILED (exit=1) ═══'); then
         fail_test "an operator polling exactly as instructed must be handed the cluster verdict; got: $(cat "$TMP_ROOT/poll.out")"
     fi
     if grep -q 'repo_head 4ee96e55e' "$TMP_ROOT/poll.out"; then

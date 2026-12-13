@@ -1,3 +1,4 @@
+<!-- doc-path-refs: removed src/services/discord/router/herdr_consent/admission.rs -->
 # #8118 S2a 착수 1 — 설계 ↔ 코드 대조, 겹침, 구현 계획
 
 

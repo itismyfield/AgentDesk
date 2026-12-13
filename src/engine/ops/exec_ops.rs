@@ -1,6 +1,6 @@
-use super::timeouts_ops::host_repair::session_command_target;
 use crate::services::process::{configure_child_process_group, wait_with_output_timeout};
 use crate::services::session_host::{HostLiveness, HostSessionRef, TmuxHost};
+use crate::services::stale_turn_reconciler::host_repair::session_command_target;
 use rquickjs::{Ctx, Function, Object, Result as JsResult};
 use std::ffi::OsStr;
 use std::process::{Command, Output, Stdio};
@@ -268,61 +268,7 @@ pub fn register_exec_ops_with_runner<'js>(
     inflight_obj.set(
         "__listRaw",
         Function::new(ctx.clone(), || -> String {
-            let mut results = Vec::new();
-            if let Some(root) = crate::config::runtime_root() {
-                let inflight_dir = root.join("runtime/discord_inflight");
-                for provider in crate::services::provider::supported_provider_ids() {
-                    let dir = inflight_dir.join(provider);
-                    if let Ok(entries) = std::fs::read_dir(&dir) {
-                        for entry in entries.flatten() {
-                            let path = entry.path();
-                            if path.extension().is_some_and(|e| e == "json")
-                                && let Ok(content) = std::fs::read_to_string(&path)
-                                && let Ok(data) =
-                                    serde_json::from_str::<serde_json::Value>(&content)
-                            {
-                                let channel_id = path
-                                    .file_stem()
-                                    .and_then(|s| s.to_str())
-                                    .unwrap_or("")
-                                    .to_string();
-                                // Map inflight file fields to output:
-                                // channel_name → for agent identification
-                                // tmux_session_name → for diagnostics
-                                // session_id → Claude session ID
-                                // synthetic rebind fields → let policies distinguish adopted
-                                // tmux sessions from real Discord foreground turns.
-                                // session_key, dispatch_id → for long-turn detection (#130)
-                                let channel_name = data
-                                    .get("channel_name")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or("");
-                                let tmux_name = data
-                                    .get("tmux_session_name")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or("");
-                                results.push(serde_json::json!({
-                                    "channel_id": channel_id,
-                                    "provider": provider,
-                                    "started_at": data.get("started_at").and_then(|v| v.as_str()).unwrap_or(""),
-                                    "updated_at": data.get("updated_at").and_then(|v| v.as_str()).unwrap_or(""),
-                                    "channel_name": channel_name,
-                                    "tmux_session_name": tmux_name,
-                                    "session_id": data.get("session_id").cloned().unwrap_or(serde_json::Value::Null),
-                                    "request_owner_user_id": data.get("request_owner_user_id").cloned().unwrap_or_else(|| serde_json::json!(0)),
-                                    "user_msg_id": data.get("user_msg_id").cloned().unwrap_or_else(|| serde_json::json!(0)),
-                                    "any_tool_used": data.get("any_tool_used").cloned().unwrap_or_else(|| serde_json::json!(false)),
-                                    "has_post_tool_text": data.get("has_post_tool_text").cloned().unwrap_or_else(|| serde_json::json!(false)),
-                                    "rebind_origin": data.get("rebind_origin").cloned().unwrap_or_else(|| serde_json::json!(false)),
-                                    "turn_source": data.get("turn_source").cloned().unwrap_or(serde_json::Value::Null),
-                                    "session_key": data.get("session_key").and_then(|v| v.as_str()).unwrap_or(""),
-                                    "dispatch_id": data.get("dispatch_id").and_then(|v| v.as_str()).unwrap_or(""),
-                                }));
-                            }
-                        }
-                    }
-                }
-            }
+            let results = crate::services::stale_turn_reconciler::policy_io::list_inflights();
             serde_json::to_string(&results).unwrap_or_else(|_| "[]".to_string())
         }),
     )?;

@@ -1,0 +1,4 @@
+host-migration/HostMigration.cfg	HostMigration	NoDeadlock,RecordMatchesProcesses	-
+host-migration/HostMigrationClean.cfg	HostMigration	-	-
+host-migration/HostMigrationIdOnly.cfg	HostMigration	NoDeadlock	-
+host-migration/HostMigrationMirror.cfg	HostMigration	-	-

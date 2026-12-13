@@ -1,12 +1,14 @@
 import copy
 from pathlib import Path
 import unittest
+from unittest import mock
 import json
 import subprocess
 import os
 import tempfile
 import shutil
 import re
+from scripts.ci.script_check_registry import check_files, registry_text
 
 ROOT = Path(__file__).resolve().parents[1]
 RUN = """set -o pipefail
@@ -26,12 +28,16 @@ def valid(document):
 
 
 class QualityWiringTest(unittest.TestCase):
-    def setUp(self):
-        self.document = json.loads(subprocess.check_output(["ruby", "-ryaml", "-rjson", "-e", "puts JSON.generate(YAML.load_file(ARGV[0]))", str(ROOT / ".github/workflows/ci-main.yml")]))
+    @classmethod
+    def setUpClass(cls):
+        cls.document = json.loads(subprocess.check_output([
+            "ruby", "-ryaml", "-rjson", "-e", "puts JSON.generate(YAML.load_file(ARGV[0]))",
+            str(ROOT / ".github/workflows/ci-main.yml"),
+        ]))
 
     def test_clean(self):
         self.assertTrue(valid(self.document))
-        aggregate = (ROOT / "scripts/ci-script-checks.sh").read_text()
+        aggregate = registry_text(ROOT)
         self.assertIn('"$PYTHON" scripts/check_dead_code_allow_ratchet.py', aggregate)
 
     def test_weakening_observation_fails(self):
@@ -39,6 +45,20 @@ class QualityWiringTest(unittest.TestCase):
             document = copy.deepcopy(self.document)
             next(s for s in document["jobs"]["lint"]["steps"] if s.get("name") == "just lint")["run"] = replacement
             self.assertFalse(valid(document))
+
+    def test_clean_and_weakened_checks_parse_main_once(self):
+        class MainChecks(QualityWiringTest):
+            pass
+
+        suite = unittest.TestSuite([
+            MainChecks("test_clean"),
+            MainChecks("test_weakening_observation_fails"),
+        ])
+        with mock.patch.object(subprocess, "check_output",
+                               return_value=json.dumps(self.document)) as parse:
+            result = suite.run(unittest.TestResult())
+        self.assertTrue(result.wasSuccessful(), result.errors + result.failures)
+        self.assertEqual(parse.call_count, 1)
 
     def test_strict_not_required(self):
         for filename in ("ci-pr.yml", "ci-main.yml"):
@@ -111,9 +131,7 @@ class QualityWiringTest(unittest.TestCase):
         guards = next(step for step in pr["jobs"]["scripts_guards"]["steps"]
                       if step.get("name") == "Run script checks")
         entrypoint = "scripts/ci/check-rust-advisories.sh"
-        aggregate = (ROOT / guards["run"]).read_text()
-        sections = re.split(r"(?=^if run_check )", aggregate, flags=re.MULTILINE)
-        advisory = [block for block in sections[1:] if entrypoint in block]
+        advisory = [path for path in check_files(ROOT) if entrypoint in path.read_text()]
         self.assertEqual(len(advisory), 1, "PR guards must call the shared advisory check")
 
         weekly = yaml.safe_load((ROOT / ".github/workflows/rust-advisories.yml").read_text())
@@ -123,12 +141,11 @@ class QualityWiringTest(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            (root / "scripts/ci").mkdir(parents=True)
+            (root / "scripts/ci/checks.d").mkdir(parents=True)
             for filename in (entrypoint, "scripts/ci/script_check_inputs.py",
-                             "scripts/ci/script_check_timing.sh"):
-                shutil.copyfile(ROOT / filename, root / filename)
-            (root / guards["run"]).write_text(sections[0] + advisory[0])
-            (root / guards["run"]).chmod(0o755)
+                             "scripts/ci/script_check_timing.sh", guards["run"],
+                             advisory[0].relative_to(ROOT).as_posix()):
+                shutil.copy2(ROOT / filename, root / filename)
             tool = root / "cargo-deny"
             tool.write_text(
                 '#!/bin/bash\n'

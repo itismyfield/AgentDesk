@@ -176,7 +176,7 @@ impl Case {
         });
     }
     pub(crate) fn marker(&self) -> PathBuf {
-        crate::services::tmux_common::session_temp_path(LOGICAL, "host_kind").into()
+        crate::services::session_host::session_temp_path(LOGICAL, "host_kind").into()
     }
     pub(crate) fn lose_marker(&self) {
         std::fs::remove_file(self.marker()).unwrap();

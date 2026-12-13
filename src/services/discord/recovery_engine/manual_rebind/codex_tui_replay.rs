@@ -1,5 +1,4 @@
-use crate::services::agent_protocol::RuntimeHandoffKind;
-use crate::services::discord::inflight;
+use crate::services::{agent_protocol::RuntimeHandoffKind, discord::inflight, session_host};
 
 pub(crate) struct PendingCodexTuiRebindRelay {
     pub(crate) rollout_path: String,
@@ -17,7 +16,7 @@ pub(crate) fn codex_tui_existing_normalized_relay_resume_path(
     if existing.runtime_kind != Some(RuntimeHandoffKind::CodexTui) {
         return None;
     }
-    let relay_path = crate::services::tmux_common::session_temp_path(tmux_session_name, "jsonl");
+    let relay_path = session_host::session_temp_path(tmux_session_name, "jsonl");
     if existing
         .output_path
         .as_deref()
@@ -67,8 +66,7 @@ pub(crate) fn codex_tui_rebind_crossed_provider_turn(
     if existing.runtime_kind != Some(RuntimeHandoffKind::CodexTui) {
         return false;
     }
-    let normalized_relay =
-        crate::services::tmux_common::session_temp_path(tmux_session_name, "jsonl");
+    let normalized_relay = session_host::session_temp_path(tmux_session_name, "jsonl");
     if existing
         .output_path
         .as_deref()
@@ -133,8 +131,7 @@ pub(crate) fn codex_tui_existing_inflight_raw_cursor(
     rollout_path: &str,
     existing: &inflight::InflightTurnState,
 ) -> Option<u64> {
-    let normalized_relay =
-        crate::services::tmux_common::session_temp_path(tmux_session_name, "jsonl");
+    let normalized_relay = session_host::session_temp_path(tmux_session_name, "jsonl");
     let output_path = existing.output_path.as_deref()?;
     if std::path::Path::new(output_path) == std::path::Path::new(&normalized_relay) {
         return None;
@@ -247,8 +244,7 @@ pub(crate) fn codex_tui_existing_inflight_cursor_is_raw_rollout(
     tmux_session_name: &str,
     existing: &inflight::InflightTurnState,
 ) -> bool {
-    let normalized_relay =
-        crate::services::tmux_common::session_temp_path(tmux_session_name, "jsonl");
+    let normalized_relay = session_host::session_temp_path(tmux_session_name, "jsonl");
     existing
         .output_path
         .as_deref()
@@ -307,8 +303,7 @@ pub(crate) fn codex_tui_rebind_already_relayed_response_prefix(
         };
     }
 
-    let normalized_relay =
-        crate::services::tmux_common::session_temp_path(tmux_session_name, "jsonl");
+    let normalized_relay = session_host::session_temp_path(tmux_session_name, "jsonl");
     let tracks_normalized_relay = existing
         .output_path
         .as_deref()
@@ -400,7 +395,7 @@ mod tests {
         let tmp = tempfile::tempdir().expect("tempdir");
         let _root = EnvGuard::set_path("AGENTDESK_ROOT_DIR", tmp.path());
         let tmux = "AgentDesk-codex-adk-cdx-4455";
-        let normalized_relay = crate::services::tmux_common::session_temp_path(tmux, "jsonl");
+        let normalized_relay = session_host::session_temp_path(tmux, "jsonl");
         let mut state = inflight::InflightTurnState::new(
             ProviderKind::Codex,
             900_000_000_004_865_103,
@@ -549,7 +544,7 @@ mod tests {
         let tmp = tempfile::tempdir().expect("tempdir");
         let _root = EnvGuard::set_path("AGENTDESK_ROOT_DIR", tmp.path());
         let tmux = "AgentDesk-codex-adk-cdx-4455-managed";
-        let normalized_relay = crate::services::tmux_common::session_temp_path(tmux, "jsonl");
+        let normalized_relay = session_host::session_temp_path(tmux, "jsonl");
         let mut state = inflight::InflightTurnState::new(
             ProviderKind::Codex,
             900_000_000_004_865_103,

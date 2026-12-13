@@ -1,3 +1,4 @@
+use crate::services::session_host;
 use sqlx::PgPool;
 use std::{
     process::{Command, Output},
@@ -155,7 +156,7 @@ impl PromotionRig {
             execution_nonce: uuid::Uuid::new_v4().simple().to_string(),
             tmux_session: rig.name.clone(),
             channel_id: Some(channel),
-            owner_runtime_root: crate::services::tmux_common::current_tmux_owner_marker(),
+            owner_runtime_root: session_host::current_tmux_owner_marker(),
             host: None,
             expected_native_session_id: None,
             launch_mode: "fresh".into(),
@@ -200,7 +201,7 @@ with os.fdopen(fd) as stream:
             .success()
         );
         crate::services::tmux_common::write_tmux_owner_marker(&rig.name).unwrap();
-        crate::services::tmux_common::host_marker::record_tmux_host_marker(&rig.name);
+        session_host::record_tmux_host_marker(&rig.name);
         prepared
             .finish_spawn(
                 crate::services::tmux_common::spawn_markers::stamp_spawn_markers(

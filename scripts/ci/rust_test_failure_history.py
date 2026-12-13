@@ -68,7 +68,8 @@ class GitHub:
         key = hashlib.sha256(f"{url}\n{snapshot}".encode()).hexdigest()
         path = self.cache / f"{key}.gz"
         try:
-            contents = gzip.decompress(path.read_bytes())
+            with gzip.open(path, "rb") as compressed:
+                contents = compressed.read()
         except (FileNotFoundError, EOFError, OSError):
             pass
         else:
@@ -94,10 +95,20 @@ class GitHub:
                 raise FetchError(self.stopped)
             status = re.search(r"HTTP (\d+)", problem)
             raise FetchError(f"HTTP {status[1]}" if status else f"gh exit {result.returncode}")
-        with tempfile.NamedTemporaryFile(dir=self.cache, delete=False) as tmp:
-            tmp.write(gzip.compress(result.stdout, compresslevel=3))
-            tmp_path = Path(tmp.name)
-        tmp_path.replace(path)
+        tmp = tempfile.NamedTemporaryFile(dir=self.cache, delete=False)
+        tmp_path = Path(tmp.name)
+        try:
+            with tmp, gzip.GzipFile(
+                filename="", mode="wb", fileobj=tmp, compresslevel=3
+            ) as compressed:
+                response = memoryview(result.stdout)
+                chunk_size = 1 << 20
+                for offset in range(0, len(response), chunk_size):
+                    compressed.write(response[offset:offset + chunk_size])
+            tmp_path.replace(path)
+        except BaseException:
+            tmp_path.unlink(missing_ok=True)
+            raise
         return result.stdout
 
     def data(self, endpoint, **kwargs):
@@ -262,7 +273,13 @@ def read_junit(raw, job, worker):
     try:
         with zipfile.ZipFile(io.BytesIO(raw)) as bundle:
             identity = json.loads(bundle.read("worker.json"))
-            root = ET.fromstring(bundle.read("junit.xml"))
+            with bundle.open("junit.xml") as stream:
+                try:
+                    root = ET.parse(stream).getroot()
+                except (ET.ParseError, LookupError, ValueError):
+                    while stream.read(1 << 16):
+                        pass
+                    raise
         expected = (job["run_id"], job["attempt"], worker)
         actual = tuple(int(identity[k]) for k in ("run_id", "run_attempt", "worker"))
         sha = identity["sha"]

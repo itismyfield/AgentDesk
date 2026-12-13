@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::config::TestEnvVarGuard;
-use crate::services::tmux_common as tc;
+use crate::services::session_host;
 use crate::services::tui_o::shadow::binding_reader::source_id_for;
 use crate::services::tui_prompt_dedupe::{
     self as dedupe,
@@ -41,7 +41,7 @@ impl Fixture {
             execution_nonce: uuid::Uuid::new_v4().simple().to_string(),
             tmux_session: format!("terminal-{}", uuid::Uuid::new_v4().simple()),
             channel_id: Some(CHANNEL),
-            owner_runtime_root: tc::current_tmux_owner_marker(),
+            owner_runtime_root: session_host::current_tmux_owner_marker(),
             host: None,
             expected_native_session_id: Some(ID.into()),
             launch_mode: "resume".into(),
@@ -71,7 +71,7 @@ impl Fixture {
 
     fn install(context: &BindingContext) {
         PreparedIncarnation::create(context.clone()).unwrap();
-        let marker = tc::session_temp_path(&context.tmux_session, "spawn_nonce");
+        let marker = session_host::session_temp_path(&context.tmux_session, "spawn_nonce");
         fs::create_dir_all(Path::new(&marker).parent().unwrap()).unwrap();
         fs::write(marker, &context.execution_nonce).unwrap();
     }
@@ -89,7 +89,7 @@ impl Fixture {
     }
 
     fn commit(&self, claim: &Claim, decision: Decision) -> Fold {
-        tc::with_tmux_source_authority(&self.context.tmux_session, |_| {
+        session_host::with_tmux_source_authority(&self.context.tmux_session, |_| {
             p5::codex::commit_claim(&self.context, claim, decision, || Ok(())).unwrap()
         })
     }
@@ -118,7 +118,7 @@ impl Fixture {
                 executed_session_id: ID.into(),
             },
         };
-        let fold = tc::with_tmux_source_authority(&self.context.tmux_session, |_| {
+        let fold = session_host::with_tmux_source_authority(&self.context.tmux_session, |_| {
             p5::codex::commit_executed_resume_published(
                 &self.context,
                 &claim,
@@ -166,7 +166,7 @@ impl Fixture {
                 first_prompt_digest: None,
             },
         };
-        let fold = tc::with_tmux_source_authority(&context.tmux_session, |_| {
+        let fold = session_host::with_tmux_source_authority(&context.tmux_session, |_| {
             p5::codex::commit_claim(&context, &claim, Decision::Verified(source.clone()), || {
                 Ok(())
             })

@@ -28,7 +28,8 @@ keeps that cut honest on every intermediate head:
   (e) TURN_MARK_SITES pins fresh-turn admission and Candidate publication.
       TURN_ADMISSION_ORDER keeps the live admission guard ahead of provider
       spawn, submission and bridge spawn along the production intake path.
-  (f) CODEX_IDLE_PRODUCERS pins the ownerless inflight recovery call. The
+  (f) CODEX_IDLE_PRODUCERS pins the retained terminal recovery call shared
+      with Claude and the ownerless inflight recovery call. The
       ordinary Codex scan has no body producer.
 
 Census PASS is not flip readiness. `flip_ready` is reported on its own line and
@@ -60,6 +61,7 @@ from pathlib import Path
 PRIMITIVE_ROOT = "src/services/discord/"
 CODEX_IDLE_ROLLOUT = PRIMITIVE_ROOT + "tui_prompt_relay/codex_idle_rollout.rs"
 CODEX_IDLE_PRODUCERS = {
+    "recover_idle_partial_response": "retained_terminal_recovery",
     "run_codex_idle_response_tail": "ownerless_inflight_recovery",
 }
 PRIMITIVES: dict[str, str] = {
@@ -197,7 +199,7 @@ EXPECTED_PRIMITIVES: dict[str, dict[str, int]] = {
     "queue_io/turn_admission.rs": {"send_channel_message*": 1},
     "recovery_engine/completion_delivery.rs": {"relay_recovered_body_to_placeholder": 3},
     "recovery_engine/herdr_before_start_restart.rs": {"replace_message_with_outcome": 1},
-    "recovery_engine/herdr_row_end.rs": {"relay_recovered_terminal_text_to_placeholder": 2},
+    "recovery_engine/herdr_row_end.rs": {"edit_channel_message*": 1, "send_terminal_notice_http_once": 1},
     "recovery_engine/restart_notice.rs": {"send_terminal_notice_http_once": 1},
     "recovery_engine/restore_inflight.rs": {"relay_recovered_terminal_text_to_placeholder": 2},
     "recovery_engine/terminal_text_idempotency.rs": {"replace_long_message*": 2, "send_long_message*": 2},
@@ -244,9 +246,9 @@ EXPECTED_PRIMITIVES: dict[str, dict[str, int]] = {
     "tui_prompt_relay/synthetic_start_wiring.rs": {"dispatch_channel_message": 3},
     "turn_bridge/before_start_stop.rs": {"replace_message_with_outcome": 1},
     "turn_bridge/bridge_entry_persist.rs": {"TurnGateway::send_message": 1},
-    "turn_bridge/tmux_runtime/native_stop.rs": {"send_terminal_notice_http_once": 1},
+    "turn_stop/native_stop.rs": {"send_terminal_notice_http_once": 1},
     "turn_end_summary.rs": {"send_terminal_notice": 1},
-    "turn_bridge/current_message_anchor.rs": {"TurnGateway::edit_message": 1, "TurnGateway::send_message": 1},
+    "turn_bridge/current_message_anchor.rs": {"TurnGateway::send_message": 1},
     "turn_bridge/headless_delivery.rs": {"edit_channel_message*": 1, "send_long_message*": 1},
     "turn_bridge/mod.rs": {"TurnGateway::edit_message": 1},
     "turn_bridge/status_panel.rs": {".edit_message": 1, "TurnGateway::edit_message": 1, "edit_channel_message*": 2},
@@ -367,7 +369,7 @@ CENSUS: dict[str, tuple[str, ...]] = {
     "tui_prompt_relay/synthetic_start_wiring.rs": ("W24", "KEEP_NONBODY"),
     "turn_bridge/before_start_stop.rs": ("1-D-notice", "KEEP_NONBODY"),
     "turn_bridge/bridge_entry_persist.rs": ("1-D-notice", "KEEP_NONBODY"),
-    "turn_bridge/tmux_runtime/native_stop.rs": ("native-stop-notice", "KEEP_NONBODY"),
+    "turn_stop/native_stop.rs": ("native-stop-notice", "KEEP_NONBODY"),
     "turn_bridge/current_message_anchor.rs": ("W15", "KEEP_NONBODY"),
     "turn_bridge/headless_delivery.rs": ("W17", "KEEP_36"),
     "turn_bridge/mod.rs": ("W18", "KEEP_NONBODY"),
@@ -503,19 +505,20 @@ EXPECTED_GATES: dict[str, tuple[str, ...]] = {
     ),
     "src/services/discord/turn_bridge/terminal_outcome_delivery.rs": (
         "run_terminal_outcome_delivery:peek",
-        "run_terminal_outcome_delivery:peek",
     ),
     "src/services/discord/turn_bridge/terminal_outcome_delivery/cancel_prompt_replace.rs": (
         "handle_cancel_prompt_replace:peek",
         # The remaining body claim is reachable only outside Claude/Codex TUI.
         "handle_cancel_prompt_replace:claim",
     ),
+    "src/services/discord/turn_bridge/terminal_outcome_delivery/completion_proof.rs": (
+        "terminal_body:peek",
+    ),
     "src/services/discord/turn_bridge/terminal_outcome_delivery/foreign_terminal_handoff.rs": (
         "handle_known_owner:peek",
         "resume_with_gateway:peek",
         "resume_with_gateway:claim",
     ),
-    "src/services/discord/turn_bridge/watcher_handoff.rs": ("o_body_needs_bridge_terminal:peek",),
     "src/services/discord/turn_finalizer/watcher_backstop.rs": (
         "watcher_backstop_check:peek",
     ),

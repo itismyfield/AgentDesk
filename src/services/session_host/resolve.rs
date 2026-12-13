@@ -8,7 +8,7 @@ use super::tmux_host::TmuxHost;
 use super::traits::InteractiveSessionHost;
 use crate::domain::session_identity::tmux_name_from_session_key;
 use crate::services::agent_protocol::RuntimeHandoffKind;
-use crate::services::tmux_common::host_marker::{HostKindMarker, read_host_kind_marker};
+use crate::services::session_host::{HostKindMarker, read_host_kind_marker};
 
 /// Host-kind evidence the caller already read at its own site. The resolver
 /// performs no lookups, so each site keeps its probe order and timeouts.

@@ -2,7 +2,7 @@ use super::idle_cleanup_session_is_unoccupied;
 
 #[tokio::test]
 async fn thread_gc_preserves_resume_rows_when_new_turn_starts_or_kill_failed_pg() {
-    use crate::services::platform::tmux::SessionPresence;
+    use crate::services::session_host::SessionPresence;
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let thread_channel_id = "100000000000000081";

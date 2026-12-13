@@ -27,9 +27,9 @@ pub use fences::{
 };
 
 #[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) use crate::services::engine_runtime::relay_state::registry::ReservationRecord;
-use crate::services::engine_runtime::relay_state::registry::{RegistryObservers, RegistryState};
-pub use crate::services::engine_runtime::relay_state::registry::{
+pub(in crate::services::discord) use crate::services::discord::health::relay_state::registry::ReservationRecord;
+use crate::services::discord::health::relay_state::registry::{RegistryObservers, RegistryState};
+pub use crate::services::discord::health::relay_state::registry::{
     TMUX_WATCHER_STALE_HEARTBEAT_MS, TmuxWatcherHandle, tmux_watcher_now_ms,
 };
 pub type TmuxWatcherRegistryGuard = std::sync::MutexGuard<'static, ()>;

@@ -138,22 +138,6 @@ pub(super) fn watcher_ready_for_input_turn_completed(
     )
 }
 
-pub(super) fn merge_task_notification_kind(
-    current: Option<TaskNotificationKind>,
-    new_kind: TaskNotificationKind,
-) -> Option<TaskNotificationKind> {
-    let priority = |kind: TaskNotificationKind| match kind {
-        TaskNotificationKind::Subagent => 0,
-        TaskNotificationKind::Background => 1,
-        TaskNotificationKind::MonitorAutoTurn => 2,
-    };
-
-    match current {
-        Some(existing) if priority(existing) >= priority(new_kind) => Some(existing),
-        _ => Some(new_kind),
-    }
-}
-
 pub(super) fn terminal_relay_decision(
     has_assistant_response: bool,
     task_notification_kind: Option<TaskNotificationKind>,

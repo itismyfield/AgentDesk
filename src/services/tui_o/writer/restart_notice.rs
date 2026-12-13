@@ -67,6 +67,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             return notice;
         }
         let piece = PieceWork {
+            tool_card_members: Vec::new(),
             unit_key: key.clone(),
             index: 0,
             payload: TEXT.to_string(),

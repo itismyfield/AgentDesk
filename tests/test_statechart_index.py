@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 import hashlib
 from io import StringIO
 import json
@@ -16,6 +16,7 @@ from unittest import mock
 
 from scripts.ci import script_check_inputs, statechart_index as index, statechart_index_report
 from scripts.ci.generated_artifact_report import ReportError, resolve_comparison
+from scripts.ci.script_check_registry import registry_text
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -79,6 +80,25 @@ class StatechartIndexTest(unittest.TestCase):
         done = self.cli("--check")
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertEqual(self.readme.read_bytes(), PREFIX + SUFFIX)
+
+    def test_check_validates_links_without_rendering(self) -> None:
+        args = ["--root", str(self.root)]
+        target = self.root / "area/report.md"
+        stdout, stderr = StringIO(), StringIO()
+        with (mock.patch.object(index, "render_table", wraps=index.render_table) as render,
+              redirect_stdout(stdout), redirect_stderr(stderr)):
+            self.assertEqual(index.main([*args, "--check"]), 0)
+            render.assert_not_called()
+            target.unlink()
+            self.assertEqual(index.main([*args, "--check"]), 1)
+            self.assertIn("area/report.md", stderr.getvalue())
+            self.assertEqual(stdout.getvalue(), "")
+            self.assertFalse(self.output.exists())
+            render.assert_not_called()
+            target.write_bytes(b"# Report\n")
+            self.assertEqual(index.main([*args, "--output", str(self.output)]), 0)
+            render.assert_called_once()
+            self.assertEqual(self.output.read_bytes(), index.HEADER + ROW)
 
     def test_generation_is_deterministic_and_keeps_readme_bytes(self) -> None:
         self.fragment("zulu")
@@ -209,19 +229,20 @@ class StatechartIndexReportTest(unittest.TestCase):
         self.charts = self.root / "docs/statecharts"
         self.fragments = self.charts / "index.d"
         self.fragments.mkdir(parents=True)
-        self.git("init", "-q", "-b", "main")
-        self.git("config", "user.name", "Fixture")
-        self.git("config", "user.email", "fixture@example.invalid")
-        (self.charts / "README.md").write_bytes(PREFIX + SUFFIX)
-        report = self.charts / "area/report.md"
-        report.parent.mkdir()
-        report.write_text("# Report\n")
-        self.fragment("alpha")
-        self.base = self.commit("start")
+        with mock.patch.object(subprocess, "run", wraps=subprocess.run) as run:
+            self.git("init", "-q", "-b", "main")
+            (self.charts / "README.md").write_bytes(PREFIX + SUFFIX)
+            report = self.charts / "area/report.md"
+            report.parent.mkdir()
+            report.write_text("# Report\n")
+            self.fragment("alpha")
+            self.base = self.commit("start")
+        self.setup_git = [call.args[0] for call in run.call_args_list if call.args[0][0] == "git"]
 
     def git(self, *args, check=True):
-        return subprocess.run(["git", "-C", str(self.root), *args], text=True,
-                              capture_output=True, check=check, timeout=30)
+        return subprocess.run(
+            ["git", "-C", str(self.root), "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", *args],
+            text=True, capture_output=True, check=check, timeout=30)
 
     def fragment(self, key, row=ROW):
         (self.fragments / f"{key}.md").write_bytes(f"key: {key}\n".encode() + row)
@@ -232,6 +253,8 @@ class StatechartIndexReportTest(unittest.TestCase):
         return self.git("rev-parse", "HEAD").stdout.strip()
 
     def test_pr_merge_of_independent_rows_uses_merge_base_and_keeps_manual_edits(self):
+        self.assertLessEqual(len(self.setup_git), 4)
+        self.assertFalse(any("config" in command for command in self.setup_git))
         self.git("branch", "other")
         self.fragment("beta")
         self.first = self.commit("first row")
@@ -247,7 +270,21 @@ class StatechartIndexReportTest(unittest.TestCase):
         env = {"GITHUB_EVENT_NAME": "pull_request", "GFP_HEAD_SHA": second, "GITHUB_SHA": head,
                "TEST_LANE_BASELINE_REF": "HEAD^1", "GITHUB_REPOSITORY": "owner/repo"}
         output = self.root / "result"
-        statechart_index_report.report(self.root, output, env)
+        with mock.patch.object(subprocess, "run", wraps=subprocess.run) as run:
+            statechart_index_report.report(self.root, output, env)
+        batches = []
+        for call in run.call_args_list:
+            command = call.args[0]
+            if "show" in command:
+                self.assertNotIn("docs/statecharts/index.d/", " ".join(command))
+            if "cat-file" in command:
+                self.assertIn("--batch", command)
+                batches.append(call.kwargs["input"].splitlines())
+        self.assertCountEqual(batches, [
+            self.git("ls-tree", "-r", "--format=%(objectname)", sha,
+                     "--", "docs/statecharts/index.d").stdout.encode().splitlines()
+            for sha in (head, self.base)
+        ])
         manifest = json.loads((output / "manifest.json").read_text())
         self.assertEqual((manifest["base"], manifest["head"]), (self.base, head))
         self.assertNotEqual(manifest["base"], self.first)
@@ -277,6 +314,40 @@ class StatechartIndexReportTest(unittest.TestCase):
                 statechart_index_report.report(self.root, output, {})
         self.assertEqual(str(error.exception), f"{head}: artifact bytes differ from generated output")
         self.assertFalse((output / "manifest.json").exists())
+
+    def test_publish_rejects_middle_byte_change_with_bounded_reads(self):
+        self.fragment("alpha", ROW.replace(b"None", b"x" * (128 * 1024)))
+        self.commit("large report")
+        output = self.root / "modified"
+        head = output / "head.md"
+        step = self.root / "step.md"
+        original_write = Path.write_bytes
+        original_open = Path.open
+
+        def write(path, data):
+            if path == head:
+                middle = len(data) // 2
+                data = data[:middle] + b"!" + data[middle + 1:]
+            return original_write(path, data)
+
+        def open_file(path, mode="r", *args, **kwargs):
+            stream = original_open(path, mode, *args, **kwargs)
+            if path == head and mode == "rb":
+                read = stream.read
+
+                def bounded_read(size=-1):
+                    self.assertTrue(0 < size < head.stat().st_size, f"whole report read: {size}")
+                    return read(size)
+
+                stream.read = bounded_read
+            return stream
+
+        with (mock.patch.object(Path, "write_bytes", write),
+              mock.patch.object(Path, "open", open_file),
+              self.assertRaisesRegex(ReportError, "head.md: artifact bytes differ from generated output")):
+            statechart_index_report.report(self.root, output, {"GITHUB_STEP_SUMMARY": str(step)})
+        self.assertFalse((output / "manifest.json").exists())
+        self.assertFalse(step.exists())
 
     def test_report_cli_rejects_missing_published_head(self):
         output = self.root / "missing"
@@ -353,7 +424,7 @@ class StatechartIndexCIContract(unittest.TestCase):
         self.assertEqual(len(rows), 1, rows)
 
     def test_required_shard_always_checks_sources_and_publishes_report(self) -> None:
-        runner = (ROOT / "scripts/ci-script-checks.sh").read_text()
+        runner = registry_text(ROOT)
         self.assertIn('if run_check contracts "Statechart index source contract"; then\n'
                       '"$PYTHON" scripts/ci/statechart_index.py --check\n', runner)
         self.assertIn('-m scripts.ci.statechart_index_report', runner)
@@ -362,6 +433,8 @@ class StatechartIndexCIContract(unittest.TestCase):
             self.assertIn("GENERATED_ARTIFACT_REPORT_DIR: target/generated-contracts", contracts)
             self.assertIn("path: target/generated-contracts/statechart-index/", contracts)
         self.assertIn('if run_check contracts "Statechart index generator tests"; then\n'
+                      '# self-test-inputs: scripts/ci/statechart_index.py scripts/ci/statechart_index_report.py '
+                      'tests/test_statechart_index.py docs/statecharts/**\n'
                       '"$PYTHON" -m unittest tests.test_statechart_index\nfi', runner)
         self.assertNotIn("Statechart index source contract", script_check_inputs.SELF_TEST_INPUTS)
         for path in ("scripts/ci/statechart_index.py", "tests/test_statechart_index.py",

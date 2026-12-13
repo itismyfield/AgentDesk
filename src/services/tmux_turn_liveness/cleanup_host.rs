@@ -12,8 +12,8 @@ use crate::db::dispatched_sessions::hosted_execution::{
 };
 use crate::domain::host_observation::{HostKind, HostKindMarker};
 use crate::domain::session_identity::tmux_name_from_session_key;
+use crate::services::session_host::read_host_kind_marker;
 use crate::services::session_host::{herdr_endpoints, host_for};
-use crate::services::tmux_common::host_marker::read_host_kind_marker;
 
 /// Legacy rows also require every locator's marker to be absent or tmux.
 pub fn cleanup_row_deletable(row: &CleanupRow) -> bool {

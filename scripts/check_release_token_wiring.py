@@ -22,6 +22,7 @@ ADK_DEFAULT_PORT=1
 setup_sccache_env() { return 1; }
 _preflight_resource_contention() { return 0; }
 wait_for_live_turns_to_drain_or_fail() { return 0; }
+_restart_report_origin() { return 0; }
 """
 SHELL_ENV = """
 readonly HOME PATH TMPDIR AGENTDESK_ROOT_DIR
@@ -64,10 +65,11 @@ def prepare(root: Path, repo: Path, script: str) -> dict[str, str]:
     (scripts / "build_token.py").write_text(token_source.replace(
         canonical, f"CANONICAL_TOKEN_PATH = {str(root / 'token')!r}"))
     stub = (Path(__file__).with_name("release_token_dry_stub.py")).read_text()
-    for name in STUBS:
-        path = root / "bin" / name
-        path.write_text(f"#!{sys.executable} -I\n" + stub)
-        path.chmod(0o700)
+    executable = root / "bin" / STUBS[0]
+    executable.write_text(f"#!{sys.executable} -I\n" + stub)
+    executable.chmod(0o700)
+    for name in STUBS[1:]:
+        (root / "bin" / name).hardlink_to(executable)
     return {
         "HOME": str(root / "home"), "PATH": str(root / "bin"),
         "TMPDIR": str(root / "tmp"), "DRY_ROOT": str(root),

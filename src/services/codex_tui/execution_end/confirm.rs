@@ -1,8 +1,9 @@
 use std::time::Duration;
 
 use super::capture::CapturedOldExecution;
-use crate::services::platform::tmux::{self, SessionPresence};
+use crate::services::platform::tmux;
 use crate::services::process::{ProcessGroupProbe, ProcessIdentityProbe, process_group_probe};
+use crate::services::session_host::{self, SessionPresence};
 use crate::services::tmux_common as tc;
 use crate::services::tui_o::store::codex_end::{self, Appended, CodexEnd, ContextSnapshot};
 use crate::services::tui_prompt_dedupe::{binding_context, binding_events};
@@ -56,33 +57,36 @@ pub async fn record_clear(capture: CapturedOldExecution, reset: bool, unconfirme
         }
         tokio::time::sleep(VACANT_POLL.min(deadline - now)).await;
     }
-    let result = tc::with_tmux_source_authority(&capture.record.tmux_session, |authority| {
-        let confirmed = confirm(&capture)?;
-        let root = crate::config::runtime_root().ok_or("runtime root unavailable")?;
-        match codex_end::append(&root, &confirmed.0)? {
-            Appended::Durable => {
-                let ticket = super::attempt::install_ticket(
-                    confirmed.0.channel,
-                    authority,
-                    capture.epoch,
-                    &confirmed.0.end_id,
-                );
-                if !ticket {
-                    warn(
-                        &capture,
-                        "attempt changed or may still spawn; End has no ticket",
+    let result =
+        session_host::with_tmux_source_authority(&capture.record.tmux_session, |authority| {
+            let confirmed = confirm(&capture)?;
+            let root = crate::config::runtime_root().ok_or("runtime root unavailable")?;
+            match codex_end::append(&root, &confirmed.0)? {
+                Appended::Durable => {
+                    let ticket = super::attempt::install_ticket(
+                        confirmed.0.channel,
+                        authority,
+                        capture.epoch,
+                        &confirmed.0.end_id,
                     );
+                    if !ticket {
+                        warn(
+                            &capture,
+                            "attempt changed or may still spawn; End has no ticket",
+                        );
+                    }
+                    tracing::debug!(
+                        end_id = confirmed.0.end_id,
+                        ticket,
+                        "Codex clear End durable"
+                    );
+                    Ok(())
                 }
-                tracing::debug!(
-                    end_id = confirmed.0.end_id,
-                    ticket,
-                    "Codex clear End durable"
-                );
-                Ok(())
+                Appended::PublishedUnsynced(error) => {
+                    Err(format!("End published unsynced: {error}"))
+                }
             }
-            Appended::PublishedUnsynced(error) => Err(format!("End published unsynced: {error}")),
-        }
-    });
+        });
     if let Err(reason) = result {
         warn(&capture, &reason);
     }
@@ -107,7 +111,7 @@ fn confirm(capture: &CapturedOldExecution) -> Result<ConfirmedOldEnd, String> {
     let context = binding_context::execution_context("codex", &old.execution_nonce)?;
     if ContextSnapshot::from(&context) != old.context
         || binding_context::stable_host_identity().as_deref() != Some(old.host.as_str())
-        || tc::current_tmux_owner_marker() != old.owner_runtime_root
+        || session_host::current_tmux_owner_marker() != old.owner_runtime_root
     {
         return Err("execution context/host/owner changed".into());
     }
@@ -152,7 +156,7 @@ pub(super) fn replacement(
     let context = binding_context::execution_context("codex", &old.execution_nonce)?;
     if ContextSnapshot::from(&context) != old.context
         || binding_context::stable_host_identity().as_deref() != Some(old.host.as_str())
-        || tc::current_tmux_owner_marker() != old.owner_runtime_root
+        || session_host::current_tmux_owner_marker() != old.owner_runtime_root
         || super::identity::verify_source(&context, &old.source)? != old.provider_root
     {
         return Err("old replacement context/host/owner/source changed".into());

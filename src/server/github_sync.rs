@@ -100,30 +100,14 @@ pub(super) async fn github_sync_loop(pg_pool: Arc<PgPool>, interval_minutes: u64
                 .await
             {
                 Ok(result) => {
-                    if result.campaign_nodes.failed() {
+                    if result.failed() {
                         tracing::warn!(
                             target: TRACING_TARGET,
                             "[github-sync] {}: campaign node sync failed: {:?}",
                             repo.id,
-                            result.campaign_nodes
+                            result
                         );
                         had_errors = true;
-                    }
-                    if result.closed_count > 0
-                        || result.inconsistency_count > 0
-                        || result.stale_card_issue_check_count > 0
-                        || result.stale_card_issue_error_count > 0
-                    {
-                        tracing::info!(
-                            target: TRACING_TARGET,
-                            "[github-sync] {}: closed={}, inconsistencies={}, stale_issue_checks={}, stale_issue_batches={}, stale_issue_errors={}",
-                            repo.id,
-                            result.closed_count,
-                            result.inconsistency_count,
-                            result.stale_card_issue_check_count,
-                            result.stale_card_issue_batch_count,
-                            result.stale_card_issue_error_count
-                        );
                     }
                 }
                 Err(error) => {

@@ -233,38 +233,6 @@ pub enum FinalizeMsg {
         shared: Arc<SharedData>,
         ack: oneshot::Sender<PolicyCloseOutcome>,
     },
-    #[allow(dead_code)]
-    AcquireDelivery {
-        key: DeliveryLeaseKey,
-        lease: Arc<DeliveryLeaseCell>,
-        holder: LeaseHolder,
-        start: u64,
-        end: u64,
-        deadline_ms: u64,
-        ack: oneshot::Sender<bool>,
-    },
-    #[allow(dead_code)]
-    CommitDelivery {
-        key: DeliveryLeaseKey,
-        lease: Arc<DeliveryLeaseCell>,
-        holder: LeaseHolder,
-        start: u64,
-        end: u64,
-        outcome: LeaseOutcome,
-        provider: ProviderKind,
-        tmux_session_name: String,
-        shared: Arc<SharedData>,
-        ack: oneshot::Sender<bool>,
-    },
-    #[allow(dead_code)]
-    ReleaseDelivery {
-        key: DeliveryLeaseKey,
-        lease: Arc<DeliveryLeaseCell>,
-        holder: LeaseHolder,
-        start: u64,
-        end: u64,
-        ack: oneshot::Sender<bool>,
-    },
     QueryWatcherPending {
         channel_id: ChannelId,
         generation: u64,

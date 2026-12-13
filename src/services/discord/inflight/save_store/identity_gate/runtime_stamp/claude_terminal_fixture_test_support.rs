@@ -1,6 +1,7 @@
 use super::*;
 use crate::services::discord::{SharedData, mailbox_try_start_turn};
 use crate::services::provider::CancelToken;
+use crate::services::session_host;
 use crate::services::tui_prompt_dedupe as dedupe;
 use serenity::all::{ChannelId, MessageId, UserId};
 use std::sync::Arc;
@@ -39,11 +40,7 @@ impl Fixture {
         std::fs::write(&transcript, b"{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"answer\"}]}}\n{\"type\":\"result\",\"result\":\"answer\"}\n").unwrap();
         let transcript = std::fs::canonicalize(transcript).unwrap();
         let end = std::fs::metadata(&transcript).unwrap().len();
-        std::fs::write(
-            crate::services::tmux_common::session_temp_path(&tmux, "generation"),
-            b"1",
-        )
-        .unwrap();
+        std::fs::write(session_host::session_temp_path(&tmux, "generation"), b"1").unwrap();
         let generation = tmux_generation_file_mtime_ns(&tmux);
         dedupe::register_tmux_runtime_binding(
             &tmux,

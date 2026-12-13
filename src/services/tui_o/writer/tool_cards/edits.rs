@@ -1,0 +1,105 @@
+use std::collections::{BTreeMap, HashMap};
+
+use tokio::time::Instant;
+
+use super::{Row, UnitKey, WINDOW, payload};
+
+#[derive(Default)]
+pub(in crate::services::tui_o::writer) struct Edits {
+    cards: BTreeMap<UnitKey, Edit>,
+    calls: HashMap<String, UnitKey>,
+    due: Option<Instant>,
+}
+
+pub(in crate::services::tui_o::writer) struct Edit {
+    rows: Vec<Row>,
+    original: String,
+    dirty: bool,
+}
+
+impl Edit {
+    pub(in crate::services::tui_o::writer) fn contents(&self) -> (String, String) {
+        (payload(&self.rows, true), self.original.clone())
+    }
+
+    pub(in crate::services::tui_o::writer) fn statuses(&self) -> Vec<char> {
+        self.rows.iter().map(|row| row.status).collect()
+    }
+}
+
+impl Edits {
+    pub(super) fn track(&mut self, key: UnitKey, rows: &[Row], statuses: &[char]) {
+        if rows.iter().all(|row| row.status != '?') {
+            return;
+        }
+        let original = payload(rows, false);
+        let mut rows = rows.to_vec();
+        for (row, status) in rows.iter_mut().zip(statuses) {
+            row.status = *status;
+        }
+        self.calls.extend(
+            rows.iter()
+                .filter(|row| row.status == '?')
+                .map(|row| (row.meta.id.clone(), key.clone())),
+        );
+        self.cards.insert(
+            key,
+            Edit {
+                rows,
+                original,
+                dirty: false,
+            },
+        );
+    }
+
+    pub(super) fn resolve(&mut self, id: &str, status: char) {
+        let Some(key) = self.calls.remove(id) else {
+            return;
+        };
+        let edit = self.cards.get_mut(&key).expect("indexed tool card");
+        let row = edit
+            .rows
+            .iter_mut()
+            .find(|row| row.meta.id == id)
+            .expect("indexed tool card row");
+        row.status = status;
+        edit.dirty = true;
+        self.due.get_or_insert_with(|| Instant::now() + WINDOW);
+    }
+
+    pub(in crate::services::tui_o::writer) fn deadline(&self) -> Option<Instant> {
+        self.due
+    }
+
+    pub(super) fn dirty(&self) -> usize {
+        self.cards.values().filter(|edit| edit.dirty).count()
+    }
+
+    pub(in crate::services::tui_o::writer) fn due(&mut self, now: Instant) -> Vec<UnitKey> {
+        if self.due.is_none_or(|due| now < due) {
+            return Vec::new();
+        }
+        self.due = Some(now + WINDOW);
+        self.cards
+            .iter()
+            .filter(|(_, edit)| edit.dirty)
+            .map(|(key, _)| key.clone())
+            .collect()
+    }
+
+    pub(in crate::services::tui_o::writer) fn edit(&self, key: &UnitKey) -> &Edit {
+        &self.cards[key]
+    }
+
+    pub(in crate::services::tui_o::writer) fn ack(&mut self, key: &UnitKey) {
+        let edit = self.cards.get_mut(key).expect("in-flight tool card edit");
+        if edit.rows.iter().any(|row| row.status == '?') {
+            edit.dirty = false;
+        } else {
+            self.cards.remove(key);
+        }
+        if self.cards.values().all(|edit| !edit.dirty) {
+            self.due = None;
+        }
+    }
+}

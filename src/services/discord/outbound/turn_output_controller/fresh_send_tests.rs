@@ -1,4 +1,5 @@
 #[cfg(unix)]
+use crate::services::session_host;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -100,7 +101,7 @@ impl TurnGateway for CountingGateway {
 
 #[cfg(unix)]
 fn seed_generation(tmux_session_name: &str) -> i64 {
-    let path = crate::services::tmux_common::session_temp_path(tmux_session_name, "generation");
+    let path = session_host::session_temp_path(tmux_session_name, "generation");
     std::fs::create_dir_all(Path::new(&path).parent().expect("generation parent"))
         .expect("create generation parent");
     std::fs::write(&path, b"1").expect("write generation marker");

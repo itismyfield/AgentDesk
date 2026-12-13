@@ -81,7 +81,7 @@ async fn registered_receipt_raw_proof_keeps_exact_keys_empty_queries_and_invalid
         name, absent, codex_name, orphan, unstarted, no_channel, mixed, "claude",
     ]
     .map(str::to_owned);
-    let proof = routine_turn_evidence(&pool, &runtimes, &names)
+    let proof = routine_turn_evidence(&pool, &runtimes, &names, 0)
         .await
         .unwrap();
     assert_eq!(
@@ -143,13 +143,13 @@ async fn registered_receipt_raw_proof_keeps_exact_keys_empty_queries_and_invalid
     assert_eq!(mixed_receipt.channels(), [69_184_902].into_iter().collect());
     assert_eq!(
         proof,
-        routine_turn_evidence(&pool, &runtimes, &names)
+        routine_turn_evidence(&pool, &runtimes, &names, 0)
             .await
             .unwrap()
     );
     pool.close().await;
     assert!(
-        routine_turn_evidence(&pool, &runtimes, &names)
+        routine_turn_evidence(&pool, &runtimes, &names, 0)
             .await
             .is_err()
     );

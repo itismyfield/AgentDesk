@@ -371,9 +371,13 @@ def _supervise_resources(manifest, specification, binary, environment, lease, de
         lease.verify()
         if time.monotonic() >= deadline:
             raise InstanceError("resource startup exhausted wall budget")
+        launch = {}
+        if (verification is not None and sys.platform.startswith("linux")
+                and binary == Path(manifest["root"]) / "runtime/agentdesk"):
+            launch["executable"] = f"/proc/self/fd/{verification[0]}"
         child = spawn([str(binary), "dcserver"], cwd=manifest["root"], env=environment,
-                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                      stderr=subprocess.DEVNULL, close_fds=True, pass_fds=(lease.fd,) + ((verification[0],) if verification else ()))
+                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                      close_fds=True, pass_fds=(lease.fd,) + ((verification[0],) if verification else ()), **launch)
         if verification is not None:
             try:
                 witness = identity.wait_health(manifest, lease.nonce, child.pid, verification[1],

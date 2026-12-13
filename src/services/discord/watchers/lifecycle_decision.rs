@@ -363,7 +363,7 @@ mod tests {
         let _root_guard = crate::config::set_agentdesk_root_for_test(runtime_root.path());
         let tmux_name = format!("AgentDesk-claude-heartbeat-{}", uuid::Uuid::new_v4());
         let output_path = std::path::PathBuf::from(
-            crate::services::tmux_common::session_temp_path(&tmux_name, "jsonl"),
+            crate::services::session_host::session_temp_path(&tmux_name, "jsonl"),
         );
         std::fs::write(&output_path, b"{\"event\":\"output\"}\n").expect("write runtime output");
         let output_time = filetime::FileTime::from_unix_time(1_700_000_123, 456_000_000);

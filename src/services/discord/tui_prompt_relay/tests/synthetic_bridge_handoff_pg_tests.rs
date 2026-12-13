@@ -1,6 +1,7 @@
 use super::*;
 #[cfg(unix)]
 use crate::services::discord::inflight;
+use crate::services::session_host;
 
 pub(super) struct HandoffReader {
     thread: Option<std::thread::JoinHandle<()>>,
@@ -46,7 +47,7 @@ pub(super) fn spawn_handoff_reader(
     tx: mpsc::Sender<StreamMessage>,
     end: tokio::sync::oneshot::Sender<Result<claude_idle_bridge::IdleReaderCompletion, String>>,
 ) -> HandoffReader {
-    let generation = crate::services::discord::turn_bridge::tmux_generation_file_mtime_ns(tmux);
+    let generation = crate::services::discord::turn_stop::tmux_generation_file_mtime_ns(tmux);
     let path = path.to_str().unwrap().to_owned();
     let cancel = Arc::new(CancelToken::new());
     let reader_cancel = cancel.clone();
@@ -204,7 +205,7 @@ fn synthetic_bridge_handoff_fixture(
             // The thread case uses a generated name whose truncation hides the parent channel name.
             let thread_tmux = provider.build_tmux_session_name(UNBOUND_THREAD_CHANNEL_NAME);
             let tmux = if unbound_thread { thread_tmux.as_str() } else { "synthetic-bridge-handoff-5833" };
-            let generation_path = crate::services::tmux_common::session_temp_path(tmux, "generation");
+            let generation_path = session_host::session_temp_path(tmux, "generation");
             std::fs::write(&generation_path, b"1").unwrap();
             let output = temp.path().join("transcript.jsonl");
             let body = "첫 프레임 배달과 실행 중 owner 유지 ".repeat(16);
@@ -591,7 +592,7 @@ fn synthetic_bridge_handoff_fixture(
                 assert!(!crate::services::discord::session_relay_sink::idle_range_is_committed(
                     &shared, &provider, channel.get(), tmux,
                     Some((original_start, incomplete_end)),
-                    Some(crate::services::discord::turn_bridge::tmux_generation_file_mtime_ns(tmux)),
+                    Some(crate::services::discord::turn_stop::tmux_generation_file_mtime_ns(tmux)),
                 ), "the buffered native response has no delivery receipt yet");
             }
             if prefix_read_error {
@@ -706,7 +707,23 @@ fn synthetic_bridge_handoff_fixture(
                 crate::services::turn_summary_line::assert_completed_footer(summary);
                 assert!(bodies.iter().all(|sent| !sent.contains("DEFERRED_READER_FAILURE")), "reader error is never published: {sites:?} {bodies:?}");
             } else {
-                delivered.expect("actual idle adapter terminal publication completes");
+                assert!(delivered.is_err(), "an unowned TUI answer cannot signal live completion");
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    while shared.restart.finalizing_turns.load(std::sync::atomic::Ordering::Acquire) != 0 {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                }).await.expect("the live bridge finishes its postlude within a bound");
+                let retained = crate::services::discord::inflight::load_inflight_state_read_only(&provider, channel.get())
+                    .expect("the live bridge retains the original delivery obligation");
+                assert_eq!(retained.full_response, body);
+                assert!(!retained.terminal_delivery_committed);
+                assert!(Arc::ptr_eq(&crate::services::discord::mailbox_snapshot(&shared, channel).await.cancel_token.unwrap(), &original_actor));
+                let http = Arc::new(serenity::Http::new("Bot test-token"));
+                let recovered = tokio::time::timeout(Duration::from_secs(5),
+                    crate::services::discord::recovery_engine::recover_idle_partial_response_from_ready_source(
+                        &http, &shared, &retained, &output, gateway.as_ref(),
+                    )).await.expect("retained recovery stays within its bound");
+                assert!(recovered, "retained recovery publishes the original obligation: {}", gateway.traffic_dump());
                 if !native_compaction {
                     let bodies = gateway.bodies.lock().unwrap();
                     assert_eq!(
@@ -727,7 +744,7 @@ fn synthetic_bridge_handoff_fixture(
             }
             let source_end = std::fs::metadata(&output).unwrap().len();
             if native_codex {
-                let generation = crate::services::discord::turn_bridge::tmux_generation_file_mtime_ns(tmux);
+                let generation = crate::services::discord::turn_stop::tmux_generation_file_mtime_ns(tmux);
                 assert!(crate::services::discord::session_relay_sink::idle_range_is_committed(
                     &shared, &provider, channel.get(), tmux,
                     Some((original_start, source_end)), Some(generation),

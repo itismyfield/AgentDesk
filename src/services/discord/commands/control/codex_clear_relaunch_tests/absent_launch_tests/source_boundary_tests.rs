@@ -2,6 +2,7 @@
 
 use super::super::CanaryFixture;
 use super::*;
+use crate::services::session_host;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -49,7 +50,7 @@ fn mark_absent(fixture: &CanaryFixture) {
     crate::services::session_backend::remove_process_session(CANARY_TMUX);
     assert_eq!(
         crate::services::platform::tmux::session_presence(CANARY_TMUX),
-        crate::services::platform::tmux::SessionPresence::Missing,
+        session_host::SessionPresence::Missing,
     );
     assert_eq!(
         crate::services::platform::tmux::pane_liveness(CANARY_TMUX),
@@ -115,9 +116,9 @@ async fn owned_absence_preserves_source_authority_and_all_evidence_pg() {
         dedupe::binding_context::observe_spawn_nonce_marker(CANARY_TMUX),
         SpawnNonceMarker::Known(fixture.context.execution_nonce.clone()),
     );
-    let marker_path = PathBuf::from(crate::services::tmux_common::session_temp_path(
+    let marker_path = PathBuf::from(session_host::session_temp_path(
         CANARY_TMUX,
-        crate::services::tmux_common::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT,
+        session_host::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT,
     ));
     let marker: serde_json::Value =
         serde_json::from_slice(&fs::read(&marker_path).unwrap()).unwrap();

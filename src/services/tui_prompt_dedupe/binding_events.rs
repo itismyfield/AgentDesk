@@ -30,8 +30,13 @@ pub(crate) use claude_fold::binding_events_judged_since;
 pub(crate) use claude_fold::published_claude_history;
 pub use claude_fold::unverified_current_source;
 pub mod codex;
+mod environment;
 mod log_record;
 mod read_cache;
+pub use environment::log_path;
+#[cfg(any(test, feature = "test-support"))]
+pub use environment::{APPEND_FAULT, set_test_root, test_root};
+use environment::{events_dir, fault};
 use log_record::{Logged, LoggedRef};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -250,22 +255,6 @@ fn lock_logs() -> MutexGuard<'static, HashMap<PathBuf, ChannelLog>> {
     LOGS.lock().unwrap_or_else(|poison| poison.into_inner())
 }
 
-#[cfg(not(any(test, feature = "test-support")))]
-fn events_dir() -> io::Result<Option<PathBuf>> {
-    let root = crate::config::runtime_root()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "runtime root unavailable"))?;
-    Ok(Some(root.join(BINDING_EVENTS_DIR)))
-}
-
-#[cfg(not(any(test, feature = "test-support")))]
-fn fault(_step: &str) -> io::Result<()> {
-    Ok(())
-}
-
-pub fn log_path(channel_id: u64) -> io::Result<Option<PathBuf>> {
-    Ok(events_dir()?.map(|dir| dir.join(format!("{channel_id}.log"))))
-}
-
 fn channel_files(dir: &Path, extension: &str) -> io::Result<Vec<PathBuf>> {
     let files = match fs::read_dir(dir) {
         Ok(files) => files,
@@ -326,7 +315,9 @@ struct LogRead<T = BindingEvent> {
 }
 
 /// Complete lines only: a torn tail is left out, and a corrupt line is skipped with a warning.
-fn read_log<T: DeserializeOwned + Clone + Send + 'static>(path: &Path) -> io::Result<LogRead<T>> {
+fn read_log<T: DeserializeOwned + Send + Sync + 'static>(
+    path: &Path,
+) -> io::Result<std::sync::Arc<LogRead<T>>> {
     read_cache::read(path, || parse_log(path))
 }
 
@@ -1110,37 +1101,6 @@ impl Writer {
         self.parents_synced = true;
         Ok(())
     }
-}
-
-#[cfg(any(test, feature = "test-support"))]
-thread_local! {
-    static TEST_ROOT: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
-    pub static APPEND_FAULT: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
-}
-
-/// Test builds log only under a root the test sets, never under the real runtime root.
-#[cfg(any(test, feature = "test-support"))]
-fn events_dir() -> io::Result<Option<PathBuf>> {
-    let root = TEST_ROOT.with(|root| root.borrow().clone());
-    Ok(root.map(|root| root.join(BINDING_EVENTS_DIR)))
-}
-
-#[cfg(any(test, feature = "test-support"))]
-fn fault(step: &str) -> io::Result<()> {
-    match APPEND_FAULT.with(|fault| fault.get()) {
-        Some(armed) if armed == step => Err(io::Error::other(format!("injected {step}"))),
-        _ => Ok(()),
-    }
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub fn test_root() -> Option<PathBuf> {
-    TEST_ROOT.with(|slot| slot.borrow().clone())
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub fn set_test_root(root: Option<&Path>) {
-    TEST_ROOT.with(|slot| *slot.borrow_mut() = root.map(Path::to_path_buf));
 }
 
 /// Drops what this process remembers about `channel_id`, as a restart would.

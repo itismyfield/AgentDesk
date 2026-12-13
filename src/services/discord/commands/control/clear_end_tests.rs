@@ -2,6 +2,7 @@
 //! forgets the stored provider session, so the next input launches fresh.
 #![cfg(unix)]
 
+use crate::services::session_host;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -421,8 +422,8 @@ async fn a_held_herdr_threads_clear_ends_its_stored_row_not_a_guessed_tmux_pg() 
             _ => None,
         };
         if n == 3 {
-            use crate::services::platform::tmux::SessionPresence;
-            let probe = crate::services::session_host::host_decision::force_presence_for_test;
+            use crate::services::session_host::SessionPresence;
+            let probe = session_host::host_decision::force_presence_for_test;
             probe(&managed.tmux, SessionPresence::ProbeFailed);
             managed.fake.fail_probes();
         }

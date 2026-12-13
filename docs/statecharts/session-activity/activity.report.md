@@ -15,14 +15,14 @@ A current active-pane=false scenario denies stop; that is not a model of every c
 
 | Model domain | Code origin and projection |
 |---|---|
-| actual idle/submitted/generation/tool; transcript busy/idle | `src/services/discord/turn_bridge/tmux_runtime/claude_stop_delivery.rs:29`, `:206`; `claude_stop_pane.rs:5`. UserSubmitted alone has no generation evidence. |
+| actual idle/submitted/generation/tool; transcript busy/idle | `src/services/discord/turn_stop/claude_stop_delivery.rs:19`, `:150`; `claude_stop_pane.rs:5`. UserSubmitted alone has no generation evidence. |
 | hint unknown/idle/busy; watcher absent/attached | `src/services/discord/tmux_watcher/liveness.rs:386`, `:390`; `loop_poll_prologue.rs:467`; `turn_presence/activity.rs:1043`. |
 | one tool_use_id, pre/post open/closed, losses/reorder | `src/services/claude_tui/hook_bundle.rs:20`; `hook_server.rs:414`; `hook_server/hook_event.rs:11`. Pairing is proposed; accepted source classification is abstracted. |
 | one pending child, SubagentStop, exact terminal, process positive veto | `src/services/tmux_common.rs:518`; `tmux_turn_liveness.rs:175`; `claude_tui/hook_server.rs:430`. A process absence is not a completion proof. |
 | source epoch 1..2; one restart | existing `session-lifecycle/TmuxSession.tla:Crash/Boot` and #8080 `ClaudeReadiness.Restart`; `hook_server/hook_event.rs:46` carries captured binding context. |
 | presence present/missing | `src/services/tmux_turn_liveness.rs:31`; only the established Missing row cleanup is modeled as cleanup permission. Present remains Keep. |
 | one lease expiration and recovery | proposed 2-second generation lease / 30-second unmatched-tool lease are scaled to one Timeout. Timeout yields Unknown and cannot create Idle/kill permission. A new progress event, not rereading the same tail, renews a lease. This is an event-order proof, not a wall-clock upper-bound proof. |
-| separate stop check and send | `src/services/discord/turn_bridge/tmux_runtime/claude_stop_delivery.rs:545` → `:580`. Token/source/composer fences protect ownership; they cannot lock provider completion. |
+| separate stop check and send | `src/services/discord/turn_stop/claude_stop_delivery.rs:421` → `:428`. Token/source/composer fences protect ownership; they cannot lock provider completion. |
 
 ## Rules and the physical boundary
 
@@ -39,7 +39,7 @@ No unconditional convergence is claimed when all authoritative sources remain pe
 
 ### W1: positive pane busy missing while generation continues
 
-The repository's existing fixture `tmux_common.rs:3640-3651` (`live_early_spinner_with_stale_prompt`) contains `· Thinking…`, an empty stale composer and an MCP status line. Existing assertions require both `ready_for_input=true` and `busy=true`. `actively_streaming` at `tmux_common.rs:433-438` returns false immediately when readiness is true, so that fixture has a busy provider but the reacquire bit is false. No test was executed in this design lane; this is a direct replay of existing fixture/assertion bytes against the branch.
+The repository's existing fixture `tmux_common.rs` fixture `live_early_spinner_with_stale_prompt` contains `· Thinking…`, an empty stale composer and an MCP status line. Existing assertions require both `ready_for_input=true` and `busy=true`. `actively_streaming` at `tmux_common.rs:433-438` returns false immediately when readiness is true, so that fixture has a busy provider but the reacquire bit is false. No test was executed in this design lane; this is a direct replay of existing fixture/assertion bytes against the branch.
 
 The model's Current hint stays unknown even as new source progress arrives. `liveness.rs:390-398` consumes only capture plus `actively_streaming`; a failed capture is another explicit false branch. `loop_poll_prologue.rs:467-472` requires that bit for the legacy post-terminal/missing-inflight reacquire, and `streaming_status_tick.rs:264` has the adjacent consumer. Repeated source progress does not change this gate. This confirms the model's missed-reacquire path, not a claim that a specific 46-column footer has been executed or that every transcript-mode channel uses this legacy branch.
 

@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::session_host;
 
 #[test]
 fn herdr_restart_classifies_reconnect_without_restore_banner() {
@@ -105,7 +106,7 @@ fn verified_codex_queued_followup_waits_before_dequeue_with_unknown_permission()
         (None, Some("verified".to_owned())),
     )
     .unwrap();
-    let nonce_path = crate::services::tmux_common::session_temp_path(&tmux, "spawn_nonce");
+    let nonce_path = session_host::session_temp_path(&tmux, "spawn_nonce");
     std::fs::create_dir_all(std::path::Path::new(&nonce_path).parent().unwrap()).unwrap();
     std::fs::write(&nonce_path, &prepared.context.execution_nonce).unwrap();
     dedupe::register_tmux_channel(&tmux, channel.get());

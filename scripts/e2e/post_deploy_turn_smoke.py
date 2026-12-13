@@ -4,12 +4,13 @@
 ``cell-reset`` clears configured TUI cells once, before the smoke's first preflight.
 ``cell-path`` names the session host the configured cell channel really runs on.
 ``gateway-ready`` waits, up to a deadline, until the gateway can take Discord input.
+``quota`` names the cell provider's quota bucket that ``/api/rate-limits`` reports exhausted.
 ``preflight`` proves the E2E cell idle, with its O writer accepting, before the deploy smoke posts prompts.
 ``judge`` folds one ``run_tui_relay.py`` report and the dcserver log bytes
 written during that run into one smoke line. Only a fully evidenced clean run
 passes; missing or unreadable evidence is a FAIL, never a PASS.
 
-Exit codes: 0 pass/idle/ready, 1 fail/busy/not ready, 2 unreadable input, 3 foreign reset lease,
+Exit codes: 0 pass/idle/ready/quota exhausted, 1 fail/busy/not ready/quota available, 2 unreadable input, 3 foreign reset lease,
 4 failed reset state.
 """
 
@@ -30,6 +31,7 @@ import yaml  # type: ignore[import-untyped]
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import provider_quota
 import run_tui_relay as cell_driver  # noqa: E402
 from post_deploy_relay_continuity import (  # noqa: E402
     SmokeConfigError, _channel_id_from_config, channel_is_herdr, load_channel_id_from_config,
@@ -388,20 +390,25 @@ def preflight_busy_reasons(
     if runtime_root is None:
         raise ValueError("legacy preflight requires --queue-runtime-root")
     provider = cell_driver.cell_provider(cell)
-    mailboxes = cell_driver._read_health_detail(base_url).get("mailboxes")  # noqa: SLF001
+    detail = cell_driver._read_health_detail(base_url)  # noqa: SLF001
+    mailboxes = detail.get("mailboxes")
     if not isinstance(mailboxes, list):
         raise ValueError("/api/health/detail mailboxes is not a list")
-    busy = [
-        f"mailbox {provider}:{channel_id} {reason}"
-        for mailbox in mailboxes
+    targets = [
+        mailbox for mailbox in mailboxes
         if isinstance(mailbox, dict)
         and cell_driver._mailbox_channel_id(mailbox) == str(channel_id)  # noqa: SLF001
         and cell_driver._mailbox_provider(mailbox) == provider  # noqa: SLF001
+    ]
+    busy = [
+        f"mailbox {provider}:{channel_id} {reason}"
+        for mailbox in targets
         for reason in cell_driver._mailbox_busy_reasons(mailbox)  # noqa: SLF001
     ]
     busy.extend(
         cell_driver._runtime_queue_violations(  # noqa: SLF001
-            runtime_root=runtime_root, provider=provider, channel_id=str(channel_id)
+            runtime_root=runtime_root, provider=provider, channel_id=str(channel_id), mailboxes=targets,
+            persisted_queues=detail.get("persisted_queues"),
         )
     )
     return busy
@@ -451,9 +458,8 @@ def cell_reset(*, base_url: str, cell: str, channel_id: str, config_path: Path,
     channels = herdr.get("channels", {}) if isinstance(herdr, dict) else None
     if not isinstance(channels, dict):
         raise ValueError("Herdr channels mapping unreadable")
-    if cell_driver.channel_reset.preserve_herdr_session(
-            channel_id=channel_id, configured_channels=[str(key) for key in channels], log=log):
-        return
+    cell_driver.channel_reset.preserve_herdr_session(
+        channel_id=channel_id, configured_channels=[str(key) for key in channels], log=lambda _action: None)
     with ExitStack() as held:
         try:
             held.enter_context(cell_driver.lease.acquire(f"cell-reset-{os.getpid()}", cell=cell))
@@ -606,6 +612,10 @@ def main(argv: list[str] | None = None) -> int:
     path.add_argument("--config", required=True)
     path.add_argument("--cell", required=True, choices=cell_driver.SUPPORTED_CELLS)
     path.add_argument("--channel-id", required=True)
+    quota = sub.add_parser("quota")
+    quota.add_argument("--base-url", required=True)
+    quota.add_argument("--channel-id", required=True)
+    quota.add_argument("--cell", required=True, choices=cell_driver.SUPPORTED_CELLS)
     ready = sub.add_parser("gateway-ready")
     ready.add_argument("--base-url", required=True)
     ready.add_argument("--cell", required=True, choices=cell_driver.SUPPORTED_CELLS)
@@ -650,6 +660,14 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{type(error).__name__}: {error}", file=sys.stderr)
             return 2
         return 0
+
+    if args.command == "quota":
+        exhausted = provider_quota.exhausted(
+            args.base_url, cell_driver.cell_provider(args.cell), args.channel_id,
+            format_reset=lambda reset: reset.strftime("%m-%d %H:%M KST")
+        )
+        print(exhausted or "available")
+        return 0 if exhausted else 1
 
     if args.command == "gateway-ready":
         ready_now, detail = wait_gateway_ready(base_url=args.base_url, cell=args.cell,

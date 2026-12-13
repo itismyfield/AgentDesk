@@ -327,7 +327,7 @@ async fn restore_and_hold(
 
     // Inputs held by a person's draft get their pane protection and release watch back.
     let live_queue_ids = collect_live_queue_message_ids(shared).await;
-    super::turn_bridge::followup_requeue::rewatch_draft_holds(shared, provider, &live_queue_ids);
+    super::followup::rewatch_draft_holds(shared, provider, &live_queue_ids);
 
     // P1-2: Warn about legacy queue files that cannot be restored
     warn_legacy_pending_queue_files(provider);

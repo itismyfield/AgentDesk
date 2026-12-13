@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::session_host::try_with_tmux_source_authority;
 
 impl Context {
     pub(in crate::services::claude_tui::host_input::busy) fn read(&self) -> Reading {
@@ -15,7 +16,7 @@ impl Context {
         if !self.accepts_output() {
             return Reading::held(HeldReason::OutputNotReady);
         }
-        crate::services::tmux_common::try_with_tmux_source_authority(&self.logical, |authority| {
+        try_with_tmux_source_authority(&self.logical, |authority| {
             // A clear delegates before a new file exists; no pane socket is read under this lock.
             if self.cleared() {
                 return Reading::idle();
@@ -33,7 +34,7 @@ impl Context {
         if !self.target.execution_alive() {
             return Reading::held(HeldReason::ExecutionDead);
         }
-        crate::services::tmux_common::try_with_tmux_source_authority(&self.logical, |authority| {
+        try_with_tmux_source_authority(&self.logical, |authority| {
             self.transcript(|| {
                 let (_, history) = binding_events::published_claude_history(
                     self.channel,
@@ -49,19 +50,17 @@ impl Context {
     }
 
     fn transcript(&self, current: impl Fn() -> Option<Source>) -> Reading {
-        use crate::services::tui_turn_state::{
-            TuiTurnState, observe_claude_jsonl_running_turn_state,
-        };
+        use crate::services::tui_turn_state::claude_idle_without_marker;
 
         let Some(source) = current() else {
             return Reading::held(HeldReason::SourceMissing);
         };
-        let state = observe_claude_jsonl_running_turn_state(&source.id.path);
+        let idle = claude_idle_without_marker(&source.id.path);
         if current().is_none_or(|again| again.id != source.id) {
             return Reading::held(HeldReason::SourceChanged);
         }
         // Route an undecided turn through the same receipt-tracked write as an active turn.
-        let state = if state == TuiTurnState::Idle {
+        let state = if idle {
             BusyState::Idle
         } else {
             BusyState::Busy

@@ -158,14 +158,15 @@ async fn send_resolved_with_origin<C: ManualOutboundClient>(
             }
             ("200 OK", response.to_string())
         }
-        ManualDeliveryOutcome::Failed { detail } => {
+        ManualDeliveryOutcome::Failed { ref detail }
+        | ManualDeliveryOutcome::Refused { ref detail } => {
             if let Some(intent) = announce_intent {
                 intent.discard().await;
             }
             let ts = chrono::Local::now().format("%H:%M:%S");
             tracing::warn!("  [{ts}] ⚠ ROUTE: failed to send to channel {channel_id}: {detail}");
             (
-                "500 Internal Server Error",
+                send_result.failure_status(),
                 format!(
                     r#"{{"ok":false,"error":"Discord send failed: {}"}}"#,
                     detail

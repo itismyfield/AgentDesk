@@ -359,7 +359,7 @@ fn value_cas_declared_non_guarantee_readmitted_identical_row_passes_enforce() {
 #[cfg(unix)]
 #[test]
 fn legacy_decision_reads_no_spawn_nonce_marker_and_still_removes() {
-    use super::tmux::execution_identity::spawn_nonce_reads_for;
+    use super::execution_identity::spawn_nonce_reads_for;
     use crate::config::ExecutionIdentityMode;
 
     const SITE: &str = "t3a1_legacy_dead_io";

@@ -4,6 +4,7 @@ use crate::services::discord::host_teardown_gate::test_support::{
     Stored, busy_turn, channel_key, runtime_state, seed, stop_recorded, turn_kept,
 };
 use crate::services::provider::ProviderKind;
+use crate::services::session_host;
 use crate::services::turn_lifecycle::*;
 use crate::services::turn_lifecycle::{HOST_GUARD_KEPT_PATH, force_kill_verdict};
 use poise::serenity_prelude::ChannelId;
@@ -112,7 +113,7 @@ fn force_kill_follows_its_verdict_when_the_marker_changes_after_it_pg() {
             };
             let verdict = force_kill_verdict(Some(&registry), &target, None).await;
             assert!(!verdict.kept(), "the legacy session is admitted");
-            let marker = crate::services::tmux_common::session_temp_path(name, "host_kind");
+            let marker = session_host::session_temp_path(name, "host_kind");
             std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
             std::fs::write(&marker, "herdr").unwrap();
             let kills = tmux_kill_dispatches_for_test();

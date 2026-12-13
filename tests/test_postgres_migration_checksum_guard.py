@@ -1,13 +1,19 @@
+import contextlib
 import hashlib
 import importlib.util
+import io
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
+
+from scripts.ci.script_check_registry import registry_text
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -66,6 +72,18 @@ class PostgresMigrationChecksumGuardTest(unittest.TestCase):
             capture_output=True,
             text=True,
         )
+
+    def test_main_hashes_each_migration_once_and_detects_drift_on_next_run(self):
+        args = ["--root", str(self.root), "--base-ref", ""]
+        with contextlib.redirect_stdout(io.StringIO()):
+            with patch.object(self.guard, "sha256_file", wraps=self.guard.sha256_file) as hash_file:
+                self.assertEqual(self.guard.main(args), 0)
+                hash_file.assert_called_once_with(self.migration.resolve())
+
+        self.migration.write_bytes(self.changed)
+        with contextlib.redirect_stderr(io.StringIO()) as stderr:
+            self.assertEqual(self.guard.main(args), 1)
+        self.assertIn("checksum drift without repair allowlist", stderr.getvalue())
 
     def test_version_collision_allows_only_matching_up_down_paths(self):
         cases = (
@@ -159,30 +177,42 @@ class PostgresMigrationChecksumGuardTest(unittest.TestCase):
 
 
 class PostgresMigrationChecksumGuardGitTest(unittest.TestCase):
+    original = b"CREATE TABLE example (id BIGINT PRIMARY KEY);\n"
+    changed = b"CREATE TABLE example (id BIGINT PRIMARY KEY, name TEXT);\n"
+
+    @classmethod
+    def setUpClass(cls):
+        temp_dir = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(temp_dir.cleanup)
+        cls.seed_root = Path(temp_dir.name)
+        seed = cls()
+        seed.set_paths(cls.seed_root)
+        seed.migrations_dir.mkdir(parents=True)
+        seed.migration.write_bytes(seed.original)
+        seed.allowlist.write_text('{"version": 1, "repairs": []}\n', encoding="utf-8")
+        seed.write_manifest()
+        seed.git("init", "-b", "main")
+        seed.git("config", "user.name", "Migration guard test")
+        seed.git("config", "user.email", "migration-guard@example.invalid")
+        seed.commit("Initial protected migration")
+        seed.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        cls.base_commit = seed.git("rev-parse", "HEAD")
+        seed.git("switch", "-c", "feature")
+        (seed.root / "feature.txt").write_text("PR work\n", encoding="utf-8")
+        seed.commit("Branch PR before main advances")
+
     def setUp(self):
         self.temp_dir = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp_dir.cleanup)
-        self.root = Path(self.temp_dir.name) / "repo"
-        self.root.mkdir()
+        self.set_paths(Path(self.temp_dir.name) / "repo")
+        shutil.copytree(self.seed_root, self.root)
+
+    def set_paths(self, root):
+        self.root = root
         self.migrations_dir = self.root / "migrations" / "postgres"
-        self.migrations_dir.mkdir(parents=True)
         self.migration = self.migrations_dir / "0001_initial_schema.sql"
-        self.original = b"CREATE TABLE example (id BIGINT PRIMARY KEY);\n"
-        self.changed = b"CREATE TABLE example (id BIGINT PRIMARY KEY, name TEXT);\n"
-        self.migration.write_bytes(self.original)
         self.manifest = self.migrations_dir / "immutable-checksums.json"
         self.allowlist = self.migrations_dir / "checksum-repair-allowlist.json"
-        self.allowlist.write_text('{"version": 1, "repairs": []}\n', encoding="utf-8")
-        self.write_manifest()
-        self.git("init", "-b", "main")
-        self.git("config", "user.name", "Migration guard test")
-        self.git("config", "user.email", "migration-guard@example.invalid")
-        self.commit("Initial protected migration")
-        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
-        self.base_commit = self.git("rev-parse", "HEAD")
-        self.git("switch", "-c", "feature")
-        (self.root / "feature.txt").write_text("PR work\n", encoding="utf-8")
-        self.commit("Branch PR before main advances")
 
     def git(self, *args, root=None):
         result = subprocess.run(
@@ -249,6 +279,25 @@ class PostgresMigrationChecksumGuardGitTest(unittest.TestCase):
             capture_output=True,
             text=True,
         )
+
+    def test_git_fixture_reuses_history_with_isolated_repositories(self):
+        other = type(self)()
+        self.addCleanup(other.doCleanups)
+        with patch.object(subprocess, "run", wraps=subprocess.run) as run:
+            other.setUp()
+        for call in run.call_args_list:
+            command = call.args[0]
+            if command[0] == "git":
+                self.assertNotIn("init", command)
+                self.assertNotIn("commit", command)
+
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.migration.write_bytes(self.changed)
+        self.git("add", "--all")
+
+        self.assertEqual(other.git("rev-parse", "origin/main"), self.base_commit)
+        self.assertEqual(other.migration.read_bytes(), self.original)
+        self.assertEqual(other.git("diff", "--cached", "--name-only"), "")
 
     def test_old_pr_passes_after_main_adds_new_migration(self):
         self.advance_main()
@@ -479,7 +528,7 @@ class PostgresMigrationChecksumGuardGitTest(unittest.TestCase):
 
 class PostgresMigrationChecksumGuardInvocationTest(unittest.TestCase):
     def test_ci_guards_require_git_baseline(self):
-        script = (REPO_ROOT / "scripts/ci-script-checks.sh").read_text(encoding="utf-8")
+        script = registry_text(REPO_ROOT)
         marker = 'if run_check guards "Postgres migration checksum guard"; then\n'
         self.assertIn(marker, script)
         block = script.split(marker, 1)[1].split("\nfi", 1)[0]

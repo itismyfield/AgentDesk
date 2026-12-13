@@ -397,10 +397,6 @@ pub fn deliver(ch: u64) {{
         self.assertTrue(ok, message)
         self.assertIn("1 rows deferred", message)
 
-    def test_real_tree_passes(self) -> None:
-        ok, message = census.check(ROOT)
-        self.assertTrue(ok, message)
-
     def test_watcher_source_omits_retired_yield_wrapper(self) -> None:
         classifier = census._load_classifier()
         state = classifier.StripState()

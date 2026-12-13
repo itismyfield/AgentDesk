@@ -1,0 +1,5 @@
+input-single-path/InputOwnershipHeadlessMarked.cfg	InputOwnershipAdmission	-	-
+input-single-path/InputOwnershipHeadlessMarkedMutant.cfg	InputOwnershipAdmission	HeadlessSettlesMarked	-
+input-single-path/InputOwnershipIdleMerge.cfg	InputOwnershipAdmission	-	-
+input-single-path/InputOwnershipOwnerBusyMarked.cfg	InputOwnershipAdmission	-	-
+input-single-path/InputOwnershipOwnerBusyMarkedMutant.cfg	InputOwnershipAdmission	OwnerBusyKeepsMarked	-

@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::session_host;
 use std::os::unix::fs::PermissionsExt;
 
 use crate::services::codex_tui::execution_end::producer::LaunchObservation;
@@ -72,7 +73,7 @@ fn spawn(pane: &Pane, context: &BindingContext, observation: &mut LaunchObservat
     PreparedIncarnation::create(context.clone()).unwrap();
     tc::write_tmux_owner_marker(&pane.name).unwrap();
     std::fs::write(
-        tc::session_temp_path(&pane.name, "spawn_nonce"),
+        session_host::session_temp_path(&pane.name, "spawn_nonce"),
         &context.execution_nonce,
     )
     .unwrap();
@@ -112,7 +113,7 @@ fn cold_pane(dir: &Path) -> Pane {
         execution_nonce: uuid::Uuid::new_v4().simple().to_string(),
         tmux_session: name.clone(),
         channel_id: Some(channel),
-        owner_runtime_root: tc::current_tmux_owner_marker(),
+        owner_runtime_root: session_host::current_tmux_owner_marker(),
         host: binding_context::stable_host_identity(),
         expected_native_session_id: None,
         launch_mode: "fresh".into(),
@@ -123,7 +124,7 @@ fn cold_pane(dir: &Path) -> Pane {
     };
     let context_path = PreparedIncarnation::create(context.clone()).unwrap().path;
     std::fs::write(
-        tc::session_temp_path(&name, "spawn_nonce"),
+        session_host::session_temp_path(&name, "spawn_nonce"),
         &context.execution_nonce,
     )
     .unwrap();
@@ -359,7 +360,7 @@ fn direct_replacement_retries_unsynced_end_with_its_original_frozen_identity() {
         else {
             panic!("the actual fresh launch must publish its nonce");
         };
-        tc::with_tmux_source_authority(&pane.name, |authority| {
+        session_host::with_tmux_source_authority(&pane.name, |authority| {
             crate::services::codex_tui::execution_end::producer::retry_bound_candidate(
                 pane.channel,
                 authority,
@@ -587,7 +588,7 @@ fn generic_pending_resolution_seals_done_candidate_on_idle_sources_follow() {
     );
     let id = attempt::current(pane.channel, &pane.name).unwrap();
     drop(dispatch);
-    tc::with_tmux_source_authority(&pane.name, |authority| {
+    session_host::with_tmux_source_authority(&pane.name, |authority| {
         assert_eq!(
             attempt::phase_under(&id, authority),
             Some(attempt::Phase::Done)
@@ -627,7 +628,7 @@ fn actual_warm_kill_fallback_resumes_without_seal_and_preserves_managed_turn() {
     )
     .unwrap();
     std::fs::write(
-        tc::session_temp_path(&pane.name, tc::TMUX_RUNTIME_KIND_TEMP_EXT),
+        session_host::session_temp_path(&pane.name, tc::TMUX_RUNTIME_KIND_TEMP_EXT),
         CodexTui.as_str(),
     )
     .unwrap();
@@ -663,7 +664,7 @@ fn actual_warm_kill_fallback_resumes_without_seal_and_preserves_managed_turn() {
     };
     let root = crate::config::runtime_root().unwrap();
     assert_eq!(codex_end::append(&root, &end).unwrap(), Appended::Durable);
-    tc::with_tmux_source_authority(&pane.name, |authority| {
+    session_host::with_tmux_source_authority(&pane.name, |authority| {
         let epoch = attempt::generation(pane.channel, authority);
         assert!(attempt::install_ticket(
             pane.channel,
@@ -764,7 +765,7 @@ fn actual_warm_kill_fallback_resumes_without_seal_and_preserves_managed_turn() {
         context.expected_native_session_id.as_deref(),
         Some(native.as_str())
     );
-    tc::with_tmux_source_authority(&pane.name, |authority| {
+    session_host::with_tmux_source_authority(&pane.name, |authority| {
         assert_eq!(
             attempt::phase_under(&id, authority),
             Some(attempt::Phase::Bound { nonce })

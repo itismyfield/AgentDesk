@@ -164,11 +164,18 @@ pub(super) async fn deliver(
     if let Some(result) = session_notice::deliver(registry, pg_pool, row).await {
         return result;
     }
-    let primary_bot = crate::services::message_outbox::delivery_bot_for_target_session(
-        &row.target,
-        &row.bot,
-        row.session_key.as_deref(),
-    );
+    let thread_owner = match routine_thread_owner(registry, pg_pool, row).await {
+        Ok(owner) => owner,
+        Err(unread) => return unread,
+    };
+    let primary_bot = match thread_owner {
+        Some(owner) => std::borrow::Cow::Owned(owner),
+        None => crate::services::message_outbox::delivery_bot_for_target_session(
+            &row.target,
+            &row.bot,
+            row.session_key.as_deref(),
+        ),
+    };
     let (status, error) = deliver_with_bot(registry, pg_pool, row, primary_bot.as_ref()).await;
     if row.source == "headless_turn" && status == "409 Conflict" {
         if let Err(error) = sqlx::query("UPDATE message_outbox SET status='held',error=$2,claim_owner=NULL,claimed_at=NULL WHERE id=$1 AND status='processing' AND claim_owner=$3 AND claimed_at=$4")
@@ -204,12 +211,43 @@ pub(super) async fn deliver(
     (fallback_status.to_string(), fallback_error)
 }
 
+async fn routine_thread_owner(
+    registry: &HealthRegistry,
+    pg_pool: &PgPool,
+    row: &PendingMessageOutboxRow,
+) -> Result<Option<String>, (String, String)> {
+    if row.source != "routine-runtime"
+        || row.bot == crate::services::message_outbox::ACTIONABLE_OPS_ALERT_BOT
+    {
+        return Ok(None);
+    }
+    let Some(thread) = row
+        .target
+        .strip_prefix("channel:")
+        .and_then(|id| id.parse::<u64>().ok())
+    else {
+        return Ok(None);
+    };
+    match crate::services::routines::discord_log::routine_thread_delivery_bot(
+        pg_pool, registry, thread,
+    )
+    .await
+    {
+        None => Ok(None),
+        Some(Ok(owner)) => Ok(Some(owner)),
+        Some(Err(unread)) if unread.transient => {
+            Err(("503 Service Unavailable".into(), unread.message))
+        }
+        Some(Err(unread)) => Err(("422 Unprocessable Entity".into(), unread.message)),
+    }
+}
+
 pub(super) fn failure_action(
     row: &PendingMessageOutboxRow,
     status: &str,
 ) -> super::MessageOutboxFailureAction {
-    // A permission rejection never heals on its own, so retrying only delays the operator alert.
     if status.starts_with("403 ")
+        || status.starts_with("422 ")
         || row.attachment.is_err()
         || (row.attachment.as_ref().is_ok_and(Option::is_some) && status == "400 Bad Request")
         || RETIRED_SEND_SOURCES.contains(&row.source.as_str())
@@ -278,6 +316,10 @@ mod tests {
         ));
         assert!(matches!(
             super::failure_action(&row, "403 Forbidden"),
+            super::super::MessageOutboxFailureAction::Fail { retry_count: 0 }
+        ));
+        assert!(matches!(
+            super::failure_action(&row, "422 Unprocessable Entity"),
             super::super::MessageOutboxFailureAction::Fail { retry_count: 0 }
         ));
         row.bot = "notify".into();

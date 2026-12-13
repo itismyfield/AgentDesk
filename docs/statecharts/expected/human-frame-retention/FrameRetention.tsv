@@ -1,0 +1,3 @@
+human-frame-retention/RetentionAgeOnly.cfg	FrameRetention	NoMisjudge	-
+human-frame-retention/RetentionCurrent.cfg	FrameRetention	NoForeignInvalidation	EventuallyPruned
+human-frame-retention/RetentionSurvival.cfg	FrameRetention	-	-

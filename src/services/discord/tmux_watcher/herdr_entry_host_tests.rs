@@ -5,7 +5,7 @@ use std::sync::mpsc;
 
 use super::*;
 use crate::services::discord::inflight::{RelayOwnerKind, TurnSource};
-use crate::services::tmux_common::session_temp_path;
+use crate::services::session_host::session_temp_path;
 
 const T0: &str = "ADK-P8-3 T0 delivered before the watcher attached";
 const S1: &str = "ADK-P8-3 S1 streamed while the row exists";

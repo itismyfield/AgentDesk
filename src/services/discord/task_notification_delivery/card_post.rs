@@ -49,7 +49,7 @@ pub(super) async fn deliver_card_post_claim<T: TaskCardTransport>(
             CardPostReconcile::Ambiguous(reason)
             | CardPostReconcile::Transient(reason)
             | CardPostReconcile::Permanent(reason) => {
-                store::mark_card_post_ambiguous(pool, claimed, &reason)
+                store::mark_post_failure(pool, claimed, &reason)
                     .await
                     .map_err(CardEnsureError::Store)?;
                 crate::services::observability::record_invariant_check(

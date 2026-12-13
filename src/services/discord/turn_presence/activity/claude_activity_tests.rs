@@ -1,5 +1,6 @@
 use super::*;
 use crate::services::claude_tui::{hook_server, input::submission::tests::ScriptedTmux};
+use crate::services::session_host;
 use crate::services::tui_prompt_dedupe::{
     self as dedupe, binding_context as context, binding_events as events,
 };
@@ -38,7 +39,7 @@ impl Rig {
         }))
         .unwrap();
         context::PreparedIncarnation::create(ctx.clone()).unwrap();
-        let marker = crate::services::tmux_common::session_temp_path(&session, "spawn_nonce");
+        let marker = session_host::session_temp_path(&session, "spawn_nonce");
         fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
         fs::write(marker, &ctx.execution_nonce).unwrap();
         let r = Self {

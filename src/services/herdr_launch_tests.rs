@@ -14,7 +14,9 @@ use crate::services::herdr_launch::*;
 use crate::services::herdr_launch::{
     o_ready_at_for_test as o_ready_at, retire_unsent_for_test as retire_unsent,
 };
-use crate::services::session_host::{EvidenceGap, HostKind, RESTORE_RESUME_NOT_OFF, RestoreResume};
+use crate::services::session_host::{
+    self, EvidenceGap, HostKind, RESTORE_RESUME_NOT_OFF, RestoreResume,
+};
 use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
 use sqlx::PgPool;
 use std::path::{Path, PathBuf};
@@ -28,8 +30,8 @@ mod restart_resume_tests;
 use crate::db::dispatched_sessions::hosted_execution::test_support::{
     expected, location, owner, pending, record,
 };
+use crate::services::session_host::{HostKindMarker, read_host_kind_marker};
 use crate::services::session_host::{RestoreUnverified, ServerWitness};
-use crate::services::tmux_common::host_marker::{HostKindMarker, read_host_kind_marker};
 
 const CHANNEL: &str = "1479671301387059300";
 const SESSION_KEY: &str = "claude/discord_0123456789abcdef/test-node:AgentDesk-claude-hosted";
@@ -67,7 +69,7 @@ type Hook = Box<dyn Fn() + Send + Sync>;
 
 /// Records every Herdr call; `on_create`/`on_evidence` run inside the call, on its thread.
 struct FakeHost {
-    reply: HerdrCreateOutcome,
+    reply: Mutex<HerdrCreateOutcome>,
     /// The root pid of the evidence the probe finds for the asked nonce, or its gap.
     evidence: Mutex<Result<u32, EvidenceGap>>,
     creates: AtomicUsize,
@@ -86,7 +88,7 @@ struct FakeHost {
 impl FakeHost {
     fn new(reply: HerdrCreateOutcome) -> Self {
         Self {
-            reply,
+            reply: Mutex::new(reply),
             evidence: Mutex::new(Ok(100)),
             creates: AtomicUsize::new(0),
             through_port: AtomicUsize::new(0),
@@ -127,12 +129,12 @@ impl HerdrLaunchHost for FakeHost {
 
     fn create(&self, request: &HerdrCreateRequest) -> HerdrCreateOutcome {
         self.creates.fetch_add(1, Ordering::SeqCst);
-        let through_port = crate::services::session_host::create_in_effect();
+        let through_port = session_host::create_in_effect();
         self.through_port
             .fetch_add(through_port as usize, Ordering::SeqCst);
         self.requests.lock().unwrap().push(request.clone());
         (self.on_create)();
-        self.reply.clone()
+        self.reply.lock().unwrap().clone()
     }
 
     fn launch_evidence(&self, probe: &EvidenceProbe) -> Result<ExpectedExecution, EvidenceGap> {
@@ -429,10 +431,8 @@ async fn herdr_launch_creates_nothing_unless_its_own_pending_commits_pg() {
     let result = launch_herdr_session(&pool, launch(Some(endpoint())), failed, host.clone());
     assert!(matches!(result.await, Err(HerdrLaunchError::Prepare(_))));
     assert_eq!(stored(&pool).await, None);
-    let marker_path = crate::services::tmux_common::session_temp_path(
-        &owner.logical_key,
-        host_kind_temp_ext_for_test(),
-    );
+    let marker_path =
+        session_host::session_temp_path(&owner.logical_key, host_kind_temp_ext_for_test());
     std::fs::create_dir(&marker_path).unwrap();
     let result = launch_herdr_session(&pool, launch(Some(endpoint())), command, host.clone());
     assert!(matches!(result.await, Err(HerdrLaunchError::Marker(_))));

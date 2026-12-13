@@ -40,6 +40,13 @@ impl AgentExecutionMode {
         }
     }
 
+    pub(super) fn for_run_mode(self, run_mode: Option<&str>, provider: &ProviderKind) -> Self {
+        match run_mode {
+            Some("thread") => Self::Process.for_provider(provider),
+            _ => self.for_provider(provider),
+        }
+    }
+
     pub(super) fn ensure_provider(self, provider: &ProviderKind) -> Result<()> {
         if self == Self::Process && !matches!(provider, ProviderKind::Claude | ProviderKind::Codex)
         {
@@ -214,6 +221,22 @@ mod tests {
                 AgentExecutionMode::for_new(strategy, enabled),
                 AgentExecutionMode::Tmux
             );
+        }
+    }
+
+    #[test]
+    fn i8216_explicit_thread_backend_follows_provider_not_flag() {
+        use AgentExecutionMode::{Process, Tmux};
+        for flag in [false, true] {
+            let legacy = AgentExecutionMode::for_new("fresh", flag);
+            for (provider, expected) in [
+                (ProviderKind::Claude, Process),
+                (ProviderKind::Codex, Process),
+                (ProviderKind::Antigravity, Tmux),
+            ] {
+                assert_eq!(legacy.for_run_mode(Some("thread"), &provider), expected);
+            }
+            assert_eq!(legacy.for_run_mode(None, &ProviderKind::Claude), legacy);
         }
     }
 

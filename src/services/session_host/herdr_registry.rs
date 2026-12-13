@@ -23,13 +23,13 @@ use crate::db::dispatched_sessions::hosted_execution::{HostedExecution, HostedSt
 /// One socket transport shared by an endpoint's host and its input targets, so their
 /// mutations stay one at a time.
 #[derive(Clone)]
-struct Shared {
+pub(super) struct Shared {
     transport: Arc<dyn HerdrTransport>,
     witness: Option<ServerWitness>,
 }
 
 impl Shared {
-    fn new(transport: Arc<dyn HerdrTransport>) -> Self {
+    pub(super) fn new(transport: Arc<dyn HerdrTransport>) -> Self {
         Self {
             transport,
             witness: None,
@@ -330,7 +330,7 @@ impl HerdrRegistry {
         stored: &HostedExecution,
         locator: Option<&super::model::HostedRuntimeLocator>,
     ) -> bool {
-        use crate::services::tmux_common::host_marker::{HostKindMarker, read_host_kind_marker};
+        use crate::services::session_host::{HostKindMarker, read_host_kind_marker};
         let Some((host, location)) = self
             .host_for_execution(stored)
             .zip(stored.location.as_ref())

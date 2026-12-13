@@ -33,10 +33,9 @@ Fixed by `absent_spawn_nonce_is_never_observed_as_a_match` and
 `only_enforce_denies_and_only_on_a_non_matching_incarnation`.
 
 **Absence is permanent.** No production code writes a `.spawn_nonce` for an
-already-running session: the only writers are the six provider spawn sites that
-call `tmux_common::spawn_markers::stamp_spawn_markers` (two in `services::claude`,
-two in `services::codex` — `codex.rs` and `codex/tui_session_launch/first_input.rs` —
-one in `services::qwen`, one in `services::herdr_launch`), while restart adoption
+already-running session. Only five spawn sites call
+`tmux_common::spawn_markers::stamp_spawn_markers` (two in `services::claude`,
+two in `services::codex` and one in `services::herdr_launch`). Restart adoption
 (`watchers::lifecycle::restore::restore_tmux_watchers`), manual rebind
 (`recovery_engine::manual_rebind`), and every recovery path write none. A session
 whose marker is absent when Enforce goes live stays `Unknown` — and therefore
@@ -52,15 +51,15 @@ they leave any trace at all — see step 2 for what is measurable.
 
 ### A — Never written under this runtime root
 
-`tmux_common::session_temp_path` builds the marker path under
+`session_host::session_temp_path` builds the marker path under
 `agentdesk_temp_dir()` from `session_temp_prefix(name)`, and that prefix embeds a
 hash over two inputs: the runtime root (`current_tmux_owner_marker()`, built from
 `config::runtime_root`) and the host namespace
 (`tmux_common::host_temp_namespace`). Two ways in: the tmux session was created
-outside the six spawn sites, so no marker was ever minted; or it was spawned
+outside these spawn sites, so no marker was ever minted; or it was spawned
 under a **different runtime root or host namespace** (dev↔release switch,
 `AGENTDESK_ROOT_DIR` change, hostname change) and is now read under the current
-one — the prefix differs, so `tmux_common::resolve_session_temp_path` misses at
+one — the prefix differs, so `session_host::resolve_session_temp_path` misses at
 the persistent path and also at the legacy `$TMPDIR` fallback.
 
 This is the issue's "A0 이전 배포 생존 세션". The marker long predates the fence
@@ -75,20 +74,15 @@ module (`write_spawn_nonce` is a `#[cfg(test)]` wrapper, not a production path).
 `write_spawn_nonce_value` is deliberately fail-to-absent: on any error it removes
 both the temp sibling **and any pre-existing destination**, so a failed respawn
 leaves no readable nonce rather than the prior spawn's stale one.
-`stamp_spawn_markers` returns that error verbatim (fixed by
-`stamp_spawn_markers_returns_nonce_result_verbatim`), and what happens next
-depends on the caller:
+`stamp_spawn_markers` returns that error verbatim (covered by
+`stamp_spawn_markers_returns_nonce_result_verbatim`). All five callers abort
+the launch on a nonce write error.
 
 | Spawn site | On a nonce write error |
 |---|---|
 | `services::claude`, `services::codex` — the two sites that pass the result to `PreparedIncarnation::finish_spawn` | the tmux session is killed and the launch fails with `publish binding context: …` |
 | `services::claude`, `services::codex` — the two sites that map the error themselves | the launch fails with `Held(marker_publication_failed): …` |
-| `services::herdr_launch` | the launch returns `HerdrLaunchError::Marker` through `retire_unsent` (`herdr_launch.rs:558–559`), which retires the unsent Pending; nothing is sent to the pane |
-| `services::qwen` (`stamp_qwen_spawn_markers`) | `tracing::warn!("failed to write spawn nonce for …")` and the spawn continues |
-
-So only the Qwen site leaves a **running** session without a nonce after a write
-failure; the others end the launch. "No warning in the dcserver log" is evidence
-about Qwen sessions only.
+| `services::herdr_launch` | the launch returns `HerdrLaunchError::Marker` through `retire_unsent`, which attempts to retire the unsent Pending. Nothing is sent to the pane |
 
 ### C — Marker deleted while the session outlives it
 
@@ -171,7 +165,7 @@ that decides it lives — not how to reproduce that rule by hand.
 **What `Unknown` is.** `read_spawn_nonce` returning `None`, which is three
 conditions, only the first of which a filename glob sees:
 
-1. `tmux_common::resolve_session_temp_path` finds neither the **exact**
+1. `session_host::resolve_session_temp_path` finds neither the **exact**
    persistent path nor the **exact** legacy `$TMPDIR` path. The path is exact,
    not suffixed, and its prefix carries a hash over the runtime root and host
    namespace (category A above). So a suffix glob (`*-<session>.spawn_nonce`)
@@ -187,10 +181,10 @@ conditions, only the first of which a filename glob sees:
 
 #### 2a. The path rule is the code — do not re-derive it
 
-The source of truth for the marker path is `tmux_common::session_temp_prefix`
+The source of truth for the marker path is `session_host::session_temp_prefix`
 (what is hashed and how the prefix is assembled) together with
 `session_temp_path` / `resolve_session_temp_path` (the two candidate paths and
-their order), over the two prefix inputs `tmux_common::current_tmux_owner_marker`
+their order), over the two prefix inputs `session_host::current_tmux_owner_marker`
 (via `config::runtime_root`) and `tmux_common::host_temp_namespace`. Read those
 when you need the rule.
 

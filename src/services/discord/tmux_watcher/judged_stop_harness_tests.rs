@@ -4,6 +4,7 @@
 use crate::services::discord::tmux::tmux_watcher::fixture_test_support::streaming_harness_tests::{
     CLAUDE, Harness, isolated_in_module, said, stop, user,
 };
+use crate::services::session_host;
 use poise::serenity_prelude as serenity;
 use std::sync::{Arc, atomic::Ordering};
 
@@ -32,7 +33,7 @@ async fn a_kept_stop_leaves_the_watcher_to_deliver_the_tail_once() {
     h.spawn(f);
     h.append(format!("{}{}", user("T1"), said(HEAD)).as_bytes());
     h.until("streaming preview", |h| h.showing(HEAD)).await;
-    let marker = crate::services::tmux_common::session_temp_path(&h.tmux, "host_kind");
+    let marker = session_host::session_temp_path(&h.tmux, "host_kind");
     std::fs::create_dir_all(&marker).unwrap();
     let token = Arc::new(crate::services::provider::CancelToken::new());
     token.bind_claude_tmux_session(&h.tmux);

@@ -1,6 +1,12 @@
 //! Explicit-auth mutation labels shared by the boot audit and handler gates.
 //! Kept in services so auto-queue handlers do not depend on the HTTP layer.
 
+use axum::Json;
+use axum::http::{HeaderMap, StatusCode};
+use serde_json::json;
+
+use crate::services::agents::request_identity::trimmed_header_value;
+
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ExplicitAuthMutationRoute {
     /// Domain shown in the boot audit.
@@ -26,7 +32,7 @@ impl ExplicitAuthMutationRoute {
         self,
         headers: &axum::http::HeaderMap,
     ) -> Result<(), (axum::http::StatusCode, axum::Json<serde_json::Value>)> {
-        crate::services::kanban::require_explicit_bearer_token(headers, self.operation)
+        require_explicit_bearer_token(headers, self.operation)
     }
 }
 
@@ -35,4 +41,45 @@ impl std::fmt::Debug for ExplicitAuthMutationRoute {
         // Preserve the legacy quoted "domain: operation" audit log format.
         write!(f, "\"{}: {}\"", self.domain, self.operation)
     }
+}
+
+pub(crate) fn require_explicit_bearer_token(
+    headers: &HeaderMap,
+    operation: &str,
+) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
+    let config = crate::config::runtime_config();
+    if let Some(expected_token) = config.server.auth_token.as_deref() {
+        if !expected_token.is_empty() {
+            let provided = trimmed_header_value(headers, "authorization")
+                .and_then(|value| value.strip_prefix("Bearer "))
+                .map(str::trim);
+            if !provided
+                .map(|token| crate::utils::auth::constant_time_token_eq(expected_token, token))
+                .unwrap_or(false)
+            {
+                return Err((
+                    StatusCode::UNAUTHORIZED,
+                    Json(json!({"error": format!("{operation} requires explicit Bearer token")})),
+                ));
+            }
+        }
+    }
+
+    if let Some(expected_channel_id) = config
+        .kanban
+        .manager_channel_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        let provided_channel_id = trimmed_header_value(headers, "x-channel-id");
+        if provided_channel_id != Some(expected_channel_id) {
+            return Err((
+                StatusCode::UNAUTHORIZED,
+                Json(json!({"error": format!("{operation} requires PMD channel authorization")})),
+            ));
+        }
+    }
+
+    Ok(())
 }

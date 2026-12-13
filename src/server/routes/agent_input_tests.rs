@@ -605,3 +605,403 @@ pub(super) fn run_decision_http_contract() {
         );
     }
 }
+
+#[cfg(unix)]
+mod desktop_handoff {
+    use super::*;
+    use crate::db::test_postgres_db::TestPostgresDb;
+    use crate::services::discord::health::{HealthRegistry, InjectPane, register_inject_runtime};
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+    use axum::extract::ConnectInfo;
+    use axum::http::header;
+    use std::os::unix::fs::PermissionsExt;
+
+    const LOCAL: &str = "127.0.0.1:50000";
+    const TAILNET: &str = "100.71.169.11:50000";
+    const BEARER: &str = "Bearer desktop-handoff-fixture";
+    const SERVING: &str = "http://100.71.169.10:8791";
+    const FAKE_DRIVER: &str = r#"#!/usr/bin/env python3
+import base64, json, sys, time
+from pathlib import Path
+tool, args = sys.argv[2], json.load(sys.stdin)
+with Path(__file__).with_name("driver.log").open("a") as log:
+    log.write(json.dumps([tool, args]) + "\n")
+marker = Path(__file__).with_name(tool + ".fail")
+if marker.exists():
+    marker.unlink()
+    sys.exit(1)
+marker = Path(__file__).with_name(tool + ".slow")
+if marker.exists():
+    marker.unlink()
+    time.sleep(1)
+if tool == "get_window_state":
+    out = sys.argv[sys.argv.index("--screenshot-out-file") + 1]
+    Path(out).write_bytes(base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAAAAAC4HznGAAAAC0lEQVR4nGNggAAAAAgAAbdYc5UAAAAASUVORK5CYII="))
+print(json.dumps({"ok": True}))
+"#;
+
+    fn handoff_app(
+        root: &std::path::Path,
+        pool: Option<sqlx::PgPool>,
+        registry: Option<Arc<HealthRegistry>>,
+        link_base: &str,
+    ) -> Router {
+        let mut state = state(root);
+        let mut config = (*state.config).clone();
+        config.server.auth_token = Some("desktop-handoff-fixture".into());
+        config.server.host = "0.0.0.0".into();
+        config.server.allow_insecure_nonloopback_bind = true;
+        config.cluster.api_base_url = Some(link_base.into());
+        config.discord.owner_id = Some(200);
+        state.config = Arc::new(config);
+        state.pg_pool = pool;
+        state.health_registry = registry;
+        let driver = root.join("fake-cua");
+        std::fs::write(&driver, FAKE_DRIVER).unwrap();
+        std::fs::set_permissions(&driver, std::fs::Permissions::from_mode(0o700)).unwrap();
+        Router::new().nest(
+            "/api",
+            super::super::desktop_handoff::router(state.clone(), driver).with_state(state),
+        )
+    }
+
+    async fn send(
+        app: &Router,
+        method: &str,
+        path: &str,
+        peer: &str,
+        headers: &[(&str, &str)],
+        body: Value,
+    ) -> axum::response::Response {
+        let mut builder = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("content-type", "application/json");
+        for (key, value) in headers {
+            builder = builder.header(*key, *value);
+        }
+        let mut request = builder.body(Body::from(body.to_string())).unwrap();
+        request
+            .extensions_mut()
+            .insert(ConnectInfo(peer.parse::<std::net::SocketAddr>().unwrap()));
+        await_within(app.clone().oneshot(request), WAIT_CAP)
+            .await
+            .unwrap()
+    }
+
+    async fn json_body(response: axum::response::Response) -> Value {
+        serde_json::from_slice(&to_bytes(response.into_body(), 8192).await.unwrap()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn desktop_handoff_rejects_untrusted_peers_and_browser_creators() {
+        let root = tempfile::tempdir().unwrap();
+        let app = handoff_app(root.path(), None, None, SERVING);
+        let loopback_only = handoff_app(root.path(), None, None, "http://127.0.0.1:8791");
+        let refused = send(
+            &loopback_only,
+            "POST",
+            "/api/handoffs",
+            LOCAL,
+            &[("authorization", BEARER)],
+            json!({}),
+        )
+        .await;
+        assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            json_body(refused).await["error"],
+            "handoff_node_not_serving"
+        );
+        let frame = "/api/handoffs/AAAAAAAAAAAAAAAAAAAAAA/frame";
+        for (method, path, peer, headers, expected) in [
+            (
+                "GET",
+                frame,
+                "192.168.0.5:50000",
+                vec![],
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                "GET",
+                frame,
+                LOCAL,
+                vec![("forwarded", "for=100.71.169.11")],
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                "GET",
+                frame,
+                TAILNET,
+                vec![("x-forwarded-for", "192.168.0.5")],
+                StatusCode::FORBIDDEN,
+            ),
+            ("GET", frame, TAILNET, vec![], StatusCode::GONE),
+            (
+                "POST",
+                "/api/handoffs",
+                LOCAL,
+                vec![],
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                "POST",
+                "/api/handoffs",
+                TAILNET,
+                vec![("authorization", BEARER)],
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                "POST",
+                "/api/handoffs",
+                LOCAL,
+                vec![
+                    ("authorization", BEARER),
+                    ("origin", "http://localhost:8791"),
+                ],
+                StatusCode::FORBIDDEN,
+            ),
+        ] {
+            let response = send(&app, method, path, peer, &headers, json!({})).await;
+            assert_eq!(
+                response.status(),
+                expected,
+                "{method} {path} {peer} {headers:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn desktop_handoff_link_drives_one_window_resumes_once_and_closes_pg() {
+        let runtime_root = crate::config::TestRuntimeRootGuard::new();
+        let root = tempfile::tempdir().unwrap();
+        let db = TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        crate::db::agents::insert_agent_channels_for_tests(
+            &pool,
+            "handoff-agent",
+            Some("7896451"),
+            None,
+        )
+        .await;
+        let registry = Arc::new(HealthRegistry::new());
+        let runtime = register_inject_runtime(&registry, &[7_896_451], Some(pool.clone())).await;
+        let pane = InjectPane::new(7_896_451, "external");
+        pane.set("fail_paste", "");
+        let app = handoff_app(root.path(), Some(pool.clone()), Some(registry), SERVING);
+        let auth = [("authorization", BEARER)];
+        let create = json!({
+            "agent_id": "handoff-agent", "channel_id": "7896451", "provider": "claude",
+            "pid": 41, "window_id": 93, "resume_prompt": "Continue after checking the window."
+        });
+        let issue = async || {
+            let response = send(&app, "POST", "/api/handoffs", LOCAL, &auth, create.clone()).await;
+            assert_eq!(response.status(), StatusCode::CREATED);
+            let url = json_body(response).await["url"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            let id = url
+                .strip_prefix("http://100.71.169.10:8791/handoff/")
+                .unwrap()
+                .to_owned();
+            assert_eq!(id.len(), 22);
+            format!("/api/handoffs/{id}")
+        };
+        let link = issue().await;
+        let active = async || {
+            json_body(send(&app, "GET", "/api/handoffs", LOCAL, &auth, Value::Null).await).await["active"].clone()
+        };
+        assert_eq!(active().await, 1);
+        let at = |op: &str| format!("{link}/{op}");
+
+        std::fs::write(root.path().join("get_window_state.fail"), "").unwrap();
+        let failed = send(&app, "GET", &at("frame"), TAILNET, &[], Value::Null).await;
+        assert_eq!(failed.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(!failed.headers().contains_key(header::SET_COOKIE));
+        let first = send(&app, "GET", &at("frame"), TAILNET, &[], Value::Null).await;
+        assert_eq!(first.status(), StatusCode::OK);
+        assert_eq!(first.headers()[header::CONTENT_TYPE], "image/png");
+        let set_cookie = first.headers()[header::SET_COOKIE].to_str().unwrap();
+        assert!(set_cookie.contains("HttpOnly") && set_cookie.contains("SameSite=Strict"));
+        assert!(set_cookie.contains(&format!("Path={link}")));
+        let cookie = set_cookie.split(';').next().unwrap().to_owned();
+        let viewer = [("cookie", cookie.as_str())];
+        let seq: u64 = first.headers()["x-frame-seq"]
+            .to_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        let second_device = send(&app, "GET", &at("frame"), TAILNET, &[], Value::Null).await;
+        assert_eq!(second_device.status(), StatusCode::GONE);
+
+        let next = send(&app, "GET", &at("frame"), TAILNET, &viewer, Value::Null).await;
+        assert_eq!(next.status(), StatusCode::OK);
+        let stale = send(
+            &app,
+            "POST",
+            &at("input"),
+            TAILNET,
+            &viewer,
+            json!({"u": 1.0, "v": 0.0, "frame_seq": seq}),
+        )
+        .await;
+        assert_eq!(stale.status(), StatusCode::CONFLICT);
+        let latest: u64 = stale.headers()["x-frame-seq"]
+            .to_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        let tap = json!({"u": 1.0, "v": 0.0, "frame_seq": latest});
+        assert_eq!(
+            send(&app, "POST", &at("input"), TAILNET, &viewer, tap.clone())
+                .await
+                .status(),
+            StatusCode::OK
+        );
+        for payload in [
+            json!({"u": 0.0, "v": 0.0, "frame_seq": seq, "pid": 99}),
+            json!({"text": "fixture", "window_id": 999}),
+            json!({"key": "Home"}),
+        ] {
+            let response = send(
+                &app,
+                "POST",
+                &at("input"),
+                TAILNET,
+                &viewer,
+                payload.clone(),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{payload}");
+        }
+        for payload in [json!({"text": "fixture"}), json!({"key": "Return"})] {
+            assert_eq!(
+                send(&app, "POST", &at("input"), TAILNET, &viewer, payload)
+                    .await
+                    .status(),
+                StatusCode::OK
+            );
+        }
+
+        let done = at("done");
+        let input = at("input");
+        let after = |millis: u64| tokio::time::sleep(std::time::Duration::from_millis(millis));
+        let finish = async || {
+            after(100).await;
+            send(&app, "POST", &done, TAILNET, &viewer, json!({})).await
+        };
+        std::fs::write(root.path().join("press_key.slow"), "").unwrap();
+        let (busy, left, right, late) = tokio::join!(
+            send(
+                &app,
+                "POST",
+                &input,
+                TAILNET,
+                &viewer,
+                json!({"key": "Return"})
+            ),
+            finish(),
+            finish(),
+            async {
+                after(200).await;
+                send(
+                    &app,
+                    "POST",
+                    &input,
+                    TAILNET,
+                    &viewer,
+                    json!({"text": "late"}),
+                )
+                .await
+            }
+        );
+        assert_eq!(busy.status(), StatusCode::OK);
+        assert_eq!(late.status(), StatusCode::GONE);
+        let mut statuses = [left.status(), right.status()];
+        statuses.sort();
+        assert_eq!(statuses, [StatusCode::OK, StatusCode::GONE]);
+        let resumed = json_body(if left.status() == StatusCode::OK {
+            left
+        } else {
+            right
+        })
+        .await;
+        assert_eq!(
+            (
+                resumed["resume_status"].as_str(),
+                resumed["resume_error"].as_str()
+            ),
+            (Some("failed"), Some("inject_unconfirmed"))
+        );
+        assert_eq!(active().await, 0);
+        let closed = send(&app, "POST", &at("input"), TAILNET, &viewer, tap).await;
+        assert_eq!(closed.status(), StatusCode::GONE);
+
+        let log = std::fs::read_to_string(root.path().join("driver.log")).unwrap();
+        let calls: Vec<Value> = log
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let named = |tool: &str| {
+            calls
+                .iter()
+                .filter(|call| call[0] == tool)
+                .collect::<Vec<_>>()
+        };
+        let clicks = named("click");
+        assert_eq!(clicks.len(), 1);
+        assert_eq!(
+            (clicks[0][1]["x"].as_u64(), clicks[0][1]["y"].as_u64()),
+            (Some(2), Some(0))
+        );
+        assert_eq!(
+            (
+                named("type_text").len(),
+                named("press_key").len(),
+                named("end_session").len()
+            ),
+            (1, 2, 1)
+        );
+        assert_eq!(calls.last().unwrap()[0], "end_session");
+        let session = &named("end_session")[0][1]["session"];
+        for call in calls.iter().filter(|call| call[0] != "end_session") {
+            assert_eq!(
+                (call[1]["pid"].as_u64(), call[1]["window_id"].as_u64()),
+                (Some(41), Some(93)),
+                "{call}"
+            );
+            assert_eq!(&call[1]["session"], session, "{call}");
+        }
+
+        let expiring = issue().await;
+        let restarted = handoff_app(root.path(), Some(pool.clone()), None, SERVING);
+        tokio::time::pause();
+        tokio::time::advance(std::time::Duration::from_secs(600)).await;
+        for (router, link) in [(&app, &expiring), (&restarted, &expiring), (&app, &link)] {
+            let response = send(
+                router,
+                "GET",
+                &format!("{link}/frame"),
+                TAILNET,
+                &[],
+                Value::Null,
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::GONE);
+            let message = json_body(response).await["message"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            assert!(
+                message.contains("아이메시지로 \"했어\"라고 답해 주세요"),
+                "{message}"
+            );
+        }
+        assert_eq!(active().await, 0);
+        tokio::time::resume();
+        drop((app, restarted, pane, runtime));
+        pool.close().await;
+        db.drop().await;
+        drop(runtime_root);
+    }
+}

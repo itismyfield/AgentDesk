@@ -1,6 +1,7 @@
 //! A fast change on a local Claude TUI, applied by restarting it on its own session, through the
 //! turn-start consumer and the launch that follows.
 
+use crate::services::session_host;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -302,7 +303,8 @@ impl Fixture {
     }
 
     fn markers(&self) -> (Option<String>, Option<String>) {
-        let read = |ext| std::fs::read_to_string(tc::session_temp_path(&self.name, ext)).ok();
+        let read =
+            |ext| std::fs::read_to_string(session_host::session_temp_path(&self.name, ext)).ok();
         (read("auth_profile"), read("auth_session"))
     }
 

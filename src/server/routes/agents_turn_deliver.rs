@@ -316,7 +316,7 @@ async fn preflight_delivery(
     }
 }
 
-async fn deliver_without_origin(
+pub(super) async fn deliver_without_origin(
     registry: &HealthRegistry,
     thread: Option<&ThreadTurnRuntime>,
     request: HumanInputRequest,
@@ -471,6 +471,70 @@ mod tests {
 
     pub(super) async fn deliver(app: &Router, agent: &str, body: &str) -> (StatusCode, Value) {
         post(app, &format!("/agents/{agent}/turn/deliver"), body).await
+    }
+
+    pub(super) async fn retry_across_nodes<S, C>(
+        root: &crate::config::TestRuntimeRootGuard,
+        pool: &sqlx::PgPool,
+        pending: &crate::db::imsg_reply::Obligation,
+        probe: &super::DeliveryProbe,
+        send: impl Fn() -> S,
+        count_audits: impl Fn() -> C,
+    ) -> (StatusCode, Value)
+    where
+        S: Future<Output = (StatusCode, Value)>,
+        C: Future<Output = sqlx::Result<i64>>,
+    {
+        use std::fs;
+        use std::path::{Path, PathBuf};
+        use std::sync::atomic::Ordering;
+
+        fn only_entry(dir: &Path) -> PathBuf {
+            let mut entries = fs::read_dir(dir).unwrap();
+            let entry = entries.next().unwrap().unwrap();
+            assert!(entries.next().is_none(), "unexpected entries in {dir:?}");
+            entry.path()
+        }
+
+        let obligation = || crate::db::imsg_reply::read_obligation(pool, &pending.origin_id);
+        let store = root.path().join("runtime/turn_delivery_origin_audit");
+        let node_a = root.path().join("node-a");
+        let receipt = only_entry(&only_entry(&store));
+        let original = fs::read(&receipt).unwrap();
+        let switch_to_b = || {
+            if store.try_exists().unwrap() {
+                fs::rename(&store, &node_a).unwrap();
+            }
+            assert!(!store.try_exists().unwrap());
+        };
+
+        switch_to_b();
+        let (status, body) = send().await;
+        assert_eq!(probe.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        assert_eq!(body["ok"], false);
+        assert_eq!(body["error"], "admission_pending");
+        assert_eq!(count_audits().await.unwrap(), 0);
+        let unchanged = obligation().await.unwrap().unwrap();
+        assert_eq!(unchanged.opened_at, pending.opened_at);
+        assert_eq!(unchanged.request_hash, pending.request_hash);
+        assert_eq!(unchanged.admission, "admitting");
+        assert!(unchanged.admission_result.is_none());
+
+        fs::rename(&node_a, &store).unwrap();
+        assert_eq!(fs::read(&receipt).unwrap(), original);
+        let settled = send().await;
+        assert_eq!(probe.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(count_audits().await.unwrap(), 1);
+        let admitted = obligation().await.unwrap().unwrap();
+        assert_eq!(admitted.admission, "admitted");
+        assert_eq!(
+            admitted.admission_result,
+            Some(json!({"status": settled.0.as_u16(), "body": settled.1}))
+        );
+
+        switch_to_b();
+        settled
     }
 
     #[cfg(unix)]

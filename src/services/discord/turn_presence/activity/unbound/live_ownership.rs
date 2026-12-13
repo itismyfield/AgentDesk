@@ -5,6 +5,7 @@ use crate::services::discord::shared_state::health_ports::{RuntimeHealth, Unboun
 use crate::services::discord::tmux_watcher_registry::{
     owner_observation_epoch, with_owner_publication,
 };
+use crate::services::session_host::legacy_tmp_session_path;
 
 #[derive(Clone)]
 pub(super) struct Membership {
@@ -96,8 +97,7 @@ fn nonce(name: &str) -> Result<Option<Vec<u8>>, String> {
         Ok(Some(bytes))
     }
     let canonical = marker_path(name, "spawn_nonce");
-    let legacy =
-        std::path::PathBuf::from(tmux_common::legacy_tmp_session_path(name, "spawn_nonce"));
+    let legacy = std::path::PathBuf::from(legacy_tmp_session_path(name, "spawn_nonce"));
     match std::fs::read(&canonical) {
         Ok(bytes) => present(bytes),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound && canonical != legacy => {
@@ -119,6 +119,7 @@ impl OwnerInputs {
         epoch: u64,
         names: &[String],
         ports: Arc<LivePorts>,
+        channel: u64,
     ) -> Result<Self, String> {
         let watchers = membership
             .with_current(|| {
@@ -129,7 +130,8 @@ impl OwnerInputs {
             .and_then(std::convert::identity)
             .map_err(rejected)?;
         let pool = shared.pg_pool.as_ref().ok_or("database unavailable")?;
-        let evidence = OwnerEvidence::collect(watchers, pool, &membership.snapshot.entries).await?;
+        let evidence =
+            OwnerEvidence::collect(watchers, pool, &membership.snapshot.entries, channel).await?;
         let completed_scheduled =
             completed_scheduled::collect(pool, &evidence.routines, ports.clone()).await;
         let nonces = names
@@ -149,12 +151,9 @@ impl OwnerInputs {
         Ok(result)
     }
 
-    pub(super) fn same(&self, other: &Self) -> bool {
-        self.membership.same(&other.membership)
-            && self.epoch == other.epoch
-            && self.evidence == other.evidence
-            && self.completed_scheduled == other.completed_scheduled
-            && self.nonces == other.nonces
+    pub(super) fn routine_keys(&self) -> Option<impl Iterator<Item = &String>> {
+        self.completed_scheduled.as_ref().ok()?;
+        Some(self.evidence.routines.as_ref().ok()?.keys.keys())
     }
 
     pub(super) fn effective_owners(&self, target: u64) -> BTreeMap<String, Option<u64>> {
@@ -195,6 +194,13 @@ impl OwnerInputs {
 
     /// Whether every runtime's watcher owner and routine receipt for `name` was read and names no
     /// channel but `target`; a conflicting claim or an unread source leaves the owner unresolved.
+    pub(super) fn routine_thread_running(&self) -> bool {
+        self.evidence
+            .routines
+            .as_ref()
+            .is_ok_and(|routines| routines.thread_running)
+    }
+
     pub(super) fn admits(&self, name: &str, target: u64) -> bool {
         self.admission_guard(name, target).is_ok()
     }
@@ -270,13 +276,17 @@ impl OwnerInputs {
     }
 
     pub fn with_current<R>(&self, publish: impl FnOnce() -> R) -> Result<R, &'static str> {
+        self.with_epoch(self.epoch, publish)
+    }
+
+    fn with_epoch<R>(&self, epoch: u64, publish: impl FnOnce() -> R) -> Result<R, &'static str> {
         let shared = self.shared.upgrade().ok_or("membership")?;
         if !self.membership.current_registry(&shared) {
             return Err("membership");
         }
         self.membership
             .with_current(|| {
-                with_owner_publication(self.epoch, |guard| {
+                with_owner_publication(epoch, |guard| {
                     let names: Vec<_> = self.evidence.watchers.local.keys().cloned().collect();
                     let fresh = WatcherEvidence::capture(
                         guard,
@@ -301,8 +311,8 @@ impl OwnerInputs {
             .and_then(std::convert::identity)
     }
 
-    pub(super) fn current(&self) -> bool {
-        self.with_current(|| ()).map_err(rejected).is_ok()
+    pub(super) fn poll_current(&self) -> Result<(), &'static str> {
+        self.with_epoch(owner_observation_epoch().ok_or("owner_epoch")?, || ())
     }
 
     pub fn files_current(&self) -> bool {
@@ -329,8 +339,12 @@ impl OwnerInputs {
         }
     }
 
-    pub(super) fn nonces_valid<'a>(&self, mut names: impl Iterator<Item = &'a str>) -> bool {
-        names.all(|name| matches!(self.nonces.get(name), Some(Ok(_))))
+    pub(super) fn recovery_reads_valid<'a>(
+        &self,
+        mut names: impl Iterator<Item = &'a str>,
+    ) -> bool {
+        self.evidence.routines.is_ok()
+            && names.all(|name| matches!(self.nonces.get(name), Some(Ok(_))))
     }
 }
 

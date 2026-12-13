@@ -6,6 +6,7 @@ use crate::services::routines::agent_executor::test_support::{
     fresh_provider_session_failure_for_test, running_run,
 };
 use crate::services::routines::store::RunningAgentRoutineRun;
+use crate::services::session_host;
 use chrono::{Duration, Utc};
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -99,10 +100,8 @@ async fn fresh_probe_failure_stands_only_for_a_found_legacy_row_pg() {
         None,
     )
     .await;
-    let marker = crate::services::tmux_common::session_temp_path(
-        &probe_session("claude", "w2b marker"),
-        "host_kind",
-    );
+    let marker =
+        session_host::session_temp_path(&probe_session("claude", "w2b marker"), "host_kind");
     std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
     std::fs::write(marker, "herdr").unwrap();
 

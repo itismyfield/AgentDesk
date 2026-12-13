@@ -48,6 +48,16 @@ use repo_dispatch::pending_review_decision_dispatch_id_pg_first;
 /// phase helpers: `(HTTP status, JSON body)`.
 pub(crate) type DecisionResponse = (StatusCode, Json<serde_json::Value>);
 
+fn no_pending_review_decision(card_id: &str) -> DecisionResponse {
+    (
+        StatusCode::CONFLICT,
+        Json(json!({
+            "error": "no pending review-decision dispatch for this card",
+            "card_id": card_id,
+        })),
+    )
+}
+
 /// #3038 god-function decomposition: validated, normalized inputs threaded from
 /// `decision_route_validate_input` into the rest of `submit_review_decision`.
 /// Behavior-preserving — carries exactly the values the original inline

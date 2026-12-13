@@ -19,6 +19,7 @@ use backpressure::should_yield_for_counters;
 pub use backpressure::{PressureSnapshot, pressure_snapshot};
 #[cfg(test)]
 mod intake_timing_pg_tests;
+mod migration_connection;
 mod pool_return;
 #[cfg(test)]
 mod pool_return_pg_tests;
@@ -369,10 +370,7 @@ pub async fn connect_and_migrate(config: &Config) -> Result<Option<PgPool>, Stri
 
 pub async fn migrate(pool: &PgPool) -> Result<(), String> {
     async {
-        let mut connection = pool.acquire().await?;
-        // SQLx can exit before releasing its session advisory lock on error or cancellation.
-        connection.close_on_drop();
-        // A direct call avoids the generic Acquire lifetime in the spawned boot future.
+        let mut connection = migration_connection::acquire(pool).await?;
         POSTGRES_MIGRATOR
             .run_direct(None, &mut *connection, false)
             .await
@@ -477,7 +475,7 @@ pub async fn health_check(pool: &PgPool) -> Result<(), String> {
         .map_err(|error| format!("postgres health check failed: {error}"))
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, sqlx::FromRow)]
 pub struct AppliedMigrationInfo {
     pub version: i64,
     pub description: String,
@@ -500,22 +498,16 @@ pub struct MigrationChecksumMismatch {
 }
 
 pub async fn query_applied_migrations(pool: &PgPool) -> Result<Vec<AppliedMigrationInfo>, String> {
-    let rows = sqlx::query(
-        "SELECT version, description, success
-         FROM _sqlx_migrations
-         ORDER BY version",
-    )
-    .fetch_all(pool)
+    async {
+        let mut connection = migration_connection::acquire(pool).await?;
+        sqlx::query_as(
+            "SELECT version, description, success FROM _sqlx_migrations ORDER BY version",
+        )
+        .fetch_all(&mut *connection)
+        .await
+    }
     .await
-    .map_err(|error| format!("query _sqlx_migrations: {error}"))?;
-    Ok(rows
-        .into_iter()
-        .map(|row| AppliedMigrationInfo {
-            version: row.get::<i64, _>("version"),
-            description: row.get::<String, _>("description"),
-            success: row.get::<bool, _>("success"),
-        })
-        .collect())
+    .map_err(|error| format!("query _sqlx_migrations: {error}"))
 }
 
 pub async fn migration_status(pool: &PgPool) -> Result<MigrationStatus, String> {

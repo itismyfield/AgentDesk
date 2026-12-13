@@ -279,61 +279,72 @@ fn idle(
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn decision_front_is_journaled_before_its_one_write_pg() {
+    async fn select(
+        rig: &Rig,
+        row: &Unsettled,
+        front: &Front,
+        idle: &Handoff,
+    ) -> Result<(), String> {
+        hand_idle(
+            Some(&rig.pool),
+            &rig.mailbox,
+            Some(&context(row)),
+            front.clone(),
+            idle,
+        )
+        .await
+    }
+
     let rig = Rig::new().await;
     let row = rig.event("normal_wait", true).await;
     let front = rig.front().await;
-    // The pane is in use: the leaf proved no key was sent and the original stays queued.
-    let held = Err("NotSent(\"Modal\")".to_string());
-    let (busy, busy_calls, journal) = idle(&rig.pool, &row, held.clone());
-    let kept = context(&row);
-    let waited = hand_idle(
-        Some(&rig.pool),
-        &rig.mailbox,
-        Some(&kept),
-        front.clone(),
-        &busy,
-    )
-    .await;
-    assert_eq!(waited, held);
-    assert_eq!(*journal.lock().unwrap(), ["may_have_sent"]);
-    assert_eq!(
-        rig.state(&row).await.0,
-        "normal_wait",
-        "proven unsent: it waits again"
-    );
-    assert_eq!(rig.queued_ids().await, [front.1.message_id]);
+    for error in ["NotSent(\"Modal\")", "Failed(\"stash_failed\")"] {
+        let held = Err(error.to_string());
+        let (busy, calls, journal) = idle(&rig.pool, &row, held.clone());
+        let waited = select(&rig, &row, &front, &busy).await;
+        assert_eq!(waited, held);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(*journal.lock().unwrap(), ["may_have_sent"]);
+        assert_eq!(rig.state(&row).await.0, "normal_wait", "{error}");
+        assert_eq!(rig.queued_ids().await, [front.1.message_id], "{error}");
+    }
     // The input is ready: the same original is written once and the event ends delivered.
     let (ready, ready_calls, journal) = idle(&rig.pool, &row, Ok(()));
-    let sent = hand_idle(
-        Some(&rig.pool),
-        &rig.mailbox,
-        Some(&kept),
-        front.clone(),
-        &ready,
-    )
-    .await;
+    let sent = select(&rig, &row, &front, &ready).await;
     assert_eq!(sent, Ok(()));
     assert_eq!(*journal.lock().unwrap(), ["may_have_sent"]);
     assert_eq!(rig.state(&row).await.0, "delivered");
     // The same selection arrives again: nothing is written and the leftover original leaves.
-    let again = hand_idle(
-        Some(&rig.pool),
-        &rig.mailbox,
-        Some(&kept),
-        front.clone(),
-        &ready,
-    )
-    .await;
+    let again = select(&rig, &row, &front, &ready).await;
     assert_eq!(again, Err(CLOSED.to_string()));
-    assert_eq!(
-        (
-            busy_calls.load(Ordering::SeqCst),
-            ready_calls.load(Ordering::SeqCst)
-        ),
-        (1, 1)
-    );
+    assert_eq!(ready_calls.load(Ordering::SeqCst), 1);
     assert_eq!(rig.queued_ids().await, [0u64; 0]);
     assert_eq!(rig.state(&row).await.0, "delivered");
+    for error in [
+        "wrapped: NotSent(\"Modal\")",
+        "failed(\"stash_failed\")",
+        "Failed",
+        "WriteUncertain(\"paste_failed\")",
+    ] {
+        let row = rig.event("normal_wait", true).await;
+        let front = rig.front().await;
+        let (attempt, calls, journal) = idle(&rig.pool, &row, Err(error.into()));
+        assert_eq!(
+            select(&rig, &row, &front, &attempt).await,
+            Err(error.into())
+        );
+        assert_eq!(*journal.lock().unwrap(), ["may_have_sent"]);
+        assert_eq!(rig.state(&row).await.0, "may_have_sent", "{error}");
+        assert_eq!(rig.queued_ids().await, [front.1.message_id], "{error}");
+        assert_eq!(
+            select(&rig, &row, &front, &attempt).await,
+            Err(CLOSED.into()),
+            "{error}"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "{error}");
+        assert_eq!(rig.state(&row).await.0, "unknown_closed", "{error}");
+        assert!(rig.queued_ids().await.is_empty(), "{error}");
+    }
     // An ordinary input passes straight through and reads no PG.
     let other = rig.other_input(1).await;
     let front = rig.front().await;

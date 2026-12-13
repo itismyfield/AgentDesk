@@ -7,7 +7,7 @@ use super::settings::{
     load_last_session_path, resolve_role_binding,
     validate_bot_channel_routing_with_provider_channel,
 };
-use super::turn_bridge::stale_inflight_message;
+use super::turn_stop::stale_inflight_message;
 use super::turn_view_reconciler::note_intake_turn_completed as tv_done;
 use super::*;
 use crate::db::turns::TurnTokenUsage;
@@ -134,7 +134,7 @@ pub mod o_delivery_progress;
 #[cfg(all(test, unix))]
 #[path = "recovery_engine/turn_mode_restart_tests.rs"]
 mod turn_mode_restart_tests;
-// Unix only, like the `tmux::execution_identity` comparison it calls.
+// Unix only, like the `execution_identity` comparison it calls.
 #[cfg(unix)]
 #[path = "recovery_engine/herdr_attach.rs"]
 pub mod herdr_attach;
@@ -329,8 +329,7 @@ impl RecoveryPhase {
 }
 
 use crate::services::discord::host_liveness;
-use crate::services::provider::session_probe::SessionLiveness;
-use crate::services::session_host::HostPresence;
+use crate::services::{provider::session_probe::SessionLiveness, session_host::HostPresence};
 
 /// Restart decisions with side effects use the shared execution guard. An unclear
 /// observation on a host-aware turn leaves its row and restart report in place.

@@ -11,6 +11,7 @@ import select
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -25,6 +26,7 @@ HEAD = "c" * 40
 HERDR = {"admission": "open", "restart_required": False, "endpoints": {"ep": {"local": True}}, "configured_channels": ["20"],
          "input_holds": 0, "reconnect": {"channels": 1, "published": 1, "withheld": 0, "unknown": 0, "pending": 0}}
 DETAIL = {"boot_incarnation": "boot-1", "status": "healthy", "fully_recovered": True, "degraded_reasons": [], "mailboxes": [],
+          "persisted_queues": {"claude": {"20": False}, "codex": {}},
           "tui_o_writer_readiness": [{"provider": "claude", "channel_id": "20", "accepts": True}], "herdr": HERDR,
           "release_source": {"node_hostname": "host", "deployed_repo_head": HEAD}}
 RUNNING = {"channel": "20", "provider": "claude", "state": "bound", "input_hold": None, "pane": "provider_running",
@@ -159,10 +161,18 @@ class Usage(Fixture):
 
 class Posted:
     """Stands in for the HTTP transport under the real Discord client and records what was posted."""
-    def __init__(self):
-        self.sent = []
+    def __init__(self, rate_limits=None):
+        self.sent, self.rate_limits = [], rate_limits
 
     def __call__(self, request, timeout=None):
+        if "/api/rate-limits" in str(getattr(request, "full_url", request)):
+            if getattr(request, "full_url", "") != "http://127.0.0.1:9/api/rate-limits?channel_id=20":
+                raise OSError("missing channel")
+            if request.get_header("Origin") != "http://127.0.0.1:9":
+                raise OSError("missing origin")
+            if self.rate_limits is None:
+                raise OSError("connection refused")
+            return io.BytesIO(json.dumps(self.rate_limits).encode())
         self.sent.append(json.loads(request.data)["content"])
         return self
 
@@ -184,13 +194,13 @@ class Driver(Fixture):
 
     def drive(self, budget_left=None, lease=True, harness=None, cell="claude-herdr", answers=(), prompts=3,
               scenario="E-50", stray=None, host="herdr", herdr=None, cli=True, detail_fields=None,
-              before_final_observe=None, profile="default"):
+              before_final_observe=None, profile="default", rate_limits=None):
         """Run the driver with the real smoke preflight and a fake harness that keeps going after a refused input.
 
         `answers[i]` makes turn i 'silent' or 'huge'; `stray` is an extra prompt after the first turn; `!clear`
         moves the cell to a new session transcript. `host="tmux"` plans and observes E-50 on a tmux cell.
         """
-        calls, posted, smoke = [], Posted(), smoke_driver._smoke()[0]  # noqa: SLF001
+        calls, posted, smoke = [], Posted(rate_limits), smoke_driver._smoke()[0]  # noqa: SLF001
         discord, driver, self.writer = smoke.cell_driver.discord, smoke.cell_driver, None
         session = [self.root / "transcript.jsonl"]
         detail = {**DETAIL, "herdr": {**HERDR, **(herdr or {})}, **(detail_fields or {})}
@@ -471,6 +481,28 @@ class Driver(Fixture):
                 report, prompts, _ = self.drive(**options)
                 self.assertEqual((report["status"], report["reason"][:len(reason)], prompts, self.writer), ("UNEVALUABLE", reason, [], None))
                 self.assertEqual((report["native_turns"], report["tokens"], report["real_provider_contacted"]), (0, 0, False))
+
+    def test_exhausted_provider_quota_starts_no_cell_and_a_stale_or_unread_quota_does_not_block(self):
+        future = int(time.time()) + 3600
+
+        def quota(profiles, stale=False, backup=60):
+            return {"channel_profiles": {"codex": profiles}, "providers": [
+                {"provider": "codex", "profile_id": "default", "stale": stale, "buckets": [
+                    {"name": "5h", "remaining": 60, "reset": future},
+                    {"name": "7d", "remaining": 0, "reset": future}]},
+                {"provider": "codex", "profile_id": "backup", "stale": False,
+                 "buckets": [{"name": "7d", "remaining": backup, "reset": future}]}]}
+
+        report, prompts, calls = self.drive(scenario="E-51", rate_limits=quota(["default"]))
+        kst = time.strftime("%Y-%m-%dT%H:%M:%S+09:00", time.gmtime(future + 9 * 3600))
+        self.assertEqual((report["status"], report.get("reason"), prompts, calls, self.writer),
+                         ("UNEVALUABLE", f"PROVIDER_QUOTA_EXHAUSTED: codex 7d reset={kst}", [], [], None))
+        self.assertEqual((report["native_turns"], report["tokens"], report["real_provider_contacted"]), (0, 0, False))
+        for rate_limits in (quota(["default", "backup"]), quota(["default"], stale=True, backup=0),
+                            quota(["default", "missing"]), {"providers": quota(["default"])["providers"]}, None):
+            with self.subTest(rate_limits=rate_limits):
+                report, prompts, _ = self.drive(scenario="E-51", rate_limits=rate_limits)
+                self.assertEqual((report["status"], len(prompts)), ("PASS", 3))
 
     def test_lost_observation_is_unevaluable_but_a_seen_or_unsent_failure_is_fail(self):
         def timeout(state, duplicate=False, reason="TimeoutError: timed out"):

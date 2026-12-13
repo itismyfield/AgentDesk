@@ -181,6 +181,7 @@ async fn owner_repost_real_http_revocation_preserves_unresolved_and_stops_pg() {
         .unwrap();
     opened
         .append_ledger(LedgerEntry::Prepared {
+            tool_card_members: Vec::new(),
             reply_to: None,
             notice_origin: None,
             serial: 0,

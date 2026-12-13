@@ -107,13 +107,6 @@ fn p5a2_native_cursor_floor_are_authority_not_marker() {
     }
 }
 
-struct Hook;
-impl Drop for Hook {
-    fn drop(&mut self) {
-        mutation::COMMIT_HOOK.with(|slot| slot.borrow_mut().take());
-    }
-}
-
 #[test]
 fn p5a2_deny_readback_mismatch_and_foreign_identity_are_typed() {
     let mut f = Fixture::new(false);
@@ -134,15 +127,12 @@ fn p5a2_deny_readback_mismatch_and_foreign_identity_are_typed() {
     );
     assert_eq!(std::fs::read(f.path()).unwrap(), before);
     let path = f.path();
-    mutation::COMMIT_HOOK.with(|hook| {
-        *hook.borrow_mut() = Some(Box::new(move |stage| {
-            if stage == mutation::CommitStage::ReadBack {
-                std::fs::write(&path, b"{corrupt")?;
-            }
-            Ok(())
-        }))
+    let _hook = mutation::commit_hook::install(move |stage| {
+        if stage == mutation::CommitStage::ReadBack {
+            std::fs::write(&path, b"{corrupt")?;
+        }
+        Ok(())
     });
-    let _hook = Hook;
     assert_eq!(
         f.store.record_codex_deny(f.deny()).unwrap_err(),
         P::ReadBackMismatch

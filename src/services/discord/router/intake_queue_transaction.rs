@@ -343,42 +343,28 @@ where
 
     match outcome.status {
         IntakeQueueCommitStatus::Enqueued { .. } => {
-            match (options.defer_pending_reaction, options.pending_reaction) {
-                (true, _) => {}
+            let emoji = match (options.defer_pending_reaction, options.pending_reaction) {
+                (true, _) => None,
                 (false, IntakeQueuePendingReactionPolicy::QueueState) => {
-                    let emoji = queue_pending_reaction_for(&outcome.mailbox_outcome);
-                    if effects
-                        .apply_pending_reaction(channel_id, message_id, emoji)
-                        .await
-                    {
-                        outcome.pending_reaction = PendingReactionDecision::Apply(emoji);
-                        outcome
-                            .committed_steps
-                            .push(IntakeQueueCommittedStep::PendingReactionApplied);
-                    } else {
-                        outcome.pending_reaction =
-                            PendingReactionDecision::Skip(PendingReactionSkipReason::Failed);
-                        effects
-                            .notify_pending_reaction_failure(channel_id, message_id)
-                            .await;
-                    }
+                    Some(queue_pending_reaction_for(&outcome.mailbox_outcome))
                 }
-                (false, IntakeQueuePendingReactionPolicy::Static(emoji)) => {
-                    if effects
-                        .apply_pending_reaction(channel_id, message_id, emoji)
-                        .await
-                    {
-                        outcome.pending_reaction = PendingReactionDecision::Apply(emoji);
-                        outcome
-                            .committed_steps
-                            .push(IntakeQueueCommittedStep::PendingReactionApplied);
-                    } else {
-                        outcome.pending_reaction =
-                            PendingReactionDecision::Skip(PendingReactionSkipReason::Failed);
-                        effects
-                            .notify_pending_reaction_failure(channel_id, message_id)
-                            .await;
-                    }
+                (false, IntakeQueuePendingReactionPolicy::Static(emoji)) => Some(emoji),
+            };
+            if let Some(emoji) = emoji {
+                if effects
+                    .apply_pending_reaction(channel_id, message_id, emoji)
+                    .await
+                {
+                    outcome.pending_reaction = PendingReactionDecision::Apply(emoji);
+                    outcome
+                        .committed_steps
+                        .push(IntakeQueueCommittedStep::PendingReactionApplied);
+                } else {
+                    outcome.pending_reaction =
+                        PendingReactionDecision::Skip(PendingReactionSkipReason::Failed);
+                    effects
+                        .notify_pending_reaction_failure(channel_id, message_id)
+                        .await;
                 }
             }
 
@@ -520,6 +506,7 @@ pub(super) mod tests {
     struct FakeEffects {
         enqueue_outcome: MailboxEnqueueOutcome,
         reactions: Vec<(serenity::ChannelId, serenity::MessageId, char)>,
+        reaction_succeeds: bool,
         repair_reaction: Option<char>,
         fallback_notices: Vec<(serenity::ChannelId, serenity::MessageId)>,
         checkpoints: Vec<(serenity::ChannelId, serenity::MessageId)>,
@@ -531,6 +518,7 @@ pub(super) mod tests {
             Self {
                 enqueue_outcome: MailboxEnqueueOutcome::default(),
                 reactions: Vec::new(),
+                reaction_succeeds: true,
                 repair_reaction: None,
                 fallback_notices: Vec::new(),
                 checkpoints: Vec::new(),
@@ -555,7 +543,7 @@ pub(super) mod tests {
             emoji: char,
         ) -> bool {
             self.reactions.push((channel_id, message_id, emoji));
-            true
+            self.reaction_succeeds
         }
 
         async fn repair_queued_source_pending_reaction(
@@ -640,49 +628,64 @@ pub(super) mod tests {
 
     #[tokio::test]
     async fn accepted_commit_applies_reaction_and_advances_checkpoint() {
-        let mut effects = FakeEffects {
-            enqueue_outcome: MailboxEnqueueOutcome {
-                enqueued: true,
-                merged: false,
-                refusal_reason: None,
-                persistence_error: None,
-                owner_pending: false,
-            },
-            ..FakeEffects::default()
+        use IntakeQueueCommittedStep::{
+            CheckpointAdvanced, MailboxEnqueued, PendingReactionApplied,
         };
+        use PendingReactionDecision::{Apply, Skip};
+        use PendingReactionSkipReason::{Disabled, Failed};
 
-        let outcome =
-            commit_soft_intervention_transaction(&mut effects, request(Default::default())).await;
+        let queue = IntakeQueueCommitOptions::default();
+        let fixed = IntakeQueueCommitOptions {
+            pending_reaction: IntakeQueuePendingReactionPolicy::Static('🔄'),
+            ..queue
+        };
+        let deferred = IntakeQueueCommitOptions {
+            defer_pending_reaction: true,
+            ..fixed
+        };
+        let channel = serenity::ChannelId::new(42);
+        let message = serenity::MessageId::new(100);
+        let queued = (channel, message, '📬');
+        let custom = (channel, message, '🔄');
 
-        assert!(outcome.accepted());
-        assert_eq!(
-            outcome.pending_reaction,
-            PendingReactionDecision::Apply('📬')
-        );
-        assert_eq!(
-            effects.reactions,
-            vec![(
-                serenity::ChannelId::new(42),
-                serenity::MessageId::new(100),
-                '📬'
-            )]
-        );
-        assert_eq!(
-            effects.checkpoints,
-            vec![(serenity::ChannelId::new(42), serenity::MessageId::new(100))]
-        );
-        assert_eq!(
-            outcome.committed_steps,
-            vec![
-                IntakeQueueCommittedStep::MailboxEnqueued,
-                IntakeQueueCommittedStep::PendingReactionApplied,
-                IntakeQueueCommittedStep::CheckpointAdvanced,
-            ]
-        );
-        assert!(
-            effects.fallback_notices.is_empty(),
-            "a delivered accepted reaction must not emit fallback UI"
-        );
+        for (options, merged, reaction_succeeds, reactions, decision) in [
+            (queue, false, true, vec![queued], Apply('📬')),
+            (queue, true, true, vec![queued], Apply('📬')),
+            (fixed, false, true, vec![custom], Apply('🔄')),
+            (deferred, false, true, vec![], Skip(Disabled)),
+            (queue, false, false, vec![queued], Skip(Failed)),
+            (fixed, true, false, vec![custom], Skip(Failed)),
+        ] {
+            let mut effects = FakeEffects {
+                enqueue_outcome: MailboxEnqueueOutcome {
+                    enqueued: true,
+                    merged,
+                    ..Default::default()
+                },
+                reaction_succeeds,
+                ..Default::default()
+            };
+            let outcome =
+                commit_soft_intervention_transaction(&mut effects, request(options)).await;
+
+            let steps = match decision {
+                Apply(_) => vec![MailboxEnqueued, PendingReactionApplied, CheckpointAdvanced],
+                Skip(_) => vec![MailboxEnqueued, CheckpointAdvanced],
+            };
+            let notices = if decision == Skip(Failed) {
+                vec![(channel, message)]
+            } else {
+                vec![]
+            };
+            assert!(outcome.accepted());
+            assert_eq!(outcome.merged(), merged);
+            assert_eq!(outcome.pending_reaction, decision);
+            assert_eq!(effects.reactions, reactions);
+            assert_eq!(effects.fallback_notices, notices);
+            assert_eq!(effects.checkpoints, [(channel, message)]);
+            assert_eq!(outcome.checkpoint_advanced_to, Some(message.get()));
+            assert_eq!(outcome.committed_steps, steps);
+        }
     }
 
     #[tokio::test]

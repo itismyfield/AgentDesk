@@ -10,7 +10,7 @@ use crate::services::turn_orchestrator::TurnAdmissionOrder;
 use poise::serenity_prelude::{ChannelId, MessageId};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 pub(crate) use crate::services::turn_orchestrator::{
     HeadlessTurnStartError, HeadlessTurnStartOutcome,
@@ -257,25 +257,29 @@ pub(super) fn put_back_session_retry_context(
 }
 
 /// Borrow the provider-scoped WIP warning until input and answer delivery are confirmed.
-pub(super) fn take_turn_end_wip_warning(
+pub(super) async fn take_turn_end_wip_warning(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: ChannelId,
+    deadline: Option<Instant>,
 ) -> Option<String> {
     store::peek(
         shared.pg_pool.as_ref(),
         &retry_prompt_store::key("turn_end_wip_warning", provider, channel_id.get()),
+        deadline,
     )
+    .await
 }
 
 /// Select one WIP warning; requeue returns raw context while the stash keeps ownership.
-pub(super) fn take_and_merge_wip_warning(
+pub(super) async fn take_and_merge_wip_warning(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: ChannelId,
     reply_context: Option<String>,
+    deadline: Option<Instant>,
 ) -> (Option<String>, Option<String>) {
-    let wip_warning = take_turn_end_wip_warning(shared, provider, channel_id);
+    let wip_warning = take_turn_end_wip_warning(shared, provider, channel_id, deadline).await;
     let reply_context = super::response_format::merge_reply_contexts(
         reply_context,
         wip_warning
