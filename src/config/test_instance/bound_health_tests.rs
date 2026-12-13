@@ -117,7 +117,7 @@ fn b2a_native_bound_health_child() {
     config.session_hosts = Default::default();
     config.database.pool_max = 1;
     for provider in config.providers.values_mut() {
-        provider.runtime = Some("pipe".into());
+        provider.runtime = None;
         provider.tui_hosting = Some(false);
     }
     crate::config::validate_config(&config).expect("isolated runner config");
