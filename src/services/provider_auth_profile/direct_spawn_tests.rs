@@ -150,6 +150,8 @@ impl Fixture {
 
 #[test]
 fn managed_profile_root_respects_instance_and_injected_home_boundaries() {
+    use AuthProfileError::{Io, UserHomeUnavailable};
+
     let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
     let fixture = Fixture::new(&ProviderKind::Codex);
     let root = fixture.root.path();
@@ -160,26 +162,13 @@ fn managed_profile_root_respects_instance_and_injected_home_boundaries() {
 
     let managed = root.join("instance/home/.adk/profiles");
     let home = root.join("injected-home");
+    let profiles = home.join(".adk/profiles");
+    let error = "invalid manifest";
     for (instance, fallback, expected, lookups) in [
-        (
-            Ok(None),
-            None,
-            Err(AuthProfileError::UserHomeUnavailable),
-            1,
-        ),
+        (Ok(None), None, Err(UserHomeUnavailable), 1),
         (Ok(Some(managed.clone())), None, Ok(managed), 0),
-        (
-            Err("invalid manifest".into()),
-            None,
-            Err(AuthProfileError::Io("invalid manifest".into())),
-            0,
-        ),
-        (
-            Ok(None),
-            Some(home.clone()),
-            Ok(home.join(".adk/profiles")),
-            1,
-        ),
+        (Err(error.into()), None, Err(Io(error.into())), 0),
+        (Ok(None), Some(home), Ok(profiles), 1),
     ] {
         let mut calls = 0;
         let result = profile_root::resolve(instance, || {

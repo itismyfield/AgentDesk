@@ -477,7 +477,7 @@ pub fn default_home_path(provider: &ProviderKind) -> Option<PathBuf> {
 }
 
 pub fn extra_accounts_root() -> Result<PathBuf, AuthProfileError> {
-    profile_root::resolve(instance_env::managed_profiles_root(), dirs::home_dir)
+    profile_root::resolve(instance_env::managed_profiles_root(), profile_root::home_dir)
 }
 
 pub fn extra_account_home(
