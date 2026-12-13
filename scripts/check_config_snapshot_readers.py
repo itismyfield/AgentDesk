@@ -16,11 +16,13 @@ try:
     from scripts.rust_production import _production_text
     from scripts import test_only_module_skip_pin as skip_pin
     from scripts.ci import rust_test_sources
+    from scripts.generate_inventory_docs import _file_module_dir
 except ModuleNotFoundError:
     from rust_lex import RustSource, StripState, strip_line
     from rust_production import _production_text
     import test_only_module_skip_pin as skip_pin
     from ci import rust_test_sources
+    from generate_inventory_docs import _file_module_dir
 
 REGISTRY = 'scripts/config_snapshot_reader_exceptions.json'
 ANCHORS = ('src/lib.rs', 'src/config.rs', 'src/config/config_path.rs', 'src/config_live_reload.rs')
@@ -344,6 +346,7 @@ def scan_text(path, code, wrappers=None):
 def mount_errors(root, path, raw, production, skipped, wrapper_files):
     """Reject production include!/#[path] that could hide a skipped file or rename a wrapper module."""
     errors, lines = [], raw.splitlines()
+    spans = scope_spans(production) if PATH_ATTR.search(production) else []
     starts = [0]
     for line in production.split('\n'):
         starts.append(starts[-1] + len(line) + 1)
@@ -356,7 +359,13 @@ def mount_errors(root, path, raw, production, skipped, wrapper_files):
             if not literal:
                 errors.append(f'{where}: unresolved production {kind} target')
                 continue
-            target = (path.parent / literal.group(1)).resolve()
+            base = path.parent
+            if kind == '#[path]':
+                scopes = enclosing(spans, match.start())
+                modules = [scope[1] for scope in scopes if scope and scope[0] == 'mod']
+                if modules:
+                    base = _file_module_dir(path).joinpath(*modules)
+            target = (base / literal.group(1)).resolve()
             if not target.is_relative_to((root / 'src').resolve()):
                 errors.append(f'{where}: production {kind} target is outside src/')
             elif target in skipped:

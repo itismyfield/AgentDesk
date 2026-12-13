@@ -260,7 +260,7 @@ D20 단독 검증에서 TLC 1.7.4로 `I7651RestartAfter.cfg`와 그 사본의 `M
 | 유휴 캡처 | `tui_prompt_relay/claude_idle_runtime.rs:110`은 Claude 행을, `tui_prompt_relay/codex_idle_rollout.rs:121,126`은 고정 범위 복구가 필요한 Codex 행을 넘긴다. `recovery_engine/idle_captured_response.rs:40,70,81,85`에서 고정 범위가 없는 행만 pane 준비를 확인한 뒤 공통 게시 판정으로 합류한다. |
 | Codex 및 Claude 유휴 행 종료 | `tui_prompt_relay/source_tick.rs:35,155` → `recovery_engine/herdr_row_end.rs:118`. `tui_prompt_relay/synthetic_start/bridge_handoff.rs:684,713`의 휴면 인수는 Codex에 고정 증거를 요구한다. |
 | 유휴 sweep, W33, watcher 종료 | `relay_recovery_leaked_row_sweep.rs:71`, `health/recovery.rs:384`, `watchers/lifecycle/liveness.rs:207` → `tmux_restart_handoff.rs:500,588`. 각 경로는 유휴 캡처 콜백과 독립적이다. |
-| 명시 종료와 Herdr 취소 | `commands/text_commands.rs:99`, `commands/text_commands/native_stop.rs:12`, `commands/stop.rs:107,125,149` → `turn_bridge/tmux_runtime/judged_stop.rs:330,341,398,360`. 종료 권한과 정산은 이 경로가 소유한다. |
-| 재시작, 초기화, 관리 종료 및 런타임 정리 | `commands/restart.rs:237`, `commands/control/clear_teardown.rs:316`, `admin_host_guard.rs:268`, `health/recovery.rs:287`, `health/recovery/runtime_stop.rs:67`, `turn_bridge/terminal_outcome_delivery/cancel_prompt_replace.rs:178`은 유휴 게시 판정에 진입하지 않는다. |
+| 명시 종료와 Herdr 취소 | `commands/text_commands.rs:99`, `commands/text_commands/native_stop.rs:12`, `commands/stop.rs:107,125,149` → `turn_stop/judged_stop.rs:293,303,357,321`. 종료 권한과 정산은 이 경로가 소유한다. |
+| 재시작, 초기화, 관리 종료 및 런타임 정리 | `commands/restart.rs:237`, `commands/control/clear_teardown.rs:312`, `admin_host_guard.rs:268`, `health/recovery.rs:287`, `health/recovery/runtime_stop.rs:67`, `turn_bridge/terminal_outcome_delivery/cancel_prompt_replace.rs:178`은 유휴 게시 판정에 진입하지 않는다. |
 
 `codex_idle_partial_requires_pinned_body`는 격리된 라우터 포트로 등록된 actor를 반환해 유휴 게시 경계를 관찰한다. 기존 인수 조건이나 호스트의 준비 판정을 시험하지 않는다. 영수증이 없을 때와 확정된 뒤 모두 POST·PATCH가 없어야 하며, 재시작한 mailbox가 보관 파일에서 같은 메시지 ID와 본문, 원본 ID 목록을 다음 입력으로 내주어야 한다.
