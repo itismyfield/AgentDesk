@@ -2,7 +2,7 @@ input-single-path/NativeTerminalAdvanceCapture.cfg	NativeInputTerminal	NoCapture
 input-single-path/NativeTerminalAllowPartial.cfg	NativeInputTerminal	NoPartialTerminalRead,NoTerminalEvidenceFreeDelete	-
 input-single-path/NativeTerminalBareStoredOverride.cfg	NativeInputTerminal	NoForeignBarrierBypass,NoTerminalEvidenceFreeDelete	-
 input-single-path/NativeTerminalBeforeAtomicAnyKey.cfg	NativeInputTerminal	-	SentKeyEventuallyDurable
-input-single-path/NativeTerminalBeforeClassifier.cfg	NativeInputTerminal	-	ClassifierProgress
+input-single-path/NativeTerminalBeforeClassifier.cfg	NativeInputTerminal	-	ClassifierHumanProgress,ClassifierProgress
 input-single-path/NativeTerminalBeforeInterrupt.cfg	NativeInputTerminal	NoForeignTerminalBarrier	ClosedExecutionEventuallySettles
 input-single-path/NativeTerminalBeforeRaw.cfg	NativeInputTerminal	-	ClosedExecutionEventuallySettles
 input-single-path/NativeTerminalFixedAnyKeyBind.cfg	NativeInputTerminal	-	-

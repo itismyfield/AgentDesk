@@ -148,6 +148,9 @@ pub(super) fn reduce(
                         native_id: native_turn_id.clone(),
                     };
                     run = Some(opened.clone());
+                    if record.meta && matches!(record.event, Some(Event::Prompt(_))) {
+                        continue;
+                    }
                     for input in &mut inputs {
                         if input.stage != Stage::Attached {
                             continue;
@@ -196,12 +199,21 @@ pub(super) fn reduce(
                         opened_members.push(owner);
                     }
                 }
-                Edge::Closed { range, aborted, .. } => {
+                Edge::Closed {
+                    range,
+                    aborted,
+                    classifier,
+                } => {
                     last_boundary = range.1;
                     if let Some(closing) = run.take() {
                         for (i, membership) in member.iter().enumerate() {
                             if let Some(owned) = membership
                                 && owned.run == closing
+                                && classifier.as_ref().is_none_or(|target| {
+                                    owned.range.0 == closing.start
+                                        && owned.row.as_ref() == Some(target)
+                                        && registered[i].receipts.contains(target)
+                                })
                                 && !ambiguous[i]
                                 && barriers[i].is_none()
                             {

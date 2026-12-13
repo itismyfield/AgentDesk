@@ -114,7 +114,13 @@ impl HerdrFrame {
             {
                 return Err(self.refuse("file_identity", None, refused));
             }
-            let replayed = replay(&self.provider, &mut file, &start, meta.len(), actor);
+            let replayed = replay(
+                &self.provider,
+                &mut file,
+                &start,
+                (meta.len(), &source.session_id),
+                actor,
+            );
             // A turn a stop met before any reply: its own prompt goes with the settlement.
             let (replayed, stopped) = match replayed {
                 Some(replayed) => (Some(replayed), None),
@@ -329,7 +335,13 @@ pub(in crate::services::discord) fn observed_own_terminal(
         {
             return None;
         }
-        let terminal = replay(provider, &mut file, start, meta.len(), actor)?;
+        let terminal = replay(
+            provider,
+            &mut file,
+            start,
+            (meta.len(), &source.session_id),
+            actor,
+        )?;
         let named = std::fs::metadata(&source.path).ok()?;
         (terminal.start >= start.offset && opened_identity(&named) == opened).then_some(())
     })
@@ -353,9 +365,11 @@ fn replay(
     provider: &ProviderKind,
     file: &mut std::fs::File,
     start: &crate::services::provider::cancel_token_claude_interrupt::HerdrTurnStart,
-    len: u64,
+    (len, session): (u64, &str),
     actor: &std::sync::Arc<CancelToken>,
 ) -> Option<Replayed> {
+    #[cfg(not(unix))]
+    let _ = session;
     match provider {
         ProviderKind::Codex => {
             let decoder =
@@ -369,8 +383,9 @@ fn replay(
         }
         #[cfg(unix)]
         ProviderKind::Claude => {
-            let replay = crate::services::claude::herdr_turn::replay_herdr_turn;
-            let (start, kind, end) = replay(file, start.submitted_at?, len)?;
+            let replay = crate::services::claude::herdr_turn::replay_bound_herdr_turn;
+            let (start, kind, end) =
+                replay(file, start.submitted_at?, len, (session, start.offset))?;
             Some(Replayed { kind, start, end })
         }
         _ => None,

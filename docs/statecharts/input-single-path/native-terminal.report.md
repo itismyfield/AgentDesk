@@ -101,6 +101,32 @@ source가 비어 있으면 같은 ticket의 source 보강을 받아들여 AnyKey
 재실행 결과는 기존 설정 35개와 새 설정 2개를 합쳐 37/37 일치(21 GREEN, 16 expected RED)다.
 이 시나리오는 쓰기 가능성의 공정성을 전제로 하며 영구 I/O 장애는 이 모델의 범위 밖이다.
 
+## #8748: 분류기 거절의 원본 귀속
+
+기준은 Bundle A `b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb`와 병합한 main `fc61076ca7b8b4d639f295475730cfab80386acb`이다. 모델·코드 연결은 [native-completion 진입점 표](native-completion.entrypoints.md)를 참조한다.
+
+| 모델 경계 | 의미 |
+|---|---|
+| `ClassifierInputs`, `ClassifierOwn` | 사람과 독립된 자기 task opener는 별도 초기 상태다. 열린 A에 소화된 task, 외부 task, 귀속을 입증하지 못한 task는 별도 부정 상태다. UUID·source·session·execution nonce·episode·generation·범위·membership 불일치는 정확한 권한이 아니다. |
+| `ClassifierTerminalRow` → `PublishClassifierNotice` / `ReplayClassifier` | 전체 구조와 출처를 입증한 opener의 거절만 받아들인다. 단순 인용·tool 결과·sidechain은 strict 판정에 실패하고, 잘린 행은 whole 판정에 실패한다. O는 기존 UUID 키로 한 번만 안내하고 같은 행의 재생은 새 게시를 만들지 않는다. |
+| `nativeTicket`, `ClassifierNoInventedOwner` | 정확한 opener를 읽을 수 있어도 native membership·ticket이 없으면 native proof/결과/정산은 만들지 않는다. O 안내가 actor나 lease를 요구하지 않는다는 것과, 그 안내로 새 권한을 만든다는 것은 다르다. |
+| `NativeTerminalCommit` → `FlushTerminalResult` → `CloseClassifierView` | 분류기 A의 결과는 Cancelled이며, history durable ACK 전에는 원래 대기 뷰를 정산하지 않는다. 성공 ✅는 Executed의 효과이며, 이 경로는 원래 ⏳를 걷고 성공 표시를 만들지 않는다. |
+| `RecordClassifierReceipt` → `CleanupTerminalRow` → `ClassifierQueueEligible` → `AdmitNextInput` | 종료 영수증과 기존 cleanup 뒤에만 QueueEligible을 ACK하고, 기존 대기 원본 B를 한 번 인수한다. 이미 검증된 projection/lease 효과의 내부 재시도는 cleanup 한 단계로 추상화한다. |
+
+### 반례와 재검증
+
+| cfg | 판정 | 관측한 규칙 위반 |
+|---|---|---|
+| `NativeTerminalBeforeClassifier.cfg` | 예상 RED | `ClassifierProgress`: 자기 task 거절을 읽었지만 안내 0·결과 None인 채 정지. `ClassifierHumanProgress`: 사람 거절을 읽고 안내를 한 번 게시·재생했지만 결과 None·원본 뷰 미정산·B 미실행인 채 정지. |
+| `NativeTerminalFixedClassifier.cfg` | GREEN | exact 사람과 자기 task 모두 원본 정산·영수증·B 진행. native ticket이 없는 exact opener도 O 안내는 재생되나 native 결과나 후속 입력은 만들지 않음. |
+| `NativeTerminalFixedClassifierForeign.cfg` | GREEN | 다른 턴의 task나 다른 귀속에 native proof·게시·정산·B 인수 없음. |
+| `NativeTerminalFixedClassifierMention.cfg` | GREEN | 거절 인용·tool/sidechain과 같은 비종결 행에 권한 없음. |
+| `NativeTerminalFixedClassifierPartial.cfg` | GREEN | 잘린 행에 권한 없음. |
+
+TLC 1.7.4로 이 모델의 변경 cfg 5개만 실행해 예상과 **5/5 일치(4 GREEN, 1 예상 RED)**를 확인했다. Before 속성을 각각 단독으로 실행한 TLC 종료 코드는 둘 다 13(temporal violation)이다. 다른 Raw/Interrupt/control cfg와 expected 행, `NoForeignBarrierBypass`, `AtMostOneTerminalResult`, `NativeCompletionRecord`의 Executed 전용 기록 규칙은 바꾸지 않았다. 이 작은 모델은 바이트 경계·권한 대조를 상태 값으로 추상화한다. 실제 JSONL/Rust·PG 재생과 배포 후 채널의 30초 내 게시·종결을 검증한 결과가 아니다.
+
+재현: 격리한 `<model-root>`의 `input-single-path/`에 `NativeInputTerminal.tla`, `NativeInputPreparation.tla`와 위 5 cfg를 복사하고, `expected/input-single-path/NativeInputTerminal.tsv`에는 그 5행만 남긴다. `python3 scripts/ci/statecharts_tlc.py --root <model-root> --java "$JAVA" --jar "$TLA2TOOLS" --jobs 2`를 실행한다.
+
 ## 반례를 코드에 대응시킨 결과
 
 1. BeforeInterrupt: own membership 준비 → strict interrupt row → Prompt barrier가 먼저 true → native close 결과/cleanup 불가. 실제 PG ledger의 membership 640..1001/interrupt 1001..1207 및 input_facts/native.rs:462, input_facts/native/projection/fold.rs:123,187과 일치한다.

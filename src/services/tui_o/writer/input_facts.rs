@@ -472,7 +472,7 @@ impl InputFacts {
             let range = (record.start, record.end);
             #[cfg(all(any(test, feature = "test-support"), unix))]
             let event_start = self.events.len();
-            for fact in scoped_facts(&self.binding, &self.state, &value) {
+            for fact in scoped_facts(&self.binding, &self.state, record.start, &value) {
                 self.saw_turn_evidence |= !matches!(fact, RecordFact::Prompt(false, _));
                 // A foreign closer cannot release this channel's running parent turn.
                 if let (RecordFact::Idle(Some(close)), Some(open)) =
@@ -666,17 +666,41 @@ fn local_row(provider: ShadowProvider, fact: &RecordFact) -> Option<bool> {
     }
 }
 
-fn scoped_facts(binding: &SourceBinding, state: &TurnState, value: &Value) -> Vec<RecordFact> {
-    if binding.provider == ShadowProvider::Claude
-        && let TurnState::Open {
+fn scoped_facts(
+    binding: &SourceBinding,
+    state: &TurnState,
+    start: u64,
+    value: &Value,
+) -> Vec<RecordFact> {
+    if binding.provider == ShadowProvider::Claude {
+        if let TurnState::Open {
             native_turn_id: Some(open),
         } = state
-        && TuiTurnState::claude_classifier_target(value, Some(&binding.source.session_id))
-            == Some(open.as_str())
-    {
-        return vec![RecordFact::Idle(Some(open.clone()))];
+            && classifier_closer(binding, value) == Some(open.as_str())
+        {
+            return vec![RecordFact::Idle(Some(open.clone()))];
+        }
+        if (matches!(state, TurnState::Idle) || start == 0)
+            && value["sessionId"]
+                .as_str()
+                .is_none_or(|seen| seen == binding.source.session_id)
+            && TuiTurnState::claude_classifier_task_notice(value)
+        {
+            let task = TuiTurnState::claude_classifier_task_opener(
+                value,
+                Some(&binding.source.session_id),
+            );
+            return vec![RecordFact::TurnStart(task.map(str::to_owned))];
+        }
     }
     classify(binding.provider, value)
+}
+
+fn classifier_closer<'a>(binding: &SourceBinding, value: &'a Value) -> Option<&'a str> {
+    let session = binding.source.session_id.as_str();
+    (binding.provider == ShadowProvider::Claude && value["sessionId"].as_str() == Some(session))
+        .then(|| TuiTurnState::claude_classifier_target(value, Some(session)))
+        .flatten()
 }
 
 fn aborted(provider: ShadowProvider, value: &Value) -> bool {

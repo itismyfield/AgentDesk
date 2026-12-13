@@ -151,3 +151,16 @@ The existing orphan sweep lists prior-generation waiting views with a matching e
 | | `FixedHeldIntakeResidue`, `FixedUnreadableIntakeResidue` | Ownership or an unreadable V2 recheck preserves the waiting view. |
 | `NotSentCopyHoldsBefore` | `FixedNotSentCopyIntakeResidue` | A not-sent copy in the settled generation never acks cleanup, so it no longer holds the residue (#8487). |
 | | `FixedCancelled`, `FixedFollower`, `FixedClearBeforeRecord`, `FixedUnreadable`, `FixedForeignInputSource` | ✅ requires execution of the exact current first input. |
+
+## Classifier opener evidence (#8748)
+
+A classifier termination needs a parent system refusal and the exact open UUID. A task opener additionally needs a complete task notification, Claude's meta/origin markers and the same transcript session. It cannot displace an already open turn. The O replay's source and durable binding do not depend on a native actor; they do not create a native registration, receipt, or lease. A registered result still needs the authenticated P4 source, membership and primary ticket before any P5 effects.
+
+| Model transition | Entry point and evidence |
+|---|---|
+| `ClassifierOwn`, `ClassifierTerminalRow` | Claude opener and refusal parsing: `src/services/tui_turn_state/completion_scan.rs:207–357`; runtime stream: `src/services/session_backend/stream_line.rs` (`process_stream_line_with_body_policy`); Herdr terminal decision: `src/services/claude/herdr_turn.rs:895`. `herdr_turn/live_reader.rs::read_to_provider_terminal` uses the opened descriptor and the submitted input's byte floor; `herdr_turn/terminal_replay.rs::replay_bound_herdr_turn` accepts the same known session and floor. An unseen boundary or an unbound session guess cannot prove a meta prompt opened its own turn. |
+| `PublishClassifierNotice`, `ReplayClassifier` | O derives the notice alone at `src/services/tui_o/writer/pieces.rs:514` using the source and matched durable binding sequence/nonce. The existing UUID notice key and seal own replay deduplication. |
+| `Proof`, `Commit` | `src/services/tui_o/writer/input_facts.rs:669` and `src/services/tui_o/writer/input_facts/native.rs:415,527` use the complete native records. `src/services/tui_o/writer/input_facts/native/projection/fold.rs:202` requires the specific registration's committed membership, never a nearby command. |
+| `CloseClassifierView`, `CommitClassifierReceipt` | The dormant P5 consumer in `src/services/discord/turn_finalizer/native_effects.rs:45,182,256` rechecks the same file and complete closer range. A task needs the exact row episode, generation, turn nonce and execution nonce. It does not enable the P5 worker. |
+| `ClassifierQueueEligible`, `AdmitClassifierNext` | P5's existing effect sequencing and queue predicate remain the authority in `src/services/turn_orchestrator/native_settlement/effects.rs`. A status-only notice without an existing ticket cannot enter that path. |
+| Hold, malformed, foreign, and stop paths | A typed foreign barrier, isolated queue, incomplete row, interrupt, raw EOF, stop, and clear retain their existing gates. The classifier refusal does not become a raw EOF proof or an Executed completion. |

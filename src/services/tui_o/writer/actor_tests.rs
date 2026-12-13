@@ -146,6 +146,9 @@ async fn safety_classifier_replay_closes_only_its_turn_and_posts_once() {
 
     const QUOTE: &str = "Your response above was stopped by a safety classifier";
     const NOTICE: &str = "Claude의 응답이 안전 분류기에 의해 중단되었습니다.";
+    const TASK: &str = "a7f6680e-1c83-41f1-a56f-aaa8ce886d43";
+    const NESTED: &str = "38ad55ec-98f6-491b-924f-7f3abe320098";
+    const TEXT: &str = "<task-notification><task-id>task-42</task-id><status>completed</status><summary>Done</summary></task-notification>";
 
     let (harness, path, source) = switched_over(b"");
     harness.gate.acquired();
@@ -166,6 +169,11 @@ async fn safety_classifier_replay_closes_only_its_turn_and_posts_once() {
         "uuid":id, "isSidechain":false, "sessionId":"s1", "content":"",
         "refusedUserMessageUuid":target})
     };
+    let notification = |id: &str, text: &str| {
+        json!({"type":"user", "isMeta":true,
+        "origin":{"kind":"task-notification"}, "uuid":id, "sessionId":"s1",
+        "message":{"role":"user", "content":[{"type":"text", "text":text}]}})
+    };
     let replay = |row: &serde_json::Value, reader: &mut HerdrTurnLines| {
         let line = row.to_string();
         append(&path, format!("{line}\n").as_bytes());
@@ -176,7 +184,7 @@ async fn safety_classifier_replay_closes_only_its_turn_and_posts_once() {
     for record in old {
         append(&path, format!("{record}\n").as_bytes());
     }
-    let mut capture = SourceCapture::open(source, 0).unwrap();
+    let mut capture = SourceCapture::open(source.clone(), 0).unwrap();
     let CaptureOutcome::Batch(batch) = capture.poll(MAX_READ_BYTES) else {
         panic!("old spool capture failed");
     };
@@ -212,6 +220,9 @@ async fn safety_classifier_replay_closes_only_its_turn_and_posts_once() {
         format!("{}\n{{\"type\":\"result\"}}\n", prompt("earlier")).as_bytes(),
     );
     replay(&prompt("current"), &mut reader);
+    replay(&notification(NESTED, TEXT), &mut reader);
+    replay(&refusal("nested-stop", NESTED), &mut reader);
+    assert_eq!(reader.terminal(), None);
     replay(
         &json!({"type":"user", "uuid":"tool-output", "message":{"role":"user",
         "content":[{"type":"tool_result", "tool_use_id":"tool-1", "content":QUOTE}]}}),
@@ -267,20 +278,191 @@ async fn safety_classifier_replay_closes_only_its_turn_and_posts_once() {
         observe_claude_jsonl_running_turn_state(&path),
         crate::services::tui_turn_state::TuiTurnState::Idle
     );
+    let mut scope = super::pieces::UnitDeriver::new(harness.channel_id, ShadowProvider::Claude);
+    let mut edge = 0;
+    let mut derive = |value: serde_json::Value, nonce: &str| {
+        let line = serde_json::to_vec(&value).unwrap();
+        let start = edge;
+        edge += line.len() as u64 + 1;
+        scope.derive_owed(
+            (&source, "classifier-source"),
+            &crate::services::tui_o::shadow::CapturedRecord {
+                start,
+                end: edge,
+                line,
+            },
+            crate::services::tui_o::shadow::IDENTITY_VERSION,
+            || {
+                Ok(super::input_notices::NoticeOrigin {
+                    record: crate::services::tui_o::shadow::SourceRange {
+                        source: source.clone(),
+                        start,
+                        end: edge,
+                    },
+                    logical_session: "fixture-pane".into(),
+                    binding_seq: 1,
+                    execution_nonce: nonce.into(),
+                })
+            },
+        )
+    };
+    let mut child = refusal("sidechain-stop", TASK);
+    child["isSidechain"] = true.into();
+    assert!(derive(notification(TASK, TEXT), "original-execution").is_empty());
+    assert!(derive(child, "original-execution").is_empty());
+    assert!(derive(refusal("moved-stop", TASK), "another-execution").is_empty());
+    assert!(derive(refusal("task-stop", TASK), "original-execution").into_iter().any(|work| {
+        matches!(work, super::pieces::Derived::Piece(piece) if piece.unit_key.native_key == format!("{TASK}#safety_classifier"))
+    }));
+    let mut owned = HerdrTurnLines::in_classifier_source("s1", false);
+    replay(
+        &json!({"type":"system","subtype":"turn_duration","durationMs":1,"sessionId":"s1"}),
+        &mut owned,
+    );
+    for incomplete in [
+        format!("quoted: {TEXT}"),
+        TEXT.trim_end_matches("</task-notification>").into(),
+    ] {
+        replay(&notification(TASK, &incomplete), &mut owned);
+        replay(&refusal("incomplete", TASK), &mut owned);
+        assert_eq!(owned.terminal(), None);
+    }
+    replay(&notification(TASK, TEXT), &mut owned);
+    let mut foreign = refusal("foreign-task", TASK);
+    foreign["sessionId"] = "another-session".into();
+    replay(&foreign, &mut owned);
+    assert_eq!(owned.terminal(), None);
+    assert!(!jsonl_completion_scan_idle(&ProviderKind::Claude, &path));
+    assert!(matches!(
+        facts.poll(MAX_READ_BYTES).unwrap().state,
+        TurnState::Open { .. }
+    ));
+    polls(3).await;
+    assert_eq!(harness.port.posts(), [NOTICE]);
+
+    replay(&refusal("task-stop", TASK), &mut owned);
+    polls(3).await;
+    assert_eq!(owned.terminal(), Some(NativeTerminalKind::Aborted));
+    assert_eq!(facts.poll(MAX_READ_BYTES).unwrap().state, TurnState::Idle);
+    assert_eq!(facts.last_close_aborted(), Some(true));
+    assert!(jsonl_completion_scan_idle(&ProviderKind::Claude, &path));
+    assert_eq!(harness.port.posts(), [NOTICE, NOTICE]);
     halt(stop, task).await;
 
     let (stop, task) = spawn(harness.writer());
     let mut next = HerdrTurnLines::default();
     replay(&prompt("next"), &mut next);
+    replay(&refusal("task-stop", TASK), &mut next);
     replay(&refusal("own-stop", "current"), &mut next);
     polls(3).await;
     assert_eq!(next.terminal(), None);
     assert!(!jsonl_completion_scan_idle(&ProviderKind::Claude, &path));
     append(&path, &row("next-answer", "next answer"));
     polls(3).await;
-    assert_eq!(harness.port.posts(), [NOTICE, "next answer"]);
+    assert_eq!(harness.port.posts(), [NOTICE, NOTICE, "next answer"]);
     assert!(harness.alarms.taken().is_empty());
     halt(stop, task).await;
+
+    classifier_herdr_bounds(
+        prompt("earlier"),
+        notification(TASK, TEXT),
+        refusal("task-stop", TASK),
+    );
+}
+
+#[cfg(unix)]
+fn classifier_herdr_bounds(
+    mut previous: serde_json::Value,
+    mut task: serde_json::Value,
+    mut refusal: serde_json::Value,
+) {
+    use crate::db::dispatched_sessions::hosted_execution::HostedOwner;
+    use crate::services::agent_protocol::{NativeTerminalKind::Aborted, StreamMessage};
+    use crate::services::claude::herdr_turn::{
+        herdr_terminal_frame, replay_bound_herdr_turn, replay_herdr_turn,
+    };
+    use crate::services::provider::cancel_token_claude_interrupt::HerdrTurnStart;
+    use crate::services::provider::{CancelToken, ProviderKind};
+    use serde_json::json;
+
+    let session = "f015c358-d80b-491a-941e-07ac6c62ad91";
+    let submitted = chrono::DateTime::parse_from_rfc3339("2026-01-01T00:00:01Z")
+        .unwrap()
+        .to_utc();
+    let prior = "2026-01-01T00:00:00Z";
+    previous["timestamp"] = prior.into();
+    for row in [&mut task, &mut refusal] {
+        row["timestamp"] = submitted.to_rfc3339().into();
+    }
+    for row in [&mut previous, &mut task, &mut refusal] {
+        row["sessionId"] = session.into();
+    }
+    let closed = json!({"type":"system","subtype":"turn_duration","durationMs":1,
+        "sessionId":session,"timestamp":prior});
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(format!("{session}.jsonl"));
+    let prefix = format!("{previous}\n{closed}\n");
+    std::fs::write(&path, &prefix).unwrap();
+    let token = Arc::new(CancelToken::new());
+    let owner = HostedOwner {
+        provider: "claude".into(),
+        discord_token_hash: "fixture-hash".into(),
+        channel_id: "1".into(),
+        logical_key: "classifier-herdr-fixture".into(),
+        owner_node: "fixture".into(),
+        runtime_root: dir.path().to_string_lossy().into_owned(),
+    };
+    let state = token.prepare_herdr_interrupt(ProviderKind::Claude, &owner);
+    let saved = HerdrTurnStart::at_end_of("classifier-fixture-execution", &path, Some(submitted));
+    let start = saved.offset;
+    assert!(state.record_turn_start(saved));
+    append(&path, format!("{task}\n{refusal}\n").as_bytes());
+    let mut file = std::fs::File::open(&path).unwrap();
+    let end = file.metadata().unwrap().len();
+    assert!(matches!(
+        herdr_terminal_frame(path.to_str().unwrap(), start, &owner.logical_key, &token),
+        Some(StreamMessage::ClaudeTuiTerminalDone {
+            kind: Aborted,
+            session_id: Some(seen),
+            source_start,
+            complete_record_end,
+            ..
+        }) if seen == session && source_start == start && complete_record_end == end
+    ));
+    assert_eq!(
+        replay_bound_herdr_turn(&mut file, submitted, end, (session, start)),
+        Some((start, Aborted, end))
+    );
+    assert_eq!(replay_herdr_turn(&mut file, submitted, end), None);
+    assert_eq!(
+        replay_bound_herdr_turn(&mut file, submitted, end, (session, start + 1)),
+        None
+    );
+    assert_eq!(
+        replay_bound_herdr_turn(&mut file, submitted, end - 1, (session, start)),
+        None
+    );
+    let different_session = "8a5f6015-2ead-4a10-bb15-59593ca3a949";
+    let rewritten = format!("{prefix}{task}\n{refusal}\n").replace(session, different_session);
+    std::fs::write(&path, &rewritten).unwrap();
+    assert_eq!(
+        replay_bound_herdr_turn(
+            &mut file,
+            submitted,
+            rewritten.len() as u64,
+            (session, start)
+        ),
+        None
+    );
+
+    for prefix in [format!("{previous}\n"), format!("{prefix}not-json\n")] {
+        let body = format!("{prefix}{task}\n{refusal}\n");
+        std::fs::write(&path, &body).unwrap();
+        assert_eq!(
+            replay_bound_herdr_turn(&mut file, submitted, body.len() as u64, (session, 0)),
+            None
+        );
+    }
 }
 
 #[tokio::test(start_paused = true)]

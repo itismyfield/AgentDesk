@@ -853,6 +853,7 @@ impl ClaudeTurnTerminal {
 pub struct HerdrTurnLines {
     stream: StreamLineState,
     prompt_seen: bool,
+    classifier_task_seen: bool,
     /// Output before the prompt or a second prompt before the terminal: another turn's records.
     mixed: bool,
 }
@@ -871,26 +872,37 @@ impl HerdrTurnLines {
         {
             return false;
         }
+        let task_open = self.stream.classifier_task_open();
         if json.as_ref().is_some_and(is_root_prompt) {
-            if self.prompt_seen {
+            if self.prompt_seen || self.classifier_task_seen {
                 self.mixed |= self.terminal().is_none();
             } else {
                 self.prompt_seen = true;
-                self.stream.turn_ended = false;
-                self.stream.interrupted = false;
-                self.stream.final_result = None;
+                self.stream.begin_claude_turn();
             }
-        } else if !self.prompt_seen {
+        } else if !self.prompt_seen && !self.classifier_task_seen {
             self.mixed |= json.as_ref().is_some_and(is_root_output);
         }
-        process_claude_transcript_line(line, sender, &mut self.stream)
+        let read = process_claude_transcript_line(line, sender, &mut self.stream);
+        if !task_open && self.stream.classifier_task_open() {
+            self.mixed |= self.prompt_seen || self.classifier_task_seen;
+            self.classifier_task_seen = true;
+        }
+        read
     }
 
     /// The turn's terminal: its interrupt marker is an abort, a result or turn end a completion.
     pub(crate) fn terminal(&self) -> Option<NativeTerminalKind> {
         let stream = &self.stream;
-        if !self.prompt_seen || self.mixed || (stream.final_result.is_none() && !stream.turn_ended)
-        {
+        if self.mixed {
+            return None;
+        }
+        if self.classifier_task_seen {
+            return stream
+                .owns_classifier_stop()
+                .then_some(NativeTerminalKind::Aborted);
+        }
+        if !self.prompt_seen || (stream.final_result.is_none() && !stream.turn_ended) {
             return None;
         }
         Some(match stream.interrupted && stream.final_result.is_none() {
@@ -900,7 +912,11 @@ impl HerdrTurnLines {
     }
 
     pub(crate) fn result(&self) -> (String, Option<String>) {
-        let result = self.stream.final_result.clone().unwrap_or_default();
+        let result = if self.classifier_task_seen {
+            String::new()
+        } else {
+            self.stream.final_result.clone().unwrap_or_default()
+        };
         (result, self.stream.last_session_id.clone())
     }
 }
@@ -937,28 +953,7 @@ fn is_turn_prompt(line: &str) -> bool {
 }
 
 fn is_root_prompt(json: &serde_json::Value) -> bool {
-    if crate::services::tui_turn_state::claude_sidechain_record(json)
-        || json.get("type").and_then(|kind| kind.as_str()) != Some("user")
-        || json.get("isMeta").and_then(|meta| meta.as_bool()) == Some(true)
-        || crate::services::tui_prompt_dedupe::is_claude_compact_summary(json)
-        || crate::services::tui_turn_state::envelope_is_turn_end_terminator(
-            &ProviderKind::Claude,
-            json,
-        )
-    {
-        return false;
-    }
-    match json.pointer("/message/content") {
-        Some(serde_json::Value::String(text)) => !text.trim().is_empty(),
-        Some(serde_json::Value::Array(blocks)) => {
-            let kind = |block: &serde_json::Value, named: &str| {
-                block.get("type").and_then(serde_json::Value::as_str) == Some(named)
-            };
-            blocks.iter().any(|block| kind(block, "text"))
-                && !blocks.iter().any(|block| kind(block, "tool_result"))
-        }
-        _ => false,
-    }
+    crate::services::tui_turn_state::TuiTurnState::claude_human_prompt(json)
 }
 
 /// The row turns Bound once the pane's latest logged source is this execution's, `true` when this
@@ -1003,9 +998,11 @@ pub use retry_probe::take as take_retry_probe;
 pub mod start_offset;
 mod terminal_replay;
 pub use terminal_replay::closed_own_turn;
+#[cfg(any(test, feature = "test-support"))]
+pub use terminal_replay::replay_herdr_turn;
 pub use terminal_replay::{
     EndedTurn, Terminal, TurnOutput, TurnRead, closed_turn_read, ended_turn, ended_turn_read,
-    replay_herdr_turn,
+    replay_bound_herdr_turn,
 };
 
 #[cfg(test)]

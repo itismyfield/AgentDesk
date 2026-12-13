@@ -211,32 +211,212 @@ pub(super) fn queued_view(
     target
 }
 
-pub(super) async fn classifier_refusal(fixture: &CompletionFixture) -> (usize, usize) {
-    for case in ["replaced", "observe"] {
-        assert_eq!(refusal_case(fixture, case).await, (1, 0), "{case}");
+const CLASSIFIER_TASK: &str = "<task-notification><task-id>status-1</task-id><status>completed</status><summary>Done</summary></task-notification>";
+
+#[tokio::test]
+async fn classifier_refusal_closes_primary_and_runs_waiting_input_pg() {
+    let fixture = CompletionFixture::new().await;
+    for case in ["original", "task", "replaced", "observe"] {
+        assert_eq!(refusal_case(&fixture, case).await, (1, 0), "{case}");
     }
-    refusal_case(fixture, "original").await
+    fixture.close().await;
+}
+
+fn replay_classifier_fixture(f: &Fixture, namespace: &str, task: bool) -> (Evidence, [u64; 2]) {
+    use crate::services::tui_o::shadow::{ShadowProvider, SourceBinding, SourceId};
+    use crate::services::tui_o::writer::input_facts::native::{EvidenceRegistration, Projection};
+    use sha2::{Digest, Sha256};
+
+    let source = f.ticket.source.as_ref().unwrap();
+    let id = "e09ef188-8a0a-43c2-9a43-d44b0e37b09e";
+    let content = f.input["payload"]["frame"].as_str().unwrap();
+    let mut opener = json!({"type":"user", "uuid":id, "sessionId":source.session_id,
+        "message":{"role":"user","content":content}});
+    if task {
+        opener["isMeta"] = true.into();
+        opener["origin"] = json!({"kind":"task-notification"});
+    }
+    let member = format!("{opener}\n");
+    let refusal = json!({"type":"system","subtype":"model_refusal_no_fallback",
+        "isSidechain":false,"sessionId":source.session_id,"refusedUserMessageUuid":id});
+    let body = format!("{member}{refusal}\n");
+    let end = body.len() as u64;
+    std::fs::write(&source.transcript, &body).unwrap();
+    let binding = SourceBinding {
+        channel_id: f.ticket.channel_id,
+        provider: ShadowProvider::Claude,
+        source: SourceId {
+            session_id: source.session_id.clone(),
+            path: source.transcript.clone(),
+            dev: source.file[0],
+            ino: source.file[1],
+        },
+    };
+    let (_, projection) =
+        Projection::reopen(binding, end, &hex::encode(Sha256::digest(body.as_bytes()))).unwrap();
+    let projection = projection.unwrap();
+    let hash = hex::encode(Sha256::digest(content.as_bytes()));
+    let registered = EvidenceRegistration {
+        namespace: namespace.to_owned(),
+        ticket: f.ticket.clone(),
+        frame_hash: hash.clone(),
+        exact_frame_hash: hash,
+        devices: vec![],
+        receipts: vec![id.into()],
+        candidate: true,
+        not_sent: false,
+        barrier: None,
+    };
+    let mut unknown = registered.clone();
+    unknown.receipts.clear();
+    assert!(
+        projection
+            .analyze(&[Arc::new(unknown)])
+            .unwrap()
+            .evidence
+            .is_empty()
+    );
+    let mut foreign = registered.clone();
+    foreign.ticket.source.as_mut().unwrap().target["execution_nonce"] =
+        "different execution".into();
+    assert!(
+        projection
+            .analyze(&[Arc::new(foreign)])
+            .unwrap()
+            .evidence
+            .is_empty()
+    );
+
+    let registered = Arc::new(registered);
+    let mut analysis = projection
+        .analyze(std::slice::from_ref(&registered))
+        .unwrap();
+    assert_eq!(analysis.evidence.len(), 1);
+    let evidence = analysis.evidence.remove(0);
+    assert_eq!(evidence.disposition, Disposition::Cancelled);
+    assert_eq!(evidence.membership_row.as_deref(), Some(id));
+    assert_eq!(evidence.membership_range, Some((0, member.len() as u64)));
+    let range = projection
+        .classifier_refusal(&evidence, &registered)
+        .unwrap();
+    assert_eq!(range, [member.len() as u64, end]);
+    (evidence, range)
+}
+
+const CLASSIFIER_WAITING_INPUT: &str = "같은 채널에 대기 중인 원본 B";
+const CLASSIFIER_NOTICE: &str = "Claude의 응답이 안전 분류기에 의해 중단되었습니다.";
+
+struct WaitingClassifierInput {
+    drive: Arc<crate::services::discord::queue_io::input_owner::drive::Drive>,
+    submitted: Arc<std::sync::atomic::AtomicUsize>,
+    done: tokio::sync::oneshot::Receiver<()>,
+}
+
+async fn classifier_waiting_input(
+    shared: &SharedData,
+    root: &Path,
+    channel: u64,
+    message: u64,
+) -> WaitingClassifierInput {
+    use crate::services::discord::queue_io::input_owner::drive::{self, Drive, Front};
+
+    let mailbox = shared.mailbox(ChannelId::new(channel));
+    let lane = format!("after-classifier-{channel}");
+    mailbox
+        .v2_adopt(root.join(format!("{lane}.json")), lane.clone())
+        .await
+        .unwrap();
+    let original = serde_json::from_value(json!({"author_id":7, "message_id":message,
+        "channel_id":channel, "source_message_ids":[message], "queued_generation":1,
+        "text":CLASSIFIER_WAITING_INPUT}))
+    .unwrap();
+    mailbox.v2_admit_ticket(original, lane).await.unwrap();
+    let submitted: Arc<std::sync::atomic::AtomicUsize> = Arc::default();
+    let count = submitted.clone();
+    let owner = mailbox.clone();
+    let (tx, done) = tokio::sync::oneshot::channel();
+    let tx = std::sync::Mutex::new(Some(tx));
+    let drive = Arc::new(Drive {
+        mailbox,
+        channel,
+        notice: None,
+        handoff: Arc::new(move |front: Front| {
+            let owner = owner.clone();
+            let count = count.clone();
+            Box::pin(async move {
+                let _claim = drive::claim_turn(&owner, message, &front)
+                    .await?
+                    .ok_or("waiting classifier input lacks its front claim")?;
+                assert_eq!(front.1.message_id, message);
+                assert_eq!(front.1.source_message_ids, [message]);
+                assert_eq!(front.1.text, CLASSIFIER_WAITING_INPUT);
+                owner.v2_request(move |slot| {
+                    let owner = slot.as_mut().ok_or("owner missing")?;
+                    let attempt = serde_json::from_value(json!({"nonce":format!("waiting-{message}"),
+                        "provider":"claude","target":{"host":"herdr","owner":"next-pane","root":"/test",
+                        "execution_nonce":"after-classifier"},"source":{"kind":"pre_source",
+                        "expected_session_id":null,"expected_transcript":null,"binding_watermark":null}}))
+                        .map_err(|error| error.to_string())?;
+                    let key = owner.reserve_unit(attempt, |item| Some(("user".into(), item.text.clone())))?;
+                    drop(owner.arm(&key, 1)?);
+                    owner.settle(&key, true, 2)
+                }).await?;
+                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(())
+            })
+        }),
+        settled: Some(Arc::new(move || {
+            if let Some(tx) = tx.lock().unwrap().take() {
+                let _ = tx.send(());
+            }
+            Box::pin(async {})
+        })),
+    });
+    WaitingClassifierInput {
+        drive,
+        submitted,
+        done,
+    }
 }
 
 async fn refusal_case(fixture: &CompletionFixture, case: &str) -> (usize, usize) {
     use super::super::terminal::{EFFECT_NAMESPACE, effect_fixture_for, effect_store};
     use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
+    use crate::services::discord::queue_io::input_owner::drive;
     use crate::services::discord::turn_finalizer::native_effects::{
         NativeEffectPorts, capture_classifier_result, capture_result,
     };
     use crate::services::tui_o::cutover::test_override::force_channels;
+    use crate::services::tui_o::store::InitSource;
+    use crate::services::tui_o::writer::binding::{BindingCause, BindingTarget};
+    use crate::services::tui_o::writer::test_support::{
+        FakeBindings, Harness, bound, halt, polls, spawn_with,
+    };
     use crate::services::turn_orchestrator::native_settlement::{self as owner, EffectReason};
+    use adk_test_support::test_support::wait::{WAIT_CAP, await_within, poll_within};
+    use sha2::{Digest, Sha256};
 
     let observe = case == "observe";
+    let task = case == "task";
     let generation = if case == "original" { 1 } else { 2 };
     let shared = fixture.shared(generation);
-    let channel = 1_430_000_000_000_008_748 + 10 * (generation - 1 + u64::from(observe));
+    let channel = 1_430_000_000_000_008_748
+        + 10 * (generation - 1 + u64::from(observe) + 2 * u64::from(task));
     let _owned = force_channels(&[(channel, ClaudeTui)]);
-    let f = effect_fixture_for(
+    let mut f = effect_fixture_for(
         &fixture.root.join(format!("refusal-{case}.json")),
         channel,
         Some(generation),
     );
+    if task {
+        use crate::services::tui_input::human_frame::history::v2::Registry;
+        f.input["payload"]["frame"] = CLASSIFIER_TASK.into();
+        f.history = Registry::at(fixture.root.join("task-classifier-registration.json"));
+        f.history.prepare(EFFECT_NAMESPACE, &f.input).unwrap();
+        f.history
+            .prepare_native(EFFECT_NAMESPACE, &f.ticket)
+            .unwrap();
+    }
     let (key, actor) = b2b_active(&f, &shared).await;
     let mut row = b2b_row(&f);
     row.runtime_kind = Some(ClaudeTui);
@@ -253,34 +433,52 @@ async fn refusal_case(fixture: &CompletionFixture, case: &str) -> (usize, usize)
         .as_u64()
         .unwrap();
     let target = queued_view(fixture, &shared, &marker);
-    let member = format!(
-        "{}\n",
-        json!({
-            "type":"user","uuid":"own","sessionId":"native","message":{"role":"user","content":"한국어 원본 입력"}
-        })
+    let (evidence, range) = replay_classifier_fixture(&f, EFFECT_NAMESPACE, task);
+    let notice_key = format!(
+        "{}#safety_classifier",
+        evidence.membership_row.as_deref().unwrap()
     );
-    let refusal = format!(
-        "{}\n",
-        json!({
-            "type":"system","subtype":"model_refusal_no_fallback","uuid":"blocked","sessionId":"native",
-            "isSidechain":false,"content":"","refusedUserMessageUuid":"own"
-        })
+    let [opening, end] = range;
+    let source = f.ticket.source.as_ref().unwrap();
+    let source_id = SourceId {
+        session_id: source.session_id.clone(),
+        path: source.transcript.clone(),
+        dev: source.file[0],
+        ino: source.file[1],
+    };
+    let o = Harness::build_channel(channel, |_| {
+        vec![InitSource {
+            source_id: source_id.clone(),
+            delivery_start: 0,
+            prefix_hash: hex::encode(Sha256::digest(b"")),
+        }]
+    });
+    o.gate.acquired();
+    let bindings = Arc::new(FakeBindings::new());
+    let mut binding = bound(
+        1,
+        None,
+        BindingTarget::Source(source_id),
+        BindingCause::Startup,
+        None,
     );
-    let opening = member.len() as u64;
-    let end = opening + refusal.len() as u64;
-    std::fs::write(
-        &f.ticket.source.as_ref().unwrap().transcript,
-        member + &refusal,
+    binding.channel_id = channel;
+    binding.tmux_session = "fixture-pane".into();
+    binding.execution_nonce = "incarnation-1".into();
+    bindings.commit(binding);
+    let (stop, o_actor) = spawn_with(o.writer(), ShadowProvider::Claude, bindings.clone());
+    poll_within(
+        async || {
+            let posts = o.port.posts();
+            (posts == [CLASSIFIER_NOTICE])
+                .then_some(())
+                .ok_or_else(|| format!("{posts:?}"))
+        },
+        WAIT_CAP,
+        "O posts the actual classifier notice once",
     )
+    .await
     .unwrap();
-    let evidence = Evidence::completed_for_test(
-        EFFECT_NAMESPACE.into(),
-        f.ticket.clone(),
-        opening,
-        (opening, opening, end),
-        "own".into(),
-        Disposition::Cancelled,
-    );
     let runtime = fixture.root.parent().unwrap();
     let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(runtime).unwrap();
     let (mut store, id) = effect_store(&authority, runtime, &f, &evidence);
@@ -329,6 +527,10 @@ async fn refusal_case(fixture: &CompletionFixture, case: &str) -> (usize, usize)
     } else {
         NativeCleanup::effect_fixture(evidence, key, actor.clone(), row.clone()).unwrap()
     };
+    let next =
+        classifier_waiting_input(&shared, &fixture.root, channel, marker.user_msg_id + 1).await;
+    let waiting_hash =
+        owner::FrameHash::Sha256(Sha256::digest(CLASSIFIER_WAITING_INPUT.as_bytes()).into());
     let waiting = owner::AttemptId {
         namespace: id.namespace.clone(),
         key: "waiting-after-refusal".into(),
@@ -343,7 +545,7 @@ async fn refusal_case(fixture: &CompletionFixture, case: &str) -> (usize, usize)
                     generation: 1,
                 },
                 frame: owner::Frame {
-                    hash: owner::FrameHash::Sha256([3; 32]),
+                    hash: waiting_hash,
                     offset: 0,
                 },
                 attribution: None,
@@ -360,14 +562,14 @@ async fn refusal_case(fixture: &CompletionFixture, case: &str) -> (usize, usize)
     ));
     assert!(capture_classifier_result(store.settlement(), &id, &work, [opening + 1, end]).is_err());
     let (command, capture) =
-        capture_classifier_result(store.settlement(), &id, &work, [opening, end]).unwrap();
+        capture_classifier_result(store.settlement(), &id, &work, range).unwrap();
     assert_eq!(
         capture.reason,
-        EffectReason::ClassifierRefused {
-            notice_key: "own#safety_classifier".into()
-        }
+        EffectReason::ClassifierRefused { notice_key }
     );
     let port = NativeEffectPorts::new(&shared, Some(&work));
+    let mut wakes = shared.turn_completion_events.subscribe();
+    let mut steps = vec![];
     for index in 0..2 {
         store
             .publish_effect(id.clone(), command.clone(), capture.clone())
@@ -385,9 +587,47 @@ async fn refusal_case(fixture: &CompletionFixture, case: &str) -> (usize, usize)
                 port.dispatch(&mut store, &id).await.unwrap(),
                 Some(owner::EffectStep::CloseRefusal)
             );
+            assert!(wakes.try_recv().is_err());
         }
-        while port.dispatch(&mut store, &id).await.unwrap().is_some() {}
+        while let Some(step) = port.dispatch(&mut store, &id).await.unwrap() {
+            assert_eq!(index, 0, "replay repeated {step:?}");
+            steps.push(step);
+        }
     }
+    let should_wake = matches!(case, "original" | "task");
+    assert_eq!(store.settlement().queue_eligible(&id), should_wake);
+    if should_wake {
+        use owner::EffectStep::{Projection, QueueEligible, ReleaseLease, TerminalReceipt};
+        assert_eq!(
+            steps,
+            [TerminalReceipt, Projection, ReleaseLease, QueueEligible]
+        );
+        assert_eq!(
+            wakes.try_recv().unwrap(),
+            crate::services::discord::turn_completion_events::TurnCompletionEvent::queue_eligible(
+                key.channel_id,
+                Some(row.user_msg_id),
+            )
+        );
+        assert!(on_disk(channel).is_none());
+    }
+    assert!(wakes.try_recv().is_err());
+    assert_eq!(next.submitted.load(Ordering::SeqCst), 0);
+    let receipts: Vec<String> = sqlx::query_scalar(
+        "SELECT terminal_outcome::text FROM turns WHERE turn_id=$1 AND terminal_outcome IS NOT NULL",
+    )
+    .bind(turn(&marker))
+    .fetch_all(&fixture.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        receipts,
+        if observe {
+            vec![]
+        } else {
+            vec![String::from("cancelled")]
+        }
+    );
     if observe {
         let state = shared.mailbox(key.channel_id).snapshot().await;
         assert!(Arc::ptr_eq(&actor, state.cancel_token.as_ref().unwrap()));
@@ -406,9 +646,31 @@ async fn refusal_case(fixture: &CompletionFixture, case: &str) -> (usize, usize)
     let original = shared.turn_view_reconciler.ops();
     let ops = original.iter().filter(|op| op.target == target);
     assert!(matches!(
-        store.settlement().attempt(&waiting).unwrap().phase,
-        owner::AttemptPhase::Planned { .. }
+        &store.settlement().attempt(&waiting).unwrap().phase,
+        owner::AttemptPhase::Planned { frame } if frame.hash == waiting_hash
     ));
+    if should_wake {
+        drive::wake(next.drive.clone());
+        drive::wake(next.drive.clone());
+        await_within(next.done, WAIT_CAP).await.unwrap();
+        assert_eq!(next.submitted.load(Ordering::SeqCst), 1);
+    } else {
+        let front = next
+            .drive
+            .mailbox
+            .v2_request(|slot| Ok(slot.as_ref().and_then(|owner| owner.front())))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(front.1.message_id, marker.user_msg_id + 1);
+        assert_eq!(front.1.text, CLASSIFIER_WAITING_INPUT);
+        assert_eq!(next.submitted.load(Ordering::SeqCst), 0);
+    }
+    halt(stop, o_actor).await;
+    let (stop, o_actor) = spawn_with(o.writer(), ShadowProvider::Claude, bindings);
+    polls(3).await;
+    halt(stop, o_actor).await;
+    assert_eq!(o.port.posts(), [CLASSIFIER_NOTICE]);
     let posted: i64 = sqlx::query_scalar("SELECT count(*) FROM message_outbox")
         .fetch_one(&fixture.pool)
         .await

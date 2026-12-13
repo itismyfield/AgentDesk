@@ -38,12 +38,40 @@ pub struct StreamLineState {
     /// whether it was the interrupt marker; only the Herdr terminal reader ends on them.
     pub turn_ended: bool,
     pub interrupted: bool,
-    claude_prompt: Option<(String, Option<String>)>,
+    classifier_turn: (Option<(String, Option<String>, bool)>, bool),
+    classifier_session: Option<String>,
+    classifier_refused: bool,
 }
 
 impl StreamLineState {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub(crate) fn for_claude_source(session: &str, idle_boundary: bool) -> Self {
+        Self {
+            classifier_session: Some(session.into()),
+            classifier_turn: (None, idle_boundary),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn begin_claude_turn(&mut self) {
+        self.turn_ended = false;
+        self.interrupted = false;
+        self.classifier_refused = false;
+        self.final_result = None;
+    }
+
+    pub(crate) fn classifier_task_open(&self) -> bool {
+        self.classifier_turn
+            .0
+            .as_ref()
+            .is_some_and(|(_, _, task)| *task)
+    }
+
+    pub(crate) fn owns_classifier_stop(&self) -> bool {
+        self.classifier_refused && self.last_session_id.is_some()
     }
 }
 
@@ -95,7 +123,15 @@ fn process_stream_line_with_body_policy(
 
     let json = match serde_json::from_str::<Value>(line) {
         Ok(json) => json,
-        Err(_) => return true,
+        Err(_) => {
+            if tui_transcript && state.classifier_session.is_some() {
+                if state.classifier_task_open() {
+                    state.classifier_turn.0 = None;
+                }
+                state.classifier_turn.1 = false;
+            }
+            return true;
+        }
     };
 
     let msg_type = json
@@ -104,20 +140,24 @@ fn process_stream_line_with_body_policy(
         .unwrap_or("unknown");
     let claude = crate::services::provider::ProviderKind::Claude;
     use crate::services::tui_turn_state::{TuiTurnState, envelope_is_turn_end_terminator};
-    if tui_transcript && let Some(prompt) = TuiTurnState::claude_prompt_id(&json) {
-        state.claude_prompt = Some((prompt.into(), json["sessionId"].as_str().map(str::to_owned)));
+    let was_task = state.classifier_task_open();
+    let source = state.classifier_session.as_deref();
+    if source.is_none() {
+        state.classifier_turn.1 = false;
     }
-    let classifier_stopped = state
-        .claude_prompt
-        .as_ref()
-        .is_some_and(|(prompt, session)| {
-            TuiTurnState::claude_classifier_target(&json, session.as_deref())
-                == Some(prompt.as_str())
-        });
+    let classifier_stopped = tui_transcript
+        && TuiTurnState::claude_classifier_step(&json, source, &mut state.classifier_turn)
+            .is_some();
+    if !was_task && state.classifier_task_open() {
+        state.begin_claude_turn();
+    }
     if classifier_stopped || envelope_is_turn_end_terminator(&claude, &json) {
         state.turn_ended = true;
         state.interrupted |= classifier_stopped || msg_type == "user";
-        state.claude_prompt = None;
+        state.classifier_refused = classifier_stopped;
+        if classifier_stopped && let Some(session) = json["sessionId"].as_str() {
+            state.last_session_id = Some(session.into());
+        }
     }
 
     if msg_type == "assistant" {

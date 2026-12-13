@@ -21,10 +21,8 @@ use crate::services::discord::{
 use crate::services::tui_input::human_frame::history::v2::native::{
     Disposition as LegacyDisposition, proof::Evidence,
 };
-use crate::services::tui_o::{
-    shadow::{CapturedRecord, ShadowProvider, UnitKind, capture::MAX_PARTIAL_BYTES},
-    writer::pieces::{Derived, UnitDeriver},
-};
+use crate::services::tui_o::shadow::capture::MAX_PARTIAL_BYTES;
+use crate::services::tui_turn_state::TuiTurnState;
 use crate::services::turn_orchestrator::native_settlement::{
     Attempt, AttemptId, ChannelSettlement, ChannelStore, Command, Disposition, EffectCapture,
     EffectClaim, EffectConfirmation, EffectReason, EffectStep, Outcome, ReceiptKind,
@@ -127,7 +125,7 @@ fn capture(
 
     let reason = match classifier {
         Some(range) => EffectReason::ClassifierRefused {
-            notice_key: classifier_refusal(owner, evidence, range)?
+            notice_key: classifier_refusal(owner, evidence, row, range)?
                 .ok_or("native classifier does not match the committed member")?,
         },
         None => EffectReason::Outcome,
@@ -184,6 +182,7 @@ fn capture(
 fn classifier_refusal(
     owner: &Attempt,
     evidence: &Evidence,
+    primary: Option<&InflightTurnState>,
     refusal: [u64; 2],
 ) -> Result<Option<String>, String> {
     let [refusal_start, end] = refusal;
@@ -197,11 +196,11 @@ fn classifier_refusal(
     if source.provider != "claude"
         || refusal_start < member_end
         || refusal_start >= end
-        || end > evidence.range.1
-        || !matches!(
-            evidence.disposition,
-            LegacyDisposition::Cancelled | LegacyDisposition::Executed
-        )
+        || evidence.closer_range != Some((refusal_start, end))
+        || evidence.range != (member_end, end)
+        || evidence.raw.is_some()
+        || evidence.disposition != LegacyDisposition::Cancelled
+        || evidence.run.as_ref().is_none_or(|run| run.start != start)
     {
         return Ok(None);
     }
@@ -239,44 +238,29 @@ fn classifier_refusal(
     if raw.len() as u64 != len || capture_stamp(source, &file)? != stamp {
         return Err("native classifier source changed".into());
     }
-    let key = format!("{member}#safety_classifier");
-    let mut deriver = UnitDeriver::new(evidence.ticket.channel_id, ShadowProvider::Claude);
-    let mut offset = start;
-    for bytes in raw.split_inclusive(|byte| *byte == b'\n') {
-        let next = offset + bytes.len() as u64;
-        let line = bytes.strip_suffix(b"\n").unwrap_or(bytes);
-        if (offset == start && line.iter().all(u8::is_ascii_whitespace)) || !bytes.ends_with(b"\n")
-        {
-            return Ok(None);
-        }
-        if !line.iter().all(u8::is_ascii_whitespace) {
-            let value: serde_json::Value =
-                serde_json::from_slice(line).map_err(|error| error.to_string())?;
-            if value["sessionId"]
-                .as_str()
-                .is_some_and(|id| id != source.session_id)
-                || (offset == start
-                    && (next != member_end || value["uuid"].as_str() != Some(member)))
-            {
-                return Ok(None);
-            }
-            let record = CapturedRecord {
-                start: offset,
-                end: next,
-                line: line.to_vec(),
-            };
-            let piece = deriver.derive(&record).into_iter().any(|derived| {
-                matches!(derived, Derived::Piece(piece) if piece.unit_key.kind == UnitKind::Body && piece.unit_key.native_key == key)
-            });
-            if [offset, next] == refusal {
-                let known =
-                    value["type"] == "system" && value["subtype"] == "model_refusal_no_fallback";
-                return Ok((known && piece).then_some(key));
-            }
-        }
-        offset = next;
-    }
-    Ok(None)
+    let exact_primary = primary
+        .zip(evidence.ticket.owning_episode.as_ref())
+        .is_some_and(|(row, episode)| {
+            row.channel_id == evidence.ticket.channel_id
+                && row.user_msg_id == episode.user_message_id
+                && row.born_generation == episode.generation
+                && !episode.turn_nonce.is_empty()
+                && row.turn_nonce.as_deref() == Some(episode.turn_nonce.as_str())
+                && row.session_id.as_deref() == Some(source.session_id.as_str())
+                && source.target["execution_nonce"]
+                    .as_str()
+                    .is_some_and(|nonce| {
+                        !nonce.is_empty() && row.hosted_execution_nonce.as_deref() == Some(nonce)
+                    })
+        });
+    TuiTurnState::claude_bound_classifier_refusal(
+        &source.session_id,
+        (member, member_end - start, refusal_start - start),
+        &raw,
+        exact_primary,
+    )
+    .map(|confirmed| confirmed.then(|| format!("{member}#safety_classifier")))
+    .map_err(|error| error.to_string())
 }
 
 fn terminal_outcome(disposition: Disposition) -> TerminalOutcome {

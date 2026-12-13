@@ -517,13 +517,7 @@ async fn native_completion_keeps_the_input_checkmark_across_reconciliation_pg() 
             visible.remove(&op.emoji);
         }
     }
-    let refusal = work_dispatch::classifier_refusal(&fixture).await;
     fixture.close().await;
-    assert_eq!(
-        refusal,
-        (1, 0),
-        "classifier refusal must retire only the waiting view"
-    );
     assert!(
         cleared,
         "the restored turn completed and released its inflight row"

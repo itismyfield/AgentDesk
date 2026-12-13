@@ -216,6 +216,7 @@ mod projection {
         Closed {
             range: (u64, u64),
             aborted: bool,
+            classifier: Option<String>,
         },
     }
     struct Fact {
@@ -342,6 +343,7 @@ mod projection {
                 boundaries: vec![Edge::Closed {
                     range: raw.range(),
                     aborted: raw.aborted,
+                    classifier: None,
                 }],
                 receipt: None,
                 notice_absorption: None,
@@ -410,6 +412,38 @@ mod projection {
             })
             .collect()
         }
+        pub fn classifier_refusal(
+            &self,
+            evidence: &Evidence,
+            registration: &Registration,
+        ) -> Option<[u64; 2]> {
+            let (id, member, (start, end)) = (
+                evidence.membership_row.as_deref()?,
+                evidence.membership_range?,
+                evidence.closer_range?,
+            );
+            if !registration.matches(&self.binding)
+                || evidence.namespace != registration.namespace
+                || evidence.ticket != registration.ticket
+                || !registration.receipts.iter().any(|row| row == id)
+                || evidence.disposition != Disposition::Cancelled
+                || evidence.range != (member.1, end)
+                || evidence.run.as_ref()?.native_id.as_deref() != Some(id)
+                || evidence.run.as_ref()?.start != member.0
+            {
+                return None;
+            }
+            self.facts
+                .binary_search_by_key(&start, |fact| fact.range.0)
+                .ok()
+                .filter(|&at| {
+                    self.facts[at].boundaries.iter().any(|edge| {
+                        matches!(edge, Edge::Closed { range, classifier: Some(target), .. }
+                        if *range == (start, end) && target == id)
+                    })
+                })
+                .map(|_| [start, end])
+        }
         pub fn idle(&self) -> bool {
             self.state == super::super::TurnState::Idle
         }
@@ -443,7 +477,7 @@ mod projection {
             }
             let row = row_key(&value);
             let mut boundaries = Vec::new();
-            let facts = super::super::scoped_facts(&self.binding, &self.state, &value);
+            let facts = super::super::scoped_facts(&self.binding, &self.state, range.0, &value);
             let strict = terminal::strict(&facts);
             for fact in facts {
                 if let (
@@ -493,6 +527,8 @@ mod projection {
                             boundaries.push(Edge::Closed {
                                 range,
                                 aborted: super::super::aborted(self.binding.provider, &value),
+                                classifier: super::super::classifier_closer(&self.binding, &value)
+                                    .map(str::to_owned),
                             })
                         }
                         _ => {}

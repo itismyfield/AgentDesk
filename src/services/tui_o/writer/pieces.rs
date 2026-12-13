@@ -76,6 +76,13 @@ struct UserUploads {
     calls: HashSet<String>,
 }
 
+#[derive(Default)]
+struct ClassifierScope {
+    through: Option<u64>,
+    execution: Option<(u64, String)>,
+    turn: (Option<(String, Option<String>, bool)>, bool),
+}
+
 pub struct UnitDeriver {
     channel: u64,
     provider: ShadowProvider,
@@ -88,7 +95,7 @@ pub struct UnitDeriver {
     notices: super::input_notices::Projection,
     restart: super::restart_end::Projection,
     source: Option<SourceId>,
-    classifier_prompts: HashMap<Option<SourceId>, String>,
+    classifier_prompts: HashMap<Option<SourceId>, ClassifierScope>,
     user_uploads: UserUploads,
 }
 
@@ -267,7 +274,12 @@ impl UnitDeriver {
             }
         });
         let logical_session = || notice_origin().ok().map(|origin| origin.logical_session);
-        let derived = self.derive_parsed(record, version, logical_session, parsed);
+        let execution = || {
+            notice_origin()
+                .ok()
+                .map(|o| (o.binding_seq, o.execution_nonce))
+        };
+        let derived = self.derive_parsed(record, version, logical_session, execution, parsed);
         let derived = match origin {
             Some(origin) => self.scope(derived, source, record, origin),
             None => derived,
@@ -323,7 +335,7 @@ impl UnitDeriver {
         logical_session: impl Fn() -> Option<String>,
     ) -> Vec<Derived> {
         let parsed = self.classify_record(record, identity_version);
-        self.derive_parsed(record, identity_version, logical_session, parsed)
+        self.derive_parsed(record, identity_version, logical_session, || None, parsed)
     }
 
     fn classify_record(
@@ -341,6 +353,7 @@ impl UnitDeriver {
         record: &CapturedRecord,
         identity_version: u32,
         logical_session: impl Fn() -> Option<String>,
+        execution: impl Fn() -> Option<(u64, String)>,
         parsed: serde_json::Result<(serde_json::Value, Vec<RecordFact>)>,
     ) -> Vec<Derived> {
         let (value, facts) = match parsed {
@@ -370,7 +383,7 @@ impl UnitDeriver {
                 }
             }
         }
-        out.extend(self.classifier_notice(&value, identity_version));
+        out.extend(self.classifier_notice(record, &value, identity_version, execution));
         let track_uploads = self.committed_tool_results.is_some()
             && self.source.as_ref().is_some_and(|source| {
                 self.provider != ShadowProvider::Claude
@@ -498,35 +511,49 @@ impl UnitDeriver {
         }
     }
 
-    fn classifier_notice(&mut self, row: &serde_json::Value, version: u32) -> Vec<Derived> {
-        use crate::services::provider::ProviderKind;
-        use crate::services::tui_turn_state::envelope_is_turn_end_terminator;
-
+    fn classifier_notice(
+        &mut self,
+        record: &CapturedRecord,
+        row: &serde_json::Value,
+        version: u32,
+        execution: impl Fn() -> Option<(u64, String)>,
+    ) -> Vec<Derived> {
         if self.provider != ShadowProvider::Claude {
             return Vec::new();
         }
         let source = &self.source;
+        if source.as_ref().is_some_and(|source| {
+            source
+                .path
+                .components()
+                .any(|part| part.as_os_str() == "subagents")
+        }) {
+            return Vec::new();
+        }
+        let scope = self.classifier_prompts.entry(source.clone()).or_default();
+        if scope.through != Some(record.start) {
+            scope.turn = (None, record.start == 0);
+            scope.execution = None;
+        }
+        scope.through = Some(record.end);
         let session = source.as_ref().map(|source| source.session_id.as_str());
-        if crate::services::tui_turn_state::claude_sidechain_record(row)
-            || session
-                .zip(row["sessionId"].as_str())
-                .is_some_and(|(a, b)| a != b)
+        let was_task = scope.turn.0.as_ref().is_some_and(|(_, _, task)| *task);
+        if let Some((id, _, true)) = &scope.turn.0
+            && TuiTurnState::claude_classifier_target(row, session) == Some(id.as_str())
+            && (scope.execution.is_none() || execution() != scope.execution)
         {
             return Vec::new();
         }
-        if envelope_is_turn_end_terminator(&ProviderKind::Claude, row) {
-            self.classifier_prompts.remove(source);
-        } else if let Some(prompt) = TuiTurnState::claude_prompt_id(row) {
-            self.classifier_prompts
-                .insert(source.clone(), prompt.into());
+        let target = TuiTurnState::claude_classifier_step(row, session, &mut scope.turn);
+        let task = scope.turn.0.as_ref().is_some_and(|(_, _, task)| *task);
+        if !was_task && task {
+            scope.execution = execution().filter(|(seq, nonce)| *seq != 0 && !nonce.is_empty());
+        } else if !task {
+            scope.execution = None;
         }
-        let Some(target) = TuiTurnState::claude_classifier_target(row, session) else {
+        let Some(target) = target else {
             return Vec::new();
         };
-        if self.classifier_prompts.get(source).map(String::as_str) != Some(target) {
-            return Vec::new();
-        }
-        self.classifier_prompts.remove(source);
         if version < crate::services::tui_o::shadow::SAFETY_CLASSIFIER_VERSION {
             return Vec::new();
         }
