@@ -24,6 +24,11 @@ pub struct TurnLease {
     pub revision: NonZeroU64,
 }
 
+pub enum QueueEvidence {
+    CheckedEmpty,
+    DurableHandoff,
+}
+
 pub(crate) struct Seal {
     pub key: TurnKey,
     pub last_seq: u64,
