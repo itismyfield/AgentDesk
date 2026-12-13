@@ -915,7 +915,7 @@ mod store {
         let (mb, kb, b) = reserve_sources(&root, 905402, "first", &[42]).await;
         let mut left = native(&root, 905401);
         let mut right = native(&root, 905402);
-        let (gate, watch) = block(&root, 905401);
+        let (gate, watch) = block_path(&path(&root, 905401));
         let keys = AtomicUsize::new(0);
         let first = left.with_first_key(EPOCH, &ma, &ka, &a, |key, text, _| {
             assert_eq!(key, &ka);
@@ -971,7 +971,7 @@ mod store {
             assert!(invalid.await.is_err());
         }
         assert_eq!(store.settlement().revision(), 0);
-        let (gate, _watch) = block(&root, 905403);
+        let (gate, _watch) = block_path(&path(&root, 905403));
         let old = key.clone();
         let replace = async {
             let blocked = entered(gate.clone()).await;

@@ -794,6 +794,46 @@ impl Owner {
     }
 }
 
+#[cfg(unix)]
+impl SnapshotV2 {
+    pub(crate) fn native_members(
+        &self,
+        key: &AttemptRef,
+        channel: u64,
+        namespace: &str,
+        frame_hash: &str,
+    ) -> Option<(HeadPhase, Vec<QueueIdentity>)> {
+        use sha2::{Digest, Sha256};
+        let active = self
+            .head_injection
+            .as_ref()
+            .filter(|head| key.matches(head));
+        let retained = self
+            .retained_inputs
+            .iter()
+            .map(|r| &r.input)
+            .filter(|input| key.matches(input));
+        let mut matches = active.into_iter().chain(retained);
+        let input = matches.next()?;
+        let payload = input.payload.as_ref()?;
+        if self.version != 2
+            || self.namespace.as_deref() != Some(namespace)
+            || matches.next().is_some()
+            || sources::identity(&input.original) != key.identity
+            || input.members().any(|m| m.channel_id != Some(channel))
+            || active.is_some() && !front_holds(&self.items, input)
+            || payload.digest != frame_hash
+            || hex::encode(Sha256::digest(payload.frame.as_bytes())) != frame_hash
+        {
+            return None;
+        }
+        Some((
+            input.phase,
+            input.members().skip(1).map(sources::identity).collect(),
+        ))
+    }
+}
+
 impl InputAttempt {
     /// Every original this attempt carries, the head original first, in arrival order.
     pub fn members(&self) -> impl Iterator<Item = &PendingQueueItem> {

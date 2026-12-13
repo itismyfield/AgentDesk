@@ -157,15 +157,30 @@ impl Barrier {
     pub(super) fn validate(&self, state: &State, id: &AttemptId) -> Result<(), Refusal> {
         let valid = match self {
             Self::Superseded(Supersession::NativeReceipt { by, receipt }) => {
-                let held = state
+                let own = &state.attempts[id];
+                let other = state
                     .attempts
                     .get(by)
-                    .and_then(|owner| owner.phase.receipts())
-                    .and_then(|receipts| receipts.get(&receipt.kind));
-                let phase = &state.attempts[id].phase;
+                    .ok_or(Refusal::UnprovenSupersession)?;
+                let phase = &own.phase;
                 by != id
                     && by.namespace == id.namespace
-                    && held == Some(receipt)
+                    && own
+                        .attribution
+                        .as_ref()
+                        .zip(other.attribution.as_ref())
+                        .is_some_and(|(a, b)| {
+                            let (a, b) = (&a.key.attempt, &b.key.attempt);
+                            a.provider == b.provider
+                                && a.target == b.target
+                                && !a.target.execution_nonce.is_empty()
+                        })
+                    && state.rows.get(&super::row_key(receipt)) == Some(by)
+                    && other
+                        .phase
+                        .receipts()
+                        .and_then(|rows| rows.get(&receipt.kind))
+                        == Some(receipt)
                     && phase.source().is_some_and(|source| {
                         receipt.source == source.source
                             && receipt.generation == source.generation
@@ -173,8 +188,11 @@ impl Barrier {
                             && receipt.end <= source.range[1]
                     })
                     && phase.receipts().is_some_and(|rows| {
-                        rows.values()
-                            .any(|own| own.row < own.end && own.end <= receipt.row)
+                        rows.values().any(|own| {
+                            own.row < own.end
+                                && own.end <= receipt.row
+                                && state.rows.get(&super::row_key(own)) == Some(id)
+                        })
                     })
             }
             Self::ForeignPrompt(w)

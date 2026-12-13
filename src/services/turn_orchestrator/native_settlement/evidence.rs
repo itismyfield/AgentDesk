@@ -175,7 +175,7 @@ pub use history::{HistoryBatch, HistoryRecord, Membership};
 #[cfg(unix)]
 mod history {
     use super::*;
-    use crate::services::turn_orchestrator::queued_head::HeadPhase;
+    use crate::services::turn_orchestrator::queued_head::{HeadPhase, v2_types::SnapshotV2};
     use native::Disposition as Legacy;
     use native::proof::Evidence;
 
@@ -191,9 +191,9 @@ mod history {
         registration: native::Ticket,
         frame_hash: String,
         rows: Vec<String>,
-        pub followers: Vec<QueueIdentity>,
+        followers: Vec<QueueIdentity>,
         pub saved: native::Settlement,
-        pub queue: Option<(AttemptRef, HeadPhase)>,
+        queue: Option<(AttemptRef, HeadPhase)>,
         pub pre_key_discard: Option<AttemptRef>,
         pub source: Option<SourceHandle>,
         pub membership: Vec<Membership>,
@@ -227,7 +227,13 @@ mod history {
             let frame = phase.frame().ok_or(ImportBlocked)?;
             if old.ticket != self.ticket
                 || !old.originals().eq(self.attribution.originals())
-                || old.attribution.is_some() && !exact
+                || old.attribution.as_ref().is_some_and(|a| {
+                    !exact
+                        && (a.history_digest.is_some()
+                            || a.key != self.attribution.key
+                            || a.followers != self.attribution.followers
+                            || a.owning_episode != self.attribution.owning_episode)
+                })
                 || frame.offset != self.frame.offset
                 || !frame.hash.could_match(self.frame.hash)
                 || phase.source() != self.record.source.as_ref()
@@ -261,23 +267,21 @@ mod history {
 
         fn normalize(&self, channel: u64) -> Result<(AttemptId, Normalized<'_>), Refusal> {
             let reg = &self.registration;
-            let key: AttemptRef =
-                serde_json::from_value(reg.key.clone()).map_err(|_| ImportBlocked)?;
+            let (key, _) = self.queue.as_ref().ok_or(ImportBlocked)?;
             if channel == 0
                 || reg.channel_id != channel
                 || reg != &self.saved.ticket
                 || key.attempt.target.execution_nonce.is_empty()
-                || self.queue.as_ref().is_some_and(|(other, _)| other != &key)
                 || self
                     .pre_key_discard
                     .as_ref()
-                    .is_some_and(|other| other != &key)
+                    .is_some_and(|other| other != key)
             {
                 return Err(ImportBlocked);
             }
             let bytes = serde_json::to_vec(self).map_err(|_| ImportBlocked)?;
             let attribution = Box::new(Attribution {
-                key,
+                key: key.clone(),
                 followers: self.followers.clone(),
                 owning_episode: reg.owning_episode.clone(),
                 history_digest: Some(blake3::hash(&bytes).to_hex().to_string()),
@@ -526,10 +530,25 @@ mod history {
         pub fn restore_history(
             &mut self,
             epoch: u64,
-            records: Vec<HistoryRecord>,
+            mut records: Vec<HistoryRecord>,
+            snapshot: &SnapshotV2,
         ) -> Result<Option<u64>, StoreError> {
-            if records.iter().any(|r| r.namespace != self.namespace) {
-                return Err(StoreError::Refused(ImportBlocked));
+            for record in &mut records {
+                if record.namespace != self.namespace {
+                    return Err(StoreError::Refused(ImportBlocked));
+                }
+                let key = serde_json::from_value(record.registration.key.clone())
+                    .map_err(|_| StoreError::Refused(ImportBlocked))?;
+                let (phase, followers) = snapshot
+                    .native_members(
+                        &key,
+                        self.settlement().channel,
+                        &self.namespace,
+                        &record.frame_hash,
+                    )
+                    .ok_or(StoreError::Refused(ImportBlocked))?;
+                record.queue = Some((key, phase));
+                record.followers = followers;
             }
             self.apply(epoch, SettlementEvent::Restore(HistoryBatch(records)))
         }

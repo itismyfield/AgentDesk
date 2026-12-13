@@ -396,6 +396,15 @@ impl ChannelSettlement {
                     return Err(Refusal::OutcomeFixed);
                 }
             }
+            Command::CommitSuperseded { .. } => {
+                if let AttemptPhase::Barriered {
+                    barrier: barrier @ Barrier::Superseded(Supersession::NativeReceipt { .. }),
+                    ..
+                } = &current
+                {
+                    barrier.validate(next, id)?;
+                }
+            }
             Command::MarkKeyed
                 if matches!(
                     current,
