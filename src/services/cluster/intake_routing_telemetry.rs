@@ -76,33 +76,49 @@ pub(crate) struct IntakeRoutingTelemetry<'a> {
     pub(crate) preferred_label_match: PreferredLabelMatchCode,
 }
 
-fn blocked_reason_code(reason: &IntakeBlockedReason) -> IntakeRoutingReasonCode {
-    match reason {
-        IntakeBlockedReason::OwnerLookupFailed { .. } => IntakeRoutingReasonCode::OwnerLookupFailed,
-        IntakeBlockedReason::StaleSessionOwners { .. } => {
-            IntakeRoutingReasonCode::StaleSessionOwners
-        }
-        IntakeBlockedReason::ConflictingLiveSessionOwners { .. } => {
-            IntakeRoutingReasonCode::ConflictingLiveSessionOwners
-        }
-        IntakeBlockedReason::OwnerProtocolIncompatible { .. } => {
-            IntakeRoutingReasonCode::OwnerProtocolIncompatible
-        }
-        IntakeBlockedReason::OverrideUnavailable { .. } => {
-            IntakeRoutingReasonCode::OverrideUnavailable
-        }
-        IntakeBlockedReason::NonPortableAttachmentForeignOwner { .. } => {
-            IntakeRoutingReasonCode::NonPortableAttachmentForeignOwner
-        }
-        IntakeBlockedReason::NonPortableAttachmentRoutedTarget { .. } => {
-            IntakeRoutingReasonCode::NonPortableAttachmentRoutedTarget
-        }
-        IntakeBlockedReason::AttachmentUnavailable { .. } => {
-            IntakeRoutingReasonCode::AttachmentUnavailable
-        }
-        IntakeBlockedReason::RemoteOWriter { .. } => IntakeRoutingReasonCode::RemoteOWriter,
-        IntakeBlockedReason::RoutingDependencyFailed { .. } | IntakeBlockedReason::Transient(_) => {
-            IntakeRoutingReasonCode::RoutingDependencyFailed
+impl<'a> From<&'a IntakeBlockedReason> for IntakeRoutingTelemetry<'a> {
+    fn from(reason: &'a IntakeBlockedReason) -> Self {
+        use IntakeBlockedReason::*;
+        use IntakeRoutingReasonCode as Code;
+        use OwnerResolutionCode::*;
+
+        let (reason_code, owner_resolution, target) = match reason {
+            OwnerLookupFailed { .. } => (Code::OwnerLookupFailed, Failed, None),
+            StaleSessionOwners { .. } => (Code::StaleSessionOwners, Stale, None),
+            ConflictingLiveSessionOwners { .. } => {
+                (Code::ConflictingLiveSessionOwners, Conflicting, None)
+            }
+            OwnerProtocolIncompatible { .. } => {
+                (Code::OwnerProtocolIncompatible, Incompatible, None)
+            }
+            OverrideUnavailable { target_instance_id } => (
+                Code::OverrideUnavailable,
+                NotEvaluated,
+                Some(target_instance_id),
+            ),
+            NonPortableAttachmentForeignOwner { owner_instance_id } => (
+                Code::NonPortableAttachmentForeignOwner,
+                LiveForeign,
+                Some(owner_instance_id),
+            ),
+            NonPortableAttachmentRoutedTarget { target_instance_id } => (
+                Code::NonPortableAttachmentRoutedTarget,
+                NotEvaluated,
+                Some(target_instance_id),
+            ),
+            AttachmentUnavailable { .. } => (Code::AttachmentUnavailable, NotEvaluated, None),
+            RoutingDependencyFailed { .. } | Transient(_) => {
+                (Code::RoutingDependencyFailed, NotEvaluated, None)
+            }
+            RemoteOWriter { owner_instance_id } => {
+                (Code::RemoteOWriter, LiveForeign, Some(owner_instance_id))
+            }
+        };
+        Self {
+            reason_code,
+            owner_resolution,
+            would_assign_target: target.map(String::as_str),
+            preferred_label_match: PreferredLabelMatchCode::NotEvaluated,
         }
     }
 }
@@ -227,7 +243,7 @@ pub(crate) fn telemetry_for_decision(
                 owner_resolution: owner_resolution_code(*resolved_owner),
                 preferred_label_match: PreferredLabelMatchCode::NotEvaluated,
             },
-            ObservedIntakeOutcome::WouldBlock { reason } => blocked_telemetry(reason),
+            ObservedIntakeOutcome::WouldBlock { reason } => reason.into(),
         },
         IntakeRouterDecision::Forwarded {
             target_instance_id,
@@ -271,39 +287,7 @@ pub(crate) fn telemetry_for_decision(
             owner_resolution: owner_resolution_code(*resolved_owner),
             preferred_label_match: PreferredLabelMatchCode::NotEvaluated,
         },
-        IntakeRouterDecision::Blocked { reason } => blocked_telemetry(reason),
-    }
-}
-
-fn blocked_telemetry(reason: &IntakeBlockedReason) -> IntakeRoutingTelemetry<'_> {
-    let owner_resolution = match reason {
-        IntakeBlockedReason::OwnerLookupFailed { .. } => OwnerResolutionCode::Failed,
-        IntakeBlockedReason::StaleSessionOwners { .. } => OwnerResolutionCode::Stale,
-        IntakeBlockedReason::ConflictingLiveSessionOwners { .. } => {
-            OwnerResolutionCode::Conflicting
-        }
-        IntakeBlockedReason::OwnerProtocolIncompatible { .. } => OwnerResolutionCode::Incompatible,
-        IntakeBlockedReason::NonPortableAttachmentForeignOwner { .. }
-        | IntakeBlockedReason::RemoteOWriter { .. } => OwnerResolutionCode::LiveForeign,
-        IntakeBlockedReason::OverrideUnavailable { .. }
-        | IntakeBlockedReason::NonPortableAttachmentRoutedTarget { .. }
-        | IntakeBlockedReason::AttachmentUnavailable { .. }
-        | IntakeBlockedReason::RoutingDependencyFailed { .. }
-        | IntakeBlockedReason::Transient(_) => OwnerResolutionCode::NotEvaluated,
-    };
-    IntakeRoutingTelemetry {
-        reason_code: blocked_reason_code(reason),
-        would_assign_target: match reason {
-            IntakeBlockedReason::OverrideUnavailable { target_instance_id }
-            | IntakeBlockedReason::NonPortableAttachmentRoutedTarget { target_instance_id } => {
-                Some(target_instance_id)
-            }
-            IntakeBlockedReason::NonPortableAttachmentForeignOwner { owner_instance_id }
-            | IntakeBlockedReason::RemoteOWriter { owner_instance_id } => Some(owner_instance_id),
-            _ => None,
-        },
-        owner_resolution,
-        preferred_label_match: PreferredLabelMatchCode::NotEvaluated,
+        IntakeRouterDecision::Blocked { reason } => reason.into(),
     }
 }
 
@@ -341,6 +325,108 @@ pub(crate) fn recent_decision_count() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn blocked_decisions_preserve_routing_telemetry_fields() {
+        use super::super::intake_router_hook::TransientIntake;
+        use IntakeBlockedReason::*;
+
+        let cases = [
+            (
+                Transient(TransientIntake::GatewayLease),
+                ("routing_dependency_failed", "not_evaluated", None),
+            ),
+            (
+                OwnerLookupFailed {
+                    detail: "lookup".into(),
+                },
+                ("owner_lookup_failed", "failed", None),
+            ),
+            (
+                StaleSessionOwners {
+                    instance_ids: vec!["stale".into()],
+                },
+                ("stale_session_owners", "stale", None),
+            ),
+            (
+                ConflictingLiveSessionOwners {
+                    instance_ids: vec!["a".into(), "b".into()],
+                },
+                ("conflicting_live_session_owners", "conflicting", None),
+            ),
+            (
+                OwnerProtocolIncompatible {
+                    instance_id: "old".into(),
+                },
+                ("owner_protocol_incompatible", "incompatible", None),
+            ),
+            (
+                OverrideUnavailable {
+                    target_instance_id: "override".into(),
+                },
+                ("override_unavailable", "not_evaluated", Some("override")),
+            ),
+            (
+                NonPortableAttachmentForeignOwner {
+                    owner_instance_id: "owner".into(),
+                },
+                (
+                    "nonportable_attachment_foreign_owner",
+                    "live_foreign",
+                    Some("owner"),
+                ),
+            ),
+            (
+                NonPortableAttachmentRoutedTarget {
+                    target_instance_id: "target".into(),
+                },
+                (
+                    "nonportable_attachment_routed_target",
+                    "not_evaluated",
+                    Some("target"),
+                ),
+            ),
+            (
+                AttachmentUnavailable {
+                    detail: "missing".into(),
+                },
+                ("attachment_unavailable", "not_evaluated", None),
+            ),
+            (
+                RoutingDependencyFailed {
+                    detail: "dependency".into(),
+                },
+                ("routing_dependency_failed", "not_evaluated", None),
+            ),
+            (
+                RemoteOWriter {
+                    owner_instance_id: "writer".into(),
+                },
+                ("remote_o_writer", "live_foreign", Some("writer")),
+            ),
+        ];
+        for (reason, (code, owner, target)) in cases {
+            let check = |telemetry: IntakeRoutingTelemetry<'_>| {
+                assert_eq!(telemetry.reason_code.as_str(), code, "{reason:?}");
+                assert_eq!(telemetry.owner_resolution.as_str(), owner, "{reason:?}");
+                assert_eq!(telemetry.would_assign_target, target, "{reason:?}");
+                assert_eq!(
+                    telemetry.preferred_label_match.as_str(),
+                    "not_evaluated",
+                    "{reason:?}"
+                );
+            };
+            check(IntakeRoutingTelemetry::from(&reason));
+            check(telemetry_for_decision(&IntakeRouterDecision::Observed {
+                outcome: ObservedIntakeOutcome::WouldBlock {
+                    reason: reason.clone(),
+                },
+            }));
+            check(telemetry_for_decision(&IntakeRouterDecision::Blocked {
+                reason: reason.clone(),
+            }));
+        }
+    }
 
     #[test]
     fn owner_failure_uses_stable_reason_and_resolution_codes() {

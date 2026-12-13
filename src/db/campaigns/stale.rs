@@ -1,0 +1,249 @@
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+use chrono::{DateTime, Utc};
+use serde::Serialize;
+use sqlx::{PgPool, types::Json};
+
+use super::{
+    Campaign, CampaignError, CampaignStatus, NodePhase, NodeStatus, NodeWait, WaitKind,
+    issue_identity,
+};
+
+pub const OPEN_ISSUES_REFRESHED_AT_KEY: &str = "github_sync.open_issues_refreshed_at:";
+
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum StaleReason {
+    WaitSatisfied,
+    Overdue,
+    BlockedWithoutWait,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct StaleNode {
+    pub node_id: String,
+    pub issue_url: Option<String>,
+    pub status: NodeStatus,
+    pub phase: Option<NodePhase>,
+    pub due_at: Option<DateTime<Utc>>,
+    pub wait: Option<NodeWait>,
+    pub reasons: Vec<StaleReason>,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct OpenIssueWithoutNode {
+    pub repo: String,
+    pub number: i64,
+    pub url: String,
+    pub title: String,
+    pub observed_at: DateTime<Utc>,
+    pub finished_nodes: Vec<String>,
+}
+
+pub type ClosedIssueWaits = HashMap<String, HashSet<String>>;
+
+#[derive(sqlx::FromRow)]
+struct SnapshotRow {
+    repo_id: String,
+    refreshed_at: Option<DateTime<Utc>>,
+    issue_number: Option<i64>,
+    title: Option<String>,
+    url: Option<String>,
+    observed_at: Option<DateTime<Utc>>,
+}
+
+pub fn stale_nodes(
+    campaign: &Campaign,
+    now: DateTime<Utc>,
+    closed_issue_waits: &ClosedIssueWaits,
+) -> Vec<StaleNode> {
+    if campaign.status != CampaignStatus::Active {
+        return Vec::new();
+    }
+    let closed_issues = closed_issue_waits.get(&campaign.id);
+    let statuses: HashMap<&str, NodeStatus> = campaign
+        .nodes
+        .iter()
+        .map(|node| (node.input.id.as_str(), node.input.status))
+        .collect();
+    campaign
+        .nodes
+        .iter()
+        .map(|node| &node.input)
+        .filter(|node| !matches!(node.status, NodeStatus::Completed | NodeStatus::Skipped))
+        .filter_map(|node| {
+            let blocked = node.status == NodeStatus::Blocked;
+            let reasons: Vec<StaleReason> = [
+                (
+                    blocked
+                        && (node
+                            .wait
+                            .as_ref()
+                            .is_some_and(|wait| wait_satisfied(wait, &statuses, now))
+                            || closed_issues.is_some_and(|ids| ids.contains(&node.id))),
+                    StaleReason::WaitSatisfied,
+                ),
+                (
+                    node.due_at.is_some_and(|due| due < now),
+                    StaleReason::Overdue,
+                ),
+                (
+                    blocked && (node.wait.is_none() || node.due_at.is_none()),
+                    StaleReason::BlockedWithoutWait,
+                ),
+            ]
+            .into_iter()
+            .filter_map(|(hit, reason)| hit.then_some(reason))
+            .collect();
+            (!reasons.is_empty()).then(|| StaleNode {
+                node_id: node.id.clone(),
+                issue_url: node.issue_url.clone(),
+                status: node.status,
+                phase: node.phase,
+                due_at: node.due_at,
+                wait: node.wait.clone(),
+                reasons,
+            })
+        })
+        .collect()
+}
+
+fn wait_satisfied(
+    wait: &NodeWait,
+    statuses: &HashMap<&str, NodeStatus>,
+    now: DateTime<Utc>,
+) -> bool {
+    match wait.kind {
+        WaitKind::Node => statuses.get(wait.reference.as_str()) == Some(&NodeStatus::Completed),
+        WaitKind::Time => DateTime::parse_from_rfc3339(&wait.reference).is_ok_and(|at| now >= at),
+        WaitKind::Issue | WaitKind::Deploy | WaitKind::Decision | WaitKind::Human => false,
+    }
+}
+
+pub async fn closed_issue_waits(
+    pool: &PgPool,
+    campaigns: &[Campaign],
+) -> Result<ClosedIssueWaits, CampaignError> {
+    let mut waiting = Vec::new();
+    for campaign in campaigns
+        .iter()
+        .filter(|c| c.status == CampaignStatus::Active)
+    {
+        for node in &campaign.nodes {
+            let issue = node
+                .input
+                .wait
+                .as_ref()
+                .filter(|wait| {
+                    node.input.status == NodeStatus::Blocked && wait.kind == WaitKind::Issue
+                })
+                .and_then(|wait| issue_identity(Some(&wait.reference)));
+            if let Some(issue) = issue {
+                waiting.push((
+                    (campaign.id.clone(), node.input.id.clone()),
+                    issue,
+                    node.updated_at,
+                ));
+            }
+        }
+    }
+    if waiting.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let repos: Vec<&str> = waiting
+        .iter()
+        .map(|(_, (repo, _), _)| repo.as_str())
+        .collect();
+    let numbers: Vec<i64> = waiting.iter().map(|(_, (_, number), _)| *number).collect();
+    let waited_at: Vec<DateTime<Utc>> = waiting.iter().map(|(_, _, at)| *at).collect();
+    let closed: Vec<i64> = sqlx::query_scalar(
+        "SELECT k.idx FROM UNNEST($1::TEXT[], $2::BIGINT[], $3::TIMESTAMPTZ[])
+             WITH ORDINALITY AS k(repo_id, issue_number, waited_at, idx)
+         JOIN kv_meta m ON m.key = $4 || k.repo_id
+         WHERE m.value::TIMESTAMPTZ > k.waited_at
+           AND NOT EXISTS (SELECT 1 FROM github_open_issues o
+                           WHERE o.repo_id = k.repo_id AND o.issue_number = k.issue_number)",
+    )
+    .bind(&repos)
+    .bind(&numbers)
+    .bind(&waited_at)
+    .bind(OPEN_ISSUES_REFRESHED_AT_KEY)
+    .fetch_all(pool)
+    .await?;
+    let mut satisfied = ClosedIssueWaits::new();
+    for ((campaign_id, node_id), _, _) in closed
+        .into_iter()
+        .filter_map(|idx| waiting.get(usize::try_from(idx - 1).ok()?))
+    {
+        satisfied
+            .entry(campaign_id.clone())
+            .or_default()
+            .insert(node_id.clone());
+    }
+    Ok(satisfied)
+}
+
+pub async fn open_issues_without_node(
+    pool: &PgPool,
+) -> Result<(Vec<OpenIssueWithoutNode>, BTreeMap<String, DateTime<Utc>>), CampaignError> {
+    let linked_nodes: Vec<(String, String, Json<NodeStatus>)> = sqlx::query_as(
+        "SELECT n->>'id', n->>'issue_url', n->'status'
+         FROM campaigns c CROSS JOIN LATERAL jsonb_array_elements(c.document->'nodes') n
+         WHERE c.document->>'status' = 'active' AND n->>'issue_url' IS NOT NULL",
+    )
+    .fetch_all(pool)
+    .await?;
+    let mut repos = BTreeSet::new();
+    let mut linked: HashMap<(String, i64), (bool, Vec<String>)> = HashMap::new();
+    for (node_id, url, Json(status)) in linked_nodes {
+        let Some(issue) = issue_identity(Some(&url)) else {
+            continue;
+        };
+        repos.insert(issue.0.clone());
+        let entry = linked.entry(issue).or_default();
+        if matches!(status, NodeStatus::Completed | NodeStatus::Skipped) {
+            entry.1.push(node_id);
+        } else {
+            entry.0 = true;
+        }
+    }
+    let repos: Vec<String> = repos.into_iter().collect();
+    let rows: Vec<SnapshotRow> = sqlx::query_as(
+        "SELECT r.repo_id, m.value::TIMESTAMPTZ AS refreshed_at,
+                o.issue_number, o.title, o.url, o.observed_at
+         FROM UNNEST($1::TEXT[]) AS r(repo_id)
+         LEFT JOIN kv_meta m ON m.key = $2 || r.repo_id
+         LEFT JOIN github_open_issues o ON o.repo_id = r.repo_id
+         ORDER BY r.repo_id, o.issue_number",
+    )
+    .bind(&repos)
+    .bind(OPEN_ISSUES_REFRESHED_AT_KEY)
+    .fetch_all(pool)
+    .await?;
+    let mut refreshed_at = BTreeMap::new();
+    let mut without_node = Vec::new();
+    for row in rows {
+        let repo = row.repo_id;
+        if let Some(at) = row.refreshed_at {
+            refreshed_at.insert(repo.clone(), at);
+        }
+        let (Some(number), Some(title), Some(url), Some(observed_at)) =
+            (row.issue_number, row.title, row.url, row.observed_at)
+        else {
+            continue;
+        };
+        let (open_node, finished_nodes) =
+            linked.remove(&(repo.clone(), number)).unwrap_or_default();
+        if !open_node {
+            without_node.push(OpenIssueWithoutNode {
+                repo,
+                number,
+                url,
+                title,
+                observed_at,
+                finished_nodes,
+            });
+        }
+    }
+    Ok((without_node, refreshed_at))
+}

@@ -356,7 +356,9 @@ class Launder:
     glob: bool
 
 
-def collect_launderers(repo_root: Path) -> tuple[list[Launder], list[Violation]]:
+def collect_launderers(
+    repo_root: Path, *, files: list[Path] | None = None
+) -> tuple[list[Launder], list[Violation]]:
     """Names any `pub use` under `src/**` launders out of the inflight module.
 
     Seeded with the `inflight` segment and closed to a fixpoint, so a re-export
@@ -369,26 +371,20 @@ def collect_launderers(repo_root: Path) -> tuple[list[Launder], list[Violation]]
     if not src_root.is_dir():
         return [], []
 
-    tree_rels = {relative_to(repo_root, path) for path in tree_files(repo_root)}
-    candidates = [
-        path
+    if files is None:
+        files = tree_files(repo_root)
+    tree_rels = {relative_to(repo_root, path) for path in files}
+    candidates: dict[Path, str | None] = {
+        path: None
         for path in sorted(src_root.rglob("*.rs"))
         if path.is_file() and relative_to(repo_root, path) not in tree_rels
-    ]
+    }
 
-    raw_cache: dict[Path, str] = {}
     leaf_cache: dict[Path, list[tuple[tuple[str, ...], str | None, int]]] = {}
     violations: list[Violation] = []
 
-    def raw_of(path: Path) -> str:
-        if path not in raw_cache:
-            raw_cache[path] = path.read_text(encoding="utf-8", errors="replace")
-        return raw_cache[path]
-
-    def leaves_of(path: Path) -> list[tuple[tuple[str, ...], str | None, int]]:
-        if path in leaf_cache:
-            return leaf_cache[path]
-        cleaned, ambiguous = neutralize_source(raw_of(path))
+    def parse_leaves(path: Path, raw: str) -> list[tuple[tuple[str, ...], str | None, int]]:
+        cleaned, ambiguous = neutralize_source(raw)
         if ambiguous:
             violations.append(
                 Violation(
@@ -399,42 +395,52 @@ def collect_launderers(repo_root: Path) -> tuple[list[Launder], list[Violation]]
                     "re-exports cannot be read; failing closed",
                 )
             )
-            leaf_cache[path] = []
             return []
-        # A re-export may be laid over a name the same file bound privately, so
-        # each leaf's head is rewritten through this file's own bindings before
-        # the closure matches segments against it.
         bindings = file_local_bindings(cleaned)
         found: list[tuple[tuple[str, ...], str | None, int]] = []
         for item in REEXPORT_ITEM.finditer(cleaned):
             line = line_of(cleaned, item.start())
             for full, name in expand_use_tree(item.group(1)):
                 found.append((resolve_file_local(full, bindings), name, line))
-        leaf_cache[path] = found
         return found
+
+    def matches_frontier(path: Path) -> bool:
+        raw = candidates[path]
+        first_read = raw is None
+        if raw is None:
+            raw = path.read_text(encoding="utf-8", errors="replace")
+            candidates[path] = raw
+        elif path in leaf_cache:
+            if any(not frontier.isdisjoint(full) for full, _, _ in leaf_cache[path]):
+                return True
+            if all(next_frontier.isdisjoint(full) for full, _, _ in leaf_cache[path]):
+                return False
+        if not any(word in raw for word in frontier):
+            if first_read and ("pub" not in raw or "use" not in raw):
+                del candidates[path]
+            return False
+        if path not in leaf_cache:
+            if not REEXPORT_PREFILTER.search(raw):
+                del candidates[path]
+                return False
+            leaf_cache[path] = parse_leaves(path, raw)
+        return True
 
     tainted = {INFLIGHT_MODULE}
     frontier = set(tainted)
     laundered: dict[str, Launder] = {}
     while frontier:
-        # Neutralizing is the expensive step, so only files whose RAW text
-        # already contains a tainted word can contribute. Neutralizing only
-        # ever blanks text, so this prefilter is a superset — never a miss.
-        round_files = [
-            path
-            for path in candidates
-            if any(word in raw_of(path) for word in frontier)
-            and REEXPORT_PREFILTER.search(raw_of(path))
-        ]
-        frontier = set()
-        for path in round_files:
+        next_frontier: set[str] = set()
+        for path in list(candidates):
+            if not matches_frontier(path):
+                continue
             rel = relative_to(repo_root, path)
-            for full, name, line in leaves_of(path):
+            pending = False
+            for full, name, line in leaf_cache[path]:
                 if not tainted.intersection(full):
+                    pending = True
                     continue
                 if name is None:
-                    # A `*` re-export publishes an unenumerable set; the module
-                    # that holds it becomes the forbidden segment instead.
                     name = module_name_of(rel)
                     if not name:
                         continue
@@ -445,7 +451,11 @@ def collect_launderers(repo_root: Path) -> tuple[list[Launder], list[Violation]]
                     continue
                 laundered[name] = Launder(name, f"{rel}:{line}", glob)
                 tainted.add(name)
-                frontier.add(name)
+                next_frontier.add(name)
+            if not pending:
+                del candidates[path]
+                del leaf_cache[path]
+        frontier = next_frontier
 
     return [laundered[name] for name in sorted(laundered)], violations
 
@@ -524,9 +534,11 @@ def included_paths(
 
 
 def scan_row_independence(
-    repo_root: Path, laundered: list[Launder] | None = None
+    repo_root: Path, laundered: list[Launder] | None = None,
+    *, files: list[Path] | None = None,
 ) -> list[Violation]:
-    files = tree_files(repo_root)
+    if files is None:
+        files = tree_files(repo_root)
     if not files:
         # An empty scan set must never read as a clean scan.
         return [
@@ -540,7 +552,7 @@ def scan_row_independence(
         ]
 
     if laundered is None:
-        laundered, _ = collect_launderers(repo_root)
+        laundered, _ = collect_launderers(repo_root, files=files)
 
     violations: list[Violation] = []
     queue = list(files)
@@ -656,7 +668,9 @@ def normalize_prose(text: str) -> str:
     return re.sub(r"\s+", " ", text.replace("**", "").replace("`", ""))
 
 
-def scan_change_surface(repo_root: Path) -> list[Violation]:
+def scan_change_surface(
+    repo_root: Path, *, files: list[Path] | None = None
+) -> list[Violation]:
     doc = repo_root / CHANGE_SURFACES_DOC
     if not doc.is_file():
         return [
@@ -730,7 +744,9 @@ def scan_change_surface(repo_root: Path) -> list[Violation]:
             )
 
     # Every file in the tree must be covered by a declared glob.
-    for path in tree_files(repo_root):
+    if files is None:
+        files = tree_files(repo_root)
+    for path in files:
         rel = path.relative_to(repo_root).as_posix()
         if any(
             rel == glob or fnmatch.fnmatch(rel, glob) or fnmatch.fnmatch(rel, glob + "/*")
@@ -750,18 +766,22 @@ def scan_change_surface(repo_root: Path) -> list[Violation]:
     return violations
 
 
-def scan(repo_root: Path) -> tuple[list[Violation], list[Launder]]:
+def scan(
+    repo_root: Path, *, files: list[Path] | None = None
+) -> tuple[list[Violation], list[Launder]]:
     """Every violation, plus the launder closure the summary line reports.
 
     The closure is walked once and handed back rather than recomputed, because
     it is the only pass in this gate that reads the whole of `src/**`.
     """
 
-    laundered, launder_violations = collect_launderers(repo_root)
+    if files is None:
+        files = tree_files(repo_root)
+    laundered, launder_violations = collect_launderers(repo_root, files=files)
     violations = (
-        scan_row_independence(repo_root, laundered)
+        scan_row_independence(repo_root, laundered, files=files)
         + launder_violations
-        + scan_change_surface(repo_root)
+        + scan_change_surface(repo_root, files=files)
     )
     return violations, laundered
 
@@ -780,7 +800,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     repo_root = Path(args.repo_root).resolve()
 
-    violations, laundered = scan(repo_root)
+    files = tree_files(repo_root)
+    violations, laundered = scan(repo_root, files=files)
     if violations:
         print(
             "reachability row-independence gate FAILED "
@@ -792,7 +813,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     print(
-        f"reachability row-independence OK: {len(tree_files(repo_root))} file(s) "
+        f"reachability row-independence OK: {len(files)} file(s) "
         f"carry no inflight path and none of the {len(laundered)} name(s) "
         "re-exported out of the inflight module elsewhere in src/, and the "
         "relay_reachability change surface owns them (source lint, not a type "

@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 from collections import Counter
 from dataclasses import dataclass
+from functools import lru_cache
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -86,9 +87,12 @@ def crate_sources(root: Path) -> set[Path]:
 
 
 def requires_test(predicate: str, *, dependency_test: bool = True) -> bool:
-    return bool(TEST_WORD.search(predicate)) and cfg_requires_test(
-        predicate.strip().removesuffix(","), strict=not dependency_test, dependency_test=dependency_test
-    )
+    return bool(TEST_WORD.search(predicate)) and _requires_test(predicate.strip().removesuffix(","), dependency_test)
+
+
+@lru_cache(maxsize=512)
+def _requires_test(predicate: str, dependency_test: bool) -> bool:
+    return cfg_requires_test(predicate, strict=not dependency_test, dependency_test=dependency_test)
 
 
 def end_group(code: str, opening: int) -> int:

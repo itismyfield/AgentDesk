@@ -187,7 +187,7 @@ pub(super) async fn submit_stale_foreign_inflight_cancel(
             (
                 provider.clone(),
                 super::super::turn_finalizer::TerminalEvent::Cancel,
-                stale_foreign_cancel_finalize_context(),
+                foreign_finalize_context(),
             ),
             Some(probe.finalizer_claim_snapshot.clone()),
             shared.clone(),
@@ -332,7 +332,7 @@ async fn submit_committed_foreign_inflight_complete(
             (
                 provider.clone(),
                 super::super::turn_finalizer::TerminalEvent::Complete,
-                committed_foreign_complete_finalize_context(),
+                foreign_finalize_context(),
             ),
             Some(probe.finalizer_claim_snapshot.clone()),
             shared.clone(),

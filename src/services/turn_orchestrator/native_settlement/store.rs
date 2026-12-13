@@ -5,7 +5,7 @@ use std::thread::JoinHandle;
 
 use serde::{Deserialize, Serialize};
 
-use super::{Budget, ChannelSettlement, Refusal, SettlementEvent, State};
+use super::{Budget, ChannelSettlement, MigrationDrain, Refusal, SettlementEvent, State};
 use crate::domain::replay_evidence::recovery::root::OwnedRuntimeRoot;
 use crate::services::discord::runtime_store::AtomicWriteContext;
 use crate::services::discord::runtime_store::durable_publish::{
@@ -19,6 +19,7 @@ static OPEN: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Default::default)
 #[derive(Debug, PartialEq, Eq)]
 pub enum StoreError {
     InvalidNamespace,
+    Reservation(String),
     ForeignRoot,
     PredecessorLive,
     Unreadable(String),
@@ -48,12 +49,15 @@ impl Drop for Slot {
     }
 }
 
-type Worker = JoinHandle<Result<FlushStatus, String>>;
+struct Worker {
+    thread: JoinHandle<Result<FlushStatus, String>>,
+    done: tokio::sync::oneshot::Receiver<()>,
+}
 
 pub struct ChannelStore {
     _root: OwnedRuntimeRoot,
     runtime: PathBuf,
-    namespace: String,
+    pub(super) namespace: String,
     settlement: ChannelSettlement,
     flight: Option<(u64, usize, Worker)>,
     size: usize,
@@ -68,10 +72,13 @@ impl ChannelStore {
         channel: u64,
         budget: Budget,
     ) -> Result<Self, StoreError> {
-        let named = namespace
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_');
-        if namespace.is_empty() || !named {
+        let named = namespace.split('/').all(|part| {
+            !part.is_empty()
+                && part
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+        });
+        if !named || namespace.matches('/').count() > 1 {
             return Err(StoreError::InvalidNamespace);
         }
         let runtime = runtime_root
@@ -81,16 +88,17 @@ impl ChannelStore {
             return Err(StoreError::ForeignRoot);
         }
         let dir = runtime.join("runtime/native-settlement");
-        let path = dir.join(namespace).join(format!("{channel}.json"));
+        let path = dir
+            .join(namespace.replace('/', "~"))
+            .join(format!("{channel}.json"));
         let mut open = OPEN.lock().unwrap_or_else(|error| error.into_inner());
         if !open.insert(path.clone()) {
             return Err(StoreError::PredecessorLive);
         }
         drop(open);
         let slot = Slot(path);
-        let settlement = load(&slot.0, namespace, channel, budget)?;
-        let bytes = encode(namespace, channel, settlement.epoch, &settlement.committed)
-            .map_err(StoreError::PublishFailed)?;
+        let mut settlement = load(&slot.0, namespace, channel, budget)?;
+        let bytes = opening_snapshot(namespace, &mut settlement)?;
         confirmed(write(&runtime, &slot.0, &bytes))?;
         Ok(Self {
             _root: root.clone(),
@@ -114,23 +122,9 @@ impl ChannelStore {
         else {
             return Ok(None);
         };
-        let encoded = match &self.settlement.pending {
-            Some(state) => encode(
-                &self.namespace,
-                self.settlement.channel,
-                self.settlement.epoch,
-                state,
-            ),
-            None => Err("candidate missing".into()),
-        };
+        let encoded = candidate(&self.namespace, &mut self.settlement, self.size);
         let (root, path) = (self.runtime.clone(), self.slot.0.clone());
         let refused = match encoded {
-            Ok(bytes)
-                if bytes.len() > self.settlement.budget.candidate_bytes
-                    && bytes.len() > self.size =>
-            {
-                StoreError::Refused(Refusal::OverBudget)
-            }
             Ok(bytes) => {
                 let len = bytes.len();
                 match publish(root, path, bytes) {
@@ -141,17 +135,39 @@ impl ChannelStore {
                     Err(error) => StoreError::PublishFailed(error),
                 }
             }
-            Err(error) => StoreError::PublishFailed(error),
+            Err(error) => error,
         };
         self.settlement.commit_failed(revision);
         Err(refused)
+    }
+
+    pub(super) async fn commit_new(
+        &mut self,
+        epoch: u64,
+        event: SettlementEvent,
+    ) -> Result<(), StoreError> {
+        let revision = self
+            .apply(epoch, event)?
+            .ok_or(StoreError::Refused(Refusal::AttemptExists))?;
+        if let Some((_, _, worker)) = &mut self.flight {
+            let _ = (&mut worker.done).await;
+        }
+        if self.wait_commit()? != Some(revision)
+            || self.settlement.revision() != revision
+            || self.settlement.epoch() != epoch
+        {
+            return Err(StoreError::Unconfirmed(
+                "stale commit acknowledgement".into(),
+            ));
+        }
+        Ok(())
     }
 
     pub fn wait_commit(&mut self) -> Result<Option<u64>, StoreError> {
         let Some((revision, len, worker)) = self.flight.take() else {
             return Ok(None);
         };
-        let Ok(written) = worker.join() else {
+        let Ok(written) = worker.thread.join() else {
             return Err(StoreError::Unconfirmed("store worker panicked".into()));
         };
         let result = confirmed(written);
@@ -170,16 +186,22 @@ impl ChannelStore {
 impl Drop for ChannelStore {
     fn drop(&mut self) {
         if let Some((_, _, worker)) = self.flight.take() {
-            let _ = worker.join();
+            let _ = worker.thread.join();
         }
     }
 }
 
 fn publish(root: PathBuf, path: PathBuf, bytes: String) -> Result<Worker, String> {
-    std::thread::Builder::new()
+    let (ready, done) = tokio::sync::oneshot::channel();
+    let thread = std::thread::Builder::new()
         .name("native-settlement-io".into())
-        .spawn(move || write(&root, &path, &bytes))
-        .map_err(|error| error.to_string())
+        .spawn(move || {
+            let result = write(&root, &path, &bytes);
+            let _ = ready.send(());
+            result
+        })
+        .map_err(|error| error.to_string())?;
+    Ok(Worker { thread, done })
 }
 
 fn write(root: &Path, path: &Path, bytes: &str) -> Result<FlushStatus, String> {
@@ -190,7 +212,10 @@ fn write(root: &Path, path: &Path, bytes: &str) -> Result<FlushStatus, String> {
 fn confirmed(written: Result<FlushStatus, String>) -> Result<(), StoreError> {
     match written {
         Ok(FlushStatus::SyncFailed { error, .. }) => Err(StoreError::Unconfirmed(error)),
-        Ok(_) => Ok(()),
+        Ok(FlushStatus::UnflushedPlatform) => {
+            Err(StoreError::Unconfirmed("directory sync unsupported".into()))
+        }
+        Ok(FlushStatus::Flushed) => Ok(()),
         Err(error) => Err(StoreError::PublishFailed(error)),
     }
 }
@@ -210,6 +235,73 @@ fn encode(namespace: &str, channel: u64, epoch: u64, state: &State) -> Result<St
         state,
     };
     serde_json::to_string(&envelope).map_err(|error| error.to_string())
+}
+
+fn opening_snapshot(
+    namespace: &str,
+    settlement: &mut ChannelSettlement,
+) -> Result<String, StoreError> {
+    let (channel, epoch) = (settlement.channel, settlement.epoch);
+    let state = &mut settlement.committed;
+    let snapshot =
+        |state: &State| encode(namespace, channel, epoch, state).map_err(StoreError::PublishFailed);
+    let bytes = snapshot(state)?;
+    if let Some(drain) = &state.migration_drain {
+        if bytes.len() as u64 > drain.quota {
+            return Err(StoreError::Corrupt("migration quota exceeded".into()));
+        }
+        return Ok(bytes);
+    }
+    if settlement.budget.normal(state, bytes.len() as u128) {
+        return Ok(bytes);
+    }
+    state.migration_drain =
+        Some(MigrationDrain::freeze(state, bytes.len()).map_err(StoreError::PublishFailed)?);
+    snapshot(state)
+}
+
+fn candidate(
+    namespace: &str,
+    settlement: &mut ChannelSettlement,
+    size: usize,
+) -> Result<String, StoreError> {
+    let (channel, epoch, budget) = (settlement.channel, settlement.epoch, settlement.budget);
+    let state = settlement
+        .pending
+        .as_mut()
+        .ok_or_else(|| StoreError::PublishFailed("candidate missing".into()))?;
+    let snapshot =
+        |state: &State| encode(namespace, channel, epoch, state).map_err(StoreError::PublishFailed);
+    let limit = if let Some(drain) = state.migration_drain.take() {
+        let mut bytes = snapshot(state)?;
+        let epoch_room = (u64::MAX.ilog10() - epoch.ilog10()) as usize;
+        let excess = (bytes.len() + epoch_room).saturating_sub(budget.candidate_bytes);
+        if excess > 0 && budget.admits(state) {
+            let before = state.attempts.len();
+            budget.prune(state, excess);
+            if state.attempts.len() != before {
+                bytes = snapshot(state)?;
+            }
+        }
+        let reserve = drain
+            .completion_reserve(state)
+            .map_err(StoreError::PublishFailed)?;
+        if bytes.len() as u64 <= drain.quota
+            && budget.normal(state, (bytes.len() + epoch_room) as u128 + reserve)
+        {
+            return Ok(bytes);
+        }
+        let quota = drain.quota;
+        state.migration_drain = Some(drain);
+        quota
+    } else {
+        size.max(budget.candidate_bytes) as u64
+    };
+    let bytes = snapshot(state)?;
+    if bytes.len() as u64 > limit {
+        return Err(StoreError::Refused(Refusal::OverBudget));
+    }
+    Ok(bytes)
 }
 
 fn load(

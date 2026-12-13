@@ -15,7 +15,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = REPO_ROOT / "scripts/check_test_mutex_poison_recovery.py"
@@ -272,6 +272,31 @@ fn case() {
 
 
 class LexerRegression(GateCase):
+    def test_skips_unrelated_source_and_reports_multiline_lock(self) -> None:
+        unrelated = "pub fn unrelated() { local.lock(); }\n"
+        self.write(unrelated, "src/unrelated.rs")
+        self.write(
+            "pub static SHARED_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());\n",
+            "src/lib.rs",
+        )
+        source = """fn case() {
+    let _guard = crate::SHARED_TEST_LOCK /**/
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+}
+"""
+        self.write(source)
+        rc, out, _ = self.run_gate()
+        self.assertEqual(rc, 0)
+        self.assertIn("3 file(s) scanned", out)
+
+        self.write(source.replace("unwrap_or_else(|p| p.into_inner())", "unwrap()"))
+        with patch.object(gate, "_lex_rust_tokens", wraps=gate._lex_rust_tokens) as lexer:
+            rc, _, error = self.run_gate()
+        self.assertEqual(rc, 1)
+        self.assertIn("src/service.rs:2: SHARED_TEST_LOCK.lock().unwrap()", error)
+        self.assertNotIn(call(unrelated), lexer.call_args_list)
+
     def test_urls_and_raw_strings_do_not_desynchronize_discard_detection(self) -> None:
         fixtures = (
             ("d1_no_slashes", '"https:_example.com/docs"'),
@@ -394,6 +419,21 @@ fn comments() { /* ordinary */ /* nested /* inner */ tail */ }
 
 
 class InventoryScope(GateCase):
+    def test_inventory_lexes_only_possible_mutex_declarations(self) -> None:
+        self.write("fn local() { let m: Mutex<()> = Mutex::new(()); }", "src/local.rs")
+        self.write("use std::sync::Mutex; static COUNT: u32 = 0;", "src/count.rs")
+        lock = "static LOCK: Mutex /* gap */ <()> = Mutex::new(());"
+        accessor = "fn shared_env_lock() -> &'static std::sync::Mutex<()> { &crate::LOCK }"
+        self.write(lock, "src/lib.rs")
+        self.write(accessor, "src/shared.rs")
+        files = sorted((self.root / "src").glob("*.rs"))
+        with patch.object(gate, "_lex_rust_tokens", wraps=gate._lex_rust_tokens) as lexer:
+            inventory = gate.discover_inventory(self.root, files)
+        self.assertEqual(
+            inventory, {"LOCK": ["src/lib.rs"], "shared_env_lock": ["src/shared.rs"]}
+        )
+        self.assertCountEqual(lexer.call_args_list, [call(lock), call(accessor)])
+
     def test_accessor_returning_static_unit_mutex_is_covered(self) -> None:
         self.write(
             """

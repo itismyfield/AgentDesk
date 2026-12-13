@@ -3,12 +3,13 @@
 //! A consent release may rearm only the original row carrying a before-effects custody marker.
 use super::IntakeOutboxRow;
 use super::consent_projection::project;
+use crate::db::channel_custody_lock;
 use crate::domain::intake_consent::{
     HoldInput, Marker, PREFIX, REARM_PREFIX, RearmMarker, marker, permits_custody,
 };
 use crate::domain::intake_identity::OwnerIdentity;
 use crate::intake_consent_authority::BeforeEffects;
-use sqlx::PgPool;
+use sqlx::{PgPool, Postgres, Transaction};
 
 #[derive(sqlx::FromRow)]
 struct Snapshot {
@@ -19,6 +20,21 @@ struct Snapshot {
 
 fn payload(row: &IntakeOutboxRow) -> Result<String, String> {
     project(row).payload.digest()
+}
+
+async fn owner_valid(
+    tx: &mut Transaction<'_, Postgres>,
+    identity: &OwnerIdentity,
+    row: &IntakeOutboxRow,
+) -> Result<bool, String> {
+    match (&row.owner_instance_id, row.owner_generation) {
+        (None, None) => Ok(true),
+        (Some(owner), Some(generation)) => sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM intake_session_owners WHERE provider=$1 AND raw_channel_id=$2 AND status='active' AND owner_instance_id=$3 AND generation=$4)")
+            .bind(identity.provider()).bind(identity.raw_channel_id()).bind(owner).bind(generation)
+            .fetch_one(&mut **tx).await.map_err(|e| e.to_string()),
+        _ => Ok(false),
+    }
 }
 
 /// Never creates a row, attempt or payload. A released marker stays with the original row forever.
@@ -34,9 +50,7 @@ pub async fn release(
     let (consent, nonce) = receipt;
     let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
     let identity = OwnerIdentity::new(provider, &channel.to_string());
-    sqlx::query("SELECT pg_advisory_xact_lock($1)")
-        .bind(identity.advisory_key())
-        .execute(&mut *tx)
+    channel_custody_lock::lock(&mut tx, &identity)
         .await
         .map_err(|e| e.to_string())?;
     let Snapshot { row, last_error } =
@@ -73,15 +87,7 @@ pub async fn release(
     {
         return Err("consent outbox claim or generation changed; preserve its original row".into());
     }
-    let owner_valid = match (&row.owner_instance_id, row.owner_generation) {
-        (None, None) => true,
-        (Some(owner), Some(generation)) => sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS (SELECT 1 FROM intake_session_owners WHERE provider=$1 AND raw_channel_id=$2 AND status='active' AND owner_instance_id=$3 AND generation=$4)")
-            .bind(identity.provider()).bind(identity.raw_channel_id()).bind(owner).bind(generation)
-            .fetch_one(&mut *tx).await.map_err(|e| e.to_string())?,
-        _ => false,
-    };
-    if !owner_valid {
+    if !owner_valid(&mut tx, &identity, &row).await? {
         return Err("consent outbox owner retired; preserve its original row".into());
     }
     held.released = true;
@@ -106,9 +112,7 @@ pub async fn return_before_record(pool: &PgPool, proof: BeforeEffects) -> Result
     }
     let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
     let identity = OwnerIdentity::new(&expected.provider, &expected.channel_id);
-    sqlx::query("SELECT pg_advisory_xact_lock($1)")
-        .bind(identity.advisory_key())
-        .execute(&mut *tx)
+    channel_custody_lock::lock(&mut tx, &identity)
         .await
         .map_err(|e| e.to_string())?;
     let current: Option<Snapshot> =
@@ -129,15 +133,7 @@ pub async fn return_before_record(pool: &PgPool, proof: BeforeEffects) -> Result
     {
         return Ok(false);
     }
-    let owner_valid = match (&row.owner_instance_id, row.owner_generation) {
-        (None, None) => true,
-        (Some(owner), Some(generation)) => sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS (SELECT 1 FROM intake_session_owners WHERE provider=$1 AND raw_channel_id=$2 AND status='active' AND owner_instance_id=$3 AND generation=$4)")
-            .bind(identity.provider()).bind(identity.raw_channel_id()).bind(owner).bind(generation)
-            .fetch_one(&mut *tx).await.map_err(|e| e.to_string())?,
-        _ => false,
-    };
-    if !owner_valid {
+    if !owner_valid(&mut tx, &identity, &row).await? {
         return Ok(false);
     }
     let marker = RearmMarker {
@@ -171,9 +167,7 @@ pub async fn hold_before_effects(
     }
     let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
     let identity = OwnerIdentity::new(&row.provider, &row.channel_id);
-    sqlx::query("SELECT pg_advisory_xact_lock($1)")
-        .bind(identity.advisory_key())
-        .execute(&mut *tx)
+    channel_custody_lock::lock(&mut tx, &identity)
         .await
         .map_err(|e| e.to_string())?;
     let Snapshot {

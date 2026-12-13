@@ -130,12 +130,12 @@ db:
                 ScanCountingText.scanned += max(0, stop - start)
                 return found
 
-        filler = "".join(f"    var pad{i} = {i};\n" for i in range(40))
+        filler = "".join(f'    var pad{i} = "한글 ✓ {i}";\n' for i in range(40))
         source = (
             "module.exports = {\n"
             "  onTick: function() {\n"
             "    var db = agentdesk.db;\n"
-            "    var run = agentdesk.db.execute;\n"
+            '    const run = agentdesk.db["execute"];\n'
             + filler
             + '    agentdesk.db.query("SELECT 1");\n'
             + filler

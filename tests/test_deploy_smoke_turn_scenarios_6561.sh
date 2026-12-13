@@ -114,7 +114,7 @@ run_case() {
     (
         for assignment in "$@"; do export "${assignment?}"; done
         export FAKE_ARGV_LOG="$root/argv" FAKE_SERVER_LOG="$root/release/logs/dcserver.stdout.log" FIXTURES
-        ADK_REL="$root/release"; REPO="$REPO_ROOT"; ADK_DEFAULT_LOOPBACK=127.0.0.1; REL_PORT=1
+        ADK_REL="$root/release"; REPO="$REPO_ROOT"; ADK_DEFAULT_LOOPBACK=127.0.0.1; REL_PORT="${FAKE_REL_PORT:-1}"
         POST_DEPLOY_SMOKE_STAMP=fixture; POST_DEPLOY_SMOKE_EVIDENCE="$root/evidence"
         POST_DEPLOY_SMOKE_TMP_DIR="$root/tmp"; POST_DEPLOY_SMOKE_LOG_PATH="$ADK_REL/logs/dcserver.stdout.log"
         POST_DEPLOY_SMOKE_LOG_FINGERPRINT_CAP=4096
@@ -245,6 +245,50 @@ grep -q '^COVERAGE=E-50=skipped E-51=skipped$' "$root/out" || fail_test "standby
 root=$(run_case busy 1000000000000047611 "$two_cells" 1)
 grep -q '^COVERAGE=E-50=skipped E-51=skipped$' "$root/out" || fail_test "busy: coverage $(cat "$root/out")"
 [ ! -s "$root/argv" ] || fail_test "busy: driver ran"
+
+QUOTA_ROOT="$TMP_ROOT/quota-server"
+mkdir -p "$QUOTA_ROOT"
+mkfifo "$QUOTA_ROOT/port"
+python3 - "$QUOTA_ROOT" <<'PY' &
+import http.server, json, pathlib, sys, time
+root = pathlib.Path(sys.argv[1])
+
+class Quota(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.headers.get("Origin") != f"http://127.0.0.1:{self.server.server_port}":
+            return self.send_error(401)
+        if self.path != "/api/rate-limits?channel_id=1000000000000084751":
+            return self.send_error(404)
+        payload = {"channel_profiles": {"codex": ["default"]}, "providers": [
+            {"provider": "codex", "profile_id": "default", "stale": (root / "stale").exists(),
+             "buckets": [{"name": "7d", "remaining": 0, "reset": int(time.time()) + 3600}]}]}
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(json.dumps(payload).encode())
+        if payload["providers"][0]["stale"]:
+            (root / "served-stale").touch()
+
+server = http.server.HTTPServer(("127.0.0.1", 0), Quota)
+(root / "port").write_text(f"{server.server_port}\n")
+server.serve_forever()
+PY
+QUOTA_SERVER_PID=$!
+trap 'kill "$QUOTA_SERVER_PID" 2>/dev/null; rm -rf "$TMP_ROOT"' EXIT
+read -r quota_port < "$QUOTA_ROOT/port"
+root=$(run_case quota_exhausted 1000000000000047611 "$two_cells" 0 "FAKE_REL_PORT=$quota_port" FAKE_MODE_E_51=withheld)
+grep -q '^RC=0$' "$root/out" || fail_test "quota_exhausted: rc $(cat "$root/out")"
+grep -q '^COVERAGE=E-50=pass E-51=skipped$' "$root/out" || fail_test "quota_exhausted: coverage $(cat "$root/out")"
+grep -Eq '^relay E-51=skipped: provider quota exhausted \(codex 7d reset=[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2} KST\)$' "$root/evidence" \
+    || fail_test "quota_exhausted: note $(cat "$root/evidence")"
+! grep -q -- '--filter E-51 ' "$root/argv" || fail_test "quota_exhausted: E-51 driver ran"
+! grep -q '^FAIL:' "$root/evidence" || fail_test "quota_exhausted: FAIL recorded"
+[ ! -f "$root/alert" ] || fail_test "quota_exhausted: false alarm"
+
+touch "$QUOTA_ROOT/stale"
+root=$(run_case quota_stale 1000000000000047611 "$two_cells" 0 "FAKE_REL_PORT=$quota_port")
+[ -f "$QUOTA_ROOT/served-stale" ] || fail_test "quota_stale: response not served"
+grep -q '^COVERAGE=E-50=pass E-51=pass$' "$root/out" || fail_test "quota_stale: coverage $(cat "$root/out")"
+grep -q -- '--filter E-51 ' "$root/argv" || fail_test "quota_stale: E-51 did not run"
 
 herdr_cells="$two_cells
 session_hosts:

@@ -1,6 +1,7 @@
 import copy
 from pathlib import Path
 import unittest
+from unittest import mock
 import json
 import subprocess
 import os
@@ -27,8 +28,12 @@ def valid(document):
 
 
 class QualityWiringTest(unittest.TestCase):
-    def setUp(self):
-        self.document = json.loads(subprocess.check_output(["ruby", "-ryaml", "-rjson", "-e", "puts JSON.generate(YAML.load_file(ARGV[0]))", str(ROOT / ".github/workflows/ci-main.yml")]))
+    @classmethod
+    def setUpClass(cls):
+        cls.document = json.loads(subprocess.check_output([
+            "ruby", "-ryaml", "-rjson", "-e", "puts JSON.generate(YAML.load_file(ARGV[0]))",
+            str(ROOT / ".github/workflows/ci-main.yml"),
+        ]))
 
     def test_clean(self):
         self.assertTrue(valid(self.document))
@@ -40,6 +45,20 @@ class QualityWiringTest(unittest.TestCase):
             document = copy.deepcopy(self.document)
             next(s for s in document["jobs"]["lint"]["steps"] if s.get("name") == "just lint")["run"] = replacement
             self.assertFalse(valid(document))
+
+    def test_clean_and_weakened_checks_parse_main_once(self):
+        class MainChecks(QualityWiringTest):
+            pass
+
+        suite = unittest.TestSuite([
+            MainChecks("test_clean"),
+            MainChecks("test_weakening_observation_fails"),
+        ])
+        with mock.patch.object(subprocess, "check_output",
+                               return_value=json.dumps(self.document)) as parse:
+            result = suite.run(unittest.TestResult())
+        self.assertTrue(result.wasSuccessful(), result.errors + result.failures)
+        self.assertEqual(parse.call_count, 1)
 
     def test_strict_not_required(self):
         for filename in ("ci-pr.yml", "ci-main.yml"):

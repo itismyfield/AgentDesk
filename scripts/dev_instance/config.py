@@ -118,8 +118,9 @@ def check_claude_slot(value):
     if value['mode'] != 'test_slot':
         return
     slot = claude_slot_dir(value['login_home'], value['account_slot'])
+    credential = safe_absolute(slot / '.credentials.json')
     try:
-        for path, kind in ((slot, stat.S_ISDIR), (slot / '.credentials.json', stat.S_ISREG)):
+        for path, kind in ((slot, stat.S_ISDIR), (credential, stat.S_ISREG)):
             metadata = path.lstat()
             if not kind(metadata.st_mode) or metadata.st_uid != os.geteuid() or metadata.st_mode & 0o077:
                 raise ValueError()
@@ -328,7 +329,6 @@ def build_config(root: Path, profile: dict, api_port: int, pg_port: int,
         },
         "github": {"repos": [], "repo_dirs": {}},
         "mcp_servers": {}, "review_mcp_allowlist": [],
-        "mcp": {"watch_credentials": False},
         "review": {"enabled": False},
         "memory": {
             "backend": "file", "shared_knowledge_injection": "off",

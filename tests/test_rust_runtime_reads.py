@@ -88,7 +88,9 @@ class ScanTests(unittest.TestCase):
 
 
 def git(root: Path, *args: str) -> str:
-    return subprocess.check_output(["git", "-C", str(root), *args], text=True).strip()
+    return subprocess.check_output(
+        ["git", "-C", str(root), "-c", "user.email=ci@example.invalid", "-c", "user.name=CI guard test", *args],
+        text=True).strip()
 
 
 class RepositoryTests(unittest.TestCase):
@@ -96,14 +98,14 @@ class RepositoryTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.repo = Path(self.tmp.name)
-        git(self.repo, "init", "-q")
-        git(self.repo, "config", "user.email", "ci@example.invalid")
-        git(self.repo, "config", "user.name", "CI guard test")
-        source = self.repo / readers.SCENARIO_READER
-        source.parent.mkdir(parents=True)
-        source.write_bytes((ROOT / readers.SCENARIO_READER).read_bytes())
-        git(self.repo, "add", ".")
-        git(self.repo, "commit", "-qm", "reader fixture")
+        with mock.patch.object(subprocess, "check_output", wraps=subprocess.check_output) as output:
+            git(self.repo, "init", "-q")
+            source = self.repo / readers.SCENARIO_READER
+            source.parent.mkdir(parents=True)
+            source.write_bytes((ROOT / readers.SCENARIO_READER).read_bytes())
+            git(self.repo, "add", ".")
+            git(self.repo, "commit", "-qm", "reader fixture")
+        self.setup_git = [call.args[0] for call in output.call_args_list if call.args[0][0] == "git"]
 
     def test_allowtable_source_and_parse_only_shape_are_pinned(self) -> None:
         pin = readers.PARSE_ONLY_READERS[readers.SCENARIO_READER]
@@ -137,6 +139,8 @@ class RepositoryTests(unittest.TestCase):
         assert not blockers, blockers
 
     def test_source_pin_mutation_blocks_even_if_reader_path_literal_disappears(self) -> None:
+        self.assertLessEqual(len(self.setup_git), 3)
+        self.assertFalse(any("config" in command for command in self.setup_git))
         repo = self.repo
         source = repo / readers.SCENARIO_READER
         source.write_text(source.read_text().replace('"tests/e2e/tui_relay/scenarios"', '"indirect"'))
