@@ -442,7 +442,7 @@ use crate::services::claude_tui::hook_server::observation_ingress::tests::{Ingre
 use crate::services::discord::{self, queue_io::input_owner::admission};
 use crate::services::session_host::herdr_socket_rig_tests::{HerdrRig, KEY, NODE, PANE, SESSION};
 use crate::services::tui_o::writer::host;
-use crate::services::tui_prompt_dedupe::binding_events;
+use crate::services::tui_prompt_dedupe::{binding_context::PreparedIncarnation, binding_events};
 use adk_test_support::test_support::wait::{WAIT_CAP, poll_within};
 use serde_json::json;
 use std::io::Write;
@@ -540,7 +540,10 @@ async fn receipt_pane(
     let channel = ChannelId::new(CHANNEL);
     let session = uuid();
     let logical = ProviderKind::Claude.build_tmux_session_name(LABEL);
-    let nonce = uuid::Uuid::new_v4().simple().to_string();
+    let launch =
+        PreparedIncarnation::prepare("claude", &logical, Some(CHANNEL), Some(&session), false)
+            .unwrap();
+    let nonce = &launch.context.execution_nonce;
     let path = ingress.path(&session);
     std::fs::write(&path, "").unwrap();
     let source = source_id_for(&session, &path).unwrap();
@@ -586,8 +589,8 @@ async fn receipt_pane(
     owner.logical_key = logical.clone();
     owner.owner_node = NODE.into();
     owner.runtime_root = crate::config::runtime_root().unwrap().display().to_string();
-    let mut record = test_support::record(&owner, &nonce, HostedState::Bound);
-    record.expected = Some(rig.expected(&nonce));
+    let mut record = test_support::record(&owner, nonce, HostedState::Bound);
+    record.expected = Some(rig.expected(nonce));
     record.location = Some(HostedLocation {
         host: "herdr".into(),
         execution_node: NODE.into(),
@@ -598,7 +601,7 @@ async fn receipt_pane(
     });
     sqlx::query("INSERT INTO sessions(session_key,provider,status,identity_kind,discord_token_hash,channel_id,hosted_execution) VALUES ($1,'claude','idle','discord_channel',$2,$3,$4)")
         .bind(&key).bind(&shared.token_hash).bind(CHANNEL.to_string()).bind(test_support::wire(&record)).execute(pool).await.unwrap();
-    rig.run_provider(&rig.context(&nonce), false);
+    rig.run_provider(&launch.path, false);
     rig.show_panes(&[PANE]);
     let screen = Path::new(crate::runtime_layout::REPO_ROOT)
         .join("tests/fixtures/tui_input/claude-2.1.293-idle.txt");
@@ -811,8 +814,10 @@ async fn receipt_kickoff(dir: &Path, rig: &HerdrRig, ingress: &Ingress) {
         (key, actor)
     };
     let (_, actor) = register(&next, &shared).await;
+    capture.poll(&shared).await;
     writeln!(transcript, "{}", user("next-turn", body)).unwrap();
     capture.poll(&shared).await;
+    assert!(shared.turn_finalizer.native_boot_ready(channel).await);
     assert!(
         next.history
             .native_settlement(namespace, &next.ticket)
