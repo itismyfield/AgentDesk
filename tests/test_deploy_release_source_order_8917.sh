@@ -168,10 +168,10 @@ if (
     printf '#!/bin/sh\n[ -n "$CI_FIXTURE" ] || exit 1\ncat "$CI_FIXTURE"\n' >"$TMP_ROOT/provenance-bin/gh"
     chmod +x "$TMP_ROOT/provenance-bin/gh"
     export PATH="$TMP_ROOT/provenance-bin:$PATH"
-    DEPLOY_BUILD_PROFILE=release
-    CODESIGN_IDENTITY=
-    ALLOW_ADHOC_RELEASE_SIGN=0
-    STAGED_SOURCE_ID="$head x86_64-unknown-linux-gnu"
+    export DEPLOY_BUILD_PROFILE=release
+    export CODESIGN_IDENTITY=''
+    export ALLOW_ADHOC_RELEASE_SIGN=0
+    export STAGED_SOURCE_ID="$head x86_64-unknown-linux-gnu"
     _binary_build_flag() { printf 'unknown\n'; }
     _latest_postgres_migration_path() { :; }
     check_proof() {
@@ -186,7 +186,7 @@ assert artifact["cargo_lock_sha256"] == (sys.argv[3] or None), artifact
 PY
     }
     _prepare_release_source_provenance && _write_release_source_manifest && check_proof verified "$lock" || exit 1
-    CI_FIXTURE= _prepare_release_source_provenance
+    CI_FIXTURE='' _prepare_release_source_provenance
     _write_release_source_manifest && check_proof absent "$lock" || exit 1
     _prepare_release_source_provenance
     printf 'changed\n' >>"$REPO/Cargo.lock"
