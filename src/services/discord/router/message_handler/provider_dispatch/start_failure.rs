@@ -456,9 +456,15 @@ impl Failure {
         let before_key = turn.cancel.native_stop.receipt_sink().stopped_before_key();
         let stopped = cancelled || before_key;
         let can_rewind = !self.recovery.repaired() && !bound;
-        let pending = (can_rewind && error.tag() == Tag::PendingWait)
-            .then(|| RetryWaitCause::from_refusal(error.diagnostic()))
-            .flatten();
+        let pending = read
+            .as_ref()
+            .filter(|_| can_rewind && error.tag() == Tag::Unknown)
+            .and_then(|_| RetryWaitCause::from_refusal(error.diagnostic()));
+        let error = if pending.is_some() {
+            InputRefusal::not_sent(Tag::PendingWait, error.into_diagnostic())
+        } else {
+            error
+        };
         let unsent = can_rewind && error.kind() == RefusalKind::Unsent;
         if self.herdr_seed_stopped(&turn.cancel) {
             return Err(error);

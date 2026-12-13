@@ -379,7 +379,7 @@ fn placed_unproven_pending_recovery_pg() {
                     assert_eq!(state, Pending);
                     assert_ne!(successor, nonce);
                     assert_eq!(
-                        RetryWaitCause::from_refusal(&refused),
+                        RetryWaitCause::from_refusal(&refused.to_string()),
                         Some(RetryWaitCause::PendingUnproven { nonce: successor })
                     );
                 }
@@ -533,7 +533,10 @@ fn start_idle_closes_the_never_started_pending_before_the_launch_takes_the_origi
         let _launch = install_root_recovery_launch(channel(), stop);
         let front = grant(&node).await;
         let started = start_idle_for_test(node.shared.clone(), channel(), front.clone()).await;
-        assert_eq!(started, Err("NotSent(\"fixture_stop\")".to_string()));
+        assert_eq!(
+            started.map_err(String::from),
+            Err("NotSent(\"fixture_stop\")".to_string())
+        );
         assert_eq!((closes(&rig), state(&node).await), (1, Some(Retired)));
         let original = (
             front.0.clone(),

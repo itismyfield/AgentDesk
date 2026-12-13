@@ -1,6 +1,7 @@
 //! The actual early Busy leaf loses its exact pane before its first capture.
 use super::*;
 use crate::services::claude_tui::host_input::busy::BusyState;
+use crate::services::discord::queue_io::input_owner::refusal::Kind as RefusalKind;
 use crate::services::discord::queue_io::input_owner::{effect, held_watch};
 
 fn capture_race(active: bool, unknown: bool, successor: bool) {
@@ -111,7 +112,8 @@ fn capture_race(active: bool, unknown: bool, successor: bool) {
         assert!(
             result
                 .as_ref()
-                .is_err_and(|e| e.starts_with("NotSent(") && e.contains("PaneUnavailable")),
+                .is_err_and(|e| e.kind() == RefusalKind::Unsent
+                    && e.diagnostic().contains("PaneUnavailable")),
             "{result:?}"
         );
         assert_eq!(

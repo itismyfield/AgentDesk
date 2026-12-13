@@ -32,6 +32,7 @@ fn scoped_runtime_root() -> ScopedRuntimeRoot {
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn busy_result_warns_without_claiming_queue_reaction() {
+    use crate::services::discord::queue_io::input_owner::refusal::{InputRefusal, Tag};
     use crate::services::discord::router::intake_gate::busy_inject::test_support::open_gate;
     use crate::test_support::wait::{WAIT_CAP, await_within};
     use tracing::instrument::WithSubscriber;
@@ -56,10 +57,14 @@ async fn busy_result_warns_without_claiming_queue_reaction() {
     for (_gate, error, reason) in [
         (
             Some(open_gate(channel.get())),
-            "NotSent(private busy error)",
+            InputRefusal::not_sent(Tag::Unknown, "private busy error"),
             "busy_inject_queue_lookup_failed",
         ),
-        (None, "private busy error", "busy_inject_result_not_routed"),
+        (
+            None,
+            InputRefusal::unknown("private busy error"),
+            "busy_inject_result_not_routed",
+        ),
     ] {
         let output = tempfile::NamedTempFile::new().unwrap();
         let subscriber = tracing_subscriber::fmt()
@@ -75,7 +80,7 @@ async fn busy_result_warns_without_claiming_queue_reaction() {
                 channel,
                 &originals,
                 &[],
-                &Err(error.to_owned()),
+                &Err(error),
             )
             .with_subscriber(subscriber),
             WAIT_CAP,

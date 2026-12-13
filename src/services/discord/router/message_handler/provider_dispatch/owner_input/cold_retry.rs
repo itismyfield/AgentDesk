@@ -32,17 +32,12 @@ impl OwnedLaunch {
         let ended = driven.is_ok();
         self.guard.finish(driven).map_err(|diagnostic| {
             self.refusal.borrow_mut().take().unwrap_or_else(|| {
-                if ended {
-                    InputRefusal::not_sent(Tag::LaunchNotOwned, "launch_not_owned")
-                } else if crate::services::turn_orchestrator::RetryWaitCause::from_refusal(
-                    &diagnostic,
-                )
-                .is_some()
-                {
-                    InputRefusal::not_sent(Tag::PendingWait, diagnostic)
+                let tag = if ended {
+                    Tag::LaunchNotOwned
                 } else {
-                    InputRefusal::unknown(diagnostic)
-                }
+                    Tag::Unknown
+                };
+                InputRefusal::classified(Kind::Unknown, tag, diagnostic)
             })
         })
     }

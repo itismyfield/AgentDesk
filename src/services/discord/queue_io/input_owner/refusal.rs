@@ -149,7 +149,9 @@ impl InputRefusal {
             Tag::Modal => Hold::Modal,
             Tag::Dialog => Hold::Dialog,
             Tag::ScreenContention => Hold::ScreenContention,
-            Tag::OwnerChange | Tag::PaneMoved | Tag::OwnerRefused => Hold::OwnerChange,
+            Tag::OwnerChange | Tag::PaneMoved | Tag::OwnerRefused | Tag::TurnModeAwaited => {
+                Hold::OwnerChange
+            }
             Tag::Engine(refusal) => match refusal.hold {
                 Some(engine::Hold::OwnerChange) => Hold::OwnerChange,
                 Some(engine::Hold::ScreenContention) => Hold::ScreenContention,
@@ -240,7 +242,6 @@ impl InputRefusal {
             | Tag::WriterBoot
             | Tag::TransientIntake
             | Tag::TargetChanged
-            | Tag::TurnModeAwaited
             | Tag::StartWaits
             | Tag::BootstrapWaits
             | Tag::RootRecoveryHeld

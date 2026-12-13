@@ -4,6 +4,7 @@ use crate::services::discord::queue_io::input_owner::admission::{
     Admission as OwnerAdmission, AdmissionTicket, admit,
 };
 use crate::services::discord::queue_io::input_owner::claude_handoff;
+use crate::services::discord::queue_io::input_owner::refusal::Kind as RefusalKind;
 use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
 use crate::services::discord::{self as discord, SharedData, inflight};
 use crate::services::session_host;
@@ -822,7 +823,7 @@ fn an_early_new_herdr_execution_cannot_borrow_its_old_global_pin_pg() {
         assert!(
             result
                 .unwrap()
-                .is_err_and(|error| error.starts_with("NotSent("))
+                .is_err_and(|error| error.kind() == RefusalKind::Unsent)
         );
         assert_eq!(
             fx.rig.sends().len(),
@@ -1212,7 +1213,7 @@ fn an_input_before_source_promotion_wakes_once_on_its_authentic_hook_pg() {
         assert!(
             result
                 .unwrap()
-                .is_err_and(|error| error.starts_with("NotSent("))
+                .is_err_and(|error| error.kind() == RefusalKind::Unsent)
         );
         let after = dispatch::OwnerTurn::probes(CHANNEL);
         assert_eq!((after.0 - counts.0, after.1 - counts.1), (1, 0));

@@ -580,6 +580,7 @@ fn busy_arrival_before_row_handoff(merge: bool, missing: bool) {
                     .1
                     .as_ref()
                     .unwrap_err()
+                    .diagnostic()
                     .contains("TranscriptUnavailable")
             );
             rehydrate(&rig, &session);
@@ -1579,6 +1580,7 @@ impl AttachedOwner {
             .with_turn(&provider, Some(&self.rig.name), |turn, sender| {
                 execute_front(turn, sender, claim, owner, settled)
             })
+            .map_err(String::from)
     }
 
     fn settled(&self) {

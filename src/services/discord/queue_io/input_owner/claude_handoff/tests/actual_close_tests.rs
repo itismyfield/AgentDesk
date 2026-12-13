@@ -125,7 +125,7 @@ async fn active_legacy_first_message_begins_before_busy_registration_and_two_inp
             })
             .await
             .unwrap();
-        assert_eq!((drive.handoff)(front).await.unwrap_err(), HELD);
+        assert_eq!((drive.handoff)(front).await.unwrap_err().to_string(), HELD);
         let state = mailbox
             .v2_request(|slot| slot.as_ref().unwrap().json())
             .await
@@ -248,7 +248,7 @@ async fn handoff_retry_notice_enqueue_failure_warns_pg() {
                     })
                     .await
                     .unwrap();
-                assert_eq!((drive.handoff)(front).await.unwrap_err(), HELD);
+                assert_eq!((drive.handoff)(front).await.unwrap_err().to_string(), HELD);
             }
         }
         .with_subscriber(subscriber),
@@ -462,7 +462,7 @@ async fn f3_a_changed_pin_holds_the_original_without_launching_or_closing_a_peer
     let wake_guard = WakeGuard(channel);
     assert!(previous.is_none());
     old.revoke_nonce_on_recheck();
-    assert_eq!((drive.handoff)(front).await.unwrap_err(), HELD);
+    assert_eq!((drive.handoff)(front).await.unwrap_err().to_string(), HELD);
     let state = mailbox
         .v2_request(|slot| slot.as_ref().unwrap().json())
         .await

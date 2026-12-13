@@ -144,7 +144,7 @@ async fn owner_front_reentry_rechecks_changed_requirements_pg() {
         .count();
     assert_eq!(final_calls.get(), 0, "no native leaf for changed policy");
     assert!(
-        result.is_err_and(|error| error.contains("owner_front_not_admitted")),
+        result.is_err_and(|error| error.diagnostic().contains("owner_front_not_admitted")),
         "the second real admission blocks the changed policy before local effects"
     );
     assert!(
