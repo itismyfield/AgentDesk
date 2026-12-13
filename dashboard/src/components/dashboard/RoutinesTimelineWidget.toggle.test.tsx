@@ -339,7 +339,7 @@ describe("RoutinesTimelineWidget pause and resume", () => {
     expect(selector().value).toBe("");
     expect(payloads()[1]).toEqual(["/api/routines/routine%2Fpath", "PATCH", '{"execution_node":null}']);
     await close();
-    const { happyDOM } = window as Window & { happyDOM: { setViewport: (options: { width: number }) => void } };
+    const { happyDOM } = window as typeof window & { happyDOM: { setViewport: (options: { width: number }) => void } };
     const width = window.innerWidth;
     try {
       await act(async () => happyDOM.setViewport({ width: 390 }));
