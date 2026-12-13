@@ -28,5 +28,6 @@ mod routine_failure_escalation_pg_tests;
 #[path = "services/routines/session_control/provider_choice_tests.rs"]
 mod routine_provider_choice_tests;
 
+#[cfg(unix)]
 #[path = "high_risk_recovery.rs"]
 pub(crate) mod high_risk_recovery;
