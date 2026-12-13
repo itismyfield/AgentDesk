@@ -2033,10 +2033,11 @@ class ModuleLayersCheck(unittest.TestCase):
 
     def test_cfg_uncertainty_evidence_is_stable_across_checkout_paths(self) -> None:
         files = {"src/lib.rs": """
-            struct Record {
-                #[cfg(test)]
-                hidden: std::collections::HashMap<String, u64>,
-                kept: u64,
+            fn sample() {
+                let _f = |#[cfg(test)] hidden: std::collections::HashMap<String, u64>| {
+                    let kept: u64 = 1;
+                    kept
+                };
             }
         """}
         reports = []
