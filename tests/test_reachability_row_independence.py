@@ -220,6 +220,49 @@ class ThirdFileReExportTest(unittest.TestCase):
     LAUNDERER = "src/services/discord/rows.rs"
     SECOND_HOP = "src/services/discord/ledger_view.rs"
 
+    def test_reexport_origins_count_each_newline_once(self) -> None:
+        source = (
+            "// pub use crate::inflight::Ignored;\n"
+            "pub use crate::inflight::A as First; pub use crate::inflight::B as Second;\n"
+            "pub(crate) use crate::inflight::{\n"
+            "    C as Third,\n"
+            "    D as Fourth,\n"
+            "};\n"
+            "/* split\n"
+            "   comment */ pub use crate::inflight::*;\n"
+        )
+        ranges = []
+        neutralize = GATE.neutralize_source
+
+        class TrackedSource(str):
+            def count(self, sub, start=0, end=None):
+                if sub == "\n":
+                    ranges.append((start, end))
+                return super().count(sub, start, end)
+
+        def tracked_neutralize(raw):
+            cleaned, ambiguous = neutralize(raw)
+            return TrackedSource(cleaned), ambiguous
+
+        with TemporaryDirectory() as tmp:
+            root = _build_root(tmp, extra_files={self.LAUNDERER: source})
+            with patch.object(GATE, "neutralize_source", tracked_neutralize):
+                names, violations = GATE.collect_launderers(root)
+        self.assertEqual(violations, [])
+        self.assertEqual(
+            names,
+            [
+                GATE.Launder("First", f"{self.LAUNDERER}:2", False),
+                GATE.Launder("Fourth", f"{self.LAUNDERER}:3", False),
+                GATE.Launder("Second", f"{self.LAUNDERER}:2", False),
+                GATE.Launder("Third", f"{self.LAUNDERER}:3", False),
+                GATE.Launder("rows", f"{self.LAUNDERER}:8", True),
+            ],
+        )
+        self.assertEqual(len(ranges), 4)
+        for (_, previous_end), (start, _) in zip(ranges, ranges[1:]):
+            self.assertLessEqual(previous_end, start)
+
     def test_a_renamed_third_file_re_export_is_flagged(self) -> None:
         child = textwrap.dedent(
             """\
@@ -312,6 +355,55 @@ class ThirdFileReExportTest(unittest.TestCase):
                 [call.args[0] for call in prefilter.search.call_args_list],
                 [first, second, private],
             )
+
+    def test_direct_and_glob_paths_scan_use_items_once_per_file(self) -> None:
+        body = textwrap.dedent(
+            """\
+            use crate::services::discord::{
+                inflight as first, rows as legacy,
+                inflight as second, ledger_view,
+            };
+            use crate::services::discord::inflight::Row;
+            fn probe() { crate::services::discord::inflight::load_row(); }
+            fn other() { crate::services::discord::rows::load_row(); }
+            """
+        )
+        laundered = [
+            GATE.Launder("rows", f"{self.LAUNDERER}:4", True),
+            GATE.Launder("ledger_view", f"{self.SECOND_HOP}:9", True),
+        ]
+        path = GATE.TREE_ROOT_FILE
+        with TemporaryDirectory() as tmp:
+            root = _build_root(tmp, root_file=body, child=None)
+            with patch.object(GATE, "USE_ITEM", wraps=GATE.USE_ITEM) as use_items:
+                violations = GATE.scan_row_independence(
+                    root, laundered, files=[root / path]
+                )
+        direct = "a qualified `inflight::` path breaks 4987 I14 row independence"
+        imported = (
+            "a `use` item names the inflight module; 4987 I14 forbids "
+            "the reachability tree from depending on the inflight row"
+        )
+        rows = (
+            f"`rows` glob-re-exports the inflight module at {self.LAUNDERER}:4, "
+            "so reaching it here is the same 4987 I14 dependency under another path"
+        )
+        ledger = (
+            f"`ledger_view` glob-re-exports the inflight module at {self.SECOND_HOP}:9, "
+            "so reaching it here is the same 4987 I14 dependency under another path"
+        )
+        self.assertEqual(
+            violations,
+            [
+                GATE.Violation(path, 5, "inflight-path", direct),
+                GATE.Violation(path, 6, "inflight-path", direct),
+                GATE.Violation(path, 2, "inflight-import", imported),
+                GATE.Violation(path, 7, "laundered-inflight-module", rows),
+                GATE.Violation(path, 2, "laundered-inflight-module", rows),
+                GATE.Violation(path, 3, "laundered-inflight-module", ledger),
+            ],
+        )
+        self.assertEqual(use_items.finditer.call_count, 1)
 
     def test_later_hops_revisit_leaves_but_skip_rejected_sources(self) -> None:
         rejected = {

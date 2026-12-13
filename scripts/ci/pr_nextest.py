@@ -113,16 +113,13 @@ def cmd_scope_worker(ci, args):
     return int(bool(problems))
 
 
-def _phase_complete(verdict, indices):
-    problems = {}
-    for problem in verdict["problems"]:
-        problems.setdefault(problem["worker"], set()).add(problem["kind"])
-    if None in problems:
+def _phase_complete(workers, kinds_by_worker, indices):
+    if None in kinds_by_worker:
         return False
     failed_kinds = {"failed", "retry-exhausted"}
     for index in indices:
-        row = verdict["workers"][index]
-        kinds = problems.get(index, set())
+        row = workers[index]
+        kinds = kinds_by_worker.get(index, set())
         expected_exit = 100 if kinds & failed_kinds else 0
         if (row["executed"] != row["planned"] or row["exit_code"] != expected_exit
                 or kinds - failed_kinds - {"nonzero-exit"}):
@@ -172,22 +169,25 @@ def audit_observation(ci, args, plan, verdict, cases, run_attempts):
     count = validate_layout(ci, plan)
     phase = plan["pr_scope"]
     scope_ids = {tuple(t) for w in plan["workers"][:count] for t in w["tests"]}
-    # A foreign, extra or otherwise invalid testcase must never become an observed miss.
-    unusable = {p["worker"] for p in verdict["problems"] if p["kind"] in
-                ("bad-identity", "missing-exit-code", "extra", "duplicate")}
+    workers = verdict["workers"]
+    kinds_by_worker, unusable = {}, set()
+    for problem in verdict["problems"]:
+        worker, kind = problem["worker"], problem["kind"]
+        kinds_by_worker.setdefault(worker, set()).add(kind)
+        if kind in {"bad-identity", "missing-exit-code", "extra", "duplicate"}:
+            unusable.add(worker)
     failed = {case["id"] for case in cases if case["outcome"] == "failed"
-              and case["worker"] not in unusable and verdict["workers"][case["worker"]]["exit_code"] == 100}
+              and case["worker"] not in unusable and workers[case["worker"]]["exit_code"] == 100}
     early, late = failed & scope_ids, failed - scope_ids
-    scope_state = "not_run"
+    scope_state, full_state = "not_run", "incomplete"
     if count:
         scope_state = "failed" if early else "incomplete"
-        if args.pr_scope_result == "success" and not early and _phase_complete(verdict, range(count)):
+        if args.pr_scope_result == "success" and not early and _phase_complete(workers, kinds_by_worker, range(count)):
             scope_state = "passed"
-    full_state = "incomplete"
     if args.pr_full_result == "skipped":
         full_state, late = "not_run", set()
     elif ((not count or scope_state == "passed") and args.pr_full_result in ("success", "failure")
-          and _phase_complete(verdict, range(count, len(plan["workers"])))):
+          and _phase_complete(workers, kinds_by_worker, range(count, len(plan["workers"])))):
         full_state = "complete"
     write_observation(
         args.pr_scope_out, os.environ.get("GITHUB_STEP_SUMMARY"), mode=phase["mode"], reason=phase["reason"],

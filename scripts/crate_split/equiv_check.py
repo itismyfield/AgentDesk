@@ -44,6 +44,7 @@ import os
 import re
 import subprocess
 import sys
+from bisect import bisect_left
 from dataclasses import dataclass, field
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -400,7 +401,15 @@ def close_of(text: str, start: int):
 def platform_lines(text: str) -> set:
     """1-based lines inside a platform cfg (`#[cfg(..)]`, `#[cfg_attr(..)]`, `cfg!(..)` naming unix, windows,
     target_os or target_family), including the whole item an attribute gates (KR-C1 review P2-4)."""
-    out, line_at = set(), lambda pos: text.count("\n", 0, pos) + 1
+    out = set()
+    newlines = None
+
+    def line_at(pos: int) -> int:
+        nonlocal newlines
+        if newlines is None:
+            newlines = [match.start() for match in re.finditer("\n", text)]
+        return bisect_left(newlines, pos) + 1
+
     for m in re.finditer(r"#(!?)\[\s*cfg(?:_attr)?\s*\(|\bcfg!\s*\(", text):
         end = close_of(text, m.end() - 1)
         if end is None or not PLATFORM_WORD.search(text[m.end():end]):

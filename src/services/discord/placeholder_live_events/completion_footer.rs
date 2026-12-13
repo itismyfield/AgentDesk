@@ -12,7 +12,7 @@ use super::status_panel::{StatusPanelState, SubagentSlot};
 use super::subagent_panel::render_subagent_slot;
 use super::task_panel::{
     TaskToolSlot, render_task_panel_line, render_task_tool_slot, task_tool_slot_identity,
-    task_tool_slot_is_terminal, task_tool_slot_is_unfinished_background, task_tool_terminal_marker,
+    task_tool_slot_is_terminal, task_tool_terminal_marker,
 };
 
 /// #3391: stable per-slot handle (NOT the rendered line). `ToolUseId`/`TaskId`
@@ -228,13 +228,13 @@ pub(super) fn render_completion_footer(
         emitted.push(EmittedLine::header("Tasks"));
         let mut task_unfinished = false;
         for slot in snapshot.tasks.iter().rev().take(STATUS_PANEL_TASK_LIMIT) {
-            let (line, unfinished) = render_completion_task_tool_slot(slot, indicator);
+            let (line, marker) = render_completion_task_tool_slot(slot, indicator);
+            let unfinished = marker.is_none();
             task_unfinished |= unfinished;
             // #3391 render-local gate: report an id only when this renderer's FINAL line ends in its mark.
             // Fix 1 reserves the marker width, so a terminal line ALWAYS ends
             // with its ✓/✗ — debug_assert that invariant, but keep the runtime
             // gate as a fallback: it rejects ids whose source-block line lacks its mark.
-            let marker = task_tool_terminal_marker(slot.status.as_deref());
             let terminal_id = (!unfinished)
                 .then(|| {
                     debug_assert!(
@@ -248,7 +248,7 @@ pub(super) fn render_completion_footer(
             emitted.push(EmittedLine {
                 text: line,
                 terminal_id,
-                unfinished_background: task_tool_slot_is_unfinished_background(slot),
+                unfinished_background: slot.background && unfinished,
             });
         }
         has_unfinished_entries |= task_unfinished;
@@ -407,62 +407,19 @@ fn line_shows_marker(line: &str, marker: Option<&str>) -> bool {
     }
 }
 
-fn render_completion_task_tool_slot(slot: &TaskToolSlot, indicator: &str) -> (String, bool) {
-    let (marker, unfinished) = completion_task_marker(slot.status.as_deref(), indicator);
+fn render_completion_task_tool_slot(
+    slot: &TaskToolSlot,
+    indicator: &str,
+) -> (String, Option<&'static str>) {
+    let marker = task_tool_terminal_marker(slot.status.as_deref());
     let base = render_task_tool_slot(slot);
-    // #3391: when this slot is terminal (✓/✗, `unfinished == false`), reserve the
-    // marker's width before truncating so the FINAL line always ends with its
-    // mark — a long description can no longer swallow it via a second
-    // post-append truncation here. Background terminal slots already carry a
-    // truncation-proof mark from `render_task_tool_slot`, so reuse `base` as-is.
-    // Non-terminal lines (indicator or empty marker) keep plain truncation.
-    let line = if slot.background && task_tool_terminal_marker(slot.status.as_deref()).is_some() {
-        truncate_chars(&base, EVENT_LINE_MAX_CHARS)
-    } else if marker.is_empty() {
-        truncate_chars(&base, EVENT_LINE_MAX_CHARS)
-    } else if !unfinished {
-        truncate_chars_with_marker(&base, marker, EVENT_LINE_MAX_CHARS)
-    } else {
-        truncate_chars(&format!("{base} {marker}"), EVENT_LINE_MAX_CHARS)
+    let line = match marker {
+        Some(_) if slot.background => base,
+        Some(mark) => truncate_chars_with_marker(&base, mark, EVENT_LINE_MAX_CHARS),
+        None if indicator.is_empty() => base,
+        None => truncate_chars(&format!("{base} {indicator}"), EVENT_LINE_MAX_CHARS),
     };
-    (line, unfinished)
-}
-
-fn completion_task_marker<'a>(status: Option<&str>, indicator: &'a str) -> (&'a str, bool) {
-    let Some(status) = status.map(str::trim).filter(|value| !value.is_empty()) else {
-        return (indicator, true);
-    };
-    let normalized = status.to_ascii_lowercase();
-    if matches!(
-        normalized.as_str(),
-        "completed" | "complete" | "done" | "success" | "succeeded" | "ok"
-    ) || normalized.contains("complete")
-        || normalized.contains("success")
-        || normalized.contains("done")
-    {
-        ("✓", false)
-    } else if matches!(
-        normalized.as_str(),
-        "failed"
-            | "failure"
-            | "error"
-            | "errored"
-            | "aborted"
-            | "killed"
-            | "stopped"
-            | "cancelled"
-            | "canceled"
-    ) || normalized.contains("fail")
-        || normalized.contains("error")
-        || normalized.contains("abort")
-        || normalized.contains("kill")
-        || normalized.contains("stop")
-        || normalized.contains("cancel")
-    {
-        ("✗", false)
-    } else {
-        (indicator, true)
-    }
+    (line, marker)
 }
 
 fn render_completion_subagent_slot(slot: &SubagentSlot, indicator: &str) -> String {

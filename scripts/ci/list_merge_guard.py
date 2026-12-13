@@ -11,6 +11,8 @@ Legacy MERGE_BASE OURS THEIRS [--repo DIR] [--result REF] remains supported.
 from __future__ import annotations
 
 import argparse
+from collections.abc import Iterator
+from contextlib import contextmanager
 import io
 import os
 from pathlib import Path
@@ -72,28 +74,35 @@ def relocation_files_at(repo: Path, ref: str) -> dict[str, str]:
             for path in paths if path}
 
 
-def expectation_blobs(repo: Path, entries: list[tuple[str, str]]) -> list[tuple[str, str]]:
-    requests = "".join(f"{oid}\n" for _, oid in entries).encode("ascii")
-    result = subprocess.run(["git", "-C", str(repo), "cat-file", "--batch"], input=requests,
+@contextmanager
+def blob_batch(repo: Path, requests: list[str]) -> Iterator[io.BytesIO]:
+    result = subprocess.run(["git", "-C", str(repo), "cat-file", "--batch"],
+                            input="".join(f"{request}\n" for request in requests).encode("ascii"),
                             capture_output=True, check=True)
-    batch = io.BytesIO(result.stdout)
-    files = []
-    for source, oid in entries:
-        header = re.fullmatch(rb"([0-9a-f]+) blob ([0-9]+)\n", batch.readline())
-        if not header or header[1] != oid.encode("ascii"):
-            raise InputError(f"{source}: expected git cat-file blob {oid}")
-        try:
-            size = int(header[2])
-            body = batch.read(size)
-        except (ValueError, OverflowError) as error:
-            raise InputError(f"{source}: invalid git cat-file size") from error
-        if len(body) != size or batch.read(1) != b"\n":
-            raise InputError(f"{source}: incomplete git cat-file blob {oid}")
-        with io.TextIOWrapper(io.BytesIO(body)) as text:
-            files.append((source, text.read()))
-    if batch.read(1):
-        raise InputError("unexpected trailing git cat-file output")
-    return files
+    with io.BytesIO(result.stdout) as batch:
+        yield batch
+        if batch.read(1):
+            raise InputError("unexpected trailing git cat-file output")
+
+
+def read_blob(batch: io.BytesIO, source: str, oid: str | None = None) -> str:
+    header = re.fullmatch(rb"([0-9a-f]{40}|[0-9a-f]{64}) blob ([0-9]+)\n", batch.readline())
+    if not header or not header[1].strip(b"0") or (oid is not None and header[1] != oid.encode("ascii")):
+        raise InputError(f"{source}: expected git cat-file blob {oid or source}")
+    try:
+        size = int(header[2])
+        body = batch.read(size)
+    except (ValueError, OverflowError) as error:
+        raise InputError(f"{source}: invalid git cat-file size") from error
+    if len(body) != size or batch.read(1) != b"\n":
+        raise InputError(f"{source}: incomplete git cat-file blob {oid or source}")
+    with io.TextIOWrapper(io.BytesIO(body)) as text:
+        return text.read()
+
+
+def expectation_blobs(repo: Path, entries: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    with blob_batch(repo, [oid for _, oid in entries]) as batch:
+        return [(source, read_blob(batch, source, oid)) for source, oid in entries]
 
 
 def expectations_at(repo: Path, ref: str) -> dict[str, tuple[str, set[str]]]:
@@ -154,16 +163,19 @@ def main(argv=None) -> int:
             if args.normalize:
                 raise InputError("--normalize needs a working tree result")
         updates = {}
-        for path in LISTS:
-            blobs = {ref: git(repo, "show", f"{ref}:{path}") for ref in dict.fromkeys(refs)}
-            result = git(repo, "show", f"{result_ref}:{path}") if result_ref else (result_root / path).read_text(encoding="utf-8")
-            rows = parse(path, result, f"result:{path}")
-            wanted = parse(path, merge_text(path, *(blobs[ref] for ref in refs)), f"expected:{path}")
-            check_result(wanted, rows, path)
-            canonical = render(comments(result), rows)
-            if result != canonical and not args.normalize:
-                raise GuardError(f"{path}: not sorted (comments belong in the header); run with --normalize")
-            updates[path] = canonical
+        list_refs = dict.fromkeys([*refs, result_ref] if result_ref else refs)
+        requests = [f"{ref}:{path}" for path in LISTS for ref in list_refs]
+        with blob_batch(repo, requests) as batch:
+            for path in LISTS:
+                blobs = {ref: read_blob(batch, f"{ref}:{path}") for ref in list_refs}
+                result = blobs[result_ref] if result_ref else (result_root / path).read_text(encoding="utf-8")
+                rows = parse(path, result, f"result:{path}")
+                wanted = parse(path, merge_text(path, *(blobs[ref] for ref in refs)), f"expected:{path}")
+                check_result(wanted, rows, path)
+                canonical = render(comments(result), rows)
+                if result != canonical and not args.normalize:
+                    raise GuardError(f"{path}: not sorted (comments belong in the header); run with --normalize")
+                updates[path] = canonical
         records = relocation_files_at(repo, result_ref) if result_ref else read_relocation_files(result_root)
         relocations = {ref: relocation_files_at(repo, ref) for ref in dict.fromkeys(refs)}
         wanted = merge_rows(*(relocations[ref] for ref in refs), RELOCATION_DIR)
