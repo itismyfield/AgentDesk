@@ -1954,6 +1954,9 @@ adk-engine services::kakao_message::tests::feed_template_uses_a_bounded_first_li
 adk-engine services::kakao_message::tests::message_text_is_trimmed_for_validation_but_not_rewritten | removed | #9145 기능 제거
 adk-engine services::kakao_message::tests::text_template_contains_only_the_configured_public_link | removed | #9145 기능 제거
 adk-engine services::kakao_message::tests::validation_rejects_private_or_credentialed_urls | removed | #9145 기능 제거
+adk-engine services::krx_db_tests::scheduled_messages_image_lifecycle::postgres_image_retention_job_wiring_pg | removed | #8710 예약 메시지 기능 제거
+adk-engine services::krx_db_tests::scheduled_messages_image_lifecycle::postgres_old_scheduled_image_claim_is_rejected_and_capability_is_transaction_local | removed | #8710 예약 메시지 기능 제거
+adk-engine services::krx_db_tests::scheduled_messages_image_lifecycle::postgres_terminal_image_retention_reclaims_one_shots_and_preserves_recurring | removed | #8710 예약 메시지 기능 제거
 adk-engine services::maintenance::jobs::db_retention::tests::db_retention_context_snapshot_pg_reference_gate | removed | #8710 예약 메시지 기능 제거
 adk-engine services::maintenance::jobs::db_retention::tests::db_retention_context_snapshot_terminal_reclaim | removed | #8710 예약 메시지 기능 제거
 adk-engine services::maintenance::jobs::worktree_orphan_sweep::managed_root_recursion_tests::terminal_managed_worktree_is_swept_via_recursion | removed | [platform=windows] Windows lacks process cwd inventory. terminal_managed_worktree_is_preserved_without_cwd_inventory covers checkout retention there. Linux and macOS retain the removal test.
@@ -1969,6 +1972,8 @@ adk-engine services::scheduled_messages::context_snapshot::* | removed | #8710: 
 adk-engine services::scheduled_messages::external_delivery::* | removed | #8710: removed the scheduled message API and execution worker.
 adk-engine services::scheduled_messages::provider_targets::* | removed | #8710: removed the scheduled message API and execution worker.
 adk-engine services::scheduled_messages::tests::* | removed | #8710: removed the scheduled message API and execution worker.
+adk-engine services::scheduled_messages::turn_completion::tests::a_late_record_on_a_canceled_delivery_revives_nothing_pg | removed | #8710 예약 메시지 기능 제거
+adk-engine services::scheduled_messages::turn_completion::tests::record_binds_the_first_outcome_to_the_launched_running_turn_only_pg | removed | #8710 예약 메시지 기능 제거
 adk-engine services::turn_orchestrator::queued_head::v2::unit_tests::expired_unkeyed_evidence_leaves_on_the_next_commit_without_a_tick | removed | #8720: unkeyed evidence no longer has a 24h at_ms expiry; it leaves in the commit that takes its original out, covered by unkeyed_evidence_leaves_in_the_commit_that_takes_its_original_out.
 adk-engine services::turn_orchestrator::registry_purge::tests::enqueue_closed_retry_lands_on_a_fresh_actor_after_purge | removed | #8997: enqueue_with_closed_retry was removed. enqueue_during_purge_lands_on_the_successor checks that the enqueue reaches the successor and leaves the retired actor empty.
 adk-runtime config::config_path::tests::config_file_paths_are_built_only_by_the_resolver | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
@@ -2044,6 +2049,26 @@ adk-runtime db::campaigns::tests::postgres_issue_sync_rewrite_of_a_ledger_withou
 adk-runtime db::postgres::tests::agent_sync_keeps_a_removed_agent_that_an_agent_scheduled_message_needs | removed | #8710 예약 메시지 기능 제거
 adk-runtime db::postgres::tests::postgres_startup_reseed_migrates_legacy_openclaw_agent_ids | removed | #8705 retired the startup migration that copied runtime fields and reassigned database references from openclaw-prefixed IDs to canonical agent IDs.
 adk-runtime db::postgres::tests::postgres_startup_reseed_preserves_configured_legacy_openclaw_agent_id | removed | #8705 removed the alias migration branch that skipped explicitly configured legacy IDs. Reseed still upserts and retains configured agents by exact ID, so it needs no prefix-specific migration exception.
+adk-runtime db::scheduled_messages::external_delivery::tests::api_shape_never_contains_raw_payload_or_friend_identifiers | removed | #8710 #9145 예약 메시지 및 카카오 외부 전달 기능 제거
+adk-runtime db::scheduled_messages::postgres_tests::postgres_agent_claim_waits_for_runtime_and_cancel_fences_turn_start | removed | #8710 예약 메시지 기능 제거
+adk-runtime db::scheduled_messages::postgres_tests::postgres_agent_launch_intent_crash_rearms_without_phantom_lease_renewal | removed | #8710 예약 메시지 기능 제거
+adk-runtime db::scheduled_messages::postgres_tests::postgres_agent_turn_start_waits_for_parent_lock_and_observes_cancel | removed | #8710 예약 메시지 기능 제거
+adk-runtime db::scheduled_messages::postgres_tests::postgres_cancel_reports_committed_agent_handoff_not_intent | removed | #8710 예약 메시지 기능 제거
+adk-runtime db::scheduled_messages::postgres_tests::postgres_definition_patch_clears_runtime_defer_gate | removed | #8710 예약 메시지 기능 제거
+adk-runtime db::scheduled_messages::postgres_tests::postgres_expired_started_turn_is_adopted_instead_of_rearmed | removed | #8710 예약 메시지 기능 제거
+adk-runtime db::scheduled_messages::postgres_tests::postgres_external_handoff_scrubs_targets_and_terminal_payload | removed | #8710 #9145 예약 메시지 및 카카오 외부 전달 기능 제거
+adk-runtime db::scheduled_messages::postgres_tests::postgres_launch_commit_without_runtime_ack_is_adopted_fail_closed | removed | #8710 예약 메시지 기능 제거
+adk-runtime db::scheduled_messages::postgres_tests::postgres_old_writer_rearm_after_new_intent_recovery_stays_ambiguous | removed | #8710 예약 메시지 기능 제거
+adk-runtime db::scheduled_messages::postgres_tests::postgres_reclaimed_snapshot_accepts_terminal_status | removed | #8710 예약 메시지 기능 제거
+adk-runtime db::scheduled_messages::postgres_tests::postgres_reclaimed_snapshot_rejects_nonterminal_status | removed | #8710 예약 메시지 기능 제거
+adk-runtime db::scheduled_messages::postgres_tests::postgres_rolling_old_writer_turn_is_adopted_and_reported_as_handoff | removed | #8710 예약 메시지 기능 제거
+adk-runtime db::scheduled_messages::postgres_tests::postgres_running_agent_poll_rotates_before_renewed_rows | removed | #8710 예약 메시지 기능 제거
+adk-runtime db::scheduled_messages::postgres_tests::postgres_runtime_absence_blocks_push_claims_too | removed | #8710 예약 메시지 기능 제거
+adk-runtime db::scheduled_messages::postgres_tests::postgres_runtime_deferred_backlog_does_not_starve_ready_rows_past_batch | removed | #8710 예약 메시지 기능 제거
+adk-runtime db::scheduled_messages::postgres_tests::postgres_scheduled_message_backoff_does_not_block_other_due_rows | removed | #8710 예약 메시지 기능 제거
+adk-runtime db::scheduled_messages::postgres_tests::postgres_scheduled_message_rearm_rotates_token_and_clears_attempt_fields | removed | #8710 예약 메시지 기능 제거
+adk-runtime db::scheduled_messages::postgres_tests::postgres_scheduled_message_retry_waits_until_next_attempt_at | removed | #8710 예약 메시지 기능 제거
+adk-runtime db::scheduled_messages::postgres_tests::postgres_scheduled_message_stale_claim_is_fenced_and_current_claim_renews_lease | removed | #8710 예약 메시지 기능 제거
 adk-runtime runtime_layout::skill_sync::provider_sync_tests::retired_gemini_cleans_only_skill_symlinks_even_without_managed_skills | removed | #8466 C: workspace Gemini CLI skill link cleanup was removed
 adk-runtime runtime_layout::skill_sync::provider_sync_tests::retired_gemini_preserves_dangling_links_mixed_with_user_entries | removed | #8466 C: workspace Gemini CLI skill link cleanup was removed
 adk-runtime runtime_layout::skill_sync::provider_sync_tests::retired_gemini_preserves_links_with_non_not_found_metadata_errors | removed | #8466 C: workspace Gemini CLI skill link cleanup was removed
@@ -3541,7 +3566,16 @@ agentdesk krx_config_unix_tests::environment_tests::review_simple_onboarding_use
 agentdesk krx_config_unix_tests::lifecycle_tests::control_hmac_matches_rfc4231_case_one | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 agentdesk krx_config_unix_tests::lifecycle_tests::lease_admission_requires_initialized_scope_and_preserves_normal_mode | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 agentdesk krx_db_b_tests::run_admission_pg::new_cli_run_is_published_with_its_first_entry_pg | removed | Removed with the auto-queue CLI command and its direct auto_queue_add module.
+agentdesk krx_db_tests::scheduled_messages_attachments_pg::image_byte_limit_matches_immutable_definition_and_outbox_migrations | removed | #8710 예약 메시지 기능 제거
 agentdesk krx_db_tests::scheduled_messages_attachments_pg::image_create_json_preserves_optional_contract | removed | #8710: Removed the scheduled message API and execution worker.
+agentdesk krx_db_tests::scheduled_messages_attachments_pg::postgres_image_attachment_detail_loads_exact_bytes | removed | #8710 예약 메시지 기능 제거
+agentdesk krx_db_tests::scheduled_messages_attachments_pg::postgres_image_attachment_legacy_text_rows_keep_api_shape | removed | #8710 예약 메시지 기능 제거
+agentdesk krx_db_tests::scheduled_messages_attachments_pg::postgres_image_attachment_limits_cover_sql_insert_patch_and_copy | removed | #8710 예약 메시지 기능 제거
+agentdesk krx_db_tests::scheduled_messages_attachments_pg::postgres_image_attachment_list_redacts_payload_and_renders_metadata | removed | #8710 예약 메시지 기능 제거
+agentdesk krx_db_tests::scheduled_messages_attachments_pg::postgres_image_attachment_partial_triplets_are_rejected | removed | #8710 예약 메시지 기능 제거
+agentdesk krx_db_tests::scheduled_messages_attachments_pg::postgres_image_attachment_storage_insert_patch_preserve_and_clear | removed | #8710 예약 메시지 기능 제거
+agentdesk krx_db_tests::scheduled_messages_attachments_pg::postgres_image_decoder_rejects_corrupt_metadata_projection | removed | #8710 예약 메시지 기능 제거
+agentdesk krx_db_tests::scheduled_messages_attachments_pg::postgres_image_list_cannot_enter_attachment_handoff | removed | #8710 예약 메시지 기능 제거
 agentdesk krx_services_tests::cluster_fallback_route::input_fallback_cleanup_advance_plans_head_before_promotion_pg | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 agentdesk krx_services_tests::cluster_fallback_route::input_fallback_first_held_resumes_after_open_route_without_new_input_pg | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 agentdesk krx_services_tests::cluster_fallback_route::input_fallback_off_runtime_never_enters_and_keeps_existing_placement_pg | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
