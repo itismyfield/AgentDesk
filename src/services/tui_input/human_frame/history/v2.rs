@@ -923,6 +923,13 @@ pub(super) fn is_v2(path: &Path) -> Result<bool, String> {
 /// Live, unabandoned passive and stand-in unbound entries as one V1 list, each beside the passive
 /// slot of a keyless entry (no registration), the only kind a non-scoped writer may change.
 fn owned(state: &Snapshot) -> Vec<(Entry, Option<usize>)> {
+    owned_if(state, |_| true).collect()
+}
+
+fn owned_if(
+    state: &Snapshot,
+    include: impl Fn(&OwnedEntry<'_>) -> bool,
+) -> impl Iterator<Item = (Entry, Option<usize>)> {
     let live = (state.live.iter()).map(|b| (OwnedEntry::Bound(&b.entry), None));
     let planned = state.planned.iter().map(|r| (OwnedEntry::Unbound(r), None));
     let passive = state.passive.iter().enumerate().filter_map(|(at, p)| {
@@ -937,8 +944,8 @@ fn owned(state: &Snapshot) -> Vec<(Entry, Option<usize>)> {
     });
     live.chain(planned)
         .chain(passive)
+        .filter(move |(candidate, _)| include(candidate))
         .map(|(candidate, slot)| (materialize(candidate), slot))
-        .collect()
 }
 
 enum OwnedEntry<'a> {

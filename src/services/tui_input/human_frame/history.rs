@@ -473,11 +473,11 @@ fn observed_at_checked(
     if let Some(observed) = v2::scoped_observed(provider, session, prompts, row) {
         return Ok(observed);
     }
-    let store = path.and_then(|path| readable(&path))?;
     let hashes: Vec<_> = prompts
         .iter()
         .flat_map(|prompt| class_hashes(prompt))
         .collect();
+    let store = v2::reader::observed_store(&path?, provider, session, &hashes)?;
     let matching = |entry: &Entry| {
         entry.append.is_none()
             && entry.provider == provider

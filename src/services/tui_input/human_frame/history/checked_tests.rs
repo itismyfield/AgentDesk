@@ -159,6 +159,7 @@ fn checked_observation_materializes_only_matching_history_before_judging_rows() 
         json!([]),
         Value::Array(others),
     );
+    assert_eq!(readable(&file).unwrap().entries.len(), 4001);
     check("claude", "same", "shared", "first", 1);
     check("claude", "absent", "shared", "none", 0);
     check("codex", "same", "shared", "none", 0);
@@ -170,6 +171,7 @@ fn checked_observation_materializes_only_matching_history_before_judging_rows() 
         ]),
         json!([
             {"state":"settled","entry":entry("old","owner","same","shared")},
+            {"state":"settled","entry":entry("migrated","owner","legacy","earlier")},
             {"state":"retained","entry":entry("kept","owner","same","older"), "registration":registration("kept","owner","same")},
             {"state":"retained","registration":registration("unbound","owner","waiting")},
             {"state":"abandoned","entry":entry("gone","owner","same","discarded")},
@@ -179,6 +181,7 @@ fn checked_observation_materializes_only_matching_history_before_judging_rows() 
     check("claude", "same", "shared", "new", 4);
     check("claude", "same", "specific", "second", 4);
     check("claude", "same", "older", "kept", 4);
+    check("claude", "legacy", "earlier", "migrated", 1);
     check("claude", "same", "discarded", "pending", 4);
     check("claude", "planned", "unknown", "pending", 1);
     check("claude", "waiting", "unknown", "pending", 1);
