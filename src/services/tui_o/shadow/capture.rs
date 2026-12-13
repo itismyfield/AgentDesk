@@ -197,6 +197,45 @@ fn read_at(mut file: &File, offset: u64, len: u64) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+fn take_physical_tail(
+    file: &File,
+    source: &SourceId,
+    snapshot: &Fingerprint,
+    cutoff: u64,
+    start: u64,
+    partial: &mut Vec<u8>,
+    expected: Option<&[u8]>,
+) -> io::Result<Option<CapturedRecord>> {
+    if partial.is_empty() || start + partial.len() as u64 != cutoff {
+        return Ok(None);
+    }
+    if expected.is_some_and(|expected| expected != partial.as_slice())
+        || Fingerprint::of(&file.metadata()?)? != *snapshot
+        || (expected.is_none() && read_at(file, start, partial.len() as u64)? != *partial)
+        || Fingerprint::path(source).as_ref().ok() != Some(snapshot)
+    {
+        return Err(io::Error::other("physical end tail changed"));
+    }
+    Ok(Some(CapturedRecord {
+        start,
+        end: cutoff,
+        line: std::mem::take(partial),
+    }))
+}
+
+pub(crate) fn hash_record(hash: &mut Sha256, record: &CapturedRecord) -> bool {
+    let len = record.end - record.start;
+    let raw = record.line.len() as u64;
+    if len != raw && len != raw + 1 {
+        return false;
+    }
+    hash.update(&record.line);
+    if len != raw {
+        hash.update(b"\n");
+    }
+    true
+}
+
 /// Observes the existing prefix read without acquiring a file or writer.
 pub(crate) trait PrefixConsumer {
     fn prefix_bytes(&mut self, bytes: &[u8]);
@@ -396,6 +435,31 @@ impl SourceCapture {
             return Err(invalid("metadata changed during EOF validation"));
         }
         Ok(before)
+    }
+
+    pub(crate) fn consume_physical_tail(
+        &mut self,
+        snapshot: &Fingerprint,
+        cutoff: u64,
+        expected: Option<&[u8]>,
+    ) -> io::Result<Option<CapturedRecord>> {
+        if self.skip_torn_line {
+            return Ok(None);
+        }
+        let record = take_physical_tail(
+            &self.file,
+            &self.source,
+            snapshot,
+            cutoff,
+            self.captured_through,
+            &mut self.partial,
+            expected,
+        )?;
+        if let Some(record) = &record {
+            self.prefix.update(&record.line);
+            self.captured_through = cutoff;
+        }
+        Ok(record)
     }
 
     fn poll_inner(

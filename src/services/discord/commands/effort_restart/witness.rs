@@ -1,10 +1,8 @@
 //! What the old process left of its turn once it is gone, read from its own transcript.
 use std::path::Path;
 
-use sha2::{Digest, Sha256};
-
 use crate::services::provider::ProviderKind;
-use crate::services::tui_o::shadow::{ShadowProvider, SourceBinding};
+use crate::services::tui_o::shadow::{ShadowProvider, SourceBinding, capture::Fingerprint};
 use crate::services::tui_o::store::restart_end::{self, RestartEnd};
 use crate::services::tui_o::writer::binding::{
     BindingEvents, BindingLog, BindingRecord, BindingTarget,
@@ -77,22 +75,26 @@ pub(super) fn record(root: &Path, bound: Bound, operation: &str) -> Result<bool,
         seq,
     } = bound;
     let (channel, shadow, source) = (binding.channel_id, binding.provider, binding.source.clone());
+    let eof = Fingerprint::path(&source).map_err(|(_, error)| error)?;
     let mut facts = InputFacts::open(binding)?;
-    let mut through = facts.poll(READ_BYTES)?.through;
-    while !facts.caught_up()? {
-        let next = facts.poll(READ_BYTES)?.through;
-        if next == through {
-            return Err("the transcript does not end on a complete record".into());
+    let mut read = 0;
+    loop {
+        let fact = facts.poll_physical_eof(READ_BYTES, &eof)?;
+        if fact.through == eof.len && facts.caught_up()? {
+            break;
         }
-        through = next;
+        let next = facts.observation_progress().0;
+        if next == read {
+            return Err("the transcript does not reach its physical end".into());
+        }
+        read = next;
+    }
+    if Fingerprint::path(&source).map_err(|(_, error)| error)? != eof {
+        return Err("the transcript changed during physical end capture".into());
     }
     let Some((open_after, native_turn_id)) = facts.open_window() else {
         return Ok(false);
     };
-    let bytes = std::fs::read(&source.path).map_err(|error| error.to_string())?;
-    let prefix = bytes
-        .get(..through as usize)
-        .ok_or("the transcript shrank")?;
     let end = RestartEnd {
         end_id: format!("effort-{operation}"),
         channel,
@@ -101,8 +103,10 @@ pub(super) fn record(root: &Path, bound: Bound, operation: &str) -> Result<bool,
         execution_nonce,
         binding_seq: seq,
         source,
-        cutoff: through,
-        prefix_hash: hex::encode(Sha256::digest(prefix)),
+        cutoff: eof.len,
+        prefix_hash: facts
+            .physical_prefix_hash()
+            .ok_or("physical end prefix is not contiguous")?,
         open_after,
         native_turn_id,
     };

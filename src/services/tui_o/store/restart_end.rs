@@ -194,11 +194,64 @@ pub fn read_durable(root: &Path, channel: u64) -> Result<Vec<RestartEnd>, String
     Ok(witnesses)
 }
 
+pub(crate) fn complete_tail(provider: ShadowProvider, bytes: &[u8]) -> Result<bool, String> {
+    use crate::services::tui_o::shadow::identity::{RecordFact, classify};
+    if !matches!(provider, ShadowProvider::Claude | ShadowProvider::Codex) {
+        return Err("unsupported physical end source".into());
+    }
+    let value: serde_json::Value = match serde_json::from_slice(bytes) {
+        Ok(value) => value,
+        Err(error) if error.is_eof() => return Ok(false),
+        Err(error) => return Err(error.to_string()),
+    };
+    if !value.is_object()
+        || value["isSidechain"] == true
+        || classify(provider, &value)
+            .iter()
+            .any(|fact| matches!(fact, RecordFact::Blocked(_)))
+    {
+        return Err("physical end has an unsupported record".into());
+    }
+    Ok(true)
+}
+
+pub(crate) fn prefix(file: &fs::File, cutoff: u64) -> Result<(String, Vec<u8>), String> {
+    use crate::services::tui_o::shadow::capture::MAX_PARTIAL_BYTES;
+
+    let mut reader = file.take(cutoff);
+    let mut hash = Sha256::new();
+    let mut tail = Vec::new();
+    let mut oversized = false;
+    let mut buf = [0; 8192];
+    loop {
+        let n = reader.read(&mut buf).map_err(|error| error.to_string())?;
+        if n == 0 {
+            break;
+        }
+        let bytes = &buf[..n];
+        hash.update(bytes);
+        let rest = if let Some(last) = bytes.iter().rposition(|byte| *byte == b'\n') {
+            tail.clear();
+            oversized = false;
+            &bytes[last + 1..]
+        } else {
+            bytes
+        };
+        oversized |= tail.len() + rest.len() > MAX_PARTIAL_BYTES;
+        if !oversized {
+            tail.extend_from_slice(rest);
+        }
+    }
+    if reader.limit() != 0 || oversized {
+        return Err("physical end prefix is short or its tail is oversized".into());
+    }
+    Ok((hex::encode(hash.finalize()), tail))
+}
+
 fn verify_source_eof(witness: &RestartEnd) -> Result<(), String> {
     use crate::services::tui_o::shadow::capture::Fingerprint;
-    use std::io::{Seek, SeekFrom};
 
-    let mut file = fs::File::open(&witness.source.path).map_err(|error| error.to_string())?;
+    let file = fs::File::open(&witness.source.path).map_err(|error| error.to_string())?;
     let before = Fingerprint::of(&file.metadata().map_err(|error| error.to_string())?)
         .map_err(|error| error.to_string())?;
     if (before.dev, before.ino) != (witness.source.dev, witness.source.ino)
@@ -206,22 +259,17 @@ fn verify_source_eof(witness: &RestartEnd) -> Result<(), String> {
     {
         return Err("restart end source or EOF differs".into());
     }
-    let mut hash = Sha256::new();
-    io::copy(&mut (&mut file).take(witness.cutoff), &mut hash)
-        .map_err(|error| error.to_string())?;
-    file.seek(SeekFrom::Start(witness.cutoff - 1))
-        .map_err(|error| error.to_string())?;
-    let mut last = [0];
-    file.read_exact(&mut last)
-        .map_err(|error| error.to_string())?;
+    let (hash, tail) = prefix(&file, witness.cutoff)?;
+    if !tail.is_empty() {
+        complete_tail(witness.provider, &tail)?;
+    }
     let after = Fingerprint::of(&file.metadata().map_err(|error| error.to_string())?)
         .map_err(|error| error.to_string())?;
-    if last != [b'\n']
-        || hex::encode(hash.finalize()) != witness.prefix_hash
+    if hash != witness.prefix_hash
         || before != after
         || Fingerprint::path(&witness.source).map_err(|(_, error)| error)? != before
     {
-        return Err("restart end prefix or complete EOF differs".into());
+        return Err("restart end prefix or EOF differs".into());
     }
     Ok(())
 }

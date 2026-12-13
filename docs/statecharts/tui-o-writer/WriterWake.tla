@@ -361,9 +361,12 @@ RestartInit ==
                      ELSE IF Case = "restart-unscoped" THEN {"nonce", "cutoff"}
                      ELSE {"exact"}) :
        \E seen \in (IF Case = "restart-fixed" THEN {0, 1} ELSE {0}) :
+       \E tail \in (IF Case = "restart-fixed"
+                    THEN {"lf", "assistant", "torn", "opener"} ELSE {"lf"}) :
        restart = [scope |-> scope, stage |-> "start", physicalEnd |-> FALSE,
            witness |-> FALSE, witnessEver |-> FALSE, installed |-> FALSE,
            accepted |-> FALSE, applied |-> FALSE, oldIdle |-> FALSE,
+           tail |-> tail, throughEOF |-> FALSE, tailFacts |-> 0,
            open |-> 0, opener |-> 0, nativeRead |-> FALSE, nativeWrites |-> 0,
            newPrompt |-> (Case \in {"restart-fixed", "restart-late", "restart-new-open",
                                    "restart-current-nonce", "restart-repost", "restart-drop-prepared"}),
@@ -395,12 +398,18 @@ RestartInstall ==
           !.stage = IF scopeOK THEN "old" ELSE "held"]
 RestartReadOld ==
     /\ RestartFrame /\ restart.stage = "old"
-    /\ restart' = [restart EXCEPT !.open = 1, !.opener = 1, !.stage = "boundary"]
+    /\ LET consume == restart.tail # "lf" /\ restart.installed /\ restart.accepted
+           opened == restart.tail # "opener" \/ consume
+       IN restart' = [restart EXCEPT !.open = IF opened THEN 1 ELSE 0,
+          !.opener = IF opened THEN 1 ELSE 0, !.stage = "boundary",
+          !.throughEOF = restart.tail = "lf" \/ consume,
+          !.tailFacts = IF consume /\ restart.tail # "torn" THEN 1 ELSE 0]
 \* This runs before the next record whose start is at/after cutoff, or at cutoff EOF.
 RestartBoundary ==
     /\ RestartFrame /\ restart.stage = "boundary"
     /\ LET native == Case = "restart-native"
-           apply == restart.installed /\ restart.accepted /\ restart.open = 1 /\ restart.opener = 1
+           apply == restart.installed /\ restart.accepted /\ restart.throughEOF
+                    /\ restart.open = 1 /\ restart.opener = 1
        IN restart' = [restart EXCEPT !.stage = "new",
           !.applied = @ \/ apply,
           !.oldIdle = @ \/ apply \/ native,
@@ -411,6 +420,8 @@ RestartReadNew ==
     /\ RestartFrame /\ restart.stage = "new"
     /\ restart' = [restart EXCEPT !.stage = "seal",
         !.promptRead = restart.newPrompt,
+        !.tailFacts = IF restart.tail # "lf" /\ ~restart.throughEOF
+                         /\ restart.newPrompt /\ restart.tail # "torn" THEN Min2(@ + 1) ELSE @,
         !.absorbed = @ \/ (restart.newPrompt /\ restart.open # 0),
         !.newOpened = restart.newPrompt /\ restart.open = 0,
         !.open = IF restart.newPrompt /\ restart.open = 0 THEN 2 ELSE @,
@@ -472,6 +483,7 @@ RestartCrash ==
         !.freshPrepared = FALSE, !.confirmed = "none", !.response = "none",
         !.witness = IF Case = "restart-witness-lost" THEN FALSE ELSE @,
         !.installed = FALSE, !.accepted = FALSE, !.applied = FALSE, !.oldIdle = FALSE,
+        !.throughEOF = FALSE, !.tailFacts = 0,
         !.open = 0, !.opener = 0, !.nativeRead = FALSE, !.promptRead = FALSE,
         !.newOpened = FALSE, !.replayed = FALSE, !.sealTried = FALSE, !.installedAtSeal = FALSE,
         !.prepared = IF Case = "restart-drop-prepared" /\ ~restart.acked THEN FALSE ELSE @]
@@ -492,7 +504,11 @@ RestartSpec == RestartInit /\ [][RestartNext]_bootAll
     /\ WF_bootAll(RestartPrepareRetry) /\ WF_bootAll(RestartRecordPosted)
     /\ WF_bootAll(RestartBoot)
 RestartReplyOnce == restart.effects <= 1
-RestartExactEndOnly == restart.applied => RestartExactScope
+RestartExactEndOnly ==
+    /\ restart.applied => RestartExactScope /\ restart.throughEOF
+    /\ restart.tailFacts <= 1
+    /\ (restart.tail = "torn" => restart.tailFacts = 0)
+    /\ (restart.applied /\ restart.tail \in {"assistant", "opener"} => restart.tailFacts = 1)
 RestartNewPromptNotAbsorbed == ~restart.absorbed
 RestartOldEndCannotCloseNewOpen == restart.newOpened => restart.open = 2
 RestartWitnessBeforeSeal == (restart.sealTried /\ restart.witnessEver) => restart.installedAtSeal

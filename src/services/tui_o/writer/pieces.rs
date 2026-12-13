@@ -243,6 +243,25 @@ impl UnitDeriver {
         version: u32,
         notice_origin: impl Fn() -> Result<NoticeOrigin, String>,
     ) -> Vec<Derived> {
+        let mut physical = Vec::new();
+        let delimiter;
+        let record = match self.restart.late_delimiter(source, record) {
+            Some((cutoff, applied)) => {
+                let tail = self.derive_physical_tail(source, key, record.start, version);
+                if applied || tail.is_some() {
+                    physical = tail.map_or_else(Vec::new, |(_, derived)| derived);
+                    delimiter = CapturedRecord {
+                        start: cutoff,
+                        end: record.end,
+                        line: Vec::new(),
+                    };
+                    &delimiter
+                } else {
+                    record
+                }
+            }
+            None => record,
+        };
         self.enter_source(source);
         let mut parsed = self.classify_record(record, IDENTITY_VERSION);
         let mut ended = self
@@ -272,11 +291,30 @@ impl UnitDeriver {
             Some(origin) => self.scope(derived, source, record, origin),
             None => derived,
         };
-        if ended.is_empty() {
+        if physical.is_empty() && ended.is_empty() {
             return derived;
         }
-        ended.extend(derived);
-        ended
+        physical.append(&mut ended);
+        physical.extend(derived);
+        physical
+    }
+
+    pub(super) fn derive_physical_tail(
+        &mut self,
+        source: &SourceId,
+        key: &str,
+        start: u64,
+        version: u32,
+    ) -> Option<(CapturedRecord, Vec<Derived>)> {
+        let (ended, complete) = self.restart.consume_tail(source, key, start)?;
+        self.enter_source(source);
+        let mut derived = if complete {
+            self.derive_with_version(&ended.record, version)
+        } else {
+            Vec::new()
+        };
+        derived.extend(self.end_projection(&ended));
+        Some((ended.record, derived))
     }
 
     pub(super) fn end_projection(&mut self, ended: &super::restart_end::Ended) -> Vec<Derived> {

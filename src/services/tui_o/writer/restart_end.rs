@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::Read;
+use std::sync::Arc;
 
 use sha2::{Digest, Sha256};
 
@@ -10,7 +11,9 @@ use super::deliver::ChannelWriter;
 use super::pieces::UnitDeriver;
 use super::rotation::Owe;
 use super::{AlarmSink, DeliveryLease, DiscordPort, WriterAlarm};
-use crate::services::tui_o::shadow::capture::{FileMatch, Fingerprint, file_identity, file_match};
+use crate::services::tui_o::shadow::capture::{
+    FileMatch, Fingerprint, file_identity, file_match, hash_record,
+};
 use crate::services::tui_o::shadow::identity::{RecordFact, row_key};
 use crate::services::tui_o::shadow::seal::{TurnEvent, TurnTracker};
 use crate::services::tui_o::shadow::{
@@ -45,10 +48,12 @@ fn scope_matches(end: &RestartEnd, event: &BindingEvent, binding: &SourceBinding
         && source == Some(&end.source)
 }
 
+type Snapshot = (Fingerprint, Arc<[u8]>);
+
 #[derive(Clone, Debug)]
 pub struct VerifiedEnd {
     end: RestartEnd,
-    snapshot: Option<Fingerprint>,
+    snapshot: Option<Snapshot>,
     captured: bool,
 }
 
@@ -67,29 +72,29 @@ impl VerifiedEnd {
     }
 
     pub(crate) fn native_snapshot(&self) -> Option<&Fingerprint> {
-        self.snapshot.as_ref()
+        self.snapshot.as_ref().map(|(snapshot, _)| snapshot)
+    }
+
+    pub(crate) fn tail(&self) -> &[u8] {
+        self.snapshot
+            .as_ref()
+            .map_or(&[], |(_, tail)| tail.as_ref())
     }
 
     pub(crate) fn native_current(&self, source: &SourceId) -> bool {
-        self.snapshot
-            .as_ref()
+        self.native_snapshot()
             .is_some_and(|snapshot| Fingerprint::path(source).as_ref().ok() == Some(snapshot))
     }
 
     pub(crate) fn accepts_prefix(&self, prefix: Option<&Sha256>, source: &SourceId) -> bool {
         match prefix {
             Some(hash) => hex::encode(hash.clone().finalize()) == self.prefix_hash,
-            None => {
-                self.captured
-                    || self.snapshot.as_ref().is_some_and(|snapshot| {
-                        Fingerprint::path(source).as_ref().ok() == Some(snapshot)
-                    })
-            }
+            None => self.captured || self.native_current(source),
         }
     }
 }
 
-fn prefix_matches(end: &RestartEnd) -> Result<Option<Fingerprint>, String> {
+fn prefix_matches(end: &RestartEnd) -> Result<Option<Snapshot>, String> {
     for _ in 0..2 {
         let file = match std::fs::File::open(&end.source.path) {
             Ok(file) => file,
@@ -103,9 +108,14 @@ fn prefix_matches(end: &RestartEnd) -> Result<Option<Fingerprint>, String> {
             return Ok(None);
         }
         let snapshot = Fingerprint::of(&before).map_err(|error| error.to_string())?;
-        let mut hash = Sha256::new();
-        let read = std::io::copy(&mut file.take(end.cutoff), &mut hash)
-            .map_err(|error| error.to_string())?;
+        let (hash, tail) = restart_end::prefix(&file, end.cutoff)?;
+        let mut next = [0];
+        if !tail.is_empty()
+            && snapshot.len > end.cutoff
+            && ((&file).read_exact(&mut next).is_err() || next != [b'\n'])
+        {
+            return Ok(None);
+        }
         #[cfg(test)]
         AFTER_HASH.with_borrow_mut(|hook| {
             if let Some(hook) = hook.take() {
@@ -120,14 +130,17 @@ fn prefix_matches(end: &RestartEnd) -> Result<Option<Fingerprint>, String> {
         {
             return Err("restart prefix changed while being verified".into());
         }
-        if read != end.cutoff || hex::encode(hash.finalize()) != end.prefix_hash {
+        if hash != end.prefix_hash {
             return Ok(None);
         }
         // A growth observation needs a fresh read before it can replace the verified snapshot.
         if after.len != snapshot.len {
             continue;
         }
-        return Ok(Some(after));
+        if !tail.is_empty() {
+            restart_end::complete_tail(end.provider, &tail)?;
+        }
+        return Ok(Some((after, tail.into())));
     }
     Err("restart prefix changed while being verified".into())
 }
@@ -136,7 +149,7 @@ fn rejected(end: &RestartEnd, reason: impl std::fmt::Display) {
     tracing::warn!(end_id = %end.end_id, reason = %reason, "restart end not applied");
 }
 
-fn checked_snapshot(end: &RestartEnd) -> Option<Fingerprint> {
+fn checked_snapshot(end: &RestartEnd) -> Option<Snapshot> {
     for _ in 0..2 {
         match prefix_matches(end) {
             Ok(snapshot) => {
@@ -187,6 +200,7 @@ pub fn validated(
     Ok(checked)
 }
 
+#[derive(Clone)]
 struct Window {
     tracker: TurnTracker,
     open_after: Option<u64>,
@@ -290,13 +304,12 @@ impl Projection {
                 ..Window::default()
             });
         if window.through != record.start
-            || record.end - record.start != record.line.len() as u64 + 1
+            || window
+                .prefix
+                .as_mut()
+                .is_some_and(|hash| !hash_record(hash, record))
         {
             window.prefix = None;
-        }
-        if let Some(hash) = &mut window.prefix {
-            hash.update(&record.line);
-            hash.update(b"\n");
         }
         window.through = record.end;
         if let Some((value, facts)) = parsed {
@@ -352,6 +365,87 @@ impl Projection {
         }
         window.last = Some(record.clone());
         ended
+    }
+
+    fn tail_before(&self, source: &SourceId, start: u64) -> Option<usize> {
+        self.ends.iter().position(|end| {
+            same_source(&end.source, source)
+                && !end.tail().is_empty()
+                && end.cutoff - end.tail().len() as u64 == start
+                && !self.missed.contains(&end.end_id)
+        })
+    }
+
+    pub(super) fn late_delimiter(
+        &self,
+        source: &SourceId,
+        record: &CapturedRecord,
+    ) -> Option<(u64, bool)> {
+        let end = &self.ends[self.tail_before(source, record.start)?];
+        (record.end == end.cutoff.saturating_add(1) && record.line == end.tail())
+            .then(|| (end.cutoff, self.applied.contains(&end.end_id)))
+    }
+
+    pub(super) fn consume_tail(
+        &mut self,
+        source: &SourceId,
+        key: &str,
+        start: u64,
+    ) -> Option<(Ended, bool)> {
+        let index = self.tail_before(source, start)?;
+        if self.applied.contains(&self.ends[index].end_id)
+            || self.windows.get(key).map_or(0, |window| window.through) != start
+        {
+            return None;
+        }
+        if !self.ends[index].native_current(source) {
+            self.ends[index] = self.ends[index].renewed()?;
+        }
+        let end = &self.ends[index];
+        let (channel, provider) = (end.channel, end.provider);
+        let cutoff = end.cutoff;
+        let line = end.tail().to_vec();
+        let value = serde_json::from_slice::<serde_json::Value>(&line).ok();
+        if end
+            .native_turn_id
+            .as_deref()
+            .zip(
+                value
+                    .as_ref()
+                    .and_then(|value| value["payload"]["turn_id"].as_str()),
+            )
+            .is_some_and(|(open, record)| open != record)
+        {
+            return None;
+        }
+        let parsed = value.map(|value| {
+            let facts = crate::services::tui_o::shadow::identity::classify(provider, &value);
+            (value, facts)
+        });
+        let complete = parsed.is_some();
+        let prior = self.windows.get(key).cloned();
+        self.before(
+            (channel, provider),
+            (source, key),
+            &CapturedRecord {
+                start,
+                end: cutoff,
+                line,
+            },
+            parsed.as_ref(),
+        );
+        if let Some(ended) = self.take(source, key, cutoff) {
+            return Some((ended, complete));
+        }
+        match prior {
+            Some(window) => {
+                self.windows.insert(key.to_owned(), window);
+            }
+            None => {
+                self.windows.remove(key);
+            }
+        }
+        None
     }
 
     pub(super) fn through(&mut self, source: &SourceId, through: u64) -> Option<Ended> {
@@ -455,6 +549,14 @@ pub(super) fn finish(
     owed: &mut impl Owe,
 ) {
     for cursor in store.cursors() {
+        if let Some((record, derived)) = deriver.derive_physical_tail(
+            &cursor.source,
+            &source_key(&cursor.source),
+            cursor.captured_through,
+            crate::services::tui_o::shadow::IDENTITY_VERSION,
+        ) {
+            owed.owe(&cursor.source, &record, derived);
+        }
         if let Some(ended) = deriver
             .restart_projection()
             .through(&cursor.source, cursor.captured_through)

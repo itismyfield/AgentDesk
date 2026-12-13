@@ -6,12 +6,12 @@ use sha2::{Digest, Sha256};
 use super::restart_end::VerifiedEnd;
 use crate::services::codex_tui::rollout_index::strict_parent_session;
 use crate::services::tui_o::shadow::capture::{
-    Fingerprint, SourceCapture, observation::ObservationCapture,
+    Fingerprint, SourceCapture, hash_record, observation::ObservationCapture,
 };
 use crate::services::tui_o::shadow::identity::{RecordFact, classify, row_key};
 use crate::services::tui_o::shadow::seal::{TurnEvent, TurnTracker};
 use crate::services::tui_o::shadow::{
-    CaptureOutcome, CaptureSource, ShadowProvider, SourceBinding,
+    CaptureOutcome, CaptureSource, CapturedRecord, ShadowProvider, SourceBinding,
 };
 use crate::services::tui_turn_state::TuiTurnState;
 
@@ -224,7 +224,7 @@ impl InputFacts {
         if !matches!(self.capture, Capture::Observation(_)) {
             return Err("bounded poll requires an observation capture".into());
         }
-        self.poll_limited(max, Some((end, budget)))
+        self.poll_limited(max, Some((end, budget)), None)
     }
 
     /// Set only when a typed `Blocked` record halted this reader.
@@ -380,18 +380,33 @@ impl InputFacts {
 
     /// Only a fully captured prefix at the file's current end can supply Idle.
     pub fn poll(&mut self, max_bytes: u64) -> Result<ChannelFact, String> {
-        self.poll_limited(max_bytes, None)
+        self.poll_limited(max_bytes, None, None)
+    }
+
+    pub fn poll_physical_eof(
+        &mut self,
+        max_bytes: u64,
+        eof: &Fingerprint,
+    ) -> Result<ChannelFact, String> {
+        self.poll_limited(max_bytes, None, Some(eof))
+    }
+
+    pub fn physical_prefix_hash(&self) -> Option<String> {
+        self.prefix
+            .as_ref()
+            .map(|hash| hex::encode(hash.clone().finalize()))
     }
 
     fn poll_limited(
         &mut self,
         max_bytes: u64,
         end: Option<(u64, u64)>,
+        physical: Option<&Fingerprint>,
     ) -> Result<ChannelFact, String> {
         if let Some(error) = &self.halted {
             return Err(error.clone());
         }
-        match self.poll_inner(max_bytes, end) {
+        match self.poll_inner(max_bytes, end, physical) {
             Ok(fact) => Ok(fact),
             Err(error) => {
                 self.state = TurnState::Unknown;
@@ -421,6 +436,7 @@ impl InputFacts {
         &mut self,
         max_bytes: u64,
         end: Option<(u64, u64)>,
+        physical: Option<&Fingerprint>,
     ) -> Result<ChannelFact, String> {
         self.events.clear();
         self.boundaries.clear();
@@ -443,29 +459,75 @@ impl InputFacts {
         } else {
             Some(Fingerprint::path(&self.binding.source).map_err(|(_, error)| error)?)
         };
-        let batch = match self.capture.poll(max_bytes, end) {
+        let proven = (!self.restart_stale)
+            .then(|| {
+                self.restart_ends.iter().find(|proof| {
+                    proof.source == self.binding.source
+                        && proof.channel == self.binding.channel_id
+                        && proof.provider == self.binding.provider
+                        && proof.cutoff > self.capture.captured_through()
+                        && !proof.tail().is_empty()
+                })
+            })
+            .flatten();
+        let tail = physical
+            .map(|eof| (eof, eof.len, None))
+            .or_else(|| {
+                let proof = proven?;
+                Some((proof.native_snapshot()?, proof.cutoff, Some(proof.tail())))
+            })
+            .filter(|(_, cutoff, _)| end.is_none_or(|(limit, _)| *cutoff <= limit));
+        let max_bytes = tail.map_or(max_bytes, |(_, cutoff, _)| {
+            max_bytes.min(cutoff.saturating_sub(self.observation_progress().0))
+        });
+        let mut batch = match self.capture.poll(max_bytes, end) {
             CaptureOutcome::Batch(batch) => batch,
             CaptureOutcome::Anomaly(anomaly) => return Err(anomaly.detail),
         };
+        if let Some((snapshot, cutoff, expected)) = tail {
+            if let Some(record) = self
+                .capture
+                .consume_physical_tail(snapshot, cutoff, expected)
+                .map_err(|error| error.to_string())?
+            {
+                batch.records.push(record);
+            }
+        }
         for record in batch.records {
             self.apply_restart_ends(record.start, snapshot.as_ref());
-            // Only contiguous raw records from byte zero authenticate a durable prefix.
             if self.prefix_through != record.start
-                || record.end - record.start != record.line.len() as u64 + 1
+                || self
+                    .prefix
+                    .as_mut()
+                    .is_some_and(|hash| !hash_record(hash, &record))
             {
                 self.prefix = None;
             }
-            if let Some(hash) = &mut self.prefix {
-                hash.update(&record.line);
-                hash.update(b"\n");
-            }
             self.prefix_through = record.end;
+            let physical = record.end - record.start == record.line.len() as u64;
+            if physical
+                && !crate::services::tui_o::store::restart_end::complete_tail(
+                    self.binding.provider,
+                    &record.line,
+                )?
+            {
+                continue;
+            }
             if record.line.iter().all(u8::is_ascii_whitespace) {
                 continue;
             }
             let value: Value = serde_json::from_slice(&record.line).map_err(|e| e.to_string())?;
             if value.get("isSidechain") == Some(&Value::Bool(true)) {
                 return Err("sidechain record in parent transcript".into());
+            }
+            if physical
+                && self.open_turn().flatten().is_some_and(|open| {
+                    value["payload"]["turn_id"]
+                        .as_str()
+                        .is_some_and(|id| id != open.as_str())
+                })
+            {
+                return Err("physical tail names a different turn".into());
             }
             let row = row_key(&value);
             let was_open = matches!(self.state, TurnState::Open { .. });
@@ -732,6 +794,17 @@ impl Capture {
         match self {
             Self::Full(c) => Ok(c.captured_through() == c.file_len()?),
             Self::Observation(c) => c.caught_up(),
+        }
+    }
+    fn consume_physical_tail(
+        &mut self,
+        snapshot: &Fingerprint,
+        cutoff: u64,
+        expected: Option<&[u8]>,
+    ) -> std::io::Result<Option<CapturedRecord>> {
+        match self {
+            Self::Full(c) => c.consume_physical_tail(snapshot, cutoff, expected),
+            Self::Observation(c) => c.consume_physical_tail(snapshot, cutoff, expected),
         }
     }
     fn poll(&mut self, max: u64, end: Option<(u64, u64)>) -> CaptureOutcome {

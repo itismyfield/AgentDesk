@@ -4,7 +4,7 @@ use super::{
 };
 use super::{
     Fingerprint, MAX_PARTIAL_BYTES, TAIL_GUARD_BYTES, file_identity, read_at,
-    release_consumed_partial_capacity, update_guard,
+    release_consumed_partial_capacity, take_physical_tail, update_guard,
 };
 use std::fs::File;
 use std::io;
@@ -103,6 +103,30 @@ impl ObservationCapture {
         self.file_len()?;
         Ok(())
     }
+    pub(crate) fn consume_physical_tail(
+        &mut self,
+        snapshot: &Fingerprint,
+        cutoff: u64,
+        expected: Option<&[u8]>,
+    ) -> io::Result<Option<CapturedRecord>> {
+        if self.aligning {
+            return Ok(None);
+        }
+        let record = take_physical_tail(
+            &self.file,
+            &self.source,
+            snapshot,
+            cutoff,
+            self.captured_through,
+            &mut self.partial,
+            expected,
+        )?;
+        if record.is_some() {
+            self.captured_through = cutoff;
+        }
+        Ok(record)
+    }
+
     fn poll_inner(
         &mut self,
         max: u64,
