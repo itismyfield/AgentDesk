@@ -1,6 +1,9 @@
 use poise::serenity_prelude::ChannelId;
 use std::sync::Arc;
 
+use crate::db::dispatched_sessions::hosted_execution::{HostedObservation, HostedOwner};
+use crate::services::{herdr_launch::HerdrLaunchEndpoint, session_host::thread_host, turn_host};
+
 pub const SESSION_TRANSITION_LOCK_WAIT_TIMEOUT: std::time::Duration =
     std::time::Duration::from_secs(3);
 
@@ -115,11 +118,17 @@ impl UnplacedLease {
     }
 
     /// Whether the row `owner` names is this bot's row of this channel.
-    pub(crate) fn covers(
-        &self,
-        owner: &crate::db::dispatched_sessions::hosted_execution::HostedOwner,
-    ) -> bool {
+    pub(crate) fn covers(&self, owner: &HostedOwner) -> bool {
         owner.discord_token_hash == self.token_hash && owner.channel_id == self.channel.to_string()
+    }
+
+    pub(crate) fn child_channel(&self) -> Option<u64> {
+        let channel = self.channel.get();
+        thread_host::recovery_policy(channel).1.then_some(channel)
+    }
+
+    pub(crate) fn child_endpoint(&self, row: &HostedObservation) -> Option<HerdrLaunchEndpoint> {
+        thread_host::checked_child_endpoint(self.channel.get(), row).map(turn_host::launch_endpoint)
     }
 }
 

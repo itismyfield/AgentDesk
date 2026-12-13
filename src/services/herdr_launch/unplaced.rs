@@ -18,9 +18,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
     HostedRecord, HostedState, ProcessStamp, record_launch_evidence_pg,
 };
 use crate::services::discord::session_transition::UnplacedLease;
-use crate::services::session_host::{
-    PaneOccupant, ServerWitness, current_tmux_owner_marker, thread_host,
-};
+use crate::services::session_host::{PaneOccupant, ServerWitness, current_tmux_owner_marker};
 use crate::services::tui_prompt_dedupe::binding_context::{
     BindingContext, context_of_env_path, execution_context,
 };
@@ -248,7 +246,7 @@ pub struct Unplaced<'a> {
 /// Resolves the Pending while `lease` holds its channel; every write is a CAS on what was read.
 pub async fn resolve_unplaced(lease: &UnplacedLease, target: &Unplaced<'_>) -> Resolution {
     let resolution = if lease.covers(target.owner) {
-        resolve(target).await
+        resolve(lease, target).await
     } else {
         Resolution::Held("the lease is another channel's".into())
     };
@@ -261,23 +259,18 @@ pub async fn resolve_unplaced(lease: &UnplacedLease, target: &Unplaced<'_>) -> R
     resolution
 }
 
-async fn resolve(target: &Unplaced<'_>) -> Resolution {
+async fn resolve(lease: &UnplacedLease, target: &Unplaced<'_>) -> Resolution {
     let (owner, nonce) = (target.owner, target.nonce);
-    // Callers read only this node's rows and endpoints; the row must name both and this runtime.
     let root = crate::config::runtime_root().map(|root| root.display().to_string());
     if target.endpoint.execution_node != owner.owner_node
         || root.as_deref() != Some(owner.runtime_root.as_str())
     {
         return Resolution::Held("another node's or runtime's launch".into());
     }
-    let child = owner
-        .channel_id
-        .parse::<u64>()
-        .ok()
-        .filter(|&id| thread_host::recovery_policy(id).1);
+    let child = lease.child_channel();
     let mut closed = false;
     for _ in 0..PASSES {
-        match unplaced(target).await {
+        match unplaced(lease, target).await {
             Ok(true) => {}
             Ok(false) => return Resolution::Retired,
             Err(why) => return Resolution::Held(why),
@@ -320,7 +313,7 @@ async fn resolve(target: &Unplaced<'_>) -> Resolution {
                 ));
             }
             Plan::Orphans(orphans) => {
-                if let Err(why) = close_orphans(target, &witness, orphans).await {
+                if let Err(why) = close_orphans(lease, target, &witness, orphans).await {
                     return Resolution::Held(why);
                 }
                 closed = true;
@@ -337,12 +330,12 @@ async fn resolve(target: &Unplaced<'_>) -> Resolution {
                     root,
                     witness,
                 };
-                if let Err(why) = dispose(target, residue).await {
+                if let Err(why) = dispose(lease, target, residue).await {
                     return Resolution::Held(why);
                 }
             }
             Plan::Adopt { pane_id } => return adopt(target, witness, pane_id, created).await,
-            Plan::Retire => return retire(target).await,
+            Plan::Retire => return retire(lease, target).await,
         }
     }
     Resolution::Held("the channel's panes kept changing".into())
@@ -383,37 +376,34 @@ thread_local! {
 }
 
 /// `Ok(true)` while the row is still `nonce`'s Pending with no pane; `Ok(false)` once it is retired.
-async fn unplaced(target: &Unplaced<'_>) -> Result<bool, String> {
+async fn unplaced(lease: &UnplacedLease, target: &Unplaced<'_>) -> Result<bool, String> {
     let current = load_row(target.pool, target.owner, super::CHANNEL_OWNER)
         .await
         .map_err(|error| format!("{error:?}"))?;
-    if let Ok(channel) = target.owner.channel_id.parse()
-        && thread_host::recovery_policy(channel).1
-        && thread_host::checked_child_endpoint(channel, &current)
-            .map(crate::services::turn_host::launch_endpoint)
-            .as_ref()
-            != Some(target.endpoint)
+    if lease.child_channel().is_some()
+        && lease.child_endpoint(&current).as_ref() != Some(target.endpoint)
     {
         return Err("thread launch endpoint or owner changed".into());
     }
-    match &current.record {
-        HostedRecord::Known(record)
-            if record.owner == *target.owner && record.execution_nonce == target.nonce =>
-        {
-            match record.state {
-                HostedState::Retired => Ok(false),
-                HostedState::Pending if record.location.is_none() && record.expected.is_none() => {
-                    Ok(true)
-                }
-                _ => Err("the row changed".into()),
-            }
+    if let HostedRecord::Known(record) = &current.record
+        && record.owner == *target.owner
+        && record.execution_nonce == target.nonce
+    {
+        match (record.state, &record.location, &record.expected) {
+            (HostedState::Retired, _, _) => return Ok(false),
+            (HostedState::Pending, None, None) => return Ok(true),
+            _ => {}
         }
-        _ => Err("the row changed".into()),
     }
+    Err("the row changed".into())
 }
 
-async fn dispose(target: &Unplaced<'_>, residue: Residue) -> Result<(), String> {
-    if !unplaced(target).await? {
+async fn dispose(
+    lease: &UnplacedLease,
+    target: &Unplaced<'_>,
+    residue: Residue,
+) -> Result<(), String> {
+    if !unplaced(lease, target).await? {
         return Err("the row changed".into());
     }
     let (endpoint, nonce) = (target.endpoint.clone(), target.nonce.to_owned());
@@ -449,6 +439,7 @@ async fn probe(
 /// Closes each orphan's pane through the terminate service while the row still holds; any
 /// refusal, disabled switch or unconfirmed end holds.
 async fn close_orphans(
+    lease: &UnplacedLease,
     target: &Unplaced<'_>,
     witness: &ServerWitness,
     orphans: Vec<(String, String)>,
@@ -466,7 +457,7 @@ async fn close_orphans(
                 source_ref(target.owner, &nonce),
             )
         };
-        let holds = Box::pin(async { unplaced(target).await == Ok(true) });
+        let holds = Box::pin(async { unplaced(lease, target).await == Ok(true) });
         (target.close_unrecorded)(&orphan, holds)
             .await
             .map_err(|why| format!("orphan {nonce} not closed: {why}"))?;
@@ -498,12 +489,12 @@ async fn adopt(
     }
 }
 
-async fn retire(target: &Unplaced<'_>) -> Resolution {
+async fn retire(lease: &UnplacedLease, target: &Unplaced<'_>) -> Resolution {
     let retired = retire_own_unplaced(target.pool, target.owner, target.nonce).await;
     if retired == Ok(HostedCasOutcome::Written) {
         return Resolution::Retired;
     }
-    match unplaced(target).await {
+    match unplaced(lease, target).await {
         Ok(false) => Resolution::Retired,
         _ => Resolution::Held(format!("retire not recorded: {retired:?}")),
     }
