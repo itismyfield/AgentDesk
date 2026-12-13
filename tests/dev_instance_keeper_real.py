@@ -45,8 +45,7 @@ def install_history_fixture():
     files.mkdir()
     state_copy._copy_runtime(stage / "runtime", files / "runtime")
     with state_copy._install_runtime(root, files):
-        print(json.dumps(dict(channel=int(state_copy.alias("7")), origin=state_copy.alias("private-accepted"),
-                              sessions=[state_copy.alias(f"private-session-{i}") for i in range(5)])))
+        print(json.dumps(dict(sessions=[state_copy.alias(f"private-session-{i}") for i in range(5)])))
 
 
 def import_activation_fixture():

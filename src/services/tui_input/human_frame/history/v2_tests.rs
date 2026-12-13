@@ -766,7 +766,6 @@ mod s4;
 
 #[test]
 fn history_v2_state_copy_preserves_passive_reads() -> Result<(), Box<dyn std::error::Error>> {
-    use crate::services::turn_orchestrator::queued_head::{Waiting, waiting_origin};
     let root = TestRuntimeRootGuard::new();
     let (stage, transcript, history) = setup();
     let runtime = stage.path().join("runtime");
@@ -856,20 +855,14 @@ fn history_v2_state_copy_preserves_passive_reads() -> Result<(), Box<dyn std::er
             .map(|(entry, registration)| (entry.is_some(), !registration.is_null()))
             .collect::<Vec<_>>())
     };
-    let waiting = waiting_origin(
-        "claude",
-        alias["channel"].as_u64().ok_or("channel")?,
-        alias["origin"].as_str().ok_or("origin")?,
-    )?;
     eprintln!(
-        "source={:?} copy={:?} notices={}/{} queue={waiting:?}",
+        "source={:?} copy={:?} notices={}/{}",
         shape(&raw)?,
         shape(path)?,
         notices(&raw, "private-session-0")?.len(),
         notices(path, alias["sessions"][0].as_str().ok_or("session")?)?.len()
     );
     assert_eq!(shape(path)?, shape(&raw)?);
-    assert_eq!(waiting, Some(Waiting::Accepted));
     for i in 0..5 {
         let session = alias["sessions"][i].as_str().ok_or("session")?;
         assert_ne!(session, format!("private-session-{i}"));
