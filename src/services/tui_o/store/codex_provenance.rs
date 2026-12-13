@@ -199,6 +199,7 @@ pub(super) fn known_fields(read: &serde_json::Value, model: &serde_json::Value) 
 
 #[cfg(test)]
 pub(crate) struct ActualCloseFault {
+    _hook: mutation::commit_hook::Guard,
     parent: std::path::PathBuf,
     held: std::path::PathBuf,
 }
@@ -209,31 +210,32 @@ impl ActualCloseFault {
         let held = parent.with_extension("actual-sync-held");
         let (target, parked) = (parent.clone(), held.clone());
         let mut renamed = 0;
-        mutation::COMMIT_HOOK.with(|hook| {
-            *hook.borrow_mut() = Some(Box::new(move |stage| {
-                if stage == mutation::CommitStage::Renamed {
-                    renamed += 1;
-                    if sync && renamed == 2 {
-                        std::fs::rename(&target, &parked)?;
-                    }
+        let hook = mutation::commit_hook::install(move |stage| {
+            if stage == mutation::CommitStage::Renamed {
+                renamed += 1;
+                if sync && renamed == 2 {
+                    std::fs::rename(&target, &parked)?;
                 }
-                if renamed == 2 && stage == mutation::CommitStage::ParentSynced && parked.exists() {
-                    std::fs::rename(&parked, &target)?;
-                }
-                if !sync && renamed == 2 && stage == mutation::CommitStage::ReadBack {
-                    std::fs::write(target.join(CODEX_PROVENANCE_FILE), b"{corrupt")?;
-                }
-                Ok(())
-            }));
+            }
+            if renamed == 2 && stage == mutation::CommitStage::ParentSynced && parked.exists() {
+                std::fs::rename(&parked, &target)?;
+            }
+            if !sync && renamed == 2 && stage == mutation::CommitStage::ReadBack {
+                std::fs::write(target.join(CODEX_PROVENANCE_FILE), b"{corrupt")?;
+            }
+            Ok(())
         });
-        Self { parent, held }
+        Self {
+            _hook: hook,
+            parent,
+            held,
+        }
     }
 }
 
 #[cfg(test)]
 impl Drop for ActualCloseFault {
     fn drop(&mut self) {
-        mutation::COMMIT_HOOK.with(|hook| hook.borrow_mut().take());
         if self.held.exists() {
             std::fs::rename(&self.held, &self.parent).unwrap();
         }
