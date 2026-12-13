@@ -69,10 +69,8 @@ fn resumed_session(
         return Err("resume transcript differs from the approved target".into());
     }
     let Some(offset) = session_handoff::resume_offset(turn.channel_id, &source)? else {
-        return Err(format!(
-            "herdr turn: O reads no cursor on {}, so a resume would post it again",
-            source.path.display()
-        ));
+        announce(pool, channel, session, Lost::Unresumable);
+        return Ok(None);
     };
     if !std::fs::metadata(&source.path).is_ok_and(|meta| {
         file_match(&source, file_identity(&meta)) == FileMatch::Exact && meta.len() >= offset

@@ -179,6 +179,82 @@ fn second_turn(fx: &Fixture, launcher: &Arc<Launcher>, started: &Started) -> Res
     result
 }
 
+#[test]
+fn missing_o_cursor_starts_fresh_and_delivers_two_turns_without_reposting_pg() {
+    use crate::services::tui_o::ownership::OwnershipGate;
+    use crate::services::tui_o::shadow::ShadowProvider::Claude;
+    use crate::services::tui_o::store::{Initialized, OStore, StoreConfig};
+    use crate::services::tui_o::writer::binding::{BindingEvents, ChannelBindingLog};
+    use crate::services::tui_o::writer::deliver::{ChannelWriter, Step};
+    use crate::services::tui_o::writer::host::test_io::{Alarms, AnyLease, Posts};
+    use crate::services::tui_o::writer::{pieces::UnitDeriver, rotation::Sources};
+
+    let fx = Fixture::new("no-cursor", None);
+    let (old, path) = fx.seed_resumable(false);
+    let log = Arc::new(ChannelBindingLog::new(CHANNEL, Claude));
+    let previous = log.binding_events_since(CHANNEL, 0).unwrap();
+    let store = OStore::open_if_enabled(&StoreConfig { enabled: true }, fx._root.path())
+        .unwrap()
+        .unwrap();
+    let at = chrono::Utc::now();
+    let era = store
+        .begin_fixture_era(&[CHANNEL], at, |channel| {
+            Ok(Initialized {
+                channel,
+                sources: Vec::new(),
+                initial_binding_seq: Some(previous.last().unwrap().seq),
+                initial_anchor: 100,
+                build_digest: "fixture".into(),
+                policy_parent: None,
+                at,
+            })
+        })
+        .unwrap();
+    let channel = store.open_channel(&era, CHANNEL).unwrap().unwrap();
+    let posts = Arc::new(Posts::default());
+    let gate = Arc::new(OwnershipGate::default());
+    gate.acquired();
+    let mut writer = ChannelWriter::new(channel, gate, posts.clone(), AnyLease, Alarms::default());
+    let mut sources = Sources::new(CHANNEL, Claude, log);
+    let mut deriver = UnitDeriver::new(CHANNEL, Claude);
+    let mut owed = std::collections::VecDeque::new();
+    sources
+        .resume(&mut writer, &mut deriver, &mut owed)
+        .unwrap();
+    let mut delivered = || {
+        fx.rt.block_on(async {
+            sources.follow(&mut writer).unwrap();
+            sources
+                .capture(&mut writer, &mut deriver, &mut owed)
+                .unwrap();
+            while let Some(item) = owed.pop_front() {
+                assert_eq!(writer.deliver(&item).await, Step::Done);
+            }
+            posts.to(CHANNEL)
+        })
+    };
+
+    let launcher = Arc::new(Launcher::default());
+    let (_, started) = launch(&fx, &launcher);
+    assert_ne!(started.session, old);
+    assert_ne!(started.path, path);
+    assert!(!fx.launch_script().contains("'--resume'"));
+    assert_eq!(fx.rig.sends(), prompt_sends());
+    assert_eq!(delivered(), ["답"]);
+
+    let (second, _) = fx.turn(&fx.record(), &fx.ports(&launcher), || {
+        fx.answer_after(&started, 2);
+    });
+    assert_eq!(second, Ok(()));
+    assert_eq!(fx.rig.sends(), [prompt_sends(), prompt_sends()].concat());
+    assert_eq!(launcher.creates.load(Ordering::SeqCst), 1);
+    assert_eq!(delivered(), ["답", "답"]);
+    assert_eq!(
+        crate::services::claude::fresh_notice::posted_for_tests(&old),
+        1
+    );
+}
+
 // T-R1: the restart forgets the attached source; the pass reads the pane as the Bound execution,
 // restores the logged source, and the next turn takes exactly one paste and Enter.
 #[test]
