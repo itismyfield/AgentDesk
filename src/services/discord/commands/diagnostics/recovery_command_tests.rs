@@ -345,19 +345,15 @@ async fn status_never_probes_tmux_by_name_without_a_stored_execution_pg() {
 }
 
 #[cfg(unix)]
-#[tokio::test]
-async fn status_prefers_stored_pane_cwd_and_falls_back_on_pane_get_failure_pg() {
-    use crate::services::discord::host_defer_gate::tests::{
-        Case, ScriptedTmux, map_channel, postgres,
-    };
+async fn stored_status_data(
+    pool: &sqlx::PgPool,
+    channel: ChannelId,
+) -> crate::services::discord::Data {
+    use crate::services::discord::host_defer_gate::tests::{Case, map_channel};
     use crate::services::discord::host_teardown_fixture_test_host::shared_on;
     use crate::services::discord::host_teardown_gate::test_support::{Stored, channel_key};
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let tmux = ScriptedTmux::install();
-    let (db, pool) = postgres().await;
-    let shared = shared_on(&pool).await;
+    let shared = shared_on(pool).await;
     let provider = ProviderKind::Claude;
-    let channel = ChannelId::new(1_479_671_302_387_081_002);
     let channel_name = "i8128-status-cwd";
     let name = provider.build_tmux_session_name(channel_name);
     map_channel(&shared, channel, channel_name).await;
@@ -370,8 +366,25 @@ async fn status_prefers_stored_pane_cwd_and_falls_back_on_pane_get_failure_pg() 
         .unwrap()
         .current_path = Some("/cached".into());
     Case::Stored(Stored::Hosted)
-        .seed(&pool, &channel_key(&shared, &name), &name, channel.get())
+        .seed(pool, &channel_key(&shared, &name), &name, channel.get())
         .await;
+    shared.settings.write().await.owner_user_id = Some(1);
+    crate::services::discord::Data {
+        shared,
+        token: "status-test".into(),
+        provider,
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn status_prefers_stored_pane_cwd_and_falls_back_on_pane_get_failure_pg() {
+    use crate::services::discord::host_defer_gate::tests::{ScriptedTmux, postgres};
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let tmux = ScriptedTmux::install();
+    let (db, pool) = postgres().await;
+    let channel = ChannelId::new(1_479_671_302_387_081_002);
+    let data = stored_status_data(&pool, channel).await;
     tmux.take_calls();
     for (cwd, expected) in [(Some("/live"), "/live"), (None, "/cached")] {
         let _registry = PaneSnapshot {
@@ -379,10 +392,116 @@ async fn status_prefers_stored_pane_cwd_and_falls_back_on_pane_get_failure_pg() 
             cwd,
         }
         .install();
-        let status = build_status_report(&shared, &provider, channel).await;
+        let status = build_status_report(&data.shared, &data.provider, channel).await;
         assert!(status.contains("- tmux: `alive`"), "{status}");
         assert!(status.contains(&format!("- cwd: `{expected}`")), "{status}");
         assert_eq!(tmux.take_calls(), Vec::<String>::new());
+    }
+    db.drop().await;
+}
+
+#[cfg(unix)]
+async fn deferred_status(
+    api: &crate::services::discord::admin_host_guard::tests::Recorder,
+    data: &crate::services::discord::Data,
+    channel: ChannelId,
+    via_skill: bool,
+) -> String {
+    use crate::services::discord::commands::cancel_backstop_tests::invoke_real_slash_action_with_options;
+    use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
+    use poise::serenity_prelude::UserId;
+    use serde_json::{Value, json};
+
+    let (_, gateway_url, gateway) =
+        discord_mock::start(discord_mock::DiscordMockState::new()).await;
+    let ctx =
+        discord_mock::serenity_context(format!("http://127.0.0.1:{}", api.port), gateway_url).await;
+    let (command, name, options) = if via_skill {
+        (
+            super::super::skill::cmd_skill(),
+            "skill",
+            json!([{"name":"skill","type":3,"value":"status"}]),
+        )
+    } else {
+        (cmd_status(), "status", json!([]))
+    };
+    assert!(
+        invoke_real_slash_action_with_options(
+            &ctx,
+            data,
+            channel,
+            UserId::new(1),
+            command,
+            name,
+            options,
+        )
+        .await
+    );
+    gateway.abort();
+    let calls = api.take();
+    let mut responses = calls
+        .iter()
+        .filter(|call| call.contains("/callback ") || call.contains("/webhooks/"));
+    let ack = responses.next().expect("interaction callback");
+    let (_, body) = ack.split_once("/callback ").expect("initial response");
+    assert_eq!(
+        serde_json::from_str::<Value>(body).unwrap()["type"],
+        5,
+        "{calls:?}"
+    );
+    let followup = responses.next().expect("status followup");
+    assert!(followup.contains("/webhooks/"), "{calls:?}");
+    let body = followup.splitn(3, ' ').nth(2).unwrap();
+    serde_json::from_str::<Value>(body).unwrap()["content"]
+        .as_str()
+        .expect("status text")
+        .to_owned()
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn status_defers_before_stored_pane_cwd_failure_pg() {
+    use crate::services::discord::admin_host_guard::tests::Recorder;
+    use crate::services::discord::host_defer_gate::tests::postgres;
+    use crate::services::session_host::herdr_socket_rig_tests::HerdrRig;
+    use std::sync::{Arc, OnceLock};
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let (db, pool) = postgres().await;
+    let channel = ChannelId::new(1_479_671_302_387_081_003);
+    let data = stored_status_data(&pool, channel).await;
+    for via_skill in [false, true] {
+        let rig = Arc::new(HerdrRig::start());
+        rig.show_panes(&["pane-1"]);
+        rig.answer("pane.get", serde_json::json!({"type": "pane_info"}));
+        let _registry = rig.registry_as_on_this_thread(
+            "test-node",
+            "herdr.default",
+            std::path::Path::new("/adk/herdr.sock"),
+            "agentdesk",
+        );
+        let reads_at_ack = Arc::new(OnceLock::new());
+        let observed = reads_at_ack.clone();
+        let server = rig.clone();
+        let api = Recorder::start_with(Arc::new(move |_, path| {
+            if path.ends_with("/callback") {
+                observed.set(server.requests().len()).unwrap();
+            }
+            None
+        }))
+        .await;
+        let status = deferred_status(&api, &data, channel, via_skill).await;
+        assert_eq!(reads_at_ack.get(), Some(&0));
+        let requests = rig.requests();
+        assert!(
+            requests
+                .iter()
+                .filter(|r| r["method"] == "pane.get")
+                .count()
+                >= 2,
+            "{requests:?}"
+        );
+        assert!(status.contains("- tmux: `alive`"), "{status}");
+        assert!(status.contains("- cwd: `/cached`"), "{status}");
     }
     db.drop().await;
 }
