@@ -6,9 +6,14 @@ use std::path::{Path, PathBuf};
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 
+use super::input_notices::NoticeOrigin;
 use super::pieces::{Derived, PieceWork};
 use crate::services::codex_tui::rollout_index::summary_context;
-use crate::services::tui_o::shadow::{ShadowProvider, UnitKey, UnitKeyRef, UnitKind};
+use crate::services::tui_o::shadow::capture::same_file;
+use crate::services::tui_o::shadow::{ShadowProvider, SourceId, UnitKey, UnitKeyRef, UnitKind};
+use crate::services::tui_prompt_dedupe::{
+    binding_context::execution_context, binding_events as p5,
+};
 use crate::services::turn_summary_line::{Footer, Model, Outcome, quota, render};
 
 pub const TURN_SUMMARY_OPEN: &str = "turn_summary_open";
@@ -33,6 +38,7 @@ pub(super) struct TurnSummaryRun {
 
 struct Turn {
     source: Option<PathBuf>,
+    codex_source: Option<SourceId>,
     id: Option<String>,
     session_id: Option<String>,
     started: Option<DateTime<Utc>>,
@@ -42,6 +48,54 @@ struct Turn {
     context_window: Option<u64>,
     codex_model: Option<summary_context::CodexModel>,
     failed: bool,
+}
+
+fn codex_footer_profile(
+    channel: u64,
+    source: &SourceId,
+    started: DateTime<Utc>,
+    origin: &NoticeOrigin,
+) -> Option<String> {
+    if &origin.record.source != source || origin.binding_seq == 0 {
+        return None;
+    }
+    let mut exact = false;
+    for event in p5::records_strict(channel).ok()?.ok()? {
+        let (bound, seq) = match &event.new {
+            p5::BindingTarget::Source(bound) if same_file(bound, source) => {
+                (Some(bound), event.seq)
+            }
+            p5::BindingTarget::Resolved {
+                source: bound,
+                pending_seq,
+            } if same_file(bound, source) => (Some(bound), *pending_seq),
+            p5::BindingTarget::Pending {
+                payload_session_id, ..
+            } if payload_session_id == &source.session_id => (None, event.seq),
+            _ => continue,
+        };
+        if event.channel_id != channel
+            || event.provider != "codex"
+            || event.tmux_session != origin.logical_session
+            || event.execution_nonce.as_deref() != Some(origin.execution_nonce.as_str())
+        {
+            return None;
+        }
+        exact |=
+            bound == Some(source) && (event.seq == origin.binding_seq || seq == origin.binding_seq);
+    }
+    let context = execution_context("codex", &origin.execution_nonce).ok()?;
+    let root = context.provider_root.as_deref()?;
+    if !exact
+        || context.channel_id != Some(channel)
+        || context.tmux_session != origin.logical_session
+        || context.owner_runtime_root != crate::services::session_host::current_tmux_owner_marker()
+        || context.created_at > started
+        || !source.path.starts_with(root)
+    {
+        return None;
+    }
+    crate::services::provider_auth_profile::codex_profile_for_sessions(root)
 }
 
 impl TurnSummaryRun {
@@ -89,7 +143,7 @@ impl TurnSummaryRun {
             || self.parked.get(path).is_some_and(pending)
     }
 
-    fn open(&mut self, value: &Value, id: Option<String>) {
+    fn open(&mut self, value: &Value, id: Option<String>, codex_source: Option<&SourceId>) {
         let codex_model = self
             .pending_codex_model
             .take()
@@ -97,6 +151,7 @@ impl TurnSummaryRun {
             .map(|(_, model)| model);
         self.open = Some(Turn {
             source: self.current_source.clone(),
+            codex_source: codex_source.cloned(),
             id,
             session_id: value
                 .get("sessionId")
@@ -132,15 +187,15 @@ impl TurnSummaryRun {
         if self.provider == ShadowProvider::Claude
             && self.open.as_ref().is_none_or(|turn| turn.first.is_none())
         {
-            self.open(value, None);
+            self.open(value, None, None);
         }
     }
 
-    pub(super) fn start(&mut self, value: &Value, id: Option<String>) {
+    pub(super) fn start(&mut self, value: &Value, id: Option<String>, source: Option<&SourceId>) {
         if self.provider == ShadowProvider::Codex
             && (self.open.is_none() || self.open.as_ref().is_some_and(|turn| turn.id != id))
         {
-            self.open(value, id);
+            self.open(value, id, source);
         }
     }
 
@@ -154,7 +209,7 @@ impl TurnSummaryRun {
             {
                 return;
             }
-            self.open(value, None);
+            self.open(value, None, None);
         }
         let Some(turn) = self.open.as_mut() else {
             return;
@@ -266,7 +321,11 @@ impl TurnSummaryRun {
         &mut self,
         value: &Value,
         id: Option<&str>,
-        logical_session: impl Fn() -> Option<String>,
+        source: Option<&SourceId>,
+        (logical_session, binding_origin): (
+            impl Fn() -> Option<String>,
+            impl Fn() -> Option<NoticeOrigin>,
+        ),
     ) -> Vec<Derived> {
         if self.provider == ShadowProvider::Codex
             && self.open.as_ref().is_some_and(|turn| {
@@ -333,14 +392,24 @@ impl TurnSummaryRun {
             && session_id.is_some())
         .then(logical_session)
         .flatten();
-        let snapshot = quota::snapshot(
+        let mut snapshot = quota::snapshot(
             provider,
             key.channel_id,
             turn.started.map(quota::Selected::Before),
             session_id,
             logical_session.as_deref(),
-            outcome == Outcome::Completed,
+            self.provider == ShadowProvider::Claude && outcome == Outcome::Completed,
         );
+        if self.provider == ShadowProvider::Codex
+            && outcome == Outcome::Completed
+            && turn.codex_source.as_ref() == source
+            && let Some((source, started)) = source.zip(turn.started)
+        {
+            snapshot.quota = binding_origin()
+                .and_then(|origin| codex_footer_profile(key.channel_id, source, started, &origin))
+                .as_deref()
+                .and_then(quota::verified_codex_quota);
+        }
         let model = if let Some(codex) = &turn.codex_model {
             Model {
                 name: codex.model.as_deref(),
