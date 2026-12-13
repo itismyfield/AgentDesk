@@ -22,7 +22,7 @@ pub(super) async fn settings(
 ) {
     let channel = ChannelId::new(CHANNEL);
     let provider = ProviderKind::Codex;
-    let model = commands::resolve_model_for_turn(shared, channel, &provider).await;
+    let (model, effort) = commands::channel_model_and_effort(shared, &provider, channel).await;
     let window = provider.resolve_context_window(model.as_deref());
     let limit = provider.compact_cli_config(80, window)[0]
         .1
@@ -30,7 +30,7 @@ pub(super) async fn settings(
         .unwrap();
     (
         model,
-        commands::channel_effort_level(shared, &provider, channel).await,
+        effort,
         commands::channel_fast_mode_setting(shared, channel).await,
         commands::channel_codex_goals_setting(shared, channel).await,
         Some(limit),
