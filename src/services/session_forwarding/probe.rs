@@ -1,7 +1,9 @@
 //! Cached, authenticated reachability through the same pinned trusted target
 //! as session control. Registry advertisements never grant transport trust.
 use super::{ForwardCallerContext, trusted_request, trusted_target::build_trusted_target};
+use crate::services::cluster::readiness::{ProbeError, ProviderObservation};
 use futures::{StreamExt, stream};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::{Arc, LazyLock, RwLock};
@@ -171,7 +173,7 @@ async fn probe_target(
         "/api/internal/node-probe",
     )
     .map_err(|_| "forwarding_probe_headers_invalid")?;
-    let mut response = request
+    let response = request
         .timeout(HTTP_DEADLINE)
         .send()
         .await
@@ -184,6 +186,14 @@ async fn probe_target(
     if !response.status().is_success() {
         return Err("forwarding_probe_http_failed");
     }
+    let body = read_probe_body(response).await?;
+    if body["protocol"] != 1 || body["instance_id"].as_str() != Some(target.owner_instance_id()) {
+        return Err("forwarding_probe_identity_mismatch");
+    }
+    Ok(())
+}
+
+async fn read_probe_body(mut response: reqwest::Response) -> Result<Value, &'static str> {
     let mut body = Vec::new();
     while let Some(chunk) = response
         .chunk()
@@ -195,11 +205,111 @@ async fn probe_target(
         }
         body.extend_from_slice(&chunk);
     }
-    let body: Value = serde_json::from_slice(&body).map_err(|_| "forwarding_probe_protocol")?;
-    if body["protocol"] != 1 || body["instance_id"].as_str() != Some(target.owner_instance_id()) {
-        return Err("forwarding_probe_identity_mismatch");
+    serde_json::from_slice(&body).map_err(|_| "forwarding_probe_protocol")
+}
+
+pub const READINESS_PROTOCOL: u8 = 2;
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReadinessRequest {
+    pub protocol: u8,
+    pub request_id: uuid::Uuid,
+    pub boot_id: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReadinessReply {
+    pub protocol: u8,
+    pub request_id: uuid::Uuid,
+    pub instance_id: String,
+    pub boot_id: String,
+    pub evidence: ProviderObservation,
+}
+
+pub async fn reprobe(
+    context: &ForwardCallerContext,
+    node: &Value,
+    boot_id: &str,
+) -> Result<ProviderObservation, ProbeError> {
+    use reqwest::StatusCode;
+    if node["status"] != "online" {
+        return Err(ProbeError::NodeOffline);
     }
-    Ok(())
+    let id = node["instance_id"]
+        .as_str()
+        .ok_or(ProbeError::IdentityMismatch)?;
+    let origin = node["api_base_url"]
+        .as_str()
+        .ok_or(ProbeError::UntrustedTarget)?;
+    let target = build_trusted_target(
+        &context.config.cluster,
+        id,
+        origin,
+        "node_probe_v1",
+        &node["capabilities"],
+    )
+    .await
+    .map_err(|error| match error {
+        super::TrustedTargetError::MissingCapability => ProbeError::Unsupported,
+        _ => ProbeError::UntrustedTarget,
+    })?;
+    let request_id = uuid::Uuid::new_v4();
+    let request = trusted_request(
+        context,
+        &target,
+        reqwest::Method::POST,
+        "/api/internal/node-probe/readiness",
+    )
+    .map_err(|_| ProbeError::AuthFailed)?
+    .json(&ReadinessRequest {
+        protocol: READINESS_PROTOCOL,
+        request_id,
+        boot_id: boot_id.to_owned(),
+    });
+    let body = tokio::time::timeout(Duration::from_secs(11), async {
+        let response = request
+            .timeout(Duration::from_secs(12))
+            .send()
+            .await
+            .map_err(|e| {
+                if e.is_timeout() {
+                    ProbeError::Timeout
+                } else {
+                    ProbeError::Unavailable
+                }
+            })?;
+        match response.status() {
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => return Err(ProbeError::AuthFailed),
+            StatusCode::NOT_FOUND
+            | StatusCode::METHOD_NOT_ALLOWED
+            | StatusCode::NOT_IMPLEMENTED => return Err(ProbeError::Unsupported),
+            StatusCode::GATEWAY_TIMEOUT | StatusCode::REQUEST_TIMEOUT => {
+                return Err(ProbeError::Timeout);
+            }
+            StatusCode::CONFLICT => return Err(ProbeError::IdentityMismatch),
+            StatusCode::OK => (),
+            _ => return Err(ProbeError::Unavailable),
+        }
+        read_probe_body(response)
+            .await
+            .map_err(|_| ProbeError::InvalidResponse)
+    })
+    .await
+    .map_err(|_| ProbeError::Timeout)??;
+    if body["protocol"] != READINESS_PROTOCOL {
+        return Err(ProbeError::Unsupported);
+    }
+    let reply: ReadinessReply =
+        serde_json::from_value(body).map_err(|_| ProbeError::InvalidResponse)?;
+    if reply.instance_id != target.owner_instance_id()
+        || reply.boot_id != boot_id
+        || reply.request_id != request_id
+    {
+        return Err(ProbeError::IdentityMismatch);
+    }
+    Ok(reply.evidence)
 }
 
 #[cfg(any(test, feature = "test-support"))]
