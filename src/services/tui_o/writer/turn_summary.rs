@@ -378,38 +378,36 @@ impl TurnSummaryRun {
             });
         key.kind = UnitKind::Tool;
         key.native_key.push_str(TURN_SUMMARY_SUFFIX);
-        let provider = match self.provider {
-            ShadowProvider::Claude => "claude",
-            ShadowProvider::Codex => "codex",
-            ShadowProvider::Antigravity => "antigravity",
-        };
-        let session_id = turn
-            .session_id
-            .as_deref()
-            .or_else(|| value.get("sessionId").and_then(Value::as_str));
-        let logical_session = (self.provider == ShadowProvider::Claude
-            && outcome == Outcome::Completed
-            && session_id.is_some())
-        .then(logical_session)
-        .flatten();
-        let mut snapshot = quota::snapshot(
-            provider,
-            key.channel_id,
-            turn.started.map(quota::Selected::Before),
-            session_id,
-            logical_session.as_deref(),
-            self.provider == ShadowProvider::Claude && outcome == Outcome::Completed,
-        );
-        if self.provider == ShadowProvider::Codex
-            && outcome == Outcome::Completed
+        let completed = outcome == Outcome::Completed;
+        let snapshot = (self.provider == ShadowProvider::Claude).then(|| {
+            let session_id = turn
+                .session_id
+                .as_deref()
+                .or_else(|| value.get("sessionId").and_then(Value::as_str));
+            let logical_session = (completed && session_id.is_some())
+                .then(logical_session)
+                .flatten();
+            quota::snapshot(
+                "claude",
+                key.channel_id,
+                turn.started.map(quota::Selected::Before),
+                session_id,
+                logical_session.as_deref(),
+                completed,
+            )
+        });
+        let quota = if self.provider == ShadowProvider::Codex
+            && completed
             && turn.codex_source.as_ref() == source
             && let Some((source, started)) = source.zip(turn.started)
         {
-            snapshot.quota = binding_origin()
+            binding_origin()
                 .and_then(|origin| codex_footer_profile(key.channel_id, source, started, &origin))
                 .as_deref()
-                .and_then(quota::verified_codex_quota);
-        }
+                .and_then(quota::verified_codex_quota)
+        } else {
+            snapshot.as_ref().and_then(|snapshot| snapshot.quota)
+        };
         let model = if let Some(codex) = &turn.codex_model {
             Model {
                 name: codex.model.as_deref(),
@@ -417,7 +415,9 @@ impl TurnSummaryRun {
                 fast: false,
             }
         } else {
-            snapshot.model_between(turn.started.zip(ended))
+            snapshot.as_ref().map_or_else(Model::default, |snapshot| {
+                snapshot.model_between(turn.started.zip(ended))
+            })
         };
         vec![Derived::Piece(PieceWork {
             tool_card_members: Vec::new(),
@@ -432,7 +432,7 @@ impl TurnSummaryRun {
                     ended,
                     model,
                     context_pct: percent,
-                    quota: snapshot.quota,
+                    quota,
                 },
             ),
             notice_origin: None,

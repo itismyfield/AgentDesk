@@ -913,6 +913,7 @@ mod tests {
         use crate::services::tui_prompt_dedupe::{
             binding_context::PreparedIncarnation, binding_events as p5,
         };
+        use crate::services::turn_summary_line::quota::publish;
         use serde_json::json;
         use sha2::{Digest, Sha256};
         use std::{collections::VecDeque, fs, sync::Arc};
@@ -961,26 +962,34 @@ mod tests {
             sqlx::query("INSERT INTO rate_limit_cache (provider,profile_id,data,fetched_at) VALUES ('codex',$1,$2,$3)")
                 .bind(profile).bind(data.to_string()).bind(now.timestamp()-age).execute(&pool).await.unwrap();
         }
+        struct ClearDefaultQuota(i64);
+        impl Drop for ClearDefaultQuota {
+            fn drop(&mut self) {
+                publish("codex", "default", "{}", self.0);
+            }
+        }
+        let _clear_default_quota = ClearDefaultQuota(now.timestamp());
         super::super::rate_limit_profiles::publish_shared_codex_quotas(&pool)
             .await
             .unwrap();
-        for (index, (case, profile, show)) in [
-            ("bound", A, true),
-            ("other-nonce", A, false),
-            ("foreign-root", A, false),
-            ("ambiguous", A, false),
-            ("expired", EXPIRED, false),
-            ("missing-row", "footer-restart-missing", false),
-            ("custom-codex-home", "", false),
+        for (index, (case, profile, expected)) in [
+            ("bound", A, Some((13, 14))),
+            ("default-home", "default", Some((91, 92))),
+            ("other-nonce", A, None),
+            ("foreign-root", A, None),
+            ("ambiguous", A, None),
+            ("expired", EXPIRED, None),
+            ("missing-row", "footer-restart-missing", None),
+            ("custom-codex-home", "", None),
         ]
         .into_iter()
         .enumerate()
         {
             let channel = CHANNEL + index as u64;
-            let home = if profile.is_empty() {
-                home.join("custom")
-            } else {
-                extra_account_home(&ProviderKind::Codex, profile).unwrap()
+            let home = match profile {
+                "" => home.join("custom"),
+                "default" => home.join(".codex"),
+                _ => extra_account_home(&ProviderKind::Codex, profile).unwrap(),
             };
             let sessions = home.join("sessions");
             fs::create_dir_all(&sessions).unwrap();
@@ -1062,11 +1071,13 @@ mod tests {
             let posts = harness.port.posts();
             assert_eq!(posts.len(), 2, "{case}: {posts:?}");
             let quota = posts[1].split_once("\n-# ").map(|(_, windows)| windows);
-            assert_eq!(quota.is_some(), show, "{case}: {posts:?}");
-            if let Some(windows) = quota {
+            assert_eq!(quota.is_some(), expected.is_some(), "{case}: {posts:?}");
+            if let Some((five, seven)) = expected {
+                let windows = quota.unwrap();
                 assert!(
-                    windows.starts_with("5h 13%") && windows.contains(" · 7d 14%"),
-                    "{windows}"
+                    windows.starts_with(&format!("5h {five}% ("))
+                        && windows.contains(&format!(" · 7d {seven}% (")),
+                    "{case}: {windows}"
                 );
             }
         }
