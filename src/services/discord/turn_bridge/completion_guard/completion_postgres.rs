@@ -421,7 +421,7 @@ async fn fail_runtime_dispatch_on_pg_tx(
     )
     .await
     .map_err(|error| format!("reconcile phase-gate for failed dispatch {dispatch_id}: {error}"))?;
-    crate::db::dispatch_semaphores::release_dispatch_semaphores_on_pg_tx(tx, dispatch_id)
+    crate::db::cluster::task_semaphores::release_dispatch_semaphores_on_pg_tx(tx, dispatch_id)
         .await
         .map_err(|error| {
             format!("release postgres dispatch semaphores for {dispatch_id}: {error}")

@@ -40,6 +40,7 @@ pub use self::reconcile_gate::{
 
 use super::*;
 use crate::services::discord::runtime_store::durable_publish::sync_moved;
+pub(super) use crate::utils::format::floor_char_boundary as normalize_response_sent_offset;
 
 #[cfg(any(test, feature = "test-support"))]
 static ARCHIVE_READ_ERROR: std::sync::Mutex<Option<std::path::PathBuf>> =
@@ -652,17 +653,6 @@ pub(super) fn clear_lifecycle_inflight_state_if_matches_identity_after_death_evi
             GuardedClearOutcome::IoError
         }
     }
-}
-
-pub(super) fn normalize_response_sent_offset(
-    full_response: &str,
-    response_sent_offset: usize,
-) -> usize {
-    let mut offset = response_sent_offset.min(full_response.len());
-    while offset > 0 && !full_response.is_char_boundary(offset) {
-        offset -= 1;
-    }
-    offset
 }
 
 #[allow(clippy::too_many_arguments)]

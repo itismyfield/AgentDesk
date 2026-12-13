@@ -5,6 +5,7 @@ use poise::serenity_prelude as serenity;
 use crate::services::discord::model_catalog::is_default_picker_value;
 
 use super::commands::ProviderSettingsExt;
+use super::picker_components::{ephemeral_reply, selected_string_value};
 use super::{Data, Error, check_auth};
 
 pub(super) fn build_model_picker_close_response() -> serenity::CreateInteractionResponse {
@@ -125,6 +126,9 @@ pub(super) async fn handle_model_picker_interaction(
     component: &serenity::ComponentInteraction,
     data: &Data,
 ) -> Result<(), Error> {
+    const UNSUPPORTED: &str = "Unsupported model picker interaction.";
+    const EXPIRED: &str = "This model picker has expired. Run `/model` again.";
+
     let ts = chrono::Local::now().format("%H:%M:%S");
     let display_channel_id = component.channel_id;
     let user_id = component.user.id;
@@ -136,48 +140,23 @@ pub(super) async fn handle_model_picker_interaction(
     );
 
     if !check_auth(user_id, user_name, &data.shared, &data.token).await {
-        component
-            .create_response(
-                ctx,
-                serenity::CreateInteractionResponse::Message(
-                    serenity::CreateInteractionResponseMessage::new()
-                        .content("Not authorized for this bot.")
-                        .ephemeral(true),
-                ),
-            )
-            .await?;
-        return Ok(());
+        return ephemeral_reply(ctx, component, "Not authorized for this bot.").await;
     }
 
     if !super::commands::provider_supports_model_override(&data.provider) {
-        component
-            .create_response(
-                ctx,
-                serenity::CreateInteractionResponse::Message(
-                    serenity::CreateInteractionResponseMessage::new()
-                        .content("Model override is unavailable for this channel’s provider.")
-                        .ephemeral(true),
-                ),
-            )
-            .await?;
-        return Ok(());
+        return ephemeral_reply(
+            ctx,
+            component,
+            "Model override is unavailable for this channel’s provider.",
+        )
+        .await;
     }
 
     let Some((action, target_channel_id)) = super::commands::parse_model_picker_custom_id(
         &component.data.custom_id,
         display_channel_id,
     ) else {
-        component
-            .create_response(
-                ctx,
-                serenity::CreateInteractionResponse::Message(
-                    serenity::CreateInteractionResponseMessage::new()
-                        .content("Unsupported model picker interaction.")
-                        .ephemeral(true),
-                ),
-            )
-            .await?;
-        return Ok(());
+        return ephemeral_reply(ctx, component, UNSUPPORTED).await;
     };
 
     let message_id = component.message.id;
@@ -188,17 +167,7 @@ pub(super) async fn handle_model_picker_interaction(
         .get(&message_id)
         .map(|entry| entry.clone())
     else {
-        component
-            .create_response(
-                ctx,
-                serenity::CreateInteractionResponse::Message(
-                    serenity::CreateInteractionResponseMessage::new()
-                        .content("This model picker has expired. Run `/model` again.")
-                        .ephemeral(true),
-                ),
-            )
-            .await?;
-        return Ok(());
+        return ephemeral_reply(ctx, component, EXPIRED).await;
     };
 
     if Instant::now().duration_since(state_snapshot.updated_at) > Duration::from_secs(30 * 60) {
@@ -206,45 +175,25 @@ pub(super) async fn handle_model_picker_interaction(
             .overrides
             .model_picker_pending
             .remove(&message_id);
-        component
-            .create_response(
-                ctx,
-                serenity::CreateInteractionResponse::Message(
-                    serenity::CreateInteractionResponseMessage::new()
-                        .content("This model picker has expired. Run `/model` again.")
-                        .ephemeral(true),
-                ),
-            )
-            .await?;
-        return Ok(());
+        return ephemeral_reply(ctx, component, EXPIRED).await;
     }
 
     if state_snapshot.owner_user_id != user_id {
-        component
-            .create_response(
-                ctx,
-                serenity::CreateInteractionResponse::Message(
-                    serenity::CreateInteractionResponseMessage::new()
-                        .content("Only the original requester can use this model picker.")
-                        .ephemeral(true),
-                ),
-            )
-            .await?;
-        return Ok(());
+        return ephemeral_reply(
+            ctx,
+            component,
+            "Only the original requester can use this model picker.",
+        )
+        .await;
     }
 
     if state_snapshot.target_channel_id != target_channel_id {
-        component
-            .create_response(
-                ctx,
-                serenity::CreateInteractionResponse::Message(
-                    serenity::CreateInteractionResponseMessage::new()
-                        .content("This picker no longer matches the target channel.")
-                        .ephemeral(true),
-                ),
-            )
-            .await?;
-        return Ok(());
+        return ephemeral_reply(
+            ctx,
+            component,
+            "This picker no longer matches the target channel.",
+        )
+        .await;
     }
 
     let provider = data
@@ -254,25 +203,8 @@ pub(super) async fn handle_model_picker_interaction(
 
     let notice = match action {
         super::commands::ModelPickerAction::Select => {
-            let selected = match &component.data.kind {
-                serenity::ComponentInteractionDataKind::StringSelect { values } => {
-                    values.first().cloned()
-                }
-                _ => None,
-            };
-
-            let Some(selected) = selected else {
-                component
-                    .create_response(
-                        ctx,
-                        serenity::CreateInteractionResponse::Message(
-                            serenity::CreateInteractionResponseMessage::new()
-                                .content("Unsupported model picker interaction.")
-                                .ephemeral(true),
-                        ),
-                    )
-                    .await?;
-                return Ok(());
+            let Some(selected) = selected_string_value(&component.data.kind) else {
+                return ephemeral_reply(ctx, component, UNSUPPORTED).await;
             };
 
             let pending_model = if is_default_picker_value(&selected) {
@@ -287,17 +219,7 @@ pub(super) async fn handle_model_picker_interaction(
                 ) {
                     Ok(model) => model,
                     Err(message) => {
-                        component
-                            .create_response(
-                                ctx,
-                                serenity::CreateInteractionResponse::Message(
-                                    serenity::CreateInteractionResponseMessage::new()
-                                        .content(message)
-                                        .ephemeral(true),
-                                ),
-                            )
-                            .await?;
-                        return Ok(());
+                        return ephemeral_reply(ctx, component, message).await;
                     }
                 };
                 Some(validated)
@@ -498,10 +420,18 @@ mod truthful_tests {
         assert!(result.is_err());
         let response = serde_json::to_value(model_picker_save_result_response(result)).unwrap();
         assert_eq!(response["type"], 4);
+        let flags = response["data"]["flags"].as_u64().unwrap();
+        assert_eq!(flags & 64, 64, "{response}");
         let content = response["data"]["content"].as_str().unwrap();
         assert!(content.contains("저장하지 못했습니다"), "{response}");
         assert!(!content.contains("저장했습니다"), "{response}");
         assert!(!shared.overrides.model_overrides.contains_key(&channel));
+        assert!(
+            !shared
+                .overrides
+                .model_session_reset_pending
+                .contains(&channel)
+        );
         assert!(!shared.overrides.session_reset_pending.contains(&channel));
     }
 }

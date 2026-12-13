@@ -26,6 +26,26 @@ class NamingTests(unittest.TestCase):
 
 
 class AttributeParsingTests(unittest.TestCase):
+    def test_field_and_doc_lines_scan_each_character_at_most_once(self) -> None:
+        scanned = 0
+
+        class Body(str):
+            def count(self, sub, start=0, end=None):
+                nonlocal scanned
+                if sub == "\n":
+                    scanned += (len(self) if end is None else end) - start
+                return super().count(sub, start, end)
+
+        base_line = 17
+        size = 256
+        body = Body("\n".join(f"/// 입력 {i}\r\nvalue_{i}: String," for i in range(size)))
+        doc_lines: set[int] = set()
+        fields = gen.parse_fields(body, base_line, doc_lines)
+
+        self.assertEqual([field.line for field in fields], [base_line + 2 * i + 1 for i in range(size)])
+        self.assertEqual(doc_lines, {base_line + 2 * i for i in range(size)})
+        self.assertLessEqual(scanned, len(body))
+
     def test_multiple_derives_preserve_source_lines_without_prefix_copies(self) -> None:
         copied_prefixes = []
 
