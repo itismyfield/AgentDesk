@@ -253,9 +253,16 @@ impl Fixture {
         Self::new(tag, "--dangerously-bypass-hook-trust --no-daemon")
     }
 
-    fn model_selection_env(&self) -> (Guard, Guard, crate::config_live_reload::TestLiveGuard) {
+    fn model_selection_env(
+        &self,
+        terminate: Option<bool>,
+    ) -> (Guard, Guard, crate::config_live_reload::TestLiveGuard) {
         let live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
-        crate::services::discord::herdr_terminate::route_tests::switch(true);
+        let mut config = crate::config_live_reload::current()
+            .map(|config| (*config).clone())
+            .unwrap_or_default();
+        config.runtime.herdr_terminate_enabled = terminate;
+        crate::config_live_reload::install(config);
         (
             Guard::remove_after_shared_test_env_lock("AGENTDESK_CONFIG"),
             Guard::set_path_after_shared_test_env_lock("HOME", &self.home),
