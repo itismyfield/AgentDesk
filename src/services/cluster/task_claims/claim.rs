@@ -87,8 +87,11 @@ pub(super) async fn claim_task_dispatches_with_cluster_config(
             .ok()
             .flatten();
 
-        if !required_capabilities_empty(required_capabilities.as_ref()) {
-            let required = required_capabilities.as_ref().expect("checked above"); // agentdesk-audit: allow-unwrap — required_capabilities_empty rejects None
+        if let Some(required) = required_capabilities.as_ref().filter(|value| match value {
+            Value::Null => false,
+            Value::Object(map) => !map.is_empty(),
+            _ => true,
+        }) {
             let candidates = semaphore_aware_route_candidates_on_pg_tx(
                 &mut tx,
                 &worker_nodes,
@@ -153,7 +156,7 @@ pub(super) async fn claim_task_dispatches_with_cluster_config(
                 &id,
                 &claim_owner,
                 ttl_secs,
-                required_capabilities.as_ref(),
+                Some(required),
                 semaphore_configs,
             )
             .await
@@ -298,14 +301,6 @@ fn merge_route_selection_reason(
             "no online worker node satisfies required capabilities or semaphore constraints"
                 .to_string(),
         ),
-    }
-}
-
-fn required_capabilities_empty(required: Option<&Value>) -> bool {
-    match required {
-        None | Some(Value::Null) => true,
-        Some(Value::Object(map)) => map.is_empty(),
-        _ => false,
     }
 }
 

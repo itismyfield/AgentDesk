@@ -760,25 +760,33 @@ pub(crate) mod task_dispatch_claims_pg_tests {
             "offline owner must still skip while an online peer is the route owner"
         );
 
-        let unregistered_owner = run_claim_scenario(
-            &pool,
-            "disp-unregistered-owner",
-            json!({"required": {"providers": ["codex"]}}),
-            &[("mac-book-release", "mac-book", 0)],
-            "ghost-release",
-        )
-        .await;
-        assert_eq!(
-            unregistered_owner,
-            ScenarioVerdict::skipped(),
-            "owner missing from worker_nodes must still skip"
-        );
+        let owner = "ghost-release";
+        let peer = &[("mac-book-release", "mac-book", 0)];
+        let claimed = || ScenarioVerdict::claimed_by(owner);
+        for (id, required, expected) in [
+            (
+                "disp-unregistered-owner",
+                Some(json!({"required": {"providers": ["codex"]}})),
+                ScenarioVerdict::skipped(),
+            ),
+            ("disp-sql-null", None, claimed()),
+            ("disp-json-null", Some(Value::Null), claimed()),
+            ("disp-empty-object", Some(json!({})), claimed()),
+            (
+                "disp-empty-array",
+                Some(json!([])),
+                ScenarioVerdict::skipped(),
+            ),
+        ] {
+            let verdict = run_claim_scenario(&pool, id, required, peer, owner).await;
+            assert_eq!(verdict, expected, "{id}");
+        }
 
         let capability_mismatch = run_claim_scenario(
             &pool,
             "disp-capability-mismatch",
             json!({"required": {"labels": ["mac-mini"]}}),
-            &[("mac-book-release", "mac-book", 0)],
+            peer,
             "mac-book-release",
         )
         .await;
@@ -826,7 +834,7 @@ pub(crate) mod task_dispatch_claims_pg_tests {
     async fn run_claim_scenario(
         pool: &PgPool,
         dispatch_id: &str,
-        required_capabilities: Value,
+        required_capabilities: impl Into<Option<Value>>,
         nodes: &[(&str, &str, i64)],
         claim_owner: &str,
     ) -> ScenarioVerdict {
@@ -841,14 +849,22 @@ pub(crate) mod task_dispatch_claims_pg_tests {
         for (instance_id, label, heartbeat_age_secs) in nodes {
             seed_worker_node(pool, instance_id, label, *heartbeat_age_secs).await;
         }
+        let required = required_capabilities.into();
         seed_dispatch_with_required_capabilities(
             pool,
             dispatch_id,
             "Scenario",
-            required_capabilities,
+            required.clone().unwrap_or(Value::Null),
             "pending",
         )
         .await;
+        if required.is_none() {
+            sqlx::query("UPDATE task_dispatches SET required_capabilities = NULL WHERE id = $1")
+                .bind(dispatch_id)
+                .execute(pool)
+                .await
+                .expect("seed SQL NULL capabilities");
+        }
 
         let outcome = claim_task_dispatches_with_cluster_config(
             pool,
@@ -865,6 +881,12 @@ pub(crate) mod task_dispatch_claims_pg_tests {
         .await
         .unwrap(); // agentdesk-audit: allow-unwrap — PG test fixture; a broken step must fail the test
 
+        for claim in &outcome.claimed {
+            assert_eq!(claim.required_capabilities, required, "{dispatch_id}");
+        }
+        for skip in &outcome.skipped {
+            assert_eq!(skip.required_capabilities, required, "{dispatch_id}");
+        }
         let (status, claim_owner): (String, Option<String>) =
             sqlx::query_as("SELECT status, claim_owner FROM task_dispatches WHERE id = $1")
                 .bind(dispatch_id)
