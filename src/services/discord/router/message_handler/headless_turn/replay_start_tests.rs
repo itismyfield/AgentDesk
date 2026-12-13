@@ -51,21 +51,6 @@ impl Host {
         let cli = workspace.path().join("claude");
         let tmux = workspace.path().join("tmux");
         let calls = workspace.path().join("calls");
-        let wrapper = workspace.path().join("process-wrapper");
-        std::fs::write(&wrapper, r#"#!/usr/bin/env python3
-import sys, pathlib, subprocess, json
-args = sys.argv[1:]
-assert args[0] == 'tmux-wrapper'
-value = lambda key: args[args.index(key)+1]
-command = args[args.index('--')+1:]
-result = subprocess.run(command, input=pathlib.Path(value('--prompt-file')).read_bytes(), capture_output=True)
-output = result.stdout
-if result.returncode:
-    output += (json.dumps({'type':'result','is_error':True,'result':result.stderr.decode()})+'\n').encode()
-pathlib.Path(value('--output-file')).write_bytes(output)
-sys.exit(result.returncode)
-"#).unwrap();
-        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
         std::fs::write(&tmux, "#!/nonexistent/p4-tmux-fixture-interpreter\n").unwrap();
         std::fs::set_permissions(&tmux, std::fs::Permissions::from_mode(0o755)).unwrap();
         std::fs::write(&cli, format!(
@@ -82,7 +67,6 @@ sys.exit(result.returncode)
             set("AGENTDESK_CLAUDE_PATH", &cli),
             set("AGENTDESK_TMUX_PATH", &tmux),
             set("CLAUDE_CONFIG_DIR", workspace.path()),
-            set("ADK_TEST_PROCESS_WRAPPER_EXE", &wrapper),
         ];
         crate::services::platform::tmux::invalidate_availability_cache();
         let config = crate::config::Config::default();

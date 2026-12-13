@@ -360,7 +360,6 @@ const EXPECTED_RAW_JSON_ROUTES: &[&str] = &[
     "/api/agents/{}/turn/deliver",
     "/api/inflight/rebind",
     "/api/doctor/stale-mailbox/repair",
-    "/api/channels/{}/relay-recovery",
     "/api/channels/{}/queued-inputs/cancel",
     "/api/turns/{}/cancel",
     "/api/discord/send",

@@ -26,12 +26,12 @@ fn boot_membership_survives_reload_until_restart() {
     // A TUI binding the list leaves out refuses the boot, so 42 is a TUI only while listed.
     let write = |channels: &str| {
         let codex = if channels.contains("42") {
-            "tui"
+            "runtime: tui"
         } else {
-            "pipe"
+            "tui_hosting: false"
         };
         std::fs::write(&path, format!(
-            "server: {{}}\nagents:\n  - id: fixture\n    name: Fixture\n    channels:\n      claude: {{id: '41', runtime: tui}}\n      codex: {{id: '42', runtime: {codex}}}\ntui_o:\n  writer:\n    channels: {channels}\n"
+            "server: {{}}\nagents:\n  - id: fixture\n    name: Fixture\n    channels:\n      claude: {{id: '41', runtime: tui}}\n      codex: {{id: '42', {codex}}}\ntui_o:\n  writer:\n    channels: {channels}\n"
         )).unwrap();
     };
     write("[41]");
@@ -225,7 +225,7 @@ fn tui_bound(writer: serde_json::Value, cluster: serde_json::Value) -> Config {
         "server": {}, "cluster": cluster, "tui_o": {"writer": writer},
         "agents": [{"id": "w", "name": "W", "channels": {
             "claude": {"id": "41", "runtime": "tui"}, "codex": {"id": "42", "runtime": "tui"}
-        }}, {"id": "p", "name": "P", "channels": {"claude": {"id": "43", "runtime": "pipe"}}}],
+        }}, {"id": "p", "name": "P", "channels": {"claude": {"id": "43", "tui_hosting": false}}}],
     }))
     .unwrap()
 }
@@ -265,7 +265,7 @@ fn explicit_writer_off_refuses_the_boot_while_tui_bindings_exist() {
     }
     let pipe_only: Config = serde_json::from_value(serde_json::json!({
         "server": {}, "tui_o": {"writer": {"all_tui": false, "late_adopt": false}},
-        "agents": [{"id": "p", "name": "P", "channels": {"claude": {"id": "43", "runtime": "pipe"}}}],
+        "agents": [{"id": "p", "name": "P", "channels": {"claude": {"id": "43", "tui_hosting": false}}}],
     }))
     .unwrap();
     let boot = BootChannels::validate(&pipe_only).unwrap();
