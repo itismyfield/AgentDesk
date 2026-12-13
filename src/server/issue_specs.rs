@@ -333,7 +333,8 @@ mod issue_specs_pg_tests {
     #[tokio::test]
     async fn campaign_required_text_trims_and_limits_utf8_bytes() {
         use crate::db::dispatch_test_db::DispatchPostgresTestDb;
-        use crate::server::{task_dispatch_claims, test_phase_runs};
+        use crate::server::test_phase_runs;
+        use crate::services::cluster::task_claims;
 
         let db = DispatchPostgresTestDb::create("agentdesk_required_text", "required text").await;
         let pool = db.connect_and_migrate().await;
@@ -356,7 +357,7 @@ mod issue_specs_pg_tests {
             });
             assert_eq!(spec, expected("issue_id"));
             assert_eq!(
-                task_dispatch_claims::claim_task_dispatches(&pool, &claim)
+                task_claims::claim_task_dispatches(&pool, &claim)
                     .await
                     .map(|_| ()),
                 expected("claim_owner"),
