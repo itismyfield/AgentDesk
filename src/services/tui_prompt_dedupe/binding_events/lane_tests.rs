@@ -139,9 +139,20 @@ fn last_committed(channel: u64) -> Option<SourceId> {
 
 #[test]
 fn binding_log_distinguishes_missing_and_disabled_roots_and_keeps_faults_armed() {
+    use environment::Root;
     let lane = Lane::new();
     let channel = 7_106;
-    assert_eq!(log_path(channel).unwrap(), Some(lane.log(channel)));
+    let missing = Root::Required(None).log_path(channel);
+    assert_eq!(
+        missing.as_ref().map_err(io::Error::kind),
+        Err(io::ErrorKind::NotFound)
+    );
+    assert_eq!(missing.unwrap_err().to_string(), "runtime root unavailable");
+
+    let required = Root::Required(Some(lane.root.path().to_path_buf()));
+    for path in [required.log_path(channel), log_path(channel)] {
+        assert_eq!(path.unwrap(), Some(lane.log(channel)));
+    }
     set_test_root(None);
     assert_eq!(log_path(channel).unwrap(), None);
 
@@ -156,13 +167,6 @@ fn binding_log_distinguishes_missing_and_disabled_roots_and_keeps_faults_armed()
     }
     APPEND_FAULT.set(None);
     fault("sync").unwrap();
-
-    let missing = log_path(channel);
-    assert_eq!(
-        missing.as_ref().map_err(io::Error::kind),
-        Err(io::ErrorKind::NotFound)
-    );
-    assert_eq!(missing.unwrap_err().to_string(), "runtime root unavailable");
 }
 
 #[test]
