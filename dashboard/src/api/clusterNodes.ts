@@ -2,6 +2,17 @@ import { z } from "zod";
 import { request } from "./httpClient";
 import { machineResourcesSchema } from "./machineResources";
 
+const providerCheck = z.strictObject({
+  cli_installed: z.boolean(), cli_usable: z.boolean(),
+  version: z.string().max(32).regex(/^\d+\.\d+\.\d+$/).nullable(),
+  credential_present: z.boolean().nullable(),
+  failure: z.enum(["cli_missing", "cli_unavailable", "cli_timeout", "credentials_missing"]).nullable(),
+});
+const providerObservation = z.strictObject({
+  observed_at_ms: z.number().int().positive(), expires_at_ms: z.number().int().positive(),
+  providers: z.partialRecord(z.enum(["claude", "codex", "antigravity"]), providerCheck),
+}).refine(value => value.expires_at_ms - value.observed_at_ms === 120_000 && Object.keys(value.providers).length > 0);
+export type ProviderObservation = z.infer<typeof providerObservation>;
 const readinessReport = z.object({ eligible: z.boolean(), reasons: z.array(z.string()) });
 const nodeSchema = z.object({
   instance_id: z.string(), status: z.string().nullish(), effective_role: z.string().nullish(),
@@ -12,10 +23,11 @@ const nodeSchema = z.object({
   active_session_count: z.number().nullish(), active_dispatch_count: z.number().nullish(),
   execution_active: z.number().nullish(), execution_occupied: z.number().nullish(),
   capabilities: z.object({
+    running_build: z.object({ boot_id: z.string().nullish() }).passthrough().nullish().catch(null),
     machine_resources: machineResourcesSchema.nullish().catch(null),
     execution_capacity: z.object({ version: z.literal(1), slots: z.number().int().positive() }).nullish(),
     execution_readiness: z.object({
-      os: z.string(), arch: z.string(), runtime_profile: z.string(),
+      boot_id: z.string().nullish(), os: z.string(), arch: z.string(), runtime_profile: z.string(),
       observed_at_ms: z.number(), expires_at_ms: z.number(), backends: z.array(z.string()),
       providers: z.record(z.string(), z.object({
         cli_installed: z.boolean().optional(), cli_usable: z.boolean(),
@@ -23,6 +35,7 @@ const nodeSchema = z.object({
       })).optional(),
     }).nullish(),
   }).passthrough(),
+  provider_readiness: providerObservation.nullish().catch(null),
   execution_readiness: z.object({ providers: z.record(z.string(), readinessReport) }).nullish(),
   forwarding_diagnostics: z.object({
     advertised: z.boolean(), configured: z.boolean(), reachability_verified: z.boolean(),
@@ -54,6 +67,15 @@ export type NodeSession = z.infer<typeof sessionSchema>;
 export const getClusterNodes = (signal?: AbortSignal) => request("/api/cluster/nodes", {
   signal, cache: "no-store", suppressErrorToast: true, maxRetries: 0,
 }, nodesSchema);
+export const probeNodeBoot = (node: ClusterNode) =>
+  node.capabilities.running_build?.boot_id ?? node.capabilities.execution_readiness?.boot_id;
+export const probeClusterNode = (node: ClusterNode, signal: AbortSignal) => {
+  const boot = probeNodeBoot(node);
+  return request(`/api/cluster/nodes/${encodeURIComponent(node.instance_id)}/probe`, {
+    method: "POST", signal, cache: "no-store", suppressErrorToast: true, maxRetries: 0,
+    headers: boot ? { "x-agentdesk-probe-boot": boot } : undefined,
+  }, providerObservation.refine(value => value.expires_at_ms > Date.now() && value.observed_at_ms <= Date.now() + 5_000));
+};
 export const getNodeSessions = (signal?: AbortSignal) => request("/api/dispatched-sessions", {
   signal, cache: "no-store", suppressErrorToast: true, maxRetries: 0,
 }, z.object({ sessions: z.array(sessionSchema) }));

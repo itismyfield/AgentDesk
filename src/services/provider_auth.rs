@@ -57,7 +57,7 @@ pub fn detect_provider_credentials_with_overlay(
         return detect_named_overlay_credentials(overlay, spec);
     }
     let provider = provider_id.trim().to_ascii_lowercase();
-    let file_source = detect_provider_file_auth(&provider);
+    let file_source = detect_provider_file_auth(&provider, read_claude_keychain_token);
     if let Some(source) = file_source {
         return ProviderCredentialStatus::present(source);
     }
@@ -124,9 +124,12 @@ pub fn codex_access_token_from_home(home: &std::path::Path) -> Option<String> {
         .filter(|token| !token.trim().is_empty())
 }
 
-fn detect_provider_file_auth(provider: &str) -> Option<String> {
+fn detect_provider_file_auth(
+    provider: &str,
+    keychain: impl FnOnce() -> Option<String>,
+) -> Option<String> {
     match provider {
-        "claude" => detect_claude_oauth_source(),
+        "claude" => detect_claude_oauth_source(keychain),
         "codex" => detect_codex_access_token_source(),
         _ => None,
     }
@@ -166,8 +169,8 @@ pub fn codex_access_token() -> Option<String> {
         .filter(|token| !token.trim().is_empty())
 }
 
-fn detect_claude_oauth_source() -> Option<String> {
-    if read_claude_keychain_token().is_some() {
+fn detect_claude_oauth_source(keychain: impl FnOnce() -> Option<String>) -> Option<String> {
+    if keychain().is_some() {
         return Some("keychain:Claude Code-credentials".to_string());
     }
     detect_json_token_source(
@@ -190,20 +193,67 @@ fn detect_json_token_source(path: &str, keys: &[&str]) -> Option<String> {
     }
 }
 
+fn claude_keychain_command() -> std::process::Command {
+    let mut command = std::process::Command::new("security");
+    command.args([
+        "find-generic-password",
+        "-s",
+        "Claude Code-credentials",
+        "-w",
+    ]);
+    command
+}
+
+pub(crate) fn readiness_credential_present(
+    provider: &str,
+    spec: &ProviderAuthSpec,
+) -> Result<bool, ()> {
+    use crate::services::process::{
+        GroupStop, capture_group_output, configure_child_process_group,
+    };
+    use std::{process::Stdio, time::Duration};
+
+    let mut failed = false;
+    let file = detect_provider_file_auth(provider, || {
+        let mut command = claude_keychain_command();
+        configure_child_process_group(&mut command);
+        let child = command
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?;
+        match capture_group_output(child, Duration::from_secs(2), 64 * 1024, || false) {
+            Ok(output) if output.stop == GroupStop::Exited && !output.capture_incomplete => output
+                .status
+                .success()
+                .then(|| parse_claude_keychain_token(output.stdout.bytes))
+                .flatten(),
+            _ => {
+                failed = true;
+                None
+            }
+        }
+    });
+    if file.is_some() || spec.env_keys.iter().any(|key| env_value_present(key)) {
+        Ok(true)
+    } else if failed {
+        Err(())
+    } else {
+        Ok(false)
+    }
+}
+
 fn read_claude_keychain_token() -> Option<String> {
-    let output = std::process::Command::new("security")
-        .args([
-            "find-generic-password",
-            "-s",
-            "Claude Code-credentials",
-            "-w",
-        ])
-        .output()
-        .ok()?;
+    let output = claude_keychain_command().output().ok()?;
     if !output.status.success() {
         return None;
     }
-    let raw = String::from_utf8(output.stdout).ok()?;
+    parse_claude_keychain_token(output.stdout)
+}
+
+fn parse_claude_keychain_token(stdout: Vec<u8>) -> Option<String> {
+    let raw = String::from_utf8(stdout).ok()?;
     let raw = raw.trim();
     let creds: serde_json::Value = serde_json::from_str(raw).ok()?;
     creds
