@@ -41,7 +41,6 @@ pub use adk_engine::services::maintenance;
 pub(crate) use adk_engine::services::message_outbox_circuit_authority;
 pub use adk_engine::services::message_outbox_recovery;
 pub use adk_runtime::services::disk_monitor;
-pub use adk_runtime::services::dispatch_gate;
 pub use adk_runtime::services::git;
 pub(crate) use adk_runtime::services::herdr_admission;
 pub(crate) use adk_runtime::services::herdr_launch;
@@ -97,13 +96,13 @@ pub use adk_runtime::services::provider_hosting;
 #[cfg(test)]
 pub(crate) use adk_runtime::services::provider_output_guard;
 pub(crate) use adk_runtime::services::provider_teardown;
+pub use adk_runtime::services::provider_usage;
 // The ROOT restart-report tests share this scheduler probe.
 #[cfg(test)]
 pub(crate) use adk_engine::services::recovery_defer;
 pub use adk_engine::services::review_decision;
 pub use adk_engine::services::routines;
 pub(crate) use adk_engine::services::running_binary;
-pub use adk_engine::services::scheduled_messages;
 pub use adk_engine::services::session_activity;
 pub use adk_engine::services::session_resume;
 pub(crate) mod skills_manifest_audit;

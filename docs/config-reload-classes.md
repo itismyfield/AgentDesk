@@ -62,7 +62,7 @@ seconds with content comparison, independently of native filesystem notification
 | `agents.*.channels.*.e2e_cell` | live | `src/services/discord/health/e2e_cells.rs` reads the validated snapshot |
 | `agents.*.channels.*.runtime` | restart | `src/services/provider_hosting.rs` install_provider_hosting_config |
 | `agents.*.channels.*.model` | live | `src/services/discord/agentdesk_config.rs` role_binding_from_channel |
-| `agents.*.channels.*.reasoning_effort` | live | `src/services/discord/agentdesk_config.rs` role_binding_from_channel |
+| `agents.*.channels.*.reasoning_effort` | live | `src/services/discord/commands/config/effort.rs` channel_effort_level |
 | `agents.*.channels.*.thread_inherit` | live | `src/services/discord/agentdesk_config.rs` thread_inheritance_enabled (validated snapshot per intake) |
 | `agents.*.channels.*.a2ui_enabled` | live | `src/services/discord/agentdesk_config.rs` channel_a2ui_enabled (validated snapshot per lookup) |
 | `agents.*.channels.*.peer_agents` | live | `src/services/discord/agentdesk_config.rs` role_binding_from_channel |
@@ -117,8 +117,8 @@ seconds with content comparison, independently of native filesystem notification
 | `cluster.intake_routing.input_fallback_scope` | live | `src/services/cluster/input_fallback_config.rs` current (config::snapshot per input) |
 | `cluster.intake_routing.input_fallback_pilot_channel_ids` | live | `src/services/cluster/input_fallback_config.rs` current (config::snapshot per input) |
 | `cluster.intake_routing.input_fallback_pair_instance_ids` | live | `src/services/cluster/input_fallback_config.rs` current (config::snapshot per input) |
-| `cluster.semaphores.*.capacity` | live | `src/server/task_dispatch_claims/config_read.rs` claim_task_dispatches (config::snapshot per claim) |
-| `cluster.semaphores.*.scope` | live | `src/server/task_dispatch_claims/config_read.rs` claim_task_dispatches (config::snapshot per claim) |
+| `cluster.semaphores.*.capacity` | live | `src/services/cluster/task_claims/config_read.rs` claim_task_dispatches (config::snapshot per claim) |
+| `cluster.semaphores.*.scope` | live | `src/services/cluster/task_claims/config_read.rs` claim_task_dispatches (config::snapshot per claim) |
 | `kanban.manager_channel_id` | restart | `src/services/explicit_auth_route.rs` require_explicit_bearer_token, `src/server/routes/kanban.rs` log_kanban_identity_consumption, `src/services/auto_queue/order_routes.rs` submit_order_with_pg (live runtime_config()); `src/services/auto_queue/control_routes.rs` repair_phase_gates (boot AppState.config authorization) |
 | `kanban.relay_alert_threshold` | seeded-at-boot | `src/services/settings.rs` config_default_seed_actions (applied by services/settings/startup.rs:startup_reseed) -> kv kanban_relay_alert_threshold |
 | `review.enabled` | seeded-at-boot | `src/services/settings.rs` config_default_seed_actions (applied by services/settings/startup.rs:startup_reseed) -> kv review_enabled |

@@ -12,8 +12,12 @@ AgentDesk lets you run multiple AI agents (Claude Code, Codex, or any CLI-based 
 curl -fsSL https://raw.githubusercontent.com/itismyfield/AgentDesk/main/scripts/install.sh | bash
 ```
 
+This macOS-only installer uses the matching archive from the latest stable release and verifies it against that release's `checksums.txt` before extracting it. If there is no stable release or it has no matching archive, the installer builds from source. Intel Macs build from source because the release matrix has no Intel Mac archive. For a source build, install Git, the Rust toolchain (Cargo), Xcode Command Line Tools, and the Node.js version in `.nvmrc` with npm. The installer also requires Python 3, curl, and tar.
+
+A release lookup or download error, a missing or invalid checksum, or a checksum mismatch stops installation instead of switching to a source build.
+
 This will:
-1. Download the latest release (or build from source if no release is available)
+1. Download and verify the matching release archive or build from source
 2. Install to `~/.adk/release/`
 3. Create `~/.adk/release/config/agentdesk.yaml`
 4. Register a launchd service (auto-starts on boot)
@@ -33,7 +37,42 @@ The helper writes `config/agentdesk.yaml`, prompt stubs, workspace directories, 
 
 Windows and Linux run natively today, but they use the manual/runtime-first path instead of the macOS `curl | bash` bootstrap.
 
-1. Download the matching release artifact (`agentdesk-linux-<arch>.tar.gz` or `agentdesk-windows-<arch>.zip`) or follow **Build from Source** below.
+The release workflow targets these archives. Download one only if it is available on the public release page:
+
+| Platform | Release archive |
+| --- | --- |
+| macOS (Apple Silicon) | `agentdesk-darwin-aarch64.tar.gz` |
+| Windows (x86_64) | `agentdesk-windows-x86_64.zip` |
+| Linux (x86_64) | `agentdesk-linux-x86_64.tar.gz` |
+
+If the matching archive is not available, follow **Build from Source** below. For a manual binary install, download `checksums.txt` from the same release and save it next to your archive.
+
+Linux:
+
+```bash
+archive=agentdesk-linux-x86_64.tar.gz
+if ! checksum=$(awk -v archive="$archive" '$2 == archive { row = $0; count++ } END { if (count != 1) exit 1; print row }' checksums.txt) ||
+   ! printf '%s\n' "$checksum" | sha256sum --strict --check -; then
+  echo "Archive checksum verification failed" >&2
+  exit 1
+fi
+```
+
+Windows (PowerShell):
+
+```powershell
+$archive = 'agentdesk-windows-x86_64.zip'
+$name = [regex]::Escape($archive)
+$rows = @(Get-Content -LiteralPath 'checksums.txt' -ErrorAction Stop | Where-Object { $_ -cmatch "\s+${name}$" })
+if ($rows.Count -ne 1 -or $rows[0] -cnotmatch "^[0-9a-fA-F]{64}  ${name}$") {
+    throw "Missing, duplicate, or invalid checksum for $archive"
+}
+if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256 -ErrorAction Stop).Hash -ine $rows[0].Substring(0, 64)) {
+    throw "Archive checksum verification failed"
+}
+```
+
+1. Extract only the verified archive and put the binary on your PATH. If verification fails, stop without extracting or installing it.
 2. Run `agentdesk init` (`agentdesk.exe init` on Windows) to create the runtime under `~/.adk/release` or `%USERPROFILE%\.adk\release`.
 3. Start `agentdesk dcserver` directly, or register the generated service path with `systemd --user` on Linux or `nssm` / `sc.exe` on Windows.
 4. Verify the host runtime with `agentdesk doctor`. Mutating repairs require explicit flags such as `agentdesk doctor --fix --allow-restart` or `agentdesk doctor --fix --repair-sqlite-cache`.
@@ -41,6 +80,8 @@ Windows and Linux run natively today, but they use the manual/runtime-first path
 When tmux is unavailable, provider turns automatically fall back to `ProcessBackend` instead of tmux sessions. That path still posts ADK session heartbeats every 30 seconds, but live child processes cannot be reattached after a `dcserver` restart. After restart, AgentDesk starts a fresh backend process on the next turn and only restores provider-native session IDs when the underlying CLI supports resume.
 
 ### Build from Source
+
+Use Git and the Rust toolchain (Cargo) on your platform. Build the dashboard with the Node.js version in `.nvmrc` and npm.
 
 ```bash
 git clone https://github.com/itismyfield/AgentDesk.git
@@ -53,6 +94,8 @@ cargo build --release --bin agentdesk
 # Initialize
 ./target/release/agentdesk init
 ```
+
+On Windows: run the same Git and Cargo commands, use `bash ./scripts/verify-dashboard.sh` from Git Bash, then run `.\target\release\agentdesk.exe init` in PowerShell.
 
 #### Shared rustc Cache with `sccache`
 
@@ -679,6 +722,21 @@ agentdesk send --target channel:<ID> --content <TEXT>
 agentdesk api GET /api/health                    # Call any API endpoint
 agentdesk deploy                                 # Build workspace + promote to release
 ```
+
+`agentdesk send` requires the local Full server. It uses the configured loopback
+port or a loopback `AGENTDESK_API_URL`. The default source is `system` and the
+default bot is `announce`. Each invocation gets a new delivery ID. To retry a
+specific operation, supply the same `--delivery-id <ID>` on the first attempt
+and every retry with the same payload. While the server process retains its
+receipts, retries skip confirmed chunks. Check delivery after a lost response
+or server restart. The CLI never resends automatically. For outage alerts use
+`discord-sendmessage`. For file attachments use `discord-sendfile`.
+
+`agentdesk send-to-agent` posts through the local Full server. With
+`--start-turn` it requests a handoff turn without posting an announcement.
+`agentdesk force-kill --session-key <KEY> [--retry]` requires the same server
+and preserves Herdr executions. All three commands exit with status 1 when
+the server cannot be reached.
 
 ## API Overview
 

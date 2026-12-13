@@ -141,15 +141,11 @@ jobs:
               - 'src/server/outbox_worker.rs'
               - 'src/server/outbox_worker/**'
               - 'src/server/routes/message_outbox.rs'
-              - 'src/server/routes/scheduled_messages.rs'
-              - 'src/server/routes/scheduled_messages/**'
               - 'src/server/worker_registry.rs'
               - 'src/server/mod.rs'
               - 'src/server/policy_tick_logging.rs'
               - 'src/services/auto_queue.rs'
               - 'src/services/auto_queue/**'
-              - 'src/services/scheduled_messages.rs'
-              - 'src/services/scheduled_messages/**'
               - 'src/services/discord/outbound/source_registry.rs'
               - 'src/services/discord/**'
               - 'src/services/tui_prompt_dedupe/**'
@@ -186,6 +182,7 @@ jobs:
               # `services::health_diagnostics::tests` reach from their production path.
               - 'src/config_live_reload.rs'
               - 'src/services/dispatch_gate.rs'
+              - 'src/services/provider_usage/**'
               - 'src/services/platform/mod.rs'
               - 'src/services/session_activity.rs'
             rust_or_policy:
@@ -315,7 +312,7 @@ jobs:
               - 'src/services/cluster/**'
               - 'src/services/codex_tui/**'
               - 'src/services/codex/**'
-              - 'src/services/dispatch_gate/auth_profiles.rs'
+              - 'src/services/provider_usage/**'
               - 'src/services/dispatched_sessions/**'
               - 'src/services/dispatches/**'
               - 'src/services/krx_config_tests/**'
@@ -410,7 +407,6 @@ jobs:
               - 'src/services/discord/recovery_engine/**'
               - 'src/services/discord/recovery_paths/**'
               - 'src/services/discord/relay_coord.rs'
-              - 'src/services/discord/relay_health.rs'
               - 'src/services/discord/relay_health/**'
               - 'src/services/discord/relay_recovery.rs'
               - 'src/services/discord/relay_recovery/**'
@@ -489,8 +485,6 @@ jobs:
               - 'src/services/provider_cli/**'
               - 'src/services/review_decision/**'
               - 'src/services/routines/**'
-              - 'src/services/scheduled_messages/owner_input.rs'
-              - 'src/services/scheduled_messages/owner_input_tests.rs'
               - 'src/services/session_backend/**'
               - 'src/services/slo/**'
               - 'src/services/stream_json_cli/**'
@@ -820,6 +814,7 @@ jobs:
         shell: bash
         env:
           BASH_ENV: /dev/null
+          GCP_RUST_BUILD: ${{ runner.environment == 'self-hosted' && vars.ADK_CI_BUILD_RUNNER != 'wsl' && vars.ADK_CI_BUILD_RUNNER != 'hosted' }}
         run: bash scripts/ci/runner-memory.sh start
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@master
@@ -904,6 +899,11 @@ jobs:
         env:
           BASH_ENV: /dev/null
         run: bash scripts/ci/runner-memory.sh end
+      - name: sccache stats
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 1
+        run: if command -v sccache >/dev/null; then sccache --show-stats; fi
       - name: Upload nextest plan
         uses: actions/upload-artifact@v4
         with:
@@ -1298,7 +1298,7 @@ jobs:
             fi
           }
           pin scripts/ci/nextest_required.py 34595a04fbcce98fddcc37decacb909c1e7d84ce201a3c42d32a691f4c73c1ad
-          pin scripts/check-ci-runner-hardening.sh b89fcedc47bb70f526b218c0d7f1d163fb01d6b4552e1c1bfc4afefd4c118184
+          pin scripts/check-ci-runner-hardening.sh 257a0d1611f929237055e979f4808525504191140021ceef54b83e2f2d18a8f9
           scripts/check-ci-runner-hardening.sh
           python3 scripts/check_writer_gate_ci_wiring.py
       - name: Mark cancelled run
@@ -1793,16 +1793,6 @@ jobs:
         env:
           BASH_ENV: /dev/null
         run: bash scripts/ci/runner-memory.sh end
-      - name: Upload landing regeneration diff
-        if: always()
-        continue-on-error: true
-        timeout-minutes: 10
-        uses: actions/upload-artifact@v4
-        with:
-          name: landing-regeneration-${{ github.run_attempt }}
-          path: target/landing-regen/
-          if-no-files-found: error
-          retention-days: 14
       - name: Upload giant-file progress evidence
         if: always()
         continue-on-error: true
@@ -1810,16 +1800,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           path: target/giant-file-progress/evidence.json
-      - name: Upload maintainability audit artifact
-        if: always()
-        continue-on-error: true
-        timeout-minutes: 10
-        uses: actions/upload-artifact@v4
-        with:
-          name: maintainability-audit
-          path: target/maintainability-audit.yaml
-          if-no-files-found: ignore
-          retention-days: 14
 
   # Parallel Script checks shards without cargo. ci-script-checks.sh assigns
   # every check to one shard, and the required-context judge requires all of them.
@@ -1918,6 +1898,16 @@ jobs:
           SCRIPT_CHECK_SHARD: e2e
           SCRIPT_CHECK_CHANGES_RESULT: ${{ needs.changes.outputs.sweep_proof == 'true' && 'full-sweep' || needs.changes.result }}
           SCRIPT_CHECK_CHANGED_FILES: ${{ needs.changes.outputs.script_check_files }}
+      - name: Upload landing regeneration diff
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 10
+        uses: actions/upload-artifact@v4
+        with:
+          name: landing-regeneration-${{ github.run_attempt }}
+          path: target/landing-regen/
+          if-no-files-found: error
+          retention-days: 14
 
   scripts_census:
     name: Script checks runner (census)
@@ -2052,6 +2042,16 @@ jobs:
           SCRIPT_CHECK_SHARD: contracts2
           SCRIPT_CHECK_CHANGES_RESULT: ${{ needs.changes.outputs.sweep_proof == 'true' && 'full-sweep' || needs.changes.result }}
           SCRIPT_CHECK_CHANGED_FILES: ${{ needs.changes.outputs.script_check_files }}
+      - name: Upload maintainability audit artifact
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 10
+        uses: actions/upload-artifact@v4
+        with:
+          name: maintainability-audit
+          path: target/maintainability-audit.yaml
+          if-no-files-found: ignore
+          retention-days: 14
 
   scripts_contracts3:
     name: Script checks runner (contracts3)

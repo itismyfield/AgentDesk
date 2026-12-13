@@ -1,6 +1,8 @@
 use super::*;
 use crate::services::tui_o::shadow::UnitKind;
+#[cfg(unix)]
 use crate::services::tui_o::writer::pieces::UnitDeriver;
+#[cfg(unix)]
 use crate::services::tui_o::writer::test_support::{
     CHANNEL, Harness, body, captured, deliver_all, ledger_path,
 };
@@ -35,6 +37,7 @@ fn hidden_summaries_group_by_label_and_status() {
     }
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn posted_tool_card_records_each_member_key() {
     let harness = Harness::new();

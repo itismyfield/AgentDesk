@@ -1,3 +1,15 @@
+pub(super) fn reply_error(value: &serde_json::Value, action: &str, status: u16) -> String {
+    ["error", "message"]
+        .iter()
+        .find_map(|key| {
+            value[*key]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+        .map_or_else(|| format!("{action} failed ({status})"), str::to_owned)
+}
+
 pub(super) fn encode_url_component(value: &str) -> String {
     const HEX: &[u8; 16] = b"0123456789ABCDEF";
     let mut encoded = String::with_capacity(value.len());

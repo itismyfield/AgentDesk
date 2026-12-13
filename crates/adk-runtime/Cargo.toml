@@ -43,6 +43,7 @@ pulldown-cmark = "0.9.6"
 rand = "0.8"
 regex = "1"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "stream", "form", "query"] }
+ring = "0.17"
 rusqlite = { version = "0.41", default-features = false, features = ["bundled"] }
 same-file = "1"
 serde = { version = "1", features = ["derive"] }
@@ -76,5 +77,6 @@ adk-base = { path = "../adk-base", features = ["test-support"] }
 adk-test-support = { path = "../adk-test-support" }
 filetime = "0.2"
 plist = "1.8"
+proptest = { version = "1.11", default-features = false, features = ["std"] }
 tokio = { version = "1", features = ["test-util"] }
 tower = { version = "0.5", features = ["util"] }

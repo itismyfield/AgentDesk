@@ -192,7 +192,7 @@ E행은 설계 기준 코드 좌표, N행은 새 지점이다(`NEW`). 기존 mes
 
 | ID | 기존 file:line / 신규 예정 지점 | 모델 행동·값과 배선 |
 |---|---|---|
-| E01 | 기존 CLI src/cli/args.rs:408, src/cli/run.rs:367, src/cli/direct.rs:800 | PostBegin 전 포럼 생성. 현 Text 전용·동시성 잠금 없음 |
+| E01 | 기존 CLI src/cli/args.rs:408, src/cli/run.rs:367, `src/cli/direct.rs`의 `cmd_discord_channel_create` | PostBegin 전 포럼 생성. 현 Text 전용·동시성 잠금 없음 |
 | E02 | 기존 src/cli/discord_thread_create.rs:308 | PostFinish; forum starter payload 재사용 후보. CLI는 announce HTTP이므로 결정 게시에 직접 호출 금지 |
 | E03 | 기존 API src/server/routes/agents.rs:660 | 단일 workflow 내부 idle start. 원래 session ID는 조건 아님, 현재 route와 실행권 확인 |
 | E04 | 기존 API src/server/routes/agents_turn_deliver.rs:126 | Submit; 사람 입력의 idle/busy 처리 공통 경로 |

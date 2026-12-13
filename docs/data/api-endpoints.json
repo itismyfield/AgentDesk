@@ -104,7 +104,7 @@
   {
     "category": "ops",
     "curl_example": "curl http://localhost:8787/api/health/detail",
-    "description": "Local/protected detailed health with provider diagnostics and latest startup doctor detail. decision_gate.calls counts each judgement sent to Gemini once, including failures and fallback under the same deadline. decision_gate.input_tokens sums the input usage Gemini reports. Both counters accumulate since server start and include the issue-duplicate check. mailboxes[].reachability.coverage (schema_version 1) reports first-observed uncovered/unproven/pending counts, observation state, cursor/observed EOF/commit time and exact-receipt/frontier-prefix/mixed provenance, including reachable grace; unavailable counts are null. Cumulative incomplete-observation history keeps coverage incomplete even at EOF, preserving known counts; it does not distinguish temporary cap lag from skipped records or change the verdict. Legacy reachability.uncovered_ranges presence and value follow the in-band variant: Degraded/Unreachable publish held counts, Reachable omits the field. An external tier worsening the final verdict neither creates nor recalculates this legacy field (rowless_active_turn retains its existing uncovered-only exception).",
+    "description": "Detailed health returns 200 or 503 according to server health, 401 for missing required credentials and 403 for disallowed peers. It includes provider diagnostics and the latest startup doctor detail. route_calls maps matched API path templates to cumulative request counts since process start across methods and statuses. It excludes query strings and concrete path parameter values. decision_gate.calls counts each judgement sent to Gemini once, including failures and fallback under the same deadline. decision_gate.input_tokens sums the input usage Gemini reports. Both counters accumulate since server start and include the issue-duplicate check. mailboxes[].reachability.coverage (schema_version 1) reports first-observed uncovered/unproven/pending counts, observation state, cursor/observed EOF/commit time and exact-receipt/frontier-prefix/mixed provenance, including reachable grace; unavailable counts are null. Cumulative incomplete-observation history keeps coverage incomplete even at EOF, preserving known counts; it does not distinguish temporary cap lag from skipped records or change the verdict. Legacy reachability.uncovered_ranges presence and value follow the in-band variant: Degraded/Unreachable publish held counts, Reachable omits the field. An external tier worsening the final verdict neither creates nor recalculates this legacy field (rowless_active_turn retains its existing uncovered-only exception).",
     "error_example": {
       "request": {},
       "response": {
@@ -218,6 +218,10 @@
             "latest_postgres_migration_missing"
           ],
           "observation_status": "partial"
+        },
+        "route_calls": {
+          "/api/campaigns/{id}/nodes/{node_id}": 12,
+          "/api/health/detail": 3
         },
         "server_up": true,
         "status": "healthy"
@@ -1137,83 +1141,6 @@
       }
     },
     "path": "/api/doctor/stale-mailbox/repair",
-    "subcategory": "health"
-  },
-  {
-    "category": "ops",
-    "curl_example": "curl -X POST http://localhost:8787/api/channels/example-id-19d-07/relay-recovery -H 'Content-Type: application/json' -d '{\"provider\":\"codex\",\"apply\":false}'",
-    "description": "Local/protected relay recovery dry-run endpoint with bounded apply for safe local auto-heal actions. Reachability is shadow-planned and recorded as axis-B telemetry only; it cannot change the returned or applied structural decision.",
-    "error_example": {
-      "request": {
-        "body": {
-          "provider": "codex"
-        }
-      },
-      "response": {
-        "error": "auth_token required for non-loopback host",
-        "ok": false
-      },
-      "scenario": "error",
-      "status": 403
-    },
-    "example": {
-      "request": {
-        "body": {
-          "apply": false,
-          "provider": "codex"
-        }
-      },
-      "response": {
-        "applied": false,
-        "decision": {
-          "action": "clear_orphan_pending_token",
-          "affected": {
-            "channel_id": "example-id-19d-07",
-            "provider": "codex"
-          },
-          "auto_heal": {
-            "bounded": true,
-            "eligible": true,
-            "max_attempts_per_window": 1,
-            "window_secs": 600
-          },
-          "evidence": {
-            "bridge_inflight_present": false,
-            "mailbox_has_cancel_token": true,
-            "watcher_attached": false
-          },
-          "reason": "mailbox holds a cancel token without bridge, watcher, or live tmux evidence",
-          "relay_stall_state": "orphan_pending_token"
-        },
-        "mode": "dry_run",
-        "ok": true,
-        "skipped": false
-      },
-      "scenario": "happy",
-      "status": 200
-    },
-    "method": "POST",
-    "params": {
-      "apply": {
-        "description": "Default false. When true, only eligible bounded local cleanup or watcher reattach may run",
-        "location": "body",
-        "required": false,
-        "type": "boolean"
-      },
-      "id": {
-        "description": "Discord channel snowflake",
-        "location": "path",
-        "required": true,
-        "type": "string"
-      },
-      "provider": {
-        "description": "Optional provider filter such as codex",
-        "location": "body",
-        "required": false,
-        "type": "string"
-      }
-    },
-    "path": "/api/channels/{id}/relay-recovery",
     "subcategory": "health"
   },
   {
@@ -5755,7 +5682,7 @@
   },
   {
     "category": "dispatches",
-    "description": "Force-kill session and optionally retry. With the P11 terminate switch on, a Claude/Codex Herdr execution the session row owns is retired through the terminate service instead of the tmux kill; only then are the session disconnected and the dispatch failed or retried, and the reply adds `termination` with `lifecycle_path: herdr-terminate`.",
+    "description": "Force-kill session and optionally retry. The optional cli_legacy_only flag restricts the initial POST to the Full profile and keeps Herdr executions intact across forwarding. Otherwise, with the P11 terminate switch on, a Claude/Codex Herdr execution the session row owns is retired through the terminate service instead of the tmux kill; only then are the session disconnected and the dispatch failed or retried, and the reply adds `termination` with `lifecycle_path: herdr-terminate`.",
     "example": {
       "request": {
         "body": {
@@ -8955,7 +8882,7 @@
   },
   {
     "category": "ops",
-    "description": "Store one daily release-note issue (A2UI messages plus data model). The same `period_start`/`period_end` replaces the stored issue. Validates dates (YYYY-MM-DD, start <= end), `messages` array, `data_model` object, and a 1 MiB body limit (413); A2UI content is stored as given. Also deletes issues whose `period_end` is more than 7 calendar days ago. Answers the summary only.",
+    "description": "Store one daily release-note issue (A2UI messages plus data model). The same `period_start`/`period_end` replaces the stored issue. Validates dates (YYYY-MM-DD, start <= end), `messages` array, `data_model` object, and a 1 MiB body limit (413); A2UI content is stored as given. Also deletes issues and assets whose `period_end` is more than 7 calendar days ago; `expired_deleted` counts issues only. Answers the summary only.",
     "error_example": {
       "request": {
         "body": {
@@ -9117,6 +9044,109 @@
       }
     },
     "path": "/api/release-notes/{id}",
+    "subcategory": "analytics"
+  },
+  {
+    "category": "ops",
+    "description": "Upload raw PNG, JPEG or WebP bytes before or after publishing a release note. A successful PUT returns 204 and atomically replaces any asset of the same name. Invalid dates or names return 400. A mismatched Content-Type, extension (.png, .jpg, .jpeg, .webp) or signature returns 415. More than 2 MiB returns 413.",
+    "error_example": {
+      "request": {
+        "body": "<raw JPEG bytes>",
+        "header": {
+          "Content-Type": "image/jpeg"
+        },
+        "path": {
+          "name": "2026-12-03-8679-mobile.png"
+        }
+      },
+      "response": {
+        "code": "validation",
+        "context": {},
+        "error": "expected PNG, JPEG or WebP with matching Content-Type, extension and signature"
+      },
+      "scenario": "unsupported_media_type",
+      "status": 415
+    },
+    "example": {
+      "request": {
+        "body": "<raw PNG bytes>",
+        "header": {
+          "Content-Type": "image/png"
+        },
+        "path": {
+          "name": "2026-12-03-8679-mobile.png"
+        }
+      },
+      "response": null,
+      "scenario": "happy",
+      "status": 204
+    },
+    "method": "PUT",
+    "params": {
+      "Content-Type": {
+        "description": "Media type matching the filename and signature.",
+        "enum": [
+          "image/png",
+          "image/jpeg",
+          "image/webp"
+        ],
+        "location": "header",
+        "required": true,
+        "type": "string"
+      },
+      "content": {
+        "description": "Raw image bytes, not JSON, base64 or multipart. Limit: 2097152 bytes.",
+        "location": "body",
+        "required": true,
+        "type": "binary"
+      },
+      "name": {
+        "description": "Single UTF-8 filename (at most 2048 bytes) YYYY-MM-DD-<issue>-<description>.<extension>. The date is period_end; use a positive issue number with no leading zeros and a description starting with a letter or number, then letters, numbers, combining marks, spaces, underscores or hyphens. Percent-encode the segment.",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/release-notes/assets/{name}",
+    "subcategory": "analytics"
+  },
+  {
+    "category": "ops",
+    "description": "Get the original image bytes with the validated Content-Type, Cache-Control: no-store and X-Content-Type-Options: nosniff. Missing assets and those whose period_end is more than 7 calendar days ago return 404. The next release-note PUT purges expired assets.",
+    "error_example": {
+      "request": {
+        "path": {
+          "name": "2026-12-03-8679-missing.png"
+        }
+      },
+      "response": {
+        "code": "not_found",
+        "context": {},
+        "error": "release note asset not found"
+      },
+      "scenario": "not_found",
+      "status": 404
+    },
+    "example": {
+      "request": {
+        "path": {
+          "name": "2026-12-03-8679-mobile.png"
+        }
+      },
+      "response": "<raw PNG bytes>",
+      "scenario": "happy",
+      "status": 200
+    },
+    "method": "GET",
+    "params": {
+      "name": {
+        "description": "Single UTF-8 filename (at most 2048 bytes) YYYY-MM-DD-<issue>-<description>.<extension>. The date is period_end; use a positive issue number with no leading zeros and a description starting with a letter or number, then letters, numbers, combining marks, spaces, underscores or hyphens. Percent-encode the segment.",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/release-notes/assets/{name}",
     "subcategory": "analytics"
   },
   {
@@ -11076,6 +11106,99 @@
       }
     },
     "path": "/api/campaigns/{id}",
+    "subcategory": "campaigns"
+  },
+  {
+    "category": "queue",
+    "curl_example": "curl -H \"Authorization: Bearer $ADK_AUTH_TOKEN\" \"$ADK_URL/api/campaigns/release-a/nodes/review\"",
+    "description": "Read one stored campaign node with its full details, evidence and evidence records. Returns 200 on success, 401 for missing or invalid credentials when authentication is required, 404 for an unknown campaign or node, 503 without a PostgreSQL pool and 500 on a database error.",
+    "error_example": {
+      "request": {
+        "path": {
+          "id": "release-a",
+          "node_id": "missing"
+        }
+      },
+      "response": {
+        "code": "not_found",
+        "context": {},
+        "error": "campaign node not found"
+      },
+      "scenario": "error",
+      "status": 404
+    },
+    "example": {
+      "request": {
+        "path": {
+          "id": "release-a",
+          "node_id": "review"
+        }
+      },
+      "response": {
+        "node": {
+          "acceptance": [],
+          "assignee": null,
+          "attempts": null,
+          "benefit": null,
+          "blocker": null,
+          "checks": [],
+          "dependencies": [],
+          "details": "Check the release build.",
+          "due_at": null,
+          "evidence": [
+            "Review log"
+          ],
+          "evidence_records": [
+            {
+              "command": null,
+              "head_sha": null,
+              "recorded_at": null,
+              "references": [
+                "Build log"
+              ],
+              "result": "Passed",
+              "summary": "Build"
+            }
+          ],
+          "findings": [],
+          "group": null,
+          "head_sha": null,
+          "id": "review",
+          "issue_url": null,
+          "next_action": null,
+          "phase": null,
+          "post_merge_hold": null,
+          "pr_url": null,
+          "provider": null,
+          "round": 1,
+          "session_id": null,
+          "stage": "review",
+          "status": "running",
+          "summary": null,
+          "title": "Review",
+          "updated_at": "2026-09-20T00:00:00Z",
+          "wait": null
+        }
+      },
+      "scenario": "happy",
+      "status": 200
+    },
+    "method": "GET",
+    "params": {
+      "id": {
+        "description": "Campaign ID.",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      },
+      "node_id": {
+        "description": "Node ID within the campaign.",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/campaigns/{id}/nodes/{node_id}",
     "subcategory": "campaigns"
   },
   {

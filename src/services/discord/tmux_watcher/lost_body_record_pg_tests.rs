@@ -9,7 +9,7 @@ use crate::db::relay_dead_letter::{
 };
 
 /// A channel of its own for the process-global admission counter.
-const ROW_CHANNEL: u64 = 1_479_671_298_497_183_838;
+const ROW_CHANNEL: u64 = 900_000_000_084_799_003;
 
 /// Claims the rows the way the redelivery sweep does; the seam's INSERT is detached, so poll.
 async fn terminal_rows(pool: &sqlx::PgPool) -> Vec<ClaimedDeadLetter> {
@@ -53,7 +53,7 @@ async fn the_production_call_site_hands_the_seam_the_lost_body_5941() {
     assert_eq!(rows.len(), 1, "one plan pass writes one row: {rows:?}");
     let row = &rows[0];
     assert_eq!(row.content, LOST_BODY, "the row must carry the unsent body");
-    assert_eq!(row.channel_id, ROW_CHANNEL.to_string());
+    assert_eq!(row.channel_id, "900000000084799003");
     let reason = &row.reason;
     let fields: Vec<&str> = reason.split_whitespace().collect();
     for field in [

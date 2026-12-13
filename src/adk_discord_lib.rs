@@ -113,7 +113,6 @@ pub mod services {
     pub(crate) use adk_engine::services::message_outbox_circuit_authority;
     pub(crate) use adk_engine::services::queue;
     pub(crate) use adk_engine::services::review_decision;
-    pub(crate) use adk_engine::services::scheduled_messages;
     #[cfg(any(test, feature = "test-support"))]
     pub use adk_engine::services::session_activity;
     pub(crate) use adk_engine::services::stale_turn_reconciler;
@@ -195,7 +194,6 @@ pub mod services {
         pub(crate) use adk_engine::services::discord::internal_api;
         use adk_engine::services::discord::recovery_known_ids;
         use adk_engine::services::discord::synthetic_headless_message_id;
-        #[cfg(unix)]
         use adk_engine::services::discord::tmux_error_detect;
         pub(in crate::services::discord) use adk_runtime::domain::session_identity;
         pub(crate) use adk_runtime::services::discord::codex_absence;
@@ -219,6 +217,7 @@ pub mod services {
         pub mod answer_flush_barrier;
         pub mod bot_runtime;
         pub mod bot_settings_state;
+        pub mod channel_effects;
         pub mod compact_turn_authority;
         pub mod completion_footer_metadata;
         pub mod delete_ownership;
@@ -306,7 +305,6 @@ pub mod services {
         pub mod relay_owner_observability;
         pub mod replace_outcome_policy;
         pub mod routine_presentation;
-        pub mod scheduled_turn;
         pub mod semantic_boundaries;
         pub mod session_banner;
         pub mod session_canonical_identity;
@@ -513,7 +511,8 @@ pub mod services {
         };
         pub(crate) use settings::resolve_role_binding as resolve_channel_role_binding;
         use settings::{
-            RoleBinding, load_last_session_path, validate_bot_channel_routing_with_provider_channel,
+            RoleBinding, load_last_session_path_async,
+            validate_bot_channel_routing_with_provider_channel,
         };
         pub use settings::{
             load_discord_bot_launch_configs, resolve_discord_bot_provider,

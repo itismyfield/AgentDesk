@@ -13,7 +13,6 @@ src/server/dashboard_provision.rs
 src/server/routes/dispatches/crud.rs
 src/server/routes/imessage_input_notice_tests.rs
 src/server/routes/receipt.rs
-src/services/claude.rs
 src/services/claude/herdr_turn/provider_terminal_tests.rs
 src/services/claude/herdr_turn/start_offset_tests.rs
 src/services/claude_tui/hook_output_guard_tests.rs

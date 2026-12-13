@@ -31,11 +31,12 @@ fn preserve_cancel_can_skip_provider_interrupt_for_idle_tui(
     let Some(tmux_session) = legacy_name.filter(|session| !session.trim().is_empty()) else {
         return false;
     };
-    let tmux_ready_for_input = watchdog_decisions::idle_tmux_repair_ready_for_input(
-        provider,
-        channel_id.get(),
-        tmux_session,
-    );
+    let tmux_ready_for_input =
+        discord::destructive_cancel_gate::idle_tmux_readiness::idle_tmux_repair_ready_for_input(
+            provider,
+            channel_id.get(),
+            tmux_session,
+        );
     let inflight_safe_to_clear =
         discord::inflight_state_allows_idle_tmux_repair_for_channel(provider, channel_id.get())
             .unwrap_or(false);

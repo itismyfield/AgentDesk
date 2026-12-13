@@ -83,8 +83,6 @@ pub struct OwnerInputs {
     membership: Membership,
     epoch: u64,
     evidence: OwnerEvidence,
-    completed_scheduled: Result<Vec<completed_scheduled::Proof>, String>,
-    ports: Arc<LivePorts>,
     nonces: BTreeMap<String, Result<Option<Vec<u8>>, String>>,
 }
 
@@ -118,7 +116,6 @@ impl OwnerInputs {
         membership: Membership,
         epoch: u64,
         names: &[String],
-        ports: Arc<LivePorts>,
         channel: u64,
     ) -> Result<Self, String> {
         let watchers = membership
@@ -132,8 +129,6 @@ impl OwnerInputs {
         let pool = shared.pg_pool.as_ref().ok_or("database unavailable")?;
         let evidence =
             OwnerEvidence::collect(watchers, pool, &membership.snapshot.entries, channel).await?;
-        let completed_scheduled =
-            completed_scheduled::collect(pool, &evidence.routines, ports.clone()).await;
         let nonces = names
             .iter()
             .map(|name| (name.clone(), nonce(name)))
@@ -143,8 +138,6 @@ impl OwnerInputs {
             membership,
             epoch,
             evidence,
-            completed_scheduled,
-            ports,
             nonces,
         };
         result.with_current(|| ()).map_err(rejected)?;
@@ -152,7 +145,6 @@ impl OwnerInputs {
     }
 
     pub(super) fn routine_keys(&self) -> Option<impl Iterator<Item = &String>> {
-        self.completed_scheduled.as_ref().ok()?;
         Some(self.evidence.routines.as_ref().ok()?.keys.keys())
     }
 
@@ -166,30 +158,7 @@ impl OwnerInputs {
                 *owner = None;
             }
         }
-        if let Ok(proofs) = &self.completed_scheduled {
-            for proof in proofs {
-                if self.completed_scheduled_admitted(proof)
-                    && owners.get(&proof.name).is_some_and(Option::is_none)
-                {
-                    owners.insert(proof.name.clone(), Some(proof.channel));
-                }
-            }
-        }
         owners
-    }
-
-    fn completed_scheduled_admitted(&self, proof: &completed_scheduled::Proof) -> bool {
-        self.nonce_matches(&proof.name, &proof.binding.execution_nonce)
-            && self.admits(&proof.name, proof.channel)
-    }
-
-    pub(super) fn completed_scheduled_names(&self, channel: u64) -> Vec<&str> {
-        self.completed_scheduled
-            .iter()
-            .flatten()
-            .filter(|proof| proof.channel == channel && self.completed_scheduled_admitted(proof))
-            .map(|proof| proof.name.as_str())
-            .collect()
     }
 
     /// Whether every runtime's watcher owner and routine receipt for `name` was read and names no
@@ -250,8 +219,6 @@ impl OwnerInputs {
             Some("owner.epoch")
         } else if self.evidence != other.evidence {
             Some("owner.evidence")
-        } else if self.completed_scheduled != other.completed_scheduled {
-            Some("owner.scheduled")
         } else if self.nonces != other.nonces {
             Some("spawn_nonce")
         } else {
@@ -261,10 +228,6 @@ impl OwnerInputs {
 
     pub fn local_conflict(&self, name: &str) -> bool {
         self.evidence.local_conflict(name)
-    }
-
-    fn nonce_matches(&self, name: &str, nonce: &str) -> bool {
-        matches!(self.nonces.get(name), Some(Ok(Some(bytes))) if bytes == nonce.as_bytes())
     }
 
     pub(super) fn matches_historical_nonce(&self, name: &str, binding: Option<&str>) -> bool {
@@ -297,13 +260,6 @@ impl OwnerInputs {
                     if fresh != self.evidence.watchers {
                         return Err("owner_epoch");
                     }
-                    if self
-                        .completed_scheduled
-                        .as_ref()
-                        .is_ok_and(|proofs| proofs.iter().any(|proof| !proof.sequence_current()))
-                    {
-                        return Err("owner_epoch");
-                    }
                     Ok(publish())
                 })
             })
@@ -320,15 +276,7 @@ impl OwnerInputs {
     }
 
     pub(super) fn files_changed_field(&self) -> Option<&'static str> {
-        let scheduled_current = match &self.completed_scheduled {
-            Ok(proofs) => self
-                .ports
-                .scoped(|| proofs.iter().all(completed_scheduled::Proof::current)),
-            Err(_) => true,
-        };
-        if !scheduled_current {
-            Some("owner.scheduled")
-        } else if self
+        if self
             .nonces
             .iter()
             .any(|(name, observed)| nonce(name) != *observed)

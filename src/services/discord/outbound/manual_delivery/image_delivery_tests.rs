@@ -266,6 +266,16 @@ async fn lost_binary_receipt_retries_with_same_nonce_and_reservation() {
         failed.0, "500 Internal Server Error",
         "the lost receipt must really fail the first attempt"
     );
+    let changed = crate::services::message_outbox::OutboxAttachment {
+        data: b"changed bytes",
+        ..image
+    };
+    assert_eq!(
+        send_image(&client, &dedup, changed, correlation, semantic)
+            .await
+            .0,
+        "409 Conflict"
+    );
     let retried = send_image(&client, &dedup, image, correlation, semantic).await;
     assert_eq!(
         retried.0, "200 OK",

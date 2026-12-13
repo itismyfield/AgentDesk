@@ -14,13 +14,10 @@ const RETAINED: &str = "NotSent(\"owner_start_failed\")";
 fn pin() -> Value {
     json!({"nonce":"n","server":1,"session":"$1","window":"@1","pane":"%1","pid":1,"birth":"b"})
 }
-/// A scheduled snapshot start as its seam keeps it: a session of its own, named by its label.
-fn snapshot() -> Value {
-    let metadata = json!({"agent_id":"agent8146","scheduled_message_id":"sm-8146",
-        "scheduled_snapshot_session_label":"snap-8146"});
-    let mut kept = metadata.clone();
-    kept["metadata"] = metadata;
-    (kept["synthetic_label"], kept["source"]) = (json!("snap-8146"), json!("scheduled_message"));
+fn fresh_routine() -> Value {
+    let mut kept = routine();
+    kept["synthetic_label"] = json!("run-8146");
+    kept["metadata"]["execution_strategy"] = json!("fresh");
     kept
 }
 fn routine() -> Value {
@@ -209,24 +206,23 @@ async fn reserve(rig: &Rig, logical: &str) -> Result<(), String> {
 }
 
 #[tokio::test]
-async fn scheduled_front_with_its_own_session_is_delivered_once_after_the_old_pane_ends() {
-    let (first, scheduled) = (8_000_000_008_146_901, 8_000_000_008_146_902);
+async fn fresh_routine_front_with_its_own_session_is_delivered_once_after_the_old_pane_ends() {
+    let (first, fresh) = (8_000_000_008_146_901, 8_000_000_008_146_902);
     let host = refuse_host(8_146_109);
     let (rig, _) = custody(8_146_109, first).await;
     drop(host);
     let _host = herdr_host(8_146_109, KEY, false);
-    rig.admit_kept(scheduled, snapshot()).await;
+    rig.admit_kept(fresh, fresh_routine()).await;
     assert_eq!(rig.hand().await, Ok(()));
-    assert_eq!(*rig.started.lock().unwrap(), [scheduled]);
+    assert_eq!(*rig.started.lock().unwrap(), [fresh]);
     let state = rig.state().await;
     assert!(state.get("unfinished_handoff").is_none(), "{state}");
-    // The start keeps the snapshot's own session, and the owner reserves it there.
     let build = crate::services::discord::adk_session::build_adk_session_key;
     let key = build(
         &rig.shared,
         rig.channel,
         &ProviderKind::Claude,
-        Some("snap-8146"),
+        Some("run-8146"),
     )
     .await;
     let own = crate::domain::session_identity::SessionIdentity::parse(&key.unwrap());
@@ -234,7 +230,7 @@ async fn scheduled_front_with_its_own_session_is_delivered_once_after_the_old_pa
     assert_ne!(own, "left");
     assert_eq!(reserve(&rig, &own).await, Ok(()));
     let state = rig.state().await;
-    assert_eq!(state["head_injection"]["original"]["message_id"], scheduled);
+    assert_eq!(state["head_injection"]["original"]["message_id"], fresh);
     assert_eq!(state["retained_inputs"].as_array().unwrap().len(), 1);
 }
 

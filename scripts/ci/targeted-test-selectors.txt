@@ -7,7 +7,6 @@ high_risk_recovery::
 services::discord::recovery_engine::state_extractors::tests
 services::discord::relay_health::tests
 services::discord::health::session_enrichment::tests
-services::discord::health::relay_dead_reattach::tests
 services::discord::relay_recovery::tests
 services::discord::stall_recovery::ke_queue_tests::hang_forensics::
 services::discord::health::recovery::self_watchdog
@@ -71,13 +70,8 @@ services::tui_o::writer::tests::actor::rotation::retire_tests::codex_end_proof_t
 services::tui_o::store::codex_end::tests::
 services::discord::commands::control::clear_teardown::codex_end_tests::successor_tests::
 
-[High-risk recovery: Scheduled binding presence regressions]
-=services::discord::dl_turn_presence_test_host::owner_tests::completed_scheduled_binding_opens_turn_start_pg
-=services::discord::dl_turn_presence_test_host::owner_tests::completed_scheduled_inventory_with_primary_binding_opens_turn_start_pg
-=services::discord::dl_turn_presence_test_host::owner_tests::completed_scheduled_inventory_resolves_other_channels_and_pins_foreign_binding_pg
+[High-risk recovery: Unbound primary presence regression]
 =services::discord::dl_turn_presence_test_host::owner_tests::live_primary_without_watcher_stays_unknown_pg
-=services::discord::dl_turn_presence_test_host::owner_tests::scheduled_binding_requires_terminal_evidence_and_current_incarnation_pg
-=services::discord::dl_turn_presence_test_host::owner_tests::scheduled_binding_with_inflight_stays_held_pg
 
 [Fast targeted tests: Footer-only marker regressions]
 task_notification

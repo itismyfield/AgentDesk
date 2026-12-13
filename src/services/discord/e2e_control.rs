@@ -88,9 +88,10 @@ impl BootConfig {
         read_enabled: impl FnOnce() -> bool,
         read_ids: impl FnOnce() -> HashSet<u64>,
     ) -> bool {
-        if !self.enabled(read_enabled) {
-            return false;
-        }
+        self.enabled(read_enabled) && self.contains(channel_id, read_ids)
+    }
+
+    fn contains(&self, channel_id: u64, read_ids: impl FnOnce() -> HashSet<u64>) -> bool {
         #[cfg(test)]
         if let Some(channels) = TEST_ALLOWED_CHANNELS_OVERRIDE
             .lock()
@@ -105,6 +106,10 @@ impl BootConfig {
 
 pub(crate) fn enabled() -> bool {
     BOOT.enabled(enabled_from_env)
+}
+
+pub(super) fn is_e2e_channel(channel: ChannelId) -> bool {
+    BOOT.contains(channel.get(), allowed_channels_from_env)
 }
 
 pub(crate) fn channel_is_allowed(channel_id: u64) -> bool {
