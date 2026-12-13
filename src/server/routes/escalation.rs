@@ -327,20 +327,13 @@ async fn load_card_context_pg_async(
     }
 }
 
-fn load_escalation_emit_inputs_pg(
+async fn load_escalation_emit_inputs_pg(
     pool: &sqlx::PgPool,
     card_id: &str,
 ) -> Result<(CardEscalationSummary, Option<CardContext>), String> {
-    let card_id = card_id.to_string();
-    crate::utils::async_bridge::block_on_pg_result(
-        pool,
-        move |bridge_pool| async move {
-            let summary = load_card_summary_pg_async(&bridge_pool, &card_id).await?;
-            let context = load_card_context_pg_async(&bridge_pool, &card_id, &summary).await?;
-            Ok((summary, context))
-        },
-        |error| error,
-    )
+    let summary = load_card_summary_pg_async(pool, card_id).await?;
+    let context = load_card_context_pg_async(pool, card_id, &summary).await?;
+    Ok((summary, context))
 }
 
 fn render_context_sections(context: Option<&CardContext>) -> Vec<String> {
@@ -489,7 +482,7 @@ async fn emit_escalation_with_base_url(
     body: EmitEscalationBody,
     base_url: &str,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
-    let card_id = body.card_id.trim().to_string();
+    let card_id = body.card_id.trim();
     let reasons = body
         .reasons
         .into_iter()
@@ -506,7 +499,7 @@ async fn emit_escalation_with_base_url(
     let Some(pool) = state.pg_pool_ref() else {
         return Err(pg_unavailable());
     };
-    let (summary, context) = match load_escalation_emit_inputs_pg(pool, &card_id) {
+    let (summary, context) = match load_escalation_emit_inputs_pg(pool, card_id).await {
         Ok(loaded) => loaded,
         Err(error) => {
             tracing::warn!(%error, "[escalation] postgres load failed for {card_id}");
@@ -952,10 +945,10 @@ mod manual_decision_gate_tests {
             reasons: vec!["needs a person".to_string()],
         };
         let base_url = format!("http://{addr}");
-        let (status, Json(response)) =
-            emit_escalation_with_base_url(&test_state(&pool, Some(111)), body(), &base_url)
-                .await
-                .expect("owner DM delivery succeeds");
+        let state = test_state(&pool, Some(111));
+        let (status, Json(response)) = emit_escalation_with_base_url(&state, body(), &base_url)
+            .await
+            .expect("owner DM delivery succeeds");
         assert_eq!(status, StatusCode::OK);
         assert_eq!(response["delivery"], json!("owner_dm"));
         assert_eq!(response["owner_user_id"], json!(111));
@@ -973,8 +966,14 @@ mod manual_decision_gate_tests {
         assert_eq!(mock.dm_recipients.lock().unwrap().len(), 1);
         assert_eq!(mock.sent_messages.lock().unwrap().len(), 1);
 
-        server.abort();
         pool.close().await;
+        let closed = emit_escalation_with_base_url(&state, body(), &base_url).await;
+        server.abort();
         pg_db.drop().await;
+
+        let error = closed.expect_err("a closed shared pool must prevent delivery");
+        assert_eq!(error.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(mock.dm_recipients.lock().unwrap().len(), 1);
+        assert_eq!(mock.sent_messages.lock().unwrap().len(), 1);
     }
 }
