@@ -124,7 +124,7 @@ async fn idle_cleanup_expires_only_legacy_tmux_sessions_pg() {
         "purged",
     ];
     let channel = |n: &str| {
-        (1_500_600_700_800_900_000 + names.iter().position(|m| *m == n).unwrap() as u64).to_string()
+        (900_000_000_084_786_000 + names.iter().position(|m| *m == n).unwrap() as u64).to_string()
     };
     let owner_of = |n: &str| HostedOwner {
         discord_token_hash: token.clone(),
@@ -280,7 +280,7 @@ async fn idle_cleanup_keeps_a_configured_channel_and_its_returned_input_pg() {
     let provider = ProviderKind::Claude;
     let tmux = |n: &str| provider.build_tmux_session_name(&format!("idle-herdr-{n}"));
     let key = |n: &str| adk_session::build_namespaced_session_key(&token, &provider, &tmux(n));
-    let (configured, plain) = (1_500_600_700_800_901_001u64, 1_500_600_700_800_901_002u64);
+    let (configured, plain) = (900_000_000_084_786_100u64, 900_000_000_084_786_200u64);
     let _hosts =
         crate::config::session_hosts::force_for_test(Some("mac-mini"), &[(configured, "mac-mini")]);
     for (n, channel) in [("configured", configured), ("plain", plain)] {
@@ -348,7 +348,7 @@ async fn idle_cleanup_keeps_session_reactivated_during_probe_pg() {
         .into_iter()
         .enumerate()
     {
-        let id = ChannelId::new(1_500_600_700_800_901_000 + n as u64);
+        let id = ChannelId::new(900_000_000_084_786_300 + n as u64);
         let tmux = provider.build_tmux_session_name(name);
         let key = adk_session::build_namespaced_session_key(&token, &provider, &tmux);
         let channel = id.get().to_string();

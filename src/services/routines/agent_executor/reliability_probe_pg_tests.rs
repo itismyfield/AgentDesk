@@ -53,7 +53,7 @@ async fn fresh_probe_failure_stands_only_for_a_found_legacy_row_pg() {
         .unwrap()
         .set_token_hash_for_test(TOKEN);
     registry.register("claude".to_string(), shared).await;
-    let channel = |n: u64| 1_479_671_301_387_061_000 + n;
+    let channel = |n: u64| 900_000_000_084_781_000 + n;
     let seed = |provider: &'static str, hash: &'static str, key: String, n: u64, raw| {
         let pool = pool.clone();
         async move { seed_row(&pool, provider, Some(hash), &key, channel(n), raw).await }
