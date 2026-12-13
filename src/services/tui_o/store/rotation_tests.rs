@@ -4,7 +4,7 @@ use std::io::ErrorKind::WouldBlock;
 
 use chrono::Utc;
 
-use super::super::tests::{enabled, initialized};
+use super::super::tests::{enabled, sealed};
 use super::*;
 use crate::services::tui_o::shadow::binding_reader::source_id_for;
 use crate::services::tui_o::shadow::capture::SourceCapture;
@@ -17,9 +17,9 @@ fn a_decided_boundary_is_never_rewritten_and_an_unowed_source_keeps_its_spool() 
     std::fs::write(&path, b"L1\n").unwrap();
     let source = source_id_for("s2", &path).unwrap();
     let store = enabled(runtime.path());
-    let init = |channel| Ok(initialized(channel, Vec::new()));
-    let era = store.begin_fixture_era(&[7], Utc::now(), init).unwrap();
-    let mut channel = store.open_channel(&era, 7).unwrap().unwrap();
+    let era = sealed(&store, &[7]);
+    let open = || store.open_channel(&era, 7).unwrap().unwrap();
+    let mut channel = open();
     channel.set_limits_for_test(1, u64::MAX);
     channel.attach_source(&source).unwrap();
     let mut capture = SourceCapture::open(source.clone(), 0).unwrap();
@@ -30,10 +30,7 @@ fn a_decided_boundary_is_never_rewritten_and_an_unowed_source_keeps_its_spool() 
         channel
             .append_spool(&batch, &capture.prefix_hash())
             .unwrap();
-        let mut file = std::fs::OpenOptions::new()
-            .append(true)
-            .open(&path)
-            .unwrap();
+        let mut file = OpenOptions::new().append(true).open(&path).unwrap();
         std::io::Write::write_all(&mut file, grown).unwrap();
     }
     let link = |boundary| SourceLink {
@@ -46,12 +43,11 @@ fn a_decided_boundary_is_never_rewritten_and_an_unowed_source_keeps_its_spool() 
     };
     let mut rotation = Rotation::default();
     let key = source_key(&source);
-    rotation.links.insert(
-        key.clone(),
-        link(Boundary::Pending {
-            candidates: vec![0],
-        }),
-    );
+    let pending = Boundary::Pending {
+        candidates: vec![0],
+    };
+    let owed = Boundary::Owed { from: 0 };
+    rotation.links.insert(key.clone(), link(pending.clone()));
     channel.write_rotation(&rotation).unwrap();
     let ledger = channel.dir.join(LEDGER_FILE);
     let lock = || durable::LockedFile::try_lock(std::fs::File::open(&ledger).unwrap());
@@ -69,21 +65,25 @@ fn a_decided_boundary_is_never_rewritten_and_an_unowed_source_keeps_its_spool() 
     drop(reacquired);
     assert!(channel.gc_oldest_segment(&source).is_err());
     assert_eq!(channel.retained_segments(&source), 2);
-    rotation
-        .links
-        .insert(key.clone(), link(Boundary::Owed { from: 0 }));
+    rotation.links.insert(key.clone(), link(owed.clone()));
     assert!(channel.write_rotation(&rotation).is_err());
     rotation.links.clear();
-    assert!(
-        channel.write_rotation(&rotation).is_err(),
-        "a link is never dropped"
-    );
-    let reopened = store.open_channel(&era, 7).unwrap().unwrap();
-    let kept = reopened.rotation().unwrap().links[&key].boundary.clone();
-    assert_eq!(
-        kept,
-        Boundary::Pending {
-            candidates: vec![0]
-        }
-    );
+    let dropped = channel.write_rotation(&rotation);
+    assert!(dropped.is_err(), "a link is never dropped");
+    let mut stale = open();
+    assert_eq!(stale.rotation().unwrap().links[&key].boundary, pending);
+    channel.resolve_codex_fresh_boundary(&source, 2).unwrap();
+    assert_eq!(channel.rotation().unwrap().links[&key].boundary, owed);
+    assert_eq!(stale.ledger().boundary_resolved(&source), None);
+    let committed = std::fs::read(&ledger).unwrap();
+    for writer in [&mut channel, &mut stale] {
+        assert!(matches!(
+            writer.resolve_codex_fresh_boundary(&source, 2),
+            Err(StoreError::Rejected(msg)) if msg == "boundary already resolved; reopen the writer"
+        ));
+    }
+    assert_eq!(std::fs::read(&ledger).unwrap(), committed);
+    let reopened = open();
+    assert_eq!(reopened.ledger().boundary_resolved(&source), Some(0));
+    assert_eq!(reopened.rotation().unwrap().links[&key].boundary, owed);
 }

@@ -264,7 +264,7 @@ pub struct NativeCommand {
     pub kind: Option<String>,
 }
 
-fn first_text<'v>(sources: &[(&'v Value, &[&str])]) -> Option<&'v str> {
+pub(super) fn first_text<'v>(sources: &[(&'v Value, &[&str])]) -> Option<&'v str> {
     sources.iter().find_map(|(value, keys)| {
         keys.iter()
             .find_map(|key| value.get(*key).and_then(Value::as_str))
@@ -281,6 +281,13 @@ const CWD_KEYS: [&str; 5] = [
 ];
 
 pub fn native_command(call: &ToolCall<'_>) -> NativeCommand {
+    native_command_with_exit(call, None)
+}
+
+pub(super) fn native_command_with_exit(
+    call: &ToolCall<'_>,
+    prior_exit: Option<i64>,
+) -> NativeCommand {
     let (input, output) = (call.raw_input, call.raw_output);
     let command = first_text(&[
         (input, &COMMAND_KEYS),
@@ -296,7 +303,8 @@ pub fn native_command(call: &ToolCall<'_>) -> NativeCommand {
     let text = first_text(&[(output, &["combinedOutput", "combined_output"])]);
     let exit_code = ["exitCode", "exit_code"]
         .iter()
-        .find_map(|key| output.get(*key).and_then(json_int));
+        .find_map(|key| output.get(*key).and_then(json_int))
+        .or(prior_exit);
     let kind = call
         .kind
         .map(str::to_owned)

@@ -681,8 +681,7 @@ class SelectionCliTest(unittest.TestCase):
     def test_expected_rows_use_merge_base_and_exclude_main_only_row_changes(self) -> None:
         self.diverge_main()
         self.expected.write_text("M.cfg\tM\tPrOnly\n", encoding="utf-8")
-        self.commit()
-        rc, out, err, checked = self.run_main()
+        rc, out, err, checked = importlib.import_module("tests.statecharts_empty_selection_cases").run_expected_batch(self, tlc)
         self.assertEqual((rc, err), (0, ""))
         self.assertIn("Selected 1 configs", out)
         self.assertEqual([call.args[1] for call in checked.call_args_list], ["M.cfg"])

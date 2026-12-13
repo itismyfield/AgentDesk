@@ -326,7 +326,9 @@ struct LogRead<T = BindingEvent> {
 }
 
 /// Complete lines only: a torn tail is left out, and a corrupt line is skipped with a warning.
-fn read_log<T: DeserializeOwned + Clone + Send + 'static>(path: &Path) -> io::Result<LogRead<T>> {
+fn read_log<T: DeserializeOwned + Send + Sync + 'static>(
+    path: &Path,
+) -> io::Result<std::sync::Arc<LogRead<T>>> {
     read_cache::read(path, || parse_log(path))
 }
 

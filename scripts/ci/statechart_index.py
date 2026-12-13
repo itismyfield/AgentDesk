@@ -140,6 +140,8 @@ def main(argv: list[str] | None = None) -> int:
         validate_readme(readme.read_bytes(), readme)
         rows = read_rows(directory, ((path, path.read_bytes()) for path in sorted(directory.glob("*.md"))),
                          lambda path: (args.root / path).exists())
+        if args.check:
+            return 0
         output = args.output or args.check_output
         if output and output.resolve() != args.root.resolve() / "index.generated.md":
             raise IndexError(f"{output}: expected index.generated.md alongside README.md")
@@ -149,7 +151,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.check_output:
             if not output.is_file() or output.read_bytes() != table:
                 raise IndexError(f"{output}: missing or stale index output (drift)")
-        elif not args.check:
+        else:
             sys.stdout.buffer.write(table)
     except (MarkerError, IndexError, OSError) as error:
         print(f"{error}\nReproduce: {RECOVERY}", file=sys.stderr)

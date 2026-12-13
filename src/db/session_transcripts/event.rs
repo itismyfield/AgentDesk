@@ -53,6 +53,13 @@ impl SessionTranscriptEvent {
         }
     }
 
+    pub fn redacted_thinking() -> Self {
+        Self {
+            status: Some("info".to_string()),
+            ..Self::new(SessionTranscriptEventKind::Thinking)
+        }
+    }
+
     pub fn append(events: &mut Vec<Self>, event: Self) {
         use SessionTranscriptEventKind::{Error, Result, System, Task, Thinking};
 

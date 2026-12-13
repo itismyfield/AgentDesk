@@ -109,39 +109,19 @@ fn an_http_cancel_settles_through_the_bridge_and_starts_the_queued_input_once_pg
         .on_thread_start(install)
         .build()
         .unwrap()
-        .block_on(scenario(rig, events.path()));
+        .block_on(scenario(rig));
 }
 
-/// The canonical Source the execution's SessionStart logged when it was launched.
-fn log_session_start(events: &std::path::Path, tmux: &str, session: &str, path: &std::path::Path) {
-    use crate::services::tui_prompt_dedupe::binding_events as log;
-    use std::os::unix::fs::MetadataExt as _;
-    let meta = std::fs::metadata(path).unwrap();
-    let event = log::BindingEvent {
-        seq: 1,
-        channel_id: CHANNEL_ID,
-        provider: ProviderKind::Claude.as_str().into(),
-        tmux_session: tmux.into(),
-        execution_nonce: Some(herdr::EXECUTION.into()),
-        old: None,
-        new: log::BindingTarget::Source(log::SourceId {
-            session_id: session.into(),
-            path: path.to_path_buf(),
-            dev: meta.dev(),
-            ino: meta.ino(),
-        }),
-        cause: log::BindingCause::Startup,
-        parent_hint: None,
-        evidence: log::BindingEvidence {
-            hook_event: Some("SessionStart".into()),
-            received_at: chrono::Utc::now(),
-        },
-        committed_at: chrono::Utc::now(),
-    };
-    let dir = events.join(log::BINDING_EVENTS_DIR);
-    std::fs::create_dir_all(&dir).unwrap();
-    let line = serde_json::to_string(&event).unwrap() + "\n";
-    std::fs::write(dir.join(format!("{CHANNEL_ID}.log")), line).unwrap();
+fn launch_context(tmux: &str, projects: &std::path::Path) {
+    use crate::services::tui_prompt_dedupe::binding_context as launch;
+    let mut context = launch::execution_context("claude", herdr::EXECUTION).unwrap();
+    context.tmux_session = tmux.into();
+    context.channel_id = Some(CHANNEL_ID);
+    context.provider_root = Some(projects.to_path_buf());
+    std::fs::remove_file(launch::context_path("claude", herdr::EXECUTION).unwrap()).unwrap();
+    launch::PreparedIncarnation::create(context).unwrap();
+    let marker = crate::services::session_host::session_temp_path(tmux, "spawn_nonce");
+    std::fs::write(marker, herdr::EXECUTION).unwrap();
 }
 
 /// The production router's non-forced cancel of the channel, served by the harness runtime.
@@ -160,7 +140,7 @@ async fn http_cancel(harness: &RelayE2eHarness) -> (axum::http::StatusCode, Valu
     post(&app, &uri, &headers, r#"{"force":false}"#).await
 }
 
-async fn scenario(rig: herdr::P11TerminationRig, events: &std::path::Path) {
+async fn scenario(rig: herdr::P11TerminationRig) {
     use crate::services::claude_tui::hook_server::observation_ingress::tests::{claude, uuid};
     let mut database = None;
     let harness = RelayE2eHarness::start_unbound_on(async {
@@ -198,7 +178,14 @@ async fn scenario(rig: herdr::P11TerminationRig, events: &std::path::Path) {
     assert!(herdr_cancel_enabled(), "the configured switch alone");
 
     let session = uuid();
-    let transcript = harness.root.path().join(format!("{session}.jsonl"));
+    let home = harness.root.path().join("claude-home");
+    let transcript = crate::services::claude_tui::transcript_tail::claude_transcript_path(
+        harness.root.path(),
+        &session,
+        Some(&home),
+    )
+    .unwrap();
+    std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
     let append = |lines: &[Value]| {
         use std::io::Write as _;
         let mut file = std::fs::OpenOptions::new()
@@ -224,7 +211,8 @@ async fn scenario(rig: herdr::P11TerminationRig, events: &std::path::Path) {
     let register = crate::services::tui_prompt_dedupe::register_tmux_runtime_binding;
     register(&tmux, claude(&transcript, &session));
     crate::services::claude_tui::readiness::test_support::pre_source(&tmux, &transcript);
-    log_session_start(events, &tmux, &session, &transcript);
+    launch_context(&tmux, &home.join("projects"));
+    crate::services::claude_tui::activity::bind_source_for_tests(&tmux);
 
     let first = recent_message_id();
     harness.seed_channel_history(&[(first, FIRST, false)]);
@@ -287,6 +275,11 @@ async fn scenario(rig: herdr::P11TerminationRig, events: &std::path::Path) {
         stamped(json!({"type": "user", "message": {"role": "user", "content": FIRST}})),
         stamped(json!({"type": "assistant", "message": {"role": "assistant", "content": []}})),
     ]);
+    crate::services::claude_tui::activity::deliver_hook_for_tests(
+        &tmux,
+        crate::services::claude_tui::hook_server::HookEventKind::UserPromptSubmit,
+        None,
+    );
     let live = harness.mailbox().await.cancel_token.expect("the live turn");
 
     // The turn start's status marker goes through the internal API this harness does not serve,

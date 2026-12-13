@@ -229,9 +229,10 @@ def check(root: Path, found: dict[str, Finding], base_ref: str, *, prune: bool =
     baseline_text = baseline_path.read_bytes().decode("utf-8")
     baseline = baseline_rows(baseline_text)
     base = git(root, "rev-parse", "--verify", f"{base_ref}^{{commit}}").strip()
-    base_has_baseline = git(root, "ls-tree", base, "--", BASELINE)
+    tree = git(root, "ls-tree", "-z", "--name-only", base, "--", BASELINE, ATTACH)
+    base_paths = {path for path in tree.split("\0") if path}
     growth = set()
-    if base_has_baseline:
+    if BASELINE in base_paths:
         growth = baseline - baseline_rows(git(root, "show", f"{base}:{BASELINE}"))
     else:
         digest = sha256("".join(row + "\n" for row in sorted(baseline)).encode("utf-8")).hexdigest()
@@ -246,7 +247,7 @@ def check(root: Path, found: dict[str, Finding], base_ref: str, *, prune: bool =
         print(f"CFG_TEST_BASELINE_STALE {row}")
     attach_path = root / ATTACH
     attach = baseline_rows(attach_path.read_text("utf-8")) if attach_path.is_file() else set()
-    previous = baseline_rows(git(root, "show", f"{base}:{ATTACH}")) if attach and git(root, "ls-tree", base, "--", ATTACH) else set()
+    previous = baseline_rows(git(root, "show", f"{base}:{ATTACH}")) if attach and ATTACH in base_paths else set()
     attached_growth = attach - previous
     for row in sorted(attached_growth):
         print(f"CFG_TEST_ATTACH_FAIL added row {row}")

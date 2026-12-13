@@ -294,18 +294,6 @@ pub enum PhaseGateReconciliation {
         phase: i64,
         pending_count: i64,
     },
-    /// All sibling phase-gate dispatches passed. The phase-gate rows for
-    /// this `(run_id, phase)` were cleared, and the helper also:
-    ///   - resumed the run if it was paused on this gate (`run_resumed`);
-    ///   - mirrored the JS hook's `completeRunAndNotify` for final-phase
-    ///     gates through the service's in-transaction `maybe_finalize_run_if_ready_pg`
-    ///     (`run_finalized` reflects whether that flipped the run to
-    ///     `completed` and queued the completion notification).
-    ///
-    /// Non-final activation of the next phase's first dispatch is intentionally
-    /// not performed here — that is owned by the JS hook's `activateRun` host
-    /// call and by the existing `onTick1min` recovery path; the resumed run
-    /// status is enough for the next tick to pick it up.
     Cleared {
         run_id: String,
         phase: i64,
@@ -450,21 +438,6 @@ pub async fn write_phase_gate_reconcile_on_pg_tx(
         });
     }
 
-    // All siblings passed (or none). Clear the gate row, resume the run if
-    // it was paused on this gate, and mirror the JS hook's pass side effects
-    // for bypass callers:
-    //
-    //   - For `final_phase` gates the JS hook calls `completeRunAndNotify`
-    //     after clearing the gate. This Rust bypass path instead resumes a
-    //     paused run and the service then calls `maybe_finalize_run_if_ready_pg` for every
-    //     cleared gate. That helper completes and queues the notification only
-    //     when no pending/dispatched entries or other blocking gates remain.
-    //
-    //   - Non-final gate activation (kicking off the next phase's first
-    //     dispatch) is owned by the JS hook's `activateRun` host call and
-    //     by the existing `onTick1min` recovery path. We do not duplicate
-    //     that here; resuming the run's status to `active` is enough for
-    //     the next tick (or any operator-driven activate) to pick it up.
     sqlx::query("DELETE FROM auto_queue_phase_gates WHERE run_id = $1 AND phase = $2")
         .bind(&gate.run_id)
         .bind(gate.phase)
@@ -477,13 +450,24 @@ pub async fn write_phase_gate_reconcile_on_pg_tx(
             )
         })?;
 
+    let final_phase = gate_row.final_phase || gate.final_phase;
+    if final_phase {
+        sqlx::query(
+            "UPDATE auto_queue_runs SET phase_gate_grace_until = NULL
+             WHERE id = $1 AND phase_gate_grace_until IS NOT NULL",
+        )
+        .bind(&gate.run_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(|error| format!("clear final phase-gate grace for {}: {error}", gate.run_id))?;
+    }
     let run_resumed = resume_run_if_paused_on_pg_tx(tx, &gate.run_id).await?;
 
     Ok(PhaseGateReconciliation::Cleared {
         run_id: gate.run_id,
         phase: gate.phase,
         next_phase: gate.next_phase,
-        final_phase: gate.final_phase,
+        final_phase,
         run_resumed,
         run_finalized: false,
     })
@@ -668,6 +652,7 @@ fn compose_failed_reason(
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct PhaseGateRow {
     status: String,
+    final_phase: bool,
 }
 
 async fn load_phase_gate_row_for_dispatch_on_pg_tx(
@@ -676,8 +661,8 @@ async fn load_phase_gate_row_for_dispatch_on_pg_tx(
     phase: i64,
     dispatch_id: &str,
 ) -> Result<Option<PhaseGateRow>, String> {
-    let row = sqlx::query_scalar::<_, String>(
-        "SELECT status
+    let row = sqlx::query_as::<_, (String, bool)>(
+        "SELECT status, final_phase
          FROM auto_queue_phase_gates
          WHERE run_id = $1 AND phase = $2 AND dispatch_id = $3
          LIMIT 1
@@ -693,7 +678,10 @@ async fn load_phase_gate_row_for_dispatch_on_pg_tx(
             "load phase-gate row for run {run_id} phase {phase} dispatch {dispatch_id}: {error}"
         )
     })?;
-    Ok(row.map(|status| PhaseGateRow { status }))
+    Ok(row.map(|(status, final_phase)| PhaseGateRow {
+        status,
+        final_phase,
+    }))
 }
 
 async fn phase_gate_run_phase_uses_legacy_default_on_pg_tx(

@@ -50,19 +50,17 @@ impl Context {
     }
 
     fn transcript(&self, current: impl Fn() -> Option<Source>) -> Reading {
-        use crate::services::tui_turn_state::{
-            TuiTurnState, observe_claude_jsonl_running_turn_state,
-        };
+        use crate::services::tui_turn_state::claude_idle_without_marker;
 
         let Some(source) = current() else {
             return Reading::held(HeldReason::SourceMissing);
         };
-        let state = observe_claude_jsonl_running_turn_state(&source.id.path);
+        let idle = claude_idle_without_marker(&source.id.path);
         if current().is_none_or(|again| again.id != source.id) {
             return Reading::held(HeldReason::SourceChanged);
         }
         // Route an undecided turn through the same receipt-tracked write as an active turn.
-        let state = if state == TuiTurnState::Idle {
+        let state = if idle {
             BusyState::Idle
         } else {
             BusyState::Busy

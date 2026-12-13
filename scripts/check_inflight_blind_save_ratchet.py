@@ -108,9 +108,14 @@ def discord_sources(repo_root: Path) -> Iterator[tuple[Path, str]]:
     for decl in sorted((repo_root / "src").rglob("*.rs")):
         source = decl.read_text(encoding="utf-8")
         rel = decl.relative_to(repo_root)
-        if rel.is_relative_to(SCAN_ROOT) and "target" not in rel.parts:
-            if decl.name != "tests.rs" and not decl.name.endswith("_tests.rs"):
-                candidates.append((rel, source))
+        if (
+            rel.is_relative_to(SCAN_ROOT)
+            and "target" not in rel.parts
+            and decl.name != "tests.rs"
+            and not decl.name.endswith("_tests.rs")
+            and "save_inflight_state" in source
+        ):
+            candidates.append((rel, source))
 
         attrs: list[str] = []
         for line in source.splitlines():

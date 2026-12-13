@@ -9,6 +9,7 @@ import importlib.util
 import io
 import json
 import shutil
+import stat
 import sys
 import tempfile
 import unittest
@@ -496,15 +497,30 @@ def real_test_ids() -> frozenset[str]:
     return frozenset(contract.lib_test_ids(REPO_ROOT))
 
 
-def copy_gate_inputs(root: Path, mutate=None) -> None:
-    payload = json.loads((REPO_ROOT / contract.DEFAULT_MANIFEST).read_text(encoding="utf-8"))
-    copied = {contract.DEFAULT_MANIFEST.as_posix(), contract.CONDITION3_MUTATION_SCRIPT.as_posix(),
-              contract.PR_WORKFLOW.as_posix()}
-    copied |= {item["path"] for item in payload["authority_surface"]}
-    copied |= {row["judge"] for row in payload["condition3_mutations"]}
-    for relative in copied:
-        (root / relative).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(REPO_ROOT / relative, root / relative)
+def read_gate_inputs() -> dict[Path, tuple[bytes, int]]:
+    def read(relative: Path) -> tuple[bytes, int]:
+        path = REPO_ROOT / relative
+        return path.read_bytes(), stat.S_IMODE(path.stat().st_mode)
+
+    inputs = {contract.DEFAULT_MANIFEST: read(contract.DEFAULT_MANIFEST)}
+    payload = json.loads(inputs[contract.DEFAULT_MANIFEST][0])
+    paths = {contract.CONDITION3_MUTATION_SCRIPT, contract.PR_WORKFLOW}
+    paths.update(Path(item["path"]) for item in payload["authority_surface"])
+    paths.update(Path(row["judge"]) for row in payload["condition3_mutations"])
+    for relative in paths - inputs.keys():
+        inputs[relative] = read(relative)
+    return inputs
+
+
+def copy_gate_inputs(root: Path, mutate=None, *, inputs=None) -> None:
+    if inputs is None:
+        inputs = read_gate_inputs()
+    for relative, (data, mode) in inputs.items():
+        target = root / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+        target.chmod(mode)
+    payload = json.loads(inputs[contract.DEFAULT_MANIFEST][0])
     if mutate is not None:
         mutate(payload, root)
     (root / contract.DEFAULT_MANIFEST).write_text(json.dumps(payload), encoding="utf-8")
@@ -522,10 +538,10 @@ class AuthoritySurfaceContract(unittest.TestCase):
     """Drive `--check-manifest` over a copy of the real manifest, script, workflow and sources,
     so every declaration is graded against the files the gate actually reads."""
 
-    def check(self, mutate=None) -> tuple[int, str]:
+    def check(self, mutate=None, *, inputs=None) -> tuple[int, str]:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            copy_gate_inputs(root, mutate)
+            copy_gate_inputs(root, mutate, inputs=inputs)
             return check_manifest(root)
 
     def test_entry_tests_resolve_only_to_lib_tests_the_linux_build_compiles(self) -> None:
@@ -623,11 +639,19 @@ class AuthoritySurfaceContract(unittest.TestCase):
              "must name an existing judge file"),
             ("path filter drops a judge", drop_filter_judge, "mutation path filter must select"),
         )
-        for name, mutate, message in cases:
-            with self.subTest(case=name):
-                rc, output = self.check(mutate)
-                self.assertEqual(rc, 2, output)
-                self.assertIn(message, output)
+        script = REPO_ROOT / contract.CONDITION3_MUTATION_SCRIPT
+        with (
+            mock.patch.object(shutil, "copy2", wraps=shutil.copy2) as copy_file,
+            mock.patch.object(Path, "read_bytes", autospec=True, side_effect=Path.read_bytes) as read,
+        ):
+            inputs = read_gate_inputs()
+            for name, mutate, message in cases:
+                with self.subTest(case=name):
+                    rc, output = self.check(mutate, inputs=inputs)
+                    self.assertEqual(rc, 2, output)
+                    self.assertIn(message, output)
+        calls = copy_file.call_args_list + read.call_args_list
+        self.assertEqual(sum(call.args[0] == script for call in calls), 1)
 
     def test_checked_in_surface_states_why_rowless_delivery_is_not_a_mutation_row(self) -> None:
         """The rowless soft-terminal authority sits outside MUTATION_FILES; its files must stay
