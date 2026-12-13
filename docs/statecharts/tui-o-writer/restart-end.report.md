@@ -74,3 +74,14 @@ TLC 1.7.4로 `scripts/ci/statecharts_tlc.py`의 `parse_expected`와 `check_cfg`�
 Order에서는 선행 범위 처리 전에 drain을 풀어 후속 POST가 먼저 발생한다. Late에서는 opener가 흡수된 뒤 설치가 도착해도 재생 판정을 거친다. Fixed에서는 두 cut 사이와 POST 직후에도 crash가 가능하다.
 
 기존 `same_source_open_without_closer_progresses_after_exact_end`를 확장했다. 시험 범주는 ① 이슈 회귀, ② 전달 순서·중복 방지, ④ 증거 변조 거절이다. TLC는 ⑥에 해당한다. RED `d41e7b225601c4f5317ab7917f02cc7889aa242a`에서 공통 컴파일 성공, 선택 1건, 통과 0건, 실패 1건이었다. LF 없는 입력 11개에서 생산자가 `the transcript does not end on a complete record`로 거절했다. 이후 추가한 바닥 앞 opener 및 torn 연속 실행 대조는 이 RED 수에 포함하지 않았다.
+
+GREEN `cb1150d0b89ab2c2aabb7f784fe50029f83e36b3`에서 GCP `rd-i9123-physical-eof-consumption-fx-rg2`의 `check --workspace --lib --tests`와 아래 네 단계가 모두 통과했다. 앞선 실행에서는 live 시험의 입력 공지 투영이 꺼져 있어서 답장 좌표가 비어 있었다. 모든 행에서 투영을 켜고 torn 연속 실행의 prompt에는 Discord 전달 형식을 사용했다. 순서와 좌표 단언은 유지했다.
+
+| 시험 필터 | 선택 | 통과 | 실패 |
+|---|---:|---:|---:|
+| adk-discord `same_source_open_without_closer_progresses_after_exact_end` | 1 | 1 | 0 |
+| adk-runtime `restart_end` | 7 | 7 | 0 |
+| adk-discord `effort_restart`에서 단독 회귀 제외 | 8 | 8 | 0 |
+| adk-discord `tmux_restart_handoff::`와 `o_recovery_cut_tests::` | 17 | 17 | 0 |
+
+단독 회귀는 생산자와 두 reader의 소비 범위, live·부팅·경계 재판정의 게시 순서, 늦은 LF와 재부팅 후 게시 수, 실제 cursor와 공지 원점을 대조한다. `a_torn_eof_is_not_a_physical_turn_boundary`는 증거 없는 EOF 거절 대조다. 서버 재시작 경로는 `o_delegated_restart_handoff_keeps_only_the_marker`와 `o_delegated_recovery_body_posts_only_the_marker_without_evidence`로 확인했다. Herdr의 `effort_restart_resumes_the_ended_thread_while_an_older_cursor_drains`와 `effort_restart_launch_refuses_another_thread_before_any_pane`가 통과했다. 추가로 지정한 `restarted_herdr_channel_drains_only_an_admitted_bound_run_without_a_watcher_pg`는 루트 시험 호스트에 있어 adk-discord에서 선택되지 않았다. 실제 호스트 종료 및 배포 시험은 수행하지 않았다.
