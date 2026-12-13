@@ -85,6 +85,3 @@
 # cancel_finalize_policy.rs: 450 test LoC over 131 prod LoC (ratio ~3.4x) in the
 # turn_bridge cancel/finalize policy carve-out.
 "src/services/discord/turn_bridge/cancel_finalize_policy.rs" = 450
-# delivery_lease.rs: 428 test LoC over 87 prod LoC (ratio ~4.9x) in the
-# turn_finalizer delivery-lease carve-out.
-"src/services/discord/turn_finalizer/delivery_lease.rs" = 428
