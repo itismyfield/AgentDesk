@@ -138,6 +138,34 @@ fn last_committed(channel: u64) -> Option<SourceId> {
 }
 
 #[test]
+fn binding_log_distinguishes_missing_and_disabled_roots_and_keeps_faults_armed() {
+    let lane = Lane::new();
+    let channel = 7_106;
+    assert_eq!(log_path(channel).unwrap(), Some(lane.log(channel)));
+    set_test_root(None);
+    assert_eq!(log_path(channel).unwrap(), None);
+
+    fault("sync").unwrap();
+    APPEND_FAULT.set(Some("sync"));
+    for (step, expected) in [
+        ("sync", Err("injected sync".to_owned())),
+        ("write", Ok(())),
+        ("sync", Err("injected sync".to_owned())),
+    ] {
+        assert_eq!(fault(step).map_err(|error| error.to_string()), expected);
+    }
+    APPEND_FAULT.set(None);
+    fault("sync").unwrap();
+
+    let missing = log_path(channel);
+    assert_eq!(
+        missing.as_ref().map_err(io::Error::kind),
+        Err(io::ErrorKind::NotFound)
+    );
+    assert_eq!(missing.unwrap_err().to_string(), "runtime root unavailable");
+}
+
+#[test]
 fn crash_leaves_log_and_memory_on_the_same_source() {
     let lane = Lane::new();
     let (channel, tmux) = (7_030, "p5-crash");
