@@ -789,7 +789,7 @@ mod routine_result_process_tests {
         if !test_child("routine_process_leaves_the_human_session_pg") {
             return;
         }
-        use crate::db::session_transcripts::fetch_recent_channel_pairs;
+        use crate::db::session_transcripts::fetch_recent_channel_prompt_context;
         let thread = THREAD.get().to_string();
         let retry = format!("session_retry_context:{thread}");
         for own_folder in [true, false] {
@@ -838,8 +838,8 @@ mod routine_result_process_tests {
                     .await
                     .unwrap();
             assert_eq!(kept.as_deref(), Some("a person retries"));
-            let talk = fetch_recent_channel_pairs(&fixture.pool, &thread, 10).await;
-            let talk = talk.unwrap();
+            let talk = fetch_recent_channel_prompt_context(&fixture.pool, &thread, 10).await;
+            let (talk, _) = talk.unwrap();
             assert_eq!(talk.len(), 1, "{talk:?}");
             assert!(talk[0].assistant_message.contains(ANSWER), "{talk:?}");
             // The thread's mailbox retires with its run, as before; only a silent run keeps one.

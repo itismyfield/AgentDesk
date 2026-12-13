@@ -1,7 +1,9 @@
 //! Moved from src/db/session_transcripts.rs: these clear-fence tests drive the KE routine store.
 
 use crate::db::session_transcripts::capture_channel_clear_fence_for_test as capture_channel_clear_fence;
-use crate::db::session_transcripts::clear_fence_pg_tests::{channel_pairs, create_pool, entry};
+use crate::db::session_transcripts::clear_fence_pg_tests::{
+    CLEARED, channel_pairs, create_pool, entry,
+};
 use crate::db::session_transcripts::*;
 use crate::services::discord::health::routine_ports::build_routine_agent_executor;
 use crate::services::routines::RoutineStore;
@@ -36,7 +38,7 @@ async fn sa2_own_clear_and_midturn_clear_pg() {
         let store = sa2_routine_store(&pool).await;
         let executor = build_routine_agent_executor(Arc::new(pool.clone()), None, 1800);
         sa2_mark(&store, "run", "200", Some("200")).await;
-        record_channel_clear_boundary(Some(&pool), "200")
+        record_recent_context_boundary(Some(&pool), "200", &CLEARED)
             .await
             .expect("own clear");
         let fence = capture_channel_clear_fence(Some(&pool), "200").await;
@@ -55,7 +57,7 @@ async fn sa2_own_clear_and_midturn_clear_pg() {
         assert_eq!(outcomes.len(), 1);
         assert_eq!(outcomes[0].status, "succeeded");
         assert_eq!(outcomes[0].run_id, "run");
-        record_channel_clear_boundary(Some(&pool), "200")
+        record_recent_context_boundary(Some(&pool), "200", &CLEARED)
             .await
             .expect("midturn clear");
         assert!(
@@ -67,7 +69,15 @@ async fn sa2_own_clear_and_midturn_clear_pg() {
             .await
             .expect("stale insert")
         );
-        assert!(channel_pairs(&pool, "200").await.is_empty());
+        let (pairs, pending) = fetch_recent_channel_prompt_context(&pool, "200", 10)
+            .await
+            .expect("read midturn boundary");
+        assert_eq!(
+            pending.map(|b| b.kind),
+            Some(RecentContextBoundaryKind::Cleared)
+        );
+        assert_eq!(pairs.len(), 1);
+        assert_eq!(pairs[0].assistant_message, response);
         pool.close().await;
         db.drop().await;
     }
