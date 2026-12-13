@@ -268,27 +268,27 @@ pub async fn restore_inflight_states(
             continue;
         }
         let tmux_session_name = restore_tmux_session_name(provider, &state);
-        let Ok(channel_name) = route
-            .channel_name(&state, tmux_session_name.as_deref(), true)
-            .await
-        else {
-            continue;
-        };
         if state.runtime_kind == Some(RuntimeHandoffKind::LegacyTmuxWrapper) {
-            let captured = &state;
-            settle_retired_runtime(
-                shared,
-                provider,
-                captured,
-                channel_id,
-                |notice| async move {
-                    relay_captured_recovery_terminal_notice(
-                        http, shared, provider, captured, &notice,
-                    )
-                    .await
-                },
-            )
-            .await;
+            use super::routing_orphan::Destination;
+            if matches!(
+                route.classify(&state, tmux_session_name.as_deref()).await,
+                Destination::Owned(_) | Destination::Orphan(_)
+            ) {
+                let captured = &state;
+                settle_retired_runtime(
+                    shared,
+                    provider,
+                    captured,
+                    channel_id,
+                    |notice| async move {
+                        relay_captured_recovery_terminal_notice(
+                            http, shared, provider, captured, &notice,
+                        )
+                        .await
+                    },
+                )
+                .await;
+            }
             continue;
         }
         let Some(runtime_kind) = runtime_kind_for_restore(provider, &state) else {
@@ -296,6 +296,12 @@ pub async fn restore_inflight_states(
                 channel_id = state.channel_id,
                 "recovery awaiting a confirmed runtime binding"
             );
+            continue;
+        };
+        let Ok(channel_name) = route
+            .channel_name(&state, tmux_session_name.as_deref(), true)
+            .await
+        else {
             continue;
         };
         if bound || restart_report.is_some() {
