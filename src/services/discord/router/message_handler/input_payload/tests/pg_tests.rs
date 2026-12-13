@@ -56,8 +56,10 @@ async fn normal_and_busy_preparation_preserve_attachment_bytes_and_retention_pg(
     assert_eq!(
         crate::services::discord::router::response_format::retry_prompt_context::store::peek(
             Some(&pool),
-            &retry_prompt_store::key("turn_end_wip_warning", &ProviderKind::Claude, 727373)
+            &retry_prompt_store::key("turn_end_wip_warning", &ProviderKind::Claude, 727373),
+            None,
         )
+        .await
         .as_deref(),
         Some("dirty")
     );
