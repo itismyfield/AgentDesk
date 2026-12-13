@@ -107,7 +107,9 @@ async fn claim_actor(fixture: &Fixture) -> (ChannelId, Arc<CancelToken>) {
 
 #[test]
 fn terminal_error_round_trip_and_notice_ack_fences() {
-    std::thread::Builder::new()
+    use crate::test_support::wait::{WAIT_CAP, join_within};
+
+    let task = std::thread::Builder::new()
         .stack_size(16 << 20)
         .spawn(|| {
             tokio::runtime::Builder::new_current_thread()
@@ -116,9 +118,8 @@ fn terminal_error_round_trip_and_notice_ack_fences() {
                 .unwrap()
                 .block_on(verify_captured_quota_recovery());
         })
-        .unwrap()
-        .join()
         .unwrap();
+    join_within(task, WAIT_CAP);
 }
 
 async fn verify_captured_quota_recovery() {
