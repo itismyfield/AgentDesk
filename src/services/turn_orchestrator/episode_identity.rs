@@ -562,7 +562,9 @@ mod tests {
                     )
                     .await
             } else {
-                f.handle.cancel_active_turn_if_current(f.old.clone()).await
+                f.handle
+                    .cancel_current_without_reason_for_test(f.old.clone())
+                    .await
             };
             assert!(stale.token.is_none());
             assert!(!f.current.cancelled.load(Relaxed));
@@ -575,11 +577,15 @@ mod tests {
                     .await
             } else {
                 f.handle
-                    .cancel_active_turn_if_current(f.current.clone())
+                    .cancel_current_without_reason_for_test(f.current.clone())
                     .await
             };
             assert!(Arc::ptr_eq(&current.token.unwrap(), &f.current));
             assert!(f.current.cancelled.load(Relaxed));
+            assert_eq!(
+                f.current.cancel_source().as_deref(),
+                reasoned.then_some("5056 test")
+            );
         }
     }
 
