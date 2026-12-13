@@ -70,6 +70,10 @@ fn log_loader_inflight_remove(
     );
 }
 
+fn retain_retired_runtime_for_settlement(state: &InflightTurnState) -> bool {
+    !state.rebind_origin && state.runtime_kind == Some(RuntimeHandoffKind::LegacyTmuxWrapper)
+}
+
 fn loader_gate_refuses(state: &InflightTurnState, current_generation: u64) -> bool {
     row_is_current_generation(state, current_generation) && state.tmux_session_name.is_some()
 }
@@ -348,6 +352,7 @@ pub(super) fn invalidate_stale_generation_in_root(
         }
         // An execution that consumed an origin ends here as failed; boot records that receipt.
         if state.terminal_receipt.is_some()
+            || retain_retired_runtime_for_settlement(&state)
             || boot_reaper::recorded_recovery::keeps(root, provider, &state)
             || super::terminal_receipt_stamp::keep_owed_row_marked(&path, &state).is_some()
         {
@@ -414,7 +419,7 @@ pub(super) fn stale_removal_reason(
     age_secs: u64,
     current_generation: u64,
 ) -> Option<String> {
-    if state.herdr_before_start_stop.is_some() {
+    if state.herdr_before_start_stop.is_some() || retain_retired_runtime_for_settlement(state) {
         return None;
     }
     // A marked row is removed only after boot or the next admission records its receipt.

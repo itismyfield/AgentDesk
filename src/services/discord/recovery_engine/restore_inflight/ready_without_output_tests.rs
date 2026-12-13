@@ -17,6 +17,45 @@ async fn restore_tmux_tui_row_without_kind_not_settled_as_legacy() {
     use RecoveryRelayOutcome::{Delivered, TransientFailure};
     use RuntimeHandoffKind::{ClaudeTui, LegacyTmuxWrapper, ProcessBackend};
     let _guard = crate::config::test_env_lock::acquire_shared_test_env_lock();
+    let provider = ProviderKind::Claude;
+    for (index, (aged, persisted_kind)) in [
+        (false, Some(LegacyTmuxWrapper)),
+        (false, None),
+        (true, Some(LegacyTmuxWrapper)),
+        (true, None),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut fixture = ready_fixture(5_071_850 + index as u64);
+        fixture.state.runtime_kind = persisted_kind;
+        fixture.state.tmux_session_name = None;
+        fixture.state.input_fifo_path = Some("/fixture/legacy-input.fifo".into());
+        fixture.state.restart_generation = (!aged).then_some(1);
+        assert!(fixture.state.input_origin_ids.is_empty());
+        fixture.persist();
+        let retained = persisted_kind == Some(LegacyTmuxWrapper);
+        if aged {
+            let root = inflight::inflight_runtime_root().unwrap();
+            let path = inflight::inflight_state_path(&root, &provider, fixture.state.channel_id);
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(3600))
+                .unwrap();
+            let probe = inflight::removal::load_inflight_states_for_probe_from_root(&root, &provider);
+            assert!(probe.complete);
+            assert_eq!(probe.states.len(), usize::from(retained));
+            assert!(path.is_file());
+        } else {
+            assert_eq!(
+                inflight::invalidate_stale_generation(&provider, 2),
+                usize::from(!retained)
+            );
+            assert_eq!(fixture.load().is_some(), retained);
+        }
+    }
     for (index, (provider, persisted_kind, marker, outcome, expected_kind, retired)) in [
         (
             ProviderKind::Claude,
