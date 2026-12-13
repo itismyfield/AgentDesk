@@ -573,7 +573,7 @@ impl EvidencePort for PollProbe {
         &self,
         observed: &Observation,
         origin: &NoticeOrigin,
-        revisions: &[u64],
+        revisions: (&[u64], &[u64]),
     ) -> bool {
         self.port.receipt_held(observed, origin, revisions)
     }
@@ -581,10 +581,9 @@ impl EvidencePort for PollProbe {
         &self,
         observed: Observation,
         current: Observation,
-        revisions: Vec<u64>,
         origin: NoticeOrigin,
     ) -> PortReply<'_, Result<(), String>> {
-        self.port.receipt(observed, current, revisions, origin)
+        self.port.receipt(observed, current, origin)
     }
 
     fn abstain(

@@ -217,11 +217,13 @@ impl Port {
             generation: self.shared.restart.current_generation,
             registrations: Vec::new(),
             registry_revisions: Vec::with_capacity(histories.len()),
+            control_revisions: Vec::with_capacity(histories.len()),
             has_open_barrier: false,
         };
         for history in histories {
             let viewed = history.native_classification_for_channel(self.channel)?;
             snapshot.registry_revisions.push(viewed.revision);
+            snapshot.control_revisions.push(viewed.control_revision);
             snapshot.registrations.extend(viewed.registrations);
             snapshot.has_open_barrier |= viewed.has_open_barrier;
         }
@@ -269,7 +271,6 @@ impl Port {
         &self,
         observed: Observation,
         current: Observation,
-        revisions: Vec<u64>,
         origin: NoticeOrigin,
     ) -> Result<(), String> {
         self.origin(&origin)?;
@@ -309,8 +310,8 @@ impl Port {
             })
             .ok_or("native receipt domain custody missing")?;
         let fence = self.fence(origin.clone());
-        let (result, rejected) = tokio::task::spawn_blocking(move || {
-            let mut rejected = false;
+        let (result, decision) = tokio::task::spawn_blocking(move || {
+            let mut decision = None;
             let result = fence.commit(|| {
                 let (namespace, ticket) = receipt.identity();
                 let (kind, row, range, hash) = receipt.record();
@@ -319,17 +320,17 @@ impl Port {
                     ticket,
                     (kind, row, range, current.through, hash),
                     (&current.registrations_fingerprint, &current.devices),
-                    &mut rejected,
+                    &mut decision,
                 )
             });
-            (result, rejected)
+            (result, decision)
         })
         .await
         .map_err(|e| e.to_string())?;
         #[cfg(any(test, feature = "test-support"))]
         RECEIPT_SUBMISSIONS.with_borrow_mut(|calls| calls.push(result.clone()));
-        if rejected || result.is_ok() {
-            self.offered.record_receipt(observed, origin, revisions);
+        if let Some(revision) = decision {
+            self.offered.record_receipt(observed, origin, revision);
         }
         result
     }
@@ -759,7 +760,7 @@ impl EvidencePort for Port {
         &self,
         observed: &Observation,
         origin: &NoticeOrigin,
-        revisions: &[u64],
+        revisions: (&[u64], &[u64]),
     ) -> bool {
         self.offered.holds_receipt(observed, origin, revisions)
     }
@@ -767,10 +768,9 @@ impl EvidencePort for Port {
         &self,
         observed: Observation,
         current: Observation,
-        revisions: Vec<u64>,
         origin: NoticeOrigin,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + '_>> {
-        Box::pin(self.receipt_input(observed, current, revisions, origin))
+        Box::pin(self.receipt_input(observed, current, origin))
     }
     fn terminal(
         &self,

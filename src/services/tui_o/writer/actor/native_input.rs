@@ -12,6 +12,7 @@ pub struct Snapshot {
     pub generation: u64,
     pub registrations: Vec<super::super::input_facts::native::Registration>,
     pub registry_revisions: Vec<u64>,
+    pub control_revisions: Vec<u64>,
     pub has_open_barrier: bool,
 }
 
@@ -58,7 +59,7 @@ pub trait EvidencePort: Send + Sync {
         &self,
         _observed: &super::super::input_facts::native::Observation,
         _origin: &super::super::input_notices::NoticeOrigin,
-        _revisions: &[u64],
+        _revisions: (&[u64], &[u64]),
     ) -> bool {
         false
     }
@@ -66,7 +67,6 @@ pub trait EvidencePort: Send + Sync {
         &self,
         _observed: super::super::input_facts::native::Observation,
         _current: super::super::input_facts::native::Observation,
-        _revisions: Vec<u64>,
         _origin: super::super::input_notices::NoticeOrigin,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + '_>> {
         Box::pin(async { Err("native receipt unavailable".into()) })

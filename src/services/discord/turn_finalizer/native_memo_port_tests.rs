@@ -74,7 +74,7 @@ impl EvidencePort for Counted {
         &self,
         observed: &Observation,
         origin: &NoticeOrigin,
-        revisions: &[u64],
+        revisions: (&[u64], &[u64]),
     ) -> bool {
         self.inner.receipt_held(observed, origin, revisions)
     }
@@ -82,7 +82,6 @@ impl EvidencePort for Counted {
         &self,
         observed: Observation,
         current: Observation,
-        revisions: Vec<u64>,
         origin: NoticeOrigin,
     ) -> Held<'_, Result<(), String>> {
         self.calls[3].fetch_add(1, Ordering::SeqCst);
@@ -91,9 +90,7 @@ impl EvidencePort for Counted {
             if let Some(file) = &lock {
                 file.try_lock().unwrap();
             }
-            self.inner
-                .receipt(observed, current, revisions, origin)
-                .await
+            self.inner.receipt(observed, current, origin).await
         })
     }
     fn terminal(

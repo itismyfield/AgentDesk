@@ -747,7 +747,7 @@ impl<B: BindingEvents> Sources<B> {
                     (origin, None)
                 }
             };
-            let snapshot = match port.inner.snapshot_since(origin.clone(), known).await {
+            let mut snapshot = match port.inner.snapshot_since(origin.clone(), known).await {
                 Ok(Some(snapshot)) => snapshot,
                 // An unchanged snapshot does not advance the anchors' view, so its pieces can go stale.
                 Ok(None) => continue,
@@ -763,6 +763,7 @@ impl<B: BindingEvents> Sources<B> {
                     continue;
                 }
             };
+            let control_revisions = std::mem::take(&mut snapshot.control_revisions);
             let registry_revisions = snapshot.registry_revisions.clone();
             let has_open_barrier = snapshot.has_open_barrier;
             let Some(native) = self.native.as_ref() else {
@@ -818,10 +819,11 @@ impl<B: BindingEvents> Sources<B> {
                 };
                 let seq = origin.binding_seq;
                 observed.binding_seq = seq;
-                if port
-                    .inner
-                    .receipt_held(&observed, &origin, &registry_revisions)
-                {
+                if port.inner.receipt_held(
+                    &observed,
+                    &origin,
+                    (&registry_revisions, &control_revisions),
+                ) {
                     continue;
                 }
                 let Ok((current, _)) = port
@@ -836,11 +838,7 @@ impl<B: BindingEvents> Sources<B> {
                 else {
                     continue;
                 };
-                if let Err(error) = port
-                    .inner
-                    .receipt(observed, current, registry_revisions, origin.clone())
-                    .await
-                {
+                if let Err(error) = port.inner.receipt(observed, current, origin.clone()).await {
                     note(seq, "receipt_submit")(&error);
                     continue;
                 }

@@ -24,6 +24,7 @@ impl EvidencePort for Unregistered {
             Ok(Snapshot {
                 generation,
                 registrations,
+                control_revisions: Vec::new(),
                 registry_revisions: vec![revision],
                 has_open_barrier: false,
             })

@@ -2,9 +2,11 @@
 use super::*;
 use crate::logging::observation::{Change, record};
 use crate::services::provider::{CancelToken, ProviderKind};
-use crate::services::tui_input::human_frame::history::v2::native::Disposition;
+use crate::services::tui_input::human_frame::history::v2::native::{Disposition, ReceiptRevision};
+use crate::services::tui_o::shadow::SourceId;
 use crate::services::tui_o::shadow::capture::Fingerprint;
 use crate::services::tui_o::store::spool::source_key;
+use crate::services::tui_o::writer::input_facts::native::MembershipReceipt;
 use std::time::Duration;
 use tokio::time::Instant;
 
@@ -113,9 +115,15 @@ enum Tried {
         backoff: Option<(Instant, Duration)>,
     },
     Receipt {
-        revisions: Vec<u64>,
-        observed: Box<Observation>,
-        origin: NoticeOrigin,
+        revision: ReceiptRevision,
+        receipt: Box<MembershipReceipt>,
+        source: SourceId,
+        binding_seq: u64,
+        logical_session: String,
+        execution_nonce: String,
+        generation: u64,
+        devices: Vec<u64>,
+        fingerprint: String,
     },
 }
 
@@ -149,35 +157,66 @@ impl Seen {
         &self,
         observed: &Observation,
         origin: &NoticeOrigin,
-        revisions: &[u64],
+        (channels, controls): (&[u64], &[u64]),
     ) -> bool {
+        let current = |revision: &ReceiptRevision| match revision {
+            ReceiptRevision::Channel(r) => channels.contains(r),
+            ReceiptRevision::Control(r) => controls.contains(r),
+        };
         let id = source_key(&origin.record.source);
-        let memo = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        matches!(memo.tried.get(&id), Some(Tried::Receipt { revisions: kept, observed: last, origin: owner })
-            if kept == revisions && owner == origin && last.generation == observed.generation
-                && last.devices == observed.devices
-                && last.registrations_fingerprint == observed.registrations_fingerprint
-                && last.receipts.first() == observed.receipts.first())
+        let mut memo = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(Tried::Receipt {
+            revision,
+            receipt,
+            source,
+            binding_seq,
+            logical_session,
+            execution_nonce,
+            generation,
+            devices,
+            fingerprint,
+        }) = memo.tried.get(&id)
+            && current(revision)
+            && *source == origin.record.source
+            && *binding_seq == origin.binding_seq
+            && *logical_session == origin.logical_session
+            && *execution_nonce == origin.execution_nonce
+            && *generation == observed.generation
+            && *devices == observed.devices
+            && *fingerprint == observed.registrations_fingerprint
+            && Some(receipt.as_ref()) == observed.receipts.first()
+        {
+            return true;
+        }
+        memo.tried.retain(
+            |_, tried| !matches!(tried, Tried::Receipt {revision, ..} if !current(revision)),
+        );
+        false
     }
 
     pub(super) fn record_receipt(
         &self,
-        mut observed: Observation,
+        observed: Observation,
         origin: NoticeOrigin,
-        revisions: Vec<u64>,
+        revision: ReceiptRevision,
     ) {
+        let Some(receipt) = observed.receipts.into_iter().next() else {
+            return;
+        };
         let id = source_key(&origin.record.source);
-        observed.evidence = Vec::new();
-        observed.receipts.truncate(1);
-        observed.receipts.shrink_to_fit();
         let mut memo = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        memo.tried.retain(|_, tried| !matches!(tried, Tried::Receipt { revisions: kept, .. } if *kept != revisions));
         memo.tried.insert(
             id,
             Tried::Receipt {
-                revisions,
-                observed: Box::new(observed),
-                origin,
+                revision,
+                receipt: Box::new(receipt),
+                source: origin.record.source,
+                binding_seq: origin.binding_seq,
+                logical_session: origin.logical_session,
+                execution_nonce: origin.execution_nonce,
+                generation: observed.generation,
+                devices: observed.devices,
+                fingerprint: observed.registrations_fingerprint,
             },
         );
     }
