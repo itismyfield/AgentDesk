@@ -64,7 +64,7 @@ pub(in crate::services::discord::runtime_bootstrap) async fn prepare_native_boot
                 Ok(Err(error)) => return NativeBoot::Refused(format!("{error:?}")),
                 Err(error) => return NativeBoot::Refused(error.to_string()),
             };
-            let reaped = super::super::super::inflight::reap_for_activated_native(
+            let reaped = super::super::super::inflight::reap_inflight_rows_at_boot_blocking(
                 provider,
                 shared.pg_pool.clone(),
                 protected,
@@ -90,6 +90,7 @@ pub(in crate::services::discord::runtime_bootstrap) async fn prepare_native_boot
     super::super::super::inflight::reap_inflight_rows_at_boot_blocking(
         provider,
         shared.pg_pool.clone(),
+        Default::default(),
     )
     .await;
     true

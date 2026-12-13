@@ -34,15 +34,12 @@ pub(in crate::services::turn_orchestrator) fn route(
         | M::Snapshot { .. }
         | M::HasActiveTurn { .. }
         | M::HasBlockingActiveTurn { .. }
-        | M::ActiveTurnKind { .. }
         | M::CancelToken { .. }
         | M::CancelActiveTurnWithReason { .. }
-        | M::CancelActiveTurnIfCurrent { .. }
         | M::CancelActiveTurnIfCurrentWithReason { .. }
         | M::CancelActiveTurnIfCurrentUnlessHerdr { .. }
         | M::CancelActiveBackgroundTurnIfCurrent { .. }
         | M::TryStartTurn { .. }
-        | M::RestoreActiveTurn { .. }
         | M::RecoveryKickoff { .. }
         | M::ClearRecoveryMarker { .. }
         | M::FinishTurn { .. }
@@ -64,7 +61,7 @@ pub(in crate::services::turn_orchestrator) fn route(
         #[cfg(any(test, feature = "test-support"))]
         M::CancelActiveTurnIfUserMessageWithReason { .. } => return Some(msg),
         #[cfg(any(test, feature = "test-support"))]
-        M::HardStop { .. } => return Some(msg),
+        M::HardStop { .. } | M::TurnFixture(_) => return Some(msg),
         #[cfg(any(test, feature = "test-support"))]
         M::AgeActiveTurnForTest { .. } | M::AgeInboundWaitsForTest { .. } => return Some(msg),
         #[cfg(any(test, feature = "test-support"))]

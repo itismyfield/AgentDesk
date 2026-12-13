@@ -95,8 +95,7 @@ async fn prepare_before_reap(
 
 static ONCE: std::sync::OnceLock<BootReapOnce> = std::sync::OnceLock::new();
 
-#[cfg(unix)]
-pub(in crate::services::discord) async fn reap_for_activated_native(
+pub async fn reap_inflight_rows_at_boot_blocking(
     provider: &ProviderKind,
     pg_pool: Option<sqlx::PgPool>,
     protected: BTreeSet<u64>,
@@ -108,18 +107,10 @@ pub(in crate::services::discord) async fn reap_for_activated_native(
         pg_pool.clone(),
         prepare,
         protected,
-    )
-    .await
+    ).await
 }
 
-pub async fn reap_inflight_rows_at_boot_blocking(
-    provider: &ProviderKind,
-    pg_pool: Option<sqlx::PgPool>,
-) -> BootReapReport {
-    let guard = ONCE.get_or_init(BootReapOnce::default);
-    reap_inflight_rows_at_boot_with_guard(guard, provider, pg_pool).await
-}
-
+#[cfg(test)]
 pub(super) async fn reap_inflight_rows_at_boot_with_guard(
     guard: &BootReapOnce,
     provider: &ProviderKind,
@@ -129,8 +120,7 @@ pub(super) async fn reap_inflight_rows_at_boot_with_guard(
     reap_inflight_rows_after_preparation(guard, provider, pg_pool.clone(), prepare).await
 }
 
-/// Every caller settles boot preparation before it may reserve the provider's pass;
-/// the first caller of that pass also starts its custody notice pass.
+#[cfg(test)]
 pub(super) async fn reap_inflight_rows_after_preparation(
     guard: &BootReapOnce,
     provider: &ProviderKind,

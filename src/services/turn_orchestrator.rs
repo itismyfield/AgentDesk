@@ -560,24 +560,6 @@ impl ChannelMailboxHandle {
             })
     }
 
-    // Unguarded `if_current` cancel; production uses the
-    // `_with_reason` variant. Exercised only by `#[cfg(test)]` tests.
-    #[allow(dead_code)]
-    pub(crate) async fn cancel_active_turn_if_current(
-        &self,
-        expected_token: Arc<CancelToken>,
-    ) -> CancelActiveTurnResult {
-        self.request(|reply| ChannelMailboxMsg::CancelActiveTurnIfCurrent {
-            expected_token,
-            reply,
-        })
-        .await
-        .unwrap_or(CancelActiveTurnResult {
-            token: None,
-            already_stopping: false,
-        })
-    }
-
     /// #2374 — see [`Self::cancel_active_turn_with_reason`]. This variant
     /// preserves the `if_current` guard so a stale caller cannot cancel
     /// a freshly-restarted turn that happens to live on the same channel.
@@ -653,69 +635,6 @@ impl ChannelMailboxHandle {
             .unwrap_or(false)
     }
 
-    #[allow(dead_code)]
-    pub async fn try_start_turn(
-        &self,
-        cancel_token: Arc<CancelToken>,
-        request_owner: UserId,
-        user_message_id: MessageId,
-    ) -> bool {
-        // #3167 — default callers claim the slot as a real user/agent turn.
-        self.try_start_turn_kinded_result(
-            cancel_token,
-            request_owner,
-            user_message_id,
-            ActiveTurnKind::UserOrAgent,
-            TurnAdmissionOrder::Immediate,
-            None,
-        )
-        .await
-        .started
-    }
-
-    #[allow(dead_code)]
-    pub async fn try_start_turn_with_persistence(
-        &self,
-        cancel_token: Arc<CancelToken>,
-        request_owner: UserId,
-        user_message_id: MessageId,
-        persistence: QueuePersistenceContext,
-    ) -> TryStartTurnResult {
-        self.try_start_turn_kinded_result(
-            cancel_token,
-            request_owner,
-            user_message_id,
-            ActiveTurnKind::UserOrAgent,
-            TurnAdmissionOrder::Immediate,
-            Some(persistence),
-        )
-        .await
-    }
-
-    /// #3167 — kinded variant of [`Self::try_start_turn`]. The monitor
-    /// auto-turn and the self-paced TUI loop pass background kinds so a queued
-    /// external USER intervention is not perpetually deferred behind the
-    /// continuously-cycling background turn.
-    #[allow(dead_code)]
-    pub(crate) async fn try_start_turn_kinded(
-        &self,
-        cancel_token: Arc<CancelToken>,
-        request_owner: UserId,
-        user_message_id: MessageId,
-        turn_kind: ActiveTurnKind,
-    ) -> bool {
-        self.try_start_turn_kinded_result(
-            cancel_token,
-            request_owner,
-            user_message_id,
-            turn_kind,
-            TurnAdmissionOrder::Immediate,
-            None,
-        )
-        .await
-        .started
-    }
-
     pub async fn try_start_turn_kinded_with_persistence(
         &self,
         cancel_token: Arc<CancelToken>,
@@ -780,53 +699,6 @@ impl ChannelMailboxHandle {
         })
         .await
         .unwrap_or_default()
-    }
-
-    // Default-kind wrapper for the dormant restore path and tests.
-    #[allow(dead_code)]
-    pub async fn restore_active_turn(
-        &self,
-        cancel_token: Arc<CancelToken>,
-        request_owner: UserId,
-        user_message_id: MessageId,
-    ) {
-        // #3167 — default restore re-binds a real user/agent turn.
-        self.restore_active_turn_kinded(
-            cancel_token,
-            request_owner,
-            user_message_id,
-            ActiveTurnKind::UserOrAgent,
-        )
-        .await;
-    }
-
-    /// Kinded restore preserves background-aware dequeue behavior.
-    #[allow(dead_code)]
-    pub(crate) async fn restore_active_turn_kinded(
-        &self,
-        cancel_token: Arc<CancelToken>,
-        request_owner: UserId,
-        user_message_id: MessageId,
-        turn_kind: ActiveTurnKind,
-    ) {
-        let _ = self
-            .request(|reply| ChannelMailboxMsg::RestoreActiveTurn {
-                cancel_token,
-                request_owner,
-                user_message_id,
-                turn_kind,
-                reply,
-            })
-            .await;
-    }
-
-    /// Current kind, or `None` when idle. Production gates read the snapshot;
-    /// this accessor is retained for tests.
-    #[allow(dead_code)]
-    pub(crate) async fn active_turn_kind(&self) -> Option<ActiveTurnKind> {
-        self.request(|reply| ChannelMailboxMsg::ActiveTurnKind { reply })
-            .await
-            .unwrap_or(None)
     }
 
     /// #3167 — true only when a *real* (non-background) active turn holds the
@@ -1122,15 +994,6 @@ impl ChannelMailboxRegistry {
         resolved
     }
 
-    // Global-registry accessor for the latched turn-finished signal; exercised
-    // only by `#[cfg(test)]` late-subscriber tests.
-    #[allow(dead_code)]
-    pub(crate) fn global_turn_finished(channel_id: ChannelId) -> Option<Arc<TurnFinishedSignal>> {
-        GLOBAL_TURN_FINISHED_SIGNALS
-            .get(&channel_id)
-            .map(|entry| entry.value().clone())
-    }
-
     pub async fn restart_drain_all(
         &self,
         provider: &ProviderKind,
@@ -1181,24 +1044,12 @@ enum ChannelMailboxMsg {
     HasBlockingActiveTurn {
         reply: oneshot::Sender<bool>,
     },
-    /// #3167 — current active-turn kind, or `None` when the channel is idle.
-    // Constructed only by the test-only `active_turn_kind` accessor.
-    #[allow(dead_code)]
-    ActiveTurnKind {
-        reply: oneshot::Sender<Option<ActiveTurnKind>>,
-    },
     CancelToken {
         reply: oneshot::Sender<Option<Arc<CancelToken>>>,
     },
     /// #2374 — atomic reason-write + cancel flip performed by the actor.
     CancelActiveTurnWithReason {
         reason: String,
-        reply: oneshot::Sender<CancelActiveTurnResult>,
-    },
-    // Constructed only by the test-only `cancel_active_turn_if_current`.
-    #[allow(dead_code)]
-    CancelActiveTurnIfCurrent {
-        expected_token: Arc<CancelToken>,
         reply: oneshot::Sender<CancelActiveTurnResult>,
     },
     /// #2374 — see `CancelActiveTurnWithReason`. Variant that also matches
@@ -1252,16 +1103,6 @@ enum ChannelMailboxMsg {
         owner_front: Option<OwnerFront>,
         persistence: Option<QueuePersistenceContext>,
         reply: oneshot::Sender<TryStartTurnResult>,
-    },
-    // Constructed only via the dormant restore wrapper / `#[cfg(test)]` tests.
-    #[allow(dead_code)]
-    RestoreActiveTurn {
-        cancel_token: Arc<CancelToken>,
-        request_owner: UserId,
-        user_message_id: MessageId,
-        /// #3167 — priority class to record on the restored slot.
-        turn_kind: ActiveTurnKind,
-        reply: oneshot::Sender<()>,
     },
     RecoveryKickoff {
         cancel_token: Arc<CancelToken>,
@@ -1410,6 +1251,8 @@ enum ChannelMailboxMsg {
         persistence: QueuePersistenceContext,
         reply: oneshot::Sender<RestartDrainResult>,
     },
+    #[cfg(any(test, feature = "test-support"))]
+    TurnFixture(test_support::TurnFixture),
     #[cfg(any(test, feature = "test-support"))]
     AgeActiveTurnForTest {
         age: Duration,
@@ -1622,8 +1465,7 @@ mod turn_finished_signal_tests {
         let finished = handle.hard_stop().await;
         assert!(finished.removed_token.is_some());
 
-        let signal =
-            ChannelMailboxRegistry::global_turn_finished(channel_id).expect("global signal");
+        let signal = registry.turn_finished(channel_id);
         tokio::time::timeout(std::time::Duration::from_millis(25), signal.wait())
             .await
             .expect("late subscriber should observe latched turn-finished signal");
@@ -1723,11 +1565,6 @@ fn input_mailbox_step(
             let _ =
                 reply.send(state.cancel_token.is_some() && !state.active_turn_kind.is_background());
         }
-        ChannelMailboxMsg::ActiveTurnKind { reply } => {
-            // #3167 — `None` when idle; otherwise the slot's kind.
-            let kind = state.cancel_token.as_ref().map(|_| state.active_turn_kind);
-            let _ = reply.send(kind);
-        }
         ChannelMailboxMsg::CancelToken { reply } => {
             let _ = reply.send(state.cancel_token.clone());
         }
@@ -1745,26 +1582,6 @@ fn input_mailbox_step(
                 && !already_stopping
             {
                 token.publish_cancel(reason.clone());
-            }
-            let _ = reply.send(CancelActiveTurnResult {
-                token,
-                already_stopping,
-            });
-        }
-        ChannelMailboxMsg::CancelActiveTurnIfCurrent {
-            expected_token,
-            reply,
-        } => {
-            let token = matching_cancel_token(&state, &expected_token);
-            let already_stopping = token
-                .as_ref()
-                .is_some_and(|token| token.cancelled.load(std::sync::atomic::Ordering::Relaxed));
-            if let Some(token) = token.as_ref()
-                && !already_stopping
-            {
-                token
-                    .cancelled
-                    .store(true, std::sync::atomic::Ordering::Relaxed);
             }
             let _ = reply.send(CancelActiveTurnResult {
                 token,
@@ -1945,37 +1762,6 @@ fn input_mailbox_step(
                 queue_exit_events,
                 persistence_error,
             });
-        }
-        ChannelMailboxMsg::RestoreActiveTurn {
-            cancel_token,
-            request_owner,
-            user_message_id,
-            turn_kind,
-            reply,
-        } => {
-            if state.remint_fence.refuses_discarded(&[user_message_id]) {
-                let _ = reply.send(());
-                return state;
-            }
-            reset_turn_finished_signal(channel_id);
-            let was_idle = state.cancel_token.is_none();
-            state.active_turn_nonce = cancel_token.turn_nonce().map(str::to_owned);
-            state
-                .remint_fence
-                .note_started(Some(user_message_id), cancel_token.turn_nonce());
-            state.cancel_token = Some(cancel_token);
-            state.active_request_owner = Some(request_owner);
-            state.active_user_message_id = Some(user_message_id);
-            // #3167 — preserve the priority class across the re-bind.
-            state.active_turn_kind = turn_kind;
-            state.record_claim();
-            if was_idle || state.turn_started_at.is_none() {
-                state.turn_started_at = Some(Utc::now());
-            }
-            if was_idle || state.turn_started_instant.is_none() {
-                state.turn_started_instant = Some(Instant::now());
-            }
-            let _ = reply.send(());
         }
         ChannelMailboxMsg::RecoveryKickoff {
             cancel_token,
@@ -2510,6 +2296,8 @@ fn input_mailbox_step(
             ));
         }
         #[cfg(any(test, feature = "test-support"))]
+        ChannelMailboxMsg::TurnFixture(fixture) => fixture.apply(&mut state, channel_id),
+        #[cfg(any(test, feature = "test-support"))]
         ChannelMailboxMsg::AgeActiveTurnForTest { age, reply } => {
             if state.cancel_token.is_some() {
                 let wall_age = chrono::Duration::from_std(age)
@@ -2701,10 +2489,12 @@ mod actor_hydrate_regression_tests {
             assert!(enqueue.enqueued);
 
             let started = handle
-                .try_start_turn_with_persistence(
+                .try_start_turn_kinded_with_persistence(
                     Arc::new(CancelToken::new()),
                     UserId::new(4_107),
                     message_id,
+                    ActiveTurnKind::UserOrAgent,
+                    TurnAdmissionOrder::Immediate,
                     persistence.clone(),
                 )
                 .await;
@@ -2762,10 +2552,12 @@ mod actor_hydrate_regression_tests {
             assert!(enqueue.enqueued);
 
             let started = handle
-                .try_start_turn_with_persistence(
+                .try_start_turn_kinded_with_persistence(
                     Arc::new(CancelToken::new()),
                     UserId::new(4_107),
                     active_id,
+                    ActiveTurnKind::UserOrAgent,
+                    TurnAdmissionOrder::Immediate,
                     persistence.clone(),
                 )
                 .await;
@@ -3559,7 +3351,9 @@ mod actor_hydrate_regression_tests {
             .try_start_turn(active_token.clone(), UserId::new(9), MessageId::new(91))
             .await;
 
-        let stale = handle.cancel_active_turn_if_current(stale_token).await;
+        let stale = handle
+            .cancel_active_turn_if_current_with_reason(stale_token, "stale watchdog".into())
+            .await;
         assert!(stale.token.is_none());
         assert!(!stale.already_stopping);
         assert!(
@@ -3569,9 +3363,10 @@ mod actor_hydrate_regression_tests {
         );
 
         let current = handle
-            .cancel_active_turn_if_current(active_token.clone())
+            .cancel_active_turn_if_current_with_reason(active_token.clone(), "watchdog".into())
             .await;
         assert!(current.token.is_some());
+        assert_eq!(active_token.cancel_source().as_deref(), Some("watchdog"));
         assert!(!current.already_stopping);
         assert!(
             active_token
@@ -4055,8 +3850,8 @@ mod active_turn_kind_tests {
             "#3167: a background turn must NOT block a queued user intervention"
         );
         assert_eq!(
-            handle.active_turn_kind().await,
-            Some(ActiveTurnKind::Background),
+            handle.try_snapshot().await.unwrap().active_turn_kind,
+            ActiveTurnKind::Background,
         );
     }
 
@@ -4081,8 +3876,8 @@ mod active_turn_kind_tests {
             "a real user/agent turn must block the dequeue"
         );
         assert_eq!(
-            handle.active_turn_kind().await,
-            Some(ActiveTurnKind::UserOrAgent),
+            handle.try_snapshot().await.unwrap().active_turn_kind,
+            ActiveTurnKind::UserOrAgent,
         );
     }
 
@@ -4102,18 +3897,16 @@ mod active_turn_kind_tests {
                 .await
         );
         assert_eq!(
-            handle.active_turn_kind().await,
-            Some(ActiveTurnKind::Background),
+            handle.try_snapshot().await.unwrap().active_turn_kind,
+            ActiveTurnKind::Background,
         );
 
         let _ = handle.hard_stop().await;
 
         assert!(!handle.has_active_turn().await.unwrap());
-        assert_eq!(
-            handle.active_turn_kind().await,
-            None,
-            "#3167: finalize must clear the priority class with the anchor"
-        );
+        let idle = handle.try_snapshot().await.unwrap();
+        assert!(idle.cancel_token.is_none());
+        assert_eq!(idle.active_turn_kind, ActiveTurnKind::default());
 
         // A fresh default turn after a background finalize is UserOrAgent, not
         // a leaked Background.
@@ -4127,8 +3920,8 @@ mod active_turn_kind_tests {
                 .await
         );
         assert_eq!(
-            handle.active_turn_kind().await,
-            Some(ActiveTurnKind::UserOrAgent),
+            handle.try_snapshot().await.unwrap().active_turn_kind,
+            ActiveTurnKind::UserOrAgent,
             "the kind must not leak from the previous background turn"
         );
     }
@@ -4138,23 +3931,38 @@ mod active_turn_kind_tests {
         let registry = ChannelMailboxRegistry::default();
         let handle = registry.handle(ChannelId::new(3_167_004));
 
-        handle
-            .restore_active_turn_kinded(
-                Arc::new(CancelToken::new()),
-                UserId::new(4),
-                MessageId::new(44),
-                ActiveTurnKind::Background,
-            )
+        let owner = UserId::new(4);
+        let message = MessageId::new(44);
+        let first = Arc::new(CancelToken::new());
+        let next = Arc::new(CancelToken::new());
+        let kind = ActiveTurnKind::Background;
+        assert!(
+            handle
+                .try_start_turn(first.clone(), UserId::new(3), MessageId::new(33))
+                .await
+        );
+        let before = handle.try_snapshot().await.unwrap();
+        let kickoff = handle
+            .recovery_kickoff(next.clone(), owner, Some(message))
             .await;
+        assert_eq!(kickoff, RecoveryKickoffResult::OccupiedDifferentEpisode);
+        let occupant = handle.cancel_token().await.unwrap().unwrap();
+        assert!(Arc::ptr_eq(&occupant, &first));
 
+        handle
+            .restore_active_turn_kinded(next.clone(), owner, message, kind)
+            .await;
+        let restored = handle.try_snapshot().await.unwrap();
+        assert!(Arc::ptr_eq(&restored.cancel_token.unwrap(), &next));
+        assert_eq!(restored.active_request_owner, Some(owner));
+        assert_eq!(restored.active_user_message_id, Some(message));
+        assert_eq!(restored.active_turn_nonce.as_deref(), next.turn_nonce());
+        assert_eq!(restored.turn_started_at, before.turn_started_at);
+        assert_eq!(restored.active_turn_kind, kind);
         assert!(handle.has_active_turn().await.unwrap());
         assert!(
             !handle.has_blocking_active_turn().await.unwrap(),
             "#3167: restore must preserve the background classification"
-        );
-        assert_eq!(
-            handle.active_turn_kind().await,
-            Some(ActiveTurnKind::Background),
         );
     }
 

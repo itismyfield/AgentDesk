@@ -134,7 +134,6 @@ impl Port {
         &self,
         observed: Observation,
         current: Observation,
-        index: usize,
         origin: NoticeOrigin,
     ) -> Result<(), String> {
         let owner = self.owner().await?;
@@ -142,7 +141,7 @@ impl Port {
         let ordinals = self.check(&owner, &observed, &current, &origin)?;
         let evidence = current
             .receipts
-            .get(index)
+            .first()
             .ok_or("native receipt offer missing")?;
         let (namespace, ticket) = evidence.identity();
         let id = attempt(namespace, ticket)?;
@@ -569,10 +568,9 @@ impl EvidencePort for Port {
         &self,
         observed: Observation,
         current: Observation,
-        index: usize,
         origin: NoticeOrigin,
     ) -> Reply<'_, Result<(), String>> {
-        Box::pin(self.record_receipt(observed, current, index, origin))
+        Box::pin(self.record_receipt(observed, current, origin))
     }
 
     fn abstain(

@@ -588,32 +588,25 @@ mod tests {
     async fn stale_cancel_cannot_target_same_nonce_successor() {
         for (case, reasoned) in [(6, false), (7, true)] {
             let f = cancel_owner_successor(case, Some("same-episode")).await;
-            let stale = if reasoned {
-                f.handle
-                    .cancel_active_turn_if_current_with_reason(
-                        f.old.clone(),
-                        "5056 test".to_owned(),
-                    )
-                    .await
-            } else {
-                f.handle.cancel_active_turn_if_current(f.old.clone()).await
+            let cancel = async |token| {
+                if reasoned {
+                    f.handle
+                        .cancel_active_turn_if_current_with_reason(token, "5056 test".to_owned())
+                        .await
+                } else {
+                    f.handle.cancel_current_without_reason_for_test(token).await
+                }
             };
+            let stale = cancel(f.old.clone()).await;
             assert!(stale.token.is_none());
             assert!(!f.current.cancelled.load(Relaxed));
-            let current = if reasoned {
-                f.handle
-                    .cancel_active_turn_if_current_with_reason(
-                        f.current.clone(),
-                        "5056 test".to_owned(),
-                    )
-                    .await
-            } else {
-                f.handle
-                    .cancel_active_turn_if_current(f.current.clone())
-                    .await
-            };
+            let current = cancel(f.current.clone()).await;
             assert!(Arc::ptr_eq(&current.token.unwrap(), &f.current));
             assert!(f.current.cancelled.load(Relaxed));
+            assert_eq!(
+                f.current.cancel_source().as_deref(),
+                reasoned.then_some("5056 test")
+            );
         }
     }
 

@@ -823,8 +823,6 @@ pub(in crate::services::discord) use boot_custody::native_activation_custody;
 pub(in crate::services::discord) use boot_custody::persist_native_boot_record;
 pub(in crate::services::discord) mod boot_reaper;
 pub mod custody_notice;
-#[cfg(unix)]
-pub(in crate::services::discord) use boot_reaper::reap_for_activated_native;
 pub use boot_reaper::reap_inflight_rows_at_boot_blocking;
 #[cfg(any(test, feature = "test-support"))]
 pub use custody_notice::custody_notice_text;

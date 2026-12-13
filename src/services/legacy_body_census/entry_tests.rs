@@ -474,12 +474,12 @@ fn journal_initialization_is_pinned_before_recovery_and_drain() {
         .nth(1)
         .unwrap();
     let prepare = native_boot.find("ActivationRoot::activate(").unwrap();
-    let reap = native_boot.find("reap_for_activated_native(").unwrap();
+    let reap = native_boot.find("reap_inflight_rows_at_boot_blocking(").unwrap();
     let install = native_boot
         .find("native_channel_owners.set(active)")
         .unwrap();
     assert!(prepare < reap && reap < install);
-    assert!(native_boot.contains("reap_inflight_rows_at_boot_blocking("));
+    assert_eq!(native_boot.match_indices("reap_inflight_rows_at_boot_blocking(").count(), 2);
     let drain_source = source(
         "src/server/outbox_worker.rs",
         include_str!("../../server/outbox_worker.rs"),

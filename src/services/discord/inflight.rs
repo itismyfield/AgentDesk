@@ -151,8 +151,6 @@ pub mod restart_mark;
 #[cfg(test)]
 pub(in crate::services::discord) use self::removal::custody_notice_text;
 pub use self::removal::invalidate_stale_generation;
-#[cfg(unix)]
-pub(in crate::services::discord) use self::removal::reap_for_activated_native;
 pub use self::removal::reap_inflight_rows_at_boot_blocking;
 #[cfg(test)]
 use self::removal::{

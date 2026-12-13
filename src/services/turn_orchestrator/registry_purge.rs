@@ -62,7 +62,6 @@ pub(super) fn gate_closed_arm(
         M::Snapshot { .. }
         | M::HasActiveTurn { .. }
         | M::HasBlockingActiveTurn { .. }
-        | M::ActiveTurnKind { .. }
         | M::CancelToken { .. }
         | M::CloseIfIdle { .. }
         | M::CommitCapturedReadyDelivery { .. }
@@ -75,10 +74,6 @@ pub(super) fn gate_closed_arm(
         M::TryStartTurn { reply, .. } => {
             let _ = reply.send(TryStartTurnResult::default());
             "TryStartTurn"
-        }
-        M::RestoreActiveTurn { reply, .. } => {
-            let _ = reply.send(());
-            "RestoreActiveTurn"
         }
         M::RecoveryKickoff { reply, .. } => {
             let _ = reply.send(RecoveryKickoffResult::RefusedClosed);
@@ -105,7 +100,6 @@ pub(super) fn gate_closed_arm(
         // Reply dropped: the handle's offline fallback is the refusal, and what an idle closed
         // actor would answer anyway; finish wrappers read `mailbox_online: false` and stop.
         M::CancelActiveTurnWithReason { .. }
-        | M::CancelActiveTurnIfCurrent { .. }
         | M::CancelActiveTurnIfCurrentWithReason { .. }
         | M::CancelActiveTurnIfCurrentUnlessHerdr { .. } => "CancelActiveTurn",
         #[cfg(any(test, feature = "test-support"))]
@@ -117,6 +111,8 @@ pub(super) fn gate_closed_arm(
         M::FinishTurnIfMatches { .. } => "FinishTurnIfMatches",
         M::ReleaseWitnessedEpisode(_) => "ReleaseWitnessedEpisode",
         M::FinishTurnIfToken { .. } => "FinishTurnIfToken",
+        #[cfg(any(test, feature = "test-support"))]
+        M::TurnFixture(_) => "TurnFixture",
         #[cfg(any(test, feature = "test-support"))]
         M::HardStop { .. } => "HardStop",
         M::FinishCancelledTurn { .. } => "FinishCancelledTurn",
