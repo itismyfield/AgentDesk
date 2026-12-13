@@ -51,6 +51,48 @@ probe and refuse new remote work until the required evidence is available.
 Existing session ownership is retained when a probe fails: failure does not
 authorize creating the same session on another node or killing an active turn.
 
+## Recheck CLI and credentials
+
+In **Execution devices**, choose **Recheck CLI & credentials** on one card.
+The dashboard uses its existing authenticated session for
+`POST /api/cluster/nodes/{id}/probe`. Send no body or query parameters. The
+optional `x-agentdesk-probe-boot` header fences the card to its displayed boot.
+The hub looks up the exact registered online ID; a caller cannot supply an
+origin, command, or provider credential. It checks the registration again
+before returning the result.
+
+Local requests join the periodic collector. Remote requests use the same
+pinned origin and authentication as reachability, but only
+`POST /api/internal/node-probe/readiness` requests collection. Loopback or the
+configured Bearer proof is required; with no server token, a direct tailnet
+peer can use this exact POST without manual token entry. The owner header,
+current boot and protocol 2 must match. The caller verifies the response's
+instance ID, boot, one-use request ID, protocol, 4 KiB limit and timestamps.
+A successful protocol 1 GET never starts or substitutes for a recheck.
+
+The no-store result contains `observed_at_ms`, `expires_at_ms` and a
+`providers` map. Each entry has `cli_installed`, `cli_usable`, numeric
+`version` or null, `credential_present` (null if there is no credential
+detector) and `failure`. Check installation for `cli_missing`, CLI health
+for `cli_unavailable` or `cli_timeout`, and sign in on the target for
+`credentials_missing`. Local profile metadata is not an account login test.
+No CLI output, local paths, profile names or credentials are returned.
+
+Concurrent requests share one collection per process even if a waiter goes
+away. The collector has ten seconds, the internal exchange eleven, the
+dashboard API twelve and the browser thirteen. Failure never refreshes
+old timestamps. The next heartbeat carries a successful snapshot; until
+then an older listing cannot replace the card's newer result. A recheck
+does not grant admission, change capacity, or enable session controls.
+
+| Error code | Action |
+| --- | --- |
+| `invalid_request`, `node_unregistered`, `identity_mismatch` | Refresh the node list and check the registered boot. |
+| `node_offline`, `timeout`, `unavailable` | Check heartbeat and connectivity, then retry. |
+| `untrusted_target`, `auth_failed` | Check the configured trusted origin and node authentication. |
+| `unsupported`, `invalid_response` | Check that both nodes run compatible server versions. |
+| `evidence_stale` | Check clocks and wait for a new sample. |
+
 ## Backend-neutral output and cancellation
 
 The Ops page polls node and shared session-owner data every five seconds. It
