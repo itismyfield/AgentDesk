@@ -581,7 +581,11 @@ fn e08_non_owner_real_forward_once_pg() {
                     assert!(token.cancelled.load(Ordering::SeqCst));
                 }
                 "successor" => {
-                    assert!(moved.load(Ordering::SeqCst));
+                    assert!(
+                        moved.load(Ordering::SeqCst),
+                        "{status} {reply} {:?}",
+                        received[0].answered
+                    );
                     assert_eq!(status, StatusCode::CONFLICT);
                     assert_eq!(
                         after,

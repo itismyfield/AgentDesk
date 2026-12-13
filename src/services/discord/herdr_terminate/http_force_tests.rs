@@ -27,7 +27,7 @@ use crate::services::discord::{ChannelId, SharedData, inflight, runtime_store};
 use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::{Intervention, InterventionMode};
 
-const CHANNEL: u64 = 6_772_101;
+const CHANNEL: u64 = 123_456_789_006_772_101;
 const OTHER: u64 = 6_772_109;
 const AUTH: &str = "e07-herdr-force";
 const DISPATCH: &str = "dispatch-e07";
@@ -111,17 +111,26 @@ impl Node {
         let registry = Arc::new(HealthRegistry::new());
         Arc::get_mut(&mut shared).unwrap().health_registry = (&registry).into();
         registry.register("claude".into(), shared.clone()).await;
-        let name = if state.is_some() {
-            "AgentDesk-claude-e07"
-        } else {
-            "AgentDesk-claude-e08legacy"
-        };
-        let key = format!("claude/{}/{}:{name}", shared.token_hash, herdr::NODE);
-        let _switches = match state {
-            Some(state) => rig.bind(&pool, &shared.token_hash, &key, state).await,
+        let (key, _switches) = match state {
+            Some(state) => {
+                let key = format!(
+                    "claude/{}/{}:AgentDesk-claude-e07",
+                    shared.token_hash,
+                    herdr::NODE
+                );
+                let switches = rig.bind(&pool, &shared.token_hash, &key, state).await;
+                (key, switches)
+            }
             None => {
+                let name = "AgentDesk-claude-e08legacy";
+                let key = crate::services::discord::adk_session::build_namespaced_session_key(
+                    &shared.token_hash,
+                    &ProviderKind::Claude,
+                    name,
+                );
                 crate::services::session_host::record_tmux_host_marker(name);
-                rig.bind_legacy(&pool, &shared.token_hash, &key).await
+                let switches = rig.bind_legacy(&pool, &shared.token_hash, &key).await;
+                (key, switches)
             }
         };
         let node = Self {
