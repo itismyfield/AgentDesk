@@ -94,7 +94,7 @@ pub async fn activate_with_deps_pg(
     // per-entry loop.
     {
         let now = chrono::Utc::now().timestamp();
-        crate::services::dispatch_gate::refresh_snapshots_if_stale(pool, now).await;
+        crate::services::provider_usage::snapshots::refresh_snapshots_if_stale(pool, now).await;
     }
     let (gate_enabled_override, gate_danger_override, gate_stale_override) = {
         let runtime_config = match load_kv_meta_value_pg(pool, "runtime-config") {
@@ -107,7 +107,9 @@ pub async fn activate_with_deps_pg(
                 None
             }
         };
-        crate::services::dispatch_gate::persisted_runtime_overrides(runtime_config.as_ref())
+        crate::services::provider_usage::policy::persisted_runtime_overrides(
+            runtime_config.as_ref(),
+        )
     };
 
     let mut new_dispatches_this_activate = 0_i64;
@@ -330,7 +332,7 @@ pub async fn activate_with_deps_pg(
         // read the overrides are `None` and the gate falls back to the YAML
         // snapshot then the compiled defaults (enabled, 100%).
         let gate_decision =
-            crate::services::dispatch_gate::evaluate_agent_provider_pressure_with_overrides(
+            crate::services::provider_usage::admission::evaluate_agent_provider_pressure_with_overrides(
                 &agent_id,
                 chrono::Utc::now().timestamp(),
                 gate_enabled_override,
