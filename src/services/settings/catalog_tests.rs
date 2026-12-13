@@ -16,7 +16,7 @@ async fn startup_seed_reuses_the_existing_pg_connection() {
         .connect_with(public.connect_options().as_ref().clone())
         .await
         .unwrap();
-    let sentinel = r#"{"maxRetries":99}"#;
+    let sentinel = r#"{"rateLimitWarningPct":99}"#;
     upsert_test_kv(&public, "runtime-config", sentinel).await;
     sqlx::query("CREATE TEMP TABLE kv_meta (LIKE public.kv_meta INCLUDING ALL)")
         .execute(&pool)
@@ -25,24 +25,24 @@ async fn startup_seed_reuses_the_existing_pg_connection() {
     upsert_test_kv(
         &pool,
         "runtime-config",
-        r#"{"maxRetries":7,"__runtimeConfigExplicitKeys":["maxRetries"]}"#,
+        r#"{"rateLimitWarningPct":7,"__runtimeConfigExplicitKeys":["rateLimitWarningPct"]}"#,
     )
     .await;
-    upsert_test_kv(&pool, "maxRetries", "legacy").await;
+    upsert_test_kv(&pool, "rateLimitWarningPct", "legacy").await;
     sqlx::query("UPDATE kv_meta SET expires_at = NOW() WHERE key = 'runtime-config'")
         .execute(&pool)
         .await
         .unwrap();
     let mut config = crate::config::Config::default();
-    config.runtime.max_retries = Some(4);
-    config.runtime.max_entry_retries = Some(12);
+    config.runtime.rate_limit_warning_pct = Some(70);
+    config.runtime.rate_limit_danger_pct = Some(90);
     super::seed_runtime_config_defaults_pg(&pool, &config)
         .await
         .unwrap();
 
     let (blob, no_expiry, mirrors, original): (String, bool, i64, String) = sqlx::query_as(
         "SELECT value, expires_at IS NULL,
-                (SELECT count(*) FROM kv_meta WHERE key = 'maxRetries'),
+                (SELECT count(*) FROM kv_meta WHERE key = 'rateLimitWarningPct'),
                 (SELECT value FROM public.kv_meta WHERE key = 'runtime-config')
          FROM kv_meta WHERE key = 'runtime-config'",
     )
@@ -54,16 +54,19 @@ async fn startup_seed_reuses_the_existing_pg_connection() {
     database.drop().await;
 
     let saved: serde_json::Value = serde_json::from_str(&blob).unwrap();
-    assert_eq!(saved["__runtimeConfigExplicitKeys"], json!(["maxRetries"]));
-    assert_eq!(saved["maxRetries"], 7);
+    assert_eq!(
+        saved["__runtimeConfigExplicitKeys"],
+        json!(["rateLimitWarningPct"])
+    );
+    assert_eq!(saved["rateLimitWarningPct"], 7);
     assert_eq!(
         (
-            saved["maxEntryRetries"].as_u64(),
+            saved["rateLimitDangerPct"].as_u64(),
             no_expiry,
             mirrors,
             original.as_str()
         ),
-        (Some(12), true, 0, sentinel)
+        (Some(90), true, 0, sentinel)
     );
 }
 
