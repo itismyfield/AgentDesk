@@ -1409,7 +1409,10 @@ async fn downtime_tui_interrupts_without_reposting_and_hands_off_the_original_on
         .fetch_optional(&pool)
         .await
         .unwrap();
-        assert_eq!(published_body, published.then(|| (result.to_owned(), true, 77)));
+        assert_eq!(
+            published_body,
+            published.then(|| (result.to_owned(), true, 77))
+        );
     }
     pool.close().await;
     db.drop().await;

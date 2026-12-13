@@ -180,32 +180,61 @@ mod route_claim_tests {
                 return;
             }
             let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
-            let _generation = discord::runtime_store::allocate_and_publish_process_generation_for_tests(true);
-            let boot = serde_json::from_value(serde_json::json!({"server": {}, "agents": []})).unwrap();
+            let _generation =
+                discord::runtime_store::allocate_and_publish_process_generation_for_tests(true);
+            let boot =
+                serde_json::from_value(serde_json::json!({"server": {}, "agents": []})).unwrap();
             crate::services::tui_o::channel_policy::install(&boot).unwrap();
             let channel = ChannelId::new(6_342_221);
             let alternate = ChannelId::new(6_342_222);
             let (shared, api) = runtime(channel, alternate, root.path()).await;
             let _control = discord::e2e_control::TestControlGuard::set(true, [channel.get()]);
             let _rest = discord::shared_state::test_rest::install(api.http.clone());
-            shared.http.cached_bot_token.set("route-fixture".into()).unwrap();
+            shared
+                .http
+                .cached_bot_token
+                .set("route-fixture".into())
+                .unwrap();
             let mailbox = shared.mailbox(channel);
-            let persistence = discord::queue_persistence_context(&shared, &shared.provider, channel);
-            mailbox.v2_ensure_channel(&persistence, channel).await.unwrap();
+            let persistence =
+                discord::queue_persistence_context(&shared, &shared.provider, channel);
+            mailbox
+                .v2_ensure_channel(&persistence, channel)
+                .await
+                .unwrap();
             let first = channel.get() + 80;
-            let route = Route {target: channel, parent: None, role: Some(alternate)};
+            let route = Route {
+                target: channel,
+                parent: None,
+                role: Some(alternate),
+            };
             for (id, text, uploads) in [
-                (first, "retained input with another role", vec!["queued".into()]),
+                (
+                    first,
+                    "retained input with another role",
+                    vec!["queued".into()],
+                ),
                 (first + 1, "/model", Vec::new()),
             ] {
                 let mut entry = build_race_requeued_intervention(
-                    UserId::new(7), MessageId::new(id), text, false, None, false, false, uploads,
+                    UserId::new(7),
+                    MessageId::new(id),
+                    text,
+                    false,
+                    None,
+                    false,
+                    false,
+                    uploads,
                 );
                 if id == first {
                     entry = entry.with_route(route);
                 }
-                let original = input_ingress::original(&shared.provider, channel, None, &entry).unwrap();
-                assert!(matches!(original.admit(&mailbox).await, Admission::Accepted(_)));
+                let original =
+                    input_ingress::original(&shared.provider, channel, None, &entry).unwrap();
+                assert!(matches!(
+                    original.admit(&mailbox).await,
+                    Admission::Accepted(_)
+                ));
             }
             {
                 let mut core = shared.core.lock().await;
@@ -214,16 +243,27 @@ mod route_claim_tests {
                 session.cleared = true;
             }
             for expected in [first, first + 1] {
-                let front = mailbox.v2_request(|slot| {
-                    let owner = slot.as_mut().ok_or("no owner")?;
-                    let front = owner.front().ok_or("no front")?;
-                    assert!(owner.grant_front(&front)?);
-                    Ok(front)
-                }).await.unwrap();
+                let front = mailbox
+                    .v2_request(|slot| {
+                        let owner = slot.as_mut().ok_or("no owner")?;
+                        let front = owner.front().ok_or("no front")?;
+                        assert!(owner.grant_front(&front)?);
+                        Ok(front)
+                    })
+                    .await
+                    .unwrap();
                 assert_eq!(front.1.message_id, expected);
-                let start = discord::router::message_handler::start_idle_for_test(shared.clone(), channel, front);
+                let start = discord::router::message_handler::start_idle_for_test(
+                    shared.clone(),
+                    channel,
+                    front,
+                );
                 if expected == first {
-                    let probe = crate::services::discord::router::intake_dispatch::after_upload_take(channel).await;
+                    let probe =
+                        crate::services::discord::router::intake_dispatch::after_upload_take(
+                            channel,
+                        )
+                        .await;
                     let (taken, resume) = probe.pause();
                     let late = async {
                         await_within(taken, WAIT_CAP).await.unwrap();
@@ -234,7 +274,9 @@ mod route_claim_tests {
                         session.pending_uploads.push("late".into());
                         resume.send(()).unwrap();
                     };
-                    await_within(async { tokio::join!(start, late).0 }, WAIT_CAP).await.unwrap();
+                    await_within(async { tokio::join!(start, late).0 }, WAIT_CAP)
+                        .await
+                        .unwrap();
                 } else {
                     await_within(start, WAIT_CAP).await.unwrap();
                 }
@@ -243,10 +285,25 @@ mod route_claim_tests {
                 assert!(core.sessions[&channel].cleared);
                 assert!(shared.dispatch.role_overrides.get(&channel).is_none());
             }
-            assert!(mailbox.v2_request(|slot| Ok(slot.as_ref().unwrap().front().is_none())).await.unwrap());
+            assert!(
+                mailbox
+                    .v2_request(|slot| Ok(slot.as_ref().unwrap().front().is_none()))
+                    .await
+                    .unwrap()
+            );
             let calls = api.take();
-            assert_eq!(calls.iter().filter(|call| call.contains("conflicts with E2E channel")).count(), 1);
-            assert!(calls.iter().any(|call| call.contains("provider 턴을 만들지 않았습니다")));
+            assert_eq!(
+                calls
+                    .iter()
+                    .filter(|call| call.contains("conflicts with E2E channel"))
+                    .count(),
+                1
+            );
+            assert!(
+                calls
+                    .iter()
+                    .any(|call| call.contains("provider 턴을 만들지 않았습니다"))
+            );
             shared.mailboxes.remove_fixture_for_test(channel);
         }
     }
