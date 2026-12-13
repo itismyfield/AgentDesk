@@ -265,57 +265,35 @@ pub async fn load_failed_dispatch_outbox_rows(
     pool: &PgPool,
     ids: Option<&[i64]>,
 ) -> Result<Vec<serde_json::Value>, sqlx::Error> {
-    let rows = if let Some(ids) = ids {
-        if ids.is_empty() {
-            Vec::new()
-        } else {
-            sqlx::query(
-                "SELECT o.id,
-                        o.dispatch_id,
-                        o.action,
-                        o.agent_id,
-                        o.card_id,
-                        o.title,
-                        o.retry_count,
-                        o.error,
-                        o.delivery_status,
-                        o.delivery_result,
-                        o.created_at,
-                        o.processed_at,
-                        td.status AS dispatch_status
+    macro_rules! failed_outbox_sql {
+        ($filter:literal, $limit:literal) => {
+            concat!(
+                "SELECT o.id, o.dispatch_id, o.action, o.agent_id, o.card_id, o.title,
+                        o.retry_count, o.error, o.delivery_status, o.delivery_result,
+                        o.created_at, o.processed_at, td.status AS dispatch_status
                    FROM dispatch_outbox o
               LEFT JOIN task_dispatches td ON td.id = o.dispatch_id
-                  WHERE o.status = 'failed'
-                    AND o.id = ANY($1)
-               ORDER BY o.processed_at DESC NULLS LAST, o.id DESC",
+                  WHERE o.status = 'failed'",
+                $filter,
+                " ORDER BY o.processed_at DESC NULLS LAST, o.id DESC",
+                $limit
             )
-            .bind(ids)
-            .fetch_all(pool)
-            .await?
+        };
+    }
+
+    let rows = match ids {
+        Some([]) => Vec::new(),
+        Some(ids) => {
+            sqlx::query(failed_outbox_sql!(" AND o.id = ANY($1)", ""))
+                .bind(ids)
+                .fetch_all(pool)
+                .await?
         }
-    } else {
-        sqlx::query(
-            "SELECT o.id,
-                    o.dispatch_id,
-                    o.action,
-                    o.agent_id,
-                    o.card_id,
-                    o.title,
-                    o.retry_count,
-                    o.error,
-                    o.delivery_status,
-                    o.delivery_result,
-                    o.created_at,
-                    o.processed_at,
-                    td.status AS dispatch_status
-               FROM dispatch_outbox o
-          LEFT JOIN task_dispatches td ON td.id = o.dispatch_id
-              WHERE o.status = 'failed'
-           ORDER BY o.processed_at DESC NULLS LAST, o.id DESC
-              LIMIT 100",
-        )
-        .fetch_all(pool)
-        .await?
+        None => {
+            sqlx::query(failed_outbox_sql!("", " LIMIT 100"))
+                .fetch_all(pool)
+                .await?
+        }
     };
 
     rows.into_iter()

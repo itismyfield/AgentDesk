@@ -132,6 +132,7 @@ async fn load_pattern_evidence_pg(
 
 #[cfg(test)]
 mod tests {
+    use super::super::storage::build_fingerprint;
     use super::*;
 
     fn pattern() -> ApiFrictionPattern {
@@ -151,6 +152,34 @@ mod tests {
             github_issue_number: None,
             issue_url: None,
             last_error: None,
+        }
+    }
+
+    #[test]
+    fn api_friction_fingerprint_preserves_normalization() {
+        let sample = pattern();
+        for (endpoint, friction_type, expected) in [
+            (
+                sample.endpoint.as_str(),
+                sample.friction_type.as_str(),
+                sample.fingerprint.as_str(),
+            ),
+            (
+                "//API__v2///Cards/",
+                " Docs::BYPASS!!",
+                "api-v2-cards::docs-bypass",
+            ),
+            ("A한글B9", "Érrör_42", "a-b9::rr-r-42"),
+            ("", "Timeout", "::timeout"),
+            ("/API", "", "api::"),
+            ("", "", "::"),
+            ("///", "한글!", "::"),
+        ] {
+            assert_eq!(
+                build_fingerprint(endpoint, friction_type),
+                expected,
+                "{endpoint:?}, {friction_type:?}"
+            );
         }
     }
 

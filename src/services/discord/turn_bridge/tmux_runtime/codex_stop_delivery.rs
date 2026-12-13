@@ -10,8 +10,10 @@ use super::codex_stop_delivery_hook_test_support as test_hooks;
 
 use super::claude_stop_delivery::{
     ClaudeStopDeliveryReservation, ClaudeStopTurnIdentity, ClaudeTuiInterruptPhase,
-    classify_tui_interrupt_phase, claude_tui_stop_pane_evidence,
+    claude_tui_stop_pane_evidence,
 };
+
+use super::claude_stop_foreground::{ForegroundEvidence, send_escape};
 
 use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedRecord, HostedState};
 use crate::services::agents::turn::AgentHerdrStop;
@@ -20,7 +22,9 @@ use crate::services::provider::cancel_token_claude_interrupt::{
     herdr_stop_settlement_available,
 };
 use crate::services::provider::{CancelToken, ProviderKind};
-use crate::services::session_host::{self, HerdrMutation, HerdrTarget, HostMutation};
+use crate::services::session_host::{
+    self, HerdrMutation, HerdrTarget, HostMutation, HostSessionRef,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct CodexStopTurnIdentity {
@@ -167,7 +171,7 @@ fn source_matches(
 mod idle_evidence;
 
 enum TurnIdentity {
-    Claude(ClaudeStopTurnIdentity),
+    Claude(Box<ClaudeStopTurnIdentity>),
     Codex(CodexStopTurnIdentity),
 }
 
@@ -176,7 +180,7 @@ impl TurnIdentity {
     fn capture(provider: &ProviderKind, path: &str) -> Result<Option<Self>, ()> {
         match provider {
             ProviderKind::Claude => ClaudeStopTurnIdentity::capture(path)
-                .map(|identity| Some(Self::Claude(identity)))
+                .map(|identity| Some(Self::Claude(Box::new(identity))))
                 .ok_or(()),
             ProviderKind::Codex => {
                 CodexStopTurnIdentity::observe(Path::new(path)).map(|turn| turn.map(Self::Codex))
@@ -759,7 +763,6 @@ fn deliver(
             Ok(identity) => Some(identity.ok_or(Idle)?),
             Err(()) => {
                 unread.set("turn_identity");
-                // A Claude turn that could not be read may still stop on its screen's own footer.
                 if !matches!(provider, ProviderKind::Claude) {
                     return Err(unobserved());
                 }
@@ -785,6 +788,9 @@ fn deliver(
             if !held() {
                 return Err(Holder);
             }
+            let foreground = (*provider == ProviderKind::Claude).then(|| {
+                ForegroundEvidence::observe(logical, &binding.output_path, Some(nonce), None)
+            });
             let mut generation = SpentOnUnwind {
                 generation: Some(
                     token
@@ -799,60 +805,55 @@ fn deliver(
             if current.output_path != binding.output_path || !identity_current() {
                 return Err(Identity);
             }
-            // One read decides: Codex's dim placeholder survives only in the styled read.
-            let screen = match provider {
-                ProviderKind::Codex => target.capture_ansi(-160),
-                _ => target.capture(-160),
-            }
-            .ok_or_else(|| {
-                unread.set(match identity {
-                    Some(_) => "screen",
-                    None => "turn_identity+screen",
-                });
-                unobserved()
-            })?;
-            let mut judged = None;
-            let running = match provider {
+            match provider {
                 ProviderKind::Claude => {
-                    use crate::services::tmux_common as screen_state;
-                    let structured = crate::services::tui_turn_state::runtime_binding_turn_state(
-                        provider, &current,
-                    );
-                    // The tmux stop's pane evidence and phase, plus modal and draft vetoes.
-                    let (ready, active, draft) = claude_tui_stop_pane_evidence(&screen);
-                    judged = Some((structured, ready, active, draft));
-                    let live = match identity {
-                        Some(_) => {
-                            classify_tui_interrupt_phase(structured, ready || draft, active)
-                                == ClaudeTuiInterruptPhase::ActiveGeneration
+                    let screen = target.capture(-160).ok_or_else(|| {
+                        unread.set(match identity {
+                            Some(_) => "screen",
+                            None => "turn_identity+screen",
+                        });
+                        unobserved()
+                    })?;
+                    let phase = foreground.as_ref().ok_or(Unobserved)?.phase(Some(&screen));
+                    if phase != ClaudeTuiInterruptPhase::ActiveGeneration {
+                        if identity.is_none() {
+                            return Err(unobserved());
                         }
-                        // Unread, the turn is live only on Claude's own interrupt offer.
-                        None => super::claude_stop_pane::interrupt_offered(&screen),
-                    };
-                    !screen_state::tmux_capture_indicates_claude_tui_interactive_modal(&screen)
-                        && !draft
-                        && live
+                        let structured =
+                            crate::services::tui_turn_state::runtime_binding_turn_state(
+                                provider, &current,
+                            );
+                        let (ready, active, draft) = claude_tui_stop_pane_evidence(&screen);
+                        idle.set(Some(idle_evidence::IdleEvidence::new(
+                            token,
+                            provider,
+                            (channel, logical.as_str(), nonce),
+                            (&binding, &current),
+                            (structured, ready, active, draft),
+                            phase,
+                            &screen,
+                        )));
+                        return Err(Idle);
+                    }
                 }
                 ProviderKind::Codex => {
-                    crate::services::codex_tui::input::herdr_turn_in_progress(&screen)
+                    let screen = target.capture_ansi(-160).ok_or_else(|| {
+                        unread.set("screen");
+                        unobserved()
+                    })?;
+                    if !crate::services::codex_tui::input::herdr_turn_in_progress(&screen) {
+                        return Err(Idle);
+                    }
                 }
-                _ => false,
-            };
-            if !running {
-                if identity.is_none() {
-                    return Err(unobserved());
-                }
-                if let Some(judged) = judged {
-                    let at = (channel, logical.as_str(), nonce);
-                    let sources = (&binding, &current);
-                    idle.set(Some(idle_evidence::IdleEvidence::new(
-                        token, provider, at, sources, judged, &screen,
-                    )));
-                }
-                return Err(Idle);
+                _ => return Err(NotAdmitted),
             }
             target.pin(HerdrMutation::Cancel).map_err(|_| Gate)?;
-            if !identity_current() || !source_current() {
+            if !identity_current()
+                || !source_current()
+                || foreground.as_ref().is_some_and(|evidence| {
+                    !evidence.still_active(logical, &binding.output_path, Some(nonce))
+                })
+            {
                 target.discard_pin();
                 return Err(Identity);
             }
@@ -865,7 +866,10 @@ fn deliver(
                 return Err(SwitchOff);
             }
             attempted.store(true, Ordering::Release);
-            let result = match target.interrupt() {
+            let result = match send_escape(
+                &target.pinned_key_host(),
+                HostSessionRef::herdr_pane(target.pane_id()),
+            ) {
                 Ok(HostMutation::Confirmed) => {
                     if matches!(provider, ProviderKind::Claude) {
                         sent_to_claude(&state, target, logical, &binding.output_path);

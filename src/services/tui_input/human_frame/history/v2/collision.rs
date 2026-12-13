@@ -56,7 +56,10 @@ fn rival(
     live.chain(planned)
         .chain(passive)
         .any(|(owner, other, status)| {
-            if status == ABANDONED || skip(owner) {
+            if status == ABANDONED
+                || skip(owner)
+                || owner.is_some_and(|r| r.native_settlement.as_ref().is_some_and(|s| s.not_sent()))
+            {
                 return false;
             }
             let Some(other) = other else {

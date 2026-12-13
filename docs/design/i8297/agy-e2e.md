@@ -1,3 +1,4 @@
+<!-- doc-path-refs: removed src/services/discord/mcp_credential_watcher.rs -->
 # #8297 agy 헤드리스 E2E 셀과 테스트 채널
 
 조사 기준은 `origin/main`의 `d97f7b9d655e4b0c8d83bb89e192968a5ea0f504`이다. 추가 셀은 `agy-headless` 하나다. Discord 텍스트 채널 하나에서 `agy --print --output-format stream-json`을 사용한다. `agy-parity-1121`과 `agy-priority-1121`에 따라 이 셀의 legacy 기준선을 #8274 활성화 전에 확보한다. #8274와 #8296의 증거까지 갖추면 코디네이터가 4채널 전환을 판정한다. E2E 배선 설계이므로 런타임 상태 차트 변경은 해당 없다.

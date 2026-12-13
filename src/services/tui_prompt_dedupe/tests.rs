@@ -626,37 +626,31 @@ No response requested.\n\
 /// presence bool and the generation from that one atomic read).
 #[test]
 fn watcher_snapshot_generation_clear_preserves_newer_same_key_lease() {
-    let _guard = TEST_LOCK
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     reset_state();
+    let snapshot = || external_input_relay_lease("codex", "tmux-watch", 7);
+    let clear = |channel, generation| {
+        clear_external_input_relay_lease_if_generation_matches(
+            "codex",
+            "tmux-watch",
+            channel,
+            generation,
+        )
+    };
 
-    // turn-1 records & the watcher snapshots its generation BEFORE the awaited send.
     record_external_input_relay_lease("codex", "tmux-watch", Some(7));
-    let g1 = external_input_relay_lease("codex", "tmux-watch", 7)
-        .map(|lease| lease.generation)
-        .expect("turn-1 generation snapshot");
-
-    // turn-2 records a NEWER same-key lease while turn-1's send is in flight.
+    let g1 = snapshot().expect("turn-1 generation snapshot").generation;
     record_external_input_relay_lease("codex", "tmux-watch", Some(7));
-    let g2 = external_input_relay_lease("codex", "tmux-watch", 7)
-        .map(|lease| lease.generation)
-        .expect("turn-2 generation");
-    assert_ne!(
-        g1, g2,
-        "the newer same-key lease must get a distinct generation"
-    );
+    let latest = snapshot().expect("turn-2 lease");
+    let g2 = latest.generation;
+    assert_ne!(g1, g2);
 
-    // turn-1's post-send clear BY G1 must be a no-op (G1 != current G2).
-    assert!(
-        !clear_external_input_relay_lease_if_generation_matches("codex", "tmux-watch", 7, g1),
-        "clear by the stale G1 snapshot must not match the current G2 lease"
-    );
-    assert_eq!(
-        external_input_relay_lease("codex", "tmux-watch", 7).map(|lease| lease.generation),
-        Some(g2),
-        "turn-2's lease must survive turn-1's stale-snapshot clear (no clobber)"
-    );
+    assert!(!clear(7, g1));
+    assert_eq!(snapshot(), Some(latest.clone()));
+    assert!(!clear(8, g2));
+    assert_eq!(snapshot(), Some(latest));
+    assert!(clear(7, g2));
+    assert_eq!(snapshot(), None);
 }
 
 /// The lease fence runs nothing for another channel's lease, keeps the lease when the

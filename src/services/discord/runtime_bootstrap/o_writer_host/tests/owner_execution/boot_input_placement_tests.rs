@@ -135,7 +135,7 @@ async fn placement_case(late: bool) {
 
             let expected = f.request();
             let effects = f.effects.clone();
-            let effect = herdr_consent::override_boot_effect_for_tests(move |request| {
+            let effect = boot_probe::override_boot_effect_for_tests(move |request| {
                 assert_eq!(request.user_msg_id, expected.user_msg_id);
                 assert_eq!(request.user_text.as_bytes(), expected.user_text.as_bytes());
                 effects.fetch_add(1, Ordering::SeqCst);

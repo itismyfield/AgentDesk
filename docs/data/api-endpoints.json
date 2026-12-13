@@ -3671,11 +3671,12 @@
       "request": {
         "body": {},
         "path": {
-          "id": "card-in-review"
+          "id": "card-done"
         }
       },
       "response": {
-        "error": "resume blocked: card is in manual-intervention review; retry with force=true"
+        "error": "cannot resume terminal card",
+        "status": "done"
       },
       "scenario": "error",
       "status": 409
@@ -3692,6 +3693,7 @@
       "response": {
         "action": {
           "dispatch_id": "dispatch-resume-1",
+          "from_status": "requested",
           "type": "new_implementation_dispatch"
         },
         "card": {

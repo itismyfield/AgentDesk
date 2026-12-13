@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 import hashlib
 from io import StringIO
 import json
@@ -80,6 +80,25 @@ class StatechartIndexTest(unittest.TestCase):
         done = self.cli("--check")
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertEqual(self.readme.read_bytes(), PREFIX + SUFFIX)
+
+    def test_check_validates_links_without_rendering(self) -> None:
+        args = ["--root", str(self.root)]
+        target = self.root / "area/report.md"
+        stdout, stderr = StringIO(), StringIO()
+        with (mock.patch.object(index, "render_table", wraps=index.render_table) as render,
+              redirect_stdout(stdout), redirect_stderr(stderr)):
+            self.assertEqual(index.main([*args, "--check"]), 0)
+            render.assert_not_called()
+            target.unlink()
+            self.assertEqual(index.main([*args, "--check"]), 1)
+            self.assertIn("area/report.md", stderr.getvalue())
+            self.assertEqual(stdout.getvalue(), "")
+            self.assertFalse(self.output.exists())
+            render.assert_not_called()
+            target.write_bytes(b"# Report\n")
+            self.assertEqual(index.main([*args, "--output", str(self.output)]), 0)
+            render.assert_called_once()
+            self.assertEqual(self.output.read_bytes(), index.HEADER + ROW)
 
     def test_generation_is_deterministic_and_keeps_readme_bytes(self) -> None:
         self.fragment("zulu")

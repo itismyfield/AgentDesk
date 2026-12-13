@@ -117,9 +117,6 @@ REQUIRED_SURFACE_MARKERS = (
 # say so in the same bullet, naming the slice that lands it.
 FUTURE_SLICE_MARKER = re.compile(r"not yet on disk")
 
-# The body is captured because the launder closure reads a file's own `use`
-# bindings through the same expander it reads `pub use` items with; `segment_hits`
-# still matches on group(0).
 USE_ITEM = re.compile(r"\buse\b([^;]*);", re.DOTALL)
 # A re-export: only a `pub` one publishes a name a third file can be reached
 # through. `pub(crate)`/`pub(in path)` count — the tree is inside the crate.
@@ -142,24 +139,22 @@ SURFACE_PATH = re.compile(r"`(src/[^`]+\.rs)`")
 SURFACE_GLOB = re.compile(r"`(src/[^`]+)`")
 
 
-def _load_neutralizer():
-    """Reuse the repo's single Rust lexical pre-pass rather than forking it."""
-
-    name = "check_clippy_allow_ratchet"
+def _load_script(name: str):
     if name in sys.modules:
-        return sys.modules[name].neutralize_source
+        return sys.modules[name]
     spec = importlib.util.spec_from_file_location(
-        name, Path(__file__).resolve().parent / "check_clippy_allow_ratchet.py"
+        name, Path(__file__).resolve().with_name(f"{name}.py")
     )
     if spec is None or spec.loader is None:
-        raise RuntimeError("cannot load scripts/check_clippy_allow_ratchet.py")
+        raise RuntimeError(f"cannot load scripts/{name}.py")
     module = importlib.util.module_from_spec(spec)
     sys.modules[name] = module
     spec.loader.exec_module(module)
-    return module.neutralize_source
+    return module
 
 
-neutralize_source = _load_neutralizer()
+neutralize_source = _load_script("check_clippy_allow_ratchet").neutralize_source
+match_lines = _load_script("rust_lex").match_lines
 
 
 @dataclass(frozen=True)
@@ -398,8 +393,7 @@ def collect_launderers(
             return []
         bindings = file_local_bindings(cleaned)
         found: list[tuple[tuple[str, ...], str | None, int]] = []
-        for item in REEXPORT_ITEM.finditer(cleaned):
-            line = line_of(cleaned, item.start())
+        for item, line in match_lines(REEXPORT_ITEM, cleaned):
             for full, name in expand_use_tree(item.group(1)):
                 found.append((resolve_file_local(full, bindings), name, line))
         return found
@@ -460,7 +454,9 @@ def collect_launderers(
     return [laundered[name] for name in sorted(laundered)], violations
 
 
-def segment_hits(cleaned: str, segment: str) -> list[tuple[int, bool]]:
+def segment_hits(
+    cleaned: str, segment: str, use_items: list[tuple[int, str]]
+) -> list[tuple[int, bool]]:
     """`(line, qualified)` for every use of `segment` as a module path segment.
 
     Qualified means a `segment::` prefix anywhere in the file; the other channel
@@ -471,14 +467,12 @@ def segment_hits(cleaned: str, segment: str) -> list[tuple[int, bool]]:
 
     qualified = re.compile(rf"\b{re.escape(segment)}\b\s*::")
     bare = re.compile(rf"\b{re.escape(segment)}\b")
-    hits: list[tuple[int, bool]] = []
-    for match in qualified.finditer(cleaned):
-        hits.append((line_of(cleaned, match.start()), True))
-    for item in USE_ITEM.finditer(cleaned):
-        found = bare.search(item.group(0))
+    hits = [(line_of(cleaned, m.start()), True) for m in qualified.finditer(cleaned)]
+    for start, item in use_items:
+        found = bare.search(item)
         if found is None:
             continue
-        absolute = item.start() + found.start()
+        absolute = start + found.start()
         if qualified.match(cleaned, absolute):
             continue  # already reported by the qualified-path scan
         hits.append((line_of(cleaned, absolute), False))
@@ -580,7 +574,10 @@ def scan_row_independence(
             )
             continue
 
-        for line, qualified in segment_hits(cleaned, INFLIGHT_MODULE):
+        use_items = [
+            (item.start(), item.group(0)) for item in USE_ITEM.finditer(cleaned)
+        ]
+        for line, qualified in segment_hits(cleaned, INFLIGHT_MODULE, use_items):
             violations.append(
                 Violation(
                     rel,
@@ -595,7 +592,7 @@ def scan_row_independence(
 
         for launder in laundered:
             if launder.glob:
-                for line, _qualified in segment_hits(cleaned, launder.name):
+                for line, _qualified in segment_hits(cleaned, launder.name, use_items):
                     violations.append(
                         Violation(
                             rel,

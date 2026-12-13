@@ -9,10 +9,7 @@ pub(super) fn thinking_status_line() -> String {
 pub(super) fn redacted_thinking_transcript_event(
     _summary: Option<String>,
 ) -> SessionTranscriptEvent {
-    SessionTranscriptEvent {
-        status: Some("info".to_string()),
-        ..SessionTranscriptEvent::new(SessionTranscriptEventKind::Thinking)
-    }
+    SessionTranscriptEvent::redacted_thinking()
 }
 
 #[cfg(test)]

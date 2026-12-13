@@ -1,12 +1,12 @@
 use crate::engine::sql_guard::detect_core_table_write;
 use crate::error::{AppError, ErrorCode};
+use crate::utils::async_bridge::run_async_bridge_pg;
 use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 use sqlx::encode::IsNull;
 use sqlx::error::BoxDynError;
 use sqlx::postgres::{PgArgumentBuffer, PgArguments, PgPool, PgTypeInfo};
 use sqlx::{AssertSqlSafe, Column, Encode, Postgres, Row, Type, TypeInfo};
 use std::collections::HashMap;
-use std::future::Future;
 use std::time::Duration;
 
 #[path = "db_ops/register.rs"]
@@ -1301,17 +1301,6 @@ pub(super) fn compact_sql(sql: &str) -> String {
     } else {
         format!("{}...", safe_prefix(&compact, MAX_SQL_CONTEXT_LEN))
     }
-}
-
-fn run_async_bridge_pg<F, T>(
-    pool: &PgPool,
-    future_factory: impl FnOnce(PgPool) -> F + Send + 'static,
-) -> Result<T, String>
-where
-    F: Future<Output = Result<T, String>> + Send + 'static,
-    T: Send + 'static,
-{
-    crate::utils::async_bridge::block_on_pg_result(pool, future_factory, |error| error)
 }
 
 #[cfg(test)]
