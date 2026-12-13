@@ -234,7 +234,7 @@ where
             warn_in_flight().await?;
             let cancel = mailbox_cancel_active_turn(shared, channel_id).await;
             if let Some(token) = cancel.token {
-                super::super::turn_bridge::stop_active_turn(
+                super::super::turn_stop::stop_active_turn(
                     provider,
                     &token,
                     crate::domain::tmux_cleanup::TmuxCleanupPolicy::PreserveSession,

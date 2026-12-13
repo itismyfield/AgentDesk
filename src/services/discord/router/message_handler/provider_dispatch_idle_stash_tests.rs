@@ -60,7 +60,7 @@ async fn capped_held_head_new_input_and_duplicate_wakes_deliver_fifo_once() {
 
 async fn held_fifo(capped: bool, capture_failure: bool) {
     use crate::services::claude_tui::composer_lock::{DraftGuard, guard_draft};
-    use crate::services::discord::turn_bridge::followup_requeue::rewatch_draft_holds;
+    use crate::services::discord::followup::rewatch_draft_holds;
     use crate::services::discord::{Intervention, mailbox_enqueue_intervention};
     use serenity::all::{MessageId, UserId};
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -112,9 +112,20 @@ async fn held_fifo(capped: bool, capture_failure: bool) {
     );
     held.runtime_kind = Some(RuntimeHandoffKind::ClaudeTui);
     guard_draft(name, DraftGuard::DraftRestored);
-    let _initial=crate::services::discord::turn_bridge::followup_requeue::requeue_claude_tui_followup_pre_submit_timeout(
-        &shared,&ProviderKind::Claude,channel,&held,None,None,
-        crate::services::discord::turn_bridge::followup_requeue::BusyAttempt {turn_id:"held original",cost:Duration::ZERO}).await;
+    let _initial =
+        crate::services::discord::followup::requeue_claude_tui_followup_pre_submit_timeout(
+            &shared,
+            &ProviderKind::Claude,
+            channel,
+            &held,
+            None,
+            None,
+            crate::services::discord::followup::BusyAttempt {
+                turn_id: "held original",
+                cost: Duration::ZERO,
+            },
+        )
+        .await;
     if capped {
         for _ in 0..crate::services::discord::busy_followup_retry_store::MAX_BUSY_RETRY_COUNT {
             crate::services::discord::busy_followup_retry_store::record_attempt(

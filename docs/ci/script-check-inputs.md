@@ -85,7 +85,6 @@ main은 기존 세 shard에서 a+b 전체를 실행한다. nightly는 기존 정
 | contracts: Scratch file guard | a | root scratch 파일; 전체 tracked 경로 | 0.295 | `scripts/ci/checks.d/0720-scratch-file-guard.sh`; 현재 tracked 파일 및 root scratch 파일 |
 | contracts: Path integrity check | a | `Cargo.toml`; `policies/**` | 0.002 | `scripts/ci/checks.d/0730-path-integrity-check.sh`; Cargo.toml 및 필수 policy 파일 |
 | contracts: Portable deployable path lint | a | 현재 tree (`src/**`, `scripts/**`, `tests/**`, `docs/**`, `.github/**`, registry/metadata) | 6.767 | `scripts/ci/checks.d/0740-portable-deployable-path-lint.sh`; 현재 저장소 path lint·docs·dashboard manifest |
-| contracts: Legacy restart replay activation validator (#5925) | a | `src/**`; `scripts/**`; `tests/**`와 현재 tree의 scanner/manifest 입력 | 0.091 | `scripts/ci/checks.d/0750-legacy-restart-replay-activation-validator-5925.sh`; fixture 위주이나 전이 입력 확정 전 a 유지 |
 | contracts: PG tunnel supervisor tests | b | `scripts/**`; `tests/**` | 9.179 | `scripts/ci/checks.d/0760-pg-tunnel-supervisor-tests.sh`; test_pg_tunnel.py |
 | contracts: Session anchor CLI tests | b | `scripts/**`; `tests/**` | 13.806 | `scripts/ci/checks.d/0770-session-anchor-cli-tests.sh`; test_session_anchor.py:16,75,279,287 |
 | contracts: Build token serialization tests (#5663) | a | `src/**`; `scripts/**`; `tests/**`와 현재 tree의 scanner/manifest 입력 | 37.748 | `scripts/ci/checks.d/0780-build-token-serialization-tests-5663.sh`; 현재 release wiring 및 모든 tracked .sh/Makefile census |

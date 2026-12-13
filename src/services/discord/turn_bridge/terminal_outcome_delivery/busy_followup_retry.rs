@@ -3,9 +3,7 @@ use super::empty_response_recovery::{
 };
 use super::*;
 
-fn busy_requeue_delivery_policy(
-    outcome: followup_requeue::FollowupRequeueOutcome,
-) -> (bool, &'static str) {
+fn busy_requeue_delivery_policy(outcome: followup::FollowupRequeueOutcome) -> (bool, &'static str) {
     if !outcome.requeued {
         (
             true,
@@ -67,7 +65,7 @@ pub(super) async fn handle_empty_response_and_busy_requeue(
 /// released.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn apply_busy_requeue_if_pending(
-    pending: Option<followup_requeue::BusyAttempt<'_>>,
+    pending: Option<followup::BusyAttempt<'_>>,
     shared_owned: &Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: ChannelId,
@@ -76,9 +74,9 @@ pub(super) async fn apply_busy_requeue_if_pending(
     adk_session_key: Option<&str>,
     delivery_response: &mut String,
     preserve_inflight_for_cleanup_retry: &mut bool,
-) -> Option<followup_requeue::FollowupRequeueOutcome> {
+) -> Option<followup::FollowupRequeueOutcome> {
     let attempt = pending?;
-    let outcome = followup_requeue::requeue_claude_tui_followup_pre_submit_timeout(
+    let outcome = followup::requeue_claude_tui_followup_pre_submit_timeout(
         shared_owned,
         provider,
         channel_id,
@@ -128,7 +126,7 @@ mod tests {
 
     #[test]
     fn capped_requeue_failure_preserves_inflight_without_false_queue_claim_4888() {
-        let outcome = followup_requeue::FollowupRequeueOutcome {
+        let outcome = followup::FollowupRequeueOutcome {
             preparation_held: false,
             requeued: false,
             retry_capped: true,

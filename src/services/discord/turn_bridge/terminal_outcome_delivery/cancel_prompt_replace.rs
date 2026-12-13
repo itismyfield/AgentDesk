@@ -96,7 +96,7 @@ pub(super) async fn handle_cancel_prompt_replace(
     match message {
         CancelPromptReplaceMessage::Cancelled => {
         let cancel_source = cancel_token.cancel_source().unwrap_or_else(||
-            tmux_runtime::ANONYMOUS_TURN_BRIDGE_TEARDOWN_REASON.to_string());
+            turn_stop::ANONYMOUS_TURN_BRIDGE_TEARDOWN_REASON.to_string());
         preserve_inflight_for_cleanup_retry |= settle_cancelled_episode_work(
             &shared_owned, dispatch_id.as_deref(), &cancel_source,
             &mut active_background_child_session_ids,
@@ -175,7 +175,7 @@ pub(super) async fn handle_cancel_prompt_replace(
             Some(restart_mode) => TmuxCleanupPolicy::PreserveSessionAndInflight { restart_mode },
             None => TmuxCleanupPolicy::PreserveSession,
         };
-        let stop = stop_active_turn_with_outcome(&provider, &cancel_token, cleanup_policy, &cancel_source);
+        let stop = turn_stop::stop_active_turn_with_outcome(&provider, &cancel_token, cleanup_policy, &cancel_source);
         // A turn whose host is not legacy tmux keeps its inflight row for its owner, unless its own
         // admitted terminal already ended it.
         let settled = inflight_state.tui_terminal_kind.is_some();

@@ -1,7 +1,8 @@
 use crate::services::agent_protocol::StreamMessage;
 use crate::services::discord::inflight::InflightTurnState;
 use crate::services::discord::turn_bridge::bridge_entry_persist::entry_abort_mailbox_tests::seed_context;
-use crate::services::discord::turn_bridge::{BridgeCompletionSignal, spawn_turn_bridge};
+use crate::services::discord::turn_bridge::spawn_turn_bridge;
+use crate::services::discord::turn_context::BridgeCompletionSignal;
 use crate::services::discord::{
     self,
     health::mailbox::{ResidualOccupancy, mailbox_agent_turn_status},

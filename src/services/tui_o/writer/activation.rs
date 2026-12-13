@@ -153,8 +153,7 @@ fn activate_as(
     result
 }
 
-/// As `activate_with` for a Codex takeover whose first prompt Legacy already took in: that turn's
-/// open intake rows stay Legacy's, so only they stop blocking. Queued bodies refuse under the lock.
+#[cfg(any(test, feature = "test-support"))]
 pub fn activate_codex_takeover(
     store: &OStore,
     channel: u64,
@@ -164,30 +163,6 @@ pub fn activate_codex_takeover(
     candidate: &Candidate,
     sources: impl FnOnce() -> Result<Vec<InitSource>, String>,
 ) -> Result<(), String> {
-    let origin = InitOrigin::LateCodexTakeover;
-    let fenced = (facts, queued_bodies);
-    activate_takeover(
-        store,
-        channel,
-        fenced,
-        local_custody,
-        candidate,
-        sources,
-        origin,
-    )
-}
-
-/// A takeover of the source Legacy runs a turn on, recorded as `origin`; see
-/// `activate_codex_takeover`.
-pub fn activate_takeover(
-    store: &OStore,
-    channel: u64,
-    (facts, queued_bodies): (ActivationFacts, i64),
-    local_custody: impl FnOnce() -> Result<bool, String>,
-    candidate: &Candidate,
-    sources: impl FnOnce() -> Result<Vec<InitSource>, String>,
-    origin: InitOrigin,
-) -> Result<(), String> {
     activate_takeover_proved(
         store,
         channel,
@@ -195,7 +170,7 @@ pub fn activate_takeover(
         local_custody,
         candidate,
         sources,
-        (origin, None),
+        (InitOrigin::LateCodexTakeover, None),
     )
 }
 

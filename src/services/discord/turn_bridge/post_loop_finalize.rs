@@ -41,11 +41,9 @@ pub(super) struct PostLoopFinalizeContext {
     pub(super) tui_error_classification: TuiErrorClassification,
     pub(super) recovery_retry: bool,
     pub(super) rx_disconnected: bool,
-    pub(super) tmux_handed_off: bool,
     pub(super) standby_relay_owns_output: bool,
     pub(super) watcher_owns_assistant_relay: bool,
     pub(super) watcher_relay_available_for_turn: bool,
-    pub(super) watcher_adopted_after_done: bool,
     pub(super) bridge_entry_watcher_owner_epoch_current: bool,
     pub(super) response_sent_offset: usize,
     pub(super) tmux_last_offset: Option<u64>,
@@ -122,11 +120,9 @@ pub(super) async fn run_post_loop_finalize(
     let tui_error_classification = ctx.tui_error_classification;
     let recovery_retry = ctx.recovery_retry;
     let rx_disconnected = ctx.rx_disconnected;
-    let tmux_handed_off = ctx.tmux_handed_off;
     let standby_relay_owns_output = ctx.standby_relay_owns_output;
     let watcher_owns_assistant_relay = ctx.watcher_owns_assistant_relay;
     let watcher_relay_available_for_turn = ctx.watcher_relay_available_for_turn;
-    let watcher_adopted_after_done = ctx.watcher_adopted_after_done;
     let bridge_entry_watcher_owner_epoch_current = ctx.bridge_entry_watcher_owner_epoch_current;
     let response_sent_offset = ctx.response_sent_offset;
     let tmux_last_offset = ctx.tmux_last_offset;
@@ -181,8 +177,6 @@ pub(super) async fn run_post_loop_finalize(
     // for the sweeper to abandon the card. Skip when `cancelled` (the
     // dedicated cancel block below handles it) or when a relay owner will
     // continue the visible output lifecycle.
-    let relay_owns_output_at_stream_end = standby_relay_owns_output
-        || (rx_disconnected && tmux_handed_off && full_response.is_empty());
     if pending_long_running_open_after_state_save.take().is_some() {
         inflight_state.long_running_placeholder_active = false;
         let _ = crate::services::discord::inflight::save_inflight_state_if_identity_unchanged(
@@ -190,7 +184,7 @@ pub(super) async fn run_post_loop_finalize(
             "turn_bridge::post_loop_finalize::pending_long_running_open",
         );
     }
-    if !cancelled && relay_owns_output_at_stream_end {
+    if !cancelled && standby_relay_owns_output {
         let relay_owned_pending_retarget_matches_active =
             if let Some((active_key, _, _, _)) = long_running_placeholder_active.as_ref() {
                 pending_long_running_retarget_after_state_save
@@ -211,7 +205,7 @@ pub(super) async fn run_post_loop_finalize(
             );
         }
     }
-    if !cancelled && !relay_owns_output_at_stream_end {
+    if !cancelled && !standby_relay_owns_output {
         if let Some((key, _, _, _)) = long_running_placeholder_active.take() {
             let target = if transport_error || rx_disconnected {
                 super::super::placeholder_controller::PlaceholderLifecycle::Aborted
@@ -379,24 +373,16 @@ pub(super) async fn run_post_loop_finalize(
         );
     let response_unsent = response_portion_after_offset(&full_response, response_sent_offset);
     let response_pending_trimmed_empty = response_unsent.trim().is_empty();
-    let o_body_needs_bridge_terminal = watcher_handoff::o_body_needs_bridge_terminal(
-        watcher_adopted_after_done,
-        &full_response,
-        channel_id,
-        &inflight_state,
-        gateway.can_deliver_directly(),
-    );
     let bridge_relay_delegated_to_watcher = recovered_watcher_owns_output
-        || (!o_body_needs_bridge_terminal
-            && should_delegate_bridge_relay_to_watcher(
-                watcher_owns_assistant_relay,
-                watcher_relay_available_for_turn,
-                !response_pending_trimmed_empty,
-                cancelled,
-                is_prompt_too_long,
-                transport_error,
-                recovery_retry,
-            ));
+        || should_delegate_bridge_relay_to_watcher(
+            watcher_owns_assistant_relay,
+            watcher_relay_available_for_turn,
+            !response_pending_trimmed_empty,
+            cancelled,
+            is_prompt_too_long,
+            transport_error,
+            recovery_retry,
+        );
     let bridge_output_owner = classify_bridge_output_owner(
         standby_relay_owns_output
             && !cancelled
@@ -424,7 +410,6 @@ pub(super) async fn run_post_loop_finalize(
         watcher_relay_available_for_turn,
         standby_relay_owns_output,
         rx_disconnected,
-        tmux_handed_off,
         response_sent_offset,
         full_response.len(),
         tmux_last_offset,

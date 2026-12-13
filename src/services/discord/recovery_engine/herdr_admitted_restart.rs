@@ -34,7 +34,7 @@ impl AdmittedRestartTerminal {
             return None;
         }
         let name = recovery_tmux_session_name(provider, state)?;
-        if !crate::services::discord::turn_bridge::herdr_marked(&name) {
+        if !crate::services::discord::turn_stop::herdr_marked(&name) {
             return None;
         }
         Some(Self {
