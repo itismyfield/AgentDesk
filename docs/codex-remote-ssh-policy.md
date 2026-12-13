@@ -14,7 +14,7 @@ This ADR fixes the policy gap that #2193 opened: AgentDesk's
 disabled stubs that returned errors, and #2175 classified them as
 "not allowed now" without saying what would have to be true before they
 flip on. This document is that contract. Until every prerequisite below is
-satisfied, remote Codex over SSH stays off, and the codepath stays a stub.
+satisfied, remote Codex over SSH stays disabled. The old stub was removed.
 
 This ADR pairs with `docs/codex-exec-policy.md` (#2175). That ADR defines
 which local Codex paths may speak `codex exec --json`. This ADR defines
@@ -23,30 +23,24 @@ AgentDesk host at all.
 
 ## Context
 
-AgentDesk hosts Codex via three local strategies — direct TUI hosting,
-the legacy tmux wrapper, and ProcessBackend — all of which run Codex as a
-child of the AgentDesk process on the same host. `RemoteProfile` exists in
-the codebase (`src/services/remote_stub.rs`) only as the Codex
-`execute_command_streaming` parameter, which production always passes as
-`None` and which refuses any profile. SSH is unavailable in the AgentDesk
-build; no other provider takes a remote profile.
+AgentDesk runs Codex locally through direct TUI or headless execution.
+The removed `RemoteProfile` stub was never supplied by production. SSH
+remains unavailable for provider execution.
 
 The gap remote SSH would fill is operator-driven: running a Codex turn
 *as* a different machine (typically `mac-mini` or `mac-book`) when that
 host owns the codebase under edit, the build toolchain, or the
-project-specific MCP servers. The pull is real, but the current code
-plumbs a profile shape (`RemoteAuth::Password { password }`,
-`RemoteAuth::KeyFile { path, passphrase }`) that, if turned on as-is,
-would put cleartext secrets in agentdesk.yaml, fan out to every
-configured profile, and have no operator-visible cancel path. That is the
+project-specific MCP servers. Reusing the retired password/keyfile
+profile shape would put cleartext secrets in agentdesk.yaml, fan out to
+every configured profile, and leave no operator-visible cancel path. That is the
 ambiguity this ADR closes.
 
 ## Decision
 
 Remote Codex execution over SSH is a **single-policy** feature, not a
 configurable matrix. When it is eventually enabled, it MUST conform to
-every clause below. Until it does, the top-level dispatcher refuses every
-remote profile before any SSH attempt. Other providers (Claude, Gemini,
+every clause below. Until it does, the dispatcher has no remote
+execution path and makes no SSH attempt. Other providers (Claude, Gemini,
 Qwen, OpenCode) will get their own ADRs if and when they need remote
 execution.
 
@@ -103,13 +97,10 @@ AgentDesk authenticates to the remote host using the operator's
 - The shipping implementation MUST consume `SSH_AUTH_SOCK` and offer
   agent-resident identities to the remote `sshd`. It MUST NOT read
   `~/.ssh/id_*` private key files directly, and it MUST NOT accept a
-  passphrase or password from `RemoteProfile`.
-- `RemoteAuth::Password { password }` and `RemoteAuth::KeyFile { path,
-  passphrase }` in `remote_stub.rs` are **deprecated by this ADR**.
-  When remote SSH is enabled, those variants MUST be rejected at
-  config-load time with a clear error pointing at this document. The
-  enum variants stay in the source for backwards-compat parse
-  tolerance, but they cannot authenticate.
+  passphrase or password from a remote profile.
+- The retired `RemoteAuth::Password` and `RemoteAuth::KeyFile` forms
+  MUST NOT be reintroduced. A future configuration loader MUST reject
+  those credential forms with a clear error pointing at this document.
 - The remote Codex child does **not** authenticate back to AgentDesk.
   It writes to its stdout/stderr (the JSONL stream and incidental
   logs), and that stream is consumed inside the existing SSH channel.
@@ -197,7 +188,7 @@ has loaded into their ssh-agent. AgentDesk does not implement a second
 allow-list of *which* agent keys may be used; the operator's agent IS
 the credential store, and the host allow-list is the policy surface.
 
-Any `RemoteProfile` (or future `remote_hosts` entry) that attempts to
+Any future `remote_hosts` entry that attempts to
 override one of these options is a config-load error. A regression
 test MUST cover the rejection of profiles that set `ProxyJump`,
 `IdentityFile`, agent forwarding, a relaxed `StrictHostKeyChecking`
@@ -231,8 +222,8 @@ hold:
 
 If either check fails, the dispatcher MUST refuse the turn before any
 SSH connection is attempted, log the refusal with the agent id and the
-requested host name, and return the same `Err` shape the current stub
-returns so downstream UI is unchanged.
+requested host name, and return the same `Err` shape the former stub
+returned so downstream UI is unchanged.
 
 ## Cancel semantics
 
@@ -387,9 +378,9 @@ owner). Reviving remote tmux requires a separate ADR.
 The ADR does **not** build remote SSH execution. The following remain
 explicit follow-ups gated behind this document:
 
-1. Replace `services::remote_stub` with a real `services::remote`
-   module that honors the auth contract above (ssh-agent + strict
-   known_hosts, no password/passphrase). Tracked separately.
+1. Introduce a `services::remote` module that honors the auth
+   contract above (ssh-agent + strict known_hosts, no
+   password/passphrase). Tracked separately.
 2. Add `providers.codex.remote_hosts: [...]` deserialization plus the
    per-`AgentDef` `codex.remote_host` field. Tracked separately.
 3. Implement a remote direct runtime end-to-end with the PTY-bound

@@ -44,7 +44,7 @@
   "src/services/cluster/stream_relay.rs": 3,
   "src/services/cluster/stream_relay/terminal_resolution.rs": 1,
   "src/services/cluster/watcher_supervisor.rs": 1,
-  "src/services/codex.rs": 2,
+  "src/services/codex.rs": 1,
   "src/services/codex_tui/input.rs": 1,
   "src/services/codex_tui/input/composer_lock.rs": 1,
   "src/services/discord/execution_identity/herdr_agent_hint.rs": 1,
