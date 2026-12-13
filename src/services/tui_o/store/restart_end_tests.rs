@@ -21,6 +21,7 @@ fn witness(root: &Path, id: &str) -> RestartEnd {
             ino,
         },
         cutoff: metadata.len(),
+        tail_start: None,
         prefix_hash: hex::encode(Sha256::digest(b"open\nbody\n")),
         open_after: 5,
         native_turn_id: Some("old-turn".into()),
@@ -53,6 +54,7 @@ fn a_torn_eof_is_not_a_physical_turn_boundary() {
     let mut witness = witness(root.path(), "end");
     fs::write(&witness.source.path, b"open\nbody").unwrap();
     witness.cutoff = 9;
+    witness.tail_start = Some(5);
     witness.prefix_hash = hex::encode(Sha256::digest(b"open\nbody"));
     assert!(append(root.path(), &witness).is_err());
     assert!(read(root.path(), witness.channel).unwrap().is_empty());

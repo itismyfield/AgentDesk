@@ -78,17 +78,17 @@ pub(super) fn record(root: &Path, bound: Bound, operation: &str) -> Result<bool,
     let eof = Fingerprint::path(&source).map_err(|(_, error)| error)?;
     let mut facts = InputFacts::open(binding)?;
     let mut read = 0;
-    loop {
+    let tail_start = loop {
         let fact = facts.poll_physical_eof(READ_BYTES, &eof)?;
         if fact.through == eof.len && facts.caught_up()? {
-            break;
+            break fact.tail_start;
         }
         let next = facts.observation_progress().0;
         if next == read {
             return Err("the transcript does not reach its physical end".into());
         }
         read = next;
-    }
+    };
     if Fingerprint::path(&source).map_err(|(_, error)| error)? != eof {
         return Err("the transcript changed during physical end capture".into());
     }
@@ -104,6 +104,7 @@ pub(super) fn record(root: &Path, bound: Bound, operation: &str) -> Result<bool,
         binding_seq: seq,
         source,
         cutoff: eof.len,
+        tail_start,
         prefix_hash: facts
             .physical_prefix_hash()
             .ok_or("physical end prefix is not contiguous")?,

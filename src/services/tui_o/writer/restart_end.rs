@@ -106,7 +106,7 @@ fn prefix_matches(end: &RestartEnd) -> Result<Option<Snapshot>, String> {
             return Ok(None);
         }
         let snapshot = Fingerprint::of(&before).map_err(|error| error.to_string())?;
-        let (hash, tail) = restart_end::prefix(&file, end.cutoff)?;
+        let (hash, tail) = restart_end::prefix(&file, end)?;
         let mut next = [0];
         if !tail.is_empty()
             && snapshot.len > end.cutoff
@@ -134,9 +134,6 @@ fn prefix_matches(end: &RestartEnd) -> Result<Option<Snapshot>, String> {
         // A growth observation needs a fresh read before it can replace the verified snapshot.
         if after.len != snapshot.len {
             continue;
-        }
-        if !tail.is_empty() {
-            restart_end::complete_tail(end.provider, &tail)?;
         }
         return Ok(Some((after, tail.into())));
     }
@@ -374,7 +371,7 @@ impl Projection {
         self.ends.iter().position(|end| {
             same_source(&end.source, source)
                 && !end.tail().is_empty()
-                && end.cutoff - end.tail().len() as u64 == start
+                && end.tail_start == Some(start)
                 && !self.missed.contains(&end.end_id)
         })
     }

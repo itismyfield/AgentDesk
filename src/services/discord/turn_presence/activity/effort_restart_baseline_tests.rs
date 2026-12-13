@@ -48,6 +48,8 @@ impl Fixture {
 
     pub(super) fn end(&self, id: &str, open_after: u64, cutoff: u64) -> RestartEnd {
         let bytes = std::fs::read(&self.binding.source.path).unwrap();
+        let prefix = &bytes[..cutoff as usize];
+        let tail = prefix.rsplit(|byte| *byte == b'\n').next().unwrap();
         RestartEnd {
             end_id: format!("{}-end", self.key.channel),
             channel: self.key.channel,
@@ -57,7 +59,8 @@ impl Fixture {
             binding_seq: 1,
             source: self.binding.source.clone(),
             cutoff,
-            prefix_hash: hex::encode(Sha256::digest(&bytes[..cutoff as usize])),
+            tail_start: (!tail.is_empty()).then(|| cutoff - tail.len() as u64),
+            prefix_hash: hex::encode(Sha256::digest(prefix)),
             open_after,
             native_turn_id: Some(id.into()),
         }
@@ -209,6 +212,17 @@ async fn same_source_open_without_closer_progresses_after_exact_end() {
         write(tail);
         let eof = start + tail.len() as u64;
         let witness = fixture.end("old", if starts_open { start } else { eof }, eof);
+        let mut producer = InputFacts::open(fixture.binding.clone()).unwrap();
+        let stamp =
+            crate::services::tui_o::shadow::capture::Fingerprint::path(&fixture.binding.source)
+                .unwrap();
+        let captured = producer.poll_physical_eof(u64::MAX, &stamp).unwrap();
+        assert_eq!((captured.through, captured.tail_start), (eof, Some(start)));
+        assert_eq!(captured.tail_start, witness.tail_start);
+        assert_eq!(
+            producer.physical_prefix_hash().as_ref(),
+            Some(&witness.prefix_hash)
+        );
         assert_eq!(
             witness.prefix_hash,
             hex::encode(Sha256::digest(std::fs::read(path).unwrap()))

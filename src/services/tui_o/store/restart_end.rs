@@ -32,6 +32,8 @@ pub struct RestartEnd {
     pub binding_seq: u64,
     pub source: SourceId,
     pub cutoff: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tail_start: Option<u64>,
     pub prefix_hash: String,
     pub open_after: u64,
     pub native_turn_id: Option<String>,
@@ -215,10 +217,10 @@ pub(crate) fn complete_tail(provider: ShadowProvider, bytes: &[u8]) -> Result<bo
     Ok(true)
 }
 
-pub(crate) fn prefix(file: &fs::File, cutoff: u64) -> Result<(String, Vec<u8>), String> {
+pub(crate) fn prefix(file: &fs::File, witness: &RestartEnd) -> Result<(String, Vec<u8>), String> {
     use crate::services::tui_o::shadow::capture::MAX_PARTIAL_BYTES;
 
-    let mut reader = file.take(cutoff);
+    let mut reader = file.take(witness.cutoff);
     let mut hash = Sha256::new();
     let mut tail = Vec::new();
     let mut oversized = false;
@@ -245,6 +247,13 @@ pub(crate) fn prefix(file: &fs::File, cutoff: u64) -> Result<(String, Vec<u8>), 
     if reader.limit() != 0 || oversized {
         return Err("physical end prefix is short or its tail is oversized".into());
     }
+    if !tail.is_empty() {
+        complete_tail(witness.provider, &tail)?;
+    }
+    let start = (!tail.is_empty()).then(|| witness.cutoff - tail.len() as u64);
+    if start != witness.tail_start {
+        return Err("physical end tail boundary differs".into());
+    }
     Ok((hex::encode(hash.finalize()), tail))
 }
 
@@ -259,10 +268,7 @@ fn verify_source_eof(witness: &RestartEnd) -> Result<(), String> {
     {
         return Err("restart end source or EOF differs".into());
     }
-    let (hash, tail) = prefix(&file, witness.cutoff)?;
-    if !tail.is_empty() {
-        complete_tail(witness.provider, &tail)?;
-    }
+    let (hash, _) = prefix(&file, witness)?;
     let after = Fingerprint::of(&file.metadata().map_err(|error| error.to_string())?)
         .map_err(|error| error.to_string())?;
     if hash != witness.prefix_hash

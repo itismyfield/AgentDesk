@@ -31,6 +31,7 @@ pub enum TurnState {
 pub struct ChannelFact {
     pub binding: SourceBinding,
     pub through: u64,
+    pub tail_start: Option<u64>,
     pub state: TurnState,
     /// The open turn holds only `/effort`·`/model` echoes and their output: no model turn runs.
     pub local: bool,
@@ -484,12 +485,14 @@ impl InputFacts {
             CaptureOutcome::Batch(batch) => batch,
             CaptureOutcome::Anomaly(anomaly) => return Err(anomaly.detail),
         };
+        let mut tail_start = None;
         if let Some((snapshot, cutoff, expected)) = tail {
             if let Some(record) = self
                 .capture
                 .consume_physical_tail(snapshot, cutoff, expected)
                 .map_err(|error| error.to_string())?
             {
+                tail_start = Some(record.start);
                 batch.records.push(record);
             }
         }
@@ -640,6 +643,7 @@ impl InputFacts {
         Ok(ChannelFact {
             binding: self.binding.clone(),
             through,
+            tail_start,
             local: self.local && matches!(state, TurnState::Open { .. }),
             state,
         })
