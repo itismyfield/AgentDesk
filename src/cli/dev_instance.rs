@@ -5,6 +5,9 @@ use std::path::{Path, PathBuf};
 
 use clap::{Args, Subcommand};
 
+#[cfg(unix)]
+mod state_measure;
+
 #[derive(Args)]
 pub(crate) struct DevInstanceArgs {
     #[command(subcommand)]
@@ -13,6 +16,8 @@ pub(crate) struct DevInstanceArgs {
 
 #[derive(Subcommand)]
 enum DevInstanceAction {
+    #[cfg(unix)]
+    StateMeasure,
     CredentialWrite {
         #[arg(long)]
         root: PathBuf,
@@ -23,6 +28,10 @@ enum DevInstanceAction {
 
 pub(crate) fn execute(args: DevInstanceArgs) -> Result<(), String> {
     match args.action {
+        #[cfg(unix)]
+        DevInstanceAction::StateMeasure => {
+            state_measure::run().map_err(|_| "UNEVALUABLE".to_string())
+        }
         DevInstanceAction::CredentialWrite { root, name } => {
             credential_write(&root, &name, io::stdin().lock())
         }

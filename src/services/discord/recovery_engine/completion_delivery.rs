@@ -261,7 +261,7 @@ fn recovery_body_claim(
     state.tui_body_claim(destination)
 }
 
-fn o_owns_recovery_body(
+pub(super) fn o_owns_recovery_body(
     state: &super::inflight::InflightTurnState,
     destination: u64,
 ) -> Result<bool, IdentityError> {
@@ -398,13 +398,8 @@ pub(super) async fn relay_recovery_body_notice(
         && owned.is_ok()
         && let Some(shadow) = restart_notice::confirmed_provider(provider, state)
     {
-        #[cfg(unix)]
-        if matches!(owned, Ok(true)) {
-            super::super::outbound::completed_turn_ledger::o_pending::capture(provider, state)
-                .await;
-        }
-        restart_notice::schedule(http, shared, state, channel, shadow, text).await;
-        return RecoveryRelayOutcome::NoticeOnly;
+        let owner = matches!(owned, Ok(true)).then_some(provider);
+        return restart_notice::interrupt(http, shared, state, channel, shadow, text, owner).await;
     }
     let channel_id = match (owned, channel_id) {
         (Ok(true), Some(channel_id)) => channel_id,
