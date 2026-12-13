@@ -1,11 +1,10 @@
 //! Shared terminal metadata for Discord completion footers.
 
-use sqlx::Row;
-
 use super::{ProviderKind, SharedData};
 use crate::services::terminal_status_formatting::{
     format_elapsed_status, format_quota_status, format_subtext_lines,
 };
+use crate::services::turn_summary_line::quota;
 
 const ELAPSED_PREFIX: &str = "⏱ ";
 const RATE_LIMIT_PREFIX: &str = "⏳ ";
@@ -177,19 +176,15 @@ async fn terminal_rate_limit_summary(
     shared: &SharedData,
     provider: &ProviderKind,
 ) -> Option<String> {
-    let data = if let Some(pool) = shared.pg_pool.as_ref() {
-        let provider = provider.as_str();
-        sqlx::query("SELECT data FROM rate_limit_cache WHERE lower(provider) = lower($1) AND profile_id = 'default' LIMIT 1")
-            .bind(provider)
-            .fetch_optional(pool)
-            .await
-            .ok()
-            .flatten()
-            .and_then(|row| row.try_get::<String, _>("data").ok())
-    } else {
-        None
-    };
-    format_quota_status(data.as_deref(), chrono::Utc::now().timestamp())
+    let provider = quota::profile_quota_provider(provider.as_str())?;
+    let data: String = sqlx::query_scalar(
+        "SELECT data FROM rate_limit_cache WHERE lower(provider) = lower($1) AND profile_id = 'default' LIMIT 1",
+    )
+    .bind(provider)
+    .fetch_one(shared.pg_pool.as_ref()?)
+    .await
+    .ok()?;
+    format_quota_status(Some(&data), chrono::Utc::now().timestamp())
 }
 
 #[cfg(test)]
@@ -257,7 +252,6 @@ pub(in crate::services::discord) mod tests {
     #[tokio::test]
     async fn agy_default_quota_after_launch_cannot_identify_the_turn_account_pg() {
         use crate::services::provider_auth_profile::ProviderAuthOverlay;
-        use crate::services::turn_summary_line::quota;
 
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
