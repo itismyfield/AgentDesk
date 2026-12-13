@@ -10,14 +10,78 @@ pub(super) fn confirmed_provider(
     if row.runtime_kind_unknown_on_disk || row.routine_presentation.process_thread.is_some() {
         return None;
     }
-    match (provider, row.runtime_kind) {
+    shadow_for(provider, row.runtime_kind)
+}
+
+fn shadow_for(provider: &ProviderKind, kind: Option<RuntimeHandoffKind>) -> Option<ShadowProvider> {
+    match (provider, kind) {
         (ProviderKind::Claude, Some(RuntimeHandoffKind::ClaudeTui)) => Some(ShadowProvider::Claude),
         (ProviderKind::Codex, Some(RuntimeHandoffKind::CodexTui)) => Some(ShadowProvider::Codex),
         _ => None,
     }
 }
 
-pub(super) async fn schedule(
+pub(super) fn downtime_provider(
+    provider: &ProviderKind,
+    row: &inflight::InflightTurnState,
+) -> Option<ShadowProvider> {
+    if row.silent_turn
+        || row.headless_process_start
+        || super::super::is_synthetic_headless_message_id_raw(row.user_msg_id)
+        || row.provider_kind().as_ref() != Some(provider)
+    {
+        return None;
+    }
+    shadow_for(provider, row.own_channel_kind(row.channel_id))
+}
+
+impl inflight::InflightTurnState {
+    pub(in crate::services::discord) fn resumable_downtime(&self, current: u64) -> bool {
+        self.drain_before(current)
+            && self.born_generation != 0
+            && Some(self.born_generation) <= self.restart_generation
+            && self
+                .turn_nonce
+                .as_deref()
+                .is_some_and(|n| !n.trim().is_empty())
+            && self
+                .restart_attempt
+                .as_deref()
+                .is_some_and(|a| !a.is_empty())
+            && self
+                .provider_kind()
+                .and_then(|p| downtime_provider(&p, self))
+                .is_some()
+    }
+}
+
+pub(super) async fn interrupt(
+    http: &Arc<serenity::Http>,
+    shared: &Arc<SharedData>,
+    row: &inflight::InflightTurnState,
+    channel: ChannelId,
+    shadow: ShadowProvider,
+    text: &str,
+    owner: Option<&ProviderKind>,
+) -> RecoveryRelayOutcome {
+    let reserved = schedule(http, shared, row, channel, shadow, text).await;
+    let captured = match owner {
+        None => true,
+        #[cfg(unix)]
+        Some(provider) => {
+            super::super::outbound::completed_turn_ledger::o_pending::capture(provider, row).await
+        }
+        #[cfg(not(unix))]
+        Some(_) => false,
+    };
+    if reserved && captured {
+        RecoveryRelayOutcome::NoticeOnly
+    } else {
+        RecoveryRelayOutcome::SettlementPending
+    }
+}
+
+async fn schedule(
     http: &Arc<serenity::Http>,
     shared: &Arc<SharedData>,
     row: &inflight::InflightTurnState,

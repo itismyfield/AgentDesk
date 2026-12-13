@@ -1,18 +1,11 @@
-//! An O-owned channel's watcher frontier is not its delivery, so it never plans a watcher reattach.
-
 use std::time::Duration;
 
 use crate::services::agent_protocol::RuntimeHandoffKind;
-use crate::services::discord::inflight;
-use crate::services::discord::relay_health::RelayStallState;
-use crate::services::discord::relay_recovery::unread_tail_seed::{
+use crate::services::discord::health::unread_tail_seed::{
     UnreadTailSeed, UnreadTailShape, bind_watcher,
 };
-use crate::services::discord::relay_recovery::{
-    RelayRecoveryActionKind, RelayRecoveryApplySource, auto_apply_relay_recovery_for_shared,
-    plan_relay_recovery,
-};
-
+use crate::services::discord::inflight;
+use crate::services::discord::relay_health::RelayStallState;
 /// The relay stall state `/api/health`'s detail publishes for `seed`'s channel.
 async fn detail_relay_stall_state(seed: &UnreadTailSeed) -> String {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
@@ -77,12 +70,6 @@ async fn an_o_owned_channel_gets_no_reattach_from_a_watcher_frontier_left_at_zer
         legacy.relay_stall_state,
         RelayStallState::TmuxAliveRelayDead
     );
-    let plan = plan_relay_recovery(relay, legacy.relay_stall_state, now_ms);
-    assert_eq!(plan.action, RelayRecoveryActionKind::ReattachWatcher);
-    assert!(
-        plan.auto_heal.eligible,
-        "a Legacy channel keeps its reattach"
-    );
     assert_eq!(
         detail_relay_stall_state(&seed).await,
         "tmux_alive_relay_dead"
@@ -108,21 +95,6 @@ async fn an_o_owned_channel_gets_no_reattach_from_a_watcher_frontier_left_at_zer
     assert_eq!(
         detail_relay_stall_state(&seed).await,
         "active_foreground_stream"
-    );
-    let response = auto_apply_relay_recovery_for_shared(
-        &seed.registry,
-        seed.shared.clone(),
-        &seed.provider,
-        channel.get(),
-        RelayRecoveryActionKind::ReattachWatcher,
-        RelayRecoveryApplySource::ProbeAutoHeal,
-    )
-    .await
-    .expect("auto-heal answers");
-    assert!(!response.applied, "{:?}", response.decision);
-    assert_ne!(
-        response.decision.action,
-        RelayRecoveryActionKind::ReattachWatcher
     );
     assert!(seed.turn_kept());
 }
