@@ -335,18 +335,7 @@ impl ChannelSettlement {
                     return Err(Refusal::Contested(rival.key.clone()));
                 }
             }
-            Command::RecordBarrier(Barrier {
-                superseded_by: Some(supersession),
-            }) => {
-                let held = next
-                    .attempts
-                    .get(&supersession.by)
-                    .and_then(|owner| owner.phase.receipts())
-                    .and_then(|receipts| receipts.get(&supersession.receipt.kind));
-                if supersession.by == id || held != Some(&supersession.receipt) {
-                    return Err(Refusal::UnprovenSupersession);
-                }
-            }
+            Command::RecordBarrier(barrier) => barrier.validate(next, &id)?,
             Command::MarkKeyed
                 if matches!(
                     current,
