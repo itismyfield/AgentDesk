@@ -26,7 +26,7 @@ module PrNextestWiring
   NON_LIB_GATE = cache_gate("${{ !github.event.pull_request.draft && !cancelled() && needs.changes.outputs.rust_tests == 'true' }}", CACHE_MISS)
   MAIN_SWEEP_GATE = "${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}"
   FULL_SCRIPT_SELECTOR = "${{ needs.changes.outputs.sweep_proof == 'true' && 'full-sweep' || needs.changes.result }}"
-  CACHE_LOOKUP_SHA = "8bbee47aaee85b170569b2ebf668143cd114f662c48ddfa0190fe269f19ba629"
+  CACHE_LOOKUP_SHA = "731f4982ba77ec7102e27b0cb51caa24fc84333a4b6c9534f7d4a388d34d5e8a"
   MAIN_REUSE_JOB_SHA = "2edaef3c43d991402c824d13b6971e77ad56998713f4b3fa120d33693eba7e70"
 
   def self.proof_upload
