@@ -69,13 +69,16 @@ pub async fn post_serenity_message_with_nonce(
 /// Short stable fingerprint for outbound idempotency keys. Parts are separated
 /// before hashing so concatenated inputs cannot collide by boundary changes.
 pub fn outbound_fingerprint(parts: &[&str]) -> String {
+    outbound_full_fingerprint(parts).chars().take(16).collect()
+}
+
+pub(in crate::services::discord) fn outbound_full_fingerprint(parts: &[&str]) -> String {
     let mut hasher = Sha256::new();
     for part in parts {
         hasher.update(part.as_bytes());
         hasher.update([0]);
     }
-    let digest = hasher.finalize();
-    format!("{digest:x}").chars().take(16).collect()
+    format!("{:x}", hasher.finalize())
 }
 
 /// In-memory dedup table keyed on the serialized v3 outbound dedup key.

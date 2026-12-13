@@ -64,6 +64,27 @@ class ScopeAggregateTest(unittest.TestCase):
         self.assertEqual(json.loads(mixed_out), json.loads(single_out))
         self.assertEqual((single_reads, mixed_reads), (1, 1))
 
+    def test_observation_decodes_exact_ids_in_one_pass(self):
+        class CountingList(list):
+            passes = 0
+
+            def __iter__(self):
+                self.passes += 1
+                return super().__iter__()
+
+        ids = CountingList([FOCUS, OTHER_BINARY])
+        path = self.write("valid")
+        with patch.object(scope.json, "loads", return_value=observation(scope_ids=ids)):
+            row = scope.read_observation(path)
+        self.assertIsInstance(row.scope_ids, frozenset)
+        self.assertEqual(row.scope_ids, {tuple(FOCUS), tuple(OTHER_BINARY)})
+
+        bad = self.write("invalid", scope_ids=[FOCUS, FOCUS, ["agentdesk", ""]])
+        self.assertEqual(self.cli(), (
+            2, "", f"ERROR {bad}: scope_ids must contain [binary ID, test name] pairs\n"
+        ))
+        self.assertEqual(ids.passes, 1)
+
     def test_week_uses_exact_ids_and_accounts_for_censoring(self):
         failures = dict(full_failure_ids=[OTHER_BINARY], scope_miss_ids=[OTHER_BINARY])
         self.write("miss", **failures)

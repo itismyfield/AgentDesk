@@ -6,26 +6,13 @@ use super::QueueExitKind;
 use super::SharedData;
 use super::parse_dispatch_id;
 
-use crate::domain::outbound::alert_origin::strip_operational_alert_origin;
+use crate::domain::outbound::alert_origin::{encode_origin_marker, strip_operational_alert_origin};
 
 const MONITOR_AUTO_TURN_ORIGIN_LITERAL: &str = "[origin=monitor_auto_turn]";
 
 fn hidden_monitor_auto_turn_origin_marker() -> &'static str {
     static MARKER: OnceLock<String> = OnceLock::new();
-    MARKER.get_or_init(|| {
-        MONITOR_AUTO_TURN_ORIGIN_LITERAL
-            .bytes()
-            .flat_map(|byte| {
-                (0..8).rev().map(move |shift| {
-                    if (byte >> shift) & 1 == 1 {
-                        '\u{200C}'
-                    } else {
-                        '\u{200B}'
-                    }
-                })
-            })
-            .collect()
-    })
+    MARKER.get_or_init(|| encode_origin_marker(MONITOR_AUTO_TURN_ORIGIN_LITERAL))
 }
 
 pub fn prepend_monitor_auto_turn_origin(text: &str) -> String {
@@ -337,30 +324,35 @@ mod allowed_turn_sender_tests {
 
     #[test]
     fn announce_authored_operational_alert_does_not_trigger() {
-        let marked = prepend_operational_alert_origin(
-            "DISPATCH:1f3c2b1a-0000-4000-8000-000000000000\nwatchdog alert",
-        );
+        let body = "DISPATCH:1f3c2b1a-0000-4000-8000-000000000000\nwatchdog alert";
+        let marked = prepend_operational_alert_origin(body);
+        let monitor = super::prepend_monitor_auto_turn_origin(body);
+        assert_ne!(marked, monitor);
+        for (text, literal) in [
+            (&marked, "[origin=operational_alert]"),
+            (&monitor, "[origin=monitor_auto_turn]"),
+        ] {
+            let bits: Vec<_> = text.strip_suffix(body).unwrap().chars().collect();
+            assert_eq!(bits.len(), literal.len() * 8);
+            for (chunk, expected) in bits.chunks_exact(8).zip(literal.bytes()) {
+                let byte = chunk.iter().fold(0u8, |acc, &bit| match bit {
+                    '\u{200B}' => acc << 1,
+                    '\u{200C}' => (acc << 1) | 1,
+                    _ => panic!("invalid origin bit"),
+                });
+                assert_eq!(byte, expected);
+            }
+        }
+        let id = ANNOUNCE_ID;
         assert!(has_non_turn_provenance(&marked));
-        assert!(!is_allowed_turn_sender(
-            &[ANNOUNCE_ID],
-            Some(ANNOUNCE_ID),
-            ANNOUNCE_ID,
-            true,
-            &marked,
-        ));
+        assert!(!is_allowed_turn_sender(&[id], Some(id), id, true, &marked));
         let inline_body = "-# DISPATCH:inline watchdog alert";
         let inline = format!(
             "-# {}",
             prepend_operational_alert_origin("DISPATCH:inline watchdog alert")
         );
         assert!(
-            !is_allowed_turn_sender(
-                &[ANNOUNCE_ID],
-                Some(ANNOUNCE_ID),
-                ANNOUNCE_ID,
-                true,
-                &inline,
-            ),
+            !is_allowed_turn_sender(&[id], Some(id), id, true, &inline),
             "inline operational alert must be rejected by the real intake loop guard"
         );
         assert!(has_non_turn_provenance(&inline));

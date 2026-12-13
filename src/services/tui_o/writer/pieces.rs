@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
+use super::input_notices::{NoticeOrigin, needs_origin};
 use super::reply_anchor::{Coord, ReplyRef};
 pub use super::tool_cards::ToolCardInputs;
 use super::tool_cards::{ToolCardRun, ToolMeta};
@@ -15,7 +16,8 @@ use crate::services::tui_o::shadow::identity::{RecordFact, UnitContent, classify
 use crate::services::tui_o::shadow::seal::{SealOutcome, SealRegistry};
 use crate::services::tui_o::shadow::unit_plan::{UnitPlan, plan_with_version, split_payload};
 use crate::services::tui_o::shadow::{
-    CapturedRecord, ShadowProvider, SourceId, THINKING_LABEL_VERSION, UnitKey, UnitKind,
+    CapturedRecord, IDENTITY_VERSION, ShadowProvider, SourceId, THINKING_LABEL_VERSION, UnitKey,
+    UnitKind,
 };
 use crate::services::tui_turn_state::TuiTurnState;
 
@@ -167,15 +169,26 @@ impl UnitDeriver {
         self.notices.take_evidence()
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn derive_scoped(
         &mut self,
         record: &CapturedRecord,
-        source: &crate::services::tui_o::shadow::SourceId,
+        source: &SourceId,
         version: u32,
-        origin: Result<super::input_notices::NoticeOrigin, String>,
+        origin: Result<NoticeOrigin, String>,
         logical_session: impl Fn() -> Option<String>,
     ) -> Vec<Derived> {
-        let mut derived = self.derive_with_session(record, version, logical_session);
+        let derived = self.derive_with_session(record, version, logical_session);
+        self.scope(derived, source, record, origin)
+    }
+
+    fn scope(
+        &mut self,
+        mut derived: Vec<Derived>,
+        source: &SourceId,
+        record: &CapturedRecord,
+        origin: Result<NoticeOrigin, String>,
+    ) -> Vec<Derived> {
         let coord = Coord {
             source: source.clone(),
             range: record.start..record.end,
@@ -189,27 +202,21 @@ impl UnitDeriver {
                 }
             }
         }
-        if self.notices.enabled() {
-            match self
-                .notices
-                .project_record(self.channel, self.provider, source, record, origin)
-            {
-                Ok(Some(mut piece)) => {
-                    // A notice is fenced by the same owner generation as the outputs it precedes.
-                    if let Some(origin) = &self.output_origin {
-                        piece.output_origin = Some(origin.seal(&piece.payload));
-                    }
-                    derived.insert(0, Derived::Piece(piece))
-                }
-                Ok(None) => {}
-                Err(_) => {}
+        if self.notices.enabled()
+            && let Ok(Some(mut piece)) =
+                self.notices
+                    .project_record(self.channel, self.provider, source, record, origin)
+        {
+            if let Some(origin) = &self.output_origin {
+                piece.output_origin = Some(origin.seal(&piece.payload));
             }
+            derived.insert(0, Derived::Piece(piece))
         }
         derived
     }
 
     /// Names the transcript the next records come from; turn summaries stay per transcript.
-    pub(crate) fn enter_source(&mut self, source: &crate::services::tui_o::shadow::SourceId) {
+    pub(crate) fn enter_source(&mut self, source: &SourceId) {
         if self.source.as_ref() != Some(source) {
             self.source = Some(source.clone());
             self.user_uploads = UserUploads::default();
@@ -229,19 +236,47 @@ impl UnitDeriver {
         &mut self.restart
     }
 
-    pub(super) fn restart_before(
+    pub(super) fn derive_owed(
         &mut self,
-        source: &crate::services::tui_o::shadow::SourceId,
+        (source, key): (&SourceId, &str),
         record: &CapturedRecord,
+        version: u32,
+        notice_origin: impl Fn() -> Result<NoticeOrigin, String>,
     ) -> Vec<Derived> {
-        let binding = crate::services::tui_o::shadow::SourceBinding {
-            channel_id: self.channel,
-            provider: self.provider,
-            source: source.clone(),
+        self.enter_source(source);
+        let mut parsed = self.classify_record(record, IDENTITY_VERSION);
+        let mut ended = self
+            .restart
+            .before(
+                (self.channel, self.provider),
+                (source, key),
+                record,
+                parsed.as_ref().ok(),
+            )
+            .map_or_else(Vec::new, |ended| self.end_projection(&ended));
+        if version != IDENTITY_VERSION
+            && let Ok((value, facts)) = &mut parsed
+        {
+            *facts = classify_with_version(self.provider, value, version);
+        }
+        let origin = self.notices.enabled().then(|| {
+            if needs_origin(record) {
+                notice_origin()
+            } else {
+                Err("input notice candidate absent".into())
+            }
+        });
+        let logical_session = || notice_origin().ok().map(|origin| origin.logical_session);
+        let derived = self.derive_parsed(record, version, logical_session, parsed);
+        let derived = match origin {
+            Some(origin) => self.scope(derived, source, record, origin),
+            None => derived,
         };
-        self.restart
-            .before(&binding, record)
-            .map_or_else(Vec::new, |ended| self.end_projection(&ended))
+        if ended.is_empty() {
+            return derived;
+        }
+        ended.extend(derived);
+        ended
     }
 
     pub(super) fn end_projection(&mut self, ended: &super::restart_end::Ended) -> Vec<Derived> {
@@ -270,7 +305,7 @@ impl UnitDeriver {
 
     /// Units in record order; a repeated key with the same plan (a fork copy) yields nothing.
     pub fn derive(&mut self, record: &CapturedRecord) -> Vec<Derived> {
-        self.derive_with_version(record, crate::services::tui_o::shadow::IDENTITY_VERSION)
+        self.derive_with_version(record, IDENTITY_VERSION)
     }
 
     pub fn derive_with_version(
@@ -287,11 +322,30 @@ impl UnitDeriver {
         identity_version: u32,
         logical_session: impl Fn() -> Option<String>,
     ) -> Vec<Derived> {
-        if record.line.iter().all(u8::is_ascii_whitespace) {
-            return Vec::new();
-        }
-        let value = match serde_json::from_slice(&record.line) {
-            Ok(value) => value,
+        let parsed = self.classify_record(record, identity_version);
+        self.derive_parsed(record, identity_version, logical_session, parsed)
+    }
+
+    fn classify_record(
+        &self,
+        record: &CapturedRecord,
+        version: u32,
+    ) -> serde_json::Result<(serde_json::Value, Vec<RecordFact>)> {
+        let value = serde_json::from_slice(&record.line)?;
+        let facts = classify_with_version(self.provider, &value, version);
+        Ok((value, facts))
+    }
+
+    fn derive_parsed(
+        &mut self,
+        record: &CapturedRecord,
+        identity_version: u32,
+        logical_session: impl Fn() -> Option<String>,
+        parsed: serde_json::Result<(serde_json::Value, Vec<RecordFact>)>,
+    ) -> Vec<Derived> {
+        let (value, facts) = match parsed {
+            Ok(parsed) => parsed,
+            Err(_) if record.line.iter().all(u8::is_ascii_whitespace) => return Vec::new(),
             Err(error) => {
                 return vec![Derived::Blocked {
                     reason: format!("unparseable record at {}: {error}", record.start),
@@ -325,7 +379,7 @@ impl UnitDeriver {
                             .as_str()
                             .is_none_or(|session| session == source.session_id.as_str()))
             });
-        for fact in classify_with_version(self.provider, &value, identity_version) {
+        for fact in facts {
             match fact {
                 RecordFact::Unit(native_key, kind, content) => {
                     let (channel_id, provider) = (self.channel, self.provider);

@@ -11,8 +11,8 @@ subcommand starts the server.
 
 Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this file drifts.
 
-- Top-level commands: 44
-- Commands including nested subcommands: 88
+- Top-level commands: 43
+- Commands including nested subcommands: 86
 
 ## Global options
 
@@ -99,8 +99,6 @@ Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this 
 | [`agentdesk provider-cli cleanup`](#agentdesk-provider-cli-cleanup) | List paths eligible for cleanup (dry-run only — deletion not implemented) |  |
 | [`agentdesk provider-cli run`](#agentdesk-provider-cli-run) | Run full migration orchestration up to CanaryActive |  |
 | [`agentdesk provider-cli resume`](#agentdesk-provider-cli-resume) | Resume migration from the current persisted state |  |
-| [`agentdesk show`](#agentdesk-show) | Inspect deterministic session-binding values (epic #2285 E1). |  |
-| [`agentdesk show session-name`](#agentdesk-show-session-name) | Print the expected tmux session name for a Discord channel. |  |
 | [`agentdesk health`](#agentdesk-health) | Show consolidated health snapshot of the current node (server status, dcserver pid, last deploy time, queue lag, Discord/disk/outbox). |  |
 | [`agentdesk machine-compare`](#agentdesk-machine-compare) | Compare release/main/dev state across every registered worker node (`mac-mini`, `mac-book`, …). Renders a side-by-side table with dcserver pid, last deploy, queue lag, and a `diff` column. |  |
 | [`agentdesk activity`](#agentdesk-activity) | Time-windowed activity report: commits / closed issues / merged PRs / deploys / incidents in a single table. Uses gh + git + AgentDesk API. |  |
@@ -938,27 +936,6 @@ Usage: `agentdesk provider-cli resume [OPTIONS] <PROVIDER>`
 |---|---|---|---|
 | `<PROVIDER>` | `String` |  | Provider to resume |
 | `--skip-confirm` | flag |  | Skip operator confirmation gate after canary passes (alias `--auto-promote`) |
-
-## `agentdesk show`
-
-Inspect deterministic session-binding values (epic #2285 E1).
-
-Usage: `agentdesk show <COMMAND>`
-
-Subcommands:
-
-- `session-name` — Print the expected tmux session name for a Discord channel.
-
-### `agentdesk show session-name`
-
-Print the expected tmux session name for a Discord channel.
-
-Usage: `agentdesk show session-name [OPTIONS]`
-
-| Argument | Value | Default | Description |
-|---|---|---|---|
-| `--channel <CHANNEL>` (required) | `String` |  | Discord channel id (or stable channel identifier) — same value AgentDesk uses when composing the tmux session name. |
-| `--provider <PROVIDER>` | `String` |  | Provider to encode in the session name. Required unless the channel name ends in a registered provider suffix (`-cc`, `-cdx`, `-gm`, `-oc`, `-qw`). The CLI deliberately does not read live channel bindings — operator output must be reproducible from arguments alone. |
 
 ## `agentdesk health`
 

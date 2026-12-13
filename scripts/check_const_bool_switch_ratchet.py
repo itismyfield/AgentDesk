@@ -46,9 +46,9 @@ def declarations(text: str) -> list[tuple[int, str]]:
         code = strip_line(raw, state)
         if mode == "normal" and CFG_TEST_RE.search(code):
             mode = "armed"
-        if mode == "normal":
-            if pending and VALUE_RE.match(code):
-                found.append(pending)
+        if mode == "normal" and pending and VALUE_RE.match(code):
+            found.append(pending)
+        if mode == "normal" and "const" in code and "bool" in code:
             found.extend((lineno, match.group(1)) for match in CONST_RE.finditer(code))
             opened = OPEN_RE.search(code)
             pending = (lineno, opened.group(1)) if opened else None

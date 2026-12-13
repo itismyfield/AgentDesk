@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import functools
 import inspect
 import io
 import json
@@ -50,6 +51,7 @@ def valid_records(status=0):
     return records
 
 
+@functools.cache
 def scalar():
     return step_of(yaml.safe_load(NIGHTLY.read_text())["jobs"], "postgres_full", PG_STEP)["run"]
 
@@ -217,6 +219,19 @@ class BoundaryRuntimeTests(unittest.TestCase):
             self.assertEqual(o.records[-1]["phase"], "exit")
             self.assertEqual(o.records[-1]["owner_status"], 0)
             self.assertEqual([r["sequence"] for r in o.records], [1, 2])
+
+    def test_default_fixture_reads_nightly_step_once_and_explicit_script_runs_as_given(self):
+        scalar.cache_clear()
+        with mock.patch(f"{__name__}.step_of", wraps=step_of) as lookup:
+            for _ in range(2):
+                with launch() as (p, d):
+                    o = outcome(p, d)
+                    self.assertEqual(runtime_problems(o, 0), [])
+                    self.assertEqual(o.records[-1]["owner_status"], 0)
+            with launch('printf "%s\\n" explicit > "$CASE/argv"\n') as (p, d):
+                o = outcome(p, d)
+                self.assertEqual((o.status, o.argv, o.records), (0, ["explicit"], []))
+        self.assertEqual(lookup.call_count, 1)
 
     def test_cargo_status_is_preserved(self):
         for mode, status in (("ok", 0), ("fail", 101), ("int", 130), ("term", 143)):

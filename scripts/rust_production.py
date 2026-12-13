@@ -53,20 +53,33 @@ def _only_inner_attributes_before(code: str, end: int) -> bool:
     return True
 
 
+def _production_source(path: Path, parsed: RustSource | None) -> tuple[str, list[str]]:
+    if parsed is not None:
+        return "\n".join(parsed.text.splitlines()), parsed.code_lines
+    raw_lines = path.read_text(encoding="utf-8").splitlines()
+    state = StripState()
+    return "\n".join(raw_lines), [strip_line(raw, state).ljust(len(raw)) for raw in raw_lines]
+
+
 def production_lines(path: Path, *, parameter_gates: set[int] | None = None, gate_start: int | None = None,
                      parameter_ranges: dict[int, int] | None = None, handled_gates: set[int] | None = None,
                      parsed: RustSource | None = None):
     """Yield production-line metadata; optionally collect parameter cfg offsets for one gate."""
-    state = StripState()
-    raw_lines = (parsed.text if parsed is not None else path.read_text(encoding="utf-8")).splitlines()
-    code_lines = parsed.code_lines if parsed is not None else [strip_line(raw, state).ljust(len(raw)) for raw in raw_lines]
+    source, code_lines = _production_source(path, parsed)
+    yield from _classify_lines(source, code_lines, parameter_gates=parameter_gates, gate_start=gate_start,
+                               parameter_ranges=parameter_ranges, handled_gates=handled_gates)
+
+
+def _classify_lines(source: str, code_lines: list[str], *, parameter_gates: set[int] | None = None,
+                    gate_start: int | None = None, parameter_ranges: dict[int, int] | None = None,
+                    handled_gates: set[int] | None = None):
     line_starts: list[int] = []
     offset = 0
     for code in code_lines:
         line_starts.append(offset)
         offset += len(code) + 1
     full_code = "\n".join(code_lines)
-    all_matches = list(_cfg_test_only_matches(full_code, source="\n".join(raw_lines)))
+    all_matches = list(_cfg_test_only_matches(full_code, source=source))
     file_test_only = any(
         match.is_inner and _only_inner_attributes_before(full_code, match.start())
         for match in all_matches
@@ -254,7 +267,8 @@ def _production_text(path: Path, *, handled_gates: set[int] | None = None, parse
         from generate_inventory_docs import ParseError, scan_balanced
     except ModuleNotFoundError:
         from scripts.generate_inventory_docs import ParseError, scan_balanced
-    classified = list(production_lines(path, handled_gates=handled_gates, parsed=parsed))
+    source, code_lines = _production_source(path, parsed)
+    classified = list(_classify_lines(source, code_lines, handled_gates=handled_gates))
     lines = [
         code if countable else " " * len(code)
         for _line, code, countable in classified
@@ -265,7 +279,6 @@ def _production_text(path: Path, *, handled_gates: set[int] | None = None, parse
         line_starts.append(offset)
         offset += len(line) + 1
     full_code = "\n".join(code for _line, code, _countable in classified)
-    source = "\n".join((parsed.text if parsed is not None else path.read_text(encoding="utf-8")).splitlines())
     for match in _cfg_test_only_matches(full_code, source=source):
         if handled_gates and match.start() in handled_gates:
             continue

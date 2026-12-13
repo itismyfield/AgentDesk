@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 from collections import Counter
 from dataclasses import dataclass
+from functools import lru_cache
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -86,9 +87,12 @@ def crate_sources(root: Path) -> set[Path]:
 
 
 def requires_test(predicate: str, *, dependency_test: bool = True) -> bool:
-    return bool(TEST_WORD.search(predicate)) and cfg_requires_test(
-        predicate.strip().removesuffix(","), strict=not dependency_test, dependency_test=dependency_test
-    )
+    return bool(TEST_WORD.search(predicate)) and _requires_test(predicate.strip().removesuffix(","), dependency_test)
+
+
+@lru_cache(maxsize=512)
+def _requires_test(predicate: str, dependency_test: bool) -> bool:
+    return cfg_requires_test(predicate, strict=not dependency_test, dependency_test=dependency_test)
 
 
 def end_group(code: str, opening: int) -> int:
@@ -225,9 +229,10 @@ def check(root: Path, found: dict[str, Finding], base_ref: str, *, prune: bool =
     baseline_text = baseline_path.read_bytes().decode("utf-8")
     baseline = baseline_rows(baseline_text)
     base = git(root, "rev-parse", "--verify", f"{base_ref}^{{commit}}").strip()
-    base_has_baseline = git(root, "ls-tree", base, "--", BASELINE)
+    tree = git(root, "ls-tree", "-z", "--name-only", base, "--", BASELINE, ATTACH)
+    base_paths = {path for path in tree.split("\0") if path}
     growth = set()
-    if base_has_baseline:
+    if BASELINE in base_paths:
         growth = baseline - baseline_rows(git(root, "show", f"{base}:{BASELINE}"))
     else:
         digest = sha256("".join(row + "\n" for row in sorted(baseline)).encode("utf-8")).hexdigest()
@@ -242,7 +247,7 @@ def check(root: Path, found: dict[str, Finding], base_ref: str, *, prune: bool =
         print(f"CFG_TEST_BASELINE_STALE {row}")
     attach_path = root / ATTACH
     attach = baseline_rows(attach_path.read_text("utf-8")) if attach_path.is_file() else set()
-    previous = baseline_rows(git(root, "show", f"{base}:{ATTACH}")) if attach and git(root, "ls-tree", base, "--", ATTACH) else set()
+    previous = baseline_rows(git(root, "show", f"{base}:{ATTACH}")) if attach and ATTACH in base_paths else set()
     attached_growth = attach - previous
     for row in sorted(attached_growth):
         print(f"CFG_TEST_ATTACH_FAIL added row {row}")

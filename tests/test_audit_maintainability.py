@@ -1144,21 +1144,21 @@ class DiscordChannelStorePathCheck(unittest.TestCase):
 
 class GitSubprocessCheck(unittest.TestCase):
     def test_flags_git_command_outside_services_git(self) -> None:
-        body = """
-        let out = Command::new("git").args(["status"]).output()?;
-        """
-        clean = """
-        let _ = Command::new("ls").output();
-        """
-        with _FakeSrcTree(
-            {
-                "src/services/maintenance/foo.rs": body,
-                "src/services/git/runner.rs": body,  # exempt by path
-                "src/services/other.rs": clean,
-            }
-        ):
+        direct, split = "src/services/maintenance/foo.rs", "src/services/bar.rs"
+        body = 'let out = Command::new("git").args(["status"]).output()?;'
+        clean = 'let _ = Command::new("ls").output();'
+        files = {
+            direct: body,
+            "src/services/git/runner.rs": body,
+            "src/services/other.rs": clean,
+            split: 'fn run() {\n    Command::new("g/**/it").output();\n}',
+        }
+        with _FakeSrcTree(files), mock.patch.object(
+            git_subprocess, "strip_rust_comments", wraps=common.strip_rust_comments
+        ) as strip:
             hits = list(git_subprocess.CHECK.runner(set()))
-        self.assertEqual(_files(hits), {"src/services/maintenance/foo.rs"})
+        self.assertNotIn(mock.call(clean), strip.call_args_list)
+        self.assertEqual([(h.file, h.line) for h in hits], [(split, 2), (direct, 1)])
 
 
 class LegacySqliteCheck(unittest.TestCase):

@@ -74,19 +74,6 @@ fn chrome_rows(pane: &str) -> Vec<&str> {
     chrome.map(|(_, row)| *row).collect()
 }
 
-/// Claude's own `esc to interrupt` offer, in the footer or on a spinner row: what an unread turn
-/// stops on. Spinner chrome over the painted composer is not enough without the turn's identity.
-pub(super) fn interrupt_offered(pane: &str) -> bool {
-    !veto(pane) && screen::tmux_recent_lines_show_claude_tui_interrupt_chrome(&chrome_rows(pane))
-}
-
-/// A token stop's evidence. A streaming tail keeps Escape over a draft or modal as it always
-/// has; a pane that decides alone shares the veto.
-pub(super) fn token_evidence(pane: &str, streaming: bool) -> (bool, bool, bool) {
-    let (ready, active, draft) = legacy_evidence(pane);
-    (ready, active && (streaming || !veto(pane)), draft)
-}
-
 pub fn legacy_evidence(pane: &str) -> (bool, bool, bool) {
     // Only chrome a running turn paints counts, never the same words in a prompt or a reply; a
     // spinner frame also counts above the exactly empty composer Claude keeps painted meanwhile.

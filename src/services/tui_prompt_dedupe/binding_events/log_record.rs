@@ -15,7 +15,8 @@ pub(super) fn open_for_append(path: &Path) -> io::Result<File> {
 
 /// A log line: the event plus whether its source passed the Claude source check and when its hook
 /// was published. Both sit beside the event so readers of `BindingEvent` see the same record.
-#[derive(Clone, Deserialize)]
+#[derive(Deserialize)]
+#[cfg_attr(not(test), derive(Clone))]
 pub(super) struct Logged {
     #[serde(flatten)]
     pub(super) event: BindingEvent,

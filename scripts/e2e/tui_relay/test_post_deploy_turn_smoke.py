@@ -1160,11 +1160,11 @@ class CellResetTest(unittest.TestCase):
             self.reset(cell)
         self.assertEqual(self.calls, [])
 
-    def test_tui_cell_mapped_to_herdr_has_no_reset_effects(self):
+    def test_tui_cells_mapped_to_herdr_reset_busy_residue_under_lease(self):
         with self.config.open("a", encoding="utf-8") as handle:
-            handle.write("session_hosts: {herdr: {channels: {'222': local}}}\n")
-        self.reset()
-        self.assertEqual(self.calls, [])
+            handle.write("session_hosts: {herdr: {channels: {'222': local, '333': local}}}\n")
+        self.test_busy_residue_reset_then_real_preflight_idle_for_both_providers()
+        self.assertEqual(self.lock_observations, [("release", True), ("clear", True), ("ack", True)] * 2)
 
     def test_cli_resets_cells_once_then_refreshes_preflight_snapshots(self):
         detail, sessions = self.root / "detail.json", self.root / "sessions.json"

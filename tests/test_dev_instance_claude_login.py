@@ -12,6 +12,9 @@ from scripts.dev_instance.files import InstanceError
 from scripts.dev_instance.manifest import child_environment, validate
 
 
+NO_OPT_IN_PREPARE_SHA256 = 'cd148d41a05d1f980cb2cb5b59d19f3431738a0de46213af939d329308eaddc2'
+
+
 class ClaudeLoginTests(TestCase):
     def setUp(self):
         self.fixture = declarations.InstanceDeclarationTests()
@@ -95,7 +98,7 @@ class ClaudeLoginTests(TestCase):
             self.assertIsNone(driver.preserve_instance_log(manifest))
             self.assertIsNone(driver.preserve_instance_log({}))
         self.assertEqual(self._prepare_golden(manifest), before)
-        self.assertEqual(before, '209b636a47f0d8fce92a71559c05d486f51e949ce8114baeffee64a4f62f69ff')
+        self.assertEqual(before, NO_OPT_IN_PREPARE_SHA256)
         changed = {**manifest, 'claude_login': self.login, 'root': str(self.fixture.home/'outside')}
         with self.assertRaises(InstanceError):
             driver.preserve_instance_log(changed)
@@ -147,7 +150,7 @@ class ClaudeLoginTests(TestCase):
     def test_no_opt_in_preserves_original_prepare_files_and_environment_golden(self):
         manifest = self.fixture.prepare()
         self.assertFalse(list(Path(manifest['root']).rglob('.claude.json')))
-        self.assertEqual(self._prepare_golden(manifest), '209b636a47f0d8fce92a71559c05d486f51e949ce8114baeffee64a4f62f69ff')
+        self.assertEqual(self._prepare_golden(manifest), NO_OPT_IN_PREPARE_SHA256)
 
     def test_opt_in_binds_manifest_receipt_and_only_claude_catalog(self):
         m = self.fixture.prepare(claude_login=self.login)
@@ -318,6 +321,30 @@ class ClaudeLoginTests(TestCase):
             self.assertEqual(result.stdout, 'fixture-tmux\n')
             (directory/'codex').write_text('unexpected executable')
             with self.assertRaises(InstanceError):child_environment(m, {})
+
+    @patch("scripts.dev_instance.config.sys.platform", "linux")
+    def test_linux_launch_refuses_redirected_slot_and_legacy_operating_home(self):
+        home = self.fixture.home
+        slot = home / ".adk/dev/claude-login/slot-3"
+        slot.mkdir(mode=0o700, parents=True)
+        credential = slot / ".credentials.json"
+        credential.write_text("SYNTHETIC_TEST_LOGIN")
+        credential.chmod(0o600)
+        login = {**self.login, "mode": "test_slot", "config_dir": str(slot)}
+        manifest = self.fixture.prepare(claude_login=login)
+        data = manifest["claude_login"]["config_dir"]
+        self.assertEqual(child_environment(manifest, {})["CLAUDE_CONFIG_DIR"], data)
+        backup = home / ".claude-swap-backup"
+        slot.parent.rename(backup)
+        slot.parent.symlink_to(backup, target_is_directory=True)
+        operating = backup / "slot-3/.credentials.json"
+        operating.write_text("SYNTHETIC_OPERATING_LOGIN")
+        with patch.object(Path, "open", side_effect=AssertionError("must not open credentials")):
+            for binding in (manifest["claude_login"], self.login):
+                with self.subTest(mode=binding["mode"]), self.assertRaises(InstanceError):
+                    child_environment({**manifest, "claude_login": binding}, {})
+        self.assertFalse(list(Path(manifest["root"]).rglob(".credentials.json")))
+        self.assertEqual(operating.read_text(), "SYNTHETIC_OPERATING_LOGIN")
 
     def test_linux_test_slot_blocks_until_login_and_never_touches_operating_credentials(self):
         import contextlib
