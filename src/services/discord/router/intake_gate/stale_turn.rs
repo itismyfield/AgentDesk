@@ -214,26 +214,6 @@ async fn stale_turn_release_admitted(
     StaleTurnAdmission::Kept
 }
 
-/// #2044 F7 (P3 — documentation): invariant note.
-///
-/// This recovery path delegates the `cancelled` flag + `global_active`
-/// decrement to `stall_recovery::finalize_orphaned_clear`, which has
-/// owned both side-effects since #1446 (see `stall_recovery.rs:65-89`):
-///   1. it calls `turn_bridge::cancel_active_token` on the removed
-///      token — that helper sets `token.cancelled = true` so any
-///      watchdog/voice-barge-in holding an Arc to the same token sees
-///      the cancellation;
-///   2. it calls `saturating_decrement_global_active`, mirroring what
-///      the normal `turn_bridge::mod.rs:3132-3141` and
-///      `tmux.rs:2052-2061` cleanup sites do inline.
-///
-/// Therefore this site MUST NOT also poke `cancelled` / `global_active`
-/// — doing so would double-decrement the counter (already saturating
-/// in `finalize_orphaned_clear`, but the duplicate is still a smell)
-/// and confuse audit logs. If a future change splits
-/// `finalize_orphaned_clear` or makes either side-effect conditional,
-/// this comment and the comments in the bridge/tmux peer sites must
-/// move in lockstep.
 async fn release_queue_blocked_stale_active_turn(
     shared: &std::sync::Arc<SharedData>,
     provider: &ProviderKind,

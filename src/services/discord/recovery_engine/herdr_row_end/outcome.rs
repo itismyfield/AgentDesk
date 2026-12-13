@@ -88,7 +88,10 @@ pub(super) fn settle(
 }
 
 /// The exact episode a restart cut; a row without one keeps the transport notice.
-fn restart_intent(provider: &ProviderKind, row: &inflight::InflightTurnState) -> Option<Intent> {
+pub(super) fn restart_intent(
+    provider: &ProviderKind,
+    row: &inflight::InflightTurnState,
+) -> Option<Intent> {
     let shadow = match provider {
         ProviderKind::Claude => ShadowProvider::Claude,
         ProviderKind::Codex => ShadowProvider::Codex,
