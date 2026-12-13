@@ -251,6 +251,11 @@ HEAD가 나중에 바뀌어도 정리할 수 있다. 오래된 RUNNING/HOLD rece
 비교할 각 worktree의 실제 HEAD와 그 빌드의 SHA256을 지정한다. 일반 `up`과 같은 자원 한도와
 lease를 사용하며 Gateway, intake·outbox 소비자, provider는 시작하지 않는다.
 
+빌드 시 `scripts/build_token.py --release-source`로 `target/debug/agentdesk.source.json`을
+함께 만든다. 측정은 이 기록의 `source_sha`와 `sha256`을 각각 깨끗한 작업 나무의 HEAD와
+열어 둔 실행 이미지에 대조한다. 기록이 없거나 이전 커밋의 산출물이면 기동 전에
+`UNEVALUABLE`로 종료한다.
+
 `--source`는 인스턴스 밖에 보관하는 비공개 JSON 파일이다. 아래 값은 격리 fixture 예시다.
 `runtime`에는 일관된 시점에 별도로 내보낸 `injected_frames.json`과
 `discord_pending_queue/<provider>/[<token>/]<channel>.json`을 둔다.
@@ -274,6 +279,10 @@ socket과 PG의 role, database, port, data directory를 확인한다. 측정용 
 종료 코드 0을 확인한다. 일반 `up`의 PG는 기존처럼 빠른 종료와 체크포인트를 사용한다.
 시험 DB에만 `release-migrate-postgres`를 적용하고 사본을 적재한다. SHARE fence와
 custody lock도 시험 DB에서만 사용한다. migration, 복사, psql, 측정은 공통 wall deadline을 사용한다.
+대상 intake는 receipt와 참조 행을 같은 그룹에 넣어 최대 128그룹씩 커밋한다. 전체 적재와
+행 수 확인이 끝난 뒤에만 `STATE_COPY`를 출력할 수 있다. 큐의 사용자·메시지 번호는 가명화하고
+admission 문맥에서는 판정에 필요한 두 origin 경로만 남긴다. 복원할 수 없는 opaque bind는
+`UNEVALUABLE`이다. 복사 중 취소되면 자식 회수 여부를 확인해 같은 종료 절차로 정리한다.
 
 ```sh
 scripts/dev-instance.sh measure --instance "$uuid" --head "$head" \

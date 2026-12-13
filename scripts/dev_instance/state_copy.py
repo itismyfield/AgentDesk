@@ -182,20 +182,23 @@ class Measurement:
             command = ["release-migrate-postgres"]
         fd = self.image.fileno()
         remaining(self.deadline)
-        child = self.spawn([str(self.binary), *command], cwd=self.root, env=env, close_fds=True,
-                           executable=f"/proc/self/fd/{fd}" if sys.platform.startswith("linux") else str(self.binary),
-                           pass_fds=(self.lease.fd, fd), text=True, stdin=subprocess.PIPE,
-                           stdout=subprocess.PIPE if probe else subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            child = self.spawn([str(self.binary), *command], cwd=self.root, env=env, close_fds=True,
+                               executable=f"/proc/self/fd/{fd}" if sys.platform.startswith("linux") else str(self.binary),
+                               pass_fds=(self.lease.fd, fd), text=True, stdin=subprocess.PIPE,
+                               stdout=subprocess.PIPE if probe else subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except KeyboardInterrupt:
+            raise CleanupPending(self.process) from None
         try:
             output, _ = child.communicate(json.dumps(request) if probe else "", timeout=remaining(self.deadline))
         finally:
-            if child.poll() is None:
-                self.stop_end = time.monotonic() + self.spec["stop_grace"]
-                child.kill()
-                try:
+            try:
+                if child.poll() is None:
+                    self.stop_end = time.monotonic() + self.spec["stop_grace"]
+                    child.kill()
                     child.wait(timeout=remaining(self.stop_end))
-                except (TimeoutError, subprocess.TimeoutExpired):
-                    raise CleanupPending(child) from None
+            except (KeyboardInterrupt, OSError, subprocess.TimeoutExpired):
+                raise CleanupPending(child) from None
             if probe:
                 self.probe_exit = child.returncode
         if child.returncode:
@@ -276,20 +279,36 @@ class Measurement:
         self.process, self.ready = process, ready
         self.root_stat = self.root.lstat()
         running = ready["state"] == "RUNNING"
+        can_ack = True
+        handlers = {}
         try:
             if running:
+                for sig in (signal.SIGINT, signal.SIGTERM):
+                    handlers[sig] = signal.signal(sig, signal.default_int_handler)
                 self.measure()
         except CleanupPending:
+            can_ack = False
             raise
         except (TimeoutError, subprocess.TimeoutExpired):
             self.result["status"] = "TIMEOUT"
+        except KeyboardInterrupt:
+            self.result.update(status="UNEVALUABLE", cancelled=True)
+            self.result["evidence"].clear()
         except (ValueError, KeyError, TypeError, OSError, AttributeError, RecursionError, OverflowError):
             self.result["status"] = "UNEVALUABLE"
+        finally:
+            for sig, previous in handlers.items():
+                signal.signal(sig, previous)
+            if can_ack:
+                self.close(process, control, ready)
+        return self.result
+
+    def close(self, process, control, ready):
         end = self.stop_end or time.monotonic() + self.spec["stop_grace"]
         try:
             self.lease.verify()
             final = ready
-            if running:
+            if ready["state"] == "RUNNING":
                 keeper.send(control, dict(nonce=self.lease.nonce, probe_exit=self.probe_exit, deadline=end))
                 control.settimeout(remaining(end))
                 final = keeper.receive(control)
@@ -301,7 +320,7 @@ class Measurement:
         except (ValueError, KeyError, OSError, EOFError, subprocess.TimeoutExpired):
             raise CleanupPending(process) from None
         fields = ("probe", "keeper_pid", "close_order", "known_resources_closed", "gateway_exit_confirmed")
-        return {**self.result, **{key: final[key] for key in fields}}
+        self.result.update({key: final[key] for key in fields})
 
 
 def alias(value):
@@ -327,6 +346,24 @@ def _projection(column, expression):
     return expression or column
 
 
+def _load_intake(columns):
+    return [f"CREATE TEMP TABLE intake_stage AS SELECT {columns}, 0::bigint AS batch FROM public.intake_outbox WITH NO DATA;",
+            "\\copy pg_temp.intake_stage FROM 'intake_outbox.csv' WITH (FORMAT csv)",
+            "CREATE INDEX ON pg_temp.intake_stage(batch); ANALYZE pg_temp.intake_stage; COMMIT;",
+            f"""DO $load$
+                DECLARE part bigint;
+                BEGIN
+                    FOR part IN SELECT DISTINCT batch FROM pg_temp.intake_stage ORDER BY batch LOOP
+                        INSERT INTO public.intake_outbox ({columns})
+                            SELECT {columns} FROM pg_temp.intake_stage WHERE batch = part
+                            ORDER BY replay_only DESC, id;
+                        COMMIT;
+                    END LOOP;
+                END; $load$;""",
+            "BEGIN; ANALYZE public.intake_outbox;",
+            "SELECT count(*) FROM public.intake_outbox HAVING count(*) = (SELECT count(*) FROM pg_temp.intake_stage);"]
+
+
 def _copy_tables(source, target, data_dir, staging, publish, deadline, channels):
     tables = read_json(Path(__file__).with_name("state_copy_tables.json"))
     export = ["BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;",
@@ -349,10 +386,15 @@ def _copy_tables(source, target, data_dir, staging, publish, deadline, channels)
         name = f"public.{table}"
         columns = ", ".join(fields)
         projection = ", ".join(_projection(k, v) for k, v in fields.items())
+        if table == "intake_outbox":
+            projection += ", (dense_rank() OVER (ORDER BY COALESCE(routing_receipt_id,id)) - 1) / 128"
         order = "lock_key" if table == "resource_locks" else "id"
         export.append(f"\\copy (SELECT {projection} FROM {name} ORDER BY {order}) TO '{table}.csv' WITH (FORMAT csv)")
-        load += [f"\\copy {name} ({columns}) FROM '{table}.csv' WITH (FORMAT csv)",
-                 "\\echo :ROW_COUNT", f"ANALYZE {name};"]
+        if table == "intake_outbox":
+            load.extend(_load_intake(columns))
+        else:
+            load += [f"\\copy {name} ({columns}) FROM '{table}.csv' WITH (FORMAT csv)",
+                     "\\echo :ROW_COUNT", f"ANALYZE {name};"]
     source_at, checked, *names = _psql(source, staging, "\n".join([*export, "COMMIT;", ""]),
                                        deadline=deadline, read_only=True)
     identities = set(names) | {alias(channel) for channel in channels}
@@ -373,20 +415,80 @@ def _origin(value):
     return alias(value)
 
 
-def _queue(value, field=""):
+def _queue_context(context):
+    execution = context.get("execution") or {}
+    metadata = execution.get("metadata") or {}
+    human = metadata.get("human_input") or {}
+    masked = {}
+    if human.get("origin_id") is not None:
+        origin = human["origin_id"].strip()
+        masked["human_input"] = dict(origin_id=_origin(origin) if origin else "")
+    if metadata.get("delegation_receipt_ref") is not None:
+        reference = metadata["delegation_receipt_ref"]
+        if not re.fullmatch("dlg:ref:[0-9a-f]{64}", reference):
+            raise InstanceError("unsupported delegation reference")
+        masked["delegation_receipt_ref"] = _origin(reference)
+    return dict(execution=dict(metadata=masked))
+
+
+def _queue_number(value):
+    if type(value) is not int or not 0 <= value < 2**64:
+        raise InstanceError("invalid queue number")
+    return value
+
+
+def _queue_id(value):
+    return _number(_queue_number(value))
+
+
+def _queue_item(item):
+    projected = dict(author_id=_queue_id(item["author_id"]), message_id=_queue_id(item["message_id"]),
+                     text=alias(item["text"]), queued_generation=_queue_number(item.get("queued_generation", 0)),
+                     source_message_ids=[_queue_id(v) for v in item.get("source_message_ids", [])])
+    for field in ("channel_id", "override_channel_id"):
+        if item.get(field) is not None:
+            projected[field] = _queue_id(item[field])
+    projected["source_message_queued_generations"] = [
+        dict(message_id=_queue_id(v["message_id"]), queued_generation=_queue_number(v["queued_generation"]))
+        for v in item.get("source_message_queued_generations", [])]
+    projected["source_text_segments"] = [
+        dict(message_id=_queue_id(v["message_id"]), text=alias(v["text"]))
+        for v in item.get("source_text_segments", [])]
+    return projected
+
+
+def _queue(value, path=()):
+    if not path and (not isinstance(value, dict) or value.get("version") != 2):
+        raise InstanceError("unsupported queue snapshot")
+    if value is None:
+        return None
+    if path == ("admission_binds", "context"):
+        return _queue_context(value)
+    field = path[-1] if path else None
+    if (field in ("attribution", "resolved_source", "preparation_hold", "pin", "metadata")
+            or path == ("admission_binds", "at", "source")):
+        return None
     if isinstance(value, list):
-        return [_queue(item, field) for item in value]
+        return [_queue(item, path) for item in value]
     if isinstance(value, dict):
-        return {key if re.fullmatch("[a-z_][a-z_0-9]{0,63}", key) else alias(key): _queue(item, key)
-                for key, item in value.items()}
-    if field == "channel_id" and type(value) is int:
-        return int(channel_alias(str(value)))
+        if path == ("items",) or field == "followers" or field == "original" and "author_id" in value:
+            return _queue_item(value)
+        if path == ("admission_binds", "at") and value.get("kind") == "opaque":
+            raise InstanceError("unsupported opaque receipt")
+        dynamic = field in ("scheduled_receipts", "routine_withdrawals", "unbound_admission_members")
+        return {key if not dynamic and re.fullmatch("[a-z_][a-z_0-9]{0,63}", key) else alias(key):
+                _queue(item, (*path, key)) for key, item in value.items()}
+    if type(value) is int and (field.endswith("_id") or field in ("primary", "source_message_ids")):
+        return _queue_id(value)
+    if path == ("owed_drop_receipts", "origins"):
+        return _origin(value)
     if not isinstance(value, str) or not value:
         return value
-    if field in ("origin_id", "delegation_receipt_ref", "origins"):
-        return _origin(value.strip()) if value.strip() else ""
-    if field in ("kind", "outcome", "phase", "provider", "state", "host", "decision", "admission"):
-        if not re.fullmatch("[A-Za-z_][A-Za-z0-9_]{0,47}", value):
+    if (path in (("admission_binds", "at", "kind"), ("owed_drop_receipts", "outcome"),
+                 ("head_injection", "phase"), ("retained_inputs", "input", "phase"),
+                 ("retained_inputs", "disposition")) or path[-2:] in (
+                     ("source", "kind"), ("reason", "kind"), ("payload_window", "kind"), ("start_failure", "kind"))):
+        if not re.fullmatch("[a-z_]{1,48}", value):
             raise InstanceError("unsupported discriminator")
         return value
     return alias(value)

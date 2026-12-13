@@ -14,6 +14,7 @@ import unittest
 import uuid
 from urllib.parse import unquote, urlsplit
 
+from scripts import release_source
 from scripts.dev_instance import keeper, lease
 from scripts.dev_instance.files import InstanceError
 from scripts.dev_instance.manifest import prepare
@@ -28,11 +29,15 @@ def queue_fixture(runtime):
     token = provider / "private-token"
     token.mkdir(parents=True)
     empty = dict(version=2, items=[], retained_inputs=[], terminal_identities=[])
-    item = dict(author_id=1, message_id=11, source_message_ids=[11], channel_id=7,
-                queued_generation=5, text="private-text")
+    item = dict(author_id=111222333, message_id=111222444, source_message_ids=[111222444, 111222555],
+                channel_id=7, override_channel_id=7, queued_generation=5, text="private-text",
+                source_message_queued_generations=[dict(message_id=111222444, queued_generation=5)],
+                source_text_segments=[dict(message_id=111222555, text="private-segment")])
+    metadata = dict(human_input=dict(origin_id="private-accepted", owner_id=111222333),
+                    delegation_receipt_ref="dlg:ref:" + "a"*64, host="secret_host", kind="secret_kind")
     bind = dict(receipt="private-receipt", at=dict(kind="queued", index=0, item="digest"),
-                context=dict(execution=dict(metadata=dict(human_input=dict(origin_id="private-accepted")))))
-    owed = dict(message_id=12, origins=["private-owed"], outcome="cancelled", at_ms=1)
+                context=dict(original=metadata, execution=dict(metadata=metadata, owner_id=111222333)))
+    owed = dict(message_id=111222555, origins=["private-owed"], outcome="cancelled", at_ms=1)
     (token / "7.json").write_text(json.dumps(dict(empty, items=[item], admission_binds=[bind])))
     (provider / "7.json").write_text(json.dumps(dict(empty, owed_drop_receipts=[owed])))
 
@@ -219,7 +224,8 @@ while not (root/"cooperative-stop").exists() and time.monotonic()<end: time.slee
                                 entry=entry if i % 2 else None))
         (runtime / "injected_frames.json").write_text(json.dumps(dict(version=2, live=[], planned=[], passive=passive)))
         return dict(connection, runtime=str(runtime), local_instance="gateway", provider="claude", channel="7",
-                    generation=4, sessions=["private-session"], origins=["private-accepted", "private-owed", "missing"])
+                    generation=4, sessions=["private-session"],
+                    origins=["private-accepted", "private-owed", "missing", "dlg:ref:" + "a"*64])
 
     def measure(self, source, *, failure=None, cache="cold", scenario="activation-history-queue", before=None):
         self.instance_id = str(uuid.uuid4())
@@ -229,7 +235,12 @@ while not (root/"cooperative-stop").exists() and time.monotonic()<end: time.slee
         os.utime(self.root / "herdr-home/.config/herdr/config.toml", (time.time()-3, time.time()-3))
         binary = tree / "target/debug/agentdesk"
         capture = self.scratch / self.instance_id
-        if failure:
+        if failure in ("unproven", "stale"):
+            built = REPO / "target/debug/agentdesk"
+            shutil.copy2(built, binary)
+            if failure == "stale":
+                shutil.copy2(release_source.sidecar(built), release_source.sidecar(binary))
+        elif failure:
             binary.write_text(f'''#!{sys.executable}
 import json,os,sys,signal,socket,uuid
 from pathlib import Path
@@ -250,15 +261,33 @@ if sys.argv[1:]==["release-migrate-postgres"]:
                 log.write(json.loads(client.makefile().readline())["state"])
         sys.exit(17)
     os.execv({str(REPO / "target/debug/agentdesk")!r},sys.argv)
+if {failure!r}=="probe":
+    queue=Path(os.environ["AGENTDESK_ROOT_DIR"])/"runtime/discord_pending_queue/claude"
+    with open({str(capture)!r}+".queue","w") as log:
+        json.dump([json.loads(p.read_text()) for p in queue.rglob("*.json")],log)
 if {failure!r}=="timeout": signal.pause()
 sys.exit(18)
 ''')
             binary.chmod(0o700)
+            release_source.write(release_source.sidecar(binary),
+                                 release_source.record(binary, self.manifest["head"], "fixture"))
         with binary.open("rb") as artifact:
             digest = hashlib.file_digest(artifact, "sha256").hexdigest()
         request = self.scratch / "request.json"
         request.write_text(json.dumps(source))
-        self.specpath.write_text(json.dumps(dict(self.spec, startup_timeout=6)))
+        spec = dict(self.spec, startup_timeout=6)
+        if failure == "cancel":
+            interrupt = self.scratch / "interrupt-psql"
+            interrupt.write_text(f'''#!{sys.executable}
+import os,signal,sys
+if "default_transaction_read_only=on" in os.environ.get("PGOPTIONS",""):
+    os.kill(os.getppid(),signal.SIGINT)
+    sys.exit(1)
+os.execv({spec["psql_bin"]!r},sys.argv)
+''')
+            interrupt.chmod(0o700)
+            spec["psql_bin"] = str(interrupt)
+        self.specpath.write_text(json.dumps(spec))
         args = [sys.executable, "-E", "-s", "-m", "scripts.dev_instance", "measure",
                 "--instance", self.instance_id, "--head", self.manifest["head"], "--binary-sha256", digest,
                 "--wall-timeout", "10" if failure == "timeout" else "50", "--stop-grace", "5",
@@ -273,6 +302,11 @@ sys.exit(18)
         self.assertNotIn("private-", run.stdout + run.stderr)
         self.assertNotIn(str(self.scratch), run.stdout + run.stderr)
         result = json.loads(run.stdout.splitlines()[-1])
+        if failure in ("unproven", "stale"):
+            self.assertEqual((run.returncode, result["status"]), (3, "UNEVALUABLE"))
+            self.assertFalse((self.root / keeper.OWNER_FILE).exists())
+            self.assertTrue(self._lease_free())
+            return result, run.stdout
         if failure == "foreign":
             self.assertEqual((run.returncode, result["status"]), (6, "HOLD"), run.stdout)
             self.assertEqual((self.base / keeper.MARKER_NAME).read_text(), "foreign")
@@ -302,6 +336,19 @@ sys.exit(18)
             commands = [json.loads(line) for line in capture.read_text().splitlines()]
             if failure == "migration":
                 self.assertEqual(Path(str(capture)+".nonce").read_text(), "HOLD")
+            if failure == "probe":
+                raw = Path(str(capture)+".queue").read_text()
+                self.assertNotRegex(raw, "private-|secret_|111222(333|444|555)\\b")
+                empty, token = sorted(json.loads(raw), key=lambda queue: len(queue["items"]))
+                item, = token["items"]
+                self.assertEqual(item["message_id"], item["source_message_ids"][0])
+                self.assertEqual(item["message_id"], item["source_message_queued_generations"][0]["message_id"])
+                self.assertEqual(item["source_message_ids"][1], empty["owed_drop_receipts"][0]["message_id"])
+                self.assertEqual(item["source_text_segments"][0]["message_id"], item["source_message_ids"][1])
+                self.assertEqual(item["override_channel_id"], item["channel_id"])
+                context = token["admission_binds"][0]["context"]
+                self.assertEqual(list(context), ["execution"])
+                self.assertEqual(set(context["execution"]["metadata"]), {"human_input", "delegation_receipt_ref"})
             expected = [["release-migrate-postgres"]]
             if failure in ("probe", "timeout"):
                 expected.append(["dev-instance", "state-measure"])
@@ -313,7 +360,7 @@ sys.exit(18)
 
     def test_measurement_resources_close_before_and_after_probe_start(self):
         source = self.measurement_source(2)
-        for failure in (None, "migration", "copy", "probe", "timeout", "foreign"):
+        for failure in (None, "migration", "copy", "cancel", "probe", "timeout", "foreign"):
             with self.subTest(failure=failure):
                 request = dict(source, database="missing") if failure == "copy" else source
                 result, output = self.measure(request, failure=failure)
@@ -323,8 +370,12 @@ sys.exit(18)
                     continue
                 self.assertEqual(result["status"], "MEASURED" if not failure else
                                  "TIMEOUT" if failure == "timeout" else "UNEVALUABLE", output)
-                self.assertEqual(result["probe"], "not_started" if failure in ("migration", "copy") else "reaped")
-                self.assertEqual("STATE_COPY " in output, failure not in ("migration", "copy"))
+                if failure == "cancel":
+                    self.assertEqual(result["phase"], "copy")
+                    self.assertTrue(result["cancelled"])
+                early = failure in ("migration", "copy", "cancel")
+                self.assertEqual(result["probe"], "not_started" if early else "reaped")
+                self.assertEqual("STATE_COPY " in output, not early)
 
     def test_measurement_reads_product_state_and_pairs_matching_inputs_only(self):
         source = self.measurement_source(6816)
@@ -335,7 +386,7 @@ sys.exit(18)
         self.assertEqual(result["head"], self.manifest["head"])
         self.assertEqual(result["facts"]["activation"], [[1, 1], [1, 1, 1], [0, 1, 1], [1, 0, 1]])
         self.assertEqual(result["facts"]["history"], [6816, 3408, 1704, 3408, [3408]])
-        self.assertEqual(result["facts"]["queue"], ["Accepted", "Owed", "None"])
+        self.assertEqual(result["facts"]["queue"], ["Accepted", "Owed", "None", "Accepted"])
         self.assertEqual(set(result["metrics"]), {"activation_ns", "decode_ns", "owned_ns", "append_ns",
                                                    "notice_ns", "queue_ns"})
         after, paired = self.measure(source, before=result)
@@ -346,7 +397,7 @@ sys.exit(18)
         warmed, output = self.measure(source, cache="warm")
         self.assertEqual(warmed["facts"], result["facts"], output)
         self.assertNotIn("DEV_VERIFY", output)
-        for variation in (dict(cache="warm"), dict(scenario="replay"),
+        for variation in (dict(cache="warm"), dict(scenario="replay"), dict(failure="unproven"), dict(failure="stale"),
                           dict(source=dict(source, origins=["missing"]))):
             with self.subTest(variation=variation):
                 mismatch, output = self.measure(**{"source": source, "before": result, **variation})

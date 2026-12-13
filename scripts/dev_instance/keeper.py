@@ -134,7 +134,7 @@ def launch(manifest, spec, nonce, purpose="gateway"):
         send(parent, {"manifest": manifest, "spec": spec, "nonce": nonce, "purpose": purpose})
         process = subprocess.Popen([sys.executable, "-E", "-s", "-m", __name__, str(child.fileno())],
             cwd=str(Path(__file__).resolve().parents[2]), env=environment, close_fds=True,
-            pass_fds=(child.fileno(),), stdin=subprocess.DEVNULL,
+            pass_fds=(child.fileno(),), stdin=subprocess.DEVNULL, start_new_session=purpose == "measure",
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return process, parent
     except BaseException:

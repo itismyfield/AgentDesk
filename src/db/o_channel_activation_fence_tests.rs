@@ -450,6 +450,17 @@ async fn state_copy_preserves_activation_and_owner_facts_pg()
     message(&pool, "channel:7", "system", "processing").await?;
     message(&pool, "channel:8", "headless_turn", "processing").await?;
     message(&pool, "channel:7", "system", "cancelled").await?;
+    for batch in 0..48 {
+        sqlx::query(
+            "INSERT INTO intake_outbox(target_instance_id,forwarded_by_instance_id,channel_id,
+                user_msg_id,request_owner_id,user_text,turn_kind,agent_id,provider,status,completed_at)
+             SELECT 'gateway','hub','7',($1::int * 142 + i)::text,'user','private','standard',
+                    'agent','claude','done',NOW() FROM generate_series(1,142) i",
+        )
+        .bind(batch)
+        .execute(&pool)
+        .await?;
+    }
     let receipt:i64 = sqlx::query_scalar("INSERT INTO intake_outbox(target_instance_id,forwarded_by_instance_id,
         channel_id,user_msg_id,request_owner_id,user_text,turn_kind,agent_id,provider,status,
         replay_only,replay_disposition,replay_source_message_ids)
@@ -482,7 +493,12 @@ async fn state_copy_preserves_activation_and_owner_facts_pg()
             .arg(&data)
             .arg("-l")
             .arg(tmp.path().join("postgres.log"))
-            .args(["-w", "-o", "-h '' -k .. -p 25432", "start"])
+            .args([
+                "-w",
+                "-o",
+                "-h '' -k .. -p 25432 -N 14 -c max_wal_senders=0",
+                "start"
+            ])
             .status()?
             .success()
     );
@@ -527,6 +543,11 @@ async fn state_copy_preserves_activation_and_owner_facts_pg()
         AND EXISTS(SELECT 1 FROM message_outbox WHERE status='cancelled' AND cancelled_at IS NOT NULL)")
         .fetch_one(&target).await?;
     assert!(intact);
+    let delivered: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM intake_outbox WHERE status='done'")
+            .fetch_one(&target)
+            .await?;
+    assert_eq!(delivered, 6816);
     target.close().await;
     pool.close().await;
     db.drop().await;

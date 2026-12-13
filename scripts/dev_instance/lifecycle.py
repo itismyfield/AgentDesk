@@ -283,7 +283,12 @@ def supervise(base, instance_id, ambient, *, binary_sha256, head, wall_timeout,
         raise InstanceError("declared lane binary is unavailable")
     descriptor = os.open(binary, os.O_RDONLY | os.O_NOFOLLOW)
     with os.fdopen(descriptor, "rb") as source:
-        if hashlib.file_digest(source, "sha256").hexdigest() != binary_sha256:
+        if measurement is not None:
+            from scripts import release_source
+            proof = release_source.verified(release_source.sidecar(binary), Path(f"/dev/fd/{descriptor}"))
+            if not proof or (proof["source_sha"], proof["sha256"]) != (head, binary_sha256):
+                raise InstanceError("measurement build source mismatch")
+        elif hashlib.file_digest(source, "sha256").hexdigest() != binary_sha256:
             raise InstanceError("declared lane binary SHA mismatch")
         environment = child_environment(manifest, ambient)
         root = Path(manifest["root"])
