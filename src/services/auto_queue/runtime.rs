@@ -572,7 +572,8 @@ async fn rotate_slot_threads_pg(
              raw_provider_transcript_growth_proven = hosted_execution IS NULL AND raw_provider_transcript_growth_proven,
              provider_resume_fence = CASE WHEN hosted_execution IS NOT NULL AND provider = 'claude'
                                           THEN $3 ELSE provider_resume_fence END
-         WHERE id = ANY($2::BIGINT[])",
+         WHERE id = ANY($2::BIGINT[])
+           AND NOT replay_session_held(current_replay_receipt_id, active_dispatch_id)",
     )
     .bind(SLOT_THREAD_RESET_SESSION_INFO)
     .bind(&ids)
@@ -623,6 +624,7 @@ async fn rotate_slot_threads_pg(
                 .collect::<Vec<_>>()
         };
         if authority(&observed) == authority(&now)
+            && now.iter().filter(|row| row.names(key)).all(RotationRow::can_rotate)
             && !crate::services::dispatches::thread_archive_defer::should_defer_thread_archive_pg(
                 Some(pool),
                 key,

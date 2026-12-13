@@ -513,6 +513,7 @@ fn act_child_clear_closes_only_the_captured_pane_pg() {
             .unwrap();
             assert_eq!(preserved, (document, "keep-selector".into()));
         }
+        assert_eq!(closes(&rig), 1);
         assert!(!herdr::held());
         node.finish().await;
     });
