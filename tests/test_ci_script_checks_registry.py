@@ -64,7 +64,7 @@ SPLIT_INVENTORY = (
     ('guards', 'Relay-authority fixed mutation gate (#5071)'),
     ('guards', 'Relay-authority mutation wiring digest (#5997)'),
     ('guards', 'Relay recovery targeted-lane wiring contract (#4423)'),
-    ('guards', 'TUI relay e2e harness unit tests (#5065/#5997)'),
+    ('e2e', 'TUI relay e2e harness unit tests (#5065/#5997)'),
     ('guards', 'Relay-authority named-target floor contract (#5071)'),
     ('contracts', 'User feature map source contract'),
     ('contracts', 'User feature map generation contract'),

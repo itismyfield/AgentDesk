@@ -630,6 +630,7 @@ enum PollFault {
 
 async fn check_writer_rejection(fault: PollFault) {
     use crate::db::test_postgres_db::TestPostgresDb;
+    use crate::services::discord::turn_finalizer::terminal_handler::native_supply::native_terminal::read_probe::after_next_read;
 
     let runtime = crate::config::TestRuntimeRootGuard::new();
     let db = TestPostgresDb::create().await;
@@ -653,10 +654,16 @@ async fn check_writer_rejection(fault: PollFault) {
     supply_register(&f, &shared, key, Some(actor)).await;
     barrier_receipt(&f);
 
-    let append_path = match fault {
-        PollFault::AppendAfterProof => Some(path.clone()),
+    let reads = std::rc::Rc::new(std::cell::Cell::new(0));
+    let (append_path, read_guard) = match fault {
+        PollFault::AppendAfterProof => (Some(path.clone()), None),
         PollFault::EofRead => {
-            crate::services::discord::turn_finalizer::terminal_handler::native_supply::native_terminal::read_probe::after_next_read(|bytes| {
+            {
+                let _unused = after_next_read(|_| panic!("unconsumed probe fired"));
+            }
+            let calls = reads.clone();
+            let guard = after_next_read(move |bytes| {
+                calls.set(calls.get() + 1);
                 assert_eq!(
                     bytes,
                     RAW_TAIL.as_bytes(),
@@ -664,7 +671,7 @@ async fn check_writer_rejection(fault: PollFault) {
                 );
                 Err(io::Error::other("injected EOF read failure"))
             });
-            None
+            (None, Some(guard))
         }
     };
     let mut capture = SupplyCapture::new(&f, &runtime.path().join("first-store"), true);
@@ -688,6 +695,7 @@ async fn check_writer_rejection(fault: PollFault) {
                 replace_tail(path, calls.terminals[0].as_ref().unwrap().tail.through);
             }
             PollFault::EofRead => {
+                assert_eq!(reads.get(), 1);
                 assert_eq!(
                     calls.terminals[0].as_ref().unwrap_err(),
                     "injected EOF read failure",
@@ -699,6 +707,14 @@ async fn check_writer_rejection(fault: PollFault) {
                 );
             }
         }
+    }
+    if let Some(consumed) = read_guard {
+        let _pending = after_next_read(|_| panic!("unused successor fired"));
+        drop(consumed);
+        assert!(
+            std::panic::catch_unwind(|| after_next_read(|_| panic!("rejected probe fired")))
+                .is_err()
+        );
     }
     let saved = || {
         f.history

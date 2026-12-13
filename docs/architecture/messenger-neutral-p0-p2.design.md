@@ -318,7 +318,7 @@ C1의 승인된 감사 동기화는 skip pin·destructive/const-bool 기준선·
 | P1-B port 경계 적용 | domain/outbound/ids.rs(시험만), src/services/discord/id_bridge.rs, src/services/discord/outbound/message.rs, src/services/discord/outbound/result.rs, src/services/discord/outbound/serenity_reference.rs | ≤5 / +60~100 | P1-A | 없음 | 기존 SDK 타입/import 0변경. requested/returned receipt·serde string/integer fixture·u64 binding guard 시험 |
 | P2-A object-safe bridge | domain/outbound/port.rs, domain/outbound.rs, domain/outbound/messenger_types.rs, src/services/discord/outbound/mod.rs, src/services/discord/outbound/transport.rs, src/services/discord/discord_io.rs, src/services/discord/gateway.rs, src/services/discord/gateway/turn_context.rs, L | ≤11 / +200~350 | P1-B, P0-A | 없음 | 새 trait 실제 caller 사용, 옛 trait compatibility wrapper 유지. dyn compile contract·default fallback·error class·同task census 시험 |
 | P2-B 5 구현 전환 | §1.2의 5 prod impl, src/services/discord/formatting/replace_long_message.rs, src/services/discord/gateway/outbound_messages.rs, src/services/discord/outbound/delivery.rs, src/services/discord/discord_io.rs, services/dispatches/discord_delivery/transport.rs, services/issue_announcements.rs, src/services/discord/outbound/mod.rs | ≤12 / +150~250 | P2-A | 없음 | legacy wrapper와 새 객체를 같은 helper에 위임. reference+nonce 4조합·default 능력 차이·DM/typed edit·dedup reservation 시험 |
-| P2-C bridge 송신 caller 1 | §5.1 C-set | ≤27 / +100~200 | P2-B | 없음 | generic send/replace bound만 축소; retry/dispatch는 TurnContext 유지. turn_output_controller/fresh_send·deferred authority·bridge retry/receipt 시험 |
+| P2-C bridge 송신 caller 1 | §5.1 C-set | ≤27 / +100~200 | P2-B | 없음 | generic send/replace bound만 축소; retry/dispatch는 TurnContext 유지. turn_output_controller·deferred authority·bridge retry/receipt 시험 |
 | P2-D bridge 송신 caller 2 | §5.1 D-set | ≤21 / +80~150 | P2-C | 없음 | terminal/stream caller 연결, nonce/chunk key·completion latch 유지. terminal_delivery·before_start_stop·stream_tick·foreign_terminal_handoff 시험 |
 | P2-E watcher/relay | §5.1 E-set 및 HTTP C1 E군 | ≤20 / +100~180 | P2-C, P0-C2 | 없음 | 소유 Arc와 borrow 수명 구분, detached spawn 추가 0. relay/sink cfg(test) shim 양쪽·long chunks rollback·watcher fence 시험 |
 | P2-F recovery C1 | §5.1 F-set 및 HTTP C1 F군 | ≤22 / +100~180 | P2-B, P0-E | 없음 | state/row removal·exact permit 동작 그대로. recovery outcome/probe/held-debt·idempotent terminal·restore old-wire 시험; #7651와 파일 소유 선결 |
@@ -338,13 +338,11 @@ C1의 승인된 감사 동기화는 skip pin·destructive/const-bool 기준선·
 - `src/services/discord/gateway/headless.rs`
 - `src/services/discord/gateway/headless_exact.rs`
 
-**C-set (31파일, 시험 포함)**
+**C-set (29파일, 시험 포함)**
 
 - `src/services/discord/outbound/confirmation.rs`
 - `src/services/discord/outbound/confirmation/terminal_notice_tests.rs`
 - `src/services/discord/outbound/turn_output_controller.rs`
-- `src/services/discord/outbound/turn_output_controller/fresh_send.rs`
-- `src/services/discord/outbound/turn_output_controller/fresh_send_tests.rs`
 - `src/services/discord/outbound/turn_output_controller/raw_request_tests.rs`
 - `src/services/discord/outbound/turn_output_controller/transport.rs`
 - `src/services/discord/turn_bridge/bridge_entry_persist.rs`
