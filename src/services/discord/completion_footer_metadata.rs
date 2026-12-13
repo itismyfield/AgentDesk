@@ -255,6 +255,53 @@ pub(in crate::services::discord) mod tests {
     }
 
     #[tokio::test]
+    async fn agy_default_quota_after_launch_cannot_identify_the_turn_account_pg() {
+        use crate::services::provider_auth_profile::ProviderAuthOverlay;
+        use crate::services::turn_summary_line::quota;
+
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let shared =
+            crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        let channel = 8_339_404;
+        let agy = ProviderKind::Antigravity;
+        let overlay = ProviderAuthOverlay::default_for(agy.clone());
+        quota::record_launch(Some(channel), overlay).unwrap();
+        let started = chrono::Utc::now();
+        let data = serde_json::json!({"buckets": [
+            {"name":"5h","limit":100,"used":73,"reset":started.timestamp() + 3600}
+        ]})
+        .to_string();
+        let fetched = chrono::Utc::now().timestamp();
+        sqlx::query(
+            "INSERT INTO rate_limit_cache (provider, profile_id, data, fetched_at)
+             VALUES ('antigravity', 'default', $1, $2), ('codex', 'default', $1, $2)",
+        )
+        .bind(&data)
+        .bind(fetched)
+        .execute(&pool)
+        .await
+        .unwrap();
+        quota::publish(agy.as_str(), "default", &data, fetched);
+        let snapshot = quota::snapshot(
+            agy.as_str(),
+            channel,
+            Some(quota::Selected::Before(started)),
+            None,
+            None,
+            true,
+        );
+        let control = load_completion_footer_metadata(&shared, &ProviderKind::Codex, 0, None).await;
+        let footer = load_completion_footer_metadata(&shared, &agy, 0, None).await;
+        pool.close().await;
+        db.drop().await;
+
+        assert!(control.rate_limit.is_some());
+        assert_eq!(snapshot.quota, None);
+        assert_eq!(footer.rate_limit, None);
+    }
+
+    #[tokio::test]
     async fn metadata_load_omits_quota_when_cache_is_unavailable_4822() {
         let shared = crate::services::discord::make_shared_data_for_tests();
         let metadata =
