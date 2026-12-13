@@ -33,6 +33,10 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
                 post(health_api::rebind_inflight_handler),
             )
             .route("/cluster/nodes", get(cluster::list_nodes))
+            .route(
+                "/cluster/nodes/{id}/probe",
+                post(cluster::readiness_probe::probe_node_readiness),
+            )
             .route("/cluster/gateway/release", post(cluster::release_gateway))
             .route(
                 "/cluster/machine-resources/history",
@@ -181,6 +185,10 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
                 delete(hooks::disconnect_session),
             )
             .route("/internal/node-probe", get(cluster::node_probe))
+            .route(
+                "/internal/node-probe/readiness",
+                post(cluster::readiness_probe::probe_local_readiness),
+            )
             .merge(herdr_routes()),
         state,
     )

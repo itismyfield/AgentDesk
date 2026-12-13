@@ -11,6 +11,8 @@ use crate::error::{AppError, AppResult, ErrorCode};
 use crate::services::cluster::{capability_routing, node_registry, session_routing};
 use sqlx::PgPool;
 
+pub(super) mod readiness_probe;
+
 #[derive(Debug, Deserialize)]
 pub struct MachineResourceHistoryQuery {
     pub instance_id: String,
