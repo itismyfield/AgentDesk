@@ -123,10 +123,13 @@ class ScriptCheckShardOwnership(unittest.TestCase):
         # A shard with checks but no job here would silently drop its checks.
         self.assertEqual({shard for shard, _ in full}, set(shards.values()))
 
+        selected_titles = []
         for job_id, shard in sorted(shards.items()):
             with self.subTest(job=job_id, shard=shard):
                 selected = listed(list_checks(SCRIPT, "--shard", shard))
                 self.assertEqual(selected, [row for row in full if row[0] == shard])
+                selected_titles.extend(title for _, title in selected)
+        self.assertCountEqual(selected_titles, [title for _, title in registry.SPLIT_INVENTORY])
 
     def test_cli_and_environment_select_the_same_shard(self) -> None:
         for shard in workflow_shards(load_jobs()).values():
@@ -330,7 +333,7 @@ class ScriptChecksJudgeAggregation(unittest.TestCase):
         e2e, guards = list_checks(SCRIPT, "--shard", "e2e"), list_checks(SCRIPT, "--shard", "guards")
         for result in (full, e2e, guards):
             self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(listed(e2e), [("e2e", title)])
+        self.assertEqual(listed(e2e).count(("e2e", title)), 1)
         self.assertEqual([check for check in listed(full) if check[1] == title], [("e2e", title)])
         self.assertNotIn(title, [t for _, t in listed(guards)])
         self.assertEqual(workflow_shards(load_jobs(MAIN_WORKFLOW)).get("scripts_e2e"), "e2e")

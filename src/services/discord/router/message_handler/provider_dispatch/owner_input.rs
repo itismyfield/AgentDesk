@@ -783,6 +783,8 @@ pub(in crate::services::discord) async fn recover(shared: &Shared, channel: Chan
 }
 
 mod pending_attached;
+#[cfg(test)]
+pub(super) use pending_attached::admits as admits_lineage;
 mod preclaim_wait;
 #[path = "owner_input_start_wait.rs"]
 mod start_wait;
@@ -1650,17 +1652,8 @@ fn created(
     (front, reply): (Option<FrontClaim>, Reply),
 ) -> scope::LaunchHook {
     Box::new(move |lineage, target, source, writer, submit_created| {
-        let attached = || {
-            let provider = r.attempt["provider"].as_str();
-            pending_attached::admits(&lineage, provider, &target, owner.as_deref())
-        };
-        let admitted = match (&wanted, &lineage) {
-            // The first prompt a Cold route waits for.
-            (scope::Lineage::Created, scope::Lineage::PendingAttached { .. }) => attached(),
-            // The next prompt a HerdrIdle route waits for.
-            (scope::Lineage::Existing, scope::Lineage::PendingAttached { .. }) => attached(),
-            _ => lineage == wanted,
-        };
+        let admitted =
+            pending_attached::admits(&wanted, &lineage, &r.attempt, &target, owner.as_deref());
         if !admitted {
             return Err(format!("NotSent(\"lineage_refused: {lineage:?}\")"));
         }

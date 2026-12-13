@@ -621,64 +621,6 @@ pub(crate) fn explicit_runtime_config_keys(values: &Map<String, Value>) -> HashS
         .collect()
 }
 
-fn write_runtime_config_pg(
-    pg_pool: &sqlx::PgPool,
-    values: &Map<String, Value>,
-) -> ServiceResult<()> {
-    let value_str =
-        serde_json::to_string(&Value::Object(values.clone())).unwrap_or_else(|_| "{}".to_string());
-    let write_plan = runtime_config_write_plan(value_str);
-
-    crate::utils::async_bridge::block_on_pg_result(
-        pg_pool,
-        move |bridge_pool| async move {
-            let mut tx = bridge_pool
-                .begin()
-                .await
-                .map_err(|error| format!("begin runtime-config pg tx: {error}"))?;
-
-            for write in write_plan {
-                match write {
-                    RuntimeConfigKvWrite::UpsertBlob(value) => {
-                        sqlx::query(
-                            "INSERT INTO kv_meta (key, value, expires_at)
-                             VALUES ($1, $2, NULL)
-                             ON CONFLICT (key) DO UPDATE
-                                 SET value = EXCLUDED.value,
-                                     expires_at = EXCLUDED.expires_at",
-                        )
-                        .bind("runtime-config")
-                        .bind(value)
-                        .execute(&mut *tx)
-                        .await
-                        .map_err(|error| format!("upsert pg runtime-config: {error}"))?;
-                    }
-                    RuntimeConfigKvWrite::DeleteScalar(key) => {
-                        sqlx::query("DELETE FROM kv_meta WHERE key = $1")
-                            .bind(key)
-                            .execute(&mut *tx)
-                            .await
-                            .map_err(|error| {
-                                format!("delete pg runtime-config scalar {key}: {error}")
-                            })?;
-                    }
-                }
-            }
-
-            tx.commit()
-                .await
-                .map_err(|error| format!("commit runtime-config pg tx: {error}"))?;
-            Ok(())
-        },
-        |error| error,
-    )
-    .map_err(|error| {
-        ServiceError::internal(error)
-            .with_code(ErrorCode::Database)
-            .with_operation("put_runtime_config.write_runtime_config_pg")
-    })
-}
-
 pub async fn seed_runtime_config_defaults_pg(
     pool: &sqlx::PgPool,
     config: &crate::config::Config,
@@ -696,7 +638,11 @@ pub async fn seed_runtime_config_defaults_pg(
     .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
     .and_then(|value| value.as_object().cloned());
     let target = seeded_runtime_config_map(saved_obj, config);
-    write_runtime_config_pg(pool, &target).map_err(|error| error.to_string())
+    let value_str =
+        serde_json::to_string(&Value::Object(target)).unwrap_or_else(|_| "{}".to_string());
+    write_runtime_config_pg_async(pool, &value_str)
+        .await
+        .map_err(|error| error.to_string())
 }
 
 fn seeded_runtime_config_map(
@@ -1317,7 +1263,7 @@ pub mod tests {
 
         seed_runtime_config_defaults_pg(&pool, &crate::config::Config::default())
             .await
-            .expect("seed runtime-config through startup sync writer");
+            .expect("seed runtime-config through the startup pool");
 
         assert_runtime_blob_and_no_mirrors(&pool, &json!({"rateLimitDangerPct": 99})).await;
 
