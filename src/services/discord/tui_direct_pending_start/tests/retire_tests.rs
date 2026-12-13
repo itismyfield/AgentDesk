@@ -71,6 +71,30 @@ fn adk_record(anchor: u64, generation: u64) -> TuiDirectPendingStart {
     }
 }
 
+#[test]
+fn post_abort_promote_arguments() {
+    let _rig = Rig::new(false);
+    let shared = shared_at_generation(140);
+    let mut pending = adk_record(1_553_362_498_563_084_318, 140);
+    let mut calls = 0;
+    promote_queued_follow_up_after_abort_with(&shared, &pending, |got, provider, channel, reason| {
+        calls += 1;
+        assert!(Arc::ptr_eq(&shared, &got));
+        assert_eq!(provider, ProviderKind::Claude);
+        assert_eq!(channel.get(), CHANNEL);
+        assert_eq!(
+            reason,
+            "tui_direct_pending_start backstop abort follow-up promote (#3540)"
+        );
+    });
+    assert_eq!(calls, 1);
+
+    pending.provider = "unknown-provider".to_owned();
+    calls = 0;
+    promote_queued_follow_up_after_abort_with(&shared, &pending, |_, _, _, _| calls += 1);
+    assert_eq!(calls, 0);
+}
+
 fn recording_claim(claimed: bool) -> (ClaimFn, Arc<Mutex<Vec<u64>>>) {
     let claims = Arc::new(Mutex::new(Vec::new()));
     let claims_for_fn = claims.clone();

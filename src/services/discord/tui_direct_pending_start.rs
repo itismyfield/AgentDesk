@@ -36,6 +36,7 @@ use super::SharedData;
 use crate::services::maintenance::runtime_retention;
 use crate::services::provider::ProviderKind;
 use crate::services::tui_prompt_dedupe::{TuiPromptAnchor, clear_prompt_anchor_for_response};
+use poise::serenity_prelude::ChannelId;
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::{fs, io, path::Path};
@@ -608,7 +609,19 @@ fn record_deferred_claim_marker_if_watcher_owned(record: &TuiDirectPendingStart)
 /// Fail-soft: an unparseable provider only warns — the ABORT path is otherwise
 /// unchanged (pre-#3540 behavior: the follow-up waits for the sweep).
 fn promote_queued_follow_up_after_abort(shared: &Arc<SharedData>, record: &TuiDirectPendingStart) {
-    let Some(provider) = crate::services::provider::ProviderKind::from_str(&record.provider) else {
+    promote_queued_follow_up_after_abort_with(
+        shared,
+        record,
+        super::schedule_deferred_idle_queue_kickoff,
+    );
+}
+
+fn promote_queued_follow_up_after_abort_with(
+    shared: &Arc<SharedData>,
+    record: &TuiDirectPendingStart,
+    kickoff: impl FnOnce(Arc<SharedData>, ProviderKind, ChannelId, &'static str),
+) {
+    let Some(provider) = ProviderKind::from_str(&record.provider) else {
         tracing::warn!(
             provider = %record.provider,
             channel_id = record.channel_id,
@@ -617,7 +630,7 @@ fn promote_queued_follow_up_after_abort(shared: &Arc<SharedData>, record: &TuiDi
         );
         return;
     };
-    let channel_id = poise::serenity_prelude::ChannelId::new(record.channel_id);
+    let channel_id = ChannelId::new(record.channel_id);
     tracing::info!(
         provider = provider.as_str(),
         channel_id = record.channel_id,
@@ -631,11 +644,11 @@ fn promote_queued_follow_up_after_abort(shared: &Arc<SharedData>, record: &TuiDi
         // a test `shared`, has no cached ctx/token to act on anyway). Production
         // (below) takes the real path.
         POST_ABORT_PROMOTE_CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let _ = (shared, channel_id, &provider);
+        let _ = (shared, channel_id, &provider, kickoff);
         return;
     }
     #[cfg(not(any(test, feature = "test-support")))]
-    super::schedule_deferred_idle_queue_kickoff(
+    kickoff(
         shared.clone(),
         provider,
         channel_id,
