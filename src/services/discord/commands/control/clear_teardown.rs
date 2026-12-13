@@ -89,7 +89,9 @@ pub(super) async fn end_session(
             HerdrEnd::NoExecution
                 if herdr
                     && matches!(
-                        crate::services::session_host::thread_host::recovery_policy(channel_id.get()),
+                        crate::services::session_host::thread_host::recovery_policy(
+                            channel_id.get()
+                        ),
                         (Some(_), false)
                     ) => {}
             // Held: a legacy row or none does not confirm tmux either, so nothing is ended.
@@ -202,7 +204,9 @@ async fn end_herdr(
     };
     let row = load_hosted_execution_pg(pool, HostedLookupKey::SessionKey(key)).await;
     let row = match row {
-        HostedLookup::Found(row) if row.record == HostedRecord::Legacy => return HerdrEnd::NoExecution,
+        HostedLookup::Found(row) if row.record == HostedRecord::Legacy => {
+            return HerdrEnd::NoExecution;
+        }
         HostedLookup::Found(row) => Some(row),
         HostedLookup::Missing => return HerdrEnd::NoExecution,
         HostedLookup::Unknown(_) | HostedLookup::Conflict(_) => None,
@@ -212,7 +216,10 @@ async fn end_herdr(
         HostedRecord::Known(record)
             if record.owner.channel_id == owner_channel
                 && record.owner.provider == provider.as_str()
-                && record.owner.discord_token_hash == shared.token_hash => Some((row, record)),
+                && record.owner.discord_token_hash == shared.token_hash =>
+        {
+            Some((row, record))
+        }
         _ => None,
     });
     let Some((row, record)) = exact else {

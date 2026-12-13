@@ -278,7 +278,8 @@ pub async fn turn_tmux_create_permit(
         PolicyHost::Tmux => Ok(None),
         _ => return None,
     };
-    facts.with_observation(session_key, &row)
+    facts
+        .with_observation(session_key, &row)
         .judge(provider)
         .tmux_create_permit(Some(channel_id), provider.clone())
         .ok()
