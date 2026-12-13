@@ -16,10 +16,12 @@ import type { Agent } from "../../types";
 import { avatarRoster, botAvatarFor, botAvatarStill, type BotAvatar } from "../agent-avatar/botAvatar";
 import { formatDiscordWebUrl, isDiscordSnowflake } from "../agent-manager/discord-routing";
 import { Cap, CardSkeleton, Chip, InspSection, Num, ROW_HOVER_CLASS, SectionCard, SELECTED_ROW_STYLE, StatusDot, type ChipTone, type DotTone } from "../common/KitPrimitives";
+import { Modal } from "../common/overlay/Modal";
 import { BottomSheet } from "../common/overlay/BottomSheet";
 import { useToast } from "../common/overlay/ToastProvider";
 import { useIsMobile } from "../common/overlay/useBreakpoint";
 import type { TFunction } from "./model";
+import { RoutineArchiveCalendar } from "./RoutineArchiveCalendar";
 import { RoutineDetailBody, RoutineDetailPane, routineDetailTitle } from "./RoutineDetail";
 import { describeRoutinePurpose, describeRoutineSchedule, filterLabel, formatRelative, formatScheduleAbsolute, isRoutineRunning, parseTime, ROUTINE_FILTERS, runStatusLabel, runStatusTone, sortRoutinesChronologically, statusLabel, statusTone, type RoutineFilter, type RoutineTone } from "./routineModel";
 
@@ -335,15 +337,17 @@ export function buildScheduledRunsModel(
 
 type ReturnTarget = { element: HTMLElement | null; routineId: string | null };
 
-export function RoutinesTimelineWidget({ t, localeTag, language }: { t: TFunction; localeTag: string; language: "ko" | "en" | "ja" | "zh" }) {
+export function RoutinesTimelineWidget({ t, localeTag, language, archive = false }: { archive?: boolean; t: TFunction; localeTag: string; language: "ko" | "en" | "ja" | "zh" }) {
   const m = (ko: string, en: string, ja = en, zh = en) => t({ ko, en, ja, zh });
-  const [filter, setFilter] = useState<RoutineFilter>("all");
+  const [scheduleFilter, setFilter] = useState<RoutineFilter>("all");
+  const filter = archive ? "all" : scheduleFilter;
   const [routines, setRoutines] = useState<RoutineRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
   const [refreshFailed, setRefreshFailed] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
-  const [selectedRoutineId, setSelectedRoutineId] = useState<string | null>(null);
+  const [selection, setSelection] = useState<{ id: string; archive: boolean } | null>(null);
+  const selectedRoutineId = selection?.archive === archive ? selection.id : null;
   const [selectedRuns, setSelectedRuns] = useState<RoutineRunRecord[]>([]);
   const [runsLoading, setRunsLoading] = useState(false);
   const [runsError, setRunsError] = useState(false);
@@ -521,11 +525,11 @@ export function RoutinesTimelineWidget({ t, localeTag, language }: { t: TFunctio
 
   const openRoutine = (routineId: string, trigger: HTMLElement) => {
     returnTarget.current = { element: trigger, routineId };
-    setSelectedRoutineId(routineId);
+    setSelection({ id: routineId, archive });
   };
   const closeDetail = () => {
     pendingFocus.current = returnTarget.current;
-    setSelectedRoutineId(null);
+    setSelection(null);
   };
 
   const toggleRoutine = async (routineId: string) => {
@@ -564,6 +568,27 @@ export function RoutinesTimelineWidget({ t, localeTag, language }: { t: TFunctio
     } finally { setRunningIds((cur) => { const c = new Set(cur); c.delete(routine.id); return c; }); }
   };
 
+  const routineBody = selectedRoutine ? (
+    <RoutineDetailBody routine={selectedRoutine} threadUrl={threadUrlFor(selectedRoutine)} runs={selectedRuns} runsLoading={runsLoading} runsError={runsError} t={t} localeTag={localeTag} language={language} now={now} />
+  ) : null;
+
+  if (archive) {
+    const Detail = isMobile ? BottomSheet : Modal;
+    return (
+      <>
+        <RoutineArchiveCalendar
+          t={t} localeTag={localeTag} today={toKstDateKey(now)} weekdays={DAY_LABELS[language]}
+          routines={routines} onOpen={openRoutine} listError={error || refreshFailed}
+          reloadKey={reloadKey} onRefresh={() => setReloadKey((key) => key + 1)}
+        />
+        <Detail open={detailOpen} title={routineDetailTitle(selectedRoutine, t)} onClose={closeDetail}
+          closeLabel={m("상세 닫기", "Close detail", "詳細を閉じる", "关闭详情")}>
+          {routineBody}
+        </Detail>
+      </>
+    );
+  }
+
   const detailContent = selectedRoutine ? (
     <div className="flex min-w-0 flex-col gap-4">
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--r-sm)] border border-[var(--line-soft)] bg-[var(--bg-1)] px-3 py-2.5">
@@ -572,7 +597,7 @@ export function RoutinesTimelineWidget({ t, localeTag, language }: { t: TFunctio
           {m("지금 실행", "Run now", "今すぐ実行", "立即运行")}
         </Button>
       </div>
-      <RoutineDetailBody routine={selectedRoutine} threadUrl={threadUrlFor(selectedRoutine)} runs={selectedRuns} runsLoading={runsLoading} runsError={runsError} t={t} localeTag={localeTag} language={language} now={now} />
+      {routineBody}
     </div>
   ) : null;
 
