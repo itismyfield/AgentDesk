@@ -275,7 +275,8 @@ async fn launch_settings(
 ) -> ChannelLaunchSettings {
     let role_model = binding.and_then(|role| role.model.clone());
     let yaml_effort = binding.and_then(|role| role.reasoning_effort.clone());
-    let (override_model, saved_effort) = if is_e2e_channel(channel) {
+    let (override_model, saved_effort) = if is_e2e_channel(channel) || is_e2e_channel(model_channel)
+    {
         (None, None)
     } else {
         let settings = shared.settings.read().await;

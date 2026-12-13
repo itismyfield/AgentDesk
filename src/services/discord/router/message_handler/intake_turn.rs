@@ -229,15 +229,18 @@ pub(super) async fn handle_text_message(
             load_session_runtime_state(&mut data.sessions, channel_id)
         };
         let mut pending_uploads = preloaded_uploads;
-        let mut session_was_cleared = None;
-        if !pre_admission_control::may_complete_locally(user_text) {
+        let taken = if !pre_admission_control::may_complete_locally(user_text) {
             let (taken_uploads, cleared) =
                 pre_admission_control::take_channel_input_state(shared, original_channel_id).await;
+            let count = taken_uploads.len();
             pending_uploads.splice(0..0, taken_uploads);
-            session_was_cleared = Some(cleared);
             #[cfg(any(test, feature = "test-support"))]
             super::super::intake_dispatch::after_upload_take(original_channel_id).await;
-        }
+            Some((count, cleared))
+        } else {
+            None
+        };
+        let session_was_cleared = taken.map(|(_, cleared)| cleared);
         let provider = settings_provider;
         let parsed_dispatch = super::super::super::adk_session::parse_dispatch_id(user_text);
         let dispatch_id_for_thread =
@@ -610,10 +613,12 @@ pub(super) async fn handle_text_message(
                 (&mut dispatch_type_str, &mut dispatch_effective_path),
             )
             .await;
-        let mut resolved_role_binding = adk_thread::turn_binding(
-            shared, route, final_thread_parent.as_ref(),
-            (original_channel_id, _queued_drain, &mut pending_uploads, session_was_cleared),
-        ).await?;
+        let Some(mut resolved_role_binding) = adk_thread::turn_binding(
+            deps, route, final_thread_parent.as_ref(),
+            (original_channel_id, &mut pending_uploads, taken),
+        ).await else {
+            return pre_admission_control::handled_locally(owner).await;
+        };
         let Some(intake_runtime_transition) = runtime_transition::acquire_after_redirect_or_requeue(
             (http, shared, token, &provider),
             (channel_id, original_channel_id),

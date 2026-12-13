@@ -44,11 +44,12 @@ pub(super) struct RedirectDispatch<'a> {
 pub(super) type Route = crate::services::turn_orchestrator::QueuedRoute;
 
 pub(super) async fn turn_binding(
-    shared: &SharedData,
+    deps: &IntakeDeps<'_>,
     route: Route,
     parent: Option<&(ChannelId, Option<String>)>,
-    (original, queued, uploads, cleared): (ChannelId, bool, &mut PendingUploads, Option<bool>),
-) -> Result<ResolvedThreadRoleBinding, Error> {
+    (original, uploads, taken): (ChannelId, &mut PendingUploads, Option<(usize, bool)>),
+) -> Option<ResolvedThreadRoleBinding> {
+    let shared = deps.shared;
     let channel = route.target;
     let data = shared.core.lock().await;
     let name = data
@@ -58,7 +59,7 @@ pub(super) async fn turn_binding(
     drop(data);
     let target = || resolve_thread_role_binding(channel, name.as_deref(), parent);
     let Some(role) = route.role else {
-        return Ok(target());
+        return Some(target());
     };
     let alternate = resolve_role_binding(role, None);
     if crate::services::discord::e2e_control::is_e2e_channel(channel) {
@@ -73,21 +74,18 @@ pub(super) async fn turn_binding(
                     && a.reasoning_effort == b.reasoning_effort
             });
         if !compatible {
-            let uploads = std::mem::take(uploads);
-            if queued {
-                return Err(super::host_refusal::queued_refusal(
-                    shared, original, uploads, cleared,
-                )
-                .await);
+            if let Some((count, cleared)) = taken {
+                uploads.truncate(count);
+                let restore = crate::services::discord::admin_host_guard::return_intake_input;
+                restore(shared, original, (std::mem::take(uploads), Some(cleared))).await;
             }
-            let restore = crate::services::discord::admin_host_guard::return_intake_input;
-            restore(shared, original, (uploads, cleared)).await;
-            return Err(
-                format!("dispatch role {role} conflicts with E2E channel {channel}").into(),
-            );
+            let refusal = format!("dispatch role {role} conflicts with E2E channel {channel}");
+            tracing::warn!(channel_id = original.get(), "{refusal}");
+            host_refusal::notify(deps.http, shared, (channel, original), refusal).await;
+            return None;
         }
     }
-    Ok(ResolvedThreadRoleBinding::direct(alternate))
+    Some(ResolvedThreadRoleBinding::direct(alternate))
 }
 
 /// The thread edge that points at `target` as read at resolve time.

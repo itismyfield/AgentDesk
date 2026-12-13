@@ -219,14 +219,25 @@ pub(super) fn routine_metadata_role_binding(
         })
         .unwrap_or_default();
 
-    let launch =
-        channel_binding.filter(|binding| binding.provider.as_ref().is_none_or(|p| p == provider));
+    let launch = |binding: &settings::RoleBinding| {
+        (binding.role_id == agent_id && binding.provider.as_ref().is_none_or(|p| p == provider))
+            .then(|| (binding.model.clone(), binding.reasoning_effort.clone()))
+    };
+    let (model, reasoning_effort) = channel_binding
+        .and_then(launch)
+        .or_else(|| {
+            metadata_parent_channel_id(Some(metadata))
+                .and_then(|id| settings::resolve_role_binding(id, None))
+                .as_ref()
+                .and_then(launch)
+        })
+        .unwrap_or_default();
     Some(settings::RoleBinding {
         role_id: agent_id.to_string(),
         prompt_file,
         provider: Some(provider.clone()),
-        model: launch.and_then(|binding| binding.model.clone()),
-        reasoning_effort: launch.and_then(|binding| binding.reasoning_effort.clone()),
+        model,
+        reasoning_effort,
         peer_agents_enabled: true,
         memory: settings::memory_settings_for_role(agent_id),
     })
@@ -278,7 +289,7 @@ mod tests {
         std::fs::write(
             root.path().join("models_cache.json"),
             serde_json::json!({"models": [
-                {"slug": astra, "supported_reasoning_levels": [{"effort":"ultra"}]},
+                {"slug": astra, "supported_reasoning_levels": [{"effort":"ultra"},{"effort":"low"}]},
                 {"slug": luna, "supported_reasoning_levels": [{"effort":"low"}]}
             ]})
             .to_string(),
@@ -316,6 +327,46 @@ mod tests {
                     .any(|arg| arg == "model_reasoning_effort=\"ultra\""),
                 pinned.is_none(),
                 "{args:?}"
+            );
+        }
+        let _parent_control = e2e_control::TestControlGuard::set(true, [parent.get()]);
+        assert!(!e2e_control::is_e2e_channel(thread));
+        shared.overrides.model_overrides.insert(parent, luna.into());
+        shared
+            .settings
+            .write()
+            .await
+            .channel_effort_levels
+            .insert(thread.to_string(), "low".into());
+        let metadata = serde_json::json!({
+            "routine_id":"r2", "agent_id":"lane", "parent_channel_id":parent.to_string()
+        });
+        let other_role = settings::RoleBinding {
+            role_id: "other".into(),
+            model: Some(luna.into()),
+            reasoning_effort: Some("low".into()),
+            ..role.clone()
+        };
+        let other_provider = settings::RoleBinding {
+            role_id: role.role_id.clone(),
+            provider: Some(ProviderKind::Claude),
+            ..other_role.clone()
+        };
+        for direct in [Some(role), None, Some(&other_role), Some(&other_provider)] {
+            let binding = routine_metadata_role_binding(Some(&metadata), provider, direct).unwrap();
+            let (model, published, effort) = models_for_turn(
+                &shared,
+                (thread, Some(&binding)),
+                provider,
+                Some(&metadata),
+                None,
+                None,
+            )
+            .await;
+            assert_eq!(
+                (model.as_deref(), published.as_deref(), effort.as_deref()),
+                (Some(astra), Some(astra), Some("ultra")),
+                "{direct:?}"
             );
         }
     }
