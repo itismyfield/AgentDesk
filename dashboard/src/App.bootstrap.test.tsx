@@ -2,7 +2,7 @@
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
+import ReactDOM, { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_SETTINGS } from "./types";
@@ -46,6 +46,9 @@ describe("dashboard bootstrap", () => {
     fetchBootstrapSessions.mockReset();
     fetchBootstrapStats.mockReset();
     vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+    history.replaceState(null, "", "/");
   });
 
   it("shows a retry when the first load fails instead of spinning forever", async () => {
@@ -96,5 +99,175 @@ describe("dashboard bootstrap", () => {
     expect(container.querySelector("[data-testid='bootstrap-loading']")).toBeNull();
     expect(container.querySelector("[data-testid='app-shell-frame']")).toBeTruthy();
     expect(container.querySelector("[data-testid='home-page']")).toBeTruthy();
+  });
+
+  it("handoff_page_drives_one_window_and_stops_after_done", async () => {
+    vi.useFakeTimers();
+    const id = "Abcd_0123456789-abcdAQ";
+    const path = `/handoff/${id}`;
+    const api = `/api/handoffs/${id}/`;
+    const requests: { url: string; init: RequestInit; respond: (response: Response) => void }[] = [];
+    let active = 0;
+    let peak = 0;
+    vi.stubGlobal("fetch", (url: string, init: RequestInit) => new Promise<Response>((resolve) => {
+      peak = Math.max(peak, ++active);
+      requests.push({ url, init, respond: (response) => { active--; resolve(response); } });
+    }));
+    const revoke = vi.spyOn(URL, "revokeObjectURL");
+    const tick = async (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+    const reply = async (response: Response) => act(async () => { requests.at(-1)!.respond(response); });
+    const image = () => container.querySelector("img")!;
+    const png = (seq: number, status = 200) => new Response("png", { status, headers: {
+      "Content-Type": "image/png", "x-frame-seq": String(seq), "x-px-w": "800", "x-px-h": "400",
+    } });
+    const loaded = async () => act(async () => { image().dispatchEvent(new Event("load")); });
+    const frame = async (seq: number, status = 200) => {
+      await reply(png(seq, status));
+      await loaded();
+    };
+    const button = (name: string) =>
+      Array.from(container.querySelectorAll("button")).find((b) => b.textContent === name)!;
+    const click = async (name: string) => act(async () => { button(name).click(); });
+    const body = () => JSON.parse(String(requests.at(-1)!.init.body));
+    const tap = async (y: number) => act(async () => {
+      image().getBoundingClientRect = () => new DOMRect(10, 20, 320, 320);
+      image().dispatchEvent(new MouseEvent("click", { bubbles: true, clientX: 90, clientY: y }));
+    });
+    container = document.createElement("div");
+    container.id = "root";
+    document.body.appendChild(container);
+    const mount = async (url = path) => {
+      if (root) await act(async () => root.unmount());
+      history.replaceState(null, "", url);
+      vi.resetModules();
+      root = createRoot(container);
+      vi.spyOn(ReactDOM, "createRoot").mockReturnValue(root);
+      const count = requests.length;
+      await act(async () => { await import("./main"); });
+      await tick(0);
+      expect(requests.slice(count).map((r) => r.url)).toEqual(url === path ? [api + "frame"] : []);
+      expect(fetchDashboardBootstrap).not.toHaveBeenCalled();
+      expect(container.querySelector("#dashboard-token")).toBeNull();
+    };
+    const stopped = async () => {
+      const count = requests.length;
+      expect(container.querySelector("img, input")).toBeNull();
+      document.dispatchEvent(new Event("visibilitychange"));
+      await tick(5000);
+      expect(requests).toHaveLength(count);
+    };
+
+    await mount();
+    expect(requests[0].init).toMatchObject({ cache: "no-store", referrerPolicy: "no-referrer" });
+    await tick(2500);
+    expect(requests).toHaveLength(1);
+    await frame(4);
+    const first = image().src;
+    await tick(999);
+    await tap(45);
+    expect(requests).toHaveLength(1);
+    await tick(1);
+    expect(requests[1].url).toBe(api + "frame");
+    await reply(png(7));
+    await tap(140);
+    expect(requests).toHaveLength(2);
+    await loaded();
+    expect(revoke).toHaveBeenCalledWith(first);
+    await tap(140);
+    expect(requests[2].url).toBe(api + "input");
+    expect(body()).toEqual({ u: 0.25, v: 0.25, frame_seq: 7 });
+    const previous = image().src;
+    await tick(350);
+    await frame(9, 409);
+    expect(image().src).not.toBe(previous);
+    expect(container.textContent).toContain("다시 탭");
+    expect(requests).toHaveLength(3);
+    await tap(180);
+    expect(body()).toEqual({ u: 0.25, v: 0.5, frame_seq: 9 });
+    await tick(320);
+    await reply(png(10));
+    await tick(100);
+    await loaded();
+    expect(container.textContent).toContain("420 ms");
+
+    const input = container.querySelector("input")!;
+    const type = async (value: string) => act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await type("가".repeat(1366));
+    expect(button("보내기").disabled).toBe(true);
+    await type("한글");
+    await act(async () => {
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, isComposing: true }));
+    });
+    expect(requests).toHaveLength(4);
+    await click("보내기");
+    expect(body()).toEqual({ text: "한글" });
+    await frame(11);
+    expect(input.value).toBe("");
+    await click("Tab");
+    expect(body()).toEqual({ key: "Tab" });
+    await tick(2200);
+    expect(requests).toHaveLength(6);
+    await frame(12);
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+    document.dispatchEvent(new Event("visibilitychange"));
+    await tick(3000);
+    expect(requests).toHaveLength(6);
+    hidden.mockReturnValue(false);
+    document.dispatchEvent(new Event("visibilitychange"));
+    await tick(1000);
+    expect(requests[6].url).toBe(api + "frame");
+    await type("남은 글");
+    const done = button("다 했어요");
+    await act(async () => { done.click(); done.click(); });
+    expect(requests).toHaveLength(7);
+    await reply(png(13));
+    expect(requests[7].url).toBe(api + "done");
+    expect(requests[7].init.method).toBe("POST");
+    await tick(3000);
+    expect(requests).toHaveLength(8);
+    await reply(Response.json({ ok: true, resume_status: "delivered" }));
+    expect(container.textContent).toContain("전달했어요");
+    await stopped();
+
+    for (const [status, error, text] of [
+      [409, "window_closed", "창이 닫혔어요"],
+      [403, "direct_only", "맥에서 직접"],
+      [403, "handoff_peer_forbidden", "Tailscale"],
+      [410, "handoff_closed", "새 링크"],
+    ] as const) {
+      await mount();
+      await frame(1);
+      await click("Return");
+      await reply(Response.json({ error, message: status === 410 ? "아이메시지로 답해 주세요" : null }, { status }));
+      expect(container.textContent).toContain(text);
+      if (status === 410) expect(container.textContent).toContain("아이메시지로 답해 주세요");
+      await stopped();
+    }
+    for (const [result, text] of [
+      [Response.json({ ok: true, resume_status: "failed" }), "전달하지 못했어요"],
+      [new Response(null, { status: 503 }), "확인할 수 없어요"],
+    ] as const) {
+      await mount();
+      await frame(1);
+      await click("다 했어요");
+      await reply(result);
+      expect(container.textContent).toContain(text);
+      await stopped();
+    }
+    for (const url of [path + "/extra", path.slice(0, -1) + "R", "/handoff/"]) {
+      await mount(url);
+      expect(container.textContent).toContain("닫혔어요");
+      await stopped();
+    }
+    await mount();
+    const last = requests.at(-1)!;
+    await mount(path + "?bad");
+    expect(last.init.signal?.aborted).toBe(true);
+    await reply(png(14));
+    await stopped();
+    expect(peak).toBe(1);
   });
 });
