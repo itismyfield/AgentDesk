@@ -7,7 +7,7 @@ use crate::services::discord::queue_dispatch::canary_workspace::parked;
 use crate::services::discord::{Arc, ChannelId, MessageId, ProviderKind, UserId};
 use crate::services::turn_orchestrator::{Intervention, InterventionMode, QueueIdentity};
 
-const ORIGINAL_MESSAGE: u64 = 1_561_159_600_206_516_285;
+const ORIGINAL_MESSAGE: u64 = 900_000_000_084_769_002;
 
 fn original(message: u64) -> Intervention {
     Intervention {

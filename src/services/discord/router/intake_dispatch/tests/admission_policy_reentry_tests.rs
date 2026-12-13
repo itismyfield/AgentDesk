@@ -12,7 +12,7 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::time::Duration;
 
 const CHANNEL: u64 = 82_073_101;
-const MESSAGE: u64 = 1_569_308_719_030_820_731;
+const MESSAGE: u64 = 900_000_000_084_769_005;
 
 #[tokio::test(flavor = "current_thread")]
 async fn owner_front_reentry_rechecks_changed_requirements_pg() {
@@ -100,6 +100,11 @@ async fn owner_front_reentry_rechecks_changed_requirements_pg() {
     mailbox.v2_ensure(path, namespace).await.unwrap();
     let mut item = queued_intervention(MESSAGE, Vec::new());
     item.text = submission.request.user_text.clone();
+    assert_eq!(item.message_id, MessageId::new(MESSAGE));
+    assert_eq!(
+        item.source_message_ids,
+        submission.request.source_message_ids
+    );
     let original = input_ingress::original(&ProviderKind::Claude, channel, None, &item).unwrap();
     assert!(matches!(
         original.admit(&mailbox).await,
