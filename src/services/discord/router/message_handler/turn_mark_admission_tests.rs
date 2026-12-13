@@ -25,6 +25,7 @@ fn reserved(channel: u64) -> BootChannels {
 }
 
 async fn intake_at_provider(resumed: bool, ending: &str) {
+    crate::services::discord::health::test_support::install_runtime_ports_for_tests();
     let _root = crate::config::TestRuntimeRootGuard::new();
     let root = crate::config::runtime_root().unwrap();
     let config_path = root.join("turn-mark-fixture.yaml");
