@@ -822,6 +822,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
             "src/services/discord/health/relay_state.rs",
             "src/services/discord/health/relay_state/coord.rs",
             "src/services/discord/health/relay_state/lease.rs",
+            "src/services/provider_usage/pressure.rs",
         ):
             with self.subTest(path=path):
                 context = {"github.event.pull_request.draft": False}
@@ -1703,10 +1704,10 @@ class FastCheckCiWiringTests(unittest.TestCase):
             "step after protected pair": workflow.replace(
                 scripts,
                 scripts.replace(
-                    "      - name: Upload maintainability audit artifact\n",
+                    "      - name: Upload giant-file progress evidence\n",
                     "      - name: Harmless post-protection setup\n"
                     "        run: true\n\n"
-                    "      - name: Upload maintainability audit artifact\n",
+                    "      - name: Upload giant-file progress evidence\n",
                     1,
                 ),
                 1,

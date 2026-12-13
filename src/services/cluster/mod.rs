@@ -40,6 +40,7 @@ pub mod session_registry;
 /// Session owner routing helpers.
 pub mod session_routing;
 pub mod stream_relay;
+pub mod task_claims;
 pub mod watcher_supervisor;
 
 #[cfg(test)]

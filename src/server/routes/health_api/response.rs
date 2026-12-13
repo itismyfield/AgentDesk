@@ -279,12 +279,13 @@ async fn assemble(
             .as_ref()
             .map(|kv| kv.dispatch_gate_overrides())
             .unwrap_or((None, None));
-        let mut gate =
-            serde_json::to_value(crate::services::dispatch_gate::diagnostics_with_overrides(
+        let mut gate = serde_json::to_value(
+            crate::services::provider_usage::admission::diagnostics_with_overrides(
                 gate_enabled_override,
                 gate_danger_override,
-            ))
-            .unwrap_or_else(|_| serde_json::json!({}));
+            ),
+        )
+        .unwrap_or_else(|_| serde_json::json!({}));
         // A cut or failed kv read leaves the overrides unknown, so no fallback is shown as effective.
         if let (None, Some(gate)) = (&kv, gate.as_object_mut()) {
             for field in [

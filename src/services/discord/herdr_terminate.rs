@@ -23,8 +23,10 @@ use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::session_host::TerminationFence;
 use crate::services::session_host::herdr_gate::placed_pending::PlacedPendingTarget;
 use crate::services::session_host::{HerdrTarget, herdr_endpoints};
+use crate::services::termination_audit::host_terminate::CloseAuthority;
 use crate::services::termination_audit::host_terminate::herdr_terminate::{
-    HerdrTerminateResult, OperatorTerminateWarrant, TerminateRefusal, terminate_herdr_once,
+    HerdrTerminateResult, OperatorTerminateWarrant, TerminateRefusal, terminate_fenced,
+    terminate_herdr_once,
 };
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, MailboxUnreachable};
 use futures::FutureExt;
@@ -585,7 +587,7 @@ async fn terminate_scoped(
                     .map_err(|error| Indeterminate(error.to_string()))?;
             unsent.disarm();
             if !ended {
-                close_fenced(&target, &fence).await?;
+                close_fenced(&target, CloseAuthority::Operator, &fence).await?;
             }
             #[cfg(any(test, feature = "test-support"))]
             run_probe(&AFTER_CLOSE).await;
@@ -621,14 +623,12 @@ async fn terminate_scoped(
 /// work stays off the async executor.
 async fn close_fenced(
     target: &HerdrTarget,
+    authority: CloseAuthority,
     fence: &Arc<TerminationFence>,
 ) -> Result<(), TerminationResult> {
     let (close_target, close_fence) = (target.clone(), fence.clone());
     let result = tokio::task::spawn_blocking(move || {
-        terminate_herdr_once(OperatorTerminateWarrant::issue_fenced(
-            close_target,
-            &close_fence,
-        ))
+        terminate_fenced(close_target, &close_fence, authority)
     })
     .await
     .map_err(|e| TerminationResult::Indeterminate(e.to_string()))?;
@@ -649,18 +649,20 @@ fn sent_close(
     Ok(())
 }
 
-/// Closes the pane of `orphan`, an execution no row records, if `holds` still reads true once its
-/// fence is shut; `Ok` only when its pane and provider are gone. Nothing is retired or settled.
-pub(crate) async fn close_unrecorded(
-    orphan: &HostedExecution,
+pub(crate) async fn close_execution(
+    record: &HostedExecution,
     holds: impl std::future::Future<Output = bool>,
-) -> Result<(), TerminationResult> {
+    authority: CloseAuthority,
+) -> Result<Arc<TerminationFence>, TerminationResult> {
     use TerminationResult::Refused;
-    if !terminate_enabled() {
+    if !authority.enabled() {
         return Err(TerminationResult::Disabled);
     }
-    let Some(target) = herdr_endpoints().target(orphan) else {
-        return Err(Refused("missing launch evidence".into()));
+    let target = match &authority {
+        CloseAuthority::Operator => herdr_endpoints()
+            .target(record)
+            .ok_or_else(|| Refused("missing launch evidence".into()))?,
+        CloseAuthority::Replacement(proof) => proof.target().clone(),
     };
     let fence = match target.termination_fence() {
         Ok(fence) => Arc::new(fence),
@@ -676,8 +678,9 @@ pub(crate) async fn close_unrecorded(
         other => return Err(Refused(format!("termination provenance: {other:?}"))),
     }
     unsent.disarm();
-    close_fenced(&target, &fence).await?;
-    read_end(target, orphan.clone()).await
+    close_fenced(&target, authority, &fence).await?;
+    read_end(target, record.clone()).await?;
+    Ok(fence)
 }
 pub async fn load(pool: &PgPool, key: &str) -> Result<HostedObservation, TerminationResult> {
     match hosted_execution::load_hosted_execution_pg(pool, HostedLookupKey::SessionKey(key)).await {

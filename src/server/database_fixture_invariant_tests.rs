@@ -30,8 +30,8 @@ mod tests {
         ("server::issue_specs", include_str!("issue_specs.rs")),
         ("server::resource_locks", include_str!("resource_locks.rs")),
         (
-            "server::task_dispatch_claims",
-            include_str!("task_dispatch_claims.rs"),
+            "services::cluster::task_claims",
+            include_str!("../services/cluster/task_claims/mod.rs"),
         ),
     ];
 
