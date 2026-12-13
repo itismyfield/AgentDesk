@@ -86,6 +86,17 @@ async fn clear_reply_counts_each_waiting_source_once() {
         "대기 메시지 4건을 비웠어요.",
         "the clear command itself was never waiting"
     );
+    let removal = crate::services::turn_orchestrator::ClearChannelResult {
+        discarded_message_ids: report.discarded.unwrap().into_iter().collect(),
+        ..Default::default()
+    };
+    let mut awaiting_host = ClearReport::default();
+    awaiting_host.absorb(&removal);
+    assert_eq!(awaiting_host.discarded_count(), Some(4));
+    assert!(
+        !awaiting_host.confirmed(),
+        "the removal count is not a host ACK"
+    );
 }
 
 /// Two merged inputs started as one turn whose claim left the dispatch marker on disk: the clear

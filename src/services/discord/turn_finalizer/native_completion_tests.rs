@@ -296,7 +296,13 @@ async fn native_8148_completion_records_only_its_own_run_once_pg() {
             }
         }
     }
+    let completions = work_dispatch::queued_t2_clear(&fixture).await;
     fixture.close().await;
+    assert_eq!(
+        completions,
+        [0, 1],
+        "exact cancellation first, then completion first"
+    );
 }
 
 #[tokio::test]
@@ -442,12 +448,10 @@ async fn native_claude_tool_offsets_persist_pg() {
 async fn native_completion_keeps_the_input_checkmark_across_reconciliation_pg() {
     use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
     use crate::services::discord::turn_view_reconciler::{
-        TurnViewTarget, note_intake_turn_cleared, note_intake_turn_completed,
-        sweep_orphan_tui_anchor_reactions,
+        note_intake_turn_cleared, note_intake_turn_completed, sweep_orphan_tui_anchor_reactions,
     };
     use crate::services::tui_o::cutover::test_override::force_channels;
     use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
-    use poise::serenity_prelude::MessageId;
     use std::collections::BTreeSet;
 
     let fixture = CompletionFixture::new().await;
@@ -457,26 +461,7 @@ async fn native_completion_keeps_the_input_checkmark_across_reconciliation_pg() 
     row.runtime_kind = Some(ClaudeTui);
     inflight::save_inflight_state(&row).unwrap();
     let _owned = force_channels(&[(row.channel_id, ClaudeTui)]);
-    let target = TurnViewTarget::intake_user_message(
-        ChannelId::new(row.channel_id),
-        MessageId::new(row.user_msg_id),
-    );
-    let view = fixture.root.join(format!(
-        "discord_turn_view_reconciler/intake_user_message/{}-{}.json",
-        row.channel_id, row.user_msg_id
-    ));
-    // This saved queue view represents both waiting reactions on the original message.
-    crate::services::discord::runtime_store::atomic_write(
-        &view,
-        &json!({
-            "version": 2, "provider": "claude", "kind": "intake_user_message",
-            "channel_id": row.channel_id, "message_id": row.user_msg_id,
-            "owner_generation": row.born_generation, "owner_turn_id": turn(&row),
-            "applied": "queued", "identity_label": "intake", "token_hash": shared.token_hash,
-        })
-        .to_string(),
-    )
-    .unwrap();
+    let target = work_dispatch::queued_view(&fixture, &shared, &row);
     durable(
         &f,
         &proof(&f, Some("restored answer"), Disposition::Executed),
@@ -540,7 +525,13 @@ async fn native_completion_keeps_the_input_checkmark_across_reconciliation_pg() 
             visible.remove(&op.emoji);
         }
     }
+    let refusal = work_dispatch::classifier_refusal(&fixture).await;
     fixture.close().await;
+    assert_eq!(
+        refusal,
+        (1, 0),
+        "classifier refusal must retire only the waiting view"
+    );
     assert!(
         cleared,
         "the restored turn completed and released its inflight row"

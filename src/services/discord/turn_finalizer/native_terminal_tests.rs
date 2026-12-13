@@ -760,3 +760,141 @@ async fn native_8148_terminal_writer_rejects_tail_appended_after_proof_pg() {
 async fn native_8148_terminal_writer_holds_full_tail_read_failure_pg() {
     check_writer_rejection(PollFault::EofRead).await;
 }
+
+pub(super) async fn under_terminal_latch<W>(
+    pool: &sqlx::PgPool,
+    work: Vec<(TurnKey, W)>,
+    submit: impl Fn(W) -> tokio::task::JoinHandle<Result<bool, String>>,
+) -> Result<(), String> {
+    use adk_test_support::test_support::wait::{WAIT_CAP, await_within, poll_within};
+    let turn =
+        |key: &TurnKey| crate::db::turns::discord_turn_id(key.channel_id.get(), key.user_msg_id);
+    let mut latch = pool.begin().await.unwrap();
+    sqlx::query(
+    "INSERT INTO turns (turn_id, channel_id, started_at, finished_at) VALUES ($1, $2, NOW(), NOW())",
+)
+.bind(turn(&work[0].0))
+.bind(work[0].0.channel_id.get().to_string())
+.execute(&mut *latch)
+.await
+.unwrap();
+    let mut work = work.into_iter();
+    let a = submit(work.next().unwrap().1);
+    poll_within(
+        async || {
+            let waiting: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()
+             AND wait_event_type = 'Lock' AND query LIKE 'INSERT INTO turns%'",
+            )
+            .fetch_one(pool)
+            .await
+            .map_err(|e| e.to_string())?;
+            (waiting > 0)
+                .then_some(())
+                .ok_or_else(|| "A has not reached its terminal receipt write".to_string())
+        },
+        WAIT_CAP,
+        "A's terminal receipt DB latch",
+    )
+    .await
+    .unwrap();
+    let others: Vec<_> = work.map(|(key, cleanup)| (key, submit(cleanup))).collect();
+    let held = poll_within(
+        async || {
+            let pending: Vec<u64> = others
+                .iter()
+                .filter(|(_, task)| !task.is_finished())
+                .map(|(key, _)| key.channel_id.get())
+                .collect();
+            if pending.is_empty() {
+                Ok(())
+            } else {
+                Err(format!(
+                    "native cleanups pending behind A's DB write: {pending:?}"
+                ))
+            }
+        },
+        WAIT_CAP,
+        "independent native settlement under A's DB latch",
+    )
+    .await;
+    let committed: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM turns WHERE turn_id = ANY($1) AND terminal_outcome IS NOT NULL",
+    )
+    .bind(others.iter().map(|(key, _)| turn(key)).collect::<Vec<_>>())
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    latch.rollback().await.unwrap();
+    let a = await_within(a, WAIT_CAP).await.unwrap();
+    let mut after = Vec::new();
+    for (key, task) in others {
+        after.push((
+            key.channel_id.get(),
+            await_within(task, WAIT_CAP).await.unwrap(),
+        ));
+    }
+    assert_eq!(
+        a,
+        Ok(true),
+        "setup: A's cleanup failed after its DB latch opened"
+    );
+    assert!(
+        after.iter().all(|(_, result)| *result == Ok(true)),
+        "setup: a cleanup failed after A's DB latch opened: {after:?}"
+    );
+
+    (held.is_ok() && committed == 2).then_some(()).ok_or_else(|| format!(
+        "A's DB wait held the finalizer: {held:?}; receipts committed meanwhile: {committed}/2"
+    ))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn native_effects_db_wait_and_late_ack_isolated_pg() {
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let root = runtime.path().join("runtime");
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let shared = b2b_shared(Some(pool.clone()));
+    let mut work = Vec::new();
+    for channel in 9054200..9054203 {
+        let f = Fixture::at(root.join(format!("{channel}.json")), channel, true);
+        let (key, actor) = b2b_active(&f, &shared).await;
+        b2b_row(&f);
+        let prepared = NativePrepared::capture(
+            &f.history,
+            "native-fixture",
+            f.ticket.clone(),
+            key,
+            Some(actor),
+            &shared,
+        )
+        .await
+        .unwrap();
+        prepared.any_key(&f.history).unwrap();
+        let batch = b2b_batch(&f);
+        let target = &f.ticket.source.as_ref().unwrap().target;
+        let cleanup = prepared
+            .admit(&batch, &batch, 0, target, &f.history, &shared)
+            .await
+            .unwrap();
+        work.push((key, (cleanup, f)));
+    }
+    let isolated = under_terminal_latch(&pool, work, |(cleanup, f)| {
+        let shared = shared.clone();
+        tokio::spawn(async move {
+            let done = shared
+                .turn_finalizer
+                .submit_native(cleanup, f.history.clone(), shared.clone())
+                .await?;
+            let saved = f
+                .history
+                .try_native_settlement("native-fixture", &f.ticket)?;
+            Ok(done && saved.cleanup_complete && saved.outcome.is_some())
+        })
+    })
+    .await;
+    pool.close().await;
+    db.drop().await;
+    isolated.unwrap();
+}

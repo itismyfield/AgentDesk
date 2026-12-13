@@ -1,6 +1,6 @@
 use super::*;
 use crate::services::tui_input::human_frame::history::v2::{
-    Registry, native, native_support::Fixture,
+    Registry, native, native::Settlement, native_support::Fixture,
 };
 use crate::services::tui_o::{
     shadow::{self, ShadowProvider, SourceBinding},
@@ -38,10 +38,7 @@ pub(super) mod fixtures {
         ChannelStore::open(&root.0, &root.1, "codex", CHANNEL, budget)
     }
 
-    pub fn commit(
-        store: &mut ChannelStore,
-        event: SettlementEvent,
-    ) -> Result<Option<u64>, StoreError> {
+    pub fn commit(store: &mut ChannelStore, event: SettlementEvent) -> super::CommitResult {
         store.apply(store.settlement().epoch(), event)?;
         store.wait_commit()
     }
@@ -200,12 +197,7 @@ fn handle_for(ticket: &native::Ticket, end: u64) -> SourceHandle {
     handle
 }
 
-fn stored_interrupt() -> (
-    native::Settlement,
-    native::Settlement,
-    [u64; 2],
-    native::Shared,
-) {
+fn stored_interrupt() -> (Settlement, Settlement, [u64; 2], native::Shared) {
     let runtime = crate::config::TestRuntimeRootGuard::new();
     let root = runtime.path().join("runtime");
     std::fs::create_dir_all(&root).unwrap();
@@ -335,12 +327,8 @@ fn record_member(
     receipt
 }
 
-fn commit(
-    channel: &mut ChannelSettlement,
-    id: &AttemptId,
-    command: Command,
-) -> Result<(), Refusal> {
-    durable(channel, on(&id.key, command))?.unwrap();
+fn commit(owner: &mut ChannelSettlement, id: &AttemptId, cmd: Command) -> Result<(), Refusal> {
+    durable(owner, on(&id.key, cmd))?.unwrap();
     Ok(())
 }
 
@@ -500,10 +488,9 @@ fn from_registration(reg: &native::EvidenceRegistration) -> HistoryRecord {
     HistoryRecord::new(reg, saved)
 }
 
-fn restore(
-    store: &mut ChannelStore,
-    records: Vec<HistoryRecord>,
-) -> Result<Option<u64>, StoreError> {
+type CommitResult = Result<Option<u64>, StoreError>;
+
+fn restore(store: &mut ChannelStore, records: Vec<HistoryRecord>) -> CommitResult {
     let mut inputs = BTreeMap::new();
     let frame = "한국어 원본 입력";
     for record in &records {
@@ -749,6 +736,18 @@ async fn p4_uncertain_reservation_cannot_be_reissued_without_key_history() {
             rejected_replays(&root, channel, &mut restored, KeyAlreadyIssued).await;
         }
     }
+    let (_dir, root, _) = owned_root();
+    let budget = fixtures::debt_budget(0);
+    let open = || ChannelStore::open(&root.0, &root.1, NS, channel, budget).unwrap();
+    let mut first = open();
+    let imported = first.restore_history(EPOCH, vec![reserved], &queue);
+    assert_eq!(imported, Ok(Some(1)));
+    assert_eq!(first.wait_commit(), imported);
+    let state = &first.settlement().committed;
+    let frozen = state.migration_drain.clone().unwrap();
+    assert_eq!(frozen.inputs, BTreeSet::from([42, 43]));
+    drop(first);
+    assert_eq!(open().settlement().committed.migration_drain, Some(frozen));
 }
 
 fn check_release(root: &Root, channel: u64) {

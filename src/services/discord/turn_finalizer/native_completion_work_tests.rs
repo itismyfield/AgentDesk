@@ -180,3 +180,109 @@ async fn native_8148_dispatch_snapshot_failure_settles_policy_and_cleans_row_pg(
     );
     work.close().await;
 }
+
+use crate::services::discord::turn_view_reconciler::TurnViewTarget;
+use poise::serenity_prelude::MessageId;
+
+pub(super) fn queued_view(
+    fixture: &CompletionFixture,
+    shared: &SharedData,
+    row: &inflight::InflightTurnState,
+) -> TurnViewTarget {
+    let target = TurnViewTarget::intake_user_message(
+        ChannelId::new(row.channel_id),
+        MessageId::new(row.user_msg_id),
+    );
+    let view = fixture.root.join(format!(
+        "discord_turn_view_reconciler/intake_user_message/{}-{}.json",
+        row.channel_id, row.user_msg_id
+    ));
+    crate::services::discord::runtime_store::atomic_write(
+        &view,
+        &json!({
+            "version": 2, "provider": "claude", "kind": "intake_user_message",
+            "channel_id": row.channel_id, "message_id": row.user_msg_id,
+            "owner_generation": row.born_generation, "owner_turn_id": turn(&row),
+            "applied": "queued", "identity_label": "intake", "token_hash": shared.token_hash,
+        })
+        .to_string(),
+    )
+    .unwrap();
+    target
+}
+
+pub(super) async fn classifier_refusal(fixture: &CompletionFixture) -> (usize, usize) {
+    use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
+    use crate::services::tui_o::cutover::test_override::force_channels;
+    let shared = fixture.shared(1);
+    let channel = 1_430_000_000_000_008_748;
+    let _owned = force_channels(&[(channel, ClaudeTui)]);
+    let f = Fixture::at(fixture.root.join("refusal.json"), channel, true);
+    let mut row = b2b_row(&f);
+    row.runtime_kind = Some(ClaudeTui);
+    inflight::save_inflight_state(&row).unwrap();
+    let target = queued_view(fixture, &shared, &row);
+    let key = TurnKey::new(target.channel_id, row.user_msg_id, row.born_generation)
+        .with_episode_nonce(row.turn_nonce.as_deref());
+    let evidence = proof(&f, None, Disposition::Cancelled);
+    let settled = durable(&f, &evidence);
+    for _ in 0..2 {
+        record(&shared, &settled, &evidence, key, Some(&row), None).await;
+    }
+    let ops = shared.turn_view_reconciler.ops();
+    let original = ops.iter().filter(|op| op.target == target);
+    (
+        original
+            .clone()
+            .filter(|op| op.emoji == '⏳' && !op.add)
+            .count(),
+        original.filter(|op| op.emoji == '✅' && op.add).count(),
+    )
+}
+
+pub(super) async fn queued_t2_clear(fixture: &CompletionFixture) -> Vec<i64> {
+    use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
+    let mut counts = Vec::new();
+    for executed in [false, true] {
+        let channel = 8691000 + u64::from(executed);
+        let shared = fixture.shared(1);
+        let f = Fixture::at(
+            fixture.root.join(format!("t2-{channel}.json")),
+            channel,
+            true,
+        );
+        let (key, actor) = b2b_active(&f, &shared).await;
+        let row = b2b_row(&f);
+        supply_register(&f, &shared, key, Some(actor.clone())).await;
+        let evidence = proof(&f, Some("queued T2"), Disposition::Executed);
+        if executed {
+            durable(&f, &evidence);
+        }
+        f.history
+            .try_native_control(NS, &f.ticket, Disposition::Cancelled, Some(json!(row)))
+            .unwrap();
+        await_within(
+            async {
+                while !shared
+                    .turn_finalizer
+                    .native_settled(key, &actor)
+                    .await
+                    .unwrap()
+                {
+                    tokio::task::yield_now().await;
+                }
+            },
+            WAIT_CAP,
+        )
+        .await;
+        assert!(cleanup_complete(&f));
+        let count: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM session_transcripts WHERE turn_id = $1")
+                .bind(turn(&row))
+                .fetch_one(&fixture.pool)
+                .await
+                .unwrap();
+        counts.push(count);
+    }
+    counts
+}
