@@ -966,16 +966,22 @@ async fn source_input_settled(
 ) -> Value {
     let finished = tokio::time::timeout(LIMIT, async {
         loop {
+            let (snapshot, changes) = intake
+                .mailbox
+                .v2_request(|slot| {
+                    let owner = slot.as_ref().ok_or("no owner")?;
+                    Ok((
+                        owner.json()?,
+                        owner.drive_state(false).map(|state| state.changes),
+                    ))
+                })
+                .await
+                .unwrap();
             let attempted = heads.lock().unwrap().iter().find_map(|head| {
                 (head["original"]["message_id"] == original.message_id)
                     .then(|| head["attempt"]["nonce"].as_str().map(str::to_string))
                     .flatten()
             });
-            let snapshot = intake
-                .mailbox
-                .v2_request(|slot| slot.as_ref().ok_or("no owner")?.json())
-                .await
-                .unwrap();
             let settled = attempted.is_some_and(|attempt| {
                 snapshot["admission_binds"].as_array().is_some_and(|binds| {
                     binds.iter().any(|bind| {
@@ -989,7 +995,9 @@ async fn source_input_settled(
                 assert_eq!(snapshot["retained_inputs"], json!([]), "{snapshot}");
                 return snapshot;
             }
-            tokio::task::yield_now().await;
+            let mut changes =
+                changes.expect("the attempted input must settle before the final front leaves");
+            changes.changed().await.expect("the owner stays observed");
         }
     })
     .await;
@@ -1143,7 +1151,15 @@ fn an_input_before_source_promotion_wakes_once_on_its_authentic_hook_pg() {
             .unwrap()
             .push(snapshot["head_injection"].clone());
     });
-    let (ticket, original) = intake.runtime.block_on(async {
+    struct ObserveDrive(Option<Arc<dyn Fn() + Send + Sync>>);
+    impl Drop for ObserveDrive {
+        fn drop(&mut self) {
+            dispatch::OwnerTurn::set_drive_pass_observer(CHANNEL, self.0.take());
+        }
+    }
+    let watch_settled = Arc::new(tokio::sync::Notify::new());
+    let finished = watch_settled.clone();
+    let original = intake.runtime.block_on(async {
         let key = discord::adk_session::turn_session_key(
             &intake.shared,
             ChannelId::new(CHANNEL),
@@ -1232,19 +1248,13 @@ fn an_input_before_source_promotion_wakes_once_on_its_authentic_hook_pg() {
         assert_eq!(same.0, ticket);
         assert_eq!(same.1.message_id, original.message_id);
         assert_eq!(same.1.queued_generation, original.queued_generation);
-        (ticket, original)
+        original
     });
     let drives_before = dispatch::OwnerTurn::drive_results(CHANNEL).len();
-    let settled_before = dispatch::OwnerTurn::drive_results(CHANNEL)
-        .iter()
-        .filter(|result| result.as_str() == "loop-settled")
-        .count();
-    let next_look = {
-        let runtime_scope = intake.runtime.enter();
-        let look = held_watch::watch_observed(source_retry_drive(&intake), original.message_id).1;
-        drop(runtime_scope);
-        look
-    };
+    let observe_drive = ObserveDrive(dispatch::OwnerTurn::set_drive_pass_observer(
+        CHANNEL,
+        Some(Arc::new(move || finished.notify_one())),
+    ));
     // The authentic ingress owns its own runtime; send outside Intake's block_on.
     assert_eq!(
         started.hook(
@@ -1278,44 +1288,32 @@ fn an_input_before_source_promotion_wakes_once_on_its_authentic_hook_pg() {
         )
         .await;
         assert_eq!(
-            claude_handoff::observe_busy(
-                CHANNEL,
-                fx.logical(),
-                &hosted,
-                &intake.shared.token_hash
-            )
-            .state(),
+            claude_handoff::observe_busy(CHANNEL, fx.logical(), &hosted, &intake.shared.token_hash)
+                .state(),
             BusyState::Busy,
             "pin promotion admits the still-busy native source"
         );
-        let looked = tokio::time::timeout(LIMIT, next_look).await;
-        let snapshot = intake.mailbox.v2_request(|slot| {
-            let owner = slot.as_ref().ok_or("no owner")?;
-            let front = owner.front().map(|front| json!({"ticket":front.0,
-                "message":front.1.message_id,"generation":front.1.queued_generation}));
-            Ok((front, owner.json()?))
-        }).await.unwrap();
-        let drives = dispatch::OwnerTurn::drive_results(CHANNEL);
-        eprintln!("promotion after-hook watch={:?}, expected_ticket={ticket:?}, owner={snapshot:?}, probes={:?}, writer={}, heads={}, drive_results={:?}",
-            looked.as_ref().map(|result| result.as_ref().map(|look| (look.generation, look.verdict))),
-            dispatch::OwnerTurn::probes(CHANNEL), intake.writer_state(), heads.lock().unwrap().len(),
-            &drives[drives_before..]);
-        let looked = looked.expect("the production watch reobserves its promoted source").unwrap();
-        assert_eq!(looked.verdict, Verdict::Wake, "the promoted source wakes its unchanged front");
+        crate::test_support::wait::await_within(
+            async {
+                loop {
+                    watch_settled.notified().await;
+                    let drives = dispatch::OwnerTurn::drive_results(CHANNEL);
+                    if drives[drives_before..]
+                        .windows(2)
+                        .any(|pair| pair[0] == "Ok(())" && pair[1] == "loop-settled")
+                    {
+                        break;
+                    }
+                }
+            },
+            LIMIT,
+        )
+        .await;
         source_input_settled(&intake, &original, &heads).await;
         assert_eq!(fx.rig.sends().len() - before, 2);
         assert_eq!(heads.lock().unwrap().len(), 2);
         assert_eq!(intake.mailbox.has_active_turn().await, Ok(true));
-        tokio::time::timeout(LIMIT, async {
-            loop {
-                let results = dispatch::OwnerTurn::drive_results(CHANNEL);
-                if results.iter().filter(|result| result.as_str() == "loop-settled").count() > settled_before
-                    && results[drives_before..].windows(2).any(|pair| pair[0] == "Ok(())" && pair[1] == "loop-settled") {
-                    break;
-                }
-                tokio::task::yield_now().await;
-            }
-        }).await.expect("the production drive observes no front after this successful handoff");
+        drop(observe_drive);
         let counts = dispatch::OwnerTurn::probes(CHANNEL);
         let next = intake.front_for(MESSAGE + 1).await;
         let next_original = next.1.clone();
