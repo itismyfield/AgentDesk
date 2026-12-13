@@ -100,7 +100,8 @@ describe("RoutinesTimelineWidget pause and resume", () => {
   it("drills into KST archive days across a month boundary without stale runs or lost focus", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-12-31T15:05:30Z"));
-    api.getRoutines.mockResolvedValue([routine("late", "enabled"), routine("early", "paused")]);
+    const routines = [routine("late", "enabled"), routine("early", "paused")];
+    api.getRoutines.mockImplementation(async (filter) => routines.filter((row) => !filter || row.status === filter.status));
     const late = "2026-12-31", early = "2027-01-01";
     const runs = [
       { id: "a", routine_id: "late", name: "late", started_at: "2026-12-31T14:55:00Z", status: "succeeded", result_json: { outcome_summary: "월말 보고 완료" }, error: null },
@@ -129,7 +130,10 @@ describe("RoutinesTimelineWidget pause and resume", () => {
     await act(async () => root.render(<ToastProvider><RoutinesPageView /></ToastProvider>));
     expect(container.querySelector("[data-testid='routines-scheduled-runs']")).toBeTruthy();
     expect(button("실행 아카이브")).toBeDefined();
+    await click(button("활성")!);
+    expect(api.getRoutines).toHaveBeenLastCalledWith({ status: "enabled" });
     await click(button("실행 아카이브")!);
+    expect(api.getRoutines).toHaveBeenLastCalledWith(undefined);
     expect(fetchArchive.mock.calls[0][0]).toBe("/api/routines/runs/archive?from=2027-01-01&to=2027-01-31");
     expect(day(early).getAttribute("aria-current")).toBe("date");
     expect(day(early).getAttribute("aria-label")).toContain("오류 2");
@@ -167,7 +171,13 @@ describe("RoutinesTimelineWidget pause and resume", () => {
     expect(fetchArchive.mock.calls.at(-1)?.[0]).toBe("/api/routines/runs/archive?from=2027-02-01&to=2027-02-28");
     expect(container.textContent).toContain("이 기간에는 실행 기록이 없어요.");
     expect(container.textContent).not.toContain("월말 보고 완료");
+    fetchArchive.mockResolvedValueOnce(Response.json({}, { status: 400 }));
+    await click(day("2027-02-01"));
+    expect(container.querySelector("[role='alert']")?.textContent).toContain("실행 기록을 불러오지 못했어요.");
+    await click(button("새로고침")!);
+    expect(container.textContent).toContain("이날은 실행 기록이 없어요.");
     await click(button("배치표")!);
+    expect(api.getRoutines).toHaveBeenLastCalledWith({ status: "enabled" });
     expect(container.querySelector("[data-testid='routines-scheduled-runs']")).toBeTruthy();
   });
 
