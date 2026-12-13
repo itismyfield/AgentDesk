@@ -1,9 +1,8 @@
+use super::super::effort_capability::for_model;
 use super::provider_settings::ProviderSettingsExt;
 use super::*;
+use crate::services::discord::model_catalog::effort::LEVELS as EFFORT_LEVELS;
 use std::io;
-
-pub(in crate::services::discord) const EFFORT_LEVELS: [&str; 6] =
-    ["low", "medium", "high", "xhigh", "max", "ultra"];
 
 /// The channel's session name and the folder its next launch starts in.
 pub(super) async fn session_facts(
@@ -48,7 +47,7 @@ pub(super) fn check_saved_model(
                     && EFFORT_LEVELS.contains(&level.as_str())
         })
     {
-        super::super::effort_capability::for_model(provider, model, channel, cwd)
+        for_model(provider, model, channel, cwd)
             .supports(level)
             .map_err(|reason| {
                 io::Error::other(format!(
@@ -82,12 +81,7 @@ pub(in crate::services::discord) async fn channel_effort_level(
     let model = runtime_model_for_turn(provider, &model.effective, model.source);
     let provider = provider.clone();
     let capability = tokio::task::spawn_blocking(move || {
-        super::super::effort_capability::for_model(
-            &provider,
-            model.as_deref(),
-            channel,
-            cwd.as_deref(),
-        )
+        for_model(&provider, model.as_deref(), channel, cwd.as_deref())
     })
     .await
     .ok();
@@ -183,7 +177,7 @@ async fn read_entry_capability<T: Send + 'static>(
     channel: serenity::ChannelId,
     read: impl FnOnce(&super::super::effort_capability::Capability) -> T + Send + 'static,
 ) -> Result<T, String> {
-    use super::super::effort_capability::{for_model, refused};
+    use super::super::effort_capability::refused;
     if let Err(error) = shared.check_settings_owner(provider, channel).await {
         return Ok(read(&refused(error.to_string())));
     }
@@ -290,7 +284,7 @@ pub(in crate::services::discord) async fn update_channel_effort(
         dispatch_role,
         explicit.as_deref(),
     );
-    super::super::effort_capability::for_model(provider, model.as_deref(), channel, cwd.as_deref())
+    for_model(provider, model.as_deref(), channel, cwd.as_deref())
         .supports(level)
         .map_err(io::Error::other)?;
     let key = channel.to_string();
