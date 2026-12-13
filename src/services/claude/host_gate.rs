@@ -171,19 +171,6 @@ pub fn host_poll_probe(
     SessionProbe::tmux_with_structured_output(name, provider, runtime_kind, transcript)
 }
 
-/// A wrapper follow-up's poll probe: a failed pane probe keeps polling instead of reading
-/// dead, so it never asks for the session to be recreated.
-#[cfg(unix)]
-pub(super) fn tmux_wrapper_poll_probe(tmux_session_name: &str) -> SessionProbe {
-    let runtime_kind =
-        crate::services::tmux_common::resolve_tmux_runtime_kind_marker(tmux_session_name);
-    let target = SessionProbeTarget::Tmux(tmux_session_name.to_string());
-    match SessionProbe::for_target(&target, ProviderKind::Claude, runtime_kind) {
-        Ok(probe) => probe,
-        Err(_) => SessionProbe::tmux(tmux_session_name.to_string(), ProviderKind::Claude),
-    }
-}
-
 #[cfg(test)]
 #[path = "host_gate_tests.rs"]
 mod tests;
