@@ -233,14 +233,6 @@ pub(in crate::services::routines) fn routine_log_sections_body(
     lines.join("\n")
 }
 
-pub(in crate::services::routines) fn routine_run_progress_message(body: &str) -> String {
-    format!(
-        "[{}] 루틴 실행 로그\n```text\n{}\n```",
-        routine_log_timestamp(),
-        sanitize_code_block(body)
-    )
-}
-
 pub(in crate::services::routines) fn field_line(label: &str, value: impl AsRef<str>) -> String {
     format!("{label}: {}", value.as_ref())
 }

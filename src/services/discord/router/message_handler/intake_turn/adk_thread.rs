@@ -1,4 +1,5 @@
 use super::*;
+use crate::domain::dispatch_route::session_policy;
 use crate::services::discord::adk_session;
 
 pub(super) fn resolve_channel_id(
@@ -101,7 +102,7 @@ pub(super) async fn redirect_dispatch(
     let mut bootstrapped_fresh_thread_session = false;
     let (mut parent, mut role) = (None, None);
     let channel_id = if let Some(did) = dispatch_id_for_thread {
-        if !crate::dispatch::dispatch_type_uses_thread_routing(dispatch_type_str) {
+        if !session_policy::dispatch_type_uses_thread_routing(dispatch_type_str) {
             let ts = chrono::Local::now().format("%H:%M:%S");
             tracing::info!(
                 "  [{ts}] 📢 Dispatch {did} uses primary-channel routing, skipping thread creation"

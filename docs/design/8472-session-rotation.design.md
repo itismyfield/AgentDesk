@@ -800,7 +800,7 @@ PG CAS와 Owner 파일은 하나의 트랜잭션이 아니다. clear와 겹쳐 �
 | C05 | `src/services/discord/commands/control.rs:675–742` 및 `commands/stop.rs:87,101,119` | slash·HTTP·agent stop |
 | C06 | `src/services/discord/commands/control.rs:773–829` 및 `queued_head/v2/control.rs:387` | 대기 입력 취소 |
 | C07 | `src/server/routes/herdr_terminate.rs:39,92–94` 및 `discord/herdr_terminate.rs:354,394,447` | 명시적 exact 종료 |
-| C08 | `src/services/dispatched_sessions/force_kill.rs:51,191` | force-kill 결과 정산 |
+| C08 | 현재 `src/services/dispatched_sessions/termination/session.rs:52,195` | force-kill 결과 정산 |
 | C09 | `src/engine/ops/exec_ops.rs:530–550` | KE kill을 제어 사건으로 연결 |
 | C10 | `src/services/session_resume.rs:291–321,500–529` | 같은 UUID 포함 새 선택 event |
 | C11 | `src/services/discord/recovery_engine/manual_rebind/mod.rs:334` 및 `src/db/dispatched_sessions/rebind_override.rs:14–21,54–70` | live adoption·선택 event·짧은 transition 참여 |
