@@ -113,6 +113,10 @@ class _LayerSrcTree(_FakeSrcTree):
                '[[rules]]\nprefix=""\nlayer="assembly"\nreason="fixture assembly"\n')
         from audit_maintainability.checks import low_level_accessors, low_level_accessor_baseline
         low_level_accessor_baseline.write_baselines(root, low_level_accessors.scan(root))
+        _write(root, low_level_accessors.PG_BASELINE.as_posix(), json.dumps({
+            "schema_version": 1,
+            "counts": {"run_async_bridge_pg": 0, "block_on_pg_result": 0, "block_on_pg_result_before": 0},
+        }))
         environment = mock.patch.dict(os.environ)
         environment.start()
         self._patches.append(environment)
