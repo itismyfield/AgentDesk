@@ -43,14 +43,15 @@ impl<B: BindingEvents> Sources<B> {
             }
             return Ok(());
         };
-        if !deriver
-            .restart_projection()
-            .ready(&reader.source, Some(capture))
-            || !parent_ready(deriver, self.rotation.links.get(&reader.key))
+        let retried = reader.pending.is_some();
+        if !retried
+            && (!deriver
+                .restart_projection()
+                .ready(&reader.source, Some(capture))
+                || !parent_ready(deriver, self.rotation.links.get(&reader.key)))
         {
             return Ok(());
         }
-        let retried = reader.pending.is_some();
         let batch = match reader.pending.take() {
             Some(batch) => batch,
             None => match if verified {
@@ -106,7 +107,7 @@ impl<B: BindingEvents> Sources<B> {
             .ready(&batch.source, reader.capture.as_ref())
             || !parent_ready(deriver, self.rotation.links.get(&key))
         {
-            if !batch.records.is_empty() {
+            if retried || !batch.records.is_empty() {
                 reader.pending = Some(batch);
             }
             return Ok(());
@@ -285,9 +286,6 @@ impl<B: BindingEvents> Sources<B> {
         owed: &mut impl Owe,
         source: &SourceId,
     ) -> Result<(), WriterAlarm> {
-        if self.defer_replay(deriver, source) {
-            return Ok(());
-        }
         let store = writer.store();
         if let Some(index) = self
             .readers
@@ -297,6 +295,9 @@ impl<B: BindingEvents> Sources<B> {
             && !cursor.retired
             && Fingerprint::path(source).is_ok()
         {
+            if self.defer_replay(deriver, source) {
+                return Ok(());
+            }
             let capture = self.reopen_native(cursor).map_err(|e| e.halt_at(source))?;
             self.readers[index].capture = Some(capture);
             self.readers[index].parked = false;

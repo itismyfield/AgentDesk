@@ -3,9 +3,10 @@ use std::sync::Arc;
 
 use poise::serenity_prelude::ChannelId;
 
-use super::{notice, witness};
+use super::notice;
 use crate::services::discord::SharedData;
 use crate::services::discord::queue_io::input_owner::ingress::Intake;
+use crate::services::discord::recovery_engine::witness;
 use crate::services::discord::router::SessionTransitionCompletion;
 use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::PendingQueueItem;
@@ -205,7 +206,7 @@ fn prepared(
     (operation, native_session, episode): (&str, &str, &str),
 ) -> Request {
     let bound = witness::bound(provider, channel.get(), tmux);
-    let bind_nonce = bound.ok().flatten().map(|bound| bound.nonce().to_string());
+    let bind_nonce = bound.ok().flatten().map(|(event, _)| event.execution_nonce);
     Request {
         operation: operation.into(),
         native_session: native_session.into(),

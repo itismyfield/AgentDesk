@@ -1,12 +1,12 @@
-//! A live Herdr turn whose execution ended under it: its own source is read after the end, then
-//! one body-free notice settles the captured turn and wakes its reader. Every unclear read keeps it.
-
+use super::super::o_delivery_progress::{self, Action, Proof};
 use super::*;
 use crate::db::dispatched_sessions::hosted_execution::http_force::disconnect_retired_pg;
 use crate::services::discord::herdr_terminate::{TerminationResult, capture_turn, settle_captured};
 use crate::services::provider::CancelToken;
-use crate::services::provider::cancel_token_claude_interrupt::{HerdrInterruptState, herdr_turn};
-use crate::services::provider::herdr_before_start::HerdrInputState;
+use crate::services::provider::cancel_token_claude_interrupt::{
+    HerdrInterruptState, HerdrTurnStart, herdr_turn,
+};
+use crate::services::tui_o::store::restart_end::Appended;
 
 /// This process's one Herdr state for the row's own turn, while no terminal kind or receipt owns it.
 pub(super) fn live_target(
@@ -56,47 +56,108 @@ pub(super) async fn end_live(
     };
     let row = fresh.filter(same)?;
     let state = live_target(provider, &row, shared.restart.current_generation)?;
-    // Only the mailbox actor holding this very state is settled here.
     let turn = capture_turn(shared, provider, channel).await.ok()??;
-    let own = turn.token.herdr_interrupt_state();
-    own.filter(|own| Arc::ptr_eq(own, &state))?;
-    let pin = |input: &HerdrInputState| input.execution.clone();
-    let nonce = pin(&state.submission.lock().unwrap_or_else(|e| e.into_inner()))?;
+    if turn.nonce() != row.turn_nonce.as_deref()
+        || !turn
+            .token
+            .herdr_interrupt_state()
+            .is_some_and(|own| Arc::ptr_eq(&own, &state))
+    {
+        return None;
+    }
+    let nonce = state
+        .submission
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .execution
+        .clone()?;
     let pool = shared.pg_pool.as_ref()?;
-    let http = shared.serenity_http_or_token_fallback()?;
+    let root = crate::config::runtime_root()?;
     let (observation, record, fresh_end) =
         execution_gone(pool, &shared.token_hash, provider, &row, &nonce).await?;
     #[cfg(any(test, feature = "test-support"))]
     super::row_end_hook_tests::hook("live_after_end").await;
-    let (kind, held, actor) = (provider.clone(), state.clone(), turn.token.clone());
-    let read = tokio::task::spawn_blocking(move || read_ended(&kind, &held, &actor));
-    let read = read.await.ok().flatten();
-    match read {
-        Some(false) => {}
-        // Its own terminal is the reader's to admit: the native settlement owns the turn.
-        Some(true) => return None,
-        None => return source_unread(&state, &turn.token),
-    }
-    if fresh_end {
-        let retired = retire_confirmed(pool, &observation, &record).await;
-        retired
-            .ok()
-            .or_else(|| keep(&row, "the ended execution's retire did not land"))?;
-    }
-    if release_hold(&nonce) != HoldRelease::Released {
-        return keep(&row, "retired, hold release incomplete");
-    }
-    let notice_key = (nonce, row.save_generation);
+    let start = own_start(&state, &row, &nonce).or_else(|| source_unread(&state, &turn.token))?;
+    let reader_root = root.clone();
+    let (kind, begin, actor, logical) = (
+        provider.clone(),
+        start.clone(),
+        turn.token.clone(),
+        state.owner.logical_key.clone(),
+    );
+    let end_id = format!("live-{}-{}", &nonce, row.save_generation);
+    let read = tokio::task::spawn_blocking(move || {
+        o_delivery_progress::read(
+            &reader_root,
+            &kind,
+            channel.get(),
+            &logical,
+            &begin,
+            &actor,
+            end_id,
+        )
+    })
+    .await
+    .ok()
+    .flatten();
+    let Some(Proof::Delivery {
+        source,
+        binding,
+        body,
+        window,
+        candidate,
+    }) = read
+    else {
+        return match read {
+            Some(Proof::Terminal) => None,
+            Some(Proof::Mixed) => keep(&row, "execution ended, mixed native source"),
+            _ => source_unread(&state, &turn.token),
+        };
+    };
+    let notice_key = (nonce.clone(), row.save_generation);
     let notices = || {
         state
             .recovery_notices
             .lock()
             .unwrap_or_else(|e| e.into_inner())
     };
-    // The channel transition serializes delivery and recording across live ticks.
-    let noticed = notices().contains(&notice_key);
-    if !noticed {
-        // This marker owns no response anchor or delivery frontier.
+    let mut next = o_delivery_progress::action(body, window, notices().contains(&notice_key));
+    if matches!(next, Action::Hold) {
+        return keep(&row, "execution ended, body delivery unconfirmed");
+    }
+    let same_turn = || async {
+        let (now, _) = hosted_record(pool, &shared.token_hash, provider, &row)
+            .await
+            .ok()?;
+        if now != observation {
+            return None;
+        }
+        let active = shared.mailbox_peek(channel)?.try_snapshot().await.ok()?;
+        let fresh = inflight::load_inflight_state_read_only(provider, row.channel_id)?;
+        let own = live_target(provider, &fresh, shared.restart.current_generation)?;
+        let current_nonce = state
+            .submission
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .execution
+            .clone();
+        (Arc::ptr_eq(&own, &state)
+            && active.active_turn_nonce == row.turn_nonce
+            && active
+                .cancel_token
+                .is_some_and(|active| Arc::ptr_eq(&active, &turn.token))
+            && fresh.save_generation == row.save_generation
+            && own_start(&own, &fresh, &nonce).as_ref() == Some(&start)
+            && current_nonce.as_deref() == Some(nonce.as_str())
+            && source.is_current(&start.source)
+            && binding.is_current())
+        .then_some(())
+    };
+    same_turn()
+        .await
+        .or_else(|| keep(&row, "execution ended, delivery evidence changed"))?;
+    if matches!(next, Action::DeliverNotice) {
+        let http = shared.serenity_http_or_token_fallback()?;
         let placeholder = inflight::opt_message_id(row.current_msg_id);
         let outcome = relay_recovery_body_to_placeholder(
             &http,
@@ -109,14 +170,43 @@ pub(super) async fn end_live(
         )
         .await;
         if outcome != RecoveryRelayOutcome::Delivered {
-            return keep(&row, "retired, notice not delivered");
+            return keep(&row, "execution ended, notice not delivered");
         }
         notices().insert(notice_key);
+        #[cfg(any(test, feature = "test-support"))]
+        super::row_end_hook_tests::hook("live_after_notice").await;
+        same_turn()
+            .await
+            .or_else(|| keep(&row, "execution changed after notice delivery"))?;
+        next = o_delivery_progress::action(body, window, true);
     }
-    // Before the settlement wakes the reader, so its late active status finds the row ended.
-    disconnect_ended(pool, &observation, &record).await;
+    match next {
+        Action::WriteWitness => {
+            return match candidate?.publish(&root) {
+                Ok(Appended::Durable) => None,
+                Ok(Appended::PublishedUnsynced(_)) | Err(_) => {
+                    keep(&row, "physical end not durable")
+                }
+            };
+        }
+        Action::Settle => {}
+        _ => return None,
+    }
     #[cfg(any(test, feature = "test-support"))]
     super::row_end_hook_tests::hook("live_before_settle").await;
+    same_turn()
+        .await
+        .or_else(|| keep(&row, "execution changed before settlement"))?;
+    if fresh_end {
+        let retired = retire_confirmed(pool, &observation, &record).await;
+        retired
+            .ok()
+            .or_else(|| keep(&row, "the ended execution's retire did not land"))?;
+    }
+    if release_hold(&nonce) != HoldRelease::Released {
+        return keep(&row, "retired, hold release incomplete");
+    }
+    disconnect_ended(pool, &observation, &record).await;
     let token = turn.token.clone();
     let settled = settle_captured(shared, provider, Some(turn)).await;
     if settled != TerminationResult::Retired {
@@ -170,30 +260,28 @@ async fn execution_gone(
     ended.then_some((found, record, true))
 }
 
-/// After E, whether the turn's own source from its input shows its terminal; `None` while the
-/// source is unknown, unreadable, another file, or cut below the input.
-fn read_ended(
-    provider: &ProviderKind,
+fn own_start(
     state: &HerdrInterruptState,
-    actor: &Arc<CancelToken>,
-) -> Option<bool> {
-    use crate::services::claude::herdr_turn::{EndedTurn, ended_turn};
-    use crate::services::codex_tui::rollout_tail::RolloutRecordDecoder as Codex;
+    row: &InflightTurnState,
+    execution: &str,
+) -> Option<HerdrTurnStart> {
     let start = state.turn_start.get()?;
-    let mut file = std::fs::File::open(&start.source).ok()?;
-    let meta = file.metadata().ok()?;
-    if start.file != Some((meta.dev(), meta.ino())) || meta.len() < start.offset {
+    let saved = row.herdr_turn_start.as_ref()?;
+    if row.turn_nonce.as_deref() != Some(saved.turn_nonce.as_str())
+        || start.execution_nonce != execution
+        || saved.start.file.is_none()
+    {
         return None;
     }
-    let read = match provider {
-        ProviderKind::Claude => ended_turn(&mut file, start.submitted_at?, meta.len()).ok(),
-        _ => Codex::replay_ended_herdr_turn(&mut file, start.offset, meta.len(), actor),
+    let live = HerdrTurnStart {
+        file: start.file.or(saved.start.file),
+        ..start.clone()
     };
-    Some(read? == EndedTurn::Terminal)
+    (live == saved.start).then_some(live)
 }
 
 /// The first unread source after E is logged; a Codex one never published names that.
-fn source_unread(state: &HerdrInterruptState, token: &CancelToken) -> Option<()> {
+fn source_unread<T>(state: &HerdrInterruptState, token: &CancelToken) -> Option<T> {
     let mut input = state.submission.lock().unwrap_or_else(|e| e.into_inner());
     if !std::mem::replace(&mut input.source_unknown_logged, true) {
         let reason = match state.turn_start.get() {

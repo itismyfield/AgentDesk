@@ -163,7 +163,7 @@ fn recently_preserved(notice: &Notice) -> bool {
 #[cfg(unix)]
 fn read(root: &std::path::Path, slice: &Slice, replaying: bool) -> Verdict {
     use crate::services::discord::outbound::o_delivery_manifest::{self, Query};
-    use crate::services::tui_o::store::{delivery_evidence, ledger::PieceOutcome};
+    use crate::services::tui_o::store::delivery_evidence;
     use tokio::time::Instant;
 
     let (channel, path, file) = (slice.channel, slice.path.as_path(), slice.file);
@@ -215,41 +215,115 @@ fn read(root: &std::path::Path, slice: &Slice, replaying: bool) -> Verdict {
     let Some(plan) = o_delivery_manifest::build_replay(query, cursor, version, deadline) else {
         return pending;
     };
-    let requested: Vec<_> = plan
-        .pieces
-        .iter()
-        .map(|p| (p.key.clone(), p.index))
-        .collect();
-    let Some(ledger) = delivery_evidence::local(root, channel, &requested, deadline) else {
-        return pending;
-    };
-
-    let mut remaining = false;
-    for piece in &plan.pieces {
-        match ledger
-            .latest_piece(&piece.key, piece.index)
-            .map(|(_, record)| record)
-        {
-            Some(record)
-                if matches!(record.outcome, Some(PieceOutcome::Posted(id)) if id != 0)
-                    && (record.payload == piece.payload
-                        || (piece.thinking_label
-                            && piece.payload.strip_prefix(
-                                crate::services::tui_o::shadow::identity::THINKING_LABEL,
-                            ) == Some(record.payload.as_str()))) => {}
-            Some(record)
-                if matches!(record.outcome, Some(PieceOutcome::Rejected(_)))
-                    && record.local_retry.is_none() =>
-            {
-                return Verdict::Unsettled;
-            }
-            _ => remaining = true,
-        }
+    let pieces = plan.pieces.iter().map(|piece| ExpectedPiece {
+        key: &piece.key,
+        index: piece.index,
+        payload: &piece.payload,
+        thinking_label: piece.thinking_label,
+    });
+    match read_pieces(root, channel, pieces, deadline) {
+        BodyDelivery::Posted if captured_through >= plan.range.1 => Verdict::Posted,
+        BodyDelivery::Rejected => Verdict::Unsettled,
+        _ => pending,
     }
-    if !remaining && captured_through >= plan.range.1 {
-        Verdict::Posted
+}
+
+#[cfg(unix)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum BodyDelivery {
+    Empty,
+    Posted,
+    Pending,
+    Rejected,
+    Unknown,
+}
+
+#[cfg(unix)]
+struct ExpectedPiece<'a> {
+    key: &'a crate::services::tui_o::shadow::UnitKey,
+    index: u32,
+    payload: &'a str,
+    thinking_label: bool,
+}
+
+#[cfg(unix)]
+pub fn live_body_delivery(
+    root: &std::path::Path,
+    channel: u64,
+    pieces: &[crate::services::tui_o::writer::pieces::PieceWork],
+    deadline: tokio::time::Instant,
+) -> BodyDelivery {
+    use crate::services::tui_o::writer::reply_anchor::ReplyRef;
+    read_pieces(
+        root,
+        channel,
+        pieces.iter().map(|piece| ExpectedPiece {
+            key: &piece.unit_key,
+            index: piece.index,
+            payload: &piece.payload,
+            thinking_label: matches!(piece.reply, Some(ReplyRef::Thinking(_, true))),
+        }),
+        deadline,
+    )
+}
+
+#[cfg(unix)]
+fn read_pieces<'a>(
+    root: &std::path::Path,
+    channel: u64,
+    pieces: impl Iterator<Item = ExpectedPiece<'a>>,
+    deadline: tokio::time::Instant,
+) -> BodyDelivery {
+    use crate::services::tui_o::shadow::identity::THINKING_LABEL;
+    use crate::services::tui_o::store::{delivery_evidence, ledger::PieceOutcome};
+    let pieces: Vec<_> = pieces.collect();
+    if pieces.is_empty() {
+        return BodyDelivery::Empty;
+    }
+    let requested: Vec<_> = pieces.iter().map(|p| (p.key.clone(), p.index)).collect();
+    let mut result = BodyDelivery::Posted;
+    let read =
+        delivery_evidence::local_batches(root, channel, &requested, deadline, |range, ledger| {
+            for piece in &pieces[range] {
+                match ledger
+                    .latest_piece(piece.key, piece.index)
+                    .map(|(_, record)| record)
+                {
+                    Some(record)
+                        if matches!(record.outcome, Some(PieceOutcome::Posted(id)) if id != 0)
+                            && (record.payload == piece.payload
+                                || (piece.thinking_label
+                                    && piece.payload.strip_prefix(THINKING_LABEL)
+                                        == Some(record.payload.as_str()))) => {}
+                    Some(record)
+                        if matches!(record.outcome, Some(PieceOutcome::Rejected(_)))
+                            && record.local_retry.is_none() =>
+                    {
+                        result = BodyDelivery::Rejected;
+                        return false;
+                    }
+                    Some(record)
+                        if matches!(
+                            record.outcome,
+                            Some(
+                                PieceOutcome::Posted(_)
+                                    | PieceOutcome::Ambiguous(_)
+                                    | PieceOutcome::Unresolved(_)
+                            )
+                        ) =>
+                    {
+                        result = BodyDelivery::Unknown;
+                    }
+                    _ if result == BodyDelivery::Posted => result = BodyDelivery::Pending,
+                    _ => {}
+                }
+            }
+            true
+        });
+    if read.is_none() && result != BodyDelivery::Rejected {
+        BodyDelivery::Unknown
     } else {
-        pending
+        result
     }
 }
 

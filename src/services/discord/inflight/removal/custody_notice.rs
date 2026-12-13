@@ -14,7 +14,9 @@ use std::time::SystemTime;
 
 mod delivery;
 mod input_evidence;
-mod output_replay;
+pub(in crate::services::discord) mod output_replay;
+#[cfg(all(unix, any(test, feature = "test-support")))]
+pub use output_replay::{BodyDelivery, live_body_delivery};
 pub mod retention;
 pub use delivery::fence_custody_notice;
 

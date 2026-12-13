@@ -17,14 +17,14 @@ Refs #9123 S1. 구현 기준은 `d38351eb8e6f64451ef26e90251143669459ada8`이다
 | 전이 | 코드 좌표 | 검증 대상 |
 |---|---|---|
 | RestartInit 356 | `src/services/tui_o/store/spool.rs:406`, `src/services/tui_o/writer/replay.rs:17` | 시작 cursor, 기존 채무 |
-| RestartPhysicalEnd 387 | `src/services/discord/commands/effort_restart/witness.rs:67`, `src/services/tui_o/writer/input_facts.rs:420`, `src/services/tui_o/store/restart_end.rs:287` | 이전 증거 적용과 EOF 저장 |
+| RestartPhysicalEnd 387 | `src/services/discord/recovery_engine/witness.rs` `record`, `src/services/tui_o/writer/input_facts.rs:420`, `src/services/tui_o/store/restart_end.rs:287` | 이전 증거 적용과 EOF 저장 |
 | RestartInstall 392 | `src/services/discord/turn_presence/activity/effort_restart.rs:55`, `src/services/tui_o/writer/restart_end.rs:29,231,535` | 과거 binding과 prefix 설치 |
 | RestartReadOld 401 | `src/services/tui_o/store/restart_end.rs:212,243`, `src/services/tui_o/writer/input_facts.rs:476` | L과 E, 첫 opener |
 | RestartGrow 406 | `src/services/tui_o/writer/input_facts.rs:304,476`, `src/services/tui_o/writer/restart_end.rs:434,508`, `src/services/discord/turn_presence/activity/effort_restart.rs:27` | 늦은 LF로 낡은 판정 갱신 |
 | RestartBoundary 411 | `src/services/tui_o/shadow/capture.rs:274,385`, `src/services/tui_o/shadow/capture/observation.rs:54`, `src/services/tui_o/writer/input_facts.rs:320,703`, `src/services/tui_o/writer/restart_end.rs:314` | 실제 종료와 합성 종료 구분 |
 | RestartSeparator 425 | `src/services/tui_o/shadow/capture.rs:453`, `src/services/tui_o/writer/rotation/retained_capture.rs:151` | 실제 LF와 뒤따르는 행 분리 |
 | RestartReadNew 428 | `src/services/tui_o/writer/input_facts.rs:547,703`, `src/services/tui_o/writer/restart_end.rs:359` | 뒤 prompt의 opener |
-| RestartSecondCut 436 | `src/services/discord/commands/effort_restart/witness.rs:67`, `src/services/tui_o/writer/input_facts.rs:420` | E1 이후 E2의 실행 귀속 |
+| RestartSecondCut 436 | `src/services/discord/recovery_engine/witness.rs` `record`, `src/services/tui_o/writer/input_facts.rs:420` | E1 이후 E2의 실행 귀속 |
 | RestartSecondBoundary 441 | `src/services/tui_o/writer/restart_end.rs:231,314`, `src/services/tui_o/writer/input_facts.rs:320` | E2의 opener 일치 |
 | RestartSeal 446 | `src/services/tui_o/writer/rotation/owe.rs:67`, `src/services/tui_o/writer/pieces.rs:239,274`, `src/services/tui_o/writer/deliver.rs:541` | owed 행의 기존 파생과 Prepared |
 | RestartLateInstall 453 | `src/services/tui_o/writer/actor/publishing.rs:176,205`, `src/services/tui_o/writer/actor.rs:703` | 설치 지연을 가정한 반례 |
@@ -44,7 +44,7 @@ Refs #9123 S1. 구현 기준은 `d38351eb8e6f64451ef26e90251143669459ada8`이다
 
 | 진입점 | 호출 경로 |
 |---|---|
-| 생산자 | `src/services/discord/commands/effort_restart/tmux.rs:342` → `src/services/discord/commands/effort_restart/witness.rs:67` → `src/services/tui_o/writer/input_facts.rs:420` |
+| 생산자 | `src/services/discord/commands/effort_restart/tmux.rs:342` → `src/services/discord/recovery_engine/witness.rs` `record` → `src/services/tui_o/writer/input_facts.rs:420` |
 | 일반·관찰 reader | `src/services/discord/turn_presence/activity/effort_restart.rs:55` → `src/services/tui_o/writer/input_facts.rs:476,802` → `src/services/tui_o/shadow/capture.rs:385` 또는 `src/services/tui_o/shadow/capture/observation.rs:54` |
 | live | `src/services/tui_o/writer/actor.rs:703` → `src/services/tui_o/writer/rotation/claude_boundary.rs:279` → `src/services/tui_o/writer/rotation/retained_capture.rs:7,138`. FD가 없는 기존 해제 분기도 32에서 먼저 처리 |
 | 부팅·park 해제 | `src/services/tui_o/writer/actor/publishing.rs:205` → `src/services/tui_o/writer/rotation/replay_order.rs:21` → `src/services/tui_o/writer/rotation/readers.rs:143,166` → `src/services/tui_o/writer/rotation/missing_park.rs:6,31` |

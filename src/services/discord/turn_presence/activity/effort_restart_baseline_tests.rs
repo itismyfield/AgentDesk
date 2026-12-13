@@ -141,8 +141,7 @@ pub(super) fn append(path: &Path, records: &[Value]) -> u64 {
     file.metadata().unwrap().len()
 }
 
-#[path = "../../commands/effort_restart/witness.rs"]
-mod witness;
+use crate::services::discord::recovery_engine::witness;
 
 use crate::services::tui_o::writer::{
     input_facts::Ordered,
@@ -163,7 +162,7 @@ fn record_for_test(
         session,
     )?
     .ok_or("missing fixture binding")?;
-    assert_eq!(bound.nonce().len(), 32);
+    assert_eq!(bound.0.execution_nonce.len(), 32);
     witness::record(root, bound, operation)
 }
 

@@ -64,8 +64,12 @@ async fn resolve_held(shared: &Arc<SharedData>, channel: ChannelId) -> bool {
         };
         // A live pane still bound to the process the restart named, or to one it could not name.
         let same = || {
-            let bound = super::witness::bound(provider, channel.get(), &cut.tmux);
-            let now = bound.ok().flatten().map(|bound| bound.nonce().to_string());
+            let bound = crate::services::discord::recovery_engine::witness::bound(
+                provider,
+                channel.get(),
+                &cut.tmux,
+            );
+            let now = bound.ok().flatten().map(|(event, _)| event.execution_nonce);
             cut.bind_nonce.is_none() || now == cut.bind_nonce
         };
         match liveness {

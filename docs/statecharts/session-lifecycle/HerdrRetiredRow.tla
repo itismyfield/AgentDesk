@@ -47,11 +47,9 @@ ReaderWrite(s) ==
          /\ lostWrite' = (lostWrite \/ (seen /\ ~Blocked(s, 0)))
          /\ oldOverNew' = (oldOverNew \/ (nonce = 2 /\ ~Blocked(s, 0)))
 
-\* herdr_terminate.rs:606 retire_confirmed; queue.rs:464 force or herdr_row_end_live.rs:67. A force
-\* cancel removes the reader's inflight row; the reader's first guarded save to read that is either
-\* its tick preflight (stream_tick/runtime.rs) or its dirty flush (stream_tick.rs dirty_flush).
-Retire ==
-    /\ phase = "run" /\ exec' = "retired"
+ObserveEnd ==
+    /\ phase = "run"
+    /\ exec' = IF Path = "force" THEN "retired" ELSE exec
     /\ phase' = IF Path = "force" THEN "postlude" ELSE "liveend"
     /\ seen' = (Path = "force")
     /\ \/ lost' = (Path = "force")
@@ -83,15 +81,30 @@ ForcePostlude ==
     /\ phase = "postlude" /\ phase' = "done" /\ row' = "disconnected" /\ ended' = TRUE
     /\ UNCHANGED <<exec, nonce, fresh, bridge, refused, turns, restarts, pres, readerVars>>
 
-\* herdr_row_end_live.rs:83-93: (fix) disconnect_ended, then settle_captured, then cancel the reader.
-\* One atomic step: the model does not check the order inside it; a PG test pins disconnect first.
+LiveInspect ==
+    /\ phase = "liveend"
+    /\ phase' \in {"live_notice", "live_witness", "live_posted"}
+    /\ UNCHANGED <<exec, row, nonce, fresh, bridge, ended, refused, turns, restarts, pres, readerVars>>
+
+LiveNotice ==
+    /\ phase = "live_notice" /\ phase' \in {"live_witness", "live_posted"}
+    /\ UNCHANGED <<exec, row, nonce, fresh, bridge, ended, refused, turns, restarts, pres, readerVars>>
+
+LiveWitness ==
+    /\ phase = "live_witness" /\ phase' \in {"live_wait_post", "live_posted"}
+    /\ UNCHANGED <<exec, row, nonce, fresh, bridge, ended, refused, turns, restarts, pres, readerVars>>
+
+LivePosted ==
+    /\ phase = "live_wait_post" /\ phase' = "live_posted"
+    /\ UNCHANGED <<exec, row, nonce, fresh, bridge, ended, refused, turns, restarts, pres, readerVars>>
+
 LiveEnd ==
-    /\ phase = "liveend" /\ phase' = "done"
+    /\ phase = "live_posted" /\ phase' = "done" /\ exec' = "retired"
     /\ row' = IF Cleanup THEN "disconnected" ELSE row
     /\ ended' = (ended \/ Cleanup)
     /\ bridge' = IF bridge = "alive" THEN "exiting" ELSE bridge
     /\ lost' = TRUE /\ seen' = TRUE
-    /\ UNCHANGED <<exec, nonce, fresh, refused, turns, restarts, pres, lostWrite, oldOverNew>>
+    /\ UNCHANGED <<nonce, fresh, refused, turns, restarts, pres, lostWrite, oldOverNew>>
 
 \* stream_tick.rs:663: the reader's 30 s "working" hook (normalized to turn_active).
 Heartbeat ==
@@ -155,12 +168,14 @@ PresenceStale ==
     /\ UNCHANGED <<exec, row, nonce, fresh, bridge, ended, refused, turns, restarts, phase, readerVars>>
 
 Next ==
-    \/ Retire \/ ForcePostlude \/ LiveEnd \/ Heartbeat \/ BridgeExit \/ BridgeFinal
+    \/ ObserveEnd \/ ForcePostlude \/ LiveInspect \/ LiveNotice \/ LiveWitness \/ LivePosted \/ LiveEnd
+    \/ Heartbeat \/ BridgeExit \/ BridgeFinal
     \/ StaleTick \/ Sweep \/ Install \/ NewTurn \/ NewTurnEnd \/ Restart \/ PresenceStale
     \/ NextPreflight \/ ToolUse
 
 Fair ==
-    /\ WF_vars(Retire) /\ WF_vars(ForcePostlude) /\ WF_vars(LiveEnd) /\ WF_vars(Heartbeat)
+    /\ WF_vars(ObserveEnd) /\ WF_vars(ForcePostlude) /\ WF_vars(LiveInspect) /\ WF_vars(LiveNotice)
+    /\ WF_vars(LiveWitness) /\ WF_vars(LivePosted) /\ WF_vars(LiveEnd) /\ WF_vars(Heartbeat)
     /\ WF_vars(BridgeExit) /\ WF_vars(BridgeFinal) /\ WF_vars(StaleTick) /\ WF_vars(Sweep)
     /\ WF_vars(NewTurnEnd) /\ WF_vars(PresenceStale) /\ WF_vars(Restart) /\ WF_vars(NextPreflight)
 

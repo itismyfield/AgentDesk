@@ -191,7 +191,11 @@ async fn restart(
     // Stored before anything ends: the retired row it names is the one the next launch resumes.
     let operation = uuid::Uuid::new_v4().simple().to_string();
     let logical = target.record.owner.logical_key.clone();
-    let bound = super::witness::bound(provider, channel.get(), &logical);
+    let bound = crate::services::discord::recovery_engine::witness::bound(
+        provider,
+        channel.get(),
+        &logical,
+    );
     let request = Request {
         operation: operation.clone(),
         native_session: native,
@@ -200,7 +204,7 @@ async fn restart(
         ready: false,
         cut: Some(Cut {
             tmux: logical,
-            bind_nonce: bound.ok().flatten().map(|bound| bound.nonce().to_string()),
+            bind_nonce: bound.ok().flatten().map(|(event, _)| event.execution_nonce),
             herdr: Some(target.record.execution_nonce.clone()),
         }),
     };
