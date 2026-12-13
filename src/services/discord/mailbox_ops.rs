@@ -17,7 +17,7 @@ use super::{
     mailbox_has_blocking_active_turn, mailbox_take_next_automatic_intervention, queue_io,
     queue_persistence_context, schedule_deferred_idle_queue_kickoff,
     schedule_deferred_idle_queue_kickoff_immediate, task_supervisor, tui_direct_pending_start,
-    turn_bridge,
+    turn_stop,
 };
 use crate::services::turn_orchestrator::pending_queue_item_to_intervention;
 
@@ -215,7 +215,7 @@ pub fn ensure_cancel_token_bound_from_inflight_state(
         return false;
     };
 
-    turn_bridge::bind_cancel_token_tmux_runtime(provider, cancel_token, tmux_session_name, reason);
+    turn_stop::bind_cancel_token_tmux_runtime(provider, cancel_token, tmux_session_name, reason);
     true
 }
 

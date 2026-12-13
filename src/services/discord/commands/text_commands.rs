@@ -2,7 +2,7 @@ mod native_stop;
 use poise::serenity_prelude as serenity;
 use std::sync::Arc;
 
-use super::super::turn_bridge::CommandStop;
+use super::super::turn_stop::CommandStop;
 use super::super::*;
 use super::command_policy::{TextCommand, TextCommandMatch, match_text_command};
 
@@ -17,7 +17,7 @@ async fn cancel_text_stop_token_mailbox(
     channel_id: serenity::ChannelId,
     reason: &str,
 ) -> CommandStop {
-    super::super::turn_bridge::begin_user_stop(shared, provider, channel_id, true, reason).await
+    super::super::turn_stop::begin_user_stop(shared, provider, channel_id, true, reason).await
 }
 
 /// After `!stop`, kicks the deferred idle-queue drain so input preserved across the cancel

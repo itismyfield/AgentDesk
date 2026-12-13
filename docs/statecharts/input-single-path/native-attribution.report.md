@@ -82,7 +82,7 @@ Unavailable은 restart 뒤 같은 source를 영원히 읽을 수 없는 비교 �
    이슈 21:1x 댓글의 재발과 일치한다. `queued.rs:147`의 absorption 처리는 이미 있지만 aggregate input facts일 뿐이다.
 3. CurrentWithdraw: `queued.rs:198`은 remove를 분류하고 aggregate owed를 줄인다. 현재 O fact에는
    입력별 Withdrawn settlement를 호출하는 경로가 없다. TB stop identity는 remove를 읽기도 한다
-   (`turn_bridge/tmux_runtime/claude_stop_identity.rs:330`) — 따라서 “코드 어디에도 withdraw 처리가 없다”고 단정하지 않는다.
+   (`turn_stop/claude_stop_identity.rs:323`) — 따라서 “코드 어디에도 withdraw 처리가 없다”고 단정하지 않는다.
    이 cfg는 필요한 계약의 부재를 추상화한 비교이며 기존 TB에서 실제 무한 대기를 재현한 증거는 아니다.
    이슈 DoD 2의 실제 연결 fixture가 구현 레그에서 판정한다.
 4. 관문 제거 여섯 설정은 **생산 코드의 기존 결함 주장과 다르다**. 설계에서 해당 관문이 필요한 이유를 보인다.

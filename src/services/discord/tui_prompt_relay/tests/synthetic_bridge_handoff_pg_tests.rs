@@ -47,7 +47,7 @@ pub(super) fn spawn_handoff_reader(
     tx: mpsc::Sender<StreamMessage>,
     end: tokio::sync::oneshot::Sender<Result<claude_idle_bridge::IdleReaderCompletion, String>>,
 ) -> HandoffReader {
-    let generation = crate::services::discord::turn_bridge::tmux_generation_file_mtime_ns(tmux);
+    let generation = crate::services::discord::turn_stop::tmux_generation_file_mtime_ns(tmux);
     let path = path.to_str().unwrap().to_owned();
     let cancel = Arc::new(CancelToken::new());
     let reader_cancel = cancel.clone();
@@ -592,7 +592,7 @@ fn synthetic_bridge_handoff_fixture(
                 assert!(!crate::services::discord::session_relay_sink::idle_range_is_committed(
                     &shared, &provider, channel.get(), tmux,
                     Some((original_start, incomplete_end)),
-                    Some(crate::services::discord::turn_bridge::tmux_generation_file_mtime_ns(tmux)),
+                    Some(crate::services::discord::turn_stop::tmux_generation_file_mtime_ns(tmux)),
                 ), "the buffered native response has no delivery receipt yet");
             }
             if prefix_read_error {
@@ -744,7 +744,7 @@ fn synthetic_bridge_handoff_fixture(
             }
             let source_end = std::fs::metadata(&output).unwrap().len();
             if native_codex {
-                let generation = crate::services::discord::turn_bridge::tmux_generation_file_mtime_ns(tmux);
+                let generation = crate::services::discord::turn_stop::tmux_generation_file_mtime_ns(tmux);
                 assert!(crate::services::discord::session_relay_sink::idle_range_is_committed(
                     &shared, &provider, channel.get(), tmux,
                     Some((original_start, source_end)), Some(generation),

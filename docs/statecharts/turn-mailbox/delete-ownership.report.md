@@ -18,7 +18,7 @@ O·Unknown 도달 채널에서 startup reclaim(E1)과 orphan drain(E2)이 어떤
 | `E1Plan` | `startup_reclaim.rs:116-177`(스캔 계획), `:280-349`(정리), 마지막 판정 `:312-321` |
 | `E2Snap` | `status_panel_orphan_store.rs`의 `drain_with`(접힌 첫 읽기 `load_inflight_state`, 기존 판정, 삭제 직전 마지막 판정) |
 | `GateRelease`(E4E5, 바꾸지 않음) | `placeholder_controller/queued_card_gate.rs:113-165` |
-| `Publish` 인계 쌍 | PS→IF, PS→RA, IF→BN(`turn_bridge/followup_requeue/attempt.rs:16-28`), BN→IF(`intake_turn/placeholder_handoff.rs:48`), IF→QCm(`intake_turn/race_loss.rs:411-413`), QCm→IF, QCm→QCd, IF→AM, IF→TM |
+| `Publish` 인계 쌍 | PS→IF, PS→RA, IF→BN(`turn_orchestrator/followup/attempt.rs:15-27`), BN→IF(`intake_turn/placeholder_handoff.rs:48`), IF→QCm(`intake_turn/race_loss.rs:411-413`), QCm→IF, QCm→QCd, IF→AM, IF→TM |
 | `Restart` | TM·RA 소실, QCm은 QCd에서 다시 읽음 |
 
 가정: 생산자는 이미 소유된 메시지만 넘겨받는다(설계 r2 5절). 한 번의 동기 판정(await 없음) 안에서 읽기 사이에 생산자 단계는 `MaxEnv`개까지다. 다른 간격은 제한이 없다.
