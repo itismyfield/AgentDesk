@@ -126,7 +126,6 @@ async fn bridge(
         auto_retry: Default::default(),
         recovery_retry: false,
         rx_disconnected: false,
-        tmux_handed_off: false,
         bridge_output_owner: None,
         terminal_delivery_committed: case.terminal,
         terminal_session_reset_required: false,

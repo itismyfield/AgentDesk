@@ -3,7 +3,8 @@ use super::*;
 use crate::services::agent_protocol::StreamMessage;
 use crate::services::discord::formatting::ReplaceLongMessageOutcome;
 use crate::services::discord::gateway::{GatewayFuture, TurnGateway};
-use crate::services::discord::turn_bridge::{TurnBridgeContext, spawn_turn_bridge};
+use crate::services::discord::turn_bridge::spawn_turn_bridge;
+use crate::services::discord::turn_context::TurnBridgeContext;
 use crate::services::memory::TokenUsage;
 
 #[derive(Default)]

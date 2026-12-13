@@ -723,13 +723,13 @@ def resolve_function_source(
 # kept as an alias for callers/tests that intentionally inspect this parser.
 # Attributes start at `#`, so a whitespace run (blanked prose) is not rescanned at every offset.
 _MOD_DECL_RE = re.compile(
-    r"(?P<attrs>(?:#\[[^\]]*\]\s*)*)"
+    r"(?P<attrs>(?:#\s*\[[^\]]*\]\s*)*)"
     r"(?:pub(?:\([^)]*\))?\s+)?mod\s+"
     r"(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*"
     r"(?P<kind>[{;])",
     re.MULTILINE,
 )
-_PATH_ATTR_RE = re.compile(r'#\[\s*path\s*=\s*"(?P<path>[^"]+)"\s*\]')
+_PATH_ATTR_RE = re.compile(r'#\s*\[\s*path\s*=\s*"(?P<path>[^"]+)"\s*\]')
 
 
 @dataclass(frozen=True)
@@ -754,11 +754,6 @@ def _active_attrs(pattern: re.Pattern[str], code: str, view: str) -> Iterator[re
     return (match for match in pattern.finditer(view) if code[match.start()] == "#")
 
 
-def _path_attr(code: str, view: str) -> str | None:
-    match = next(_active_attrs(_PATH_ATTR_RE, code, view), None)
-    return match.group("path") if match else None
-
-
 _WORKSPACE_LIB_ROOT_RE = re.compile(r"adk_[a-z0-9_]+_lib\.rs")
 
 
@@ -769,28 +764,13 @@ def _file_module_dir(parent: Path) -> Path:
     return parent.parent / parent.stem
 
 
-def _declared_child_paths(
-    parent: Path,
-    name: str,
-    *,
-    base: Path | None = None,
-    path_attr: str | None = None,
-) -> tuple[Path, ...]:
-    """Resolve the file(s) a `mod <name>;` declaration in ``parent`` points to."""
-
-    if path_attr is not None:
-        path_base = base if base is not None else parent.parent
-        return ((path_base / path_attr).resolve(),)
-    base = base or _file_module_dir(parent)
-    return ((base / f"{name}.rs").resolve(), (base / name / "mod.rs").resolve())
-
-
 def _module_file_declarations(
     parent: Path,
     text: str,
     *,
     parent_requires_test: bool = False,
     views: tuple[str, str] | None = None,
+    path_targets: dict[int, Path] | None = None,
 ) -> list[ModuleFileDeclaration]:
     declarations: list[ModuleFileDeclaration] = []
     contexts: list[_InlineModuleContext] = []
@@ -806,33 +786,36 @@ def _module_file_declarations(
         gate = cfg_conditions_gate(conditions)
         requires_test = parent_requires_test or gate is not None
         name = match.group("name")
+        base = contexts[-1].module_dir if contexts else _file_module_dir(parent)
+        redirect = None
+        attr = next(_active_attrs(_PATH_ATTR_RE, attrs_code, attrs), None)
+        if attr is not None:
+            redirect = ((base if contexts else parent.parent) / attr.group("path")).resolve()
+            if path_targets is not None:
+                path_targets[match.start("attrs") + attr.start()] = redirect
 
         if match.group("kind") == "{":
             try:
                 _body, end = scan_balanced(text, match.end() - 1, "{", "}")
             except ParseError:
                 continue
-            base = contexts[-1].module_dir if contexts else _file_module_dir(parent)
             contexts.append(
                 _InlineModuleContext(
                     end=end,
-                    module_dir=base / name,
+                    module_dir=redirect or base / name,
                     requires_test=requires_test,
                     conditions=conditions,
                 )
             )
             continue
 
-        base = contexts[-1].module_dir if contexts else None
         declarations.append(
             ModuleFileDeclaration(
                 parent=parent,
                 name=name,
-                child_paths=_declared_child_paths(
-                    parent,
-                    name,
-                    base=base,
-                    path_attr=_path_attr(attrs_code, attrs),
+                child_paths=(redirect,) if redirect else (
+                    (base / f"{name}.rs").resolve(),
+                    (base / name / "mod.rs").resolve(),
                 ),
                 requires_test=requires_test,
                 conditions=conditions,

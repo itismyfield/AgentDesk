@@ -1,9 +1,9 @@
 //! Slash stop execution keeps provider-owned settlement apart from legacy cleanup.
-use super::super::{SharedData, turn_bridge};
+use super::super::{SharedData, turn_stop};
 use crate::services::provider::{CancelToken, ProviderKind};
 use poise::serenity_prelude::ChannelId;
 use std::sync::Arc;
-use turn_bridge::CommandStop;
+use turn_stop::CommandStop;
 
 pub(in crate::services::discord) struct StopReply {
     stop: CommandStop,
@@ -14,7 +14,7 @@ impl StopReply {
     pub(in crate::services::discord) fn text(&self) -> &'static str {
         match &self.stop {
             CommandStop::Native(stop) => stop.text(),
-            CommandStop::Observed(sent) => turn_bridge::NativeStop::observed_text(*sent),
+            CommandStop::Observed(sent) => turn_stop::NativeStop::observed_text(*sent),
             CommandStop::Session(_) | CommandStop::Stop(_) => super::STOPPING_RESPONSE,
             #[cfg(unix)]
             CommandStop::Herdr(stop) => stop.reply(),
@@ -104,7 +104,7 @@ pub(in crate::services::discord) async fn run_slash_stop(
     channel: ChannelId,
 ) -> StopReply {
     let (stop, cancelled_herdr) =
-        turn_bridge::tmux_runtime::judged_stop::begin_slash_stop(shared, provider, channel).await;
+        turn_stop::judged_stop::begin_slash_stop(shared, provider, channel).await;
     StopReply {
         stop,
         cancelled_herdr,
@@ -122,7 +122,7 @@ pub(crate) async fn run_herdr_cancel(
     let shared = registry
         .shared_for_provider_on_channel(provider, channel)
         .await?;
-    let stop = turn_bridge::ChannelStop::herdr_user_stop(&shared, provider, channel).await?;
+    let stop = turn_stop::ChannelStop::herdr_user_stop(&shared, provider, channel).await?;
     let reply = StopReply {
         stop,
         cancelled_herdr: None,
@@ -146,7 +146,7 @@ pub(crate) async fn run_herdr_agent_stop(
         .shared_for_provider_on_channel(&provider, channel)
         .await?;
     let stop =
-        turn_bridge::ChannelStop::herdr_agent_stop(&shared, &provider, channel, expected).await?;
+        turn_stop::ChannelStop::herdr_agent_stop(&shared, &provider, channel, expected).await?;
     Some(
         StopReply {
             stop,
@@ -187,8 +187,8 @@ fn holder_reply(answer: &serde_json::Value) -> String {
             );
         }
         ("herdr", _) => "holder 노드의 중지 키 전달 결과를 확인하지 못했어요. 다시 보내지 않아요.",
-        ("unconfirmed", _) => turn_bridge::NativeStop::observed_text(false),
-        ("native_pending", _) => turn_bridge::NativeStop::observed_text(true),
+        ("unconfirmed", _) => turn_stop::NativeStop::observed_text(false),
+        ("native_pending", _) => turn_stop::NativeStop::observed_text(true),
         ("completed", _) => "중단 대상 작업이 이미 끝났거나 바뀌었어요.",
         ("stopping", _) => super::STOPPING_RESPONSE,
         ("already_stopping", _) => super::ALREADY_STOPPING_RESPONSE,

@@ -158,7 +158,6 @@ package "Discord Service  (src/services/discord/)" as DiscordPkg #AliceBlue {
     package "Turn Bridge  (turn_bridge/)" as TurnPkg {
         [mod.rs\n(turn lifecycle)] as TurnMod
         [completion_guard.rs] as CompGuard
-        [tmux_runtime.rs] as TmuxRT
         [retry_state.rs] as RetryState
         [memory_lifecycle.rs] as MemLife
         [context_window.rs] as CtxWindow
@@ -173,6 +172,7 @@ package "Discord Service  (src/services/discord/)" as DiscordPkg #AliceBlue {
         [receipt] as CmdReceipt
     }
 
+    [turn_stop/mod.rs] as TurnStop
     [gateway.rs] as Gateway
     [discord_io.rs] as DiscordIO
     [queue_io.rs] as QueueIO

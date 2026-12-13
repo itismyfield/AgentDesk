@@ -295,9 +295,9 @@ A-fence는 기존 publisher/cleanup의 active 직렬화 변경으로 독립 리�
 | `discord/tmux_watcher/no_result_exits.rs:121` | handle_no_result_exits | AObserve/ARecheck evidence; 기존 reader 권한 유지 |
 | `discord/tmux_watcher/terminal_readiness.rs:596` | watcher_session_ready_for_input | AObserve/ARecheck evidence; 기존 reader 권한 유지 |
 | `discord/tui_prompt_relay/rehydration.rs:912` | tmux_session_is_codex_tui | AObserve/ARecheck evidence; 기존 reader 권한 유지 |
-| `discord/turn_bridge/tmux_runtime.rs:118` | tmux_ready_for_input_without_tui_pane | AObserve/ARecheck evidence; 기존 reader 권한 유지 |
-| `discord/turn_bridge/tmux_runtime/claude_stop_delivery.rs:378` | interrupt_observed_claude_session | AObserve/ARecheck evidence; 기존 reader 권한 유지 |
-| `discord/turn_bridge/tmux_runtime/native_stop.rs:39` | protected | AObserve/ARecheck evidence; 기존 reader 권한 유지 |
+| `discord/turn_stop/mod.rs:69` | tmux_ready_for_input_without_tui_pane | AObserve/ARecheck evidence; 기존 reader 권한 유지 |
+| `discord/turn_stop/claude_stop_delivery.rs:225` | interrupt_observed_claude_session | AObserve/ARecheck evidence; 기존 reader 권한 유지 |
+| `discord/turn_stop/native_stop.rs:30` | protected | AObserve/ARecheck evidence; 기존 reader 권한 유지 |
 | `discord/turn_finalizer/watcher_backstop.rs:99` | watcher_backstop_turn_is_terminal | AObserve/ARecheck evidence; 기존 reader 권한 유지 |
 | `discord/turn_presence/activity/unbound.rs:291,292,293,504` | host_scope_result / raw_evidence | AObserve/ARecheck evidence; 기존 reader 권한 유지 |
 | `discord/turn_presence/activity/unbound/live.rs:32,62` | local_trace | AObserve registry guard; 기존 process 효과 별도 |
