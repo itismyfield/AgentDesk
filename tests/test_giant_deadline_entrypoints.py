@@ -44,6 +44,10 @@ class DeadlineEntrypointsTest(unittest.TestCase):
             shutil.copy2(ROOT / "scripts" / filename, scripts / filename)
         shutil.copytree(ROOT / "scripts/audit_maintainability", scripts / "audit_maintainability",
                         ignore=shutil.ignore_patterns("__pycache__"))
+        cls.put_at(cls.template, "scripts/audit_maintainability/baselines/pg_bridge_calls.json", json.dumps({
+            "schema_version": 1,
+            "counts": {"run_async_bridge_pg": 0, "block_on_pg_result": 0, "block_on_pg_result_before": 0},
+        }))
         (scripts / "ci").mkdir()
         for filename in ("rust_test_sources.py", "merge_candidate.py"):
             shutil.copy2(ROOT / "scripts/ci" / filename, scripts / "ci" / filename)
