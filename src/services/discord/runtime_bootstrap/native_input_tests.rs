@@ -36,6 +36,28 @@ fn claude_reasons() -> Vec<String> {
         .collect()
 }
 
+#[test]
+fn shared_boot_hold_is_visible_and_released_across_threads() {
+    std::thread::scope(|scope| {
+        scope
+            .spawn(|| boot_hold::hold("claude", "native_boot_restore_held", BUSY))
+            .join()
+            .unwrap();
+        assert!(boot_hold::health_reasons().is_empty());
+        scope
+            .spawn(|| {
+                assert_eq!(
+                    boot_hold::health_reasons(),
+                    ["provider:claude:native_boot_restore_held:native_control_history_busy"]
+                );
+                boot_hold::release("claude");
+                assert!(boot_hold::health_reasons().is_empty());
+            })
+            .join()
+            .unwrap();
+    });
+}
+
 /// Fails `busy` times with the observed restore error, then succeeds.
 async fn run_busy_then_ready(
     busy: usize,
