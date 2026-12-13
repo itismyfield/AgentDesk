@@ -531,6 +531,14 @@ impl EvidencePort for PollProbe {
         self.port.snapshot(origin)
     }
 
+    fn snapshot_since<'a>(
+        &'a self,
+        origin: NoticeOrigin,
+        _known: Option<&'a [u64]>,
+    ) -> PortReply<'a, Result<Option<Snapshot>, String>> {
+        self.port.snapshot_since(origin, None)
+    }
+
     fn offer(
         &self,
         observed: Observation,
@@ -573,10 +581,9 @@ impl EvidencePort for PollProbe {
         &self,
         observed: Observation,
         current: Observation,
-        index: usize,
         origin: NoticeOrigin,
     ) -> PortReply<'_, Result<(), String>> {
-        self.port.receipt(observed, current, index, origin)
+        self.port.receipt(observed, current, origin)
     }
 
     fn abstain(

@@ -17,7 +17,7 @@ pub(crate) mod receipt_note;
 #[cfg(unix)]
 pub mod terminal;
 #[cfg(unix)]
-pub(crate) use receipt::MembershipReceipt;
+pub use receipt::MembershipReceipt;
 
 /// What one record says about the queue.
 pub enum QueueRecord {
