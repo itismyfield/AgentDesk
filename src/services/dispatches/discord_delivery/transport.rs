@@ -452,35 +452,20 @@ pub async fn reset_stale_slot_thread_if_needed(
     let Some(thread_id) = slot_binding.thread_id.as_deref() else {
         return Ok(false);
     };
-    let Some(thread_info) =
-        inspect_slot_thread(transport, client, token, parent, thread_id).await?
-    else {
-        release_slot_thread(
-            transport,
-            slot_binding,
-            parent,
-            dispatch_id,
-            exclude_entry_id,
-        )
-        .await?;
-        return Ok(true);
-    };
-    let total_message_sent = thread_info
-        .get("total_message_sent")
-        .and_then(|value| value.as_u64())
-        .or_else(|| {
-            thread_info
-                .get("message_count")
-                .and_then(|value| value.as_u64())
-        })
-        .unwrap_or(0);
-    let message_limit_hit = total_message_sent > SLOT_THREAD_RESET_MESSAGE_LIMIT;
-    let age_limit_hit =
-        discord_thread_created_at(thread_id, &thread_info).is_some_and(|created_at| {
-            chrono::Utc::now().signed_duration_since(created_at)
-                > chrono::Duration::days(SLOT_THREAD_RESET_MAX_AGE_DAYS)
-        });
-    if !message_limit_hit && !age_limit_hit {
+    let info = inspect_slot_thread(transport, client, token, parent, thread_id).await?;
+    let stale = info.is_none_or(|thread_info| {
+        let total_message_sent = thread_info
+            .get("total_message_sent")
+            .and_then(|value| value.as_u64())
+            .or_else(|| thread_info.get("message_count")?.as_u64())
+            .unwrap_or(0);
+        total_message_sent > SLOT_THREAD_RESET_MESSAGE_LIMIT
+            || discord_thread_created_at(thread_id, &thread_info).is_some_and(|created_at| {
+                chrono::Utc::now().signed_duration_since(created_at)
+                    > chrono::Duration::days(SLOT_THREAD_RESET_MAX_AGE_DAYS)
+            })
+    });
+    if !stale {
         return Ok(false);
     }
     release_slot_thread(
