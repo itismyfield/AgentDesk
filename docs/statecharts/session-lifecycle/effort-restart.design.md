@@ -107,7 +107,7 @@ S4b 첫 리뷰의 P1 3건을 반영한 계약이다. 근거와 cutpoint별 표�
 
 현재 judged_stop.rs:406-430은 A token이 이미 정산된 공백에서 NoActiveTurn/SessionStop을 돌려줄 수 있다. 따라서 기존 stop 함수를 호출한다는 선언만으로 pending C가 취소되지 않는다. S6의 effort_restart/cancel child를 다음 경로에 최소 호출로 연결한다.
 
-- slash/text stop: tmux_runtime/judged_stop.rs:345 begin_user_stop 직전의 사용자 stop 목적에서 해당 채널 pending C intent의 cancel revision을 기록한다. text_commands.rs:20도 같은 의미를 따른다.
+- slash/text stop: turn_stop/judged_stop.rs:300 begin_user_stop 직전의 사용자 stop 목적에서 해당 채널 pending C intent의 cancel revision을 기록한다. text_commands.rs:20도 같은 의미를 따른다.
 - HTTP nonforce Cancel: queue/herdr_stop.rs:12와 cancel_effects.rs:78의 local/holder 경로에서 같은 pending intent를 닫는다. stop은 기존 사용자 B를 purge하지 않는다.
 - clear: control.rs:510 및 control/clear_teardown.rs:138의 기존 discard 지점과 함께 그 native session에 묶인 C만 취소한다. explicit clear의 원래 discard 범위는 보존한다.
 - force Cancel/Terminate: queue/http_force.rs:51와 herdr_terminate scoped postlude가 capture한 operation/exec와 일치할 때만 닫는다. old nonce 요청으로 새 execution/intent를 취소하지 않는다.
@@ -325,7 +325,7 @@ prod 파일(신규 child 포함):
 prod 파일(신규 child 포함):
 
 - src/services/discord/commands/effort_restart/cancel.rs
-- src/services/discord/turn_bridge/tmux_runtime/judged_stop.rs
+- src/services/discord/turn_stop/judged_stop.rs
 - src/services/discord/commands/control.rs
 - src/services/discord/commands/control/clear_teardown.rs
 - src/services/discord/commands/text_commands.rs
@@ -600,7 +600,7 @@ Codex effort 설정은 `/fast`의 candidate-save·owner·thread scope 계약을 
 | Codex wrapper | codex.rs:332-358,499-516 | env effort→--reasoning-effort, --resume-session-id |
 | Codex tmux TUI resume argv | codex/tui_session_launch/launch_policy.rs:147-162 | resume 먼저, common options, ID 마지막 |
 | Codex warm/absence launch | codex/absence_launch.rs:121-138,171-198,326-395 | env effort, same session selection/preflight, new incarnation, launch, resume proof |
-| Codex process launch | codex/process_session_launch.rs:110 | env effort로만 시작 |
+| Codex process launch | `codex/process_session_launch.rs` (removed) | env effort로만 시작 |
 | Codex Herdr launch options | codex/herdr_turn.rs:182-193 | turn.model + env effort; channel effort 없음 |
 | Codex Herdr identity | codex/herdr_turn.rs:196-203 | expected_native_session_id=None, resume=false |
 | Codex Herdr fresh guard | codex/tui_session_launch/launch_policy.rs:176-180,208-212,227-258 | resume launch 거절(다음 단락 참조) |
@@ -740,7 +740,7 @@ Codex effort 설정은 `/fast`의 candidate-save·owner·thread scope 계약을 
 
 - main이 가진 general `/stop` cancel ambiguity, force purge, 기존 watcher의 lost POST history 규칙은 바꾸지 않는다. effort가 새로 도입하는 정확한 restart edge와 continuation custody만 연결한다.
 - `HostTerminated`는 exact token settlement를 이미 구현했으므로 재구현하지 않는다. same-session/source interrupted boundary와 continuation-first는 main에 없으므로 새 child 책임이 필요하다.
-- 임의 외부 사용자가 native TUI에서 시작한 turn에 managed token이 없을 수 있다. `tmux_runtime/session_stop.rs:35` SessionStop은 authoritative binding+parent InputFacts Open으로 찾아 exact observed session을 interrupt한다. 이 경우 자동 continuation debt key는 native turn ID+execution nonce/source opener로 만들고 discord user message 0을 고유 ID처럼 쓰지 않는다.
+- 임의 외부 사용자가 native TUI에서 시작한 turn에 managed token이 없을 수 있다. `turn_stop/session_stop.rs:33` SessionStop은 authoritative binding+parent InputFacts Open으로 찾아 exact observed session을 interrupt한다. 이 경우 자동 continuation debt key는 native turn ID+execution nonce/source opener로 만들고 discord user message 0을 고유 ID처럼 쓰지 않는다.
 - restart 중 `/stop`·`/clear`·Terminate가 이기면 effort intent는 captured incarnation mismatch로 종료한다. `/clear`의 명시적 discard 정책은 보존하되 old effort debt가 다음 fresh session에 부활하지 않도록 exact native ID 확인으로 닫는다. 이 조건은 scoped acceptance test 대상이며 새로운 broad kill/clear 권한은 부여하지 않는다.
 
 

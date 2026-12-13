@@ -91,12 +91,97 @@ $hubAddress = [System.Net.IPAddress](Read-Host 'Hub IP address')
 포트는 실행 노드의 `server.port`와 같아야 한다. 허브의 고정 IP가 바뀌면 같은 명령을
 새 주소로 다시 실행한다. 네트워크 프로필 전체의 기본 수신 정책은 변경하지 않는다.
 
+## Before the first deployment of PostgreSQL migration 0230
+
+**Hold the first startup or migration against a shared database until every
+execution node has reported zero remaining scheduled snapshot sessions.**
+Migration 0230 drops the delivery records that identify completed snapshots.
+A surviving pane can then cause HTTP 409 `turn_activity_unknown` on an ordinary
+channel after its primary session disconnects (#7513, #8710).
+
+1. Before `scripts/deploy-release.sh` calls `_prepare_release_migrations` or
+   `release-migrate-postgres`, stop schedulers and new launches on **all** nodes
+   through cutover. Confirm shared schema 0229, zero future fires (migrated or
+   user-confirmed) and zero active deliveries. Include every node and socket
+   that ran snapshots, even former channel owners. Keep unreachable nodes out
+   of service and hold the upgrade until checked.
+2. On each node, use the service account and its actual tmux socket. Record the
+   server PID, session ID, creation time and name with
+   `tmux -S "$socket" list-sessions -F '#{pid} #{session_id} #{session_created} #{session_name}'`.
+   A failed listing or partial cluster registry counts as unresolved, never zero.
+3. Before DROP, an authorized operator runs this once on the quiesced shared
+   database via stdin to `psql -X -qAt -v ON_ERROR_STOP=1`. Stop on any error or a
+   first line other than `229|t|0|0|0`. After successful commit save only the
+   remaining CSV, excluding bodies and tokens. Reuse only a verified export
+   from this same freeze with identical fields, coverage and preflight results.
+
+   ```sql
+   BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
+   SELECT max(version), bool_and(success),
+          (SELECT count(*) FROM scheduled_messages
+           WHERE status IN ('scheduled', 'firing') OR in_flight_delivery_id IS NOT NULL) AS pending,
+          (SELECT count(*) FROM scheduled_message_deliveries WHERE status = 'running') AS running,
+          (SELECT count(*) FROM scheduled_external_delivery_outbox
+           WHERE status IN ('pending', 'processing')) AS external_active
+   FROM _sqlx_migrations;
+
+   COPY (
+     SELECT m.id AS definition_id, d.id AS delivery_id, d.turn_id,
+            t.provider, t.channel_id, t.session_key, t.session_id AS native_session_id,
+            d.launch_committed_at, d.turn_outcome, d.turn_outcome_at
+     FROM scheduled_messages m
+     LEFT JOIN scheduled_message_deliveries d
+       ON d.scheduled_message_id = m.id AND d.delivery_kind = 'agent'
+     LEFT JOIN LATERAL (
+       SELECT provider, channel_id, session_key, session_id FROM turns WHERE turn_id = d.turn_id
+       UNION
+       SELECT provider, channel_id, session_key, session_id FROM turns_archive WHERE turn_id = d.turn_id
+     ) t ON true
+     WHERE m.context_strategy = 'snapshot'
+     ORDER BY m.id, d.id
+   ) TO STDOUT WITH (FORMAT CSV, HEADER);
+   COMMIT;
+   ```
+
+   Retention moves turns after 90 days. `UNION` merges identical identities only.
+   Require one delivery and one complete identity per turn ID. Check **all**
+   siblings by definition. Missing or blank fields, conflicts, unmatched panes,
+   unfinished attempts or failed reads block retirement. Record them as unresolved.
+   Only `delivered`, `no_reply`, `provider_error` and `empty_response` are terminal.
+
+   On each node match the dedicated session to the definition, provider, channel
+   and full session key. Require a unique execution whose native session ID
+   matches the transcript and latest binding for that session, with
+   `launch_committed_at <= binding.committed_at <= turn_outcome_at`.
+   Match the nonempty current spawn nonce to the binding's execution nonce.
+   Confirm no inflight turn, attached user or other owner.
+4. Immediately before retirement recheck the socket, server PID, session ID,
+   creation time, name and all ownership and inactivity checks above. Stop on
+   any change, ambiguity or failed check. The operator ends only the
+   verified dedicated session with `tmux -S "$socket" kill-session -t "$session_id"`
+   using its literal tmux ID. Never select by name pattern or remove binding
+   history, inflight files, ordinary sessions, routine sessions or Herdr panes.
+5. Repeat the inventory. Record node, socket, UTC time, before and after counts,
+   retired IDs and unresolved count in the deployment record. Require zero
+   remaining and zero unresolved on **every** node and verify ordinary and
+   routine sessions are unchanged. Only then approve the first deployment and
+   apply 0230. On the designated smoke channel confirm a single ordinary
+   `/turn/start` reaches one provider execution.
+
+The isolated PostgreSQL and tmux regression
+`snapshot_cutover_before_0230_unblocks_turn_start_pg` exercises both deployment
+orders. Its inventory belongs only to the test.
+
 ## Deployment validation and local restart probes
 
 Set `AGENTDESK_POST_DEPLOY_SMOKE_SCOPE=api` to validate API contracts without
 sending provider turns or Discord test messages. The default `full` retains
 conversation roundtrips. The report explicitly marks omitted coverage.
-Account discovery for Qwen, Grok and AGY runs only for configured runtime IDs.
+
+Only `claude` and `codex` support multiple account profiles. The deployment
+smoke test accepts HTTP 503 only from `/api/claude-accounts`, and only when
+the response code is `not_installed` and `/api/health/detail` confirms that
+Claude is not configured.
 
 Release deployment preserves existing launchd `StandardOutPath` and
 `StandardErrorPath`; missing values use the generated defaults. Local restart

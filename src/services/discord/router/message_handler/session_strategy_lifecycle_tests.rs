@@ -83,6 +83,7 @@ fn verified_codex_queued_followup_waits_before_dequeue_with_unknown_permission()
     use crate::services::tui_prompt_dedupe::{
         self as dedupe, binding_context::PreparedIncarnation,
     };
+    crate::services::discord::install_codex_absence_reader();
     let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
     let _state_lock = dedupe::TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let (root, _env) = dedupe::binding_context::tests::fixture_after_shared_test_env_lock();

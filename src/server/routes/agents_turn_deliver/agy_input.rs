@@ -11,13 +11,9 @@ pub(in crate::server::routes) fn start_redirect(
     target: &AgentTurnTarget,
     source: Option<&str>,
     metadata: Option<&Value>,
-    dm_requested: bool,
 ) -> Option<RouteResponse> {
-    if dm_requested
-        || source.map(str::trim) != Some("imessage")
-        || metadata.is_some_and(|value| {
-            value.get("routine_id").is_some() || value.get("scheduled_message_id").is_some()
-        })
+    if source.map(str::trim) != Some("imessage")
+        || metadata.is_some_and(|value| value.get("routine_id").is_some())
         || agy_input::selected(&target.provider, target.channel_id).is_none()
     {
         return None;

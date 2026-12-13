@@ -138,6 +138,47 @@ impl GatewayHost {
     }
 }
 
+pub(in crate::services::discord) fn local_custody(
+    channel: u64,
+    provider: ShadowProvider,
+) -> Result<Custody, String> {
+    let kind = match provider {
+        ShadowProvider::Claude => ProviderKind::Claude,
+        ShadowProvider::Codex => ProviderKind::Codex,
+        ShadowProvider::Antigravity => return Err("agy uses committed spool custody".into()),
+    };
+    let pending = |record: &super::super::tui_direct_pending_start::TuiDirectPendingStart| {
+        record.channel_id == channel && record.provider.eq_ignore_ascii_case(kind.as_str())
+    };
+    let pending_start = super::super::tui_direct_pending_start::load_all()
+        .iter()
+        .any(pending)
+        || super::super::tui_direct_pending_start::pending_synthetic_start_present(
+            kind.as_str(),
+            channel,
+        );
+    #[cfg(test)]
+    {
+        use crate::services::tui_o::writer::activation::test_hook;
+        test_hook::run(channel, test_hook::Step::CustodyRead)?;
+    }
+    let row = super::super::inflight::load_inflight_state_read_only_result(&kind, channel)?;
+    if row.as_ref().is_some_and(|row| {
+        row.requires_pinned_terminal_recovery()
+            && !row.terminal_delivery_committed
+            && row.response_sent_offset < row.full_response.len()
+    }) {
+        return Ok(Custody::RetainedTerminal);
+    }
+    match super::super::terminal_delivery_custody::retains_channel(channel) {
+        Ok(false) if pending_start => Ok(Custody::PendingStart),
+        Ok(false) if row.is_some() => Ok(Custody::Row),
+        Ok(false) => Ok(Custody::Free),
+        Err(error) if !pending_start => Err(error),
+        _ => Ok(Custody::Active),
+    }
+}
+
 impl HostIo for GatewayHost {
     type Port = GatewayPort;
     type Lease = ChannelLeases;
@@ -344,42 +385,8 @@ impl HostIo for GatewayHost {
         self.fence(channel, true).await
     }
 
-    /// Legacy inflight, delivery custody and pending starts, durable or in memory: all local files.
-    /// A pending start alone is told apart from one beside a terminal delivery Legacy holds.
     fn local_custody(&self, channel: u64, provider: ShadowProvider) -> Result<Custody, String> {
-        let kind = match provider {
-            ShadowProvider::Claude => ProviderKind::Claude,
-            ShadowProvider::Codex => ProviderKind::Codex,
-            ShadowProvider::Antigravity => return Err("agy uses committed spool custody".into()),
-        };
-        let pending = |record: &super::super::tui_direct_pending_start::TuiDirectPendingStart| {
-            record.channel_id == channel && record.provider.eq_ignore_ascii_case(kind.as_str())
-        };
-        let pending_start = super::super::tui_direct_pending_start::load_all()
-            .iter()
-            .any(pending)
-            || super::super::tui_direct_pending_start::pending_synthetic_start_present(
-                kind.as_str(),
-                channel,
-            );
-        #[cfg(test)]
-        {
-            use crate::services::tui_o::writer::activation::test_hook;
-            test_hook::run(channel, test_hook::Step::CustodyRead)?;
-        }
-        // Beside a pending start, delivery custody that cannot be read still counts as held.
-        match (
-            pending_start,
-            super::super::terminal_delivery_custody::retains_channel(channel),
-        ) {
-            (true, Ok(false)) => Ok(Custody::PendingStart),
-            (true, _) | (false, Ok(true)) => Ok(Custody::Active),
-            (false, Err(error)) => Err(error),
-            (false, Ok(false)) => {
-                let row = super::super::inflight::inflight_state_file_exists(&kind, channel);
-                Ok(if row { Custody::Row } else { Custody::Free })
-            }
-        }
+        local_custody(channel, provider)
     }
 
     fn legacy(&self) -> Arc<dyn LegacyView> {
@@ -584,6 +591,25 @@ pub(super) fn spawn(
 #[cfg(test)]
 pub(super) mod test_host {
     use super::*;
+
+    pub(in crate::services::discord::runtime_bootstrap) fn save_claude_row(channel: u64) {
+        use crate::services::discord::inflight::{InflightTurnState, save_inflight_state};
+        let row = InflightTurnState::new(
+            ProviderKind::Claude,
+            channel,
+            None,
+            1,
+            10,
+            0,
+            "hi".into(),
+            None,
+            None,
+            None,
+            None,
+            0,
+        );
+        save_inflight_state(&row).unwrap();
+    }
 
     /// The gateway host over `shared`, waiting `self_id_wait` for the published self id unless
     /// clustering configured `configured_id`.
@@ -828,7 +854,7 @@ mod legacy_busy_tests {
             boot: None,
             execution: BTreeMap::new(),
         };
-        let seed = crate::services::discord::relay_recovery::tests::orphan_token_finish::v2_attempted_front;
+        let seed = crate::services::discord::test_fixtures::v2_attempted_front;
         for (channel, waiting) in [(7_998_601_u64, true), (7_998_602, false)] {
             assert!(
                 !gateway.legacy_busy(channel).await,

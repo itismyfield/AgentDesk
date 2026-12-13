@@ -7,6 +7,7 @@ import re
 import sys
 from pathlib import Path
 
+OUTBOX_CANDIDATE = re.compile(r"_outbox", re.IGNORECASE)
 INSERT = re.compile(r"INSERT\s+INTO\s+message_outbox\b", re.IGNORECASE)
 CANONICAL = {
     Path("src/db/message_outbox/notice.rs"),
@@ -32,7 +33,7 @@ def audit(root: Path) -> list[str]:
         if relative in CANONICAL or relative in TEST_ONLY_PATHS:
             continue
         text = path.read_text(encoding="utf-8")
-        if "outbox" not in text.lower():
+        if not OUTBOX_CANDIDATE.search(text):
             continue
         matches = list(INSERT.finditer(text))
         if relative == TEST_FIXTURE_PATH:

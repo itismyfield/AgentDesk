@@ -6,7 +6,7 @@ use super::{Detect, FieldReload, custom, detect, row};
 
 #[rustfmt::skip]
 pub const FIELDS: &[FieldReload] = &[
-    row("decision_gate.enabled", Live, "`src/services/decision_gate/policy.rs` resolve (activation pending; injected validated snapshot)"),
+    row("decision_gate.enabled", Live, "`src/services/decision_gate/policy.rs` resolve (validated snapshot per decision)"),
     row("decision_gate.features.api.enabled", Live, "`src/services/decision_gate/policy.rs` resolve (validated snapshot per decision)"),
     row("decision_gate.features.api.deadline_ms", Live, "`src/services/decision_gate/policy.rs` resolve (validated snapshot per decision)"),
     row("server.port", Restart, "`src/server/mod.rs` run (listener bind); also seeded as kv server_port by `src/services/settings/startup.rs` startup_reseed"),
@@ -47,7 +47,7 @@ pub const FIELDS: &[FieldReload] = &[
     row("agents.*.channels.*.e2e_cell", Live, "`src/services/discord/health/e2e_cells.rs` reads the validated snapshot"),
     row("agents.*.channels.*.runtime", Restart, "`src/services/provider_hosting.rs` install_provider_hosting_config"),
     row("agents.*.channels.*.model", Live, "`src/services/discord/agentdesk_config.rs` role_binding_from_channel"),
-    row("agents.*.channels.*.reasoning_effort", Live, "`src/services/discord/agentdesk_config.rs` role_binding_from_channel"),
+    row("agents.*.channels.*.reasoning_effort", Live, "`src/services/discord/commands/config/effort.rs` channel_effort_level"),
     row("agents.*.channels.*.thread_inherit", Live, "`src/services/discord/agentdesk_config.rs` thread_inheritance_enabled (validated snapshot per intake)"),
     row("agents.*.channels.*.a2ui_enabled", Live, "`src/services/discord/agentdesk_config.rs` channel_a2ui_enabled (validated snapshot per lookup)"),
     row("agents.*.channels.*.peer_agents", Live, "`src/services/discord/agentdesk_config.rs` role_binding_from_channel"),

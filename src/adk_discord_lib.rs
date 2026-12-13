@@ -113,7 +113,6 @@ pub mod services {
     pub(crate) use adk_engine::services::message_outbox_circuit_authority;
     pub(crate) use adk_engine::services::queue;
     pub(crate) use adk_engine::services::review_decision;
-    pub(crate) use adk_engine::services::scheduled_messages;
     #[cfg(any(test, feature = "test-support"))]
     pub use adk_engine::services::session_activity;
     pub(crate) use adk_engine::services::stale_turn_reconciler;
@@ -151,6 +150,7 @@ pub mod services {
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) use adk_runtime::services::process_boot;
     pub(crate) use adk_runtime::services::provider;
+    pub(crate) mod provider_stream;
     #[cfg(any(test, feature = "test-support"))]
     pub use adk_runtime::services::provider_auth_profile;
     #[cfg(any(test, feature = "test-support"))]
@@ -194,7 +194,6 @@ pub mod services {
         pub(crate) use adk_engine::services::discord::internal_api;
         use adk_engine::services::discord::recovery_known_ids;
         use adk_engine::services::discord::synthetic_headless_message_id;
-        #[cfg(unix)]
         use adk_engine::services::discord::tmux_error_detect;
         pub(in crate::services::discord) use adk_runtime::domain::session_identity;
         pub(crate) use adk_runtime::services::discord::codex_absence;
@@ -218,6 +217,7 @@ pub mod services {
         pub mod answer_flush_barrier;
         pub mod bot_runtime;
         pub mod bot_settings_state;
+        pub mod channel_effects;
         pub mod compact_turn_authority;
         pub mod completion_footer_metadata;
         pub mod delete_ownership;
@@ -228,6 +228,8 @@ pub mod services {
         #[cfg(unix)]
         #[path = "execution_identity.rs"]
         pub mod execution_identity;
+        #[path = "../turn_orchestrator/followup/mod.rs"]
+        pub mod followup;
         #[cfg(test)]
         #[path = "mod_tests/followup_retry_requeue_tests.rs"]
         pub mod followup_retry_requeue_tests;
@@ -303,7 +305,6 @@ pub mod services {
         pub mod relay_owner_observability;
         pub mod replace_outcome_policy;
         pub mod routine_presentation;
-        pub mod scheduled_turn;
         pub mod semantic_boundaries;
         pub mod session_banner;
         pub mod session_canonical_identity;
@@ -337,11 +338,13 @@ pub mod services {
         pub mod tui_direct_pending_start;
         pub mod turn_bridge;
         pub mod turn_completion_events;
+        pub mod turn_context;
         pub mod turn_end_summary;
         pub mod turn_end_wip_warning;
         #[allow(clippy::too_many_arguments)]
         pub mod turn_finalizer;
         pub mod turn_presence;
+        pub mod turn_stop;
         pub mod turn_view_reconciler;
         #[path = "watchers/lifecycle_decision.rs"]
         pub mod watcher_lifecycle_decision;
@@ -552,7 +555,9 @@ pub mod services {
             confirmed_now as claude_takeover_confirmed_now,
             test_support::seed_takeover as seed_claude_takeover,
         };
-        use turn_bridge::{TurnBridgeContext, spawn_turn_bridge, tmux_runtime_paths};
+        use turn_bridge::spawn_turn_bridge;
+        use turn_context::TurnBridgeContext;
+        use turn_stop::tmux_runtime_paths;
         pub(in crate::services::discord) use {
             crate::services::discord::health::relay_state::lease::DeliveryLeaseKey,
             relay_health::RelayFrontierMutationGuard,

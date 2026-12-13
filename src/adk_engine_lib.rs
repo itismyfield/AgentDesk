@@ -166,8 +166,6 @@ pub mod services {
     pub mod health_diagnostics;
     pub mod imsg_reply;
     pub mod issue_announcements;
-    pub mod kakao;
-    pub mod kakao_message;
     pub mod kanban;
     pub mod kanban_cards;
     pub mod maintenance;
@@ -195,7 +193,6 @@ pub mod services {
     pub mod routines;
     pub mod running_binary;
     pub mod runtime_registry;
-    pub mod scheduled_messages;
     pub mod scheduling;
     pub mod session_activity;
     pub mod session_resume;
@@ -267,8 +264,6 @@ pub mod services {
         mod dispatched_sessions_authority_tests;
         #[path = "krx_db_tests/dispatches_outbox_delivery_tests.rs"]
         mod dispatches_outbox_delivery_tests;
-        #[path = "../db/scheduled_messages/image_lifecycle_tests.rs"]
-        mod scheduled_messages_image_lifecycle;
         #[path = "../db/server_campaigns/storage_tests.rs"]
         mod server_campaigns_storage;
     }

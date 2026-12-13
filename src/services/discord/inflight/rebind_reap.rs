@@ -21,26 +21,27 @@ pub trait WatcherLiveness {
 /// The production probe uses the same signals the
 /// stall-watchdog (#3169/#3629) trusts: tmux pane liveness + runtime activity.
 pub(super) fn runtime_watcher_is_proven_dead(state: &InflightTurnState) -> bool {
-    #[cfg(any(test, feature = "test-support"))]
-    use probe_hooks::watcher_runtime_activity_recent;
+    watcher_is_proven_dead_with(state, local_pane_liveness, watcher_runtime_activity_recent)
+}
 
-    // No session name to probe => cannot prove death => never reap.
-    let Some(session) = state.tmux_session_name.as_deref() else {
+fn watcher_is_proven_dead_with(
+    state: &InflightTurnState,
+    pane_liveness: impl FnOnce(&str, &InflightTurnState) -> PaneLiveness,
+    activity_recent: impl FnOnce(&str) -> bool,
+) -> bool {
+    let Some(session) = state
+        .tmux_session_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
         return false;
     };
-    let session = session.trim();
-    if session.is_empty() {
-        return false;
-    }
-    // A transient probe failure or another host is "unknown", not "dead" — preserve.
-    #[cfg(not(any(test, feature = "test-support")))]
-    let pane = local_pane_liveness(session, state);
-    #[cfg(any(test, feature = "test-support"))]
-    let pane = probe_hooks::tmux_session_pane_liveness(session, state);
+    let pane = pane_liveness(session, state);
     if pane == PaneLiveness::ProbeError {
         return false;
     }
-    proven_dead_from_signals(pane, watcher_runtime_activity_recent(session))
+    proven_dead_from_signals(pane, activity_recent(session))
 }
 
 fn local_pane_liveness(session: &str, state: &InflightTurnState) -> PaneLiveness {
@@ -99,11 +100,18 @@ pub(super) fn dead_watcher_rebind_structurally_reapable(
     age_secs: u64,
     current_generation: u64,
 ) -> bool {
-    if !state.rebind_origin {
-        return false;
-    }
-    let structurally_abandoned = state.turn_source == TurnSource::ExternalAdopted
-        && state.effective_relay_owner_kind() == RelayOwnerKind::Watcher
+    rebind_reapable_for_owner(state, age_secs, current_generation, RelayOwnerKind::Watcher)
+}
+
+fn rebind_reapable_for_owner(
+    state: &InflightTurnState,
+    age_secs: u64,
+    current_generation: u64,
+    required_owner: RelayOwnerKind,
+) -> bool {
+    let structurally_abandoned = state.rebind_origin
+        && state.turn_source == TurnSource::ExternalAdopted
+        && state.effective_relay_owner_kind() == required_owner
         && state.user_msg_id == 0
         && state.current_msg_id == 0
         && !state.terminal_delivery_committed
@@ -119,11 +127,10 @@ pub(super) fn dead_watcher_rebind_structurally_reapable(
     let deadline = state
         .rebind_origin_deadline_secs
         .unwrap_or_else(rebind_origin_deadline_secs_env);
-    let past_deadline = age_secs >= deadline;
-    let stale_generation = state
-        .rebind_origin_birth_generation
-        .is_some_and(|birth| birth != current_generation);
-    past_deadline || stale_generation
+    age_secs >= deadline
+        || state
+            .rebind_origin_birth_generation
+            .is_some_and(|birth| birth != current_generation)
 }
 
 /// Best-effort age (seconds) for a rebind-origin row: prefers the persisted
@@ -192,30 +199,7 @@ pub fn should_reap_abandoned_rebind_origin(
     age_secs: u64,
     current_generation: u64,
 ) -> bool {
-    if !state.rebind_origin {
-        return false;
-    }
-    let structurally_abandoned = state.turn_source == TurnSource::ExternalAdopted
-        && state.effective_relay_owner_kind() == RelayOwnerKind::None
-        && state.user_msg_id == 0
-        && state.current_msg_id == 0
-        && !state.terminal_delivery_committed
-        && state.response_sent_offset == 0
-        && state.full_response.is_empty()
-        && state.last_offset == state.turn_start_offset.unwrap_or(state.last_offset)
-        && state.restart_mode.is_none();
-    if !structurally_abandoned {
-        return false;
-    }
-
-    let deadline = state
-        .rebind_origin_deadline_secs
-        .unwrap_or_else(rebind_origin_deadline_secs_env);
-    let past_deadline = age_secs >= deadline;
-    let stale_generation = state
-        .rebind_origin_birth_generation
-        .is_some_and(|birth| birth != current_generation);
-    past_deadline || stale_generation
+    rebind_reapable_for_owner(state, age_secs, current_generation, RelayOwnerKind::None)
 }
 
 /// #3581: operator-visibility event for a reaped abandoned rebind-origin row
@@ -611,42 +595,3 @@ pub fn ownerless_external_input_inflight_is_stale(state: &InflightTurnState) -> 
 
 #[cfg(test)]
 mod tests;
-
-#[cfg(any(test, feature = "test-support"))]
-mod probe_hooks {
-    use super::*;
-    use std::cell::RefCell;
-
-    pub(super) struct ProbeOverride {
-        pub(super) pane: PaneLiveness,
-        pub(super) activity_recent: bool,
-        pub(super) calls: Vec<(&'static str, String)>,
-    }
-
-    thread_local! {
-        pub(super) static PROBES: RefCell<Option<ProbeOverride>> = const { RefCell::new(None) };
-    }
-
-    pub(super) fn tmux_session_pane_liveness(
-        session: &str,
-        state: &InflightTurnState,
-    ) -> PaneLiveness {
-        PROBES.with(|slot| {
-            if let Some(probes) = slot.borrow_mut().as_mut() {
-                probes.calls.push(("pane", session.to_owned()));
-                return probes.pane;
-            }
-            super::local_pane_liveness(session, state)
-        })
-    }
-
-    pub(super) fn watcher_runtime_activity_recent(session: &str) -> bool {
-        PROBES.with(|slot| {
-            if let Some(probes) = slot.borrow_mut().as_mut() {
-                probes.calls.push(("activity", session.to_owned()));
-                return probes.activity_recent;
-            }
-            super::watcher_runtime_activity_recent(session)
-        })
-    }
-}

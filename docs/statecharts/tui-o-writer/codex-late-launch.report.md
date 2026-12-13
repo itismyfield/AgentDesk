@@ -85,8 +85,8 @@ final recheck가 authority를 확인하는 동안만 guard를 얻었다 놓는 �
 
 | 소비 경로 | 현재 코드 좌표 (`src/services/` 아래) | B가 지켜야 할 효과 |
 |---|---|---|
-| Cancel / user stop 진입 | `discord/commands/stop.rs:84-110`, `discord/turn_bridge/tmux_runtime/judged_stop.rs:174-220`, `:351-455` | mailbox의 current token을 재확인. cancelled attempt의 checked prefix 재사용 금지 |
-| native preserve-stop | `discord/turn_bridge/tmux_runtime/native_stop.rs:58-95`, `:199-289`, `codex_stop_delivery.rs:416` | source incarnation과 turn nonce를 함께 유지. buffered output이 있다고 legacy completion으로 강제 정리하지 않음 |
+| Cancel / user stop 진입 | `discord/commands/stop.rs:84-110`, `discord/turn_stop/judged_stop.rs:158-199`, `:320-420` | mailbox의 current token을 재확인. cancelled attempt의 checked prefix 재사용 금지 |
+| native preserve-stop | `discord/turn_stop/native_stop.rs:55-92`, `:195-281`, `codex_stop_delivery.rs:416` | source incarnation과 turn nonce를 함께 유지. buffered output이 있다고 legacy completion으로 강제 정리하지 않음 |
 | clear commit/retire | `discord/commands/control.rs:510-564`, `control/clear_teardown.rs:61-132`, `runtime_binding/codex_policy/clear_relaunch.rs:83-113`, `:205` | 기존 clear boundary/retirement commit 뒤 이전 prefix·baseline을 폐기; confirmed end가 없으면 retirement 권한 확대 금지 |
 | Terminate / teardown | `provider_teardown.rs:40-82`, `session_resume.rs` (`perform_resume_rebind`, `clear_resume_runtime_binding`), `discord/commands/control/clear_teardown.rs:139-201`, `discord/herdr_terminate.rs:223`, `:401` (HTTP 진입은 `src/server/routes/herdr_terminate.rs:40`) | 기존 clearance/execution exclusion만 사용. takeover용 오류가 새로운 kill/delete 허가가 되지 않음 |
 | writer cleanup transition | `tui_o/writer/transition_port.rs:115-179`, `tui_o/store/spool/transition.rs:1`, `writer/rotation/codex_end.rs:22-103` | candidate source가 current execution과 겹치면 막는 기존 판단 유지. Codex native end만 확인하며 Claude clear end를 첫 턴 E 권한으로 확대하지 않음 |
@@ -107,7 +107,7 @@ final recheck가 authority를 확인하는 동안만 guard를 얻었다 놓는 �
 | warm/resume discovery | `codex_tui/rollout_tail.rs:295`, `:420`, `:443`, `codex_tui/tail_launch.rs:75-99` | 기존 resume proof/offset 유지 |
 | post-tail binding | `codex/tui_session_launch.rs:431`, `codex.rs:556`, `codex_tui/session.rs:304-375` | lateBefore 바인딩 순서 |
 | ordinary hook / launched publication | `tui_prompt_dedupe/runtime_binding/codex_hook.rs:15`, `:299-345`, `:441`, `runtime_binding.rs:257-273` | current incarnation authority 확인. shadow first proof(:93-192)는 publication이 아님 |
-| verified ingress / resolution | `runtime_binding/codex_verified.rs:534`, `:616`, `:732`, `:771`, `codex/absence_launch.rs:390` | verified proof는 별도. cold 변경으로 우회 금지 |
+| verified ingress / resolution | `runtime_binding/codex_verified.rs:534`, `:616`, `:732`, `:771`, `codex/absence_launch.rs:361` | verified proof는 별도. cold 변경으로 우회 금지 |
 | durable event / wake | `tui_prompt_dedupe/binding_events.rs:564-589`, `tui_o/writer/late_adopt.rs:25-35` | bind와 check가 별도 전이 |
 | rehydrate / manual rebind | `runtime_binding.rs:350-428`, `runtime_binding/pane_registration.rs:88`, `:249`, `discord/recovery_engine/manual_rebind/episode_handoff.rs:135`, `discord/tui_prompt_relay/herdr_source.rs:314` | restarted→restore. init 복원과 새 commit 구분 |
 | Codex dead/orphan eviction / explicit remove | `discord/tui_prompt_relay/rehydration.rs:217`, `:236`, `:665`, `:721`, `runtime_binding.rs:927-961`, `:147-153`, `session_resume.rs` (`clear_resume_runtime_binding`) | `LateInvalidate`의 rebound/evicted; source authority와 init 직렬화 요구 |

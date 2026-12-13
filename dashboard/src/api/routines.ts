@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { request } from "./httpClient";
 
 export type RoutineStatus = "enabled" | "paused" | "detached";
@@ -18,6 +19,7 @@ export interface RoutineRecord {
   name: string;
   status: RoutineStatus | string;
   execution_strategy: "fresh" | "persistent" | string;
+  execution_node?: string | null;
   schedule: string | null;
   next_due_at: string | null;
   last_run_at: string | null;
@@ -33,6 +35,12 @@ export interface RoutineRecord {
   updated_at: string;
 }
 
+export interface RoutineRunPlacement {
+  requested_node?: string | null;
+  execution_instance_id?: string | null;
+  fallback_reason?: string | null;
+}
+
 export interface RoutineRunRecord {
   id: string;
   routine_id: string;
@@ -41,6 +49,7 @@ export interface RoutineRunRecord {
   turn_id: string | null;
   lease_expires_at: string | null;
   result_json: unknown | null;
+  run_spec?: { placement?: RoutineRunPlacement | null } | null;
   error: string | null;
   discord_log_status: string | null;
   discord_log_error: string | null;
@@ -78,6 +87,7 @@ export async function getRoutines(filters?: {
   const query = params.toString();
   const data = await request<{ routines: RoutineRecord[] }>(
     `/api/routines${query ? `?${query}` : ""}`,
+    { cache: "no-store", shareInflight: false },
   );
   return data.routines;
 }
@@ -90,6 +100,55 @@ export async function getRoutineRuns(
     `/api/routines/${encodeURIComponent(routineId)}/runs?limit=${limit}`,
   );
   return data.runs;
+}
+
+const count = z.int().nonnegative();
+const archiveDay = z.object({
+  date: z.iso.date(),
+  total: count,
+  succeeded: count,
+  failed: count,
+  interrupted: count,
+  paused: count,
+}).refine((day) => day.succeeded + day.failed + day.interrupted + day.paused <= day.total);
+
+type ArchiveRun = Pick<RoutineRunRecord, "id" | "routine_id" | "status" | "started_at" | "result_json" | "error"> & { name: string };
+const archiveRun: z.ZodType<ArchiveRun> = z.object({
+  id: z.string().min(1),
+  routine_id: z.string().min(1),
+  name: z.string(),
+  status: z.string().min(1),
+  started_at: z.iso.datetime({ offset: true }),
+  result_json: z.unknown(),
+  error: z.string().nullable(),
+});
+
+const archive = z.object({
+  timezone: z.literal("Asia/Seoul"),
+  from: z.iso.date(),
+  to: z.iso.date(),
+  days: z.array(archiveDay).min(1).max(31),
+  date: z.iso.date().nullable(),
+  limit: z.int().min(1).max(2_000),
+  runs: z.array(archiveRun),
+});
+
+export type RoutineRunArchive = z.infer<typeof archive>;
+
+export function getRoutineRunArchive(from: string, to: string, date: string | null = null, signal?: AbortSignal) {
+  const params = new URLSearchParams({ from, to });
+  if (date) params.set("date", date);
+  const schema = archive.refine((data) => {
+    if (data.from !== from || data.to !== to || data.date !== date || data.runs.length > data.limit) return false;
+    if (data.days.at(-1)?.date !== to || data.days.some((day, i) => Date.parse(day.date) !== Date.parse(from) + i * 86_400_000)) return false;
+    if (!date) return data.runs.length === 0;
+    const start = Date.parse(`${date}T00:00:00+09:00`);
+    return date >= from && date <= to && data.runs.every(({ started_at }) => {
+      const elapsed = Date.parse(started_at) - start;
+      return elapsed >= 0 && elapsed < 86_400_000;
+    });
+  });
+  return request(`/api/routines/runs/archive?${params}`, { signal, suppressErrorToast: true }, schema);
 }
 
 export interface RoutineLifecycleResult {
@@ -115,6 +174,19 @@ export async function resumeRoutine(routineId: string): Promise<RoutineLifecycle
     `/api/routines/${encodeURIComponent(routineId)}/resume`,
     { ...ROUTINE_MUTATION, body: "{}" },
   );
+}
+
+const executionNodePatch = z.object({
+  routine: z.object({ id: z.string().min(1), execution_node: z.string().nullable() }),
+});
+
+export async function patchRoutineExecutionNode(routineId: string, executionNode: string | null) {
+  const { routine } = await request(
+    `/api/routines/${encodeURIComponent(routineId)}`,
+    { ...ROUTINE_MUTATION, method: "PATCH", body: JSON.stringify({ execution_node: executionNode }) },
+    executionNodePatch.refine((data) => data.routine.id === routineId),
+  );
+  return routine;
 }
 
 export async function getRoutineMetrics(filters?: {

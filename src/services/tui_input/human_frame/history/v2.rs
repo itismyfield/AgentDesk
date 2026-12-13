@@ -36,13 +36,27 @@ fn digest(bytes: &[u8]) -> u64 {
 
 #[cfg(all(test, unix))]
 mod digest_observation {
-    pub(super) use super::read_stamp::tests::record_digest;
+    pub(super) use super::read_stamp::tests::{IndexWork, record_digest};
 }
 
 #[cfg(not(all(test, unix)))]
 mod digest_observation {
     #[inline(always)]
     pub(super) fn record_digest(_: &blake3::Hasher) {}
+
+    #[cfg(unix)]
+    #[derive(Default)]
+    pub(super) struct IndexWork;
+
+    #[cfg(unix)]
+    impl IndexWork {
+        #[inline(always)]
+        pub(super) fn visit(&mut self, _: u64, _: impl FnOnce() -> bool) {}
+        #[inline(always)]
+        pub(super) fn rebuild(&mut self) {}
+        #[inline(always)]
+        pub(super) fn channel_digest(&mut self, _: u64, _: usize) {}
+    }
 }
 
 fn encoded_digest(value: &impl Serialize) -> Result<u64, String> {
@@ -908,19 +922,46 @@ pub(super) fn is_v2(path: &Path) -> Result<bool, String> {
 
 /// Live, unabandoned passive and stand-in unbound entries as one V1 list, each beside the passive
 /// slot of a keyless entry (no registration), the only kind a non-scoped writer may change.
-fn owned(state: &Snapshot) -> Vec<(Entry, Option<usize>)> {
-    let unbound = |r: &Registration| Entry {
-        id: r.key["attempt"]["nonce"]
-            .as_str()
-            .unwrap_or_default()
-            .into(),
-        provider: r.key["attempt"]["provider"]
-            .as_str()
-            .unwrap_or_default()
-            .into(),
-        session: (r.key["attempt"]["target"]["owner"].as_str())
-            .unwrap_or_default()
-            .into(),
+fn owned(
+    state: &Snapshot,
+    include: impl Fn(&OwnedEntry<'_>) -> bool,
+    mut on_materialize: impl FnMut(),
+) -> impl Iterator<Item = (Entry, Option<usize>)> {
+    let live = (state.live.iter()).map(|b| (OwnedEntry::Bound(&b.entry), None));
+    let planned = state.planned.iter().map(|r| (OwnedEntry::Unbound(r), None));
+    let passive = state.passive.iter().enumerate().filter_map(|(at, p)| {
+        if p.state == collision::ABANDONED {
+            return None;
+        }
+        match (&p.entry, &p.registration) {
+            (Some(e), r) => Some((OwnedEntry::Bound(e), r.is_none().then_some(at))),
+            (None, Some(r)) => Some((OwnedEntry::Unbound(r), None)),
+            (None, None) => None,
+        }
+    });
+    live.chain(planned)
+        .chain(passive)
+        .filter(move |(candidate, _)| include(candidate))
+        .map(move |(candidate, slot)| (materialize(candidate, &mut on_materialize), slot))
+}
+
+enum OwnedEntry<'a> {
+    Bound(&'a Entry),
+    Unbound(&'a Registration),
+}
+
+fn materialize(candidate: OwnedEntry<'_>, on_materialize: impl FnOnce()) -> Entry {
+    on_materialize();
+    let r = match candidate {
+        OwnedEntry::Bound(entry) => return entry.clone(),
+        OwnedEntry::Unbound(r) => r,
+    };
+    let attempt = &r.key["attempt"];
+    let owner = attempt["target"]["owner"].as_str().unwrap_or_default();
+    Entry {
+        id: attempt["nonce"].as_str().unwrap_or_default().into(),
+        provider: attempt["provider"].as_str().unwrap_or_default().into(),
+        session: owner.into(),
         path: PathBuf::new(),
         file: [0, 0],
         offset: 0,
@@ -932,21 +973,7 @@ fn owned(state: &Snapshot) -> Vec<(Entry, Option<usize>)> {
         screen_prefix: r.frame.screen_prefix.clone(),
         events: vec![],
         append: None,
-    };
-    let live = state.live.iter().map(|b| (b.entry.clone(), None));
-    let planned = state.planned.iter().map(|r| (unbound(r), None));
-    let passive = state.passive.iter().enumerate().filter_map(|(at, p)| {
-        if p.state == collision::ABANDONED {
-            return None;
-        }
-        match (&p.entry, &p.registration) {
-            (Some(entry), None) => Some((entry.clone(), Some(at))),
-            (Some(entry), _) => Some((entry.clone(), None)),
-            (None, Some(r)) => Some((unbound(r), None)),
-            (None, None) => None,
-        }
-    });
-    live.chain(planned).chain(passive).collect()
+    }
 }
 
 // Writer fixtures require Unix file identity and confirmed parent directory fsync.

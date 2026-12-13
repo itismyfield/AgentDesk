@@ -44,8 +44,7 @@ SKIPPED_WHEN_COMMENT_ONLY = (
     "check_fast_cross_os",
     "check_fast_cross_os_targets",
 )
-KEPT_WHEN_COMMENT_ONLY = ("scripts", "scripts_guards", "scripts_census", "scripts_contracts",
-                          "scripts_contracts2", "scripts_contracts3", "test_evidence")
+KEPT_WHEN_COMMENT_ONLY = (*nextest_required.SCRIPT_JOBS, "test_evidence")
 KEPT_FOR_INCLUDED_RUST = {"rust_build", "base_compare", "rust_tests", "test_non_lib", "lint",
                           "relay_authority_mutations", "pg15_owner_proof"}
 REQUIRED_CONTEXTS = (
@@ -350,6 +349,8 @@ class GateProcessTests(unittest.TestCase):
 
     def test_runtime_guide_only_skips_rust_but_mixed_changes_keep_checks(self) -> None:
         guide = "prompts/agentdesk-runtime-guide.md"
+        tool = "prompts/tool-output-efficiency.md"
+        self.write(tool, "Tool guidance\n")
         self.write(guide, "# Guide\n")
         self.write("src/runtime.rs", f'fn load() {{ std::fs::read_to_string("{guide}").unwrap(); }}\n')
         self.write("tests/fixtures/decision.json", "{}\n")
@@ -362,10 +363,17 @@ class GateProcessTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(output, "comment_only=true\nrust_tests_skip=true\nrust_lint_skip=true\n", result.stdout)
 
+        self.write(tool, "Updated tool guidance\n")
+        templates = self.commit("update tool guidance")
+        for start, paths in [(guide_only, [tool]), (base, [guide, tool])]:
+            result, output = self.run_gate(templates, start, json.dumps(outputs(script_check_files=paths)))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(output, "comment_only=true\nrust_tests_skip=true\nrust_lint_skip=true\n", result.stdout)
+
         self.write("src/lib.rs", "pub fn one() -> u32 { 2 }\n")
         mixed = self.commit("update Rust code too")
         result, output = self.run_gate(
-            mixed, base, json.dumps(outputs(script_check_files=[guide, "src/lib.rs"], rust_or_policy=["src/lib.rs"]))
+            mixed, base, json.dumps(outputs(script_check_files=[guide, tool, "src/lib.rs"], rust_or_policy=["src/lib.rs"]))
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("comment_only=false", output)
@@ -844,8 +852,7 @@ N_JOBS = ("rust_build", "base_compare", "rust_tests", "test_non_lib", "test_evid
 CONTEXTS_OF = {
     **{job: set(REQUIRED_CONTEXTS) for job in N_JOBS},
     "lint": {"Lint", "Fast check (ubuntu-latest)"},
-    "scripts": {"Script checks"}, "scripts_guards": {"Script checks"}, "scripts_census": {"Script checks"}, "scripts_contracts": {"Script checks"},
-    "scripts_contracts2": {"Script checks"}, "scripts_contracts3": {"Script checks"},
+    **{job: {"Script checks"} for job in nextest_required.SCRIPT_JOBS},
     "dashboard": {"Dashboard (Node 22)"},
     "pg15_owner_proof": {"Fast targeted tests (ubuntu-latest)"},
     "relay_authority_mutations": {"relay-authority-contract"},

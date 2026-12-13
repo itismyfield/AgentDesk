@@ -26,6 +26,67 @@ class NamingTests(unittest.TestCase):
 
 
 class AttributeParsingTests(unittest.TestCase):
+    def test_field_and_doc_lines_scan_each_character_at_most_once(self) -> None:
+        scanned = 0
+
+        class Body(str):
+            def count(self, sub, start=0, end=None):
+                nonlocal scanned
+                if sub == "\n":
+                    scanned += (len(self) if end is None else end) - start
+                return super().count(sub, start, end)
+
+        base_line = 17
+        size = 256
+        body = Body("\n".join(f"/// 입력 {i}\r\nvalue_{i}: String," for i in range(size)))
+        doc_lines: set[int] = set()
+        fields = gen.parse_fields(body, base_line, doc_lines)
+
+        self.assertEqual([field.line for field in fields], [base_line + 2 * i + 1 for i in range(size)])
+        self.assertEqual(doc_lines, {base_line + 2 * i for i in range(size)})
+        self.assertLessEqual(scanned, len(body))
+
+    def test_multiple_derives_preserve_source_lines_without_prefix_copies(self) -> None:
+        copied_prefixes = []
+
+        class Source(str):
+            def __getitem__(self, key):
+                if isinstance(key, slice) and key.start in (None, 0) and self.startswith("#[derive(", key.stop):
+                    copied_prefixes.append(key.stop)
+                return super().__getitem__(key)
+
+        text = Source(
+            "/// 첫 줄\r\n"
+            '#[command(name = "one")]\r\n'
+            "\r\n"
+            "// 건너뛰기\r\n"
+            "/// 둘째 줄\r\n"
+            "#[allow(dead_code)] #[derive(Parser)]\r\n"
+            "#[command(version)]\r\n"
+            "pub struct One\r\n"
+            "{\r\n"
+            "    /// 입력\r\n"
+            "    value: String,\r\n"
+            "}\u2028"
+            "/// 선택\r\n"
+            "#[derive(ValueEnum)]\r\n"
+            "/// 종류\r\n"
+            "enum Choice {\r\n"
+            "    /// 시작\r\n"
+            "    Start,\r\n"
+            "}"
+        )
+        one, choice = gen.source_items(text, "cli.rs")
+        self.assertEqual((one.name, one.line, one.fields[0].line), ("One", 8, 11))
+        self.assertEqual(one.docs, ["첫 줄", "둘째 줄"])
+        self.assertEqual(
+            [attr.raw for attr in one.attrs], ['command(name = "one")', "allow(dead_code)", "command(version)"]
+        )
+        self.assertEqual((choice.name, choice.line, choice.variants[0].line), ("Choice", 15, 17))
+        self.assertEqual((choice.docs, choice.attrs), (["선택"], []))
+        self.assertEqual(gen.clap_doc_lines(text, "cli.rs"), {1, 5, 10, 13, 14, 16})
+        self.assertEqual(copied_prefixes, [])
+
     def test_attribute_args(self) -> None:
         parsed = gen.parse_attribute_args(
             'long = "from", value_enum, default_value_t = InputModeArg::Fifo, '

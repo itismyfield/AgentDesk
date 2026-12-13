@@ -13,7 +13,6 @@ src/server/dashboard_provision.rs
 src/server/routes/dispatches/crud.rs
 src/server/routes/imessage_input_notice_tests.rs
 src/server/routes/receipt.rs
-src/services/claude.rs
 src/services/claude/herdr_turn/provider_terminal_tests.rs
 src/services/claude/herdr_turn/start_offset_tests.rs
 src/services/claude_tui/hook_output_guard_tests.rs
@@ -89,9 +88,6 @@ src/services/discord/tui_prompt_relay/relay_e2e/herdr_stop_activation_http_e2e_t
 src/services/discord/tui_prompt_relay/tests/native_pin_retry_tests.rs
 src/services/discord/tui_prompt_relay/tests/synthetic_bridge_handoff_pg_tests.rs
 src/services/discord/tui_prompt_relay/tests/synthetic_terminal_ordering_tests.rs
-src/services/discord/turn_bridge/tmux_runtime/claude_stop_delivery.rs
-src/services/discord/turn_bridge/tmux_runtime/herdr_stop_pane_tests.rs
-src/services/discord/turn_bridge/tmux_runtime/native_stop_contract_tests.rs
 src/services/discord/turn_finalizer/episode.rs
 src/services/discord/turn_presence/activity/unbound/cross_runtime_owner_e2e_tests.rs
 src/services/discord/turn_presence/activity/unbound/herdr_chain_tests.rs

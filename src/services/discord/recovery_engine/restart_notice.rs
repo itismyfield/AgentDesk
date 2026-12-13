@@ -10,32 +10,97 @@ pub(super) fn confirmed_provider(
     if row.runtime_kind_unknown_on_disk || row.routine_presentation.process_thread.is_some() {
         return None;
     }
-    match (provider, row.runtime_kind) {
+    shadow_for(provider, row.runtime_kind)
+}
+
+fn shadow_for(provider: &ProviderKind, kind: Option<RuntimeHandoffKind>) -> Option<ShadowProvider> {
+    match (provider, kind) {
         (ProviderKind::Claude, Some(RuntimeHandoffKind::ClaudeTui)) => Some(ShadowProvider::Claude),
         (ProviderKind::Codex, Some(RuntimeHandoffKind::CodexTui)) => Some(ShadowProvider::Codex),
         _ => None,
     }
 }
 
-pub(super) async fn schedule(
+pub(super) fn downtime_provider(
+    provider: &ProviderKind,
+    row: &inflight::InflightTurnState,
+) -> Option<ShadowProvider> {
+    if row.silent_turn
+        || row.headless_process_start
+        || super::super::is_synthetic_headless_message_id_raw(row.user_msg_id)
+        || row.provider_kind().as_ref() != Some(provider)
+    {
+        return None;
+    }
+    shadow_for(provider, row.own_channel_kind(row.channel_id))
+}
+
+impl inflight::InflightTurnState {
+    pub(in crate::services::discord) fn resumable_downtime(&self, current: u64) -> bool {
+        self.drain_before(current)
+            && self.born_generation != 0
+            && Some(self.born_generation) <= self.restart_generation
+            && self
+                .turn_nonce
+                .as_deref()
+                .is_some_and(|n| !n.trim().is_empty())
+            && self
+                .restart_attempt
+                .as_deref()
+                .is_some_and(|a| !a.is_empty())
+            && self
+                .provider_kind()
+                .and_then(|p| downtime_provider(&p, self))
+                .is_some()
+    }
+}
+
+pub(super) async fn interrupt(
+    http: &Arc<serenity::Http>,
+    shared: &Arc<SharedData>,
+    row: &inflight::InflightTurnState,
+    channel: ChannelId,
+    shadow: ShadowProvider,
+    text: &str,
+    owner: Option<&ProviderKind>,
+) -> RecoveryRelayOutcome {
+    let reserved = schedule(http, shared, row, channel, shadow, text).await;
+    let captured = match owner {
+        None => true,
+        #[cfg(unix)]
+        Some(provider) => {
+            super::super::outbound::completed_turn_ledger::o_pending::capture(provider, row).await
+        }
+        #[cfg(not(unix))]
+        Some(_) => false,
+    };
+    if reserved && captured {
+        RecoveryRelayOutcome::NoticeOnly
+    } else {
+        RecoveryRelayOutcome::SettlementPending
+    }
+}
+
+async fn schedule(
     http: &Arc<serenity::Http>,
     shared: &Arc<SharedData>,
     row: &inflight::InflightTurnState,
     channel: ChannelId,
     provider: ShadowProvider,
     text: &str,
-) {
-    let nonce = row.turn_nonce.as_deref();
-    let (Some(root), Some(intent)) = (
-        crate::config::runtime_root(),
-        Intent::exact(channel.get(), provider, nonce, row.born_generation),
+) -> bool {
+    let Some(intent) = Intent::exact(
+        channel.get(),
+        provider,
+        row.turn_nonce.as_deref(),
+        row.born_generation,
     ) else {
-        return;
+        return false;
     };
-    match tokio::task::spawn_blocking(move || reserve_direct(&root, &intent)).await {
-        Ok(Ok(true)) => {}
-        Ok(Ok(false)) => return,
-        error => return tracing::warn!(%channel, ?error, "restart notice reservation failed"),
+    match reserve(intent).await {
+        Ok(true) => {}
+        Ok(false) => return true,
+        Err(()) => return false,
     }
     let marker = if text == completion_delivery::RECOVERY_NEUTRAL_NOTICE {
         text.to_owned()
@@ -48,4 +113,70 @@ pub(super) async fn schedule(
             tracing::warn!(%channel, %error, "restart notice delivery unconfirmed");
         }
     });
+    true
+}
+
+pub(super) async fn settle_agy(
+    http: &Arc<serenity::Http>,
+    shared: &Arc<SharedData>,
+    row: &inflight::InflightTurnState,
+    channel: ChannelId,
+    turn: &str,
+) -> bool {
+    use crate::db::turns::TerminalOutcome;
+    let current = shared.restart.current_generation;
+    if !row.restart_generation.is_some_and(|g| g > 0 && g < current)
+        || row.born_generation >= current
+    {
+        return false;
+    }
+    let provider = &ProviderKind::Antigravity;
+    let interrupted = !row.terminal_delivery_completed();
+    let failed = TerminalOutcome::Failed;
+    if interrupted {
+        let recorded =
+            super::receipt_settle::record(shared.pg_pool.as_ref(), row, failed, chrono::Utc::now())
+                .await;
+        if !recorded || !schedule(http, shared, row, channel, ShadowProvider::Antigravity, "").await
+        {
+            return false;
+        }
+    }
+    if row.clear_restarted_pathless_row(provider, current, false)
+        != inflight::GuardedClearOutcome::Cleared
+    {
+        return false;
+    }
+    if interrupted {
+        crate::services::observability::emit_turn_finished_with_dispatch_kind(
+            provider.as_str(),
+            row.channel_id,
+            row.dispatch_id.as_deref(),
+            row.session_key.as_deref(),
+            Some(turn),
+            failed.as_str(),
+            recovered_turn_duration_ms(Some(&row.started_at)).unwrap_or_default(),
+            false,
+            None,
+        );
+    }
+    super::super::queue_io::input_owner::closed::closed(
+        shared,
+        provider,
+        channel,
+        "agy_drain_restart",
+    );
+    true
+}
+
+pub(super) async fn reserve(intent: Intent) -> Result<bool, ()> {
+    let root = crate::config::runtime_root().ok_or(())?;
+    let channel = intent.channel;
+    match tokio::task::spawn_blocking(move || reserve_direct(&root, &intent)).await {
+        Ok(Ok(reserved)) => Ok(reserved),
+        error => {
+            tracing::warn!(%channel, ?error, "restart notice reservation failed");
+            Err(())
+        }
+    }
 }

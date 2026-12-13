@@ -3,6 +3,18 @@ use std::cell::Cell;
 
 thread_local! {
     static PARSES: Cell<usize> = const { Cell::new(0) };
+    static LOGGED_CLONES: Cell<usize> = const { Cell::new(0) };
+}
+
+impl Clone for Logged {
+    fn clone(&self) -> Self {
+        LOGGED_CLONES.with(|count| count.set(count.get() + 1));
+        Self {
+            event: self.event.clone(),
+            codex_ownership: self.codex_ownership.clone(),
+            ..*self
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -41,6 +53,99 @@ fn append(writer: &mut Writer, path: &Path, seq: u64) {
     writer.append(path, &event(seq), false, None, None).unwrap();
 }
 
+#[cfg(target_os = "linux")]
+fn thread_reads() -> (u64, u64, u64) {
+    use std::io::Read;
+
+    let mut buffer = [0; 1024];
+    let mut file = fs::File::open("/proc/thread-self/io").unwrap();
+    let len = file.read(&mut buffer).unwrap();
+    assert!(len < buffer.len(), "thread I/O snapshot filled the buffer");
+    let snapshot = std::str::from_utf8(&buffer[..len]).unwrap();
+    let complete = snapshot
+        .strip_suffix('\n')
+        .expect("partial thread I/O line");
+    let field = |prefix: &str| {
+        complete
+            .lines()
+            .find_map(|line| line.strip_prefix(prefix))
+            .unwrap_or_else(|| panic!("missing {prefix} in {snapshot}"))
+            .parse::<u64>()
+            .unwrap()
+    };
+    (field("syscr: "), field("rchar: "), len as u64)
+}
+
+#[cfg(target_os = "linux")]
+fn measure_reads<T>(phase: &str, expected_chars: u64, run: impl FnOnce() -> T) -> T {
+    let (calls, chars, snapshot_len) = thread_reads();
+    let result = run();
+    let (end_calls, end_chars, _) = thread_reads();
+    let read_syscalls = end_calls
+        .checked_sub(calls)
+        .and_then(|delta| delta.checked_sub(1))
+        .unwrap();
+    let read_chars = end_chars
+        .checked_sub(chars)
+        .and_then(|delta| delta.checked_sub(snapshot_len))
+        .unwrap();
+    eprintln!("{phase} read_syscalls={read_syscalls} read_chars={read_chars}");
+    assert_eq!(read_chars, expected_chars, "{phase}");
+    if expected_chars == 0 {
+        assert_eq!(read_syscalls, 0, "{phase}");
+    } else {
+        assert!(read_syscalls > 0, "{phase}");
+    }
+    result
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn repeated_judgments_read_log_only_after_append() {
+    const HITS: usize = 20;
+
+    let dir = tempfile::tempdir().unwrap();
+    let previous_root = test_root();
+    set_test_root(Some(dir.path()));
+    let path = log_path(7572).unwrap().unwrap();
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut writer = Writer::default();
+    let mut append_row = |seq| {
+        let _logs = lock_logs();
+        append(&mut writer, &path, seq);
+    };
+    for seq in 1..=3 {
+        append_row(seq);
+    }
+    let bytes = fs::metadata(&path).unwrap().len();
+    let judge = || binding_events_judged_since(7572, 0).unwrap();
+    let seqs =
+        |rows: &[(BindingEvent, bool)]| rows.iter().map(|(event, _)| event.seq).collect::<Vec<_>>();
+    eprintln!("channel=7572 after_seq=0 R=3 N={HITS} B={bytes}");
+    measure_reads("empty", 0, || ());
+    {
+        let _logs = lock_logs();
+        let control = measure_reads("control", bytes, || fs::read(&path).unwrap());
+        assert_eq!(control.len() as u64, bytes);
+    }
+    let first = measure_reads("first", bytes, judge);
+    assert_eq!(seqs(&first), [1, 2, 3]);
+    measure_reads("hits", 0, || {
+        for _ in 0..HITS {
+            assert_eq!(judge(), first);
+        }
+    });
+
+    append_row(4);
+    let grown_bytes = fs::metadata(&path).unwrap().len();
+    assert!(grown_bytes > bytes);
+    eprintln!("B4={grown_bytes}");
+    let grown = measure_reads("after_append", grown_bytes, judge);
+    assert_eq!(seqs(&grown), [1, 2, 3, 4]);
+    assert_eq!(measure_reads("next_hit", 0, judge), grown);
+    set_test_root(previous_root.as_deref());
+}
+
 #[test]
 fn failed_append_invalidates_even_when_rollback_restores_file_stamp() {
     let dir = tempfile::tempdir().unwrap();
@@ -72,6 +177,38 @@ fn failed_append_invalidates_even_when_rollback_restores_file_stamp() {
         1,
         "an unchanged log is not parsed again"
     );
+}
+
+#[test]
+fn repeated_reads_of_an_unchanged_log_neither_parse_nor_copy_it() {
+    let dir = tempfile::tempdir().unwrap();
+    set_test_root(Some(dir.path()));
+    let path = log_path(7572).unwrap().unwrap();
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut writer = Writer::default();
+    (1..=3).for_each(|seq| append(&mut writer, &path, seq));
+    let judged = binding_events_judged_since(7572, 0).unwrap();
+    let before = fs::metadata(&path).unwrap();
+    let bytes = fs::read_to_string(&path).unwrap();
+    fs::write(&path, bytes.replace("session-2", "session-9")).unwrap();
+    let mtime = filetime::FileTime::from_last_modification_time(&before);
+    filetime::set_file_mtime(&path, mtime).unwrap();
+    LOGGED_CLONES.with(|count| count.set(0));
+    for _ in 0..20 {
+        assert_eq!(
+            binding_events_judged_since(7572, 0).unwrap(),
+            judged,
+            "no file read"
+        );
+    }
+    assert_eq!(LOGGED_CLONES.with(Cell::get), 0, "no log row copied");
+    append(&mut writer, &path, 4);
+    let grown = binding_events_judged_since(7572, 0).unwrap();
+    assert_eq!(
+        grown.iter().map(|(e, _)| e.seq).collect::<Vec<_>>(),
+        [1, 2, 3, 4]
+    );
+    set_test_root(None);
 }
 
 #[test]

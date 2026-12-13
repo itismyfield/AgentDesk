@@ -1,6 +1,3 @@
-//! A candidate channel against its real Legacy sink and the real writer host: whichever of the
-//! first Legacy body and the first `init` comes first owns the channel, and each unit posts once.
-
 use super::*;
 use crate::services::discord::SharedData;
 use crate::services::discord::outbound::o_writer_legacy::LegacyRelay;
@@ -110,21 +107,50 @@ fn assert_released(pair: &Pair) {
     assert_eq!(pair.posts(&pair.io, 1, None), (0, 1), "B stays Legacy");
 }
 
+async fn hold_answer(leg: &Leg) {
+    let result = leg.finish_turn().await.unwrap();
+    assert_eq!(result, RelaySinkOutcome::TerminalNotDelivered);
+    assert_eq!(leg.legacy_posts(), 0);
+}
+
+async fn recover_once(pair: &Pair) {
+    use crate::services::discord::recovery_engine::recover_idle_partial_response_from_ready_source as recover;
+    let leg = &pair.legs[0];
+    let row = inflight::load_inflight_state(&ProviderKind::Claude, A).unwrap();
+    let path = Path::new(&leg.binding.expected_rollout_path);
+    let http = pair.shared.serenity_http_or_token_fallback().unwrap();
+    let before = leg.legacy_posts();
+    let publish = || recover(&http, &pair.shared, &row, path, &*leg.gateway);
+    assert!(publish().await);
+    let suffix = if row.user_msg_id == 711 {
+        " second"
+    } else {
+        ""
+    };
+    assert_eq!(row.full_response, format!("{}{suffix}", leg.body));
+    assert!(row.requires_pinned_terminal_recovery());
+    assert!(!publish().await);
+    assert_eq!(leg.legacy_posts(), before + 1);
+    assert!(inflight::load_inflight_state(&ProviderKind::Claude, A).is_none());
+}
+
 async fn open_intake_releases() {
     let pair = Pair::new().await;
     let _candidates =
         cutover::test_override::force_candidates(&[(A, RuntimeHandoffKind::ClaudeTui)]);
+    hold_answer(&pair.legs[0]).await;
+    assert_eq!(adoption(A), Adoption::Pending);
     pair.io.facts.lock().unwrap().open_intake = 1;
+    let store = OStore::open_if_enabled(&StoreConfig { enabled: true }, &pair.root);
+    let store = store.unwrap().unwrap();
+    let log = pair.io.bindings(A, ShadowProvider::Claude);
+    let facts = pair.io.activation_facts(A, ShadowProvider::Claude).await;
+    let result = activation::activate(&store, A, facts, &*log, || Ok(false), &candidate(A));
+    assert_eq!(result, Err("1 open intake rows".into()));
+    assert_eq!(adoption(A), Adoption::Released);
     let hosts = pair.host(&pair.io);
-    settle().await;
-    assert_eq!(
-        adoption(A),
-        Adoption::Released,
-        "rejected before any store write"
-    );
-    for leg in &pair.legs {
-        finish(&leg).await;
-    }
+    recover_once(&pair).await;
+    finish(&pair.legs[1]).await;
     settle().await;
     assert_released(&pair);
     hosts.iter().for_each(tokio::task::JoinHandle::abort);
@@ -145,13 +171,11 @@ async fn legacy_body_first() {
         cutover::test_override::force_candidates(&[(A, RuntimeHandoffKind::ClaudeTui)]);
     let check = crate::services::tui_o::channel_policy::BodyCheck::watch(A, &pair.legs[0].body);
     pair.legs[0].gateway.check.set(check.clone()).unwrap();
-    finish(&pair.legs[0]).await;
+    hold_answer(&pair.legs[0]).await;
+    assert_eq!(adoption(A), Adoption::Pending);
+    recover_once(&pair).await;
     check.assert_settled();
-    assert_eq!(
-        adoption(A),
-        Adoption::Released,
-        "the sink's body judgement took the channel"
-    );
+    assert_eq!(adoption(A), Adoption::Released);
     let hosts = pair.host(&pair.io);
     finish(&pair.legs[1]).await;
     settle().await;
@@ -389,11 +413,12 @@ async fn deliver_second(leg: &Leg, start: u64, rows: &str) {
     let mut frame =
         terminal_frame_offset(&leg.binding, rows, 1, end, 711, SECOND_STARTED, Some(start));
     frame.relay_generation_mtime_ns = Some(dr::current_generation_mtime_ns(session));
-    let outcome = leg.sink.deliver(&frame).await;
-    assert!(
-        matches!(outcome, Ok(RelaySinkOutcome::TerminalDelivered)),
-        "{outcome:?}"
-    );
+    let expected = if adoption(A) == Adoption::Deferred {
+        RelaySinkOutcome::TerminalNotDelivered
+    } else {
+        RelaySinkOutcome::TerminalDelivered
+    };
+    assert_eq!(leg.sink.deliver(&frame).await.unwrap(), expected);
 }
 
 /// Legacy's cursor where a rehydrate pass of this process leaves it: the transcript's length.
@@ -526,7 +551,14 @@ async fn a_unit_written_after_the_pin_keeps_the_channel_on_legacy_from_its_curso
     }
 }
 
-async fn undelivered_closed_turn() {
+#[tokio::test(start_paused = true)]
+async fn deferred_stall_releases_a_held_answer_to_retained_recovery_once() {
+    if isolated("adoption::deferred_stall_releases_a_held_answer_to_retained_recovery_once") {
+        undelivered_closed_turn(true).await;
+    }
+}
+
+async fn undelivered_closed_turn(stall: bool) {
     let pair = Pair::new().await;
     // A's turn reached the transcript but no Legacy delivery covered it yet: its inflight row
     // still stands, and the gateway reads that as Legacy's custody.
@@ -538,11 +570,24 @@ async fn undelivered_closed_turn() {
     let _candidates =
         cutover::test_override::force_candidates(&[(A, RuntimeHandoffKind::ClaudeTui)]);
     let hosts = pair.host(&pair.io);
-    tokio::time::sleep(Duration::from_secs(39 * 60)).await;
+    settle().await;
     assert_eq!(adoption(A), Adoption::Deferred);
-    // The late delivery of that turn goes through Legacy, as a tail started below the cursor would.
-    finish(leg).await;
+    hold_answer(leg).await;
+    tokio::time::sleep(Duration::from_secs(39 * 60 - 3)).await;
+    assert_eq!(adoption(A), Adoption::Deferred);
+    if !stall {
+        recover_once(&pair).await;
+    }
     tokio::time::sleep(Duration::from_secs(2 * 60)).await;
+    if stall {
+        assert_eq!(adoption(A), Adoption::Released, "{:?}", pair.alarms());
+        pair.released_for("retained terminal");
+        assert!(!pair.init_exists());
+        recover_once(&pair).await;
+        assert_eq!(pair.posts(&pair.io, 0, None), (0, 1));
+        hosts.iter().for_each(tokio::task::JoinHandle::abort);
+        return;
+    }
     assert_eq!(
         pair.posts(&pair.io, 0, None),
         (0, 1),
@@ -558,7 +603,7 @@ async fn undelivered_closed_turn() {
 async fn a_closed_turn_legacy_delivers_late_goes_through_legacy_before_o_adopts() {
     if isolated("adoption::a_closed_turn_legacy_delivers_late_goes_through_legacy_before_o_adopts")
     {
-        undelivered_closed_turn().await;
+        undelivered_closed_turn(false).await;
     }
 }
 
@@ -736,12 +781,8 @@ async fn a_sink_that_loses_its_delivery_lease_leaves_a_pending_adoption() {
 
 /// Reads Legacy's inflight file as the gateway does: a row alone is Legacy's custody.
 fn row_custody(pair: &Pair) {
-    *pair.io.custody.lock().unwrap() = Some(|channel| {
-        crate::services::discord::inflight::inflight_state_file_exists(
-            &ProviderKind::Claude,
-            channel,
-        )
-    });
+    *pair.io.custody.lock().unwrap() =
+        Some(crate::services::discord::runtime_bootstrap::local_custody);
 }
 
 /// A's row as Legacy left it: a turn from the transcript's start that nothing clears.
@@ -918,6 +959,8 @@ async fn tail_left_by_a_restart_drain() {
     assert!(!pair.init_exists());
     assert_eq!(pair.alarms(), []);
     deliver_second(leg, start, &rows).await;
+    assert_eq!(leg.legacy_posts(), 1);
+    recover_once(&pair).await;
     tokio::time::sleep(Duration::from_secs(60)).await;
     assert_eq!(adoption(A), Adoption::Committed, "{:?}", pair.alarms());
     assert_eq!(pair.o_start(), cursor);

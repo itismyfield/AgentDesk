@@ -1,5 +1,9 @@
 use super::*;
 
+#[cfg(unix)]
+#[path = "tests/evidence_contract.rs"]
+mod evidence_contract;
+
 const CHANNEL: u64 = 7;
 const EPOCH: u64 = 1;
 
@@ -234,22 +238,21 @@ fn control_and_result_race_fixes_one_outcome() {
     );
     plan(&mut settlement, "z", 3, 3).unwrap();
     keyed_with_receipt(&mut settlement, "z", 3, 40);
-    let supersession = |by: &str, ordinal, row| Supersession {
+    let supersession = |by: &str, ordinal, row| Supersession::NativeReceipt {
         by: id(by),
         receipt: receipt(ordinal, row),
     };
-    let barrier = |by| {
-        Command::RecordBarrier(Barrier {
-            superseded_by: Some(by),
-        })
-    };
+    let barrier = |proof| Command::RecordBarrier(Barrier::Superseded(proof));
     assert_eq!(
         run(&mut settlement, "z", barrier(supersession("x", 2, 30))),
         Err(Refusal::UnprovenSupersession)
     );
     run(&mut settlement, "z", barrier(supersession("y", 2, 30))).unwrap();
     for refused in [
-        Command::CommitSuperseded(supersession("x", 1, 20)),
+        Command::CommitSuperseded {
+            proof: supersession("x", 1, 20),
+            range: None,
+        },
         Command::CommitOutcome(Outcome {
             disposition: Disposition::Cancelled,
             range: None,
@@ -263,7 +266,10 @@ fn control_and_result_race_fixes_one_outcome() {
     run(
         &mut settlement,
         "z",
-        Command::CommitSuperseded(supersession("y", 2, 30)),
+        Command::CommitSuperseded {
+            proof: supersession("y", 2, 30),
+            range: None,
+        },
     )
     .unwrap();
     assert_eq!(
@@ -528,7 +534,7 @@ fn a_supersession_from_another_generation_is_refused() {
     plan(&mut settlement, "b", 2, 2).unwrap();
     keyed_with_receipt(&mut settlement, "a", 1, 20);
     keyed_with_receipt(&mut settlement, "b", 2, 30);
-    let stale = Supersession {
+    let stale = Supersession::NativeReceipt {
         by: id("b"),
         receipt: Receipt {
             generation: 2,
@@ -540,9 +546,7 @@ fn a_supersession_from_another_generation_is_refused() {
         run(
             &mut settlement,
             "a",
-            Command::RecordBarrier(Barrier {
-                superseded_by: Some(stale),
-            })
+            Command::RecordBarrier(Barrier::Superseded(stale))
         ),
         Err(Refusal::UnprovenSupersession)
     );
@@ -685,9 +689,15 @@ mod store {
         assert_eq!(phase(&successor, "a"), Some("Keyed"));
     }
 
+    fn drain(file: &std::path::Path) -> serde_json::Value {
+        let raw = std::fs::read(file).unwrap();
+        let mut snapshot: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+        snapshot["state"]["migration_drain"].take()
+    }
+
     #[test]
     fn protected_records_over_the_cap_survive_reopen_and_hold_only_admission() {
-        let (_dir, root, _file) = owned_root();
+        let (_dir, root, file) = owned_root();
         let roomy = Budget {
             debt: 300,
             ..Budget::default()
@@ -704,12 +714,221 @@ mod store {
             commit(&mut store, planned("new", 1_000)),
             Err(StoreError::Refused(Refusal::AdmissionHeld))
         );
+        let frozen = drain(&file);
+        assert_eq!(frozen["attempts"].as_array().unwrap().len(), 257);
+        assert_eq!(frozen["inputs"].as_array().unwrap().len(), 257);
+        assert_eq!(commit(&mut store, planned("k0", 1)), Ok(None));
+        for event in [
+            planned("sibling", 1),
+            on("k0", Command::BindSource(handle(1))),
+            on("k0", Command::MarkKeyed),
+            SettlementEvent::CloseSource { ordinal: 2 },
+        ] {
+            assert_eq!(
+                commit(&mut store, event),
+                Err(StoreError::Refused(Refusal::AdmissionHeld))
+            );
+        }
+        let failed = Armed::new(&file);
+        assert!(matches!(
+            commit(&mut store, on("k0", Command::MarkNotSent)),
+            Err(StoreError::PublishFailed(_))
+        ));
+        drop(failed);
+        assert_eq!(drain(&file), frozen);
+        assert_eq!(phase(&store, "k0"), Some("Planned"));
         commit(&mut store, on("k0", Command::MarkNotSent)).unwrap();
+        assert!(drain(&file).is_null());
         drop(store);
 
         let store = open(&root, Budget::default()).unwrap();
+        assert!(drain(&file).is_null());
         assert_eq!(phase(&store, "k0"), Some("NotSent"));
         assert!((1..257).all(|input| phase(&store, &format!("k{input}")) == Some("Planned")));
+    }
+
+    #[test]
+    fn migration_drain_reserves_receipts_and_reopens_without_reminting_quota() {
+        let (_dir, root, file) = owned_root();
+        let mut old = open(&root, Budget::default()).unwrap();
+        let src = SourceId {
+            path: "s".repeat(13 << 18),
+            ino: 1,
+        };
+        let wide = SourceHandle {
+            source: src.clone(),
+            ..handle(1)
+        };
+        commit(&mut old, planned("a", 1)).unwrap();
+        commit(&mut old, planned("b", 2)).unwrap();
+        commit(&mut old, planned("small", 3)).unwrap();
+        commit(&mut old, on("a", Command::BindSource(wide))).unwrap();
+        commit(&mut old, on("a", Command::MarkKeyed)).unwrap();
+        drop(old);
+
+        let budget = Budget {
+            debt: 2,
+            ..Budget::default()
+        };
+        let mut store = open(&root, budget).unwrap();
+        let frozen = drain(&file);
+        assert_eq!(frozen["sources"].as_array().unwrap().len(), 1);
+        let bytes = || std::fs::metadata(&file).unwrap().len();
+        assert!(bytes() < 12 << 20);
+        commit(&mut store, on("small", Command::MarkNotSent)).unwrap();
+        drop(store);
+        let mut store = open(&root, budget).unwrap();
+        let row = Receipt {
+            source: src.clone(),
+            ..receipt(1, 20)
+        };
+        commit(&mut store, on("a", Command::RecordReceipt(row))).unwrap();
+        assert!(bytes() > 12 << 20);
+        assert_eq!(commit(&mut store, on("a", Command::MarkKeyed)), Ok(None));
+        assert!(bytes() <= frozen["quota"].as_u64().unwrap());
+        assert_eq!(drain(&file), frozen);
+        drop(store);
+
+        let mut store = open(&root, Budget::default()).unwrap();
+        assert_eq!(drain(&file), frozen);
+        assert_eq!(
+            store.settlement().provenance(&src, ReceiptKind::User, 20),
+            Provenance::Attempt(id("a"))
+        );
+        assert_eq!(
+            commit(&mut store, planned("new", 4)),
+            Err(StoreError::Refused(Refusal::AdmissionHeld))
+        );
+        for command in [executed(20), Command::AckCleanup, Command::Retire] {
+            commit(&mut store, on("a", command)).unwrap();
+        }
+        assert_eq!(drain(&file), frozen);
+        commit(&mut store, SettlementEvent::CloseSource { ordinal: 1 }).unwrap();
+        assert!(drain(&file).is_null());
+        drop(store);
+
+        let mut store = open(&root, Budget::default()).unwrap();
+        assert!(drain(&file).is_null());
+        assert_eq!(
+            store.settlement().provenance(&src, ReceiptKind::User, 20),
+            Provenance::BelowFloor
+        );
+        assert_eq!(phase(&store, "b"), Some("Planned"));
+        commit(&mut store, planned("new", 4)).unwrap();
+    }
+
+    #[test]
+    fn migration_drain_binds_unbound_keyed_only_to_a_frozen_source_and_ordinal() {
+        let (_dir, root, file) = owned_root();
+        let mut old = open(&root, Budget::default()).unwrap();
+        let mut frozen = handle(1);
+        frozen.source.path = "s".repeat(16 << 10);
+        commit(&mut old, planned("seed", 1)).unwrap();
+        commit(&mut old, on("seed", Command::BindSource(frozen.clone()))).unwrap();
+        commit(&mut old, on("seed", Command::MarkNotSent)).unwrap();
+        commit(&mut old, planned("a", 2)).unwrap();
+        commit(&mut old, on("a", Command::MarkKeyed)).unwrap();
+        drop(old);
+
+        let budget = Budget {
+            debt: 0,
+            ..Budget::default()
+        };
+        let mut store = open(&root, budget).unwrap();
+        let initial = drain(&file);
+        assert!(initial.is_object());
+        for invalid in [
+            handle(1),
+            SourceHandle {
+                ordinal: 2,
+                ..frozen.clone()
+            },
+        ] {
+            assert_eq!(
+                commit(&mut store, on("a", Command::BindSource(invalid))),
+                Err(StoreError::Refused(Refusal::AdmissionHeld))
+            );
+        }
+        let row = Receipt {
+            source: frozen.source.clone(),
+            ..receipt(1, 20)
+        };
+        for command in [
+            Command::BindSource(frozen),
+            Command::RecordReceipt(row.clone()),
+            executed(20),
+        ] {
+            commit(&mut store, on("a", command)).unwrap();
+        }
+        drop(store);
+
+        let store = open(&root, budget).unwrap();
+        assert_eq!(drain(&file), initial);
+        assert_eq!(
+            store
+                .settlement()
+                .provenance(&row.source, row.kind, row.row),
+            Provenance::Attempt(id("a"))
+        );
+        assert_eq!(
+            outcome(store.settlement(), "a").unwrap().disposition,
+            Disposition::Executed
+        );
+    }
+
+    #[test]
+    fn migration_drain_never_silently_discards_passive_history_on_import() {
+        let (_dir, root, file) = owned_root();
+        let mut old = open(&root, Budget::default()).unwrap();
+        commit(&mut old, planned("a", 1)).unwrap();
+        commit(&mut old, on("a", Command::MarkNotSent)).unwrap();
+        drop(old);
+        let budget = Budget {
+            passive: 0,
+            ..Budget::default()
+        };
+        let mut store = open(&root, budget).unwrap();
+        assert_eq!(phase(&store, "a"), Some("NotSent"));
+        assert!(drain(&file).is_object());
+        commit(&mut store, SettlementEvent::CompactDrain).unwrap();
+        assert!(drain(&file).is_null());
+        assert_eq!(phase(&store, "a"), None);
+        assert_eq!(
+            commit(&mut store, planned("b", 1)),
+            Err(StoreError::Refused(Refusal::BelowFloor))
+        );
+    }
+
+    #[test]
+    fn migration_drain_quota_is_a_hard_limit_even_below_the_normal_cap() {
+        let (_dir, root, file) = owned_root();
+        let mut old = open(&root, Budget::default()).unwrap();
+        commit(&mut old, planned("a", 1)).unwrap();
+        commit(&mut old, on("a", Command::BindSource(handle(1)))).unwrap();
+        commit(&mut old, on("a", Command::MarkKeyed)).unwrap();
+        drop(old);
+        let budget = Budget {
+            debt: 0,
+            ..Budget::default()
+        };
+        let store = open(&root, budget).unwrap();
+        let mut state = store.settlement().committed.clone();
+        drop(store);
+        let raw = std::fs::read(&file).unwrap();
+        let mut envelope: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+        state.migration_drain.as_mut().unwrap().quota = raw.len() as u64 + 20;
+        let hash = blake3::hash(&serde_json::to_vec(&state).unwrap());
+        envelope["digest"] = hash.to_hex().to_string().into();
+        envelope["state"] = serde_json::to_value(state).unwrap();
+        std::fs::write(&file, serde_json::to_vec(&envelope).unwrap()).unwrap();
+        let mut store = open(&root, budget).unwrap();
+        let event = on("a", Command::RecordReceipt(receipt(1, 20)));
+        assert_eq!(
+            commit(&mut store, event),
+            Err(StoreError::Refused(Refusal::OverBudget))
+        );
+        assert_eq!(phase(&store, "a"), Some("Keyed"));
+        assert!(store.settlement().pending.is_none());
     }
 
     #[test]

@@ -141,6 +141,14 @@ async fn s2f_lost_claim_replays_its_resolved_route() {
     let ids = Ids::new(6_342_121);
     let workspace = tempfile::tempdir().unwrap();
     let (shared, _api, http) = runtime(&ids, workspace.path()).await;
+    {
+        let _control =
+            crate::services::discord::e2e_control::TestControlGuard::set(true, [ids.thread.get()]);
+        intake(&shared, &http, &ids)
+            .await
+            .expect("E2E conflict handled locally");
+        assert_eq!(ids.route(&shared), (None, None));
+    }
     let (resolved, resume) = super::super::hold_route(ids.thread);
     let winner = Arc::new(CancelToken::new());
     let steps = async {
@@ -159,7 +167,7 @@ async fn s2f_lost_claim_replays_its_resolved_route() {
         resume.send(()).unwrap();
     };
     let (returned, ()) = tokio::join!(intake(&shared, &http, &ids), steps);
-    assert!(returned, "C's intake returns");
+    returned.expect("C's intake returns");
     let snapshot = crate::services::discord::mailbox_snapshot(&shared, ids.thread).await;
     assert_eq!(queued_routes(&snapshot), [Some(c_route(&ids))]);
     assert_eq!(
@@ -201,4 +209,124 @@ async fn s2f_lost_claim_replays_its_resolved_route() {
     replay_runs_once_and_kicks_the_parent(&shared, &http, &ids).await;
     shared.mailboxes.remove_fixture_for_test(ids.thread);
     shared.mailboxes.remove_fixture_for_test(ids.parent);
+}
+
+#[tokio::test]
+async fn e2e_role_conflict_settles_only_its_front_and_restores_original_input() {
+    use crate::services::discord::{
+        self,
+        queue_io::{input_admission::Admission, input_ingress},
+    };
+
+    if !child(concat!(
+        "services::discord::router::message_handler::intake_turn::adk_thread::route_claim_tests::",
+        "queue::e2e_role_conflict_settles_only_its_front_and_restores_original_input"
+    )) {
+        return;
+    }
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let _config = local_admission();
+    let _generation =
+        discord::runtime_store::allocate_and_publish_process_generation_for_tests(true);
+    opened();
+    let mut ids = Ids::new(6_342_221);
+    ids.parent = ids.alt;
+    let channel = ids.parent;
+    let workspace = tempfile::tempdir().unwrap();
+    let (shared, _api, http) = runtime(&ids, workspace.path()).await;
+    let _control = discord::e2e_control::TestControlGuard::set(true, [ids.thread.get()]);
+    let _rest = discord::shared_state::test_rest::install(http);
+    shared
+        .http
+        .cached_bot_token
+        .set("route-fixture".into())
+        .unwrap();
+    let mailbox = shared.mailbox(channel);
+    let persistence = discord::queue_persistence_context(&shared, &shared.provider, channel);
+    mailbox
+        .v2_ensure_channel(&persistence, channel)
+        .await
+        .unwrap();
+    let first = channel.get() + 80;
+    for (id, text, uploads) in [
+        (
+            first,
+            "DISPATCH:route-claim-review - review",
+            vec!["queued".into()],
+        ),
+        (first + 1, "/goal pause", Vec::new()),
+    ] {
+        let entry = build_race_requeued_intervention(
+            UserId::new(7),
+            MessageId::new(id),
+            text,
+            false,
+            None,
+            false,
+            false,
+            uploads,
+        );
+        let original = input_ingress::original(&shared.provider, channel, None, &entry).unwrap();
+        assert!(matches!(
+            original.admit(&mailbox).await,
+            Admission::Accepted(_)
+        ));
+    }
+    {
+        let mut core = shared.core.lock().await;
+        let session = core.sessions.get_mut(&channel).unwrap();
+        session.pending_uploads = vec!["taken".into()];
+        session.cleared = true;
+    }
+    for expected in [first, first + 1] {
+        let front = mailbox
+            .v2_request(|slot| {
+                let owner = slot.as_mut().ok_or("no owner")?;
+                let front = owner.front().ok_or("no front")?;
+                assert!(owner.grant_front(&front)?);
+                Ok(front)
+            })
+            .await
+            .unwrap();
+        assert_eq!(front.1.message_id, expected);
+        if expected == first {
+            assert_eq!(front.1.pending_uploads, ["queued"]);
+        }
+        let start =
+            discord::router::message_handler::start_idle_for_test(shared.clone(), channel, front);
+        let run = async {
+            if expected == first {
+                let (resolved, resume) = super::super::hold_route(ids.thread);
+                let late = async {
+                    resolved.await.unwrap();
+                    let mut core = shared.core.lock().await;
+                    let session = core.sessions.get_mut(&channel).unwrap();
+                    assert!(session.pending_uploads.is_empty());
+                    assert!(!session.cleared);
+                    session.pending_uploads.push("late".into());
+                    resume.send(()).unwrap();
+                };
+                tokio::join!(start, late).0
+            } else {
+                start.await
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(20), run)
+            .await
+            .unwrap()
+            .unwrap();
+        let core = shared.core.lock().await;
+        assert_eq!(core.sessions[&channel].pending_uploads, ["taken", "late"]);
+        assert!(core.sessions[&channel].cleared);
+        assert!(core.sessions[&ids.thread].pending_uploads.is_empty());
+        assert_eq!(ids.route(&shared), (None, None));
+    }
+    assert!(
+        mailbox
+            .v2_request(|slot| Ok(slot.as_ref().unwrap().front().is_none()))
+            .await
+            .unwrap()
+    );
+    shared.mailboxes.remove_fixture_for_test(ids.thread);
+    shared.mailboxes.remove_fixture_for_test(channel);
 }

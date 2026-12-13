@@ -77,15 +77,11 @@ pub async fn recover_idle_partial_response(
     {
         return false;
     }
-    let allow_legacy_body = !matches!(
-        (&provider, row.runtime_kind),
-        (ProviderKind::Claude, Some(RuntimeHandoffKind::ClaudeTui))
-    );
     let gateway = DiscordGateway::new(http.clone(), shared.clone(), provider, None);
-    recover_idle_response_at_source(http, shared, row, output, &gateway, allow_legacy_body).await
+    recover_idle_partial_response_from_ready_source(http, shared, row, output, &gateway).await
 }
 
-#[cfg(all(unix, any(test, feature = "test-support")))]
+#[cfg(unix)]
 pub async fn recover_idle_partial_response_from_ready_source(
     http: &Arc<serenity::Http>,
     shared: &Arc<SharedData>,
@@ -93,25 +89,17 @@ pub async fn recover_idle_partial_response_from_ready_source(
     output: &Path,
     gateway: &dyn super::super::gateway::TurnGateway,
 ) -> bool {
-    recover_idle_response_at_source(http, shared, row, output, gateway, true).await
-}
-
-#[cfg(unix)]
-async fn recover_idle_response_at_source(
-    http: &Arc<serenity::Http>,
-    shared: &Arc<SharedData>,
-    row: &inflight::InflightTurnState,
-    output: &Path,
-    gateway: &dyn super::super::gateway::TurnGateway,
-    allow_legacy_body: bool,
-) -> bool {
     let Some(provider) = row.provider_kind() else {
         return false;
     };
     if super::restore_inflight::settle_routine_no_visible(shared, &provider, row).await {
         return true;
     }
-    // An existing receipt can settle an unpinned row without granting publication.
+    let allow_legacy_body = !matches!(
+        (&provider, row.runtime_kind),
+        (ProviderKind::Claude, Some(RuntimeHandoffKind::ClaudeTui))
+            | (ProviderKind::Codex, Some(RuntimeHandoffKind::CodexTui))
+    );
     if !allow_legacy_body
         && !row.requires_pinned_terminal_recovery()
         && !terminal_text_idempotency::captured_terminal_receipt_exists(&provider, row)
@@ -449,19 +437,6 @@ pub async fn retire_captured_ready_response<F, Fut>(
         .recovery_actor
         .as_ref()
         .and_then(std::sync::Weak::upgrade);
-    // Settle the delivered scheduled turn before this row can be dropped.
-    if committed.terminal_delivery_completed() {
-        let outcome = crate::services::discord::scheduled_turn::recovered_outcome(
-            committed,
-            &committed.full_response,
-        );
-        crate::services::discord::scheduled_turn::settle(
-            shared.pg_pool.as_ref(),
-            committed,
-            outcome,
-        )
-        .await;
-    }
     let outcome = finalize(snapshot).await;
     match outcome {
         Some(FinalizeOutcome::Deferred) => return,

@@ -9,6 +9,7 @@ import re
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 import yaml
 from scripts.ci.script_check_registry import registry_text
@@ -18,8 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 TEST_TITLE = "Low-level accessor ratchet tests"
 
 
-def check_body(title: str) -> str:
-    text = registry_text(ROOT)
+def check_body(text: str, title: str) -> str:
     match = re.search(rf'^if run_check (\w+) "{re.escape(title)}"; then\n', text, re.M)
     if not match:
         raise AssertionError(f"unregistered script check: {title}")
@@ -37,9 +37,11 @@ class LowLevelAccessorWiringTests(unittest.TestCase):
         self.assertIn("audit_maintainability.checks.low_level_accessors", modules)
 
     def test_fixture_suite_is_in_guards_and_failure_is_fatal(self) -> None:
-        text = registry_text(ROOT)
-        self.assertIn(f'if run_check guards "{TEST_TITLE}"; then', text)
-        body = check_body(TEST_TITLE)
+        with mock.patch(f"{__name__}.registry_text", wraps=registry_text) as read_registry:
+            text = registry_text(ROOT)
+            self.assertIn(f'if run_check guards "{TEST_TITLE}"; then', text)
+            body = check_body(text, TEST_TITLE)
+        read_registry.assert_called_once_with(ROOT)
         modules = ("tests.test_low_level_accessors", "tests.test_low_level_accessor_baseline",
                    "tests.test_low_level_accessor_wiring")
         for module in modules:
@@ -47,7 +49,7 @@ class LowLevelAccessorWiringTests(unittest.TestCase):
             self.assert_fatal(body, ["-m", "unittest", module])
 
     def test_audit_check_mode_failure_is_fatal(self) -> None:
-        body = check_body("Maintainability audit")
+        body = check_body(registry_text(ROOT), "Maintainability audit")
         self.assertIn('"$PYTHON" scripts/audit_maintainability.py --check', body)
         self.assert_fatal(body, ["scripts/audit_maintainability.py", "--check"])
 

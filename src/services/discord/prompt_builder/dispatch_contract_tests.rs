@@ -15,7 +15,7 @@ fn build_prompt_with_manifest_for(
     current_task: &CurrentTaskContext<'_>,
     dispatch_type: Option<&str>,
 ) -> BuiltSystemPrompt {
-    let _runtime = crate::config::TestRuntimeRootGuard::new();
+    let _runtime = runtime_with_tool_output_template();
     build_prompt_with_optional_manifest_for(Some(current_task), dispatch_type)
 }
 
@@ -60,7 +60,7 @@ fn test_role_binding(role_id: &str) -> RoleBinding {
 
 #[test]
 fn issue_4313_prompt_policy_contract() {
-    let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let _root = runtime_with_tool_output_template();
     let built = build_prompt_with_optional_manifest_for(None, Some("implementation"));
     let prompt = built.system_prompt;
     println!("Full prompt bytes={}", prompt.len());
@@ -212,8 +212,7 @@ fn issue_4310_role_and_sak_layers_survive_memento_health_changes() {
 
 #[test]
 fn issue_4313_agentdesk_prompt_has_single_policy_owner() {
-    let runtime_root = tempfile::tempdir().expect("runtime root");
-    let _runtime_guard = crate::config::set_agentdesk_root_for_test(runtime_root.path());
+    let _runtime = runtime_with_tool_output_template();
     let binding = test_role_binding("project-agentdesk");
     let prompt = build_system_prompt(
         "ctx",
@@ -820,6 +819,119 @@ fn build_shared_prompt_profile_for_test(
         None,
         Some(turn_id),
     )
+}
+
+const TOOL_TEMPLATE: &str = "prompts/tool-output-efficiency.md";
+
+fn runtime_with_tool_output_template() -> crate::config::TestRuntimeRootGuard {
+    let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let source = std::path::Path::new(crate::runtime_layout::REPO_ROOT).join(TOOL_TEMPLATE);
+    std::fs::create_dir_all(root.path().join("prompts")).unwrap();
+    std::fs::copy(source, root.path().join(TOOL_TEMPLATE)).unwrap();
+    root
+}
+
+#[test]
+fn tool_output_efficiency_reads_runtime_template() {
+    use std::fs;
+
+    let root = runtime_with_tool_output_template();
+    let template = fs::read_to_string(root.path().join(TOOL_TEMPLATE)).unwrap();
+    let section = template.trim_end();
+    let config = crate::runtime_layout::config_dir(root.path()).join("tool-output-efficiency.md");
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    let foreground = PromptProfiles::foreground(DispatchProfile::Full);
+    let headless = PromptProfiles::headless(DispatchProfile::Full);
+    let memory = ResolvedMemorySettings {
+        backend: MemoryBackendKind::Memento,
+        ..Default::default()
+    };
+    let snapshots = || {
+        [
+            ("Claude", foreground, true, 1),
+            ("Codex", foreground, false, 1),
+            ("Headless", headless, false, 1),
+            ("Thread", foreground, false, 2),
+        ]
+        .map(|(context, profiles, claude, channel)| {
+            let built = build_system_prompt_with_manifest(
+                context,
+                &[],
+                "/tmp",
+                ChannelId::new(channel),
+                ChannelId::new(1),
+                "tok",
+                None,
+                false,
+                profiles,
+                (profiles == headless).then_some("implementation"),
+                None,
+                None,
+                None,
+                Some(&memory),
+                true,
+                claude,
+                None,
+                None,
+                Some("tool-output"),
+            );
+            let manifest = built.manifest.unwrap();
+            assert_eq!(
+                manifest.total_input_bytes,
+                i64::try_from(built.system_prompt.len()).unwrap()
+            );
+            (built.system_prompt, manifest)
+        })
+    };
+    let original = snapshots();
+    for (prompt, manifest) in &original {
+        println!(
+            "{} bytes={} sha256={}",
+            prompt.lines().nth(1).unwrap(),
+            manifest.total_input_bytes,
+            prompt_manifest_content_sha256(prompt)
+        );
+        assert_eq!(manifest.layers[1].layer_name, "tool_output_efficiency");
+        assert_eq!(manifest.layers[1].full_content.as_deref(), Some(section));
+        assert!(prompt.contains(&format!("\n\n{section}\n\n[Context Compression]")));
+    }
+
+    let updated = "[Tool Output Efficiency]\n출력 범위를 먼저 정한다.";
+    fs::write(&config, updated).unwrap();
+    for ((prompt, manifest), (before, _)) in snapshots().iter().zip(&original) {
+        assert_eq!(prompt, &before.replace(section, updated));
+        assert_eq!(
+            manifest.layers[1].content_sha256,
+            prompt_manifest_content_sha256(updated)
+        );
+    }
+
+    fs::write(&config, "{{channel_id}}").unwrap();
+    let log = root.path().join("warnings.log");
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_max_level(tracing::Level::WARN)
+        .with_writer(std::sync::Mutex::new(fs::File::create(&log).unwrap()))
+        .finish();
+    crate::logging::test_capture::pin_callsite_interest();
+    let omitted = tracing::subscriber::with_default(subscriber, snapshots);
+    for ((prompt, manifest), (before, _)) in omitted.iter().zip(&original) {
+        assert_eq!(prompt, &before.replace(&format!("\n\n{section}"), ""));
+        assert!(
+            !manifest
+                .layers
+                .iter()
+                .any(|layer| layer.layer_name == "tool_output_efficiency")
+        );
+    }
+    let warnings = fs::read_to_string(log).unwrap();
+    assert!(
+        warnings
+            .lines()
+            .any(|line| line.contains("WARN") && line.contains("tool-output-efficiency.md"))
+    );
+    fs::remove_file(config).unwrap();
+    assert_eq!(snapshots(), original);
 }
 
 #[test]

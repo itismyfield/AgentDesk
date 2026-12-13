@@ -110,15 +110,20 @@ impl<B: BindingEvents> Sources<B> {
                 )
             })
             .collect();
-        self.reevaluate_boundaries(writer, deriver, owed, false)?;
+        #[cfg(unix)]
+        self.settle_codex_fresh(writer, deriver, owed, false, None)?;
+        self.reevaluate_boundaries(writer, deriver, owed, false, |_| true)?;
         let bindings = logged.as_ref().map(|(raw, _)| raw.as_slice());
         for cursor in cursors {
-            let key = source_key(&cursor.source);
-            self.sync_parent(&key, |parent| consumed.get(&source_key(parent)).cloned());
+            let key = self.owe_key(&cursor.source);
+            let source = (&cursor.source, key.as_str());
+            self.sync_parent(&key, deriver.restart_projection(), |parent| {
+                consumed.get(&source_key(parent)).cloned()
+            });
             if let Some(SourceLink {
                 boundary: Boundary::Pending { .. },
                 ..
-            }) = self.rotation.link(&cursor.source)
+            }) = self.rotation.links.get(&key)
             {
                 let source = cursor.source.clone();
                 self.raised.push(WriterAlarm::BoundaryPending { source });
@@ -135,7 +140,7 @@ impl<B: BindingEvents> Sources<B> {
             let mut captured_any = match settled {
                 Some(captured_any) => captured_any,
                 None => {
-                    self.replay_cursor(writer.store(), deriver, owed, &cursor, replay, bindings)?
+                    self.replay_cursor(writer.store(), deriver, owed, source, replay, bindings)?
                 }
             };
             let reopened = add_elapsed(&mut replay.costs.source_open_verify, || {
@@ -162,7 +167,7 @@ impl<B: BindingEvents> Sources<B> {
                         writer.store(),
                         deriver,
                         owed,
-                        &cursor,
+                        source,
                         replay,
                         bindings,
                     )?;

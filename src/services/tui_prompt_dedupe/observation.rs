@@ -37,93 +37,6 @@ pub fn remove_discord_originated_prompt(provider: &str, tmux_session_name: &str,
     }
 }
 
-pub fn observe_prompt_by_provider_session(
-    provider: &str,
-    provider_session_id: &str,
-    prompt: &str,
-) -> PromptObservation {
-    observe_prompt_by_provider_session_at(provider, provider_session_id, prompt, Utc::now())
-}
-
-pub fn observe_prompt_by_provider_session_at(
-    provider: &str,
-    provider_session_id: &str,
-    prompt: &str,
-    observed_at: DateTime<Utc>,
-) -> PromptObservation {
-    let tmux_session_name = resolve_tmux_session_name(provider, provider_session_id)
-        .unwrap_or_else(|| provider_session_id.trim().to_string());
-    observe_prompt_by_tmux_at(provider, &tmux_session_name, prompt, observed_at)
-}
-
-pub fn observe_prompt_by_tmux(
-    provider: &str,
-    tmux_session_name: &str,
-    prompt: &str,
-) -> PromptObservation {
-    observe_prompt_by_tmux_at(provider, tmux_session_name, prompt, Utc::now())
-}
-
-pub fn observe_prompt_by_tmux_at(
-    provider: &str,
-    tmux_session_name: &str,
-    prompt: &str,
-    observed_at: DateTime<Utc>,
-) -> PromptObservation {
-    observe_prompt_candidates_by_tmux_inner(
-        provider,
-        tmux_session_name,
-        &[prompt.to_string()],
-        (None, None, None),
-        PromptObservationEffect::NotifyAndLease,
-        observed_at,
-    )
-}
-
-/// #3540: same as [`observe_prompt_by_tmux_at`] but carries the prompt's stable
-/// JSONL entry identity (`uuid`). When `entry_id` is `Some` AND that uuid was
-/// already relayed for this `(provider, tmux)` pair the call returns
-/// [`PromptObservation::SuppressedReplayedEntry`] BEFORE any synthetic turn is
-/// minted — closing the watermark-reset / jsonl-head-rotation re-claim window
-/// that the 30s content dedup leaves open. `entry_id == None` falls back to the
-/// pre-#3540 content-keyed path (no behavior change).
-pub fn observe_prompt_by_tmux_with_entry_id_at(
-    provider: &str,
-    tmux_session_name: &str,
-    prompt: &str,
-    entry_id: Option<&str>,
-    observed_at: DateTime<Utc>,
-) -> PromptObservation {
-    observe_prompt_candidates_by_tmux_inner(
-        provider,
-        tmux_session_name,
-        &[prompt.to_string()],
-        (entry_id, None, None),
-        PromptObservationEffect::NotifyAndLease,
-        observed_at,
-    )
-}
-
-/// Claude hook entry: the submitted `prompt_id` is recorded once its announcement
-/// is sent, so the scanner's later row with that `promptId` and text is suppressed.
-pub fn observe_prompt_by_provider_session_with_prompt_id_at(
-    provider: &str,
-    provider_session_id: &str,
-    prompt: &str,
-    prompt_id: Option<&str>,
-    observed_at: DateTime<Utc>,
-) -> PromptObservation {
-    let tmux_session_name = resolve_tmux_session_name(provider, provider_session_id)
-        .unwrap_or_else(|| provider_session_id.trim().to_string());
-    observe_hook_prompt_by_tmux_with_prompt_id_at(
-        provider,
-        &tmux_session_name,
-        prompt,
-        prompt_id,
-        observed_at,
-    )
-}
-
 /// Codex entry for a live hook naming the native turn the input opens or steers.
 pub fn observe_codex_prompt_in_turn_at(
     tmux_session_name: &str,
@@ -201,58 +114,6 @@ pub(super) fn observe_held_prompt(
         PromptObservationEffect::NotifyAndLease,
         observed_at,
         (handoff::Evidence::Live, hosted_source),
-    )
-}
-
-pub fn observe_hook_prompt_by_tmux_with_prompt_id_at(
-    provider: &str,
-    tmux_session_name: &str,
-    prompt: &str,
-    prompt_id: Option<&str>,
-    observed_at: DateTime<Utc>,
-) -> PromptObservation {
-    observe_prompt_candidates_by_tmux_inner(
-        provider,
-        tmux_session_name,
-        &[prompt.to_string()],
-        (None, prompt_id.map(ClaudePromptId::HookSubmit), None),
-        PromptObservationEffect::NotifyAndLease,
-        observed_at,
-    )
-}
-
-/// Claude idle-scanner entry: the row's `promptId` is only looked up, never
-/// recorded, because a fork rewrites inherited rows to the fork's prompt id.
-pub fn observe_prompt_by_tmux_with_row_ids_at(
-    provider: &str,
-    tmux_session_name: &str,
-    prompt: &str,
-    entry_id: Option<&str>,
-    prompt_id: Option<&str>,
-    observed_at: DateTime<Utc>,
-) -> PromptObservation {
-    observe_prompt_candidates_by_tmux_inner(
-        provider,
-        tmux_session_name,
-        &[prompt.to_string()],
-        (entry_id, prompt_id.map(ClaudePromptId::TranscriptRow), None),
-        PromptObservationEffect::NotifyAndLease,
-        observed_at,
-    )
-}
-
-pub fn observe_prompt_candidates_by_tmux(
-    provider: &str,
-    tmux_session_name: &str,
-    prompts: &[String],
-) -> PromptObservation {
-    observe_prompt_candidates_by_tmux_inner(
-        provider,
-        tmux_session_name,
-        prompts,
-        (None, None, None),
-        PromptObservationEffect::NotifyAndLease,
-        Utc::now(),
     )
 }
 
@@ -644,18 +505,6 @@ pub(super) fn observe_inner(
     PromptObservation::PublishedSshDirect
 }
 
-pub fn record_external_input_relay_lease(
-    provider: &str,
-    tmux_session_name: &str,
-    channel_id: Option<u64>,
-) {
-    record_external_input_turn_lease(
-        provider,
-        tmux_session_name,
-        ExternalInputRelayLease::unassigned(channel_id),
-    );
-}
-
 /// Record an external-input relay lease for `(provider, tmux_session)` and return
 /// the EXACT lease that was stored, including the unique `generation` stamped at
 /// record time. Callers that need to later release THIS lease (e.g. an RAII
@@ -711,10 +560,11 @@ pub fn external_input_relay_lease_present(
     external_input_relay_lease(provider, tmux_session_name, channel_id).is_some()
 }
 
-pub fn clear_external_input_relay_lease(
+fn clear_scoped_external_input_relay_lease(
     provider: &str,
     tmux_session_name: &str,
     channel_id: u64,
+    matches: impl FnOnce(&ExternalInputRelayLease) -> bool,
 ) -> bool {
     let provider = normalize_provider(provider);
     let tmux_session_name = tmux_session_name.trim();
@@ -727,48 +577,12 @@ pub fn clear_external_input_relay_lease(
     let Some(entry) = state.external_input_relay_lease_by_tmux.get(&key) else {
         return false;
     };
-    if entry
-        .value
-        .channel_id
-        .is_some_and(|leased| leased != channel_id)
-    {
+    let lease = &entry.value;
+    if lease.channel_id.is_some_and(|leased| leased != channel_id) || !matches(lease) {
         return false;
     }
     state.external_input_relay_lease_by_tmux.remove(&key);
     true
-}
-
-/// Compare the whole session lease and clear only after a successful operation.
-/// The callback holds STATE; it must not reenter dedupe or acquire outer fences.
-pub(crate) fn with_external_input_relay_lease_if_matches<R, E>(
-    provider: &str,
-    tmux_session_name: &str,
-    channel_id: u64,
-    expected: Option<&ExternalInputRelayLease>,
-    operation: impl FnOnce() -> Result<R, E>,
-) -> Option<Result<R, E>> {
-    let provider = normalize_provider(provider);
-    let tmux_session_name = tmux_session_name.trim();
-    if provider.is_empty() || tmux_session_name.is_empty() || channel_id == 0 {
-        return None;
-    }
-    let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
-    state.purge_expired();
-    let key = PromptKey::new(&provider, tmux_session_name);
-    let current = state
-        .external_input_relay_lease_by_tmux
-        .get(&key)
-        .map(|entry| &entry.value);
-    if current != expected
-        || current.is_some_and(|lease| lease.channel_id.is_some_and(|id| id != channel_id))
-    {
-        return None;
-    }
-    let result = operation();
-    if result.is_ok() {
-        state.external_input_relay_lease_by_tmux.remove(&key);
-    }
-    Some(result)
 }
 
 pub fn clear_external_input_relay_lease_if_matches(
@@ -777,29 +591,9 @@ pub fn clear_external_input_relay_lease_if_matches(
     channel_id: u64,
     expected: &ExternalInputRelayLease,
 ) -> bool {
-    let provider = normalize_provider(provider);
-    let tmux_session_name = tmux_session_name.trim();
-    if provider.is_empty() || tmux_session_name.is_empty() || channel_id == 0 {
-        return false;
-    }
-    let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
-    state.purge_expired();
-    let key = PromptKey::new(&provider, tmux_session_name);
-    let Some(entry) = state.external_input_relay_lease_by_tmux.get(&key) else {
-        return false;
-    };
-    if entry
-        .value
-        .channel_id
-        .is_some_and(|leased| leased != channel_id)
-    {
-        return false;
-    }
-    if &entry.value != expected {
-        return false;
-    }
-    state.external_input_relay_lease_by_tmux.remove(&key);
-    true
+    clear_scoped_external_input_relay_lease(provider, tmux_session_name, channel_id, |lease| {
+        lease == expected
+    })
 }
 
 /// Compare-and-clear the external-input relay lease for `(provider, tmux_session)`
@@ -822,60 +616,9 @@ pub fn clear_external_input_relay_lease_if_generation_matches(
     if expected_generation == EXTERNAL_INPUT_RELAY_LEASE_GENERATION_UNRECORDED {
         return false;
     }
-    let provider = normalize_provider(provider);
-    let tmux_session_name = tmux_session_name.trim();
-    if provider.is_empty() || tmux_session_name.is_empty() || channel_id == 0 {
-        return false;
-    }
-    let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
-    state.purge_expired();
-    let key = PromptKey::new(&provider, tmux_session_name);
-    let Some(entry) = state.external_input_relay_lease_by_tmux.get(&key) else {
-        return false;
-    };
-    if entry
-        .value
-        .channel_id
-        .is_some_and(|leased| leased != channel_id)
-    {
-        return false;
-    }
-    if entry.value.generation != expected_generation {
-        return false;
-    }
-    state.external_input_relay_lease_by_tmux.remove(&key);
-    true
-}
-
-/// Compare-and-clear an external-input lease by generation without requiring a
-/// channel binding. Direct prompt observation records an initially unassigned
-/// lease before relay ownership has been resolved, so a consumed machine
-/// control needs this exact unscoped cleanup path.
-fn clear_external_input_relay_lease_if_generation_matches_unscoped(
-    provider: &str,
-    tmux_session_name: &str,
-    expected_generation: u64,
-) -> bool {
-    if expected_generation == EXTERNAL_INPUT_RELAY_LEASE_GENERATION_UNRECORDED {
-        return false;
-    }
-    let provider = normalize_provider(provider);
-    let tmux_session_name = tmux_session_name.trim();
-    if provider.is_empty() || tmux_session_name.is_empty() {
-        return false;
-    }
-    let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
-    state.purge_expired();
-    let key = PromptKey::new(&provider, tmux_session_name);
-    if state
-        .external_input_relay_lease_by_tmux
-        .get(&key)
-        .is_none_or(|entry| entry.value.generation != expected_generation)
-    {
-        return false;
-    }
-    state.external_input_relay_lease_by_tmux.remove(&key);
-    true
+    clear_scoped_external_input_relay_lease(provider, tmux_session_name, channel_id, |lease| {
+        lease.generation == expected_generation
+    })
 }
 
 /// True when an SSH-direct prompt has been observed for this
@@ -966,3 +709,9 @@ pub fn record_suppressed_discord_origin_prompt(
     state.purge_expired();
     state.record_recent_observed_prompt(&provider, tmux_session_name, prompt);
 }
+
+#[cfg(any(test, feature = "test-support"))]
+#[path = "tests/observation.rs"]
+mod fixtures;
+#[cfg(any(test, feature = "test-support"))]
+pub use fixtures::*;

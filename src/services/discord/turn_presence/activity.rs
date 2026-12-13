@@ -7,6 +7,7 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use poise::serenity_prelude::ChannelId;
+use tracing::Instrument as _;
 
 use crate::services::discord::SharedData;
 use crate::services::provider::ProviderKind;
@@ -489,7 +490,9 @@ pub async fn reading_now(
     channel: ChannelId,
 ) -> Reading {
     // Bound callers' future sizes as the observation's database paths grow.
-    Box::pin(read_now(shared, provider, channel, false)).await
+    Box::pin(read_now(shared, provider, channel, false))
+        .instrument(crate::logging::pg_census::path("turn_presence.read"))
+        .await
 }
 
 async fn read_now(
@@ -1066,23 +1069,7 @@ pub struct LivePorts {
     pub root: Option<std::path::PathBuf>,
 }
 
-impl LivePorts {
-    #[cfg(not(any(test, feature = "test-support")))]
-    pub(in crate::services::discord) fn scoped<R>(&self, read: impl FnOnce() -> R) -> R {
-        read()
-    }
-
-    /// Test binding logs live under a per-thread root, so each read re-enters it.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn scoped<R>(&self, read: impl FnOnce() -> R) -> R {
-        use crate::services::tui_prompt_dedupe::binding_events as p5;
-        let saved = p5::test_root();
-        p5::set_test_root(self.root.as_deref());
-        let value = read();
-        p5::set_test_root(saved.as_deref());
-        value
-    }
-}
+mod binding_scope;
 
 impl Ports for LivePorts {
     fn restart_version(&self, channel: u64) -> u64 {

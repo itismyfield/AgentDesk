@@ -411,7 +411,7 @@ fn ownership_records(channel: u64) -> io::Result<Vec<Logged>> {
     if read.lines != read.records.len() as u64 {
         return Err(invalid("unreadable Codex ownership history"));
     }
-    checked_ownership_records(channel, read.records)
+    checked_ownership_records(channel, read.records.clone())
 }
 
 fn checked_ownership_records(channel: u64, records: Vec<Logged>) -> io::Result<Vec<Logged>> {

@@ -16,11 +16,13 @@ try:
     from scripts.rust_production import _production_text
     from scripts import test_only_module_skip_pin as skip_pin
     from scripts.ci import rust_test_sources
+    from scripts.generate_inventory_docs import _module_file_declarations
 except ModuleNotFoundError:
     from rust_lex import RustSource, StripState, strip_line
     from rust_production import _production_text
     import test_only_module_skip_pin as skip_pin
     from ci import rust_test_sources
+    from generate_inventory_docs import _module_file_declarations
 
 REGISTRY = 'scripts/config_snapshot_reader_exceptions.json'
 ANCHORS = ('src/lib.rs', 'src/config.rs', 'src/config/config_path.rs', 'src/config_live_reload.rs')
@@ -85,6 +87,15 @@ def scope_spans(code):
 
 def enclosing(spans, offset):
     return [label for start, end, label in spans if start < offset < end]
+
+
+def caller_index(path, code, items):
+    spans = scope_spans(code)
+    names = {}
+    for name, start, _end, _signature in items:
+        scope = ''.join(label[1] + '::' for label in enclosing(spans, start) if label)
+        names[start] = f'{path}::{scope}{name}'
+    return names, Counter(names.values())
 
 
 def functions(code):
@@ -317,6 +328,8 @@ def scan_text(path, code, wrappers=None):
         owner = sorted((item for item in fn_items if item[1] <= at < item[2]), key=lambda item: item[2] - item[1])
         if called or not owner or not locally_bound(name, code[owner[0][1]:owner[0][2]]):
             refs.append((at, api))
+    if not yaml_parsers:
+        return refs, errors, fn_items
     for _name, start, end, _signature in fn_items:
         fn_code = code[start:end]
         parses = [offset for offset in yaml_parsers if start <= offset < end]
@@ -333,6 +346,9 @@ def scan_text(path, code, wrappers=None):
 def mount_errors(root, path, raw, production, skipped, wrapper_files):
     """Reject production include!/#[path] that could hide a skipped file or rename a wrapper module."""
     errors, lines = [], raw.splitlines()
+    path_targets = {}
+    if PATH_ATTR.search(production):
+        _module_file_declarations(path, raw, path_targets=path_targets)
     starts = [0]
     for line in production.split('\n'):
         starts.append(starts[-1] + len(line) + 1)
@@ -342,10 +358,10 @@ def mount_errors(root, path, raw, production, skipped, wrapper_files):
             column = match.start() - starts[row]
             literal = re.match(r'(?:include\s*!\s*[(\[{]|#\s*\[\s*path\s*=)\s*"([^"\\]+)"', lines[row][column:])
             where = f'{path.relative_to(root).as_posix()}:{row + 1}'
-            if not literal:
+            if not literal or (kind == '#[path]' and match.start() not in path_targets):
                 errors.append(f'{where}: unresolved production {kind} target')
                 continue
-            target = (path.parent / literal.group(1)).resolve()
+            target = path_targets[match.start()] if kind == '#[path]' else (path.parent / literal.group(1)).resolve()
             if not target.is_relative_to((root / 'src').resolve()):
                 errors.append(f'{where}: production {kind} target is outside src/')
             elif target in skipped:
@@ -421,19 +437,19 @@ def audit(sources, entries, *, required=ANCHORS):
             continue
         errors.extend(issues)
         reference_count += sum(not api.startswith('wrapper:') for _offset, api in refs)
-        owned, spans = defaultdict(Counter), None
+        owned, caller_names = defaultdict(Counter), None
         for offset, api in refs:
             owner = [item for item in items if item[1] <= offset < item[2]]
             owner.sort(key=lambda item: item[2] - item[1])
             if not owner:
                 errors.append(f'{path}:{code[:offset].count(chr(10)) + 1}: unowned {api}')
                 continue
-            name, _start, _end, _signature = owner[0]
+            name, start, _end, _signature = owner[0]
             if api.startswith('wrapper:'):
-                spans = scope_spans(code) if spans is None else spans
-                scope = lambda item: ''.join(label[1] + '::' for label in enclosing(spans, item[1]) if label)
-                caller = f'{path}::{scope(owner[0])}{name}'
-                if sum(f'{path}::{scope(item)}{item[0]}' == caller for item in items) != 1:
+                if caller_names is None:
+                    caller_names, caller_counts = caller_index(path, code, items)
+                caller = caller_names[start]
+                if caller_counts[caller] != 1:
                     errors.append(f'{caller}: ambiguous caller of {api[8:]}')
                 observed_callers[api[8:]][caller] += 1
                 continue
