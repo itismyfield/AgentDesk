@@ -1509,6 +1509,34 @@ W21DeferredResponseSettles ==
 W21TaskAnswered == (turn = "running") ~> (op = 1 \/ attempts = 1)
 W21OwnedTaskAnswered == (turn = "running" /\ Answer = "owned") ~> (op = 1)
 
+W20Pending == adopt \in {"Pending", "Deferred"} /\ W21Pending
+
+W20ReleasedLegacyAnswer ==
+    /\ turn = "running" /\ adopt = "Released" /\ ~waitMark
+    /\ D08TerminalLong(FALSE)
+
+W20Retained == waitMark /\ D08RetainedRecovery
+
+W20HeldNext(pin) ==
+    /\ (Input \/ D08TerminalLong(TRUE) \/ D08FreshAdopt \/ Reject \/ OPost \/ OtherTurnEnds
+        \/ Restart \/ HeadlessInput \/ HeadlessTerminal \/ Rest \/ D08LateAdopt
+        \/ W20Pending \/ W20ReleasedLegacyAnswer \/ (pin /\ W20Retained))
+    /\ UNCHANGED <<lateVars, agy>>
+
+W20Fair ==
+    /\ D08LongFair(TRUE) /\ WF_vars(W20Pending) /\ WF_vars(W20ReleasedLegacyAnswer)
+    /\ WF_vars(D08LateAdopt)
+
+W20HeadSpec == D08CohortInit /\ adopt = "Pending"
+               /\ [][W20HeldNext(FALSE)]_<<vars, lateVars, agy>> /\ W20Fair
+W20AfterSpec == D08CohortInit /\ [][W20HeldNext(TRUE)]_<<vars, lateVars, agy>>
+                /\ W20Fair /\ WF_vars(W20Retained)
+W20AnswerAtMostOnce == lp + op + attempts <= 1
+W20LegacyBodyOnlyReleased == lp >= 1 => adopt = "Released"
+W20ReleasedAnswered == (adopt = "Released" /\ waitMark) ~> (attempts = 1)
+W20DeferredAnswered == (adopt = "Deferred" /\ waitMark) ~> (attempts = 1)
+W20AnswerEventuallyPosted == (turn = "running") ~> (lp + op + attempts = 1)
+
 LateFrontierInit ==
     /\ LegacyIdle /\ QuietLate
     /\ \E frontier \in {0, 2} :

@@ -21,7 +21,7 @@ seconds with content comparison, independently of native filesystem notification
 
 | Field | Class | Read or captured by |
 |---|---|---|
-| `decision_gate.enabled` | live | `src/services/decision_gate/policy.rs` resolve (activation pending; injected validated snapshot) |
+| `decision_gate.enabled` | live | `src/services/decision_gate/policy.rs` resolve (validated snapshot per decision) |
 | `decision_gate.features.api.enabled` | live | `src/services/decision_gate/policy.rs` resolve (validated snapshot per decision) |
 | `decision_gate.features.api.deadline_ms` | live | `src/services/decision_gate/policy.rs` resolve (validated snapshot per decision) |
 | `server.port` | restart | `src/server/mod.rs` run (listener bind); also seeded as kv server_port by `src/services/settings/startup.rs` startup_reseed |
