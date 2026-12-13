@@ -215,7 +215,7 @@ fixed by
 **not an emission lease, not linearizable** — a `Match` says the session name
 still denotes the captured spawn, says nothing about a terminal POST the *same*
 incarnation has in flight, and the in-lock re-read shares no lock with the spawn
-path's marker rename. For what the switch leaves untouched (the other 14 registry
+path's marker rename. For what the switch leaves untouched (the other 10 registry
 removals, the `tmux_kill`/`process_kill` families, non-unix hosts) see
 [the rollout runbook's coverage section](execution-identity-enforce-rollout.md#what-enforce-does-not-cover).
 

@@ -143,13 +143,14 @@ pub(super) async fn send_codex_goal_lifecycle_notice(
         let target = format!("channel:{}", channel_id.get());
         let session_key =
             build_adk_session_key(shared, channel_id, &ProviderKind::Codex, None).await;
-        crate::services::message_outbox::enqueue_lifecycle_notification_best_effort(
+        crate::services::message_outbox::enqueue_lifecycle_notification_best_effort_async(
             shared.pg_pool.as_ref(),
             &target,
             session_key.as_deref(),
             codex_goal_lifecycle_reason_code(command, active_turn),
             &notice,
-        );
+        )
+        .await;
     }
 }
 

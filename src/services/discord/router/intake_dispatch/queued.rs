@@ -523,7 +523,6 @@ async fn finish_admitted(
     if owner.dispatch_lease.superseded_by_clear() {
         return Ok(super::super::IntakeExecution::ConsumedProtected);
     }
-    #[cfg(unix)]
     match agy_input::with_claim(
         admitted.agy_input,
         finish_admitted_local(deps, permit, admitted.submission),

@@ -303,6 +303,7 @@ def finish():
             "status": "unavailable" if not samples else ("partial" if errors or sampler_status != "stopped" else "complete"),
             "sampler_status": sampler_status, "samples": samples, "errors": errors,
             "interval_seconds": metadata.get("interval_seconds"), "cpu_count": metadata.get("cpu_count"),
+            "cargo_build_jobs": metadata.get("cargo_build_jobs"),
             "host_total_bytes": maximum("host_total_bytes"),
             "cgroup_limit_bytes": cgroup_limit,
             "cgroup_limit_state": "finite" if cgroup_limit is not None else ("unlimited" if unlimited else "unavailable"),
@@ -314,6 +315,7 @@ def finish():
              f"Runner environment: {scope['runner_environment'] or 'unavailable'}."
              + (" Counters can include activity from other workloads on this shared host." if scope["shared_host"] else ""),
              f"Interval: {summary['interval_seconds']} s; CPUs: {summary['cpu_count']}; host RAM: {mib(summary['host_total_bytes'])} MiB; cgroup limit: {limit}.",
+             f"Cargo build jobs: {summary['cargo_build_jobs'] or 'default'}.",
              f"Cgroup lifetime peak: {mib(summary['lifetime_cgroup_peak_bytes'])} MiB (not a per-step peak).", "",
              "| Phase | Samples | Host used MiB | Swap used MiB | RSS sum MiB | Largest RSS MiB | rustc count | Cgroup current MiB |",
              "|---|---:|---:|---:|---:|---:|---:|---:|"]
@@ -334,6 +336,25 @@ def finish():
     print(f"runner memory: {summary['status']} ({samples} samples; {sampler_status})")
 
 
+def cargo_build_jobs(first):
+    default = os.environ.get("CARGO_BUILD_JOBS")
+    if os.environ.get("GCP_RUST_BUILD", "").lower() != "true" or first["host_used_bytes"] is None:
+        return default
+    available = first["host_total_bytes"] - first["host_used_bytes"]
+    if first["cgroup_limit_bytes"] is not None:
+        if first["cgroup_current_bytes"] is None:
+            return default
+        available = min(available, first["cgroup_limit_bytes"] - first["cgroup_current_bytes"])
+    bytes_per_job = 2 * 14 * 1024 ** 3
+    cpus = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 1
+    jobs = min(cpus, available // bytes_per_job)
+    if jobs <= int(default):
+        return default
+    with open(os.environ["GITHUB_ENV"], "a") as env:
+        print(f"CARGO_BUILD_JOBS={jobs}", file=env)
+    return str(jobs)
+
+
 def main():
     if "RUNNER_TEMP" not in os.environ:
         raise ValueError("runner_temp_required")
@@ -348,7 +369,7 @@ def main():
             write_json(STATE / "phase.json", {"phase": IDLE})
             first = sample()
             write_json(STATE / "metadata.json", {"interval_seconds": interval, "cpu_count": os.cpu_count(),
-                                                "cargo_build_jobs": os.environ.get("CARGO_BUILD_JOBS"), **runner_scope(),
+                                                "cargo_build_jobs": cargo_build_jobs(first), **runner_scope(),
                                                 "image_os": os.environ.get("ImageOS"), "image_version": os.environ.get("ImageVersion"),
                                                 "runner_name": os.environ.get("RUNNER_NAME"),
                                                 "swap_total_bytes_at_start": first["swap_total_bytes"]})
