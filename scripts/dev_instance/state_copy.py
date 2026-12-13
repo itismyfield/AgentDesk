@@ -130,7 +130,8 @@ def _psql(connection, cwd, sql, *, deadline, read_only=False, data_dir=None):
         raise InstanceError(f"state-copy PostgreSQL {side} command failed") from None
 
 
-CHECK_DATABASE = ("SELECT 1 / (inet_server_addr() IS NULL AND current_setting('data_directory') = :'data_dir'"
+CHECK_DATABASE = ("SELECT 1 / (inet_server_addr() IS NULL AND current_setting('listen_addresses') = ''"
+                  " AND current_setting('data_directory') = :'data_dir'"
                   " AND current_setting('port') = :'port' AND current_user = :'role' AND current_database() = :'database')::int;")
 
 

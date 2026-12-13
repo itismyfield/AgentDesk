@@ -218,7 +218,8 @@ def serve(lifeline, manifest, spec, nonce, purpose="gateway"):
         endpoint_identity = _identity(os.stat(name, dir_fd=endpoint_parent, follow_symlinks=False))
         listener.listen(4)
         live = {str(root / SOCKET_FILE): endpoint_identity}
-        owner = ResourceOwner(manifest, spec, time.monotonic() + spec["startup_timeout"], live_sockets=live)
+        owner = ResourceOwner(manifest, spec, time.monotonic() + spec["startup_timeout"],
+                              live_sockets=live, socket_only=purpose == "measure")
         try:
             owner.start()
             state = "RUNNING"

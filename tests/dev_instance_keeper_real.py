@@ -235,6 +235,11 @@ import json,os,sys,signal,socket,uuid
 from pathlib import Path
 with open({str(capture)!r},"a") as log: print(json.dumps([os.getpid(),*sys.argv[1:]]),file=log)
 if sys.argv[1:]==["release-migrate-postgres"]:
+    if {failure!r}=="foreign":
+        marker=Path(os.environ["AGENTDESK_ROOT_DIR"]).parent/".resources.owner"
+        marker.rename(marker.with_suffix(".original"))
+        marker.write_text("foreign")
+        sys.exit(17)
     if {failure!r}=="migration":
         root=os.environ["AGENTDESK_ROOT_DIR"]
         with socket.socket(socket.AF_UNIX) as client:
@@ -268,6 +273,19 @@ sys.exit(18)
         self.assertNotIn("private-", run.stdout + run.stderr)
         self.assertNotIn(str(self.scratch), run.stdout + run.stderr)
         result = json.loads(run.stdout.splitlines()[-1])
+        if failure == "foreign":
+            self.assertEqual((run.returncode, result["status"]), (6, "HOLD"), run.stdout)
+            self.assertEqual((self.base / keeper.MARKER_NAME).read_text(), "foreign")
+            record = self.record()
+            self.assertEqual(record["state"], "HOLD")
+            self.assertFalse(record["gateway_exit_confirmed"])
+            self.assertTrue(record["known_resources_closed"])
+            self.assertTrue(self._lease_free())
+            return result, run.stdout
+        if result["status"] == "HOLD" and (self.root / keeper.OWNER_FILE).exists():
+            record = self.record()
+            fields = ("state", "purpose", "probe", "known_resources_closed", "close_order", "resources")
+            self.fail("measurement held " + json.dumps({key: record.get(key) for key in fields}))
         self.assertIn(result["status"], ("MEASURED", "UNEVALUABLE", "TIMEOUT"), run.stdout)
         self.assertEqual(run.returncode == 0, result["status"] == "MEASURED")
         self.assertEqual(result["max_gateway"], 0)
@@ -295,14 +313,17 @@ sys.exit(18)
 
     def test_measurement_resources_close_before_and_after_probe_start(self):
         source = self.measurement_source(2)
-        for failure in (None, "migration", "copy", "probe", "timeout"):
+        for failure in (None, "migration", "copy", "probe", "timeout", "foreign"):
             with self.subTest(failure=failure):
                 request = dict(source, database="missing") if failure == "copy" else source
                 result, output = self.measure(request, failure=failure)
+                self.assertNotIn("DEV_VERIFY", output)
+                if failure == "foreign":
+                    self.assertNotIn("STATE_COPY", output)
+                    continue
                 self.assertEqual(result["status"], "MEASURED" if not failure else
                                  "TIMEOUT" if failure == "timeout" else "UNEVALUABLE", output)
                 self.assertEqual(result["probe"], "not_started" if failure in ("migration", "copy") else "reaped")
-                self.assertNotIn("DEV_VERIFY", output)
                 self.assertEqual("STATE_COPY " in output, failure not in ("migration", "copy"))
 
     def test_measurement_reads_product_state_and_pairs_matching_inputs_only(self):

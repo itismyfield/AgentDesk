@@ -62,7 +62,7 @@ pub(super) fn run() -> Result<()> {
                     let (data, role, port) = (data.clone(), role.clone(), port.clone());
                     Box::pin(async move {
                         let valid: bool = sqlx::query_scalar(
-                            "SELECT inet_server_addr() IS NULL
+                            "SELECT inet_server_addr() IS NULL AND current_setting('listen_addresses')=''
                         AND current_setting('data_directory')=$1 AND current_setting('port')=$2
                         AND current_user::text=$3 AND current_database()::text=$3",
                         )

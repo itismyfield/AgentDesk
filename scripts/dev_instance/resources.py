@@ -67,8 +67,9 @@ def _peer_pid(stream):
 
 
 class ResourceOwner:
-    def __init__(self, manifest, spec, deadline, ambient=None, *, live_sockets=None):
+    def __init__(self, manifest, spec, deadline, ambient=None, *, live_sockets=None, socket_only=False):
         self.spec = resource_spec(spec)
+        self.pg_listen = "" if socket_only else "127.0.0.1"
         self.root = Path(manifest["root"])
         self.sockets = {str(path): tuple(identity) for path, identity in (live_sockets or {}).items()}
         self.manifest = validate(self.root.parent, manifest["instance_id"], ambient or {},
@@ -210,7 +211,7 @@ class ResourceOwner:
                                   pg['port'], self.manifest['instance_id'])
             connections = postgres_connections(config, self.spec['pg_reserve'])
             child = self._spawn("postgres", [self.spec["postgres_bin"], "-D", pg["data_dir"],
-                                "-h", "127.0.0.1", "-p", str(pg["port"]), "-k", "../socket",
+                                "-h", self.pg_listen, "-p", str(pg["port"]), "-k", "../socket",
                                 "-N", str(connections), "-c", "superuser_reserved_connections=0",
                                 "-c", "max_wal_senders=0"], env=self.environment, cwd=str(self.root),
                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,

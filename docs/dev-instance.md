@@ -269,9 +269,9 @@ lease를 사용하며 Gateway, intake·outbox 소비자, provider는 시작하�
 지정한다. 원격 호스트는 `sslrootcert`와 `verify-full`이 필수다. 원본 연결에는
 `default_transaction_read_only=on`을 적용하고 모든 테이블을 하나의
 `BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY` 안에서 읽는다. keeper가 소유한 Unix
-socket과 PG의 role, database, port, data directory를 확인한 뒤 시험 DB에만
-`release-migrate-postgres`를 적용하고 사본을 적재한다. SHARE fence와 custody lock도
-시험 DB에서만 사용한다. migration, 복사, psql, 측정은 공통 wall deadline을 사용한다.
+socket과 PG의 role, database, port, data directory를 확인한다. 측정용 PG는 TCP를 열지 않는다.
+시험 DB에만 `release-migrate-postgres`를 적용하고 사본을 적재한다. SHARE fence와
+custody lock도 시험 DB에서만 사용한다. migration, 복사, psql, 측정은 공통 wall deadline을 사용한다.
 
 ```sh
 scripts/dev-instance.sh measure --instance "$uuid" --head "$head" \
