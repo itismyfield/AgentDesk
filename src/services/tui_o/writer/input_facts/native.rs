@@ -88,7 +88,9 @@ fn body(value: &Value) -> Option<String> {
 
 #[cfg(unix)]
 pub use crate::services::tui_input::human_frame::history::v2::native::{
-    EvidenceRegistration, Shared as Registration, registrations_fingerprint,
+    EvidenceRegistration, Shared as Registration,
+    proof::{Evidence, Run},
+    registrations_fingerprint,
 };
 
 #[cfg(unix)]
@@ -155,30 +157,6 @@ pub(super) struct Record {
     pub(super) range: (u64, u64),
     pub(super) value: Value,
     pub(super) boundaries: Vec<Ordered>,
-}
-
-#[cfg(unix)]
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct Run {
-    pub start: u64,
-    pub(crate) native_id: Option<String>,
-}
-
-#[cfg(unix)]
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct Evidence {
-    pub namespace: String,
-    pub ticket: Ticket,
-    pub run: Option<Run>,
-    pub range: (u64, u64),
-    pub membership_range: Option<(u64, u64)>,
-    pub membership_row: Option<String>,
-    pub closer_range: Option<(u64, u64)>,
-    pub disposition: Disposition,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) supersedes: Option<terminal::Supersession>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub raw: Option<terminal::RawWitness>,
 }
 
 #[cfg(unix)]

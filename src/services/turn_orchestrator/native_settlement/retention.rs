@@ -201,7 +201,7 @@ impl Budget {
         let live: BTreeSet<u64> = state
             .attempts
             .values()
-            .map(|attempt| attempt.ticket.input)
+            .flat_map(Attempt::originals)
             .collect();
         let fence = &mut state.input_fence;
         state.inputs.retain(|input, _| {

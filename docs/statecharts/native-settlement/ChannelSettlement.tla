@@ -84,21 +84,44 @@ Claims == Proofs \cup {"ForeignPrompt"}
 
 Owners(kind) == IF kind = "NativeReceipt" THEN {"own", "other"} ELSE {"own"}
 
-CancelRanges(kind) ==
-    CASE kind = "NativeReceipt" -> {<<>>, <<1, 3>>}
-      [] kind = "ForeignInterrupt" -> {<<1, 3>>}
-      [] OTHER -> {<<>>}
+Original == <<1, 2>>
+Retries == {<<2>>, <<3, 2>>}
+StoredUnits == {Original} \cup Retries
+Plans(saved) == {unit \in StoredUnits \cup {<<2, 1>>, <<1, 3>>} : unit = saved}
+
+Rival(phase, comparison) ==
+    phase \in Rivals /\ comparison \in {"Equal", "Incomparable"}
+
+Closers == [kind : Claims, run : 1..2, ownEnd : 0..1, closerEnd : {0, 3}]
+
+Verified(proof) ==
+    /\ proof.ownEnd = 1 /\ proof.closerEnd = 3
+    /\ proof.kind # "NativeReceipt" \/ proof.run = 1
+
+CancelRange(proof) ==
+    IF proof.kind \in Proofs THEN <<proof.ownEnd, proof.closerEnd>> ELSE <<>>
+
+Inputs(unit) == {unit[i] : i \in DOMAIN unit}
+
+Available(unit, held) == \A old \in held : Inputs(unit) \cap Inputs(old) = {}
+
+SingleOwner(held) ==
+    \A input \in 1..3 : Cardinality({unit \in held : input \in Inputs(unit)}) <= 1
 
 EvidencePreserved ==
-    /\ receipt.phase \in {"Idle", "Refused", "Receipted", "Barriered", "OutcomeCommitted", "CleanupDone"}
+    /\ SingleOwner(receipt.keys) /\ SingleOwner(receipt.delivered)
+    /\ receipt.unit \in StoredUnits \cup {<<>>}
+    /\ After => (Rival("Keyed", "Incomparable") /\ ~Rival("Keyed", "Different"))
+    /\ receipt.phase \in {"Idle", "Planned", "Keyed", "Replanned", "Refused", "Receipted", "Barriered", "OutcomeCommitted", "CleanupDone"}
     /\ receipt.phase \in {"Barriered", "OutcomeCommitted", "CleanupDone"} =>
          /\ receipt.barrier = receipt.original
-         /\ receipt.owners = Owners(receipt.original)
+         /\ Verified(receipt.barrier)
+         /\ receipt.owners = Owners(receipt.original.kind)
          /\ receipt.phase # "Barriered" =>
-              /\ receipt.original \in Proofs
+              /\ receipt.original.kind \in Proofs
               /\ receipt.outcome = "Cancelled"
               /\ receipt.range = receipt.requested
-              /\ receipt.range \in CancelRanges(receipt.original)
+              /\ receipt.range = CancelRange(receipt.original)
 
 TypeOK ==
     /\ writing \subseteq Channels
@@ -163,7 +186,7 @@ Init ==
     /\ cleanup = [c \in Channels |-> "Idle"]
     /\ dbStalled = {}
     /\ sibling = "NotSent"
-    /\ receipt = [phase |-> "Idle", original |-> "", barrier |-> "", owners |-> {},
+    /\ receipt = [unit |-> <<>>, keys |-> {}, delivered |-> {}, phase |-> "Idle", original |-> "", barrier |-> "", owners |-> {},
                   requested |-> <<>>, range |-> <<>>, outcome |-> ""]
     /\ notice = FALSE
     /\ open = [c \in Channels |-> TRUE]
@@ -286,29 +309,49 @@ DbDone(c) ==
 ReceiptOnly == UNCHANGED <<writing, commit, follow, ioStalled, clear, unknown, finQ, active,
                            cleanup, dbStalled, sibling, storeVars>>
 
+Plan ==
+    /\ receipt.phase \in {"Idle", "Keyed", "Receipted"}
+    /\ LET first == receipt.phase = "Idle"
+           choices == IF first THEN {Original} ELSE Retries
+       IN \E saved \in choices : \E unit \in Plans(saved) :
+              receipt' = [receipt EXCEPT !.unit = unit,
+                          !.phase = IF first THEN "Planned" ELSE "Replanned"]
+    /\ UNCHANGED notice /\ ReceiptOnly
+
+FirstKeyForPlan ==
+    /\ receipt.phase \in {"Planned", "Replanned"}
+    /\ Available(receipt.unit, receipt.keys)
+    /\ receipt' = [receipt EXCEPT !.phase = "Keyed", !.keys = @ \cup {receipt.unit}]
+    /\ UNCHANGED notice /\ ReceiptOnly
+
 Receipt ==
-    /\ receipt.phase = "Idle"
-    /\ IF sibling \in Rivals THEN receipt' = [receipt EXCEPT !.phase = "Refused"]
-          ELSE \E held \in {{"own"}, {"own", "other"}} :
-                   receipt' = [receipt EXCEPT !.phase = "Receipted", !.owners = held]
+    /\ receipt.phase = "Keyed" \/ (receipt.phase = "Replanned" /\ receipt.delivered # {})
+    /\ Available(receipt.unit, receipt.delivered)
+    /\ IF Rival(sibling, "Equal") THEN receipt' = [receipt EXCEPT !.phase = "Refused"]
+          ELSE \E comparison \in {"Equal", "Incomparable", "Different"} :
+                 IF Rival("Keyed", comparison) THEN UNCHANGED receipt
+                 ELSE \E held \in {{"own"}, {"own", "other"}} :
+                        receipt' = [receipt EXCEPT !.phase = "Receipted", !.owners = held,
+                                    !.delivered = @ \cup {receipt.unit}]
     /\ UNCHANGED notice /\ ReceiptOnly
 
 RecordBarrier ==
     /\ After /\ receipt.phase = "Receipted"
-    /\ \E kind \in Claims :
-          /\ receipt.owners = Owners(kind)
-          /\ \E requested \in CancelRanges(kind) :
-                receipt' = [receipt EXCEPT !.phase = "Barriered",
-                            !.original = kind, !.barrier = kind, !.requested = requested]
+    /\ \E proof \in Closers :
+          /\ receipt.owners = Owners(proof.kind)
+          /\ Verified(proof)
+          /\ receipt' = [receipt EXCEPT !.phase = "Barriered",
+                         !.original = proof, !.barrier = proof, !.requested = CancelRange(proof)]
     /\ UNCHANGED notice /\ ReceiptOnly
 
 CommitSuperseded ==
     /\ receipt.phase = "Barriered"
-    /\ \E proof \in Proofs, span \in {<<>>, <<0, 3>>, <<1, 3>>} :
-          /\ proof = receipt.barrier
-          /\ span = receipt.requested
-          /\ receipt' = [receipt EXCEPT !.phase = "OutcomeCommitted",
-                         !.outcome = "Cancelled", !.range = span]
+    /\ LET proof == receipt.barrier IN
+          /\ proof.kind \in Proofs /\ Verified(proof)
+          /\ \E span \in {<<>>, <<0, 3>>, <<1, 3>>} :
+                /\ span = CancelRange(proof)
+                /\ receipt' = [receipt EXCEPT !.phase = "OutcomeCommitted",
+                               !.outcome = "Cancelled", !.range = span]
     /\ UNCHANGED notice /\ ReceiptOnly
 
 AckCleanup ==
@@ -328,7 +371,7 @@ Next ==
           \/ FollowArrive(c) \/ FollowLock(c) \/ FollowPublish(c)
           \/ ClearTry(c) \/ ClearAdmit(c) \/ ClearBusy(c)
           \/ Submit(c) \/ Take(c) \/ StallDb(c) \/ DbDone(c)
-    \/ Receipt
+    \/ Plan \/ FirstKeyForPlan \/ Receipt
     \/ RecordBarrier \/ CommitSuperseded \/ AckCleanup
     \/ Notice
 
