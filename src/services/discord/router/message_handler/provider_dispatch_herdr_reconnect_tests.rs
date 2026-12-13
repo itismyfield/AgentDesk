@@ -256,7 +256,8 @@ fn reconnect_pass_is_shared_across_threads_and_isolated_between_fixtures_pg() {
     assert_eq!(other.scope(|| restart_and_reconnect(&fx)), withheld);
     assert_eq!(first.scope(reconnect_counts), published);
     assert!(
-        crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(fx.logical()).is_none()
+        crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(fx.logical())
+            .is_none()
     );
     assert!(second_turn(&fx, &launcher, &started).is_err());
     assert_eq!(fx.rig.sends().len(), 2);

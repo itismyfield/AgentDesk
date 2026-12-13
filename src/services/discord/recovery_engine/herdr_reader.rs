@@ -126,7 +126,10 @@ type PassStore = Arc<Mutex<Pass>>;
 fn pass_store() -> PassStore {
     static RECONNECTS: LazyLock<PassStore> = LazyLock::new(Default::default);
     #[cfg(any(test, feature = "test-support"))]
-    if let Ok(store) = FIXTURE.try_with(Arc::clone).or_else(|_| DEFAULT_FIXTURE.try_with(Arc::clone)) {
+    if let Ok(store) = FIXTURE
+        .try_with(Arc::clone)
+        .or_else(|_| DEFAULT_FIXTURE.try_with(Arc::clone))
+    {
         return store;
     }
     Arc::clone(&RECONNECTS)
@@ -509,7 +512,9 @@ pub fn local_reconnect_health() -> Option<(ReconnectCounts, HeldInputs)> {
     if herdr_endpoints().is_empty() {
         return None;
     }
-    Some(with_pass(&pass_store(), |pass| (counts_for(pass), pass.holds.clone())))
+    Some(with_pass(&pass_store(), |pass| {
+        (counts_for(pass), pass.holds.clone())
+    }))
 }
 
 pub fn reconnect_counts() -> ReconnectCounts {
