@@ -44,7 +44,8 @@ async fn restore_tmux_tui_row_without_kind_not_settled_as_legacy() {
                 .unwrap()
                 .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(3600))
                 .unwrap();
-            let probe = inflight::removal::load_inflight_states_for_probe_from_root(&root, &provider);
+            let probe =
+                inflight::removal::load_inflight_states_for_probe_from_root(&root, &provider);
             assert!(probe.complete);
             assert_eq!(probe.states.len(), usize::from(retained));
             assert!(path.is_file());

@@ -285,11 +285,6 @@ fn is_legacy_publication_permit_mode(mode: &PublicationPermitMode) -> bool {
 /// change the reported health polarity. Rolling back to `Structural` therefore
 /// stops the composition from being consulted for polarity, but does not
 /// un-land the composition, the sidecar reader, or the durable ledger.
-///
-/// No mode gives the reachability tier a destructive capability: 4987 §7.1 /
-/// I15 keeps turn cancel, tmux/process kill, registry removal, and mailbox
-/// force-clean out of every reachability-derived path in both modes. See
-/// `services::discord::relay_recovery::destructive_warrant_bind`.
 #[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum RelayVerdictSource {

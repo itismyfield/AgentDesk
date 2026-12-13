@@ -278,7 +278,7 @@ async fn run_case(case: Case, channel_id: u64) {
         ))
     });
 
-    let sweep = discord::relay_recovery::leaked_row_sweep::sweep_leaked_inflight_rows;
+    let sweep = super::sweep_leaked_inflight_rows;
     let applied = sweep(&registry, &provider).await;
     await_within(completion.processed(0, WAIT_CAP), WAIT_CAP).await;
     let row_left = inflight::inflight_state_file_exists(&provider, channel_id);

@@ -40,10 +40,8 @@ mod relay_decisions;
 #[path = "tmux/turn_lifecycle.rs"]
 mod turn_lifecycle;
 
+pub use self::relay_decisions::should_gate_completion_for_tui_quiescence;
 pub(in crate::services::discord) use self::relay_decisions::sniff_background_agent_pending_for_completion;
-pub use self::relay_decisions::{
-    WatcherLineOutcome, WatcherTerminalKind, should_gate_completion_for_tui_quiescence,
-};
 use self::relay_decisions::{
     advance_buffer_start_offset, is_terminal_finalize_stop_candidate, record_watcher_invariant,
     should_suppress_relay_before_emit, stream_line_state_token_usage, terminal_relay_decision,
@@ -61,6 +59,7 @@ pub use self::turn_lifecycle::{
     RestoredWatcherTurn, SeedBodySource, consume_monitor_auto_turn_preamble_once,
     restored_watcher_turn_from_inflight,
 };
+pub use super::turn_finalizer::transcript_lines::{WatcherLineOutcome, WatcherTerminalKind};
 
 mod monitor_auto_turn_inflight;
 #[cfg(test)]

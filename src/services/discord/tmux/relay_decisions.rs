@@ -50,32 +50,6 @@ pub(in crate::services::discord) async fn sniff_background_agent_pending_for_com
     .unwrap_or(claude)
 }
 
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct WatcherLineOutcome {
-    pub found_result: bool,
-    pub terminal_kind: Option<WatcherTerminalKind>,
-    pub terminal_evidence_offset: Option<u64>,
-    pub pre_turn_bytes_skipped: usize,
-    pub soft_terminal_candidate: bool,
-    pub is_prompt_too_long: bool,
-    pub stale_resume_detected: bool,
-    pub auto_compacted: bool,
-    pub task_notification_kind: Option<TaskNotificationKind>,
-    pub task_notification_context:
-        Option<super::super::task_notification_delivery::TaskNotificationContext>,
-    pub assistant_text_seen: bool,
-}
-
-enum_labels!(
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub enum WatcherTerminalKind {
-        HardResult => "hard_result",
-        SoftStopHookSummary => "soft_stop_hook_summary",
-        SoftUserBoundary => "soft_user_boundary",
-    }
-    pub(in crate::services::discord) fn as_str(self) -> &'static str
-);
-
 pub(super) fn record_watcher_invariant(
     condition: bool,
     provider: Option<&ProviderKind>,
