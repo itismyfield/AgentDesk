@@ -7,6 +7,8 @@ import re
 
 import yaml
 
+from nextest_required import SCRIPT_JOBS
+
 ROOT = Path(__file__).resolve().parents[2]
 BLOCK = re.compile(r"(?P<start>^(?P<indent>[ \t]*)<!-- required-gate-wiring -->\n)"
                    r".*?(?P<end>^[ \t]*<!-- /required-gate-wiring -->)", re.M | re.S)
@@ -22,6 +24,18 @@ def synchronize(workflow, document, check=False):
         needs = jobs[name].get("needs", [])
         rows[name] = [needs] if isinstance(needs, str) else needs
         pending.extend(rows[name])
+
+    required = rows["required_contexts"]
+    shards = [name for name in required if name in SCRIPT_JOBS and name != "scripts"]
+    if shards:
+        start = required.index(shards[0])
+        if required[start:start + len(shards)] != shards or any(
+                rows[name] != rows["scripts"] or jobs[name]["if"] != jobs["scripts"]["if"] for name in shards):
+            raise ValueError("script shards must share the scripts job dependencies and condition in one needs block")
+        required[start:start + len(shards)] = ["scripts_*"]
+        for name in shards:
+            del rows[name]
+        rows["scripts_*"], jobs["scripts_*"] = rows["scripts"], jobs["scripts"]
 
     def cell(values):
         return ", ".join(f"`{value}`" for value in values) or "none"
