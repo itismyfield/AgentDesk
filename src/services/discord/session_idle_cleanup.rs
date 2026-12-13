@@ -1,6 +1,5 @@
 use crate::services::discord::adk_session;
 use crate::services::discord::mailbox_finish::mailbox_clear_channel_without_spawn;
-use crate::services::discord::session_runtime::cleanup_git_worktree;
 use crate::services::discord::{
     SESSION_CLEANUP_INTERVAL, SESSION_MAX_IDLE, SharedData, saturating_decrement_global_active,
 };
@@ -158,12 +157,6 @@ pub async fn cleanup_expired_sessions(shared: &Arc<SharedData>) {
         });
         for expired_session in &expired {
             let ch = expired_session.channel_id;
-            // Clean up worktree if session had one
-            if let Some(session) = data.sessions.get(&ch) {
-                if let Some(ref wt) = session.worktree {
-                    cleanup_git_worktree(shared.pg_pool.as_ref(), wt);
-                }
-            }
             data.sessions.remove(&ch);
         }
     }
