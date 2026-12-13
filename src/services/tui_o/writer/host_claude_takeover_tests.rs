@@ -429,7 +429,7 @@ async fn exercise_protected_thread_restart(
         route_for_placement("claude", channel),
         IntakeRoute::Unselected
     );
-    *f.io.custody.lock().unwrap() = Ok(Custody::Free);
+    *f.io.custody.lock().unwrap() = Ok(Custody::PendingStart(Some((next.path.clone(), 0))));
     *f.io.intake_pool.lock().unwrap() = Some(pool.clone());
     f.start_host();
     tokio::time::resume();

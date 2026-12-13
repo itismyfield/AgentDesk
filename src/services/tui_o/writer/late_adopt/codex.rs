@@ -13,7 +13,7 @@ use crate::services::tui_o::writer::adoption;
 use crate::services::tui_o::writer::binding::{
     BindingEvent, BindingEvents, BindingRecord, BindingTarget,
 };
-use crate::services::tui_o::writer::host::{FencedFacts, HostIo, release, until_owned};
+use crate::services::tui_o::writer::host::{Custody, FencedFacts, HostIo, release, until_owned};
 use crate::services::tui_o::writer::renumbered;
 
 mod eof;
@@ -118,7 +118,6 @@ pub(super) async fn activate<I: HostIo>(
     let mut admission_changes = candidate.first_changes();
     let (mut baseline, mut logged) = (None, None);
     let (mut retry_order, mut short_retries) = (0, 0);
-    let mut stall = eof::Stall::default();
     loop {
         if candidate.peek() != Adoption::Deferred {
             return false;
@@ -136,24 +135,6 @@ pub(super) async fn activate<I: HostIo>(
             if let Some(done) = super::unbound(io, (channel, takeover.provider), parts).await {
                 return done;
             }
-            if let Some(progress) = stall.expired(&takeover) {
-                match eof::take(&takeover, progress).await {
-                    Ok(()) => {
-                        tracing::info!(channel, "[tui_o] Codex takeover committed at EOF");
-                        return true;
-                    }
-                    Err(Taken::Final(detail)) => {
-                        release(candidate, &alarms, channel, &detail);
-                        return false;
-                    }
-                    Err(taken) => {
-                        let detail = taken.detail().to_owned();
-                        if logged.replace(detail.clone()) != Some(detail.clone()) {
-                            tracing::info!(channel, detail, "[tui_o] Codex takeover waits");
-                        }
-                    }
-                }
-            }
             let mut used = None;
             let outcome = match sampled {
                 Ok(at) => {
@@ -163,7 +144,18 @@ pub(super) async fn activate<I: HostIo>(
                     if retry_order != at.order {
                         (retry_order, short_retries) = (at.order, 0);
                     }
-                    takeover.attempt(at).await
+                    if at.turn_mark {
+                        takeover.attempt(at).await
+                    } else {
+                        match eof::take(&takeover, at).await {
+                            Ok(false) => takeover.attempt(at).await,
+                            Ok(true) => {
+                                tracing::info!(channel, "[tui_o] Codex takeover committed at EOF");
+                                return true;
+                            }
+                            Err(refused) => Err(refused),
+                        }
+                    }
                 }
                 Err(taken) => Err(taken),
             };
@@ -407,12 +399,9 @@ impl<I: HostIo> Takeover<'_, I> {
                     return Ok(true);
                 }
                 if let Some(sources) = checked.protected.as_deref()
-                    && custody == super::super::host::Custody::PendingStart
+                    && matches!(&custody, Custody::PendingStart(_))
                 {
-                    return io
-                        .legacy()
-                        .late_epoch(channel)
-                        .map(|epoch| !super::claude::thread::owns_row(epoch, sources));
+                    return Ok(!custody.owns_pending(sources));
                 }
                 Ok(false)
             };

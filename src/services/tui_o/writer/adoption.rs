@@ -54,28 +54,6 @@ impl From<Refused> for String {
     }
 }
 
-/// A source file as one read opened it: identity, length and modification time.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ReadVersion {
-    path: PathBuf,
-    identity: (u64, u64),
-    len: u64,
-    modified: Option<SystemTime>,
-}
-
-impl ReadVersion {
-    /// The file at `path` as it stands now.
-    pub fn of(path: &Path) -> Option<Self> {
-        let meta = std::fs::metadata(path).ok()?;
-        Some(Self {
-            path: path.to_path_buf(),
-            identity: file_identity(&meta),
-            len: meta.len(),
-            modified: meta.modified().ok(),
-        })
-    }
-}
-
 /// Whether `later` supersedes `pending` as the writer drops it, never to resolve it: a hook on the
 /// pane adopting another session, a later Pending, or a prompt of its own session it outlived.
 pub(crate) fn supersedes(pending: &BindingEvent, later: &BindingEvent) -> bool {
@@ -193,15 +171,6 @@ impl Pinned {
         Ok(())
     }
 
-    fn version(&self) -> ReadVersion {
-        ReadVersion {
-            path: self.source.path.clone(),
-            identity: self.live,
-            len: self.len,
-            modified: self.modified,
-        }
-    }
-
     pub(super) fn init(&self) -> InitSource {
         InitSource {
             source_id: self.source.clone(),
@@ -260,12 +229,33 @@ enum Unread {
     Other(String),
 }
 
-pub(super) fn at_end(source: &SourceId, version: &ReadVersion) -> Result<Pinned, String> {
-    match read(source, version.len, None) {
-        Ok(pinned) if pinned.version() == *version => Ok(pinned),
-        Ok(_) => Err("the rollout changed after the read".into()),
-        Err(Unread::Short(detail) | Unread::Other(detail)) => Err(detail),
+pub(super) fn codex_end(source: &SourceId) -> Result<Pinned, String> {
+    use super::codex_adoption::{Closed, Parse, scan::scan};
+
+    let meta = std::fs::metadata(&source.path).map_err(|error| error.to_string())?;
+    let live = file_identity(&meta);
+    let scanned = scan(&source.path, meta.len())?;
+    if scanned.file != live
+        || scanned.len != meta.len()
+        || file_match(source, live) == FileMatch::Other
+    {
+        return Err("the rollout changed while reading EOF".into());
     }
+    if scanned.prefix != Parse::Strict
+        || scanned.closed != Closed::Own
+        || scanned.session.as_deref() != Some(source.session_id.as_str())
+    {
+        return Err("the rollout has no verified closed EOF".into());
+    }
+    let pinned = Pinned {
+        source: source.clone(),
+        live,
+        len: scanned.len,
+        modified: meta.modified().ok(),
+        hash: scanned.hash,
+    };
+    pinned.unchanged()?;
+    Ok(pinned)
 }
 
 /// Reads `0..len` of `source` once: its hash, and for the current source its turns.
@@ -404,12 +394,17 @@ fn past_of<'a>(bound: &[&'a SourceId]) -> Vec<&'a SourceId> {
 }
 
 pub fn current(events: &[BindingEvent]) -> Option<(SourceId, String)> {
+    let (source, event) = current_binding(events)?;
+    Some((source.clone(), event.tmux_session.clone()))
+}
+
+pub(super) fn current_binding(events: &[BindingEvent]) -> Option<(&SourceId, &BindingEvent)> {
     let current = *logged(events).ok()?.0.last()?;
     let event = events
         .iter()
         .rev()
         .find(|event| bound_source(event) == Some(current))?;
-    Some((current.clone(), event.tmux_session.clone()))
+    Some((current, event))
 }
 
 fn len_of(path: &Path) -> Result<u64, String> {

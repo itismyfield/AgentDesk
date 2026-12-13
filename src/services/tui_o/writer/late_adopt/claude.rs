@@ -24,7 +24,7 @@ pub mod thread {
     };
     use crate::services::tui_o::store::{InitSource, spool::source_key};
     use crate::services::tui_o::writer::{
-        adoption::{self, LegacyEpoch},
+        adoption,
         binding::{BindingEvent, BindingRecord, BindingTarget},
         historical_hops,
         rotation::bound_source,
@@ -211,20 +211,6 @@ pub mod thread {
             .map_err(|error| error.to_string())?;
         }
         Ok(())
-    }
-
-    pub(in crate::services::tui_o::writer) fn owns_row(
-        epoch: LegacyEpoch,
-        sources: &[InitSource],
-    ) -> bool {
-        let (Some(turn), Some(delivery)) = (epoch.turn, epoch.delivery) else {
-            return false;
-        };
-        turn.3.is_some_and(|start| {
-            sources.iter().any(|source| {
-                start >= source.delivery_start && delivery.source_path == source.source_id.path
-            })
-        })
     }
 }
 

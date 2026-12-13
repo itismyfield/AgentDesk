@@ -169,7 +169,13 @@ pub(in crate::services::discord) fn local_custody(
         return Ok(Custody::RetainedTerminal);
     }
     match super::super::terminal_delivery_custody::retains_channel(channel) {
-        Ok(false) if pending_start => Ok(Custody::PendingStart),
+        Ok(false) if pending_start => {
+            let source = row.as_ref().and_then(|row| {
+                row.tmux_session_name.as_ref()?;
+                Some((row.output_path.as_deref()?.into(), row.turn_start_offset?))
+            });
+            Ok(Custody::PendingStart(source))
+        }
         Ok(false) if row.is_some() => Ok(Custody::Row),
         Ok(false) => Ok(Custody::Free),
         Err(error) if !pending_start => Err(error),

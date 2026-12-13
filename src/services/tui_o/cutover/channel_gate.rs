@@ -42,8 +42,6 @@ enum Use {
 #[derive(Default, Clone, Copy)]
 struct Evidence<'a> {
     session: Option<&'a str>,
-    nonce: Option<[u8; 32]>,
-    source: Option<[u8; 32]>,
     reserved: bool,
     process_thread: Option<ProcessThreadScope>,
 }
@@ -126,7 +124,6 @@ pub struct BodyClaim<'a> {
     kind: KindOf<'a>,
     direct: bool,
     nonce: Option<[u8; 32]>,
-    source: Option<[u8; 32]>,
     reserved: bool,
     origin: &'static std::panic::Location<'static>,
 }
@@ -147,7 +144,6 @@ impl<'a> BodyClaim<'a> {
             kind,
             direct: true,
             nonce: None,
-            source: None,
             reserved: false,
             origin: std::panic::Location::caller(),
         }
@@ -169,7 +165,6 @@ impl<'a> BodyClaim<'a> {
             kind,
             direct: true,
             nonce: None,
-            source: None,
             reserved: false,
             origin: std::panic::Location::caller(),
         }
@@ -178,13 +173,6 @@ impl<'a> BodyClaim<'a> {
     pub fn for_turn(self, nonce: Option<&str>) -> Self {
         Self {
             nonce: nonce.map(channel_policy::first_nonce_id),
-            ..self
-        }
-    }
-
-    pub fn for_source(self, path: Option<&str>) -> Self {
-        Self {
-            source: path.map(channel_policy::first_nonce_id),
             ..self
         }
     }
@@ -231,8 +219,6 @@ impl<'a> BodyClaim<'a> {
             Some(self.origin),
             Evidence {
                 session,
-                nonce: self.nonce,
-                source: self.source,
                 reserved: self.reserved,
                 process_thread,
             },

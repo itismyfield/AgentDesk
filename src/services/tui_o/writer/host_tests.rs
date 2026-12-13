@@ -122,7 +122,7 @@ async fn a_closed_bound_turn_is_pinned_at_eof_without_reposting() {
         harness.gate.acquired();
         let _selected = test_override::force_candidates(&[(CHANNEL, ClaudeTui)]);
         let (io, ready) = (TestIo::over(&harness), Arc::new(Readiness::default()));
-        *io.custody.lock().unwrap() = Ok(custody);
+        *io.custody.lock().unwrap() = Ok(custody.clone());
         let tasks = start_host(&harness, &io, &ready);
         polls(3).await;
         assert_eq!(adoption(CHANNEL), Adoption::Committed, "{custody:?}");

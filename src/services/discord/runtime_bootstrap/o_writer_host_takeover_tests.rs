@@ -305,7 +305,11 @@ async fn gateway_takeover() {
     );
     insert.join().unwrap();
     let custody = io.local_custody(fenced_channel, Codex);
-    assert_eq!(custody, Ok(Custody::PendingStart), "Legacy's start is kept");
+    assert_eq!(
+        custody,
+        Ok(Custody::PendingStart(None)),
+        "Legacy's start is kept"
+    );
     let turn = TurnConfig {
         channels: [fenced_channel].into(),
         all_owned: Some(false),

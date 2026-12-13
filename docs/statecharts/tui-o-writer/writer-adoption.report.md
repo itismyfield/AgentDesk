@@ -152,8 +152,12 @@ Herdr readiness reads the shared output gate in `src/services/herdr_launch.rs`. 
 | `WriterAdoptionLateFrontierStalePinMut.cfg` | RED: `LateFrontierExactPin`. 바인딩 교체 전 pin을 사용하면 실패한다. |
 
 기존 Legacy cursor, frontier, tail, stall 및 옛 child 턴 전달 증명은 채택의 입력이 아니다.
-`writer/adoption.rs`, `writer/late_adopt.rs`, `writer/host/first_init.rs`, `writer/late_adopt/codex/eof.rs`에서
-전사·바인딩 재확인과 현재 게시 custody를 유지한다.
+
+| 전이 | 코드 입구와 증거 |
+|---|---|
+| 현재 전사 pin | `src/services/tui_o/writer/adoption.rs`의 `pin` (Claude), `codex_end` (Codex). 현재 닫힌 EOF와 파일 신원·길이·해시를 고정한다. |
+| 같은 바인딩 및 fence 확인 | `src/services/tui_o/writer/deferred.rs`의 `attempt`, `src/services/tui_o/writer/host/first_init.rs`의 `prelaunch_once`, `src/services/tui_o/writer/late_adopt/codex/eof.rs`의 `take`. PG intake, 현역 custody, 전송 내역과 바인딩 재검사를 거쳐 init을 쓴다. |
+| 현역 자식 PendingStart, Codex 첫 입장 | `src/services/discord/runtime_bootstrap/o_writer_host.rs`의 `local_custody`가 제공한 row의 경로·시작 위치를 `src/services/tui_o/writer/host/activation_io.rs`의 `owns_pending`으로 보호 전사와 대조한다. `src/services/tui_o/cutover/channel_gate.rs`의 동일 nonce 첫 입장 대기는 보존한다. |
 
 ## W04 완료 푸터 (#7651 D06)
 

@@ -184,7 +184,7 @@ tmux Missing과 selector 부재를 확인했다.
 child가 late origin이며 adoption이 Deferred 또는 child_parked()다.
 ordinary o_writer_ready(child)가 false라서 이 예외가 실제로 필요하다.
 
-late 조건의 현재 근거는 tui_o/cutover/claude_thread.rs:14–22, parked 조건은 channel_policy/adoption/child_run.rs:60–68이다. 정상 fresh dispatch는 children.rs:205–212에서 Adoption::Pending으로 만들어진다. 이 O adoption의 Pending은 예외 허가 대상이 아니다. DB의 HostedState::Pending과도 구별한다.
+late 조건은 `tui_o/cutover/claude_thread.rs`의 `launch_policy`에서 확인한다. 과거 parked 조건인 `channel_policy/adoption/child_run.rs` (삭제됨)은 #8705 L1①c에서 제거됐다. 정상 fresh dispatch는 children.rs:205–212에서 Adoption::Pending으로 만들어진다. 이 O adoption의 Pending은 예외 허가 대상이 아니다. DB의 HostedState::Pending과도 구별한다.
 
 ordinary readiness는 O ownership·writer acceptance·binding checkpoint를 요구한다(herdr_launch.rs:79–118). 현재 Claude는 이것이 false면 configured_plan에서 바로 거절된다. 
 
