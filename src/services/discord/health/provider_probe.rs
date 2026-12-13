@@ -273,7 +273,7 @@ fn classify_provider(
 fn tui_output_gateway(
     provider_name: &str,
     role: ProviderRuntimeRole,
-    _boot: Option<&BootChannels>,
+    boot: Option<&BootChannels>,
     e2e_cells: &mut E2eCells,
 ) -> Option<usize> {
     use crate::services::tui_o::topology::{self, HostRole};
@@ -282,12 +282,7 @@ fn tui_output_gateway(
         ProviderRuntimeRole::Standby => HostRole::Standby,
         ProviderRuntimeRole::Worker => HostRole::Runner,
     };
-    let channels =
-        |boot: Option<&BootChannels>| topology::gateway_only_channel_ids(provider_name, role, boot);
-    #[cfg(test)]
-    let gateway_only = crate::services::tui_o::cutover::test_override::with_channels(channels)?;
-    #[cfg(not(test))]
-    let gateway_only = channels(crate::services::tui_o::channel_policy::boot())?;
+    let gateway_only = topology::gateway_only_channel_ids(provider_name, role, boot)?;
     Some(
         gateway_only
             .into_iter()
