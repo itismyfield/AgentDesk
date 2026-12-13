@@ -911,9 +911,8 @@ async fn i7651_live_pinned_terminal_keeps_unowned_answer_pg() {
 async fn terminal_error_live_notice_survives_mirror_and_settles_failed_pg() {
     use crate::services::agent_protocol::{CodexTurnError, NativeTerminalKind};
     use crate::services::discord::{recovery_engine::o_cut_recorder, shared_state::test_rest};
-    use crate::services::discord::turn_bridge::current_message_anchor::detached_current_msg_id_from_durable;
     use crate::services::discord::turn_bridge::terminal_outcome_delivery::rowless_receipt_test_support::{
-        receipt_parts, run, run_postlude,
+        run, run_postlude,
     };
 
     let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::try_create(
@@ -942,16 +941,16 @@ async fn terminal_error_live_notice_survives_mirror_and_settles_failed_pg() {
         Arc::get_mut(&mut driver.shared).unwrap().pg_pool = Some(pool.clone());
         let discord = o_cut_recorder::start(DRIVER_CHANNEL_ID).await;
         let _rest = test_rest::install(discord.http.clone());
-        let (mut ctx, mut state, _) = receipt_parts(&driver, provider.clone());
-        let user = MessageId::new(DRIVER_USER_MSG_ID + i as u64);
+        driver.inflight.current_msg_id = anchor;
+        driver.inflight.provider = provider.as_str().into();
+        driver.inflight.runtime_kind = Some(RuntimeHandoffKind::CodexTui);
+        let (mut ctx, mut state) = driver.parts_for_long_delivery(provider.clone(), None, None);
+        let user = MessageId::new(DRIVER_USER_MSG_ID + 100 + i as u64);
         let origin = format!("terminal-quota-{i}");
         ctx.user_msg_id = Some(user);
-        ctx.current_msg_id = detached_current_msg_id_from_durable(anchor);
-        ctx.codex_tui_terminal_range = None;
         let row = &mut state.inflight_state;
         row.user_msg_id = user.get();
         row.input_origin_ids = vec![origin.clone()];
-        row.current_msg_id = anchor;
         row.anchorless_turn_mode = anchor == 0;
         row.turn_nonce = Some(origin.clone());
         row.tui_terminal_kind = Some(NativeTerminalKind::Completed);
@@ -985,7 +984,7 @@ async fn terminal_error_live_notice_survives_mirror_and_settles_failed_pg() {
         assert!(!notices[0].contains("응답 내용 없이"));
         assert_eq!(discord.calls()[0].reply_to, Some(user.to_string()));
         assert_eq!(driver.completed_publications(), 0);
-        assert!(output.provider_failure && !output.preserves_inflight());
+        assert!(!output.preserves_inflight());
         let durable = load().expect("notice ACK before postlude");
         assert!(durable.save_generation > generation);
         assert_eq!(

@@ -599,7 +599,10 @@ impl TerminalDeliveryDriver {
                     .map(|h| WatcherClaimIncarnation::from_handle(channel_id, &h)),
                 channel_id,
                 user_msg_id: Some(MessageId::new(DRIVER_USER_MSG_ID)),
-                current_msg_id: MessageId::new(DRIVER_CURRENT_MSG_ID),
+                current_msg_id:
+                    super::super::current_message_anchor::detached_current_msg_id_from_durable(
+                        self.inflight.current_msg_id,
+                    ),
                 status_panel_msg_id: None,
                 cancelled: false,
                 transport_error: false,
