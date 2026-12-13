@@ -213,6 +213,35 @@ mod history {
         terminal: Option<Command>,
     }
 
+    impl Normalized<'_> {
+        fn resumes(&self, old: &Attempt) -> Result<bool, Refusal> {
+            let phase = &old.phase;
+            let exact = old.attribution.as_ref() == Some(&self.attribution);
+            let incomplete = phase
+                .receipts()
+                .is_some_and(|rows| rows.values().any(|row| row.end == 0))
+                || matches!(phase.barrier(), Some(Barrier::Superseded(Supersession::NativeReceipt { receipt, .. })) if receipt.end == 0);
+            if !incomplete || !phase.unresolved() {
+                return exact.then_some(false).ok_or(ImportBlocked);
+            }
+            let frame = phase.frame().ok_or(ImportBlocked)?;
+            if old.ticket != self.ticket
+                || !old.originals().eq(self.attribution.originals())
+                || old.attribution.is_some() && !exact
+                || frame.offset != self.frame.offset
+                || !frame.hash.could_match(self.frame.hash)
+                || phase.source() != self.record.source.as_ref()
+                || phase
+                    .receipts()
+                    .is_none_or(|rows| rows.len() != self.record.membership.len())
+                || phase.barrier().is_some() && self.barrier.is_none()
+            {
+                return Err(ImportBlocked);
+            }
+            Ok(true)
+        }
+    }
+
     impl HistoryRecord {
         pub fn new(reg: &native::EvidenceRegistration, saved: native::Settlement) -> Self {
             Self {
@@ -323,12 +352,16 @@ mod history {
                 return Err(ImportBlocked);
             }
             let mut rows = BTreeSet::new();
+            let mut kinds = BTreeSet::new();
             for member in &self.membership {
                 let (begin, end) = (member.receipt.row, member.receipt.end);
                 if member.uuid.is_empty()
                     || !rows.insert(&member.uuid)
+                    || !kinds.insert(member.receipt.kind)
                     || !self.rows.contains(&member.uuid)
-                    || begin < frame.offset
+                    || member.receipt.source != handle.source
+                    || member.receipt.generation != handle.generation
+                    || begin < frame.offset.max(s.offset)
                     || begin >= end
                     || end > handle.range[1]
                 {
@@ -511,10 +544,9 @@ mod history {
             let mut unique = BTreeMap::new();
             for record in &batch.0 {
                 let (id, normalized) = record.normalize(self.channel)?;
-                if let Some(old) = next.attempts.get(&id) {
-                    if old.attribution.as_ref() != Some(&normalized.attribution) {
-                        return Err(ImportBlocked);
-                    }
+                if let Some(old) = next.attempts.get(&id)
+                    && !normalized.resumes(old)?
+                {
                     continue;
                 }
                 if let Some(previous) = unique.insert(id, normalized)
@@ -525,11 +557,13 @@ mod history {
             }
             let replay = |state: &mut State, id: &AttemptId, command: &Command| {
                 self.transition(state, id, command, Origin::VerifiedHistory)
-                    .map_err(|_| ImportBlocked)?
-                    .then_some(())
-                    .ok_or(ImportBlocked)
+                    .map_err(|_| ImportBlocked)
             };
             for (id, item) in &unique {
+                if let Some(old) = next.attempts.get_mut(id) {
+                    old.attribution = Some(item.attribution.clone());
+                    continue;
+                }
                 Self::plan(
                     next,
                     id.clone(),
@@ -553,6 +587,11 @@ mod history {
             }
             for (id, item) in &unique {
                 for member in &item.record.membership {
+                    if self.attempt(id).is_some()
+                        && next.rows.get(&row_key(&member.receipt)) != Some(id)
+                    {
+                        return Err(ImportBlocked);
+                    }
                     replay(next, id, &Command::RecordReceipt(member.receipt.clone()))?;
                 }
             }

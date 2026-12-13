@@ -28,6 +28,16 @@ pub enum FrameHash {
     Sha256([u8; 32]),
 }
 
+impl FrameHash {
+    pub(super) fn could_match(self, other: Self) -> bool {
+        match (self, other) {
+            (Self::LegacyBlake3(a), Self::LegacyBlake3(b)) => a == b,
+            (Self::Sha256(a), Self::Sha256(b)) => a == b,
+            _ => true,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Frame {
     pub hash: FrameHash,
@@ -48,6 +58,25 @@ pub struct Receipt {
     pub row: u64,
     #[serde(default, skip_serializing_if = "missing_end")]
     pub end: u64,
+}
+
+impl Receipt {
+    pub(super) fn complete(&mut self, row: &Self) -> Result<bool, Refusal> {
+        if self == row {
+            return Ok(false);
+        }
+        if self.end != 0
+            || row.row >= row.end
+            || self.generation != row.generation
+            || self.source != row.source
+            || self.kind != row.kind
+            || self.row != row.row
+        {
+            return Err(Refusal::ReceiptConflict);
+        }
+        self.end = row.end;
+        Ok(true)
+    }
 }
 
 fn missing_end(end: &u64) -> bool {
@@ -108,6 +137,21 @@ impl Barrier {
             None => Self::ForeignPrompt(witness),
             Some(_) => Self::Superseded(Supersession::ForeignInterrupt(VerifiedInterrupt(witness))),
         }))
+    }
+
+    pub(super) fn complete(&mut self, barrier: &Self) -> Result<bool, Refusal> {
+        use Supersession::NativeReceipt;
+        match (self, barrier) {
+            (
+                Self::Superseded(NativeReceipt { by, receipt }),
+                Self::Superseded(NativeReceipt {
+                    by: other,
+                    receipt: row,
+                }),
+            ) if by == other => receipt.complete(row),
+            (old, new) if old == new => Ok(false),
+            _ => Err(Refusal::UnprovenSupersession),
+        }
     }
 
     pub(super) fn validate(&self, state: &State, id: &AttemptId) -> Result<(), Refusal> {

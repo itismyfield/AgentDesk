@@ -976,6 +976,10 @@ fn resume_v4(channel: u64, mut a: HistoryRecord, b: HistoryRecord) {
     store::write_snapshot(&dir.join(format!("{channel}.json")), NS, channel, 1, &old);
     let mut store = open_native(&root, channel);
     a.saved.outcome = Some(legacy_cancel([30, 40]));
+    blocked(&mut store, vec![a.clone()]);
+    let mut conflict = b.clone();
+    conflict.membership[0].receipt.end -= 1;
+    blocked(&mut store, vec![a.clone(), conflict]);
     let batch = vec![a, b];
     let before = store.settlement().committed.clone();
     assert_eq!(store.restore_history(2, batch.clone()), Ok(Some(2)));
@@ -983,6 +987,9 @@ fn resume_v4(channel: u64, mut a: HistoryRecord, b: HistoryRecord) {
     assert_eq!(store.wait_commit(), Ok(Some(2)));
     drop(store);
     let mut store = open_native(&root, channel);
+    let mut wrong = batch.clone();
+    wrong[1].membership[0].receipt.end -= 1;
+    blocked(&mut store, wrong);
     assert_eq!(store.restore_history(3, batch), Ok(None));
     let after = &store.settlement().committed;
     assert_eq!(after.rows, before.rows);

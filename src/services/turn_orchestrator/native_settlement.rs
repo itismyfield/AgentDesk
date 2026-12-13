@@ -345,13 +345,22 @@ impl ChannelSettlement {
             Command::RecordReceipt(receipt) => {
                 match next.rows.get(&row_key(receipt)) {
                     Some(owner) if owner == id => {
-                        return if current.receipts().and_then(|rows| rows.get(&receipt.kind))
+                        if current.receipts().and_then(|rows| rows.get(&receipt.kind))
                             == Some(receipt)
                         {
-                            Ok(false)
-                        } else {
-                            Err(Refusal::ReceiptConflict)
-                        };
+                            return Ok(false);
+                        }
+                        if origin == Origin::Live {
+                            return Err(Refusal::ReceiptConflict);
+                        }
+                        let held = next.attempts.get_mut(id).ok_or(Refusal::UnknownAttempt)?;
+                        if let AttemptPhase::Receipted { receipts, .. }
+                        | AttemptPhase::Barriered { receipts, .. } = &mut held.phase
+                            && let Some(row) = receipts.get_mut(&receipt.kind)
+                        {
+                            return row.complete(receipt);
+                        }
+                        return Err(Refusal::ReceiptConflict);
                     }
                     Some(owner) => return Err(Refusal::RowOwned(owner.key.clone())),
                     None => {}
@@ -377,7 +386,16 @@ impl ChannelSettlement {
                     return Err(Refusal::Contested(rival.key.clone()));
                 }
             }
-            Command::RecordBarrier(barrier) => barrier.validate(next, id)?,
+            Command::RecordBarrier(barrier) => {
+                barrier.validate(next, id)?;
+                if origin != Origin::Live && current.barrier().is_some() {
+                    let held = next.attempts.get_mut(id).ok_or(Refusal::UnknownAttempt)?;
+                    if let AttemptPhase::Barriered { barrier: old, .. } = &mut held.phase {
+                        return old.complete(barrier);
+                    }
+                    return Err(Refusal::OutcomeFixed);
+                }
+            }
             Command::MarkKeyed
                 if matches!(
                     current,
@@ -488,7 +506,7 @@ fn rival<'a>(
             .is_none_or(|source| source.source == receipt.source);
         (other_id != id
             && other.phase.unresolved()
-            && other_frame.hash == frame.hash
+            && other_frame.hash.could_match(frame.hash)
             && other_frame.offset <= receipt.row
             && same_source)
             .then_some(other_id)
