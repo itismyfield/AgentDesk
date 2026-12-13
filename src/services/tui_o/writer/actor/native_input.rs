@@ -64,7 +64,22 @@ impl ReceiptHold {
 pub type Terminal = Result<super::super::input_facts::native::terminal::RawWitness, String>;
 
 #[cfg(unix)]
+#[derive(Default, PartialEq)]
+pub struct WorkStamp {
+    pub revision: u64,
+    pub generation: u64,
+    pub files: [Option<crate::services::tui_o::shadow::capture::Fingerprint>; 3],
+    pub pg_ready: Option<bool>,
+}
+
+#[cfg(unix)]
 pub trait EvidencePort: Send + Sync {
+    fn work_stamp(&self) -> Option<WorkStamp> {
+        None
+    }
+    fn retry_pending(&self) -> bool {
+        false
+    }
     fn snapshot(
         &self,
         origin: super::super::input_notices::NoticeOrigin,

@@ -35,6 +35,18 @@ pub(super) fn db_failures(channel: u64) -> u64 {
     RETRIES.get(&channel).map_or(0, |retry| retry.db_failures)
 }
 
+pub(super) fn retry_epoch(channel: u64) -> u64 {
+    RETRIES.get(&channel).map_or(0, |retry| retry.epoch)
+}
+
+pub(super) fn file_stamp(path: &std::path::Path) -> Result<Option<Fingerprint>, String> {
+    match std::fs::metadata(path) {
+        Ok(meta) => Fingerprint::of(&meta).map(Some).map_err(|e| e.to_string()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
 impl TurnFinalizer {
     pub(in crate::services::discord::turn_finalizer) fn reoffer_native(channel: u64) {
         RETRIES.entry(channel).or_default().epoch += 1;
@@ -83,7 +95,44 @@ impl PartialEq for Same {
     }
 }
 
-type Offered = (Observation, Observation, usize, NoticeOrigin);
+pub(super) struct Offered(
+    pub(super) Observation,
+    pub(super) Observation,
+    pub(super) usize,
+    pub(super) NoticeOrigin,
+);
+
+impl PartialEq for Offered {
+    fn eq(&self, other: &Self) -> bool {
+        fn agrees(a: &Observation, b: &Observation) -> bool {
+            let Observation {
+                binding,
+                generation,
+                binding_seq,
+                revision: _,
+                through,
+                registrations_fingerprint,
+                devices,
+                terminal,
+                evidence,
+                receipts,
+            } = a;
+            binding == &b.binding
+                && *generation == b.generation
+                && *binding_seq == b.binding_seq
+                && *through == b.through
+                && registrations_fingerprint == &b.registrations_fingerprint
+                && devices == &b.devices
+                && terminal == &b.terminal
+                && evidence == &b.evidence
+                && receipts == &b.receipts
+        }
+        self.2 == other.2
+            && self.3 == other.3
+            && agrees(&self.0, &other.0)
+            && agrees(&self.1, &other.1)
+    }
+}
 
 /// What every job of one poll read alike.
 #[derive(PartialEq)]
@@ -102,17 +151,25 @@ struct State {
 pub(super) struct Stamp {
     state: Arc<State>,
     pool: Option<bool>,
-    offer: Option<Offered>,
+    offer: Option<Arc<Offered>>,
     /// An executed live job and its owning turn if it releases the mailbox.
     executed_live: Option<Option<LedgerKey>>,
+}
+
+impl Stamp {
+    pub(super) fn with_offer(mut self, offer: Offered) -> Self {
+        self.offer = Some(Arc::new(offer));
+        self
+    }
 }
 
 /// One job's last try: what differed per job, and the backoff of a transient failure.
 enum Tried {
     Settlement {
         pool: Option<bool>,
-        offer: Option<Box<Offered>>,
+        offer: Option<Arc<Offered>>,
         backoff: Option<(Instant, Duration)>,
+        has_work: bool,
     },
     Receipt(Arc<ReceiptHold>),
 }
@@ -196,12 +253,34 @@ impl Seen {
     }
 
     /// True while `id` was last tried against this same stamp and any backoff is still running.
-    pub(super) fn holds(&self, id: &str, stamp: &Stamp) -> bool {
+    pub(super) fn holds(&self, id: &str, stamp: &Stamp, offered: Option<&Offered>) -> bool {
+        self.held(id, stamp, offered).is_some()
+    }
+
+    fn held(
+        &self,
+        id: &str,
+        stamp: &Stamp,
+        offered: Option<&Offered>,
+    ) -> Option<(bool, Option<Instant>)> {
         let mut memo = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        memo.same_state(&stamp.state)
-            && matches!(memo.tried.get(id), Some(Tried::Settlement { pool, offer, backoff })
-                if *pool == stamp.pool && offer.as_deref() == stamp.offer.as_ref()
-                    && backoff.is_none_or(|(at, wait)| at.elapsed() < wait))
+        if !memo.same_state(&stamp.state) {
+            return None;
+        }
+        match memo.tried.get(id) {
+            Some(Tried::Settlement {
+                pool,
+                offer,
+                backoff,
+                has_work,
+            }) if *pool == stamp.pool
+                && offer.as_deref() == offered
+                && backoff.is_none_or(|(at, wait)| at.elapsed() < wait) =>
+            {
+                Some((*has_work, backoff.map(|(at, wait)| at + wait)))
+            }
+            _ => None,
+        }
     }
 
     /// Finish and unconfirmed publication clear the memo entry. Other held jobs wait for a stamp
@@ -212,7 +291,8 @@ impl Seen {
         stamp: Stamp,
         result: &Result<bool, String>,
         failures: u64,
-    ) {
+        has_work: bool,
+    ) -> Option<Instant> {
         let mut memo = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if !memo.same_state(&stamp.state) {
             memo.tried
@@ -226,13 +306,13 @@ impl Seen {
                 .is_err_and(|error| Registry::is_native_publication_unconfirmed(error))
         {
             memo.tried.remove(&id);
-            return;
+            return None;
         }
         let database_failed = db_failures(channel) != failures;
         let registry_busy = result
             .as_ref()
             .is_err_and(|e| Registry::is_native_control_busy(e));
-        if let (Some((observed, _, index, _)), Err(error)) = (&stamp.offer, result)
+        if let (Some(Offered(observed, _, index, _)), Err(error)) = (stamp.offer.as_deref(), result)
             && let Some(owner) = &observed.evidence[*index].ticket.owning_episode
         {
             let key = TurnKey::new(
@@ -255,7 +335,8 @@ impl Seen {
                         pool,
                         offer,
                         backoff,
-                    }) if *pool == stamp.pool && offer.as_deref() == stamp.offer.as_ref() => {
+                        ..
+                    }) if *pool == stamp.pool && offer.as_deref() == stamp.offer.as_deref() => {
                         backoff.map_or(FIRST_WAIT, |(_, wait)| wait * 2)
                     }
                     _ => FIRST_WAIT,
@@ -263,43 +344,79 @@ impl Seen {
                 (Instant::now(), wait.min(LONGEST_WAIT))
             })
         };
-        let (pool, offer) = (stamp.pool, stamp.offer.map(Box::new));
+        let (pool, offer) = (stamp.pool, stamp.offer);
         memo.tried.insert(
             id,
             Tried::Settlement {
                 pool,
                 offer,
                 backoff,
+                has_work,
             },
         );
+        backoff.map(|(at, wait)| at + wait)
     }
+}
+
+fn retry_at(next: &mut Option<Instant>, at: Instant) {
+    *next = Some(next.map_or(at, |current| current.min(at)));
 }
 
 impl Port {
     pub(super) async fn retry_held(&self) {
         self.retry_source_bindings().await;
+        let soon = Instant::now() + crate::services::tui_o::writer::actor::POLL_INTERVAL;
+        let custody = self.custody().await;
+        let stamp = match &custody {
+            Ok(custody) => self.stamp(custody).await.ok(),
+            Err(_) => None,
+        };
+        let mut next = stamp.is_none().then_some(soon);
+        let held = |id: &str, next: &mut Option<Instant>| {
+            stamp
+                .as_ref()
+                .and_then(|s| self.retried.held(id, s, None))
+                .is_some_and(|(active, deadline)| {
+                    if active {
+                        retry_at(next, deadline.unwrap_or(soon));
+                    }
+                    true
+                })
+        };
         let pending = self
             .pending
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        let custody = self.custody().await;
-        let stamp = match &custody {
-            Ok(custody) => self.stamp(custody, None).await.ok(),
-            Err(_) => None,
-        };
-        let held = |id: &str| stamp.as_ref().is_some_and(|s| self.retried.holds(id, s));
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>();
+        let ready = pending
+            .into_iter()
+            .filter(|id| !held(id, &mut next))
+            .collect::<Vec<_>>();
         // `None` is custody with nothing to submit, remembered so it is not read again.
-        let mut jobs: HashMap<_, _> = (pending.into_iter())
-            .filter(|(id, _)| !held(id))
-            .map(|(id, job)| (id, Some(job)))
-            .collect();
+        let mut jobs: HashMap<_, _> = {
+            let pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+            ready
+                .into_iter()
+                .filter_map(|id| pending.get(&id).cloned().map(|job| (id, Some(job))))
+                .collect()
+        };
         if let Ok((live, boot)) = custody {
+            let cold = |ticket: &Ticket| ticket.key["attempt"]["source"]["kind"] == "pre_source";
+            if live.iter().any(|input| cold(&input.ticket))
+                || boot
+                    .iter()
+                    .any(|input| !input.settled && cold(input.identity().1))
+            {
+                retry_at(&mut next, soon);
+            }
             for input in live {
                 let Ok(id) = input_id(&input.namespace, &input.ticket) else {
+                    retry_at(&mut next, soon);
                     continue;
                 };
-                if held(&id) {
+                if held(&id, &mut next) {
                     continue;
                 }
                 match self.saved_live(&input) {
@@ -309,37 +426,45 @@ impl Port {
                     Ok(None) => {
                         jobs.entry(id).or_insert(None);
                     }
-                    Err(_) => {}
+                    Err(_) => retry_at(&mut next, soon),
                 }
             }
-            if let Ok(history) = Registry::runtime() {
-                for input in boot {
-                    let (ns, t) = input.identity();
-                    let Ok(id) = input_id(ns, t) else {
-                        continue;
-                    };
-                    if held(&id) {
-                        continue;
-                    }
-                    let Ok(input) = input.refreshed(&history) else {
-                        continue;
-                    };
-                    let (ns, t) = input.identity();
-                    match history.native_settlement(ns, t) {
-                        Ok(saved) if saved.outcome.is_some() && !saved.cleanup_complete => {
-                            let job = Job::Boot(Box::new(input), history.clone(), None);
-                            jobs.insert(id, Some(job));
+            if !boot.is_empty() {
+                match Registry::runtime() {
+                    Ok(history) => {
+                        for input in boot {
+                            let (ns, t) = input.identity();
+                            let Ok(id) = input_id(ns, t) else {
+                                retry_at(&mut next, soon);
+                                continue;
+                            };
+                            if held(&id, &mut next) {
+                                continue;
+                            }
+                            let Ok(input) = input.refreshed(&history) else {
+                                retry_at(&mut next, soon);
+                                continue;
+                            };
+                            let (ns, t) = input.identity();
+                            match history.native_settlement(ns, t) {
+                                Ok(saved) if saved.outcome.is_some() && !saved.cleanup_complete => {
+                                    let job = Job::Boot(Box::new(input), history.clone(), None);
+                                    jobs.insert(id, Some(job));
+                                }
+                                Ok(_) => {
+                                    jobs.entry(id).or_insert(None);
+                                }
+                                Err(_) => retry_at(&mut next, soon),
+                            }
                         }
-                        Ok(_) => {
-                            jobs.entry(id).or_insert(None);
-                        }
-                        Err(_) => {}
                     }
+                    Err(_) => retry_at(&mut next, soon),
                 }
             }
         }
         for (id, job) in jobs {
             let failures = db_failures(self.channel);
+            let has_work = job.is_some();
             let executed = match &job {
                 Some(Job::Live(work, _))
                     if work.admission.evidence.disposition == Disposition::Executed =>
@@ -364,27 +489,28 @@ impl Port {
                     .map_or("native cleanup deferred", String::as_str);
                 note_hold(self.channel, key, reason);
             }
-            if let Some(stamp) = &stamp {
+            let deadline = if let Some(stamp) = &stamp {
                 let mut stamp = stamp.clone();
                 stamp.executed_live = executed;
                 self.retried
-                    .record((id, self.channel), stamp, &result, failures);
+                    .record((id, self.channel), stamp, &result, failures, has_work)
             } else {
                 self.retried.forget(&id);
+                None
+            };
+            if has_work && result != Ok(true) {
+                retry_at(&mut next, deadline.unwrap_or(soon));
             }
         }
+        *self.retry_at.lock().unwrap_or_else(|e| e.into_inner()) = next;
     }
 
     /// Read before the job runs, so a change made during the try is seen as a change.
-    pub(super) async fn stamp(
-        &self,
-        (live, boot): &Custody,
-        offer: Option<Offered>,
-    ) -> Result<Stamp, String> {
-        let epoch = RETRIES.get(&self.channel).map_or(0, |retry| retry.epoch);
+    pub(super) async fn stamp(&self, (live, boot): &Custody) -> Result<Stamp, String> {
+        let epoch = retry_epoch(self.channel);
         let mut registries = Vec::new();
         for history in registries_of(live, !boot.is_empty())?.0 {
-            registries.push(history.native_classification_revision()?);
+            registries.push(history.native_classification_revision_for_channel(self.channel)?);
         }
         let mut custody = Vec::new();
         for input in live {
@@ -413,11 +539,7 @@ impl Port {
         let row = match inflight_runtime_root() {
             Some(root) => {
                 let path = inflight_state_path(&root, &ProviderKind::Claude, self.channel);
-                match std::fs::metadata(path) {
-                    Ok(meta) => Some(Fingerprint::of(&meta).map_err(|error| error.to_string())?),
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-                    Err(error) => return Err(error.to_string()),
-                }
+                file_stamp(&path)?
             }
             None => None,
         };
@@ -436,11 +558,7 @@ impl Port {
             state: Arc::new(state),
             pool,
             executed_live: None,
-            // Each poll numbers its observation anew; only what it observed names a change.
-            offer: offer.map(|(mut observed, mut current, index, origin)| {
-                (observed.revision, current.revision) = (0, 0);
-                (observed, current, index, origin)
-            }),
+            offer: None,
         })
     }
 }
