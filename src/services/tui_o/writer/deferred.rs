@@ -17,6 +17,19 @@ use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::shadow::{ShadowProvider, SourceId};
 use crate::services::tui_o::store::OStore;
 
+impl Candidate {
+    pub fn awaiting_answer(channel: u64) -> Option<Self> {
+        let candidate =
+            crate::services::tui_o::cutover::boot_snapshot()?.output_candidate(channel)?;
+        matches!(candidate.peek(), Adoption::Pending | Adoption::Deferred).then_some(candidate)
+    }
+
+    pub fn retain_answer<R>(&self, save: impl FnOnce() -> R) -> Option<R> {
+        let adoption = self.lock();
+        matches!(*adoption, Adoption::Pending | Adoption::Deferred).then(save)
+    }
+}
+
 /// How often a deferred channel is looked at again.
 const RETRY: Duration = Duration::from_secs(5);
 /// How long the current source stays unchanged before a retry, so Legacy's chrome lands first.
@@ -88,11 +101,8 @@ pub(super) async fn first<I: HostIo>(
                 return First::Wait(Refused::retry(owed.to_string()));
             }
             return match io.local_custody(channel, provider) {
-                Ok(Custody::Row | Custody::PendingStart | Custody::Active) => {
-                    First::Wait(Refused::retry("Legacy retains delivery custody"))
-                }
-                // A failed read refuses under the adoption lock.
                 Ok(Custody::Free) | Err(_) => First::Adopt(snapshot),
+                Ok(_) => First::Wait(Refused::retry("Legacy retains delivery custody")),
             };
         }
         Err(refused) => refused,
@@ -579,9 +589,12 @@ async fn commit<I: HostIo>(
                 detail
             })
         };
+        let mut retained_at_end = false;
         let local = || {
             let custody = io.local_custody(channel, provider)?;
-            Ok((end.is_none() && custody.active())
+            retained_at_end = end.is_some() && custody == Custody::RetainedTerminal;
+            Ok(retained_at_end
+                || (end.is_none() && custody.active())
                 || relay_blocks(end.map(|(_, kind)| kind), io.relaying(channel)))
         };
         let result = waiting
@@ -601,6 +614,10 @@ async fn commit<I: HostIo>(
             .flatten();
         match result {
             Some(Ok(())) => Ok(()),
+            Some(Err(_)) if retained_at_end => Err(Refused::new(
+                Hold::Final,
+                "retained terminal awaiting delivery",
+            )),
             Some(Err(detail)) => Err(rechecked.unwrap_or_else(|| Refused::retry(detail))),
             None => Err(Refused::retry(
                 "gateway ownership changed before O activation",
