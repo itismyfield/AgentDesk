@@ -95,97 +95,87 @@ impl OutboundDeduper {
         Self::default()
     }
 
-    /// Returns the previously-delivered payload, if any.
     pub(crate) fn lookup(&self, key: &str) -> Option<String> {
-        let guard = self.inner.lock().ok()?;
-        match guard.get(key) {
-            Some(OutboundDedupState::Delivered(message_id)) => Some(message_id.clone()),
-            Some(OutboundDedupState::InFlight { .. }) | None => None,
-        }
+        self.inner.lock().ok()?.get(key)?.delivered.clone()
     }
 
     pub(crate) fn record(&self, key: &str, message_id: &str) {
-        let notify = if let Ok(mut guard) = self.inner.lock() {
-            let notify = match guard.get(key) {
-                Some(OutboundDedupState::InFlight { notify }) => Some(notify.clone()),
-                _ => None,
-            };
-            guard.insert(
-                key.to_string(),
-                OutboundDedupState::Delivered(message_id.to_string()),
-            );
-            notify
-        } else {
-            None
-        };
-        if let Some(notify) = notify {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let row = guard.entry(key.to_owned()).or_default();
+        row.delivered = Some(message_id.to_owned());
+        if let Some(notify) = row.active.take() {
             notify.notify_waiters();
         }
     }
 
-    /// Atomically claims `key` for a send attempt.
     pub(crate) fn reserve(&self, key: &str) -> OutboundDedupClaim {
-        if let Ok(mut guard) = self.inner.lock() {
-            match guard.get(key) {
-                Some(OutboundDedupState::Delivered(message_id)) => {
-                    return OutboundDedupClaim::Duplicate(message_id.clone());
-                }
-                Some(OutboundDedupState::InFlight { notify }) => {
-                    return OutboundDedupClaim::InFlight(OutboundDedupInFlight {
-                        key: key.to_string(),
-                        dedup: self.clone(),
-                        notify: notify.clone(),
-                    });
-                }
-                None => {
-                    let notify = Arc::new(Notify::new());
-                    guard.insert(key.to_string(), OutboundDedupState::InFlight { notify });
-                    return OutboundDedupClaim::Reserved(OutboundDedupReservation {
-                        key: key.to_string(),
-                        dedup: self.clone(),
-                        completed: false,
-                    });
-                }
-            }
+        self.reserve_plan(key, None)
+            .expect("distinct v3 and manual namespaces")
+    }
+
+    pub(super) fn reserve_plan(
+        &self,
+        key: &str,
+        plan: Option<[u8; 32]>,
+    ) -> Option<OutboundDedupClaim> {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let row = guard
+            .entry(key.to_owned())
+            .or_insert_with(|| OutboundDedupState {
+                plan,
+                ..Default::default()
+            });
+        if row.plan != plan {
+            return None;
         }
-        OutboundDedupClaim::InFlight(OutboundDedupInFlight {
-            key: key.to_string(),
-            dedup: self.clone(),
-            notify: Arc::new(Notify::new()),
+        Some(if let Some(message_id) = &row.delivered {
+            OutboundDedupClaim::Duplicate(message_id.clone())
+        } else if let Some(notify) = &row.active {
+            OutboundDedupClaim::InFlight(OutboundDedupInFlight {
+                key: key.to_owned(),
+                dedup: self.clone(),
+                notify: notify.clone(),
+            })
+        } else {
+            row.active = Some(Arc::new(Notify::new()));
+            OutboundDedupClaim::Reserved(OutboundDedupReservation {
+                key: key.to_owned(),
+                dedup: self.clone(),
+                completed: false,
+                confirmed: row.confirmed,
+            })
         })
     }
 
     fn release_inflight(&self, key: &str) {
-        let notify = if let Ok(mut guard) = self.inner.lock() {
-            match guard.get(key) {
-                Some(OutboundDedupState::InFlight { notify }) => {
-                    let notify = notify.clone();
-                    guard.remove(key);
-                    Some(notify)
-                }
-                _ => None,
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(row) = guard.get_mut(key)
+            && let Some(notify) = row.active.take()
+        {
+            if row.plan.is_none() {
+                guard.remove(key);
             }
-        } else {
-            None
-        };
-        if let Some(notify) = notify {
             notify.notify_waiters();
         }
     }
 
     fn inflight_matches(&self, key: &str, expected: &Arc<Notify>) -> Option<bool> {
         let guard = self.inner.lock().ok()?;
-        Some(matches!(
-            guard.get(key),
-            Some(OutboundDedupState::InFlight { notify }) if Arc::ptr_eq(notify, expected)
-        ))
+        Some(
+            guard
+                .get(key)
+                .and_then(|row| row.active.as_ref())
+                .is_some_and(|active| Arc::ptr_eq(active, expected)),
+        )
     }
 }
 
-#[derive(Clone)]
-enum OutboundDedupState {
-    InFlight { notify: Arc<Notify> },
-    Delivered(String),
+#[derive(Default)]
+struct OutboundDedupState {
+    active: Option<Arc<Notify>>,
+    delivered: Option<String>,
+    plan: Option<[u8; 32]>,
+    confirmed: usize,
 }
 
 pub enum OutboundDedupClaim {
@@ -204,9 +194,18 @@ pub struct OutboundDedupReservation {
     key: String,
     dedup: OutboundDeduper,
     completed: bool,
+    pub(super) confirmed: usize,
 }
 
 impl OutboundDedupReservation {
+    pub(super) fn confirm_chunk(&self) {
+        let mut guard = self.dedup.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .get_mut(&self.key)
+            .expect("reserved delivery")
+            .confirmed += 1;
+    }
+
     pub(crate) fn record(&mut self, message_id: &str) {
         self.dedup.record(&self.key, message_id);
         self.completed = true;
