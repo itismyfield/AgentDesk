@@ -216,11 +216,7 @@ fn tmux_launch_creates_no_session_for_herdr_or_hold_judgements_pg() {
         let cwd = root.path().to_str().unwrap();
         for (label, channel, _, admitted) in &rows {
             for provider in [ProviderKind::Claude, ProviderKind::Codex] {
-                let direct = require_tmux_create_permit(
-                    None,
-                    Some(*channel),
-                    provider,
-                );
+                let direct = require_tmux_create_permit(None, Some(*channel), provider);
                 assert_eq!(direct.is_ok(), *label == "tmux_child", "direct {label}");
             }
             let tmux = format!("AgentDesk-claude-s2g-{label}");

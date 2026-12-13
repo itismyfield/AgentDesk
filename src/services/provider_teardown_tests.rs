@@ -71,7 +71,9 @@ fn tmux_create_permit_only_admits_matching_tmux_judgement() {
     use crate::services::herdr_launch::HERDR_NOT_ADMITTED;
     use crate::services::provider::ProviderKind;
     use crate::services::session_host::host_decision::HoldReason;
-    use crate::services::session_host::thread_launch::{HerdrLaunchKind, ThreadLaunch, require_tmux_create_permit};
+    use crate::services::session_host::thread_launch::{
+        HerdrLaunchKind, ThreadLaunch, require_tmux_create_permit,
+    };
 
     let endpoint = crate::config::session_hosts::ChannelEndpoint {
         key: "ep".into(),
