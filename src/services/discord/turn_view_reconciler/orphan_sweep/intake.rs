@@ -247,7 +247,7 @@ async fn clear_locked(
     }
     if !terminal
         && let Some((reason, detail)) =
-            native_hold_reason(shared, target, *native_generation, native_pass).await?
+            native_hold_reason(shared, target, *native_generation, native_pass, |_| {}).await?
     {
         let Ok(overdue) = cutoff.duration_since(modified) else {
             return Err((reason, detail));
@@ -319,6 +319,7 @@ async fn native_hold_reason(
     target: TurnViewTarget,
     settled_generation: Option<u64>,
     native: &NativePass,
+    observe: impl FnMut(&Path) + Send + 'static,
 ) -> Result<Option<Deferral>, Deferral> {
     if shared.provider != ProviderKind::Claude {
         return Ok(None);
@@ -330,7 +331,7 @@ async fn native_hold_reason(
                 let root = crate::services::discord::runtime_store::runtime_root()
                     .ok_or(("native_runtime_root_unavailable", None))?;
                 tokio::task::spawn_blocking(move || {
-                    NativeCustodySweep::read(&root)
+                    NativeCustodySweep::read(&root, observe)
                         .map(Arc::new)
                         .map_err(|error| ("native_custody_unreadable", Some(error)))
                 })
@@ -378,7 +379,7 @@ async fn native_hold_reason(
     }
     #[cfg(not(unix))]
     {
-        let _ = (target, settled_generation, native);
+        let _ = (target, settled_generation, native, observe);
         Ok(None)
     }
 }
@@ -580,7 +581,7 @@ mod custody {
     }
 
     impl NativeCustodySweep {
-        pub(super) fn read(root: &Path) -> Result<Self, String> {
+        pub(super) fn read(root: &Path, mut observe: impl FnMut(&Path)) -> Result<Self, String> {
             let provider = ProviderKind::Claude;
             let history = Watched::read(root.join("injected_frames.json"), true)?;
             let custody = root.join("discord_custody").join(provider.as_str());
@@ -602,6 +603,7 @@ mod custody {
                             witnesses.add(scope, path.to_path_buf())?;
                         }
                     }
+                    observe(path);
                     Ok(())
                 })?;
             let mut messages = BTreeMap::<_, Vec<_>>::new();
@@ -700,20 +702,25 @@ mod tests {
             })
             .unwrap()
             .path();
-        let (_release, wait) = tokio::sync::oneshot::channel();
-        let observer = inflight::SidecarAttemptProbe::new(root, wait);
+        let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let observe_copy = {
+            let (reads, copy) = (Arc::clone(&reads), copy.clone());
+            move |path: &Path| {
+                if path == copy.as_path() {
+                    reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
+        };
         let pass = NativePass::default();
+        let held = |target| native_hold_reason(&shared, target, None, &pass, observe_copy.clone());
         let target = |channel, message| {
             TurnViewTarget::intake_user_message(ChannelId::new(channel), MessageId::new(message))
         };
         assert_eq!(
-            native_hold_reason(&shared, target(channel, channel + 1), None, &pass).await,
+            held(target(channel, channel + 1)).await,
             Ok(Some(("native_input_owned", None))),
         );
-        assert_eq!(
-            native_hold_reason(&shared, target(channel, channel + 2), None, &pass).await,
-            Ok(None),
-        );
+        assert_eq!(held(target(channel, channel + 2)).await, Ok(None),);
         let modified = fs::metadata(&copy).unwrap().modified().unwrap();
         let original = fs::read(&copy).unwrap();
         let mut bytes = original.clone();
@@ -726,19 +733,16 @@ mod tests {
             .set_modified(modified)
             .unwrap();
         assert_eq!(
-            native_hold_reason(&shared, target(channel, channel + 2), None, &pass).await,
+            held(target(channel, channel + 2)).await,
             Err(("native_custody_snapshot_changed", None)),
         );
-        assert_eq!(
-            native_hold_reason(&shared, target(channel + 100, channel + 101), None, &pass).await,
-            Ok(None),
-        );
-        assert_eq!(observer.counts().sources[&copy][1], 1);
+        assert_eq!(held(target(channel + 100, channel + 101)).await, Ok(None),);
+        assert_eq!(reads.load(std::sync::atomic::Ordering::Relaxed), 1);
 
         let broken = NativePass::default();
         let unrelated = target(channel + 100, channel + 101);
         assert_eq!(
-            native_hold_reason(&shared, unrelated, None, &broken)
+            native_hold_reason(&shared, unrelated, None, &broken, |_| {})
                 .await
                 .unwrap_err()
                 .0,
@@ -746,14 +750,14 @@ mod tests {
         );
         fs::write(copy, original).unwrap();
         assert_eq!(
-            native_hold_reason(&shared, unrelated, None, &broken)
+            native_hold_reason(&shared, unrelated, None, &broken, |_| {})
                 .await
                 .unwrap_err()
                 .0,
             "native_custody_unreadable",
         );
         assert_eq!(
-            native_hold_reason(&shared, unrelated, None, &NativePass::default()).await,
+            native_hold_reason(&shared, unrelated, None, &NativePass::default(), |_| {}).await,
             Ok(None),
         );
     }
@@ -775,7 +779,7 @@ mod tests {
             MessageId::new(channel + 1),
         );
         assert_eq!(
-            native_hold_reason(&shared, target, None, &pass).await,
+            native_hold_reason(&shared, target, None, &pass, |_| {}).await,
             Ok(None)
         );
         let before = fs::symlink_metadata(&link).unwrap().modified().unwrap();
@@ -785,11 +789,11 @@ mod tests {
             before
         );
         assert_eq!(
-            native_hold_reason(&shared, target, None, &pass).await,
+            native_hold_reason(&shared, target, None, &pass, |_| {}).await,
             Err(("native_custody_snapshot_changed", None)),
         );
         assert_eq!(
-            native_hold_reason(&shared, target, None, &NativePass::default()).await,
+            native_hold_reason(&shared, target, None, &NativePass::default(), |_| {}).await,
             Ok(Some(("native_input_owned", None))),
         );
     }

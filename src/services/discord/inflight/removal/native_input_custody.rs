@@ -196,11 +196,6 @@ pub(in crate::services::discord) fn native_boot_records_held(
                 let copy = revision.join(name);
                 regular(&copy, "native custody copy is not a file")?;
                 visit(Some(&episode_path), &copy)?;
-                #[cfg(test)]
-                super::super::store::boot_observation::attempt(
-                    &copy,
-                    super::super::store::boot_observation::Attempt::Read,
-                );
                 let bytes = fs::read(&copy).map_err(|e| format!("{}: {e}", copy.display()))?;
                 if entry["sha256"].as_str() != Some(sha(&bytes).as_str()) {
                     return Err("native custody digest mismatch".into());
