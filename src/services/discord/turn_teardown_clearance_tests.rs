@@ -172,7 +172,7 @@ fn tmux_launch_creates_no_session_for_herdr_or_hold_judgements_pg() {
                 Some(Some(HostedState::Pending)),
                 false,
             ),
-            ("unresolved_child", 8_118_713, None, false),
+            ("unresolved_child", 8_118_713, Some(None), true),
             ("tmux_child", 8_118_714, Some(None), true),
             ("legacy_herdr_child", 8_118_715, Some(None), true),
         ];

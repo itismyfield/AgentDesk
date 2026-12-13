@@ -513,6 +513,44 @@ fn act_child_clear_closes_only_the_captured_pane_pg() {
             .unwrap();
             assert_eq!(preserved, (document, "keep-selector".into()));
         }
+        let unplaced_child = CHANNEL + 3;
+        let _unplaced_parent =
+            force_relation_for_test(unplaced_child, Relation::Child { parent: CHANNEL });
+        let logical = "AgentDesk-claude-s2-unplaced";
+        let unplaced_key = format!("claude/{}/{}:{logical}", node.shared.token_hash, herdr::NODE);
+        let mut unplaced = execution.clone();
+        unplaced.state = herdr::HostedState::Retired;
+        unplaced.execution_nonce = "s2-unplaced-nonce".into();
+        unplaced.owner.channel_id = unplaced_child.to_string();
+        unplaced.owner.logical_key = logical.into();
+        unplaced.source_ref.channel = unplaced_child.to_string();
+        unplaced.source_ref.logical_key = logical.into();
+        unplaced.source_ref.execution_nonce = unplaced.execution_nonce.clone();
+        (unplaced.location, unplaced.expected) = (None, None);
+        sqlx::query(
+            "INSERT INTO sessions (session_key, provider, status, identity_kind, discord_token_hash,
+                                   channel_id, hosted_execution, claude_session_id)
+             VALUES ($1, 'claude', 'idle', 'discord_channel', $2, $3, $4, 'unplaced-selector')",
+        )
+        .bind(&unplaced_key)
+        .bind(&node.shared.token_hash)
+        .bind(unplaced_child.to_string())
+        .bind(serde_json::to_value(&unplaced).unwrap())
+        .execute(&node.pool)
+        .await
+        .unwrap();
+        let unplaced_agent = "herdr-unplaced-reset";
+        slot(&node.pool, unplaced_agent, &[unplaced_child]).await;
+        assert_eq!(
+            reset_slot_thread_bindings_excluding_pg(
+                slot_row_host_refusal, &node.pool, unplaced_agent, 0, None, None,
+            )
+            .await
+            .unwrap(),
+            (1, 1, 1),
+        );
+        assert_eq!(archive.take_patches(), [unplaced_child]);
+        assert_eq!(slot_map(&node.pool, unplaced_agent).await, ["{}"]);
         assert_eq!(closes(&rig), 1);
         assert!(!herdr::held());
         node.finish().await;

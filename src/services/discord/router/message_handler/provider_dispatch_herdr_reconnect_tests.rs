@@ -256,7 +256,6 @@ fn t_s2_6_t_s2_9_child_boot_holds_replay_until_its_own_pane_and_source_bind_pg()
     let _runtime = fx.rt.enter();
     let _registry = fx.rig.registry_on_this_thread();
     let _hosts = crate::config::session_hosts::force_config_for_test(&config);
-    let _relation = force_relation_for_test(CHANNEL, Relation::Child { parent });
     let mut shared =
         crate::services::discord::make_shared_data_for_tests_with_storage(Some(fx.pool.clone()));
     let data = Arc::get_mut(&mut shared).unwrap();
@@ -268,6 +267,15 @@ fn t_s2_6_t_s2_9_child_boot_holds_replay_until_its_own_pane_and_source_bind_pg()
     WAKES.store(0, Ordering::SeqCst);
     reset();
     let held = || restart_gate::inflight("claude", TOKEN, CHANNEL);
+    {
+        let _unresolved = force_relation_for_test(CHANNEL, Relation::Unresolved);
+        assert!(reconnect_at_boot(&shared));
+        assert!(held(), "an unresolved child's replay is held, not refused");
+        reconnect_restarted_herdr_with_shared(&shared, &shared.provider);
+        assert!(held(), "it stays held until its relation resolves");
+        assert_eq!(WAKES.load(Ordering::SeqCst), 0);
+    }
+    let _relation = force_relation_for_test(CHANNEL, Relation::Child { parent });
     fx.rig.show_panes(&[]);
     let channel = ChannelId::new(CHANNEL);
     let busy = UnplacedLease::try_acquire(shared.as_ref(), channel).unwrap();

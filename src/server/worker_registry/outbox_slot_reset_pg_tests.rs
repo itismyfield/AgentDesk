@@ -61,6 +61,7 @@ struct RestThread {
     parent: u64,
     locked: bool,
     unreadable: bool,
+    deleted: bool,
     messages: u64,
     age_minutes: i64,
     reads: usize,
@@ -76,6 +77,9 @@ async fn read_thread(
     let mut threads = threads.lock().unwrap();
     let thread = threads.get_mut(&id).ok_or(StatusCode::NOT_FOUND)?;
     thread.reads += 1;
+    if thread.deleted {
+        return Err(StatusCode::NOT_FOUND);
+    }
     if thread.unreadable {
         return Err(StatusCode::SERVICE_UNAVAILABLE);
     }
@@ -100,7 +104,10 @@ async fn archive_thread(
         return Err(StatusCode::BAD_REQUEST);
     }
     let mut threads = threads.lock().unwrap();
-    let thread = threads.get_mut(&id).ok_or(StatusCode::NOT_FOUND)?;
+    let thread = threads
+        .get_mut(&id)
+        .filter(|thread| !thread.deleted)
+        .ok_or(StatusCode::NOT_FOUND)?;
     thread.patches += 1;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -244,6 +251,7 @@ impl Fixture {
                 parent,
                 locked: agent == "locked",
                 unreadable: agent == "unreadable",
+                deleted: agent == "deleted",
                 messages,
                 age_minutes,
                 ..RestThread::default()
@@ -354,6 +362,7 @@ async fn check_outbox_reset(explicit: bool) {
     let mut blocked = BTreeSet::new();
     let mut cases = CASES.to_vec();
     cases.push(("unreadable", Stored::Legacy, "claude"));
+    cases.push(("deleted", Stored::Legacy, "claude"));
     if !explicit {
         cases.extend([
             ("aged", Stored::Legacy, "claude"),
@@ -480,14 +489,14 @@ async fn check_outbox_reset(explicit: bool) {
     let mut expected_guard_threads = Vec::new();
     for (agent, parent, original) in before {
         let thread = parent + 1;
-        let should_clear = matches!(agent, "legacy" | "aged" | "locked");
+        let should_clear = matches!(agent, "legacy" | "aged" | "locked" | "deleted");
         let (patches, reads) = {
             let threads = fixture.threads.lock().unwrap();
             (threads[&thread].patches, threads[&thread].reads)
         };
         assert_eq!(
             patches,
-            usize::from(should_clear),
+            usize::from(should_clear && agent != "deleted"),
             "REST archive PATCHes for {agent}"
         );
         if should_clear {
@@ -500,7 +509,10 @@ async fn check_outbox_reset(explicit: bool) {
         } else {
             assert_eq!(thread_rows(pool, thread).await, original, "{agent} session");
         }
-        if matches!(agent, "legacy" | "hosted" | "unknown" | "aged" | "locked") {
+        if matches!(
+            agent,
+            "legacy" | "hosted" | "unknown" | "aged" | "locked" | "deleted"
+        ) {
             expected_guard_threads.push(thread);
         }
         let maps = slot_map(pool, agent).await;
