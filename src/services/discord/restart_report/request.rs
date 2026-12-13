@@ -1,6 +1,6 @@
 use super::*;
 use crate::domain::lifecycle::InflightRestartMode;
-use crate::services::discord::inflight::load_inflight_state_read_only;
+use crate::services::discord::inflight::{self, load_inflight_state_read_only};
 
 pub(crate) fn requesting_turn_nonce(context: &RestartReportContext) -> Option<String> {
     load_inflight_state_read_only(&context.provider, context.channel_id)
@@ -47,21 +47,47 @@ pub(in crate::services::discord) fn record_committed_handoff(
             .filter(|id| *id != 0),
         channel_name: None,
     };
-    let reports = restart_reports_root().ok_or("restart report unavailable")?;
     let attempt = RestartAttempt(nonce.to_owned());
-    let path = restart_attempt_report_path(&reports, &context, &attempt);
+    let path =
+        bound_path(&context.provider, channel_id, nonce).ok_or("restart report unavailable")?;
     let _lock = lock_restart_report_path(&path)?;
-    if load_report(&path)?.is_none() {
-        let turn = field("report_turn")
-            .filter(|turn| !turn.is_empty())
-            .and_then(|turn| {
-                load_inflight_state_read_only(&context.provider, context.channel_id).filter(|row| {
-                    row.restart_mode == Some(InflightRestartMode::DrainRestart)
-                        && row.restart_generation == Some(generation)
-                        && row.turn_nonce.as_deref() == Some(turn)
-                })
-            });
-        write_restart_report(&path, &context, None, &attempt, None, turn.as_ref())?;
+    let mut guard = field("report_turn")
+        .filter(|turn| !turn.is_empty())
+        .and_then(|turn| {
+            let row = load_inflight_state_read_only(&context.provider, channel_id)?;
+            (row.turn_nonce.as_deref() == Some(turn))
+                .then(|| inflight::InflightEpisodePin::from_state(&row))
+        })
+        .map(|pin| {
+            inflight::lock_inflight_episode(&context.provider, channel_id, &pin)
+                .map_err(|_| "restart episode changed")
+        })
+        .transpose()?
+        .filter(|guard| {
+            guard.state().restart_mode == Some(InflightRestartMode::DrainRestart)
+                && guard.state().restart_generation == Some(generation)
+        });
+    let row = guard.as_ref().map(inflight::LockedInflightEpisode::state);
+    if let Some(report) = load_report(&path)? {
+        if report.attempt != attempt
+            || report.generation != generation
+            || report.turn_id != row.map(inflight::InflightTurnState::effective_finalizer_turn_id)
+        {
+            return Err("restart handoff changed".into());
+        }
+    } else {
+        write_restart_report(&path, &context, None, &attempt, None, row)?;
+    }
+    if let Some(guard) = guard.as_mut()
+        && guard.state().restart_attempt.as_deref() != Some(nonce)
+    {
+        let mut updated = guard.state().clone();
+        updated.restart_attempt = Some(attempt.0);
+        if guard.persist_verified_under_guard(&updated, "record_committed_handoff")
+            != inflight::GuardedSaveOutcome::Saved
+        {
+            return Err("restart attempt not persisted".into());
+        }
     }
     Ok(())
 }

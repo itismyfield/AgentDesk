@@ -1,6 +1,5 @@
 use super::*;
 use crate::services::discord::outbound::confirmation::send_terminal_notice_http_once;
-use crate::services::discord::outbound::restart_report_types::RestartCompletionReport;
 use crate::services::discord::scheduled_turn::ScheduledTurnMark;
 use crate::services::tui_o::shadow::ShadowProvider;
 use crate::services::tui_o::store::restart_notice::{Intent, reserve_direct};
@@ -26,7 +25,6 @@ fn shadow_for(provider: &ProviderKind, kind: Option<RuntimeHandoffKind>) -> Opti
 pub(super) fn downtime_provider(
     provider: &ProviderKind,
     row: &inflight::InflightTurnState,
-    report: &RestartCompletionReport,
 ) -> Option<ShadowProvider> {
     if row.silent_turn
         || row.headless_process_start
@@ -36,7 +34,7 @@ pub(super) fn downtime_provider(
     {
         return None;
     }
-    shadow_for(provider, row.own_channel_kind(report.channel_id))
+    shadow_for(provider, row.own_channel_kind(row.channel_id))
 }
 
 pub(super) async fn schedule(
@@ -49,8 +47,10 @@ pub(super) async fn schedule(
     _o_owner: Option<&ProviderKind>,
 ) -> bool {
     #[cfg(unix)]
-    if let Some(owner) = _o_owner {
-        super::super::outbound::completed_turn_ledger::o_pending::capture(owner, row).await;
+    if let Some(owner) = _o_owner
+        && !super::super::outbound::completed_turn_ledger::o_pending::capture(owner, row).await
+    {
+        return false;
     }
     let Some(intent) = Intent::exact(
         channel.get(),

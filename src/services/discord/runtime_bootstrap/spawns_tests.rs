@@ -6,6 +6,29 @@
 
 use super::*;
 
+#[cfg(all(test, unix))]
+pub(in crate::services::discord) async fn commit_restart_for_tests(
+    shared: &Arc<SharedData>,
+    context: &crate::services::discord::restart_report::RestartReportContext,
+) -> String {
+    let root = runtime_store::agentdesk_root().unwrap();
+    let nonce = uuid::Uuid::new_v4().to_string();
+    crate::cli::dcserver_restart_marker::create_quick_restart_marker_for_attempt(
+        &root,
+        "test",
+        nonce.clone(),
+        Some(context),
+    )
+    .unwrap();
+    assert!(carried_restart_marked(&context.provider).await);
+    let mut guard =
+        DeferredRestartCancellationGuard::new(shared.clone(), root.clone(), nonce.clone());
+    assert!(commit_deferred_restart_sentinel(&root, &context.provider, &nonce, &guard).unwrap());
+    guard.disarm();
+    identity_safe_dispose_restart_marker(&root, &nonce);
+    nonce
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn official_restart_records_one_handoff_for_its_turn_and_generation() {

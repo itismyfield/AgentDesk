@@ -134,7 +134,9 @@ Reboot ==
     /\ boots = 0
     /\ boots' = 1
     /\ restartNotices' = [e \in Episodes |->
-        IF restartNotices[e].phase = "post"
+        IF restartNotices[e].phase = "reserved"
+        THEN [restartNotices[e] EXCEPT !.phase = "unknown"]
+        ELSE IF restartNotices[e].phase = "post"
         THEN [restartNotices[e] EXCEPT !.phase = "noCard"]
         ELSE IF restartNotices[e].phase = "uncertain" /\ Mut = "blindRetry"
         THEN [restartNotices[e] EXCEPT !.phase = "prepared"]

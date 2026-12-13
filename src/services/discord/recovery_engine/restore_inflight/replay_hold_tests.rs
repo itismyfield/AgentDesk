@@ -771,6 +771,7 @@ async fn i7441b_restore_marker_three_completion_paths_then_aged_scan_pg() {
                 "all recovery cases share the same test DB"
             );
             let covered = variant == 0;
+            let _birth = crate::services::discord::runtime_store::allocate_and_publish_process_generation_for_tests(true);
             let f = Fixture::new(
                 744140 + mode * 10 + variant,
                 ProviderKind::Claude,
@@ -816,6 +817,9 @@ async fn i7441b_restore_marker_three_completion_paths_then_aged_scan_pg() {
                 "{terminal}"
             )
             .unwrap();
+            if mode == 0 {
+                row.input_origin_ids = vec![format!("origin-{}", row.channel_id)];
+            }
             inflight::save_inflight_state(&row).unwrap();
             if mode == 0 {
                 let context = restart_report::RestartReportContext::from_bridge(
@@ -824,18 +828,30 @@ async fn i7441b_restore_marker_three_completion_paths_then_aged_scan_pg() {
                     None,
                     None,
                 );
-                restart_report::announce_restart(&context).unwrap();
+                crate::services::discord::runtime_bootstrap::commit_restart_for_tests(
+                    &shared, &context,
+                )
+                .await;
             }
+            let _restart = crate::services::discord::runtime_store::allocate_and_publish_process_generation_for_tests(true);
             let session = HostSessionRef::tmux(row.tmux_session_name.as_ref().unwrap());
             let _live = InjectedLivenessGuard::set(session.clone(), HostLiveness::Live);
             let _present = InjectedPresenceGuard::set(session, HostPresence::Present);
-            restore_inflight::restore_inflight_states(
-                &http,
-                &shared,
-                &ProviderKind::Claude,
-                vec![row.clone()],
-            )
-            .await;
+            if mode == 0 {
+                restore_inflight_turns(&http, &shared, &ProviderKind::Claude).await;
+                assert!(!sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM turns WHERE turn_id=$1 AND terminal_outcome IS NOT NULL)")
+                    .bind(crate::db::turns::discord_turn_id(row.channel_id, row.user_msg_id))
+                    .fetch_one(&pool).await.unwrap());
+            } else {
+                restore_inflight::restore_inflight_states(
+                    &http,
+                    &shared,
+                    &ProviderKind::Claude,
+                    vec![row.clone()],
+                    &mut Default::default(),
+                )
+                .await;
+            }
             assert!(
                 inflight::load_inflight_state(&ProviderKind::Claude, row.channel_id).is_none(),
                 "restore mode {mode} must clear its captured row"
@@ -875,6 +891,17 @@ async fn i7441b_restore_marker_three_completion_paths_then_aged_scan_pg() {
                 crate::services::discord::catch_up::classification_order_tests::i7441_tests::assert_aged_o_unsettled(root.path(),&shared,ChannelId::new(row.channel_id),MessageId::new(row.user_msg_id)).await;
             }
             let turn = crate::db::turns::discord_turn_id(row.channel_id, row.user_msg_id);
+            if mode == 0 && covered {
+                let receipt: (Vec<String>, String) = sqlx::query_as(
+                    "SELECT consumed_origin_ids,terminal_outcome FROM turns WHERE turn_id=$1",
+                )
+                .bind(&turn)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+                assert!(receipt.0.contains(&row.input_origin_ids[0]));
+                assert_eq!(receipt.1, "completed");
+            }
             let delivered = crate::db::turns::delivered_discord_turn_ids(&pool, &[&turn])
                 .await
                 .unwrap();

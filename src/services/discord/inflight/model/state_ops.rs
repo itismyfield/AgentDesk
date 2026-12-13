@@ -23,6 +23,7 @@ impl InflightTurnState {
     pub fn clear_restart_mode(&mut self) {
         self.restart_mode = None;
         self.restart_generation = None;
+        self.restart_attempt = None;
     }
 
     pub fn set_worktree_context(

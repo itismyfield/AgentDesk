@@ -9,20 +9,22 @@ pub(super) async fn settle(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     state: &inflight::InflightTurnState,
-    report: &RestartCompletionReport,
+    shadow: Option<crate::services::tui_o::shadow::ShadowProvider>,
+    report: Option<&RestartCompletionReport>,
     (path, confirmed_end): (&str, u64),
 ) {
+    use crate::db::turns::TerminalOutcome::Failed;
+    let pool = shared.pg_pool.as_ref();
     let channel = ChannelId::new(state.channel_id);
     let mut answer = extract_response_from_output(path, state.last_offset);
     if answer.trim().is_empty() {
         answer.clone_from(&state.full_response);
     }
-    let delivery = if let Some(shadow) = restart_notice::downtime_provider(provider, state, report)
-    {
+    let delivery = if let Some(shadow) = shadow {
         let Ok(owned) = completion_delivery::o_owns_recovery_body(state, state.channel_id) else {
             return;
         };
-        restart_notice::schedule(
+        if !restart_notice::schedule(
             http,
             shared,
             state,
@@ -31,7 +33,16 @@ pub(super) async fn settle(
             "",
             owned.then_some(provider),
         )
-        .await;
+        .await
+        {
+            return;
+        }
+        if !owned
+            && ((state.owes_origin_receipt() && pool.is_none())
+                || !receipt_settle::record(pool, state, Failed, chrono::Utc::now()).await)
+        {
+            return;
+        }
         RecoveryRelayOutcome::NoticeOnly
     } else {
         let text = if answer.trim().is_empty() {
@@ -79,43 +90,31 @@ pub(super) async fn settle(
         outcome
     };
 
-    let dispatch = parse_dispatch_id(&state.user_text).or(lookup_pending_dispatch_for_thread(
-        shared.api_port,
-        state.channel_id,
-    )
-    .await);
-    let evidence = if shared.pg_pool.is_some() && (delivery.delivered() || dispatch.is_some()) {
-        let dispatch_id = dispatch.as_deref().or(state.dispatch_id.as_deref());
-        if let Some(user) = optional_message_id(state.user_msg_id) {
-            let (session, usage) = extract_turn_analytics_from_output(
-                path,
-                state.turn_start_offset.unwrap_or(state.last_offset),
-            );
-            turn_bridge::persist_turn_analytics_row_with_handles(
-                shared.pg_pool.as_ref(),
-                provider,
-                channel,
-                user,
-                resolve_role_binding(channel, state.channel_name.as_deref()).as_ref(),
-                dispatch_id,
-                state.session_key.as_deref(),
-                session.as_deref().or(state.session_id.as_deref()),
-                state,
-                usage.unwrap_or_default(),
-                recovered_turn_duration_ms(Some(&state.started_at)).unwrap_or(0),
-            );
-        }
-        analytics_transcript::persist_transcript_evidence(
-            shared.pg_pool.as_ref(),
+    let dispatch = match state
+        .dispatch_id
+        .clone()
+        .or_else(|| parse_dispatch_id(&state.user_text))
+    {
+        Some(id) => Some(id),
+        None => lookup_pending_dispatch_for_thread(shared.api_port, state.channel_id).await,
+    };
+    let evidence = if delivery.delivered() || dispatch.is_some() {
+        let analytics = extract_turn_analytics_from_output(
+            path,
+            state.turn_start_offset.unwrap_or(state.last_offset),
+        );
+        persist_recovered_transcript(
+            pool,
             provider,
             state,
-            dispatch_id,
+            dispatch.as_deref(),
             &answer,
             delivery,
+            analytics,
         )
         .await
     } else {
-        !answer.trim().is_empty()
+        false
     };
     if let Some(did) = dispatch.as_deref()
         && (!evidence || !complete_dispatch(shared, did).await)
@@ -130,19 +129,18 @@ pub(super) async fn settle(
         "recovery_interrupted_during_downtime"
     };
     finish_recovered_turn_mailbox(shared, provider, channel, reason).await;
-    let cleared = inflight::clear_inflight_state_for_reconcile(provider, state);
-    if delivery.delivered()
-        || matches!(
-            cleared,
-            inflight::ReconcileClearOutcome::Delegated(inflight::GuardedClearOutcome::Cleared)
-        )
+    if delivery.delivered() {
+        inflight::clear_inflight_state_for_reconcile(provider, state);
+    } else if inflight::GuardedClearOutcome::for_downtime(provider, state)
+        != inflight::GuardedClearOutcome::Cleared
     {
-        (shared.runtime_ports.clear_loaded_restart_report)(Some(report));
-        if delivery == RecoveryRelayOutcome::NoticeOnly {
-            crate::services::discord::queue_io::input_owner::closed::closed(
-                shared, provider, channel, reason,
-            );
-        }
+        return;
+    }
+    (shared.runtime_ports.clear_loaded_restart_report)(report);
+    if delivery == RecoveryRelayOutcome::NoticeOnly {
+        crate::services::discord::queue_io::input_owner::closed::closed(
+            shared, provider, channel, reason,
+        );
     }
 }
 

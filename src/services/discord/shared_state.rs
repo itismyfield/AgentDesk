@@ -37,7 +37,8 @@ type CatchUpRetrySweep = for<'a> fn(
 pub struct RuntimePorts {
     pub catch_up_retry_sweep: CatchUpRetrySweep,
     pub clear_restart_report_for_orphan: fn(&ProviderKind, u64),
-    pub load_restart_report: fn(&ProviderKind, u64) -> Option<RestartCompletionReport>,
+    pub load_restart_report:
+        fn(&ProviderKind, &super::inflight::InflightTurnState) -> Option<RestartCompletionReport>,
     pub clear_loaded_restart_report: fn(Option<&RestartCompletionReport>),
     pub idle_tmux_repair_ready_for_input: fn(&ProviderKind, u64, &str) -> bool,
     #[cfg(unix)]

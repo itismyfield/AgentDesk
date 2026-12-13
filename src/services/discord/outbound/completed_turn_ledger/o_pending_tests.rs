@@ -22,6 +22,7 @@ fn pending(id: u64, nonce: &str) -> Pending {
         version: 1,
         id,
         source_ids: Vec::new(),
+        origins: Vec::new(),
         nonce: nonce.into(),
         session: None,
         path: None,

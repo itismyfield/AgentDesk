@@ -10,13 +10,46 @@ pub struct SnapshotClearDetail {
 }
 
 impl GuardedClearOutcome {
-    /// `receipt_committed` lets a prior generation's DrainRestart marker pass: the drained
-    /// execution already ended and its receipt is in PG, so there is nothing left to resume.
     #[cfg(unix)]
     pub fn for_native_snapshot_with_detail(
         provider: &ProviderKind,
         snapshot: &InflightTurnState,
         receipt_committed: bool,
+    ) -> (Self, SnapshotClearDetail) {
+        Self::checked(provider, snapshot, receipt_committed, |current| {
+            snapshot
+                .hosted_execution_nonce
+                .as_ref()
+                .is_some_and(|nonce| !nonce.is_empty())
+                && current.hosted_execution_nonce == snapshot.hosted_execution_nonce
+        })
+    }
+
+    pub(in crate::services::discord) fn for_downtime(
+        provider: &ProviderKind,
+        snapshot: &InflightTurnState,
+    ) -> Self {
+        Self::checked(provider, snapshot, true, |current| {
+            current.prior_drain_restart()
+                && current.restart_generation == snapshot.restart_generation
+                && current.restart_attempt == snapshot.restart_attempt
+                && current.turn_nonce.as_deref().is_some_and(|n| !n.is_empty())
+        })
+        .0
+    }
+
+    pub(in crate::services::discord) fn for_snapshot_with_detail(
+        provider: &ProviderKind,
+        snapshot: &InflightTurnState,
+    ) -> (Self, SnapshotClearDetail) {
+        Self::checked(provider, snapshot, false, |_| true)
+    }
+
+    fn checked(
+        provider: &ProviderKind,
+        snapshot: &InflightTurnState,
+        settled: bool,
+        matches: impl FnOnce(&InflightTurnState) -> bool,
     ) -> (Self, SnapshotClearDetail) {
         let Some(root) = inflight_runtime_root() else {
             return (Self::Missing, detail("no_runtime_root", None));
@@ -29,51 +62,28 @@ impl GuardedClearOutcome {
             (&snapshot.updated_at, snapshot.save_generation),
             (
                 snapshot.effective_finalizer_turn_id(),
-                Some(&super::super::InflightEpisodePin::from_state(snapshot)),
+                Some(&InflightEpisodePin::from_state(snapshot)),
             ),
-            (receipt_committed, |current: &InflightTurnState| {
-                snapshot
-                    .hosted_execution_nonce
-                    .as_ref()
-                    .is_some_and(|nonce| !nonce.is_empty())
-                    && current.hosted_execution_nonce == snapshot.hosted_execution_nonce
-            }),
-        )
-    }
-
-    /// `clear_inflight_state_for_snapshot` with the lock-held reason behind its outcome.
-    pub(in crate::services::discord) fn for_snapshot_with_detail(
-        provider: &ProviderKind,
-        snapshot: &InflightTurnState,
-    ) -> (Self, SnapshotClearDetail) {
-        let Some(root) = inflight_runtime_root() else {
-            return (Self::Missing, detail("no_runtime_root", None));
-        };
-        clear_if_matches_generation_and_episode_in_root(
-            &root,
-            provider,
-            snapshot.channel_id,
-            &InflightTurnIdentity::from_state(snapshot),
-            snapshot.effective_finalizer_turn_id(),
-            (&snapshot.updated_at, snapshot.save_generation),
-            Some(&super::super::InflightEpisodePin::from_state(snapshot)),
+            (settled, matches),
         )
     }
 }
 
-fn prior_drain_restart(state: &InflightTurnState) -> bool {
-    state.restart_mode == Some(InflightRestartMode::DrainRestart)
-        && state.restart_generation.is_some_and(|generation| {
-            generation != 0
-                && generation < crate::services::discord::runtime_store::process_generation()
-        })
+impl InflightTurnState {
+    pub(in crate::services::discord) fn prior_drain_restart(&self) -> bool {
+        self.restart_mode == Some(InflightRestartMode::DrainRestart)
+            && self.restart_generation.is_some_and(|generation| {
+                generation != 0
+                    && generation < crate::services::discord::runtime_store::process_generation()
+            })
+    }
 }
 
 #[cfg(unix)]
 impl InflightTurnState {
     pub fn watchdog_may_settle_restart(&self) -> bool {
         self.restart_mode.is_none()
-            || (prior_drain_restart(self)
+            || (self.prior_drain_restart()
                 && self.user_msg_id != 0
                 && self
                     .hosted_execution_nonce
@@ -180,7 +190,7 @@ fn clear_snapshot_checked(
         Err(reason) => return (GuardedClearOutcome::Missing, detail(reason, None)),
     };
     let observed = Some(state.save_generation);
-    if state.restart_mode.is_some() && !(receipt_committed && prior_drain_restart(&state)) {
+    if state.restart_mode.is_some() && !(receipt_committed && state.prior_drain_restart()) {
         return (
             GuardedClearOutcome::PlannedRestartSkipped,
             detail("planned_restart", observed),
