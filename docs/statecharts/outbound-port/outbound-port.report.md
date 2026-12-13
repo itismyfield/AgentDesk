@@ -61,7 +61,7 @@ send가 어느 deduper를 쓰는지를 본다. `Entry`: caller가 공유 deduper
 | routine send | window 0(예약 없음), 결과 → Ok/Err | `discord_log.rs:572,626-650` |
 | 이슈 공지 send | review_notification(예약), Skip → Err | `src/services/issue_announcements.rs:393-420` |
 | dispatch 요약 send | review_notification(예약), Duplicate·Skip → Ok(()) | `src/services/dispatches/outbox_route.rs:491-515` |
-| 관측 | 매 raw HTTP 시도 begin/result 기록 뒤 반환 | `src/services/discord/outbound/raw_output.rs:136,153,190-200` |
+| 관측 | 매 raw HTTP 시도 begin/result 기록 뒤 반환 | [`outbound::raw_output` L136,153,190-200](https://github.com/itismyfield/AgentDesk/blob/ae9e46fdfe114591d20bce6abec816c0467f15d4/src/services/discord/outbound/raw_output.rs#L136-L200) |
 
 규칙: `ReplacementOnlyAfterAuthoritativeEditFailure`, `ObservedBeforeOutcome`, `NoDuplicatePost`, `OkHasReceipt`, `SettledOutcome`, PROPERTY `EveryRequestSettles`.
 
