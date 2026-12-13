@@ -4,6 +4,9 @@ use sqlx::{PgPool, Postgres, Row};
 
 use crate::db::agents::resolve_agent_channel_for_provider_pg;
 use crate::db::auto_queue::run_owner_guard as owner_guard;
+use crate::domain::dispatch_route::session_policy::{
+    dispatch_context_with_session_strategy, dispatch_type_requires_fresh_worktree,
+};
 use crate::engine::PolicyEngine;
 use crate::services::agent_channels::resolve_agent_dispatch_channel_pg;
 
@@ -11,11 +14,9 @@ use super::dispatch_channel::{
     dispatch_destination_provider_override, dispatch_uses_alt_channel, resolve_dispatch_channel_id,
 };
 use super::dispatch_context::{
-    ReviewTargetTrust, TargetRepoSource, build_review_context,
-    dispatch_context_with_session_strategy, dispatch_context_worktree_target,
-    dispatch_type_requires_fresh_worktree, ensure_card_worktree,
-    inject_review_dispatch_identifiers, json_string_field, resolve_card_target_repo_ref,
-    resolve_card_worktree, resolve_parent_dispatch_context,
+    ReviewTargetTrust, TargetRepoSource, build_review_context, dispatch_context_worktree_target,
+    ensure_card_worktree, inject_review_dispatch_identifiers, json_string_field,
+    resolve_card_target_repo_ref, resolve_card_worktree, resolve_parent_dispatch_context,
     sandbox_preflight_card_disables_external_side_effects,
 };
 use super::dispatch_query::query_dispatch_row_pg;

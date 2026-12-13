@@ -42,7 +42,6 @@ pub(in crate::services::discord) async fn restore_queued_and_inflight_for_tests(
 pub(in crate::services::discord) use queued_recovery::complete_active_reconcile;
 
 mod recovery_flush;
-mod relay_dlq_redelivery;
 mod restored_state;
 mod session_gc;
 mod shared_data;

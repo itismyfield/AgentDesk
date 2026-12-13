@@ -783,25 +783,11 @@ pub fn handle_dcserver(token: Option<String>) {
     );
 
     let runtime_root = crate::config::runtime_root();
-    if let Some(root) = runtime_root.as_ref() {
-        match crate::runtime_layout::ensure_runtime_layout(&root) {
-            Ok(report) => {
-                if report.migrated {
-                    if let Some(backup) = report.backup_path {
-                        println!(
-                            "  ▸ Config migration : v2 complete (backup: {})",
-                            backup.display()
-                        );
-                    } else {
-                        println!("  ▸ Config migration : v2 complete");
-                    }
-                }
-            }
-            Err(error) => {
-                eprintln!("  ✖ Failed to prepare runtime layout: {error}");
-                std::process::exit(1);
-            }
-        }
+    if let Some(root) = runtime_root.as_ref()
+        && let Err(error) = crate::runtime_layout::ensure_runtime_layout(root)
+    {
+        eprintln!("  ✖ Failed to prepare runtime layout: {error}");
+        std::process::exit(1);
     }
 
     // Write PID/version files

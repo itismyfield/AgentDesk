@@ -3,7 +3,7 @@ use super::super::pending_queue_persistence::{
 };
 use super::super::{clear_fence, injected_inputs::InjectionMsg, remint_fence};
 use super::*;
-use crate::services::tui_o::writer::agy_delivery::QueueEvidence;
+use crate::services::tui_o::store::agy_delivery::QueueEvidence;
 
 pub struct Check {
     persistence: QueuePersistenceContext,

@@ -1,40 +1,41 @@
 //! The session force-kill shared by the HTTP route and the direct CLI: the session read and the
 //! forward fence, then either the Herdr arm or the lifecycle kill with its dispatch failure or retry.
 
-use super::*;
+use super::super::*;
+use super::task_effects::{FORCE_KILL_RETRY_LIMIT, activates_auto_queue, fail_or_retry};
+use crate::db::dispatched_sessions::termination as termination_db;
 use crate::services::queue::CancelRegistry;
+use crate::services::turn_lifecycle::{ForceKillRow, TurnLifecycleTarget, force_kill_turn_for_row};
 
 /// What a force-kill drives: the queue cancel's registry and the auto-queue slot reset.
 pub trait ForceKillRegistry: CancelRegistry + ManagedResetPort {}
 impl<T: CancelRegistry + ManagedResetPort> ForceKillRegistry for T {}
 
-pub(super) const FORCE_KILL_RETRY_LIMIT: i64 = 5;
-
 type Reply = (StatusCode, Json<serde_json::Value>);
 
 /// The surface that asked: only the HTTP route may hand a Herdr execution to the terminate service.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Entry {
+pub(in super::super) enum Entry {
     Direct,
     Http,
 }
 
 /// What the session read and the forward fence settled for a force-kill run on this node.
-pub(super) struct Prepared<'a> {
+pub(in super::super) struct Prepared<'a> {
     /// The row's current primary key; the tmux name and every write follow it.
-    pub(super) session_key: String,
+    pub(in super::super) session_key: String,
     /// The key as asked, which may be an alias the row kept from an earlier name.
-    pub(super) requested_key: &'a str,
-    pub(super) tmux_name: String,
-    pub(super) provider: Option<ProviderKind>,
-    pub(super) pool: &'a sqlx::PgPool,
-    pub(super) active_dispatch_id: Option<String>,
-    pub(super) agent_id: Option<String>,
-    pub(super) runtime_channel_id: Option<String>,
-    pub(super) session_provider: Option<String>,
+    pub(in super::super) requested_key: &'a str,
+    pub(in super::super) tmux_name: String,
+    pub(in super::super) provider: Option<ProviderKind>,
+    pub(in super::super) pool: &'a sqlx::PgPool,
+    pub(in super::super) active_dispatch_id: Option<String>,
+    pub(in super::super) agent_id: Option<String>,
+    pub(in super::super) runtime_channel_id: Option<String>,
+    pub(in super::super) session_provider: Option<String>,
     /// The same read's hosted record; read only for an HTTP force-kill with terminate on.
     #[cfg(unix)]
-    pub(super) hosted: Option<dispatched_sessions_db::ForceKillHosted>,
+    pub(in super::super) hosted: Option<termination_db::ForceKillHosted>,
 }
 
 /// The terminate switch decides, before any IO, whether the session read also takes the record.
@@ -48,7 +49,9 @@ fn reads_hosted(entry: Entry) -> bool {
     return false;
 }
 
-pub(super) async fn force_kill_session_impl_with_reason_and_forwarding<R: ForceKillRegistry>(
+pub(in super::super) async fn force_kill_session_impl_with_reason_and_forwarding<
+    R: ForceKillRegistry,
+>(
     state: &AppState<R>,
     headers: &HeaderMap,
     session_key: &str,
@@ -62,7 +65,8 @@ pub(super) async fn force_kill_session_impl_with_reason_and_forwarding<R: ForceK
         Err(reply) => return reply,
     };
     #[cfg(unix)]
-    if let Some(reply) = super::herdr_kill::herdr_force_kill(state, &prepared, retry, reason).await
+    if let Some(reply) =
+        super::super::herdr_kill::herdr_force_kill(state, &prepared, retry, reason).await
     {
         return reply;
     }
@@ -95,20 +99,20 @@ async fn prepare<'a, R>(
     };
     #[cfg(unix)]
     let loaded = if hosted {
-        dispatched_sessions_db::load_force_kill_session_hosted_pg(pool, requested_key)
+        termination_db::load_force_kill_session_hosted_pg(pool, requested_key)
             .await
             .map(|row| {
                 row.map(|(session, record)| (record.session_key.clone(), session, Some(record)))
             })
     } else {
-        dispatched_sessions_db::load_force_kill_session_pg(pool, requested_key)
+        termination_db::load_force_kill_session_pg(pool, requested_key)
             .await
             .map(|row| row.map(|(current, session)| (current, session, None)))
     };
     #[cfg(not(unix))]
     let loaded = {
         let _ = hosted;
-        dispatched_sessions_db::load_force_kill_session_pg(pool, requested_key)
+        termination_db::load_force_kill_session_pg(pool, requested_key)
             .await
             .map(|row| row.map(|(current, session)| (current, session, ())))
     };
@@ -244,7 +248,7 @@ async fn legacy_force_kill<R: ForceKillRegistry>(
     // 3. Update session → disconnected, clear active fields
     // 4. Mark dispatch → failed
     // 5. Optionally create retry dispatch via central path (#108)
-    let retry_meta = match dispatched_sessions_db::disconnect_session_and_prepare_retry_pg(
+    let retry_meta = match termination_db::disconnect_session_and_prepare_retry_pg(
         pool,
         session_key,
         active_dispatch_id.as_deref(),
@@ -325,103 +329,3 @@ async fn legacy_force_kill<R: ForceKillRegistry>(
         })),
     )
 }
-
-/// The dispatch outcome of a force-kill whose session is disconnected: the retry created through
-/// the origin dispatch's single writer, or the dispatch failed and why no retry was made.
-pub(super) async fn fail_or_retry(
-    pool: &sqlx::PgPool,
-    session_key: &str,
-    retry_meta: Option<dispatched_sessions_db::RetryDispatchMeta>,
-) -> Result<(Option<String>, Option<&'static str>), String> {
-    let (mut retry_dispatch_id, mut retry_skipped_reason) = (None, None);
-    if let Some(dispatched_sessions_db::RetryDispatchMeta {
-        origin_dispatch_id,
-        card_id,
-        to_agent_id,
-        dispatch_type,
-        title,
-        context,
-        retry_count,
-    }) = retry_meta
-    {
-        if retry_count >= FORCE_KILL_RETRY_LIMIT {
-            if let Err(error) = dispatched_sessions_db::fail_force_killed_dispatch_without_retry_pg(
-                pool,
-                &origin_dispatch_id,
-                Some(session_key),
-                crate::dispatch::set_dispatch_status_on_pg_boxed,
-            )
-            .await
-            {
-                return Err(error);
-            }
-            retry_skipped_reason = Some("retry_limit_reached");
-            tracing::warn!(
-                "[force-kill] retry dispatch skipped for card {}: retry_count={} limit={}",
-                card_id,
-                retry_count,
-                FORCE_KILL_RETRY_LIMIT
-            );
-        } else {
-            let ctx: serde_json::Value = context
-                .as_deref()
-                .and_then(|s| serde_json::from_str(s).ok())
-                .unwrap_or_else(|| json!({}));
-
-            let meta = dispatched_sessions_db::RetryDispatchMeta {
-                origin_dispatch_id,
-                card_id,
-                to_agent_id,
-                dispatch_type,
-                title,
-                context: Some(ctx.to_string()),
-                retry_count,
-            };
-            match crate::services::auto_queue::transactions::create_retry_dispatch_pg(pool, &meta)
-                .await
-            {
-                Ok(new_id) => {
-                    crate::services::dispatches::wait_queue::spawn_cached_constraint_release_wake(
-                        pool.clone(),
-                        "constraint_release",
-                        meta.origin_dispatch_id.clone(),
-                        "dispatch_terminal_status",
-                    );
-                    retry_dispatch_id = Some(new_id);
-                }
-                Err(e) => {
-                    if let Err(fallback_error) =
-                        dispatched_sessions_db::fail_force_killed_dispatch_without_retry_pg(
-                            pool,
-                            &meta.origin_dispatch_id,
-                            Some(session_key),
-                            crate::dispatch::set_dispatch_status_on_pg_boxed,
-                        )
-                        .await
-                    {
-                        return Err(format!(
-                            "retry creation failed: {e}; standalone dispatch failure also failed: {fallback_error}"
-                        ));
-                    }
-                    tracing::warn!(
-                        "[force-kill] retry dispatch creation via postgres path failed for card {}: {e}",
-                        meta.card_id
-                    );
-                }
-            }
-        }
-    }
-    Ok((retry_dispatch_id, retry_skipped_reason))
-}
-
-/// Whether the agent's auto-queue is woken: only when no retry was created or skipped.
-pub(super) fn activates_auto_queue(
-    retry_dispatch_id: Option<&str>,
-    retry_skipped_reason: Option<&str>,
-) -> bool {
-    retry_dispatch_id.is_none() && retry_skipped_reason.is_none()
-}
-
-#[cfg(test)]
-#[path = "force_kill/retry_wake_tests.rs"]
-mod retry_wake_tests;
