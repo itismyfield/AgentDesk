@@ -12,11 +12,8 @@ pub(super) fn persistent_routine<'a>(
     source: Option<&str>,
     metadata: Option<&'a serde_json::Value>,
 ) -> Option<&'a serde_json::Value> {
-    valid_routine_metadata(metadata).filter(|_| {
-        source == Some("routine")
-            && !fresh_routine_turn(metadata)
-            && scheduled_snapshot_session_label(metadata).is_none()
-    })
+    valid_routine_metadata(metadata)
+        .filter(|_| source == Some("routine") && !fresh_routine_turn(metadata))
 }
 
 pub(super) async fn resolve(

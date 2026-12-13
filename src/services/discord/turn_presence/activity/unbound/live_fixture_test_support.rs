@@ -152,6 +152,16 @@ impl Rig {
         retired: bool,
         live: crate::config_live_reload::TestLiveGuard,
     ) -> Self {
+        Self::with_schema_on(make, id, hosted, retired, live, None).await
+    }
+    pub async fn with_schema_on(
+        make: MakeShared,
+        id: u64,
+        hosted: bool,
+        retired: bool,
+        live: crate::config_live_reload::TestLiveGuard,
+        version: Option<i64>,
+    ) -> Self {
         let root = tempfile::tempdir().unwrap();
         let set = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock;
         let root_env = set("AGENTDESK_ROOT_DIR", root.path());
@@ -170,7 +180,18 @@ impl Rig {
         std::fs::create_dir_all(config_path.parent().unwrap()).unwrap();
         std::fs::write(config_path, serde_yaml::to_string(&config).unwrap()).unwrap();
         let db = TestPostgresDb::create().await;
-        let pool = db.connect_and_migrate().await;
+        let pool = if let Some(version) = version {
+            let pool = crate::db::postgres::connect_test_pool(&db.database_url, "presence upgrade")
+                .await
+                .unwrap();
+            sqlx::migrate!("../../migrations/postgres")
+                .run_to(version, &pool)
+                .await
+                .unwrap();
+            pool
+        } else {
+            db.connect_and_migrate().await
+        };
         let shared = make(Some(pool));
         let channel = ChannelId::new(id);
         crate::services::discord::host_defer_gate::tests::map_channel(

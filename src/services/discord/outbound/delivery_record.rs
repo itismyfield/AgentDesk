@@ -45,9 +45,6 @@
 //!
 //! - `read_record` returns `None` on a missing OR malformed file — never
 //!   "assume delivered" (I3). A B1 reader treats `None` as not-yet-delivered.
-//! - Only [`write_delivered_frontier`] advances `delivered_frontier` — a lease
-//!   acquire/clear never touches it, so an ambiguous (`Unknown`/`NotDelivered`)
-//!   commit never advances the durable offset (I2).
 //! - `clear_lease_at` (release) clears `delivery_lease` ONLY; `delivered_frontier`
 //!   survives (design §4.3).
 use std::fs;
@@ -77,9 +74,6 @@ pub use content::{
 };
 #[cfg(test)]
 use content::{recent_delivered_content_matches_at, record_delivered_content_fingerprint_at};
-pub(in crate::services::discord::outbound) use content::{
-    recent_fresh_send_content_matches, record_fresh_send_content_fingerprint,
-};
 pub use frontier::{
     EditFailureTranscriptIdentity, authority_blocks_backward_inflight_write,
     capture_edit_failure_transcript_identity, committed_floor_for_resend_dedup,
@@ -99,19 +93,21 @@ pub use owner_context::{
 };
 pub(super) use rollout::delivery_record_rollout_health_json;
 pub(in crate::services::discord) use rollout::outcome_is_shadow_delivered;
+#[cfg(any(test, feature = "test-support"))]
+pub use store::write_delivered_frontier;
 #[cfg(all(test, unix))]
 use store::write_proven_gone_equal_range_frontier_at_with_before_lock;
 pub use store::{
     ConfirmedDeliveryReceipt, DeliveredCommit, DeliveredContentFingerprint, DeliveryRecord,
     DeliveryRecordLock, ExactJsonlSourceIdentity, RecoveryDeliveryRecordAuthority,
     WatcherDeliveryRecordAuthority, WatcherOwnerContext, delivery_record_path, lock_record_path,
-    read_record_at, write_delivered_frontier,
+    read_record_at,
 };
 use store::{
     EqualRangeAnchorPolicy, RECENT_DELIVERED_CONTENT_LIMIT, RECENT_DELIVERED_CONTENT_WINDOW_MS,
     WatcherFrontierLockAuthority, append_confirmed_receipt, delivery_owner_context_path,
-    fresh_send_record_path, mutate_record_at, owner_context_path_or_err, record_path_or_err,
-    write_confirmed_delivery_at, write_confirmed_delivery_at_with_lock_authority,
+    mutate_record_at, owner_context_path_or_err, record_path_or_err, write_confirmed_delivery_at,
+    write_confirmed_delivery_at_with_lock_authority,
     write_confirmed_frontier_guarded_at_with_lock_authority,
     write_delivered_frontier_guarded_at_with_before_lock, write_record_at,
 };
@@ -710,9 +706,6 @@ pub(in crate::services::discord) fn record_watcher_terminal_delivery(
 /// funnel at all: `recovery_engine/terminal_text_idempotency.rs` called
 /// `write_delivered_frontier` / `write_proven_gone_equal_range_frontier`
 /// directly and appended the completed-turn ledger ITSELF, BEFORE either write.
-/// Those three call sites are gone; this is the one that took their place. It is
-/// a claim about those three writes, not about "every recovery write" — the
-/// dormant `turn_output_controller/fresh_send.rs` sites are untouched by S7.
 ///
 /// WHAT JOINING BUYS, MEASURED RATHER THAN ASSERTED:
 ///   * the delivered-content fingerprint (#4081) is now recorded for a recovery

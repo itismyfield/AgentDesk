@@ -30,8 +30,7 @@ fn digest_db_key(pool: &sqlx::PgPool) -> DigestDbKey {
 }
 
 async fn query_index(pool: &sqlx::PgPool, keys: Option<&[String]>) -> Result<Index, sqlx::Error> {
-    let sql = format!(
-        "WITH evidence(k, v) AS (
+    let sql = "WITH evidence(k, v) AS (
             SELECT unnest(ARRAY[s.channel_id, s.session_key, a.session_key]),
                    jsonb_build_array(s.id, s.session_key, s.provider, s.identity_kind,
                        s.discord_token_hash, s.channel_id, s.thread_channel_id, s.status,
@@ -47,17 +46,10 @@ async fn query_index(pool: &sqlx::PgPool, keys: Option<&[String]>) -> Result<Ind
             UNION ALL
             SELECT unnest(ARRAY[result_json ->> 'discord_thread_id', run_spec ->> 'discord_thread_id']),
                    'running' FROM routine_runs WHERE status = 'running'
-            UNION ALL
-            SELECT 'routine:' || o.session_key, to_jsonb(o)::text FROM ({}) o
          )
          SELECT k, md5(string_agg(v, E'\\n' ORDER BY v COLLATE \"C\"))
-         FROM evidence WHERE k IS NOT NULL AND ($1 IS NULL OR k = ANY($1)) GROUP BY k",
-        completed_scheduled::OUTCOMES
-    );
-    let rows: Vec<(String, String)> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
-        .bind(keys)
-        .fetch_all(pool)
-        .await?;
+         FROM evidence WHERE k IS NOT NULL AND ($1 IS NULL OR k = ANY($1)) GROUP BY k";
+    let rows: Vec<(String, String)> = sqlx::query_as(sql).bind(keys).fetch_all(pool).await?;
     Ok(rows.into_iter().collect())
 }
 
