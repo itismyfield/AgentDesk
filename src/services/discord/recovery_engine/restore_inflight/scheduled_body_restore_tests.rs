@@ -288,6 +288,8 @@ async fn downtime_tui_interrupts_without_reposting_and_hands_off_the_original_on
     use serde_json::json;
     use std::sync::Arc;
 
+    let env = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let _legacy = crate::services::tui_o::cutover::test_override::force_channels(&[]);
     let mut violations = Vec::new();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
@@ -301,8 +303,11 @@ async fn downtime_tui_interrupts_without_reposting_and_hands_off_the_original_on
     .into_iter()
     .enumerate()
     {
-        let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
-        let _legacy = crate::services::tui_o::cutover::test_override::force_channels(&[]);
+        let root_dir = tempfile::tempdir_in(env.path()).unwrap();
+        let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+            "AGENTDESK_ROOT_DIR",
+            root_dir.path(),
+        );
         let cancelled = case == 0;
         let _birth = next_boot(true);
         let mut shared = shared_on(&pool).await;
@@ -514,7 +519,8 @@ async fn downtime_tui_interrupts_without_reposting_and_hands_off_the_original_on
             ).bind(did).fetch_one(&pool).await.unwrap()
         };
         if !published {
-            let sibling = shared_on(&pool).await;
+            let mut sibling = shared_on(&pool).await;
+            Arc::get_mut(&mut sibling).unwrap().token_hash = "sibling".to_owned();
             {
                 let mut settings = sibling.settings.write().await;
                 settings.provider = provider.clone();
@@ -554,6 +560,9 @@ async fn downtime_tui_interrupts_without_reposting_and_hands_off_the_original_on
                 || !submissions.is_empty()
                 || !report_path.is_file()
             {
+                eprintln!(
+                    "cancelled={cancelled} denied={denied} (POST, reserved, receipt, dispatch, clear, wake)={effects:?}"
+                );
                 violations.push((cancelled, denied, effects));
                 set_owner_wake_for_tests(channel, previous);
                 continue;
