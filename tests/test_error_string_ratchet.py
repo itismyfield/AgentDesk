@@ -37,8 +37,10 @@ class ErrorStringRatchet(unittest.TestCase):
             subprocess.run(["git", *args], cwd=self.root, check=True, capture_output=True)
 
     def check(self, expected):
+        env = clean_env()
+        env.pop("TEST_LANE_BASELINE_REF", None)
         result = subprocess.run([sys.executable, CHECK], cwd=self.root, text=True, capture_output=True,
-                                env={**clean_env(), **self.env})
+                                env=env | self.env)
         self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
         return result.stdout
 
