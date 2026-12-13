@@ -420,11 +420,11 @@
   },
   {
     "category": "ops",
-    "description": "Protected read-only startup command for an already provisioned Runner. The sole online leader returns its operator-verified literal tailnet origin, PostgreSQL host/port/database, and a one-line command without credentials. The command starts the existing dcserver and uses the Runner's preconfigured PostgreSQL and provider-bot credentials; only its normal registration and heartbeat publish the node. Returns 503 when usable leader or PostgreSQL metadata is absent.",
+    "description": "Protected, read-only recipe for a device with tailnet and PostgreSQL access already configured. The sole online leader returns its trusted tailnet origin, a non-loopback PostgreSQL network target, and a credential-free cluster join command. The CLI uses local credentials to write a configuration draft without overwriting existing settings and register an offline Runner; only normal heartbeats mark it online. Returns 503 without a usable leader or PostgreSQL target.",
     "example": {
       "request": {},
       "response": {
-        "command": "echo \"AgentDesk hub: https://100.66.0.8:8791; PostgreSQL: 100.66.0.9:5432/shared_db\" && agentdesk dcserver",
+        "command": "agentdesk cluster join --leader \"https://100.66.0.8:8791\" --pg-host 100.66.0.9 --pg-port 5432 --pg-database shared_db",
         "leader_origin": "https://100.66.0.8:8791",
         "postgres": {
           "database": "shared_db",

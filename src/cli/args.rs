@@ -25,6 +25,11 @@ pub(crate) enum Commands {
     DevInstance(super::dev_instance::DevInstanceArgs),
     /// Run the initial setup wizard
     Init,
+    #[command(about = "Cluster device setup")]
+    Cluster {
+        #[command(subcommand)]
+        action: ClusterAction,
+    },
     /// Re-run the configuration wizard
     Reconfigure,
     /// Emit a launchd plist using the canonical Rust renderer
@@ -139,6 +144,26 @@ pub(crate) enum Commands {
     Decision(crate::cli::decision::DecisionArgs),
     /// Read-only checks of the O writer against local transcripts
     O(crate::cli::o::OArgs),
+}
+
+#[derive(Subcommand)]
+pub(crate) enum ClusterAction {
+    #[command(about = "Write a Runner configuration draft and register it with PostgreSQL")]
+    Join(ClusterJoinArgs),
+}
+
+#[derive(Args)]
+pub(crate) struct ClusterJoinArgs {
+    #[arg(long)]
+    pub(crate) leader: String,
+    #[arg(long)]
+    pub(crate) pg_host: String,
+    #[arg(long)]
+    pub(crate) pg_port: u16,
+    #[arg(long)]
+    pub(crate) pg_database: String,
+    #[arg(long)]
+    pub(crate) node_id: Option<String>,
 }
 
 /// Subcommands for `adk query` (issue #2651).
@@ -807,6 +832,49 @@ mod tests {
     }
 
     #[test]
+    fn cluster_join_parses_the_dashboard_command() {
+        let cli = Cli::try_parse_from([
+            "agentdesk",
+            "cluster",
+            "join",
+            "--leader",
+            "https://100.66.0.8:8791",
+            "--pg-host",
+            "100.66.0.9",
+            "--pg-port",
+            "5432",
+            "--pg-database",
+            "shared_db",
+            "--node-id",
+            "new-runner",
+        ])
+        .unwrap();
+        let Some(Commands::Cluster {
+            action: ClusterAction::Join(args),
+        }) = cli.command
+        else {
+            panic!("join command did not select the cluster join handler");
+        };
+        assert_eq!(args.leader, "https://100.66.0.8:8791");
+        assert_eq!(args.pg_host, "100.66.0.9");
+        assert_eq!(args.pg_port, 5432);
+        assert_eq!(args.pg_database, "shared_db");
+        assert_eq!(args.node_id.as_deref(), Some("new-runner"));
+        assert!(
+            Cli::try_parse_from([
+                "agentdesk",
+                "cluster",
+                "join",
+                "--leader",
+                "https://100.66.0.8:8791",
+                "--pg-host",
+                "100.66.0.9",
+            ])
+            .is_err()
+        );
+    }
+
+    #[test]
     fn top_level_command_name_snapshot_preserves_public_cli_surface() {
         let mut command = Cli::command();
         command.build();
@@ -818,6 +886,7 @@ mod tests {
             "dcserver",
             "dev-instance",
             "init",
+            "cluster",
             "reconfigure",
             "emit-launchd-plist",
             "restart-dcserver",

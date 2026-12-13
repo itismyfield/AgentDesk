@@ -7,7 +7,7 @@ use std::fs;
 use std::io::{self, BufRead, Write as IoWrite};
 use std::path::{Path, PathBuf};
 
-use super::args::EmitLaunchdPlistArgs;
+use super::args::{ClusterJoinArgs, EmitLaunchdPlistArgs};
 #[cfg(target_os = "macos")]
 use super::{args::LaunchdPlistFlavorArg, dcserver};
 use crate::services::provider::ProviderKind;
@@ -604,6 +604,97 @@ fn xml_escape(value: &str) -> String {
 }
 
 // ── AgentDesk config generation ────────────────────────────────────
+
+pub(crate) async fn join_cluster(args: ClusterJoinArgs) -> Result<(), String> {
+    use crate::services::cluster::node_registry::{join_label, join_origin, join_pg_host};
+    let origin = join_origin(&args.leader).ok_or("leader must be a literal tailnet origin")?;
+    let mut config = crate::config::Config::default();
+    config.database.enabled = true;
+    config.database.host =
+        join_pg_host(&args.pg_host).ok_or("PostgreSQL requires a network host")?;
+    config.database.port = args.pg_port;
+    config.database.dbname = args.pg_database;
+    if args.pg_port == 0 || !join_label(&config.database.dbname, 63) {
+        return Err("invalid PostgreSQL port or database".into());
+    }
+    let id = args
+        .node_id
+        .unwrap_or_else(crate::services::platform::hostname_short);
+    if !join_label(&id, 255) {
+        return Err("invalid node ID; pass --node-id".into());
+    }
+    let connect = crate::db::postgres::connect_options(&config)
+        .ok()
+        .flatten()
+        .filter(|pg| {
+            pg.get_socket().is_none()
+                && join_pg_host(pg.get_host()).as_deref() == Some(config.database.host.as_str())
+                && pg.get_port() == args.pg_port
+                && pg.get_database() == Some(config.database.dbname.as_str())
+        })
+        .ok_or("local PostgreSQL environment must match the requested target")?;
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .acquire_timeout(std::time::Duration::from_secs(8))
+        .connect_with(connect)
+        .await
+        .map_err(|_| "cannot connect to the requested PostgreSQL target")?;
+    let draft = "./agentdesk.join.yaml";
+    apply_cluster_join(&pool, &origin, &id, &config.database, Path::new(draft)).await?;
+    println!("Registered {id} offline. Configuration draft: {draft}");
+    Ok(())
+}
+
+pub(crate) async fn apply_cluster_join(
+    pool: &sqlx::PgPool,
+    origin: &str,
+    id: &str,
+    db: &crate::config::DatabaseConfig,
+    path: &Path,
+) -> Result<(), String> {
+    use crate::services::cluster::node_registry::{
+        join_hub, join_origin, list_worker_nodes, register_join,
+    };
+    use serde_json::json;
+    let nodes = list_worker_nodes(pool, crate::config::ClusterConfig::default().lease_ttl_secs)
+        .await
+        .map_err(|_| "cannot verify the PostgreSQL cluster leader")?;
+    let mismatch = "the requested leader is not the sole online hub";
+    let hub = join_hub(&nodes).ok_or(mismatch)?;
+    let leader = hub["instance_id"].as_str().ok_or(mismatch)?;
+    if hub["api_base_url"]
+        .as_str()
+        .and_then(join_origin)
+        .as_deref()
+        != Some(origin)
+    {
+        return Err(mismatch.into());
+    }
+    let draft = serde_yaml::to_string(&json!({
+        "cluster": {"enabled": true, "role": "runner", "runtime_profile": "runner", "instance_id": id,
+            "intake_routing": {"enabled": true, "mode": "observe"},
+            "nodes": { (leader): {"trusted_forward_origin": origin, "allow_private_forwarding": true,
+                "allow_insecure_http_forwarding": origin.starts_with("http://")} }},
+        "database": {"enabled": true, "host": db.host, "port": db.port, "dbname": db.dbname}
+    })).map_err(|_| "cannot render the configuration draft")?;
+    let parent = path
+        .parent()
+        .ok_or("configuration draft needs a parent directory")?;
+    let mut file = tempfile::NamedTempFile::new_in(parent)
+        .map_err(|_| "cannot create a configuration draft")?;
+    file.write_all(draft.as_bytes())
+        .map_err(|_| "cannot write the configuration draft")?;
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|_| "cannot begin node registration")?;
+    register_join(&mut tx, id).await?;
+    file.persist_noclobber(path)
+        .map_err(|_| "cannot save the configuration draft; existing files were not changed")?;
+    tx.commit().await.map_err(|_| {
+        "cannot confirm node registration; the configuration draft was retained".into()
+    })
+}
 
 fn init_config_path(root: &Path) -> PathBuf {
     crate::config::config_path::config_path_in(root)

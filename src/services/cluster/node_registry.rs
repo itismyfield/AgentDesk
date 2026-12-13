@@ -14,6 +14,7 @@ pub mod force_kill;
 mod leader_lease;
 mod registration;
 use leader_lease::LeaderLease;
+pub use registration::register_join;
 use registration::{WorkerNodeRegistration, upsert_worker_node};
 
 pub const CLUSTER_LEADER_ADVISORY_LOCK_ID: i64 = 7_801_100;
@@ -565,6 +566,59 @@ pub fn resolve_instance_id(config: &ClusterConfig) -> String {
         crate::services::platform::hostname_short(),
         std::process::id()
     )
+}
+
+pub fn join_label(value: &str, max: usize) -> bool {
+    (1..=max).contains(&value.len())
+        && !value.starts_with('-')
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+}
+
+pub fn join_pg_host(host: &str) -> Option<String> {
+    use std::net::{IpAddr, Ipv6Addr};
+    use url::Host;
+    let host = host.to_ascii_lowercase();
+    let ip = match host
+        .parse::<Ipv6Addr>()
+        .map(Host::Ipv6)
+        .or_else(|_| Host::parse(&host))
+        .ok()?
+    {
+        Host::Ipv4(ip) => IpAddr::V4(ip),
+        Host::Ipv6(ip) => IpAddr::V6(ip).to_canonical(),
+        Host::Domain(name) => {
+            let name = name.trim_end_matches('.');
+            let local = matches!(name, "localhost" | "localhost.localdomain");
+            return (!local && !name.ends_with(".localhost") && join_label(&host, 253))
+                .then_some(host);
+        }
+    };
+    (!ip.is_loopback() && !ip.is_unspecified()).then(|| ip.to_string())
+}
+
+pub fn join_origin(raw: &str) -> Option<String> {
+    let origin = url::Url::parse(raw).ok()?;
+    let tailnet = match origin.host()? {
+        url::Host::Ipv4(ip) => matches!(ip.octets(), [100, 64..=127, ..]),
+        url::Host::Ipv6(ip) => ip.segments()[..3] == [0xfd7a, 0x115c, 0xa1e0],
+        url::Host::Domain(_) => false,
+    };
+    let canonical = origin.origin().ascii_serialization();
+    (tailnet
+        && matches!(origin.scheme(), "http" | "https")
+        && origin.port() != Some(0)
+        && origin.as_str().strip_suffix('/') == Some(canonical.as_str()))
+    .then_some(canonical)
+}
+
+pub fn join_hub(nodes: &[serde_json::Value]) -> Option<&serde_json::Value> {
+    let mut hubs = nodes.iter().filter(|node| {
+        node["status"] == "online"
+            && matches!(node["effective_role"].as_str(), Some("leader" | "hub"))
+    });
+    hubs.next().filter(|_| hubs.next().is_none())
 }
 
 pub async fn list_worker_nodes(

@@ -109,6 +109,7 @@ fn command_supports_json(command: &Commands) -> bool {
         Commands::Dcserver(_)
         | Commands::DevInstance(_)
         | Commands::Init
+        | Commands::Cluster { .. }
         | Commands::Reconfigure
         | Commands::EmitLaunchdPlist(..)
         | Commands::RestartDcserver(_)
@@ -158,6 +159,9 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
             super::handle_init(false);
             Ok(())
         }
+        Commands::Cluster {
+            action: super::args::ClusterAction::Join(args),
+        } => exit_for_cli(super::direct::run_async(super::init::join_cluster(args))),
         Commands::Reconfigure => {
             super::handle_init(true);
             Ok(())

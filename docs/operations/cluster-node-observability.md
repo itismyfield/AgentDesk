@@ -51,24 +51,27 @@ probe and refuse new remote work until the required evidence is available.
 Existing session ownership is retained when a probe fails: failure does not
 authorize creating the same session on another node or killing an active turn.
 
-## Add an already provisioned runner
+## Add a runner with tailnet and PostgreSQL access
 
-In **Execution devices**, open **Add device** to copy a startup command. The
-protected `GET /api/cluster/join-command` is served by the sole online leader
-and requires its advertised literal tailnet address to match its configured
-`cluster.nodes.<id>.trusted_forward_origin`. It returns that origin and the
-PostgreSQL host, port, and database, never a username, password, DSN, or token.
-The command prints those connection details for comparison without changing
-the runner's database target or copying the hub's credentials.
+In **Execution devices**, open **Add device** and copy the command. The sole
+online hub serves the protected recipe only if its advertised literal tailnet
+origin matches its configured `trusted_forward_origin` and PostgreSQL has a
+usable network host. The command includes only the leader origin, database
+host, port, and name.
 
-The device must already be on the tailnet and configured as a Runner with
-access to the same PostgreSQL database and locally provisioned provider bot
-credentials. Use existing agent-op or local environment configuration to
-supply credentials before running the command. It does not prompt for tokens,
-create enrollment rights, or change local configuration. The existing
-`agentdesk dcserver` startup registers the live Runner in `worker_nodes`; the
-next dashboard refresh shows it. Showing or copying the command does not
-register a node.
+Run `agentdesk cluster join` on the new device after setting up tailnet and
+PostgreSQL access. Use agent-op or the local environment: an existing
+`DATABASE_URL` must match the command's PostgreSQL target. No passwords or
+tokens are requested or printed. The CLI checks the hub in that database,
+writes `agentdesk.join.yaml` in the current directory without replacing any
+file, and registers a Runner immediately. Use `--node-id` for a distinct ID
+if the hostname is already registered.
+
+The device appears offline in `GET /api/cluster/nodes` until its normal Runner
+startup sends a heartbeat. Review the draft, merge it into the local settings
+or select it with `AGENTDESK_CONFIG`, and use existing local provider
+credentials before starting `agentdesk dcserver`. Viewing or copying the
+command does not register any node.
 
 ## Recheck CLI and credentials
 

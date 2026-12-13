@@ -119,33 +119,20 @@ function JoinCommand({ id, isKo }: { id: string; isKo: boolean }) {
     queryKey: ["cluster-join-command"], queryFn: ({ signal }) => getClusterJoinCommand(signal),
     retry: false, gcTime: 0, refetchOnWindowFocus: false, refetchOnReconnect: false,
   });
-  const [copyState, setCopyState] = useState<"copied" | "failed" | null>(null);
+  const copy = useMutation({ mutationFn: async (text: string) => navigator.clipboard.writeText(text) });
   const command = join.data?.command;
-  async function copy() {
-    if (!command) return;
-    try {
-      await navigator.clipboard.writeText(command);
-      setCopyState("copied");
-    } catch {
-      setCopyState("failed");
-    }
-  }
   return <section id={id} aria-label={tr("장비 합류", "Join a device")} className="space-y-2 rounded-md border border-th-border-subtle p-3 text-xs">
-    <p>{tr("이미 Tailnet에 연결되고 PostgreSQL 접근이 허용된 장비에서 실행하세요. Runner의 공급자 봇 자격은 agent-op 또는 로컬 환경에 미리 설정해야 합니다.",
-      "Run this on a device already on the tailnet with PostgreSQL access. Provision the Runner's provider bot credentials locally through agent-op or the local environment first.")}</p>
-    <p>{tr("이 명령에 비밀값은 없으며 토큰을 직접 입력하지 않습니다. Runner의 첫 heartbeat 이후 목록에 표시됩니다.",
-      "The command includes no secrets and requires no manual token entry. The device appears after the Runner's first heartbeat.")}</p>
-    <p>{tr("장비가 표시된 동일 PostgreSQL에 연결하는 Runner로 설정됐는지 먼저 확인하세요. 명령은 로컬 연결 설정을 바꾸지 않습니다.",
-      "Confirm the device is configured as a Runner for the PostgreSQL shown below. The command does not change local connection settings.")}</p>
+    <p>{tr("이미 Tailnet과 PostgreSQL 접근이 설정된 장비에서 실행하세요. 자격 증명은 agent-op 또는 로컬 환경에서 불러오며 수동 토큰 입력이나 비밀값 노출은 없습니다. 기존 설정은 그대로 두고 초안을 저장·등록합니다. 첫 heartbeat 전에는 오프라인으로 표시됩니다.",
+      "Run on a device with tailnet and PostgreSQL access already configured. Use agent-op or the local environment for credentials; the command requires no manual token entry and includes no secrets. It writes a configuration draft without overwriting settings and registers the device offline until the Runner sends a heartbeat.")}</p>
     {join.isFetching ? <p role="status">{tr("합류 명령 불러오는 중…", "Loading join command…")}</p> :
       join.isError ? <div className="space-y-1">
         <p role="alert">{tr("합류 명령을 불러오지 못했습니다. 리더 설정을 확인하세요.", "Could not load the join command. Check the leader configuration.")}</p>
         <button type="button" onClick={() => void join.refetch()} className="min-h-11 rounded-md border border-th-border px-3">{tr("다시 시도", "Retry")}</button>
       </div> : command && <>
         <pre className="overflow-auto whitespace-pre-wrap break-all rounded-md bg-th-input-bg p-2"><code>{command}</code></pre>
-        <button type="button" onClick={copy} className="min-h-11 rounded-md border border-th-border px-3">{tr("명령 복사", "Copy command")}</button>
-        {copyState === "copied" && <p role="status">{tr("명령을 복사했습니다.", "Command copied.")}</p>}
-        {copyState === "failed" && <p role="alert">{tr("자동 복사에 실패했습니다. 위 명령을 선택해 복사하세요.", "Could not copy automatically. Select and copy the command above.")}</p>}
+        <button type="button" onClick={() => copy.mutate(command)} className="min-h-11 rounded-md border border-th-border px-3">{tr("명령 복사", "Copy command")}</button>
+        {copy.isSuccess && <p role="status">{tr("명령을 복사했습니다.", "Command copied.")}</p>}
+        {copy.isError && <p role="alert">{tr("자동 복사에 실패했습니다. 위 명령을 선택해 복사하세요.", "Could not copy automatically. Select and copy the command above.")}</p>}
       </>}
   </section>;
 }

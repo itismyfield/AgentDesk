@@ -24,11 +24,34 @@ pub(super) async fn upsert_worker_node(
     pool: &PgPool,
     row: WorkerNodeRegistration<'_>,
 ) -> Result<(), String> {
-    register(pool, row, super::force_kill::current().as_deref()).await
+    register(pool, row, super::force_kill::current().as_deref())
+        .await
+        .map(drop)
 }
 
-pub(super) async fn register(
-    pool: &PgPool,
+pub async fn register_join(
+    connection: &mut sqlx::PgConnection,
+    instance_id: &str,
+) -> Result<(), String> {
+    let row = WorkerNodeRegistration {
+        instance_id,
+        hostname: &crate::services::platform::hostname_short(),
+        pid: 0,
+        configured_role: ClusterRole::Runner,
+        effective_role: ClusterRole::Runner,
+        labels: &serde_json::json!([]),
+        capabilities: &serde_json::json!({}),
+        registering: false,
+    };
+    match register(connection, row, None).await {
+        Ok(1) => Ok(()),
+        Ok(_) => Err("node ID already registered".into()),
+        Err(_) => Err("PostgreSQL runner registration failed".into()),
+    }
+}
+
+pub(super) async fn register<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
     WorkerNodeRegistration {
         instance_id,
         hostname,
@@ -40,7 +63,7 @@ pub(super) async fn register(
         registering,
     }: WorkerNodeRegistration<'_>,
     boot: Option<&super::force_kill::Authority>,
-) -> Result<(), String> {
+) -> Result<u64, String> {
     let mut capabilities = registration_capabilities(capabilities);
     if let Some(boot) = boot {
         boot.publish(instance_id, &mut capabilities);
@@ -53,7 +76,9 @@ pub(super) async fn register(
             instance_id, hostname, process_id, role, effective_role, status,
             labels, capabilities, last_heartbeat_at, started_at, updated_at
         )
-        VALUES ($1, $2, $3, $4, $5, 'online', $6, $7::jsonb, NOW(), $8, NOW())
+        VALUES ($1, $2, NULLIF($3, 0), $4, $5, CASE WHEN $3=0 THEN 'offline' ELSE 'online' END,
+                $6, $7::jsonb, CASE WHEN $3=0 THEN NULL ELSE NOW() END,
+                CASE WHEN $3=0 THEN NULL ELSE $8::TIMESTAMPTZ END, NOW())
         ON CONFLICT (instance_id) DO UPDATE SET
             hostname = EXCLUDED.hostname,
             process_id = EXCLUDED.process_id,
@@ -76,8 +101,8 @@ pub(super) async fn register(
             last_heartbeat_at = EXCLUDED.last_heartbeat_at,
             started_at = EXCLUDED.started_at,
             updated_at = NOW()
-        WHERE $9 OR worker_nodes.capabilities #>> '{running_build,boot_id}' =
-                    EXCLUDED.capabilities #>> '{running_build,boot_id}'
+        WHERE $3<>0 AND ($9 OR worker_nodes.capabilities #>> '{running_build,boot_id}' =
+                    EXCLUDED.capabilities #>> '{running_build,boot_id}')
         "#,
     )
     .bind(instance_id)
@@ -89,8 +114,8 @@ pub(super) async fn register(
     .bind(capabilities)
     .bind(process_started_at())
     .bind(registering)
-    .execute(pool)
+    .execute(executor)
     .await
-    .map(|_| ())
+    .map(|result| result.rows_affected())
     .map_err(|error| format!("upsert worker_nodes: {error}"))
 }

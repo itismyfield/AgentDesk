@@ -180,10 +180,10 @@ it("loads and copies a join command only on demand, without collecting a token",
   const root = createRoot(container);
   const replies: Array<(response: Response) => void> = [];
   const signals: AbortSignal[] = [];
-  const command = "agentdesk cluster join --leader http://100.64.0.21:8791 --pg-host 100.64.0.21";
+  const command = 'agentdesk cluster join --leader "https://100.66.0.8:8791" --pg-host 100.66.0.9 --pg-port 5432 --pg-database shared_db';
   const payload = {
-    command, leader_origin: "http://100.64.0.21:8791",
-    postgres: { host: "100.64.0.21", port: 5432, database: "agentdesk" },
+    command, leader_origin: "https://100.66.0.8:8791",
+    postgres: { host: "100.66.0.9", port: 5432, database: "shared_db" },
   };
   vi.stubGlobal("fetch", vi.fn((url: string, init: RequestInit) => {
     if (url === "/api/cluster/join-command") {
@@ -221,6 +221,7 @@ it("loads and copies a join command only on demand, without collecting a token",
     expect(panel()?.querySelector("code")?.textContent).toBe(command);
     expect(panel()?.querySelector("input")).toBeNull();
     expect(panel()?.textContent).toContain("requires no manual token entry");
+    expect(panel()?.textContent).toContain("offline until the Runner sends a heartbeat");
     await click("Copy command");
     expect(writeText).toHaveBeenCalledExactlyOnceWith(command);
     expect(panel()?.textContent).toContain("Command copied");
