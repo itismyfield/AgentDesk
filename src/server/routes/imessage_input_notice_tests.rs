@@ -67,21 +67,26 @@ impl Fixture {
     }
 
     async fn post_announce(&self, token: &str, message: &str) -> axum::response::Response {
+        self.post_announce_json(
+            token,
+            json!({"from_agent_id":"imessage-sender", "message":message}),
+        )
+        .await
+    }
+
+    async fn post_announce_json(&self, token: &str, body: Value) -> axum::response::Response {
         let request = Request::builder()
             .method("POST")
-            .uri("/agents/imessage-notice-agent/message")
+            .uri("/api/agents/imessage-notice-agent/message")
             .header("content-type", "application/json")
             .header("authorization", format!("Bearer {token}"))
             .extension(axum::extract::ConnectInfo(
                 "192.0.2.10:1234".parse::<std::net::SocketAddr>().unwrap(),
             ))
-            .body(Body::from(
-                json!({"from_agent_id":"imessage-sender", "message":message}).to_string(),
-            ))
+            .body(Body::from(body.to_string()))
             .unwrap();
-        await_within(self.app.clone().oneshot(request), WAIT_CAP)
-            .await
-            .unwrap()
+        let app = Router::new().nest("/api", self.app.clone());
+        await_within(app.oneshot(request), WAIT_CAP).await.unwrap()
     }
 
     async fn with_server_token(channel: u64, legacy: bool, token: Option<&str>) -> Self {
@@ -297,6 +302,40 @@ impl Fixture {
 
 fn input(text: &str, origin: Option<&str>) -> Value {
     json!({"text":text,"author_discord_user_id":"200","source":"imessage","origin_id":origin})
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn agent_message_reuses_delivery_id_without_deduping_unkeyed_posts_pg() {
+    const CHANNEL: u64 = 7_811_349;
+    const TOKEN: &str = "announce-delivery-fixture-bearer";
+    let (_root, fixture) = await_within(Fixture::announce(CHANNEL, TOKEN), WAIT_CAP).await;
+    let unkeyed = json!({"from_agent_id":"imessage-sender","message":"same announcement"});
+    let mut keyed = unkeyed.clone();
+    keyed["correlation_id"] = json!("cli:send");
+    keyed["semantic_event_id"] = json!("announce-delivery-fixture");
+    for (body, expected_posts) in [
+        (keyed.clone(), 1),
+        (keyed, 1),
+        (unkeyed.clone(), 2),
+        (unkeyed, 3),
+    ] {
+        let response = fixture.post_announce_json(TOKEN, body).await;
+        let status = response.status();
+        let bytes = await_within(to_bytes(response.into_body(), 1 << 20), WAIT_CAP)
+            .await
+            .unwrap();
+        let response: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(status, StatusCode::OK, "{response}");
+        assert_eq!(fixture.discord_posts.load(Ordering::SeqCst), expected_posts);
+        assert_eq!(
+            response,
+            json!({
+                "to_agent_id":"imessage-notice-agent","channel_id":CHANNEL.to_string(),"channel_kind":"cc",
+                "message_id":(900_000 + expected_posts).to_string(),"bot":"announce","prefixed":true,
+            })
+        );
+    }
+    await_within(fixture.close(), WAIT_CAP).await;
 }
 
 #[tokio::test(flavor = "current_thread")]
