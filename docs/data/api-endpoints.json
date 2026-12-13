@@ -11080,6 +11080,99 @@
   },
   {
     "category": "queue",
+    "curl_example": "curl -H \"Authorization: Bearer $ADK_AUTH_TOKEN\" \"$ADK_URL/api/campaigns/release-a/nodes/review\"",
+    "description": "Read one stored campaign node with its full details, evidence and evidence records. Returns 200 on success, 401 for missing or invalid credentials when authentication is required, 404 for an unknown campaign or node, 503 without a PostgreSQL pool and 500 on a database error.",
+    "error_example": {
+      "request": {
+        "path": {
+          "id": "release-a",
+          "node_id": "missing"
+        }
+      },
+      "response": {
+        "code": "not_found",
+        "context": {},
+        "error": "campaign node not found"
+      },
+      "scenario": "error",
+      "status": 404
+    },
+    "example": {
+      "request": {
+        "path": {
+          "id": "release-a",
+          "node_id": "review"
+        }
+      },
+      "response": {
+        "node": {
+          "acceptance": [],
+          "assignee": null,
+          "attempts": null,
+          "benefit": null,
+          "blocker": null,
+          "checks": [],
+          "dependencies": [],
+          "details": "Check the release build.",
+          "due_at": null,
+          "evidence": [
+            "Review log"
+          ],
+          "evidence_records": [
+            {
+              "command": null,
+              "head_sha": null,
+              "recorded_at": null,
+              "references": [
+                "Build log"
+              ],
+              "result": "Passed",
+              "summary": "Build"
+            }
+          ],
+          "findings": [],
+          "group": null,
+          "head_sha": null,
+          "id": "review",
+          "issue_url": null,
+          "next_action": null,
+          "phase": null,
+          "post_merge_hold": null,
+          "pr_url": null,
+          "provider": null,
+          "round": 1,
+          "session_id": null,
+          "stage": "review",
+          "status": "running",
+          "summary": null,
+          "title": "Review",
+          "updated_at": "2026-09-20T00:00:00Z",
+          "wait": null
+        }
+      },
+      "scenario": "happy",
+      "status": 200
+    },
+    "method": "GET",
+    "params": {
+      "id": {
+        "description": "Campaign ID.",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      },
+      "node_id": {
+        "description": "Node ID within the campaign.",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      }
+    },
+    "path": "/api/campaigns/{id}/nodes/{node_id}",
+    "subcategory": "campaigns"
+  },
+  {
+    "category": "queue",
     "curl_example": "curl -X PATCH -H \"Authorization: Bearer $ADK_AUTH_TOKEN\" -H 'Content-Type: application/json' \"$ADK_URL/api/campaigns/release-a/nodes/review\" -d '{\"expected_revision\":1,\"status\":\"running\"}'",
     "description": "Update one node against the server's full stored campaign. Omitted fields and other nodes stay unchanged; arrays replace the whole field. Explicit null clears optional scalars to null, arrays to [], and details to an empty string; required title/status/stage/round cannot be cleared (400). Shares PUT's full DAG validation, revision CAS, history transaction and active auto_queue handoff/handoff_error response. Stale revision returns 409; missing campaign or node returns 404; invalid dependencies, cycles, unknown/read-only fields or invalid node values return 400. Missing or malformed expected_revision returns 422. Reload/reconcile on 409.",
     "error_example": {
