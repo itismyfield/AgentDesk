@@ -47,7 +47,6 @@ impl Isolation {
     }
 }
 
-/// `system_agent` adds an agent whose id equals the notice source, which withholds the census.
 fn config(default_provider: &str, system_agent: bool) -> crate::config::Config {
     let mut config = crate::config::Config::default();
     config.onboarding.default_provider = Some(default_provider.to_string());
@@ -423,19 +422,18 @@ fn spawn_finalize(pool: &PgPool) -> tokio::task::JoinHandle<Result<RunCompletion
     tokio::spawn(async move { finalize_run_if_ready_pg(&pool, "run-1").await })
 }
 
-/// `(target, provider_hint, body_census)` of every notice, by target.
-async fn notices(pool: &PgPool) -> Vec<(String, Option<String>, Option<Value>)> {
-    sqlx::query_as::<_, (String, Option<Value>, Option<Value>)>(
-        "SELECT target, session_notice, body_census FROM message_outbox ORDER BY target, id",
+async fn notices(pool: &PgPool) -> Vec<(String, Option<String>)> {
+    sqlx::query_as::<_, (String, Option<Value>)>(
+        "SELECT target, session_notice FROM message_outbox ORDER BY target, id",
     )
     .fetch_all(pool)
     .await
     .unwrap()
     .into_iter()
-    .map(|(target, designation, census)| {
+    .map(|(target, designation)| {
         let hint =
             designation.and_then(|value| value["provider_hint"].as_str().map(str::to_string));
-        (target, hint, census)
+        (target, hint)
     })
     .collect()
 }

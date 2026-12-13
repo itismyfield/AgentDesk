@@ -30,7 +30,6 @@ async fn test_instance_normal_registry_and_standalone_keep_the_public_health_con
         }
         for field in [
             "boot_incarnation",
-            "legacy_body_census",
             "dispatch_outbox",
             "config_audit",
             "pipeline_overrides",

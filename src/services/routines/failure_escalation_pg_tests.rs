@@ -304,21 +304,19 @@ async fn a_headless_routine_logs_no_lifecycle_event_and_no_census_verdict_pg() {
     use crate::services::routines::RoutineLifecycleEvent;
     let (db, pool, store) = setup().await;
     let logger = build_routine_discord_logger(Arc::new(pool.clone()), None);
-    let census = crate::services::routines::legacy_body_census::SCRIPT_REF;
+    let script = "routine-fixture.js";
     let definition = ExecutionDefinition {
         mode: RoutineExecutionMode::Headless,
-        runner: RunnerSpec::quickjs(&census),
+        runner: RunnerSpec::quickjs(script),
     };
     let mut seen = Vec::new();
-    // The same census routine: headless, then null-mode with and without an agent as controls.
-    // The agentless control resolves no target, so its verdict is recorded but never sent.
     for (name, definition, agent) in [
         ("quiet", Some(&definition), true),
         ("threaded", None, true),
         ("agentless", None, false),
     ] {
         let mut row = routine(name);
-        row.script_ref = Some(census.to_string());
+        row.script_ref = Some(script.to_string());
         row.agent_id = agent.then(|| "boot-agent".to_string());
         let attached = store.attach_routine_with_execution(row, definition, 3);
         let attached = attached.await.unwrap();
@@ -331,7 +329,7 @@ async fn a_headless_routine_logs_no_lifecycle_event_and_no_census_verdict_pg() {
             let outcome = RoutineRunOutcome {
                 run_id: run_id.clone(),
                 routine_id: attached.id.clone(),
-                script_ref: census.to_string(),
+                script_ref: script.to_string(),
                 action: "complete".into(),
                 status: "succeeded".into(),
                 result_json: None,
@@ -361,12 +359,11 @@ async fn a_headless_routine_logs_no_lifecycle_event_and_no_census_verdict_pg() {
         ("ok", 1),
         "null-mode lifecycle"
     );
-    assert!(seen[2].2, "a null-mode census run records its verdict");
+    assert!(!seen[2].2, "a succeeded run creates no attention verdict");
 
-    // A census run whose mode cannot be read is not assumed to have a thread: nothing is
     // recorded or resolved for it.
     let mut row = routine("unread");
-    (row.script_ref, row.agent_id) = (Some(census.to_string()), None);
+    (row.script_ref, row.agent_id) = (Some(script.to_string()), None);
     let attached = store
         .attach_routine_with_execution(row, None, 3)
         .await
@@ -375,7 +372,7 @@ async fn a_headless_routine_logs_no_lifecycle_event_and_no_census_verdict_pg() {
     let outcome = RoutineRunOutcome {
         run_id: run_id.clone(),
         routine_id: attached.id.clone(),
-        script_ref: census.to_string(),
+        script_ref: script.to_string(),
         action: "complete".into(),
         status: "succeeded".into(),
         result_json: None,
@@ -451,7 +448,6 @@ async fn every_notice_of_a_run_its_thread_failed_goes_to_the_primary_channel_pg(
     const SAVED: &str = "1479671302387081999";
     let root = tempfile::tempdir().unwrap();
     let _root = crate::config::set_agentdesk_root_for_test(root.path());
-    // The census verdict is sent straight to Discord: this stand-in records where.
     let sent = Arc::new(std::sync::Mutex::new(Vec::new()));
     let seen = sent.clone();
     let app = axum::Router::new().fallback(move |uri: axum::http::Uri| {
@@ -470,20 +466,15 @@ async fn every_notice_of_a_run_its_thread_failed_goes_to_the_primary_channel_pg(
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let (db, pool, store) = setup().await;
     let logger = build_routine_discord_logger(Arc::new(pool.clone()), None);
-    let census = crate::services::routines::legacy_body_census::SCRIPT_REF;
 
-    // The routine kept a thread. Its run ends for each way a thread can fail, or (control) for
-    // another reason; an ordinary routine and the census routine are both logged.
     let ways = [
         Some("create_unconfirmed"),
         Some("refused"),
         Some("unreachable"),
         None,
     ];
-    for (way, script) in ways
-        .into_iter()
-        .flat_map(|way| [(way, "plain.js"), (way, census)])
-    {
+    for way in ways {
+        let script = "plain.js";
         let mut row = routine(&format!("{}-{}", way.unwrap_or("other"), script.len()));
         (row.script_ref, row.discord_thread_id) =
             (Some(script.to_string()), Some(SAVED.to_string()));
@@ -515,7 +506,6 @@ async fn every_notice_of_a_run_its_thread_failed_goes_to_the_primary_channel_pg(
         logger.log_run_outcome(&store, &outcome).await;
         let alerted = logger.alert_consecutive_failures(&store, &outcome, 1);
         assert_eq!(alerted.await.status, "ok", "{way:?} {script}");
-        // Queued notices, then the channels the census verdict was posted to.
         let queued: Vec<String> = sqlx::query_scalar(
             "SELECT target FROM message_outbox
              WHERE session_key LIKE 'routine:' || $1 || ':%' ORDER BY id",
@@ -527,14 +517,8 @@ async fn every_notice_of_a_run_its_thread_failed_goes_to_the_primary_channel_pg(
         let posted = sent.lock().unwrap().clone();
         let channel = if way.is_some() { "6551001" } else { SAVED };
         let to = format!("channel:{channel}");
-        if script == census {
-            assert_eq!(queued, [to], "{way:?} census alert");
-            let verdict = [format!("/channels/{channel}/messages")];
-            assert_eq!(posted, verdict, "{way:?} census verdict");
-        } else {
-            assert_eq!(queued, [to.clone(), to], "{way:?} notice and alert");
-            assert!(posted.is_empty(), "{way:?} {posted:?}");
-        }
+        assert_eq!(queued, [to.clone(), to], "{way:?} notice and alert");
+        assert!(posted.is_empty(), "{way:?} {posted:?}");
     }
 
     server.abort();

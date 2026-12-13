@@ -27,7 +27,7 @@ module PrNextestWiring
   MAIN_SWEEP_GATE = "${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}"
   FULL_SCRIPT_SELECTOR = "${{ needs.changes.outputs.sweep_proof == 'true' && 'full-sweep' || needs.changes.result }}"
   CACHE_LOOKUP_SHA = "8bbee47aaee85b170569b2ebf668143cd114f662c48ddfa0190fe269f19ba629"
-  MAIN_REUSE_JOB_SHA = "728d8ad7d403822671779e10e571ed153f5fce0fc769b6f66ed5c8322f0f2a56"
+  MAIN_REUSE_JOB_SHA = "2edaef3c43d991402c824d13b6971e77ad56998713f4b3fa120d33693eba7e70"
 
   def self.proof_upload
     {
@@ -45,12 +45,12 @@ module PrNextestWiring
   MAIN_JOB_SHA = {
     "rust_build" => "75f220aec46bad90b51ea6cfe12c480f3caf4b68fa8d938cd10c5ff22db1ee4c",
     "rust_tests" => "be5533f7c9b5f4a723ca3bdbfdcdeeaa4a4d87ff75105267b8429a202b4a8355",
-    "test_evidence" => "e33db54573815b05b6fb731bf1dfe8331bb74f318c062d5bdbd87161d8955c77",
+    "test_evidence" => "3bb8f8232c36188f07d45fc4c151037222e959a04cde586d9f16738afbc698fd",
   }.freeze
   NIGHTLY_JOB_SHA = {
     "rust_build" => "14fd415465776392831efe1712e5d5284b1222bc116475d5f38cacc2a4e7f5ff",
     "rust_tests" => "5bc09740aa0144f09a65526fd12b65050ef2fd59356f62be7b9956c5ddcc0758",
-    "test_evidence" => "3ff4dd30afd72a399fba01f9c22963d990e2a1ca97d46841786661f1ae911336",
+    "test_evidence" => "719e883a2d6d55e73c6b9ce3eeb8dd28f9166598e7c3594487388523c51a5d4c",
   }.freeze
 
   def self.matrix(job_id)
@@ -147,7 +147,7 @@ module PrNextestWiring
       "test_evidence" => {
         "label" => "nextest evidence job", "name" => "Rust tests evidence",
         "needs" => %w[changes rust_build rust_scope rust_tests], "if" => EVIDENCE_GATE, "runs_on" => "ubuntu-24.04",
-        "job_timeout_minutes" => 15, "job_sha256" => "2cc53ba32dbccf0cac74b8dfd2f05a8f3f75a82b0634502e430a373d32b8141b", "require_debug_env" => false,
+        "job_timeout_minutes" => 15, "job_sha256" => "9635ea7dd05a3c9c7ba196f944dccf7d0376f7d39db9b6f44301673bfb23c9c7", "require_debug_env" => false,
         "cargo_steps" => {
           "Audit worker results" => {
             "commands" => [

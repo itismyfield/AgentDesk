@@ -116,7 +116,6 @@ pub mod services {
     pub(crate) use adk_runtime::services::codex_tui;
     pub(crate) use adk_runtime::services::dispatch_gate;
     pub(crate) use adk_runtime::services::git;
-    pub(crate) use adk_runtime::services::legacy_body_census;
     pub(crate) use adk_runtime::services::memory;
     pub(crate) use adk_runtime::services::message_outbox;
     pub(crate) use adk_runtime::services::observability;

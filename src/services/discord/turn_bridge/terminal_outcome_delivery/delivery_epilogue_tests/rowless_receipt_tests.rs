@@ -627,12 +627,6 @@ async fn o_delegated_foreign_custody_follows_destination_membership() {
                 dr::read_record(&provider, a).is_none_or(|r| r.confirmed_deliveries.is_empty()),
                 "{name}: no receipt"
             );
-        } else {
-            let observed = driver.published_census.lock().unwrap();
-            assert_eq!(observed.len(), posts, "{name}");
-            assert_eq!(observed[0]["site"], "W13", "{name}");
-            let mode = if kind.is_some() { "NON_TUI" } else { "UNKNOWN" };
-            assert_eq!(observed[0]["binding_mode"], mode, "{name}");
         }
     }
 }

@@ -3,7 +3,6 @@
 use super::*;
 use crate::services::agent_protocol::RuntimeHandoffKind::{ClaudeTui, CodexTui};
 use crate::services::discord::gateway::ClassifiedOutboundPostError;
-use crate::services::discord::outbound::body_census::{BodyOffer, BodySource};
 use crate::services::discord::shared_state::health_ports::ChannelRuntimeLookup;
 use crate::services::discord::{
     inflight::{CodexRange, InflightTurnIdentity, RelayOwnerKind, load_inflight_state_read_only},
@@ -532,18 +531,6 @@ pub(super) async fn resume_with_gateway(
     }
     let tui_notice = tui && snapshot.stored_guidance();
     let retire_tui_body = tui && !tui_notice;
-    // Older snapshots store rendered notices and answers in the same field.
-    let mut offer = if tui_notice {
-        BodyOffer::NonBody
-    } else if snapshot.full_response.trim().is_empty() && snapshot.delivery_body.is_some() {
-        BodyOffer::Unknown
-    } else {
-        BodyOffer::recovered(
-            !response_portion_after_offset(&snapshot.full_response, snapshot.response_sent_offset)
-                .trim()
-                .is_empty(),
-        )
-    };
     if !retire_tui_body
         && snapshot.delivery_body.is_none()
         && snapshot.full_response.trim().is_empty()
@@ -561,7 +548,6 @@ pub(super) async fn resume_with_gateway(
                 inflight_state: &snapshot.local,
                 full_response: &snapshot.full_response,
             })?;
-        offer = BodyOffer::recovered(!recovered.trim().is_empty());
         snapshot.delivery_body = Some(terminal_delivery_response_after_offset(
             &recovered,
             0,
@@ -634,7 +620,6 @@ pub(super) async fn resume_with_gateway(
         // lease became available. NoRange remains the existing honest exemption.
         if decision() != rowless_receipt::TerminalReceiptDisposition::AlreadyDelivered {
             // Checkpoint every ACK under the same source lease and custody lock.
-            let census = BodySource::from_state(&snapshot.local);
             let (snap, chunks) = (&mut *snapshot, &chunks);
             let post = move || async move {
                 if tui_notice {
@@ -649,13 +634,7 @@ pub(super) async fn resume_with_gateway(
                 for (index, chunk) in chunks.iter().enumerate().skip(snap.delivery_receipts.len()) {
                     let id = if tui_notice {
                         let nonce = notice_nonce(snap, index);
-                        match BodySource::inherited()
-                            .observe(
-                                BodySite::BridgeForeignTerminal,
-                                BodyOffer::NonBody,
-                                gateway.send_notice_with_nonce(channel, chunk, &nonce),
-                            )
-                            .await
+                        match Box::pin(gateway.send_notice_with_nonce(channel, chunk, &nonce)).await
                         {
                             Ok(id) => id,
                             Err(ClassifiedOutboundPostError::Transient(error)) => {
@@ -667,13 +646,7 @@ pub(super) async fn resume_with_gateway(
                             }
                         }
                     } else {
-                        BodySource::inherited()
-                            .observe(
-                                BodySite::BridgeForeignTerminal,
-                                BodyOffer::Recovered,
-                                TurnGateway::send_message(gateway, channel, chunk),
-                            )
-                            .await?
+                        Box::pin(TurnGateway::send_message(gateway, channel, chunk)).await?
                     };
                     if super::super::headless_delivery::is_synthetic_headless_message_id(id) {
                         return Err("terminal POST returned no real Discord receipt".into());
@@ -685,14 +658,12 @@ pub(super) async fn resume_with_gateway(
                 Ok::<bool, String>(false)
             };
             let site = BodySite::BridgeForeignTerminal;
-            match census
-                // Guidance is chrome and sends without an answer claim.
-                .observe(
-                    site,
-                    offer,
-                    claim_then_send_at(site, (!tui_notice).then_some(claim), post),
-                )
-                .await
+            match Box::pin(claim_then_send_at(
+                site,
+                (!tui_notice).then_some(claim),
+                post,
+            ))
+            .await
             {
                 Ok(BodySend::Sent(posted)) => notice_refused = posted?,
                 Ok(BodySend::OwnedByO) => o_owns_body = true,

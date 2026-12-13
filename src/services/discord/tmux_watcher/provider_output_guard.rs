@@ -1,6 +1,5 @@
 //! Provider-output guard for the watcher raw rollover edit seam.
 
-use crate::services::discord::outbound::body_census::{BodyOffer, BodySource};
 use crate::services::tui_o::cutover::BodySite;
 
 use super::StreamingStatusTickContext;
@@ -99,18 +98,13 @@ pub(super) async fn guard_rollover(
         WatcherRolloverAction::Hold => false,
         WatcherRolloverAction::SendSafe(body) => {
             super::rate_limit_wait(ctx.shared, ctx.channel_id).await;
-            let _ = BodySource::inherited()
-                .observe(
-                    BodySite::WatcherProviderGuard,
-                    BodyOffer::Body,
-                    crate::services::discord::http::edit_channel_message(
-                        ctx.http,
-                        ctx.channel_id,
-                        message_id,
-                        body,
-                    ),
-                )
-                .await;
+            let _ = Box::pin(crate::services::discord::http::edit_channel_message(
+                ctx.http,
+                ctx.channel_id,
+                message_id,
+                body,
+            ))
+            .await;
             false
         }
     }

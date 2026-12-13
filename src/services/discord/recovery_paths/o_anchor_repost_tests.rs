@@ -107,7 +107,6 @@ async fn o_delegated_anchor_repost_is_skipped() {
         return;
     }
     use crate::services::discord::outbound::raw_output::tests as observation;
-    let journal = observation::journal().await;
     let shared = crate::services::discord::make_shared_data_for_tests();
     let codex = Some(RuntimeHandoffKind::CodexTui);
     // (case, destination, listed channel, recorded kind, expected outcome, Legacy reposts)
@@ -183,19 +182,6 @@ async fn o_delegated_anchor_repost_is_skipped() {
             (expected, usize::from(reposts), u32::from(reposts), reposts),
             "{name}: (outcome, body POSTs, attempts, repost marker)"
         );
-    }
-    observation::flushed().await;
-    let recorded: Vec<serde_json::Value> = std::fs::read_to_string(journal)
-        .unwrap()
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .filter(|row: &serde_json::Value| row["kind"] == "target")
-        .collect();
-    assert_eq!(recorded.len(), 2, "only the legacy destination reposts");
-    for event in recorded {
-        assert_eq!(event["channel"], 9_435_160u64);
-        assert_eq!(event["census"]["site"], "W35");
-        assert_eq!(event["census"]["output_class"], "RecoveredLegacyBody");
     }
 }
 

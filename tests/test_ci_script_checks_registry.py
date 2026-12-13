@@ -45,7 +45,7 @@ SPLIT_INVENTORY = (
     ('census', 'Durable frontier writer per-file call-site allowlist (#5071)'),
     ('guards', 'Input thread mapping census'),
     ('census', 'Dependency crate test-only cfg ratchet'),
-    ('census', 'TUI O writer census: Legacy send sites and cutover gates'),
+    ('census', 'TUI O activation and retired panel boot wiring'),
     ('guards', 'Config snapshot disk-reader zero guard'),
     ('census', 'Dormant boot retirement census'),
     ('guards', 'Intake-outbox done writer per-file call-site allowlist (#5071 T2)'),

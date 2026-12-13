@@ -6,45 +6,26 @@ use crate::services::discord::outbound::raw_output::test_support as recording;
 use crate::services::discord::turn_bridge::stream_tick::rollover_guard::{
     GuardedRolloverEditOutcome, guarded_bridge_rollover_edit,
 };
-use crate::services::legacy_body_census::request_context::census_scope;
 use crate::services::message_outbox;
 use serde_json::{Value, json};
-use std::path::Path;
 
-fn records(log: &Path) -> Vec<Value> {
-    std::fs::read_to_string(log)
-        .unwrap()
-        .lines()
-        .map(|line| serde_json::from_str::<Value>(line).unwrap())
-        .filter(|row| row["kind"] == "target")
-        .collect()
-}
-
-async fn enqueue(
-    pool: &sqlx::PgPool,
-    origin: &output::Origin,
-    key: &str,
-    tag: Option<Value>,
-) -> i64 {
+async fn enqueue(pool: &sqlx::PgPool, origin: &output::Origin, key: &str) -> i64 {
     let artifact = origin.seal("stored answer");
-    let outcome = census_scope(
-        tag,
-        message_outbox::enqueue_outbox_pg_with_exact_origin(
-            pool,
-            OutboxMessage {
-                target: "channel:72280700",
-                content: "stored answer",
-                bot: "notify",
-                source: "headless_turn",
-                reason_code: Some("census.delivery"),
-                session_key: None,
-            },
-            key,
-            None,
-            None,
-            Some(&artifact),
-            None,
-        ),
+    let outcome = message_outbox::enqueue_outbox_pg_with_exact_origin(
+        pool,
+        OutboxMessage {
+            target: "channel:72280700",
+            content: "stored answer",
+            bot: "notify",
+            source: "headless_turn",
+            reason_code: Some("headless.delivery"),
+            session_key: None,
+        },
+        key,
+        None,
+        None,
+        Some(&artifact),
+        None,
     )
     .await
     .unwrap();
@@ -52,13 +33,6 @@ async fn enqueue(
         OutboxEnqueueOutcome::Enqueued { id } => id,
         other => panic!("{other:?}"),
     }
-}
-
-fn tag(mode: &str, host: &str) -> Value {
-    json!({"site":"W17","binding_mode":mode,"output_class":"LegacyBody",
-        "actual_runtime":"fixture-runtime","session_temperature":"unknown",
-        "source_incarnation":{"execution_digest":"saved"},"producer_host":host,
-        "input_origin":"unknown","provider":null,"body_owner":"Legacy","reason":"NO_CLAIM"})
 }
 
 #[tokio::test]
@@ -73,12 +47,11 @@ async fn registered_agent_labels_do_not_certify_absent_body_metadata() {
         return;
     }
     let (_db, pool, _origin) = output::tests::fixture("72280700").await;
-    let log = recording::journal().await;
     let mock = Discord::new().await;
     let registry = mock.registry().await;
     let without_agents = (*crate::config::snapshot().expect("fixture live config")).clone();
     let mut config = without_agents.clone();
-    for id in ["census-agent", "system"] {
+    for id in ["fixture-agent", "system"] {
         let input = crate::services::discord::agentdesk_config::AgentSetupConfigInput {
             agent_id: id.into(),
             provider: "claude".into(),
@@ -89,13 +62,10 @@ async fn registered_agent_labels_do_not_certify_absent_body_metadata() {
         crate::services::discord::agentdesk_config::ensure_agent_setup_config(&mut config, &input);
     }
     crate::config_live_reload::install(config);
-    for id in ["census-agent", "system"] {
+    for id in ["fixture-agent", "system"] {
         assert!(message_outbox::validate_outbox_source(id).is_ok());
-        let tag = message_outbox::body_census::delivery_tag(id, None);
-        assert_eq!(tag["output_class"], "UnknownBody", "{id}");
-        assert_eq!(tag["binding_mode"], "UNKNOWN", "{id}");
     }
-    let id = message_outbox::enqueue_outbox_pg_returning_id_with_ttl(
+    let _id = message_outbox::enqueue_outbox_pg_returning_id_with_ttl(
         &pool,
         OutboxMessage {
             target: "channel:72280700",
@@ -110,40 +80,20 @@ async fn registered_agent_labels_do_not_certify_absent_body_metadata() {
     .await
     .unwrap()
     .unwrap();
-    let stored: Option<Value> =
-        sqlx::query_scalar("SELECT body_census FROM message_outbox WHERE id=$1")
-            .bind(id)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert!(
-        stored.is_none(),
-        "an ambiguous agent producer is not a static notice"
-    );
     crate::config_live_reload::install(without_agents);
     assert_eq!(
         drain_message_outbox_once(&Arc::new(pool.clone()), &registry, "agent-removed-worker").await,
         1
     );
     assert_eq!(mock.posts().len(), 1);
-    recording::flushed().await;
-    let rows = records(&log);
-    assert_eq!(
-        rows.len(),
-        2,
-        "removing an agent must not turn its old NULL row into N"
-    );
-    assert_eq!(rows[0]["census"]["output_class"], "UnknownBody");
-    assert_eq!(rows[0]["census"]["binding_mode"], "UNKNOWN");
-    assert_eq!(rows[1]["outcome"], "confirmed");
-    let notice_id = message_outbox::enqueue_outbox_pg_returning_id_with_ttl(
+    let _notice_id = message_outbox::enqueue_outbox_pg_returning_id_with_ttl(
         &pool,
         OutboxMessage {
             target: "channel:72280700",
             content: "operational notice",
             bot: "notify",
             source: "system",
-            reason_code: Some("census.nonbody"),
+            reason_code: Some("ops.notice"),
             session_key: None,
         },
         0,
@@ -151,31 +101,11 @@ async fn registered_agent_labels_do_not_certify_absent_body_metadata() {
     .await
     .unwrap()
     .unwrap();
-    let stored: Option<Value> =
-        sqlx::query_scalar("SELECT body_census FROM message_outbox WHERE id=$1")
-            .bind(notice_id)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert!(
-        stored.is_some(),
-        "new static notices must store producer-kind evidence"
-    );
-    assert_eq!(
-        message_outbox::body_census::delivery_tag("system", stored)["output_class"],
-        "NonBody"
-    );
     assert_eq!(
         drain_message_outbox_once(&Arc::new(pool), &registry, "static-notice-worker").await,
         1
     );
-    recording::flushed().await;
     assert_eq!(mock.posts().len(), 2);
-    assert_eq!(
-        records(&log).len(),
-        2,
-        "only persisted static-notice evidence establishes N"
-    );
 }
 
 #[tokio::test]
@@ -190,11 +120,10 @@ async fn old_outbox_rows_and_bad_metadata_keep_wire_and_unknown_source_pg() {
         return;
     }
     let (_db, pool, origin) = output::tests::fixture("72280700").await;
-    let log = recording::journal().await;
     let mock = Discord::new().await;
     let registry = mock.registry().await;
     for (index, kind) in ["null", "schema", "decode", "partial"].iter().enumerate() {
-        let id = enqueue(&pool, &origin, &format!("old-{kind}"), None).await;
+        let id = enqueue(&pool, &origin, &format!("old-{kind}")).await;
         if *kind == "schema" {
             sqlx::query("UPDATE message_outbox SET body_census=$2 WHERE id=$1")
                 .bind(id)
@@ -228,22 +157,13 @@ async fn old_outbox_rows_and_bad_metadata_keep_wire_and_unknown_source_pg() {
             1
         );
         assert_eq!(mock.posts().len(), index + 1);
-        recording::flushed().await;
-        let rows = records(&log);
-        assert_eq!(rows.len(), (index + 1) * 2);
-        assert_eq!(
-            rows.last().unwrap()["census"]["output_class"],
-            "UnknownBody"
-        );
-        assert_eq!(rows.last().unwrap()["census"]["binding_mode"], "UNKNOWN");
-        assert_eq!(rows.last().unwrap()["outcome"], "confirmed");
     }
     for (index, kind) in ["plain", "ttl", "persistent", "exact", "staged", "lifecycle"]
         .iter()
         .enumerate()
     {
         let content = format!("operational notice {kind}");
-        let session = format!("census-static-{kind}");
+        let session = format!("fixture-static-{kind}");
         let source = if *kind == "lifecycle" {
             message_outbox::LIFECYCLE_NOTIFIER_SOURCE
         } else {
@@ -254,7 +174,7 @@ async fn old_outbox_rows_and_bad_metadata_keep_wire_and_unknown_source_pg() {
             content: &content,
             bot: "notify",
             source,
-            reason_code: Some("census.nonbody"),
+            reason_code: Some("ops.notice"),
             session_key: Some(&session),
         };
         let id = match *kind {
@@ -301,7 +221,7 @@ async fn old_outbox_rows_and_bad_metadata_keep_wire_and_unknown_source_pg() {
                         &pool,
                         message.target,
                         message.session_key,
-                        "census.nonbody",
+                        "ops.notice",
                         &content
                     )
                     .await
@@ -312,32 +232,17 @@ async fn old_outbox_rows_and_bad_metadata_keep_wire_and_unknown_source_pg() {
             }
             _ => unreachable!(),
         };
-        let stored: Option<Value> =
-            sqlx::query_scalar("SELECT body_census FROM message_outbox WHERE id=$1")
-                .bind(id)
-                .fetch_one(&pool)
-                .await
-                .unwrap();
-        assert_eq!(
-            stored.as_ref().unwrap()["notice_kind"],
-            source,
-            "producer {kind} must store its kind at insertion"
-        );
-        assert_eq!(
-            message_outbox::body_census::delivery_tag(source, stored)["output_class"],
-            "NonBody"
-        );
         assert_eq!(
             drain_message_outbox_once(&Arc::new(pool.clone()), &registry, kind).await,
             1
         );
-        recording::flushed().await;
         assert_eq!(mock.posts().len(), 5 + index);
-        assert_eq!(
-            records(&log).len(),
-            8,
-            "registered nonbody does not become a body sample: {kind}"
-        );
+        let status: String = sqlx::query_scalar("SELECT status FROM message_outbox WHERE id=$1")
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(status, "sent");
     }
 }
 
@@ -353,14 +258,7 @@ async fn metadata_projection_failure_keeps_original_authority_pg() {
         return;
     }
     let (_db, pool, origin) = output::tests::fixture("72280700").await;
-    let log = recording::journal().await;
-    enqueue(
-        &pool,
-        &origin,
-        "projection-failed",
-        Some(tag("TUI", "original-node")),
-    )
-    .await;
+    enqueue(&pool, &origin, "projection-failed").await;
     sqlx::query("CREATE FUNCTION to_jsonb(message_outbox) RETURNS jsonb LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'fixture metadata projection unavailable'; END $$")
         .execute(&pool).await.unwrap();
     assert!(
@@ -380,12 +278,6 @@ async fn metadata_projection_failure_keeps_original_authority_pg() {
         1,
         "optional metadata cannot withhold an authorized send"
     );
-    recording::flushed().await;
-    let rows = records(&log);
-    assert_eq!(rows.len(), 2);
-    assert_eq!(rows[1]["outcome"], "confirmed");
-    assert_eq!(rows[1]["census"]["output_class"], "UnknownBody");
-    assert_eq!(rows[1]["census"]["binding_mode"], "UNKNOWN");
 }
 
 #[tokio::test]
@@ -400,111 +292,44 @@ async fn census_write_failure_and_dedupe_preserve_enqueue_authority_pg() {
         return;
     }
     let (_db, pool, origin) = output::tests::fixture("72280700").await;
-    let log = recording::journal().await;
-    let id = enqueue(
-        &pool,
-        &origin,
-        "original",
-        Some(tag("TUI", "original-node")),
-    )
-    .await;
-    let read = || {
-        sqlx::query_scalar::<_, Option<Value>>("SELECT body_census FROM message_outbox WHERE id=$1")
-            .bind(id)
-            .fetch_one(&pool)
-    };
-    let saved = read().await.unwrap();
-    assert_eq!(
-        saved.as_ref().unwrap()["tag"]["producer_host"],
-        "original-node"
-    );
+    let id = enqueue(&pool, &origin, "original").await;
     let (first, second) = tokio::join!(
-        enqueue(
-            &pool,
-            &origin,
-            "original",
-            Some(tag("NON_TUI", "replacement-a"))
-        ),
-        enqueue(
-            &pool,
-            &origin,
-            "original",
-            Some(tag("NON_TUI", "replacement-b"))
-        ),
+        enqueue(&pool, &origin, "original"),
+        enqueue(&pool, &origin, "original"),
     );
     assert_eq!((first, second), (id, id));
-    assert_eq!(
-        read().await.unwrap(),
-        saved,
-        "a duplicate must retain the first producer"
-    );
-    let old = enqueue(&pool, &origin, "old-null", None).await;
-    assert_eq!(
-        enqueue(&pool, &origin, "old-null", Some(tag("NON_TUI", "new-node"))).await,
-        old
-    );
-    let old_tag: Option<Value> =
-        sqlx::query_scalar("SELECT body_census FROM message_outbox WHERE id=$1")
-            .bind(old)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert!(
-        old_tag.is_none(),
-        "duplicate enqueue is not a headless backfill"
-    );
-    sqlx::query("CREATE FUNCTION refuse_body_census() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'fixture refuses observation'; END $$").execute(&pool).await.unwrap();
-    sqlx::query("CREATE TRIGGER refuse_body_census BEFORE UPDATE OF body_census ON message_outbox FOR EACH ROW EXECUTE FUNCTION refuse_body_census()")
+    sqlx::query("CREATE FUNCTION refuse_retired_metadata() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'fixture refuses metadata writes'; END $$").execute(&pool).await.unwrap();
+    sqlx::query("CREATE TRIGGER refuse_retired_metadata BEFORE UPDATE OF body_census ON message_outbox FOR EACH ROW EXECUTE FUNCTION refuse_retired_metadata()")
         .execute(&pool).await.unwrap();
-    let failed = enqueue(
-        &pool,
-        &origin,
-        "write-failed",
-        Some(tag("TUI", "original-node")),
-    )
-    .await;
-    let (stored, artifact): (Option<Value>, Option<Value>) =
-        sqlx::query_as("SELECT body_census,output_origin FROM message_outbox WHERE id=$1")
-            .bind(failed)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert!(stored.is_none());
-    assert_eq!(
-        artifact,
-        Some(serde_json::to_value(origin.seal("stored answer")).unwrap())
-    );
+    let next = enqueue(&pool, &origin, "second").await;
+    for id in [id, next] {
+        let artifact: Value =
+            sqlx::query_scalar("SELECT output_origin FROM message_outbox WHERE id=$1")
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            artifact,
+            serde_json::to_value(origin.seal("stored answer")).unwrap()
+        );
+    }
     let mock = Discord::new().await;
     assert_eq!(
         drain_message_outbox_once(
             &Arc::new(pool.clone()),
             &mock.registry().await,
-            "write-failed-worker"
+            "fixture-worker"
         )
         .await,
-        3
+        2
     );
-    assert_eq!(
-        mock.posts().len(),
-        3,
-        "observation failure must not prevent original authorized sends"
-    );
-    recording::flushed().await;
-    let rows = records(&log);
-    assert_eq!(rows.len(), 6);
-    assert_eq!(rows[1]["census"]["binding_mode"], "TUI");
-    assert_eq!(rows[3]["census"]["binding_mode"], "UNKNOWN");
-    assert_eq!(rows[5]["census"]["binding_mode"], "UNKNOWN");
-    assert!(
-        rows.iter()
-            .filter(|r| r["phase"] == "result")
-            .all(|r| r["outcome"] == "confirmed")
-    );
+    assert_eq!(mock.posts().len(), 2);
 }
 
 #[tokio::test]
 async fn outbox_census_survives_a_different_process_worker_pg() {
-    if let Ok(database) = std::env::var("ADK_CENSUS_CONSUMER_DATABASE") {
+    if let Ok(database) = std::env::var("ADK_OUTBOX_CONSUMER_DATABASE") {
         let _live = crate::config_live_reload::test_live_guard(
             crate::config::test_env_lock::acquire_shared_test_env_lock(),
         );
@@ -514,49 +339,13 @@ async fn outbox_census_survives_a_different_process_worker_pg() {
             std::path::PathBuf::from(std::env::var_os("AGENTDESK_ROOT_DIR").unwrap()).join("data");
         crate::config_live_reload::install(config);
         let pool = Arc::new(sqlx::PgPool::connect(&database).await.unwrap());
-        let log = recording::journal().await;
         let mock = Discord::new().await;
         let registry = mock.registry().await;
-        let lock = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(log.parent().unwrap().join("writer.lock"))
-            .unwrap();
-        lock.lock().unwrap();
-        let delivery = drain_message_outbox_once(&pool, &registry, "new-process-worker");
-        tokio::pin!(delivery);
-        let before =
-            tokio::time::timeout(std::time::Duration::from_millis(1500), &mut delivery).await;
-        let completed = before.is_ok();
-        let wire = mock.posts().len();
-        drop(lock);
-        let claimed = match before {
-            Ok(claimed) => claimed,
-            Err(_) => delivery.await,
-        };
-        assert_eq!(claimed, 1);
-        assert!(
-            completed && wire == 1,
-            "restored outbox observation cannot wait for journal I/O"
+        assert_eq!(
+            drain_message_outbox_once(&pool, &registry, "new-process-worker").await,
+            1
         );
-        recording::flushed().await;
         assert_eq!(mock.posts().len(), 1);
-        let rows = records(&log);
-        assert_eq!(rows.len(), 2);
-        assert_eq!(rows[1]["outcome"], "confirmed");
-        assert_eq!(rows[1]["census"]["producer_host"], "original-node");
-        let original = std::env::var("ADK_CENSUS_ORIGINAL_BOOT").unwrap();
-        assert_eq!(rows[1]["census"]["producer_boot_id"], original);
-        assert_ne!(crate::services::process_boot::initialize().id, original);
-        assert_eq!(
-            rows[1]["census"]["producer_process_host"],
-            "producer-process"
-        );
-        assert_eq!(
-            crate::services::legacy_body_census::health_json()["host"],
-            "consumer-process"
-        );
-        assert_eq!(rows[1]["census"]["binding_mode"], "TUI");
         return;
     }
     if recording::isolated(
@@ -575,8 +364,7 @@ async fn outbox_census_survives_a_different_process_worker_pg() {
     config.data.dir =
         std::path::PathBuf::from(std::env::var_os("AGENTDESK_ROOT_DIR").unwrap()).join("data");
     crate::config_live_reload::install(config);
-    let _log = recording::journal().await;
-    enqueue(&pool, &origin, "restart", Some(tag("TUI", "original-node"))).await;
+    enqueue(&pool, &origin, "restart").await;
     let root = tempfile::tempdir().unwrap();
     let result = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
@@ -589,12 +377,8 @@ async fn outbox_census_survives_a_different_process_worker_pg() {
             "--nocapture",
         ])
         .env(
-            "ADK_CENSUS_CONSUMER_DATABASE",
+            "ADK_OUTBOX_CONSUMER_DATABASE",
             pool.connect_options().to_url_lossy().as_str(),
-        )
-        .env(
-            "ADK_CENSUS_ORIGINAL_BOOT",
-            &crate::services::process_boot::initialize().id,
         )
         .env("AGENTDESK_ROOT_DIR", root.path())
         .output()
@@ -625,12 +409,11 @@ async fn w17_direct_fallback_keeps_runtime_mode_while_journal_is_blocked() {
         return;
     }
     use crate::services::agent_protocol::RuntimeHandoffKind;
-    let log = recording::journal().await;
     let shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
-    for (kind, expected) in [
-        (Some(RuntimeHandoffKind::ClaudeTui), "TUI"),
-        (Some(RuntimeHandoffKind::LegacyTmuxWrapper), "NON_TUI"),
-        (None, "UNKNOWN"),
+    for kind in [
+        Some(RuntimeHandoffKind::ClaudeTui),
+        Some(RuntimeHandoffKind::LegacyTmuxWrapper),
+        None,
     ] {
         let mock = recording::Mock::start(vec![recording::message(9401)]).await;
         let _http = crate::services::discord::shared_state::test_rest::install(Arc::new(
@@ -651,35 +434,10 @@ async fn w17_direct_fallback_keeps_runtime_mode_while_journal_is_blocked() {
                 cancel_token: None,
             },
         );
-        let lock = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(log.parent().unwrap().join("writer.lock"))
-            .unwrap();
-        lock.lock().unwrap();
-        let delivery = enqueue_claimed_headless_delivery(None, arguments);
-        tokio::pin!(delivery);
-        let before =
-            tokio::time::timeout(std::time::Duration::from_millis(1500), &mut delivery).await;
-        let completed = before.is_ok();
-        let wire = mock.requests().len();
-        drop(lock);
-        let outcome = match before {
-            Ok(outcome) => outcome,
-            Err(_) => delivery.await,
-        };
+        let outcome = enqueue_claimed_headless_delivery(None, arguments).await;
         assert!(matches!(outcome, HeadlessDeliveryOutcome::Delivered));
-        assert!(
-            completed && wire == 1,
-            "journal observation must not delay W17 wire"
-        );
-        recording::flushed().await;
-        let rows = records(&log);
-        assert_eq!(rows.last().unwrap()["census"]["binding_mode"], expected);
-        assert_eq!(rows.last().unwrap()["census"]["site"], "W17");
-        assert_eq!(rows.last().unwrap()["census"]["reason"], "NO_CLAIM");
+        assert_eq!(mock.requests().len(), 1, "{kind:?}");
     }
-    assert_eq!(records(&log).len(), 6);
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -695,7 +453,6 @@ async fn blocked_rollover_records_only_the_safe_replacement() {
     ) {
         return;
     }
-    let journal = observation::journal().await;
     let mock = Mock::start(vec![observation::message(9905)]).await;
     let shared = crate::services::discord::make_shared_data_for_tests();
     let gateway =
@@ -720,19 +477,6 @@ async fn blocked_rollover_records_only_the_safe_replacement() {
         GuardedRolloverEditOutcome::Blocked
     );
     assert_eq!(mock.requests().len(), 1);
-    observation::flushed().await;
-    let recorded: Vec<serde_json::Value> = std::fs::read_to_string(journal)
-        .unwrap()
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .filter(|row: &serde_json::Value| row["kind"] == "target")
-        .collect();
-    assert_eq!(recorded.len(), 2);
-    for event in recorded {
-        assert_eq!(event["census"]["site"], "W14c");
-        assert_eq!(event["census"]["output_class"], "LegacyBody");
-        assert_eq!(event["census"]["reason"], "NO_CLAIM");
-    }
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -748,7 +492,6 @@ async fn terminal_body_delivery_keeps_its_site_without_waiting_for_journal() {
     ) {
         return;
     }
-    let log = observation::journal().await;
     let mock = Mock::start(vec![
         observation::message(9901),
         reply("204 No Content", &[], ""),
@@ -760,12 +503,6 @@ async fn terminal_body_delivery_keeps_its_site_without_waiting_for_journal() {
             Arc::new(observation::client(&mock)),
             shared.clone(),
         );
-    let lock = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(log.parent().unwrap().join("writer.lock"))
-        .unwrap();
-    lock.lock().unwrap();
     let delivery = crate::services::discord::turn_bridge::terminal_delivery::send_ordered_long_terminal_response(
         &shared,
         gateway.as_ref(),
@@ -778,35 +515,11 @@ async fn terminal_body_delivery_keeps_its_site_without_waiting_for_journal() {
         None,
         None,
     );
-    tokio::pin!(delivery);
-    let before = tokio::time::timeout(std::time::Duration::from_millis(1500), &mut delivery).await;
-    let completed = before.is_ok();
-    let wire = mock.requests().len();
-    drop(lock);
-    let result = match before {
-        Ok(result) => result,
-        Err(_) => delivery.await,
-    };
-    assert!(result.is_ok());
-    assert!(
-        completed && wire == 2,
-        "observation delayed delivery: completed={completed}, wire={wire}"
-    );
-    observation::flushed().await;
-    let rows: Vec<serde_json::Value> = std::fs::read_to_string(&log)
-        .unwrap()
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .filter(|row: &serde_json::Value| row["kind"] == "target")
-        .collect();
-    assert_eq!(
-        rows.len(),
-        2,
-        "one POST begin/result; cleanup DELETE is excluded"
-    );
-    for row in rows {
-        assert_eq!(row["census"]["site"], "W10d");
-    }
+    assert!(delivery.await.is_ok());
+    let wire = mock.requests();
+    assert_eq!(wire.len(), 2);
+    assert!(wire[0].0.ends_with("/messages") && !wire[0].1.is_empty());
+    assert!(wire[1].0.ends_with("/messages/9900") && wire[1].1.is_empty());
 }
 
 #[tokio::test(flavor = "current_thread")]

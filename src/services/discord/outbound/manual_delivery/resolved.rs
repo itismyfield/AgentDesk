@@ -199,17 +199,7 @@ pub(in crate::services::discord::outbound) async fn send_authorized_manual_messa
                 options.trusted_internal_outbox,
                 request.notification.source,
             ));
-    let request_source = request.notification.source;
-    let send = send_resolved_with_origin(client, dedup, request, Some(options));
-    if options.trusted_internal_outbox {
-        let tag = crate::services::message_outbox::body_census::delivery_tag(
-            request_source,
-            options.body_census.clone(),
-        );
-        crate::services::legacy_body_census::request_context::census_scope(Some(tag), send).await
-    } else {
-        send.await
-    }
+    send_resolved_with_origin(client, dedup, request, Some(options)).await
 }
 
 #[cfg(test)]

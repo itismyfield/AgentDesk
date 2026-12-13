@@ -21,7 +21,6 @@ use super::store::{ClaimedRoutineRun, RecoveredRoutineRun, RoutineRecord, Routin
 #[cfg(any(test, feature = "test-support"))]
 #[path = "session_control/test_support.rs"]
 pub mod bot_http_tests;
-mod census;
 mod failure_alert;
 mod presentation;
 mod thread_owner;

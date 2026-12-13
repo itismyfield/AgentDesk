@@ -12,7 +12,6 @@ use super::store::{
     mark_response_chunk_ambiguous, mark_response_chunk_posting, prepare_response_chunk,
 };
 use super::{ResponseDeliveryClaim, content_hash, response_chunk_nonce_for_generation};
-use crate::services::discord::outbound::body_census::{BodyOffer, BodySource};
 use crate::services::discord::{SharedData, rate_limit_wait};
 use crate::services::tui_o::channel_policy::SendStage;
 use crate::services::tui_o::cutover::{
@@ -125,7 +124,7 @@ impl ResponseChunkTransport for DiscordResponseChunkTransport<'_> {
     ) -> Result<u64, ResponseChunkPostError> {
         let channel = ChannelId::new(channel_id);
         rate_limit_wait(self.shared, channel).await;
-        BodySource::inherited().observe(BodySite::TaskResponse, BodyOffer::Body, async {
+        Box::pin(async {
         match reference_message_id {
             Some(reference) => {
                 crate::services::discord::http::send_channel_message_with_required_reference_and_nonce(
@@ -208,7 +207,7 @@ pub struct ClaimAtPost<'a, T> {
     state: std::sync::Mutex<PostClaim>,
     /// The first post's claimed send, kept counted through the later chunks until this drops.
     held: std::sync::Mutex<Option<Arc<BodyTransport>>>,
-    source: Option<(BodySource, BodySite)>,
+    site: BodySite,
 }
 
 #[derive(Clone, Copy)]
@@ -227,13 +226,13 @@ pub fn claim_at_post<'a, T: ResponseChunkTransport>(
         body,
         state: std::sync::Mutex::new(PostClaim::Open),
         held: std::sync::Mutex::default(),
-        source: None,
+        site: BodySite::TaskResponse,
     }
 }
 
 impl<T> ClaimAtPost<'_, T> {
-    pub fn observing(mut self, source: BodySource, site: BodySite) -> Self {
-        self.source = Some((source, site));
+    pub fn at_site(mut self, site: BodySite) -> Self {
+        self.site = site;
         self
     }
 
@@ -290,11 +289,7 @@ impl<T: ResponseChunkTransport> ResponseChunkTransport for ClaimAtPost<'_, T> {
         reference_message_id: Option<u64>,
         nonce: &str,
     ) -> Result<u64, ResponseChunkPostError> {
-        let site = self
-            .source
-            .as_ref()
-            .map_or(BodySite::TaskResponse, |(_, site)| *site);
-        let execute = async {
+        Box::pin(async {
             let state = *self
                 .state
                 .lock()
@@ -305,22 +300,16 @@ impl<T: ResponseChunkTransport> ResponseChunkTransport for ClaimAtPost<'_, T> {
                 ));
             }
             let claim = matches!(state, PostClaim::Open).then_some(self.body);
-            let held = self
+            let _held = self
                 .held
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner())
                 .clone();
-            let post = || async {
-                let next = self
-                    .inner
-                    .post_chunk(channel_id, content, reference_message_id, nonce);
-                if let Some(held) = held.as_ref() {
-                    held.run(next).await
-                } else {
-                    next.await
-                }
+            let post = || {
+                self.inner
+                    .post_chunk(channel_id, content, reference_message_id, nonce)
             };
-            match claim_then_send_held_at(site, claim, post).await {
+            match claim_then_send_held_at(self.site, claim, post).await {
                 Ok((BodySend::Sent(posted), send)) => {
                     self.set(PostClaim::Claimed);
                     if claim.is_some() {
@@ -344,15 +333,8 @@ impl<T: ResponseChunkTransport> ResponseChunkTransport for ClaimAtPost<'_, T> {
                     )))
                 }
             }
-        };
-        if let Some((source, site)) = self.source.as_ref() {
-            source
-                .clone()
-                .observe(*site, BodyOffer::Body, Box::pin(execute))
-                .await
-        } else {
-            execute.await
-        }
+        })
+        .await
     }
 
     async fn history_page(
@@ -561,25 +543,20 @@ pub async fn send_task_response_chunks_with_card_repair<
             Err(ResponseChunkDeliveryError::UnknownReference { detail })
                 if repairs < MAX_CARD_REPAIRS_PER_SEND =>
             {
-                let replacement = BodySource::inherited()
-                    .observe(
-                        BodySite::TaskResponse,
-                        BodyOffer::NonBody,
-                        super::replace_confirmed_missing_card(
-                            pool,
-                            clients,
-                            card_transport,
-                            event,
-                            claim.card_message_id(),
-                        ),
-                    )
-                    .await
-                    .map_err(|error| match error {
-                        super::CardEnsureError::Permanent(error) => {
-                            ResponseChunkDeliveryError::Permanent(error)
-                        }
-                        error => ResponseChunkDeliveryError::Transient(error.to_string()),
-                    })?;
+                let replacement = Box::pin(super::replace_confirmed_missing_card(
+                    pool,
+                    clients,
+                    card_transport,
+                    event,
+                    claim.card_message_id(),
+                ))
+                .await
+                .map_err(|error| match error {
+                    super::CardEnsureError::Permanent(error) => {
+                        ResponseChunkDeliveryError::Permanent(error)
+                    }
+                    error => ResponseChunkDeliveryError::Transient(error.to_string()),
+                })?;
                 claim = super::rebind_task_response_card(pool, &claim, replacement.message_id)
                     .await
                     .map_err(|error| {

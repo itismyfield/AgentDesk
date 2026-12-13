@@ -1,10 +1,8 @@
-//! Plain row write after V and D: normalize, INSERT, then capture and store the census.
-
 use super::{
-    OutboxAttachment, OutboxEnqueueError, OutboxMessage, attachments, body_census,
-    normalized_reason_code, normalized_session_key,
+    OutboxAttachment, OutboxEnqueueError, OutboxMessage, attachments, normalized_reason_code,
+    normalized_session_key,
 };
-use crate::db::message_outbox::{census, notice};
+use crate::db::message_outbox::notice;
 use serde_json::Value;
 
 pub(super) async fn insert_on_tx(
@@ -32,8 +30,5 @@ pub(super) async fn insert_on_tx(
         },
     )
     .await?;
-    // Capture after the row exists and in this task, so config and task-local tags are current.
-    let observed = body_census::capture(message.source);
-    census::store(tx, id, observed.as_ref()).await?;
     Ok(id)
 }

@@ -1,4 +1,3 @@
-use crate::services::legacy_body_census::request_context::{census_scope, current_census};
 use serde_json::{Value, json};
 use std::time::Instant;
 
@@ -317,120 +316,58 @@ pub(crate) async fn claim_then_send_held<T, F: std::future::Future<Output = T>>(
     Ok((BodySend::Sent(send().await), claimed.send))
 }
 
-#[derive(Clone, Copy, serde::Serialize)]
+#[derive(Clone, Copy)]
 pub enum BodySite {
-    #[serde(rename = "W01")]
     WatcherTerminal,
-    #[serde(rename = "W01a")]
     WatcherDirectFallback,
-    #[serde(rename = "W01b")]
     WatcherReplace,
-    #[serde(rename = "W01c")]
     WatcherPostFallback,
-    #[serde(rename = "W01d")]
     WatcherShortController,
-    #[serde(rename = "W01e")]
     WatcherLongController,
-    #[serde(rename = "W01f")]
     WatcherLongChunks,
-    #[serde(rename = "W02")]
     WatcherStreaming,
-    #[serde(rename = "W02b")]
     WatcherProviderGuard,
-    #[serde(rename = "FOOTER-INITIAL")]
     FooterInitial,
-    #[serde(rename = "FOOTER-STRIP")]
     FooterStrip,
-    #[serde(rename = "FOOTER-REFRESH")]
     FooterRefresh,
-    #[serde(rename = "W06")]
     StandbyRelay,
-    #[serde(rename = "W10")]
     BridgeTerminal,
-    #[serde(rename = "W10b")]
     BridgeShortController,
-    #[serde(rename = "W10c")]
     BridgeLongController,
-    #[serde(rename = "W10d")]
     BridgeLongChunks,
-    #[serde(rename = "W10e")]
     BridgePinnedTerminal,
-    #[serde(rename = "W11")]
     BridgeCancelled,
-    #[serde(rename = "W13")]
     BridgeForeignTerminal,
-    #[serde(rename = "W14")]
     BridgeStreaming,
-    #[serde(rename = "W14a")]
     BridgeRollover,
-    #[serde(rename = "W14b")]
     BridgeRolloverRestore,
-    #[serde(rename = "W14c")]
     BridgeBlockedRollover,
-    #[serde(rename = "W17")]
     BridgeHeadless,
-    #[serde(rename = "W19")]
     OutputController,
-    #[serde(rename = "W30")]
     RecoveryNotice,
-    #[serde(rename = "W30a")]
     RecoveryController,
-    #[serde(rename = "W31")]
     RecoveredTerminal,
-    #[serde(rename = "W32")]
     RecoveryChunks,
-    #[serde(rename = "W33")]
     HealthRecovery,
-    #[serde(rename = "W34")]
     RestartHandoff,
-    #[serde(rename = "W35")]
     RestartAnchor,
-    #[serde(rename = "W20")]
     SessionSink,
-    #[serde(rename = "W20a")]
     SessionShortController,
-    #[serde(rename = "W20b")]
     SessionChunks,
-    #[serde(rename = "W20d")]
     SessionTaskResponse,
-    #[serde(rename = "W21")]
     TaskResponse,
-    #[serde(rename = "W01g")]
     WatcherTaskResponse,
 }
 
-/// Observation remains separate from a Legacy send guard, including unclaimed transports.
 pub struct BodyTransport {
     _send: Option<LegacySend>,
-    tag: Option<Value>,
 }
 
 impl BodyTransport {
-    fn inherited(site: BodySite, send: Option<LegacySend>, reason: ClaimReason) -> Self {
-        let mut tag = current_census();
-        if let Some(object) = tag.as_mut().and_then(Value::as_object_mut) {
-            if !object.contains_key("site") {
-                object.insert("site".into(), json!(site));
-            }
-            if !object.contains_key("reason") {
-                object.insert("reason".into(), json!(reason));
-            }
-        }
-        Self { _send: send, tag }
-    }
-
     /// The holder's report of how far its claimed send got; an unclaimed transport has none.
     pub fn reached(&self, stage: SendStage) {
         if let Some(send) = &self._send {
             send.reached(stage);
-        }
-    }
-
-    pub async fn run<T>(&self, next: impl std::future::Future<Output = T>) -> T {
-        if self.tag.is_some() {
-            census_scope(self.tag.clone(), next).await
-        } else {
-            next.await
         }
     }
 }
@@ -455,11 +392,13 @@ pub async fn claim_then_send_held_at<T, F: std::future::Future<Output = T>>(
         claim.check_body_site(Some(site))?;
     }
     let claimed = reserve_body(claim)?;
-    let context = BodyTransport::inherited(site, claimed.send, claimed.reason);
+    let context = BodyTransport {
+        _send: claimed.send,
+    };
     if claimed.owned {
         return Ok((BodySend::OwnedByO, context));
     }
-    let sent = context.run(async { send().await }).await;
+    let sent = send().await;
     Ok((BodySend::Sent(sent), context))
 }
 

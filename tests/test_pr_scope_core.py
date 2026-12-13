@@ -25,18 +25,8 @@ def write_contracts(tmp_path):
         "condition3_mutations": [{"target": "mod::mutation"}],
         "authority_surface": [{"guards": ["entry_test:mod::entry", "known_gap:#42"]}],
     }))
-    (scripts / "tui_o_body_probes.json").write_text(json.dumps({
-        "schema_version": 1,
-        "probes": [
-            {"verified_by": ["mod::recording", "mod::verified"], "recording_test": "recording"},
-            {"verified_by": []},
-        ],
-        "transport_probes": [{"verified_by": ["mod::transport"]}],
-        "claim_probes": [{"verified_by": ["mod::claim"]}],
-    }))
     core = {("agentdesk", f"mod::{name}") for name in (
-        "prefix_hit", "exact", "pg15", "relay_a", "relay_b", "mutation", "entry", "recording",
-        "verified", "transport", "claim",
+        "prefix_hit", "exact", "pg15", "relay_a", "relay_b", "mutation", "entry",
     )} | {("adk-core", "mod::prefix_hit"), ("adk-discord", "mod::mutation"), ("adk-engine", "mod::pg15_engine"), ("adk-runtime", "mod::pg15_runtime")}
     return core
 
@@ -55,7 +45,7 @@ class CoreScopeTests(unittest.TestCase):
         self.assertEqual(select_core_ids(self.repo, self.core | distractors), self.core)
 
     def test_missing_required_core_is_reported(self):
-        for lost in ("relay_b", "pg15", "entry", "exact", "recording"):
+        for lost in ("relay_b", "pg15", "entry", "exact"):
             with self.subTest(lost=lost), self.assertRaises(MissingCoreTests):
                 select_core_ids(self.repo, self.core - {("agentdesk", f"mod::{lost}")})
 
@@ -89,6 +79,6 @@ class CoreScopeTests(unittest.TestCase):
         self.assertEqual(CountedInventory.reads, 1)
 
     def test_unreadable_core_contract_is_reported(self):
-        (self.repo / "scripts/tui_o_body_probes.json").write_text('{"schema_version": 1, "probes": []}')
-        with self.assertRaisesRegex(CoreScopeError, "census"):
+        (self.repo / "scripts/relay_authority_contract_targets.json").write_text('{"schema_version": 1, "probes": []}')
+        with self.assertRaisesRegex(CoreScopeError, "relay authority"):
             select_core_ids(self.repo, self.core)
