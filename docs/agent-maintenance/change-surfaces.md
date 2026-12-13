@@ -2021,7 +2021,7 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
   `src/github/sync.rs`, `src/reconcile.rs` (dispatch-delivery, auto-queue, and
   queue-review reconciliation), `src/high_risk_recovery.rs` (PG recovery
   harness for delivery
-  outbox/notify), `src/server/task_dispatch_claims.rs` (cluster-aware
+  outbox/notify), `src/services/cluster/task_claims/claim.rs` (cluster-aware
   task-dispatch claim coordination), `src/services/cluster/node_registry.rs`
   (cluster role/leader-failover coordination), `src/server/worker_registry.rs`
   (supervised-worker registry / leader-only lifecycle), and
