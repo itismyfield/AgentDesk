@@ -270,6 +270,8 @@ lease를 사용하며 Gateway, intake·outbox 소비자, provider는 시작하�
 `default_transaction_read_only=on`을 적용하고 모든 테이블을 하나의
 `BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY` 안에서 읽는다. keeper가 소유한 Unix
 socket과 PG의 role, database, port, data directory를 확인한다. 측정용 PG는 TCP를 열지 않는다.
+재사용하지 않는 측정용 PG는 종료 체크포인트 없이 즉시 종료하고 원래 프로세스 핸들로
+종료 코드 0을 확인한다. 일반 `up`의 PG는 기존처럼 빠른 종료와 체크포인트를 사용한다.
 시험 DB에만 `release-migrate-postgres`를 적용하고 사본을 적재한다. SHARE fence와
 custody lock도 시험 DB에서만 사용한다. migration, 복사, psql, 측정은 공통 wall deadline을 사용한다.
 

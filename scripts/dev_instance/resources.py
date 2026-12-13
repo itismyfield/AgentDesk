@@ -67,9 +67,10 @@ def _peer_pid(stream):
 
 
 class ResourceOwner:
-    def __init__(self, manifest, spec, deadline, ambient=None, *, live_sockets=None, socket_only=False):
+    def __init__(self, manifest, spec, deadline, ambient=None, *, live_sockets=None, disposable_pg=False):
         self.spec = resource_spec(spec)
-        self.pg_listen = "" if socket_only else "127.0.0.1"
+        self.pg_listen = "" if disposable_pg else "127.0.0.1"
+        self.pg_shutdown = signal.SIGQUIT if disposable_pg else signal.SIGINT
         self.root = Path(manifest["root"])
         self.sockets = {str(path): tuple(identity) for path, identity in (live_sockets or {}).items()}
         self.manifest = validate(self.root.parent, manifest["instance_id"], ambient or {},
@@ -105,7 +106,7 @@ class ResourceOwner:
         try:
             child.wait(timeout=max(0, deadline - time.monotonic()))
         except subprocess.TimeoutExpired:
-            if request == signal.SIGINT:
+            if request == self.pg_shutdown:
                 raise CleanupPending(self) from None
             child.kill()
             try:
@@ -313,7 +314,7 @@ class ResourceOwner:
                             time.sleep(.02)
                     self._adopt_pane_sockets(panes)
                 else:
-                    self._stop(child, deadline, signal.SIGINT if kind == "postgres" else signal.SIGTERM)
+                    self._stop(child, deadline, self.pg_shutdown if kind == "postgres" else signal.SIGTERM)
                 if child.poll() is None:
                     raise CleanupPending(self)
                 if kind == "postgres" and child.returncode != 0:
