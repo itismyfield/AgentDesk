@@ -225,3 +225,80 @@ fn acp_usage_is_scoped_to_current_turn_and_not_terminal() {
     assert!(next.responses[&2].1.is_none());
     assert_eq!(next.model.as_ref().unwrap().id, "two");
 }
+
+#[test]
+fn agy_completed_footer_matches_shared_tui_format() {
+    use crate::services::tui_o::store::agy_delivery::{Seal, Terminal, TurnKey};
+    use crate::services::tui_o::writer::agy_delivery::Plan;
+    use crate::services::turn_summary_line::{Footer, Model, Outcome, render};
+    use std::num::NonZeroU64;
+
+    let model = |id: &str| {
+        update(
+            json!({"sessionUpdate":"config_option_update","configOptions":[{
+                "id":"model","type":"select","currentValue":id,
+                "options":[{"value":"one","name":"First"}]
+            }]}),
+        )
+    };
+    let usage = |used: u64, size: u64| {
+        update(json!({"sessionUpdate":"usage_update","used":used,"size":size}))
+    };
+    let mut log = Recording::new();
+    let turn = log.append(&[
+        prompt(1),
+        model("one"),
+        chunk("agent_message_chunk", "answer"),
+        usage(1, 100),
+        usage(2, 3),
+        usage(90, 0),
+        update(json!({"sessionUpdate":"usage_update","used":-1,"size":100})),
+        rpc::notification(
+            "session/update",
+            json!({"sessionId":"other",
+            "update":{"sessionUpdate":"usage_update","used":99,"size":100}}),
+        ),
+        done(1),
+        model("two"),
+        usage(77, 100),
+    ]);
+    let started = Some("2026-12-31T14:59:59Z".parse().unwrap());
+    let ended = Some("2026-12-31T15:00:01Z".parse().unwrap());
+    let expected = render(
+        Outcome::Completed,
+        Footer {
+            elapsed_ms: Some(2000),
+            started,
+            ended,
+            model: Model {
+                name: Some("First"),
+                ..Model::default()
+            },
+            context_pct: Some(66),
+            ..Footer::default()
+        },
+    );
+    assert_eq!(expected, "-# ⏱️ 2초 (01/01 00:00) · First · 📦 66%");
+    assert_eq!(turn.model.as_ref().unwrap().id, "one");
+    let context = turn.usage.as_ref().unwrap();
+    assert_eq!((context.used, context.size), (2, 3));
+    let plan = Plan::derive(
+        Seal {
+            key: TurnKey {
+                destination: NonZeroU64::new(41).unwrap(),
+                id: NonZeroU64::new(1).unwrap(),
+                nonce: Uuid::new_v4(),
+            },
+            last_seq: 1,
+            terminal: Terminal::Done {
+                conversation: Uuid::new_v4(),
+                body: turn.body.clone(),
+                sha256: hash(&turn.body),
+                split_version: 1,
+            },
+        },
+        None,
+    )
+    .unwrap();
+    assert_eq!(plan.footer.payload, expected);
+}
