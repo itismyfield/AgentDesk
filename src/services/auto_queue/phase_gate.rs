@@ -1,4 +1,5 @@
 use super::*;
+use crate::domain::dispatch_route::session_policy;
 use crate::services::auto_queue::transactions;
 
 #[derive(Debug, Clone)]
@@ -193,7 +194,7 @@ async fn create_activate_dispatch_pg_inner(
         json!({})
     };
     if let Some(default_force_new_session) =
-        crate::dispatch::dispatch_type_force_new_session_default(Some(dispatch_type))
+        session_policy::dispatch_type_force_new_session_default(Some(dispatch_type))
         && let Some(obj) = context_with_strategy.as_object_mut()
     {
         obj.entry("force_new_session".to_string())
@@ -220,7 +221,7 @@ async fn create_activate_dispatch_pg_inner(
         }
     }
     if !sandbox_preflight_dispatch
-        && crate::dispatch::dispatch_type_requires_fresh_worktree(Some(dispatch_type))
+        && session_policy::dispatch_type_requires_fresh_worktree(Some(dispatch_type))
     {
         let Some((worktree_path, worktree_branch, _, created)) =
             crate::dispatch::ensure_card_worktree(pool, card_id, Some(&context_with_strategy))

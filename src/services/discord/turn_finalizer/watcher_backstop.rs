@@ -207,7 +207,7 @@ fn herdr_hold_source(
     let name = state.tmux_session_name.clone()?;
     // Only a turn this process indexed is held; a prior process's row keeps the ordinary backstop.
     let indexed = interrupt::herdr_turn_indexed(&name, state.turn_nonce.as_deref()?);
-    if !indexed || !crate::services::discord::turn_bridge::herdr_marked(&name) {
+    if !indexed || !crate::services::discord::turn_stop::herdr_marked(&name) {
         return None;
     }
     // No recorded transcript proves no end: the turn stays held.

@@ -214,7 +214,7 @@ features:
   chart: '해당 없음: 이 행은 관측 계약이며 M1에 상태 전이 구현 없음'
   needs_live: true
   test_names:
-  - src/services/discord/turn_bridge/tmux_runtime/native_stop_contract_tests.rs::preserve_stop_failed_command_notice_once_and_reader_continues
+  - src/services/discord/turn_stop/native_stop_contract_tests.rs::preserve_stop_failed_command_notice_once_and_reader_continues
   - src/services/discord/router/message_handler/provider_dispatch_codex_herdr_http_cancel_tests.rs::a_non_forced_http_cancel_settles_a_live_turn_on_its_own_abort_pg
   applicable:
   - host: tmux
@@ -740,7 +740,7 @@ host_parity:
     herdr: 별도 exact hosted row·pane identity 검증 후 Herdr 종료. 거절·미확인은 별도 결과
     verdict: 같음
     owner: '명시 권한·대상이 검증된 경우에 종료한다는 계약. lifecycle trait 수렴은 #7583'
-    evidence: '`src/server/routes/domains/runtime.rs:79–84,103`, `src/services/dispatched_sessions/force_kill.rs:43,185`,
+    evidence: '`src/server/routes/domains/runtime.rs:79–84,103`, `src/services/dispatched_sessions/termination/session.rs:52,195`,
       `src/services/dispatched_sessions/herdr_kill.rs:20`, `src/services/discord/herdr_terminate.rs:411,447,691`'
   - feature_id: cancel-stop
     scope: '`/cancel-queued`'

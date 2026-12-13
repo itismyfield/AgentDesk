@@ -88,8 +88,8 @@ class SourceContractTests(unittest.TestCase):
             self.registry_subcounts,
             {
                 "direct_channel_remove": 3,
-                "remove_if_current": 5,
-                "cancel_and_remove_if_current": 4,
+                "remove_if_current": 3,
+                "cancel_and_remove_if_current": 3,
                 "remove_locked_helper": 2,
             },
         )

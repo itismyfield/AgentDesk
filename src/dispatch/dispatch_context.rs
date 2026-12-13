@@ -3,6 +3,7 @@ use serde_json::json;
 use sqlx::PgPool;
 
 use crate::db::agents::load_agent_channel_bindings_pg;
+use crate::domain::dispatch_route::session_policy::dispatch_context_with_session_strategy;
 use crate::services::git::GitCommand;
 
 mod session_policy;
@@ -12,23 +13,11 @@ pub use self::{
     commit_matches_card_issue as commit_belongs_to_card_issue_pg,
 };
 use session_policy::apply_review_counter_model_provider_context;
-pub(super) use session_policy::dispatch_context_with_session_strategy;
-pub use session_policy::{
-    dispatch_session_strategy_from_context, dispatch_type_force_new_session_default,
-    dispatch_type_requires_fresh_worktree, dispatch_type_session_strategy_default,
-    dispatch_type_uses_thread_routing,
-};
 
 // Keep these items in this module so their tracing targets and paths stay stable.
 include!("dispatch_context/issue_scope.rs");
 include!("dispatch_context/completed_work.rs");
 include!("dispatch_context/fallback_targets.rs");
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct DispatchSessionStrategy {
-    pub reset_provider_state: bool,
-    pub recreate_tmux: bool,
-}
 
 /// Out-of-scope closes require a verified mismatch, so verification failures
 /// need a distinct outcome.

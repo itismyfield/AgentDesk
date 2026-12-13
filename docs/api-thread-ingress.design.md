@@ -268,7 +268,7 @@ N15의 current-process execution-gone도 아래 복원 경로와 별개로 소�
 
 | 경로 | main 좌표 | 소비 상태/본 변경 경계 |
 |---|---|---|
-| Slash /stop | `src/services/discord/commands/control.rs:617,637,668`; `src/services/discord/commands/stop.rs:84,91`; `src/services/discord/turn_bridge/tmux_runtime/judged_stop.rs:345,358,389,399` | 실제 child/current owner revalidation, Herdr intent/Escape의 기존 계약. 새 thread override 권한 없음 |
+| Slash /stop | `src/services/discord/commands/control.rs:617,637,668`; `src/services/discord/commands/stop.rs:84,91`; `src/services/discord/turn_stop/judged_stop.rs:310,315,322,395` | 실제 child/current owner revalidation, Herdr intent/Escape의 기존 계약. 새 thread override 권한 없음 |
 | HTTP nonforced cancel | `src/server/routes/queue_api.rs:209,226,230`; `src/services/queue.rs:337,347,365,375`; `src/services/queue/herdr_stop.rs:13,19,24`; `src/services/discord/commands/stop.rs:98,107` | forward/receiver fence 뒤 judged live Herdr stop. provider end까지 queue·dispatch·inflight를 유지; cancel success를 completion으로 바꾸지 않음 |
 | HTTP force cancel | `src/services/queue.rs:365`; `src/services/queue/herdr_stop.rs:19`; `src/services/discord/herdr_terminate.rs:436,452,481,547` | force는 nonforced adapter를 건너 기존 selection/terminate exact fence 경로. 새 parent/sibling 정리 없음 |
 | Agent stop | `src/server/routes/agents_stop.rs:28,39,68,99` | 기존 bound agent session 선택 및 host refusal 우선, queue preserving lifecycle; 새 child 대상 override 없음 |

@@ -29,11 +29,11 @@
   {"file": "src/services/discord/turn_bridge/stream_tick.rs", "item": "mod provider_output_guard_tests", "reason": "test_module", "cfg": ["test"]},
   {"file": "src/services/discord/turn_bridge/terminal_outcome_delivery.rs", "item": "mod delivery_epilogue_tests", "reason": "test_module", "cfg": ["test"]},
   {"file": "src/services/discord/turn_bridge/terminal_outcome_delivery/delivery_epilogue_tests.rs", "item": "mod recovery_retry_guard_tests", "reason": "test_module", "cfg": ["all(test, unix)"]},
-  {"file": "src/services/discord/turn_bridge/tmux_runtime.rs", "item": "mod tests", "reason": "test_module", "cfg": ["test"]},
   {"file": "src/services/discord/turn_end_summary.rs", "item": "mod tests", "reason": "test_module", "cfg": ["test"]},
   {"file": "src/services/discord/turn_finalizer.rs", "item": "mod tests", "reason": "test_module", "cfg": ["test"]},
   {"file": "src/services/discord/turn_presence/activity.rs", "item": "mod tests", "reason": "test_module", "cfg": ["all(test, unix)"]},
   {"file": "src/services/discord/turn_presence/operator_notice.rs", "item": "mod tests", "reason": "test_module", "cfg": ["test"]},
-  {"file": "src/services/discord/turn_presence/supervisor.rs", "item": "mod tests", "reason": "test_module", "cfg": ["test"]}
+  {"file": "src/services/discord/turn_presence/supervisor.rs", "item": "mod tests", "reason": "test_module", "cfg": ["test"]},
+  {"file": "src/services/discord/turn_stop/mod.rs", "item": "mod tests", "reason": "test_module", "cfg": ["test"]}
  ]
 }

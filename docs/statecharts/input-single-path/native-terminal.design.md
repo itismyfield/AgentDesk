@@ -103,7 +103,7 @@ Cancel/Terminate/clear/stop의 기존 control witness는 native strict-closer pr
 | Cancel/HTTP cancel | `discord/commands/stop.rs:98`; `discord/turn_finalizer/native_policy.rs:41,132`; `turn_orchestrator/policy_close.rs:72` | exact control CAS 우선, native outcome 덮어쓰기 금지 |
 | Terminate/force | `discord/herdr_terminate.rs:353`; `discord/herdr_terminate/http_force.rs:17` | 기존 explicit authority만, raw proof로 종료/정리 권한 증가 없음 |
 | clear | `discord/commands/control.rs:546,834`; `discord/commands/control/clear_teardown.rs:63,243`; `turn_orchestrator/queued_head/v2/clear.rs:17` | 기존 boundary/control/retained 입력 정책, terminal overlay와 별도 |
-| stop | `discord/commands/stop.rs:84`; `discord/turn_bridge/tmux_runtime/judged_stop.rs:345,358`; `discord/turn_bridge/tmux_runtime/owned_input_stop.rs:28` | 기존 Stop witness/신호만, proof 생성으로 key/kill 송신 안 함 |
+| stop | `discord/commands/stop.rs:84`; `discord/turn_stop/judged_stop.rs:300,310`; `discord/turn_stop/owned_input_stop.rs:26` | 기존 Stop witness/신호만, proof 생성으로 key/kill 송신 안 함 |
 | foreign barrier/abstention | `tui_input/human_frame/history/v2/native_barrier.rs:58`; `discord/turn_finalizer/native_abstain.rs:54` | genuine foreign/모호성은 계속 Hold/기존 명시 정리. strict interrupt만 오분류 제거 |
 
 ## 크기와 리뷰 조각 분할
