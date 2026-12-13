@@ -39,7 +39,7 @@ async fn running_build(context: &ForwardCallerContext, node: &Value, local: Opti
     else {
         return unverified("registry_boot_missing");
     };
-    match tokio::time::timeout(PEER_DEADLINE, peer_detail(context, node)).await {
+    match tokio::time::timeout(PEER_DEADLINE, peer_detail(context, node, false)).await {
         Ok(Ok(detail)) => from_detail(&detail, boot_id),
         Ok(Err(reason)) => unverified(reason),
         Err(_) => unverified("peer_health_timeout"),
@@ -68,7 +68,11 @@ fn unverified(reason: &str) -> Value {
     json!({"source_sha": null, "target": null, "verification": "unverified", "reason": reason})
 }
 
-async fn peer_detail(context: &ForwardCallerContext, node: &Value) -> Result<Value, &'static str> {
+async fn peer_detail(
+    context: &ForwardCallerContext,
+    node: &Value,
+    allow_unhealthy: bool,
+) -> Result<Value, &'static str> {
     let id = node["instance_id"]
         .as_str()
         .ok_or("node_identity_missing")?;
@@ -88,7 +92,9 @@ async fn peer_detail(context: &ForwardCallerContext, node: &Value) -> Result<Val
     let request = trusted_request(context, &target, reqwest::Method::GET, "/api/health/detail")
         .map_err(|_| "peer_health_headers_invalid")?;
     let mut response = request.send().await.map_err(|_| "peer_health_transport")?;
-    if !response.status().is_success() {
+    if !(response.status().is_success()
+        || allow_unhealthy && response.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE)
+    {
         return Err("peer_health_http_failed");
     }
     let mut body = Vec::new();
@@ -103,4 +109,24 @@ async fn peer_detail(context: &ForwardCallerContext, node: &Value) -> Result<Val
         body.extend_from_slice(&chunk);
     }
     serde_json::from_slice(&body).map_err(|_| "peer_health_protocol")
+}
+
+pub async fn deployment_detail(
+    context: &ForwardCallerContext,
+    node: &Value,
+) -> Result<Value, &'static str> {
+    let boot = node
+        .pointer("/capabilities/execution_readiness/boot_id")
+        .and_then(Value::as_str)
+        .ok_or("registry_boot_missing")?;
+    if node["status"] != "online" {
+        return Err("node_offline");
+    }
+    let detail = tokio::time::timeout(PEER_DEADLINE, peer_detail(context, node, true))
+        .await
+        .map_err(|_| "peer_health_timeout")??;
+    if detail["boot_incarnation"].as_str() != Some(boot) {
+        return Err("peer_boot_mismatch");
+    }
+    Ok(detail)
 }

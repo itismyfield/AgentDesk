@@ -226,6 +226,14 @@ PEER_LEG_LAUNCHED=0
 PEER_VERDICT_MARKER="unknown"
 DEPLOY_BUILT_SOURCE_SHA=""
 DEPLOY_CI_GREEN_SHA=""
+CAMPAIGN_LEDGER_SELECTED_ID="${AGENTDESK_CAMPAIGN_LEDGER_ID:-}"
+CAMPAIGN_LEDGER_RUN="${AGENTDESK_CAMPAIGN_LEDGER_RUN:-}"
+CAMPAIGN_LEDGER_STARTED="${AGENTDESK_CAMPAIGN_LEDGER_STARTED:-}"
+CAMPAIGN_LEDGER_OLD_BOOT=""
+CAMPAIGN_LEDGER_HOSTS=""
+CAMPAIGN_LEDGER_LOG_VERDICT=""
+CAMPAIGN_LEDGER_RELAY_VERDICT=""
+CAMPAIGN_LEDGER_SMOKE_BOOT=""
 DEPLOY_FAST="${AGENTDESK_DEPLOY_FAST:-0}"
 # Optional CI-green commit to deploy instead of the origin/main tip. A prebuilt
 # binary is refused with it because nothing ties that binary to the target commit.
@@ -1684,6 +1692,7 @@ _cleanup_on_exit() {
         rm -rf "$DEPLOY_MKDIR_LOCK_DIR" 2>/dev/null || true
     fi
     [ -z "${AGENTDESK_DEPLOY_PEER_ARTIFACT_DIR:-}" ] || _cleanup_peer_binary
+    [ -z "$CAMPAIGN_LEDGER_HOSTS" ] || rm -f "$CAMPAIGN_LEDGER_HOSTS"
     _emit_terminal_deploy_marker "$status"
     _finalize_detached_helper "$status"
 }
@@ -1729,6 +1738,10 @@ _read_deploy_peers_file() {
 _deploy_peer_env_prelude() {
     printf 'AGENTDESK_DEPLOY_PEER_INVOCATION=1 AGENTDESK_DEPLOY_PEER_BUILD_FALLBACK=%q' \
         "${AGENTDESK_DEPLOY_PEER_BUILD_FALLBACK:-0}"
+    if [ -n "$CAMPAIGN_LEDGER_HOSTS" ]; then
+        printf ' AGENTDESK_CAMPAIGN_LEDGER_RUN=%q AGENTDESK_CAMPAIGN_LEDGER_STARTED=%q' \
+            "$CAMPAIGN_LEDGER_RUN" "$CAMPAIGN_LEDGER_STARTED"
+    fi
     local name value
     # Host-local paths (binary, repo, root, lock) are deliberately absent: the peer resolves
     # its own under the root its verdict is read from.
@@ -2111,6 +2124,9 @@ echo \"\$port\"")"'')"; then
     echo "▸ [peer:$peer] deploy launched; waiting for observed verdict..."
     _wait_for_peer_deploy_verdict \
         "$peer" "$peer_log_path" "$peer_manifest_path" "$peer_health_port" "$expected_repo_head" || verdict_rc=$?
+    if [ "$verdict_rc" = 0 ] && [ -n "$CAMPAIGN_LEDGER_HOSTS" ]; then
+        campaign_ledger_peer_witness "$peer" "$peer_log_path" || true
+    fi
     echo "▸ [timing] phase=peer-total peer=$peer seconds=$((SECONDS - peer_started)) rc=$verdict_rc"
     return "$verdict_rc"
 }
@@ -2388,6 +2404,7 @@ export AGENTDESK_RESTART_REPORT_ORIGIN=$(printf '%q' "$AGENTDESK_RESTART_REPORT_
 export AGENTDESK_REPO_DIR=$(printf '%q' "$REPO")
 export AGENTDESK_ROOT_DIR=$(printf '%q' "$ADK_REL")
 export AGENTDESK_DEPLOY_DETACHED_CHILD=1
+export AGENTDESK_CAMPAIGN_LEDGER_ID=$(printf '%q' "$CAMPAIGN_LEDGER_SELECTED_ID")
 export AGENTDESK_DEPLOY_LOG_PATH=$(printf '%q' "$log_path")
 export AGENTDESK_DEPLOY_TEST_MODE=$(printf '%q' "$DEPLOY_TEST_MODE")
 export AGENTDESK_SKIP_TURN_DRAIN=$(printf '%q' "${AGENTDESK_SKIP_TURN_DRAIN:-1}")
@@ -2498,6 +2515,94 @@ if [ "$DEPLOY_PEER_INVOCATION" = "1" ]; then
         "$DEPLOY_PEER_BOOT_WAIT_SECS" || _peer_boot_rc=$?
     [ "$_peer_boot_rc" != "1" ] || exit 1
 fi
+campaign_ledger_detail() {
+    local reply status
+    reply="$(curl -sS --noproxy '*' --max-time 4 -w $'\n%{http_code}' \
+        -H "Origin: http://127.0.0.1:${REL_PORT}" \
+        "http://127.0.0.1:${REL_PORT}/api/health/detail")" || return 1
+    status="${reply##*$'\n'}"
+    case "$status" in
+        200|503) printf '%s\n' "${reply%$'\n'*}" ;;
+        *) return 1 ;;
+    esac
+}
+
+campaign_ledger_begin() {
+    if [ "$DEPLOY_PEER_INVOCATION" != 1 ]; then
+        [[ "$CAMPAIGN_LEDGER_SELECTED_ID" =~ ^[A-Za-z0-9._-]{1,128}$ ]] || return 0
+        case "$CAMPAIGN_LEDGER_SELECTED_ID" in .|..) return 0 ;; esac
+        CAMPAIGN_LEDGER_RUN="$(python3 -c 'import uuid; print(uuid.uuid4())')" || return 1
+        CAMPAIGN_LEDGER_STARTED="$(date -u '+%Y-%m-%dT%H:%M:%SZ')" || return 1
+        CAMPAIGN_LEDGER_HOSTS="$(mktemp "${TMPDIR:-/tmp}/agentdesk-campaign-rollout.XXXXXX")" || return 1
+    fi
+    [ -n "$CAMPAIGN_LEDGER_RUN" ] && [ -n "$CAMPAIGN_LEDGER_STARTED" ] || return 0
+    CAMPAIGN_LEDGER_OLD_BOOT="$(campaign_ledger_detail | jq -er '.boot_incarnation | strings')" || return 1
+}
+
+campaign_ledger_peer_witness() {
+    local peer="$1" logfile="$2" witness prefix="▸ [campaign-ledger-host] "
+    witness="$(ssh -o ConnectTimeout="$DEPLOY_SSH_CONNECT_TIMEOUT" \
+        -o ServerAliveInterval=5 -o ServerAliveCountMax=1 "$peer" \
+        "grep -F '▸ [campaign-ledger-host] ' -- $(printf '%q' "$logfile") | tail -1")" || return 1
+    case "$witness" in
+        "$prefix"*)
+            printf '%s\n' "${witness#"$prefix"}" >> "$CAMPAIGN_LEDGER_HOSTS"
+            ;;
+        *) return 1 ;;
+    esac
+}
+
+campaign_ledger_finish() {
+    [ -n "$CAMPAIGN_LEDGER_RUN" ] && [ -n "$CAMPAIGN_LEDGER_OLD_BOOT" ] || return 0
+    local witness sha="${STAGED_SOURCE_ID%% *}" digest
+    digest="$(jq -er '.sha256 | strings' "$REL_BINARY.source.json")" || return 1
+    witness="$(campaign_ledger_detail | jq -ce \
+        --arg previous "$CAMPAIGN_LEDGER_OLD_BOOT" --arg sha "$sha" --arg digest "$digest" \
+        --arg run "$CAMPAIGN_LEDGER_RUN" --arg log_check "$CAMPAIGN_LEDGER_LOG_VERDICT" \
+        --arg relay_check "$CAMPAIGN_LEDGER_RELAY_VERDICT" --arg smoke_boot "$CAMPAIGN_LEDGER_SMOKE_BOOT" \
+        'select(.running_binary.source_sha == $sha and .running_binary.binary_digest == $digest
+                and (.boot_incarnation | type) == "string" and .boot_incarnation != $previous
+                and (.running_binary.instance_id | type) == "string")
+         | {run: $run, instance: .running_binary.instance_id,
+            witness: {previous_boot: $previous, boot: .boot_incarnation, binary_digest: $digest,
+              checks: ({} + (if .boot_incarnation != $smoke_boot or $log_check == "" then {} else
+                       {fail_closed_warn_rate: {verdict: $log_check, evidence_ref: ("rollout:" + $run + "/log")}} end)
+                          + (if .boot_incarnation != $smoke_boot or $relay_check == "" then {} else
+                       {relay_round_trip: {verdict: $relay_check, evidence_ref: ("rollout:" + $run + "/E-1")}} end))}}')" || return 1
+    if [ "$DEPLOY_PEER_INVOCATION" = 1 ]; then
+        printf '▸ [campaign-ledger-host] %s\n' "$witness"
+        return 0
+    fi
+    [ -n "$CAMPAIGN_LEDGER_HOSTS" ] || return 0
+    printf '%s\n' "$witness" >> "$CAMPAIGN_LEDGER_HOSTS"
+    local config
+    config="$(_release_config_path)" || return 1
+    ruby -rdate -rjson -rnet/http -rtimeout -ryaml - "$CAMPAIGN_LEDGER_HOSTS" \
+        "$CAMPAIGN_LEDGER_SELECTED_ID" "$CAMPAIGN_LEDGER_RUN" "$CAMPAIGN_LEDGER_STARTED" \
+        "$sha" "$DEPLOY_ALL_NODES" "$REL_PORT" "$config" <<'RUBY'
+path, campaign, rollout, started, release, cluster, port, config = ARGV
+rows = File.foreach(path).map { |line| JSON.parse(line) }
+exit 1 if rows.empty? || rows.length > 16 || rows.any? { |row| row["run"] != rollout }
+hosts = rows.to_h { |row| [row.fetch("instance"), row.fetch("witness")] }
+exit 1 if hosts.length != rows.length || (cluster == "1" && hosts.length < 2)
+settings = YAML.safe_load(File.read(config), permitted_classes: [Date, Time], aliases: true)
+token = settings&.dig("server", "auth_token")
+exit 1 unless token.is_a?(String) && !token.strip.empty?
+request = Net::HTTP::Post.new("/api/campaigns/#{campaign}/deploy-check/events")
+request["Authorization"] = "Bearer #{token}"
+request["Content-Type"] = "application/json"
+request.body = JSON.generate(
+  event: "deploy_complete", rollout_id: rollout, started_at: started, release_sha: release,
+  deploy_target: cluster == "1" ? "cluster" : rows.last.fetch("instance"), hosts: hosts
+)
+http = Net::HTTP.new("127.0.0.1", Integer(port), nil)
+http.max_retries = 0
+response = Timeout.timeout(8) { http.request(request) }
+exit 1 unless %w[200 202].include?(response.code)
+RUBY
+}
+
+campaign_ledger_begin || true
 if ! curl -sf --max-time 3 "http://127.0.0.1:${REL_PORT}/api/health" > /dev/null 2>&1; then
     echo "▸ [gate] Release API not reachable on :${REL_PORT} — skipping zero-inflight check"
 else
@@ -4173,7 +4278,7 @@ _post_deploy_smoke_check_fail_closed_warn_rate() {
     local sample_path="$POST_DEPLOY_SMOKE_TMP_DIR/recent-dcserver.log"
     local current_log_stat current_inode current_size current_head_fingerprint
     local fingerprint_bytes sample_start_byte
-    local sampled_lines warn_lines fail_closed_warns
+    local sampled_lines warn_lines fail_closed_warns campaign_log_bound=0
     case "$POST_DEPLOY_SMOKE_LOG_LINES" in
         ''|*[!0-9]*)
             _post_deploy_smoke_fail "fail-closed WARN sample: invalid line count ${POST_DEPLOY_SMOKE_LOG_LINES}" || true
@@ -4239,6 +4344,7 @@ _post_deploy_smoke_check_fail_closed_warn_rate() {
         sample_start_byte=1
     else
         sample_start_byte=$((POST_DEPLOY_SMOKE_LOG_OFFSET + 1))
+        campaign_log_bound=1
     fi
     if ! tail -c "+${sample_start_byte}" "$log_path" \
       | tail -n "$POST_DEPLOY_SMOKE_LOG_LINES" > "$sample_path"; then
@@ -4260,10 +4366,16 @@ _post_deploy_smoke_check_fail_closed_warn_rate() {
     # A count threshold over a bounded recent window is the density guard:
     # default 5 / 500 lines (1%). It intentionally does not block on one WARN.
     if [ "$fail_closed_warns" -ge "$POST_DEPLOY_SMOKE_WARN_LIMIT" ]; then
+        if [ "$campaign_log_bound" = 1 ] && [ "$sampled_lines" -gt 0 ]; then
+            CAMPAIGN_LEDGER_LOG_VERDICT=failed
+        fi
         _post_deploy_smoke_fail \
             "fail-closed WARN spike: ${fail_closed_warns} in last ${sampled_lines} post-restart log lines (threshold ${POST_DEPLOY_SMOKE_WARN_LIMIT})" \
             || true
         return 1
+    fi
+    if [ "$campaign_log_bound" = 1 ] && [ "$sampled_lines" -gt 0 ]; then
+        CAMPAIGN_LEDGER_LOG_VERDICT=passed
     fi
 }
 
@@ -4485,6 +4597,16 @@ PY
             --required-agent-mode real_live \
             --required-coverage-class live
     ) > "$relay_log" 2>&1 || rc=$?
+    if [ -n "$CAMPAIGN_LEDGER_RUN" ]; then
+        CAMPAIGN_LEDGER_RELAY_VERDICT="$(jq -er --arg run "$run_id" '
+            select(.run_id == $run and (.scenarios | length) == 1)
+            | .scenarios[0] | select(.id == "E-1" and .real_provider_contacted == true
+                and .agent_mode_actual == "real_live" and .coverage_class_actual == "live")
+            | if .status == "pass" then "passed"
+              elif .status == "fail" and .failure_attribution.source == "assertion" then "failed"
+              else empty end
+        ' "$relay_output/report.$POST_DEPLOY_SMOKE_RELAY_CELL.json" 2>/dev/null)" || CAMPAIGN_LEDGER_RELAY_VERDICT=""
+    fi
     if [ "$rc" -ne 0 ]; then
         tail -n 40 "$relay_log" >> "$POST_DEPLOY_SMOKE_EVIDENCE" 2>/dev/null || true
         _post_deploy_smoke_fail "relay E-1 round-trip failed (evidence: ${relay_output})" || true
@@ -4713,6 +4835,9 @@ _run_post_deploy_functional_smoke() {
     if ! _post_deploy_smoke_probe_apis; then
         failed=1
     fi
+    if [ -n "$CAMPAIGN_LEDGER_RUN" ]; then
+        CAMPAIGN_LEDGER_SMOKE_BOOT="$(jq -er '.boot_incarnation | strings' "$POST_DEPLOY_SMOKE_HEALTH_DETAIL_BODY" 2>/dev/null)" || CAMPAIGN_LEDGER_SMOKE_BOOT=""
+    fi
     if [ "$recovery_confirmed" = "true" ]; then
         if ! _post_deploy_smoke_check_wedges; then
             failed=1
@@ -4923,6 +5048,7 @@ fi
 # yet. A refused peer exits non-zero and the EXIT trap prints DEPLOY FAILED instead.
 _finish_cluster_stage_with_smoke "$@" || exit 1
 _sync_deployed_release_guides || exit 1
+campaign_ledger_finish 2>/dev/null || echo "△ Campaign deploy-check evidence was not accepted; the rollout is unchanged."
 echo "▸ [timing] phase=deploy-total seconds=$((SECONDS - DEPLOY_RUN_STARTED))"
 
 echo "═══ Deploy Complete ═══"

@@ -28,7 +28,7 @@ pub(super) async fn policy_tick_loop(
         shutdown: shutdown.as_deref(),
         health_registry,
         slot_guard: engine.slot_row_guard(),
-        config,
+        config: config.clone(),
     };
     let mut logging = policy_tick_logging::TickLogging::default();
     let work = async |work: Work<'_>| match work {
@@ -37,6 +37,16 @@ pub(super) async fn policy_tick_loop(
             fire_tick_hook_by_name_with_pg(&engine, pool, &mut logging, "OnTick30s", "30s").await;
         }
         Work::Minute => {
+            if let Some(pool) = pool {
+                let instance = cluster_runtime
+                    .as_ref()
+                    .map(|runtime| runtime.instance_id().to_owned());
+                if let Err(error) =
+                    super::campaign_deploy_checks::tick(pool, config.clone(), instance).await
+                {
+                    tracing::warn!(target: LOG_TARGET, %error, "[policy-tick] campaign verification failed");
+                }
+            }
             if let Some(pool) = pool
                 && let Err(error) = hand_off_auto_campaigns_pg(pool, &engine).await
             {

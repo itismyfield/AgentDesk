@@ -113,6 +113,10 @@ fn can_auto_close(node: &Node, fact: &IssueFact) -> bool {
     !is_finished(node.input.status)
         && node.input.post_merge_hold.is_none()
         && node.input.phase != Some(NodePhase::DeployCheck)
+        && !node
+            .deploy_verification
+            .as_ref()
+            .is_some_and(super::deploy_checks::Verification::outstanding)
         && node
             .auto_closed_from
             .as_ref()

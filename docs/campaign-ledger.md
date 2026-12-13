@@ -2,8 +2,8 @@
 
 Campaigns use the existing server and its configured canonical PostgreSQL pool.
 All nodes and dependency edges are one atomic revision. There is no local JSON
-copy, session-bound owner, or restart replay, and nothing runs unless a campaign
-opts into the auto-queue handoff below. After a
+copy, session-bound owner, or restart replay. Execution handoff and managed
+deployment verification have separate explicit opt-ins. After a
 clear, compaction, quota stop, provider switch or server restart, load the same
 campaign ID before doing more work. A `running` node is a saved checkpoint, not
 proof that its old process remains alive: inspect its session and evidence before
@@ -27,10 +27,11 @@ All routes are under `/api` and use the same protected admin middleware as
 | --- | --- | --- |
 | GET | `/campaigns?limit=100&offset=0` | `{campaigns: Campaign[], live, issue_drift, stale, limit, offset}`; latest updated first, limit 1–500; `view=summary` drops node `details`/`evidence`/`evidence_records`/`findings` and marks the campaign `nodes_partial: true` |
 | POST | `/campaigns` | HTTP 201 `{campaign}`; optional client ID, otherwise UUID; existing ID returns 409 |
-| GET | `/campaigns/{id}` | `{campaign, live, issue_drift, stale}`; missing ID returns 404 |
+| GET | `/campaigns/{id}` | `{campaign, live, issue_drift, stale, launch_order, priority_stall}`; missing ID returns 404 |
 | PUT | `/campaigns/{id}` | `{campaign}`; requires `expected_revision`, replaces complete aggregate |
-| DELETE | `/campaigns/{id}` | `{deleted: id, deleted_revisions: n}`; removes the campaign and its revision history; active campaign returns 409, missing ID returns 404 |
+| DELETE | `/campaigns/{id}` | `{deleted: id, deleted_revisions: n}`; removes the campaign and its revision history; active campaign or unverified managed rollout returns 409, missing ID returns 404 |
 | PATCH | `/campaigns/{id}/nodes/{node_id}` | `{campaign}`; requires `expected_revision`, updates only supplied fields of an existing node |
+| POST | `/campaigns/{id}/deploy-check/events` | Explicit admin Bearer only; 202 `{accepted, duplicate, revision}`, 200 for an identical replay |
 | GET | `/campaigns/{id}/history` | `{revisions: Campaign[]}`; the retained newest 10 revisions, descending; older ones are deleted, not archived |
 
 `live` is the execution projection the ledger itself does not hold. For each node
@@ -277,6 +278,76 @@ With `auto_queue: true` this happens after every save of an active campaign
 the handoff failed) and whenever any card reaches a terminal state. Saving the
 campaign again retries waiting nodes. Pausing the campaign stops further
 handoffs; entries already queued keep running in auto-queue.
+
+## Node priority and launch order (#9061 s4)
+
+The editable node fields are `priority` (`"0"`, `"0'"`, `"1"`, or `"2"`) and
+`roi` (an integer from 0 through 100). Both default to null. POST, PUT and PATCH
+accept these values or explicit null; null clears the field and omission keeps
+the stored value. Other values return a structured 422. Historical nodes that
+predate these fields are treated as unassigned.
+
+`GET /campaigns/{id}` returns `launch_order` with `node_id`, `priority`, `roi`,
+and `newly_unblocked`. Only an active campaign's pending nodes with every
+required dependency completed or skipped and no wait, repair, or deploy/merge
+hold appear. A finished card does not release a dependency. Each candidate's
+`newly_unblocked` counts direct pending children that would become ready if
+that candidate alone completed; children with another unmet dependency or
+their own hold do not count.
+
+Order is slot `0` → `0'` → `1` → `2` → unset, then ROI descending (null after
+zero), direct release count descending, and node ID ascending. `priority_stall`
+uses that same order over the existing stale entries for nodes with explicit
+priority, retaining their reasons and adding the three rank fields. Neither
+projection writes the ledger or changes auto-queue scheduling. Both are
+included when hashing the detail GET's ETag and rejected as write fields.
+
+## Managed verification after an approved rollout
+
+A node opts in by saving `phase: deploy_check`, `status: blocked`, the full
+40-character merged `head_sha`, `wait: {kind: deploy, ref: <same SHA>}`, a
+future `due_at`, a `deploy_target` and checks with an explicit `probe`.
+A target is a configured instance ID or `cluster`, which freezes the
+coordinator and configured trusted peer IDs at arm time. The server refuses
+a missing administrator identity, invented target, malformed or duplicate
+probe, independent post-merge hold, or plan without a deadline. Legacy
+checks with no `deploy_target` are still stored without automatic execution.
+
+| `kind` | `probe` | Accepted evidence |
+| --- | --- | --- |
+| `ci` | `main_ci` | GitHub CI Main, exact running release SHA on `main` |
+| `api` | `health_detail` | Authenticated detailed health on each expected boot |
+| `log` | `fail_closed_warn_rate` | The existing bounded deploy smoke sample for each host |
+| `e2e` | `relay_round_trip` | An actual E-1 result for the exact gateway boot; skipped tests are not results |
+| `human` | `human` | The same administrator-only route with the attempt ID, verdict and evidence reference |
+
+`cmd` remains a description; the server does not run commands or trigger
+a deployment or an E2E run. The release driver can publish a
+`deploy_complete` event by setting `AGENTDESK_CAMPAIGN_LEDGER_ID` to the
+existing campaign ID on its normal approved invocation. It only sends
+after all selected legs reach the existing successful deployment verdict.
+The event binds a rollout ID, release SHA, start time, target, and each
+target's previous and new boot and staged binary digest. The receiver
+independently reads only trusted endpoints and checks GitHub ancestry for a
+release containing more than one merge. A missing digest, stale boot,
+partial host set, or mismatched SHA does not advance the ledger. Reporting
+failure is not a deployment failure. No event sends raw logs or credentials
+to the ledger; authentication uses the already configured local server token.
+
+Checks have absolute deadlines from accepted deployment evidence. The
+worker uses a short, durable claim, reads fixed witness sources outside
+the database lock, then settles only that exact live attempt, rollout and
+claim. Same-event replay is safe, a conflicting or late attempt is rejected,
+and a restarted verifier can reclaim an expired lease. The first definite
+failed check enters repair once. Missing evidence remains open or overdue;
+expiry is not success. Only all passing checks complete the node and make
+dependents eligible. Linked issue closure does not bypass the verification
+gate, and the server does not close GitHub issues.
+
+The route accepts at most 32 KiB. Missing/invalid Bearer is 401, malformed
+witness or probe is 422, and stale/conflicting plans or evidence are 409.
+The existing ledger revision/history storage is used; no parallel
+verification queue, ledger file or migration is needed.
 
 ## Dashboard navigation
 

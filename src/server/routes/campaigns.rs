@@ -8,6 +8,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::AppState;
+pub(super) mod deploy_checks;
 use crate::db::campaigns::issue_sync::drift_entries;
 use crate::db::campaigns::stale::{closed_issue_waits, open_issues_without_node, stale_nodes};
 use crate::db::campaigns::{self, Campaign, CampaignError, CampaignInput, CampaignStatus};
@@ -36,8 +37,33 @@ pub async fn body_limit_envelope(response: Response) -> Response {
 }
 
 #[derive(Deserialize)]
+struct ReadOnlyPriority {
+    #[serde(default, deserialize_with = "present")]
+    launch_order: bool,
+    #[serde(default, deserialize_with = "present")]
+    priority_stall: bool,
+}
+
+fn present<'de, D: serde::Deserializer<'de>>(input: D) -> Result<bool, D::Error> {
+    serde::de::IgnoredAny::deserialize(input).map(|_| true)
+}
+
+impl ReadOnlyPriority {
+    fn reject(&self) -> AppResult<()> {
+        if self.launch_order || self.priority_stall {
+            return Err(error(CampaignError::Unprocessable(
+                "launch_order and priority_stall are read-only campaign fields".into(),
+            )));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Deserialize)]
 pub struct CreateCampaign {
     pub id: Option<String>,
+    #[serde(flatten)]
+    read_only_priority: ReadOnlyPriority,
     #[serde(flatten)]
     pub campaign: CampaignInput,
 }
@@ -48,6 +74,8 @@ pub struct ReplaceCampaign {
     /// Set on summary-view copies; saving one would clear the node fields it left out.
     #[serde(default)]
     pub nodes_partial: bool,
+    #[serde(flatten)]
+    read_only_priority: ReadOnlyPriority,
     #[serde(flatten)]
     pub campaign: CampaignInput,
 }
@@ -106,6 +134,11 @@ fn campaign_list_json(campaigns: &[Campaign], view: ListView) -> Value {
 fn error(error: CampaignError) -> AppError {
     match error {
         CampaignError::Validation(message) => AppError::bad_request(message),
+        CampaignError::Unprocessable(message) => AppError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            ErrorCode::Validation,
+            message,
+        ),
         CampaignError::NotFound => AppError::not_found("campaign not found"),
         CampaignError::Conflict => {
             AppError::conflict("campaign revision conflict; reload before retrying")
@@ -194,8 +227,11 @@ pub async fn get(
         .await
         .map_err(error)?;
     let stale = stale_nodes(&campaign, chrono::Utc::now(), &closed);
-    let body =
-        json!({ "campaign": campaign, "live": live, "issue_drift": issue_drift, "stale": stale });
+    let (launch_order, priority_stall) = campaigns::priority::project(&campaign, &stale);
+    let body = json!({
+        "campaign": campaign, "live": live, "issue_drift": issue_drift, "stale": stale,
+        "launch_order": launch_order, "priority_stall": priority_stall,
+    });
     Ok(revalidated_json(&headers, &body))
 }
 
@@ -234,9 +270,14 @@ pub async fn create(
     body: Result<Json<CreateCampaign>, JsonRejection>,
 ) -> AppResult<(StatusCode, Json<Value>)> {
     let body = ledger_body(body)?;
+    body.read_only_priority.reject()?;
     let id = body.id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let pool = state.require_pg_pool()?;
-    let campaign = campaigns::create(pool, id, body.campaign)
+    let targets = crate::server::campaign_deploy_checks::targets(
+        &state.config,
+        state.cluster_instance_id.as_deref(),
+    );
+    let campaign = campaigns::create_with_deploy_targets(pool, id, body.campaign, &targets)
         .await
         .map_err(error)?;
     Ok((
@@ -251,6 +292,7 @@ pub async fn replace(
     body: Result<Json<ReplaceCampaign>, JsonRejection>,
 ) -> AppResult<Json<Value>> {
     let body = ledger_body(body)?;
+    body.read_only_priority.reject()?;
     if body.nodes_partial {
         return Err(AppError::bad_request(
             "summary view documents cannot be saved; GET /api/campaigns/{id} first",
@@ -267,9 +309,9 @@ pub async fn delete(
     let revisions = campaigns::delete(state.require_pg_pool()?, &id)
         .await
         .map_err(|e| match e {
-            CampaignError::Conflict => {
-                AppError::conflict("active campaign cannot be deleted; pause or cancel it first")
-            }
+            CampaignError::Conflict => AppError::conflict(
+                "active campaign or unresolved deploy verification cannot be deleted",
+            ),
             other => error(other),
         })?;
     Ok(Json(
@@ -311,13 +353,21 @@ pub async fn patch_node(
         return Err(AppError::internal("invalid stored campaign node"));
     };
     for (field, value) in body.fields {
-        if field == "id" || !merged.contains_key(&field) {
+        if field == "deploy_verification" || field == "launch_order" || field == "priority_stall" {
+            return Err(error(CampaignError::Unprocessable(format!(
+                "read-only node field: {field}"
+            ))));
+        }
+        let priority_field = campaigns::priority::is_field(&field);
+        if field == "id"
+            || (!priority_field && field != "deploy_target" && !merged.contains_key(&field))
+        {
             return Err(AppError::bad_request(format!(
                 "unknown or read-only node field: {field}"
             )));
         }
         // Missing fields keep stored values; explicit null uses the node type's empty default.
-        if value.is_null() {
+        if value.is_null() && !priority_field {
             merged.remove(&field);
         } else {
             merged.insert(field, value);
@@ -343,9 +393,14 @@ async fn replace_with_handoff(
     input: CampaignInput,
 ) -> AppResult<Json<Value>> {
     let pool = state.require_pg_pool()?;
-    let campaign = campaigns::replace(pool, id, expected_revision, input)
-        .await
-        .map_err(error)?;
+    let targets = crate::server::campaign_deploy_checks::targets(
+        &state.config,
+        state.cluster_instance_id.as_deref(),
+    );
+    let campaign =
+        campaigns::replace_with_deploy_targets(pool, id, expected_revision, input, &targets)
+            .await
+            .map_err(error)?;
     Ok(Json(saved_with_handoff(state, pool, campaign).await))
 }
 

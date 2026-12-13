@@ -301,3 +301,129 @@ async fn postgres_campaign_handoff_waits_behind_a_queue_generated_meanwhile_pg()
     pool.close().await;
     fixture.drop().await;
 }
+
+#[tokio::test]
+async fn postgres_campaign_handoff_waits_for_deploy_commit_before_following_a_done_card_pg() {
+    use crate::db::campaigns::deploy_checks::{
+        self, CheckReceipt, HostEvidence, HostRollout, Observation, Probe, Rollout, Targets,
+        Verdict,
+    };
+    use chrono::{Duration, Utc};
+    use serde_json::json;
+    use std::collections::{BTreeMap, BTreeSet};
+    use uuid::Uuid;
+
+    let fixture = TestPostgresDb::create().await;
+    let pool = fixture.connect_and_migrate().await;
+    let engine = engine(&pool);
+    let campaign = seed(&pool).await;
+    let sha = "a".repeat(40);
+    let mut input = serde_json::to_value(&campaign).unwrap();
+    input["nodes"][0]["phase"] = json!("deploy_check");
+    input["nodes"][0]["status"] = json!("blocked");
+    input["nodes"][0]["head_sha"] = json!(sha);
+    input["nodes"][0]["wait"] = json!({"kind":"deploy","ref":sha});
+    input["nodes"][0]["due_at"] = json!(Utc::now() + Duration::hours(1));
+    input["nodes"][0]["deploy_target"] = json!("front");
+    input["nodes"][0]["checks"] =
+        json!([{"kind":"api","probe":"health_detail","cmd":"display only","due_h":1}]);
+    let armed = campaigns::replace_with_deploy_targets(
+        &pool,
+        &campaign.id,
+        campaign.revision,
+        serde_json::from_value(input).unwrap(),
+        &Targets {
+            local: Some("front".into()),
+            configured: BTreeSet::new(),
+        },
+    )
+    .await
+    .unwrap();
+    sqlx::query("UPDATE kanban_cards SET status = 'done' WHERE id = 'card-1'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let run = Uuid::new_v4();
+    let boot = Uuid::new_v4().to_string();
+    let digest = "d".repeat(64);
+    let started_at = armed.nodes[0]
+        .deploy_verification
+        .as_ref()
+        .unwrap()
+        .armed_at;
+    let rollout = Rollout {
+        rollout_id: run,
+        release_sha: sha.clone(),
+        deploy_target: "front".into(),
+        started_at,
+        hosts: BTreeMap::from([(
+            "front".into(),
+            HostRollout {
+                previous_boot: Uuid::new_v4().to_string(),
+                boot: boot.clone(),
+                binary_digest: digest.clone(),
+                checks: BTreeMap::new(),
+            },
+        )]),
+    };
+    let observed = Observation {
+        rollout,
+        verified_at: Utc::now(),
+        hosts: BTreeMap::from([(
+            "front".into(),
+            HostEvidence {
+                boot,
+                binary_digest: digest,
+                boot_started_at_ms: started_at.timestamp_millis() + 1,
+            },
+        )]),
+    };
+    deploy_checks::observe(
+        &pool,
+        &armed.id,
+        armed.revision,
+        observed,
+        &BTreeSet::from([sha]),
+        Utc::now(),
+    )
+    .await
+    .unwrap();
+    let running = campaigns::get(&pool, &armed.id).await.unwrap();
+    assert_eq!(running.nodes[0].input.status, NodeStatus::Running);
+    assert!(handoff(&pool, &engine, &running).await.queued.is_empty());
+    assert!(entry_for(&pool, "card-2").await.is_none());
+    let claim = deploy_checks::claim(&pool, &armed.id, Utc::now())
+        .await
+        .unwrap()
+        .unwrap();
+    let committed = deploy_checks::settle(
+        &pool,
+        &claim,
+        BTreeMap::from([(
+            Probe::HealthDetail,
+            CheckReceipt {
+                verdict: Verdict::Passed,
+                evidence_ref: format!("rollout:{run}"),
+            },
+        )]),
+        Utc::now(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(committed.nodes[0].input.status, NodeStatus::Completed);
+    let handed = handoff(&pool, &engine, &committed).await;
+    assert_eq!(queued_nodes(&handed), ["b"]);
+    assert!(handoff(&pool, &engine, &committed).await.queued.is_empty());
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM auto_queue_entries WHERE kanban_card_id = 'card-2'"
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap(),
+        1
+    );
+    pool.close().await;
+    fixture.drop().await;
+}

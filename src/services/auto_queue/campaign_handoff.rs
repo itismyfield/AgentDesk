@@ -151,10 +151,13 @@ pub async fn hand_off_ready_nodes_pg(
         .map(|node| (node.input.id.as_str(), node))
         .collect();
     // A node a person saved as blocked or failed holds its dependents even if its card finished.
-    let finished = |node: &campaigns::Node| match node.input.status {
-        NodeStatus::Completed | NodeStatus::Skipped => true,
-        NodeStatus::Pending | NodeStatus::Running => card_of(node).is_some_and(terminal),
-        NodeStatus::Blocked | NodeStatus::Failed => false,
+    let finished = |node: &campaigns::Node| {
+        !campaigns::deploy_checks::dependency_held(node)
+            && match node.input.status {
+                NodeStatus::Completed | NodeStatus::Skipped => true,
+                NodeStatus::Pending | NodeStatus::Running => card_of(node).is_some_and(terminal),
+                NodeStatus::Blocked | NodeStatus::Failed => false,
+            }
     };
 
     let mut report = HandoffReport::default();
