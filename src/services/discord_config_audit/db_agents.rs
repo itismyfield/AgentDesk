@@ -8,7 +8,23 @@ pub(super) fn audit_db_agents(
     dry_run: bool,
     report: &mut ConfigAuditReport,
 ) -> Result<(), String> {
-    let db_agents = match load_db_agents_pg(config) {
+    audit_db_agents_with(config, yaml_present, dry_run, report, || {
+        let config = config.clone();
+        async move { crate::db::postgres::connect(&config).await }
+    })
+}
+
+pub(super) fn audit_db_agents_with<F>(
+    config: &Config,
+    yaml_present: bool,
+    dry_run: bool,
+    report: &mut ConfigAuditReport,
+    connect: impl Fn() -> F,
+) -> Result<(), String>
+where
+    F: Future<Output = Result<Option<sqlx::PgPool>, String>> + Send + 'static,
+{
+    let db_agents = match load_db_agents_pg(config, &connect) {
         Ok(Some(agents)) => agents,
         Ok(None) => {
             report
@@ -51,14 +67,14 @@ pub(super) fn audit_db_agents(
         return Ok(());
     }
 
-    match sync_db_agents_pg(config, &config.agents) {
+    match sync_db_agents_pg(config, &config.agents, &connect) {
         Ok(Some(count)) => {
             report.storage.synced_agents = Some(count);
             report.actions.push(format!(
                 "synced {} agent definitions from agentdesk.yaml into the PostgreSQL agents table",
                 count
             ));
-            match load_db_agents_pg(config) {
+            match load_db_agents_pg(config, &connect) {
                 Ok(Some(post_sync_agents)) => {
                     let post_sync_drift =
                         compute_db_agent_drift(&yaml_agents, &post_sync_agents, yaml_present);
@@ -151,19 +167,23 @@ pub(super) fn apply_db_agent_drift(report: &mut ConfigAuditReport, drift: DbAgen
     report.warnings.extend(drift.warnings);
 }
 
-pub(super) fn sync_db_agents_pg(
+fn sync_db_agents_pg<F>(
     config: &Config,
     agents: &[AgentDef],
-) -> Result<Option<usize>, String> {
+    connect: impl FnOnce() -> F,
+) -> Result<Option<usize>, String>
+where
+    F: Future<Output = Result<Option<sqlx::PgPool>, String>> + Send + 'static,
+{
     if !crate::db::postgres::database_enabled(config) {
         return Ok(None);
     }
 
-    let config = config.clone();
+    let connection = connect();
     let agents = agents.to_vec();
     crate::utils::async_bridge::block_on_result(
         async move {
-            let Some(pool) = crate::db::postgres::connect(&config).await? else {
+            let Some(pool) = connection.await? else {
                 return Ok(None);
             };
             let count = crate::db::postgres::sync_agents_from_config_pg(&pool, &agents).await?;
@@ -173,17 +193,21 @@ pub(super) fn sync_db_agents_pg(
     )
 }
 
-pub(super) fn load_db_agents_pg(
+fn load_db_agents_pg<F>(
     config: &Config,
-) -> Result<Option<BTreeMap<String, ComparableAgent>>, String> {
+    connect: impl FnOnce() -> F,
+) -> Result<Option<BTreeMap<String, ComparableAgent>>, String>
+where
+    F: Future<Output = Result<Option<sqlx::PgPool>, String>> + Send + 'static,
+{
     if !crate::db::postgres::database_enabled(config) {
         return Ok(None);
     }
 
-    let config = config.clone();
+    let connection = connect();
     crate::utils::async_bridge::block_on_result(
         async move {
-            let Some(pool) = crate::db::postgres::connect(&config).await? else {
+            let Some(pool) = connection.await? else {
                 return Ok(None);
             };
             let rows = crate::db::agents::load_all_agent_channel_bindings_pg(&pool)

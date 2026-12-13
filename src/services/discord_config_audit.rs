@@ -387,6 +387,80 @@ mod db_agent_drift_tests {
         }
     }
 
+    #[tokio::test]
+    async fn config_audit_roster_reuses_one_pool_pg() {
+        use crate::config::ClusterRole;
+        use crate::db::test_postgres_db::TestPostgresDb;
+
+        let db = TestPostgresDb::create().await;
+        let observer = db.connect_and_migrate().await;
+        let original = yaml_agent_with_provider_channel("claude", "");
+        crate::db::postgres::sync_agents_from_config_pg(&observer, &[original])
+            .await
+            .unwrap();
+        let roster = || async {
+            crate::db::agents::load_all_agent_channel_bindings_pg(&observer)
+                .await
+                .unwrap()
+                .into_keys()
+                .collect::<Vec<_>>()
+        };
+        let mut config = Config::default();
+        config.cluster.enabled = true;
+        config.agents = vec![yaml_agent_with_provider_channel("codex", "")];
+        for (enabled, role, yaml, dry_run) in [
+            (false, ClusterRole::Hub, true, false),
+            (true, ClusterRole::Hub, true, true),
+            (true, ClusterRole::Hub, false, false),
+            (true, ClusterRole::Runner, true, false),
+            (true, ClusterRole::Hub, true, false),
+        ] {
+            config.database.enabled = enabled;
+            config.cluster.role = role;
+            let mut report = ConfigAuditReport::default();
+            let requests = std::cell::Cell::new(0);
+            audit_db_agents_with(&config, yaml, dry_run, &mut report, || {
+                let url = db.database_url.clone();
+                requests.set(requests.get() + 1);
+                let first = requests.get() == 1;
+                async move {
+                    if !first {
+                        return Err("second audit pool requested".to_owned());
+                    }
+                    sqlx::PgPool::connect(&url)
+                        .await
+                        .map(Some)
+                        .map_err(|error| error.to_string())
+                }
+            })
+            .unwrap();
+            assert_eq!(requests.get(), usize::from(enabled), "{report:?}");
+            if enabled && role == ClusterRole::Hub && yaml && !dry_run {
+                assert_eq!(roster().await, ["codex"]);
+                assert_eq!(
+                    report.storage,
+                    ConfigAuditDbSummary {
+                        synced_agents: Some(1),
+                        ..Default::default()
+                    }
+                );
+                assert!(report.warnings.is_empty(), "{report:?}");
+            } else {
+                assert_eq!(roster().await, ["claude"]);
+                assert_eq!(report.storage.synced_agents, None);
+                if enabled {
+                    assert_eq!(report.storage.missing_agents, ["codex"]);
+                    assert_eq!(report.storage.extra_agents.len(), usize::from(yaml));
+                } else {
+                    assert!(report.actions.iter().any(|a| a.contains("not enabled")));
+                }
+                assert_eq!(!report.warnings.is_empty(), dry_run);
+            }
+        }
+        observer.close().await;
+        db.drop().await;
+    }
+
     #[test]
     fn db_agent_drift_reports_mismatch_before_sync() {
         let yaml_agents = BTreeMap::from([(
