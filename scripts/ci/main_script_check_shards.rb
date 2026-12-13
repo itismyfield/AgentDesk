@@ -37,6 +37,16 @@ expected_shards.each do |job_id, shard|
   end
   errors << "#{label} job env must not set script-check selector variables" if (job["env"] || {}).keys.any?(&selector_key)
   steps = Array(job["steps"])
+  lock = "scripts/ci/python-quality-requirements.txt"
+  if shard == "guards"
+    expected = [
+      {"name" => "Setup Python for script checks", "uses" => "actions/setup-python@v5", "with" => {"python-version" => "3.11", "cache" => "pip", "cache-dependency-path" => lock}},
+      {"name" => "Install script-test Python deps", "run" => "python3 -m pip install --disable-pip-version-check pyyaml -r #{lock}"},
+    ]
+    errors << "#{label} must install pinned Python quality tools" unless steps[1, 2] == expected
+  elsif steps.any? { |step| step.to_s.include?(lock) }
+    errors << "#{label} must not install guards-only Python quality tools"
+  end
   checkout = steps.first
   errors << "#{label} must check out full history first" unless checkout.is_a?(Hash) && checkout["uses"] == "actions/checkout@v4" && checkout["with"] == {"fetch-depth" => 0}
   runs = steps.select { |step| step.is_a?(Hash) && step["run"].to_s.include?("ci-script-checks.sh") }

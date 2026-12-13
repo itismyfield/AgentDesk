@@ -781,9 +781,11 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+          cache: pip
+          cache-dependency-path: scripts/ci/python-quality-requirements.txt
 
       - name: Install script-test Python deps
-        run: python3 -m pip install --disable-pip-version-check pyyaml
+        run: python3 -m pip install --disable-pip-version-check pyyaml -r scripts/ci/python-quality-requirements.txt
 
       - name: Install shellcheck
         run: sudo apt-get install -y shellcheck zsh

@@ -25,6 +25,7 @@ from scripts.ci.script_check_registry import check_files, registry_text, runner_
 ROOT = Path(__file__).resolve().parents[1]
 HELPER = ROOT / "scripts/ci/script_check_inputs.py"
 TIMING = "scripts/ci/script_check_timing.sh"
+QUALITY = "Python source quality"
 SRC_SCAN_CHECKS = {
     "hrot transition sender surface",
     "Destructive call-site per-file ratchet (#5071 T3-A4)",
@@ -74,7 +75,8 @@ class ScriptCheckInputSelection(unittest.TestCase):
         selected = {"User feature map static check", "User feature map generation contract"}
         expected = "".join(
             f"{title}\t{' '.join(selector.COMMON_INPUTS + inputs)}\n"
-            for title, inputs in selector.SELF_TEST_INPUTS.items() if title not in selected
+            for title, inputs in (selector.SELF_TEST_INPUTS | {QUALITY: selector.SOURCE_SCAN_INPUTS[QUALITY]}).items()
+            if title not in selected
         )
         with (
             patch.dict(os.environ, env),
@@ -102,6 +104,21 @@ class ScriptCheckInputSelection(unittest.TestCase):
             with self.subTest(title=title):
                 changed = inputs[0].replace("**", "nested/changed.py")
                 self.assertNotIn(title, self.cli(SCRIPT_CHECK_CHANGED_FILES=json.dumps([changed])))
+
+    def test_python_source_quality_and_dashboard_follow_their_inputs(self) -> None:
+        self.assertNotIn(QUALITY, selector.SELF_TEST_INPUTS)
+        for path in ("scripts/abc.py", "scripts/ci/nested/file.py", "tests/a/b/test_nested.py",
+                     "scripts/ci/ruff.toml", "scripts/ci/mypy.ini", "scripts/ci/python-quality-requirements.txt",
+                     "scripts/ci/ruff-baseline.json", "dashboard/eslint-baseline.json"):
+            with self.subTest(path=path):
+                self.assertNotIn(QUALITY, selector.skipped_checks(self.env(SCRIPT_CHECK_CHANGED_FILES=json.dumps([path]))))
+        for path, python_skipped, dashboard_skipped in (("docs/notes.md", True, True), ("defaults.json", True, False),
+                ("dashboard/src/app.tsx", True, False), ("scripts/new.py", False, True),
+                ("dashboard/eslint-baseline.json", False, False)):
+            with self.subTest(path=path):
+                skipped = selector.gate_skips(self.env(SCRIPT_CHECK_CHANGED_FILES=json.dumps([path])))
+                self.assertEqual(QUALITY in skipped, python_skipped)
+                self.assertEqual("dashboard build/test" in skipped, dashboard_skipped)
 
     def test_common_input_changes_select_every_bundle(self) -> None:
         for path in ("scripts/ci-script-checks.sh", "scripts/ci/script_check_inputs.py",
@@ -203,7 +220,7 @@ class ScriptCheckInputSelection(unittest.TestCase):
 
     def test_event_fallback_and_github_event_precedence(self) -> None:
         self.assertEqual(set(self.cli(GITHUB_EVENT_NAME="", GFP_EVENT_NAME="pull_request")),
-                         set(selector.SELF_TEST_INPUTS))
+                         set(selector.SELF_TEST_INPUTS) | {QUALITY})
         self.assertEqual(self.cli(GITHUB_EVENT_NAME="push", GFP_EVENT_NAME="pull_request"), {})
 
     def test_every_self_test_is_registered_with_a_real_runner_shard(self) -> None:
@@ -454,7 +471,7 @@ class ScriptCheckInputSelection(unittest.TestCase):
         self.assertEqual(done.stdout.count("skipped: 입력 변경 없음 ("), len(selector.SELF_TEST_INPUTS) - 3)
 
     def test_src_scan_checks_skip_without_rust_and_run_on_rust_script_baseline_or_lexer(self) -> None:
-        self.assertEqual(SRC_SCAN_CHECKS, set(selector.SOURCE_SCAN_INPUTS))
+        self.assertEqual(SRC_SCAN_CHECKS | {QUALITY}, set(selector.SOURCE_SCAN_INPUTS))
         self.assertTrue(SRC_SCAN_CHECKS.isdisjoint(selector.SELF_TEST_INPUTS))
         skipped = self.cli(SCRIPT_CHECK_CHANGED_FILES=json.dumps(["docs/notes.md", "scripts/other.sh"]))
         self.assertLessEqual(SRC_SCAN_CHECKS, skipped.keys())

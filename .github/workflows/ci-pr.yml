@@ -88,6 +88,7 @@ jobs:
             script_check_files: ['*', '*/**']
             dashboard:
               - '.nvmrc'
+              - 'defaults.json'
               - 'dashboard/**'
               - '.github/workflows/**'
               - 'scripts/ci-script-checks.sh'
@@ -1298,7 +1299,7 @@ jobs:
             fi
           }
           pin scripts/ci/nextest_required.py 34595a04fbcce98fddcc37decacb909c1e7d84ce201a3c42d32a691f4c73c1ad
-          pin scripts/check-ci-runner-hardening.sh 257a0d1611f929237055e979f4808525504191140021ceef54b83e2f2d18a8f9
+          pin scripts/check-ci-runner-hardening.sh 22cfb437e75371ca4e7036958d1dc377ddb2c00ce659e654661119f83533bf6b
           scripts/check-ci-runner-hardening.sh
           python3 scripts/check_writer_gate_ci_wiring.py
       - name: Mark cancelled run
@@ -1836,9 +1837,11 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+          cache: pip
+          cache-dependency-path: scripts/ci/python-quality-requirements.txt
 
       - name: Install script-test Python deps
-        run: python3 -m pip install --disable-pip-version-check pyyaml
+        run: python3 -m pip install --disable-pip-version-check pyyaml -r scripts/ci/python-quality-requirements.txt
 
       - name: Install shellcheck
         run: if ! command -v shellcheck >/dev/null || ! command -v zsh >/dev/null; then (sudo apt-get update || sudo apt-get update) && sudo apt-get install -y shellcheck zsh; fi

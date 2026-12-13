@@ -39,7 +39,7 @@ verify_helper_hash() {
 }
 
 verify_helper_hash scripts/ci/generated_artifact_steps.rb 14fc52c6633900b8c80c99b39d9b6c75931bb0baf182edd707a4e48f03d3045c || exit 1
-verify_helper_hash scripts/ci/main_script_check_shards.rb 32824c22da10751076c631fefc142e38a5accb1266cd1d80253fa3526cabc265 || exit 1
+verify_helper_hash scripts/ci/main_script_check_shards.rb 9062440ba4bde610d27884ff3a0d4a84cc11b9b216ab7275cf0016f75bce9f01 || exit 1
 verify_helper_hash scripts/ci/reuse_pr_sweep.py f9b47eab7082b6ec36eaadc033373661e8bf20135d354e2d6dbf7f7aaaeef18d || exit 1
 verify_helper_hash scripts/ci/checks.d/0970-production-pr-cap.sh 0841066415843bcdb33beb4aa95b9a580226ac050fb41a31bfed59ca66198f3b || exit 1
 verify_helper_hash scripts/ci/pr_nextest_wiring.rb 1ca39757f398e0764972f6907d6e84a0dc95eb9c6119267cba7d7891dcd7d947 || exit 1
@@ -636,6 +636,11 @@ PrNextestWiring::SCRIPT_JOBS.each do |job_id, shard|
       {"name" => "Run script checks", "shell" => "bash", "run" => "./scripts/ci-script-checks.sh", "env" => expected_shard_step_env},
     ] + GeneratedArtifactSteps.tail(shard, "pr", raw: true),
   }
+  if shard == "guards"
+    lock = "scripts/ci/python-quality-requirements.txt"
+    expected_raw_shard_job["steps"][1]["with"].merge!("cache" => "pip", "cache-dependency-path" => lock)
+    expected_raw_shard_job["steps"][2]["run"] += " -r #{lock}"
+  end
   unless raw_jobs.is_a?(Hash) && raw_jobs[job_id] == expected_raw_shard_job
     warn "#{path}: Script checks shard job #{job_id} must retain the exact fixed job surface (raw YAML scalars; checkout/setup/install/run inventory, action refs, timeout-minutes #{shard_timeout}, !cancelled(), no permissions/env/defaults/continue-on-error)"
     exit 1
