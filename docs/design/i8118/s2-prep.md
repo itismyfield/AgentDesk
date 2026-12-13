@@ -1,4 +1,4 @@
-<!-- doc-path-refs: removed src/services/discord/router/herdr_consent/admission.rs -->
+<!-- doc-path-refs: removed src/services/discord/router/herdr_consent/admission.rs src/services/discord/turn_presence/activity/unbound/completed_scheduled.rs src/services/scheduled_messages.rs -->
 # #8118 S2 설계 준비 — Herdr 부모 채널 아래 스레드 세션의 Herdr 배치
 
 - 기준: `origin/main` = `b04ea56650e5397989d33f1be199be21a83c8d0e`. 이 문서와 상태 차트 말고는 코드 변경이 없다.
