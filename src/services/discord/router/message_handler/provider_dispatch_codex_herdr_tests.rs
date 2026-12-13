@@ -353,6 +353,16 @@ impl Fixture {
         ports: &Ports<'_>,
         codex: impl FnOnce(),
     ) -> (Result<(), String>, Vec<StreamMessage>) {
+        self.drive(row, ports, false, codex)
+    }
+
+    fn drive(
+        &self,
+        row: &HostedRecord,
+        ports: &Ports<'_>,
+        replacement: bool,
+        codex: impl FnOnce(),
+    ) -> (Result<(), String>, Vec<StreamMessage>) {
         crate::services::discord::health::test_support::install_runtime_ports_for_tests();
         let (rt, rig, pool) = (&self.rt, &self.rig, &self.pool);
         let (owner, cwd) = (self.owner.clone(), self.cwd.clone());
@@ -404,6 +414,7 @@ impl Fixture {
                     cancel: Some(token),
                     bootstrap,
                 };
+                let _owner = replacement.then(|| followup::replacement_owner(row));
                 let strict_pin = if strict || owner_for_strict.contains("strict-") {
                     use crate::services::tui_o::exact_episode::{EpisodeEvidence, EpisodeMetadata};
                     let EpisodeEvidence::Pin(mut pin) = crate::services::tui_o::exact_episode::tests::fixture().remove(0).evidence else { panic!("pin fixture"); };

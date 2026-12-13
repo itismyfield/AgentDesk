@@ -10,12 +10,23 @@ use crate::services::discord::{self, SharedData, commands};
 use crate::services::provider::ProviderRuntimeExt;
 use poise::serenity_prelude::ChannelId;
 
-pub(super) async fn settings(shared: &Arc<SharedData>) -> (Option<String>, Option<String>, Option<bool>, Option<bool>, Option<u64>) {
+pub(super) async fn settings(
+    shared: &Arc<SharedData>,
+) -> (
+    Option<String>,
+    Option<String>,
+    Option<bool>,
+    Option<bool>,
+    Option<u64>,
+) {
     let channel = ChannelId::new(CHANNEL);
     let provider = ProviderKind::Codex;
     let model = commands::resolve_model_for_turn(shared, channel, &provider).await;
     let window = provider.resolve_context_window(model.as_deref());
-    let limit = provider.compact_cli_config(80, window)[0].1.parse().unwrap();
+    let limit = provider.compact_cli_config(80, window)[0]
+        .1
+        .parse()
+        .unwrap();
     (
         model,
         commands::channel_effort_level(shared, &provider, channel).await,
@@ -25,30 +36,64 @@ pub(super) async fn settings(shared: &Arc<SharedData>) -> (Option<String>, Optio
     )
 }
 
+pub(super) fn replacement_owner(row: &HostedRecord) -> claude_tui::owner_input::LaunchGuard {
+    use claude_tui::owner_input::{Lineage, install_launch};
+    let HostedRecord::Known(record) = row else {
+        panic!("expected a bound predecessor")
+    };
+    let logical = record.owner.logical_key.clone();
+    let socket = &record.location.as_ref().unwrap().socket_addr;
+    let mut attempt = json!({"provider":"codex","target":{"host":"herdr","root":socket,
+        "owner":logical,"execution_nonce":record.execution_nonce}});
+    install_launch(Box::new(move |lineage, target, source, _, submit| {
+        assert_eq!(source["kind"], "pre_source");
+        let admits = |attempt: &Value| {
+            owner_input::admits_lineage(
+                &Lineage::Existing,
+                &lineage,
+                attempt,
+                &target,
+                Some(&logical),
+            )
+        };
+        assert!(admits(&attempt));
+        attempt["target"]["execution_nonce"] = json!("another");
+        assert!(!admits(&attempt));
+        submit("질문".into()).map_err(|error| error.into_legacy())
+    }))
+}
+
 fn replace(fx: &Fixture, ports: &Ports<'_>) -> PathBuf {
     let launcher = &ports.launcher;
     let launched = launcher.nonces.lock().unwrap().len();
     let before = fx.rig.sends().len();
-    let old = launcher.nonces.lock().unwrap()[launched-1].clone();
+    let old = launcher.nonces.lock().unwrap()[launched - 1].clone();
     let mut rollout = None;
-    let (result, messages) = fx.turn(&fx.record(), ports, || {
-        if !wait_for(&fx.finished, "exit", || fx.rig.sends().len() >= before+2) {
+    let (result, messages) = fx.drive(&fx.record(), ports, true, || {
+        if !wait_for(&fx.finished, "exit", || fx.rig.sends().len() >= before + 2) {
             return;
         }
-        assert_eq!(fx.rig.sends()[before..], [
-            json!({"pane_id": PANE, "text": "/exit"}),
-            json!({"pane_id": PANE, "keys": ["enter"]}),
-        ]);
+        assert_eq!(
+            fx.rig.sends()[before..],
+            [
+                json!({"pane_id": PANE, "text": "/exit"}),
+                json!({"pane_id": PANE, "keys": ["enter"]}),
+            ]
+        );
         fx.rig.provider_seen(&context_of(&old), false);
         fx.rig.show_panes(&[]);
-        if !wait_for(&fx.finished, "replacement", || launcher.nonces.lock().unwrap().len() > launched) {
+        if !wait_for(&fx.finished, "replacement", || {
+            launcher.nonces.lock().unwrap().len() > launched
+        }) {
             return;
         }
         let nonce = launcher.nonces.lock().unwrap()[launched].clone();
         assert_ne!(nonce, old);
         fx.rig.run_provider(&context_of(&nonce), false);
         fx.rig.show_panes(&[PANE]);
-        if wait_for(&fx.finished, "first prompt", || fx.rig.sends().len() >= before+4) {
+        if wait_for(&fx.finished, "first prompt", || {
+            fx.rig.sends().len() >= before + 4
+        }) {
             let id = uuid::Uuid::new_v4().to_string();
             let path = fx.rollout(&id);
             assert_eq!(fx.session_start(&context_of(&nonce), &id, &path), 202);
@@ -58,7 +103,7 @@ fn replace(fx: &Fixture, ports: &Ports<'_>) -> PathBuf {
     });
     assert_eq!(result, Ok(()));
     assert_eq!(texts(&messages), ["답"]);
-    assert_eq!(fx.rig.sends()[before+2..], prompt_sends());
+    assert_eq!(fx.rig.sends()[before + 2..], prompt_sends());
     assert_eq!(fx.row(), Some(HostedState::Bound));
     rollout.unwrap()
 }
@@ -81,12 +126,25 @@ fn model_selection_replaces_bound_once_and_delivers_both_inputs_pg() {
     let data = Arc::get_mut(&mut shared).unwrap();
     data.provider = ProviderKind::Codex;
     data.token_hash = TOKEN.into();
-    fx.rt.block_on(discord::host_defer_gate::tests::map_channel(&shared, channel, "model-change"));
+    fx.rt.block_on(discord::host_defer_gate::tests::map_channel(
+        &shared,
+        channel,
+        "model-change",
+    ));
     let select = |model: &str| {
-        let _hosts = crate::config::session_hosts::force_for_test(Some(&local), &[(CHANNEL, &local)]);
-        assert!(fx.rt.block_on(commands::update_channel_model_override(
-            &shared, "test-token", channel, &ProviderKind::Codex, Some(model.into()),
-        )).unwrap());
+        let _hosts =
+            crate::config::session_hosts::force_for_test(Some(&local), &[(CHANNEL, &local)]);
+        assert!(
+            fx.rt
+                .block_on(commands::update_channel_model_override(
+                    &shared,
+                    "test-token",
+                    channel,
+                    &ProviderKind::Codex,
+                    Some(model.into()),
+                ))
+                .unwrap()
+        );
         assert!(!shared.overrides.session_reset_pending.contains(&channel));
     };
     let launcher = Arc::new(Launcher::default());
@@ -103,11 +161,19 @@ fn model_selection_replaces_bound_once_and_delivers_both_inputs_pg() {
     select("gpt-6-sol");
     let log = tempfile::NamedTempFile::new().unwrap();
     crate::logging::test_capture::pin_callsite_interest();
-    let subscriber = tracing_subscriber::fmt().with_ansi(false).with_writer(log.reopen().unwrap()).finish();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(log.reopen().unwrap())
+        .finish();
     let _capture = tracing::subscriber::set_default(subscriber);
     let path = replace(&fx, &ports);
-    let script = std::fs::read_to_string(session_host::session_temp_path(fx.logical(), "sh")).unwrap();
-    assert!(script.lines().any(|line| line.starts_with("exec ") && line.contains("gpt-6-sol")));
+    let script =
+        std::fs::read_to_string(session_host::session_temp_path(fx.logical(), "sh")).unwrap();
+    assert!(
+        script
+            .lines()
+            .any(|line| line.starts_with("exec ") && line.contains("gpt-6-sol"))
+    );
     let (next, messages) = fx.turn(&fx.record(), &ports, || reply(&fx, &path, 8, "t2", "후속"));
     assert_eq!(next, Ok(()));
     assert_eq!(texts(&messages), ["후속"]);
@@ -115,9 +181,21 @@ fn model_selection_replaces_bound_once_and_delivers_both_inputs_pg() {
     assert_eq!(launcher.creates.load(Ordering::SeqCst), 2);
     cache_window(340000);
     replace(&fx, &ports);
+    let files =
+        crate::services::codex_tui::session::CodexTuiSessionFiles::for_tmux_session(fx.logical());
+    let fingerprint = files.launch_options_fingerprint_path;
+    std::fs::rename(&fingerprint, fingerprint.with_extension("absent")).unwrap();
+    replace(&fx, &ports);
+    std::fs::write(&fingerprint, [0xff]).unwrap();
+    replace(&fx, &ports);
     let logs = std::fs::read_to_string(log.path()).unwrap();
-    let changes: Vec<_> = logs.lines().filter(|line| line.contains("launch_options_mismatch")).collect();
-    assert_eq!(changes.len(), 2);
+    let changes: Vec<_> = logs
+        .lines()
+        .filter(|line| line.contains("launch_options_mismatch"))
+        .collect();
+    assert_eq!(changes.len(), 4);
+    assert!(changes[2].contains("missing"));
+    assert!(changes[3].contains("unreadable"));
     assert!(changes[0].contains("model: gpt-6-luna -> gpt-6-sol"));
     assert!(changes[1].contains("compact_token_limit: 217600 -> 272000"));
     assert!(!changes[1].contains("model:"));
