@@ -98,14 +98,17 @@ class QualityWiringTest(unittest.TestCase):
 
     def lint_fixture(self, root):
         from tests.test_clippy_warning_count import CLIPPY, RUSTC
-        from tests.test_ci_script_checks_registry import runner_root
+        from tests.test_ci_script_checks_registry import clean_env, runner_root
 
         root.mkdir()
         checks = runner_root(root)
         for file, _ in LINT_CHECKS:
             shutil.copy2(ROOT / "scripts/ci/checks.d" / file, checks / file)
-        for file in ("scripts/check_clippy_warning_count.py", "scripts/ci/script_check_gate.py"):
-            shutil.copy2(ROOT / file, root / file)
+        for file in ("scripts/check_clippy_warning_count.py", "scripts/ci/script_check_gate.py",
+                     ".github/workflows/ci-pr.yml"):
+            destination = root / file
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / file, destination)
         fake = root.parent / "bin"
         fake.mkdir()
         probe = fake / "probe"
@@ -134,7 +137,7 @@ else:
         sys.exit(int(os.environ["CROSS_RC"]))
 """)
         probe.chmod(0o755)
-        for name in ("cargo", "rustc", "npm", "x86_64-w64-mingw32-gcc"):
+        for name in ("cargo", "rustc", "node", "npm", "x86_64-w64-mingw32-gcc"):
             (fake / name).symlink_to(probe)
         include = root.parent / "cross toolchain/include"
         include.mkdir(parents=True)
@@ -154,7 +157,7 @@ else:
         git("commit", "-qm", "base")
         (root / "fixture.rs").write_text("changed\nkept\n")
         git("commit", "-qam", "head")
-        env = {**os.environ, "PATH": f"{fake}{os.pathsep}{Path(sys.executable).parent}{os.pathsep}{os.environ['PATH']}",
+        env = {**clean_env(), "PATH": f"{fake}{os.pathsep}{Path(sys.executable).parent}{os.pathsep}{os.environ['PATH']}",
                "RUSTC_VERSION": RUSTC, "CLIPPY_VERSION": CLIPPY, "IMPORT_LIB": str(link),
                "LINT_LOG": str(root.parent / "lint-log"), "CLIPPY_RC": "0", "CROSS_RC": "0",
                "BINDGEN_EXTRA_CLANG_ARGS_x86_64_pc_windows_gnu": ""}
@@ -209,6 +212,7 @@ else:
             target = (root.parent / "stable-target").resolve()
             env.update(GFP_EVENT_NAME="pull_request", TEST_LANE_BASELINE_REF=base,
                        CLIPPY_BASE_REF="wrong-caller-base", CARGO_TARGET_DIR=str(target),
+                       SCRIPT_CHECK_CHANGES_RESULT="success", SCRIPT_CHECK_CHANGED_FILES='["fixture.rs"]',
                        PAYLOAD=stream(warning("fixture.rs", 2), FINISHED), PYTHON=sys.executable)
             result = subprocess.run(["bash", RUN, "--gate"], cwd=root, env=env,
                                     capture_output=True, text=True, timeout=90)
@@ -221,6 +225,35 @@ else:
             self.assertEqual({(call[1], call[2]) for call in calls}, {("2", str(target / "lint"))})
             report = json.loads((target / "lint/clippy-observation/report.json").read_text())
             self.assertEqual(report["comparison_base"], base)
+
+    def test_policy_lint_resolves_the_pinned_node_on_a_non_login_path(self):
+        registration = ROOT / "scripts/ci/checks.d" / LINT_CHECKS[1][0]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            shutil.copy2(ROOT / ".nvmrc", root / ".nvmrc")
+            version = (root / ".nvmrc").read_text().strip()
+            nvm = root / "nvm toolchain"
+            bin_dir = nvm / "versions/node" / f"v{version}" / "bin"
+            bin_dir.mkdir(parents=True)
+            tools = {
+                "node": "#!/bin/bash\nexit 0\n",
+                "npm": '#!/bin/bash\n[[ $(command -v node) == "${0%/*}/node" ]] || exit 99\n'
+                       'printf "%s\\n" "$@"\nexit "$NPM_RESULT"\n',
+            }
+            for name, body in tools.items():
+                executable = bin_dir / name
+                executable.write_text(body)
+                executable.chmod(0o755)
+            bare_path = str(root / "non-login-bin")
+            for expected in (0, 23):
+                result = subprocess.run(
+                    [shutil.which("bash"), "-e", "-c", 'run_check() { :; }; source "$1"; [[ $PATH == "$2" ]]',
+                     "policy-lint", str(registration), bare_path], cwd=root,
+                    env={"PATH": bare_path, "NVM_DIR": str(nvm), "NPM_RESULT": str(expected)},
+                    capture_output=True, text=True, timeout=20,
+                )
+                self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+                self.assertEqual(result.stdout.splitlines(), LINT_TOOLS[1])
 
     def test_configured_denies_are_documented(self):
         import tomllib
