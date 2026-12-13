@@ -99,3 +99,5 @@ GREEN `cb1150d0b89ab2c2aabb7f784fe50029f83e36b3`에서 GCP `rd-i9123-physical-eo
 | P1-3 | archived | 스풀 cursor가 첫 LF 종료점을 지난 뒤 부모 파일을 옮기고 부팅해 두 소스의 순서와 게시 횟수 대조 |
 | P1-4 | notice_chain | 같은 파일에서 Resume 이후 E2의 입력 공지가 두 번째 seq·nonce와 원본 범위를 유지하는지 대조 |
 | P1-5 | stale | actor 확인 뒤 같은 inode의 tail을 변경·확장한 경우 이전 본문과 종료 적용 및 후속 소스 진행 보류 |
+
+리뷰 수정 후 `862b0ff98aa888e061a4b7f3e2aee2de30063fce`에서 GCP `rd-i9123-physical-eof-consumption-fx-rv1`의 workspace check와 표적 시험 33건이 모두 통과했다. 위 표의 다섯 입력은 `same_source_open_without_closer_progresses_after_exact_end` 한 건에 포함했다. 나머지는 `restart_end` 7건, 중복 제외 `effort_restart` 8건, tmux 인계·서버 복구 17건이다. 별도로 지정한 부모 계보·회전·파일 부재 필터 4개는 adk-runtime에 등록돼 있어 이 실행의 adk-discord 결과에 포함되지 않았다.
