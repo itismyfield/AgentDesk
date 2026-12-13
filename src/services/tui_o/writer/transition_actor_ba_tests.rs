@@ -1,7 +1,7 @@
 //! Actor/store coverage uses real native files and strict P5 history with a controlled host observer.
 //! Production legacy/Herdr discovery and sweep wiring are covered separately by health fixtures.
 use super::*;
-use crate::services::tmux_common::TmuxSourceAuthority;
+use crate::services::session_host::TmuxSourceAuthority;
 use crate::services::tui_o::writer::actor::codex_retention::for_hop;
 use crate::services::tui_o::writer::codex_snapshot::{
     Coverage, HostPath, Inputs, Observation as CodexObservation, Observer, Pane, PaneState, Target,

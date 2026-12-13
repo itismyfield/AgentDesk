@@ -24,7 +24,21 @@ VARIANTS = {
 }
 
 
+NATIVE_MATRIX = [(script, profile) for script in ("build-release.sh", "deploy-release.sh")
+                 for profile in ("release", "release-fast")]
+
+
 class ReleaseTokenWiringTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.native_reports = {}
+
+    def native_report(self, script, profile):
+        key = (script, profile)
+        if key not in self.native_reports:
+            self.native_reports[key] = observe(REPO, script, profile)
+        return self.native_reports[key]
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory(prefix="release-wiring-input-")
         self.addCleanup(temp.cleanup)
@@ -41,43 +55,55 @@ class ReleaseTokenWiringTests(unittest.TestCase):
         return source
 
     def test_current_scripts_complete_all_cargo_phases_under_the_token(self):
-        for script in ("build-release.sh", "deploy-release.sh"):
-            for profile in ("release", "release-fast"):
-                with self.subTest(script=script, profile=profile):
-                    report = observe(REPO, script, profile)
-                    self.assertEqual(report["errors"], [], report)
-                    calls = report["cargo"]
-                    self.assertTrue(all(c["held"] for c in calls if c["release"]), calls)
-                    phases = {c["argv"][0] for c in calls}
-                    self.assertIn("build", phases)
-                    if script == "deploy-release.sh":
-                        self.assertIn("clean", phases)
-                        metadata = next(c for c in calls if c["argv"][0] == "metadata")
-                        self.assertFalse(metadata["held"])
+        for script, profile in NATIVE_MATRIX:
+            with self.subTest(script=script, profile=profile):
+                report = self.native_report(script, profile)
+                self.assertEqual(report["errors"], [], report)
+                self.assertNotIn("command not found", report["stderr"], report)
+                calls = report["cargo"]
+                self.assertTrue(all(c["held"] for c in calls if c["release"]), calls)
+                phases = {c["argv"][0] for c in calls}
+                self.assertIn("build", phases)
+                if script == "deploy-release.sh":
+                    self.assertIn("clean", phases)
+                    metadata = next(c for c in calls if c["argv"][0] == "metadata")
+                    self.assertFalse(metadata["held"])
         for target in ("x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc"):
             with self.subTest(target=target):
                 self.assertEqual(observe(REPO, "build-release.sh", "release", target=target)["errors"], [])
 
     def test_release_source_is_checked_around_cargo_under_the_token(self):
-        for script in ("build-release.sh", "deploy-release.sh"):
-            for profile in ("release", "release-fast"):
-                with self.subTest(script=script, profile=profile):
-                    report = observe(REPO, script, profile)
-                    self.assertEqual(report["errors"], [], report)
-                    events = report["events"]
-                    build = next(i for i, event in enumerate(events)
-                                 if event["command"] == "cargo" and event["argv"][0] == "build")
-                    probes = [(i, event) for i, event in enumerate(events) if event.get("source_probe")]
-                    self.assertTrue(probes)
-                    self.assertLess(probes[0][0], build)
-                    self.assertGreater(probes[-1][0], build)
-                    self.assertTrue(all(event["held"] for _, event in probes), probes)
-                    self.assertFalse(events[build]["checkout_sha_in_cargo"])
-                    records = ([e["record"] for e in events if e["command"] == "package_witness"]
-                               if script == "build-release.sh" else report["staged_records"])
-                    witness, = records
-                    self.assertEqual(witness["source_sha"], "a" * 40)
-                    self.assertEqual(witness["target"], "aarch64-apple-darwin")
+        for script, profile in NATIVE_MATRIX:
+            with self.subTest(script=script, profile=profile):
+                report = self.native_report(script, profile)
+                self.assertEqual(report["errors"], [], report)
+                events = report["events"]
+                build = next(i for i, event in enumerate(events)
+                             if event["command"] == "cargo" and event["argv"][0] == "build")
+                probes = [(i, event) for i, event in enumerate(events) if event.get("source_probe")]
+                self.assertTrue(probes)
+                self.assertLess(probes[0][0], build)
+                self.assertGreater(probes[-1][0], build)
+                self.assertTrue(all(event["held"] for _, event in probes), probes)
+                self.assertFalse(events[build]["checkout_sha_in_cargo"])
+                records = ([e["record"] for e in events if e["command"] == "package_witness"]
+                           if script == "build-release.sh" else report["staged_records"])
+                witness, = records
+                self.assertEqual(witness["source_sha"], "a" * 40)
+                self.assertEqual(witness["target"], "aarch64-apple-darwin")
+
+    def test_native_matrix_consumers_share_one_dry_run_per_combination(self):
+        reports = {key: self.native_report(*key) for key in NATIVE_MATRIX}
+
+        def fake_observe(repo, script, profile, **options):
+            return {"errors": []} if options else reports[(script, profile)]
+
+        with mock.patch(f"{__name__}.observe", side_effect=fake_observe) as fake, \
+                mock.patch.object(type(self), "native_reports", {}):
+            self.test_current_scripts_complete_all_cargo_phases_under_the_token()
+            self.test_release_source_is_checked_around_cargo_under_the_token()
+        matrix_calls = [c.args[1:] for c in fake.call_args_list if not c.kwargs]
+        self.assertEqual(sorted(matrix_calls), sorted(NATIVE_MATRIX))
 
     def test_current_deploy_tools_build_an_older_checkout(self):
         for profile in ("release", "release-fast"):
@@ -91,6 +117,22 @@ class ReleaseTokenWiringTests(unittest.TestCase):
                 self.assertEqual("--release" in build["argv"], profile == "release")
                 if profile == "release-fast":
                     self.assertEqual(build["argv"][1:3], ["--profile", profile])
+
+    def test_linked_stubs_dispatch_by_invoked_name(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            env = prepare(root, REPO, "build-release.sh")
+            bin_dir = root / "bin"
+            for name, status, output in (("uname", 0, "Darwin\n"),
+                                         ("rustc", 0, "host: aarch64-apple-darwin\n"),
+                                         ("curl", 7, "")):
+                with self.subTest(name=name):
+                    stub = bin_dir / name
+                    self.assertEqual(stub.lstat().st_ino, (bin_dir / "cargo").lstat().st_ino)
+                    result = subprocess.run([str(stub)], env=env, capture_output=True,
+                                            text=True, timeout=5)
+                    self.assertEqual(result.returncode, status, result.stderr)
+                    self.assertEqual(result.stdout, output)
 
     def test_config_resolver_stub_accepts_only_its_fixture_path_and_root(self):
         with tempfile.TemporaryDirectory(prefix="release-resolver-stub-") as temp:

@@ -94,16 +94,9 @@ pub async fn run_terminal_outcome_delivery(
         state.cancel_token.turn_nonce(),
     )
     .await;
-    #[cfg(unix)]
     if !ctx.cancelled && !ctx.transport_error && !ctx.is_prompt_too_long && !ctx.recovery_retry {
-        let mut captured = state.inflight_state.clone();
-        captured.full_response = state.full_response.clone();
-        #[cfg(unix)]
-        super::super::outbound::completed_turn_ledger::o_pending::capture(
-            &state.provider,
-            &captured,
-        )
-        .await;
+        completion_proof::capture((&state.provider, &state.inflight_state, &state.full_response))
+            .await;
     }
     let claude_tui_followup_busy_readiness_timeout =
         bridge_claude_tui_followup_busy_readiness_timeout(
@@ -433,7 +426,7 @@ pub async fn run_terminal_outcome_delivery(
         // Recovery wrote `claude_tui_busy_requeue_pending` back through its state
         // borrow (now released), so the requeue re-borrows the shared locals here
         // sequentially — never aliased with the recovery call above.
-        let attempt = followup_requeue::BusyAttempt {
+        let attempt = followup::BusyAttempt {
             turn_id: turn_id.as_str(),
             cost: busy_attempt_cost,
         };
@@ -451,7 +444,13 @@ pub async fn run_terminal_outcome_delivery(
         .await;
         // Ownership is only read here; each Legacy arm below claims at its own transport.
         let direct = can_deliver_directly;
-        let o_body_cut = bridge_o_body_peek_decision(channel_id, &inflight_state, direct);
+        let o_body_cut = completion_proof::terminal_body(
+            channel_id,
+            (&provider, &inflight_state, &full_response),
+            direct,
+            &mut preserve_inflight_for_cleanup_retry,
+        )
+        .await;
         provider_failure = status_panel::provider_failure::is_provider_failure_turn(
             transport_error,
             resume_failure_detected,
@@ -476,8 +475,6 @@ pub async fn run_terminal_outcome_delivery(
         if preparation_wait {
             // The non-turn outbox owns the waiting notice; it commits no answer or footer.
         } else if o_body_cut.is_err() || silent_turn_handled {
-            // The reserved thread writer posts the held body. Keeping an inflight row
-            // would block its next input, and the bridge records no delivery here.
             body_held_for_child_writer =
                 o_body_cut == Err(cutover::IdentityError::ChildDeliveryHeld);
             preserve_inflight_for_cleanup_retry |=
@@ -536,7 +533,8 @@ pub async fn run_terminal_outcome_delivery(
                 inflight_state.turn_start_offset,
             );
             delivery_response = if inflight_state.routine_presentation.holds_body() {
-                banner.format_discord_body(&delivery_response)
+                let presentation = &inflight_state.routine_presentation;
+                banner.format_discord_body(presentation.final_body(&delivery_response))
             } else {
                 banner.format_and_prefix(response_sent_offset == 0, &delivery_response)
             };
@@ -586,18 +584,19 @@ pub async fn run_terminal_outcome_delivery(
                     &delivery_response,
                 );
                 let bridge_start = inflight_state.turn_start_offset.unwrap_or(0);
-                let mut pinned_handled = false;
+                let unowned_tui_answer =
+                    !(answerless || provider_failure || terminal_empty_response_notice.is_some())
+                        && inflight_state.is_confirmed_claude_or_codex_tui(channel_id.get());
+                let mut pinned_handled = unowned_tui_answer
+                    && (long
+                        || (admitted.is_some()
+                            && inflight_state.requires_pinned_terminal_recovery()));
+                preserve_inflight_for_cleanup_retry |= pinned_handled;
                 #[cfg(unix)]
-                stream_loop::types::dispatch_pinned_terminal!(shared_owned gateway provider watcher_owner_channel_id inflight_state pinned_range_end admitted channel_id current_msg_id delivery_response bridge_start dispatch_id adk_session_key turn_id long full_response single_message_panel_footer_mode terminal_delivery_committed terminal_body_visible response_sent_offset completion_footer_terminal_text preserve_inflight_for_cleanup_retry bridge_skip_holder_owns_inflight pinned_handled terminal_outcome body_claim);
-                if !pinned_handled
-                    && long
-                    && !(answerless || provider_failure || terminal_empty_response_notice.is_some())
-                    && inflight_state.is_confirmed_claude_or_codex_tui(channel_id.get())
-                {
-                    // The O-owned branch above handles writer custody. Keep this
-                    // answer for recovery while neither terminal path owns it.
-                    preserve_inflight_for_cleanup_retry = true;
-                } else if !pinned_handled && long {
+                if !pinned_handled {
+                    stream_loop::types::dispatch_pinned_terminal!(shared_owned gateway provider watcher_owner_channel_id inflight_state pinned_range_end admitted channel_id current_msg_id delivery_response bridge_start dispatch_id adk_session_key turn_id long full_response single_message_panel_footer_mode terminal_delivery_committed terminal_body_visible response_sent_offset completion_footer_terminal_text preserve_inflight_for_cleanup_retry bridge_skip_holder_owns_inflight pinned_handled terminal_outcome body_claim);
+                }
+                if !pinned_handled && long {
                     let bridge_end = tmux_last_offset.unwrap_or(0);
                     if terminal_controller_cutover::bridge_long_chunks_cutover_decision(
                         can_deliver_directly,

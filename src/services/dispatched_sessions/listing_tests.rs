@@ -1,5 +1,6 @@
 #![cfg(unix)]
 
+use crate::services::session_host;
 use axum::extract::{Query, State};
 use serde_json::{Value, json};
 use sqlx::{PgPool, Row};
@@ -700,7 +701,7 @@ async fn listing_marker_refusal_preserves_heartbeat_projection_and_avoids_tmux_p
         ("unknown-stale", "unrecognized-host", STALE),
     ] {
         let name = format!("AgentDesk-claude-listing-{suffix}");
-        let marker = crate::services::tmux_common::session_temp_path(&name, "host_kind");
+        let marker = session_host::session_temp_path(&name, "host_kind");
         std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
         std::fs::write(marker, marker_kind).unwrap();
         seed_session(

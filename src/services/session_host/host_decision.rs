@@ -9,12 +9,11 @@ use crate::db::dispatched_session_canonical_identity::{
     CanonicalSessionIdentity, SessionIdentityKind, resolve_session_row_pg,
 };
 #[cfg(any(test, feature = "test-support"))]
-use crate::services::platform::tmux::SessionPresence;
-use crate::services::provider::ProviderKind;
+use crate::services::session_host::SessionPresence;
 use crate::services::session_host::{
     HostPresence, HostSessionRef, InteractiveSessionHost, TmuxHost,
 };
-use crate::services::turn_host;
+use crate::services::{provider::ProviderKind, turn_host};
 
 /// Why no host is decided; every consumer leaves both hosts untouched.
 #[derive(Clone, Debug, PartialEq, Eq)]

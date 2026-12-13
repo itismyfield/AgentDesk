@@ -1,6 +1,7 @@
 use super::*;
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::provider::CancelToken;
+use crate::services::session_host;
 use crate::services::tui_prompt_dedupe::{self, TuiRuntimeBinding};
 use std::io::Write;
 use std::sync::Arc;
@@ -19,15 +20,11 @@ fn native_pin_successor_stops_observing_across_a_thousand_reader_lines() {
         + "\n";
     std::fs::write(&path, &user).unwrap();
     std::fs::write(
-        crate::services::tmux_common::session_temp_path(session, "spawn_nonce"),
+        session_host::session_temp_path(session, "spawn_nonce"),
         "retry-pane",
     )
     .unwrap();
-    std::fs::write(
-        crate::services::tmux_common::session_temp_path(session, "generation"),
-        "1",
-    )
-    .unwrap();
+    std::fs::write(session_host::session_temp_path(session, "generation"), "1").unwrap();
     tui_prompt_dedupe::register_tmux_runtime_binding(
         session,
         TuiRuntimeBinding {

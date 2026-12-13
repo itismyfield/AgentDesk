@@ -3,7 +3,7 @@ use crate::db::channel_custody_lock;
 use crate::services::cluster::intake_router_hook::owner_record::{
     OwnerIdentity, adoption, cleanup, custody, fallback::Target, plan, snapshot,
 };
-use crate::services::cluster::intake_router_hook::*;
+use crate::services::{cluster::intake_router_hook::*, session_host};
 
 /// `None` keeps the existing placement path: fallback off, out of scope, or an unadopted session.
 pub(super) async fn route(
@@ -69,7 +69,7 @@ async fn adopt_local(
         return Ok(Adoption::Unadopted);
     };
     let binding = serde_json::json!({"host":"tmux","endpoint":local,"owner":owner,
-        "root":crate::services::tmux_common::current_tmux_owner_marker(),"execution_nonce":nonce});
+        "root":session_host::current_tmux_owner_marker(),"execution_nonce":nonce});
     match adoption::adopt_on_tx(&mut tx, id, local, locator, &binding).await {
         Ok(true) => {
             tx.commit().await?;
@@ -173,18 +173,9 @@ async fn local_after_earlier_input(
 ) -> Result<IntakeRouterDecision, sqlx::Error> {
     // NoOwner keeps the stale-pending local exception from running past the earlier input.
     let resolved_owner = ResolvedSessionOwner::NoOwner;
-    let open = existing_open_route(pool, ctx.channel_id).await?;
-    if let Some((route, open_target, message, status, age)) = open {
-        if message == ctx.user_msg_id {
-            return Ok(IntakeRouterDecision::SkippedDuplicate { resolved_owner });
-        }
-        return Ok(IntakeRouterDecision::DeferredOpenRoute {
-            target_instance_id: open_target,
-            open_route_status: Some(status),
-            open_route_id: Some(route),
-            open_route_age_secs: age.map(|age| age.max(0) as u64),
-            resolved_owner,
-        });
+    if let Some(route) = existing_open_route(pool, ctx.channel_id).await? {
+        let decision = model::open_route_decision(route, ctx.user_msg_id, resolved_owner);
+        return Ok(decision);
     }
     if held_any(pool, id).await? {
         return Ok(IntakeRouterDecision::DeferredOpenRoute {

@@ -26,8 +26,12 @@ pub use channel_gate::{
     claims_judged, o_owns_tui_output_for_channel, o_owns_tui_output_for_channel_tmux,
 };
 
+pub fn with_boot_channels<R>(evaluate: impl FnOnce(Option<&BootChannels>) -> R) -> R {
+    test_override::with_channels(evaluate)
+}
+
 pub fn boot_snapshot() -> Option<BootChannels> {
-    test_override::with_channels(|snapshot| snapshot.cloned())
+    with_boot_channels(|snapshot| snapshot.cloned())
 }
 
 /// Let Claude preserve predecessor evidence for channels reserved for first adoption.

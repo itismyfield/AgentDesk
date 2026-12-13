@@ -8,7 +8,7 @@ use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedRecor
 use crate::domain::human_input::HumanInputError;
 use crate::services::discord::SharedData;
 use crate::services::provider::ProviderKind;
-use crate::services::session_host::HostKind;
+use crate::services::session_host::{self, HostKind};
 
 pub(crate) struct ThreadTurnRuntime {
     pub(super) shared: Arc<SharedData>,
@@ -175,7 +175,7 @@ impl ThreadTurnRuntime {
                 {
                     return Err("thread_execution_unverified");
                 }
-                let target = crate::services::session_host::herdr_endpoints().target(&row);
+                let target = session_host::herdr_endpoints().target(&row);
                 tokio::task::spawn_blocking(move || {
                     target.is_some_and(|target| target.execution_alive())
                 })
@@ -228,9 +228,9 @@ async fn live_tmux(channel: u64, logical: String, session_id: &str) -> bool {
     maps_to_child
         && tokio::task::spawn_blocking(move || {
             use crate::services::session_host::{HostLiveness, HostSessionRef, TmuxHost};
-            crate::services::session_host::operation_policy::marker_is_tmux(
-                &crate::services::tmux_common::host_marker::read_host_kind_marker(&logical),
-            ) && TmuxHost.liveness_within(
+            session_host::operation_policy::marker_is_tmux(&session_host::read_host_kind_marker(
+                &logical,
+            )) && TmuxHost.liveness_within(
                 HostSessionRef::tmux(&logical),
                 std::time::Duration::from_secs(2),
             ) == HostLiveness::Live

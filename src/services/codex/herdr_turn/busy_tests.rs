@@ -5,6 +5,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedLocation, HostedOwner, HostedState, SourceRef,
 };
 use crate::services::herdr_admission::{Admission, force_for_test};
+use crate::services::session_host;
 use crate::services::session_host::herdr_socket_rig_tests::{HerdrRig, KEY, NODE, PANE, SESSION};
 use serde_json::{Value, json};
 use std::path::Path;
@@ -34,7 +35,7 @@ fn rig() -> Rig {
     let rig = HerdrRig::start();
     let nonce = uuid::Uuid::new_v4().simple().to_string();
     rig.run_provider(&rig.context(&nonce), false);
-    let marker = crate::services::tmux_common::session_temp_path("busy-codex-herdr", "host_kind");
+    let marker = session_host::session_temp_path("busy-codex-herdr", "host_kind");
     std::fs::create_dir_all(Path::new(&marker).parent().unwrap()).unwrap();
     std::fs::write(marker, "herdr").unwrap();
     let owner = HostedOwner {

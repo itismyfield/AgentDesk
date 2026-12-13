@@ -1,0 +1,2 @@
+turn-mailbox/RegistryPurgeAtomic.cfg	RegistryPurge	-	-
+turn-mailbox/RegistryPurgeBefore.cfg	RegistryPurge	InputNeverRefused,RegistryExposesOnlyLiveActor	PendingEventuallyAccepted

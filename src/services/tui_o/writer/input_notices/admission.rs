@@ -2,7 +2,6 @@
 
 use super::super::pieces::PieceWork;
 use super::{NoticeOrigin, NoticeOwnership, observed_notice_attempt};
-use crate::services::discord::session_notice::input_notice;
 use crate::services::tui_input::human_frame::history;
 use crate::services::tui_o::shadow::{SourceId, UnitKind};
 use crate::services::tui_o::store::ledger::exclusion_reason::{
@@ -10,7 +9,7 @@ use crate::services::tui_o::store::ledger::exclusion_reason::{
 };
 use crate::services::tui_o::store::{ChannelStore, ledger::LedgerEntry};
 use crate::services::tui_prompt_dedupe::binding_events::{self as p5, BindingEvent, BindingTarget};
-use crate::services::{session_host, tmux_common as tc};
+use crate::services::{discord::session_notice::input_notice, session_host};
 
 mod refusal {
     #[derive(Debug, PartialEq, Eq)]
@@ -118,7 +117,7 @@ pub(crate) fn admit_notice<R>(
     let receipt_uuid = command_row_uuid
         .as_deref()
         .unwrap_or(&piece.unit_key.native_key);
-    tc::try_with_tmux_source_authority(&origin.logical_session, |_| {
+    session_host::try_with_tmux_source_authority(&origin.logical_session, |_| {
         let events = p5::records_strict(store.init().channel)
             .map_err(|error| withheld(error.to_string()))?
             .map_err(|error| withheld(format!("input notice binding log: {error:?}")))?;
@@ -158,11 +157,7 @@ pub(crate) fn admit_notice<R>(
             }
             NoticeOwnership::Unowned => {}
         }
-        match crate::services::session_host::thread_host::current_execution_cached(
-            store.init().channel,
-        )
-        .endpoint()
-        {
+        match session_host::thread_host::current_execution_cached(store.init().channel).endpoint() {
             Some(endpoint) => {
                 session_host::try_notice_fence(&endpoint, &origin.execution_nonce, || start(store))
                     .map_err(|reason| match reason {

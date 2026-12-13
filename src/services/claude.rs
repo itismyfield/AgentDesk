@@ -1,6 +1,8 @@
 #[cfg(unix)]
 use crate::services::claude_tui::guarded_outcome::{self, OwnedWarmOutcome, SubmissionError};
 use crate::services::process::reaping::CommandReapExt;
+#[cfg(unix)]
+use crate::services::session_host::{self, resolve_session_temp_path, session_temp_path};
 pub mod capability_probe;
 mod process_session_launch;
 use process_session_launch::execute_streaming_local_process;
@@ -1690,7 +1692,12 @@ fn execute_streaming_local_tui_tmux(
     if let Some(lost) = substitution.filter(|_| !resume) {
         let pool = crate::db::cancel_tombstones::global_pool();
         let missing = lost.missing_transcript.as_path();
-        fresh_notice::announce(pool, report_channel_id, &lost.requested, missing);
+        fresh_notice::announce(
+            pool,
+            report_channel_id,
+            &lost.requested,
+            fresh_notice::Lost::Missing(missing),
+        );
     }
 
     if session_exists && has_live_pane && resume {
@@ -1948,7 +1955,7 @@ fn handoff_claude_tui_watcher(
     let last_offset = std::fs::metadata(transcript_path)
         .map(|meta| meta.len())
         .unwrap_or(0);
-    crate::services::tui_prompt_dedupe::register_launched_tmux_runtime_binding(
+    crate::services::tui_prompt_dedupe::pending::handoff_claude_pane(
         tmux_session_name,
         crate::services::tui_prompt_dedupe::TuiRuntimeBinding {
             runtime_kind: crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
@@ -2312,10 +2319,9 @@ fn execute_streaming_local_tmux(
         fresh_args = crate::services::claude_command::without_resume_arg(args);
         &fresh_args
     };
-    let output_path = crate::services::tmux_common::session_temp_path(tmux_session_name, "jsonl");
-    let input_fifo_path =
-        crate::services::tmux_common::session_temp_path(tmux_session_name, "input");
-    let prompt_path = crate::services::tmux_common::session_temp_path(tmux_session_name, "prompt");
+    let output_path = session_temp_path(tmux_session_name, "jsonl");
+    let input_fifo_path = session_temp_path(tmux_session_name, "input");
+    let prompt_path = session_temp_path(tmux_session_name, "prompt");
     let owner_path = tmux_owner_path(tmux_session_name);
 
     // Check if tmux session already exists (follow-up to running session).
@@ -2324,10 +2330,8 @@ fn execute_streaming_local_tmux(
     // that older wrappers still hold open fds to — so a dcserver restart
     // that lost its /tmp files does not invalidate a still-alive tmux pane.
     let has_live_pane = host_gate::live_pane(tmux_session_name, session_exists)? && profile_matches;
-    let resolved_output =
-        crate::services::tmux_common::resolve_session_temp_path(tmux_session_name, "jsonl");
-    let resolved_input =
-        crate::services::tmux_common::resolve_session_temp_path(tmux_session_name, "input");
+    let resolved_output = resolve_session_temp_path(tmux_session_name, "jsonl");
+    let resolved_input = resolve_session_temp_path(tmux_session_name, "input");
     // Resume id selected for this turn (`--resume <sid>` was pushed by the
     // caller when `session_id` is a valid id). Used to recognise a live pane
     // that was deliberately reused for provider-session continuity.
@@ -2541,7 +2545,7 @@ fn execute_streaming_local_tmux(
     // The system prompt in --append-system-prompt can be thousands of chars, exceeding
     // tmux's command buffer limit when passed as a direct argument.
     let escaped_args: Vec<String> = args.iter().map(|a| shell_escape(a)).collect();
-    let script_path = crate::services::tmux_common::session_temp_path(tmux_session_name, "sh");
+    let script_path = session_temp_path(tmux_session_name, "sh");
 
     let mut env_lines = build_tmux_launch_env_lines(
         resolution.exec_path.as_deref(),
@@ -2673,10 +2677,10 @@ fn send_followup_to_tmux(
     // Publish before the prompt is reachable; mark only after a successful flush.
     let write_result =
         submit_claude_wrapper_followup(cancel_token.as_deref(), tmux_session_name, || {
-            crate::services::session_host::TmuxHost
+            session_host::TmuxHost
                 .submit_wrapper_frame(
                     input_fifo_path,
-                    crate::services::session_host::WrapperFrame::Line(&msg),
+                    session_host::WrapperFrame::Line(&msg),
                     false,
                 )
                 .into_wrapper()

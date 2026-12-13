@@ -3,7 +3,6 @@ use crate::services::discord::TmuxWatcherHandle;
 use crate::services::discord::inflight::{
     GuardedSaveOutcome, load_inflight_state, save_inflight_state,
 };
-use crate::services::discord::turn_bridge::WatcherHandoffClaimOutcome;
 use crate::services::discord::turn_bridge::runtime_handoff_loop::{
     RuntimeHandoffLoopMessage,
     handoff_fixture_test_support::{dispatch_process_handoff, runtime_seed},
@@ -38,9 +37,7 @@ async fn codex_runtime_ready_row_absent_still_cannot_claim_a_watcher() {
     )
     .await;
     assert_eq!(observed.outcome, Some(GuardedSaveOutcome::RowAbsent));
-    assert_eq!(observed.claim_outcome, WatcherHandoffClaimOutcome::None);
     assert_eq!(observed.watcher_slots, 0);
-    assert!(!observed.tmux_handed_off && !observed.watcher_relay_available);
     assert!(load_inflight_state(&provider, state.channel_id).is_none());
 }
 
@@ -61,14 +58,8 @@ fn live_watcher_handle(tmux_session_name: &str, output_path: &str) -> TmuxWatche
 
 #[cfg(unix)]
 #[tokio::test]
-async fn thread_follow_up_tmux_ready_claim_records_intended_classification_4984() {
-    let _locks = crate::services::observability::lock_env_then_runtime();
-    crate::services::observability::reset_for_tests();
-    let root = tempfile::tempdir().expect("runtime root");
-    let _env_reset = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-        "AGENTDESK_ROOT_DIR",
-        root.path(),
-    );
+async fn thread_wrapper_ready_keeps_the_parent_watcher_and_child_delivery_separate() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
     let provider = ProviderKind::Claude;
     let parent_channel_id = ChannelId::new(42_592_699);
     let thread_channel_id = 42_592_700;
@@ -79,42 +70,45 @@ async fn thread_follow_up_tmux_ready_claim_records_intended_classification_4984(
     state.thread_id = Some(thread_channel_id);
     save_inflight_state(&state).expect("seed thread inflight row");
     let shared = crate::services::discord::make_shared_data_for_tests();
-    shared.tmux_watchers.insert(
-        parent_channel_id,
-        live_watcher_handle(tmux_session_name, output_path),
-    );
+    let parent = live_watcher_handle(tmux_session_name, output_path);
+    let parent_cancel = parent.cancel.clone();
+    shared.tmux_watchers.insert(parent_channel_id, parent);
     let mut state_dirty = false;
 
     let observed = dispatch_process_handoff(
         &shared,
         &provider,
         &mut state,
-        RuntimeHandoffLoopMessage::TmuxReady {
-            output_path: output_path.to_string(),
-            input_fifo_path: "/runtime/4984-thread-follow-up.input".to_string(),
-            tmux_session_name: tmux_session_name.to_string(),
-            last_offset: 0,
+        RuntimeHandoffLoopMessage::RuntimeReady {
+            handoff: RuntimeHandoff::LegacyTmuxWrapper {
+                output_path: output_path.to_string(),
+                input_fifo_path: String::new(),
+                tmux_session_name: tmux_session_name.to_string(),
+                last_offset: 4096,
+            },
         },
         &mut state_dirty,
-        false,
+        true,
     )
     .await;
-
     assert_eq!(observed.outcome, Some(GuardedSaveOutcome::Saved));
-    assert_eq!(observed.watcher_owner_channel_id, parent_channel_id);
-    let classification = crate::services::observability::events::recent(20)
-        .into_iter()
-        .find(|event| {
-            event.event_type == "invariant_violation"
-                && event.payload["invariant"] == "watcher_cross_channel_tmux_claim_observed"
-        })
-        .expect("runtime handoff must persist the intended thread follow-up classification");
-    assert_eq!(
-        classification.payload["details"]["claim_classification"],
-        "intended_thread_follow_up"
+    assert_eq!(observed.watcher_owner_channel_id.get(), thread_channel_id);
+    assert_eq!(observed.watcher_slots, 1);
+    assert!(Arc::ptr_eq(
+        &shared.tmux_watchers.get(&parent_channel_id).unwrap().cancel,
+        &parent_cancel
+    ));
+    assert!(!parent_cancel.load(std::sync::atomic::Ordering::Acquire));
+    let saved = load_inflight_state(&provider, thread_channel_id).unwrap();
+    assert_eq!(saved.last_offset, 4096);
+    assert_eq!(saved.output_path.as_deref(), Some(output_path));
+    assert!(saved.input_fifo_path.is_none());
+    assert_ne!(
+        saved.watcher_owner_channel_id,
+        Some(parent_channel_id.get())
     );
-    assert_eq!(
-        classification.payload["details"]["thread_parent_provenance"],
-        "persisted_inflight"
+    assert_ne!(
+        saved.effective_relay_owner_kind(),
+        crate::services::discord::inflight::RelayOwnerKind::Watcher
     );
 }

@@ -167,10 +167,15 @@ def _seconds(element):
     return value if math.isfinite(value) and value >= 0 else None
 
 
-def case_seconds(case):
+def _retry_children(case):
+    return [child for tag in RETRY_TAGS for child in case.findall(tag)]
+
+
+def case_seconds(case, retry_children=None):
     """(wall seconds of the reported attempt, seconds summed over every attempt); None when unreadable."""
     wall = _seconds(case)
-    retries = [_seconds(child) for tag in RETRY_TAGS for child in case.findall(tag)]
+    children = _retry_children(case) if retry_children is None else retry_children
+    retries = [_seconds(child) for child in children]
     if wall is None or None in retries:
         return None, None
     return wall, wall + sum(retries)
@@ -180,7 +185,7 @@ def load_timings(paths):
     """Per-ID seconds over all attempts from earlier nextest JUnit reports; the slowest observation wins."""
     timings, invalid = {}, 0
     for path in paths:
-        for binary_id, case in _cases(_junit_root(path)):
+        for binary_id, case in nextest_archives.iter_timing_cases(path, RETRY_TAGS, PlanError):
             _, total = case_seconds(case)
             if total is None:
                 invalid += 1
@@ -338,17 +343,22 @@ def _replace_ci_line(lines, old, new):
     lines[hits[0]] = new
 
 
-def worker_config(base_text, tests, policy, mode="policy"):
-    """Base config with this worker's exact default-filter and its retries: the policy overrides, or
-    one retry with a passing flaky result for every test under all-once."""
-    base = tomllib.loads(base_text)
-    _check_base_config(base)
+def base_config(base_text):
+    _check_base_config(tomllib.loads(base_text))
     lines = base_text.splitlines()
     hits = [i for i, line in enumerate(lines) if line.strip() == DEFAULT_FILTER_LINE]
     if len(hits) != 1:
         raise PlanError(f"base config must contain exactly one `{DEFAULT_FILTER_LINE}` line")
+    return tuple(lines), hits[0]
+
+
+def worker_config(base, tests, policy, mode="policy"):
+    """Checked base config with this worker's exact default-filter and its retries: the policy overrides, or
+    one retry with a passing flaky result for every test under all-once."""
+    base_lines, filter_line = base
+    lines = list(base_lines)
     expr = default_filter(tests)
-    lines[hits[0]] = f'default-filter = "{expr}"'
+    lines[filter_line] = f'default-filter = "{expr}"'
     if mode == "all-once":
         _replace_ci_line(lines, "retries = 0", "retries = 1")
         _replace_ci_line(lines, 'flaky-result = "fail"', 'flaky-result = "pass"')
@@ -395,15 +405,6 @@ def _plan_digest(plan):
     return _digest({k: v for k, v in plan.items() if k != "plan_digest"})
 
 
-def adopt_identity(args):
-    """Fill the scope and build flags from an existing plan, so a rebuilt base plan is comparable."""
-    ident = load_plan(args.identity_from)["identity"]
-    build = ident["build"]
-    args.scope, args.rust_version, args.nextest_version = ident["scope"], ident["rust"], ident["nextest"]
-    args.target, args.features, args.build_option = build["target"], ",".join(build["features"]), build["options"]
-    args.cargo_profile, args.nextest_profile = build["cargo_profile"], build["nextest_profile"]
-
-
 def only_listed(universe, ignored, path):
     """Keep the exact non-PG IDs from the source classifier."""
     listed = universe | ignored
@@ -435,11 +436,15 @@ def census_build(args, plan):
     try:
         identity = census_source(Path.cwd())
         suites = json.loads(Path(args.universe).read_text())["rust-suites"].values()
-        binaries = [s["binary-path"] for s in suites if s["binary-id"] == "agentdesk" and s["kind"] == "lib"]
-        if len(binaries) != 1 or identity["build_sha"] != plan["identity"]["sha"] or args.only:
+        binaries = {s["binary-id"]: _sha256_file(s["binary-path"]) for s in suites if s["kind"] == "lib"}
+        if "agentdesk" not in binaries or identity["build_sha"] != plan["identity"]["sha"] or args.only:
             raise ValueError("census build identity unavailable")
-        identity.update(binary_sha256=_sha256_file(binaries[0]),
-                        required_test_ids=sorted(t[1] for w in plan["workers"] for t in w["tests"] if t[0] == "agentdesk"),
+        owners = {}
+        for binary_id, name in (t for w in plan["workers"] for t in w["tests"] if t[0] in binaries):
+            owners.setdefault(name, set()).add(binary_id)
+        identity.update(binary_sha256=hashlib.sha256(json.dumps(binaries, sort_keys=True).encode()).hexdigest(),
+                        required_test_ids=sorted(name for name, found in owners.items() if len(found) == 1),
+                        census_binaries=sorted(binaries),
                         plan_digest=plan["plan_digest"], archive_sha256=plan["identity"]["archive_sha256"],
                         ci_run_id=plan["identity"]["run_id"])
         return identity
@@ -461,11 +466,13 @@ def census_artifact(args, plan, verdict, cases):
                 or identity["ci_run_id"] != os.environ["GITHUB_RUN_ID"]):
                 raise ValueError("census audit identity mismatch")
             identity["ci_run_attempt"] = os.environ["GITHUB_RUN_ATTEMPT"]
+            required = set(identity["required_test_ids"])
             proof = {"schema_version":1, "policy_version":1, **identity,
                      "tests":[{"id":c["id"][1], "executed":c["attempts"],
                                "failed":c["attempts"] - (c["outcome"] == "passed"), "skipped":0,
                                "binary_sha256":identity["binary_sha256"]}
-                              for c in cases if c["id"][0] == "agentdesk"]}
+                              for c in cases if c["id"][0] in identity["census_binaries"]
+                              and c["id"][1] in required]}
         except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError):
             identity = {"available":False}
         for name, value in (("evidence", proof), ("identity", identity)):
@@ -478,8 +485,6 @@ def census_artifact(args, plan, verdict, cases):
 
 
 def cmd_plan(args):
-    if args.identity_from:
-        adopt_identity(args)
     if not (args.scope or "").strip():
         raise PlanError("plan identity needs scope")
     build = build_identity(args)
@@ -493,7 +498,7 @@ def cmd_plan(args):
     timing["invalid_records"] = invalid
     phase = None
     if args.pr_scope:
-        if args.only or args.identity_from:
+        if args.only:
             raise PlanError("PR scope requires the unfiltered head universe")
         args.workers = pr_nextest.configured_count("ADK_CI_PR_WORKERS", args.workers, 1, 20)
         buckets, loads, phase = pr_nextest.phase_layout(_SELF, args, weights)
@@ -508,12 +513,12 @@ def cmd_plan(args):
     if len({archive.parent for archive in archives}) != 1:
         raise PlanError("archives must share one directory")
     digests = [{"file": archive.name, "sha256": _sha256_file(archive)} for archive in archives]
-    base_text = Path(args.base_config).read_text()
+    base = base_config(Path(args.base_config).read_text())
     out = Path(args.output)
     out.mkdir(parents=True, exist_ok=True)
     workers = []
     for index, tests in enumerate(buckets):
-        text = worker_config(base_text, tests, policy, args.retry_mode)
+        text = worker_config(base, tests, policy, args.retry_mode)
         (out / f"worker-{index}.toml").write_bytes(text.encode())
         workers.append({"index": index, "tests": [list(t) for t in tests],
                         "expected_seconds": round(loads[index], 3),
@@ -605,11 +610,11 @@ def cmd_verify_archive(args):
     return 0
 
 
-def classify(case):
+def classify(case, retry_children=None):
     """(outcome, attempts) for one nextest JUnit testcase."""
     if case.find("skipped") is not None:
         return "skipped", 0
-    retries = sum(len(case.findall(tag)) for tag in RETRY_TAGS)
+    retries = len(_retry_children(case) if retry_children is None else retry_children)
     failed = case.find("failure") is not None or case.find("error") is not None
     return ("failed" if failed else "passed"), 1 + retries
 
@@ -658,7 +663,8 @@ def audit_worker(plan, index, wdir, policy_ids, run_attempts=None):
     executed, cases, all_once = set(), [], retry_mode(plan) == "all-once"
     for binary_id, case in _cases(root):
         test_id = (binary_id, case.get("name"))
-        outcome, attempts = classify(case)
+        retry_children = _retry_children(case)
+        outcome, attempts = classify(case, retry_children)
         if outcome == "skipped":
             bad("unexpected-skip", "testcase reported as skipped", test_id)
             continue
@@ -666,7 +672,7 @@ def audit_worker(plan, index, wdir, policy_ids, run_attempts=None):
             bad("duplicate", "testcase reported twice", test_id)
             continue
         executed.add(test_id)
-        seconds, total = case_seconds(case)
+        seconds, total = case_seconds(case, retry_children)
         if total is None:
             bad("bad-time", "testcase or retry time is missing or invalid", test_id)
             seconds = total = 0.0
@@ -824,7 +830,22 @@ def source_losses(path, legacy_binary):
                 destinations.add(new)
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise PlanError(f"cannot read source losses {path}: {exc}") from exc
-    return removed, new_ignored, present, relocated
+    return removed, new_ignored, present, relocated, doc
+
+
+def project_ancestor(root, sources, run, ignored):
+    from rust_test_sources import platform_tests
+
+    if root is None:
+        raise PlanError("ancestor comparison requires the ancestor source tree")
+    try:
+        ancestor, _, _ = platform_tests(root.resolve())
+        base = _test_ids(sources["base_linux"])
+        base_ignored = _test_ids(sources["base_linux_ignored"])
+    except (OSError, ValueError, KeyError) as exc:
+        raise PlanError(f"cannot project ancestor tests onto the comparison base: {exc}") from exc
+    static_ids = ancestor["linux"][0] | base
+    return (run - static_ids) | (base - base_ignored), (ignored - static_ids) | base_ignored
 
 
 def cmd_base_diff(args):
@@ -855,14 +876,18 @@ def cmd_base_diff(args):
 
     run, ign = pr_nextest.base_diff_inventory(_SELF, args, plan, sets(plan))
     base_run, base_ign = sets(base)
-    head_ids, base_ids = run | ign, base_run | base_ign
-    removed, new_ignored, present_sources, relocated = source_losses(
-        args.source_removed, _single_binary(head_ids | base_ids))
+    head_ids = run | ign
+    removed, new_ignored, present_sources, relocated, sources = source_losses(
+        args.source_removed, _single_binary(head_ids | base_run | base_ign))
     ancestor = baseline_sha != args.comparison_base_sha
+    incomplete_base = ancestor and sources.get("base_missing_files")
+    if ancestor and not incomplete_base:
+        base_run, base_ign = project_ancestor(args.ancestor_root, sources, base_run, base_ign)
+    base_ids = base_run | base_ign
     linux_moves = relocated["linux"]
     for old, new in linux_moves.items():
         if (old in head_ids or new not in head_ids or new in base_ids
-                or (old not in base_ids and not ancestor)
+                or (old not in base_ids and not incomplete_base)
                 or (old in base_ids and (old in base_ign) != (new in ign))):
             raise PlanError(f"source relocation disagrees with compiled plans: {old!r} -> {new!r}")
     platform_lost = {}
@@ -936,7 +961,6 @@ def main(argv=None):
     p.add_argument("--retry-mode", choices=RETRY_MODES, default="policy",
                    help="policy: retry only the policy entries; all-once: retry every test once (FLAKY passes)")
     p.add_argument("--today", help="YYYY-MM-DD for policy expiry (default: UTC today)")
-    p.add_argument("--identity-from", help="plan.json whose scope and build flags this plan takes")
     p.add_argument("--only", help="pg_test_classifier.py JSON; plan only the tests it names under non_pg")
     p.add_argument("--pr-scope", metavar="GITHUB_OUTPUT", help="plan PR scope and write job matrices")
     p.add_argument("--output", required=True)
@@ -966,6 +990,7 @@ def main(argv=None):
     b.add_argument("--head-universe", help="unfiltered discovery JSON for the PR head")
     b.add_argument("--comparison-base-sha", required=True)
     b.add_argument("--baseline-sha", help="SHA the baseline plan must carry (default: the comparison base)")
+    b.add_argument("--ancestor-root", type=Path, help="checkout of the ancestor baseline")
     b.add_argument("--head-sha", required=True, help="SHA the head plan must have been planned for")
     b.add_argument("--head-run-id", required=True, help="run whose rust_build must have written the head plan")
     b.add_argument("--justifications", required=True, help="scripts/ci/test-removal-justifications.txt")

@@ -1,6 +1,7 @@
 //! The Claude sessions one pane moved through in the execution its records name. Only
 //! `Writer::apply` folds it, so a reloaded writer and the live one hold the same history.
 
+use crate::services::session_host::TmuxSourceAuthority;
 use crate::services::tui_o::shadow::{SourceId, capture::same_file};
 #[cfg(unix)]
 use crate::services::tui_o::shadow::{binding_reader::source_id_for, capture::SourceCapture};
@@ -194,12 +195,13 @@ pub(crate) fn binding_events_judged_since(
         )));
     }
     let mut replay = Writer::default();
-    let records = read.records.into_iter().map(|line| {
+    let records = read.records.iter().map(|line| {
         let reclaimed = replay.apply(&line.event, line.verified, line.published_at);
-        (line.event, reclaimed)
+        (&line.event, reclaimed)
     });
     Ok(records
         .filter(|(record, _)| record.seq > after_seq)
+        .map(|(record, reclaimed)| (record.clone(), reclaimed))
         .collect())
 }
 
@@ -215,12 +217,11 @@ pub(crate) fn verified_claude_sources(channel: u64) -> io::Result<Vec<BindingEve
     }
     Ok(read
         .records
-        .into_iter()
-        .filter_map(|record| {
-            let event = record.event;
-            (record.verified && event.channel_id == channel && event.provider == "claude")
-                .then_some(event)
-        })
+        .iter()
+        .filter(|record| record.verified)
+        .map(|record| &record.event)
+        .filter(|event| event.channel_id == channel && event.provider == "claude")
+        .cloned()
         .collect())
 }
 
@@ -614,7 +615,7 @@ fn effort_ended(channel: u64, tmux: &str, source: &SourceId, cutoff: u64, hash: 
 pub(crate) fn reserve_thread_resume(
     channel: u64,
     parent: u64,
-    authority: &crate::services::tmux_common::TmuxSourceAuthority<'_>,
+    authority: &TmuxSourceAuthority<'_>,
     session_id: &str,
     (transcript, cold): (&Path, bool),
     before_new_boundary: impl FnOnce() -> io::Result<()>,

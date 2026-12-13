@@ -2,7 +2,7 @@
 //! or owner root moves; files changed within [`SETTLED`] are never kept, so no write hides.
 
 use super::SourcePolicyState;
-use crate::services::tmux_common::{self as tc, TmuxSourceAuthority};
+use crate::services::session_host::{self, TmuxSourceAuthority};
 use crate::services::tui_o::shadow::capture::Fingerprint;
 use crate::services::tui_prompt_dedupe::{binding_context, binding_events};
 use std::collections::HashMap;
@@ -94,11 +94,11 @@ fn inputs(
 ) -> Option<(Inputs, bool)> {
     let tmux = authority.session();
     let mut paths = vec![
-        PathBuf::from(tc::session_temp_path(tmux, "spawn_nonce")),
-        PathBuf::from(tc::legacy_tmp_session_path(tmux, "spawn_nonce")),
-        PathBuf::from(tc::session_temp_path(
+        PathBuf::from(session_host::session_temp_path(tmux, "spawn_nonce")),
+        PathBuf::from(session_host::legacy_tmp_session_path(tmux, "spawn_nonce")),
+        PathBuf::from(session_host::session_temp_path(
             tmux,
-            tc::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT,
+            session_host::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT,
         )),
     ];
     if let Some(channel) = channel
@@ -126,7 +126,7 @@ fn inputs(
     let inputs = Inputs {
         revision: authority.revision(),
         channel,
-        owner: tc::current_tmux_owner_marker(),
+        owner: session_host::current_tmux_owner_marker(),
         files,
     };
     Some((inputs, cfg!(unix) && settled))

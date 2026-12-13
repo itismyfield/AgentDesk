@@ -111,7 +111,7 @@ WARN은 `(ticket, episode, source incarnation)`에 대해 native idle 관측이 
 | `src/services/discord/turn_finalizer/episode.rs:89`, `:136` | Settle/ProjectionClear. actor CAS와 row CAS 사이 crash/debt 보존 |
 | `src/services/discord/turn_finalizer/completion_admission.rs:61`, `:89` | Kick. 입력 projection 정리·result 기록을 확인한 뒤 exactly-once wake claim |
 | `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs:602`, `queue_io/input_owner/drive.rs:88` | Kick/InjectHead. wake 병합 후 실제 head와 lease 재검증 |
-| Cancel/stop: `src/services/discord/mailbox_finish.rs:54`, `:72`, `:126`; native stop `turn_bridge/tmux_runtime/owned_input_stop.rs:104` | AdjacentEnd. 실제 stop receipt/권한을 기존 경로가 확인; native proof와 경쟁해 한 결과만 채택 |
+| Cancel/stop: `src/services/discord/mailbox_finish.rs:54`, `:72`, `:126`; native stop `turn_stop/owned_input_stop.rs:102` | AdjacentEnd. 실제 stop receipt/권한을 기존 경로가 확인; native proof와 경쟁해 한 결과만 채택 |
 | Terminate: `src/services/discord/turn_finalizer.rs:276` HostTerminated; `turn_finalizer/episode/row_retirement.rs:55` | AdjacentEnd. exact 물리 실행의 사망 증거는 native 성공과 다름. 새 kill 동작 추가 0 |
 | `/clear`, `!clear`: `src/services/discord/commands/control/clear_teardown/execution_cleanup.rs:431` | source/end 검증·기존 teardown 순서 유지. 늦은 input proof는 successor에 무효 |
 | carried boot close: `src/services/discord/health/recovery/carried_turn_close.rs:146`, `:205`, `:240` | BootRestore. 현 세대 제한은 유지, 공통 귀속 leaf만 재사용. 옛 unverified 입력을 성공 처리하지 않음 |

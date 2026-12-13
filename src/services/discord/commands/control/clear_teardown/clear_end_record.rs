@@ -6,12 +6,12 @@ use std::time::Duration;
 use chrono::Utc;
 use tokio::sync::OwnedMutexGuard;
 
-use crate::services::platform::tmux::{self, SessionPresence};
+use crate::services::platform::tmux;
 use crate::services::process::{
     ProcessGroupProbe, ProcessIdentity, ProcessIdentityProbe, process_group_probe,
 };
 use crate::services::provider::ProviderKind;
-use crate::services::tmux_common as tc;
+use crate::services::session_host::{self, SessionPresence};
 use crate::services::tui_o::store::clear_end::{self, Appended, ClearEnd};
 use crate::services::tui_prompt_dedupe::binding_context::{self, SpawnNonceMarker};
 use crate::services::tui_prompt_dedupe::binding_events::{
@@ -61,7 +61,7 @@ pub(super) async fn commit_confirmed(
 
 /// Reads the pane before the kill; a pane whose execution or source is not settled records none.
 fn capture(channel: u64, tmux: &str) -> Option<Captured> {
-    let read = tc::with_tmux_source_authority(tmux, |authority| {
+    let read = session_host::with_tmux_source_authority(tmux, |authority| {
         capture_under(channel, authority.session())
     });
     read.inspect_err(|reason| {
@@ -143,7 +143,8 @@ async fn commit(captured: Captured) {
     while !vacant(&captured) && tokio::time::Instant::now() < deadline {
         tokio::time::sleep(VACANT_POLL).await;
     }
-    let written = tc::with_tmux_source_authority(&captured.tmux, |_| write_under(&captured));
+    let written =
+        session_host::with_tmux_source_authority(&captured.tmux, |_| write_under(&captured));
     match written {
         Ok(Appended::Durable) => {}
         Ok(Appended::PublishedUnsynced(error)) => {

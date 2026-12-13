@@ -2,6 +2,24 @@ use super::*;
 use crate::services::tui_o::channel_policy;
 
 #[test]
+fn retired_mcp_watcher_keys_do_not_require_restart() {
+    let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("agentdesk.yaml");
+    let load = |watch, seconds| {
+        let yaml = format!(
+            "server: {{}}\nmcp:\n  watch_credentials: {watch}\n  credential_notify_dedupe_secs: {seconds}\n"
+        );
+        std::fs::write(&path, yaml).unwrap();
+        crate::config::load_from_path(&path).unwrap()
+    };
+    let old = load(true, 300);
+    let new = load(false, 41);
+    let restart_required = restart_required_changes(&old, &new);
+    assert!(restart_required.is_empty(), "{restart_required:?}");
+}
+
+#[test]
 fn readers_s1b_validated_reload_compares_installed_boot_in_both_directions() {
     const CHILD: &str = "ADK_TEST_READERS_S1B_RELOAD_CHILD";
     let Some(initial) = std::env::var_os(CHILD) else {

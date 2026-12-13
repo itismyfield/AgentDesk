@@ -1,8 +1,9 @@
-#[cfg(test)]
 use super::test_support::forget_session;
 pub use super::test_support::{after_first_look, daemon_restart};
 use super::*;
 use crate::services::agent_protocol::RuntimeHandoffKind;
+#[cfg(test)]
+use crate::services::session_host;
 use crate::services::tui_prompt_dedupe::{self, TuiRuntimeBinding};
 use serde_json::json;
 use std::fs::{self, OpenOptions};
@@ -54,7 +55,7 @@ impl Rig {
             ctx.clone(),
         )
         .unwrap();
-        let marker = crate::services::tmux_common::session_temp_path(&session, "spawn_nonce");
+        let marker = crate::services::session_host::session_temp_path(&session, "spawn_nonce");
         fs::create_dir_all(Path::new(&marker).parent().unwrap()).unwrap();
         fs::write(marker, &ctx.execution_nonce).unwrap();
         tui_prompt_dedupe::register_tmux_runtime_binding(
@@ -301,7 +302,7 @@ fn a_timed_out_hold_tells_an_unmoved_idle_source_from_a_running_turn() {
     r.terminal();
     let mut relaunch = r.ctx.clone();
     relaunch.execution_nonce = uuid::Uuid::new_v4().simple().to_string();
-    let marker = crate::services::tmux_common::session_temp_path(&r.session, "spawn_nonce");
+    let marker = session_host::session_temp_path(&r.session, "spawn_nonce");
     fs::write(&marker, &relaunch.execution_nonce).unwrap();
     tui_prompt_dedupe::binding_context::PreparedIncarnation::create(relaunch).unwrap();
     assert_eq!(

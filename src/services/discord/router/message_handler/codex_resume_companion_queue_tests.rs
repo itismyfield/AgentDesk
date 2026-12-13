@@ -16,7 +16,7 @@ use crate::services::discord;
 use crate::services::discord::dl_tmux_watcher_test_host::watcher_install_fixture as install_http;
 use crate::services::discord::tmux::watcher_install_fixture as install;
 use crate::services::discord::turn_presence::activity::{Activity, tests as presence};
-use crate::services::tmux_common as tc;
+use crate::services::session_host;
 use crate::services::tui_o::turn_mode::TestConfirmation;
 use crate::services::tui_prompt_dedupe::binding_context::{
     BINDING_HEADER, BindingContext, CapturedContext, HookBindingEnvelope, ObservedHookProcess,
@@ -175,7 +175,7 @@ impl Fixture {
             "previous incarnation fixture must hold its own source"
         );
         std::fs::write(
-            tc::session_temp_path(&install.session, "spawn_nonce"),
+            session_host::session_temp_path(&install.session, "spawn_nonce"),
             &context.execution_nonce,
         )
         .unwrap();
@@ -240,9 +240,9 @@ impl Fixture {
         p5::codex::read_ownership(&self.context).unwrap()
     }
     pub fn marker(&self) -> PathBuf {
-        PathBuf::from(tc::session_temp_path(
+        PathBuf::from(session_host::session_temp_path(
             &self.install.session,
-            tc::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT,
+            session_host::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT,
         ))
     }
     fn hook(&self, event: &str, source: Option<&str>) -> IngressOutcome {

@@ -71,11 +71,6 @@ pub(crate) enum Commands {
         #[command(subcommand)]
         action: DiscordAction,
     },
-    /// Kanban utility commands without HTTP server dependency
-    Card {
-        #[command(subcommand)]
-        action: CardAction,
-    },
     /// Cherry-pick a worktree branch into main and optionally close its issue
     CherryMerge(CherryMergeArgs),
     /// Claude session wrapper (tmux FIFO on Unix, process pipe on all platforms)
@@ -125,11 +120,6 @@ pub(crate) enum Commands {
     ReleaseMigratePostgres,
     /// Provider CLI safe migration management
     ProviderCli(super::provider_cli::ProviderCliArgs),
-    /// Inspect deterministic session-binding values (epic #2285 E1).
-    Show {
-        #[command(subcommand)]
-        action: ShowAction,
-    },
     /// Show consolidated health snapshot of the current node (server status,
     /// dcserver pid, last deploy time, queue lag, Discord/disk/outbox).
     Health,
@@ -164,24 +154,6 @@ pub(crate) enum QueryAction {
     PhaseGate,
     /// All sections in one shot (default).
     All,
-}
-
-#[derive(Subcommand)]
-pub(crate) enum ShowAction {
-    /// Print the expected tmux session name for a Discord channel.
-    SessionName {
-        /// Discord channel id (or stable channel identifier) — same value
-        /// AgentDesk uses when composing the tmux session name.
-        #[arg(long = "channel")]
-        channel: String,
-        /// Provider to encode in the session name. Required unless the channel
-        /// name ends in a registered provider suffix (`-cc`, `-cdx`, `-gm`,
-        /// `-oc`, `-qw`). The CLI deliberately does not read live channel
-        /// bindings — operator output must be reproducible from arguments
-        /// alone.
-        #[arg(long)]
-        provider: Option<String>,
-    },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
@@ -375,33 +347,6 @@ pub(crate) enum MonitoringAction {
         /// Monitor key to remove
         #[arg(long)]
         key: String,
-    },
-}
-
-#[derive(Subcommand)]
-pub(crate) enum CardAction {
-    /// Create a card from a GitHub issue
-    Create {
-        /// GitHub issue number to import
-        #[arg(long = "from-issue")]
-        issue_number: i64,
-        /// Repository in owner/repo form
-        #[arg(long)]
-        repo: Option<String>,
-        /// Target status: backlog or ready
-        #[arg(long)]
-        status: Option<String>,
-        /// Agent assignment for ready cards
-        #[arg(long = "agent")]
-        agent_id: Option<String>,
-    },
-    /// Inspect a card and connected lifecycle state
-    Status {
-        /// Card ID or GitHub issue number
-        card_ref: String,
-        /// Repository in owner/repo form
-        #[arg(long)]
-        repo: Option<String>,
     },
 }
 
@@ -665,7 +610,6 @@ mod tests {
             "monitoring",
             "intake-outbox",
             "discord",
-            "card",
             "cherry-merge",
             "tmux-wrapper",
             "codex-tmux-wrapper",
@@ -686,7 +630,6 @@ mod tests {
             "doctor",
             "release-migrate-postgres",
             "provider-cli",
-            "show",
             "health",
             "machine-compare",
             "activity",
@@ -697,6 +640,22 @@ mod tests {
         ];
 
         assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn retired_offline_session_name_command_is_rejected() {
+        let Err(error) = Cli::try_parse_from([
+            "agentdesk",
+            "show",
+            "session-name",
+            "--channel",
+            "1234567890",
+            "--provider",
+            "codex",
+        ]) else {
+            panic!("the retired offline session name command still parses");
+        };
+        assert_eq!(error.kind(), ErrorKind::InvalidSubcommand);
     }
 
     #[test]

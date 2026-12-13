@@ -8,7 +8,7 @@
 DecisionRequest.tla의 개정2 single input workflow와 DecisionForum.tla는 바꾸지 않았다.
 이 모델/cfg 20개의 SHA256 바이트가 개정 2 사본과 같아 완료 결과를 재사용했다.
 새 DecisionDiscussion.tla/cfg 15개가 의견/메시지 ID/선택 경합/입력 close fence/requester reply·close/
-scan cursor/수명 flags를 다룬다. 저장소 기대값은 [expected.tsv](../expected.tsv)의 decision-request 행이다.
+scan cursor/수명 flags를 다룬다. 저장소 기대값은 [모델별 TSV](../expected/decision-request/)에 있다.
 
 새 정상 3개:
 - DiscussionFixed: 2,318,891 생성 / 487,184 고유 상태, 안전 규칙 13+진행성 2 PASS.

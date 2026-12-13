@@ -7,21 +7,14 @@ memory_specs = JSON.parse(ARGV.fetch(1))
 document = YAML.load_file(path)
 jobs = document.fetch("jobs", {})
 errors = []
-expected_shards = {
-  "scripts" => ["cargo", "Main script checks"],
-  "scripts_guards" => ["guards", "Main script checks (guards)"],
-  "scripts_census" => ["census", "Main script checks (census)"],
-  "scripts_contracts" => ["contracts", "Main script checks (contracts)"],
-  "scripts_contracts2" => ["contracts2", "Main script checks (contracts2)"],
-  "scripts_contracts3" => ["contracts3", "Main script checks (contracts3)"],
-}
+expected_shards = PrNextestWiring::SCRIPT_JOBS
 base_env = {
   "GFP_EVENT_NAME" => "${{ github.event_name }}",
   "GFP_REF" => "${{ github.ref }}",
   "GFP_REF_PROTECTED" => "${{ github.ref_protected }}",
   "GFP_REPOSITORY" => "${{ github.repository }}",
   "GFP_CANDIDATE_SHA" => "${{ github.sha }}",
-  "TEST_LANE_BASELINE_REF" => "HEAD",
+  "TEST_LANE_BASELINE_REF" => "HEAD^1",
 }
 selector_key = ->(key) { key.to_s.start_with?("SCRIPT_CHECK_", "GFP_", "TEST_LANE_", "GENERATED_ARTIFACT_") }
 errors << "workflow env must not set script-check selector variables" if (document["env"] || {}).keys.any?(&selector_key)
@@ -29,7 +22,8 @@ runners = jobs.select do |_, job|
   job.is_a?(Hash) && Array(job["steps"]).any? { |step| step.is_a?(Hash) && step["run"].to_s.include?("ci-script-checks.sh") }
 end
 errors << "jobs running ci-script-checks.sh must be exactly #{expected_shards.keys.sort}, found #{runners.keys.sort}" unless runners.keys.sort == expected_shards.keys.sort
-expected_shards.each do |job_id, (shard, name)|
+expected_shards.each do |job_id, shard|
+  name = shard == "cargo" ? "Main script checks" : "Main script checks (#{shard})"
   job = jobs[job_id]
   label = "job #{job_id}"
   unless job.is_a?(Hash)

@@ -1,6 +1,7 @@
 use super::*;
 use crate::db::{intake_outbox as outbox, test_postgres_db::TestPostgresDb};
 use crate::services::cluster::intake_router_hook::owner_record::{input_start, output};
+use crate::services::session_host;
 use crate::services::tui_o::writer::{DiscordPort, PostOutcome};
 use crate::services::tui_o::{channel_policy::BootChannels, cutover, ownership::execution};
 use serde_json::{Value, json};
@@ -176,7 +177,7 @@ async fn origin(
     };
     let nonce = uuid::Uuid::new_v4().simple().to_string();
     let owner = format!("owner-http-native-{channel}");
-    let root = crate::services::tmux_common::current_tmux_owner_marker();
+    let root = session_host::current_tmux_owner_marker();
     let _context = PreparedIncarnation::create(BindingContext {
         schema: 1,
         provider: provider.into(),
@@ -194,7 +195,7 @@ async fn origin(
         resume_start: None,
     })
     .unwrap();
-    let marker = crate::services::tmux_common::session_temp_path(&owner, "spawn_nonce");
+    let marker = session_host::session_temp_path(&owner, "spawn_nonce");
     std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
     std::fs::write(marker, &nonce).unwrap();
     let binding =

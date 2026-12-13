@@ -54,7 +54,7 @@ O-a는 child 활성화 전체가 아니고 S3는 command launch/취소 hook 자�
 | 세션 보존 relaunch | `src/services/discord/commands/tmux_recreate.rs:80`, `:91`, `:102` | 관리 guard, account marker 보존, kill/cleanup/복원. herdr 후속 범위 |
 | pending 설정 소비 | `src/services/discord/commands/control.rs:225`, `:246`, `:334` | herdr로 바뀐 relaunch는 해제/다음 기동 안내; guarded provider reset 호출. 후속 범위 |
 | `/stop` | `src/services/discord/commands/stop.rs:84`, `:91`, `:75` | Herdr stop 결과에 답한 뒤 별도 cancel/cleanup 안 함 |
-| Herdr stop | `src/services/discord/turn_bridge/tmux_runtime/judged_stop.rs:345`, `:370` | interrupt intent + Escape. close 권한과 다름 |
+| Herdr stop | `src/services/discord/turn_stop/judged_stop.rs:310`, `:328` | interrupt intent + Escape. close 권한과 다름 |
 | 비강제 Cancel | `src/services/queue/herdr_stop.rs:13`, `:24`, `:42` | holder stop, provider End 대기; 완료나 inflight 삭제로 위조하지 않음 |
 | 강제 Cancel | `src/services/queue/http_force.rs:32`, `:86` | exact owner/dispatch/nonce terminate + **queue purge**, restart에 purge 재사용 금지 |
 | session force-kill | `src/services/dispatched_sessions/herdr_kill.rs:20`, `:60`, `:96` | 같은 terminate 서비스, queue 보존. retry dispatch 등 HTTP 후처리 전체는 가져오지 않음 |
@@ -294,7 +294,7 @@ Claude는 `launched_source`(`handoff.rs:40`)가 account·transcript·cursor·ino
 - 결산은 HostTerminated다. captured hosted episode만 끝내고 dispatch 상태는 쓰지 않는다(`src/services/discord/turn_finalizer/finalize_context.rs:41`). 출력 소유는 기존 reader에 남는다.
 - postlude의 selector 보존 disconnect가 그 dispatch 조건으로 row에서 dispatch를 떼어낸다(`http_force.rs:44`, `:55`). 새 seed 턴은 옛 dispatch를 물려받지 않는다.
 - 상속 금지는 새 seed 턴에 한정한다. 이후 backlog 입력의 thread/card dispatch 재발견은 `src/services/dispatches/thread_reuse.rs:247`, `src/services/discord/router/message_handler/intake_turn.rs:1518`의 tmux 기준선을 그대로 따른다.
-- HTTP 강제 종료의 `fail_or_retry`(`src/services/dispatched_sessions/force_kill.rs:325`)는 부르지 않는다. 재시도 dispatch 0, 중복 게시 0.
+- HTTP 강제 종료의 `fail_or_retry`(현재 `src/services/dispatched_sessions/termination/task_effects.rs:6`)는 부르지 않는다. 재시도 dispatch 0, 중복 게시 0.
 
 | 경합·경계 | 처리 |
 |---|---|
@@ -560,7 +560,7 @@ r1 보고서는 [`session-lifecycle/herdr-restart.report.md`](statecharts/sessio
 - dispatch 실행 중 재시작, clear 우선(직렬·overtake·launch 중·임의 시점), seed 없는 재시작, 전송 중 단위, seed 제출의 세 단계와 각 사이의 crash, 롤백, 시작 row 여섯 가지를 포함한다.
 - 모델은 새 코드가 아닌 설계 포트를 검사한다. seed의 headless 진입, provider별 I/O, 실제 부팅 복원, tmux의 dispatch 기준선은 5절의 시험으로 증명해야 한다.
 
-`docs/statecharts/expected.tsv`에 r1 23행과 r3 63행을 등록했다(행 추가는 코디네이터 사전 허용). r1 23행은 A 레인도 같은 내용을 추가하므로
+`docs/statecharts/expected.tsv` (삭제됨)에 r1 23행과 r3 63행을 등록했다(행 추가는 코디네이터 사전 허용). r1 23행은 A 레인도 같은 내용을 추가하므로
 병합 때 같은 자리에서 겹친다. A 쪽 행을 남기고 `HerdrRestartOwner` 63행을 그 뒤에 두면 된다.
 
 ## 7. A 조각의 재개 경계 계약

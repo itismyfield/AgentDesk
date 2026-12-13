@@ -1,0 +1,3 @@
+session-lifecycle/HerdrRetiredRowNoticeCurrent.cfg	HerdrRetiredRowNotice	NoticeExactlyOnce	-
+session-lifecycle/HerdrRetiredRowNoticeNoRecord.cfg	HerdrRetiredRowNotice	NoticeExactlyOnce	-
+session-lifecycle/HerdrRetiredRowNoticeTarget.cfg	HerdrRetiredRowNotice	-	-

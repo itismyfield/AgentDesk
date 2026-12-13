@@ -76,6 +76,18 @@ impl Snapshot {
     pub fn scope(&self, shared: &SharedData) -> HostScope {
         let candidates = self.files.candidates.as_ref().ok();
         let name = candidates.and_then(|c| c.current.as_deref());
+        if self
+            .ownership
+            .as_ref()
+            .is_some_and(|owners| owners.routine_thread_running())
+        {
+            return HostScope {
+                channel: self.channel.get(),
+                provider: self.provider.clone(),
+                name: name.unwrap_or_default().into(),
+                result: Scope::Hold("routine_running"),
+            };
+        }
         let historical = match (&self.exact, &self.canonical) {
             (HostedLookup::Missing, HostedLookup::Missing) => self
                 .files
@@ -175,6 +187,7 @@ impl Snapshot {
         };
         host_scope(HostReads {
             channel: self.channel.get(),
+            registration: self.registration,
             provider: &self.provider,
             token_hash: &shared.token_hash,
             name,

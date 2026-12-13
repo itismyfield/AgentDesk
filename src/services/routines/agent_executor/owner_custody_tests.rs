@@ -1,7 +1,7 @@
 use super::*;
+use crate::services::discord::health::health_port::owner_input::{OwnerInput, owner_input_actor};
 use crate::services::discord::health::routine_ports::build_routine_agent_executor;
 use crate::services::discord::runtime_store::durable_probe;
-use crate::services::engine_runtime::health_port::owner_input::{OwnerInput, owner_input_actor};
 
 async fn cutpoint(pending_owner: bool) {
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -16,7 +16,7 @@ async fn cutpoint(pending_owner: bool) {
             agent_id: Some("primary".into()),
             fallback_agent_id: None,
             max_retries: Some(3),
-            script_ref: "intent.js".into(),
+            script_ref: Some("intent.js".into()),
             name: "intent".into(),
             status: None,
             execution_strategy: "persistent".into(),

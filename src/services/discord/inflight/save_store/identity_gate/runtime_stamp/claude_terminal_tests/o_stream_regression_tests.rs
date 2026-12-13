@@ -329,7 +329,7 @@ async fn crash_then_restore() {
         binding.session_id = f.local.session_id.clone();
         dedupe::register_tmux_runtime_binding(&f.tmux, binding);
         save_inflight_state_in_root(&inflight_runtime_root().unwrap(), &f.local).unwrap();
-        let context = crate::services::discord::turn_bridge::TurnBridgeContext {
+        let context = crate::services::discord::turn_context::TurnBridgeContext {
             provider: ProviderKind::Codex,
             gateway: Arc::new(NoBody),
             channel_id: ChannelId::new(CHANNEL),

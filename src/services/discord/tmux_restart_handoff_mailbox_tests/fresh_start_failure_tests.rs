@@ -1,5 +1,6 @@
 //! A Claude TUI fresh turn that fails to start, from the provider driver intake calls through
 //! its own teardown and the bridge that settles the turn's mailbox episode.
+use crate::services::session_host;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -10,7 +11,8 @@ use crate::services::claude_tui::host_input::{SpyGuard, SpyState};
 use crate::services::discord::inflight::{
     GuardedClearOutcome, InflightTurnIdentity, InflightTurnState,
 };
-use crate::services::discord::turn_bridge::{TurnBridgeContext, spawn_turn_bridge};
+use crate::services::discord::turn_bridge::spawn_turn_bridge;
+use crate::services::discord::turn_context::TurnBridgeContext;
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::provider_teardown::test_support::{FakeTmux, cleared};
 use crate::services::turn_orchestrator::{Intervention, InterventionMode};
@@ -374,7 +376,7 @@ async fn run_case(
         );
     }
     let calls = tmux.take_calls();
-    let reason_path = crate::services::tmux_common::session_temp_path(NAME, "exit_reason");
+    let reason_path = session_host::session_temp_path(NAME, "exit_reason");
     let exit_reason = std::fs::read_to_string(reason_path).unwrap_or_default();
 
     let mut successor_saved = None;

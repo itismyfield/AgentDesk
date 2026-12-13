@@ -1,5 +1,6 @@
 use super::*;
 use crate::services::cluster::intake_router_hook::owner_record::cleanup::tests::Fixture;
+use crate::services::session_host;
 use crate::services::tui_o::cutover;
 use crate::services::tui_prompt_dedupe::binding_context::{BindingContext, PreparedIncarnation};
 use serde_json::json;
@@ -11,7 +12,7 @@ pub(crate) fn native(channel: u64) -> serde_json::Value {
 fn native_for(channel: u64, provider: &str) -> serde_json::Value {
     let owner = format!("cleanup-fixture-{channel}");
     let nonce = uuid::Uuid::new_v4().simple().to_string();
-    let root = crate::services::tmux_common::current_tmux_owner_marker();
+    let root = session_host::current_tmux_owner_marker();
     PreparedIncarnation::create(BindingContext {
         schema: 1,
         provider: provider.into(),
@@ -29,7 +30,7 @@ fn native_for(channel: u64, provider: &str) -> serde_json::Value {
         resume_start: None,
     })
     .unwrap();
-    let marker = crate::services::tmux_common::session_temp_path(&owner, "spawn_nonce");
+    let marker = session_host::session_temp_path(&owner, "spawn_nonce");
     std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
     std::fs::write(marker, &nonce).unwrap();
     json!({"host":"tmux","endpoint":"mac-a","owner":owner,"root":root,"execution_nonce":nonce})
@@ -107,10 +108,7 @@ async fn owner_cleanup_exact_native_rejects_successor_and_preserves_transition_p
         .await
         .unwrap()
         .unwrap();
-    let marker = crate::services::tmux_common::session_temp_path(
-        binding["owner"].as_str().unwrap(),
-        "spawn_nonce",
-    );
+    let marker = session_host::session_temp_path(binding["owner"].as_str().unwrap(), "spawn_nonce");
     std::fs::write(marker, "ffffffffffffffffffffffffffffffff").unwrap();
     let count = calls.clone();
     let result = run_with(&shared, &row, move |_, _| async move {
@@ -319,7 +317,7 @@ async fn owner_cleanup_normal_end_rechecks_source_at_physical_boundary_pg() {
         .await
         .unwrap()
         .unwrap();
-    let marker = crate::services::tmux_common::session_temp_path(owner, "spawn_nonce");
+    let marker = session_host::session_temp_path(owner, "spawn_nonce");
     let successor = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
     std::fs::write(&marker, successor).unwrap();
     let pin = shared

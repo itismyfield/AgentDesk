@@ -85,8 +85,8 @@ final recheck가 authority를 확인하는 동안만 guard를 얻었다 놓는 �
 
 | 소비 경로 | 현재 코드 좌표 (`src/services/` 아래) | B가 지켜야 할 효과 |
 |---|---|---|
-| Cancel / user stop 진입 | `discord/commands/stop.rs:84-110`, `discord/turn_bridge/tmux_runtime/judged_stop.rs:174-220`, `:351-455` | mailbox의 current token을 재확인. cancelled attempt의 checked prefix 재사용 금지 |
-| native preserve-stop | `discord/turn_bridge/tmux_runtime/native_stop.rs:58-95`, `:199-289`, `codex_stop_delivery.rs:416` | source incarnation과 turn nonce를 함께 유지. buffered output이 있다고 legacy completion으로 강제 정리하지 않음 |
+| Cancel / user stop 진입 | `discord/commands/stop.rs:84-110`, `discord/turn_stop/judged_stop.rs:158-199`, `:320-420` | mailbox의 current token을 재확인. cancelled attempt의 checked prefix 재사용 금지 |
+| native preserve-stop | `discord/turn_stop/native_stop.rs:55-92`, `:195-281`, `codex_stop_delivery.rs:416` | source incarnation과 turn nonce를 함께 유지. buffered output이 있다고 legacy completion으로 강제 정리하지 않음 |
 | clear commit/retire | `discord/commands/control.rs:510-564`, `control/clear_teardown.rs:61-132`, `runtime_binding/codex_policy/clear_relaunch.rs:83-113`, `:205` | 기존 clear boundary/retirement commit 뒤 이전 prefix·baseline을 폐기; confirmed end가 없으면 retirement 권한 확대 금지 |
 | Terminate / teardown | `provider_teardown.rs:40-82`, `session_resume.rs` (`perform_resume_rebind`, `clear_resume_runtime_binding`), `discord/commands/control/clear_teardown.rs:139-201`, `discord/herdr_terminate.rs:223`, `:401` (HTTP 진입은 `src/server/routes/herdr_terminate.rs:40`) | 기존 clearance/execution exclusion만 사용. takeover용 오류가 새로운 kill/delete 허가가 되지 않음 |
 | writer cleanup transition | `tui_o/writer/transition_port.rs:115-179`, `tui_o/store/spool/transition.rs:1`, `writer/rotation/codex_end.rs:22-103` | candidate source가 current execution과 겹치면 막는 기존 판단 유지. Codex native end만 확인하며 Claude clear end를 첫 턴 E 권한으로 확대하지 않음 |
@@ -159,7 +159,7 @@ stateDiagram-v2
 
 모든 GREEN은 **설계 모델의 결과**이며 제품 시험 완료가 아니다. `LateEligibleCommits`는 유효 prefix, zero new Legacy sends, 현재 incarnation이 유지되는 경우에 commit한다는 조건부 활성이다. 환경이 invalid input/lifecycle를 추가하면 안전하게 제외되므로 성공 응답 무조건 보장이 아니다. 예약 중 Legacy send는 더 이상 성공 속성의 탈출 조건이 아니다. 유한한 두 번째 append 뒤 Judge/Commit의 WF로 수렴하며 Append 자체에는 WF를 주지 않는다. announced output 이후 sealing record가 영원히 없으면 answer delivery 활성은 증명하지 않는다. WF는 Bind/NativeOutput/Judge/Commit/StartupEnd/Restore에만 부여하며 Cancel/Restart/LegacySend 같은 환경을 공정성으로 강제하지 않는다.
 
-설계 레그의 이전 실행 이력(아래 B 레그 검증과 구분): 저장소 공식 `scripts/ci/statecharts_tlc.py`의 `check_cfg`/fairness precheck. cold cfg 10개 TLC 44회 + fairness 10회, 기존 cfg 9개 TLC 50회 + fairness 9회; 기대 위반 불일치 0. 합계 cfg 19개/TLC 94회/fairness 19회. 최초 모델 작성 중 불완전한 boolean assignment 1건은 수정 후 전체를 다시 검증했으며 실패 실행을 GREEN에 포함하지 않는다. 결과와 원시 로그: `logs/leg2/statechart/results.log`, `existing-models.log`, `WriterCodexLate*.log`. 예상 위반 목록은 `docs/statecharts/expected.tsv`에 있다. 무위반과 mutant의 예상 RED를 구별했다. 모델의 liveness 결과로 runtime race 시험을 대체하지 않는다.
+설계 레그의 이전 실행 이력(아래 B 레그 검증과 구분): 저장소 공식 `scripts/ci/statecharts_tlc.py`의 `check_cfg`/fairness precheck. cold cfg 10개 TLC 44회 + fairness 10회, 기존 cfg 9개 TLC 50회 + fairness 9회; 기대 위반 불일치 0. 합계 cfg 19개/TLC 94회/fairness 19회. 최초 모델 작성 중 불완전한 boolean assignment 1건은 수정 후 전체를 다시 검증했으며 실패 실행을 GREEN에 포함하지 않는다. 결과와 원시 로그: `logs/leg2/statechart/results.log`, `existing-models.log`, `WriterCodexLate*.log`. 예상 위반 목록은 `docs/statecharts/expected/tui-o-writer/WriterAdoption.tsv`에 있다. 무위반과 mutant의 예상 RED를 구별했다. 모델의 liveness 결과로 runtime race 시험을 대체하지 않는다.
 
 ## 독립 리뷰가 답해야 할 항목 / 구현 검증 요구
 

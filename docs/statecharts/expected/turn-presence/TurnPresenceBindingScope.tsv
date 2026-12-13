@@ -1,0 +1,2 @@
+turn-presence/TurnPresenceBindingScopeBefore.cfg	TurnPresenceBindingScope	ProviderDecidesRetirement,NoStoppedBindingInHealth,NoStoppedBindingHeartbeat	-
+turn-presence/TurnPresenceBindingScopeFixed.cfg	TurnPresenceBindingScope	-	-

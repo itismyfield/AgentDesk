@@ -36,8 +36,8 @@ pub use self::worktree::{
 };
 use self::worktree::{is_managed_worktree_path, sync_inflight_worktree_context};
 
-use crate::services::engine_runtime::session::EngineSession;
-pub use crate::services::engine_runtime::session::EngineSession as DiscordSession;
+use crate::services::discord::health::state::session::EngineSession;
+pub use crate::services::discord::health::state::session::EngineSession as DiscordSession;
 
 /// Return the usable path, or log and clear the stale path and worktree.
 pub fn validated_path(
@@ -1132,7 +1132,7 @@ mod engine_session_value_tests {
     fn clone_preserves_all_session_values_and_both_upload_formats() {
         let session = session_value();
         let cloned = session.clone();
-        let canonical: &crate::services::engine_runtime::session::EngineSession = &cloned;
+        let canonical: &crate::services::discord::health::state::session::EngineSession = &cloned;
         assert_eq!(canonical.session_id, session.session_id);
         assert_eq!(
             canonical.memento_context_loaded,

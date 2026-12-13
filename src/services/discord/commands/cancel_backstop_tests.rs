@@ -1,6 +1,7 @@
 mod slash_clear;
 pub(in crate::services::discord) use slash_clear::slash_clear_for_test;
 
+use crate::services::session_host;
 use std::any::Any;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -408,7 +409,7 @@ fn native_idle_slash_recovery(missing: bool, completed: bool) {
     shared.settings.write().await.owner_user_id = Some(author.get());
     let session = "native-idle-slash-recovery";
     assert_eq!(crate::config::runtime_root().as_deref(),Some(root.path()));
-    let transcript=std::path::PathBuf::from(crate::services::tmux_common::session_temp_path(session,"jsonl"));
+    let transcript=std::path::PathBuf::from(session_host::session_temp_path(session,"jsonl"));
     crate::services::tmux_common::write_tmux_runtime_kind_marker(session,crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui).unwrap();
     let mut content = "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"go\"}}\n{\"type\":\"assistant\",\"message\":{\"content\":[]}}\n".to_string();
     if !missing {

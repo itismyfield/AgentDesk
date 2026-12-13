@@ -103,6 +103,7 @@ async fn local_retry_publishing_checks_an_excluded_root_once_without_reposting()
     unit_key.channel_id = store.init().channel;
     for entry in [
         LedgerEntry::Prepared {
+            tool_card_members: Vec::new(),
             reply_to: None,
             notice_origin: None,
             serial: 0,

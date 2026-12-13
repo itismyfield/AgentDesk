@@ -8,8 +8,8 @@ use crate::services::discord::{
     owner_held_watch_for_test as held_watch,
 };
 use crate::services::krx_claude_tests::claude_herdr_first_input::NONCE;
-use crate::services::session_host::HerdrTarget;
 use crate::services::session_host::herdr_socket_rig_tests::{HerdrRig, KEY, NODE, PANE, SESSION};
+use crate::services::session_host::{self, HerdrTarget};
 use crate::services::tui_prompt_dedupe::TuiRuntimeBinding;
 use crate::services::tui_prompt_dedupe::{
     self as dedupe, binding_context, binding_events as events,
@@ -46,7 +46,7 @@ impl Source {
         }))
         .unwrap();
         binding_context::PreparedIncarnation::create(context.clone()).unwrap();
-        let marker = crate::services::tmux_common::session_temp_path(logical, "spawn_nonce");
+        let marker = session_host::session_temp_path(logical, "spawn_nonce");
         std::fs::create_dir_all(Path::new(&marker).parent().unwrap()).unwrap();
         std::fs::write(marker, NONCE).unwrap();
         dedupe::register_tmux_runtime_binding(
@@ -170,7 +170,7 @@ fn run(case: Case) {
         .unwrap();
     let _entered = runtime.enter();
     let logical = "herdr-clear-held";
-    let marker = crate::services::tmux_common::session_temp_path(logical, "host_kind");
+    let marker = session_host::session_temp_path(logical, "host_kind");
     std::fs::create_dir_all(Path::new(&marker).parent().unwrap()).unwrap();
     std::fs::write(marker, "herdr").unwrap();
     let channel = 7_274_880 + case as u64;

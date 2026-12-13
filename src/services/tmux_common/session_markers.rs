@@ -1,6 +1,7 @@
 //! Session markers.
 
 use super::*;
+use crate::services::session_host::resolve_session_temp_path;
 
 /// Return whether a provider wrapper was created for the requested auth
 /// profile.  A legacy wrapper without a marker is safe to reuse only for the

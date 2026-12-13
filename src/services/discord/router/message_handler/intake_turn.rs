@@ -2,6 +2,7 @@ use super::super::super::queue_marker;
 use super::super::super::turn_view_reconciler::note_intake_turn_started_current_with_attempt as tv_start_current_with_attempt;
 use super::provider_dispatch::producer_panic;
 use super::*;
+use crate::domain::dispatch_route::session_policy;
 use crate::services::provider::ProviderRuntimeExt;
 use crate::services::provider::session_prompt;
 
@@ -234,7 +235,7 @@ pub(super) async fn handle_text_message(
                 pre_admission_control::take_channel_input_state(shared, original_channel_id).await;
             pending_uploads.splice(0..0, taken_uploads);
             session_was_cleared = Some(cleared);
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             super::super::intake_dispatch::after_upload_take(original_channel_id).await;
         }
         let provider = settings_provider;
@@ -695,7 +696,7 @@ pub(super) async fn handle_text_message(
                         active_worktree_path
                     );
                     session.current_path = Some(active_worktree_path.to_string());
-                    if crate::dispatch::dispatch_type_requires_fresh_worktree(
+                    if session_policy::dispatch_type_requires_fresh_worktree(
                         dispatch_type_str.as_deref(),
                     ) {
                         session.worktree = Some(WorktreeInfo {

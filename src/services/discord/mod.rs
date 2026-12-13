@@ -1,4 +1,4 @@
-use crate::services::engine_runtime::EngineRuntime;
+use crate::services::discord::health::state::EngineRuntime;
 #[cfg(test)]
 use adk_discord::services::discord::abandon_request_store;
 use adk_discord::services::discord::adk_session;
@@ -26,6 +26,8 @@ pub(crate) mod decision_forums;
 pub(crate) mod decisions;
 pub(crate) mod delegation_card;
 use adk_discord::services::discord::delete_ownership;
+#[cfg(unix)]
+mod delivery_journal;
 use adk_discord::services::discord::delivery_lease_cell;
 mod delivery_lease_key;
 use adk_discord::services::discord::destructive_cancel_gate;
@@ -56,7 +58,6 @@ use adk_discord::services::discord::mailbox_finish;
 use adk_discord::services::discord::mailbox_probe;
 pub(crate) use adk_engine::services::discord::inject_disposition;
 pub(crate) use adk_engine::services::discord::internal_api;
-mod mcp_credential_watcher;
 mod model_catalog;
 mod model_picker_interaction;
 pub(crate) mod monitoring_status;
@@ -90,11 +91,11 @@ use adk_discord::services::discord::session_banner;
 #[cfg(unix)]
 mod session_relay_sink;
 #[cfg(unix)]
-pub(crate) use session_relay_sink::journal::append_exact_metadata;
+pub(crate) use delivery_journal::append_exact_metadata;
 #[cfg(all(test, unix))]
-pub(crate) use session_relay_sink::journal::exact_duplicate_pg_full_fields_and_legacy_same_key_other_attempt;
+pub(crate) use delivery_journal::exact_duplicate_pg_full_fields_and_legacy_same_key_other_attempt;
 #[cfg(all(test, unix))]
-pub(crate) use session_relay_sink::journal::install_exact_append;
+pub(crate) use delivery_journal::install_exact_append;
 mod sidecar_interaction;
 // #1074: landing zone for the future recovery-engine module split (restart / runtime / manual_rebind; see `docs/recovery-paths.md`). Named `recovery_paths` to avoid shadowing the `recovery_engine as recovery` alias until the split lands.
 use adk_discord::services::discord::recovery_engine;
@@ -144,6 +145,8 @@ mod subagent_card;
 pub(in crate::services::discord) use adk_discord::services::discord::task_supervisor;
 use adk_engine::services::discord::synthetic_headless_message_id;
 mod terminal_coordinate;
+#[cfg(unix)]
+use adk_discord::services::discord::execution_identity;
 #[cfg(test)]
 pub(crate) use adk_discord::services::discord::test_fixtures;
 #[cfg(unix)]
@@ -218,8 +221,8 @@ use adk_discord::services::discord::tui_direct_pending_start;
 #[cfg(any(unix, test))]
 pub(crate) use herdr_owner_port::HERDR_OWNER_PORT;
 mod tui_prompt_relay;
-use adk_discord::services::discord::turn_bridge;
 use adk_discord::services::discord::turn_finalizer;
+use adk_discord::services::discord::{followup, turn_bridge, turn_context, turn_stop};
 pub(crate) use adk_runtime::services::discord::replay_policy;
 #[cfg(all(test, unix))]
 pub(crate) use tui_prompt_relay::run_codex_rehydrate_pass_for_tests;
@@ -250,7 +253,7 @@ pub(in crate::services::discord) use tmux_watcher_registry::{
     TmuxWatcherRegistryGuard, lock_tmux_watcher_registry, tmux_watcher_now_ms,
 };
 pub(in crate::services::discord) use {
-    crate::services::engine_runtime::relay_state::lease::DeliveryLeaseKey,
+    crate::services::discord::health::relay_state::lease::DeliveryLeaseKey,
     relay_health::RelayFrontierToken,
 };
 // Bootstrap uses this entry point for the startup sweep.
@@ -277,8 +280,8 @@ pub(crate) use queue_io::decision_drain;
 pub(crate) use queue_io::input_ingress::takes_start as owner_takes_start;
 #[cfg(all(test, unix))]
 pub(crate) use queue_io::input_ingress::{
-    ADOPTS as OWNER_ADOPTS_FOR_TEST, Hold as OwnerHoldForTest,
-    execution as owner_execution_for_test, installed as input_owner_installed_for_test,
+    ADOPTS as OWNER_ADOPTS_FOR_TEST, execution as owner_execution_for_test,
+    installed as input_owner_installed_for_test,
 };
 #[cfg(all(test, unix))]
 pub(crate) use queue_io::input_owner::origin::Execution as OwnerExecutionForTest;
@@ -361,7 +364,9 @@ use skills_scan::skill_dir_fingerprint_with_projects;
 use tmux::restore_tmux_watchers;
 #[cfg(unix)]
 use tmux_reaper::{cleanup_orphan_tmux_sessions, reap_dead_tmux_sessions};
-use turn_bridge::{TurnBridgeContext, spawn_turn_bridge, tmux_runtime_paths};
+use turn_bridge::spawn_turn_bridge;
+use turn_context::TurnBridgeContext;
+use turn_stop::tmux_runtime_paths;
 
 pub(crate) use crate::services::turn_orchestrator::has_soft_intervention_at;
 pub(crate) use prompt_builder::{DispatchProfile, PromptProfiles};
@@ -457,7 +462,7 @@ use adk_discord::services::discord::bot_settings_state;
 pub(super) use bot_settings_state::DiscordBotSettings;
 pub(super) use bot_settings_state::ModelPickerPendingState;
 
-pub(super) use crate::services::engine_runtime::session::CoreState;
+pub(super) use crate::services::discord::health::state::session::CoreState;
 
 use adk_discord::services::discord::shared_data;
 #[cfg(test)]

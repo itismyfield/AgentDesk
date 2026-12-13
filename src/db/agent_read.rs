@@ -20,10 +20,9 @@ macro_rules! agent_rows_query {
     ($clause:literal) => {
         concat!(
             "
-        SELECT a.id, a.name, a.name_ko, a.provider, a.department, a.avatar_emoji,
+        SELECT a.id, a.name, a.name_ko, a.provider, a.avatar_emoji,
                a.discord_channel_id, a.discord_channel_alt, a.discord_channel_cc, a.discord_channel_cdx,
-               a.status, a.sprite_number, d.name AS department_name, d.name_ko AS department_name_ko,
-               d.color AS department_color, a.created_at::text AS created_at,
+               a.status, a.sprite_number, a.created_at::text AS created_at,
                (SELECT COUNT(DISTINCT kc.id)::BIGINT FROM kanban_cards kc WHERE kc.assigned_agent_id = a.id AND kc.status = 'done') AS tasks_done,
                (SELECT COALESCE(SUM(s.tokens), 0)::BIGINT FROM sessions s WHERE s.agent_id = a.id) AS total_tokens,
                (SELECT td2.id
@@ -59,7 +58,6 @@ macro_rules! agent_rows_query {
                  LIMIT 1) AS current_active_children,
                a.pipeline_config::text AS pipeline_config
           FROM agents a
-          LEFT JOIN departments d ON d.id = a.department
          ",
             $clause
         )

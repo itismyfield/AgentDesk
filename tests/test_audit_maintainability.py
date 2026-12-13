@@ -54,6 +54,7 @@ from audit_maintainability.checks import giant_files  # noqa: E402
 from audit_maintainability.checks import giant_file_ratchet  # noqa: E402
 from audit_maintainability.checks import parent_test_residue  # noqa: E402
 from rust_production import _production_text  # noqa: E402
+from scripts.ci.script_check_registry import registry_text
 
 
 def _write(root: Path, rel: str, body: str) -> None:
@@ -384,20 +385,19 @@ class RouteSrpCheck(unittest.TestCase):
             return json!({"ok": true});
         }
         """
-        clean_body = """
-        async fn handler() {
-            return json!({"ok": true});
-        }
-        """
+        boundary = body.replace("crate::services::", "crate::/* x */services::")
         with _FakeSrcTree(
             {
                 "src/server/routes/dirty.rs": body,
-                "src/server/routes/clean.rs": clean_body,
+                "src/server/routes/boundary.rs": boundary,
+                "src/server/routes/clean.rs": 'fn h() { json!({"ok": true}) }',
                 "src/server/mod.rs": body,  # not in routes/ -> ignored
             }
-        ):
+        ), mock.patch.object(route_srp, "strip_rust_comments",
+                             wraps=route_srp.strip_rust_comments) as strip:
             hits = list(route_srp.CHECK.runner(set()))
-        self.assertEqual(_files(hits), {"src/server/routes/dirty.rs"})
+        self.assertEqual(_files(hits), {"src/server/routes/dirty.rs", "src/server/routes/boundary.rs"})
+        self.assertEqual(strip.call_count, 2)
 
     def test_baseline_gate_allows_committed_file_counts(self) -> None:
         body = """
@@ -960,6 +960,69 @@ class FooterViewWritesCheck(unittest.TestCase):
             hits = list(footer_view_writes.CHECK.runner(set()))
         self.assertEqual(hits, [])
 
+    def test_masks_test_modules_only_in_files_with_footer_call_candidates(self) -> None:
+        unrelated = """
+        pub fn unrelated() -> u32 {
+            1
+        }
+
+        #[cfg(test)]
+        mod tests {
+            #[test]
+            fn noop() {}
+        }
+        """
+        test_only = """
+        pub fn product() {}
+
+        #[cfg(test)]
+        mod tests {
+            fn exercise() {
+                register_completion_footer_target(owner, target);
+            }
+        }
+        """
+        wrapped_product = """
+        pub fn product(owner: Owner, target: Target) {
+            let _ = register_completion_footer_target
+                (owner, target);
+        }
+        """
+        masked: list[str] = []
+        real_mask = footer_view_writes._strip_cfg_test_modules
+
+        def recording_mask(text: str) -> str:
+            masked.append(text)
+            return real_mask(text)
+
+        with _FakeSrcTree(
+            {
+                "src/services/unrelated.rs": unrelated,
+                "src/services/test_only.rs": test_only,
+                "src/services/wrapped_product.rs": wrapped_product,
+            }
+        ), mock.patch.object(
+            footer_view_writes, "_strip_cfg_test_modules", recording_mask
+        ):
+            hits = list(footer_view_writes.CHECK.runner(set()))
+            allowlisted = list(
+                footer_view_writes.CHECK.runner({hits[0].extra["allowlist_key"]})
+            )
+
+        self.assertFalse(any("fn unrelated()" in text for text in masked))
+        self.assertEqual(
+            [(hit.file, hit.line, hit.message) for hit in hits],
+            [
+                (
+                    "src/services/wrapped_product.rs",
+                    2,
+                    "completion-footer registry access outside reconciler: "
+                    "`register_completion_footer_target\n        (`",
+                )
+            ],
+        )
+        self.assertEqual(allowlisted, [])
+
 
 class ManualJsonMappingCheck(unittest.TestCase):
     def test_flags_serde_json_value_try_get(self) -> None:
@@ -1081,21 +1144,21 @@ class DiscordChannelStorePathCheck(unittest.TestCase):
 
 class GitSubprocessCheck(unittest.TestCase):
     def test_flags_git_command_outside_services_git(self) -> None:
-        body = """
-        let out = Command::new("git").args(["status"]).output()?;
-        """
-        clean = """
-        let _ = Command::new("ls").output();
-        """
-        with _FakeSrcTree(
-            {
-                "src/services/maintenance/foo.rs": body,
-                "src/services/git/runner.rs": body,  # exempt by path
-                "src/services/other.rs": clean,
-            }
-        ):
+        direct, split = "src/services/maintenance/foo.rs", "src/services/bar.rs"
+        body = 'let out = Command::new("git").args(["status"]).output()?;'
+        clean = 'let _ = Command::new("ls").output();'
+        files = {
+            direct: body,
+            "src/services/git/runner.rs": body,
+            "src/services/other.rs": clean,
+            split: 'fn run() {\n    Command::new("g/**/it").output();\n}',
+        }
+        with _FakeSrcTree(files), mock.patch.object(
+            git_subprocess, "strip_rust_comments", wraps=common.strip_rust_comments
+        ) as strip:
             hits = list(git_subprocess.CHECK.runner(set()))
-        self.assertEqual(_files(hits), {"src/services/maintenance/foo.rs"})
+        self.assertNotIn(mock.call(clean), strip.call_args_list)
+        self.assertEqual([(h.file, h.line) for h in hits], [(split, 2), (direct, 1)])
 
 
 class LegacySqliteCheck(unittest.TestCase):
@@ -1155,23 +1218,23 @@ class LegacySqliteCheck(unittest.TestCase):
 
 class SourceOfTruthAliasCheck(unittest.TestCase):
     def test_flags_writes_to_alias_paths(self) -> None:
-        body = """
-        let path = repo_root.join("ARCHITECTURE.md");
-        std::fs::write(&path, contents)?;
-        """
-        clean = """
-        let path = repo_root.join("ARCHITECTURE.md");
-        let _ = std::fs::read_to_string(&path);
-        """
-        with _FakeSrcTree(
-            {
-                "src/services/agents.rs": body,
-                "src/services/agents_clean.rs": clean,
-                "src/runtime_layout/sync.rs": body,  # exempt
-            }
-        ):
+        body = 'let path = repo_root.join("ARCHITECTURE.md");\nstd::fs::write(&path, contents)?;\n'
+        plain = "std::fs::write(&path, contents)?;\n"
+        split = 'let a = 1;\nstd::fs::write("docs/ARCHITECTURE/* x */.md", contents)?;\n'
+        clean = body.replace("std::fs::write", "std::fs::read_to_string")
+        files = {"src/services/agents.rs": body, "src/services/plain.rs": plain}
+        files |= {"src/services/split.rs": split, "src/services/agents_clean.rs": clean}
+        files["src/runtime_layout/sync.rs"] = body
+        strip = mock.Mock(side_effect=common.strip_rust_comments)
+        patch_strip = mock.patch.object(source_of_truth_alias, "strip_rust_comments", strip)
+        with _FakeSrcTree(files), patch_strip:
             hits = list(source_of_truth_alias.CHECK.runner(set()))
-        self.assertEqual(_files(hits), {"src/services/agents.rs"})
+        self.assertNotIn(mock.call(plain), strip.call_args_list)
+        self.assertEqual(strip.call_count, 3)
+        self.assertEqual(
+            [(h.file, h.line) for h in hits],
+            [("src/services/agents.rs", 1), ("src/services/split.rs", 2)],
+        )
 
 
 class HarnessCli(unittest.TestCase):
@@ -1502,7 +1565,7 @@ class HarnessCli(unittest.TestCase):
 
 class ModuleLayersCheck(unittest.TestCase):
     def test_all_module_layer_suites_are_registered_in_ci(self):
-        script = (REPO_ROOT / "scripts/ci-script-checks.sh").read_text("utf-8")
+        script = registry_text(REPO_ROOT)
         invocation = next(line for line in script.splitlines()
                           if '-m unittest tests.test_audit_maintainability ' in line)
         selected = set(invocation.split())

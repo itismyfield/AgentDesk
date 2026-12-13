@@ -1,6 +1,6 @@
 # Codex 늦은 소스 발견 — 레거시 watcher 재부착 제거 (#7651 D11)
 
-모델: `CodexLateBootSource.tla` (CI 설정 `CodexLateBootSource*.cfg`, 기대 결과는 `expected.tsv`에 등록).
+모델: `CodexLateBootSource.tla` (CI 설정 `CodexLateBootSource*.cfg`, 기대 결과는 `docs/statecharts/expected/input-single-path/CodexLateBootSource.tsv`에 등록).
 범위: 첫 부팅 스캔 뒤 native Codex transcript를 발견했을 때의 두 번째 legacy watcher 등록만.
 범위 밖: 첫 부팅 공용 세션 등록·정리, `recovery_flush.rs`, D15 수동 복구, D22 자동 복구, agy.
 

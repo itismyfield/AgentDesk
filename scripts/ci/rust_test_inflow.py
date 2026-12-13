@@ -17,9 +17,24 @@ def _existing_tests(base, candidates, has_test_module):
     for path in candidates:
         if path.name == "tests.rs" or path.name.endswith(("_tests.rs", "_test.rs")):
             return path
+    if not candidates:
+        return None
+
+    requests = "".join(f"{base}:{path}\0" for path in candidates).encode("utf-8")
+    batch = subprocess.run(["git", "cat-file", "--batch", "-z"], input=requests,
+                           check=True, capture_output=True).stdout
+    offset = 0
     for path in candidates:
-        if has_test_module(_git("show", f"{base}:{path}")):
+        header_end = batch.index(b"\n", offset)
+        header = batch[offset:header_end].split()
+        if len(header) != 3 or header[1] != b"blob":
+            raise RuntimeError(f"git cat-file {base}:{path} did not return a blob")
+        start = header_end + 1
+        end = start + int(header[2])
+        source = batch[start:end].decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+        if has_test_module(source):
             return path
+        offset = end + 1
     return None
 
 

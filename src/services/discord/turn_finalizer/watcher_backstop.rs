@@ -207,7 +207,7 @@ fn herdr_hold_source(
     let name = state.tmux_session_name.clone()?;
     // Only a turn this process indexed is held; a prior process's row keeps the ordinary backstop.
     let indexed = interrupt::herdr_turn_indexed(&name, state.turn_nonce.as_deref()?);
-    if !indexed || !crate::services::discord::turn_bridge::herdr_marked(&name) {
+    if !indexed || !crate::services::discord::turn_stop::herdr_marked(&name) {
         return None;
     }
     // No recorded transcript proves no end: the turn stays held.
@@ -451,7 +451,7 @@ mod tests {
             );
             state.turn_nonce = token.turn_nonce().map(str::to_owned);
             crate::services::discord::inflight::save_inflight_state(&state).unwrap();
-            let marker = crate::services::tmux_common::session_temp_path(&session, "host_kind");
+            let marker = crate::services::session_host::session_temp_path(&session, "host_kind");
             std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
             let terminal = |at_deadline| {
                 watcher_backstop_turn_is_terminal(
@@ -564,7 +564,7 @@ mod tests {
                     )),
                 },
             );
-            let marker = crate::services::tmux_common::session_temp_path(&session, "host_kind");
+            let marker = crate::services::session_host::session_temp_path(&session, "host_kind");
             std::fs::create_dir_all(std::path::Path::new(&marker).parent().unwrap()).unwrap();
             std::fs::write(&marker, "herdr").unwrap();
             let owner = crate::db::dispatched_sessions::hosted_execution::HostedOwner {

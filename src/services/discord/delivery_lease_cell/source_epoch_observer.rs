@@ -1,4 +1,4 @@
-use crate::services::cluster::stream_relay::*;
+use crate::services::{cluster::stream_relay::*, session_host};
 use std::{
     collections::HashMap,
     sync::{LazyLock, Mutex},
@@ -73,7 +73,7 @@ static SOURCE_EPOCHS: LazyLock<Mutex<ObserverCache>> =
 
 /// Observer-only hybrid witness from one opened generation fd and the SHA-256 spawn nonce; either half may be absent, and it never decides delivery.
 pub fn read_source_epoch_witness(session: &str) -> SourceWitness {
-    let generation = crate::services::tmux_common::resolve_session_temp_path(session, "generation")
+    let generation = session_host::resolve_session_temp_path(session, "generation")
         .and_then(|path| std::fs::File::open(path).ok())
         .and_then(|file| {
             let metadata = file.metadata().ok()?;
@@ -97,8 +97,7 @@ pub fn read_source_epoch_witness(session: &str) -> SourceWitness {
                 Some(GenerationSourceIdentity::Unsupported { mtime_ns })
             }
         });
-    let incarnation =
-        super::super::tmux::execution_identity::SessionIncarnationRef::capture(session);
+    let incarnation = super::super::execution_identity::SessionIncarnationRef::capture(session);
     let spawn_nonce_hash = incarnation.spawn_nonce().map(|nonce| {
         use sha2::{Digest, Sha256};
         Sha256::digest(nonce.as_bytes()).into()

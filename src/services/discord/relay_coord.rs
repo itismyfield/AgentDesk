@@ -6,7 +6,7 @@ use poise::serenity_prelude::ChannelId;
 
 #[cfg(unix)]
 use super::inflight::{InflightTurnState, RelayOwnerKind};
-use crate::services::engine_runtime::relay_state::coord::RelayState;
+use crate::services::discord::health::relay_state::coord::RelayState;
 
 #[cfg(unix)]
 pub struct SettledTerminal {
@@ -92,7 +92,7 @@ pub fn session_bound_discord_relay_can_own_terminal_delivery(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::services::engine_runtime::relay_state::coord::RelayState;
+    use crate::services::discord::health::relay_state::coord::RelayState;
     use std::sync::atomic::Ordering;
 
     #[test]
@@ -130,7 +130,7 @@ mod tests {
         );
         assert!(matches!(
             state.delivery_lease.read(),
-            crate::services::engine_runtime::lease::LeaseSnapshot::Unleased,
+            crate::services::discord::health::relay_state::lease::LeaseSnapshot::Unleased,
         ));
         assert!(
             coord

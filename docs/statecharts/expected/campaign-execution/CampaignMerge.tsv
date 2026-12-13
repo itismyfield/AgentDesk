@@ -1,0 +1,6 @@
+campaign-execution/CampaignMerge.cfg	CampaignMerge	-	-
+campaign-execution/CampaignMergeBefore.cfg	CampaignMerge	ExactMergedHead	-
+campaign-execution/CampaignMergeNoDeadline.cfg	CampaignMerge	-	OpenedEventuallySettles
+campaign-execution/CampaignMergeNoMain.cfg	CampaignMerge	MainNeedsWitness	-
+campaign-execution/CampaignMergeNoPair.cfg	CampaignMerge	OnlyPairedException	-
+campaign-execution/CampaignMergeNoStop.cfg	CampaignMerge	NoMergeAfterStop	-

@@ -11,10 +11,9 @@ use poise::serenity_prelude::ChannelId;
 use serde::Serialize;
 use tokio::time::{Instant, timeout_at};
 
-use super::super::mailbox::MailboxHealthSnapshot;
+use super::super::mailbox::{MailboxHealthSnapshot, PersistedQueues, queue_holds_input};
 use super::super::redaction;
 use super::super::session_enrichment::{self, SessionEnrichment};
-use super::super::stall_verdict;
 use super::super::transcript_binding_stall as binding_stall;
 use super::super::unpaired_active_token::{
     self, RelayHealthBuildInput, build_relay_health_snapshot,
@@ -27,6 +26,7 @@ use super::{
 use crate::services::discord::relay_health::FrontierProvenanceReport;
 use crate::services::discord::{self, SharedData};
 use crate::services::provider::ProviderKind;
+use crate::services::turn_orchestrator::pending_queue_persistence::persisted_holds_input;
 use crate::services::turn_orchestrator::{ChannelMailboxSnapshot, MailboxObservationFailure};
 
 /// One provider's first mailbox reads, keyed by channel.
@@ -134,6 +134,7 @@ pub(super) fn degrade_on_read_failures(
 
 /// What one provider's channel pass reads besides the mailbox snapshots.
 pub(super) struct ChannelPass<'a> {
+    #[cfg(unix)]
     pub(super) registry: &'a HealthRegistry,
     pub(super) entry: &'a ProviderEntry,
     pub(super) provider_kind: &'a Option<ProviderKind>,
@@ -153,6 +154,7 @@ pub(super) struct Sinks<'a> {
     pub(super) relay_polarity: super::relay_probe::RelayPolaritySinks<'a>,
     pub(super) mailbox_entries: &'a mut Vec<MailboxHealthSnapshot>,
     pub(super) read_failures: &'a mut Vec<MailboxReadFailure>,
+    pub(super) persisted_queues: &'a mut PersistedQueues,
 }
 
 pub(super) async fn channel_entries<'s>(
@@ -161,6 +163,7 @@ pub(super) async fn channel_entries<'s>(
     sinks: Sinks<'_>,
 ) {
     let ChannelPass {
+        #[cfg(unix)]
         registry,
         entry,
         provider_kind,
@@ -178,7 +181,13 @@ pub(super) async fn channel_entries<'s>(
         mut relay_polarity,
         mailbox_entries,
         read_failures,
+        persisted_queues,
     } = sinks;
+    let held = include_mailbox_details
+        .then(|| persisted_holds_input(&entry.shared.provider, &entry.shared.token_hash));
+    if let Some(held) = &held {
+        persisted_queues.insert(entry.name.clone(), held.clone());
+    }
     let mut loaded = Vec::new();
     for (channel_id, snapshot) in observed_mailboxes {
         let channel = *channel_id;
@@ -265,12 +274,6 @@ pub(super) async fn channel_entries<'s>(
         // The polarity pass above now runs on both builds; while it sat
         // inside this block the public `/api/health` reported `healthy` from
         // the same registry `/api/health/detail` called `degraded`.
-        //
-        // Everything the polarity pass does NOT read stays behind the gate,
-        // so raising the judgement did not raise the evidence: the r2 review
-        // found the counterpart-coordinate lookup, the frontier provenance
-        // report and the shadow stall verdict computed on the unauthenticated
-        // path and then discarded.
         if include_mailbox_details {
             // #5071 relay-tail S1 (I-4): the counterpart's coordinate is
             // read here, where the axis is already resolved, and published
@@ -287,13 +290,6 @@ pub(super) async fn channel_entries<'s>(
                         ChannelId::new(counterpart),
                     )
                 }),
-            );
-            let stall_shadow_verdict = stall_verdict::classify_health_snapshot_lossy(
-                provider_kind.as_ref(),
-                channel,
-                &session,
-                &relay_health,
-                registry.started_at_unix(),
             );
             #[cfg(unix)]
             let reachability = relay_verdict.report();
@@ -328,6 +324,10 @@ pub(super) async fn channel_entries<'s>(
                 has_cancel_token: mailbox_has_cancel_token,
                 // The owner's queue, as a cancel's `queued_remaining` counts it.
                 queue_depth: snapshot.queue_depth(),
+                queue_holds_input: queue_holds_input(
+                    held.as_ref().and_then(Option::as_ref),
+                    channel,
+                ),
                 recovery_started: snapshot.recovery_started_at.is_some(),
                 active_request_owner: snapshot.active_request_owner.map(|id| id.get()),
                 active_user_message_id: mailbox_active_user_msg_id,
@@ -340,7 +340,6 @@ pub(super) async fn channel_entries<'s>(
                 tmux_present: false,
                 process_present: false,
                 active_dispatch_present: session.active_dispatch_present(),
-                stall_shadow_verdict,
                 #[cfg(unix)]
                 reachability,
                 frontier_provenance,

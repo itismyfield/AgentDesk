@@ -1,6 +1,6 @@
 use super::*;
 use crate::services::session_host::test_support::InjectedLivenessGuard;
-use crate::services::session_host::{HostLiveness, HostSessionRef};
+use crate::services::session_host::{self, HostLiveness, HostSessionRef};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
@@ -172,12 +172,12 @@ fn rebind_case(cursor: Cursor, cancelled: bool, entry: Entry) {
         let _live = InjectedLivenessGuard::set(HostSessionRef::tmux(&tmux), HostLiveness::Live);
         assert_eq!(observe_liveness_with_retry(&tmux), crate::services::provider::session_probe::SessionLiveness::Alive, "fixture must reach the source decision on a live pane");
         crate::services::tmux_common::write_tmux_runtime_kind_marker(&tmux, RuntimeHandoffKind::CodexTui).unwrap();
-        std::fs::write(crate::services::tmux_common::session_temp_path(&tmux, "generation"), b"raw-7120").unwrap();
+        std::fs::write(session_host::session_temp_path(&tmux, "generation"), b"raw-7120").unwrap();
         let session_id = uuid::Uuid::new_v4().to_string();
         let sessions = temp.path().join("sessions");
         std::fs::create_dir_all(&sessions).unwrap();
         let raw = sessions.join(format!("rollout-{session_id}.jsonl"));
-        let relay = std::path::PathBuf::from(crate::services::tmux_common::session_temp_path(&tmux, "jsonl"));
+        let relay = std::path::PathBuf::from(session_host::session_temp_path(&tmux, "jsonl"));
         let old_turn = native_text("old", "old-turn-7120");
         let turn_start = old_turn.len() as u64;
         let head = format!("{old_turn}{}{}", "{}\n".repeat(8_192), native_text("prefix", "prefix-7120"));

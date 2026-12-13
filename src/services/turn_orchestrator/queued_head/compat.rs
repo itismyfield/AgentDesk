@@ -20,6 +20,17 @@ impl SnapshotRead {
     pub(crate) fn v2_holds_input(&self) -> bool {
         matches!(self, Self::ReadOnlyV2(v2) if v2.holds_input())
     }
+    pub(crate) fn holds_input(&self) -> bool {
+        match self {
+            Self::Legacy(items, meta) => {
+                !items.is_empty()
+                    || meta
+                        .as_ref()
+                        .is_some_and(|meta| meta.head_injection.is_some())
+            }
+            Self::ReadOnlyV2(v2) => v2.holds_input(),
+        }
+    }
 }
 
 impl SnapshotV2 {

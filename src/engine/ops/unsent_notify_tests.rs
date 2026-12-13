@@ -127,7 +127,7 @@ async fn policy_preserves_two_minute_markers_and_all_outbox_statuses_pg() {
             outbox(&pool, &id, action, status).await;
         }
     }
-    assert_eq!(tick(&pool)["warnings"], json!([]));
+    crate::services::maintenance::run_thirty_second_maintenance_pg(&pool).await;
     let rows = notify_rows(&pool).await;
     assert_eq!(
         rows,

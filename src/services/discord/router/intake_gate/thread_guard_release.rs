@@ -50,7 +50,7 @@ impl ThreadGuardStaleWitness {
     }
 
     /// A witness of the episode `row` names, filed under `thread`, as tests stage it.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(in crate::services::discord) fn for_test(
         thread: serenity::ChannelId,
         row: &crate::services::discord::inflight::InflightTurnState,
@@ -132,7 +132,7 @@ pub(super) async fn thread_guard_force_clean_stale_thread(
     crate::services::discord::apply_queue_exit_feedback(shared, thread, &finish.queue_exit_events)
         .await;
     handle.recovery_done().mark_done();
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pause::reached(thread).await;
     let cleared = inflight::clear_inflight_state_for_captured_episode(
         provider,
@@ -186,7 +186,7 @@ pub(super) async fn thread_guard_force_clean_stale_thread(
 }
 
 /// Test seam: a clean of an armed thread waits after its release until the test resumes it.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) mod pause {
     use std::collections::HashMap;
     use std::sync::{Arc, LazyLock, Mutex};

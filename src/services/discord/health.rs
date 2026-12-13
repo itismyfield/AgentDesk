@@ -12,6 +12,8 @@ use super::SharedData;
 use crate::domain::bot_role::UtilityBotRole;
 use crate::services::provider::ProviderKind;
 
+pub(crate) use adk_engine::services::discord::health::{health_port, relay_state, state};
+
 // #3038 Phase A: `health.rs` is the module root — the `HealthRegistry` core
 // (provider/bot-HTTP registration, token rotation, channel-aware runtime
 // lookup). The former 2.9k-line monolith body lives in the submodules below
@@ -77,7 +79,6 @@ pub(crate) use channel_home_seed::inspect_at_boot as inspect_channel_home_seed_a
 mod session_enrichment;
 mod snapshot;
 mod stall_liveness;
-mod stall_verdict;
 pub(in crate::services::discord) mod tail_evidence;
 #[cfg(test)]
 pub(crate) mod test_support;
@@ -131,7 +132,7 @@ pub(crate) use crate::services::discord::outbound::send_gate::{
 pub use headless_turn::HeadlessAgentTurnReservation;
 pub use headless_turn::{
     reserve_headless_agent_turn, reserve_headless_agent_turn_in_dm, start_headless_agent_turn,
-    start_headless_agent_turn_in_dm, start_reserved_headless_agent_turn_in_dm,
+    start_reserved_headless_agent_turn_in_dm,
     start_reserved_headless_agent_turn_with_owner_channel,
 };
 pub use mailbox::purge_idle_channel_mailbox_registry_entry;
@@ -437,7 +438,7 @@ impl HealthRegistry {
         // Runtime readers below Discord reach custody and the strict journal through these hooks.
         super::terminal_delivery_custody::install_runtime_reads();
         #[cfg(unix)]
-        super::session_relay_sink::journal::install_exact_append();
+        super::delivery_journal::install_exact_append();
         Self {
             channel_home_seed_issues: tokio::sync::Mutex::new(Vec::new()),
             providers: tokio::sync::Mutex::new(Vec::new()),

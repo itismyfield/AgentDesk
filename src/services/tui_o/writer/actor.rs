@@ -23,7 +23,7 @@ use crate::services::tui_prompt_dedupe::codex_verified::provenance::admission;
 pub const POLL_INTERVAL: Duration = Duration::from_secs(1);
 const WAIT_LIMIT: Duration = Duration::from_secs(300);
 
-/// Runs the channel's actor only when the channel's boot ownership enabled `config`.
+#[cfg(any(test, feature = "test-support"))]
 pub fn spawn_if_enabled<P, L, A, B>(
     config: &WriterConfig,
     writer: ChannelWriter<P, L, A>,
@@ -38,15 +38,26 @@ where
     A: AlarmSink + 'static,
     B: BindingEvents,
 {
-    let (unsettled, owing) = (watch::channel(None).0, Owing::default());
-    spawn_projecting(
-        config,
-        None,
-        writer,
-        provider,
-        bindings,
-        (stop, resumed, unsettled, owing),
-    )
+    let watches = (stop, resumed, watch::channel(None).0, Owing::default());
+    native_input::spawn_native(config, None, writer, provider, bindings, watches, None)
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn spawn_projecting<P, L, A, B>(
+    config: &WriterConfig,
+    readers: Option<ReaderConfig>,
+    writer: ChannelWriter<P, L, A>,
+    provider: ShadowProvider,
+    bindings: Arc<B>,
+    watches: (watch::Receiver<bool>, watch::Sender<bool>, Unsettled, Owing),
+) -> Option<JoinHandle<Option<StopCause>>>
+where
+    P: DiscordPort,
+    L: DeliveryLease + 'static,
+    A: AlarmSink + 'static,
+    B: BindingEvents,
+{
+    native_input::spawn_native(config, readers, writer, provider, bindings, watches, None)
 }
 
 /// After each poll the actor of a Herdr-configured channel publishes how many rotated-away
@@ -139,7 +150,6 @@ impl Default for Owing {
     }
 }
 
-pub use native_input::spawn_projecting;
 pub mod native_input;
 
 // Fields stay private to this module; only test builds may name the type (see the `use` below).
@@ -221,6 +231,7 @@ where
     .await
 }
 
+mod cards;
 mod publishing;
 use publishing::run_publishing;
 
@@ -284,6 +295,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                 (
                     rejected,
                     super::pieces::PieceWork {
+                        tool_card_members: Vec::new(),
                         output_origin: self
                             .writer
                             .store()
@@ -570,6 +582,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
             || open
             || !self.owed.is_empty()
             || !self.notice_raw_independent()
+            || self.deriver.tool_card_debt() > 0
             || self.deriver.has_unsealed()
         {
             return;
@@ -623,7 +636,8 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
     fn progress(&mut self) -> super::progress::ChannelProgress {
         let verified = self.verified.as_ref().map_or(0, |log| log.work.len());
         let (retry, unsealed) = (self.writer.has_local_retry(), self.deriver.has_unsealed());
-        let owed = self.owed.len() + verified + self.notice_debt_open();
+        let owed =
+            self.owed.len() + verified + self.notice_debt_open() + self.deriver.tool_card_debt();
         let notice_pending = self.writer.notice_pending_progress();
         let ledger = self.writer.store().ledger();
         super::progress::position(owed, retry, ledger, unsealed, notice_pending)
@@ -646,7 +660,10 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                 })
                 .count();
         let (owed, unsealed) = (
-            self.owed.len() + usize::from(self.writer.has_local_retry()) + notice_extra,
+            self.owed.len()
+                + usize::from(self.writer.has_local_retry())
+                + notice_extra
+                + self.deriver.tool_card_debt(),
             usize::from(self.deriver.has_unsealed()),
         );
         let store = self.writer.store();

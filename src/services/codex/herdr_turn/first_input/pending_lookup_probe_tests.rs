@@ -1,4 +1,5 @@
 //! Test seam: runs a probe inside the Pending PG lookup to prove no synchronous guard is held.
+use crate::services::session_host;
 use std::cell::RefCell;
 use std::io::Write;
 use std::os::unix::net::UnixStream;
@@ -7,7 +8,7 @@ use std::time::Duration;
 
 use tokio::io::AsyncReadExt;
 
-use crate::services::{tmux_common, tui_prompt_dedupe};
+use crate::services::tui_prompt_dedupe;
 
 const WAIT: Duration = Duration::from_secs(10);
 
@@ -51,7 +52,7 @@ pub fn check_unlocked<T>(logical: &str, submit: impl FnOnce() -> T) -> T {
         let order = tui_prompt_dedupe::herdr_listing_order(&probe_logical);
         let listing_unlocked = order.try_lock().is_ok();
         let source_unlocked =
-            tmux_common::try_with_tmux_source_authority(&probe_logical, |_| ()).is_some();
+            session_host::try_with_tmux_source_authority(&probe_logical, |_| ()).is_some();
         release.write_all(&[1]).unwrap();
         (listing_unlocked, source_unlocked)
     });

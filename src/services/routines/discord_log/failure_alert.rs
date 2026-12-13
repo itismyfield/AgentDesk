@@ -53,10 +53,9 @@ impl RoutineDiscordLogger {
         if threshold == 0 {
             return RoutineDiscordLogStatus::skipped();
         }
-        // Headless streaks are reported by the failure-escalation events reserved at close.
-        match store.run_is_headless(&outcome.run_id).await {
-            Ok(false) => {}
-            Ok(true) => return RoutineDiscordLogStatus::skipped(),
+        match store.run_execution_mode(&outcome.run_id).await {
+            Ok(mode) if run_attention_in_routine_thread(mode.as_deref()) => {}
+            Ok(_) => return RoutineDiscordLogStatus::skipped(),
             Err(error) => return RoutineDiscordLogStatus::failed(error),
         }
         let (streak, stored_error) = match consecutive_failed_runs(
@@ -93,8 +92,8 @@ impl RoutineDiscordLogger {
         let status = self
             .log_actionable_to_routine_target_with_ttl(
                 thread_store,
-                Some(&routine.id),
-                Some(&routine.name),
+                &routine.id,
+                &routine.name,
                 routine.agent_id.as_deref(),
                 saved_thread,
                 CONSECUTIVE_FAILURES_REASON_CODE,

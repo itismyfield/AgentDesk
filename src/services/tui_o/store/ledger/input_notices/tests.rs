@@ -490,6 +490,7 @@ fn settled_ownership_never_overrides_prepared_or_uncertain_send() {
         state.apply_for_test(
             Utc::now(),
             LedgerEntry::Prepared {
+                tool_card_members: Vec::new(),
                 reply_to: None,
                 serial: 0,
                 unit_key: input.unit_key.clone().unwrap(),

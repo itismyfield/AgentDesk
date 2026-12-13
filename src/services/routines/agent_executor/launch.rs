@@ -1,6 +1,6 @@
 //! Reservation, durable attempt metadata, and provider launch for agent-backed routines.
 use super::*;
-use crate::services::engine_runtime::health_port::{
+use crate::services::discord::health::health_port::{
     HeadlessDmTurnStart, HeadlessTurnPort, HeadlessTurnReservationView, HeadlessTurnStart,
 };
 use crate::services::routines::provider_choice::{AgentProviderChannels, channel_snowflake};
@@ -101,7 +101,7 @@ impl RoutineAgentExecutor {
         let provider = route.provider;
         let execution_mode = match headless {
             true => surface::headless_backend(&provider, dm_user_id)?,
-            false => execution_mode.for_provider(&provider),
+            false => execution_mode.for_run_mode(run_mode.as_deref(), &provider),
         };
         execution_mode.ensure_provider(&provider)?;
         tracing::info!(
@@ -252,6 +252,8 @@ impl RoutineAgentExecutor {
         });
         if headless {
             surface::mark_headless(&mut metadata);
+        } else if run_mode.as_deref() == Some("thread") {
+            surface::mark_thread(&mut metadata);
         }
         if let Some(model) = route.model.as_deref() {
             metadata["model"] = json!(model);

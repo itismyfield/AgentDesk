@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::services::codex_tui::session::checkpoint::first_user_record_created_since;
-use crate::services::tmux_common::{self as tc, TmuxSourceAuthority};
+use crate::services::session_host::{self, TmuxSourceAuthority};
 use serde_json::{Value, json};
 use std::{fs, io, io::Write, path::Path};
 
@@ -30,7 +30,10 @@ pub(super) mod exports {
 }
 
 fn marker_path(authority: &TmuxSourceAuthority<'_>) -> String {
-    tc::session_temp_path(authority.session(), tc::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT)
+    session_host::session_temp_path(
+        authority.session(),
+        session_host::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT,
+    )
 }
 
 fn linked_marker(
@@ -89,7 +92,7 @@ pub fn preservable_marker(
 }
 
 fn relay_identity(authority: &TmuxSourceAuthority<'_>, path: &str) -> Option<(u64, u64, u64)> {
-    let expected = tc::session_temp_path(authority.session(), "jsonl");
+    let expected = session_host::session_temp_path(authority.session(), "jsonl");
     if Path::new(path).canonicalize().ok()? != Path::new(&expected).canonicalize().ok()? {
         return None;
     }
@@ -371,7 +374,7 @@ fn persist_checkpoint(
 }
 
 pub fn advance_tmux_runtime_binding_offset_under_source_authority(
-    authority: &crate::services::tmux_common::TmuxSourceAuthority<'_>,
+    authority: &session_host::TmuxSourceAuthority<'_>,
     output_path: &str,
     last_offset: u64,
 ) -> bool {

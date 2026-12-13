@@ -1,4 +1,4 @@
-use crate::services::platform::tmux::{PaneLiveness, SessionPresence};
+use crate::services::{platform::tmux::PaneLiveness, session_host::SessionPresence};
 
 pub use crate::domain::host_observation::HostKind;
 
@@ -41,7 +41,7 @@ impl<'a> HostSessionRef<'a> {
     }
 }
 
-/// One-to-one with `platform::tmux::SessionPresence`; no reverse mapping.
+/// One-to-one with `SessionPresence`; no reverse mapping.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostPresence {
     Present,

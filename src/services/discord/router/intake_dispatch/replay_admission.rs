@@ -326,7 +326,7 @@ pub(crate) async fn preflight_source(
     {
         return ReplayPreflight::Defer(ReplayDefer::IdentityUnknown);
     }
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     crate::services::discord::replay_policy::activation::record_read(&input.channel);
     let key = Some(input.request_key.as_str());
     let receipts = match receipt::receipts_for_request(
@@ -478,14 +478,14 @@ pub(crate) async fn prepare_effect_start(
         }
         _ => return Err(StartRefusal::CandidateMismatch),
     };
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     let ack = test_activation::lose_ack(&input.channel, ack);
     let ack = ack.map_err(StartRefusal::Write)?;
     StartPermit::seal(ack, &projection.target).map_err(|_| StartRefusal::PermitMismatch)
 }
 
 /// Lost acknowledgements for tests; activation itself is `replay_policy::activation::test_activation`.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) mod test_activation {
     static ACK_LOST: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 

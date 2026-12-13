@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::session_host;
 use std::future::Future;
 use std::io::Write;
 use std::net::SocketAddr;
@@ -96,7 +97,7 @@ async fn probe_child(
 }
 
 fn writer_child(parent: SocketAddr) {
-    use crate::services::{hang_forensics, tmux_common};
+    use crate::services::hang_forensics;
 
     let env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
     let dedupe_lock = DedupeGuard::acquire();
@@ -211,7 +212,7 @@ fn writer_child(parent: SocketAddr) {
         let (successor, _) = proven(root.path());
         let (locked, lock) = oneshot::channel();
         let holder = tokio::task::spawn_blocking(move || {
-            tmux_common::with_tmux_source_authority(CANARY_TMUX, |_| {
+            session_host::with_tmux_source_authority(CANARY_TMUX, |_| {
                 tokio::runtime::Handle::current().block_on(async move {
                     let mut accept = std::pin::pin!(release.accept());
                     std::future::poll_fn(|cx| {

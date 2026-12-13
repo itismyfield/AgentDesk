@@ -2,6 +2,7 @@
 //! the Bound execution on an in-process Herdr socket, a scripted tmux kept untouched, and PG.
 #![cfg(unix)]
 
+use crate::services::session_host;
 use std::io::Write;
 use std::sync::Arc;
 
@@ -135,7 +136,7 @@ async fn herdr_channel(
 ) -> InjectPane {
     let pane = InjectPane::new(channel, "external");
     let logical = pane.session();
-    let marker = crate::services::tmux_common::session_temp_path(&logical, "host_kind");
+    let marker = session_host::session_temp_path(&logical, "host_kind");
     std::fs::write(marker, "herdr").unwrap();
     rig.answer("pane.read", busy_screen());
     bind_row(rig, pool, token, channel, &logical).await;

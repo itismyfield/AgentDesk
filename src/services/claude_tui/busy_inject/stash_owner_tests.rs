@@ -3,6 +3,7 @@
 use super::*;
 use crate::services::claude_tui::input::submission::tests::{FAST, events, renderer, wait};
 use crate::services::claude_tui::owner_input::{self, Commit, Hold, Pin};
+use crate::services::session_host;
 use crate::services::tui_input::submission_tmux::guarded::transport_tests::Fixture;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -97,13 +98,13 @@ impl Rig {
         )
         .expect("managed scripted pane");
         let nonce = hex(name);
-        let root = crate::services::tmux_common::current_tmux_owner_marker();
+        let root = session_host::current_tmux_owner_marker();
         let context = serde_json::json!({"schema":1,"provider":"claude","created_at":chrono::Utc::now(),"execution_nonce":&nonce,"tmux_session":name,"channel_id":742701,"owner_runtime_root":root,"host":"leaf-test","expected_native_session_id":null,"launch_mode":"fresh","provider_root":null});
         crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation::create(
             serde_json::from_value(context).unwrap(),
         )
         .unwrap();
-        let marker = crate::services::tmux_common::session_temp_path(name, "spawn_nonce");
+        let marker = session_host::session_temp_path(name, "spawn_nonce");
         fs::create_dir_all(Path::new(&marker).parent().unwrap()).unwrap();
         fs::write(marker, &nonce).unwrap();
         Self {
@@ -126,7 +127,7 @@ impl Rig {
     }
 
     fn target(&self) -> serde_json::Value {
-        let root = crate::services::tmux_common::current_tmux_owner_marker();
+        let root = session_host::current_tmux_owner_marker();
         serde_json::json!({"host":"tmux","owner":self.name,"root":root,"execution_nonce":self.nonce,"_attempt":"leaf-attempt"})
     }
 

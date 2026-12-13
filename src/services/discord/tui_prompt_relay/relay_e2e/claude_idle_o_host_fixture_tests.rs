@@ -4,6 +4,7 @@ use crate::services::discord::outbound::o_writer_io::GatewayPort;
 use crate::services::discord::tui_prompt_relay::relay_e2e::{AbortOnDrop, discord_mock};
 use crate::services::provider::ProviderKind;
 use crate::services::provider_teardown::test_support::FakeTmux;
+use crate::services::session_host;
 use crate::services::tmux_common as tc;
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::shadow::{ShadowProvider, SourceId, binding_reader::source_id_for};
@@ -82,10 +83,10 @@ impl Pane {
                 .unwrap();
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         // Mirror the host evidence published by the production tmux launch.
-        tc::host_marker::record_tmux_host_marker(&tmux);
+        session_host::record_tmux_host_marker(&tmux);
         assert_eq!(
-            tc::host_marker::read_host_kind_marker(&tmux),
-            tc::host_marker::HostKindMarker::Known(crate::services::session_host::HostKind::Tmux)
+            session_host::read_host_kind_marker(&tmux),
+            session_host::HostKindMarker::Known(session_host::HostKind::Tmux)
         );
         let context = BindingContext {
             schema: 1,
@@ -104,7 +105,7 @@ impl Pane {
             resume_start: None,
         };
         let prepared = PreparedIncarnation::create(context).unwrap();
-        let script = tc::session_temp_path(&tmux, tc::CLAUDE_TUI_LAUNCH_SCRIPT_TEMP_EXT);
+        let script = session_host::session_temp_path(&tmux, tc::CLAUDE_TUI_LAUNCH_SCRIPT_TEMP_EXT);
         std::fs::write(
             &script,
             format!(
@@ -115,11 +116,11 @@ impl Pane {
         )
         .unwrap();
         std::fs::write(
-            tc::session_temp_path(&tmux, "spawn_nonce"),
+            session_host::session_temp_path(&tmux, "spawn_nonce"),
             &prepared.context.execution_nonce,
         )
         .unwrap();
-        std::fs::write(tc::session_temp_path(&tmux, tc::CLAUDE_TUI_HOOK_SETTINGS_TEMP_EXT),
+        std::fs::write(session_host::session_temp_path(&tmux, tc::CLAUDE_TUI_HOOK_SETTINGS_TEMP_EXT),
             serde_json::json!({"hooks":{"SessionStart":[{"hooks":[{"command":format!("adk hook --session-id {a}")}]}]}}).to_string()).unwrap();
         modified(Path::new(&script), 1800);
         if pending {

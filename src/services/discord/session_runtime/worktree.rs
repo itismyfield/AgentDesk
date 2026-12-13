@@ -5,7 +5,7 @@ use crate::services::git::GitCommand;
 use crate::services::git::worktree_cleanup::{Removal, cleanup, log_preserved};
 use std::path::Path;
 
-pub use crate::services::engine_runtime::session::WorktreeInfo;
+pub use crate::services::discord::health::state::session::WorktreeInfo;
 
 /// Check if a path is a git repo and if another channel already uses it.
 /// Returns the conflicting channel's name if found.

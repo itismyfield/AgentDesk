@@ -143,9 +143,17 @@ pub(super) fn commit_deferred_restart_sentinel(
     nonce: &str,
     guard: &DeferredRestartCancellationGuard,
 ) -> std::io::Result<bool> {
-    if guard.cancelled() || !restart_request_matches(root, "restart_pending", nonce) {
+    let request = std::fs::read_to_string(root.join("restart_pending")).unwrap_or_default();
+    if guard.cancelled()
+        || request.lines().find_map(|line| line.strip_prefix("nonce=")) != Some(nonce)
+    {
         return Ok(false);
     }
+    restart_request_artifact_path(root, "restart_persisted", nonce).ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "restart-nonce-unsafe")
+    })?;
+    super::super::restart_report::record_committed_handoff(&request, nonce)
+        .map_err(std::io::Error::other)?;
     let body = format!(
         "nonce={nonce}\nprovider={}\ncommitted_at={}\n",
         provider.as_str(),

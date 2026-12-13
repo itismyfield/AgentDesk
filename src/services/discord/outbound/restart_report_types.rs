@@ -11,6 +11,7 @@ pub struct RestartReportContext {
     pub current_msg_id: Option<u64>,
     pub channel_name: Option<String>,
 }
+#[cfg(any(test, feature = "test-support"))]
 impl RestartReportContext {
     pub fn from_bridge(
         provider: ProviderKind,
@@ -66,6 +67,8 @@ pub struct RestartCompletionReport {
     pub channel_name: Option<String>,
     #[serde(default)]
     pub user_msg_id: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<u64>,
     #[serde(default)]
     pub generation: u64,
     #[serde(default)]

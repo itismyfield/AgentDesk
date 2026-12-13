@@ -11,10 +11,15 @@ from unittest import mock
 # Load rust_lex module
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 import generate_inventory_docs
+import rust_lex
 from generate_inventory_docs import scan_balanced
 from rust_lex import StripState, cfg_item_end, strip_line
 import audit_maintainability.common as audit_common
 from audit_maintainability.checks import legacy_sqlite
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts" / "ci"))
+import pg_test_classifier
+import rust_test_sources
 
 
 class CfgItemEndTests(unittest.TestCase):
@@ -70,6 +75,32 @@ class CfgItemEndTests(unittest.TestCase):
 
 class RustLexStripperTests(unittest.TestCase):
     """Test rust_lex.StripState and strip_line() stripper behavior."""
+
+    def test_blank_segments_substitutes_only_requested_runs_once(self):
+        source = 'let x = "a\nb"; /* c\nd */ f(); // e\n'
+        comments_removed = 'let x = "a\nb";     \n     f();     \n'
+        code = 'let x =   \n  ;     \n     f();     \n'
+        comments = ["/* c\n", "d */", "// e\n"]
+        literals = ['"a\n', 'b"']
+        comment_only = {rust_lex.COMMENT}
+        both = {rust_lex.COMMENT, rust_lex.LITERAL}
+        newlines = [i for i, char in enumerate(source) if char == "\n"]
+        for kinds, expected, runs in (
+            ((comment_only,), (comments_removed,), comments),
+            ((both, comment_only), (code, comments_removed), literals + comments),
+        ):
+            with (
+                self.subTest(kinds=kinds),
+                mock.patch.object(rust_lex, "re", wraps=rust_lex.re) as regex,
+                mock.patch.object(rust_lex, "_NON_NEWLINE", wraps=rust_lex._NON_NEWLINE) as pattern,
+            ):
+                views = rust_lex.blank_segments(source, *kinds)
+                self.assertEqual(views, expected)
+                for view in views:
+                    self.assertEqual(len(view), len(source))
+                    self.assertEqual([i for i, char in enumerate(view) if char == "\n"], newlines)
+                calls = regex.sub.call_args_list + pattern.sub.call_args_list
+                self.assertCountEqual([call.args[-1] for call in calls], runs)
 
     def test_strip_line_with_state(self):
         """StripState and strip_line should export correctly."""
@@ -157,6 +188,33 @@ class RustLexStripperTests(unittest.TestCase):
         # After b quote should be blanked
         self.assertTrue(any(c == ' ' for c in result[8:]))
 
+
+class PgClassifierExternalModuleTests(unittest.TestCase):
+    def test_external_scan_lexes_only_files_with_declaration_candidates(self):
+        files = {
+            "Cargo.toml": '[package]\nname = "x"\n',
+            "src/lib.rs": "mod plain;\n#[cfg(test)] /* gap */\nmod /* gap */ ext_tests;\n",
+            "src/plain.rs": "pub fn plain() -> u8 { 1 }\n",
+            "src/ext_tests.rs": "#[test]\nfn ext() {}\n",
+        }
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for rel, text in files.items():
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                (root / rel).write_text(text)
+            inventory = rust_test_sources.lib_inventory(root)
+            lexed: list[str] = []
+            real = pg_test_classifier.strip_rust
+
+            def recording(source: str) -> str:
+                lexed.append(source)
+                return real(source)
+
+            with mock.patch.object(pg_test_classifier, "strip_rust", recording):
+                found = pg_test_classifier._external_test_files(root, inventory, [0], [])
+        self.assertEqual(found, {(root / "src/ext_tests.rs").resolve()})
+        self.assertNotIn(files["src/plain.rs"], lexed)
+        self.assertNotIn(files["src/ext_tests.rs"], lexed)
 
 
 class FunctionIndexLineTests(unittest.TestCase):

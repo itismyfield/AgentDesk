@@ -2,8 +2,9 @@ use std::path::Path;
 mod claude_idle;
 
 use crate::services::agent_protocol::RuntimeHandoffKind;
-use crate::services::platform::tmux::{SessionPresence, session_presence};
+use crate::services::platform::tmux::session_presence;
 use crate::services::provider::ProviderKind;
+use crate::services::session_host::{self, SessionPresence};
 
 #[path = "tmux_turn_liveness/cleanup_host.rs"]
 pub mod cleanup_host;
@@ -25,7 +26,7 @@ pub fn provider_session_is_proven_idle(tmux_session_name: &str) -> bool {
     if claude_idle::applies(tmux_session_name) {
         return false;
     }
-    crate::services::tmux_common::with_tmux_source_authority(tmux_session_name, |authority| {
+    session_host::with_tmux_source_authority(tmux_session_name, |authority| {
         provider_session_is_proven_idle_under_authority(authority, unrecoverable).is_ok()
     })
 }
@@ -36,7 +37,7 @@ fn unrecoverable() -> Result<std::path::PathBuf, Option<serde_json::Value>> {
 }
 
 /// Why idle cleanup kept the session, plus an operator diagnostic when transcript recovery ran.
-pub(crate) type IdlePreserved = crate::services::session_host::IdleCleanupPreserved;
+pub(crate) type IdlePreserved = session_host::IdleCleanupPreserved;
 
 /// Keep the final provider probe and kill under the same source authority used
 /// by runtime rebinding, so a replacement binding cannot race an idle decision.
@@ -61,7 +62,7 @@ pub fn kill_proven_idle_provider_session(
 }
 
 pub(crate) fn provider_session_is_proven_idle_under_authority(
-    authority: &crate::services::tmux_common::TmuxSourceAuthority<'_>,
+    authority: &session_host::TmuxSourceAuthority<'_>,
     recover_codex: impl FnOnce() -> Result<std::path::PathBuf, Option<serde_json::Value>>,
 ) -> Result<(), IdlePreserved> {
     let tmux_session_name = authority.session();

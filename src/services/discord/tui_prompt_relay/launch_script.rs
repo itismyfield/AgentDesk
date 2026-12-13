@@ -2,6 +2,9 @@
 //! from it.
 
 use super::*;
+use crate::services::session_host::resolve_session_temp_path;
+#[cfg(test)]
+use crate::services::session_host::session_temp_path;
 
 #[cfg(unix)]
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -38,7 +41,7 @@ pub(super) fn claude_tui_launch_transcript(
 
 #[cfg(unix)]
 fn claude_tui_launch_info(tmux: &str) -> Option<ClaudeTuiLaunchInfo> {
-    let launch_script_path = crate::services::tmux_common::resolve_session_temp_path(
+    let launch_script_path = resolve_session_temp_path(
         tmux,
         crate::services::tmux_common::CLAUDE_TUI_LAUNCH_SCRIPT_TEMP_EXT,
     )?;
@@ -250,10 +253,7 @@ mod tests {
         let mut next = previous.context.clone();
         next.execution_nonce = uuid::Uuid::new_v4().simple().to_string();
         let next = PreparedIncarnation::create(next).unwrap();
-        let marker = crate::services::tmux_common::session_temp_path(
-            &previous.context.tmux_session,
-            "spawn_nonce",
-        );
+        let marker = session_temp_path(&previous.context.tmux_session, "spawn_nonce");
         std::fs::create_dir_all(Path::new(&marker).parent().unwrap()).unwrap();
         std::fs::write(marker, &next.context.execution_nonce).unwrap();
         let captured = HookBindingEnvelope::capture_from_env("claude", |key| {

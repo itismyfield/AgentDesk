@@ -73,7 +73,6 @@ pub(super) async fn run_completion_postlude(
     let resume_clears_session = resume_failure_detected && !state.auto_retry.kept_session();
     let recovery_retry = state.recovery_retry;
     let rx_disconnected = state.rx_disconnected;
-    let tmux_handed_off = state.tmux_handed_off;
     let bridge_output_owner = state.bridge_output_owner;
     let terminal_delivery_committed = state.terminal_delivery_committed;
     let terminal_session_reset_required = state.terminal_session_reset_required;
@@ -89,7 +88,6 @@ pub(super) async fn run_completion_postlude(
     let provider_failure = state.provider_failure;
     let api_friction_reports = state.api_friction_reports;
     let cancelled = state.cancelled;
-    let restart_followup_pending = state.restart_followup_pending;
     let bridge_skip_holder_owns_inflight = state.bridge_skip_holder_owns_inflight;
     let mut completion_guard = state.completion_guard;
     let mut inflight_guard = state.inflight_guard;
@@ -141,7 +139,7 @@ pub(super) async fn run_completion_postlude(
         let indicator =
             super::super::single_message_panel::single_message_panel_spinner_frame(spin_idx);
         let (terminal_projection_settled, committed) =
-            followup_requeue::TerminalProjectionSettled::after(summary.complete(
+            followup::TerminalProjectionSettled::after(summary.complete(
                 complete_bridge_terminal_footer_or_status_panel(
                     shared_owned.as_ref(),
                     gateway.as_ref(),
@@ -182,7 +180,7 @@ pub(super) async fn run_completion_postlude(
         // No terminal projection is needed, so entry to this branch is itself
         // the settled boundary consumed by both queue-admission paths.
         let (terminal_projection_settled, ()) =
-            followup_requeue::TerminalProjectionSettled::after(async {}).await;
+            followup::TerminalProjectionSettled::after(async {}).await;
         terminal_projection_settled.release_completion_admission(
             &completion_guard,
             busy_requeue_outcome.take(),
@@ -285,7 +283,7 @@ pub(super) async fn run_completion_postlude(
         resume_failure_detected,
         recovery_retry,
         rx_disconnected,
-        tmux_handed_off,
+        false,
         bridge_output_owner.is_some(),
         terminal_delivery_committed,
         preserve_inflight_for_cleanup_retry,
@@ -460,8 +458,6 @@ pub(super) async fn run_completion_postlude(
         "watcher_relay"
     } else if bridge_output_owner == Some(BridgeOutputOwner::StandbyRelay) {
         "standby_relay"
-    } else if rx_disconnected && tmux_handed_off && full_response.is_empty() {
-        "tmux_handoff"
     } else if full_response.trim().is_empty() {
         "empty_response"
     } else {
@@ -482,12 +478,12 @@ pub(super) async fn run_completion_postlude(
         Some(turn_id.as_str()),
         turn_outcome,
         turn_duration_ms(turn_start),
-        rx_disconnected && tmux_handed_off && full_response.is_empty(),
+        false,
         dispatch_kind.as_deref(),
     );
     let turn_quality_event_type = if matches!(
         turn_outcome,
-        "completed" | "tmux_handoff" | "watcher_relay" | "standby_relay"
+        "completed" | "watcher_relay" | "standby_relay"
     ) {
         "turn_complete"
     } else {
@@ -509,7 +505,7 @@ pub(super) async fn run_completion_postlude(
             "cancelled": cancelled,
             "recovery_retry": recovery_retry,
             "transport_error": transport_error,
-            "tmux_handoff": rx_disconnected && tmux_handed_off && full_response.is_empty(),
+            "tmux_handoff": false,
             "watcher_relay": bridge_relay_delegated_to_watcher,
             "standby_relay": bridge_output_owner == Some(BridgeOutputOwner::StandbyRelay),
         }),
@@ -745,17 +741,6 @@ pub(super) async fn run_completion_postlude(
             memory_input_tokens,
             memory_output_tokens,
         });
-    }
-
-    if completion_r3.permits_channel_effects()
-        && let Some(attempt) = restart_followup_pending.as_ref()
-    {
-        (shared_owned.runtime_ports.clear_restart_report)(&provider, channel_id.get(), attempt);
-        let ts = chrono::Local::now().format("%H:%M:%S");
-        tracing::info!(
-            "  [{ts}] ✓ Cleared restart report for channel {} (turn completed normally)",
-            channel_id
-        );
     }
 
     let synthetic_cleanup_owned = ownership

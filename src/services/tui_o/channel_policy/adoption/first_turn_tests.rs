@@ -1,6 +1,7 @@
 use super::*;
 use crate::services::agent_protocol::RuntimeHandoffKind::CodexTui;
 use crate::services::provider::CancelToken;
+use crate::services::session_host;
 use crate::services::tui_o::shadow::{SourceId, binding_reader::source_id_for};
 use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
 use crate::services::tui_prompt_dedupe::{self as dedupe, TuiRuntimeBinding};
@@ -47,10 +48,7 @@ impl Admitted {
             (Some(first_prompt_digest("hi")), Some("legacy".into())),
         )
         .unwrap();
-        let marker = PathBuf::from(crate::services::tmux_common::session_temp_path(
-            &tmux,
-            "spawn_nonce",
-        ));
+        let marker = PathBuf::from(session_host::session_temp_path(&tmux, "spawn_nonce"));
         std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
         std::fs::write(marker, &prepared.context.execution_nonce).unwrap();
         let path = sessions.join("rollout.jsonl");
@@ -181,7 +179,7 @@ fn execution_and_prompt_proof_fail_closed_before_publication() {
             ),
             "nonce" => {
                 std::fs::write(
-                    crate::services::tmux_common::session_temp_path(
+                    session_host::session_temp_path(
                         &f.prepared.context.tmux_session,
                         "spawn_nonce",
                     ),

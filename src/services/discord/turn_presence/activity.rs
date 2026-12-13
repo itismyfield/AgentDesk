@@ -1,11 +1,13 @@
 //! Fresh read of a confirmed turn-mode channel's own transcript: idle, busy or unknown.
 //! Effect points only poll within a chunk budget; binding folds and prefix hashes run on a worker.
 
+use crate::services::session_host::with_tmux_source_authority;
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use poise::serenity_prelude::ChannelId;
+use tracing::Instrument as _;
 
 use crate::services::discord::SharedData;
 use crate::services::provider::ProviderKind;
@@ -415,7 +417,7 @@ pub(super) fn with_busy_source(
         ProviderKind::Codex => ShadowProvider::Codex,
         _ => return None,
     };
-    crate::services::tmux_common::with_tmux_source_authority(tmux, |authority| {
+    with_tmux_source_authority(tmux, |authority| {
         let current = crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session_under_source_authority(authority)?;
         if (
             current.runtime_kind,
@@ -488,7 +490,9 @@ pub async fn reading_now(
     channel: ChannelId,
 ) -> Reading {
     // Bound callers' future sizes as the observation's database paths grow.
-    Box::pin(read_now(shared, provider, channel, false)).await
+    Box::pin(read_now(shared, provider, channel, false))
+        .instrument(crate::logging::pg_census::path("turn_presence.read"))
+        .await
 }
 
 async fn read_now(
@@ -1129,7 +1133,7 @@ impl Ports for LivePorts {
 
     #[cfg(all(unix, any(test, feature = "test-support")))]
     fn session_present(&self, session: &str) -> bool {
-        use crate::services::platform::tmux::{SessionPresence, session_presence};
+        use crate::services::{platform::tmux::session_presence, session_host::SessionPresence};
         session_presence(session) != SessionPresence::Missing
     }
 

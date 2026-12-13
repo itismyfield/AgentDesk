@@ -2,6 +2,7 @@
 //! so a restart between that record and the attach still attaches the Pending row.
 
 use super::NotDurableReason;
+use crate::services::session_host::{self, with_tmux_source_authority};
 use crate::services::tui_prompt_dedupe::binding_context::{CapturedContext, HookBindingEnvelope};
 use crate::services::tui_prompt_dedupe::binding_events::{
     CauseSource, Committed, HookSignal, Proposal, herdr_resume_launch, logged_by, record_source,
@@ -45,8 +46,8 @@ pub(super) fn record(
     };
     let nonce = context.execution_nonce.as_str();
     // A start logged once a termination chose this execution would name a pane about to close.
-    let committed = crate::services::tmux_common::with_tmux_source_authority(tmux, |_| {
-        (!crate::services::session_host::execution_closing(nonce)).then(|| record_source(&proposal))
+    let committed = with_tmux_source_authority(tmux, |_| {
+        (!session_host::execution_closing(nonce)).then(|| record_source(&proposal))
     });
     let Some(committed) = committed else {
         return Err(NotDurableReason::ExecutionChanged);

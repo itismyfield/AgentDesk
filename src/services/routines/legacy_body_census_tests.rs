@@ -269,7 +269,7 @@ async fn due_census_tick_collects_both_hosts_and_posts_one_verdict_pg() {
                 agent_id: None,
                 fallback_agent_id: None,
                 max_retries: Some(0),
-                script_ref: script_ref.into(),
+                script_ref: Some(script_ref.into()),
                 name: case.into(),
                 status: None,
                 execution_strategy: "persistent".into(),

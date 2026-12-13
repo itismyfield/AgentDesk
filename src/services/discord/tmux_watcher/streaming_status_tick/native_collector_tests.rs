@@ -1,4 +1,5 @@
 //! Native collector, sink, and receipt test with synthetic JSONL and local HTTP.
+use crate::services::session_host;
 use crate::services::discord::tmux::tmux_watcher::streaming_status_tick::committed_progress_test_support::{TRAILING_BODY, capture_warns, isolate_root, recorder_for_cycle, seed_recovered_row};
 use crate::services::discord::inflight::{InflightTurnIdentity, load_inflight_state, save_inflight_state};
 use crate::services::discord::tmux::tmux_watcher::turn_stream_collector::*;
@@ -77,7 +78,7 @@ fn native_collector_case(test_name: &str, mode: u8) {
     crate::config_live_reload::install(crate::config::Config::default());
     capture_warns(async {
         let (mut fx, mut row) = seed_recovered_row(root.root.path(), 5834);
-        let marker = crate::services::tmux_common::session_temp_path(&fx.tmux, "generation");
+        let marker = session_host::session_temp_path(&fx.tmux, "generation");
         std::fs::write(&marker, b"1").unwrap();
         let mut data = format!(
             "{}\n",

@@ -46,11 +46,11 @@ Use the statechart wrapper with the model and view in a scratch directory. Set `
 
 ```sh
 scratch=$(mktemp -d)
-mkdir "$scratch/session-lifecycle"
+mkdir -p "$scratch/session-lifecycle" "$scratch/expected/session-lifecycle"
 cp docs/statecharts/session-lifecycle/ClaudeColdLaunchBinding* \
   docs/statecharts/session-lifecycle/claude-cold-launch-binding.view.mjs \
   "$scratch/session-lifecycle/"
-rg '^session-lifecycle/ClaudeColdLaunchBinding' docs/statecharts/expected.tsv > "$scratch/expected.tsv"
+cp docs/statecharts/expected/session-lifecycle/ClaudeColdLaunchBinding.tsv "$scratch/expected/session-lifecycle/"
 python3 scripts/ci/statecharts_tlc.py --root "$scratch" --java "$JAVA" --jar "$TLA2TOOLS"
 model="$scratch/session-lifecycle/ClaudeColdLaunchBinding"
 for config in Before After NoRegistration NoBind; do
@@ -60,4 +60,4 @@ for config in Before After NoRegistration NoBind; do
 done
 ```
 
-The wrapper exits 0 for After and 1 for each expected red config. The scoped TLC runner checks that every broken rule matches `expected.tsv`.
+The wrapper exits 0 for After and 1 for each expected red config. The scoped TLC runner checks every broken rule against `expected/session-lifecycle/ClaudeColdLaunchBinding.tsv`.

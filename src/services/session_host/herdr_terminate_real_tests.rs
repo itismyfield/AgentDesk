@@ -612,7 +612,7 @@ pub(crate) async fn launch(
         channel_id: channel.to_string(),
         logical_key: logical.into(),
         owner_node: NODE.into(),
-        runtime_root: crate::services::tmux_common::current_tmux_owner_marker(),
+        runtime_root: crate::services::session_host::current_tmux_owner_marker(),
     };
     let launch = || HerdrLaunch {
         endpoint: Some(real.launch_endpoint()),

@@ -36,6 +36,7 @@ use super::SharedData;
 use crate::services::maintenance::runtime_retention;
 use crate::services::provider::ProviderKind;
 use crate::services::tui_prompt_dedupe::{TuiPromptAnchor, clear_prompt_anchor_for_response};
+use poise::serenity_prelude::ChannelId;
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::{fs, io, path::Path};
@@ -75,9 +76,8 @@ pub use state::{
     records_for_channel, restart_orphan_independent_pane_ready, root,
 };
 use state::{
-    active_worker_guard_for_spawn, committed_foreign_complete_finalize_context,
-    foreign_inflight_matches_session, output_capture_offset, restart_orphan_evidence_at,
-    restart_orphan_pane_ready_for_input, stale_foreign_cancel_finalize_context,
+    active_worker_guard_for_spawn, foreign_finalize_context, foreign_inflight_matches_session,
+    output_capture_offset, restart_orphan_evidence_at, restart_orphan_pane_ready_for_input,
     stale_foreign_inflight_is_reclaimable_at, stale_foreign_probe, take_retired,
     update_claim_attempt_count,
 };
@@ -609,7 +609,23 @@ fn record_deferred_claim_marker_if_watcher_owned(record: &TuiDirectPendingStart)
 /// Fail-soft: an unparseable provider only warns — the ABORT path is otherwise
 /// unchanged (pre-#3540 behavior: the follow-up waits for the sweep).
 fn promote_queued_follow_up_after_abort(shared: &Arc<SharedData>, record: &TuiDirectPendingStart) {
-    let Some(provider) = crate::services::provider::ProviderKind::from_str(&record.provider) else {
+    let kickoff = super::schedule_deferred_idle_queue_kickoff;
+    #[cfg(any(test, feature = "test-support"))]
+    let kickoff = {
+        let _: fn(Arc<SharedData>, ProviderKind, ChannelId, &'static str) = kickoff;
+        |_, _, _, _| {
+            POST_ABORT_PROMOTE_CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    };
+    promote_queued_follow_up_after_abort_with(shared, record, kickoff);
+}
+
+fn promote_queued_follow_up_after_abort_with(
+    shared: &Arc<SharedData>,
+    record: &TuiDirectPendingStart,
+    kickoff: impl FnOnce(Arc<SharedData>, ProviderKind, ChannelId, &'static str),
+) {
+    let Some(provider) = ProviderKind::from_str(&record.provider) else {
         tracing::warn!(
             provider = %record.provider,
             channel_id = record.channel_id,
@@ -618,25 +634,14 @@ fn promote_queued_follow_up_after_abort(shared: &Arc<SharedData>, record: &TuiDi
         );
         return;
     };
-    let channel_id = poise::serenity_prelude::ChannelId::new(record.channel_id);
+    let channel_id = ChannelId::new(record.channel_id);
     tracing::info!(
         provider = provider.as_str(),
         channel_id = record.channel_id,
         anchor_message_id = record.anchor_message_id,
         "tui_direct_pending_start: post-abort queue promote — kicking the existing mailbox dispatch once so a queued follow-up is not parked until the ⏳ sweep; NO inflight is cleared/reset/deleted (#3540 B′)"
     );
-    #[cfg(any(test, feature = "test-support"))]
-    {
-        // Test seam: record that the promote fired exactly once without spawning
-        // the real detached kickoff task (which would leak past the test and, with
-        // a test `shared`, has no cached ctx/token to act on anyway). Production
-        // (below) takes the real path.
-        POST_ABORT_PROMOTE_CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let _ = (shared, channel_id, &provider);
-        return;
-    }
-    #[cfg(not(any(test, feature = "test-support")))]
-    super::schedule_deferred_idle_queue_kickoff(
+    kickoff(
         shared.clone(),
         provider,
         channel_id,

@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 
 use super::SharedData;
-use crate::services::engine_runtime::health_port::{SlotResetOutcome, SlotResetVerdict};
+use crate::services::discord::health::health_port::{SlotResetOutcome, SlotResetVerdict};
 use crate::services::provider::ProviderKind;
 
 pub(crate) use super::host_defer_gate::{configured_refusal, host_decision_of};
@@ -292,7 +292,7 @@ impl ManagedResetVerdict {
         let cleared = super::mailbox_clear_channel(&shared, &provider, channel_id).await;
         if let Some(token) = cleared.removed_token {
             let policy = crate::domain::tmux_cleanup::TmuxCleanupPolicy::PreserveSession;
-            let stop = super::turn_bridge::stop_approved_turn;
+            let stop = super::turn_stop::stop_approved_turn;
             stop(
                 &provider,
                 &token,

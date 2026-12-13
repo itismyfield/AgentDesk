@@ -3347,7 +3347,7 @@ mod rebind_origin_reap_tests {
             .as_deref()
             .expect("watcher-owned test row has a tmux session");
         let generation_path =
-            crate::services::tmux_common::session_temp_path(session, "generation");
+            crate::services::session_host::session_temp_path(session, "generation");
         if let Some(parent) = std::path::Path::new(&generation_path).parent() {
             std::fs::create_dir_all(parent).expect("create runtime sessions dir");
         }

@@ -127,7 +127,8 @@ pub async fn cleanup_expired_sessions(shared: &Arc<SharedData>) {
         };
         candidate.session_key = Some(key);
         let safe = tokio::task::spawn_blocking(move || {
-            use crate::services::platform::tmux::{SessionPresence, session_presence};
+            use crate::services::platform::tmux::session_presence;
+            use crate::services::session_host::SessionPresence;
             match session_presence(&tmux_name) {
                 SessionPresence::Missing => true,
                 SessionPresence::Present => {

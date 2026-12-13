@@ -2,6 +2,7 @@
 
 use super::super::CanaryFixture;
 use super::*;
+use crate::services::session_host;
 
 pub(super) fn persisted_queue_bytes(fixture: &CanaryFixture) -> Vec<u8> {
     let path = crate::services::discord::runtime_store::discord_pending_queue_root()
@@ -114,13 +115,10 @@ async fn restored_head_stays_held(refusal: Refusal) {
         fixture.alive.store(false, Ordering::SeqCst);
         crate::services::session_backend::remove_process_session(CANARY_TMUX);
     }
-    let nonce_path = PathBuf::from(crate::services::tmux_common::session_temp_path(
+    let nonce_path = PathBuf::from(session_host::session_temp_path(CANARY_TMUX, "spawn_nonce"));
+    let ownership_path = PathBuf::from(session_host::session_temp_path(
         CANARY_TMUX,
-        "spawn_nonce",
-    ));
-    let ownership_path = PathBuf::from(crate::services::tmux_common::session_temp_path(
-        CANARY_TMUX,
-        crate::services::tmux_common::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT,
+        session_host::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT,
     ));
     match refusal {
         Refusal::OtherSpawnNonce => {
@@ -139,7 +137,7 @@ async fn restored_head_stays_held(refusal: Refusal) {
             fixture.fake.mark_dead_pane();
             assert_eq!(
                 crate::services::platform::tmux::session_presence(CANARY_TMUX),
-                crate::services::platform::tmux::SessionPresence::Present,
+                session_host::SessionPresence::Present,
             );
             assert_eq!(
                 crate::services::platform::tmux::pane_liveness(CANARY_TMUX),

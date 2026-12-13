@@ -1,8 +1,8 @@
 //! A scheduled start under the channel's own key on a bound Herdr execution: it waits for that
 //! execution's idle, then runs once as its own turn.
 use super::*;
-use crate::services::engine_runtime::health_port::OwnerInputRuntimePort;
-use crate::services::engine_runtime::health_port::owner_input::{OwnerInput, owner_input_actor};
+use crate::services::discord::health::health_port::OwnerInputRuntimePort;
+use crate::services::discord::health::health_port::owner_input::{OwnerInput, owner_input_actor};
 use crate::services::routines::store::{ClaimedRoutineRun, RoutineRecord};
 use crate::services::routines::{NewRoutine, RoutineStore};
 use crate::test_support::wait::{WAIT_CAP, await_within};
@@ -174,7 +174,7 @@ async fn attach_routine(store: &RoutineStore, strategy: &str) -> RoutineRecord {
             agent_id: Some("busy-entry".into()),
             fallback_agent_id: None,
             max_retries: Some(0),
-            script_ref: "settlement.js".into(),
+            script_ref: Some("settlement.js".into()),
             name: "Herdr routine".into(),
             status: None,
             execution_strategy: strategy.into(),

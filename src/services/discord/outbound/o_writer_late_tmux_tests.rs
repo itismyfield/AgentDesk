@@ -2,6 +2,7 @@
 //! PATH and runtime-root changes exist only in an isolated child process.
 
 use super::*;
+use crate::services::session_host;
 use crate::services::tui_o::shadow::ShadowProvider;
 use crate::services::tui_o::shadow::binding_reader::source_id_for;
 use crate::services::tui_o::writer::adoption::{self, Hold};
@@ -257,7 +258,7 @@ fn late_adopt_real_private_tmux_live_absent_error_and_snapshot_recheck() {
     assert!(snapshot.owed().is_none() && snapshot.abandoned().is_none());
     assert!(snapshot.recheck(&legacy, &events, channel).is_ok());
 
-    crate::services::tmux_common::with_tmux_source_authority(&session, |_| {
+    session_host::with_tmux_source_authority(&session, |_| {
         let candidate = crate::services::tui_o::channel_policy::Candidate::reserved_late_for_test();
         let _adoption = candidate.lock_for_test();
         let started = Instant::now();

@@ -382,6 +382,7 @@ fn multipart_anchor_needs_every_piece_posted() {
             e.writer
                 .store()
                 .append_ledger(LedgerEntry::Prepared {
+                    tool_card_members: Vec::new(),
                     reply_to: None,
                     notice_origin: None,
                     serial: i as u64,
@@ -398,6 +399,7 @@ fn multipart_anchor_needs_every_piece_posted() {
                 .append_ledger(LedgerEntry::Posted {
                     serial: i as u64,
                     msg_id: 101 + i as u64,
+                    tool_card_members: Vec::new(),
                     confirmation: None,
                 })
                 .unwrap();
@@ -411,6 +413,7 @@ fn multipart_anchor_needs_every_piece_posted() {
         e.writer
             .store()
             .append_ledger(LedgerEntry::Prepared {
+                tool_card_members: Vec::new(),
                 reply_to: None,
                 notice_origin: None,
                 serial,
@@ -427,6 +430,7 @@ fn multipart_anchor_needs_every_piece_posted() {
             .append_ledger(LedgerEntry::Posted {
                 serial,
                 msg_id: 101 + serial,
+                tool_card_members: Vec::new(),
                 confirmation: None,
             })
             .unwrap();

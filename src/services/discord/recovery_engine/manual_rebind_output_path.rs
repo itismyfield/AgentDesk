@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::session_host::session_temp_path;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct SavedOutputPathActivity {
@@ -215,7 +216,7 @@ fn fresher_claude_tui_selector_transcript_path(
     session_cache_selector_state: Option<&SessionCacheSelectorState>,
     claude_home: Option<&std::path::Path>,
 ) -> Option<std::path::PathBuf> {
-    let wrapper_path = crate::services::tmux_common::session_temp_path(tmux_session_name, "jsonl");
+    let wrapper_path = session_temp_path(tmux_session_name, "jsonl");
     let wrapper_activity =
         metadata_mtime_unix_nanos(std::path::Path::new(&wrapper_path)).unwrap_or(0);
     claude_tui_selector_transcript_candidates(provider, session_cache_selector_state, claude_home)

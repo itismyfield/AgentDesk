@@ -8,7 +8,9 @@ use sqlx::PgPool;
 
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::discord::health::routine_ports::build_routine_discord_logger;
-use crate::services::routines::execution_mode::{ExecutionDefinition, RoutineExecutionMode};
+use crate::services::routines::execution_mode::{
+    ExecutionDefinition, RoutineExecutionMode, RunnerSpec,
+};
 use crate::services::routines::runtime::RoutineRunOutcome;
 use crate::services::routines::store::{NewRoutine, RoutinePatch, RoutineStore};
 
@@ -25,7 +27,7 @@ fn routine(name: &str) -> NewRoutine {
         agent_id: Some("boot-agent".into()),
         fallback_agent_id: None,
         max_retries: Some(0),
-        script_ref: format!("{name}.js"),
+        script_ref: Some(format!("{name}.js")),
         name: name.into(),
         status: None,
         execution_strategy: "fresh".into(),
@@ -54,7 +56,7 @@ async fn setup() -> (TestPostgresDb, PgPool, RoutineStore) {
 async fn headless(store: &RoutineStore, name: &str, limit: i32) -> String {
     let definition = ExecutionDefinition {
         mode: RoutineExecutionMode::Headless,
-        runner: json!({"kind": "quickjs", "script_ref": format!("{name}.js")}),
+        runner: RunnerSpec::quickjs(&format!("{name}.js")),
     };
     store
         .attach_routine_with_execution(routine(name), Some(&definition), limit)
@@ -172,7 +174,7 @@ async fn headless_streak_notifies_n_times_then_one_incident_then_merged_notices_
     let attention = RoutineRunOutcome {
         run_id: claimed.run_id,
         routine_id: attached.id,
-        script_ref: attached.script_ref,
+        script_ref: attached.script_ref.unwrap(),
         ..outcome
     };
     assert_eq!(
@@ -305,7 +307,7 @@ async fn a_headless_routine_logs_no_lifecycle_event_and_no_census_verdict_pg() {
     let census = crate::services::routines::legacy_body_census::SCRIPT_REF;
     let definition = ExecutionDefinition {
         mode: RoutineExecutionMode::Headless,
-        runner: json!({"kind": "quickjs", "script_ref": census}),
+        runner: RunnerSpec::quickjs(&census),
     };
     let mut seen = Vec::new();
     // The same census routine: headless, then null-mode with and without an agent as controls.
@@ -316,7 +318,7 @@ async fn a_headless_routine_logs_no_lifecycle_event_and_no_census_verdict_pg() {
         ("agentless", None, false),
     ] {
         let mut row = routine(name);
-        row.script_ref = census.to_string();
+        row.script_ref = Some(census.to_string());
         row.agent_id = agent.then(|| "boot-agent".to_string());
         let attached = store.attach_routine_with_execution(row, definition, 3);
         let attached = attached.await.unwrap();
@@ -364,7 +366,7 @@ async fn a_headless_routine_logs_no_lifecycle_event_and_no_census_verdict_pg() {
     // A census run whose mode cannot be read is not assumed to have a thread: nothing is
     // recorded or resolved for it.
     let mut row = routine("unread");
-    (row.script_ref, row.agent_id) = (census.to_string(), None);
+    (row.script_ref, row.agent_id) = (Some(census.to_string()), None);
     let attached = store
         .attach_routine_with_execution(row, None, 3)
         .await
@@ -406,7 +408,7 @@ async fn a_headless_run_recovered_after_a_restart_posts_nothing_in_a_saved_threa
     let logger = build_routine_discord_logger(Arc::new(pool.clone()), None);
     let definition = ExecutionDefinition {
         mode: RoutineExecutionMode::Headless,
-        runner: json!({"kind": "quickjs", "script_ref": "nightly.js"}),
+        runner: RunnerSpec::quickjs(&"nightly.js"),
     };
     let mut seen = Vec::new();
     // Both routines kept a thread from before; the null-mode one is the control.
@@ -483,7 +485,8 @@ async fn every_notice_of_a_run_its_thread_failed_goes_to_the_primary_channel_pg(
         .flat_map(|way| [(way, "plain.js"), (way, census)])
     {
         let mut row = routine(&format!("{}-{}", way.unwrap_or("other"), script.len()));
-        (row.script_ref, row.discord_thread_id) = (script.to_string(), Some(SAVED.to_string()));
+        (row.script_ref, row.discord_thread_id) =
+            (Some(script.to_string()), Some(SAVED.to_string()));
         let attached = store.attach_routine_with_execution(row, None, 3);
         let attached = attached.await.unwrap();
         let run_id = claim(&store).await;

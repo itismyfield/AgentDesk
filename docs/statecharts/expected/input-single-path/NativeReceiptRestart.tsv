@@ -1,0 +1,3 @@
+input-single-path/NativeReceiptRestartBefore.cfg	NativeReceiptRestart	NoBootHeld	ReceiptEventuallySettled
+input-single-path/NativeReceiptRestartFixed.cfg	NativeReceiptRestart	-	-
+input-single-path/NativeReceiptRestartMarkerStrict.cfg	NativeReceiptRestart	NoBootHeld	ReceiptEventuallySettled

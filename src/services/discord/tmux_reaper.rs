@@ -14,8 +14,8 @@ use super::host_teardown_gate::shared_teardown;
 use super::inflight::KeyedTeardown;
 use crate::services::platform::tmux::PaneLiveness;
 use crate::services::provider::{ProviderKind, parse_provider_and_channel_from_tmux_name};
-use crate::services::session_host::HostLiveness;
-use crate::services::tmux_common::current_tmux_owner_marker;
+use crate::services::session_host::current_tmux_owner_marker;
+use crate::services::session_host::{self, HostLiveness};
 use crate::services::tmux_diagnostics::{
     probe_tmux_session_pane_liveness, record_tmux_exit_reason,
 };
@@ -1503,7 +1503,7 @@ async fn kill_unified_thread_session(
     let target = name.clone();
     tokio::task::spawn_blocking(move || {
         record_tmux_exit_reason(&target, "unified-thread run completed");
-        crate::services::session_host::TmuxHost.kill(&target, "unified-thread run completed");
+        session_host::TmuxHost.kill(&target, "unified-thread run completed");
     })
     .await
     .ok()?;

@@ -45,9 +45,10 @@ def _run(allowlist: set[str]) -> Iterable[Finding]:
         rel = rel_posix(path)
         if any(rel.startswith(parent) for parent in ALLOWED_PARENTS):
             continue
-        text = strip_rust_comments(read_text(path))
-        # Cheap window: when both a write-call and an alias literal appear
-        # in the same file, surface the alias literal lines.
+        raw = read_text(path)
+        if "/*" not in raw and not any(fragment in raw for fragment in ALIAS_FRAGMENTS):
+            continue
+        text = strip_rust_comments(raw)
         if not WRITE_HINT.search(text):
             continue
         for fragment in ALIAS_FRAGMENTS:

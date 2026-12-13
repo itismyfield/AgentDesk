@@ -5,6 +5,7 @@ use super::*;
 use crate::services::discord::recovery_engine::herdr_reader::{
     ReconnectCounts, reconnect_counts, reconnect_restarted_herdr_with_shared,
 };
+use crate::services::session_host;
 
 #[path = "root_replaced_recovery_tests.rs"]
 mod root_replaced_recovery_tests;
@@ -234,7 +235,7 @@ pub(super) fn clear_pending(fx: &Fixture, cleared: &str) -> std::path::PathBuf {
         cause: CauseSource::Hook(BindingCause::Clear),
         hook: Some(&hook),
     };
-    crate::services::tmux_common::with_tmux_source_authority(fx.logical(), |_| {
+    session_host::with_tmux_source_authority(fx.logical(), |_| {
         binding_events::record_pending(&proposal).unwrap();
     });
     use crate::services::tui_prompt_dedupe::binding_context::{

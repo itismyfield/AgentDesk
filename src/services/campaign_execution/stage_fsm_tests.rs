@@ -10,6 +10,18 @@ fn action(state: &CampaignState, id: &str) -> ActionState {
 }
 
 #[test]
+fn current_run_borrows_the_assigned_run_or_rejects_a_missing_run() {
+    let (mut state, _) = assigned();
+    let run = current_run(&state).unwrap();
+    assert!(std::ptr::eq(run, state.run.as_ref().unwrap()));
+    state.run = None;
+    assert_eq!(
+        current_run(&state),
+        Err(Rejection::new(RejectionCode::StaleRun))
+    );
+}
+
+#[test]
 fn interrupted_node_gets_no_new_general_action_but_late_facts_still_land() {
     let (mut state, work_a) = assigned();
     let other = work("c", "work-c");

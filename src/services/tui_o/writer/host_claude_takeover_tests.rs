@@ -4,6 +4,7 @@
 use super::super::late_host::Legacy;
 use super::*;
 use crate::config::Config;
+use crate::services::session_host;
 use crate::services::tui_o::writer::host::{ManagedWriterHandle, start_managed};
 use std::collections::BTreeMap;
 use std::sync::atomic::AtomicU64;
@@ -262,7 +263,20 @@ async fn reserved_for_with_custody(
     custody: Custody,
     before: impl FnOnce(&Harness, &Binds) -> PathBuf,
 ) -> Reserved {
-    let harness = fresh_on(channel);
+    let mut fixture = reservation(fresh_on(channel), parent, custody, before);
+    fixture.start_host();
+    polls(3).await;
+    assert_eq!(reserved_adoption(channel), Adoption::Deferred);
+    fixture
+}
+
+fn reservation(
+    harness: Harness,
+    parent: Option<u64>,
+    custody: Custody,
+    before: impl FnOnce(&Harness, &Binds) -> PathBuf,
+) -> Reserved {
+    let channel = harness.channel_id;
     harness.gate.acquired();
     let reserved = reserve_for(channel, parent);
     p5::set_test_root(Some(harness._runtime.path()));
@@ -276,18 +290,14 @@ async fn reserved_for_with_custody(
         frontier: AtomicU64::new(0),
     });
     *io.legacy.lock().unwrap() = Some(legacy.clone());
-    let mut fixture = Reserved {
+    Reserved {
         harness,
         io,
         legacy,
         binds,
         host: None,
         _reserved: reserved,
-    };
-    fixture.start_host();
-    polls(3).await;
-    assert_eq!(reserved_adoption(channel), Adoption::Deferred);
-    fixture
+    }
 }
 
 fn reserved_adoption(channel: u64) -> Adoption {
@@ -361,9 +371,9 @@ async fn reserved_child_preserves_old_source_offer_but_holds_reused_turn_nonce_o
         (None, cutover::claude_thread::launch_policy(CH)),
     )
     .unwrap();
-    crate::services::tmux_common::host_marker::record_tmux_host_marker(&f.binds.tmux);
+    session_host::record_tmux_host_marker(&f.binds.tmux);
     std::fs::write(
-        crate::services::tmux_common::session_temp_path(&f.binds.tmux, "spawn_nonce"),
+        session_host::session_temp_path(&f.binds.tmux, "spawn_nonce"),
         &launch.context.execution_nonce,
     )
     .unwrap();
@@ -402,6 +412,14 @@ async fn seed_resume_row(pool: &sqlx::PgPool, channel: u64, tmux: &str) {
 
 #[cfg(unix)]
 fn mark_fixture_launch(f: &Reserved, native: &str, resume: bool) -> String {
+    fixture_launch(f, native, resume).context.execution_nonce
+}
+
+fn fixture_launch(
+    f: &Reserved,
+    native: &str,
+    resume: bool,
+) -> crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation {
     use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
     let policy = cutover::claude_thread::launch_policy(f.binds.channel);
     assert!(policy.is_some());
@@ -415,14 +433,14 @@ fn mark_fixture_launch(f: &Reserved, native: &str, resume: bool) -> String {
         (None, policy),
     )
     .unwrap();
-    crate::services::tmux_common::host_marker::record_tmux_host_marker(&f.binds.tmux);
+    session_host::record_tmux_host_marker(&f.binds.tmux);
     std::fs::write(
-        crate::services::tmux_common::session_temp_path(&f.binds.tmux, "spawn_nonce"),
+        session_host::session_temp_path(&f.binds.tmux, "spawn_nonce"),
         &launch.context.execution_nonce,
     )
     .unwrap();
     crate::services::tmux_common::write_tmux_runtime_kind_marker(&f.binds.tmux, ClaudeTui).unwrap();
-    launch.context.execution_nonce
+    launch
 }
 
 #[cfg(unix)]
@@ -732,6 +750,172 @@ async fn exercise_replaced_pending(pool: &sqlx::PgPool, channel: u64, parent: u6
     f.stop_host().await;
 }
 
+#[tokio::test(start_paused = true)]
+async fn first_claude_thread_answer_before_pending_restore() {
+    first_thread_answer(FirstTurnOrder::AnswerFirst).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn first_claude_thread_answer_after_pending_restore() {
+    first_thread_answer(FirstTurnOrder::RestoreFirst).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn first_claude_thread_answer_survives_a_blocked_intake_fence() {
+    first_thread_answer(FirstTurnOrder::FenceBlocked).await;
+}
+
+enum FirstTurnOrder {
+    AnswerFirst,
+    RestoreFirst,
+    FenceBlocked,
+}
+
+async fn first_thread_answer(order: FirstTurnOrder) {
+    use crate::services::claude::{emit_claude_tui_watcher_handoff, tui_session_launch};
+    use crate::services::discord::inflight;
+    use crate::services::discord::turn_bridge::terminal_outcome_delivery::{
+        delivery_epilogue_test_support::{
+            DRIVER_BODY, DRIVER_CHANNEL_ID as CH, DRIVER_TMUX_SESSION as TMUX, ReplaceBehaviour,
+            TerminalDeliveryDriver,
+        },
+        rowless_receipt_test_support::{run, run_postlude},
+    };
+    use crate::services::observability::metrics;
+    use crate::services::provider::ProviderKind;
+    use crate::services::tui_prompt_dedupe::{evict_dead_tmux_mirror, pending};
+    use tokio::time::{Instant, timeout};
+
+    let mut driver = TerminalDeliveryDriver::new(ReplaceBehaviour::Edited, 0);
+    evict_dead_tmux_mirror(TMUX);
+    let mut f = reservation(
+        Harness::before_adoption(CH),
+        Some(CH + 9),
+        Custody::Row,
+        |h, _| {
+            h._runtime
+                .path()
+                .join("project")
+                .join(format!("{SESSION}.jsonl"))
+        },
+    );
+    f.binds.tmux = TMUX.into();
+    let (started, ready) = tokio::sync::oneshot::channel();
+    *f.io.on_facts.lock().unwrap() = Some(Box::new(move || started.send(()).unwrap()));
+    f.start_host();
+    let limit = Duration::from_secs(3);
+    timeout(limit, ready).await.unwrap().unwrap();
+    assert_eq!(reserved_adoption(CH), Adoption::Deferred);
+    tui_session_launch::install_claude_thread_writer_policy_for_test();
+    let launch = fixture_launch(&f, SESSION, false);
+    let path = &f.legacy.path;
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    assert!(tui_session_launch::register_reserved_thread_launch(
+        Some(CH),
+        TMUX,
+        &launch,
+        (SESSION, path)
+    ));
+    assert!(p5::pending_seq(CH, TMUX, SESSION).is_some());
+    let post = Arc::new(tokio::sync::Notify::new());
+    let posted = post.clone();
+    *f.harness.port.on_post.lock().unwrap() = Some(Box::new(move || posted.notify_one()));
+    let start = Instant::now();
+    std::fs::write(path, prompted()).unwrap();
+    if matches!(order, FirstTurnOrder::FenceBlocked) {
+        *f.io.fence_error.lock().unwrap() = Some("intake unavailable".into());
+    }
+    if matches!(order, FirstTurnOrder::RestoreFirst) {
+        let (written, init) = tokio::sync::oneshot::channel();
+        test_hook::set(CH, Step::AfterWrite, move || {
+            written.send(()).unwrap();
+            Ok(())
+        });
+        let launch = pending::LaunchTranscript {
+            session_id: SESSION.into(),
+            transcript: path.clone(),
+        };
+        pending::restore_claude_pane(TMUX, CH, Some(launch), |_, _| unreachable!());
+        timeout(limit, init).await.unwrap().unwrap();
+        assert_eq!(reserved_adoption(CH), Adoption::Committed);
+    }
+    append(path, &answer("m1", DRIVER_BODY));
+    append(path, &turn_end());
+    let (sender, _rx) = std::sync::mpsc::channel();
+    emit_claude_tui_watcher_handoff(&sender, path.to_str().unwrap(), TMUX, path);
+    assert!(start.elapsed() < limit);
+    if !matches!(order, FirstTurnOrder::RestoreFirst) {
+        assert_eq!(reserved_adoption(CH), Adoption::Deferred);
+    }
+    if matches!(order, FirstTurnOrder::FenceBlocked) {
+        std::fs::write(session_host::session_temp_path(TMUX, "spawn_nonce"), "").unwrap();
+        assert_eq!(
+            cutover::BodyClaim::tmux(CH, Some(TMUX)).peek(),
+            Err(cutover::IdentityError::ChildDeliveryHeld)
+        );
+    }
+    let row = &mut driver.inflight;
+    row.runtime_kind = Some(ClaudeTui);
+    row.output_path = Some(path.display().to_string());
+    row.session_id = Some(SESSION.into());
+    row.turn_start_offset = Some(0);
+    row.full_response = DRIVER_BODY.into();
+    inflight::save_inflight_state(row).unwrap();
+    let leaks = || {
+        metrics::snapshot()
+            .iter()
+            .filter(|row| row.channel_id == CH && row.provider == "claude")
+            .map(|row| row.relay_uncommitted_inflight_cleared)
+            .sum::<u64>()
+    };
+    let before = leaks();
+    let (ctx, state) = driver.parts();
+    let completion = async {
+        let output = run(ctx, state).await;
+        run_postlude(&driver, output, false, false).await;
+    };
+    tokio::pin!(completion);
+    if matches!(order, FirstTurnOrder::FenceBlocked) {
+        let (attempted, fence) = tokio::sync::oneshot::channel();
+        test_hook::set(CH, Step::BeforeFence, move || {
+            attempted.send(()).unwrap();
+            Ok(())
+        });
+        tokio::select! {
+            biased;
+            () = &mut completion => panic!("held answer settled before writer admission"),
+            result = timeout(limit, fence) => result.unwrap().unwrap(),
+        }
+        let held = inflight::load_inflight_state(&ProviderKind::Claude, CH).unwrap();
+        assert_eq!(held.full_response, DRIVER_BODY);
+        assert_eq!(leaks(), before);
+        assert!(f.body_posts().is_empty());
+        *f.io.fence_error.lock().unwrap() = None;
+    }
+    completion.await;
+    assert_eq!(
+        leaks(),
+        before,
+        "uncommitted first answer cleared, binding = {:?}",
+        p5::binding_events_since(CH, 0)
+            .unwrap()
+            .last()
+            .map(|event| &event.new)
+    );
+    timeout(limit, post.notified()).await.unwrap();
+    assert_eq!(f.init(), [(source_id_for(SESSION, path).unwrap(), 0)]);
+    assert_eq!(f.body_posts(), [DRIVER_BODY]);
+    assert_eq!(driver.completed_publications(), 0);
+    assert!(inflight::load_inflight_state(&ProviderKind::Claude, CH).is_none());
+    let mut next = driver.inflight.clone();
+    next.user_msg_id += 1;
+    next.turn_nonce = Some("next-input".into());
+    inflight::save_inflight_state_create_new(&next).unwrap();
+    f.stop_host().await;
+    evict_dead_tmux_mirror(TMUX);
+    p5::set_test_root(None);
+}
+
 /// A reserved Claude thread registers its pane before first input so hooks can run and the
 /// writer has a verified source. Unreserved threads wait for rehydration.
 #[cfg(unix)]
@@ -775,7 +959,7 @@ fn a_reserved_thread_launch_registers_its_pane_before_the_first_input() {
             (None, policy.clone()),
         )
         .unwrap();
-        let marker = crate::services::tmux_common::session_temp_path(&tmux, "spawn_nonce");
+        let marker = session_host::session_temp_path(&tmux, "spawn_nonce");
         std::fs::create_dir_all(Path::new(&marker).parent().unwrap()).unwrap();
         std::fs::write(&marker, &launch.context.execution_nonce).unwrap();
         let before = runtime_binding_for_tmux_session(&tmux).is_some();

@@ -1,7 +1,8 @@
 //! Pinned source policy separates legacy use from unavailable verified evidence.
 
 use super::*;
-use crate::services::tmux_common::{self as tc, TmuxSourceAuthority};
+use crate::services::session_host::{self, TmuxSourceAuthority};
+use crate::services::tmux_common as tc;
 use crate::services::tui_prompt_dedupe::binding_context::{self, BindingContext, SpawnNonceMarker};
 
 pub mod clear_relaunch;
@@ -108,7 +109,10 @@ pub fn codex_verified_requires_proof_under_source_authority(
 }
 
 pub fn codex_verified_requires_proof(tmux: &str) -> bool {
-    tc::with_tmux_source_authority(tmux, codex_verified_requires_proof_under_source_authority)
+    session_host::with_tmux_source_authority(
+        tmux,
+        codex_verified_requires_proof_under_source_authority,
+    )
 }
 
 pub fn codex_verified_source_allowed_under_source_authority(
@@ -140,13 +144,13 @@ pub fn codex_verified_source_allowed_under_source_authority(
 }
 
 pub fn codex_verified_source_allowed(tmux: &str, path: &str, session_id: Option<&str>) -> bool {
-    tc::with_tmux_source_authority(tmux, |a| {
+    session_host::with_tmux_source_authority(tmux, |a| {
         codex_verified_source_allowed_under_source_authority(a, path, session_id)
     })
 }
 
 pub fn codex_verified_input_blocked(tmux: &str) -> bool {
-    tc::with_tmux_source_authority(tmux, |authority| match disposition(authority) {
+    session_host::with_tmux_source_authority(tmux, |authority| match disposition(authority) {
         SourcePolicyState::Legacy => false,
         SourcePolicyState::VerifiedUnavailable => true,
         SourcePolicyState::VerifiedCurrent(_) => {
@@ -162,7 +166,7 @@ pub fn codex_verified_input_blocked(tmux: &str) -> bool {
 }
 
 pub fn codex_verified_hold_reason(tmux: &str) -> &'static str {
-    tc::with_tmux_source_authority(tmux, |authority| {
+    session_host::with_tmux_source_authority(tmux, |authority| {
         if clear_relaunch::open_under(authority) {
             return "cleared_awaiting_launch";
         }
@@ -176,7 +180,7 @@ pub fn codex_verified_hold_reason(tmux: &str) -> &'static str {
         };
         if context.execution_nonce != nonce
             || context.tmux_session != authority.session()
-            || context.owner_runtime_root != tc::current_tmux_owner_marker()
+            || context.owner_runtime_root != session_host::current_tmux_owner_marker()
         {
             return "verified_unavailable";
         }
@@ -220,7 +224,7 @@ pub fn codex_verified_events_allowed(events: &[&binding_events::BindingEvent]) -
     panes.sort_unstable();
     panes.dedup();
     for pane in panes {
-        tc::with_tmux_source_authority(pane, |authority| {
+        session_host::with_tmux_source_authority(pane, |authority| {
             let policy = disposition(authority);
             for (verdict, event) in allowed.iter_mut().zip(events) {
                 if event.provider == "codex" && event.tmux_session == pane {
@@ -258,7 +262,7 @@ pub fn codex_verified_o_source_allowed(channel: u64, source: &binding_events::So
     // O's cursor keeps the dev it first stored; the proof reads the file's dev now.
     let same = crate::services::tui_o::shadow::capture::same_file;
     verified_panes(channel).into_iter().all(|tmux| {
-        tc::with_tmux_source_authority(&tmux, |authority| {
+        session_host::with_tmux_source_authority(&tmux, |authority| {
             owned_source_allowed(authority, source, same)
         })
     })

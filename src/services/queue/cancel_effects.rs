@@ -6,7 +6,7 @@ use std::sync::Arc;
 use poise::serenity_prelude::ChannelId;
 
 use crate::domain::session_identity::SessionIdentity;
-use crate::services::engine_runtime::health_port::QueueCancelPort;
+use crate::services::discord::health::health_port::QueueCancelPort;
 use crate::services::provider::ProviderKind;
 use crate::services::turn_cancel_queue_guard::PurgeCounts;
 use crate::services::turn_lifecycle::TurnLifecycleTarget;

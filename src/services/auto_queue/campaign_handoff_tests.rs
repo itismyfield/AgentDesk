@@ -2,7 +2,7 @@ use crate::db::campaigns::{self, Campaign, CampaignInput, NodeStatus};
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::engine::PolicyEngine;
 use crate::services::auto_queue::route::campaign_handoff::HandoffReport;
-use crate::services::auto_queue::route::{hand_off_auto_campaigns_pg, hand_off_ready_nodes_pg};
+use crate::services::auto_queue::route::hand_off_ready_nodes_pg;
 use crate::test_support::wait::poll_within;
 
 const REPO: &str = "Owner/Repo";
@@ -243,83 +243,6 @@ async fn postgres_campaign_handoff_drops_nodes_when_a_newer_save_lands_first_pg(
             .any(|w| w.node_id == "a" && w.reason == "campaign_changed")
     );
     assert!(entry_for(&pool, "card-1").await.is_none());
-
-    pool.close().await;
-    fixture.drop().await;
-}
-
-/// Keeps the sync's campaign issue reads off the network: every GitHub call fails.
-struct OfflineGitHub;
-
-impl crate::github::GitHubAdapter for OfflineGitHub {
-    fn is_available(&self) -> bool {
-        false
-    }
-
-    fn run(&self, _args: &[&str]) -> Result<String, String> {
-        Err("offline".into())
-    }
-
-    fn run_async<'a>(
-        &'a self,
-        _args: Vec<String>,
-        _timeout: std::time::Duration,
-        _timeout_context: String,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, String>> + Send + 'a>>
-    {
-        Box::pin(async { Err("offline".into()) })
-    }
-}
-
-#[tokio::test]
-async fn postgres_minute_handoff_catches_cards_closed_by_github_sync_pg() {
-    let fixture = TestPostgresDb::create().await;
-    let pool = fixture.connect_and_migrate_with_max_connections(8).await;
-    let engine = engine(&pool);
-    let campaign = seed(&pool).await;
-    let mut input: CampaignInput =
-        serde_json::from_value(serde_json::to_value(&campaign).expect("encode")).expect("decode");
-    input.auto_queue = Some(true);
-    campaigns::replace(&pool, &campaign.id, campaign.revision, input)
-        .await
-        .expect("opt in");
-    sqlx::query("UPDATE kanban_cards SET status = 'in_progress' WHERE id = 'card-1'")
-        .execute(&pool)
-        .await
-        .expect("a is being worked on");
-
-    let gh_issue = |number: i64, state: &str| crate::github::sync::GhIssue {
-        number,
-        state: state.to_owned(),
-        title: format!("issue {number}"),
-        labels: Vec::new(),
-        body: None,
-        url: Some(issue(number)),
-        closed_at: None,
-        closed_by_pull_requests_references: Vec::new(),
-    };
-    let issues = [
-        gh_issue(1, "CLOSED"),
-        gh_issue(2, "OPEN"),
-        gh_issue(4, "OPEN"),
-    ];
-    let synced = crate::github::sync::sync_github_issues_for_repo_pg_with_adapter(
-        &pool,
-        REPO,
-        &issues,
-        &OfflineGitHub,
-    )
-    .await
-    .expect("github sync");
-    assert_eq!(synced.closed_count, 1, "closing #1 finishes a's card");
-
-    hand_off_auto_campaigns_pg(&pool, &engine)
-        .await
-        .expect("minute handoff");
-    assert!(
-        entry_for(&pool, "card-2").await.is_some(),
-        "b is queued although no transition hook saw a finish"
-    );
 
     pool.close().await;
     fixture.drop().await;

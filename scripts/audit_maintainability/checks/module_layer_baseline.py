@@ -198,13 +198,15 @@ def _uncertainties(graph):
              "count": value["count"], "sites": sorted(value["sites"])} for key, value in sorted(grouped.items())]
 
 
-def uncertainty_sources(graph, mapping, occurrence_projection):
-    return {row["id"]: {"source": row["source"], "path": row["path"]}
-            for row in project(graph, mapping, occurrence_projection)["uncertainties"]}
+def uncertainty_sources(projection):
+    return {row["id"]: {"source": row["source"], "path": row["path"]} for row in projection["uncertainties"]}
 
 
 def baseline(graph, mapping, input_sha, occurrence_projection):
-    result = project(graph, mapping, occurrence_projection)
+    return baseline_from_projection(project(graph, mapping, occurrence_projection), mapping, input_sha)
+
+
+def baseline_from_projection(result, mapping, input_sha):
     return {"schema_version": 3, "count_unit_version": 1, "input_sha": input_sha, "source_grain": "module",
             "edge_count_unit": "static reference occurrences",
             "generation_command": f"{GENERATOR} --input-sha {input_sha}",
