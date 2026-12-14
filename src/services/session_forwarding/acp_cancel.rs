@@ -108,7 +108,7 @@ async fn locked_target(
         runtime_root: record.owner.runtime_root,
         execution: CancelExecution {
             destination: destination.get(),
-            nonce: uuid(&record.execution_nonce)?,
+            execution_nonce: uuid(&record.execution_nonce)?,
             log_id: uuid(log)?,
             owner_node: owner.clone(),
             turn_nonce: uuid(turn.as_deref().ok_or_else(missed)?)?,
@@ -180,7 +180,7 @@ pub async fn cancel_recovered_local(
     (token_hash, node, root): (&str, &str, &Path),
     destination: NonZeroU64,
     (execution, turn): (Uuid, Uuid),
-) -> ServiceResult<Option<bool>> {
+) -> ServiceResult<bool> {
     let mut tx = pool.begin().await.map_err(db_error)?;
     let Some(target) = locked_target(
         &mut tx,
@@ -190,18 +190,16 @@ pub async fn cancel_recovered_local(
     )
     .await?
     else {
-        return Ok(None);
+        return Err(moved());
     };
     if target.execution.owner_node != node
         || Path::new(&target.runtime_root) != root
-        || target.execution.nonce != execution
+        || target.execution.execution_nonce != execution
         || target.execution.turn_nonce != turn
     {
         return Err(moved());
     }
-    admit(tx, target.dir, target.execution, false)
-        .await
-        .map(Some)
+    admit(tx, target.dir, target.execution, false).await
 }
 
 pub async fn cancel(
@@ -233,7 +231,7 @@ pub async fn cancel(
     let owner = &execution.owner_node;
     let proof = format!(
         "{}:{}:{}",
-        execution.nonce, execution.log_id, execution.turn_nonce
+        execution.execution_nonce, execution.log_id, execution.turn_nonce
     );
     if pinned.is_some_and(|header| header.to_str().ok() != Some(&proof))
         || enforce_receiver_fence(headers, Some(owner), state.cluster_instance_id.as_deref())

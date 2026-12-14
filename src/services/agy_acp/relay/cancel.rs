@@ -10,9 +10,10 @@ use crate::services::agy_acp::wire;
 #[derive(Deserialize, Serialize)]
 pub(crate) struct CancelExecution {
     pub destination: u64,
-    pub nonce: Uuid,
+    pub execution_nonce: Uuid,
     pub log_id: Uuid,
     pub owner_node: String,
+    pub turn_nonce: Uuid,
 }
 
 #[derive(Default)]
@@ -24,7 +25,6 @@ pub(super) struct Prompts {
 
 struct Prompt {
     id: u64,
-    epoch: u64,
     key: String,
 }
 
@@ -47,8 +47,6 @@ pub(super) enum PromptStopProgress {
     Accepted,
     Writing(tokio::sync::watch::Receiver<Progress>),
 }
-
-const CANCEL_KEY: &str = "http-session-cancel";
 
 pub(super) fn observe(prompts: &mut Prompts, record: &Record) {
     let (sent, raw) = match record {
@@ -77,13 +75,12 @@ pub(super) fn observe(prompts: &mut Prompts, record: &Record) {
             prompts.active.insert(id, session);
             prompts.stopping = None;
             prompts.latest = match record {
-                Record::Accepted { epoch, action }
+                Record::Accepted { action, .. }
                     if action.direction == Direction::Request
                         && action.rpc_id.as_ref() == Some(&message["id"]) =>
                 {
                     Some(Prompt {
                         id,
-                        epoch: *epoch,
                         key: action.key.clone(),
                     })
                 }
@@ -98,47 +95,30 @@ pub(super) fn observe(prompts: &mut Prompts, record: &Record) {
 impl State {
     pub(super) fn cancel(&mut self, target: CancelExecution) -> io::Result<bool> {
         let header = &self.header;
-        let epoch = *self.seat.borrow();
         if header.destination != target.destination
-            || header.execution_nonce != target.nonce
+            || header.execution_nonce != target.execution_nonce
             || header.log_id != target.log_id
             || header.owner_node.as_deref() != Some(&target.owner_node)
-            || self.input_failed
-            || self.accepted.contains(CANCEL_KEY)
-            || self.check_epoch(epoch).is_err()
+            || target.turn_nonce.is_nil()
+            || self.seat.receiver_count() != 0
+            || self.prompts.stopping.is_some()
         {
             return Ok(false);
         }
-        let Some(session) = self.prompts.active.values().next() else {
+        let key = format!("foreground-prompt:{}", target.turn_nonce);
+        let Some(prompt) = self.prompts.latest.as_ref().filter(|prompt| prompt.key == key) else {
             return Ok(false);
         };
-        if self.prompts.active.values().any(|other| other != session) {
-            return Ok(false);
-        }
-        let mut raw = serde_json::to_vec(&wire::cancel_notification(session))?;
-        raw.push(b'\n');
-        let cause = self.intent(epoch, json!({"kind": "http_cancel"}))?.start;
-        self.accept(
-            epoch,
-            Action {
-                key: CANCEL_KEY.into(),
-                cause,
-                members: Vec::new(),
-                direction: Direction::Notification,
-                rpc_id: None,
-                raw,
-            },
-        )?;
-        Ok(true)
+        let epoch = *self.seat.borrow();
+        let stop = PromptStop { header: header.clone(), epoch, id: prompt.id, key, force: false };
+        self.stop_prompt(&stop).map(|progress| matches!(progress, PromptStopProgress::Accepted))
     }
-}
 
-impl State {
     fn matches_stop(&self, stop: &PromptStop) -> bool {
         self.header == stop.header
             && self.check_epoch(stop.epoch).is_ok()
             && self.prompts.latest.as_ref().is_some_and(|prompt| {
-                prompt.id == stop.id && prompt.epoch == stop.epoch && prompt.key == stop.key
+                prompt.id == stop.id && prompt.key == stop.key
             })
             && self.prompts.active.keys().all(|id| *id == stop.id)
     }
