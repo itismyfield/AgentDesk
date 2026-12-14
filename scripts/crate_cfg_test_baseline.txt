@@ -2,7 +2,6 @@
 ["src/config/agent_channels.rs", "cfg-test-item", "# [ cfg ( test ) ] pub fn contains_key ( & self , id : & str ) - > bool", "site", 1]
 ["src/config/agent_channels.rs", "cfg-test-item", "# [ cfg ( test ) ] pub fn keys ( & self ) - > impl Iterator < Item = & str >", "site", 1]
 ["src/config/config_path.rs", "cfg-test-item", "# [ cfg ( test ) ] const EXPLICIT_ENV : & str = \"AGENTDESK_CONFIG\" ;", "site", 1]
-["src/config/config_path.rs", "cfg-test-item", "# [ cfg ( test ) ] use crate : : runtime_layout : : legacy_config_file_path ;", "site", 1]
 ["src/config/session_hosts/approval_store.rs", "cfg-test-statement", "# [ cfg ( test ) ] if FAIL_CLEANUP_SYNC . with ( | fault | fault . replace ( false ) ) { return Err ( std : : io : : Error : : other ( \"injected marker cleanup sync failure\" , ) ) ; }", "site", 1]
 ["src/config/session_hosts/approval_store.rs", "cfg-test-statement", "# [ cfg ( test ) ] thread_local ! { pub ( super ) static FAIL_CLEANUP_SYNC : std : : cell : : Cell < bool > = const { std : : cell : : Cell : : new ( false ) } ; }", "site", 1]
 ["src/config/test_env.rs", "cfg-test-item", "# [ cfg ( test ) ] fn probe_root_config_isolation ( prior_present : bool , owning : bool )", "site", 1]
