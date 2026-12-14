@@ -811,6 +811,38 @@ fn write_start_marker(root: &Path, id: &str, at: i64) {
 }
 
 #[test]
+fn census_start_is_independent_of_a_completed_diagnostic() {
+    use crate::runtime_layout::boot_id::{current_boot_id_at, record_owned_start};
+
+    let root = tempfile::tempdir().unwrap();
+    let runtime = root.path().join("runtime");
+    let dir = runtime.join("doctor/startup");
+    std::fs::create_dir(&runtime).unwrap();
+    let now = chrono::Utc::now().timestamp_millis();
+    let pid_file = runtime.join("dcserver.pid");
+    record_owned_start(root.path(), now).unwrap();
+    assert!(!dir.exists());
+    std::fs::write(&pid_file, "0").unwrap();
+    record_owned_start(root.path(), now).unwrap();
+    assert!(!dir.exists());
+    std::fs::write(&pid_file, std::process::id().to_string()).unwrap();
+    let boot_id = current_boot_id_at(root.path()).unwrap();
+    let pid_ms = boot_id.split_once('-').unwrap().1.parse::<i64>().unwrap() * 1000;
+    record_owned_start(root.path(), pid_ms + 1000).unwrap();
+    assert!(!dir.exists());
+    record_owned_start(root.path(), now).unwrap();
+    let stamp = dir.join(format!("{boot_id}.boot"));
+    let bytes = std::fs::read(&stamp).unwrap();
+    let data: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(data["boot_id"], boot_id);
+    assert_eq!(data["kind"], "boot_start");
+    assert!(chrono::DateTime::parse_from_rfc3339(data["started_at"].as_str().unwrap()).is_ok());
+    assert!(!dir.join(format!("{boot_id}.json")).exists());
+    assert!(record_owned_start(root.path(), now).is_err());
+    assert_eq!(std::fs::read(stamp).unwrap(), bytes);
+}
+
+#[test]
 fn startup_inventory_recovers_without_a_completed_doctor_but_not_without_a_boot() {
     let root = tempfile::tempdir().unwrap();
     let id = boot();
@@ -896,7 +928,13 @@ fn old_torn_journals_open_a_fresh_window_without_certifying_the_old_one() {
     let violation = json!({"kind":"target","phase":"begin","op":"POST","at_ms":65_000,
         "census":{"site":"W11","output_class":"LegacyBody","binding_mode":"TUI","body_owner":"Legacy",
         "actual_runtime":"codex_tui","source_incarnation":{"file":1,"generation":1}}});
+    let mut non_tui = violation.clone();
+    non_tui["census"]["binding_mode"] = json!("NON_TUI");
+    append_line_for_test(&mut old_file, &non_tui).unwrap();
     append_line_for_test(&mut old_file, &violation).unwrap();
+    let mut later_violation = violation.clone();
+    later_violation["at_ms"] = json!(66_000);
+    append_line_for_test(&mut old_file, &later_violation).unwrap();
     old_file.write_all(b"{").unwrap();
     let old_path = dir.join(format!("{}.jsonl", prior.id));
     let empty_id = uuid::Uuid::new_v4();

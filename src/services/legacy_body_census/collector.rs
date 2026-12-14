@@ -3,6 +3,7 @@ use super::{
     history::{MAX_JOURNAL_BYTES, MAX_JOURNAL_FILES, journal_header},
     window::Window,
 };
+use crate::runtime_layout::boot_id::boot_file_seconds;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -27,11 +28,6 @@ fn problem(errors: &mut Vec<String>, reason: &str) {
     if !errors.iter().any(|old| old == reason) {
         errors.push(reason.to_owned());
     }
-}
-
-fn boot_file_seconds(id: &str) -> Option<i64> {
-    let (pid, seconds) = id.split_once('-')?;
-    (pid.parse::<u32>().ok()? > 0).then_some(i64::try_from(seconds.parse::<u64>().ok()?).ok()?)
 }
 
 fn locked_start(path: &Path, id: &str) -> Option<i64> {
@@ -239,6 +235,7 @@ impl Collector {
                     window.invalid = !file_errors.is_empty() || length != cut;
                     let (mut targets, mut buckets, mut selection, mut end) =
                         (Vec::new(), Vec::new(), Value::Null, Value::Null);
+                    let mut first_violation = None;
                     for line in lines {
                         if !line.ends_with(b"\n") {
                             break;
@@ -254,24 +251,23 @@ impl Collector {
                         window.observe(&record);
                         match record["kind"].as_str() {
                             Some("target") => {
-                                if evaluation::is_violation(&record) {
-                                    let start = epoch_start;
-                                    if start.is_none()
-                                        || record["at_ms"]
-                                            .as_i64()
-                                            .is_none_or(|at| at >= start.unwrap_or(i64::MIN))
+                                let violation = evaluation::is_violation(&record);
+                                if violation {
+                                    let at = record["at_ms"].as_i64();
+                                    if epoch_start
+                                        .is_none_or(|start| at.is_none_or(|time| time >= start))
+                                        && self.known_violation.as_ref().is_none_or(|old| {
+                                            at.unwrap_or(i64::MIN)
+                                                < old["at_ms"].as_i64().unwrap_or(i64::MIN)
+                                        })
                                     {
-                                        let earlier =
-                                            self.known_violation.as_ref().is_none_or(|old| {
-                                                record["at_ms"].as_i64().unwrap_or(i64::MIN)
-                                                    < old["at_ms"].as_i64().unwrap_or(i64::MIN)
-                                            });
-                                        if earlier {
-                                            self.known_violation = Some(record.clone());
-                                        }
+                                        self.known_violation = Some(record.clone());
                                     }
                                 }
                                 if targets.len() < 2048 {
+                                    if violation {
+                                        first_violation.get_or_insert(targets.len());
+                                    }
                                     targets.push(record);
                                 } else {
                                     truncated = true;
@@ -305,34 +301,34 @@ impl Collector {
                     let recorded = json!({"header":header,"cut_bytes":cut,"digest":digest,
                         "window":window.report(Some(current)),"selection":selection,"targets":targets,
                         "buckets":buckets,"end":end});
-                    journals.push((id, recorded, file_errors));
+                    journals.push((id, recorded, file_errors, first_violation));
                 }
             }
         }
         for id in self.closed.keys() {
             if !journals
                 .iter()
-                .any(|(_, file, _)| file["header"]["boot_id"] == *id)
+                .any(|(_, file, ..)| file["header"]["boot_id"] == *id)
             {
                 problem(&mut errors, "CLOSED_JOURNAL_MISSING");
             }
         }
         let header = journals
             .iter()
-            .find(|(id, _, _)| id == current)
-            .map(|(_, file, _)| file["header"].clone())
+            .find(|(id, ..)| id == current)
+            .map(|(_, file, ..)| file["header"].clone())
             .unwrap_or(Value::Null);
         let anchor = header["coverage_start"].clone();
         let recovery = journals
             .iter()
-            .find(|(id, file, _)| {
+            .find(|(id, file, ..)| {
                 anchor["boot_id"] == *id
                     && file["header"]["coverage_start"] == anchor
                     && file["header"]["started_at_ms"] == anchor["started_at_ms"]
                     && file["header"]["host"] == header["host"]
                     && file["header"]["root_reason"] == "HISTORY_RECOVERY_EPOCH"
             })
-            .and_then(|(_, file, _)| file["header"]["recovered_history"].as_object())
+            .and_then(|(_, file, ..)| file["header"]["recovered_history"].as_object())
             .cloned()
             .unwrap_or_default();
         if header["recovered_history"]
@@ -344,7 +340,7 @@ impl Collector {
         let mut unmatched: BTreeSet<_> = recovery.keys().map(String::as_str).collect();
         let mut historical_damage = Vec::new();
         let mut files = Vec::new();
-        for (id, file, file_errors) in journals {
+        for (id, file, file_errors, first_violation) in journals {
             if id != current
                 && let Some(stamp) = recovery.get(&id)
                 && file_errors.iter().any(|reason| {
@@ -362,9 +358,7 @@ impl Collector {
                 && epoch_start.is_some_and(|at| recovered_before(&file, stamp, at))
             {
                 unmatched.remove(id.as_str());
-                let violation = file["targets"].as_array().and_then(|targets| {
-                    targets.iter().find(|event| evaluation::is_violation(event))
-                });
+                let violation = first_violation.and_then(|index| file["targets"].get(index));
                 historical_damage.push(json!({"boot_id":id,"stamp":stamp,"errors":file_errors,
                     "prior_status":if violation.is_some() {"FAIL"} else {"INCONCLUSIVE"},
                     "known_violation":violation}));
