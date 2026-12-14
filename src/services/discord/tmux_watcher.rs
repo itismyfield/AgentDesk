@@ -1554,6 +1554,7 @@ pub async fn tmux_output_watcher_with_restore(
                 summary_was_cancelled,
                 has_assistant_response,
             ),
+            (&full_response, &tool_state.transcript_events),
         )
         .await;
         // #4106: whether the pre-panel early release below actually released THIS

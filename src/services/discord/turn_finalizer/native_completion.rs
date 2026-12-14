@@ -379,6 +379,12 @@ pub(in crate::services::discord::turn_finalizer) struct CompletionPayload {
 }
 
 impl CompletionPayload {
+    pub(in crate::services::discord::turn_finalizer) fn answer(
+        &self,
+    ) -> (&str, &[SessionTranscriptEvent]) {
+        (&self.body, &self.events)
+    }
+
     pub(in crate::services::discord::turn_finalizer) fn capture(
         evidence: &Evidence,
     ) -> Result<Self, String> {

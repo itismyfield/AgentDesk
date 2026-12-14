@@ -576,10 +576,11 @@ pub(in crate::services::discord::turn_finalizer) async fn record_native_terminal
     disposition: &crate::services::tui_input::human_frame::history::v2::native::Disposition,
 ) -> Option<bool> {
     use tracing::Instrument;
-    let committed = crate::services::discord::receipt_settle::settle_terminal(
+    let committed = crate::services::discord::receipt_settle::settle_with_answer(
         shared.pg_pool.as_ref(),
         row,
         native_terminal_outcome(disposition),
+        None,
     )
     .instrument(crate::logging::pg_census::path("native_completion.receipt"))
     .await;

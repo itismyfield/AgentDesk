@@ -56,7 +56,7 @@ pub(super) async fn running(
         let reason = "turn_completion_pending";
         decided(channel, "wait", reason, &observation);
         hold_start(mailbox, channel, front).await;
-        return Err(reason.into());
+        return Err(effect::unsent(reason.into()));
     }
     let error = if matches!(observation.state(), BusyState::Busy | BusyState::Idle) {
         match prepare(

@@ -120,6 +120,7 @@ pub(super) async fn record_receipt(
     state: Option<&InflightTurnState>,
     (tmux_session_name, current_offset): (&str, u64),
     outcome: crate::db::turns::TerminalOutcome,
+    answer: crate::services::discord::receipt_settle::Answer<'_>,
 ) -> bool {
     let Some(state) = state.filter(|state| {
         state.user_msg_id != 0
@@ -131,7 +132,9 @@ pub(super) async fn record_receipt(
     }) else {
         return false;
     };
-    !crate::services::discord::receipt_settle::record_or_stamp(pool, state, outcome).await
+    crate::services::discord::receipt_settle::settle_with_answer(pool, state, outcome, Some(answer))
+        .await
+        .is_none()
 }
 
 #[cfg(test)]

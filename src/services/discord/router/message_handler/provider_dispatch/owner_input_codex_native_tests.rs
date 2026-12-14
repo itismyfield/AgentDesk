@@ -79,6 +79,7 @@ const TORN_START: (&str, &str) = (
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Rollout {
     LateTorn,
+    LateBusy,
     BindingFirst,
     ForeignEnds,
     OwnAbort,
@@ -98,7 +99,7 @@ async fn codex_start(id: u64, case: Rollout) {
         codex.clone(),
         Some(pool.clone()),
         Some(false),
-        Some(ORIGIN),
+        Some(("http", ORIGIN)),
         None,
     )
     .await;
@@ -117,12 +118,18 @@ async fn codex_start(id: u64, case: Rollout) {
         std::io::Write::write_all(&mut file, rows.as_bytes()).unwrap();
     };
     let native = || opening("native-turn", "native prompt");
-    if case == Rollout::LateTorn {
+    if matches!(case, Rollout::LateTorn | Rollout::LateBusy) {
         append(&(opening("t0", "earlier prompt") + &answer_for("t0", "earlier")));
         let shim = Shim::install(&rig);
         let row = discord::runtime_store::discord_inflight_root().unwrap();
         let inflight = row.join("codex").join(format!("{id}.json"));
-        shim.rows_once_claimed(&inflight, &rig.transcript, TORN_START.0);
+        let later = native();
+        let rows = if case == Rollout::LateBusy {
+            later.as_str()
+        } else {
+            TORN_START.0
+        };
+        shim.rows_once_claimed(&inflight, &rig.transcript, rows);
     }
     match case {
         Rollout::BindingFirst => {
@@ -147,7 +154,7 @@ async fn codex_start(id: u64, case: Rollout) {
                 + &complete(None)),
         ),
         Rollout::OwnAbort => append(&(native() + &abort(None) + &abort(Some("native-turn")))),
-        Rollout::LateTorn | Rollout::RecoveredBusy => {}
+        Rollout::LateTorn | Rollout::LateBusy | Rollout::RecoveredBusy => {}
     }
     let channels = [OriginChannel {
         provider: "codex".into(),
@@ -159,6 +166,7 @@ async fn codex_start(id: u64, case: Rollout) {
         Ok(Some(InputResult::Accepted { .. }))
     ));
     let (drive, mut settled) = rig.drive();
+    let mut completions = turn_completion_events::subscribe_turn_completion_events(&rig.shared);
     let bridge = (case == Rollout::OwnAbort).then(|| bridge_probe(&rig));
     discord::queue_io::input_owner::drive::wake(drive);
     if held {
@@ -208,6 +216,21 @@ async fn codex_start(id: u64, case: Rollout) {
                     .as_array()
                     .is_none_or(Vec::is_empty)
             );
+        }
+        Rollout::LateBusy => {
+            assert_eq!(
+                next_settle(&mut settled, &rig.trace).await,
+                Err(TARGET_WAITS.into())
+            );
+            assert_eq!(next_settle(&mut settled, &rig.trace).await, Ok(()));
+            assert_eq!(events(&rig.renderer), ["paste", "Enter"]);
+            assert!(!rig.mailbox.has_active_turn().await.unwrap());
+            assert_eq!(rig.state().await["items"], json!([]));
+            assert!(origin_receipts(&pool, ORIGIN).await.is_empty());
+            while let Ok(event) = completions.try_recv() {
+                assert!(!event.queue_is_eligible());
+            }
+            assert!(!rig.trace.text().contains("empty_response"));
         }
         Rollout::OwnAbort => {
             codex_runs_once(&rig, &pool, ORIGIN, &mut settled, bridge.unwrap(), append).await;
@@ -325,6 +348,16 @@ async fn a_claimed_codex_start_waits_unsent_when_its_late_read_is_torn_pg() {
         "a_claimed_codex_start_waits_unsent_when_its_late_read_is_torn_pg",
         7_772_210,
         Rollout::LateTorn,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_claimed_codex_start_unwinds_before_its_late_busy_paste_pg() {
+    codex_pg(
+        "a_claimed_codex_start_unwinds_before_its_late_busy_paste_pg",
+        7_772_225,
+        Rollout::LateBusy,
     )
     .await;
 }

@@ -305,6 +305,61 @@ pub(in crate::services::discord) fn commit_hold_bound_release(
     Ok(GuardedClearOutcome::Cleared)
 }
 
+#[cfg(unix)]
+pub fn retire_empty_idle_legacy_row(
+    provider: &ProviderKind,
+    row: &InflightTurnState,
+    pane: &str,
+) -> bool {
+    let Some(root) = inflight_runtime_root() else {
+        return false;
+    };
+    let path = inflight_state_path(&root, provider, row.channel_id);
+    let Ok(lock) = lock_inflight_state_path(&path) else {
+        return false;
+    };
+    let Ok(data) = super::snapshot::read_row(provider, row.channel_id, &path) else {
+        return false;
+    };
+    let Ok(current) = super::snapshot::parse_row(provider, row.channel_id, &data) else {
+        return false;
+    };
+    let expected = InflightTurnIdentity::from_state(row);
+    if super::super::raw_before_start_receipt(&data)
+        || current.save_generation != row.save_generation
+        || !InflightEpisodePin::from_state(row).matches_state(&current)
+        || current.tmux_session_name.as_deref() != Some(pane)
+        || current.turn_source == TurnSource::Managed
+        || current.user_msg_id != 0
+        || current.current_msg_id != 0
+        || current.hosted_execution_nonce.is_some()
+        || current.has_native_herdr_input()
+        || current.dispatch_id.is_some()
+        || current.intake_outbox_id.is_some()
+        || current.terminal_receipt.is_some()
+        || !current.full_response.is_empty()
+        || !current.input_origin_ids.is_empty()
+        || !current.joined_routine_turn_ids.is_empty()
+        || current.last_offset != current.turn_start_offset.unwrap_or(current.last_offset)
+        || current.replay_rerun_blocked()
+        || guarded_identity_clear_outcome(&current, &expected, row.turn_nonce.as_deref())
+            != GuardedClearOutcome::Cleared
+        || receipt_protected_path(&path)
+        || handoff_before_discard_locked(&lock).is_err()
+    {
+        return false;
+    }
+    remove_identity_matched_state(
+        &path,
+        provider,
+        row.channel_id,
+        &expected,
+        current,
+        "retire_empty_idle_legacy_row",
+    )
+    .0 == GuardedClearOutcome::Cleared
+}
+
 pub fn clear_inflight_state_for_captured_episode(
     provider: &ProviderKind,
     channel_id: u64,

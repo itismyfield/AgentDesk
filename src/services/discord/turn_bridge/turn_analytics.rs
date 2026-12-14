@@ -1,5 +1,6 @@
 use super::*;
-use crate::db::turns::{PersistTurnOwned, TerminalOutcome, TurnReceipt, record_turn_receipt};
+use crate::db::session_transcripts::record_joined_turn_receipt;
+use crate::db::turns::{PersistTurnOwned, TerminalOutcome, TurnReceipt};
 
 #[cfg(test)]
 #[path = "terminal_receipt_tests.rs"]
@@ -30,10 +31,13 @@ pub(super) async fn record_terminal_receipt(
     session_key: Option<&str>,
     inflight_state: &InflightTurnState,
     outcome: TerminalOutcome,
+    answer: crate::services::discord::receipt_settle::Answer<'_>,
 ) -> bool {
     let (Some(pool), Some(user_msg_id)) = (pg_pool, user_msg_id) else {
         return true;
     };
+    let gate = crate::services::discord::inflight::joined_receipt_gate(inflight_state).await;
+    let inflight_state = crate::services::discord::inflight::joined_receipt_state(inflight_state);
     let turn_id = discord_turn_id(provider, channel_id, Some(user_msg_id), session_key, None);
     let channel = inflight_state
         .logical_channel_id
@@ -47,7 +51,7 @@ pub(super) async fn record_terminal_receipt(
         session_key,
         started_at: Some(inflight_state.started_at.as_str()),
         consumed_origin_ids: &crate::services::discord::receipt_settle::receipt_origins(
-            inflight_state,
+            &inflight_state,
             provider,
             outcome,
         ),
@@ -55,7 +59,15 @@ pub(super) async fn record_terminal_receipt(
         confirmed_at: chrono::Utc::now(),
     };
     for attempt in 1..=RECEIPT_ATTEMPTS {
-        match record_turn_receipt(pool, &receipt).await {
+        match record_joined_turn_receipt(
+            pool,
+            &receipt,
+            inflight_state.channel_id,
+            &inflight_state.joined_routine_turn_ids,
+            Some(answer),
+        )
+        .await
+        {
             Ok(()) => return true,
             Err(error) if attempt == RECEIPT_ATTEMPTS => {
                 tracing::warn!(%error, turn_id, "turn receipt not committed");
@@ -67,7 +79,10 @@ pub(super) async fn record_terminal_receipt(
         outcome,
         confirmed_at: receipt.confirmed_at,
     };
-    !crate::services::discord::receipt_settle::keep_marked(inflight_state, stamp)
+    let kept =
+        crate::services::discord::receipt_settle::keep_marked(&inflight_state, stamp, Some(answer));
+    drop(gate);
+    !kept
 }
 
 pub(super) fn pending_delivery_outcome(

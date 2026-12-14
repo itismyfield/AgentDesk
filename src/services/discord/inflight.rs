@@ -18,7 +18,14 @@ pub(in crate::services::discord) mod herdr_turn_evidence_tests;
 pub(in crate::services::discord) use herdr_turn_evidence::current_bound_nonce;
 pub use herdr_turn_evidence::{herdr_fresh_idle_signal, herdr_turn_held, install_turn_start_sink};
 mod host_locator;
+mod joined_receipts;
 pub(in crate::services::discord) use host_locator::PersistedHostLocator;
+#[cfg(unix)]
+pub(in crate::services::discord) use joined_receipts::joined_native_projection;
+pub use joined_receipts::joined_receipt_gate;
+pub(in crate::services::discord) use joined_receipts::joined_receipt_state;
+#[cfg(unix)]
+pub use joined_receipts::{can_join_receipts, record_joined_receipts};
 mod host_recovery_guard;
 pub use host_recovery_guard::{
     KeyedTeardown, clear_channel_session, keyed_is_legacy_tmux, keyed_teardown, teardown_for_lookup,
@@ -55,6 +62,7 @@ pub use runtime_view::install_codex_absence_reader;
 pub(in crate::services::discord) mod terminal_delivery_evidence_loss;
 mod terminal_receipt_stamp;
 pub use terminal_receipt_stamp::stamp_terminal_receipt_if_matches_identity;
+pub(in crate::services::discord) use terminal_receipt_stamp::stamp_terminal_with_answer;
 // Re-export the domain model at its existing visibility for root and sibling callers.
 pub use model::{
     InflightTurnIdentity, InflightTurnState, RelayOwnerKind, TerminalReceiptStamp, TurnSource,
@@ -520,6 +528,7 @@ fn bump_save_generation_for_write(
     managed_submission::carry_forward(existing.as_ref(), state);
     native_stop_pin::carry_forward(existing.as_ref(), state);
     herdr_turn_evidence::carry_forward(existing.as_ref(), state);
+    joined_receipts::carry_forward(existing.as_ref(), state);
     state.carry_before_start_receipt_from(existing.as_ref())?;
     let existing_generation = existing
         .map(|existing| existing.save_generation)

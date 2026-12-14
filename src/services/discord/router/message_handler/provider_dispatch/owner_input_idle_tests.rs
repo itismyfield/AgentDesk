@@ -587,6 +587,7 @@ pub(crate) fn claimed_root_recovery_launch(
     };
     let registration = Registration {
         native: None,
+        joined_receipt: None,
         mailbox,
         execution: Execution::LocalTui,
         origin,

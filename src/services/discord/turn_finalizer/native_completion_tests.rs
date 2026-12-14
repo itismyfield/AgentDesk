@@ -348,6 +348,14 @@ mod settle_cases {
             let (mut store, id) = effect_store(&authority, runtime, &f, &evidence);
             let work = NativeCleanup::effect_fixture(evidence, key, actor, row.clone()).unwrap();
             let (command, capture) = capture_result(store.settlement(), &id, &work).unwrap();
+            let joined = crate::db::turns::discord_turn_id(channel, key.user_msg_id + 2);
+            let origin = format!("native-joined-{channel}");
+            inflight::record_joined_receipts(
+                &row,
+                std::slice::from_ref(&origin),
+                std::slice::from_ref(&joined),
+            )
+            .unwrap();
             if executed {
                 store
                     .publish_effect(id.clone(), command.clone(), capture.clone())
@@ -480,6 +488,26 @@ mod settle_cases {
                     .fetch_one(&fixture.pool)
                     .await
                     .unwrap();
+            assert_eq!(
+                transcript(&fixture.pool, &joined).await,
+                transcript(&fixture.pool, &turn(&row))
+                    .await
+                    .map(|(body, _)| (body, false))
+            );
+            let receipt = crate::db::turns::find_origin_receipt(
+                &fixture.pool,
+                &origin,
+                "agent",
+                &[channel.to_string()],
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            assert_eq!(receipt.turn_id, turn(&row));
+            assert_eq!(
+                receipt.terminal_outcome,
+                if executed { "completed" } else { "cancelled" }
+            );
             counts.push(count);
         }
         counts

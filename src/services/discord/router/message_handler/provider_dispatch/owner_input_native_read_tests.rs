@@ -422,6 +422,103 @@ async fn runs_once(
     assert!(rig.state().await["items"].as_array().unwrap().is_empty());
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn idle_legacy_pane_releases_an_empty_mirror_for_imessage_pg() {
+    idle_mirror_releases(
+        "idle_legacy_pane_releases_an_empty_mirror_for_imessage_pg",
+        7_772_610,
+        "imessage",
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn idle_legacy_pane_releases_an_empty_mirror_for_http_pg() {
+    idle_mirror_releases(
+        "idle_legacy_pane_releases_an_empty_mirror_for_http_pg",
+        7_772_611,
+        "http",
+    )
+    .await;
+}
+
+async fn idle_mirror_releases(test: &str, id: u64, source: &str) {
+    let prefix = "services::discord::router::message_handler::provider_dispatch::owner_input::tests::rollback::native_read::";
+    if !creator_child(&format!("{prefix}{test}")) {
+        return;
+    }
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let origin = format!("idle-mirror-{source}");
+    let provider = ProviderKind::Claude;
+    let rig = IntakeRig::build(
+        id,
+        true,
+        provider.clone(),
+        Some(pool.clone()),
+        Some(false),
+        Some((source, &origin)),
+        None,
+    )
+    .await;
+    let old_name = format!("a1-rollback-{id}");
+    let pane = provider.build_tmux_session_name(&old_name);
+    let key =
+        discord::adk_session::build_adk_session_key(&rig.shared, rig.channel, &provider, None)
+            .await
+            .unwrap();
+    discord::inflight::seed_session_row_hashed(&pool, &key, id, &rig.shared.token_hash, None).await;
+    rig.shared
+        .core
+        .lock()
+        .await
+        .sessions
+        .get_mut(&rig.channel)
+        .unwrap()
+        .channel_name = Some(format!("renamed-{id}"));
+    let native = rig.renderer.join("transcript");
+    fs::write(&native, IDLE).unwrap();
+    fs::remove_file(&rig.transcript).unwrap();
+    fs::hard_link(&native, &rig.transcript).unwrap();
+    let mut mirror = inflight::InflightTurnState::new(
+        provider.clone(),
+        id,
+        Some(old_name),
+        0,
+        0,
+        0,
+        String::new(),
+        None,
+        Some(pane.clone()),
+        Some(rig.transcript.display().to_string()),
+        None,
+        0,
+    );
+    mirror.turn_source = inflight::TurnSource::ExternalInput;
+    mirror.turn_start_offset = Some(0);
+    mirror.session_key = Some(key);
+    inflight::save_inflight_state_create_new(&mirror).unwrap();
+    let (completed, bridge) = tokio::sync::oneshot::channel();
+    *discord::turn_bridge::resume_pin_tests::BRIDGE_COMPLETION_PROBE
+        .lock()
+        .unwrap() = Some((rig.channel, completed));
+    let (drive, mut settled) = rig.drive();
+    wake(drive);
+    let append = |rows: &str| {
+        let mut file = fs::OpenOptions::new()
+            .append(true)
+            .open(&rig.transcript)
+            .unwrap();
+        std::io::Write::write_all(&mut file, rows.as_bytes()).unwrap();
+    };
+    runs_once(&rig, &pool, &origin, &mut settled, bridge, append).await;
+    drop(rig);
+    pool.close().await;
+    db.drop().await;
+    drop(root);
+}
+
 use crate::db::dispatched_session_canonical_identity::{
     CanonicalSessionIdentity, SessionIdentityKind,
 };

@@ -89,7 +89,7 @@ impl IntakeRig {
             ProviderKind::Claude,
             Some(pool),
             Some(false),
-            Some(origin),
+            Some(("http", origin)),
             None,
         )
         .await
@@ -101,7 +101,7 @@ impl IntakeRig {
         bot: ProviderKind,
         pool: Option<sqlx::PgPool>,
         start: Option<bool>,
-        origin: Option<&str>,
+        input: Option<(&str, &str)>,
         screen: Option<String>,
     ) -> Self {
         // A `turn/start` front is admitted when `start` is set, as a fresh routine's when it is true;
@@ -202,7 +202,7 @@ impl IntakeRig {
             let guard = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock;
             env.push(guard("CODEX_HOME", &home));
         }
-        let transcript = match start && origin.is_none() {
+        let transcript = match start && input.is_none() {
             // The rollout the pane's Codex session writes, named by its id.
             _ if codex => home
                 .join("sessions/2026/11/06")
@@ -280,9 +280,13 @@ impl IntakeRig {
                 fs::write(generation, "5").unwrap();
                 let turn = format!("discord:{id}:9100095826424066539");
                 let (original, ticket) = routine::synthetic_original(&turn, id, PROMPT, 1).unwrap();
+                let (source, origin) = match input {
+                    Some((source, origin)) => (source, Some(origin)),
+                    None => ("http", None),
+                };
                 let provenance = start::HeadlessProvenance {
                     owner: (7, "imessage"),
-                    source: Some("http"),
+                    source: Some(source),
                     metadata: origin.map(|o| match fresh {
                         true => json!({"human_input": {"origin_id": o},
                             "routine_id": "routine-7772", "execution_strategy": "fresh"}),

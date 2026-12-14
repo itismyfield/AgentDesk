@@ -632,8 +632,9 @@ async fn start_reserved_headless_turn_admitted(
         let channel_pane = channel_name
             .as_deref()
             .map(|name| provider.build_tmux_session_name(name));
-        let own =
-            start_key.is_thread() || channel_pane.is_some() && channel_pane == tmux_session_name;
+        let own = start_key.is_thread()
+            || (tmux_session_name.is_some()
+                && (canonical_registration || channel_pane == tmux_session_name));
         owner.read_late(own, force_fresh_provider_session || turn_local_session);
         owner
     });

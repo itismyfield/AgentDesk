@@ -135,14 +135,48 @@ pub(super) async fn note_wait(
 /// The durable hold a start reads before any reserve: a prior process's Herdr row or an unread one
 /// is unproven (`Unknown`) and read first; any other row AgentDesk did not start is a turn's.
 pub(super) fn durable_hold(provider: &ProviderKind, channel: u64) -> Option<Screen> {
-    use crate::services::discord::inflight::{TurnSource, load_inflight_state_read_only};
+    use crate::services::discord::inflight::{TurnSource, load_inflight_state_read_only_result};
     use crate::services::discord::recovery_engine::herdr_row_end::owner::holds_rest;
     if holds_rest(provider, channel) {
         return Some(Screen::Unknown);
     }
-    load_inflight_state_read_only(provider, channel)
-        .is_some_and(|row| row.turn_source != TurnSource::Managed)
-        .then_some(Screen::ActiveTurn)
+    match load_inflight_state_read_only_result(provider, channel) {
+        Err(_) => Some(Screen::Unknown),
+        Ok(Some(row)) if row.turn_source != TurnSource::Managed => Some(Screen::ActiveTurn),
+        Ok(_) => None,
+    }
+}
+
+pub(super) async fn retire_idle_residue(
+    shared: &Shared,
+    channel: ChannelId,
+    target: Option<&super::NativeTarget>,
+) {
+    let provider = &shared.provider;
+    let id = channel.get();
+    if durable_hold(provider, id) != Some(Screen::ActiveTurn) {
+        return;
+    }
+    let Ok(Some(transition)) = super::busy_transition(Some(shared), id) else {
+        return;
+    };
+    if shared.mailbox(channel).has_active_turn().await != Ok(false)
+        || crate::services::discord::receipt_settle::settle_marked_row(shared, provider, id).await
+    {
+        return;
+    }
+    if let Some(target) = target.filter(|target| target.own_pane)
+        && let Some(row) =
+            crate::services::discord::inflight::load_inflight_state_read_only(provider, id)
+        && super::native_read(provider, target) == Screen::Ready
+    {
+        crate::services::discord::inflight::clear_store::identity::retire_empty_idle_legacy_row(
+            provider,
+            &row,
+            &target.tmux,
+        );
+    }
+    drop(transition);
 }
 
 /// A removal (including an archive) re-runs normal admission, regardless of which recovery
@@ -332,7 +366,7 @@ async fn execution_alive(host: &TurnHost) -> bool {
 /// How a start that read its channel's execution waits: Ready goes on, a refusal is settled after
 /// claim, and anything else is watched by `observe` itself, so each look asks the recovery again.
 /// The watch carries the read that held the start, an unrecovered execution's as `Unknown`.
-pub(super) fn wait(
+pub(super) async fn wait(
     observed: Observed,
     shared: &Shared,
     channel: ChannelId,
@@ -342,7 +376,21 @@ pub(super) fn wait(
     let mut said = None;
     let cause = match observed {
         Observed::Native(Screen::Ready) => return super::Wait::Go,
-        Observed::Native(Screen::ActiveTurn) if join => return super::Wait::Join(None),
+        Observed::Native(Screen::ActiveTurn) => {
+            if let Some(ready) = super::busy_source::joinable(
+                shared,
+                channel,
+                context,
+                join,
+                Screen::ActiveTurn,
+                None,
+            )
+            .await
+            {
+                return super::Wait::Join(ready);
+            }
+            Screen::ActiveTurn
+        }
         Observed::Reject(reason) => return super::Wait::Reject(reason),
         Observed::Unrecovered {
             reason,
@@ -366,7 +414,20 @@ pub(super) fn wait(
                 note(channel, reason, *held_reason, &mut said);
             }
             match observed.native() {
-                Some(Screen::ActiveTurn) if join => Screen::Ready,
+                Some(Screen::ActiveTurn)
+                    if super::busy_source::joinable(
+                        &shared,
+                        channel,
+                        &context,
+                        join,
+                        Screen::ActiveTurn,
+                        None,
+                    )
+                    .await
+                    .is_some() =>
+                {
+                    Screen::Ready
+                }
                 screen => screen.unwrap_or(Screen::Ready),
             }
         })

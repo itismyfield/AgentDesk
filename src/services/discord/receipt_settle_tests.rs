@@ -55,6 +55,131 @@ fn on_disk(provider: &ProviderKind, row: &InflightTurnState) -> Option<InflightT
     inflight::load_inflight_state_read_only(provider, row.channel_id)
 }
 
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn joined_origins_and_routines_follow_only_the_confirmed_episode_pg() {
+    use adk_engine::services::routines::agent_executor::reliability::find_headless_turn_completion;
+
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let provider = ProviderKind::Codex;
+    let since = Utc::now() - chrono::Duration::minutes(1);
+    for (channel, outcome) in [
+        (8_818_912, TerminalOutcome::Completed),
+        (8_818_913, TerminalOutcome::Cancelled),
+        (8_818_914, TerminalOutcome::Empty),
+        (8_818_915, TerminalOutcome::Completed),
+    ] {
+        let owner = row(&provider, channel, Some(ORIGIN));
+        inflight::save_inflight_state(&owner).unwrap();
+        let stale = on_disk(&provider, &owner).unwrap();
+        let joined = crate::db::turns::discord_turn_id(channel, owner.user_msg_id + 1);
+        let origins = [format!("http-{channel}"), format!("handoff-{channel}")];
+        let channels = [OriginChannel {
+            provider: "codex".into(),
+            channel_id: channel,
+        }];
+        let mut successor = stale.clone();
+        successor.turn_nonce = Some("other-episode".into());
+        assert!(inflight::record_joined_receipts(&successor, &["wrong".into()], &[]).is_err());
+        for _ in 0..2 {
+            inflight::record_joined_receipts(&stale, &origins, std::slice::from_ref(&joined))
+                .unwrap();
+        }
+        let mut unrelated = stale.clone();
+        unrelated.full_response = "changed outside of receipt append".into();
+        assert_eq!(
+            inflight::joined_native_projection(&unrelated).save_generation,
+            stale.save_generation
+        );
+        assert!(inflight::joined_native_projection(&stale).save_generation > stale.save_generation);
+        inflight::save_inflight_state(&stale).unwrap();
+        let saved = on_disk(&provider, &owner).unwrap();
+        assert_eq!(
+            saved.joined_routine_turn_ids.as_slice(),
+            std::slice::from_ref(&joined)
+        );
+        assert_eq!(saved.input_origin_ids.len(), 3);
+        assert!(
+            inflight::joined_receipt_state(&successor)
+                .joined_routine_turn_ids
+                .is_empty()
+        );
+        for origin in &origins {
+            assert_eq!(
+                lookup(&pool, "agent", origin, &channels).await.unwrap(),
+                Some(InputResult::Running {
+                    channel_id: channel,
+                    execution_id: execution_key(&stale).0
+                })
+            );
+        }
+        let settled = if channel == 8_818_915 {
+            let stamp = TerminalReceiptStamp {
+                outcome,
+                confirmed_at: Utc::now(),
+            };
+            assert!(keep_marked(&saved, stamp, Some(("joined answer", &[]))));
+            let marked = on_disk(&provider, &owner).unwrap();
+            assert_eq!(marked.full_response, owner.full_response);
+            assert_eq!(marked.terminal_receipt, Some(stamp));
+            settle_terminal(Some(&pool), &stale, TerminalOutcome::Failed).await
+        } else {
+            settle_with_answer(Some(&pool), &stale, outcome, Some(("joined answer", &[]))).await
+        };
+        assert_eq!(settled, Some(true));
+        assert_eq!(
+            settle_with_answer(
+                Some(&pool),
+                &stale,
+                TerminalOutcome::Completed,
+                Some(("late replay", &[]))
+            )
+            .await,
+            Some(true)
+        );
+        for origin in &origins {
+            let Some(InputResult::Terminal(found)) =
+                lookup(&pool, "agent", origin, &channels).await.unwrap()
+            else {
+                panic!("missing joined origin {origin}");
+            };
+            assert_eq!(found.turn_id, execution_key(&stale).0);
+            assert_eq!(found.terminal_outcome, outcome.as_str());
+        }
+        let completion = find_headless_turn_completion(&pool, &joined, since)
+            .await
+            .unwrap();
+        if outcome == TerminalOutcome::Completed {
+            assert_eq!(
+                completion.unwrap().assistant_message.as_deref(),
+                Some("joined answer")
+            );
+            let contexts: Vec<bool> = sqlx::query_scalar(
+                "SELECT channel_context FROM session_transcripts WHERE turn_id = $1",
+            )
+            .bind(&joined)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+            assert_eq!(contexts, [false]);
+        } else if outcome == TerminalOutcome::Empty {
+            assert!(completion.unwrap().assistant_message.is_none());
+            assert!(record_or_stamp(Some(&pool), &stale, outcome).await);
+            let rows: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM agent_quality_event WHERE correlation_id = $1 AND source_event_id = $1",
+            ).bind(&joined).fetch_one(&pool).await.unwrap();
+            assert_eq!(rows, 1);
+        } else {
+            assert!(completion.is_none());
+        }
+    }
+    pool.close().await;
+    db.drop().await;
+    drop(root);
+}
+
 #[test]
 fn each_finalize_event_names_the_terminal_of_the_row_it_removes() {
     let fixed = |event: &TerminalEvent, ctx: FinalizeContext| {

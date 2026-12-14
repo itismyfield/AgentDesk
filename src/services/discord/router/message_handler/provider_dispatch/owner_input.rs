@@ -37,12 +37,14 @@ mod busy_source;
 mod busy_turn;
 mod cold_retry;
 pub(super) mod held_effects;
+mod joined_receipts;
 #[path = "../intake_turn/owned_busy.rs"]
 pub(in crate::services::discord) mod owned_busy;
 
 /// What the owner verified about a channel's target before its turn reached dispatch.
 pub(super) struct Registration {
     native: Option<native_input::Producer>,
+    joined_receipt: Option<joined_receipts::JoinedReceipt>,
     mailbox: ChannelMailboxHandle,
     execution: Execution,
     origin: InputOrigin,
@@ -134,6 +136,7 @@ impl Registration {
         };
         Ok(Self {
             native: None,
+            joined_receipt: None,
             mailbox,
             execution: Execution::LocalTui,
             origin,
@@ -294,8 +297,7 @@ pub(in crate::services::discord) fn owner_drive(
                             )
                             .await;
                             Err(TARGET_WAITS.into())
-                        } else if active || (kept.is_none() && row_hold == Some(Screen::ActiveTurn))
-                        {
+                        } else if active {
                             async {
                                 let row = managed_busy_row(
                                     shared,
@@ -569,7 +571,7 @@ async fn submit_busy_front(
         .map(|(path, native)| (path.as_str(), native.as_deref()));
     let at = (&host, session.as_str(), live);
     let kind = (provider.as_str(), origin, true);
-    let owner = observed
+    let mut owner = observed
         .map(Ok)
         .unwrap_or_else(|| Registration::observed(mailbox.clone(), kind, at, &front.1, None))
         .map_err(|error| {
@@ -599,6 +601,15 @@ async fn submit_busy_front(
             _ => return Err(unobserved()),
         }
     };
+    owner.joined_receipt = joined_receipts::JoinedReceipt::from_front(
+        row.as_ref(),
+        &mailbox,
+        &front,
+        pool.as_ref(),
+        active.as_ref(),
+        origin,
+    )
+    .await?;
     let claim = claim_turn(&mailbox, front.1.message_id, &front).await?;
     let claim = claim.ok_or(r#"NotSent("front_not_granted")"#)?;
     // The running turn's token learns the attempt before its paste can land a row.
@@ -961,7 +972,7 @@ mod start_wait;
 
 enum Wait {
     Go,
-    Join(Option<NativeTarget>),
+    Join(Box<busy_source::Join>),
     Event(Screen),
     Watch(Screen, held_watch::ScreenProbe),
     Reject(String),
@@ -1000,10 +1011,11 @@ async fn start_waits(shared: &Shared, channel: ChannelId, context: &Value, join:
         start_wait::Observed::Legacy => {}
         // The driver preserves a known host refusal as a typed, confirmed non-send.
         start_wait::Observed::Refused => return Wait::Go,
-        start_wait::Observed::Native(Screen::Ready) if hold.is_some() => {
-            return Wait::Event(Screen::ActiveTurn);
+        start_wait::Observed::Native(Screen::Ready) => {
+            start_wait::retire_idle_residue(shared, channel, None).await;
+            return Wait::Go;
         }
-        observed => return start_wait::wait(observed, shared, channel, context, join),
+        observed => return start_wait::wait(observed, shared, channel, context, join).await,
     }
     let target = match start_target(shared, channel, context).await {
         Ok(target) => target,
@@ -1016,13 +1028,14 @@ async fn start_waits(shared: &Shared, channel: ChannelId, context: &Value, join:
             Activity::Busy if !join || target.is_none() => return Wait::Event(Screen::ActiveTurn),
             Activity::Unknown => return Wait::Event(Screen::Unknown),
             Activity::Busy => {}
-            Activity::Idle if hold.is_none() => return Wait::Go,
-            Activity::Idle => return Wait::Event(Screen::ActiveTurn),
+            Activity::Idle => {
+                start_wait::retire_idle_residue(shared, channel, target.as_ref()).await;
+                return Wait::Go;
+            }
         }
     }
     match target {
-        Some(target) => native_wait(provider, target, join, hold.is_some()),
-        None if hold.is_some() => Wait::Event(Screen::ActiveTurn),
+        Some(target) => native_wait(shared, channel, context, target, join).await,
         None => Wait::Go,
     }
 }
@@ -1069,28 +1082,42 @@ fn named_wait(shared: &Shared, channel: ChannelId, context: &Value) -> Wait {
     Wait::Watch(Screen::Unknown, Box::new(read))
 }
 
-fn native_wait(provider: &ProviderKind, target: NativeTarget, join: bool, row_held: bool) -> Wait {
-    let provider = provider.clone();
-    let read = move |target: &NativeTarget| {
-        let screen = native_read(&provider, target);
-        let joined = screen == Screen::ActiveTurn
-            && join
-            && busy_source::legacy(&provider, target).is_some();
-        (screen, joined)
-    };
-    match read(&target) {
-        (_, true) => Wait::Join(Some(target)),
-        (Screen::Ready | Screen::Gone, _) if row_held => Wait::Event(Screen::ActiveTurn),
-        (Screen::Ready | Screen::Gone, _) => Wait::Go,
-        (cause, _) => Wait::Watch(
-            cause,
-            Box::new(move || match read(&target) {
-                (_, true) => Screen::Ready,
-                (Screen::Ready | Screen::Gone, _) if row_held => Screen::ActiveTurn,
-                (screen, _) => screen,
-            }),
-        ),
+async fn native_wait(
+    shared: &Shared,
+    channel: ChannelId,
+    context: &Value,
+    target: NativeTarget,
+    join: bool,
+) -> Wait {
+    let screen = native_read(&shared.provider, &target);
+    if matches!(screen, Screen::Ready | Screen::Gone) {
+        if screen == Screen::Ready {
+            start_wait::retire_idle_residue(shared, channel, Some(&target)).await;
+        }
+        return Wait::Go;
     }
+    if let Some(ready) =
+        busy_source::joinable(shared, channel, context, join, screen, Some(&target)).await
+    {
+        return Wait::Join(ready);
+    }
+    let (shared, context) = (shared.clone(), context.clone());
+    Wait::Watch(
+        screen,
+        Box::new(move || {
+            tokio::runtime::Handle::current().block_on(async {
+                let screen = native_read(&shared.provider, &target);
+                if busy_source::joinable(&shared, channel, &context, join, screen, Some(&target))
+                    .await
+                    .is_some()
+                {
+                    Screen::Ready
+                } else {
+                    screen
+                }
+            })
+        }),
+    )
 }
 
 /// The pane a start writes to; its session id is kept only when that pane is the channel's own.
@@ -1125,16 +1152,7 @@ fn native_read(provider: &ProviderKind, target: &NativeTarget) -> Screen {
     match observe_claude_jsonl_turn_state(&path) {
         TuiTurnState::Idle => Screen::Ready,
         TuiTurnState::Streaming | TuiTurnState::UserSubmitted => Screen::ActiveTurn,
-        // Session markers with no tool waiting read idle once the composer would take a send.
-        TuiTurnState::Unknown => {
-            use crate::services::claude_tui::input::{
-                final_prompt_ready, prompt_readiness_snapshot,
-            };
-            match final_prompt_ready(&prompt_readiness_snapshot(&target.tmux)) {
-                true => Screen::Ready,
-                false => Screen::Unknown,
-            }
-        }
+        TuiTurnState::Unknown => Screen::Unknown,
     }
 }
 
@@ -1164,64 +1182,31 @@ async fn join_native_front(
     channel: ChannelId,
     context: &Value,
     front: Front,
-    legacy: Option<NativeTarget>,
-) -> Result<Option<()>, String> {
-    let _transition = busy_transition(Some(shared), channel.get())?;
-    let provider = shared.provider.clone();
+    join: busy_source::Join,
+) -> Result<(), String> {
+    let busy_source::Join {
+        session,
+        host,
+        live,
+        row,
+        transition,
+    } = join;
     let origin = InputOrigin::from_context(Some(context));
-    let pool = shared.pg_pool.clone();
-    let mailbox = shared.mailbox(channel);
-    let Some((session, _)) =
-        super::super::headless_turn::owner_start_pane(shared, channel, context)
-            .await
-            .ok()
-            .flatten()
-    else {
-        return Ok(None);
-    };
-    let Some(key) =
-        super::super::headless_turn::owner_start_session_key(shared, channel, context).await
-    else {
-        return Ok(None);
-    };
-    let host =
-        crate::services::turn_host::for_turn(pool.as_ref(), &provider, channel.get(), Some(&key))
-            .await;
-    let row = load_inflight_state_read_only(&provider, channel.get());
-    if row.as_ref().is_some_and(|row| {
-        row.session_key.as_deref() != Some(key.as_str())
-            || row.tmux_session_name.as_deref() != Some(session.as_str())
-    }) {
-        return Ok(None);
-    }
-    let live = match (&host, legacy) {
-        (TurnHost::Tmux, Some(target))
-            if target.tmux == session && native_read(&provider, &target) == Screen::ActiveTurn =>
-        {
-            busy_source::legacy(&provider, &target).map(Some)
-        }
-        (TurnHost::Herdr(plan), None)
-            if provider == ProviderKind::Claude && bound_herdr(plan).is_some() =>
-        {
-            Some(None)
-        }
-        (TurnHost::Herdr(_), None) if provider == ProviderKind::Codex => {
-            busy_source::bound_codex_herdr(&provider, &host, &session).map(Some)
-        }
-        _ => None,
-    };
-    let Some(live) = live else {
-        return Ok(None);
-    };
-    submit_busy_front(
-        (mailbox, pool, provider, Some(shared.clone())),
+    let result = submit_busy_front(
+        (
+            shared.mailbox(channel),
+            shared.pg_pool.clone(),
+            shared.provider.clone(),
+            Some(shared.clone()),
+        ),
         (channel.get(), session, host),
         (front, origin),
         live,
         (row, false),
     )
-    .await
-    .map(Some)
+    .await;
+    drop(transition);
+    result
 }
 
 /// An idle channel's front: the owner claims it, then a queued start presenting that claim runs
@@ -1247,28 +1232,16 @@ async fn start_idle(
         }
         _ => Wait::Go,
     };
-    let wait = match wait {
-        Wait::Join(legacy) => {
-            let context = kept.as_ref().ok_or(TARGET_WAITS)?;
-            if join_native_front(&shared, channel, context, front.clone(), legacy)
-                .await?
-                .is_some()
-            {
-                return Ok(());
-            }
-            let (shared, context) = (shared.clone(), context.clone());
-            let probe = move || {
-                tokio::runtime::Handle::current().block_on(async {
-                    match start_waits(&shared, channel, &context, true).await {
-                        Wait::Go | Wait::Join(_) | Wait::Reject(_) => Screen::Ready,
-                        _ => Screen::Unknown,
-                    }
-                })
-            };
-            Wait::Watch(Screen::Unknown, Box::new(probe))
-        }
-        wait => wait,
-    };
+    if let Wait::Join(join) = wait {
+        return join_native_front(
+            &shared,
+            channel,
+            kept.as_ref().ok_or(TARGET_WAITS)?,
+            front,
+            *join,
+        )
+        .await;
+    }
     start_wait::note_wait(
         wait.cause(),
         &shared,
@@ -1539,7 +1512,7 @@ pub(super) fn execute_owned(
         };
         let screen = native_read(turn.provider, &target);
         read = Some(matches!(screen, Screen::Ready | Screen::ActiveTurn));
-        if screen == Screen::ActiveTurn && may_join {
+        if screen == Screen::ActiveTurn && may_join && *turn.provider == ProviderKind::Claude {
             busy_source = busy_source::legacy(turn.provider, &target);
         }
         if screen == Screen::Unknown || (screen == Screen::ActiveTurn && busy_source.is_none()) {
@@ -1589,9 +1562,7 @@ pub(super) fn execute_owned(
                 );
                 Registration::observed(mailbox.clone(), kind, at, &claim.front().1, None).map(
                     |mut owner| {
-                        if *turn.provider == ProviderKind::Claude {
-                            owner.until_done = busy_observer(&turn, &sender, &mut owner);
-                        }
+                        owner.until_done = busy_observer(&turn, &sender, &mut owner);
                         owner
                     },
                 )
@@ -2082,6 +2053,10 @@ fn run(
         frame,
         sources: r.sources,
         attempt: r.attempt,
+    };
+    let leaf = match r.joined_receipt {
+        Some(receipt) => receipt.wrap(leaf),
+        None => leaf,
     };
     submit((&r.mailbox, r.clock), front, prepared, leaf, r.native)
 }

@@ -323,6 +323,7 @@ impl Rig {
         };
         Registration {
             native: None,
+            joined_receipt: None,
             mailbox: self.mailbox.clone(),
             execution,
             origin: InputOrigin::Discord,
@@ -476,6 +477,7 @@ fn a_closing_modal_wakes_the_drive_to_deliver_its_held_front_once() {
 fn prepared_before_launch(rig: &Rig) -> Registration {
     Registration {
         native: None,
+        joined_receipt: None,
         mailbox: rig.mailbox.clone(),
         execution: Execution::LocalTui,
         origin: InputOrigin::Discord,
@@ -852,3 +854,19 @@ async fn execute_cold_retry_for_test(
 
 #[path = "owner_input_stop_gate_tests.rs"]
 mod stop_gate;
+
+#[tokio::test]
+async fn native_busy_without_a_joinable_binding_does_not_rewake_as_ready() {
+    let shared = crate::services::discord::make_shared_data_for_tests();
+    let channel = ChannelId::new(7_772_735);
+    let context = json!({"origin":"headless", "source":"http", "channel_name_hint":"unbound"});
+    let wait = start_wait::wait(
+        start_wait::Observed::Native(Screen::ActiveTurn),
+        &shared,
+        channel,
+        &context,
+        true,
+    )
+    .await;
+    assert!(matches!(wait, Wait::Watch(Screen::ActiveTurn, _)));
+}
