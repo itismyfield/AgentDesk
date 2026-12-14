@@ -27,17 +27,17 @@ pub(super) use busy_notice::claude_tui_busy_followup_refusal_notice;
 
 #[cfg(unix)]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct ClaudeTuiBusyFollowupDiagnostic {
+pub struct ClaudeTuiBusyFollowupDiagnostic {
     pub(super) tmux_session_name: String,
     pub(super) prompt_marker_detected: bool,
     pub(super) prompt_draft_detected: bool,
-    pub(super) previous_tui_turn_still_running: bool,
+    pub previous_tui_turn_still_running: bool,
     pub(super) tmux_pane_alive: bool,
     pub(super) capture_available: bool,
     pub(super) watcher_state: &'static str,
     pub(super) watcher_owner_channel_id: Option<u64>,
     pub(super) inflight_state: &'static str,
-    pub(super) transcript_turn_state: crate::services::tui_turn_state::TuiTurnState,
+    pub transcript_turn_state: crate::services::tui_turn_state::TuiTurnState,
     pub(super) pane_tail: String,
 }
 
@@ -96,7 +96,7 @@ pub(super) fn classify_inflight_diagnostic_state(
 
 #[cfg(unix)]
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct HostedTuiPromptReadinessSnapshot {
+pub struct HostedTuiPromptReadinessSnapshot {
     pub(super) prompt_marker_detected: bool,
     pub(super) prompt_draft_detected: bool,
     pub(super) tmux_pane_alive: bool,
@@ -106,7 +106,7 @@ pub(super) struct HostedTuiPromptReadinessSnapshot {
 
 #[cfg(unix)]
 impl HostedTuiPromptReadinessSnapshot {
-    pub(super) fn jsonl_authoritative(tmux_pane_alive: bool) -> Self {
+    pub fn jsonl_authoritative(tmux_pane_alive: bool) -> Self {
         Self {
             prompt_marker_detected: false,
             prompt_draft_detected: false,
@@ -118,7 +118,7 @@ impl HostedTuiPromptReadinessSnapshot {
 }
 
 #[cfg(unix)]
-pub(super) fn classify_claude_tui_followup_submission(
+pub fn classify_claude_tui_followup_submission(
     snapshot: &HostedTuiPromptReadinessSnapshot,
     watcher_state: &'static str,
     watcher_owner_channel_id: Option<u64>,
@@ -516,15 +516,15 @@ fn codex_turn_state(
 /// #4270 test seam for [`hosted_tui_promote_readiness_blocked`]: lets pin tests
 /// force the busy/ready verdict without a live tmux pane + hook server. `None`
 /// (production) falls through to the real diagnostic.
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 pub(in crate::services::discord) static HOSTED_TUI_PROMOTE_BUSY_HOOK_FOR_TESTS: std::sync::Mutex<
     Option<bool>,
 > = std::sync::Mutex::new(None);
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 pub(in crate::services::discord) struct HostedTuiPromoteBusyHookResetForTests;
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 impl Drop for HostedTuiPromoteBusyHookResetForTests {
     fn drop(&mut self) {
         *HOSTED_TUI_PROMOTE_BUSY_HOOK_FOR_TESTS
@@ -533,7 +533,7 @@ impl Drop for HostedTuiPromoteBusyHookResetForTests {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 pub(in crate::services::discord) fn set_hosted_tui_promote_busy_for_tests(
     busy: bool,
 ) -> HostedTuiPromoteBusyHookResetForTests {

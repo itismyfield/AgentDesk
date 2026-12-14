@@ -15,12 +15,16 @@ workspace = true
 # Same features as the root lib-test build, so this package's archive reuses its compiled dependencies.
 [dev-dependencies]
 adk-discord = { path = "../adk-discord", features = ["test-support"] }
+adk-engine = { path = "../adk-engine", features = ["test-support"] }
 adk-runtime = { path = "../adk-runtime", features = ["test-support"] }
 agentdesk = { path = "../..", features = ["test-support"] }
+poise = { version = "0.7", default-features = false, features = ["cache", "chrono", "handle_panics"] }
 serde_json = "1"
 serde_yaml = "0.9"
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls-ring", "postgres", "migrate", "macros", "chrono", "json", "uuid"] }
+tempfile = "3"
+tokio = { version = "1", features = ["full", "test-util"] }
 tower-http = { version = "0.6", features = ["fs", "cors", "compression-gzip"] }
 
 [target.'cfg(unix)'.dev-dependencies]
 libc = "0.2"
-tempfile = "3"

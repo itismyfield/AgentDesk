@@ -178,26 +178,19 @@ fn format_attachment_reply_content(
     lines.join("\n")
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn attachment_reply_context_keeps_canonical_message_id_and_all_files() {
-        let attachments = (1..=5)
-            .map(|index| AttachmentReplyItem {
-                filename: format!("photo-{index}.png"),
-                size: 1024 * index,
-                description: (index == 3).then_some("middle attachment".to_string()),
-            })
-            .collect::<Vec<_>>();
-        let context = format_reply_context("사용자", 1500, "", &attachments, &[]).unwrap();
-        assert!(context.starts_with("[Reply context — replied-to message]\nAuthor: 사용자\n"));
-        assert!(context.ends_with("\n[End of reply context — the user's reply follows]"));
-        assert!(context.contains("Canonical Discord message id: 1500"));
-        assert!(context.contains("photo-1.png"));
-        assert!(context.contains("photo-3.png"));
-        assert!(context.contains("middle attachment"));
-        assert!(context.contains("photo-5.png"));
-    }
+#[cfg(feature = "test-support")]
+pub fn format_attachment_reply_context(
+    author: &str,
+    message_id: u64,
+    attachments: Vec<(String, u32, Option<String>)>,
+) -> Option<String> {
+    let attachments = attachments
+        .into_iter()
+        .map(|(filename, size, description)| AttachmentReplyItem {
+            filename,
+            size,
+            description,
+        })
+        .collect::<Vec<_>>();
+    format_reply_context(author, message_id, "", &attachments, &[])
 }

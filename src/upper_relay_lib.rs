@@ -26,7 +26,68 @@ mod services {
                 }
             }
 
+            mod intake_dispatch {
+                mod queued {
+                    #[path = "merge_retry_lineage_tests.rs"]
+                    mod tests;
+                }
+
+                mod replay_admission_tests;
+            }
+
+            mod intake_gate {
+                mod busy_duplicate_notice {
+                    mod tests;
+                }
+
+                mod busy_inject {
+                    mod tests;
+                }
+
+                mod gate {
+                    mod tests;
+                }
+
+                mod queue_effects {
+                    mod channel_queued_placeholder_pure_tests;
+                    mod merged_placeholder_reuse_pure_tests;
+                    mod schedule_post_enqueue_idle_drain_tests;
+                }
+
+                mod reply_context {
+                    mod tests;
+                }
+            }
+
             mod message_handler {
+                mod attachments {
+                    #[path = "attachment_url_tests.rs"]
+                    mod attachment_tests;
+                }
+
+                #[path = "session_strategy_pure_tests.rs"]
+                mod session_strategy_lifecycle_tests;
+
+                mod headless_turn {
+                    mod fresh_routine_tests;
+                }
+
+                mod intake_turn {
+                    mod placeholder_handoff {
+                        #[path = "notice_binding_tests.rs"]
+                        mod tests;
+                    }
+                }
+
+                mod pre_admission_control {
+                    #[path = "route_tests.rs"]
+                    mod pre_admission_control_tests;
+                }
+
+                mod provider_isolation {
+                    mod thread_role_inheritance_tests;
+                }
+
                 mod provider_dispatch {
                     #[cfg(unix)]
                     mod owner_input {
@@ -43,6 +104,9 @@ mod services {
             }
 
             mod response_format {
+                #[path = "race_requeue_tests.rs"]
+                mod tests;
+
                 mod retry_prompt_context {
                     mod tests;
                 }

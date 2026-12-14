@@ -35,6 +35,7 @@ use adk_discord::services::discord::discord_io;
 pub(crate) use adk_discord::services::discord::turn_admission;
 pub(crate) mod e2e_control;
 use adk_discord::services::discord::footer_retirement;
+#[cfg(test)]
 use adk_discord::services::discord::footer_view_reconciler;
 pub(crate) use adk_discord::services::discord::formatting;
 use adk_discord::services::discord::gateway;
@@ -258,12 +259,14 @@ pub(in crate::services::discord) use {
 pub(in crate::services::discord) use catch_up::catch_up_missed_messages;
 #[cfg(test)]
 pub(in crate::services::discord) use mailbox_finish::mailbox_finish_cancelled_turn;
-#[cfg(test)]
-pub(in crate::services::discord) use mailbox_finish::mailbox_finish_turn_if_matches;
 pub(in crate::services::discord) use mailbox_finish::{
     MailboxLookup, mailbox_clear_channel, mailbox_clear_recovery_marker,
     mailbox_finish_cancelled_turn_on, mailbox_finish_judged_turn, mailbox_finish_turn,
-    mailbox_finish_turn_if_matches_episode_started_before, unavailable_finish_turn_result,
+    unavailable_finish_turn_result,
+};
+#[cfg(test)]
+pub(in crate::services::discord) use mailbox_finish::{
+    mailbox_finish_turn_if_matches, mailbox_finish_turn_if_matches_episode_started_before,
 };
 pub(in crate::services::discord) use mailbox_probe::{
     mailbox_has_active_turn, mailbox_has_blocking_active_turn,
@@ -502,6 +505,7 @@ pub(in crate::services::discord) use queue_exit::drain_pending_queue_exit_placeh
 pub(in crate::services::discord) use queue_exit::drain_pending_queue_exit_placeholder_clears_with;
 #[cfg(test)]
 use queue_exit::queue_exit_drain_queued_placeholders;
+#[cfg(test)]
 pub(in crate::services::discord) use queue_exit::queue_exit_feedback_emoji;
 
 #[cfg(test)]

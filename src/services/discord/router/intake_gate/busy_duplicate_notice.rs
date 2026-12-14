@@ -26,20 +26,7 @@ fn should_silence(reason: Option<EnqueueRefusalReason>) -> bool {
     )
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn silences_already_queued_source_id_duplicate_notice() {
-        assert!(should_silence(Some(
-            EnqueueRefusalReason::SourceIdAlreadyQueued
-        )));
-        assert!(should_silence(Some(
-            EnqueueRefusalReason::AlreadyActiveTurn
-        )));
-        assert!(should_silence(Some(
-            EnqueueRefusalReason::AbsorbedByActiveTurn
-        )));
-    }
+#[cfg(feature = "test-support")]
+pub fn should_silence_duplicate_notice(reason: Option<EnqueueRefusalReason>) -> bool {
+    should_silence(reason)
 }

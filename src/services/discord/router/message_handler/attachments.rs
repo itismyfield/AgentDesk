@@ -13,7 +13,7 @@ const MAX_CONCURRENT_BUNDLE_DOWNLOADS: usize = 4;
 
 pub(super) const DISCORD_ATTACHMENT_HOSTS: &[&str] =
     &["cdn.discordapp.com", "media.discordapp.net"];
-pub(super) fn is_allowed_discord_attachment_url(raw_url: &str) -> bool {
+pub fn is_allowed_discord_attachment_url(raw_url: &str) -> bool {
     let Ok(url) = Url::parse(raw_url) else {
         return false;
     };
@@ -28,7 +28,7 @@ pub(super) fn is_allowed_discord_attachment_url(raw_url: &str) -> bool {
         .is_some_and(|host| DISCORD_ATTACHMENT_HOSTS.contains(&host))
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 thread_local! {
     /// Bytes a test serves for an attachment URL in place of the CDN.
     pub(in crate::services::discord::router) static TEST_DOWNLOADS:
@@ -36,7 +36,7 @@ thread_local! {
 }
 
 pub(super) async fn download_discord_attachment(raw_url: &str) -> Result<Vec<u8>, String> {
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     if let Some(bytes) = TEST_DOWNLOADS.with(|served| served.borrow().get(raw_url).cloned()) {
         return Ok(bytes);
     }
@@ -270,6 +270,7 @@ pub(in crate::services::discord::router) async fn prepare_admitted_local_attachm
 
 #[cfg(test)]
 mod attachment_tests {
+    use super::AttachmentDescriptor;
 
     #[cfg(unix)]
     async fn attachment_status_on_wire(scenario: u64) -> serde_json::Value {
@@ -359,31 +360,5 @@ mod attachment_tests {
             body["allowed_mentions"]["parse"],
             serde_json::json!(["users"])
         );
-    }
-
-    use super::{AttachmentDescriptor, is_allowed_discord_attachment_url};
-
-    #[test]
-    fn discord_attachment_url_guard_allows_discord_cdn_hosts() {
-        assert!(is_allowed_discord_attachment_url(
-            "https://cdn.discordapp.com/attachments/1/2/file.txt"
-        ));
-        assert!(is_allowed_discord_attachment_url(
-            "https://media.discordapp.net/attachments/1/2/image.png"
-        ));
-    }
-
-    #[test]
-    fn discord_attachment_url_guard_rejects_ssrf_shapes() {
-        assert!(!is_allowed_discord_attachment_url(
-            "http://cdn.discordapp.com/attachments/1/2/file.txt"
-        ));
-        assert!(!is_allowed_discord_attachment_url(
-            "https://cdn.discordapp.com.evil.test/attachments/1/2/file.txt"
-        ));
-        assert!(!is_allowed_discord_attachment_url(
-            "https://127.0.0.1/attachments/1/2/file.txt"
-        ));
-        assert!(!is_allowed_discord_attachment_url("not a url"));
     }
 }

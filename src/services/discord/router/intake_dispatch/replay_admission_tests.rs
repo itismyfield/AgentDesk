@@ -1,7 +1,10 @@
-use super::replay_admission::*;
-use crate::db::replay_disposition::write::{CanonicalInput, WriteError};
-use crate::db::test_postgres_db::TestPostgresDb;
-use crate::services::discord::replay_policy::permit::EffectTarget;
+use adk_runtime::db::replay_disposition::write::{CanonicalInput, WriteError};
+use adk_runtime::db::test_postgres_db::TestPostgresDb;
+use adk_runtime::services::discord::replay_policy::permit::EffectTarget;
+use agentdesk::router_test_support::{
+    PreparedEffectProjection, ReplayCandidate, ReplayPreflight, StartRefusal,
+    active_replay_admission_for_tests, preflight_source, prepare_effect_start,
+};
 use sqlx::PgPool;
 
 fn request(key: &str, sources: &[&str]) -> CanonicalInput {
@@ -31,13 +34,6 @@ fn projection(session_key: Option<&str>) -> PreparedEffectProjection {
     }
 }
 
-fn active(pool: &PgPool) -> ReplayAdmissionContext<'_> {
-    ReplayAdmissionContext {
-        producers: ProducerMode::Active,
-        ..ReplayAdmissionContext::production(pool, "node-a", "incarnation-a")
-    }
-}
-
 fn admitted(preflight: ReplayPreflight) -> ReplayCandidate {
     match preflight {
         ReplayPreflight::Admit(candidate) => candidate,
@@ -54,7 +50,7 @@ async fn setup() -> (TestPostgresDb, PgPool) {
 #[tokio::test(flavor = "current_thread")]
 async fn prepare_commits_the_receipt_before_the_permit_and_never_reissues_pg() {
     let (fixture, pool) = setup().await;
-    let ctx = active(&pool);
+    let ctx = active_replay_admission_for_tests(&pool);
     let input = request("once", &["o1", "o2"]);
     let first = admitted(preflight_source(&ctx, &input).await);
     let second = admitted(preflight_source(&ctx, &input).await);

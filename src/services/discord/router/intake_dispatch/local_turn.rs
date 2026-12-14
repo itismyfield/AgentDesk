@@ -6,7 +6,7 @@ pub(super) fn run<'a, 'b: 'a>(
     submission: IntakeSubmission,
     preserve_on_cancel: bool,
 ) -> BoxedIntake<'a, super::super::IntakeExecution> {
-    #[cfg(all(any(test, feature = "test-support"), unix))]
+    #[cfg(all(test, unix))]
     if let Some(result) = super::boot_probe::final_local(&submission) {
         return Box::pin(async move {
             if matches!(&result, Ok(super::super::IntakeExecution::Executed))

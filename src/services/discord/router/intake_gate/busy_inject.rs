@@ -21,7 +21,7 @@ use crate::services::turn_orchestrator::HANDBACK_NOT_WRITTEN;
 
 /// `ADK_BUSY_INJECT_DISCORD_CHANNELS` opens busy-turn injection of admitted Discord text, read
 /// once per process: `*` or channel ids split by commas or spaces, threads of a listed channel too.
-#[cfg(not(any(test, feature = "test-support")))]
+#[cfg(not(test))]
 const DISCORD_INJECT_ENV: &str = "ADK_BUSY_INJECT_DISCORD_CHANNELS";
 
 const INJECTED_REACTION: char = '➕';
@@ -31,12 +31,18 @@ const QUEUE_UNKNOWN_NOTICE: &str = "⚠️ 메시지 큐 저장 중 오류가 �
 /// Prefixes intake handles as dispatches, never as typed input.
 const NOT_TYPED: [&str; 1] = ["DISPATCH:"];
 
-#[derive(Debug, PartialEq, Eq)]
-enum Gate {
-    Off,
-    All,
-    Channels(HashSet<u64>),
+mod gate_state {
+    use std::collections::HashSet;
+
+    #[derive(Debug, PartialEq, Eq)]
+    pub enum Gate {
+        Off,
+        All,
+        Channels(HashSet<u64>),
+    }
 }
+
+use gate_state::Gate;
 
 /// An unset, empty or unparsable value keeps the gate off.
 fn parse(value: Option<&str>) -> Gate {
@@ -58,9 +64,9 @@ fn parse(value: Option<&str>) -> Gate {
 
 /// Tests never read the process env; a channel is open only while a test opens it.
 fn listed(channel: u64, platform_has_flock: bool) -> bool {
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     return test_support::gate_open(channel, platform_has_flock);
-    #[cfg(not(any(test, feature = "test-support")))]
+    #[cfg(not(test))]
     {
         if !platform_has_flock {
             return false;
@@ -198,7 +204,7 @@ pub(super) fn thread_may_take(
         return true;
     }
     let allowed = inject_disposition::promote_thread(provider, message, Instant::now());
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     test_support::note_promotion(message.get(), allowed);
     allowed
 }
@@ -289,12 +295,12 @@ pub(super) async fn offered(ctx: &serenity::Context, data: &Data, live: &LiveTex
     if !covers(live.channel_id, live.parent) {
         return false;
     }
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     test_support::note_offer(live.message.id.get());
     let Some(attempt) = attempt(&data.shared, &data.provider, live).await else {
         return false;
     };
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     test_support::note_outcome(live.message.id.get(), &attempt);
     settle(ctx, data, live, attempt).await
 }
@@ -452,7 +458,7 @@ async fn say(
     let _ = channel.say(&ctx.http, text).await;
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 #[path = "busy_inject_test_support.rs"]
 pub(crate) mod test_support;
 
@@ -508,31 +514,16 @@ mod tests {
                 .await;
         assert_eq!(ops, [('📬', true)]);
     }
-
-    /// Only `*` or a list of channel ids opens the gate; anything unreadable keeps it shut.
-    #[test]
-    fn the_gate_opens_only_on_all_or_a_readable_channel_list() {
-        let parsed = [
-            None,
-            Some(""),
-            Some(" * "),
-            Some("7, 8 9"),
-            Some("7,x"),
-            Some("all"),
-        ]
-        .map(parse);
-        let listed = Gate::Channels([7, 8, 9].into_iter().collect());
-        let expected = [
-            Gate::Off,
-            Gate::Off,
-            Gate::All,
-            listed,
-            Gate::Off,
-            Gate::Off,
-        ];
-        assert_eq!(parsed, expected);
-    }
 }
 
 #[cfg(all(test, unix))]
 mod payload_tests;
+
+#[cfg(feature = "test-support")]
+pub mod upper_relay_test_support {
+    pub use super::gate_state::Gate;
+
+    pub fn parse(value: Option<&str>) -> Gate {
+        super::parse(value)
+    }
+}

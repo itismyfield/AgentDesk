@@ -61,20 +61,24 @@ pub(super) fn o_destination(channel: serenity::ChannelId) -> bool {
     })
 }
 
-#[derive(Debug)]
-pub(in crate::services::discord) enum TurnMessageRejection {
-    SystemKind,
-    SelfAuthored,
-    RegisteredSlash,
-    HumanMention { single_target: bool },
+mod decision_types {
+    #[derive(Debug)]
+    pub enum TurnMessageRejection {
+        SystemKind,
+        SelfAuthored,
+        RegisteredSlash,
+        HumanMention { single_target: bool },
+    }
+
+    #[derive(Clone, Copy, Default)]
+    pub struct TurnBotIds<'a> {
+        pub allowed: &'a [u64],
+        pub announce: Option<u64>,
+        pub notify: Option<u64>,
+    }
 }
 
-#[derive(Clone, Copy, Default)]
-pub(in crate::services::discord) struct TurnBotIds<'a> {
-    pub allowed: &'a [u64],
-    pub announce: Option<u64>,
-    pub notify: Option<u64>,
-}
+pub(in crate::services::discord) use decision_types::{TurnBotIds, TurnMessageRejection};
 
 impl TurnBotIds<'_> {
     pub(in crate::services::discord) fn is_known_sender(self, id: u64) -> bool {
@@ -224,155 +228,65 @@ pub(super) fn should_merge_consecutive_messages(text: &str, is_allowed_bot: bool
         && !text.starts_with("DISPATCH:")
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::services::discord::health::UtilityBotUserIdResolution;
+#[cfg(feature = "test-support")]
+pub mod upper_relay_test_support {
+    pub use super::decision_types::{TurnBotIds, TurnMessageRejection};
+    pub use crate::domain::outbound::alert_origin::prepend_operational_alert_origin;
+    pub use crate::services::discord::bot_settings_state::DiscordBotSettings;
+    pub use crate::services::routines::store::incident_content;
+    pub use poise::serenity_prelude::model::channel::MessageType;
+    pub use poise::serenity_prelude::{ChannelId, Message, User, UserId};
 
-    #[test]
-    fn human_slash_policy_preserves_raw_text_and_bot_boundaries() {
-        let commands = std::collections::HashSet::from(["clear".into(), "stop".into()]);
-        let mut message = serenity::Message::default();
-        message.kind = serenity::model::channel::MessageType::Regular;
-        message.author.id = serenity::UserId::new(42);
-        for (text, expected) in [
-            ("/clear", true),
-            ("/clear args", true),
-            ("/stop", true),
-            ("/clearance", false),
-            ("/unregistered", false),
-            (" /clear", false),
-            ("/Clear", false),
-            ("/", false),
-            ("plain text", false),
-        ] {
-            message.content = text.into();
-            message.author.bot = false;
-            assert_eq!(
-                turn_message_rejection(&message, None, Some(&commands), TurnBotIds::default())
-                    .is_some(),
-                expected,
-                "{text}"
-            );
-            assert!(turn_message_rejection(&message, None, None, TurnBotIds::default()).is_none());
-            message.author.bot = true;
-            assert!(
-                turn_message_rejection(&message, None, Some(&commands), TurnBotIds::default())
-                    .is_none()
-            );
-        }
-        let mut person = serenity::User::default();
-        person.id = serenity::UserId::new(43);
-        message.mentions.push(person);
-        message.kind = serenity::model::channel::MessageType::InlineReply;
-        assert!(turn_message_rejection(&message, None, None, TurnBotIds::default()).is_none());
-        assert!(matches!(
-            turn_message_rejection(&message, Some(42), None, TurnBotIds::default()),
-            Some(TurnMessageRejection::SelfAuthored)
-        ));
-        message.author.bot = false;
-        for bot_ids in [
-            TurnBotIds {
-                announce: Some(42),
-                ..Default::default()
-            },
-            TurnBotIds {
-                allowed: &[43],
-                ..Default::default()
-            },
-            TurnBotIds {
-                announce: Some(43),
-                ..Default::default()
-            },
-            TurnBotIds {
-                notify: Some(43),
-                ..Default::default()
-            },
-        ] {
-            assert!(turn_message_rejection(&message, None, None, bot_ids).is_none());
-        }
-        assert!(matches!(
-            turn_message_rejection(
-                &message,
-                None,
-                None,
-                TurnBotIds {
-                    notify: Some(42),
-                    ..Default::default()
-                }
-            ),
-            Some(TurnMessageRejection::HumanMention {
-                single_target: true
-            })
-        ));
-        assert!(matches!(
-            turn_message_rejection(&message, None, None, TurnBotIds::default()),
-            Some(TurnMessageRejection::HumanMention {
-                single_target: true
-            })
-        ));
-        message.kind = serenity::model::channel::MessageType::ThreadCreated;
-        assert!(matches!(
-            turn_message_rejection(&message, None, None, TurnBotIds::default()),
-            Some(TurnMessageRejection::SystemKind)
-        ));
+    pub fn turn_message_rejection(
+        message: &Message,
+        current_bot_id: Option<u64>,
+        commands: Option<&std::collections::HashSet<String>>,
+        bot_ids: TurnBotIds<'_>,
+    ) -> Option<TurnMessageRejection> {
+        super::turn_message_rejection(message, current_bot_id, commands, bot_ids)
     }
 
-    #[test]
-    fn live_human_preservation_requires_determinate_non_utility_identity() {
-        let human_id = 4_247_301;
-
-        assert!(!live_sender_excluded_from_human_preservation(
-            &[],
-            human_id,
-            UtilityBotUserIdResolution::Unconfigured,
-            UtilityBotUserIdResolution::Unconfigured,
-        ));
-        assert!(live_sender_excluded_from_human_preservation(
-            &[],
-            human_id,
-            UtilityBotUserIdResolution::Unavailable,
-            UtilityBotUserIdResolution::Unconfigured,
-        ));
-        assert!(live_sender_excluded_from_human_preservation(
-            &[],
-            human_id,
-            UtilityBotUserIdResolution::Unconfigured,
-            UtilityBotUserIdResolution::Unavailable,
-        ));
+    pub fn should_admit_turn_message(
+        allowed: &[u64],
+        announce: Option<u64>,
+        author: u64,
+        bot: bool,
+        text: &str,
+    ) -> bool {
+        super::should_admit_turn_message(allowed, announce, author, bot, text)
     }
 
-    #[test]
-    fn routine_incident_is_announce_turn_input_and_still_needs_a_required_mention() {
-        let announce = 1001;
-        let incident =
-            crate::services::routines::store::incident_content("quiet", "시간 초과", 4, "");
-        assert!(should_admit_turn_message(
-            &[],
-            Some(announce),
-            announce,
-            true,
-            &incident
-        ));
-        let notice = crate::domain::outbound::alert_origin::prepend_operational_alert_origin(
-            "루틴 quiet · 시간 초과 · 3회 연속 실패",
-        );
-        assert!(!should_admit_turn_message(
-            &[],
-            Some(announce),
-            announce,
-            true,
-            &notice
-        ));
-        let channel = serenity::ChannelId::new(6551001);
-        let mut settings = DiscordBotSettings::default();
-        let agent_bot = serenity::UserId::new(2002);
-        assert!(!should_skip_for_missing_required_mention(
-            &settings, channel, false, &incident, agent_bot
-        ));
-        settings.require_mention_channel_ids.push(channel.get());
-        assert!(should_skip_for_missing_required_mention(
-            &settings, channel, false, &incident, agent_bot
-        ));
+    pub fn should_skip_for_missing_required_mention(
+        settings: &DiscordBotSettings,
+        channel: ChannelId,
+        is_dm: bool,
+        content: &str,
+        bot: UserId,
+    ) -> bool {
+        super::should_skip_for_missing_required_mention(settings, channel, is_dm, content, bot)
+    }
+
+    pub enum UtilityIdentityForTest {
+        Unconfigured,
+        Unavailable,
+    }
+
+    pub fn live_sender_excluded_from_human_preservation(
+        allowed: &[u64],
+        author: u64,
+        announce: UtilityIdentityForTest,
+        notify: UtilityIdentityForTest,
+    ) -> bool {
+        use crate::services::discord::health::UtilityBotUserIdResolution;
+        let resolution = |state| match state {
+            UtilityIdentityForTest::Unconfigured => UtilityBotUserIdResolution::Unconfigured,
+            UtilityIdentityForTest::Unavailable => UtilityBotUserIdResolution::Unavailable,
+        };
+        super::live_sender_excluded_from_human_preservation(
+            allowed,
+            author,
+            resolution(announce),
+            resolution(notify),
+        )
     }
 }

@@ -352,7 +352,7 @@ pub(super) async fn emit_planned_session_strategy(
     .await;
 }
 
-pub(super) fn planned_session_strategy_event(
+pub fn planned_session_strategy_event(
     awaits_proof: bool,
     provider_session_id: Option<&str>,
     reason: &'static str,

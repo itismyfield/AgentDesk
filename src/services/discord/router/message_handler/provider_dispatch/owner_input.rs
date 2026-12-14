@@ -234,7 +234,7 @@ pub(in crate::services::discord) fn owner_drive(
                     held_watch::arm(channel, probe);
                 }
                 hold_start(&mailbox, id, &front).await;
-                #[cfg(any(test, feature = "test-support"))]
+                #[cfg(test)]
                 crate::services::discord::queue_io::cancel_backstop_test_support::owner_boot_hold_finished(
                     id, front.1.message_id,
                 );
@@ -333,7 +333,7 @@ pub(in crate::services::discord) fn owner_drive(
                     }
                 }
             };
-            #[cfg(any(test, feature = "test-support"))]
+            #[cfg(test)]
             owned_busy::note_drive_result(channel, &result);
             let refusal = result.as_ref().err().map(String::as_str);
             let held_grant = grant.filter(|_| {
@@ -363,7 +363,7 @@ pub(in crate::services::discord) fn owner_drive(
                 let shared = (shared, &provider);
                 held_effects::settle(shared, &mailbox, channel, &original, &result).await;
             }
-            #[cfg(any(test, feature = "test-support"))]
+            #[cfg(test)]
             root_recovery_probe::observe_root_recovery_handoff(
                 channel,
                 original.1.message_id,
@@ -397,7 +397,7 @@ pub(in crate::services::discord) fn owner_drive(
         });
         settled
     });
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     let settled = owned_busy::observe_settlement(
         channel,
         root_recovery_probe::observe_settlement(channel, settled),
@@ -721,9 +721,9 @@ fn drive(shared: &Shared, channel: ChannelId) -> std::sync::Arc<Drive> {
 
 /// Wakes the channel's owner drive.
 pub(in crate::services::discord) fn wake(shared: &Shared, channel: ChannelId) {
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     crate::services::discord::queue_io::cancel_backstop_test_support::record_owner_wake(channel);
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     if crate::services::discord::queue_io::cancel_backstop_test_support::run_owner_wake_for_tests(
         channel,
     ) {
@@ -732,7 +732,7 @@ pub(in crate::services::discord) fn wake(shared: &Shared, channel: ChannelId) {
     crate::services::discord::queue_io::input_owner::drive::wake(drive(shared, channel));
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 pub(in crate::services::discord) fn wake_drive_for_test(shared: &Shared, channel: ChannelId) {
     crate::services::discord::queue_io::input_owner::drive::wake(drive(shared, channel));
 }
@@ -1058,7 +1058,7 @@ async fn start_idle(
     let now = (std::time::SystemTime::now(), std::time::Instant::now());
     let join = crate::services::turn_orchestrator::pending_queue_persistence::joined_intervention;
     let intervention = join(front.1, owner.claim.followers(), now);
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     let owner = match root_recovery_probe::root_recovery_launch(channel, owner, &intervention.text)
     {
         Ok(owner) => owner,
@@ -1226,7 +1226,7 @@ async fn hold_start(mailbox: &ChannelMailboxHandle, channel: ChannelId, front: &
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 pub(in crate::services::discord) async fn start_idle_for_test(
     shared: Shared,
     channel: ChannelId,
@@ -1235,9 +1235,9 @@ pub(in crate::services::discord) async fn start_idle_for_test(
     start_idle(shared, channel, front).await
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 mod root_recovery_probe;
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 pub(in crate::services::discord) use root_recovery_probe::{
     RootRecoveryDriveEvent, install_root_recovery_drive_probe, install_root_recovery_launch,
 };
@@ -1450,11 +1450,11 @@ fn reply_once(settled: Option<Settled>) -> Reply {
     })
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 static REGISTERED: Mutex<Vec<(u64, Registration)>> = Mutex::new(Vec::new());
 
 /// The next turn on `channel` goes to the owner.
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 fn register(channel: u64, registration: Registration) {
     let mut registered = REGISTERED.lock().unwrap_or_else(|e| e.into_inner());
     registered.retain(|(id, _)| *id != channel);
@@ -1471,7 +1471,7 @@ pub(super) enum Taken {
 
 /// `None` leaves the turn to its driver: the channel is not registered, or its execution is not
 /// one the owner takes.
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 pub(super) fn take(turn: &StreamingTurn<'_>) -> Option<Taken> {
     let registration = {
         let mut registered = REGISTERED.lock().unwrap_or_else(|e| e.into_inner());

@@ -641,7 +641,7 @@ pub(super) async fn wait_for_retry_owner(
     receipt: i64,
     message: u64,
 ) -> bool {
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     replay_policy::activation::record_read(&format!("headless_retry_wait:{channel}"));
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
     loop {

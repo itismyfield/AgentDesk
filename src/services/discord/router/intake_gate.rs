@@ -19,6 +19,16 @@ mod queue_effects;
 mod reply_context;
 pub(super) mod stale_turn;
 
+#[cfg(feature = "test-support")]
+pub mod upper_relay_test_support {
+    pub use super::busy_duplicate_notice::should_silence_duplicate_notice;
+    pub use super::busy_inject::upper_relay_test_support as busy_inject;
+    pub use super::gate::upper_relay_test_support as gate;
+    pub use super::queue_effects::upper_relay_test_support as queue_effects;
+    pub use super::reply_context::format_attachment_reply_context;
+    pub use crate::services::turn_orchestrator::EnqueueRefusalReason;
+}
+
 pub(in crate::services::discord) use gate::{
     TurnBotIds, TurnMessageRejection, turn_message_rejection,
 };

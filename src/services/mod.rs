@@ -59,7 +59,7 @@ pub mod observability {
         report_relay_signal_threshold_crossings_pg, retention, session_inventory, turn_lifecycle,
         watcher_latency,
     };
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     #[allow(unused_imports)]
     pub use adk_runtime::services::observability::{
         async_test_runtime_lock, emit_fixtures, idle_cleanup_preserved_count,

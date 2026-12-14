@@ -156,7 +156,7 @@ pub(super) fn wrap_user_prompt_with_author(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn build_race_requeued_intervention(
+pub fn build_race_requeued_intervention(
     request_owner: UserId,
     user_msg_id: MessageId,
     user_text: &str,
@@ -199,42 +199,6 @@ pub(super) fn build_race_requeued_intervention(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use poise::serenity_prelude::UserId;
-
-    #[test]
-    fn race_requeue_carries_the_intake_cancel_preservation_decision() {
-        let runtime_root = tempfile::tempdir().expect("race-requeue runtime root");
-        let _root_guard = crate::config::set_agentdesk_root_for_test(runtime_root.path());
-        let message_id = MessageId::new(4_247_201);
-
-        let human = build_race_requeued_intervention(
-            UserId::new(77),
-            message_id,
-            "keep this instruction",
-            true,
-            None,
-            false,
-            false,
-            Vec::new(),
-        );
-        assert!(human.preserve_on_cancel());
-        assert_eq!(human.source_message_queued_generations.len(), 1);
-        assert!(human.source_message_queued_generations[0].preserve_on_cancel);
-
-        let automation = build_race_requeued_intervention(
-            UserId::new(78),
-            MessageId::new(4_247_202),
-            "DISPATCH:automation",
-            false,
-            None,
-            false,
-            false,
-            Vec::new(),
-        );
-        assert!(!automation.preserve_on_cancel());
-        assert!(!automation.source_message_queued_generations[0].preserve_on_cancel);
-    }
-
     /// #4310: the SAK layer must not depend on memory-backend state. #5168
     /// removed the recall payload the plan used to carry, so the surviving
     /// guard is that SAK still lands in the Claude system prompt across every

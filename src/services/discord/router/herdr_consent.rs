@@ -59,7 +59,7 @@ fn source(consent: &Consent) -> Result<Arc<dyn PeerSource>, String> {
 
 fn peer(endpoint: &HerdrLaunchEndpoint) -> Result<Arc<dyn PeerSource>, String> {
     require_local(endpoint)?;
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     if let Some(source) = TEST_SOURCE.with(|source| source.borrow().clone()) {
         return Ok(source);
     }
@@ -70,7 +70,7 @@ fn peer(endpoint: &HerdrLaunchEndpoint) -> Result<Arc<dyn PeerSource>, String> {
 }
 
 async fn records() -> Result<Vec<Consent>, String> {
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     STORE_READS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     tokio::task::spawn_blocking(|| store().load_all())
         .await
@@ -442,10 +442,10 @@ fn now() -> u64 {
 #[path = "herdr_consent/service_tests.rs"]
 mod service_tests;
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 static STORE_READS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 thread_local! {
     static TEST_SOURCE: std::cell::RefCell<Option<Arc<dyn PeerSource>>> = const { std::cell::RefCell::new(None) };
 }

@@ -2,7 +2,7 @@
 //! Keep their provider selection, cancellation and session options identical.
 
 use std::sync::{Arc, mpsc::Sender};
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 use std::time::Duration;
 
 use crate::services::agent_protocol::StreamMessage;
@@ -21,13 +21,13 @@ mod owner_input;
 pub use owner_input::owned_busy::dead_bound::owner_differs_for_test;
 #[cfg(unix)]
 pub(in crate::services::discord) mod start_failure;
-#[cfg(all(any(test, feature = "test-support"), unix))]
+#[cfg(all(test, unix))]
 pub(in crate::services::discord) use owner_input::hand_busy;
 #[cfg(unix)]
 pub(in crate::services::discord) use owner_input::{
     OwnerTurn, admit_start as owner_admit_start, recover as owner_recover, wake as owner_wake,
 };
-#[cfg(all(any(test, feature = "test-support"), unix))]
+#[cfg(all(test, unix))]
 pub(in crate::services::discord) use owner_input::{
     RootRecoveryDriveEvent, install_root_recovery_drive_probe, install_root_recovery_launch,
     owner_drive as owner_drive_for_test, start_idle_for_test, wake_drive_for_test,
@@ -107,7 +107,7 @@ pub(super) async fn observe_codex_turn(
     crate::services::discord::codex_absence::observe_turn(channel, tmux, token, episode).await
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 pub(in crate::services::discord) struct InputEffectProbe {
     pub channel: u64,
     /// Receives the thread the provider ran on, so a caller can tell it left the async task.
@@ -115,31 +115,31 @@ pub(in crate::services::discord) struct InputEffectProbe {
     pub release: std::sync::mpsc::Receiver<()>,
     pub terminal_before_release: bool,
 }
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 pub(in crate::services::discord) static INPUT_EFFECT_PROBE: std::sync::Mutex<
     Option<InputEffectProbe>,
 > = std::sync::Mutex::new(None);
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 pub(super) type InputEffectObserver = Box<dyn FnOnce(String) + Send>;
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 pub(super) static INPUT_EFFECT_OBSERVER: std::sync::Mutex<Option<(u64, InputEffectObserver)>> =
     std::sync::Mutex::new(None);
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 pub(super) struct SubmittedPrompt {
     pub prompt: String,
     pub system_prompt: Option<String>,
     pub session_id: Option<String>,
 }
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 pub(super) static INPUT_PROMPT_PROBE: std::sync::Mutex<
     Option<(u64, tokio::sync::oneshot::Sender<SubmittedPrompt>)>,
 > = std::sync::Mutex::new(None);
 /// Provider dispatches a test counts on one channel; a counted dispatch with no effect probe left
 /// is refused, so a duplicate start never reaches the real provider.
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 pub(in crate::services::discord) static COUNTED_DISPATCHES: std::sync::Mutex<Option<(u64, usize)>> =
     std::sync::Mutex::new(None);
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 fn count_dispatch(channel: u64) -> Result<(), String> {
     let mut counted = COUNTED_DISPATCHES.lock().unwrap();
     let Some((_, count)) = counted.as_mut().filter(|(counted, _)| *counted == channel) else {
@@ -157,7 +157,7 @@ fn count_dispatch(channel: u64) -> Result<(), String> {
         Err("counted test dispatch has no provider probe".into())
     }
 }
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 fn input_effect_probe(
     turn: &StreamingTurn<'_>,
     sender: &Sender<StreamMessage>,
@@ -208,18 +208,18 @@ fn input_effect_probe(
 }
 
 /// Stands in for the Claude driver inside the submission scope, on the real provider thread.
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 pub(in crate::services::discord) type ClaudeLegacyProbe =
     Box<dyn FnOnce() -> Result<(), String> + Send>;
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 pub(in crate::services::discord) static CLAUDE_LEGACY_PROBE: std::sync::Mutex<
     Option<(u64, ClaudeLegacyProbe)>,
 > = std::sync::Mutex::new(None);
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 pub(in crate::services::discord) static CLAUDE_LEGACY_DONE: std::sync::Mutex<
     Option<(u64, String)>,
 > = std::sync::Mutex::new(None);
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 fn claude_legacy_probe(channel: u64) -> Option<Result<(), String>> {
     let mut slot = CLAUDE_LEGACY_PROBE.lock().unwrap();
     if !slot.as_ref().is_some_and(|(probed, _)| *probed == channel) {
@@ -348,7 +348,7 @@ fn execute_inner(
     if let Some(owner) = owner {
         match owner {}
     }
-    #[cfg(all(any(test, feature = "test-support"), unix))]
+    #[cfg(all(test, unix))]
     match owner_input::take(&turn) {
         Some(owner_input::Taken::Done(result)) => return result,
         Some(owner_input::Taken::Launch(guard)) => return guard.finish(drive(turn, sender)),
@@ -383,9 +383,9 @@ fn drive(turn: StreamingTurn<'_>, sender: Sender<StreamMessage>) -> Result<(), S
         turn.cancel.turn_nonce(),
         turn.registration_origin,
     )?;
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     count_dispatch(turn.channel_id)?;
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     {
         let mut probe = INPUT_PROMPT_PROBE.lock().unwrap();
         if probe
@@ -400,7 +400,7 @@ fn drive(turn: StreamingTurn<'_>, sender: Sender<StreamMessage>) -> Result<(), S
             });
         }
     }
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     if let Some(result) = input_effect_probe(&turn, &sender) {
         return result;
     }
@@ -420,7 +420,7 @@ fn drive(turn: StreamingTurn<'_>, sender: Sender<StreamMessage>) -> Result<(), S
         }),
         ..turn
     };
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     let _driver_setup =
         crate::services::discord::codex_absence::test_setup::enter(turn.channel_id, turn.prompt);
     match turn.provider.legacy_streaming_dispatch_kind() {
@@ -430,7 +430,7 @@ fn drive(turn: StreamingTurn<'_>, sender: Sender<StreamMessage>) -> Result<(), S
                 claude_tui::submission_fence::with_scope(
                     turn.submission.map(ManagedSubmission::fence),
                     || {
-                        #[cfg(any(test, feature = "test-support"))]
+                        #[cfg(test)]
                         if let Some(result) = claude_legacy_probe(turn.channel_id) {
                             if result.is_ok() {
                                 let mut done = CLAUDE_LEGACY_DONE.lock().unwrap();
@@ -878,7 +878,7 @@ mod idle_stash_tests;
 #[cfg(test)]
 pub(super) mod producer_error_test_support;
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 pub(in crate::services::discord::router::message_handler) mod input_result;
 #[cfg(test)]
 pub(super) mod tests {

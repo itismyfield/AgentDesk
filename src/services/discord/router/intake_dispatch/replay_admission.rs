@@ -18,7 +18,7 @@ pub(crate) enum ProducerMode {
     Active,
 }
 
-pub(crate) struct ReplayAdmissionContext<'a> {
+pub struct ReplayAdmissionContext<'a> {
     pub(crate) pool: &'a PgPool,
     pub(crate) instance: &'a str,
     pub(crate) incarnation: &'a str,
@@ -43,6 +43,14 @@ impl<'a> ReplayAdmissionContext<'a> {
         self.pass_registered = activation_supplied(channel);
         self.producers = ProducerMode::Dormant;
         self
+    }
+}
+
+#[cfg(feature = "test-support")]
+pub fn active_replay_admission_for_tests(pool: &PgPool) -> ReplayAdmissionContext<'_> {
+    ReplayAdmissionContext {
+        producers: ProducerMode::Active,
+        ..ReplayAdmissionContext::production(pool, "node-a", "incarnation-a")
     }
 }
 
@@ -263,7 +271,7 @@ pub(crate) async fn admit_start(
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum ReplayDefer {
+pub enum ReplayDefer {
     IdentityUnknown,
     LookupFailed,
     Transient(super::TransientIntake),
@@ -274,14 +282,14 @@ pub(crate) enum ReplayDefer {
 
 /// Lookup result that lets a caller register and begin; it is not itself a start.
 #[derive(Debug)]
-pub(crate) struct ReplayCandidate {
+pub struct ReplayCandidate {
     request_key: String,
     retry_receipt: Option<i64>,
 }
 
 /// Every blocking receipt that covers the input's sources.
 #[derive(Debug)]
-pub(crate) struct BlockingReceiptSet {
+pub struct BlockingReceiptSet {
     pub(crate) receipts: Vec<ReceiptSnapshot>,
 }
 
@@ -305,7 +313,7 @@ impl BlockingReceiptSet {
 }
 
 #[derive(Debug)]
-pub(crate) enum ReplayPreflight {
+pub enum ReplayPreflight {
     LegacyUnprotected,
     Admit(ReplayCandidate),
     ConsumeProtected(BlockingReceiptSet),
@@ -313,7 +321,7 @@ pub(crate) enum ReplayPreflight {
 }
 
 /// Classifies the input against every receipt that names its key or any of its sources.
-pub(crate) async fn preflight_source(
+pub async fn preflight_source(
     ctx: &ReplayAdmissionContext<'_>,
     input: &CanonicalInput,
 ) -> ReplayPreflight {
@@ -326,7 +334,7 @@ pub(crate) async fn preflight_source(
     {
         return ReplayPreflight::Defer(ReplayDefer::IdentityUnknown);
     }
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     crate::services::discord::replay_policy::activation::record_read(&input.channel);
     let key = Some(input.request_key.as_str());
     let receipts = match receipt::receipts_for_request(
@@ -395,15 +403,15 @@ pub(crate) async fn preflight_source(
 }
 
 /// The effect a start prepares: its target, the prepared input hash and the owner binding to store.
-pub(crate) struct PreparedEffectProjection {
-    pub(crate) target: EffectTarget,
-    pub(crate) input_hash: String,
-    pub(crate) binding: serde_json::Value,
-    pub(crate) session_key: Option<String>,
+pub struct PreparedEffectProjection {
+    pub target: EffectTarget,
+    pub input_hash: String,
+    pub binding: serde_json::Value,
+    pub session_key: Option<String>,
 }
 
 #[derive(Debug)]
-pub(crate) enum StartRefusal {
+pub enum StartRefusal {
     ProducerDormant,
     CandidateMismatch,
     Protected(i64),
@@ -415,7 +423,7 @@ pub(crate) enum StartRefusal {
 }
 
 /// Registers or reuses the receipt, commits the begin with its projection and seals one permit.
-pub(crate) async fn prepare_effect_start(
+pub async fn prepare_effect_start(
     ctx: &ReplayAdmissionContext<'_>,
     input: &CanonicalInput,
     candidate: ReplayCandidate,
@@ -478,14 +486,14 @@ pub(crate) async fn prepare_effect_start(
         }
         _ => return Err(StartRefusal::CandidateMismatch),
     };
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     let ack = test_activation::lose_ack(&input.channel, ack);
     let ack = ack.map_err(StartRefusal::Write)?;
     StartPermit::seal(ack, &projection.target).map_err(|_| StartRefusal::PermitMismatch)
 }
 
 /// Lost acknowledgements for tests; activation itself is `replay_policy::activation::test_activation`.
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 pub(crate) mod test_activation {
     static ACK_LOST: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 

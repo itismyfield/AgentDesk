@@ -13,7 +13,7 @@ mod adk_thread;
 mod claim_bootstrap;
 mod host_refusal;
 pub(crate) mod inflight_create_log;
-mod placeholder_handoff;
+pub(in crate::services::discord::router) mod placeholder_handoff;
 pub(super) mod race_loss;
 pub(super) mod replay_start;
 mod retry_prompt;
@@ -232,7 +232,7 @@ pub(super) async fn handle_text_message(
                 pre_admission_control::take_channel_input_state(shared, original_channel_id).await;
             let count = taken_uploads.len();
             pending_uploads.splice(0..0, taken_uploads);
-            #[cfg(any(test, feature = "test-support"))]
+            #[cfg(test)]
             super::super::intake_dispatch::after_upload_take(original_channel_id).await;
             Some((count, cleared))
         } else {

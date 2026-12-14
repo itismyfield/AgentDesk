@@ -27,28 +27,50 @@ use crate::services::provider::CancelToken;
 use std::sync::Arc;
 use url::Url;
 mod attachments;
+#[cfg(feature = "test-support")]
+pub use attachments::is_allowed_discord_attachment_url;
 mod busy_retry;
 mod control;
 mod foreign_row;
 mod goal_lifecycle;
 mod headless_turn;
 pub(in crate::services::discord) mod input_payload;
-mod intake_turn;
+pub(super) mod intake_turn;
 mod latency_spans;
 mod pre_admission_control;
 mod provider_dispatch;
+
+#[cfg(feature = "test-support")]
+pub mod upper_relay_pre_admission_test_support {
+    pub use super::goal_lifecycle::{GoalCommandKind, GoalLifecycleCommand};
+    pub use super::pre_admission_control::{PreAdmissionRoute, route as route_pre_admission};
+}
+
 #[cfg(all(test, unix))]
 pub(in crate::services::discord) use self::provider_dispatch::hand_busy;
 #[cfg(all(feature = "test-support", unix))]
 pub use self::provider_dispatch::owner_differs_for_test;
-#[cfg(all(any(test, feature = "test-support"), unix))]
+#[cfg(all(test, unix))]
 pub(in crate::services::discord) use self::provider_dispatch::{
     install_root_recovery_launch, owner_drive_for_test, start_idle_for_test, wake_drive_for_test,
 };
 #[cfg(all(test, unix))]
 pub(crate) use provider_dispatch::herdr_tests::exact_close_tests::OldTmux as PrivateOldTmuxForTest;
 mod provider_isolation;
+#[cfg(feature = "test-support")]
+pub use provider_isolation::{
+    prelaunch_inflight_runtime_seed_from_paths, prelaunch_watcher_output_path,
+    reconstruct_unowned_managed_worktree,
+};
 mod tui_followup;
+#[cfg(all(unix, feature = "test-support"))]
+pub use tui_followup::{HostedTuiPromptReadinessSnapshot, classify_claude_tui_followup_submission};
+
+#[cfg(feature = "test-support")]
+pub use headless_turn::{
+    fresh_routine_turn_for_test, persist_boundary_before_provider_clear_for_test,
+};
+
 mod turn_lifecycle;
 mod unverified_thread_resume;
 pub(in crate::services::discord) use crate::services::discord::turn_presence::typing_indicator;
@@ -60,11 +82,11 @@ use self::goal_lifecycle::*;
 pub(in crate::services::discord) use self::provider_dispatch::OwnerTurn;
 #[cfg(test)]
 pub(in crate::services::discord) use self::provider_dispatch::producer_error_test_support::producer_error_frame;
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 pub(in crate::services::discord) use self::provider_dispatch::{
     CLAUDE_LEGACY_PROBE, INPUT_EFFECT_PROBE, InputEffectProbe,
 };
-#[cfg(all(any(test, feature = "test-support"), unix))]
+#[cfg(all(test, unix))]
 pub(in crate::services::discord) use self::provider_dispatch::{
     RootRecoveryDriveEvent, install_root_recovery_drive_probe,
 };
@@ -309,7 +331,7 @@ pub(crate) use self::intake_turn::{IntakeRequest, execute_intake_turn_core, star
 // #4270 — pre-teardown hosted-TUI readiness probe + live-dispatch defer for the
 // queued-turn promote entrypoints (idle kickoff in discord/mod.rs, live
 // dispatch in gateway.rs).
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 pub(in crate::services::discord) use self::tui_followup::set_hosted_tui_promote_busy_for_tests;
 pub(in crate::services::discord) use self::tui_followup::{
     defer_promoted_dispatch_if_hosted_tui_busy, hosted_tui_promote_readiness_blocked,
@@ -339,7 +361,7 @@ pub(super) async fn finish_admitted_local(
 }
 
 /// Test seam: holds the next provider effect on `channel` until the returned sender fires.
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 pub(in crate::services::discord) fn hold_input_effect_for_tests(
     channel: u64,
 ) -> (
@@ -371,7 +393,7 @@ mod turn_context;
 use input_payload::TurnContext;
 pub(super) use turn_context::render_input_chunks;
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 pub(in crate::services::discord) fn input_result_for_tests(at: (u64, String)) -> impl Drop {
     provider_dispatch::input_result::set_result(at.0, at.1)
 }

@@ -127,7 +127,7 @@ impl OwnerTurn {
         if fresh || *provider != ProviderKind::Claude || !owner.origin.joins_running_turn() {
             return Ok((Some(owner), true));
         }
-        #[cfg(any(test, feature = "test-support"))]
+        #[cfg(test)]
         probes::observed(channel.get(), false);
         let Some(session) = session.filter(|session| !session.is_empty()) else {
             return Ok((Some(owner), true));
@@ -349,7 +349,7 @@ pub(super) fn late(
     if turn.force_fresh || *turn.provider != ProviderKind::Claude || !origin.joins_running_turn() {
         return legacy();
     }
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     probes::observed(turn.channel_id, true);
     let Some(session) = turn.tmux_session_name.filter(|session| !session.is_empty()) else {
         return legacy();
@@ -440,7 +440,7 @@ fn prepare(
     let target = observation.target().ok_or_else(unavailable)?;
     let source = observation.source().ok_or_else(unavailable)?;
     let herdr = observation.herdr().ok_or_else(unavailable)?;
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     probes::before_registration(front.1.channel_id);
     let mut registered = Registration::observed(
         mailbox,
@@ -621,23 +621,23 @@ fn held_front(
     })
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 type DrivePassObserver = std::sync::Arc<dyn Fn() + Send + Sync>;
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 #[derive(Default)]
 struct DriveObservation {
     results: Vec<String>,
     pass: Option<DrivePassObserver>,
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 type DriveResults = std::collections::HashMap<u64, DriveObservation>;
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 static DRIVE_RESULTS: std::sync::LazyLock<Mutex<DriveResults>> =
     std::sync::LazyLock::new(Default::default);
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 pub(super) fn note_drive_result(channel: u64, result: &Result<(), String>) {
     DRIVE_RESULTS
         .lock()
@@ -648,7 +648,7 @@ pub(super) fn note_drive_result(channel: u64, result: &Result<(), String>) {
         .push(format!("{result:?}"));
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 pub(super) fn observe_settlement(channel: u64, previous: Option<Owed>) -> Option<Owed> {
     previous.map(|previous| {
         let observed: Owed = std::sync::Arc::new(move || {
@@ -672,7 +672,7 @@ pub(super) fn observe_settlement(channel: u64, previous: Option<Owed>) -> Option
     })
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 mod probes {
     use super::*;
 
@@ -696,7 +696,7 @@ mod probes {
             std::mem::replace(&mut all.entry(channel).or_default().pass, observer)
         }
 
-        #[cfg(any(test, feature = "test-support"))]
+        #[cfg(test)]
         pub(in crate::services::discord) fn probes(channel: u64) -> (usize, usize) {
             COUNTS
                 .lock()
@@ -706,7 +706,7 @@ mod probes {
                 .unwrap_or_default()
         }
 
-        #[cfg(any(test, feature = "test-support"))]
+        #[cfg(test)]
         pub(in crate::services::discord) fn pause_late(
             channel: u64,
         ) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {

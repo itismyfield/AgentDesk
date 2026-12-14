@@ -14,7 +14,7 @@ use crate::services::tui_prompt_control::{
 
 /// Where one pre-admission input goes. Pure classification, no I/O.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum PreAdmissionRoute {
+pub enum PreAdmissionRoute {
     Continue(GoalCommandKind),
     GoalLifecycle(GoalLifecycleCommand),
     LocalControl { name: String, args: String },
@@ -32,7 +32,7 @@ pub(super) enum PreAdmission {
 /// vector at the gate, which after `[R1]` holds exactly the uploads this
 /// invocation was handed, plus session uploads for ordinary inputs. Locally
 /// completable inputs leave session state untouched until classification passes.
-pub(super) fn route(
+pub fn route(
     provider: &ProviderKind,
     channel_codex_goals_setting: Option<bool>,
     dispatch_reset: (bool, bool),
@@ -256,46 +256,6 @@ pub(super) async fn resolve(
 #[cfg(test)]
 pub(super) mod pre_admission_control_tests {
     use super::*;
-
-    const NO_RESET: (bool, bool) = (false, false);
-
-    fn cont() -> PreAdmissionRoute {
-        PreAdmissionRoute::Continue(GoalCommandKind::NotGoal)
-    }
-
-    fn codex(text: &str) -> PreAdmissionRoute {
-        route(&ProviderKind::Codex, Some(true), NO_RESET, false, text)
-    }
-
-    /// (f1) S3-1..S3-3, S3-6..S3-10, S3-15, S3-30..S3-32: the #5660 P1-1 guard
-    /// sits below the lifecycle branch and above the control registry, so
-    /// `/goal clear` keeps its side effects while an attachment-carrying
-    /// `/model` or unsupported control falls back to a provider turn.
-    #[test]
-    fn route_branch_table_is_pinned() {
-        let chained = PreAdmissionRoute::Continue(GoalCommandKind::ChainedStart);
-        let fresh = PreAdmissionRoute::Continue(GoalCommandKind::FreshStart);
-        let clear = PreAdmissionRoute::GoalLifecycle(GoalLifecycleCommand::Clear);
-        let model = |args: &str| PreAdmissionRoute::LocalControl {
-            name: "/model".to_string(),
-            args: args.to_string(),
-        };
-        let reject = |raw: &str| PreAdmissionRoute::RejectControl {
-            raw_name: raw.to_string(),
-        };
-        let carried = |text: &str| route(&ProviderKind::Codex, Some(true), NO_RESET, true, text);
-        assert_eq!(codex("/goal 작업"), chained);
-        assert_eq!(codex("/goal --fresh 작업"), fresh);
-        assert_eq!(codex("/goal clear"), clear);
-        assert_eq!(codex("/model"), model(""));
-        assert_eq!(codex("/model gpt-5.6-codex"), model("gpt-5.6-codex"));
-        assert_eq!(codex("/tmp 용량을 설명해줘"), cont());
-        assert_eq!(codex("/model\n실제 요청"), cont());
-        assert_eq!(codex("/frobnicate"), reject("/frobnicate"));
-        assert_eq!(carried("/model"), cont());
-        assert_eq!(carried("/frobnicate"), cont());
-        assert_eq!(carried("/goal clear"), clear);
-    }
 
     pub(crate) fn session_with(uploads: &[&str], cleared: bool) -> DiscordSession {
         DiscordSession {

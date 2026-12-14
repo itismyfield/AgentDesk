@@ -5,7 +5,7 @@ use crate::db::session_transcripts::{
 use crate::services::discord::previous_provider_session::{self, Selection};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum GoalCommandKind {
+pub enum GoalCommandKind {
     NotGoal,
     ChainedStart,
     FreshStart,
@@ -14,7 +14,7 @@ pub(super) enum GoalCommandKind {
 
 enum_labels!(
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub(super) enum GoalLifecycleCommand {
+    pub enum GoalLifecycleCommand {
         Pause => "pause",
         Resume => "resume",
         Clear => "clear",

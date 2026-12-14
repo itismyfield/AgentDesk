@@ -143,7 +143,7 @@ pub(super) type RuntimeSeed = (Option<String>, Option<String>, Option<String>, u
 
 /// Seeds the durable inflight runtime fields before runtime handoff binds the
 /// provider-owned transcript path.
-fn prelaunch_inflight_runtime_seed_from_paths(
+pub fn prelaunch_inflight_runtime_seed_from_paths(
     tmux_name: &str,
     output_path: String,
     input_fifo_path: String,
@@ -317,7 +317,7 @@ pub(super) fn prelaunch_inflight_runtime_seed(
     seed_runtime(provider, tmux_session_name, prelaunch_runtime_kind, true)
 }
 
-pub(super) fn prelaunch_watcher_output_path(
+pub fn prelaunch_watcher_output_path(
     tmux_session_name: Option<&str>,
     inflight_output_path: Option<&str>,
     runtime_kind: Option<RuntimeHandoffKind>,
@@ -664,7 +664,7 @@ pub(super) struct ProviderWorktreeIsolationOutcome {
     stale_session_id: Option<String>,
 }
 
-fn reconstruct_unowned_managed_worktree(
+pub fn reconstruct_unowned_managed_worktree(
     session: &mut DiscordSession,
     conflict: Option<&str>,
     provider: &ProviderKind,
@@ -838,151 +838,6 @@ mod host_tests;
 #[cfg(test)]
 mod thread_role_inheritance_tests {
     use super::*;
-
-    #[test]
-    fn prelaunch_claude_tui_seed_omits_wrapper_output_but_preserves_fifo() {
-        let seed = prelaunch_inflight_runtime_seed_from_paths(
-            "AgentDesk-claude-seed",
-            "/runtime/wrapper-stream.log".to_string(),
-            "/runtime/input.fifo".to_string(),
-            true,
-            Some(RuntimeHandoffKind::ClaudeTui),
-            None,
-        );
-        assert_eq!(seed.0.as_deref(), Some("AgentDesk-claude-seed"));
-        assert_eq!(
-            seed.1, None,
-            "ClaudeTui must wait for RuntimeReady transcript binding"
-        );
-        assert_eq!(seed.2.as_deref(), Some("/runtime/input.fifo"));
-        assert_eq!(seed.3, 0);
-    }
-
-    // #5264 PR-B: absent exact raw-seed evidence, a CodexTui prelaunch must still seed the
-    // wrapper transcript's end offset under the same `session_exists` gate the general
-    // branch applies. Seeding 0 for a live session makes the whole existing transcript look
-    // unrelayed, and the watcher replays it to Discord. The sibling test above cannot catch
-    // this: it passes a path that does not exist, where both 0 and the file length agree.
-    #[test]
-    fn codex_tui_prelaunch_without_raw_seed_keeps_the_wrapper_end_offset() {
-        let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-        let root = tempfile::tempdir().unwrap();
-        let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-            "AGENTDESK_ROOT_DIR",
-            root.path(),
-        );
-        let session = "AgentDesk-codex-fallback";
-        let wrapper_path = tmux_runtime_paths(session).0;
-        std::fs::create_dir_all(std::path::Path::new(&wrapper_path).parent().unwrap()).unwrap();
-        std::fs::write(&wrapper_path, b"0123456789").unwrap();
-        let seed = |session_exists| {
-            prelaunch_inflight_runtime_seed_from_paths(
-                session,
-                wrapper_path.clone(),
-                "/runtime/input".into(),
-                session_exists,
-                Some(RuntimeHandoffKind::CodexTui),
-                None,
-            )
-        };
-        let live = seed(true);
-        assert_eq!(
-            (live.1.as_deref(), live.3),
-            (Some(wrapper_path.as_str()), 10),
-            "a live session must keep the wrapper end offset, not restart from 0"
-        );
-        let dead = seed(false);
-        assert_eq!((dead.1.as_deref(), dead.3), (None, 0));
-        assert_eq!(
-            prelaunch_watcher_output_path(
-                dead.0.as_deref(),
-                dead.1.as_deref(),
-                Some(RuntimeHandoffKind::CodexTui),
-            ),
-            Some(wrapper_path),
-            "the dead-row watcher fallback must reconstruct exactly the prelaunch wrapper path",
-        );
-    }
-
-    #[test]
-    fn managed_linked_worktree_skips_provider_reisolation_without_session_state() {
-        let root = tempfile::tempdir().unwrap();
-        let _env = crate::config::set_agentdesk_root_for_test(root.path());
-        let repo = root.path().join("repo");
-        std::fs::create_dir(&repo).unwrap();
-
-        let git = |args: &[&str]| {
-            crate::services::git::GitCommand::new()
-                .repo(&repo)
-                .args(args)
-                .run_output()
-                .unwrap();
-        };
-        git(&["init", "-b", "main"]);
-        git(&["config", "user.email", "provider-isolation@test.invalid"]);
-        git(&["config", "user.name", "Provider Isolation Test"]);
-        std::fs::write(repo.join("README"), "test").unwrap();
-        git(&["add", "README"]);
-        git(&["commit", "-m", "initial"]);
-
-        let (worktree_path, _) = create_git_worktree(
-            repo.to_str().unwrap(),
-            "restart-reisolation",
-            "test-provider",
-        )
-        .unwrap();
-
-        let mut session = DiscordSession {
-            session_id: Some("preserved-session".to_string()),
-            memento_context_loaded: true,
-            memento_reflected: false,
-            current_path: Some(worktree_path.clone()),
-            history: Vec::new(),
-            pending_uploads: Vec::new(),
-            cleared: false,
-            channel_id: Some(43_170_001),
-            channel_name: Some("restart-reisolation".to_string()),
-            category_name: None,
-            last_active: tokio::time::Instant::now(),
-            worktree: None,
-            born_generation: 0,
-        };
-        reconstruct_managed_worktree_metadata(
-            &mut session,
-            &ProviderKind::Claude,
-            ChannelId::new(43_170_001),
-            &worktree_path,
-        );
-
-        assert!(session.worktree.is_some());
-        assert_eq!(session.session_id.as_deref(), Some("preserved-session"));
-
-        let mut conflicted_session = DiscordSession {
-            worktree: None,
-            ..session.clone()
-        };
-        assert!(!reconstruct_unowned_managed_worktree(
-            &mut conflicted_session,
-            Some("owner-channel"),
-            &ProviderKind::Claude,
-            ChannelId::new(43_170_003),
-            &worktree_path,
-        ));
-        assert!(conflicted_session.worktree.is_none());
-
-        git(&["-C", &worktree_path, "checkout", "--detach"]);
-        let mut detached_session = DiscordSession {
-            worktree: None,
-            ..session.clone()
-        };
-        reconstruct_managed_worktree_metadata(
-            &mut detached_session,
-            &ProviderKind::Claude,
-            ChannelId::new(43_170_002),
-            &worktree_path,
-        );
-        assert!(detached_session.worktree.is_none());
-    }
 
     fn bind_parent(
         root: &std::path::Path,

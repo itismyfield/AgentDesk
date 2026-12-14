@@ -336,22 +336,6 @@ mod pending_reaction_failure_adapter_tests {
 }
 
 #[cfg(test)]
-mod schedule_post_enqueue_idle_drain_tests {
-    use super::should_schedule_post_enqueue_idle_drain;
-
-    #[test]
-    fn schedules_when_enqueued_and_slot_idle() {
-        assert!(should_schedule_post_enqueue_idle_drain(true, false));
-    }
-
-    #[test]
-    fn skips_when_enqueue_was_refused() {
-        assert!(!should_schedule_post_enqueue_idle_drain(false, false));
-        assert!(!should_schedule_post_enqueue_idle_drain(false, true));
-    }
-}
-
-#[cfg(test)]
 mod duplicate_repair_interleaving_tests {
     use std::time::Instant;
 
@@ -1143,61 +1127,6 @@ pub(super) async fn render_visible_queued_ack(
 /// `pick_reusable_merged_placeholder` decision (which card a merged follow-up
 /// re-keys) without needing a live serenity ctx.
 #[cfg(test)]
-mod merged_placeholder_reuse_pure_tests {
-    use super::*;
-    use poise::serenity_prelude::MessageId;
-    use std::collections::HashMap;
-
-    #[test]
-    fn second_merged_followup_reuses_rekeyed_card() {
-        // After B merged and re-keyed CA under B, a third follow-up C merges:
-        // source ids [A, B, C], only B currently owns the card.
-        let a = MessageId::new(800_000_000_000_001);
-        let b = MessageId::new(800_000_000_000_002);
-        let c = MessageId::new(800_000_000_000_003);
-        let card = MessageId::new(700_000_000_000_001);
-        let map: HashMap<MessageId, MessageId> = [(b, card)].into_iter().collect();
-
-        let picked = pick_reusable_merged_placeholder(&[a, b, c], c, |id| map.get(&id).copied());
-
-        assert_eq!(picked, Some((b, card)));
-    }
-}
-
-/// #3082 part A pure decision tests for `pick_channel_queued_placeholder` — the
-/// "one card per active turn" coalescing that closes the gaps merge cannot
-/// (different author, reply-boundary, identical re-send outside the dedup
-/// window). These don't need a live serenity ctx.
-#[cfg(test)]
-mod channel_queued_placeholder_pure_tests {
-    use super::*;
-    use poise::serenity_prelude::MessageId;
-    use std::collections::HashSet;
-
-    fn ids(items: &[MessageId]) -> HashSet<MessageId> {
-        items.iter().copied().collect()
-    }
-
-    #[test]
-    fn three_queued_messages_collapse_to_one_card() {
-        // Acceptance: queueing 3 messages leaves exactly one visible card.
-        // m1 posts CA. m2 reuses CA (re-keyed to m2). m3 reuses it again.
-        let m1 = MessageId::new(900_000_000_000_070);
-        let m2 = MessageId::new(900_000_000_000_071);
-        let m3 = MessageId::new(900_000_000_000_072);
-        let card = MessageId::new(710_000_000_000_070);
-
-        // m2: only m1 owns the card.
-        let picked_2 = pick_channel_queued_placeholder(&[(m1, card)], m2, &ids(&[m1, m2]));
-        assert_eq!(picked_2, Some((m1, card)), "m2 coalesces onto m1's card");
-
-        // After re-key, the card is owned by m2; m3 coalesces onto it.
-        let picked_3 = pick_channel_queued_placeholder(&[(m2, card)], m3, &ids(&[m1, m2, m3]));
-        assert_eq!(picked_3, Some((m2, card)), "m3 coalesces onto the one card");
-    }
-}
-
-#[cfg(test)]
 mod rekey_window_tests {
     use super::*;
     use crate::services::discord::{
@@ -1340,5 +1269,34 @@ mod rekey_window_tests {
                 .collect();
             assert_eq!(disk, map);
         }
+    }
+}
+
+#[cfg(feature = "test-support")]
+pub mod upper_relay_test_support {
+    pub use poise::serenity_prelude::MessageId;
+    use std::collections::HashSet;
+
+    pub fn should_schedule_post_enqueue_idle_drain(enqueued: bool, has_blocking: bool) -> bool {
+        super::should_schedule_post_enqueue_idle_drain(enqueued, has_blocking)
+    }
+
+    pub fn pick_reusable_merged_placeholder<F>(
+        source_message_ids: &[MessageId],
+        user_msg_id: MessageId,
+        lookup: F,
+    ) -> Option<(MessageId, MessageId)>
+    where
+        F: FnMut(MessageId) -> Option<MessageId>,
+    {
+        super::pick_reusable_merged_placeholder(source_message_ids, user_msg_id, lookup)
+    }
+
+    pub fn pick_channel_queued_placeholder(
+        channel_cards: &[(MessageId, MessageId)],
+        new_head: MessageId,
+        queued_ids: &HashSet<MessageId>,
+    ) -> Option<(MessageId, MessageId)> {
+        super::pick_channel_queued_placeholder(channel_cards, new_head, queued_ids)
     }
 }

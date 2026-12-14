@@ -307,7 +307,7 @@ mod krx_session_host_tests;
 mod krx_tui_o_tests;
 #[cfg(all(test, unix))]
 mod krx_tui_o_unix_tests;
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(test)]
 use adk_test_support::test_support;
 
 /// Managed writer lifetime contracts; hosting and ownership admission remain internal.
