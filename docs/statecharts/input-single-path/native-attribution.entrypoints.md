@@ -640,8 +640,8 @@ main `984d802d9f`에서 아래 4개 시험 파일이 삭제됐다. 이 파일의
 | `src/services/discord/turn_finalizer/finalize.rs:319` | `do_finalize_with_probe` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/turn_finalizer/finalize.rs:331` | `do_finalize_with_probe` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/turn_finalizer/guarded_finish_residue.rs:44` | `handle_idle_queue_guard_skip` | Kick(wake/event/queue admission, 같은 head 재검증) |
-| `src/services/discord/turn_finalizer/guarded_finish_residue.rs:184` | `release` | Kick(wake/event/queue admission, 같은 head 재검증) |
-| `src/services/discord/turn_finalizer/guarded_finish_residue.rs:191` | `release` | Kick(wake/event/queue admission, 같은 head 재검증) |
+| [기준판 parent kick](https://github.com/itismyfield/AgentDesk/blob/33d1f4b5a9dce7023e2d0014e45a05ed6c530bba/src/services/discord/turn_finalizer/guarded_finish_residue.rs#L184) | `release` | Kick(잔여 episode 해제 뒤 thread parent를 깨움, 현행 `kick_thread_parents_after_turn_release`에 유지) |
+| [기준판 채널 backstop 재등록](https://github.com/itismyfield/AgentDesk/blob/33d1f4b5a9dce7023e2d0014e45a05ed6c530bba/src/services/discord/turn_finalizer/guarded_finish_residue.rs#L191-L198) | `release` | 당시 Kick(같은 head 재검증). K05에서 이 별도 backstop 재등록은 제거됐다. |
 | `src/services/discord/turn_finalizer/policy_commit.rs:216` | `run_tail` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/turn_finalizer/policy_commit.rs:227` | `run_tail` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/turn_finalizer/reconcile.rs:63` | `run_backstop_finalize` | Kick(wake/event/queue admission, 같은 head 재검증) |

@@ -40,7 +40,7 @@ ingress admits A/B (`input_owner/ingress.rs:400–463`); wake grants A (`drive.r
 `v2.rs:300–313`); wrapper fails before reserve (`owner_input.rs:510–571,702–735`). The bound refusal
 is now `provider_dispatch.rs:725–758`, through `claude/herdr_turn.rs:288–287` before its hook.
 Generic Error renders the placeholder (`content_arms.rs:437` onward). QueueEligible completion
-(`queue_io/backstop.rs:689–723`, `queue_dispatch/kickoff.rs:126`) opens a fresh pass with
+([historical QueueEligible listener](https://github.com/itismyfield/AgentDesk/blob/b0bab6ebf693502f86c0b2e2c0307033fa411c29/src/services/discord/queue_io/backstop.rs#L689-L723), [historical owner kickoff](https://github.com/itismyfield/AgentDesk/blob/b0bab6ebf693502f86c0b2e2c0307033fa411c29/src/services/discord/queue_dispatch/kickoff.rs#L119-L127)) opens a fresh pass with
 `stalled=false`, regranting A for a second and third start. NotSent-only suppression
 (`content_arms.rs:418–436`, `terminal_outcome_delivery.rs:247–255`) deletes the placeholder and
 emits no completion; quiet recovery supplies no wake. Existing holds are uncounted.
