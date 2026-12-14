@@ -40,7 +40,11 @@ impl BootRetry {
 }
 
 impl ReadinessClaim {
-    fn prioritize_boot(&self, provider: ShadowProvider, stopping: watch::Receiver<bool>) -> Arc<Notify> {
+    fn prioritize_boot(
+        &self,
+        provider: ShadowProvider,
+        stopping: watch::Receiver<bool>,
+    ) -> Arc<Notify> {
         let wake = Arc::new(Notify::new());
         if let Some(slot) = locked(&self.readiness.hosted)
             .get_mut(&self.channel)
@@ -61,7 +65,12 @@ pub fn prioritize_waiting_input(provider: &str, host: (u64, u64), input: u64) {
     prioritize(&PROCESS, provider, host, input);
 }
 
-fn prioritize(readiness: &Readiness, provider: &str, (channel, generation): (u64, u64), input: u64) {
+fn prioritize(
+    readiness: &Readiness,
+    provider: &str,
+    (channel, generation): (u64, u64),
+    input: u64,
+) {
     let mut slots = locked(&readiness.hosted);
     let Some(boot) = slots
         .get_mut(&channel)
@@ -74,10 +83,7 @@ fn prioritize(readiness: &Readiness, provider: &str, (channel, generation): (u64
         (provider, boot.provider),
         ("claude", ShadowProvider::Claude) | ("codex", ShadowProvider::Codex)
     );
-    if provider_matches
-        && !*boot.stopping.borrow()
-        && boot.last_input != Some(input)
-    {
+    if provider_matches && !*boot.stopping.borrow() && boot.last_input != Some(input) {
         boot.last_input = Some(input);
         boot.wake.notify_one();
     }
@@ -249,7 +255,12 @@ mod tests {
         let replacement_pulse = replacement.prioritize_boot(ShadowProvider::Claude, stopping);
         prioritize(&readiness, "claude", target, 304);
         assert!(futures::poll!(Box::pin(replacement_pulse.notified())).is_pending());
-        prioritize(&readiness, "claude", (target.0, replacement.generation), 304);
+        prioritize(
+            &readiness,
+            "claude",
+            (target.0, replacement.generation),
+            304,
+        );
         assert!(futures::poll!(Box::pin(replacement_pulse.notified())).is_ready());
         replacement_stop.send_replace(true);
     }

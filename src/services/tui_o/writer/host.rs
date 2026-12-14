@@ -39,8 +39,8 @@ use super::actor::native_input::{hold, stopped, unless_stopped};
 pub use activation_io::{Custody, FencedFacts};
 pub use child_retirement::{ChildStores, keep_stoppable};
 pub use fresh_input::initial_fresh_refusal;
-use recover::{Recovered, recover_boot};
 pub(super) use managed_start::BootRetry;
+use recover::{Recovered, recover_boot};
 /// Only pane writers enter the native turn retirement callback.
 pub enum PaneAdoptionProvider {
     Claude,
@@ -189,7 +189,9 @@ impl ReadinessClaim {
     fn clear(&self, release: bool) {
         let readiness = &self.readiness;
         let mut hosted = locked(&readiness.hosted);
-        let Some(slot) = hosted.get_mut(&self.channel).filter(|slot| slot.generation == self.generation)
+        let Some(slot) = hosted
+            .get_mut(&self.channel)
+            .filter(|slot| slot.generation == self.generation)
         else {
             return;
         };
@@ -239,7 +241,9 @@ impl Readiness {
     /// The generation whose claim hosts `channel`, read now. A claim is not a live host: one whose
     /// actor ended abnormally keeps it. No claim does mean no host, as each claims before it spawns.
     pub fn hosted_by(&self, channel: u64) -> Option<u64> {
-        locked(&self.hosted).get(&channel).map(|slot| slot.generation)
+        locked(&self.hosted)
+            .get(&channel)
+            .map(|slot| slot.generation)
     }
     pub fn is_ready(&self, channel: u64) -> bool {
         locked(&self.ready).contains(&channel)
@@ -263,7 +267,10 @@ impl Readiness {
         let generation = self.claims.fetch_add(1, Ordering::SeqCst) + 1;
         hosted.insert(
             channel,
-            HostSlot { generation, boot: None },
+            HostSlot {
+                generation,
+                boot: None,
+            },
         );
         let readiness = Arc::clone(self);
         Some(ReadinessClaim {

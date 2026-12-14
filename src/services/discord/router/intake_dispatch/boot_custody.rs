@@ -646,7 +646,9 @@ fn priority_generation(reason: TransientIntake, channel: u64) -> Option<u64> {
         .flatten()
 }
 
-pub(in crate::services::discord) async fn writer_boot_held<F: std::future::Future<Output = bool>>(
+pub(in crate::services::discord) async fn writer_boot_held<
+    F: std::future::Future<Output = bool>,
+>(
     shared: Option<&std::sync::Arc<crate::services::discord::SharedData>>,
     provider: &ProviderKind,
     channel: u64,
@@ -661,7 +663,11 @@ pub(in crate::services::discord) async fn writer_boot_held<F: std::future::Futur
             if let Some(generation) = priority_generation(reason, channel)
                 && is_person().await
             {
-                host::prioritize_waiting_input(provider.as_str(), (channel, generation), input.get());
+                host::prioritize_waiting_input(
+                    provider.as_str(),
+                    (channel, generation),
+                    input.get(),
+                );
             }
             if let Some(shared) = shared
                 && let Some(transport) = queue_io::transport::QueueTransport::from_runtime(shared)
@@ -752,7 +758,11 @@ pub(super) async fn retain_transient(
     );
     commit_writer_custody(deps, submission, format!("{reason:?}")).await?;
     if let Some(generation) = priority {
-        host::prioritize_waiting_input(provider.as_str(), (source.0.get(), generation), source.1.get());
+        host::prioritize_waiting_input(
+            provider.as_str(),
+            (source.0.get(), generation),
+            source.1.get(),
+        );
     }
     retry::start((deps.shared, deps.http), provider, source, Some(reason));
     Ok(())
