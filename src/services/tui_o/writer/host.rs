@@ -27,7 +27,7 @@ use crate::services::tui_o::store::ChannelStore;
 mod activation_io;
 pub mod agy_host;
 mod child_retirement;
-pub(crate) mod first_init;
+pub(super) mod first_init;
 mod fresh_input;
 mod managed_start;
 mod missing;
@@ -988,3 +988,21 @@ pub async fn after_actor_abort_for_test<T, U>(
 #[cfg(any(test, feature = "test-support"))]
 #[path = "host_io_tests.rs"]
 pub mod test_io;
+
+#[cfg(all(unix, any(test, feature = "test-support")))]
+pub mod first_init_test_support {
+    use super::super::{adoption, binding::BindingEvent};
+
+    pub fn only_dead_pending(
+        legacy: &dyn adoption::LegacyView,
+        events: &[BindingEvent],
+        channel: u64,
+        absent_nonce: Option<&str>,
+    ) -> bool {
+        super::first_init::only_dead_pending(legacy, events, channel, absent_nonce)
+    }
+
+    pub fn prelaunch_needs_absence(events: &[BindingEvent]) -> bool {
+        adoption::prelaunch_needs_absence(events)
+    }
+}

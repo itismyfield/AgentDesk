@@ -492,7 +492,7 @@ fn cleared(legacy: &dyn LegacyView, tmux: &str, channel: u64) -> bool {
 
 /// Whether every Pending in `events` is of a cleared session and no transcript holds a byte:
 /// a launch that died before its transcript leaves nothing for O to start at.
-pub(crate) fn only_dead_pending(
+pub(in crate::services::tui_o::writer) fn only_dead_pending(
     legacy: &dyn LegacyView,
     events: &[BindingEvent],
     channel: u64,

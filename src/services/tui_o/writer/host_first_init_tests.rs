@@ -473,7 +473,9 @@ fn a_retired_herdr_pending_closes_the_older_own_pane_prefix_at_boot() {
     use crate::services::tui_o::writer::binding::{
         BindingCause, BindingEvent, BindingEvidence, BindingRecord, BindingTarget,
     };
-    use crate::services::tui_o::writer::{adoption, host::first_init::only_dead_pending};
+    use crate::services::tui_o::writer::host::first_init_test_support::{
+        only_dead_pending, prelaunch_needs_absence,
+    };
     use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
 
     const CHANNEL: u64 = 9_299_103;
@@ -540,7 +542,7 @@ fn a_retired_herdr_pending_closes_the_older_own_pane_prefix_at_boot() {
     assert!(held(&events, Some(old.context.execution_nonce.as_str())));
     assert!(!held(&events, Some(nonce)));
     std::fs::write(&pending_path, b"").unwrap();
-    assert!(adoption::prelaunch_needs_absence(&events));
+    assert!(prelaunch_needs_absence(&events));
     assert!(!held(&events, Some(nonce)));
     std::fs::write(&pending_path, b"unsettled bytes").unwrap();
     assert!(held(&events, Some(nonce)));
