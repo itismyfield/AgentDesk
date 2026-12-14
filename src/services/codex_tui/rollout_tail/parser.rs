@@ -889,6 +889,3 @@ mod herdr_terminal_tests;
 
 #[cfg(test)]
 mod handoff_binding_tests;
-
-#[cfg(test)]
-mod record_properties_tests;

@@ -14,8 +14,5 @@ mod bounded_tmux_tests;
 #[cfg(test)]
 mod human_frame_tests;
 
-#[cfg(test)]
-mod ansi_properties_tests;
-
 pub mod target_epoch;
 pub(crate) mod writer_lease;

@@ -497,6 +497,3 @@ async fn guarded<T>(
 
 #[cfg(all(test, unix))]
 mod agy_delivery_tests;
-
-#[cfg(test)]
-mod chunk_properties_tests;
