@@ -261,8 +261,7 @@ impl RestoredInput {
                 && self.key.matches_episode_nonce(row.turn_nonce.as_deref())
                 && row.session_id.as_deref() == Some(source.session_id.as_str())
                 && row.output_path.as_deref() == source.transcript.to_str()
-                && row.hosted_execution_nonce.as_deref()
-                    == source.target["execution_nonce"].as_str()
+                && super::super::terminal_handler::NativeCleanup::matches_execution(row, source)
         })
     }
 

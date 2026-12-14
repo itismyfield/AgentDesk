@@ -583,6 +583,97 @@ fn native_control_cache_busy_reports_holder() {
 }
 
 #[test]
+fn native_8118_control_row_requires_exact_host_and_execution() {
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let dir = test_dir(&runtime);
+    for (index, host) in ["tmux", "herdr"].into_iter().enumerate() {
+        let f = Fixture::at_target(
+            dir.path().join(format!("control-{host}.json")),
+            8118001 + index as u64,
+            true,
+            json!({"host": host, "owner": "fixture-pane", "execution_nonce": "current"}),
+        );
+        let episode = f.ticket.owning_episode.as_ref().unwrap();
+        let source = f.ticket.source.as_ref().unwrap();
+        let mut row = json!({
+            "provider": "claude",
+            "channel_id": f.ticket.channel_id,
+            "user_msg_id": episode.user_message_id,
+            "born_generation": episode.generation,
+            "turn_nonce": episode.turn_nonce,
+            "session_id": source.session_id,
+            "output_path": source.transcript,
+            "tmux_session_name": "fixture-pane",
+        });
+        if host == "tmux" {
+            row["native_stop_user_pin"] = json!({"input": {"spawn_nonce": "current"}});
+        } else {
+            row["hosted_execution_nonce"] = "current".into();
+        }
+        let intent = super::native::control::Intent {
+            namespace: "native-fixture".into(),
+            ticket: f.ticket,
+            disposition: Disposition::OperatorReleased,
+            row: None,
+            hold_bound_notice: None,
+        };
+        assert!(intent.owns_row(&row), "{host}");
+        for (field, foreign) in [
+            ("host", json!("unrecognized")),
+            ("execution_nonce", Value::Null),
+            ("execution_nonce", json!("")),
+        ] {
+            let mut unknown = intent.clone();
+            unknown.ticket.source.as_mut().unwrap().target[field] = foreign;
+            assert!(!unknown.owns_row(&row), "{host}: {field}");
+        }
+        for (field, foreign) in [
+            ("provider", json!("codex")),
+            ("channel_id", json!(1)),
+            ("user_msg_id", json!(1)),
+            ("born_generation", json!(2)),
+            ("turn_nonce", json!("other-turn")),
+            ("session_id", json!("other-session")),
+            ("output_path", json!("other-path")),
+        ] {
+            let mut changed = row.clone();
+            changed[field] = foreign;
+            assert!(!intent.owns_row(&changed), "{host}: {field}");
+        }
+        if host == "tmux" {
+            for (field, foreign) in [
+                ("tmux_session_name", json!("successor-pane")),
+                ("hosted_execution_nonce", json!("current")),
+                ("hosted_execution_nonce", json!(false)),
+                (
+                    "native_stop_user_pin",
+                    json!({"input": {"spawn_nonce": "successor"}}),
+                ),
+                (
+                    "native_stop_user_pin",
+                    json!({"input": {"spawn_nonce": null}}),
+                ),
+                ("native_stop_user_pin", Value::Null),
+            ] {
+                let mut changed = row.clone();
+                changed[field] = foreign;
+                assert!(!intent.owns_row(&changed), "tmux: {field}");
+            }
+            row["hosted_execution_nonce"] = Value::Null;
+            assert!(intent.owns_row(&row));
+            row.as_object_mut().unwrap().remove("native_stop_user_pin");
+            assert!(!intent.owns_row(&row));
+        } else {
+            for nonce in [Value::Null, json!("successor"), json!("")] {
+                let mut changed = row.clone();
+                changed["hosted_execution_nonce"] = nonce;
+                assert!(!intent.owns_row(&changed));
+            }
+        }
+    }
+}
+
+#[test]
 fn native_8148_control_store_trylocks_cas_and_encoding_are_fail_closed() {
     use crate::test_support::wait::{WAIT_CAP, join_within};
     let runtime = crate::config::TestRuntimeRootGuard::new();

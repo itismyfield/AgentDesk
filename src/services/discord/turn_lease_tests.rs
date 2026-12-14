@@ -1144,15 +1144,105 @@ async fn operator_release_settles_after_caller_abort_without_home_fence() {
 #[cfg(unix)]
 #[tokio::test]
 async fn native_8148_control_operator_release_uses_exact_native_custody() {
-    use crate::services::discord::turn_finalizer::native_prepare::Handle;
-    use crate::services::tui_input::human_frame::history::v2::{
-        native::Disposition, native_support::Fixture,
-    };
-    use crate::test_support::wait::{WAIT_CAP, await_within};
     let runtime = crate::config::TestRuntimeRootGuard::new();
-    let f = Fixture::at(runtime.path().join("runtime/operator.json"), 81489710, true);
+    let f = crate::services::tui_input::human_frame::history::v2::native_support::Fixture::at(
+        runtime.path().join("runtime/operator.json"),
+        81489710,
+        true,
+    );
+    assert_native_operator_release(&f).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn native_8118_operator_release_accepts_the_matching_tmux_spawn() {
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let f = tmux_native_control_fixture(runtime.path().join("runtime/operator.json"), 8118010);
+    assert_native_operator_release(&f).await;
+}
+
+#[cfg(unix)]
+fn tmux_native_control_fixture(
+    path: std::path::PathBuf,
+    channel: u64,
+) -> crate::services::tui_input::human_frame::history::v2::native_support::Fixture {
+    crate::services::tui_input::human_frame::history::v2::native_support::Fixture::at_target(
+        path,
+        channel,
+        true,
+        serde_json::json!({"host": "tmux", "owner": format!("fixture-native-{channel}"),
+            "execution_nonce": "fixture-spawn"}),
+    )
+}
+
+#[cfg(unix)]
+fn save_native_control_fixture_row(
+    f: &crate::services::tui_input::human_frame::history::v2::native_support::Fixture,
+    actor: &Arc<CancelToken>,
+) -> inflight::InflightTurnState {
+    use crate::services::{
+        agent_protocol::RuntimeHandoffKind, provider::native_stop::NativeUserPin,
+    };
     let episode = f.ticket.owning_episode.as_ref().unwrap();
     let source = f.ticket.source.as_ref().unwrap();
+    let tmux = (source.target["host"] == "tmux").then(|| source.target["owner"].as_str().unwrap());
+    let nonce = source.target["execution_nonce"].as_str().unwrap();
+    let mut row = inflight::InflightTurnState::new(
+        ProviderKind::Claude,
+        f.ticket.channel_id,
+        None,
+        7,
+        episode.user_message_id,
+        episode.user_message_id,
+        "native".into(),
+        Some(source.session_id.clone()),
+        tmux.map(str::to_owned),
+        source.transcript.to_str().map(str::to_owned),
+        None,
+        0,
+    );
+    row.turn_nonce = Some(episode.turn_nonce.clone());
+    row.born_generation = episode.generation;
+    if tmux.is_some() {
+        row.runtime_kind = Some(RuntimeHandoffKind::ClaudeTui);
+    } else {
+        row.hosted_execution_nonce = Some(nonce.into());
+    }
+    inflight::save_inflight_state(&row).unwrap();
+    if let Some(tmux) = tmux {
+        inflight::bind_native_stop_pin(&row, actor);
+        actor.native_stop.receipt_sink().adopt(NativeUserPin {
+            uuid: "fixture-user".into(),
+            source_file: (source.file[0], source.file[1]),
+            range: (
+                source.offset,
+                std::fs::metadata(&source.transcript).unwrap().len(),
+            ),
+            receipt_start: source.offset,
+            row_digest: "fixture-row".into(),
+            frame_digest: "fixture-frame".into(),
+            session_id: source.session_id.clone(),
+            output_path: source.transcript.to_str().unwrap().into(),
+            tmux_session: tmux.into(),
+            spawn_nonce: Some(nonce.into()),
+            direct: false,
+        });
+        row =
+            inflight::load_inflight_state_read_only(&ProviderKind::Claude, row.channel_id).unwrap();
+        assert!(row.hosted_execution_nonce.is_none());
+        assert!(row.native_stop_user_pin.is_some());
+    }
+    row
+}
+
+#[cfg(unix)]
+async fn assert_native_operator_release(
+    f: &crate::services::tui_input::human_frame::history::v2::native_support::Fixture,
+) {
+    use crate::services::discord::turn_finalizer::native_prepare::Handle;
+    use crate::services::tui_input::human_frame::history::v2::native::Disposition;
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+    let episode = f.ticket.owning_episode.as_ref().unwrap();
     let mut shared = super::super::make_shared_data_for_tests_with_storage(None);
     Arc::get_mut(&mut shared)
         .unwrap()
@@ -1172,24 +1262,7 @@ async fn native_8148_control_operator_release_uses_exact_native_custody() {
     )
     .await;
     shared.restart.global_active.store(1, Ordering::SeqCst);
-    let mut row = inflight::InflightTurnState::new(
-        ProviderKind::Claude,
-        channel.get(),
-        None,
-        7,
-        episode.user_message_id,
-        episode.user_message_id,
-        "native".into(),
-        Some(source.session_id.clone()),
-        None,
-        source.transcript.to_str().map(str::to_owned),
-        None,
-        0,
-    );
-    row.turn_nonce = Some(episode.turn_nonce.clone());
-    row.born_generation = 1;
-    row.hosted_execution_nonce = source.target["execution_nonce"].as_str().map(str::to_owned);
-    inflight::save_inflight_state(&row).unwrap();
+    save_native_control_fixture_row(f, &actor);
     let key = TurnKey::new(channel, episode.user_message_id, 1)
         .with_episode_nonce(Some(&episode.turn_nonce));
     shared.turn_finalizer.register_start(
@@ -1264,4 +1337,54 @@ async fn native_8148_control_operator_release_uses_exact_native_custody() {
     );
     assert!(!actor.is_completion_cleanup());
     drop(custody);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn native_8118_boot_clears_matching_tmux_row_before_control_ack() {
+    use crate::services::discord::turn_finalizer::native_prepare::BootInputs;
+    use crate::services::tui_input::human_frame::history::v2::native::Disposition;
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let root = runtime.path().join("runtime");
+    let f = tmux_native_control_fixture(root.join("injected_frames.json"), 8118011);
+    let episode = f.ticket.owning_episode.as_ref().unwrap();
+    let actor = Arc::new(CancelToken::from_persisted_turn_nonce(Some(
+        episode.turn_nonce.clone(),
+    )));
+    let row = save_native_control_fixture_row(&f, &actor);
+    f.history
+        .note_native_any_key("native-fixture", &f.ticket)
+        .unwrap();
+    f.history
+        .try_native_control(
+            "native-fixture",
+            &f.ticket,
+            Disposition::OperatorReleased,
+            Some(serde_json::to_value(&row).unwrap()),
+        )
+        .unwrap();
+    assert!(
+        !f.history
+            .native_settlement("native-fixture", &f.ticket)
+            .unwrap()
+            .cleanup_complete
+    );
+    let mut shared = super::super::make_shared_data_for_tests_with_storage(None);
+    Arc::get_mut(&mut shared)
+        .unwrap()
+        .restart
+        .current_generation = 2;
+    let boot = BootInputs::prepare(&root, 2).unwrap();
+    await_within(boot.restore(&shared), WAIT_CAP).await.unwrap();
+    assert!(
+        f.history
+            .native_settlement("native-fixture", &f.ticket)
+            .unwrap()
+            .cleanup_complete
+    );
+    assert!(
+        inflight::load_inflight_state_read_only(&ProviderKind::Claude, row.channel_id).is_none(),
+        "boot must not acknowledge cleanup while the exact tmux row remains"
+    );
 }

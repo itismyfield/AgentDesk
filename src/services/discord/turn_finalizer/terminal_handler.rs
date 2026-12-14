@@ -646,7 +646,22 @@ impl NativeCleanup {
             && key.matches_episode_nonce(row.turn_nonce.as_deref())
             && row.session_id.as_deref() == Some(source.session_id.as_str())
             && row.output_path.as_deref() == source.transcript.to_str()
-            && row.hosted_execution_nonce.as_deref() == source.target["execution_nonce"].as_str()
+            && Self::matches_execution(row, source)
+    }
+
+    pub(in crate::services::discord::turn_finalizer) fn matches_execution(
+        row: &super::super::inflight::InflightTurnState,
+        source: &crate::services::tui_input::human_frame::history::v2::Source,
+    ) -> bool {
+        source.matches_row_execution(
+            row.hosted_execution_nonce.as_deref(),
+            row.tmux_session_name.as_deref(),
+            |nonce| {
+                row.native_stop_user_pin.as_ref().is_some_and(|pin| {
+                    serde_json::to_value(pin).is_ok_and(|pin| pin["input"]["spawn_nonce"] == nonce)
+                })
+            },
+        )
     }
 
     fn row_snapshot(
