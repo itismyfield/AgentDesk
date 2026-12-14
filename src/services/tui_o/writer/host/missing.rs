@@ -44,14 +44,7 @@ impl ClaudeMissing {
             return None;
         }
         let events = records(host)?;
-        let (previous, pinned) = events.iter().rev().find_map(|event| {
-            bound_source(event)
-                .filter(|pinned| same_file(source, pinned))
-                .map(|pinned| (event, pinned))
-        })?;
-        if !hook_verified(previous, pinned) {
-            return None;
-        }
+        let (previous, pinned) = verified_binding(&events, source)?;
         let applied = store.binding_checkpoint().ok()?.unwrap_or_default();
         Some(Self {
             source: source.clone(),
@@ -278,6 +271,59 @@ impl ClaudeMissing {
         })
         .unwrap_or(Ok(false))
     }
+}
+
+fn verified_binding<'a>(
+    events: &'a [BindingEvent],
+    source: &SourceId,
+) -> Option<(&'a BindingEvent, &'a SourceId)> {
+    let (previous, pinned) = events.iter().rev().find_map(|event| {
+        bound_source(event)
+            .filter(|pinned| same_file(source, pinned))
+            .map(|pinned| (event, pinned))
+    })?;
+    hook_verified(previous, pinned).then_some((previous, pinned))
+}
+
+#[cfg(unix)]
+pub(super) fn pending_predecessor_needs_retry<I: HostIo>(
+    host: &Hosted<'_, I>,
+    store: &ChannelStore,
+) -> bool {
+    use crate::services::tui_o::cutover::claude_thread::owns_binding_context;
+
+    if host.provider != ShadowProvider::Claude || configured_herdr(host.channel).is_none() {
+        return false;
+    }
+    let Some(events) = records(host) else {
+        return false;
+    };
+    let Some(pending) = events.iter().rfind(|event| !rejected(event)) else {
+        return false;
+    };
+    let BindingRecord::Bound {
+        old: Some(old),
+        new: BindingTarget::Pending { .. },
+        cause: BindingCause::Startup | BindingCause::Clear,
+        parent_hint: None,
+        ..
+    } = &pending.record
+    else {
+        return false;
+    };
+    if events.iter().any(|event| {
+        matches!(event.record, BindingRecord::Rejected { closes: Some(seq), .. } if seq == pending.seq)
+    }) {
+        return false;
+    }
+    verified_binding(&events, old).is_some_and(|(previous, pinned)| {
+        previous.tmux_session == pending.tmux_session
+            && previous.execution_nonce != pending.execution_nonce
+            && owns_binding_context(pending)
+            && store.cursors().any(|cursor| {
+                !cursor.retired && same_file(&cursor.source, pinned) && missing(&cursor.source)
+            })
+    })
 }
 
 fn configured_herdr(channel: u64) -> Option<crate::config::session_hosts::ChannelEndpoint> {

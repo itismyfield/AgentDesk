@@ -23,6 +23,8 @@ impl<I: HostIo> Hosted<'_, I> {
             else {
                 break;
             };
+            #[cfg(unix)]
+            let absent = absent && !missing::pending_predecessor_needs_retry(&self, &store);
             let Some((cause, ready)) = self.run(store, u32::from(retried), absent).await else {
                 break;
             };

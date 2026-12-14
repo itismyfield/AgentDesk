@@ -919,6 +919,20 @@ async fn scenario(role: &str, wake: Wake) {
                 std::fs::write(&pending_path, b"").unwrap();
                 expect_missing_route(channel, true).await;
                 handles.remove(0).stop_and_join().await.unwrap();
+                let reading = activity::reading_now(
+                    &shared,
+                    &ProviderKind::Claude,
+                    serenity::ChannelId::new(channel),
+                )
+                .await;
+                assert_eq!(
+                    (reading.observed.activity, reading.observed.reason),
+                    (Activity::Idle, "no_session")
+                );
+                assert_eq!(
+                    reading.notice_observation().identity,
+                    crate::services::discord::turn_presence::activity::notice_identity::ExecutionIdentity::Nonce(failed.clone())
+                );
                 p5::forget_channel_for_tests(channel);
                 let parked = log.count("missing-source retry remains parked");
                 handles = host::start_managed(
@@ -934,7 +948,9 @@ async fn scenario(role: &str, wake: Wake) {
                         )
                     },
                 );
+                assert_eq!(handles.len(), 1);
                 until(|| log.count("missing-source retry remains parked") > parked).await;
+                assert!(!host::channel_accepts(channel));
                 expect_missing_route(channel, true).await;
                 let TurnHost::Herdr(plan) =
                     for_turn(Some(&pool), &ProviderKind::Claude, channel, Some(&key)).await
