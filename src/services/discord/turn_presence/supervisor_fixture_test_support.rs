@@ -278,8 +278,8 @@ type Reader = Arc<dyn Fn(u64) -> Reading + Send + Sync>;
 pub struct Fake {
     root: tempfile::TempDir,
     reader: Mutex<Option<Reader>>,
-    #[cfg(all(test, unix))]
-    pub(crate) safeguard_posts: Mutex<Vec<serde_json::Value>>,
+    #[cfg(unix)]
+    pub(in crate::services::discord::turn_presence) safeguard_posts: Mutex<Vec<serde_json::Value>>,
     start: Instant,
     pub channels: Mutex<Vec<u64>>,
     readings: Mutex<HashMap<u64, Observed>>,
@@ -307,7 +307,7 @@ impl Fake {
         Arc::new(Self {
             root: tempfile::tempdir().unwrap(),
             reader: Mutex::new(None),
-            #[cfg(all(test, unix))]
+            #[cfg(unix)]
             safeguard_posts: Mutex::new(Vec::new()),
             start: Instant::now(),
             channels: Mutex::new(channels.to_vec()),
@@ -331,8 +331,7 @@ impl Fake {
         })
     }
 
-    #[cfg(all(test, unix))]
-    pub(crate) fn set_safeguard_reader(
+    pub(in crate::services::discord::turn_presence) fn set_reader(
         &self,
         read: impl Fn(u64) -> Reading + Send + Sync + 'static,
     ) {
@@ -460,7 +459,7 @@ impl Effects for Fake {
         Ok(())
     }
 
-    #[cfg(all(test, unix))]
+    #[cfg(unix)]
     async fn safeguard_notice(
         &self,
         channel: u64,
@@ -578,7 +577,7 @@ impl NoticeProbe {
         *lock(&fake.head) = Some(7);
         let reading = Arc::new(Mutex::new(None));
         let next = reading.clone();
-        *lock(&fake.reader) = Some(Arc::new(move |_| lock(&next).take().expect("live reading")));
+        fake.set_reader(move |_| lock(&next).take().expect("live reading"));
         let mut inner = Supervisor::new(fake.clone());
         inner.presence(channel);
         Self {

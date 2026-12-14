@@ -508,7 +508,7 @@ mod tests {
         *lock(&fake.head) = Some(1);
         let read_pane = pane.clone();
         let transcript = source.clone();
-        fake.set_safeguard_reader(move |_| {
+        fake.set_reader(move |_| {
             let mut reading = Reading::unwatched_for_tests(
                 observed(Activity::Unknown, "open_without_progress"),
                 None,
