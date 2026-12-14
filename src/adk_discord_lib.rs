@@ -364,8 +364,6 @@ pub mod services {
         pub(super) use bot_runtime::Data;
         pub(super) use bot_runtime::Error;
         pub(super) use bot_runtime::IdleQueueKickoffChannelOutcome;
-        use bot_runtime::SESSION_CLEANUP_INTERVAL;
-        use bot_runtime::SESSION_MAX_IDLE;
         #[cfg(any(test, feature = "test-support"))]
         pub use bot_runtime::advance_last_message_checkpoint;
         #[cfg(any(test, feature = "test-support"))]
@@ -429,12 +427,10 @@ pub mod services {
         use mailbox_ops::mailbox_try_start_turn_kinded;
         use mailbox_ops::maybe_schedule_catch_up_retry_after_queue_drain;
         pub(crate) use mailbox_ops::record_turn_stop_tombstone;
+        pub(in crate::services::discord) use mailbox_probe::mailbox_has_blocking_active_turn;
         #[cfg(unix)]
         pub(in crate::services::discord) use mailbox_probe::{
             mailbox_blocks_session_idle_commit, mailbox_has_active_turn_or_unreachable,
-        };
-        pub(in crate::services::discord) use mailbox_probe::{
-            mailbox_has_active_turn, mailbox_has_blocking_active_turn,
         };
         use placeholder_controller::queued_card_gate::{
             self, QueuedCardDisposition, QueuedCardTeardown,
@@ -475,7 +471,7 @@ pub mod services {
         pub(in crate::services) use relay_coord::TmuxRelayCoord;
         use serenity::{ChannelId, MessageId, UserId};
         #[cfg(any(test, feature = "test-support"))]
-        pub use session_idle_cleanup::mark_session_disconnected_for_idle_cleanup;
+        pub use session_idle_cleanup::test_support::mark_session_disconnected_for_idle_cleanup;
         #[cfg(any(test, feature = "test-support"))]
         pub use session_notice::input_notice::input_notice_content;
         use session_runtime::{
