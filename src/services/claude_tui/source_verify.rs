@@ -19,7 +19,7 @@ mod renumber;
 #[cfg(test)]
 pub(crate) use renumber::boot_time_for_tests;
 use renumber::renumbered;
-pub(crate) use renumber::renumbered_file;
+pub(crate) use renumber::{before_boot, renumbered_file};
 
 /// Longest first line read to learn whose transcript a file is.
 const FIRST_RECORD_LIMIT: u64 = 1 << 20;
