@@ -136,7 +136,6 @@ DOC_TOUCH_RULES: tuple[TouchRule, ...] = (
             "src/services/cluster/intake_worker_capabilities.rs",
             "src/services/discord/runtime_bootstrap.rs",
             "migrations/postgres/0093_intake_outbox_preserve_on_cancel.sql",
-            "src/server/routes/dispatches/outbox.rs",
         ),
         required_doc=MULTINODE_DOC,
         reason="multinode-sensitive ownership, singleton, and lease assumptions must stay audited.",

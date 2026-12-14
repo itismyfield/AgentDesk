@@ -5,12 +5,8 @@ src/config.rs
 src/config/runtime_root_tests.rs
 src/config/test_env/teardown_probe.rs
 src/db/postgres/pool_return_pg_tests.rs
-src/engine/loader.rs
-src/engine/ops/http_ops.rs
-src/github/warn_dedupe.rs
 src/logging.rs
 src/server/dashboard_provision.rs
-src/server/routes/dispatches/crud.rs
 src/server/routes/imessage_input_notice_tests.rs
 src/server/routes/receipt.rs
 src/services/claude/herdr_turn/provider_terminal_tests.rs

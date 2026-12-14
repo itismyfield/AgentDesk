@@ -1328,7 +1328,6 @@ fn tui_direct_watcher_synthetic_post_work_idle_preserves_fresh_body_4102() {
         &mut full_response,
         &mut terminal_kind,
         Some(&state),
-        false,
         tmux_session_name,
         true,
         128,

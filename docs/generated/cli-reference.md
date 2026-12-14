@@ -11,8 +11,8 @@ subcommand starts the server.
 
 Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this file drifts.
 
-- Top-level commands: 41
-- Commands including nested subcommands: 85
+- Top-level commands: 38
+- Commands including nested subcommands: 75
 
 ## Global options
 
@@ -64,17 +64,7 @@ Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this 
 | [`agentdesk codex-hook-relay`](#agentdesk-codex-hook-relay) | Relay Codex hook stdin JSON to the AgentDesk TUI hook receiver |  |
 | [`agentdesk ismcptool`](#agentdesk-ismcptool) | Check if MCP tool(s) are registered in .claude/settings.json |  |
 | [`agentdesk addmcptool`](#agentdesk-addmcptool) | Add MCP tool permission(s) to .claude/settings.json |  |
-| [`agentdesk status`](#agentdesk-status) | Show server health, active sessions, and auto-queue status |  |
-| [`agentdesk dispatch`](#agentdesk-dispatch) | Dispatch operations |  |
-| [`agentdesk dispatch list`](#agentdesk-dispatch-list) | List active dispatches |  |
-| [`agentdesk dispatch retry`](#agentdesk-dispatch-retry) | Retry a dispatch for a card |  |
-| [`agentdesk dispatch redispatch`](#agentdesk-dispatch-redispatch) | Redispatch a card |  |
-| [`agentdesk advance`](#agentdesk-advance) | Complete pending dispatch and advance to review |  |
-| [`agentdesk query`](#agentdesk-query) | Unified queue + dispatch + phase-gate inspection (issue #2651). |  |
-| [`agentdesk query queue`](#agentdesk-query-queue) | Auto-queue run + entries snapshot (calls `/api/queue/status`). |  |
-| [`agentdesk query dispatches`](#agentdesk-query-dispatches) | Pending dispatches across all agents (calls `/api/dispatches/pending`). |  |
-| [`agentdesk query phase-gate`](#agentdesk-query-phase-gate) | Phase-gate catalog + active gate state (calls `/api/queue/phase-gates/catalog`). |  |
-| [`agentdesk query all`](#agentdesk-query-all) | All sections in one shot (default). |  |
+| [`agentdesk status`](#agentdesk-status) |  |  |
 | [`agentdesk deploy`](#agentdesk-deploy) | Build + deploy dev + promote to release |  |
 | [`agentdesk build-info`](#agentdesk-build-info) | Print this binary's build switches as JSON (read by deploy scripts) |  |
 | [`agentdesk agents`](#agentdesk-agents) | List agents and their status |  |
@@ -322,7 +312,6 @@ Usage: `agentdesk force-kill [OPTIONS]`
 | Argument | Value | Default | Description |
 |---|---|---|---|
 | `--session-key <SESSION_KEY>` (required) | `String` |  | Session key |
-| `--retry` | flag |  | Requeue card after force-kill |
 
 ## `agentdesk monitoring`
 
@@ -558,111 +547,7 @@ Usage: `agentdesk addmcptool <TOOLS>...`
 
 ## `agentdesk status`
 
-Show server health, active sessions, and auto-queue status
-
 Usage: `agentdesk status`
-
-## `agentdesk dispatch`
-
-Dispatch operations
-
-Usage: `agentdesk dispatch [COMMAND] [OPTIONS] [ISSUE_GROUP]...`
-
-| Argument | Value | Default | Description |
-|---|---|---|---|
-| `[ISSUE_GROUP]...` | `String` (repeatable) |  | Issue groups such as `423,405` or `407` |
-| `--repo <REPO>` | `String` |  | Repository full name. Defaults to git remote inference when possible. |
-| `--agent <AGENT_ID>` | `String` |  | Target agent id for auto-assignment and activation filtering. |
-| `--unified` | flag |  | Legacy compatibility flag forwarded to the API. |
-| `--concurrent <CONCURRENT>` | `i64` |  | Max number of concurrently active thread groups. |
-| `--no-activate` | flag |  | Generate the run but do not activate it. |
-
-Subcommands:
-
-- `list` — List active dispatches
-- `retry` — Retry a dispatch for a card
-- `redispatch` — Redispatch a card
-
-### `agentdesk dispatch list`
-
-List active dispatches
-
-Usage: `agentdesk dispatch list`
-
-### `agentdesk dispatch retry`
-
-Retry a dispatch for a card
-
-Usage: `agentdesk dispatch retry <CARD_ID>`
-
-| Argument | Value | Default | Description |
-|---|---|---|---|
-| `<CARD_ID>` | `String` |  | Kanban card ID |
-
-### `agentdesk dispatch redispatch`
-
-Redispatch a card
-
-Usage: `agentdesk dispatch redispatch <CARD_ID>`
-
-| Argument | Value | Default | Description |
-|---|---|---|---|
-| `<CARD_ID>` | `String` |  | Kanban card ID |
-
-## `agentdesk advance`
-
-Complete pending dispatch and advance to review
-
-Usage: `agentdesk advance <ISSUE_NUMBER>`
-
-| Argument | Value | Default | Description |
-|---|---|---|---|
-| `<ISSUE_NUMBER>` | `String` |  | GitHub issue number |
-
-## `agentdesk query`
-
-Unified queue + dispatch + phase-gate inspection (issue #2651).
-
-First-class replacement for the ad-hoc `curl /api/queue/status | python -c '...'` polling pattern. Aggregates the queue run state, pending dispatches, and phase-gate snapshot into one structured response. Pass `--json` for machine-readable output.
-
-Usage: `agentdesk query [COMMAND] [OPTIONS]`
-
-| Argument | Value | Default | Description |
-|---|---|---|---|
-| `--filter <FILTERS>...` | `String` (repeatable) |  | Filter result rows. Repeatable. Format: `key:value` (e.g. `--filter status:pending`, `--filter dispatch_type:review`). (accepted before or after the subcommand) |
-| `--agent <AGENT>` | `String` |  | Restrict to a specific agent_id when applicable. (accepted before or after the subcommand) |
-| `--limit <LIMIT>` | `usize` | `0` | Maximum rows to render per section (0 = unlimited). (accepted before or after the subcommand) |
-
-Subcommands:
-
-- `queue` — Auto-queue run + entries snapshot (calls `/api/queue/status`).
-- `dispatches` — Pending dispatches across all agents (calls `/api/dispatches/pending`).
-- `phase-gate` — Phase-gate catalog + active gate state (calls `/api/queue/phase-gates/catalog`).
-- `all` — All sections in one shot (default).
-
-### `agentdesk query queue`
-
-Auto-queue run + entries snapshot (calls `/api/queue/status`).
-
-Usage: `agentdesk query queue`
-
-### `agentdesk query dispatches`
-
-Pending dispatches across all agents (calls `/api/dispatches/pending`).
-
-Usage: `agentdesk query dispatches`
-
-### `agentdesk query phase-gate`
-
-Phase-gate catalog + active gate state (calls `/api/queue/phase-gates/catalog`).
-
-Usage: `agentdesk query phase-gate`
-
-### `agentdesk query all`
-
-All sections in one shot (default).
-
-Usage: `agentdesk query all`
 
 ## `agentdesk deploy`
 

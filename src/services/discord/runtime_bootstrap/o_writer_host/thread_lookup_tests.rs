@@ -12,7 +12,6 @@ fn shared() -> Arc<SharedData> {
             api_port: 9,
             health_registry: Arc::new(health::HealthRegistry::new()),
             pg_pool: None,
-            engine: None,
         },
         ProcessLifecycleCounters {
             global_active: Arc::new(std::sync::atomic::AtomicUsize::new(0)),

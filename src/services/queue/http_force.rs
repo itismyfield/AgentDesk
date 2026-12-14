@@ -120,7 +120,7 @@ fn answer(
         // Past the disconnect, the reply still names what applied and what the purge removed.
         return Err(match effects.disconnected {
             false => error,
-            true => (error.with_context("dispatch_cancelled", &info.dispatch_id))
+            true => error
                 .with_context("session_disconnected", true)
                 .with_context("queue_purged", effects.purge.map(|p| p.removed))
                 .with_context(
@@ -154,7 +154,6 @@ fn answer(
         "queue_dead_lettered_message_ids": loss.dead_lettered_message_ids,
         "queue_unpreserved_message_ids": loss.unpreserved_message_ids,
         "queue_loss_recorded": loss_recorded,
-        "dispatch_cancelled": info.dispatch_id,
         "turn_status": effects.cancelled.status,
         "turn_completed_at": effects.cancelled.completed_at.to_rfc3339(),
         "termination": termination,

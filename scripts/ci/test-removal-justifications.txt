@@ -14,7 +14,9 @@
 # Vitest SkillCatalogModel > fills every UTC date of the window and keeps the server's counts | removed | #8711: Removed the daily skill usage chart.
 # Vitest SkillCatalogView > shows the load error, not zero calls, when the trend read fails | removed | #8711: Removed the daily skill usage chart.
 # Vitest buildSetupBody / buildDuplicateBody > preserves department_id null when unset | removed | #8466: the duplicate request no longer carries department_id, and the server inherits it from the source agent.
+adk-base domain::dispatch_summary::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 adk-discord services::discord::a2ui::tests::a2ui_fence_recognizes_only_one_top_level_create | removed | i8603-s2d-mm-3 (landing train): test removed by the item, justification row restored at assembly
+adk-discord services::discord::dispatch_policy::dispatch_turn_gate_tests::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 adk-discord services::discord::formatting::replace_long_message_tests::completion_footer_anchor_single_chunk_keeps_chunk0_and_full_text | removed | keep-essential-tests-1202 (#8463, keep-prompt_format): prune redundant or nonessential coverage
 adk-discord services::discord::formatting::replace_long_message_tests::continuation_rollback_corrupt_sidecar_warns_open_and_removes_4154 | removed | keep-essential-tests-1202 (#8463, keep-prompt_format): prune redundant or nonessential coverage
 adk-discord services::discord::formatting::replace_long_message_tests::continuation_rollback_memory_clear_suppresses_persisted_reload_4154 | removed | keep-essential-tests-1202 (#8463, keep-prompt_format): prune redundant or nonessential coverage
@@ -69,6 +71,8 @@ adk-discord services::discord::formatting::streaming_status::footer_retirement_t
 adk-discord services::discord::herdr_terminate::tests::m1_disabled_service_has_zero_io | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-discord services::discord::herdr_terminate::tests::m1_retire_cas_failure_preserves_successor_pg | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-discord services::discord::herdr_terminate::tests::m2_unreadable_mailbox_is_never_an_idle_channel | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
+adk-discord services::discord::host_key_derivation::ke_tests::exec_ops_circuit_evidence::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-discord services::discord::host_key_derivation::ke_tests::exec_ops_inflight_remove::inflight_remove_refuses_receipt_rows_and_never_reports_a_failed_unlink_as_removed | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 adk-discord services::discord::inflight::anchor_repost::tests::mark_refuses_row_owned_by_newer_turn | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-discord services::discord::inflight::anchor_repost::tests::mutators_do_not_resurrect_missing_row | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-discord services::discord::inflight::budget::tests::bump_does_not_resurrect_missing_row | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
@@ -229,12 +233,14 @@ adk-discord services::discord::inflight::removal::native_input_tests::native_814
 adk-discord services::discord::inflight::removal::native_input_tests::native_8148_follower_results_and_notice_preserve_parent_pg | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-discord services::discord::inflight::removal::native_input_tests::native_8148_review_rebind_unlinks_preserve_pending_native_custody | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-discord services::discord::inflight::removal::native_input_tests::native_8148_review_saved_control_proof_boot_and_custody_only | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
+adk-discord services::discord::inflight::removal::nondestructive_loader_tests::archive_defer_probe_reads_only_the_probed_thread | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 adk-discord services::discord::inflight::removal::nondestructive_loader_tests::boot_reap_once_runs_once_per_provider_and_later_callers_wait | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-discord services::discord::inflight::removal::nondestructive_loader_tests::boot_reaper_revalidates_the_snapshot_under_the_lock | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-discord services::discord::inflight::removal::nondestructive_loader_tests::boot_reaper_wrapper_reaps_the_env_root_once | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-discord services::discord::inflight::removal::nondestructive_loader_tests::loader_backfills_only_rows_it_keeps_on_the_unlocked_verdict | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-discord services::discord::inflight::removal::restart_marker_lifetime_tests::refused_readoption_consumes_only_a_previous_unreadopted_marker | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-discord services::discord::inflight::restart_mark::tests::receipt_rows_are_skipped_byte_identical_and_never_counted_as_failed | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
+adk-discord services::discord::inflight::row_removed::tests::public_policy_remove_matches_nonzero_birth_once_and_missing_never_notifies | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 adk-discord services::discord::inflight::save_store::bridge_entry_guard_tests::bridge_entry_guarded_save_does_not_resurrect_a_deleted_row | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-discord services::discord::inflight::save_store::bridge_entry_guard_tests::bridge_entry_patch_accepts_same_value_prior_write_within_ui_group | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-discord services::discord::inflight::save_store::bridge_entry_guard_tests::bridge_entry_patch_adopts_same_turn_current_message_clear | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
@@ -965,9 +971,12 @@ adk-discord services::discord::prompt_builder::channel_recent_context::tests::se
 adk-discord services::discord::prompt_builder::channel_recent_context::tests::truncates_messages_and_drops_oldest_pairs_to_fit_overall_cap | removed | keep-essential-tests-1202 (#8463, keep-prompt_format): prune redundant or nonessential coverage
 adk-discord services::discord::prompt_builder::channel_recent_context::tests::zero_pairs_and_recovery_context_disable_injection | removed | keep-essential-tests-1202 (#8463, keep-prompt_format): prune redundant or nonessential coverage
 adk-discord services::discord::prompt_builder::dispatch_contract_tests::build_prompt_manifest_includes_recovery_context_layer | removed | keep-essential-tests-1202 (#8463, keep-prompt_format): prune redundant or nonessential coverage
+adk-discord services::discord::prompt_builder::dispatch_contract_tests::current_task_dispatch_layer_is_recorded_with_redacted_preview_only | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 adk-discord services::discord::prompt_builder::dispatch_contract_tests::current_task_freeform_layer_uses_discord_message_source | removed | keep-essential-tests-1202 (#8463, keep-prompt_format): prune redundant or nonessential coverage
 adk-discord services::discord::prompt_builder::dispatch_contract_tests::dispatch_contract_layer_disabled_for_freeform_without_dispatch | removed | keep-essential-tests-1202 (#8463, keep-prompt_format): prune redundant or nonessential coverage
+adk-discord services::discord::prompt_builder::dispatch_contract_tests::dispatch_contract_layer_records_adk_full_content | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 adk-discord services::discord::prompt_builder::dispatch_contract_tests::empty_filtered_shared_prompt_restores_compact_fallback_exactly | removed | keep-essential-tests-1202 (#8463, keep-prompt_format): prune redundant or nonessential coverage
+adk-discord services::discord::prompt_builder::dispatch_contract_tests::implementation_and_rework_render_one_pr_merge_contract_for_every_merge_strategy_mode_input | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 adk-discord services::discord::prompt_builder::dispatch_contract_tests::issue_4313_prompt_policy_contract | removed | keep-essential-tests-1202 (#8463, keep-prompt_format): prune redundant or nonessential coverage
 adk-discord services::discord::prompt_builder::dispatch_contract_tests::memory_scope_tests::agentdesk_workspace_spelling_is_absent_from_foreign_prompt | removed | keep-essential-tests-1202 (#8463, keep-prompt_format): prune redundant or nonessential coverage
 adk-discord services::discord::prompt_builder::dispatch_contract_tests::memory_scope_tests::agentdesk_workspace_spelling_keeps_ungrouped_prompt_scope | removed | keep-essential-tests-1202 (#8463, keep-prompt_format): prune redundant or nonessential coverage
@@ -976,6 +985,7 @@ adk-discord services::discord::prompt_builder::dispatch_contract_tests::parent_p
 adk-discord services::discord::prompt_builder::dispatch_contract_tests::peer_directory_example_hides_e2e_and_keeps_specialist_names | removed | keep-essential-tests-1202 (#8463, keep-prompt_format): prune redundant or nonessential coverage
 adk-discord services::discord::prompt_builder::dispatch_contract_tests::peer_directory_never_restores_legacy_sources_when_agents_are_empty | removed | keep-essential-tests-1202 (#8463, keep-prompt_format): prune redundant or nonessential coverage
 adk-discord services::discord::prompt_builder::dispatch_contract_tests::peer_directory_next_prompt_reads_added_agents_without_restart | removed | keep-essential-tests-1202 (#8463, keep-prompt_format): prune redundant or nonessential coverage
+adk-discord services::discord::prompt_builder::dispatch_contract_tests::phase_gate_contract_requires_verdict_and_checks | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 adk-discord services::discord::prompt_builder::dispatch_contract_tests::prompt_manifest_total_input_bytes_accounts_for_channel_recent_context | removed | keep-essential-tests-1202 (#8463, keep-prompt_format): prune redundant or nonessential coverage
 adk-discord services::discord::prompt_builder::dispatch_contract_tests::recovery_context_layer_disabled_when_absent | removed | keep-essential-tests-1202 (#8463, keep-prompt_format): prune redundant or nonessential coverage
 adk-discord services::discord::prompt_builder::dispatch_contract_tests::resumed_codex_turn_omits_repeated_memento_system_prompt | removed | keep-essential-tests-1202 (#8463, keep-prompt_format): prune redundant or nonessential coverage
@@ -1054,6 +1064,7 @@ adk-discord services::discord::standby_relay::tests::standby_polling_start_offse
 adk-discord services::discord::standby_relay::tests::standby_runtime_root_restores_env_after_panic_absent | removed | #7651 deletes the standalone standby JSONL relay and its private delivery and settlement paths.
 adk-discord services::discord::standby_relay::tests::standby_runtime_root_restores_env_after_panic_present | removed | #7651 deletes the standalone standby JSONL relay and its private delivery and settlement paths.
 adk-discord services::discord::standby_relay::tests::tui_assistant_fallback_extracts_final_text_without_result_event | removed | #7651 deletes the standalone standby JSONL relay and its private delivery and settlement paths.
+adk-discord services::discord::streaming_finalizer::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 adk-discord services::discord::task_supervisor::tests::panic_payload_summary_handles_common_payloads | removed | #8705 replaces the helper-only test with panic_payload_summary_matches_finalizer_contain_panic, which exercises the same borrowed and owned strings and adds a non-string payload through the finalizer.
 adk-discord services::discord::tmux::tmux_output_stream::compact_summary_tests::compact_summary_boundary_controls_preserve_human_and_meta_behavior | removed | #8705 L1①a: moved unchanged to services::discord::turn_finalizer::transcript_lines::compact_summary_tests::compact_summary_boundary_controls_preserve_human_and_meta_behavior
 adk-discord services::discord::tmux::tmux_output_stream::compact_summary_tests::compact_summary_watcher_entrypoint_retains_both_sides | removed | #8705 L1①a: moved unchanged to services::discord::turn_finalizer::transcript_lines::compact_summary_tests::compact_summary_watcher_entrypoint_retains_both_sides
@@ -1396,6 +1407,10 @@ adk-discord services::discord::tmux::tmux_watcher::utf8_chunk_decoder::tests::de
 adk-discord services::discord::tmux::tmux_watcher::utf8_chunk_decoder::tests::utf8_decoder_buffers_split_multibyte_scalar_at_chunk_start | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-discord services::discord::tmux::tmux_watcher::utf8_chunk_decoder::tests::utf8_decoder_preserves_jsonl_when_multibyte_scalar_splits_after_prefix | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-discord services::discord::tmux::watcher_lifecycle::n4d2_boundary_tests::n4d2_dormant_census_counts_actual_production_callers | removed | Refs #8464. The census runs in tests.test_check_legacy_supervision_census.RemovedRetiredPathTests.test_installer_files_and_symbols_are_physically_removed in the CI census shard.
+adk-discord services::discord::tmux::watcher_lifecycle::ready_failure::ready_failure_pg_tests::ready_failure_marker_appends_label_once_without_losing_concurrent_metadata_pg | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-discord services::discord::tmux::watcher_lifecycle::restore_tests::restored_session_cwd_channel_isolation_pg_tests::restored_dispatch_does_not_clobber_concurrently_linked_turn | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-discord services::discord::tmux::watcher_lifecycle::restore_tests::restored_session_cwd_channel_isolation_pg_tests::restored_dispatch_rebinds_valid_dispatch_with_cas | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-discord services::discord::tmux_restart_handoff::retirement_await_tests::legacy_handoff_after_dispatch_lookup_records_failure | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 adk-discord services::discord::tui_direct_abort_marker::deferred_claim::tests::bool_probe_shorthand_is_never_pinned | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-discord services::discord::tui_direct_abort_marker::deferred_claim::tests::covered_and_http_arms_match_abort_kind | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-discord services::discord::tui_direct_abort_marker::deferred_claim::tests::ensure_keeps_uncovered_own_pin_deferred_claim_marker | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
@@ -1486,6 +1501,7 @@ adk-discord services::discord::tui_direct_pending_start::tests::stale_foreign_de
 adk-discord services::discord::tui_direct_pending_start::tests::transient_claim_retry_and_success_keep_the_prompt_anchor_slot | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-discord services::discord::turn_bridge::bridge_entry_persist::tests::turn_mode_entry_tests::a_turn_mode_tui_entry_materializes_no_anchor | removed | The Discord intake regression a_turn_mode_discord_start_posts_no_processing_placeholder represents turn-mode placeholder suppression. Drop the additional bridge-entry case with a pre-seeded anchorless row.
 adk-discord services::discord::turn_bridge::bridge_entry_persist::tests::turn_mode_entry_tests::other_entries_still_materialize_their_anchor | removed | The Discord intake regression repeated_refused_starts_leave_no_placeholder_and_the_admitted_start_keeps_one covers the normal placeholder lifecycle. Drop the bridge-entry fixture variants for non-turn-mode and non-TUI rows.
+adk-discord services::discord::turn_bridge::cancel_finalize_policy::dispatch_kind_tests::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 adk-discord services::discord::turn_bridge::chunk_compose::body_mutation_telemetry::body_mutation_telemetry_tests::a_changed_adoption_is_still_recorded_after_the_no_op_skip | removed | the_reconcile_entry_point_records_the_body_it_adopts exercises changed adoption and its telemetry through the production reconciliation path.
 adk-discord services::discord::turn_bridge::chunk_compose::body_mutation_telemetry::body_mutation_telemetry_tests::a_shrinking_assignment_records_a_prefix_shorter_than_before_len | removed | Pins the internal prefix-length calculation on a synthetic replacement body.
 adk-discord services::discord::turn_bridge::chunk_compose::body_mutation_telemetry::body_mutation_telemetry_tests::a_target_outside_the_agentdesk_tree_would_be_dropped_by_the_shipped_filter | removed | Exercises a hypothetical tracing target. the_reconcile_record_survives_the_shipped_tracing_filter checks the actual production record.
@@ -1530,10 +1546,18 @@ adk-discord services::discord::turn_bridge::chunk_compose::chunk_boundary_blank_
 adk-discord services::discord::turn_bridge::chunk_compose::chunk_boundary_blank_line_tests::tool_boundary_separator_is_noop_on_empty_body | removed | Drop newline, code-fence, token and spacing fixture variants. Keep text_tooluse_text_sequence_composes_single_separator_via_real_primitives and semantic_sentence_boundary_separates_glued_korean_progress_chunks.
 adk-discord services::discord::turn_bridge::chunk_compose::chunk_boundary_blank_line_tests::tool_boundary_then_blank_leading_chunk_collapses_to_single_separator | removed | Drop newline, code-fence, token and spacing fixture variants. Keep text_tooluse_text_sequence_composes_single_separator_via_real_primitives and semantic_sentence_boundary_separates_glued_korean_progress_chunks.
 adk-discord services::discord::turn_bridge::chunk_compose::chunk_boundary_blank_line_tests::tool_boundary_then_plain_chunk_is_unchanged | removed | Drop newline, code-fence, token and spacing fixture variants. Keep text_tooluse_text_sequence_composes_single_separator_via_real_primitives and semantic_sentence_boundary_separates_glued_korean_progress_chunks.
+adk-discord services::discord::turn_bridge::completion_guard::completion_postgres::dispatch_failure_pg_tests::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 adk-discord services::discord::turn_bridge::completion_guard::completion_postgres::replay_hold_tests::replay_hold_dormant_and_classified_generic_failure_preserve_retry_policy_pg | removed | Drop the dormant and classified-failure policy variant. Keep replay_hold_generic_failure_preserves_request_entry_links_slots_and_delivery_owner_pg for failure and custody.
+adk-discord services::discord::turn_bridge::completion_guard::completion_postgres::replay_hold_tests::replay_hold_generic_failure_preserves_request_entry_links_slots_and_delivery_owner_pg | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-discord services::discord::turn_bridge::completion_guard::completion_postgres::runtime_completion_policy_tests::runtime_auto_queue_terminal_sync_matches_dispatch_completion_policy | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 adk-discord services::discord::turn_bridge::completion_guard::completion_postgres::snapshot_tests::* | removed | Drop snapshot injection, error-prefix and retry-policy source variants. runtime_completion_completes_run_in_the_dispatch_tx_or_rolls_back_all_pg exercises the completion transaction on PostgreSQL.
+adk-discord services::discord::turn_bridge::completion_guard::completion_postgres::terminal_sync_tests::runtime_completion_completes_run_in_the_dispatch_tx_or_rolls_back_all_pg | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 adk-discord services::discord::turn_bridge::completion_guard::span_tests::* | removed | Drop the synthetic two-future subscriber test of internal span scope. It measures trace attribution in a mocked completion instead of durable completion behavior.
+adk-discord services::discord::turn_bridge::completion_guard::tests::db_fallback_noop_preserves_completion_contract | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-discord services::discord::turn_bridge::completion_guard::tests::idle_auto_completion_covers_work_dispatch_types | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 adk-discord services::discord::turn_bridge::completion_guard::tests::idle_auto_completion_covers_work_dispatch_types_including_plan | removed | Turn-end coverage stays on the remaining implementation and rework dispatches.
+adk-discord services::discord::turn_bridge::completion_guard::tests::idle_auto_completion_excludes_side_paths_and_review_family | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-discord services::discord::turn_bridge::completion_guard::tests::idle_auto_completion_requires_live_status | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 adk-discord services::discord::turn_bridge::completion_postlude::channel_writeback::scheduled_completion_tests::* | removed | Drop local classification and writeback variants. Scheduled outcome persistence retains the restored-watcher PostgreSQL test a_restored_watcher_records_the_scheduled_outcome_before_its_release_pg and the held-turn negative.
 adk-discord services::discord::turn_bridge::completion_postlude::channel_writeback::tests::scheduled_snapshot_turn_does_not_stash_feedback_reminder | removed | #8867: turn-end voluntary tool_feedback reminder stash removed under the conditional memento feedback policy.
 adk-discord services::discord::turn_bridge::completion_postlude::legacy_summary::tests::actual_producers_keep_equal_offset_turns_with_distinct_sources_and_nonces_separate | removed | Drop producer-order, scope and panel-suspension permutations around the terminal summary latch. Keep real_bridge_postlude_posts_one_terminal_summary_for_all_retired_mode_flags_and_outcomes.
@@ -1628,6 +1652,9 @@ adk-discord services::discord::turn_bridge::stream_tick::o_panel::body_footer_ro
 adk-discord services::discord::turn_bridge::stream_tick::reclaim::tests::missing_watcher_caller_rejects_changed_and_already_reclaimed_owners | removed | Drop no-rewind, matching-owner and changed-owner cases around the internal missing-watcher helper. Keep the production reclaim path's rewind on I/O error.
 adk-discord services::discord::turn_bridge::stream_tick::reclaim::tests::missing_watcher_caller_rewinds_the_matching_watcher_owner | removed | Drop no-rewind, matching-owner and changed-owner cases around the internal missing-watcher helper. Keep the production reclaim path's rewind on I/O error.
 adk-discord services::discord::turn_bridge::stream_tick::reclaim::tests::missing_watcher_caller_with_no_rewind_does_not_write_w4 | removed | Drop no-rewind, matching-owner and changed-owner cases around the internal missing-watcher helper. Keep the production reclaim path's rewind on I/O error.
+adk-discord services::discord::turn_bridge::terminal_delivery::tests::final_completion_delivery_stays_blocked_until_terminal_message_commits | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-discord services::discord::turn_bridge::terminal_delivery::tests::transport_error_dispatch_failure_requires_terminal_delivery_commit | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-discord services::discord::turn_bridge::terminal_delivery::tests::work_dispatch_completion_requires_terminal_delivery_commit | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 adk-discord services::discord::turn_bridge::terminal_outcome_delivery::delivery_epilogue_tests::a2_claude_completion_requires_this_attempts_exact_user_receipt | removed | Drop supplemental publish/cleanup branch fixtures and repeated marker observations. Keep production regressions for held custody, replacement failures, O direct versus headless delivery and unwind around publish.
 adk-discord services::discord::turn_bridge::terminal_outcome_delivery::delivery_epilogue_tests::a_terminal_that_loses_its_delivery_lease_leaves_a_pending_adoption | removed | Drop the terminal-side variant of pending adoption. Keep the one that ends adoption only when the stream actually posts a body.
 adk-discord services::discord::turn_bridge::terminal_outcome_delivery::delivery_epilogue_tests::a_watcher_owned_turn_end_deletes_the_o_panel_only_on_o_channels | removed | Drop O versus legacy panel cleanup permutations. Keep owner-aware panel protection and the direct versus headless O boundary tests.
@@ -1670,6 +1697,7 @@ adk-discord services::discord::turn_bridge::terminal_outcome_delivery::delivery_
 adk-discord services::discord::turn_bridge::terminal_outcome_delivery::delivery_epilogue_tests::rowless_receipt_tests::pg_tests::bridge_background_tool_child_closes_by_its_launching_tool_use_id_pg | removed | Drop the extra child settlement key fixture. Keep unreadable retained custody preserving the restored head and the production one-time completion case.
 adk-discord services::discord::turn_bridge::terminal_outcome_delivery::delivery_epilogue_tests::rowless_receipt_tests::pg_tests::exact_receipt_custody_retains_failed_child_ids_until_pg_close_5521 | removed | Drop supplemental PostgreSQL child, cancel, custody and dispatch settlement variants. Keep exact_receipt_rowless_terminal_custody_ack_survives_dispatch_failure_5521 and the restored unreadable-custody head regression.
 adk-discord services::discord::turn_bridge::terminal_outcome_delivery::delivery_epilogue_tests::rowless_receipt_tests::pg_tests::exact_receipt_rowless_terminal_cancellation_settles_work_before_postlude_5521 | removed | Drop supplemental PostgreSQL child, cancel, custody and dispatch settlement variants. Keep exact_receipt_rowless_terminal_custody_ack_survives_dispatch_failure_5521 and the restored unreadable-custody head regression.
+adk-discord services::discord::turn_bridge::terminal_outcome_delivery::delivery_epilogue_tests::rowless_receipt_tests::pg_tests::exact_receipt_rowless_terminal_custody_ack_survives_dispatch_failure_5521 | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 adk-discord services::discord::turn_bridge::terminal_outcome_delivery::delivery_epilogue_tests::rowless_receipt_tests::pg_tests::exact_receipt_rowless_terminal_unknown_foreign_anchor_preserves_retry_5521 | removed | Drop supplemental PostgreSQL child, cancel, custody and dispatch settlement variants. Keep exact_receipt_rowless_terminal_custody_ack_survives_dispatch_failure_5521 and the restored unreadable-custody head regression.
 adk-discord services::discord::turn_bridge::terminal_outcome_delivery::delivery_epilogue_tests::rowless_receipt_tests::pg_tests::fresh_terminal_delivery_leaves_intake_receipt_spawned_pg | removed | Drop supplemental PostgreSQL child, cancel, custody and dispatch settlement variants. Keep exact_receipt_rowless_terminal_custody_ack_survives_dispatch_failure_5521 and the restored unreadable-custody head regression.
 adk-discord services::discord::turn_bridge::terminal_outcome_delivery::delivery_epilogue_tests::rowless_receipt_tests::pg_tests::held_request_custody_never_settles_its_dispatch_pg | removed | Drop supplemental PostgreSQL child, cancel, custody and dispatch settlement variants. Keep exact_receipt_rowless_terminal_custody_ack_survives_dispatch_failure_5521 and the restored unreadable-custody head regression.
@@ -1680,6 +1708,7 @@ adk-discord services::discord::turn_bridge::terminal_outcome_delivery::delivery_
 adk-discord services::discord::turn_bridge::terminal_outcome_delivery::delivery_epilogue_tests::rowless_receipt_tests::preloop_cleanup_tests::unreceipted_rowless_turn_keeps_active_card_and_terminal_delivery_5521 | removed | Drop anchor and receipt visibility permutations through pre/post-loop cleanup. Keep aborted_delivery_future_preserves_same_user_and_zero_id_successor_5071 and the exact rowless receipt gate.
 adk-discord services::discord::turn_bridge::terminal_outcome_delivery::delivery_epilogue_tests::rowless_receipt_tests::the_postlude_completes_a_legacy_panel_in_place_whatever_o_posts_later | removed | Drop the legacy panel placement variant. Keep completed-panel commit failure and newer-owner edit protection.
 adk-discord services::discord::turn_bridge::terminal_outcome_delivery::delivery_epilogue_tests::rowless_receipt_tests::the_postlude_completes_an_o_panel_in_place_below_which_o_posts_later | removed | Drop the O panel placement variant. Keep completed-panel commit failure and newer-owner edit protection.
+adk-discord services::discord::turn_bridge::terminal_outcome_delivery::delivery_epilogue_tests::scheduled_recovery_keeps_dispatch_unsettled_after_notice_delivery | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 adk-discord services::discord::turn_bridge::terminal_outcome_delivery::delivery_epilogue_tests::terminal_delivery_epilogue_routes_identity_mismatch_to_warn | removed | Drop the warning-level assertion for a failed internal identity comparison. Keep the ownership guard at the delivery boundary.
 adk-discord services::discord::turn_bridge::terminal_outcome_delivery::delivery_epilogue_tests::the_delivery_commit_stores_the_scheduled_outcome_of_its_transcript | removed | Drop the extra writeback harness. a_restored_watcher_records_the_scheduled_outcome_before_its_release_pg covers persisted scheduled outcomes.
 adk-discord services::discord::turn_bridge::terminal_outcome_delivery::delivery_epilogue_tests::turn_mode_anchor_tests::an_anchored_o_turn_still_deletes_its_own_placeholder | removed | Drop sentinel, placeholder-cleanup and notice payload cases around the turn-mode epilogue. Keep direct/headless O delegation and the actual anchorless restart reply settlement.
@@ -1786,14 +1815,58 @@ adk-discord services::discord::turn_stop::claude_stop_delivery::tests::wrapper_s
 adk-discord services::discord::turn_stop::interrupt_policy::claude_session_preserving_interrupt_tests::* | removed | #8705: Retired wrapper control envelope and transport selection; current foreground Escape is covered by claude_stop_delivery.
 adk-discord services::discord::turn_stop::tests::issue_4112_pipe_interrupt_sends_sigint_and_marks_stopped | removed | #8705: The registry-only PID interrupt was retired; native stop evidence remains.
 adk-discord services::discord::turn_stop::tests::issue_4112_process_backend_stop_hard_stops_sigint_ignoring_provider | removed | #8705: The registry-only PID interrupt was retired; native stop evidence remains.
+adk-engine dispatch::dispatch_cancel::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-engine dispatch::dispatch_channel::side_path_predicate_tests::side_path_is_a_strict_subset_of_skip_kickoff | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-engine dispatch::dispatch_channel::side_path_predicate_tests::side_path_set_is_exactly_consultation | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 adk-engine dispatch::dispatch_channel::side_path_predicate_tests::side_path_set_is_exactly_consultation_and_scope_assessment | removed | The remaining consultation coverage exercises the active routing contract.
+adk-engine dispatch::dispatch_channel::side_path_predicate_tests::skip_kickoff_covers_review_family_and_side_paths | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-engine dispatch::dispatch_context::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-engine dispatch::dispatch_create::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-engine dispatch::dispatch_status::auto_queue_phase_gate_finalize_wrapper_tests::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-engine dispatch::dispatch_status::auto_queue_terminal_sync_policy_tests::canonical_dispatch_status_set_rejects_typos | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-engine dispatch::dispatch_status::auto_queue_terminal_sync_policy_tests::migration_value_pg_tests::migration_status_normalization_and_constraints_match_values_pg | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-engine dispatch::dispatch_status::auto_queue_terminal_sync_policy_tests::non_work_or_non_completed_dispatches_keep_existing_terminal_sync_behavior | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 adk-engine dispatch::dispatch_status::auto_queue_terminal_sync_policy_tests::plan_and_plan_review_completion_skips_terminal_sync_but_is_not_a_side_path | removed | The retired planning stages no longer keep an entry open for policy fan-out.
+adk-engine dispatch::dispatch_status::auto_queue_terminal_sync_policy_tests::review_enabled_work_dispatches_hold_auto_queue_entry_until_card_terminal | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 adk-engine dispatch::dispatch_status::auto_queue_terminal_sync_policy_tests::scope_assessment_terminal_completion_never_finalizes_auto_queue_entry | removed | The retired assessment dispatch has no terminal-sync exception.
+adk-engine dispatch::dispatch_status::auto_queue_terminal_sync_policy_tests::side_path_dispatch_types_are_all_skipped_on_completion | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-engine dispatch::dispatch_status::review_skip::semaphore_pg_tests::a_skipped_review_frees_its_semaphore_slot_pg | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-engine dispatch::dispatch_status::review_skip_pg_tests::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-engine dispatch::dispatch_status::terminal_timestamp_tests::postgres_terminal_timestamps_preserve_first_finish_and_respect_touch_flag | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-engine engine::loader::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-engine engine::ops::auto_queue_ops::tests::complete_run_wrapper_preserves_refused_slot_and_atomically_releases_success_pg | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-engine engine::ops::db_ops::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-engine engine::ops::escalation_owner_tests::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-engine engine::ops::exec_ops::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-engine engine::ops::http_ops::loopback::tests::loopback_rejects_before_write_when_request_start_is_revoked | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-engine engine::ops::http_ops::tests::chunked_response_is_rejected_explicitly | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-engine engine::ops::http_ops::tests::connect_first_reachable_falls_through_to_second_address | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 adk-engine engine::ops::http_ops::tests::idle_kill_db_work_deadline_settles_and_resumes_pg | removed | #8466: idle cleanup scheduling now runs in the native five-minute tick.
+adk-engine engine::ops::http_ops::tests::invoke_localhost_post_rejects_non_loopback | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-engine engine::ops::http_ops::tests::invoke_localhost_post_returns_error_json_when_local_target_is_down | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-engine engine::ops::http_ops::tests::loopback_http_post_caps_oversized_response_while_streaming | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-engine engine::ops::http_ops::tests::loopback_http_post_enforces_total_deadline_against_dribbling_peer | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-engine engine::ops::http_ops::tests::loopback_http_post_passes_through_non_2xx_json_body | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-engine engine::ops::http_ops::tests::loopback_http_post_returns_body_when_server_closes_after_response | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-engine engine::ops::http_ops::tests::loopback_http_post_returns_on_content_length_before_server_close | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-engine engine::ops::http_ops::tests::policy_http_get_rejects_remote_targets_and_never_follows_redirects | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-engine engine::ops::http_ops::tests::policy_http_get_uses_read_only_loopback_transport_and_js_registration | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 adk-engine engine::ops::http_ops::tests::quickjs_idle_kill_settles_deadline_and_resumes_after_the_slow_post | removed | #8466: idle cleanup scheduling now runs in the native five-minute tick.
+adk-engine engine::ops::http_ops::tests::sanitize_request_target_rejects_control_chars | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-engine engine::ops::http_ops::tests::short_content_length_is_a_transport_error | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 adk-engine engine::ops::http_ops::tests::tick5min_excludes_hosted_records_in_candidate_sql_pg | removed | #8466: idle cleanup scheduling now runs in the native five-minute tick.
 adk-engine engine::ops::http_ops::tests::tick5min_reserves_idle_settlement_during_slow_g_pg | removed | #8466: idle cleanup scheduling now runs in the native five-minute tick.
+adk-engine engine::ops::message_ops::tests::policy_dynamic_source_rejected_before_insert_pg | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-engine engine::ops::phase_gate_owner_tests::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-engine engine::ops::pr_tracking_owner_tests::policy_pr_tracking_raw_write_guard_pg | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-engine engine::ops::timeouts_ops::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-engine engine::runtime_policy_tests::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-engine engine::slow_hook_warn::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-engine engine::sql_guard::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-engine engine::transition::dispatch_attached_tests::consultation_dispatch_stays_in_requested | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-engine engine::transition::dispatch_attached_tests::implementation_dispatch_kicks_to_in_progress | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 adk-engine engine::transition::dispatch_attached_tests::scope_assessment_dispatch_stays_in_requested | removed | The retired assessment no longer has a kickoff exception. Consultation coverage remains.
+adk-engine engine::transition::gate_fail_closed_tests::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 adk-engine github::sync::terminal_open_alert_tests::enqueue_terminal_open_alert_pg_dedupes_within_ttl | removed | #8705 E①b GitHub 동기화 칸반 전이와 알림 제거.
 adk-engine github::sync::terminal_open_alert_tests::format_terminal_open_alert_contains_actionable_context | removed | #8705 E①b GitHub 동기화 칸반 전이와 알림 제거.
 adk-engine github::sync::terminal_open_alert_tests::parses_batched_graphql_issue_response | removed | #8705 E①b GitHub 동기화 칸반 전이와 알림 제거.
@@ -1805,9 +1878,31 @@ adk-engine github::sync::terminal_open_alert_tests::stale_candidate_selection_sk
 adk-engine github::sync::terminal_open_alert_tests::stale_fetch_failure_records_metric_without_dropping_normal_issues | removed | #8705 E①b GitHub 동기화 칸반 전이와 알림 제거.
 adk-engine github::sync::warning_tests::stale_reconcile_caller_keeps_repeats_debug_and_changed_errors_warn | removed | #8705 E①b GitHub 동기화 칸반 상태 감시 제거.
 adk-engine github::sync::warning_tests::terminal_open_caller_warns_repeats_and_recovers_from_loaded_state | removed | #8705 E①b GitHub 동기화 칸반 상태 감시 제거.
+adk-engine github::triage::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-engine github::warn_dedupe::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-engine kanban::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-engine ke_engine_test_host::exec_allowlist_tests::public_and_raw_exec_enforce_allowlist_before_runner | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-engine reconcile::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 adk-engine services::agents::delegation::tests::a_delegation_handoff_carries_a_server_minted_origin_pg | removed | i8289-caller-origin-mm-2 (landing train): test removed by the item, justification row restored at assembly
+adk-engine services::agents::query::blocked_signal_pg_tests::blocked_signal_skips_a_deleted_in_progress_card_pg | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 adk-engine services::auto_queue::campaign_handoff_tests::postgres_minute_handoff_catches_cards_closed_by_github_sync_pg | removed | #8705 E①b GitHub 동기화가 칸반 카드를 닫는 경로 제거.
+adk-engine services::auto_queue::route::command::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-engine services::auto_queue::route::control_routes::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-engine services::auto_queue::route::dispatch_query::generate_conflict_tests::an_unstarted_run_blocks_a_second_generate_in_its_scope_pg | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-engine services::auto_queue::route::order_routes::snapshot_tests::snapshot_order_diagnostic_uses_published_manager_channel_pg | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-engine services::auto_queue::route::phase_gate::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-engine services::auto_queue::route::phase_gate_catalog::tests::catalog_exposes_typed_declaration_and_unavailable_deploy_gate | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-engine services::auto_queue::route::phase_gate_violations::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-engine services::auto_queue::route::planning::phase_gate_generate_validation_tests::negative_thread_group_is_rejected | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-engine services::auto_queue::route::query::tests::reset_before_reuse_requires_reassignment_and_existing_thread_state | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-engine services::auto_queue::route::route_generate::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-engine services::auto_queue::route::route_types::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-engine services::auto_queue::route::run_completion_activate_pg_tests::activate_tail_obeys_grace_window_and_notifies_once_pg | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 adk-engine services::auto_queue::route::view::activate_next_dispatch_type_tests::completed_plan_advances_to_implementation_even_for_full | removed | Activation no longer selects work based on the retired planning stages.
+adk-engine services::auto_queue::runtime::clear_slot_sessions_pg_tests::tests::clear_slot_sessions_pg_batches_unique_targets_and_preserves_ineligible_rows | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-engine services::auto_queue::tests::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-engine services::auto_queue::transactions::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-engine services::automation_candidate_contract::tests::complete_loop_contract_requires_program_only | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 adk-engine services::automation_candidate_materializer::* | removed | #8466: Candidate HTTP retirement removed the materializer's callers and its dedicated tests retire with the module.
 adk-engine services::calendar_sync::* | removed | i8705-track-c-menu-1(2026-12-10 사용자 승인): C14 카카오 캘린더·일정 동기화 기능 제거
 adk-engine services::campaign_execution::adk_observe::ci::tests::ci_for_a_previous_head_is_not_yet | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
@@ -1954,9 +2049,23 @@ adk-engine services::codex_tmux_wrapper::* | removed | #8705: The codex-tmux-wra
 adk-engine services::decision_gate::tests::config_legacy_defaults_normalization_and_validation | removed | Renamed to config_legacy_defaults_and_validation after removing repository normalization. API defaults and validation assertions remain.
 adk-engine services::decision_gate::tests::partial_feature_settings_keep_per_feature_defaults_and_explicit_repo_overrides | removed | Independent feature defaults and explicit repository overrides were removed. The API partial YAML assertion remains in config_legacy_defaults_and_validation.
 adk-engine services::decision_gate::tests::policy_projects_switches_aliases_and_independent_deadlines | removed | Repository aliases and independent feature policies were removed. Runtime tests cover the API switches and deadline.
+adk-engine services::dispatch_watchdog::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-engine services::dispatched_sessions::termination::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-engine services::dispatches::discord_delivery::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-engine services::dispatches::outbox_claiming::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-engine services::dispatches::outbox_queue::pressure::tests::flapping_pressure_logs_one_warning_and_one_sustained_clear | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-engine services::dispatches::outbox_queue::pressure::tests::pressure_clear_reports_episode_totals | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 adk-engine services::dispatches::outbox_queue::pressure::tests::pressure_warning_contains_exact_snapshot_used_by_gate | removed | keep-essential-tests-1202: 6범주 밖
 adk-engine services::dispatches::outbox_queue::pressure::tests::pressure_window_reports_skips_and_drain_attempts_between_warnings | removed | keep-essential-tests-1202: 6범주 밖
 adk-engine services::dispatches::outbox_queue::pressure::tests::pressure_window_uses_null_until_first_completed_drain | removed | keep-essential-tests-1202: 6범주 밖
+adk-engine services::dispatches::outbox_queue::replay_hold_tests::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-engine services::dispatches::outbox_route::role_map_retirement_tests::alias_resolution_uses_yaml_and_ignores_legacy_json | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-engine services::dispatches::wait_queue::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-engine services::escalation_cooldown::tests::cooldown_boundary_and_legacy_decimal_prefix | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-engine services::github_issue_creation::tests::issue_creation_writes_labels_through_shared_writer_and_keeps_metadata_pg | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-engine services::health_diagnostics::tests::an_injected_backlog_short_circuits_before_any_probe | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-engine services::health_diagnostics::tests::auto_queue_cleanup_backlog_json_contract_keeps_field_names | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-engine services::health_diagnostics::tests::dispatch_outbox_stats_json_contract_keeps_field_names | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 adk-engine services::kakao::tests::account_ids_map_to_stable_non_colliding_environment_prefixes | removed | #8710: Removed the unused Kakao credential environment prefix and kept account ID validation coverage in configured_accounts_are_bounded_and_deduplicated.
 adk-engine services::kakao::tests::configured_accounts_are_bounded_and_deduplicated | removed | #9145 기능 제거
 adk-engine services::kakao::tests::feature_is_disabled_by_default_and_parses_explicit_values | removed | #9145 기능 제거
@@ -1974,6 +2083,17 @@ adk-engine services::kakao_message::tests::feed_template_uses_a_bounded_first_li
 adk-engine services::kakao_message::tests::message_text_is_trimmed_for_validation_but_not_rewritten | removed | #9145 기능 제거
 adk-engine services::kakao_message::tests::text_template_contains_only_the_configured_public_link | removed | #9145 기능 제거
 adk-engine services::kakao_message::tests::validation_rejects_private_or_credentialed_urls | removed | #9145 기능 제거
+adk-engine services::kanban_cards::snapshot_tests::bearer_and_manager_channel_checks_use_one_validated_snapshot | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-engine services::krx_config_tests::auto_queue_tests::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-engine services::krx_db_b_tests::auto_queue_dispatch_failure_tests::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-engine services::krx_db_b_tests::auto_queue_entries_tests::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-engine services::krx_db_b_tests::replay_disposition_consumer::held_dispatch_claim_autoqueue_history_outbox_and_atomic_rollback_pg | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-engine services::krx_db_b_tests::replay_disposition_consumer::held_dispatch_nonnull_result_rewrite_is_fenced_pg | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-engine services::krx_db_b_tests::replay_disposition_consumer::legacy_null_link_cannot_requeue_via_held_history_pg | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-engine services::krx_db_b_tests::status_check_migration::operator_acknowledge_of_failed_dispatch_outbox_rows_passes_the_status_check_pg | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-engine services::krx_db_tests::auto_queue_reconcile_phase_gate_pg::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-engine services::krx_db_tests::dispatched_sessions_authority_tests::disconnect_session_and_prepare_retry_pg_skips_cancelled_dispatch | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-engine services::krx_db_tests::dispatches_outbox_delivery_tests::old_owner_completion_after_stale_reclaim_is_noop_pg | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 adk-engine services::krx_db_tests::scheduled_messages_image_lifecycle::postgres_image_retention_job_wiring_pg | removed | #8710 예약 메시지 기능 제거
 adk-engine services::krx_db_tests::scheduled_messages_image_lifecycle::postgres_old_scheduled_image_claim_is_rejected_and_capability_is_transaction_local | removed | #8710 예약 메시지 기능 제거
 adk-engine services::krx_db_tests::scheduled_messages_image_lifecycle::postgres_terminal_image_retention_reclaims_one_shots_and_preserves_recurring | removed | #8710 예약 메시지 기능 제거
@@ -1986,6 +2106,8 @@ adk-engine services::operator_connectors::tests::kakao_connector_reports_ready_a
 adk-engine services::provider_error_transcript::tests::qwen_terminal_error_requires_latest_complete_wrapper_envelope | removed | #8466 C: The Qwen wrapper error frame is retired
 adk-engine services::qwen::* | removed | #8466 C: The Qwen CLI runtime and session lifecycle are retired
 adk-engine services::qwen_tmux_wrapper::* | removed | #8466 C: The Qwen managed tmux wrapper is retired
+adk-engine services::retrospectives::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-engine services::review_decision::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 adk-engine services::routines::execution_mode::tests::create_refuses_every_explicit_mode_until_its_runtime_exists | removed | #8216 F2: Script and Headless now run, so create_refuses_explicit_modes_without_a_runtime covers the modes still refused
 adk-engine services::routines::store::tests::automation_candidate_card_observations_are_executor_only | removed | #8705 E①b 루틴의 자동화 후보 칸반 관측 소스 제거.
 adk-engine services::scheduled_messages::context_snapshot::* | removed | #8710: removed the scheduled message API and execution worker.
@@ -1994,9 +2116,12 @@ adk-engine services::scheduled_messages::provider_targets::* | removed | #8710: 
 adk-engine services::scheduled_messages::tests::* | removed | #8710: removed the scheduled message API and execution worker.
 adk-engine services::scheduled_messages::turn_completion::tests::a_late_record_on_a_canceled_delivery_revives_nothing_pg | removed | #8710 예약 메시지 기능 제거
 adk-engine services::scheduled_messages::turn_completion::tests::record_binds_the_first_outcome_to_the_launched_running_turn_only_pg | removed | #8710 예약 메시지 기능 제거
+adk-engine services::stale_turn_reconciler::owner_boundary_tests::policy_owner_multirow_trace_keeps_processing_after_skipped_rows | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-engine services::stale_turn_reconciler::owner_boundary_tests::policy_owner_trace_matches_pre_move_policy_for_cache_liveness_and_failures | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 adk-engine services::tmux_wrapper::* | removed | #8705: The tmux-wrapper CLI command and module are retired; Claude runs only through the TUI host.
 adk-engine services::turn_orchestrator::queued_head::v2::unit_tests::expired_unkeyed_evidence_leaves_on_the_next_commit_without_a_tick | removed | #8720: unkeyed evidence no longer has a 24h at_ms expiry; it leaves in the commit that takes its original out, covered by unkeyed_evidence_leaves_in_the_commit_that_takes_its_original_out.
 adk-engine services::turn_orchestrator::registry_purge::tests::enqueue_closed_retry_lands_on_a_fresh_actor_after_purge | removed | #8997: enqueue_with_closed_retry was removed. enqueue_during_purge_lands_on_the_successor checks that the enqueue reaches the successor and leaves the retired actor empty.
+adk-engine supervisor::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 adk-runtime config::config_path::tests::config_file_paths_are_built_only_by_the_resolver | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-runtime config::config_path::tests::explicit_path_wins_over_every_root | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-runtime config::config_path::tests::legacy_file_is_read_when_canonical_is_absent | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
@@ -2008,6 +2133,7 @@ adk-runtime config::reload_classes::tests::a_legacy_string_channel_change_is_rep
 adk-runtime config::reload_classes::tests::audited_fields_have_their_traced_class | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-runtime config::reload_classes::tests::changes_are_reported_per_field_and_skip_live_fields | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-runtime config::reload_classes::tests::file_rows_name_tracked_files | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
+adk-runtime config::reload_classes::tests::policy_settings_preserve_yaml_defaults_and_diagnostic_overrides | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 adk-runtime config::reload_classes::tests::reader_columns_name_existing_files | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-runtime config::retired_relay_tests::retired_delivery_journal_keys_are_ignored_without_enabling_runtime_work | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-runtime config::retired_relay_tests::retired_hook_registry_and_rollout_cache_switches_are_ignored_on_load | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
@@ -2064,9 +2190,14 @@ adk-runtime config::writer_channels_tests::readers_s1b_dormant_disk_loader_defau
 adk-runtime config::writer_channels_tests::readers_s1b_dormant_disk_loader_normalizes_without_granting_ownership | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-runtime config::writer_channels_tests::writer_channels_disk_loader_normalizes_and_reports_restart_required | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-runtime config_live_reload::late_live_reload_tests::default_on_omits_key_and_config_changes_do_not_replace_boot_capability | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
+adk-runtime db::agents::tests::dispatch_channel_counter_model_set_matches_outbox_router | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 adk-runtime db::agents::tests::resolved_primary_provider_does_not_treat_claude_fallback_as_qwen | removed | #8466 C: The stored binding contract now checks a retired Qwen ID
 adk-runtime db::agents::tests::resolved_primary_provider_preserves_qwen_primary_binding | removed | #8466 C: The stored binding contract now checks a retired Qwen ID
+adk-runtime db::auto_queue::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-runtime db::automation_candidates::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 adk-runtime db::campaigns::tests::postgres_issue_sync_rewrite_of_a_ledger_without_attempts_stores_no_null_pg | removed | #8249 Issue sync now writes missing attempts as JSON null in the campaign and its revision. The test forbade null for older readers that required an integer. postgres_campaign_rows_storing_null_attempts_stay_readable_pg checks storage and readback under the new contract.
+adk-runtime db::dispatches::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-runtime db::kanban_cards::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 adk-runtime db::postgres::tests::agent_sync_keeps_a_removed_agent_that_an_agent_scheduled_message_needs | removed | #8710 예약 메시지 기능 제거
 adk-runtime db::postgres::tests::postgres_startup_reseed_migrates_legacy_openclaw_agent_ids | removed | #8705 retired the startup migration that copied runtime fields and reassigned database references from openclaw-prefixed IDs to canonical agent IDs.
 adk-runtime db::postgres::tests::postgres_startup_reseed_preserves_configured_legacy_openclaw_agent_id | removed | #8705 removed the alias migration branch that skipped explicitly configured legacy IDs. Reseed still upserts and retains configured agents by exact ID, so it needs no prefix-specific migration exception.
@@ -2090,6 +2221,8 @@ adk-runtime db::scheduled_messages::postgres_tests::postgres_scheduled_message_b
 adk-runtime db::scheduled_messages::postgres_tests::postgres_scheduled_message_rearm_rotates_token_and_clears_attempt_fields | removed | #8710 예약 메시지 기능 제거
 adk-runtime db::scheduled_messages::postgres_tests::postgres_scheduled_message_retry_waits_until_next_attempt_at | removed | #8710 예약 메시지 기능 제거
 adk-runtime db::scheduled_messages::postgres_tests::postgres_scheduled_message_stale_claim_is_fenced_and_current_claim_renews_lease | removed | #8710 예약 메시지 기능 제거
+adk-runtime phase_gate::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-runtime pipeline::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 adk-runtime receipt::tests::receipt_preserves_historical_qwen_usage | removed | #8705 Historical Qwen logs are excluded from receipts and token totals. receipt_excludes_historical_qwen_usage checks Qwen-only and mixed logs.
 adk-runtime runtime_layout::skill_sync::provider_sync_tests::retired_gemini_cleans_only_skill_symlinks_even_without_managed_skills | removed | #8466 C: workspace Gemini CLI skill link cleanup was removed
 adk-runtime runtime_layout::skill_sync::provider_sync_tests::retired_gemini_preserves_dangling_links_mixed_with_user_entries | removed | #8466 C: workspace Gemini CLI skill link cleanup was removed
@@ -2313,6 +2446,7 @@ adk-runtime services::cluster::node_registry::tests::capability_match_reports_ex
 adk-runtime services::cluster::node_registry::tests::configured_instance_id_wins | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-runtime services::cluster::node_registry::tests::equally_preferred_candidates_tie_break_by_latest_heartbeat | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-runtime services::cluster::node_registry::tests::leader_lease_returns_to_preferred_after_failover_pg | removed | i8705-r4-na-remove-1210 (#8705): Removed automatic preferred-leader handback and retained standby takeover coverage.
+adk-runtime services::cluster::node_registry::tests::node_join_wake_runs_only_on_leader | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 adk-runtime services::cluster::node_registry::tests::required_namespace_remains_hard_and_preferred_namespace_is_soft | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-runtime services::cluster::pre_accept_sweep::tests::pre_accept_sweep_first_eligible_malformed_id_does_not_choose_later_node_pg | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-runtime services::cluster::pre_accept_sweep::tests::pre_accept_sweep_modern_unknown_and_offline_nodes_fail_closed_pg | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
@@ -2442,6 +2576,8 @@ adk-runtime services::mcp_config::atomic_write_tests::qwen_publication_failures_
 adk-runtime services::mcp_config::retirement_tests::retired_gemini_never_creates_settings_or_sync_state | removed | #8466 C: Gemini CLI MCP retirement cleanup was removed
 adk-runtime services::mcp_config::retirement_tests::retired_gemini_removes_only_recorded_servers_and_keeps_antigravity_bytes | removed | #8466 C: Gemini CLI MCP retirement cleanup was removed and Antigravity MCP sync retains its own tests
 adk-runtime services::opencode::* | removed | opencode provider retired (#8466 C): services/opencode (HTTP serve adapter, warm-server pool, SSE reader) was deleted with the provider; old values read as Unsupported
+adk-runtime services::pipeline_override::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+adk-runtime services::pipeline_routes::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 adk-runtime services::platform::tmux::paste_tests::paste_buffer_raw_args_do_not_request_bracketed_paste | removed | #8709 S0. The raw paste entry point was unused, and its argument builder was called only by this test.
 adk-runtime services::platform::tmux::session_server_tests::parse_sessions_with_server_pid_skips_empty_names_and_defaults_bad_pids | removed | #8709 S0. The macOS session listing by server PID had no production callers. Its dedicated parser was deleted with it.
 adk-runtime services::provider::cancel_token_claude_interrupt::tests::submitted_window_clears_when_delivery_commits | removed | #8705: Wrapper-only FIFO submit/observe window removed.
@@ -3586,6 +3722,7 @@ adk-runtime services::tui_prompt_dedupe::tests::touch_anchor_on_activity_evicts_
 adk-runtime services::tui_turn_state::claude_meta::tests::jsonl_tail_stops_at_snapshot_eof | removed | landing train item (landing train): test removed by the item, justification row restored at assembly
 adk-store provider_session_prompts::tests::system_prompt_concurrent_starts_remain_bounded_pg | removed | Refs #8462, #8463. Concurrent retention is covered by provider_session_prompts::tests::system_prompt_retention_serial_and_concurrent_pg in a shared isolated PostgreSQL schema.
 adk-store provider_session_prompts::tests::system_prompt_sixth_session_retains_five_and_original_is_immutable_pg | removed | Refs #8462, #8463. Serial retention, immutability, provider and channel isolation, and clock rollback are covered by provider_session_prompts::tests::system_prompt_retention_serial_and_concurrent_pg.
+agentdesk cli::args::tests::global_json_is_accepted_for_advance | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 agentdesk cli::args::tests::global_json_reaches_text_only_commands | removed | Renamed to global_json_is_accepted_for_advance after removing the cards, queue, and terminations CLI commands.
 agentdesk cli::args::tests::legacy_queue_help_directs_users_to_query_without_changing_compatibility_contract | removed | Removed with the legacy top-level queue CLI command.
 agentdesk cli::args::tests::provider_wrappers_accept_process_backend_pipe_arguments | removed | #8705: Both wrapper commands are retired; removed_top_level_commands_are_rejected_by_clap now pins their rejection.
@@ -3593,17 +3730,47 @@ agentdesk cli::channel_provider::tests::onboarding_routing_cli_reads_config_and_
 agentdesk cli::direct::create_from_issue_pg_tests::create_from_issue_inserts_new_card_with_labels_pg | removed | #8705 E①b 직접 CLI 칸반 카드 생성 경로 제거.
 agentdesk cli::direct::create_from_issue_pg_tests::create_from_issue_on_existing_card_replaces_only_labels_pg | removed | #8705 E①b 직접 CLI 칸반 카드 생성 경로 제거.
 agentdesk cli::doctor::health::health_classification_tests::opencode_warm_server_reason_codes_classify_without_serve_overlap | removed | opencode provider retired (#8466 C): the warm-server degraded reason codes it classified are no longer emitted
+agentdesk cli::doctor::orchestrator::dispatch_outbox::tests::doctor_dispatch_outbox_missing_block_is_unmeasured | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 agentdesk cli::doctor::orchestrator::observation_tests::qwen_checks_keep_doctor_contract | removed | #8466 C: The Qwen doctor checks are retired
+agentdesk cli::doctor::orchestrator::profile_filter_tests::quick_profile_keeps_dispatch_outbox_checks | removed | #8466 #8705 dispatch outbox 진단 삭제, 일반 quick profile 검증 유지
+agentdesk cli::json_output::tests::advance_issue_number_falls_back_to_string_when_non_numeric | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+agentdesk cli::json_output::tests::advance_outcomes | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 agentdesk cli::json_output::tests::cards_empty_is_empty_array | removed | Removed with the cards CLI command and its JSON projection.
 agentdesk cli::json_output::tests::cards_projects_columns_with_agent_fallback | removed | Removed with the cards CLI command and its JSON projection.
 agentdesk cli::json_output::tests::queue_defaults_when_run_missing | removed | Removed with the queue CLI command and its JSON projection.
 agentdesk cli::json_output::tests::queue_projects_run_and_entries | removed | Removed with the queue CLI command and its JSON projection.
 agentdesk cli::json_output::tests::terminations_empty_is_empty_array | removed | Removed with the terminations CLI command and its JSON projection.
 agentdesk cli::json_output::tests::terminations_projects_events_with_bool_alive | removed | Removed with the terminations CLI command and its JSON projection.
+agentdesk cli::query::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 agentdesk cli::utils::reset_tmux_host_tests::reset_tmux_leaves_another_hosts_session_running | removed | #8709 S2b: the reset-tmux CLI and its bulk tmux kill were retired; kill-tmux keeps its own host-marker guard.
+agentdesk ke_assembly_test_host::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+agentdesk ke_auto_queue_test_host::advisory_return_pg_tests::cancelled_slot_allocation_acquire_returns_without_advisory_lock_pg | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+agentdesk ke_auto_queue_test_host::advisory_return_pg_tests::cancelled_slot_allocation_returns_without_advisory_lock_pg | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+agentdesk ke_auto_queue_test_host::advisory_return_pg_tests::clamp_retry_limit_bounds | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+agentdesk ke_auto_queue_test_host::advisory_return_pg_tests::production_failure_wrapper_preserves_restoring_slot_binding_pg | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+agentdesk ke_auto_queue_test_host::advisory_return_pg_tests::reopen_and_force_pause_share_multi_run_advisory_order_pg | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+agentdesk ke_auto_queue_test_host::advisory_return_pg_tests::restore_attach_existing_path_rechecks_cancelled_run_pg | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+agentdesk ke_auto_queue_test_host::advisory_return_pg_tests::side_path_hijack_pg_tests::consultation_latest_dispatch_is_not_attachable_pg | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 agentdesk ke_auto_queue_test_host::advisory_return_pg_tests::side_path_hijack_pg_tests::scope_assessment_completion_does_not_finalize_pending_entry_pg | removed | The retired assessment no longer has a terminal-sync exception.
 agentdesk ke_auto_queue_test_host::advisory_return_pg_tests::side_path_hijack_pg_tests::scope_assessment_latest_dispatch_is_not_attachable_pg | removed | Consultation now covers excluding side-paths when attaching pending work.
+agentdesk ke_auto_queue_test_host::auto_queue_run_completion_pg::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+agentdesk ke_auto_queue_test_host::auto_queue_store_tests::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+agentdesk ke_auto_queue_test_host::campaign_handoff_tests::postgres_campaign_handoff_drops_nodes_when_a_newer_save_lands_first_pg | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+agentdesk ke_auto_queue_test_host::campaign_handoff_tests::postgres_campaign_handoff_waits_behind_a_queue_generated_meanwhile_pg | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+agentdesk ke_auto_queue_test_host::campaign_handoff_tests::postgres_campaign_hands_off_only_nodes_whose_dependencies_are_done_pg | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 agentdesk ke_auto_queue_test_host::campaign_handoff_tests::postgres_minute_handoff_catches_cards_closed_by_github_sync_pg | removed | #8705 E①b GitHub 동기화가 칸반 카드를 닫는 경로 제거.
+agentdesk ke_auto_queue_test_host::cleanup_tasks_ownership_pg_tests::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+agentdesk ke_auto_queue_test_host::decision_log_pg_tests::orphan_candidate_records_object_evidence_per_decision_pg | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+agentdesk ke_auto_queue_test_host::dispatched_entry_recovery_pg_tests::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+agentdesk ke_auto_queue_test_host::dispatched_sessions_store_tests::cancel_first_rejects_retry_and_retry_without_flag_preserves_finalization_pg | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+agentdesk ke_auto_queue_test_host::dispatched_sessions_store_tests::concurrent_retries_for_one_origin_create_exactly_one_replacement_pg | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+agentdesk ke_auto_queue_test_host::dispatched_sessions_store_tests::history_card_mismatch_aborts_before_dispatch_failure_pg | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+agentdesk ke_auto_queue_test_host::dispatched_sessions_store_tests::history_filter_accepts_one_live_owner_and_rejects_ambiguity_pg | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+agentdesk ke_auto_queue_test_host::dispatched_sessions_store_tests::owner_status_matrix_preserves_retry_budget_and_slot_pg | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+agentdesk ke_auto_queue_test_host::dispatched_sessions_store_tests::precommit_backend_crash_rolls_back_failure_after_session_disconnect_pg | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+agentdesk ke_auto_queue_test_host::dispatched_sessions_store_tests::retry_first_keeps_run_slot_and_cancel_later_cleans_replacement_pg | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+agentdesk ke_auto_queue_test_host::dispatched_sessions_store_tests::terminal_entries_and_non_live_runs_abort_without_revival_pg | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+agentdesk ke_auto_queue_test_host::dispatched_sessions_store_tests::zero_owner_revalidation_aborts_on_new_visible_ownership_without_late_run_lock_pg | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 agentdesk ke_auto_queue_test_host::fresh_worktree_pg_tests::depth_gate_activate_pg_tests::absent_scope_depth_never_creates_plan_no_regression_pg | removed | Activation ignores retired assessment metadata and creates implementation directly.
 agentdesk ke_auto_queue_test_host::fresh_worktree_pg_tests::depth_gate_activate_pg_tests::card_without_scope_assessment_entry_binds_no_regression_pg | removed | Activation ignores retired assessment metadata and creates implementation directly.
 agentdesk ke_auto_queue_test_host::fresh_worktree_pg_tests::depth_gate_activate_pg_tests::late_entry_direct_depth_creates_impl_no_plan_pg | removed | Activation ignores retired assessment metadata and creates implementation directly.
@@ -3612,12 +3779,22 @@ agentdesk ke_auto_queue_test_host::fresh_worktree_pg_tests::depth_gate_activate_
 agentdesk ke_auto_queue_test_host::fresh_worktree_pg_tests::depth_gate_activate_pg_tests::late_entry_plan_only_depth_creates_plan_not_impl_pg | removed | Activation ignores retired assessment metadata and creates implementation directly.
 agentdesk ke_auto_queue_test_host::fresh_worktree_pg_tests::depth_gate_activate_pg_tests::scope_completed_releases_gate_entry_binds_pg | removed | Activation ignores retired assessment metadata and creates implementation directly.
 agentdesk ke_auto_queue_test_host::fresh_worktree_pg_tests::depth_gate_activate_pg_tests::scope_pending_defers_entry_not_bound_no_new_impl_row_pg | removed | Activation ignores retired assessment metadata and creates implementation directly.
+agentdesk ke_auto_queue_test_host::fresh_worktree_pg_tests::fresh_worktree_start_is_the_automatic_baseline_and_explicit_baseline_is_kept_pg | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 agentdesk ke_auto_queue_test_host::fresh_worktree_pg_tests::scope_direct_implementation_is_created_and_linked_despite_a_slow_origin_pg | removed | The retired assessment hook no longer creates worktrees. The normal fresh-worktree baseline test remains.
+agentdesk ke_auto_queue_test_host::malformed_context_pg_tests::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+agentdesk ke_engine_test_host::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 agentdesk ke_routines_tests::scheduled_messages_postgres::* | removed | #8710: removed the scheduled message API and execution worker.
 agentdesk ke_services_test_host::claude_first_input::fresh_readiness_exhaustion_keeps_error_and_exact_attempt_budget | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 agentdesk ke_services_test_host::claude_first_input::fresh_submit_held_never_retries_or_writes_payload | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 agentdesk ke_services_test_host::claude_herdr_first_input::clear_before_actual_claude_herdr_submit_sends_no_keys | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 agentdesk ke_services_test_host::codex_herdr_first_input_pg::clear_before_actual_codex_herdr_submit_sends_no_keys_pg | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
+agentdesk ke_services_test_host::dispatch_delivery_owner_tests::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+agentdesk ke_services_test_host::high_risk_recovery::boot_reconcile_pg_refires_missing_review_dispatch | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+agentdesk ke_services_test_host::high_risk_recovery::boot_reconcile_pg_resets_stale_runtime_rows | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+agentdesk ke_services_test_host::high_risk_recovery::boot_reconcile_terminalizes_cancelled_run_entry_after_partial_legacy_cancel_pg | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+agentdesk ke_services_test_host::high_risk_recovery::completed_queue_review_drift_reconcile_promotes_only_stale_done_entries_pg | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+agentdesk ke_services_test_host::high_risk_recovery::restart_recovery_does_not_repost_prior_typed_dispatch_delivery_pg | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+agentdesk ke_services_test_host::high_risk_recovery::runtime_reconcile_auto_queue_pending_delivery_orphans_requeues_notify_outbox_pg | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 agentdesk krx_config_tests::skill_sync_shipped_tree_tests::shipped_skills_tree_links_nothing_and_revives_no_stale_link | removed | Renamed to shipped_skills_tree_syncs_only_declared_global_links to verify the shipped manifest's link policy while preserving the existing link checks.
 agentdesk krx_config_unix_tests::environment_tests::claude_login_tmux_is_visible_and_absent_session_is_not_a_probe_error | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 agentdesk krx_config_unix_tests::environment_tests::instance_other_declarations_remain_json_only | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
@@ -3627,7 +3804,12 @@ agentdesk krx_config_unix_tests::environment_tests::review_legacy_streaming_and_
 agentdesk krx_config_unix_tests::environment_tests::review_simple_onboarding_uses_template_in_opt_in | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 agentdesk krx_config_unix_tests::lifecycle_tests::control_hmac_matches_rfc4231_case_one | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 agentdesk krx_config_unix_tests::lifecycle_tests::lease_admission_requires_initialized_scope_and_preserves_normal_mode | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
+agentdesk krx_db_b_tests::run_admission_pg::completion_defers_behind_gate_save_holding_the_token_pg | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+agentdesk krx_db_b_tests::run_admission_pg::entry_reopen_waits_for_uncommitted_completion_and_refuses_pg | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+agentdesk krx_db_b_tests::run_admission_pg::entryless_gate_save_waits_for_uncommitted_completion_and_refuses_pg | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 agentdesk krx_db_b_tests::run_admission_pg::new_cli_run_is_published_with_its_first_entry_pg | removed | Removed with the auto-queue CLI command and its direct auto_queue_add module.
+agentdesk krx_db_tests::canonical_identity_pg::canonical_identity_backlog_transition_rolls_back_on_session_clear_db_failure_pg | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+agentdesk krx_db_tests::run_owner_guard_pg_tests::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 agentdesk krx_db_tests::scheduled_messages_attachments_pg::image_byte_limit_matches_immutable_definition_and_outbox_migrations | removed | #8710 예약 메시지 기능 제거
 agentdesk krx_db_tests::scheduled_messages_attachments_pg::image_create_json_preserves_optional_contract | removed | #8710: Removed the scheduled message API and execution worker.
 agentdesk krx_db_tests::scheduled_messages_attachments_pg::postgres_image_attachment_detail_loads_exact_bytes | removed | #8710 예약 메시지 기능 제거
@@ -3697,24 +3879,60 @@ agentdesk krx_tui_o_tests::transition_automatic::automatic_retention_retires_old
 agentdesk krx_tui_o_tests::transition_automatic::automatic_retention_uses_the_superseded_nonce_of_a_live_herdr_logical_key | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 agentdesk krx_tui_o_unix_tests::progress_drain_verified::a_verified_drain_held_on_a_busy_lease_for_300_s_is_a_delivery_stall | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 agentdesk krx_tui_o_unix_tests::progress_drain_verified::a_verified_drain_posting_every_second_for_300_s_is_no_delivery_stall | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
+agentdesk launch::ke_engine_tests::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 agentdesk server::codex_oauth_usage_tests::quota_contract_preserves_measured_zero_and_unknown_usage | removed | i8277-server-codex-usage-fetch-mm-2 (landing train): test removed by the item, justification row restored at assembly
+agentdesk server::dto::dispatches::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 agentdesk server::outbox_worker::attachment_pg_tests::image_api_fire_outbox_authorized_wire_and_sent_cleanup_pg | removed | #8710: Removed the scheduled message API and execution worker.
 agentdesk server::outbox_worker::session_notice_pg_tests::secretary_push_policy_judges_the_channel_each_target_form_resolves_to_pg | removed | #8935: Removed the outbox notification classification by target channel.
+agentdesk server::policy_tick_logging::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 agentdesk server::routes::agents::tmux_relay_adoption_state_tests::live_tmux_without_matching_watcher_is_reported_as_not_adopted | removed | #8709: agent diag no longer probes tmux; the classifier it tested is deleted and legacy rows report tmux_relay_adoption null
+agentdesk server::routes::api_transport_tests::dispatch_status_patch_without_allowed_from_preserves_terminal_pg | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 agentdesk server::routes::api_transport_tests::skills_trend_groups_direct_calls_by_kst_day_pg | removed | #8711: Removed the skill usage trend HTTP endpoint.
+agentdesk server::routes::audit_explicit_auth_routes_tests::live_mutation_routes_enforce_explicit_auth_before_state_access | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+agentdesk server::routes::auto_queue_admission_pg_tests::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+agentdesk server::routes::auto_queue_lifecycle_pg_tests::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+agentdesk server::routes::auto_queue_preflight_harness_tests::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+agentdesk server::routes::campaigns::tests::patch_tests::postgres_campaign_node_patch_hands_off_active_auto_queue_pg | removed | #8466 #8705 큐 handoff 삭제, 저장 문서 auto_queue 보존 검증 유지
+agentdesk server::routes::dispatched_sessions::tests::backlog_revert_refuses_a_card_whose_kill_the_runtime_keeps_pg | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+agentdesk server::routes::dispatched_sessions::tests::backlog_revert_refuses_a_card_whose_runtime_runs_another_session_pg | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+agentdesk server::routes::dispatched_sessions::tests::backlog_revert_refuses_the_card_when_any_session_host_is_unconfirmed_pg | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+agentdesk server::routes::dispatches::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+agentdesk server::routes::docs::tests::auto_queue_docs_surface_slot_recovery_identifiers | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+agentdesk server::routes::docs::tests::dispatch_docs_include_patch_lifecycle_and_cancel_contract | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+agentdesk server::routes::docs::tests::kanban_assign_docs_expose_assignment_and_partial_transition_results | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+agentdesk server::routes::docs::tests::kanban_response_contracts_document_stable_fields | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+agentdesk server::routes::escalation::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 agentdesk server::routes::github::issue_duplicate::tests::candidate_fetch_whole_budget_expires_at_two_seconds_without_decision | removed | #8705 C16 removes the issue-create candidate lookup and duplicate decision.
 agentdesk server::routes::github::issue_duplicate::tests::candidate_query_uses_open_latest_minimal_fields_and_sanitizes_failures | removed | #8705 C16 removes the issue-create candidate lookup and duplicate decision.
 agentdesk server::routes::github::issue_duplicate::tests::dry_run_override_off_and_failures_keep_creation_and_lookup_contracts | removed | #8705 C16 removes the issue-create candidate lookup and duplicate decision.
 agentdesk server::routes::github::issue_duplicate::tests::duplicate_threshold_uses_unrounded_probability_before_all_creation_effects | removed | #8705 C16 removes the issue-create candidate lookup and duplicate decision.
 agentdesk server::routes::health_api::host_guard_tests::stale_mailbox_repair_names_and_records_an_unmeasured_tail_pg | removed | #7651 Removed the idle tmux inflight repair and its admission checks.
+agentdesk server::routes::health_api::tests::auto_queue_cleanup_backlog_is_served_from_both_health_response_arms | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+agentdesk server::routes::health_api::tests::public_auto_queue_cleanup_backlog_does_not_move_ok_or_degraded_reasons | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+agentdesk server::routes::health_api::tests::public_auto_queue_cleanup_projection_is_count_only | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 agentdesk server::routes::health_api::tests::public_health_json_omits_opencode_warm_server_array | removed | #8466 C: The retired OpenCode warm-server producer is gone
 agentdesk server::routes::health_api::unread_tail_attribution_tests::manual_reattach_records_nothing_when_readiness_also_refuses | removed | #7651 Removed the watcher reattachment request and its apply path.
 agentdesk server::routes::health_api::unread_tail_attribution_tests::manual_reattach_records_only_when_no_unrelayed_answer_refuses | removed | #7651 Removed the watcher reattachment request and its apply path.
 agentdesk server::routes::kakao_calendar::* | removed | i8705-track-c-menu-1(2026-12-10 사용자 승인): C14 카카오 캘린더·일정 동기화 기능 제거
+agentdesk server::routes::kanban::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+agentdesk server::routes::message_outbox::tests::monitor_alert_action_id_is_durable_and_idempotent_pg | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+agentdesk server::routes::message_outbox::tests::monitor_alert_routing_separates_actionable_and_informational_kinds | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+agentdesk server::routes::pipeline::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 agentdesk server::routes::provider_auth_profiles::tests::unsupported_provider_account_is_not_reported_as_empty_usage | removed | #8466 C: The Qwen-only account usage fallback is retired
+agentdesk server::routes::queue_api::cancel_queue_preserve_pg_tests::queue_truth_dispatch_cancel_serializes_unknown_pg | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+agentdesk server::routes::review_verdict::verdict_route::commit_validation_tests::stamp_marker_refuses_non_sha_commit | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+agentdesk server::routes::reviews::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 agentdesk server::routes::routines::execution_mode_http_tests::explicit_modes_are_refused_with_422_and_leave_routines_untouched_pg | removed | #8216 F2: Script and Headless now run, so unavailable_modes_are_refused_and_headless_and_script_are_created_and_claimed_pg covers the 422 refusals and the enabled modes
 agentdesk server::routes::scheduled_messages::* | removed | #8710: removed the scheduled message API and execution worker.
+agentdesk server::routes::server_campaigns::http_tests::dashboard_wait_tests::queue_status_reports_required_and_satisfied_phase_gate_inputs_pg | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 agentdesk server::routes::stats::memento_feedback_stats_pg_tests::kanban_blocked_counts_only_open_cards_pg | removed | renamed to stats_kanban_counts_use_one_statement_pg (#8400): open-only blocked 단언을 같은 픽스처(done-today·cancelled의 needs:human)로 흡수
+agentdesk server::routes::stats::memento_feedback_stats_pg_tests::stats_kanban_counts_use_one_statement_pg | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+agentdesk server::worker_registry::registry::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+agentdesk services::discord::admin_host_guard::tests::a_configured_channel_refuses_a_dispatch_reset_before_any_change_pg | removed | #8466 #8705 카드 재설정 전용 사례 삭제, 일반 호스트 거부와 bootstrap 검증 유지
+agentdesk services::discord::admin_host_guard::tests::a_dispatch_reusing_a_configured_thread_is_refused_before_its_bootstrap_pg | removed | #8466 #8705 카드 재설정 전용 사례 삭제, 일반 호스트 거부와 bootstrap 검증 유지
+agentdesk services::discord::admin_host_guard::tests::a_refused_dispatch_reset_stops_before_the_turn_pg | removed | #8466 #8705 카드 재설정 전용 사례 삭제, 일반 호스트 거부와 bootstrap 검증 유지
+agentdesk services::discord::admin_host_guard::verified_reset_tests::verified_reset_verdict_rechecks_late_pin_before_first_mailbox_clear | removed | #8466 #8705 카드 재설정 전용 사례 삭제, 일반 호스트 거부와 bootstrap 검증 유지
+agentdesk services::discord::admin_host_guard::verified_reset_tests::verified_reset_verdict_refuses_before_host_validation_and_preserves_queue | removed | #8466 #8705 카드 재설정 전용 사례 삭제, 일반 호스트 거부와 bootstrap 검증 유지
 agentdesk services::discord::agent_handoff::tests::handoff_turn_target_reaches_grok_mailbox | removed | #8466 C: Renamed to handoff_turn_target_reaches_antigravity_mailbox to keep the primary-channel contract
 agentdesk services::discord::agent_handoff::tests::handoff_turn_target_reaches_opencode_mailbox | removed | renamed to handoff_turn_target_reaches_grok_mailbox: the primary-channel mailbox contract now uses grok because opencode was retired (#8466 C)
 agentdesk services::discord::catch_up::catch_up_recovery_tests::deferred_rearm_accumulates_via_threaded_prior_when_map_entry_absent | removed | keep-catch_up-fx3 (landing train): test removed by the item, justification row restored at assembly
@@ -3937,6 +4155,7 @@ agentdesk services::discord::dl_herdr_terminate_test_host::http_force_tests::e08
 agentdesk services::discord::dl_herdr_terminate_test_host::http_force_tests::e08::identity::forward::e07_non_owner_real_forward_once_pg | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 agentdesk services::discord::dl_herdr_terminate_test_host::http_force_tests::e08::identity::writer::force_production_launch_e08_terminates_pg | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 agentdesk services::discord::dl_herdr_terminate_test_host::http_force_tests::e08::identity::writer::force_production_launch_heartbeat_lookup_pg | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
+agentdesk services::discord::dl_herdr_terminate_test_host::http_force_tests::e08::terminal::e08_terminal_dispatch_is_preserved_pg | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 agentdesk services::discord::dl_herdr_terminate_test_host::http_force_tests::force_non_target_equivalence_pg | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 agentdesk services::discord::dl_herdr_terminate_test_host::http_force_tests::force_postlude_runs_before_transition_release_pg | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 agentdesk services::discord::dl_herdr_terminate_test_host::http_force_tests::force_terminal_failure_matrix_provider_alive_pg | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
@@ -4045,6 +4264,7 @@ agentdesk services::discord::dl_misc_test_host::retirement_recheck_tests::legacy
 agentdesk services::discord::dl_misc_test_host::retirement_recheck_tests::legacy_complete_mailbox_reclaims_for_sweep_and_pending_start | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 agentdesk services::discord::dl_misc_test_host::retirement_recheck_tests::legacy_runtime_lookup_keeps_backfill_then_reclaims_after_grace | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 agentdesk services::discord::dl_misc_test_host::scheduled_turn_restart_tests::restart_after_the_delivery_commit_settles_the_turn_without_resending_pg | removed | #8710 예약 메시지 기능 제거
+agentdesk services::discord::dl_misc_test_host::timeouts_key_promotion_tests::key_promotion_current_primary_policy_kill_and_repair_have_effect_pg | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 agentdesk services::discord::dl_misc_test_host::tui_o_exact_pg_tests::exact_ack_pg_waits_for_commit_barrier | removed | [platform=windows] keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 agentdesk services::discord::dl_misc_test_host::tui_o_exact_pg_tests::exact_child_ack_precedes_terminal_seal_pg | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 agentdesk services::discord::dl_misc_test_host::tui_o_exact_pg_tests::exact_metadata_pg_restore_and_terminal_port_stub | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
@@ -4055,6 +4275,7 @@ agentdesk services::discord::dl_misc_test_host::tui_o_exact_pg_tests::exact_sett
 agentdesk services::discord::dl_misc_test_host::tui_o_executed_resume_tests::actual_resume_metadata_failure_never_recovers_explicit_proof | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 agentdesk services::discord::dl_misc_test_host::tui_o_executed_resume_tests::actual_resume_spawn_failure_writes_no_explicit_proof | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 agentdesk services::discord::dl_misc_test_host::tui_o_executed_resume_tests::actual_resume_spawn_proof_first_then_hook_is_idempotent | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
+agentdesk services::discord::dl_misc_unix_test_host::session_locator_pg_tests::key_promotion_current_primary_queue_cancel_preserves_input_pg | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 agentdesk services::discord::dl_recovery_engine_test_host::captured_answer_boot_tests::a_captured_answer_relayed_after_boot_settles_its_scheduled_delivery_pg | removed | #8710 예약 메시지 기능 제거
 agentdesk services::discord::dl_recovery_engine_test_host::scheduled_body_restore_tests::an_answerless_recovered_turn_records_empty_before_its_row_goes_pg | removed | #8710 예약 메시지 기능 제거. 수신 확인 시험은 body_restore_tests로 이동
 agentdesk services::discord::dl_recovery_engine_test_host::scheduled_body_restore_tests::each_direct_body_restore_records_before_its_visible_completion_pg | removed | #8710 예약 메시지 기능 제거
@@ -4260,6 +4481,7 @@ agentdesk services::discord::dl_turn_bridge_unix_test_host::session_stop_tests::
 agentdesk services::discord::dl_turn_bridge_unix_test_host::session_stop_tests::preserve_slash_stop_session_skip_reports_unconfirmed_without_mailbox | removed | Drop typed-owner, source rotation and token-result combinations. Keep c1_stop_some_none_and_unreachable_preserve_exact_authority and n2a_foreign_provider_binding_is_host_refused_without_io.
 agentdesk services::discord::dl_turn_finalizer_tests::claude_handoff_tests::custody_tests::scheduled_front_with_its_own_session_is_delivered_once_after_the_old_pane_ends | removed | #8710 예약 메시지 기능 제거. 별도 세션 인계는 fresh 루틴으로 검증
 agentdesk services::discord::dl_turn_finalizer_unix_test_host::native_input_tests::completion::native_completion_settles_the_input_hourglass_pg | removed | renamed to native_completion_keeps_the_input_checkmark_across_reconciliation_pg: #8666 makes the final ✅ the single owner of the input reaction, so the same completion contract now asserts the checkmark stays across reconciliation
+agentdesk services::discord::dl_turn_finalizer_unix_test_host::native_input_tests::completion::work_dispatch::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 agentdesk services::discord::dl_turn_presence_test_host::owner_tests::completed_scheduled_binding_opens_turn_start_pg | removed | #8710 예약 메시지 기능 제거
 agentdesk services::discord::dl_turn_presence_test_host::owner_tests::completed_scheduled_inventory_resolves_other_channels_and_pins_foreign_binding_pg | removed | #8710 예약 메시지 기능 제거
 agentdesk services::discord::dl_turn_presence_test_host::owner_tests::completed_scheduled_inventory_with_primary_binding_opens_turn_start_pg | removed | #8710 예약 메시지 기능 제거
@@ -4398,7 +4620,9 @@ agentdesk services::discord::router::message_handler::headless_turn::replay_star
 agentdesk services::discord::router::message_handler::headless_turn::replay_start_tests::p4_headless_distinct_reservations_same_body_do_not_collapse_pg | removed | keep-essential-tests-1202 (#8463, keep-shrink-router-rw): prune redundant or nonessential router coverage
 agentdesk services::discord::router::message_handler::headless_turn::replay_start_tests::p5_env_on_exact_retry_replies_to_original_source_pg | removed | keep-essential-tests-1202 (#8463, keep-shrink-router-rw): prune redundant or nonessential router coverage
 agentdesk services::discord::router::message_handler::headless_turn::replay_start_tests::routine_policy_tests::i8117_real_headless_start_pins_only_routine_process_policy_pg | removed | keep-essential-tests-1202 (#8463, keep-shrink-router-rw): prune redundant or nonessential router coverage
+agentdesk services::discord::router::message_handler::intake_turn::adk_thread::route_claim_tests::queue::s2f_lost_claim_replays_its_resolved_route | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 agentdesk services::discord::router::message_handler::intake_turn::adk_thread::route_claim_tests::queue::s2f_only_inputs_with_one_route_merge | removed | keep-essential-tests-1202 (#8463, keep-shrink-router-rw): prune redundant or nonessential router coverage
+agentdesk services::discord::router::message_handler::intake_turn::adk_thread::tests::a_refused_queued_redirect_returns_its_uploads_and_clear_flag | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 agentdesk services::discord::router::message_handler::intake_turn::owned_turn_start::tests::load_failure_same_ticket_new_birth_runs_once_and_old_callbacks_cannot_touch_it | removed | keep-essential-tests-1202 (#8463, keep-shrink-router-rw): prune redundant or nonessential router coverage
 agentdesk services::discord::router::message_handler::intake_turn::race_loss::mailbox_reaction_tests::busy_tui_requeue_preserves_standalone_marker_after_matching_rollback | removed | keep-essential-tests-1202 (#8463, keep-shrink-router-rw): prune redundant or nonessential router coverage
 agentdesk services::discord::router::message_handler::intake_turn::race_loss::mailbox_reaction_tests::busy_tui_wrapper_failure_uses_standalone_policy_and_exactly_one_fallback | removed | keep-essential-tests-1202 (#8463, keep-shrink-router-rw): prune redundant or nonessential router coverage
@@ -4566,6 +4790,7 @@ agentdesk services::discord::router::message_handler::provider_dispatch::owner_i
 agentdesk services::discord::router::message_handler::provider_dispatch::owner_input::tests::rollback::single_marker::busy_active_success_has_only_one_plus_op | removed | keep-essential-tests-1202 (#8463, keep-shrink-router-rw): prune redundant or nonessential router coverage
 agentdesk services::discord::router::message_handler::provider_dispatch::owner_input::tests::rollback::single_marker::busy_unconfirmed_has_only_one_question_op_and_recovers_without_pending | removed | keep-essential-tests-1202 (#8463, keep-shrink-router-rw): prune redundant or nonessential router coverage
 agentdesk services::discord::router::message_handler::provider_dispatch::owner_input::tests::rollback::single_marker::parent_gate_pre_injection_handback_without_route_keeps_mailbox_op | removed | keep-essential-tests-1202 (#8463, keep-shrink-router-rw): prune redundant or nonessential router coverage
+agentdesk services::discord::router::message_handler::provider_dispatch::owner_input::tests::start_failure::start_failure_policy_removal_before_token_release_keeps_progress_pg | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 agentdesk services::discord::router::message_handler::provider_dispatch::owner_input::tests::stop_gate::a_codex_idle_write_a_stop_found_ungated_still_awaits_its_ai_turn | removed | keep-essential-tests-1202 (#8463, keep-shrink-router-rw): prune redundant or nonessential router coverage
 agentdesk services::discord::router::message_handler::provider_dispatch::owner_input::tests::stop_gate::a_cold_first_prompt_held_after_a_stop_took_its_gate_is_never_sent_again | removed | keep-essential-tests-1202 (#8463, keep-shrink-router-rw): prune redundant or nonessential router coverage
 agentdesk services::discord::router::message_handler::provider_dispatch::owner_input::tests::stop_gate::an_owner_idle_submit_a_stop_took_before_its_first_key_is_never_keyed_resent_or_awaited | removed | keep-essential-tests-1202 (#8463, keep-shrink-router-rw): prune redundant or nonessential router coverage
@@ -4681,10 +4906,16 @@ agentdesk services::discord::runtime_bootstrap::o_writer_host::owner_execution_t
 agentdesk services::discord::runtime_bootstrap::o_writer_host::owner_execution_tests::refresh_tests::thread_child_tests::thread_child_boot_record_is_hosted_by_the_refresh_step_under_its_parents_allowance_pg | removed | keep-runtime_bootstrap2-sfx-mm-4 (landing train): test removed by the item, justification row restored at assembly
 agentdesk services::discord::runtime_bootstrap::o_writer_host::repost_tests::f6_gateway_hosts_build_a_repost_turn_only_with_a_pool | removed | keep-runtime_bootstrap2-sfx-mm-4 (landing train): test removed by the item, justification row restored at assembly
 agentdesk services::discord::runtime_bootstrap::o_writer_host::thread_lookup_tests::execution_without_shadow_does_not_install_a_lookup | removed | keep-runtime_bootstrap2-sfx-mm-4 (landing train): test removed by the item, justification row restored at assembly
+agentdesk services::discord::runtime_bootstrap::orphan_recovery::tests::orphan_owner_actor_hook_flushes_deferred_confirmation_pg | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+agentdesk services::discord::runtime_bootstrap::orphan_recovery::tests::orphan_owner_actual_boot_once_and_concurrent_tick_pg | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 agentdesk services::discord::runtime_bootstrap::orphan_recovery::tests::orphan_owner_boot_and_tick_overlap_pg | removed | keep-runtime_bootstrap2-sfx-mm-4 (landing train): test removed by the item, justification row restored at assembly
+agentdesk services::discord::runtime_bootstrap::orphan_recovery::tests::orphan_owner_boot_pid_cutoff_rearm_and_agent_identity_pg | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+agentdesk services::discord::runtime_bootstrap::orphan_recovery::tests::orphan_owner_boot_requeues_older_dispatch_at_equal_created_at_pg | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 agentdesk services::discord::runtime_bootstrap::orphan_recovery::tests::orphan_owner_policy_grace_and_dispatch_identity_pg | removed | keep-runtime_bootstrap2-sfx-mm-4 (landing train): test removed by the item, justification row restored at assembly
 agentdesk services::discord::runtime_bootstrap::orphan_recovery::tests::orphan_owner_policy_has_no_js_decisions_pg | removed | keep-runtime_bootstrap2-sfx-mm-4 (landing train): test removed by the item, justification row restored at assembly
 agentdesk services::discord::runtime_bootstrap::orphan_recovery::tests::orphan_owner_policy_isolates_malformed_rows_and_coerces_executed | removed | keep-runtime_bootstrap2-sfx-mm-4 (landing train): test removed by the item, justification row restored at assembly
+agentdesk services::discord::runtime_bootstrap::orphan_recovery::tests::orphan_recovery_clears_stale_links_and_requeues_pending_dispatches_pg | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+agentdesk services::discord::runtime_bootstrap::orphan_recovery::tests::recovery_orphan_boot_keeps_protected_dispatch_notify_fenced_pg | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 agentdesk services::discord::runtime_bootstrap::owner_execution::tests::owner_cleanup_boot_diagnostics_wait_for_execution_read_pg | removed | keep-runtime_bootstrap2-sfx-mm-4 (landing train): test removed by the item, justification row restored at assembly
 agentdesk services::discord::runtime_bootstrap::queued_placeholders::scoped_recovery_tests::s3act_b1_old_format_backfill_requires_save_ack | removed | keep-runtime_bootstrap2-sfx-mm-4 (landing train): test removed by the item, justification row restored at assembly
 agentdesk services::discord::runtime_bootstrap::queued_placeholders::scoped_recovery_tests::scoped_probe_backfills_old_rows_under_the_sidecar_lock | removed | keep-runtime_bootstrap2-sfx-mm-4 (landing train): test removed by the item, justification row restored at assembly
@@ -4719,9 +4950,11 @@ agentdesk services::discord::session_relay_sink::journal::predicate_tests::oblig
 agentdesk services::discord::session_relay_sink::orphan_reclaim::tests::pinned_reclaim_recovers_the_suffix_past_a_partial_watermark | removed | #7651 D6 deletes the watcherless SessionBoundRelay owner reclaim before watcher reattach; a_failed_reattach_keeps_the_unsettled_original_relay_owner pins the kept owner.
 agentdesk services::discord::session_relay_sink::orphan_reclaim::tests::pinned_watcherless_reclaim_lets_the_idle_relay_recover_the_undelivered_tail | removed | #7651 D6 deletes the watcherless SessionBoundRelay owner reclaim before watcher reattach; a_failed_reattach_keeps_the_unsettled_original_relay_owner pins the kept owner.
 agentdesk services::discord::session_relay_sink::task_notification_context::tests::a_task_response_that_sends_no_body_leaves_a_pending_adoption | removed | Confirmed Claude/Codex TUI task responses bypass Legacy Wait and Delivered claims. o_delegated_task_response_leaves_no_legacy_claim checks that undecided adoption stays pending and leaves no Legacy claim.
+agentdesk services::discord::stall_recovery::ke_queue_tests::auto_queue_cleanup_tasks_pg::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 agentdesk services::discord::status_panel_transition_v2::tests::* | removed | #8997 K15-D: removed the dormant status panel journal module and its pure proofs together.
 agentdesk services::discord::subagent_card::tests::subagent_card_posts_silently_in_secretary_channels | removed | #8935: The remaining test covers routing the card from a thread to its parent channel.
 agentdesk services::discord::tmux_reaper::host_guard_tests::reaper_list_reports_wait_timeout_and_late_completion | removed | renamed to reaper_list_and_kill_reap_timed_out_tmux_clients: deadline now reaps the client before returning instead of permitting late completion (#8454)
+agentdesk services::discord::tmux_reaper::host_guard_tests::unified_thread_kill_signal_kills_only_what_the_host_guard_admits_pg | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 agentdesk services::discord::tmux_reaper::tests::accepts_persistent_runtime_session_paths | removed | #8705: The orphan legacy wrapper parser and reaping path are retired.
 agentdesk services::discord::tmux_reaper::tests::extracts_tmux_session_name_from_legacy_output_path | removed | #8705: The orphan legacy wrapper parser and reaping path are retired.
 agentdesk services::discord::tmux_reaper::tests::parses_ppid_one_managed_provider_wrappers | removed | #8705: The orphan legacy wrapper parser and reaping path are retired.
@@ -5087,6 +5320,7 @@ agentdesk services::discord::tui_prompt_relay::tests::task_notification_status_o
 agentdesk services::discord::tui_prompt_relay::tests::worker_bridge_tail_anchors_to_turn_start_offset_not_utc_now_timestamp_scan | removed | keep-essential-tests-1202 (keep-shrink-tpr-mm): 6범주 밖
 agentdesk services::discord::tui_prompt_relay::tests::wrapped_local_command_stdout_with_appended_user_text_stays_human | removed | keep-essential-tests-1202 (keep-shrink-tpr-mm): 6범주 밖
 agentdesk services::discord::turn_presence::supervisor::tests::an_owned_front_wakes_its_owner_once_at_the_idle_transition_and_never_by_time | removed | [platform=windows] Windows has no directory fsync, so the queued V2 owner these tests adopt refuses every commit; Unix coverage retained (#6082).
+agentdesk services::krx_db_b_tests::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 agentdesk services::krx_db_tests::calendar_sync_postgres::* | removed | i8705-track-c-menu-1(2026-12-10 사용자 승인): C14 카카오 캘린더·일정 동기화 기능 제거
 agentdesk services::turn_orchestrator::queued_head::v2::control::requeue_tests::a_cancel_moves_only_the_input_it_names | removed | [platform=windows] Windows has no directory fsync, so the queued V2 owner these tests adopt refuses every commit; Unix coverage retained (#6082).
 agentdesk services::turn_orchestrator::queued_head::v2::control::requeue_tests::a_clear_takes_untold_inputs_and_leaves_told_ones_retained | removed | [platform=windows] Windows has no directory fsync, so the queued V2 owner these tests adopt refuses every commit; Unix coverage retained (#6082).

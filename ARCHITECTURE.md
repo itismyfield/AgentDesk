@@ -4,8 +4,7 @@ Contributor guide to the repository. Generate the inventories under `docs/genera
 
 ## Repository Map
 
-- `src/` — runtime code: CLI, HTTP server, Discord bot, orchestration, policy engine, persistence.
-- `policies/` — JavaScript lifecycle hooks loaded by `src/engine`.
+- `src/` — runtime code: CLI, HTTP server, Discord bot, orchestration, persistence.
 - `dashboard/` — React/Vite UI for the web dashboard.
 - `docs/generated/module-inventory.md` — generated Rust module inventory (untracked; build it with the generator above).
 - `docs/generated/route-inventory.md` — generated HTTP/WebSocket route inventory.
@@ -61,8 +60,6 @@ Run `python3 scripts/generate_inventory_docs.py --top-level-map` for the current
 | --- | --- |
 | `src/server/mod.rs` | Axum boot, router assembly, background/tick startup. |
 | `src/server/routes/mod.rs` | API route registration under `/api`. |
-| `src/server/routes/dispatches/` | Dispatch CRUD, Discord delivery, outbox, thread reuse. |
-| `src/server/routes/review_verdict/` | Review verdict and decision routes plus review-state storage helpers. |
 | `src/server/ws.rs` | Top-level WebSocket endpoint and broadcast plumbing. |
 | `src/server/worker_registry.rs` | Supervised worker specs; mirrored to `docs/generated/worker-inventory.md`. |
 
@@ -90,16 +87,7 @@ Run `python3 scripts/generate_inventory_docs.py --top-level-map` for the current
 
 ### Worktree or cwd is wrong
 
-1. `src/services/discord/session_runtime.rs` — session path/worktree creation.
-2. `src/dispatch/mod.rs` — card-scoped worktree resolution and dispatch context injection.
-3. `src/cli/client.rs` — completion payload fallback for `completed_worktree_path`.
-
-### Kanban or review state is wrong
-
-1. `src/kanban/` — high-level card orchestration (`transition_core.rs`, `transition_cleanup.rs`, `hooks.rs`).
-2. `src/engine/transition.rs` — canonical state transitions.
-3. `src/engine/ops/kanban_ops.rs` — review-state sync bridge and SQL-side helpers.
-4. `src/server/routes/review_verdict/` — review verdict/decision HTTP surface.
+See `src/services/discord/session_runtime.rs` for session path and worktree creation.
 
 ### API endpoint is missing or behaving unexpectedly
 
@@ -115,12 +103,8 @@ Run `python3 scripts/generate_inventory_docs.py --top-level-map` for the current
 3. `src/db/mod.rs` and `src/db/postgres.rs` (`POSTGRES_MIGRATOR`, which embeds `migrations/postgres/`) — DB open/migrations.
 4. `src/launch.rs`, `src/server/mod.rs` (`run`) — runtime and HTTP boot.
 
-## Policy and Runtime Flow
+## Runtime Maintenance
 
-- Policy definitions live in `policies/*.js`.
-- Hook contracts live in `src/engine/hooks.rs`.
-- Policy loading and execution live in `src/engine/loader.rs` and `src/engine/mod.rs`.
-- Rust bridge functions live in `src/engine/ops.rs` plus `src/engine/ops/*.rs`.
 - Tick orchestration lives in `src/server/policy_tick.rs` (`policy_tick_loop`) and the supervised workers in `src/server/worker_registry.rs`.
 
 ## Session Execution Paths

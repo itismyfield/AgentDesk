@@ -1,15 +1,12 @@
 //! Host check for admin commands, HTTP routes and diagnostics that reach a session by its
 //! tmux name: another or unknown host is reported as such, never probed or changed as tmux.
 
-use std::sync::Arc;
-
 use futures::future::BoxFuture;
 use poise::serenity_prelude::ChannelId;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
 use super::SharedData;
-use crate::services::discord::health::health_port::{SlotResetOutcome, SlotResetVerdict};
 use crate::services::provider::ProviderKind;
 
 pub(crate) use super::host_defer_gate::{configured_refusal, host_decision_of};
@@ -202,127 +199,6 @@ async fn session_channel_name(shared: &SharedData, channel_id: ChannelId) -> Opt
     session.and_then(|session| session.channel_name.clone())
 }
 
-/// A provider-state reset of one channel judged once, read only, on the runtime, channel name,
-/// key and turn it acts on; [`ManagedResetVerdict::apply`] rechecks the target and source policy.
-#[must_use]
-pub(crate) struct ManagedResetVerdict {
-    shared: Arc<SharedData>,
-    provider: ProviderKind,
-    channel_id: ChannelId,
-    channel_name: Option<String>,
-    tmux_name: Option<String>,
-    refusal: Option<String>,
-}
-
-/// The verdict a runtime clear reaches for these inputs, taken before the caller's first write;
-/// `None` when no runtime is registered for the provider, so there is nothing to clear.
-pub(crate) async fn managed_reset_verdict(
-    registry: &super::health::HealthRegistry,
-    provider_name: &str,
-    channel_id: ChannelId,
-    session_key: Option<&str>,
-) -> Option<ManagedResetVerdict> {
-    let provider = ProviderKind::from_str(provider_name)?;
-    let shared = registry.shared_for_provider(&provider).await?;
-    let channel_name = session_channel_name(&shared, channel_id).await;
-    let by_key = || session_key.and_then(super::session_identity::tmux_name_from_session_key);
-    let named = channel_name.as_deref();
-    let tmux_name = named.map(|name| provider.build_tmux_session_name(name));
-    let tmux_name = tmux_name.or_else(by_key);
-    let name = channel_name.clone();
-    let mut refusal = reset_refusal(&shared, &provider, channel_id, session_key, name).await;
-    // The turn this reset stops must run the judged session: its token, watcher and inflight row.
-    let holds = super::host_teardown_gate::runtime_target_holds;
-    if refusal.is_none() && !holds(&shared, &provider, channel_id, tmux_name.as_deref()).await {
-        refusal = Some("the channel's runtime holds a session other than the judged one".into());
-    }
-    Some(ManagedResetVerdict {
-        shared,
-        provider,
-        channel_id,
-        channel_name,
-        tmux_name,
-        refusal,
-    })
-}
-
-impl SlotResetVerdict for ManagedResetVerdict {
-    fn channel_id(&self) -> ChannelId {
-        self.channel_id
-    }
-
-    fn refusal(&self) -> Option<&str> {
-        self.refusal.as_deref()
-    }
-
-    fn apply(self: Box<Self>) -> BoxFuture<'static, SlotResetOutcome> {
-        Box::pin(async move {
-            match (*self).apply().await {
-                ManagedReset::Applied(name) => Ok(name),
-                ManagedReset::Refused(reason) => Err(reason),
-            }
-        })
-    }
-}
-
-impl ManagedResetVerdict {
-    /// Clears the approved channel's turn, provider session and managed process. A refusal, or a
-    /// runtime whose session changed since the verdict, changes nothing.
-    pub(crate) async fn apply(self) -> ManagedReset {
-        if let Some(reason) = self.refusal {
-            return ManagedReset::Refused(reason);
-        }
-        let (shared, provider, channel_id) = (self.shared, self.provider, self.channel_id);
-        let approved = self.tmux_name.as_deref();
-        // An identity fence on the approved names only; the host is not judged again.
-        let holds = super::host_teardown_gate::runtime_target_holds;
-        if session_channel_name(&shared, channel_id).await != self.channel_name
-            || !holds(&shared, &provider, channel_id, approved).await
-        {
-            let reason = "the channel's session changed after its reset was approved";
-            return ManagedReset::Refused(reason.to_string());
-        }
-        if let Some(reason) = super::commands::control::verified_codex_reset_refusal_for_target(
-            &shared, &provider, channel_id, approved,
-        )
-        .await
-        {
-            return ManagedReset::Refused(reason.to_owned());
-        }
-        let cleared = super::mailbox_clear_channel(&shared, &provider, channel_id).await;
-        if let Some(token) = cleared.removed_token {
-            let policy = crate::domain::tmux_cleanup::TmuxCleanupPolicy::PreserveSession;
-            let stop = super::turn_stop::stop_approved_turn;
-            stop(
-                &provider,
-                &token,
-                Some(approved),
-                policy,
-                "auto-queue slot clear",
-            )
-            .await;
-            super::saturating_decrement_global_active(&shared);
-        }
-        {
-            let mut data = shared.core.lock().await;
-            if let Some(session) = data.sessions.get_mut(&channel_id) {
-                super::settings::cleanup_channel_uploads(channel_id);
-                session.clear_provider_session();
-                session.history.clear();
-                session.pending_uploads.clear();
-                session.cleared = true;
-            }
-        }
-        #[cfg(unix)]
-        if let Some(name) = self.tmux_name.as_deref() {
-            if provider.uses_managed_tmux_backend() {
-                super::commands::reset_managed_process_session(name);
-            }
-        }
-        ManagedReset::Applied(self.tmux_name)
-    }
-}
-
 /// Guard for the legacy stale/orphan cleanup branches. Hosted settlement requires its own proof.
 pub(super) async fn turn_release_refusal(
     shared: &SharedData,
@@ -491,7 +367,7 @@ pub(crate) mod tests;
 #[path = "admin_host_guard_verified_reset_tests.rs"]
 pub(crate) mod verified_reset_tests;
 
-#[cfg(test)]
-pub(crate) use crate::services::auto_queue::runtime::verified_clear_probe_tests::{
+#[cfg(all(test, unix))]
+pub(crate) use tests::{
     before_verified_clear_recheck_for_tests, run_before_verified_clear_recheck_for_tests,
 };

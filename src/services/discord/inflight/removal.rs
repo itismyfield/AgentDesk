@@ -864,48 +864,6 @@ pub(super) mod nondestructive_loader_tests {
         }
     }
 
-    // The archive-defer probe of one thread saves no other thread's row, even one a full scan
-    // would backfill; an unreadable row of the probed thread defers it.
-    #[tokio::test(flavor = "current_thread")]
-    async fn archive_defer_probe_reads_only_the_probed_thread() {
-        let env = Env::new();
-        crate::services::discord::install_engine_probes();
-        let mut other = row(5_996_101, Some("AgentDesk-claude-p4r-b"));
-        other.born_generation = G;
-        let other = env.seed(&other, 0);
-        let mut raw: serde_json::Value =
-            serde_json::from_slice(&fs::read(&other).unwrap()).unwrap();
-        raw.as_object_mut().unwrap().remove("finalizer_turn_id");
-        fs::write(&other, raw.to_string()).unwrap();
-        let before = snapshot(&other);
-        let defer = crate::services::discord::should_defer_thread_archive_pg;
-        assert_eq!(defer(None, "5996100").await, Ok(false));
-        assert_eq!(
-            snapshot(&other),
-            before,
-            "another thread's row is not saved"
-        );
-        assert_eq!(defer(None, "5996101").await, Ok(true), "a fresh row defers");
-        assert_eq!(
-            snapshot(&other),
-            before,
-            "nor is the probed thread's own row"
-        );
-        let unreadable = inflight_state_path(&env.dir(), &CLAUDE, 5_996_102);
-        fs::create_dir_all(unreadable).unwrap();
-        assert_eq!(
-            defer(None, "5996102").await,
-            Ok(true),
-            "an unreadable row defers"
-        );
-        let malformed = inflight_state_path(&env.dir(), &CLAUDE, 5_996_103);
-        fs::write(&malformed, "{ malformed json ]").unwrap();
-        let before = snapshot(&malformed);
-        let deferred = defer(None, "5996103").await;
-        assert_eq!(deferred, Ok(true), "an unparseable row defers");
-        assert_eq!(snapshot(&malformed), before, "and is left as it was");
-    }
-
     // R6 + M1: shutdown marking skips a hidden stale row without refreshing it,
     // and the next boot's reaper retires it.
     #[test]

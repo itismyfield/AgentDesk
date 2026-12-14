@@ -272,7 +272,6 @@ async fn reports_name_a_kept_host_without_probing_tmux_pg() {
     db.drop().await;
 }
 
-/// The runtime API and Discord as a reset dispatch in `thread` under `parent` sees them.
 fn dispatch_api(thread: ChannelId, parent: ChannelId) -> Answer {
     Arc::new(move |method: &Method, path: &str| {
         let channel = |id: ChannelId, kind: u8, parent: Option<String>| {
@@ -284,10 +283,6 @@ fn dispatch_api(thread: ChannelId, parent: ChannelId) -> Answer {
             })
         };
         match (method.as_str(), path) {
-            ("GET", "/api/internal/card-thread") => Some(serde_json::json!({
-                "dispatch_type": "implementation",
-                "dispatch_context": r#"{"reset_provider_state":true}"#,
-            })),
             ("GET", path) if path == format!("/api/v10/channels/{thread}") => {
                 Some(channel(thread, 11, Some(parent.to_string())))
             }
@@ -297,117 +292,6 @@ fn dispatch_api(thread: ChannelId, parent: ChannelId) -> Answer {
             _ => None,
         }
     })
-}
-
-// A dispatch whose reset the host guard refuses reports it and stops before its turn: no
-// mailbox claim, the session's delivery pointer stays and the input it took goes back.
-#[tokio::test]
-async fn a_refused_dispatch_reset_stops_before_the_turn_pg() {
-    use crate::services::discord::host_teardown_gate::test_support::Stored;
-    let test = "services::discord::admin_host_guard::tests::a_refused_dispatch_reset_stops_before_the_turn_pg";
-    if !api_child(test) {
-        return;
-    }
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let tmux = ScriptedTmux::install();
-    // A regression that reaches the turn launch must not start a real provider CLI.
-    let stubs = std::env::split_paths(&std::env::var_os("PATH").unwrap())
-        .next()
-        .unwrap();
-    for cli in ["claude", "codex"] {
-        std::fs::write(stubs.join(cli), "#!/bin/sh\nexit 1\n").unwrap();
-        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
-        std::fs::set_permissions(stubs.join(cli), mode).unwrap();
-    }
-    let (db, pool) = postgres().await;
-    let shared = shared_on(&pool).await;
-    let (thread, parent) = (
-        ChannelId::new(1_479_671_302_387_070_001),
-        ChannelId::new(1_479_671_302_387_070_000),
-    );
-    let api = Recorder::start_with(dispatch_api(thread, parent)).await;
-    crate::services::discord::internal_api::init(api.port, None);
-    let provider = ProviderKind::Claude;
-    let name = provider.build_tmux_session_name("p4c2-dispatch");
-    map_channel(&shared, thread, "p4c2-dispatch").await;
-    let workdir = tempfile::tempdir().unwrap();
-    let mut core = shared.core.lock().await;
-    let session = core.sessions.get_mut(&thread).unwrap();
-    session.current_path = Some(workdir.path().display().to_string());
-    (session.pending_uploads, session.cleared) = (vec!["taken-upload".into()], true);
-    drop(core);
-    let key = channel_key(&shared, &name);
-    Case::Stored(Stored::Hosted)
-        .seed(&pool, &key, &name, thread.get())
-        .await;
-    let pointer = "UPDATE sessions SET active_turn_delivery_outbox_id = 4242, \
-                   thread_channel_id = $2 WHERE session_key = $1";
-    sqlx::query(pointer)
-        .bind(&key)
-        .bind(thread.get().to_string())
-        .execute(&pool)
-        .await
-        .expect("pointer");
-    tmux.live(&name);
-    tmux.take_calls();
-    api.take();
-
-    let request = crate::services::cluster::intake_turn::IntakeRequest {
-        intake_outbox_id: None,
-        channel_id: thread,
-        user_msg_id: poise::serenity_prelude::MessageId::new(thread.get() + 7),
-        source_message_ids: Vec::new(),
-        busy_followup_retry_user_msg_id: poise::serenity_prelude::MessageId::new(thread.get() + 7),
-        request_owner: poise::serenity_prelude::UserId::new(4350),
-        request_owner_name: "p4c2-dispatch".to_string(),
-        user_text: "DISPATCH:p4c2-dispatch-1 implement it".to_string(),
-        reply_to_user_message: false,
-        defer_watcher_resume: false,
-        wait_for_completion: false,
-        merge_consecutive: false,
-        reply_context: None,
-        has_reply_boundary: false,
-        dm_hint: Some(false),
-        turn_kind: crate::services::discord::TurnKind::Foreground,
-        preserve_on_cancel: false,
-    };
-    let intake = crate::services::discord::execute_intake_turn_core;
-    let preloaded = vec!["preloaded-upload".into()];
-    intake(&api.http, &shared, "test-token", request, preloaded)
-        .await
-        .expect("intake");
-
-    let calls = api.take();
-    let reported = calls
-        .iter()
-        .any(|c| c.contains("dispatch reset을(를) 적용하지 않았어요"));
-    assert!(reported, "the refusal is reported: {calls:?}");
-    let active = shared.mailbox(thread).has_active_turn().await.unwrap();
-    assert!(!active, "no turn is claimed");
-    let pointer: Option<i64> = sqlx::query_scalar(
-        "SELECT active_turn_delivery_outbox_id FROM sessions WHERE session_key = $1",
-    )
-    .bind(&key)
-    .fetch_one(&pool)
-    .await
-    .expect("pointer");
-    assert_eq!(pointer, Some(4242), "the delivery pointer stays");
-    let core = shared.core.lock().await;
-    let session = &core.sessions[&thread];
-    assert_eq!(
-        session.pending_uploads,
-        ["taken-upload", "preloaded-upload"],
-        "input returned"
-    );
-    assert!(session.cleared, "the clear flag returns");
-    drop(core);
-    assert!(
-        !tmux
-            .take_calls()
-            .iter()
-            .any(|call| call.starts_with("kill-"))
-    );
-    db.drop().await;
 }
 
 /// One stored host case: the shared stored-row cases plus two `.host_kind` markers no
@@ -693,12 +577,10 @@ async fn intake_refuses_a_configured_turn_before_its_runtime_recreate_pg() {
     db.drop().await;
 }
 
-// A dispatch asking to reset a Herdr-configured channel is refused, with admission stopped,
-// before the reset kills its process or tmux session or drops its provider session.
 #[tokio::test]
-async fn a_configured_channel_refuses_a_dispatch_reset_before_any_change_pg() {
+async fn a_configured_channel_refuses_a_turn_before_any_change_pg() {
     use crate::services::discord::host_teardown_gate::test_support::Stored;
-    let test = "services::discord::admin_host_guard::tests::a_configured_channel_refuses_a_dispatch_reset_before_any_change_pg";
+    let test = "services::discord::admin_host_guard::tests::a_configured_channel_refuses_a_turn_before_any_change_pg";
     if !api_child(test) {
         return;
     }
@@ -949,7 +831,6 @@ async fn a_worker_refusal_without_a_session_fails_its_row_with_its_attachments_p
     db.drop().await;
 }
 
-/// The runtime API and Discord as a dispatch on `parent` whose card reuses an archived `thread`.
 fn reuse_api(parent: ChannelId, thread: ChannelId) -> Answer {
     Arc::new(move |method: &Method, path: &str| {
         let channel = |id: ChannelId, kind: u8, parent: Option<String>| {
@@ -961,10 +842,6 @@ fn reuse_api(parent: ChannelId, thread: ChannelId) -> Answer {
             })
         };
         match (method.as_str(), path) {
-            ("GET", "/api/internal/card-thread") => Some(serde_json::json!({
-                "dispatch_type": "implementation",
-                "active_thread_id": thread.to_string(),
-            })),
             ("GET", path) if path == format!("/api/v10/channels/{thread}") => {
                 Some(channel(thread, 11, Some(parent.to_string())))
             }
@@ -976,11 +853,10 @@ fn reuse_api(parent: ChannelId, thread: ChannelId) -> Answer {
     })
 }
 
-// A dispatch on an unconfigured channel reusing a Herdr-configured thread is refused before the
-// thread is unarchived, bootstrapped or mapped, with or without its session; input goes back.
 #[tokio::test]
-async fn a_dispatch_reusing_a_configured_thread_is_refused_before_its_bootstrap_pg() {
-    let test = "services::discord::admin_host_guard::tests::a_dispatch_reusing_a_configured_thread_is_refused_before_its_bootstrap_pg";
+async fn a_configured_thread_refuses_bootstrap_pg() {
+    let test =
+        "services::discord::admin_host_guard::tests::a_configured_thread_refuses_bootstrap_pg";
     if !api_child(test) {
         return;
     }
@@ -994,13 +870,6 @@ async fn a_dispatch_reusing_a_configured_thread_is_refused_before_its_bootstrap_
         let base = 1_479_671_302_387_076_000 + 10 * u64::from(thread_has_session);
         let (parent, thread) = (ChannelId::new(base), ChannelId::new(base + 1));
         let api = Recorder::start_with(reuse_api(parent, thread)).await;
-        crate::services::discord::internal_api::init(api.port, None);
-        map_channel(&shared, parent, "p9b1-reuse-parent").await;
-        let mut core = shared.core.lock().await;
-        let session = core.sessions.get_mut(&parent).unwrap();
-        session.current_path = Some(workdir.path().display().to_string());
-        (session.pending_uploads, session.cleared) = (vec!["taken-upload".into()], true);
-        drop(core);
         if thread_has_session {
             map_channel(&shared, thread, "p9b1-reuse-thread").await;
         }
@@ -1009,40 +878,13 @@ async fn a_dispatch_reusing_a_configured_thread_is_refused_before_its_bootstrap_
             Some("mac-mini"),
             &[(thread.get(), "mac-mini")],
         );
-        api.take();
-
-        let intake = crate::services::discord::execute_intake_turn_core;
-        let request = intake_request(parent, "DISPATCH:p9b1-reuse-1 implement it");
-        let preloaded = vec!["preloaded-upload".into()];
-        intake(&api.http, &shared, "test-token", request, preloaded)
-            .await
-            .expect("intake");
-
-        let calls = api.take();
         let label = format!("thread session {thread_has_session}");
-        let unarchived = calls.iter().any(|c| c.starts_with("PATCH"));
-        assert!(!unarchived, "{label}: no unarchive: {calls:?}");
         let sessions = || async {
             let core = shared.core.lock().await;
             let session = core.sessions.get(&thread);
             session.map(|s| (s.current_path.clone(), s.worktree.is_some()))
         };
         let before = before.map(|s| (s.current_path, s.worktree.is_some()));
-        assert_eq!(sessions().await, before, "{label}: no bootstrap");
-        let mapped = shared.dispatch.thread_parents.get(&parent).map(|t| *t);
-        assert_eq!(mapped, None, "{label}: no mapping");
-        assert!(!shared.mailbox(thread).has_active_turn().await.unwrap());
-        let core = shared.core.lock().await;
-        let returned = &core.sessions[&parent].pending_uploads;
-        assert_eq!(returned, &["taken-upload", "preloaded-upload"], "{label}");
-        drop(core);
-        let reported = calls.iter().any(|c| c.contains("herdr turn refused"));
-        assert!(
-            reported,
-            "{label}: the typed refusal is reported: {calls:?}"
-        );
-
-        // Any other route into the thread's bootstrap creates no session for it either.
         let path = workdir.path().display().to_string();
         let bootstrap = crate::services::discord::bootstrap_thread_session;
         let fresh = bootstrap(&shared, thread, &path, &api.http, None).await;
@@ -1107,4 +949,32 @@ pub(in crate::services::discord) fn intake_replay_rt() -> tokio::runtime::Runtim
         .enable_all()
         .build()
         .unwrap()
+}
+
+type VerifiedClearRecheckHook = (u64, Box<dyn FnOnce()>);
+
+thread_local! {
+    static BEFORE_VERIFIED_CLEAR_RECHECK: std::cell::RefCell<Option<VerifiedClearRecheckHook>> =
+        Default::default();
+}
+
+pub(crate) fn before_verified_clear_recheck_for_tests(
+    channel: u64,
+    action: impl FnOnce() + 'static,
+) {
+    BEFORE_VERIFIED_CLEAR_RECHECK
+        .with(|cell| *cell.borrow_mut() = Some((channel, Box::new(action))));
+}
+
+pub(crate) fn run_before_verified_clear_recheck_for_tests(channel: u64) {
+    let action = BEFORE_VERIFIED_CLEAR_RECHECK.with(|cell| {
+        let mut pending = cell.borrow_mut();
+        pending
+            .as_ref()
+            .is_some_and(|(expected, _)| *expected == channel)
+            .then(|| pending.take().unwrap().1)
+    });
+    if let Some(action) = action {
+        action();
+    }
 }

@@ -1,11 +1,11 @@
 use anyhow::Result;
 
 use super::args::{
-    ActivityArgs, AddmcptoolArgs, AdvanceArgs, AgentHandoffChannelKindArg, ApiArgs,
-    CherryMergeArgs, ClaudeHookRelayArgs, CodexHookRelayArgs, Commands, ConfigAction, DcserverArgs,
-    DiagArgs, DiscordSenddmArgs, DiscordSendfileArgs, DiscordSendmessageArgs, DispatchAction,
-    DocsArgs, DoctorArgs, DoctorProfileArg, ForceKillArgs, IntakeOutboxAction, IsmcptoolArgs,
-    MonitoringAction, QueryAction, QueryArgs, ReportProvider, RestartDcserverArgs, SendArgs,
+    ActivityArgs, AddmcptoolArgs, AgentHandoffChannelKindArg, ApiArgs, CherryMergeArgs,
+    ClaudeHookRelayArgs, CodexHookRelayArgs, Commands, ConfigAction, DcserverArgs, DiagArgs,
+    DiscordSenddmArgs, DiscordSendfileArgs, DiscordSendmessageArgs, DocsArgs, DoctorArgs,
+    DoctorProfileArg, ForceKillArgs, IntakeOutboxAction, IsmcptoolArgs, MonitoringAction,
+    ReportProvider, RestartDcserverArgs, SendArgs,
 };
 use crate::domain::agent_handoff::AgentHandoffChannelKind;
 
@@ -90,9 +90,6 @@ fn command_supports_json(command: &Commands) -> bool {
         | Commands::Discord { .. }
         | Commands::CherryMerge(_)
         | Commands::Status
-        | Commands::Dispatch(..)
-        | Commands::Advance(_)
-        | Commands::Query(_)
         | Commands::Agents
         | Commands::Diag(_)
         | Commands::Config { .. }
@@ -213,11 +210,11 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
             super::direct::cmd_docs(category.as_deref(), flat),
         )),
         Commands::TurnLease(args) => exit_for_json_cli(super::turn_lease::run(args)),
-        Commands::ForceKill(ForceKillArgs { session_key, retry }) => {
+        Commands::ForceKill(ForceKillArgs { session_key }) => {
             let key = super::utils::encode_url_component(&session_key);
             exit_for_cli(super::client::post_full(
                 &format!("/api/sessions/{key}/force-kill"),
-                serde_json::json!({"retry": retry, "reason": "CLI force-kill 명령 실행"}),
+                serde_json::json!({"reason": "CLI force-kill 명령 실행"}),
                 "request",
             ))
         }
@@ -351,55 +348,7 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
                 exit_for_cli(invoke)
             }
         }
-        Commands::Dispatch(args) => exit_for_cli(match args.action {
-            Some(DispatchAction::List) => super::client::cmd_dispatch_list(),
-            Some(DispatchAction::Retry { card_id }) => {
-                super::direct::run_async(super::direct::cmd_dispatch_retry(&card_id))
-            }
-            Some(DispatchAction::Redispatch { card_id }) => {
-                super::direct::run_async(super::direct::cmd_dispatch_redispatch(&card_id))
-            }
-            None => super::client::cmd_dispatch(
-                &args.issue_groups,
-                args.repo.as_deref(),
-                args.agent_id.as_deref(),
-                args.unified,
-                args.concurrent,
-                !args.no_activate,
-            ),
-        }),
         Commands::Agents => exit_for_cli(super::client::cmd_agents()),
-        Commands::Advance(AdvanceArgs { issue_number }) => {
-            let invoke = super::client::cmd_advance(&issue_number, json);
-            if json {
-                exit_for_json_cli(invoke)
-            } else {
-                exit_for_cli(invoke)
-            }
-        }
-        Commands::Query(QueryArgs {
-            action,
-            filters,
-            agent,
-            limit,
-        }) => {
-            let section = match action {
-                Some(QueryAction::Queue) => super::query::QuerySection::Queue,
-                Some(QueryAction::Dispatches) => super::query::QuerySection::Dispatches,
-                Some(QueryAction::PhaseGate) => super::query::QuerySection::PhaseGate,
-                Some(QueryAction::All) | None => super::query::QuerySection::All,
-            };
-            let opts_result = super::query::QueryOptions::from_raw(json, filters, agent, limit);
-            let invoke = match opts_result {
-                Ok(opts) => super::query::cmd_query(section, opts),
-                Err(err) => Err(err),
-            };
-            if json {
-                exit_for_json_cli(invoke)
-            } else {
-                exit_for_cli(invoke)
-            }
-        }
         Commands::Deploy => exit_for_cli(super::client::cmd_deploy()),
         Commands::BuildInfo => {
             super::build_info::handle_build_info();
@@ -531,9 +480,6 @@ mod exit_json_tests {
     #[test]
     fn command_supports_json_accepts_json_commands() {
         assert!(command_supports_json(&Commands::Status));
-        assert!(command_supports_json(&Commands::Advance(AdvanceArgs {
-            issue_number: "42".to_string(),
-        })));
         // A representative always-JSON command.
         assert!(command_supports_json(&Commands::Agents));
     }

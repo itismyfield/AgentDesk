@@ -262,7 +262,6 @@ pub(super) mod herdr {
     use sqlx::PgPool;
 
     use super::{QueuePersistenceContext, SessionIdentity, TurnLifecycleTarget};
-    use crate::dispatch::cancel_dispatch_and_reset_auto_queue_on_pg;
     use futures::FutureExt;
     use futures::future::BoxFuture;
 
@@ -282,7 +281,6 @@ pub(super) mod herdr {
     /// `loss` is `None` when the channel had no actor.
     pub(in crate::services::queue) struct HerdrForceEffects {
         pub(in crate::services::queue) failed: Option<String>,
-        /// The dispatch cancel and the session disconnect both applied.
         pub(in crate::services::queue) disconnected: bool,
         pub(in crate::services::queue) purge: Option<QueuePurge>,
         pub(in crate::services::queue) loss: Option<CancelQueueLoss>,
@@ -305,7 +303,6 @@ pub(super) mod herdr {
         }
     }
 
-    /// Cancels the bound dispatch, disconnects the retired row, then captures, purges and records
     /// the queue of the exclusion's own actor; the exclusion is held throughout.
     pub(in crate::services::queue) async fn herdr_force_effects(
         exclusion: &RetiredExclusion,
@@ -359,12 +356,6 @@ pub(super) mod herdr {
         pool: &PgPool,
         session_key: &str,
     ) -> Steps {
-        if let Some(dispatch) = exclusion.dispatch()
-            && let Err(error) =
-                cancel_dispatch_and_reset_auto_queue_on_pg(pool, dispatch, None).await
-        {
-            return (Some(format!("dispatch cancel: {error}")), false, None, None);
-        }
         match exclusion.disconnect_session(pool).await {
             Ok(true) => {}
             Ok(false) => return (Some("session row moved on".into()), false, None, None),

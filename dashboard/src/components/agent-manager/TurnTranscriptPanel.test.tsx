@@ -5,8 +5,8 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { SessionTranscript } from "../../api";
 import TurnTranscriptPanel from "./TurnTranscriptPanel";
 
-const getCardTranscripts = vi.fn();
-vi.mock("../../api", async (importOriginal) => ({ ...(await importOriginal<typeof import("../../api")>()), getCardTranscripts: (...args: unknown[]) => getCardTranscripts(...args) }));
+const getAgentTranscripts = vi.fn();
+vi.mock("../../api", async (importOriginal) => ({ ...(await importOriginal<typeof import("../../api")>()), getAgentTranscripts: (...args: unknown[]) => getAgentTranscripts(...args) }));
 
 // happy-dom has no layout, so the step list renders every row instead of a measured window.
 vi.mock("@tanstack/react-virtual", () => ({
@@ -42,16 +42,16 @@ let root: Root;
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   container = document.createElement("div"); document.body.appendChild(container); root = createRoot(container);
-  getCardTranscripts.mockReset();
+  getAgentTranscripts.mockReset();
 });
 afterEach(async () => { await act(async () => root.unmount()); container.remove(); });
 
 const byTestId = (id: string) => container.querySelector<HTMLElement>(`[data-testid="${id}"]`);
 
 it("lays turns on one axis, summarises the newest turn and shows the chosen step's input", async () => {
-  getCardTranscripts.mockResolvedValue(TRANSCRIPTS);
-  await act(async () => root.render(<TurnTranscriptPanel source={{ type: "card", id: "card-1" }} tr={tr} isKo={false} />));
-  expect(getCardTranscripts).toHaveBeenCalledWith("card-1", 10);
+  getAgentTranscripts.mockResolvedValue(TRANSCRIPTS);
+  await act(async () => root.render(<TurnTranscriptPanel source={{ type: "agent", id: "agent-1" }} tr={tr} isKo={false} />));
+  expect(getAgentTranscripts).toHaveBeenCalledWith("agent-1", 8);
   const turns = [...container.querySelectorAll<HTMLButtonElement>("[data-turn]")];
   expect(turns.map((turn) => turn.dataset.turn)).toEqual(["turn-2", "turn-1"]);
   expect(turns[0].getAttribute("aria-current")).toBe("true");
@@ -74,13 +74,13 @@ it("lays turns on one axis, summarises the newest turn and shows the chosen step
   expect(byTestId("turn-transcript-step-body")?.querySelector("pre")?.textContent).toBe("tmux session missing");
 });
 
-it("reports an empty card and a failed read", async () => {
-  getCardTranscripts.mockResolvedValueOnce([]);
-  await act(async () => root.render(<TurnTranscriptPanel source={{ type: "card", id: "card-1" }} tr={tr} isKo={false} />));
+it("reports an empty transcript list and a failed read", async () => {
+  getAgentTranscripts.mockResolvedValueOnce([]);
+  await act(async () => root.render(<TurnTranscriptPanel source={{ type: "agent", id: "agent-1" }} tr={tr} isKo={false} />));
   expect(container.textContent).toContain("No transcript available yet.");
 
-  getCardTranscripts.mockRejectedValueOnce(new Error("offline"));
-  await act(async () => root.render(<TurnTranscriptPanel source={{ type: "card", id: "card-2" }} tr={tr} isKo={false} />));
+  getAgentTranscripts.mockRejectedValueOnce(new Error("offline"));
+  await act(async () => root.render(<TurnTranscriptPanel source={{ type: "agent", id: "agent-2" }} tr={tr} isKo={false} />));
   expect(container.querySelector('[role="alert"]')?.textContent).toBe("offline");
 });
 
@@ -99,8 +99,8 @@ it("renders AgentTiming spans and toggles AgentToolCalls summary when tool event
     }),
     TRANSCRIPTS[1],
   ];
-  getCardTranscripts.mockResolvedValueOnce(richTranscripts);
-  await act(async () => root.render(<TurnTranscriptPanel source={{ type: "card", id: "card-1" }} tr={tr} isKo={false} />));
+  getAgentTranscripts.mockResolvedValueOnce(richTranscripts);
+  await act(async () => root.render(<TurnTranscriptPanel source={{ type: "agent", id: "agent-1" }} tr={tr} isKo={false} />));
 
   const timing = byTestId("turn-transcript-timing")!;
   expect(timing.querySelector(".aui-agent-timing")).not.toBeNull();
@@ -149,8 +149,8 @@ it("shows quota/reply diagnostics and filters steps via in-memory search", async
       events: [],
     }),
   ];
-  getCardTranscripts.mockResolvedValueOnce(diagTranscripts);
-  await act(async () => root.render(<TurnTranscriptPanel source={{ type: "card", id: "card-1" }} tr={tr} isKo={false} />));
+  getAgentTranscripts.mockResolvedValueOnce(diagTranscripts);
+  await act(async () => root.render(<TurnTranscriptPanel source={{ type: "agent", id: "agent-1" }} tr={tr} isKo={false} />));
 
   expect(byTestId("turn-transcript-diagnostics")?.textContent).toContain("Shall I merge the pull request?");
   const searchInput = byTestId("turn-transcript-search-input") as HTMLInputElement;

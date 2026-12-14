@@ -116,7 +116,7 @@ stateDiagram-v2
 
 | 진입점 | 전이 | 코드 |
 | --- | --- | --- |
-| 리더 5분 tick | 소유 노드 사전 조회 → 원시 페이지 → 실행 노드 분류 | `src/server/maintenance_tick.rs:130`, `src/server/policy_tick.rs:76`, `src/server/maintenance_tick.rs:252`, `src/services/dispatched_sessions/idle_candidates.rs:257`, `src/services/dispatched_sessions/idle_candidates.rs:265`, `src/services/dispatched_sessions/idle_candidates.rs:271` |
+| 리더 5분 tick | 소유 노드 사전 조회 → 원시 페이지 → 실행 노드 분류 | `src/server/maintenance_tick.rs:130`, `src/server/policy_tick.rs`, `src/server/maintenance_tick.rs:252`, `src/services/dispatched_sessions/idle_candidates.rs:257`, `src/services/dispatched_sessions/idle_candidates.rs:265`, `src/services/dispatched_sessions/idle_candidates.rs:271` |
 | 리더 5분 tick | 지원 거절 행은 소비만 함 → 지원 행에 후보 예산 적용 → 종료 요청 | `src/services/dispatched_sessions/idle_candidates.rs:280`, `src/services/dispatched_sessions/idle_candidates.rs:284`, `src/services/dispatched_sessions/idle_candidates.rs:288`, `src/services/dispatched_sessions/idle_candidates.rs:303` |
 | 리더 5분 tick | 제출 전 기한 경과는 이전 커서를 유지하고, 제출 후 기한 경과는 제출한 행 다음부터 재개. 스캔 소진 시 커서 초기화 | `src/services/dispatched_sessions/idle_candidates.rs:232`, `src/services/dispatched_sessions/idle_candidates.rs:265`, `src/services/dispatched_sessions/idle_candidates.rs:276`, `src/services/dispatched_sessions/idle_candidates.rs:280`, `src/services/dispatched_sessions/idle_candidates.rs:325` |
 | `POST /api/sessions/idle-cleanup-candidates` | 후보 분류 전용. 원격 소유 노드로 전달한 요청도 같은 입구에서 수신자 fence 확인 | `src/server/routes/domains/runtime.rs:88`, `src/server/routes/dispatched_sessions.rs:133`, `src/services/dispatched_sessions/idle_candidates.rs:87`, `src/services/dispatched_sessions/idle_candidates.rs:160`, `src/services/dispatched_sessions/idle_candidates.rs:173` |
