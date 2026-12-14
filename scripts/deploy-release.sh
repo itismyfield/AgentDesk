@@ -2080,11 +2080,11 @@ echo \"\$port\"")"'')"; then
     peer_log_path="$peer_adk_rel/logs/deploy-release.cluster-${expected_repo_head}.$$.log"
     peer_manifest_path="$peer_adk_rel/runtime/release-source.json"
 
-    # Supply missing operator scripts for leader failover and preserve the peer's
-    # existing files. Its checkout cannot supply operator-private routines.
+    # Push leader-newer operator scripts for leader failover; peer-newer and
+    # peer-only files stay. Its checkout cannot supply operator-private routines.
     if [ -d "$ADK_REL/routines" ]; then
         echo "▸ [peer:$peer] Syncing operator routine scripts..."
-        if ! rsync -a --ignore-existing -e "ssh -o ConnectTimeout=$DEPLOY_SSH_CONNECT_TIMEOUT" \
+        if ! rsync -a --update -e "ssh -o ConnectTimeout=$DEPLOY_SSH_CONNECT_TIMEOUT" \
             "$ADK_REL/routines/" "$peer:$peer_adk_rel/routines/"; then
             echo "✗ [peer:$peer] routine script sync failed"
             return 1
