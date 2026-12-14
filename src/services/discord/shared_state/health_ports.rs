@@ -28,6 +28,11 @@ pub trait RuntimeHealth: Any + ChannelRuntimeLookup {
         provider: &'a ProviderKind,
     ) -> BoxFuture<'a, Vec<String>>;
 
+    fn all_shared_for_provider<'a>(
+        &'a self,
+        provider: &'a ProviderKind,
+    ) -> BoxFuture<'a, Vec<Arc<SharedData>>>;
+
     fn provider_bot_http<'a>(&'a self, bot: &'a str) -> BoxFuture<'a, Option<Arc<Http>>>;
 
     fn utility_bot_http_clone(&self, role: UtilityBotRole) -> BoxFuture<'_, Option<Arc<Http>>>;

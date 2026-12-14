@@ -20,7 +20,9 @@ use poise::serenity_prelude as serenity;
 
 use crate::services::discord::SharedData;
 use crate::services::discord::host_liveness;
-use crate::services::discord::inflight::{InflightTurnState, KeyedTeardown};
+use crate::services::discord::inflight::{
+    InflightTurnState, KeyedTeardown, row_is_current_generation,
+};
 use crate::services::discord::recovery_paths::restart::dispose_recovery_relay_outcome;
 use crate::services::discord::settings::BotChannelRoutingGuardFailure;
 use crate::services::platform::tmux::PaneLiveness;
@@ -188,8 +190,7 @@ pub async fn cleanup_routing_orphaned_inflight(
     };
     let retired_dm = reason == BotChannelRoutingGuardFailure::ChannelNotAllowed;
     if retired_dm
-        && (tmux_alive
-            || inflight::row_is_current_generation(state, shared.restart.current_generation))
+        && (tmux_alive || row_is_current_generation(state, shared.restart.current_generation))
     {
         return;
     }

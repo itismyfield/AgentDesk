@@ -319,7 +319,7 @@ async fn race_loss_recheck_fences_on_transition_without_parking_a_waiter_5170() 
                 }
                 assert_eq!(reason, "race_loss_requeue_transition_busy");
                 hook_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                let taken = super::super::mailbox_take_next_automatic_intervention(
+                let taken = super::super::queue_dispatch::mailbox_take_next_automatic_intervention(
                     &shared, &provider, channel,
                 )
                 .await;

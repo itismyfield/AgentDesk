@@ -440,7 +440,6 @@ pub mod services {
             AutomaticQueueProgression, MailboxTakeNextSoftOutcome,
             automatic_progression as automatic_queue_progression,
             mailbox_abandon_unclaimed_dispatch_after_success, mailbox_restore_dequeued_head,
-            mailbox_take_next_automatic_intervention,
         };
         use queue_exit::QueueExitPendingPlaceholderDeleter;
         use queue_exit::QueueExitVisibleCard;
