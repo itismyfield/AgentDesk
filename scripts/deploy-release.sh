@@ -228,7 +228,7 @@ CAMPAIGN_LEDGER_SELECTED_ID="${AGENTDESK_CAMPAIGN_LEDGER_ID:-}"
 CAMPAIGN_LEDGER_RUN="${AGENTDESK_CAMPAIGN_LEDGER_RUN:-}"
 CAMPAIGN_LEDGER_STARTED="${AGENTDESK_CAMPAIGN_LEDGER_STARTED:-}"
 CAMPAIGN_LEDGER_OLD_BOOT=""
-CAMPAIGN_LEDGER_HOSTS=""
+CAMPAIGN_LEDGER_PEER_ROWS=""
 CAMPAIGN_LEDGER_LOG_VERDICT=""
 CAMPAIGN_LEDGER_RELAY_VERDICT=""
 CAMPAIGN_LEDGER_SMOKE_BOOT=""
@@ -1685,7 +1685,6 @@ _cleanup_on_exit() {
         rm -rf "$DEPLOY_MKDIR_LOCK_DIR" 2>/dev/null || true
     fi
     [ -z "${AGENTDESK_DEPLOY_PEER_ARTIFACT_DIR:-}" ] || _cleanup_peer_binary
-    [ -z "$CAMPAIGN_LEDGER_HOSTS" ] || rm -f "$CAMPAIGN_LEDGER_HOSTS"
     _emit_terminal_deploy_marker "$status"
     _finalize_detached_helper "$status"
 }
@@ -1731,7 +1730,7 @@ _read_deploy_peers_file() {
 _deploy_peer_env_prelude() {
     printf 'AGENTDESK_DEPLOY_PEER_INVOCATION=1 AGENTDESK_DEPLOY_PEER_BUILD_FALLBACK=%q' \
         "${AGENTDESK_DEPLOY_PEER_BUILD_FALLBACK:-0}"
-    if [ -n "$CAMPAIGN_LEDGER_HOSTS" ]; then
+    if [ -n "${CAMPAIGN_LEDGER_OLD_BOOT:-}" ]; then
         printf ' AGENTDESK_CAMPAIGN_LEDGER_RUN=%q AGENTDESK_CAMPAIGN_LEDGER_STARTED=%q' \
             "$CAMPAIGN_LEDGER_RUN" "$CAMPAIGN_LEDGER_STARTED"
     fi
@@ -2117,7 +2116,7 @@ echo \"\$port\"")"'')"; then
     echo "▸ [peer:$peer] deploy launched; waiting for observed verdict..."
     _wait_for_peer_deploy_verdict \
         "$peer" "$peer_log_path" "$peer_manifest_path" "$peer_health_port" "$expected_repo_head" || verdict_rc=$?
-    if [ "$verdict_rc" = 0 ] && [ -n "$CAMPAIGN_LEDGER_HOSTS" ]; then
+    if [ "$verdict_rc" = 0 ] && [ -n "${CAMPAIGN_LEDGER_OLD_BOOT:-}" ]; then
         campaign_ledger_peer_witness "$peer" "$peer_log_path" || true
     fi
     echo "▸ [timing] phase=peer-total peer=$peer seconds=$((SECONDS - peer_started)) rc=$verdict_rc"
@@ -2397,7 +2396,7 @@ export AGENTDESK_RESTART_REPORT_ORIGIN=$(printf '%q' "$AGENTDESK_RESTART_REPORT_
 export AGENTDESK_REPO_DIR=$(printf '%q' "$REPO")
 export AGENTDESK_ROOT_DIR=$(printf '%q' "$ADK_REL")
 export AGENTDESK_DEPLOY_DETACHED_CHILD=1
-export AGENTDESK_CAMPAIGN_LEDGER_ID=$(printf '%q' "$CAMPAIGN_LEDGER_SELECTED_ID")
+export AGENTDESK_CAMPAIGN_LEDGER_ID=$(printf '%q' "${CAMPAIGN_LEDGER_SELECTED_ID:-}")
 export AGENTDESK_DEPLOY_LOG_PATH=$(printf '%q' "$log_path")
 export AGENTDESK_DEPLOY_TEST_MODE=$(printf '%q' "$DEPLOY_TEST_MODE")
 export AGENTDESK_SKIP_TURN_DRAIN=$(printf '%q' "${AGENTDESK_SKIP_TURN_DRAIN:-1}")
@@ -2520,7 +2519,6 @@ campaign_ledger_begin() {
         case "$CAMPAIGN_LEDGER_SELECTED_ID" in .|..) return 0 ;; esac
         CAMPAIGN_LEDGER_RUN="$(python3 -c 'import uuid; print(uuid.uuid4())')" || return 1
         CAMPAIGN_LEDGER_STARTED="$(date -u '+%Y-%m-%dT%H:%M:%SZ')" || return 1
-        CAMPAIGN_LEDGER_HOSTS="$(mktemp "${TMPDIR:-/tmp}/agentdesk-campaign-rollout.XXXXXX")" || return 1
     fi
     [ -n "$CAMPAIGN_LEDGER_RUN" ] && [ -n "$CAMPAIGN_LEDGER_STARTED" ] || return 0
     CAMPAIGN_LEDGER_OLD_BOOT="$(campaign_ledger_detail | jq -er '.boot_incarnation | strings')" || return 1
@@ -2533,7 +2531,7 @@ campaign_ledger_peer_witness() {
         "grep -F '▸ [campaign-ledger-host] ' -- $(printf '%q' "$logfile") | tail -1")" || return 1
     case "$witness" in
         "$prefix"*)
-            printf '%s\n' "${witness#"$prefix"}" >> "$CAMPAIGN_LEDGER_HOSTS"
+            CAMPAIGN_LEDGER_PEER_ROWS+="${witness#"$prefix"}"$'\n'
             ;;
         *) return 1 ;;
     esac
@@ -2560,15 +2558,14 @@ campaign_ledger_finish() {
         printf '▸ [campaign-ledger-host] %s\n' "$witness"
         return 0
     fi
-    [ -n "$CAMPAIGN_LEDGER_HOSTS" ] || return 0
-    printf '%s\n' "$witness" >> "$CAMPAIGN_LEDGER_HOSTS"
     local config
     config="$(_release_config_path)" || return 1
-    ruby -rdate -rjson -rnet/http -rtimeout -ryaml - "$CAMPAIGN_LEDGER_HOSTS" \
+    ruby -rdate -rjson -rnet/http -rtimeout -ryaml - \
         "$CAMPAIGN_LEDGER_SELECTED_ID" "$CAMPAIGN_LEDGER_RUN" "$CAMPAIGN_LEDGER_STARTED" \
-        "$sha" "$DEPLOY_ALL_NODES" "$REL_PORT" "$config" <<'RUBY'
-path, campaign, rollout, started, release, cluster, port, config = ARGV
-rows = File.foreach(path).map { |line| JSON.parse(line) }
+        "$sha" "$DEPLOY_ALL_NODES" "$REL_PORT" "$config" \
+        3<<<"$CAMPAIGN_LEDGER_PEER_ROWS$witness" <<'RUBY'
+campaign, rollout, started, release, cluster, port, config = ARGV
+rows = IO.new(3).each_line.map { |line| JSON.parse(line) }
 exit 1 if rows.empty? || rows.length > 16 || rows.any? { |row| row["run"] != rollout }
 hosts = rows.to_h { |row| [row.fetch("instance"), row.fetch("witness")] }
 exit 1 if hosts.length != rows.length || (cluster == "1" && hosts.length < 2)
@@ -4136,7 +4133,8 @@ _post_deploy_smoke_check_fail_closed_warn_rate() {
     local sample_path="$POST_DEPLOY_SMOKE_TMP_DIR/recent-dcserver.log"
     local current_log_stat current_inode current_size current_head_fingerprint
     local fingerprint_bytes sample_start_byte
-    local sampled_lines warn_lines fail_closed_warns campaign_log_bound=0
+    local sampled_lines warn_lines fail_closed_warns
+    local campaign_log_bound=0
     case "$POST_DEPLOY_SMOKE_LOG_LINES" in
         ''|*[!0-9]*)
             _post_deploy_smoke_fail "fail-closed WARN sample: invalid line count ${POST_DEPLOY_SMOKE_LOG_LINES}" || true
@@ -4223,17 +4221,17 @@ _post_deploy_smoke_check_fail_closed_warn_rate() {
         || return 1
     # A count threshold over a bounded recent window is the density guard:
     # default 5 / 500 lines (1%). It intentionally does not block on one WARN.
-    if [ "$fail_closed_warns" -ge "$POST_DEPLOY_SMOKE_WARN_LIMIT" ]; then
-        if [ "$campaign_log_bound" = 1 ] && [ "$sampled_lines" -gt 0 ]; then
+    if [ -n "${CAMPAIGN_LEDGER_OLD_BOOT:-}" ] && [ "$campaign_log_bound" = 1 ] && [ "$sampled_lines" -gt 0 ]; then
+        CAMPAIGN_LEDGER_LOG_VERDICT=passed
+        if [ "$fail_closed_warns" -ge "$POST_DEPLOY_SMOKE_WARN_LIMIT" ]; then
             CAMPAIGN_LEDGER_LOG_VERDICT=failed
         fi
+    fi
+    if [ "$fail_closed_warns" -ge "$POST_DEPLOY_SMOKE_WARN_LIMIT" ]; then
         _post_deploy_smoke_fail \
             "fail-closed WARN spike: ${fail_closed_warns} in last ${sampled_lines} post-restart log lines (threshold ${POST_DEPLOY_SMOKE_WARN_LIMIT})" \
             || true
         return 1
-    fi
-    if [ "$campaign_log_bound" = 1 ] && [ "$sampled_lines" -gt 0 ]; then
-        CAMPAIGN_LEDGER_LOG_VERDICT=passed
     fi
 }
 
@@ -4455,7 +4453,7 @@ PY
             --required-agent-mode real_live \
             --required-coverage-class live
     ) > "$relay_log" 2>&1 || rc=$?
-    if [ -n "$CAMPAIGN_LEDGER_RUN" ]; then
+    if [ -n "${CAMPAIGN_LEDGER_OLD_BOOT:-}" ]; then
         CAMPAIGN_LEDGER_RELAY_VERDICT="$(jq -er --arg run "$run_id" '
             select(.run_id == $run and (.scenarios | length) == 1)
             | .scenarios[0] | select(.id == "E-1" and .real_provider_contacted == true
@@ -4693,8 +4691,8 @@ _run_post_deploy_functional_smoke() {
     if ! _post_deploy_smoke_probe_apis; then
         failed=1
     fi
-    if [ -n "$CAMPAIGN_LEDGER_RUN" ]; then
-        CAMPAIGN_LEDGER_SMOKE_BOOT="$(jq -er '.boot_incarnation | strings' "$POST_DEPLOY_SMOKE_HEALTH_DETAIL_BODY" 2>/dev/null)" || CAMPAIGN_LEDGER_SMOKE_BOOT=""
+    if [ -n "${CAMPAIGN_LEDGER_OLD_BOOT:-}" ]; then
+        CAMPAIGN_LEDGER_SMOKE_BOOT="$(jq -er '.boot_incarnation | strings' "${POST_DEPLOY_SMOKE_HEALTH_DETAIL_BODY:-}" 2>/dev/null)" || CAMPAIGN_LEDGER_SMOKE_BOOT=""
     fi
     if [ "$recovery_confirmed" = "true" ]; then
         if ! _post_deploy_smoke_check_wedges; then
@@ -4906,7 +4904,9 @@ fi
 # yet. A refused peer exits non-zero and the EXIT trap prints DEPLOY FAILED instead.
 _finish_cluster_stage_with_smoke "$@" || exit 1
 _sync_deployed_release_guides || exit 1
-campaign_ledger_finish 2>/dev/null || echo "△ Campaign deploy-check evidence was not accepted; the rollout is unchanged."
+if [ -n "${CAMPAIGN_LEDGER_OLD_BOOT:-}" ]; then
+    campaign_ledger_finish 2>/dev/null || echo "△ Campaign deploy-check evidence was not accepted; the rollout is unchanged."
+fi
 echo "▸ [timing] phase=deploy-total seconds=$((SECONDS - DEPLOY_RUN_STARTED))"
 
 echo "═══ Deploy Complete ═══"

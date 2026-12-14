@@ -489,11 +489,6 @@ fn carry_server_fields(
     (auto_closed_from, issue_drift)
 }
 
-#[cfg(test)]
-fn checkpoint(id: String, input: CampaignInput, previous: Option<&Campaign>) -> Campaign {
-    checkpoint_with_deploy_plan(id, input, previous, Default::default())
-}
-
 fn checkpoint_with_deploy_plan(
     id: String,
     mut input: CampaignInput,
