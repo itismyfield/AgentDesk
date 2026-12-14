@@ -1,6 +1,112 @@
 use super::*;
 
+pub(super) const CLASSIFIER_ABORT_SOURCE: &str = "native_classifier_abort";
+
 impl TurnViewReconciler {
+    #[cfg(unix)]
+    pub(in crate::services::discord) async fn note_classifier_abort(
+        &self,
+        shared: &Arc<SharedData>,
+        target: TurnViewTarget,
+        owner: TurnViewOwner,
+        owns: impl std::future::Future<Output = bool> + Send,
+    ) {
+        if target.kind != TurnViewTargetKind::IntakeUserMessage
+            || !reaction_lifecycle::is_real_discord_message_id(target.message_id)
+        {
+            return;
+        }
+        let lock = self.target_lock(target);
+        let guard = lock.lock().await;
+        let current = self.classifier_view(shared, target);
+        let queued = if let Some(mut view) = current
+            && view.owner == owner
+            && view.applied == TurnViewState::Pending
+            && view.identity.token_hash.as_deref() == Some(shared.token_hash.as_str())
+            && let Some(attempt) = view.start_attempt
+            && view.classifier_abort_attempt != Some(attempt)
+            && owns.await
+        {
+            view.classifier_abort_attempt = Some(attempt);
+            self.persist_target(target, &view, shared, CLASSIFIER_ABORT_SOURCE);
+            self.targets.insert(target, view);
+            Some(attempt)
+        } else {
+            None
+        };
+        drop(guard);
+        drop(lock);
+        self.prune_target_lock_if_idle(target);
+        if let Some(attempt) = queued {
+            let shared = shared.clone();
+            super::super::task_supervisor::spawn_observed(CLASSIFIER_ABORT_SOURCE, async move {
+                let reconciler = &shared.turn_view_reconciler;
+                let lock = reconciler.target_lock(target);
+                let guard = lock.lock().await;
+                if let Some(view) =
+                    reconciler.classifier_abort_view_locked(&shared, target, &owner, attempt)
+                {
+                    reconciler
+                        .clear_classifier_abort_locked(&shared, target, &view, &lock)
+                        .await;
+                }
+                drop(guard);
+                drop(lock);
+                reconciler.prune_target_lock_if_idle(target);
+            });
+        }
+    }
+
+    fn classifier_view(
+        &self,
+        shared: &SharedData,
+        target: TurnViewTarget,
+    ) -> Option<AppliedTarget> {
+        self.targets
+            .get(&target)
+            .map(|entry| entry.clone())
+            .or_else(|| self.load_persisted_target(target, shared, CLASSIFIER_ABORT_SOURCE))
+    }
+
+    pub(super) fn classifier_abort_view_locked(
+        &self,
+        shared: &SharedData,
+        target: TurnViewTarget,
+        owner: &TurnViewOwner,
+        attempt: TurnStartAttempt,
+    ) -> Option<AppliedTarget> {
+        self.classifier_view(shared, target).filter(|view| {
+            view.owner == *owner
+                && view.applied == TurnViewState::Pending
+                && view.start_attempt == Some(attempt)
+                && view.classifier_abort_attempt == Some(attempt)
+                && view.identity.token_hash.as_deref() == Some(shared.token_hash.as_str())
+        })
+    }
+
+    pub(super) async fn clear_classifier_abort_locked(
+        &self,
+        shared: &SharedData,
+        target: TurnViewTarget,
+        view: &AppliedTarget,
+        lock: &Arc<tokio::sync::Mutex<()>>,
+    ) -> TurnViewDelivery {
+        let delivery = self
+            .apply_diff(
+                shared,
+                target,
+                TurnViewState::Pending,
+                TurnViewState::None,
+                &view.identity,
+                CLASSIFIER_ABORT_SOURCE,
+            )
+            .await;
+        if delivery != TurnViewDelivery::Failed {
+            self.discard_target_locked(target, CLASSIFIER_ABORT_SOURCE, lock);
+        }
+        delivery
+    }
+
     pub(super) async fn note_state(
         &self,
         shared: &SharedData,
