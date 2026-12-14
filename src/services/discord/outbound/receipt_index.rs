@@ -137,7 +137,7 @@ pub enum CoverageProvenance {
 }
 
 impl ReceiptIndexRead {
-    pub(in crate::services::discord) fn no_pending_delivery(&self) -> bool {
+    pub fn no_pending_delivery(&self) -> bool {
         match self {
             Self::Ready(index) => !index.delivery_claimed,
             Self::Absent => true,
@@ -154,7 +154,7 @@ impl ReceiptIndex {
     /// both together. An empty or inverted obligation is reported uncovered
     /// rather than trivially covered, so a degenerate range cannot be retired
     /// by this index.
-    pub(in crate::services::discord) fn covers(
+    pub fn covers(
         &self,
         provider: &ProviderKind,
         tmux_session_name: &str,

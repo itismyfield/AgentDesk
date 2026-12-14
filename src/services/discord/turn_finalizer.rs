@@ -492,7 +492,7 @@ impl TurnFinalizer {
     }
 
     #[cfg(unix)]
-    pub(in crate::services::discord) async fn pending_channels_for_health(
+    pub async fn pending_channels_for_health(
         &self,
     ) -> Option<std::collections::HashSet<ChannelId>> {
         let (ack, rx) = oneshot::channel();
