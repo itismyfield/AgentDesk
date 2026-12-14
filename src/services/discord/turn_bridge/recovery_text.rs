@@ -193,18 +193,6 @@ pub async fn store_turn_end_wip_warning(
     .await
 }
 
-/// One-shot take: reads and deletes the stashed WIP warning so it is injected
-/// into exactly one turn. If the worktree is still dirty at that turn's end a
-/// fresh warning is re-stashed, so the nudge self-refreshes while WIP persists.
-#[cfg(test)]
-pub(in crate::services::discord) async fn take_turn_end_wip_warning(
-    pg_pool: Option<&sqlx::PgPool>,
-    provider: &ProviderKind,
-    channel_id: u64,
-) -> Option<String> {
-    take_stash(pg_pool, &turn_end_wip_warning_key(provider, channel_id)).await
-}
-
 /// Put the stashed WIP warning back after a turn took it but failed to establish
 /// (TUI-busy enqueue refusal). Blind upsert, matching the sibling put-backs.
 pub async fn restore_turn_end_wip_warning_after_take(
@@ -286,8 +274,17 @@ mod tests {
         build_discord_recent_recovery_context_from_parts, direct_runtime_context_unavailable,
         restore_session_retry_context_after_take, restore_turn_end_wip_warning_after_take,
         store_session_retry_context_with_audit, store_turn_end_wip_warning,
-        take_session_retry_context_for_turn_with_audit, take_turn_end_wip_warning,
+        take_session_retry_context_for_turn_with_audit, take_stash, turn_end_wip_warning_key,
     };
+    use crate::services::provider::ProviderKind;
+
+    async fn take_turn_end_wip_warning(
+        pg_pool: Option<&sqlx::PgPool>,
+        provider: &ProviderKind,
+        channel_id: u64,
+    ) -> Option<String> {
+        take_stash(pg_pool, &turn_end_wip_warning_key(provider, channel_id)).await
+    }
 
     #[test]
     fn direct_runtime_context_unavailable_matches_api_and_pg_errors() {
@@ -408,8 +405,6 @@ mod tests {
     /// so a clean next turn is not re-nudged with a stale warning.
     #[tokio::test]
     async fn turn_end_wip_warning_stash_take_and_put_back_round_trips_pg() {
-        use crate::services::provider::ProviderKind;
-
         let pg_db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
             "agentdesk_wip_warning",
             "recovery text turn-end WIP warning round trip",

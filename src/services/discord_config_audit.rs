@@ -244,25 +244,24 @@ async fn persist_report(pool: Option<&sqlx::PgPool>, report: &ConfigAuditReport)
     let Ok(rendered) = serde_json::to_string(report) else {
         return;
     };
-    let Some(pool) = pool else {
-        tracing::warn!(
-            "[config-audit] PostgreSQL unavailable; config audit report was not persisted"
-        );
-        return;
+    let warning = match pool {
+        Some(pool) => match sqlx::query(
+            "INSERT INTO kv_meta (key, value)
+             VALUES ($1, $2)
+             ON CONFLICT (key) DO UPDATE
+                 SET value = EXCLUDED.value",
+        )
+        .bind(CONFIG_AUDIT_KV_KEY)
+        .bind(rendered)
+        .execute(pool)
+        .await
+        {
+            Ok(_) => return,
+            Err(error) => "Config audit report was not persisted: ".to_owned() + &error.to_string(),
+        },
+        None => "PostgreSQL unavailable; config audit report was not persisted".to_owned(),
     };
-    if let Err(error) = sqlx::query(
-        "INSERT INTO kv_meta (key, value)
-         VALUES ($1, $2)
-         ON CONFLICT (key) DO UPDATE
-             SET value = EXCLUDED.value",
-    )
-    .bind(CONFIG_AUDIT_KV_KEY)
-    .bind(rendered)
-    .execute(pool)
-    .await
-    {
-        tracing::warn!("[config-audit] Config audit report was not persisted: {error}");
-    }
+    tracing::warn!("[config-audit] {warning}");
 }
 
 impl DbAgentDrift {
