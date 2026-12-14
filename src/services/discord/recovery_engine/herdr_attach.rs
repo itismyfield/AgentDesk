@@ -8,6 +8,7 @@ pub enum HerdrSourceAttach {
     NotHerdr,
     /// The reconcile did not admit this execution; nothing was registered.
     Refused(HostReconcile),
+    OutsideScope,
     /// The log names no source of this execution to restore.
     NoBaseline,
     /// The execution's own canonical clear waits on its new session: input is admitted and no

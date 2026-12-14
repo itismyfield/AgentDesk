@@ -254,6 +254,17 @@ pub async fn mailbox_take_next_automatic_intervention(
             return MailboxTakeNextSoftOutcome::default();
         }
     }
+    #[cfg(unix)]
+    if super::recovery_engine::herdr_reader::first_input_waits(shared, provider, channel_id).await {
+        super::arm_slow_idle_queue_backstop_if_queue_nonempty(
+            shared,
+            provider,
+            channel_id,
+            "herdr_reattach_pending",
+        )
+        .await;
+        return MailboxTakeNextSoftOutcome::default();
+    }
     // A turn-mode direct turn holds no token; a busy or unreadable transcript keeps the queue whole.
     if crate::services::tui_o::turn_mode::transcript_turns(channel_id.get()) {
         use super::turn_presence::activity::{Activity, activity_now};

@@ -14,10 +14,10 @@ use crate::db::dispatched_session_canonical_identity::{
     CanonicalSessionIdentity, SessionIdentityKind,
 };
 use crate::db::dispatched_sessions::hosted_execution::{
-    HostedCasOutcome, HostedLookup, HostedLookupKey, HostedOwner, HostedRecord, HostedState,
-    bind_published_source_pg, load_hosted_execution_pg,
+    HostedCasOutcome, HostedLookup, HostedLookupKey, HostedObservation, HostedOwner, HostedRecord,
+    HostedState, bind_published_source_pg, load_hosted_execution_pg,
 };
-use crate::services::session_host::with_tmux_source_authority;
+use crate::services::session_host::{ServerWitness, with_tmux_source_authority};
 use crate::services::tui_prompt_dedupe::pane_registration::{
     register_claude_pane_under_source_authority,
     register_restored_codex_pane_under_source_authority,
@@ -34,17 +34,22 @@ use dedupe::{admit_herdr_execution, runtime_binding_for_tmux_session_under_sourc
 pub(in crate::services::discord) use super::super::recovery_engine::herdr_attach::HerdrSourceAttach;
 
 /// The caller's reader, keeping the agent session of the pane read the verdict came from.
-struct Recorded<'a>(&'a dyn HerdrExecutionReader, RefCell<Option<String>>);
+struct Recorded<'a> {
+    reader: &'a dyn HerdrExecutionReader,
+    agent: RefCell<Option<String>>,
+    peer: RefCell<Option<ServerWitness>>,
+}
 
 impl HerdrExecutionReader for Recorded<'_> {
     fn endpoint(&self) -> Option<&HerdrEndpointId> {
-        self.0.endpoint()
+        self.reader.endpoint()
     }
 
     fn read_pane(&self, pane_id: &str) -> HerdrPaneReading {
-        let reading = self.0.read_pane(pane_id);
+        let (reading, peer) = self.reader.read_pane_with_peer(pane_id);
+        self.peer.replace(peer);
         if let HerdrPaneReading::Present(evidence) = &reading {
-            self.1.replace(evidence.agent_session_id.clone());
+            self.agent.replace(evidence.agent_session_id.clone());
         }
         reading
     }
@@ -67,6 +72,7 @@ async fn reconcile(
     reader: &dyn HerdrExecutionReader,
 ) -> (HostReconcile, Option<String>, Option<String>, HostedLookup) {
     let lookup = load(pool, owner).await;
+    let (verdict, agent, _) = witnessed(&lookup, reader);
     let nonce = match &lookup {
         HostedLookup::Found(found) => match &found.record {
             HostedRecord::Known(record) => Some(record.execution_nonce.clone()),
@@ -74,9 +80,24 @@ async fn reconcile(
         },
         _ => None,
     };
-    let recorded = Recorded(reader, RefCell::new(None));
-    let verdict = reconcile_hosted(&lookup, &recorded);
-    (verdict, nonce, recorded.1.into_inner(), lookup)
+    (verdict, nonce, agent, lookup)
+}
+
+fn witnessed(
+    lookup: &HostedLookup,
+    reader: &dyn HerdrExecutionReader,
+) -> (HostReconcile, Option<String>, Option<ServerWitness>) {
+    let recorded = Recorded {
+        reader,
+        agent: RefCell::new(None),
+        peer: RefCell::new(None),
+    };
+    let verdict = reconcile_hosted(lookup, &recorded);
+    (
+        verdict,
+        recorded.agent.into_inner(),
+        recorded.peer.into_inner(),
+    )
 }
 
 /// The pane's logged records in order; refusal audits do not move the pane.
@@ -136,12 +157,9 @@ pub(in crate::services::discord) fn admitted_herdr_source_is_live(
     if !session_host::thread_host::runs_herdr(channel) {
         return false;
     }
-    let Some((nonce, true)) = dedupe::herdr_listing(logical) else {
-        return false;
-    };
-    let live = dedupe::runtime_binding_for_tmux_session(logical);
-    nonce_baseline(channel, logical, &nonce)
-        .is_some_and(|source| live.is_some_and(|live| live_is(&live, &source)))
+    dedupe::herdr_listing(logical).is_some_and(|(nonce, admitted)| {
+        admitted && dedupe::admitted_herdr_source_at(channel, logical, &nonce)
+    })
 }
 
 /// Attaches launch `nonce`'s native session only for its own matched Pending execution; the row turns
@@ -333,67 +351,121 @@ fn codex_restored_binding(logical: &str, source: &SourceId) -> Option<TuiRuntime
 /// execution's own pending clear admits input without restoring a source; Codex has no clear.
 pub(in crate::services::discord) async fn attach_restarted_herdr_source(
     pool: &PgPool,
-    owner: &HostedOwner,
+    found: &HostedObservation,
     channel: u64,
-    reader: &dyn HerdrExecutionReader,
+    reader: &(dyn HerdrExecutionReader + Sync),
 ) -> HerdrSourceAttach {
-    let logical = owner.logical_key.as_str();
-    let (verdict, row_nonce, agent, observed) = reconcile(pool, owner, reader).await;
-    let nonce = match (verdict, row_nonce) {
-        (HostReconcile::Legacy, _) => return HerdrSourceAttach::NotHerdr,
-        (verdict, Some(nonce)) if verdict.admits_reconnect() => nonce,
-        (verdict, nonce) => {
-            withhold_herdr_execution(logical, nonce.as_deref());
-            return HerdrSourceAttach::Refused(verdict);
-        }
+    let stored = match &found.record {
+        HostedRecord::Legacy => return HerdrSourceAttach::NotHerdr,
+        HostedRecord::Known(stored) if stored.owner.channel_id == channel.to_string() => stored,
+        _ => return HerdrSourceAttach::NotPublished,
     };
-    if load(pool, owner).await != observed {
-        withhold_herdr_execution(logical, Some(&nonce));
-        return HerdrSourceAttach::NotPublished;
+    let owner = &stored.owner;
+    let logical = owner.logical_key.as_str();
+    let observed = HostedLookup::Found(found.clone());
+    let nonce = stored.execution_nonce.as_str();
+    let baseline = pane_records(channel, logical).pop();
+    let (verdict, agent, peer) = witnessed(&observed, reader);
+    if !verdict.admits_reconnect() {
+        withhold_herdr_execution(logical, Some(nonce));
+        return HerdrSourceAttach::Refused(verdict);
     }
     let codex = owner.provider == "codex";
-    let Some(source) = nonce_baseline(channel, logical, &nonce) else {
-        if !codex && awaits_own_clear(channel, logical, &nonce) {
-            // The next prompt writes the cleared session, which its Pending already awaits.
-            admit_herdr_execution(logical, &nonce);
-            return HerdrSourceAttach::AwaitingClear;
-        }
-        withhold_herdr_execution(logical, Some(&nonce));
-        return HerdrSourceAttach::NoBaseline;
-    };
-    // A live binding of this source keeps its unread cursor; another live source is left alone.
-    let registered = with_tmux_source_authority(logical, |authority| {
-        let binding = match runtime_binding_for_tmux_session_under_source_authority(authority) {
-            None if codex => codex_restored_binding(logical, &source)?,
-            None => claude_tui_rehydrated_binding(&source.session_id, &source.path),
-            Some(live) if live_is(&live, &source) => live,
-            Some(_) => return None,
-        };
-        if codex {
-            let source = source.clone();
-            return register_restored_codex_pane_under_source_authority(
-                authority, channel, binding, source,
-            );
-        }
-        let record = Record::Exact(source.clone());
-        register_claude_pane_under_source_authority(authority, channel, binding, record)
-    });
-    if !registered.is_some_and(Persisted::published) {
-        withhold_herdr_execution(logical, Some(&nonce));
+    let source = baseline
+        .as_ref()
+        .filter(|event| event.provider == owner.provider)
+        .and_then(|event| source_of(event, nonce));
+    let clearing = !codex && source.is_none() && awaits_own_clear(channel, logical, nonce);
+    let checked = load(pool, owner).await;
+    if checked != observed {
         return HerdrSourceAttach::NotPublished;
     }
-    // A new process holds no fence for this execution until a target is built, which a notice
-    // admission of the restored source must not wait for.
-    if let HostedLookup::Found(found) = &observed
-        && let HostedRecord::Known(stored) = &found.record
-    {
-        session_host::restore_execution_fence(stored);
+    let (confirmed, _, current_peer) = witnessed(&checked, reader);
+    if !confirmed.admits_reconnect() {
+        withhold_herdr_execution(logical, Some(nonce));
+        return HerdrSourceAttach::Refused(confirmed);
     }
-    admit_herdr_execution(logical, &nonce);
-    HerdrSourceAttach::Published {
-        bound: true,
-        agent_agrees: agent_agrees(agent, Some(&source)),
+    if peer.is_none() || current_peer != peer {
+        return HerdrSourceAttach::NotPublished;
     }
+    let order = dedupe::herdr_listing_order(logical);
+    let listed = match order.try_lock() {
+        Ok(lock) => lock,
+        Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => return HerdrSourceAttach::NotPublished,
+    };
+    let attached = session_host::try_with_tmux_source_authority(logical, |authority| {
+        if !reader.reconnect_scope_matches() {
+            return HerdrSourceAttach::OutsideScope;
+        }
+        if !reader.reconnect_scope_is_current()
+            || session_host::execution_closing(nonce)
+            || dedupe::herdr_listing(logical).is_some_and(|(current, _)| current != nonce)
+            || pane_records(channel, logical).last() != baseline.as_ref()
+        {
+            return HerdrSourceAttach::NotPublished;
+        }
+        if !session_host::restore_execution_fence(stored) {
+            return HerdrSourceAttach::NotPublished;
+        }
+        let admit = || {
+            reader.reconnect_scope_is_current()
+                && dedupe::admit_herdr_execution_under_source_authority(authority, nonce)
+        };
+        let Some(source) = source else {
+            let awaiting_clear = clearing && awaits_own_clear(channel, logical, nonce);
+            if awaiting_clear && admit() {
+                return HerdrSourceAttach::AwaitingClear;
+            }
+            dedupe::withhold_herdr_execution_under_source_authority(authority, nonce);
+            return if awaiting_clear {
+                HerdrSourceAttach::NotPublished
+            } else {
+                HerdrSourceAttach::NoBaseline
+            };
+        };
+        let binding = match runtime_binding_for_tmux_session_under_source_authority(authority) {
+            None if codex => match codex_restored_binding(logical, &source) {
+                Some(binding) => binding,
+                None => {
+                    dedupe::withhold_herdr_execution_under_source_authority(authority, nonce);
+                    return HerdrSourceAttach::NotPublished;
+                }
+            },
+            None => claude_tui_rehydrated_binding(&source.session_id, &source.path),
+            Some(live) if live_is(&live, &source) => live,
+            Some(_) => {
+                dedupe::withhold_herdr_execution_under_source_authority(authority, nonce);
+                return HerdrSourceAttach::NotPublished;
+            }
+        };
+        let agent_agrees = agent_agrees(agent, Some(&source));
+        let register = || {
+            if codex {
+                register_restored_codex_pane_under_source_authority(
+                    authority, channel, binding, source,
+                )
+            } else {
+                register_claude_pane_under_source_authority(
+                    authority,
+                    channel,
+                    binding,
+                    Record::Exact(source),
+                )
+            }
+        };
+        if admit() && register().is_some_and(Persisted::published) {
+            HerdrSourceAttach::Published {
+                bound: true,
+                agent_agrees,
+            }
+        } else {
+            dedupe::withhold_herdr_execution_under_source_authority(authority, nonce);
+            HerdrSourceAttach::NotPublished
+        }
+    });
+    drop(listed);
+    attached.unwrap_or(HerdrSourceAttach::NotPublished)
 }
 
 #[cfg(test)]
