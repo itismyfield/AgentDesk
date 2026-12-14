@@ -3,8 +3,6 @@
 //! A session the pane left comes back only on a hook published after every transition the log knows.
 
 use std::collections::BTreeMap;
-#[cfg(all(test, unix))]
-use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read};
@@ -481,6 +479,7 @@ pub fn is_top_level_transcript(root: &Path, path: &Path, session_id: &str) -> bo
 
 #[cfg(all(test, unix))]
 mod tests {
+    use std::collections::HashSet;
     use std::time::{Duration, SystemTime};
 
     use serde_json::json;

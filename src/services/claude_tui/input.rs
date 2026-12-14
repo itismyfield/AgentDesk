@@ -163,21 +163,6 @@ fn plan_submit_bytes(prompt: &str) -> Result<Vec<TuiInputAction>, String> {
     Ok(actions)
 }
 
-#[cfg(test)]
-pub fn send_followup_prompt(
-    session_name: &str,
-    prompt: &str,
-    cancel_token: Option<&CancelToken>,
-) -> Result<(), String> {
-    send_prompt_with_readiness(
-        session_name,
-        prompt,
-        PromptReadinessKind::Followup,
-        cancel_token,
-    )
-    .map_err(SubmissionError::into_legacy)
-}
-
 pub fn is_prompt_ready_timeout_error(error: &str) -> bool {
     error.starts_with(PROMPT_READY_TIMEOUT_ERROR_PREFIX)
 }
