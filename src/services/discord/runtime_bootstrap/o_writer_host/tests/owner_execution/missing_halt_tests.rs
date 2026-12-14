@@ -967,44 +967,76 @@ async fn scenario(role: &str, wake: Wake) {
         let (native, path, nonce) =
             stat_claude_start(root.path(), channel, &pane, warm.then_some(reply));
         let records = || p5::records_strict(channel).unwrap().unwrap();
-        if !warm {
-            assert!(matches!(
-                records().last().unwrap().new,
-                p5::BindingTarget::Pending { .. }
-            ));
+        assert_eq!(
+            crate::services::tui_prompt_dedupe::resolve_tmux_session_name("claude", &native)
+                .as_deref(),
+            Some(pane.as_str())
+        );
+        let pending_seq = if warm {
+            None
+        } else {
+            let pending = records().pop().unwrap();
+            assert_eq!(pending.execution_nonce.as_deref(), Some(nonce.as_str()));
+            assert_eq!(pending.old.as_ref(), Some(&pinned));
+            assert_eq!(
+                pending.new,
+                p5::BindingTarget::Pending {
+                    payload_session_id: native.clone(),
+                    payload_transcript_path: Some(path.display().to_string()),
+                }
+            );
             write_claude_reply(&path, &native, reply);
             register_claude_stat(&pane, &path, &native);
-            assert!(matches!(
-                records().last().unwrap().new,
-                p5::BindingTarget::Resolved { .. }
-            ));
-        } else {
-            assert!(matches!(
-                records().last().unwrap().new,
-                p5::BindingTarget::Source(_)
-            ));
-        }
+            Some(pending.seq)
+        };
+        let next =
+            crate::services::tui_o::shadow::binding_reader::source_id_for(&native, &path).unwrap();
+        let before = records();
+        let stat = before.last().unwrap();
+        assert_eq!(stat.execution_nonce.as_deref(), Some(nonce.as_str()));
+        assert_eq!(stat.old.as_ref(), Some(&pinned));
+        assert_eq!(
+            stat.new,
+            match pending_seq {
+                Some(pending) => p5::BindingTarget::Resolved {
+                    pending_seq: pending,
+                    source: next.clone(),
+                },
+                None => p5::BindingTarget::Source(next.clone()),
+            }
+        );
         if allowed {
             until(|| log.count("missing-source retry remains parked") > parked).await;
         }
         assert!(!host::channel_accepts(channel));
         assert_eq!(p5::pinned_source(channel, &pane).unwrap(), None);
-        let next =
-            crate::services::tui_o::shadow::binding_reader::source_id_for(&native, &path).unwrap();
         let hook = p5::HookSignal::from_payload_for_test(
             "user_prompt_submit",
             &json!({"transcript_path":path}),
         );
-        crate::services::session_host::with_tmux_source_authority(&pane, |authority| {
-            crate::services::tui_prompt_dedupe::reclaim_with_current_prompt(
-                authority, &native, &hook,
-            )
-            .unwrap();
-        });
-        let latest = records().pop().unwrap();
+        let verify = || {
+            crate::services::session_host::with_tmux_source_authority(&pane, |authority| {
+                crate::services::tui_prompt_dedupe::reclaim_with_current_prompt(
+                    authority, &native, &hook,
+                )
+                .unwrap()
+            })
+        };
+        assert!(!verify());
+        let verified = records();
+        let [latest] = verified.strip_prefix(before.as_slice()).unwrap() else {
+            panic!("exactly one verified record must follow the launch stat");
+        };
         assert_eq!(latest.execution_nonce.as_deref(), Some(nonce.as_str()));
         assert_eq!(latest.old.as_ref(), Some(&next));
+        assert_eq!(latest.new, p5::BindingTarget::Source(next.clone()));
         assert_eq!(latest.cause, p5::BindingCause::SameSessionVerified);
+        assert_eq!(
+            latest.evidence.hook_event.as_deref(),
+            Some("user_prompt_submit")
+        );
+        assert!(!verify());
+        assert_eq!(records(), verified);
         assert_eq!(
             p5::pinned_source(channel, &pane).unwrap().as_ref(),
             Some(&next)
