@@ -34,7 +34,6 @@ use crate::services::session_host::{
 use crate::services::tui_prompt_dedupe::binding_context::HookBindingEnvelope;
 use crate::services::turn_host::force_switch_for_test;
 
-const NONCE: &str = "0123456789abcdef0123456789abcdef";
 const CHANNEL: u64 = 1_479_671_301_387_059_301;
 const TOKEN: &str = "discord_0123456789abcdef";
 const LIMIT: Duration = Duration::from_secs(30);

@@ -514,15 +514,6 @@ async fn run_state(fixture: &Fixture, run: &str) -> (String, i32, Option<String>
     .unwrap()
 }
 
-/// The channel's session rows, whole.
-async fn session_rows(fixture: &Fixture, channel: ChannelId) -> Vec<String> {
-    sqlx::query_scalar("SELECT to_jsonb(s)::text FROM sessions s WHERE channel_id = $1 ORDER BY id")
-        .bind(channel.get().to_string())
-        .fetch_all(&fixture.pool)
-        .await
-        .unwrap()
-}
-
 fn nothing_ran(fixture: &Fixture, channels: &[ChannelId]) -> bool {
     let idle = |channel: &ChannelId| {
         load_inflight_state_read_only(&ProviderKind::Claude, channel.get()).is_none()
