@@ -200,7 +200,7 @@ fn model_selection_replaces_bound_once_and_delivers_both_inputs_pg() {
 }
 
 fn model_selection(terminate: Option<bool>) -> Result<(), String> {
-    let fx = Fixture::admitted("model-change");
+    let fx = Fixture::with_root("model-change", crate::config::TestRuntimeRootGuard::new());
     let (_config, _home, _live) = fx.model_selection_env(terminate);
     let _effort = fx.reasoning_effort("medium");
     let cache = fx.home.join(".codex/models_cache.json");
