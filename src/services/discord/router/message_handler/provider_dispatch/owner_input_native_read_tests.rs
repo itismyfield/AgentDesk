@@ -1,5 +1,4 @@
-//! A start whose pane's native Claude turn runs or cannot be read waits unclaimed, or unsent once
-//! claimed, with a watch of that pane; when the pane reads idle it runs once as its own turn.
+//! A Claude start holds a pane whose native execution cannot be read, before and after claim.
 use super::*;
 use crate::test_support::wait::{WAIT_CAP, await_within};
 use discord::queue_io::input_owner::drive::{Drive, wake};
@@ -10,7 +9,7 @@ pub(super) mod codex;
 
 const PERMISSION_MODE: &str =
     "{\"type\":\"permission-mode\",\"permissionMode\":\"bypassPermissions\"}\n";
-const START_WAITS: &str = "NotSent(\"synthetic_waits_idle\")";
+const TARGET_WAITS: &str = "NotSent(\"start_target_unready\")";
 
 pub(super) async fn recover_and_wait_for_held_front(rig: &IntakeRig) {
     use super::super::super::{RootRecoveryDriveEvent, install_root_recovery_drive_probe};
@@ -103,16 +102,14 @@ impl Shim {
         fs::write(self.dir.join("source-limit"), "2").unwrap();
     }
 
-    /// The next read made while the channel's inflight row `row` exists, so after a claim, finds a
-    /// native turn opened in `transcript`, once.
-    fn busy_once_claimed(&self, row: &Path, transcript: &Path) {
+    fn rows_once_claimed(&self, row: &Path, transcript: &Path, rows: &str) {
         fs::write(self.dir.join("row-path"), row.display().to_string()).unwrap();
         fs::write(
             self.dir.join("transcript"),
             transcript.display().to_string(),
         )
         .unwrap();
-        fs::write(self.dir.join("busy-rows"), BUSY).unwrap();
+        fs::write(self.dir.join("busy-rows"), rows).unwrap();
         fs::write(self.dir.join("busy-armed"), "").unwrap();
     }
 
@@ -134,14 +131,9 @@ impl Shim {
 enum Read {
     /// Unknown before the claim: session markers with a composer that would not take a send.
     Early,
-    /// A native turn opens between the early and the late read.
-    LateBusy,
-    /// Busy at the early read; its turn ends while the pane reads unknown.
-    Armed,
+    LateUnknown,
     /// Idle at both reads; a later read of the pane's liveness fails once.
     CachedSource,
-    /// A native turn opens after each claim, three times; the pane then reads idle.
-    LateAgain,
     /// As `Early`, for a start naming no pane: its session has no name, and Discord names it.
     Nameless,
     /// As `Nameless`, with only the channel's registered name to go by.
@@ -199,7 +191,6 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
         rig.mock.fail_channel(id);
     }
     let initial = match case {
-        Read::Armed => BUSY.to_string(),
         Read::Unlooked => IDLE.to_string(),
         _ if early => format!("{IDLE}{PERMISSION_MODE}"),
         _ => IDLE.to_string(),
@@ -218,7 +209,7 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
     match case {
         Read::Unlooked => {}
         _ if early => shim.composer_busy(),
-        Read::LateBusy => shim.park_second_read(),
+        Read::LateUnknown => shim.park_second_read(),
         Read::CachedSource => shim.guard_cached_source(),
         _ => {}
     }
@@ -254,7 +245,7 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
         wake(drive);
         assert_eq!(
             next_settle(&mut settled, &rig.trace).await,
-            Err(START_WAITS.into())
+            Err(TARGET_WAITS.into())
         );
         assert!(events(&rig.renderer).is_empty());
         let state = rig.state().await;
@@ -321,7 +312,7 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
         };
         assert_eq!(
             next_settle(&mut settled, &rig.trace).await,
-            Err(START_WAITS.into())
+            Err(TARGET_WAITS.into())
         );
         orphan.lose_pane();
         let expected = if let Some(successor) = successor {
@@ -346,7 +337,7 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
             // watch ends silently; still open the gate below and check actual delivery.
             if let Ok(result) = tokio::time::timeout(Duration::from_secs(10), settled.recv()).await
             {
-                assert_eq!(result, Some(Err(START_WAITS.into())));
+                assert_eq!(result, Some(Err(TARGET_WAITS.into())));
             }
             successor
         } else {
@@ -361,7 +352,7 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
             match event {
                 RootRecoveryDriveEvent::Handoff(message, held) => {
                     held_expected |= message == expected.1.message_id;
-                    assert_eq!(held, Err(START_WAITS.into()))
+                    assert_eq!(held, Err(TARGET_WAITS.into()))
                 }
                 RootRecoveryDriveEvent::Launch { .. } => {
                     panic!("claimed the start while its provider was alive")
@@ -380,7 +371,7 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
                     .expect("the ended provider must wake the waiting start")
                 {
                     RootRecoveryDriveEvent::Handoff(_, held) => {
-                        assert_eq!(held, Err(START_WAITS.into()))
+                        assert_eq!(held, Err(TARGET_WAITS.into()))
                     }
                     RootRecoveryDriveEvent::Launch { owner, text, reply } => {
                         assert_eq!(owner.front().0, expected.0);
@@ -455,46 +446,11 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
         db.drop().await;
         return;
     }
-    if case == Read::LateAgain {
-        let row = discord::runtime_store::discord_inflight_root().unwrap();
-        let row = row.join("claude").join(format!("{id}.json"));
-        shim.busy_once_claimed(&row, &rig.transcript);
-        crate::services::discord::queue_io::input_owner::drive::wake(drive);
-        for round in 0..3 {
-            // Each late hold is a scheduling hold: no start failure, retained input or notice.
-            let held = next_settle(&mut settled, &rig.trace).await;
-            assert_eq!(held, Err(START_WAITS.into()), "round {round}");
-            assert!(
-                !shim.dir.join("busy-armed").exists(),
-                "round {round}: no claimed read"
-            );
-            let state = rig.state().await;
-            let count = |key: &str| state[key].as_array().unwrap().len();
-            let queued = (count("items"), count("retained_inputs"));
-            assert_eq!(queued, (1, 0), "round {round}: {state}");
-            let owed = "SELECT count(*) FROM message_outbox WHERE source='retained_input_notice'";
-            let owed: i64 = sqlx::query_scalar(owed).fetch_one(&pool).await.unwrap();
-            assert_eq!(owed, 0, "round {round}");
-            wait("the held attempt's row cleared", || !row.exists());
-            if round < 2 {
-                shim.busy_once_claimed(&row, &rig.transcript);
-            }
-            append(IDLE);
-        }
-        let (completed, bridge) = tokio::sync::oneshot::channel();
-        *discord::turn_bridge::resume_pin_tests::BRIDGE_COMPLETION_PROBE
-            .lock()
-            .unwrap() = Some((rig.channel, completed));
-        runs_once(&rig, &pool, ORIGIN, &mut settled, bridge, append, None).await;
-        drop(rig);
-        pool.close().await;
-        db.drop().await;
-        return;
-    }
     crate::services::discord::queue_io::input_owner::drive::wake(drive);
-    if case == Read::LateBusy {
+    if case == Read::LateUnknown {
         shim.parked().await;
-        append(BUSY);
+        append(PERMISSION_MODE);
+        shim.composer_busy();
         shim.release();
     }
     let held = next_settle(&mut settled, &rig.trace).await;
@@ -510,14 +466,14 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
         origin_receipts(&pool, ORIGIN).await,
     );
     let expected = (
-        Err(START_WAITS.to_string()),
+        Err(TARGET_WAITS.to_string()),
         Vec::<String>::new(),
         true,
         false,
         Vec::<String>::new(),
     );
     assert_eq!(busy, expected, "{}", rig.trace.text());
-    if early || case == Read::Armed {
+    if early {
         // Held before its claim: no headless turn began and nothing was posted.
         let started = rig.trace.text().contains(&headless);
         let posted = (rig.mock.written_texts().len(), rig.mock.deleted().len());
@@ -534,12 +490,6 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
         assert!(std::time::Instant::now() < deadline, "not accepted again");
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    if case == Read::Armed {
-        // The native turn ends while the pane reads unknown.
-        append(&format!("{IDLE}{PERMISSION_MODE}"));
-        shim.composer_busy();
-    }
-    // While the pane reads busy or unknown, the watch hands nothing.
     if let Some(drive) = held_watch {
         observe_held_front(&rig, drive, &mut settled).await;
     } else {
@@ -552,7 +502,6 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
         .lock()
         .unwrap() = Some((rig.channel, completed));
     match case {
-        Read::LateBusy => append(IDLE),
         Read::Unlooked => rig.mock.heal_channel(id),
         _ => {
             append(IDLE);
@@ -956,11 +905,11 @@ async fn a_start_waits_unclaimed_while_its_pane_reads_unknown_pg() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_start_held_late_by_a_native_turn_runs_once_after_it_ends_pg() {
+async fn a_start_held_late_by_an_unreadable_pane_runs_once_after_it_recovers_pg() {
     native_read_pg(
-        "a_start_held_late_by_a_native_turn_runs_once_after_it_ends_pg",
+        "a_start_held_late_by_an_unreadable_pane_runs_once_after_it_recovers_pg",
         7_772_103,
-        Read::LateBusy,
+        Read::LateUnknown,
     )
     .await;
 }

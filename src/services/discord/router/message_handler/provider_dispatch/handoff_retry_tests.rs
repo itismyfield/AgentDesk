@@ -14,7 +14,7 @@ mod clock_tests {
     use crate::services::turn_orchestrator::ChannelMailboxRegistry;
     use serde_json::json;
 
-    const START_WAITS: &str = "NotSent(\"synthetic_waits_idle\")";
+    const TARGET_WAITS: &str = "NotSent(\"start_target_unready\")";
 
     /// Seeds the channel's durable row: a prior process's Herdr row AgentDesk started ("prior") or
     /// did not ("prior-external"), an unreadable file ("unread"), or a live turn's own ("live").
@@ -95,7 +95,7 @@ mod clock_tests {
                     Ok(front)
                 });
                 let result = (drive.handoff)(front.await.unwrap()).await;
-                assert_eq!(result, Err(START_WAITS.to_string()), "{row} pass {pass}");
+                assert_eq!(result, Err(TARGET_WAITS.to_string()), "{row} pass {pass}");
                 let state = mailbox.v2_request(|slot| slot.as_ref().unwrap().json());
                 let state = state.await.unwrap();
                 let holds = state["readiness_holds"]
@@ -404,7 +404,7 @@ mod person_origin {
         assert_eq!(await_within(passes.recv(), WAIT_CAP).await, Some(()));
         assert_eq!(
             await_within(results.recv(), WAIT_CAP).await,
-            Some(Err("NotSent(\"synthetic_waits_idle\")".into()))
+            Some(Err("NotSent(\"start_target_unready\")".into()))
         );
         assert!(
             submissions.try_recv().is_err(),
@@ -506,7 +506,7 @@ mod person_origin {
         drive::wake(drive);
         assert_eq!(
             await_within(settled.recv(), WAIT_CAP).await,
-            Some(Err("NotSent(\"synthetic_waits_idle\")".into())),
+            Some(Err("NotSent(\"start_target_unready\")".into())),
             "{}",
             rig.trace.text()
         );

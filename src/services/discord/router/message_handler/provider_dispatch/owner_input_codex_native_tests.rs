@@ -1,5 +1,4 @@
-//! A Codex start waits, unclaimed or once claimed unsent, while its pane's rollout shows no end of
-//! the latest turn's own; that turn's own complete or abort runs it once.
+//! Codex starts on the pane's own rollout and refuses when the execution cannot be proven.
 use super::*;
 use crate::services::claude_tui::busy_inject::Screen;
 use crate::services::discord::queue_io::input_owner;
@@ -71,13 +70,6 @@ fn complete(turn: Option<&str>) -> String {
     row(json!({"type":"event_msg","payload":{"type":"task_complete","turn_id":turn}}))
 }
 
-fn abort(turn: Option<&str>) -> String {
-    row(
-        json!({"type":"event_msg","payload":{"type":"turn_aborted","turn_id":turn,
-        "reason":"interrupted"}}),
-    )
-}
-
 /// A start line Codex has not finished writing, and the rest it writes next.
 const TORN_START: (&str, &str) = (
     "{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_sta",
@@ -87,18 +79,9 @@ const TORN_START: (&str, &str) = (
 /// What the start's pane's rollout shows when the start meets it, and how it goes on.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Rollout {
-    /// The last turn ended with its own complete: the start runs at once.
-    Ended,
-    /// A turn runs; another turn's complete and abort and an unnamed complete do not end it.
-    Foreign,
-    /// A turn runs; an unnamed abort does not end it, its own abort does.
-    Aborted,
-    /// No turn ever started: user and tool records and an end with no start prove no end.
     NoStart,
-    /// After an ended turn a new start line is torn, then completed, then that turn ends.
     Torn,
-    /// Ended at the early read; a turn opens before the late read of the claimed start.
-    Late,
+    LateTorn,
     /// The turn's own end, then an unnamed one, then another turn's: only its own end again ends it.
     OwnUnnamed,
     /// A turn runs in the bound rollout while a newer rollout of the same cwd shows an end.
@@ -109,39 +92,26 @@ enum Rollout {
     Verified,
 }
 
-/// The start's caller: a `turn/start`, or the routine executor's persistent routine.
-#[derive(Clone, Copy, PartialEq, Debug)]
-enum By {
-    Http,
-    Routine,
-}
-
-async fn codex_start(id: u64, by: By, case: Rollout) {
+async fn codex_start(id: u64, case: Rollout) {
     use crate::services::agents::input_result::{InputResult, OriginChannel, lookup};
     const ORIGIN: &str = "G-codex-native";
     let _root = crate::config::TestRuntimeRootGuard::new();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let codex = ProviderKind::Codex;
-    let start = Some(by == By::Routine);
     let rig = IntakeRig::build(
         id,
         false,
         codex.clone(),
         Some(pool.clone()),
-        start,
+        Some(false),
         Some(ORIGIN),
         None,
     );
     let rig = rig.await;
-    // The staged policy judges a start's delay clock by its read: unread keeps it, a live turn stops it.
-    let clock = match (by, case) {
-        (By::Http, Rollout::NoStart) => Some(true),
-        (By::Http, Rollout::Foreign | Rollout::Late) => Some(false),
-        _ => None,
-    };
+    let clock = matches!(case, Rollout::NoStart | Rollout::LateTorn);
     let _switch =
-        clock.map(|_| crate::services::claude_tui::owner_input::force_pre_key_hold_for_test(id));
+        clock.then(|| crate::services::claude_tui::owner_input::force_pre_key_hold_for_test(id));
     let held_causes = |state: &Value| -> Vec<Value> {
         let holds = state["readiness_holds"].as_array().into_iter().flatten();
         holds.map(|hold| hold["cause"].clone()).collect()
@@ -163,21 +133,10 @@ async fn codex_start(id: u64, by: By, case: Rollout) {
     let (earlier, ended) = (opening("t0", "earlier prompt"), answer_for("t0", "earlier"));
     // Each step keeps the start waiting; the last record ends the turn it waits on.
     let (begin, steps, end): (String, Vec<(&str, String)>, String) = match case {
-        Rollout::Ended => (earlier + &ended, vec![], String::new()),
-        Rollout::Late => (earlier + &ended, vec![], answer_for("t2", "late")),
-        Rollout::Foreign => (
-            opening("native-turn", "native prompt"),
-            vec![
-                ("another turn's complete", complete(Some("other-turn"))),
-                ("another turn's abort", abort(Some("other-turn"))),
-                ("an unnamed complete", complete(None)),
-            ],
-            answer_for("native-turn", "native answer"),
-        ),
-        Rollout::Aborted => (
-            opening("native-turn", "native prompt"),
-            vec![("an unnamed abort", abort(None))],
-            abort(Some("native-turn")),
+        Rollout::LateTorn => (
+            earlier + &ended,
+            vec![],
+            format!("{}{}", TORN_START.1, answer_for("t1", "late")),
         ),
         Rollout::NoStart => (
             String::new(),
@@ -190,14 +149,13 @@ async fn codex_start(id: u64, by: By, case: Rollout) {
                             "type":"function_call","name":"shell","arguments":"{}"}})),
                 ),
                 ("an end with no start", complete(Some("ghost"))),
-                ("a started turn", opening("t2", "native prompt")),
             ],
-            answer_for("t2", "native answer"),
+            opening("t2", "native prompt") + &answer_for("t2", "native answer"),
         ),
         Rollout::Torn => (
             earlier + &ended + TORN_START.0,
-            vec![("the completed start line", TORN_START.1.to_string())],
-            answer_for("t1", "native answer"),
+            vec![],
+            TORN_START.1.to_string() + &answer_for("t1", "native answer"),
         ),
         Rollout::OwnUnnamed => (
             earlier + &ended + &complete(None),
@@ -211,19 +169,13 @@ async fn codex_start(id: u64, by: By, case: Rollout) {
         ),
         Rollout::CwdMismatch | Rollout::Verified => (earlier + &ended, vec![], String::new()),
     };
-    let mut steps = steps;
-    // The routine meets the unnamed end first, so each kind of end is the first one a run reads.
-    if (by, case) == (By::Routine, Rollout::Foreign) {
-        steps.reverse();
-    }
     append(&begin);
     let restore = bend(&rig, id, case);
     let shim = Shim::install(&rig);
-    if case == Rollout::Late {
+    if case == Rollout::LateTorn {
         let row = discord::runtime_store::discord_inflight_root().unwrap();
         let row = row.join("codex").join(format!("{id}.json"));
-        shim.busy_once_claimed(&row, &rig.transcript);
-        fs::write(shim.dir.join("busy-rows"), opening("t2", "native prompt")).unwrap();
+        shim.rows_once_claimed(&row, &rig.transcript, TORN_START.0);
     }
     let channels = [OriginChannel {
         provider: "codex".into(),
@@ -235,31 +187,55 @@ async fn codex_start(id: u64, by: By, case: Rollout) {
         Ok(Some(InputResult::Accepted { .. }))
     ));
     let (drive, mut settled) = rig.drive();
-    if case == Rollout::Ended {
-        let bridge = bridge_probe(&rig);
-        crate::services::discord::queue_io::input_owner::drive::wake(drive);
-        codex_runs_once(&rig, &pool, ORIGIN, &mut settled, bridge, append).await;
+    crate::services::discord::queue_io::input_owner::drive::wake(drive);
+    if case == Rollout::BindingFirst {
+        assert_eq!(
+            next_settle(&mut settled, &rig.trace).await,
+            Ok(()),
+            "{}",
+            rig.trace.text()
+        );
+        assert_eq!(events(&rig.renderer), ["paste", "Enter"]);
+        let body = fs::read_to_string(rig.renderer.join("body")).unwrap();
+        assert!(body.contains(PROMPT), "{body}");
+        let state = rig.state().await;
+        assert_eq!(state["items"], json!([]));
+        assert_eq!(state["retained_inputs"], json!([]));
+        assert!(
+            !rig.trace
+                .text()
+                .contains(&format!("[session-strategy] channel={id}"))
+        );
+        let notices: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM message_outbox WHERE source='retained_input_notice'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(notices, 0);
         drop(rig);
         pool.close().await;
         db.drop().await;
         return;
     }
-    crate::services::discord::queue_io::input_owner::drive::wake(drive);
     let held = next_settle(&mut settled, &rig.trace).await;
     let waits = (
         held,
         events(&rig.renderer),
         origin_receipts(&pool, ORIGIN).await,
     );
-    let expected = (Err(START_WAITS.to_string()), vec![], vec![]);
+    let expected = (Err(TARGET_WAITS.to_string()), vec![], vec![]);
     assert_eq!(waits, expected, "{}", rig.trace.text());
-    if let Some(timed) = clock {
+    if clock {
         let state = rig.state().await;
-        let kept: Vec<Value> = timed.then(|| json!("start_unproven")).into_iter().collect();
-        assert_eq!(held_causes(&state), kept, "{state}");
+        assert_eq!(
+            held_causes(&state),
+            vec![json!("start_unproven")],
+            "{state}"
+        );
     }
     let headless = format!("[session-strategy] channel={id}");
-    if case == Rollout::Late {
+    if case == Rollout::LateTorn {
         assert!(!shim.dir.join("busy-armed").exists(), "no claimed read");
         wait("the held attempt's row cleared", || {
             !discord::runtime_store::discord_inflight_root()
@@ -292,7 +268,7 @@ async fn codex_start(id: u64, by: By, case: Rollout) {
             state["head_injection"].is_null(),
         );
         assert_eq!(left, (vec![], vec![], 1, true), "after {step}: {state}");
-        if case != Rollout::Late {
+        if case != Rollout::LateTorn {
             assert!(
                 !rig.trace.text().contains(&headless),
                 "claimed after {step}"
@@ -303,7 +279,7 @@ async fn codex_start(id: u64, by: By, case: Rollout) {
     restore();
     append(&end);
     codex_runs_once(&rig, &pool, ORIGIN, &mut settled, bridge, append).await;
-    if clock.is_some() {
+    if clock {
         let state = rig.state().await;
         assert!(held_causes(&state).is_empty(), "delivered: {state}");
     }
@@ -417,11 +393,11 @@ async fn label_pane_reads(id: u64) {
     execution_proof(&pane, id);
     let context = json!({"origin":"headless","synthetic_label":label});
     let waits = super::super::super::super::start_waits;
-    let read = waits(&rig.shared, rig.channel, &context).await;
+    let read = waits(&rig.shared, rig.channel, &context, true).await;
     let watched = matches!(read, super::super::super::super::Wait::Watch(..));
     assert!(watched, "the label pane went on by the channel's session");
     bind(&pane, &rig.transcript, &sid);
-    let read = waits(&rig.shared, rig.channel, &context).await;
+    let read = waits(&rig.shared, rig.channel, &context, true).await;
     assert!(
         matches!(read, super::super::super::super::Wait::Go),
         "a bound ended pane waits"
@@ -434,180 +410,6 @@ fn bridge_probe(rig: &IntakeRig) -> tokio::sync::oneshot::Receiver<()> {
         .lock()
         .unwrap() = Some((rig.channel, completed));
     bridge
-}
-
-#[tokio::test]
-async fn a_held_codex_start_waits_twenty_minutes_behind_a_pane_turn() {
-    if creator_child(concat!(
-        "services::discord::router::message_handler::provider_dispatch::owner_input::tests::",
-        "rollback::native_read::codex::a_held_codex_start_waits_twenty_minutes_behind_a_pane_turn"
-    )) {
-        codex_start_behind_pane_turn(7_772_221, false).await;
-    }
-}
-
-#[tokio::test]
-async fn a_held_codex_start_is_retained_when_its_rollout_becomes_unreadable_after_a_pane_turn() {
-    if creator_child(concat!(
-        "services::discord::router::message_handler::provider_dispatch::owner_input::tests::",
-        "rollback::native_read::codex::",
-        "a_held_codex_start_is_retained_when_its_rollout_becomes_unreadable_after_a_pane_turn"
-    )) {
-        codex_start_behind_pane_turn(7_772_222, true).await;
-    }
-}
-
-async fn codex_start_behind_pane_turn(channel: u64, lose_rollout: bool) {
-    use crate::services::discord::queue_io::input_owner::{drive, held_watch};
-
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let rig = IntakeRig::build(
-        channel,
-        false,
-        ProviderKind::Codex,
-        None,
-        Some(false),
-        None,
-        None,
-    );
-    let rig = rig.await;
-    let _switch = crate::services::claude_tui::owner_input::force_pre_key_hold_for_test(channel);
-    let epoch = 1_800_000_000_000;
-    let pinned = tokio::time::Instant::now();
-    drive::test_clock::pin(channel, epoch);
-
-    let append_at = |path: &Path, rows: &str| {
-        let mut file = fs::OpenOptions::new().append(true).open(path).unwrap();
-        std::io::Write::write_all(&mut file, rows.as_bytes()).unwrap();
-    };
-    let append = |rows: &str| append_at(&rig.transcript, rows);
-    let delay_notices = || {
-        rig.mock
-            .written_texts()
-            .into_iter()
-            .filter(|text| text.contains("⏳ 이 입력은"))
-            .collect::<Vec<_>>()
-    };
-    let (drive, mut settled) = rig.drive();
-    assert!(drive.notice.is_some());
-    drive::wake(drive);
-    assert_eq!(
-        next_settle(&mut settled, &rig.trace).await,
-        Err(START_WAITS.into())
-    );
-    let held = rig.state().await;
-    assert_eq!(
-        held["readiness_holds"][0]["cause"], "start_unproven",
-        "{held}"
-    );
-
-    // The real held watch sees the pane's own turn, which began after the abnormal hold.
-    append(&opening("native-turn", "typed directly in the pane"));
-    tokio::time::sleep(Duration::from_secs(4)).await;
-    tokio::time::pause();
-    for elapsed in [
-        Duration::from_secs(31),
-        Duration::from_secs(91),
-        Duration::from_secs(1_078),
-    ] {
-        tokio::time::advance(elapsed).await;
-        tokio::time::sleep(Duration::from_millis(250)).await;
-    }
-    tokio::time::resume();
-    let waiting = rig.state().await;
-    assert_eq!(
-        (
-            waiting["items"].clone(),
-            waiting["retained_inputs"].clone(),
-            delay_notices(),
-            events(&rig.renderer)
-        ),
-        (held["items"].clone(), json!([]), vec![], vec![]),
-        "the active pane turn keeps the input queued: {waiting}"
-    );
-
-    if lose_rollout {
-        tokio::time::pause();
-        let active = held_watch::advance_to_next_look(channel).await;
-        assert_eq!(active.read, Some(Screen::ActiveTurn));
-        let due = rig
-            .mailbox
-            .v2_request(|slot| Ok(slot.as_ref().unwrap().settle_due()));
-        assert_eq!(due.await.unwrap(), None, "the previous deadline is spent");
-        let away = rig.transcript.with_extension("away");
-        fs::rename(&rig.transcript, &away).unwrap();
-        append_at(&away, &answer_for("native-turn", "the pane turn finished"));
-        // Two unreadable looks in a row reopen the clock.
-        let first = held_watch::advance_to_next_look(channel).await;
-        let has_hold = rig
-            .mailbox
-            .v2_request(|slot| Ok(slot.as_ref().unwrap().front_hold().is_some()))
-            .await
-            .unwrap();
-        assert!(!has_hold, "one unreadable look does not start a hold");
-        let second = held_watch::advance_to_next_look(channel).await;
-        for observation in [first, second] {
-            assert_eq!(observation.generation, active.generation);
-            assert_eq!(json!(observation.message), held["items"][0]["message_id"]);
-            assert_eq!(observation.read, Some(Screen::Unknown));
-            assert_eq!(observation.verdict, held_watch::Verdict::Keep);
-        }
-
-        let unreadable = rig.state().await;
-        let read_at = &unreadable["readiness_holds"][0]["started_at_ms"];
-        let started_ms = read_at
-            .as_u64()
-            .expect("two unreadable looks start a new hold");
-        assert!(
-            started_ms
-                > held["readiness_holds"][0]["started_at_ms"]
-                    .as_u64()
-                    .unwrap()
-        );
-        let started = pinned + Duration::from_millis(started_ms - epoch);
-        let advance_to = |seconds| async move {
-            let target = started + Duration::from_secs(seconds);
-            tokio::time::advance(target.saturating_duration_since(tokio::time::Instant::now()))
-                .await;
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        };
-        advance_to(599).await;
-        let before_cap = rig.state().await;
-        assert_eq!(before_cap["items"], held["items"], "{before_cap}");
-        assert_eq!(before_cap["retained_inputs"], json!([]), "{before_cap}");
-        assert_eq!(&before_cap["readiness_holds"][0]["started_at_ms"], read_at);
-        advance_to(600).await;
-        let capped = rig.state().await;
-        assert_eq!(
-            capped["retained_inputs"].as_array().unwrap().len(),
-            1,
-            "{capped}"
-        );
-        assert_eq!(capped["items"], json!([]), "{capped}");
-        assert_eq!(
-            capped["retained_inputs"][0]["input"]["original"]["message_id"],
-            held["items"][0]["message_id"]
-        );
-        assert!(events(&rig.renderer).is_empty());
-        return;
-    }
-
-    while settled.try_recv().is_ok() {}
-    let bridge = bridge_probe(&rig);
-    append(&answer_for("native-turn", "the pane turn finished"));
-    assert_eq!(next_settle(&mut settled, &rig.trace).await, Ok(()));
-    let body = fs::read_to_string(rig.renderer.join("body")).unwrap();
-    assert!(body.contains(PROMPT), "{body}");
-    append(&(opening("own-turn", &body) + &answer_for("own-turn", "machine turn finished")));
-    tokio::time::timeout(Duration::from_secs(30), bridge)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(events(&rig.renderer), ["paste", "Enter"]);
-    let delivered = rig.state().await;
-    assert_eq!(delivered["items"], json!([]), "{delivered}");
-    assert_eq!(delivered["retained_inputs"], json!([]), "{delivered}");
-    assert!(delay_notices().is_empty());
 }
 
 /// The start, now on a pane whose turn ended, runs once as its own turn with no other wake: one
@@ -651,60 +453,48 @@ async fn codex_runs_once(
 }
 
 /// Runs `codex_start` in its own child process, as its tmux and Postgres fixtures need.
-async fn codex_pg(name: &str, id: u64, by: By, case: Rollout) {
+async fn codex_pg(name: &str, id: u64, case: Rollout) {
     let test =
         "services::discord::router::message_handler::provider_dispatch::owner_input::tests::";
     if creator_child(&format!("{test}rollback::native_read::codex::{name}")) {
-        codex_start(id, by, case).await;
+        codex_start(id, case).await;
     }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_codex_start_waits_through_other_and_unnamed_ends_pg() {
-    let name = "a_codex_start_waits_through_other_and_unnamed_ends_pg";
-    codex_pg(name, 7_772_202, By::Http, Rollout::Foreign).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_codex_start_runs_after_its_turns_own_abort_pg() {
-    let name = "a_codex_start_runs_after_its_turns_own_abort_pg";
-    codex_pg(name, 7_772_204, By::Http, Rollout::Aborted).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_codex_start_on_a_rollout_with_no_start_waits_pg() {
     let name = "a_codex_start_on_a_rollout_with_no_start_waits_pg";
-    codex_pg(name, 7_772_206, By::Http, Rollout::NoStart).await;
+    codex_pg(name, 7_772_206, Rollout::NoStart).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_codex_start_waits_while_a_new_start_line_is_torn_pg() {
     let name = "a_codex_start_waits_while_a_new_start_line_is_torn_pg";
-    codex_pg(name, 7_772_208, By::Http, Rollout::Torn).await;
+    codex_pg(name, 7_772_208, Rollout::Torn).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_codex_start_waits_through_an_unnamed_end_after_its_turns_own_pg() {
     let name = "a_codex_start_waits_through_an_unnamed_end_after_its_turns_own_pg";
-    codex_pg(name, 7_772_211, By::Http, Rollout::OwnUnnamed).await;
+    codex_pg(name, 7_772_211, Rollout::OwnUnnamed).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_codex_start_reads_its_bound_rollout_over_a_newer_one_pg() {
-    let name = "a_codex_start_reads_its_bound_rollout_over_a_newer_one_pg";
-    codex_pg(name, 7_772_213, By::Http, Rollout::BindingFirst).await;
+async fn a_codex_busy_start_uses_its_bound_rollout_without_waiting_for_its_end_pg() {
+    let name = "a_codex_busy_start_uses_its_bound_rollout_without_waiting_for_its_end_pg";
+    codex_pg(name, 7_772_213, Rollout::BindingFirst).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_codex_start_waits_while_its_pane_is_bound_to_another_cwd_pg() {
     let name = "a_codex_start_waits_while_its_pane_is_bound_to_another_cwd_pg";
-    codex_pg(name, 7_772_215, By::Http, Rollout::CwdMismatch).await;
+    codex_pg(name, 7_772_215, Rollout::CwdMismatch).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_codex_start_waits_while_its_verified_input_is_blocked_pg() {
     let name = "a_codex_start_waits_while_its_verified_input_is_blocked_pg";
-    codex_pg(name, 7_772_216, By::Http, Rollout::Verified).await;
+    codex_pg(name, 7_772_216, Rollout::Verified).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -718,9 +508,9 @@ async fn a_start_for_a_label_pane_reads_no_channel_session_rollout() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_claimed_codex_start_waits_unsent_for_a_turn_opened_before_its_late_read_pg() {
-    let name = "a_claimed_codex_start_waits_unsent_for_a_turn_opened_before_its_late_read_pg";
-    codex_pg(name, 7_772_210, By::Http, Rollout::Late).await;
+async fn a_claimed_codex_start_waits_unsent_when_its_late_read_is_torn_pg() {
+    let name = "a_claimed_codex_start_waits_unsent_when_its_late_read_is_torn_pg";
+    codex_pg(name, 7_772_210, Rollout::LateTorn).await;
 }
 
 const SCHEDULED_START: u64 = 1_800_000_000_000;

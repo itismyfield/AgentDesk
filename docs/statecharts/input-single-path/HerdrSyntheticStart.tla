@@ -29,13 +29,13 @@ Init == s = [front |-> "queued", awake |-> TRUE, watch |-> FALSE,
 Dead == s.exec \in {"missing", "shell"}
 
 \* Whether the recovery is reached from this start's judgement at all.
-Reached == \/ /\ Policy = "Fixed"
+Reached == \/ /\ Policy \in {"Fixed", "Immediate"}
                /\ ~(Provider = "codex" /\ Mutant = "codexEarlyReturn")
            \/ /\ Policy = "Before" /\ Origin = "person" /\ Provider = "claude"
 
 \* The exact ended proof: Fixed uses Scope::Ended (missing pane or lone recorded root shell);
 \* #8212 used Scope::Missing. Mutant RetireOnHeld retires on any unclear read.
-Proven == \/ (Policy = "Fixed" /\ Dead)
+Proven == \/ (Policy \in {"Fixed", "Immediate"} /\ Dead)
           \/ (Policy = "Before" /\ s.exec = "missing")
           \/ (Mutant = "RetireOnHeld" /\ s.exec = "unreadable")
 
@@ -57,7 +57,7 @@ RolloutRead == IF s.rollout = "idle" THEN "Ready" ELSE "Blocked"
 \* Codex rollout read with the exact execution's liveness; mutant unknownOnly is impl-w1.
 HerdrRead == IF s.row # "Bound" THEN "Ready"
              ELSE IF Provider = "codex" /\ s.rollout # "none"
-             THEN IF Policy = "Fixed" /\ Mutant # "unknownOnly" /\ ~Alive
+             THEN IF Policy \in {"Fixed", "Immediate"} /\ Mutant # "unknownOnly" /\ ~Alive
                   THEN "Unknown" ELSE RolloutRead
              ELSE CASE s.exec = "idle" -> "Ready"
                     [] s.exec = "busy" -> "Blocked"
@@ -84,9 +84,15 @@ Begin(t) == [t EXCEPT !.front = "retiring", !.watch = FALSE, !.awake = FALSE,
                       !.lease = (Mutant # "noLease")]
 \* Mutant inflightNoLease keeps the lease for token registrations only.
 
+ReusableBusy == /\ Verdict = "Blocked" /\ Alive
+                /\ ~Foreign /\ s.inflight # "unreadable"
+                /\ Mutant \notin {"approvalWindow", "draft", "cancelled", "differentTarget", "fresh"}
+
 Drive == /\ s.front = "queued" /\ s.awake
-         /\ IF Host = "tmux" /\ s.exec = "busy"
-            \* transcript_turns: a busy channel waits for an event (owner_input.rs:802-808).
+         /\ IF Policy = "Immediate" /\ ReusableBusy
+            THEN s' = [s EXCEPT !.awake = FALSE, !.watch = FALSE,
+                                  !.front = "delivered", !.outcome = "submitted"]
+            ELSE IF Host = "tmux" /\ s.exec = "busy"
             THEN s' = [s EXCEPT !.awake = FALSE]
             ELSE IF Host = "herdr" /\ Origin = "synthetic"
                     /\ (s.turn = "external" \/ s.inflight = "row")
@@ -102,7 +108,7 @@ Drive == /\ s.front = "queued" /\ s.awake
 \* held_watch probe = the same judgement; Ready (or a refusal) wakes once, Gone ends unwoken.
 \* A begun recovery runs under its own lease whatever the front's later lead check says.
 WatchLook == /\ s.watch /\ s.front = "held"
-             /\ s' = CASE Verdict \in {"Ready", "refused"} ->
+             /\ s' = CASE Verdict \in {"Ready", "refused"} \/ (Policy = "Immediate" /\ ReusableBusy) ->
                             [s EXCEPT !.watch = FALSE, !.front = "queued", !.awake = TRUE]
                        [] Verdict = "begin" -> Begin(s)
                        [] Verdict = "Gone" -> [s EXCEPT !.watch = FALSE]
@@ -182,4 +188,9 @@ TypeOK == s.front \in {"queued", "held", "retiring", "claimed", "delivered", "re
 \* Liveness: the start is delivered or explicitly refused; a start whose owner matches is delivered.
 SyntheticSettles == <>(s.front \in {"delivered", "rejected"})
 OwnedStartDelivered == <>(s.front = "delivered" \/ (Foreign /\ s.front = "rejected"))
+BusyDoesNotWaitOrReplace ==
+    [][(Drive /\ ReusableBusy) => (s'.outcome = "submitted" /\ ~s'.cold /\ s'.turn = s.turn
+                                   /\ s'.inflight = s.inflight /\ s'.exec = s.exec)]_vars
+BusyCannotCrossAuthority == [][(Drive /\ s'.outcome = "submitted") => ReusableBusy]_vars
+
 ====

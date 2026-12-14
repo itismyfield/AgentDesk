@@ -7,7 +7,7 @@ mod codex_observation;
 mod nameless_gate;
 #[cfg(unix)]
 pub(super) use codex_observation::{
-    codex_native_end, codex_verdict, observe_codex_tui_rollout_state_for_cwd,
+    codex_native_end, codex_native_source, codex_verdict, observe_codex_tui_rollout_state_for_cwd,
 };
 pub(in crate::services::discord) use nameless_gate::hosted_tui_promote_readiness_blocked;
 

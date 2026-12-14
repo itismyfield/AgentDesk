@@ -303,13 +303,14 @@ impl Orphan {
         let named = format!("orphan-{}", self.channel);
         let context =
             json!({"origin":"headless","channel_name_hint":named,"synthetic_label":named});
-        let wait = start_waits(shared, ChannelId::new(self.channel), &context).await;
+        let wait = start_waits(shared, ChannelId::new(self.channel), &context, false).await;
         for (namespace, ticket) in &self.records {
             let saved = self.history.native_settlement(namespace, ticket).unwrap();
             assert!(saved.outcome.is_none() && !saved.cleanup_complete);
         }
         match wait {
             Wait::Go => true,
+            Wait::Join(_) => panic!("an unproven boot row must not admit a busy write"),
             Wait::Watch(Screen::Unknown, _) => false,
             Wait::Watch(cause, _) => panic!("unexpected boot hold: {cause:?}"),
             Wait::Event(cause) => panic!("boot hold has no probe: {cause:?}"),
@@ -467,7 +468,8 @@ async fn reconnected_start_wait_logs_held_reason_pg() {
         .finish();
     crate::logging::test_capture::pin_callsite_interest();
     let capture = tracing::subscriber::set_default(subscriber);
-    let wait = super::super::start_waits(&shared, channel, &json!({"origin":"headless"})).await;
+    let wait =
+        super::super::start_waits(&shared, channel, &json!({"origin":"headless"}), false).await;
     drop(capture);
     assert_eq!(wait.cause(), Some(Screen::Unknown));
     let logs = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();

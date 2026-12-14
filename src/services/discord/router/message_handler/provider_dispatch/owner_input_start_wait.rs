@@ -94,7 +94,7 @@ impl super::Wait {
     pub(super) fn cause(&self) -> Option<Screen> {
         match self {
             Self::Event(cause) | Self::Watch(cause, _) => Some(*cause),
-            Self::Go | Self::Reject(_) => None,
+            Self::Go | Self::Join(_) | Self::Reject(_) => None,
         }
     }
 }
@@ -337,10 +337,12 @@ pub(super) fn wait(
     shared: &Shared,
     channel: ChannelId,
     context: &Value,
+    join: bool,
 ) -> super::Wait {
     let mut said = None;
     let cause = match observed {
         Observed::Native(Screen::Ready) => return super::Wait::Go,
+        Observed::Native(Screen::ActiveTurn) if join => return super::Wait::Join(None),
         Observed::Reject(reason) => return super::Wait::Reject(reason),
         Observed::Unrecovered {
             reason,
@@ -363,7 +365,10 @@ pub(super) fn wait(
             {
                 note(channel, reason, *held_reason, &mut said);
             }
-            observed.native().unwrap_or(Screen::Ready)
+            match observed.native() {
+                Some(Screen::ActiveTurn) if join => Screen::Ready,
+                screen => screen.unwrap_or(Screen::Ready),
+            }
         })
     };
     super::Wait::Watch(cause, Box::new(read))

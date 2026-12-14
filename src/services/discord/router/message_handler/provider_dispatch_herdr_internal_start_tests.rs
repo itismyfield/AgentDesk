@@ -124,6 +124,15 @@ fn herdr_routine_own_key_refusal_is_visible_in_run_history_pg() {
 
 #[test]
 fn e0_herdr_channel_key_routine_withdraws_while_waiting_for_idle_pg() {
+    routine_in_running_herdr(true);
+}
+
+#[test]
+fn persistent_routine_joins_herdr_busy_before_its_deadline_pg() {
+    routine_in_running_herdr(false);
+}
+
+fn routine_in_running_herdr(expired: bool) {
     use crate::services::claude_tui::busy_inject::Screen;
     use crate::services::discord::health::routine_ports::build_routine_agent_executor;
     use crate::services::discord::queue_io::input_owner::held_watch;
@@ -131,11 +140,19 @@ fn e0_herdr_channel_key_routine_withdraws_while_waiting_for_idle_pg() {
 
     let fx = Fixture::new("routine-settlement-herdr-idle", None);
     let launcher = Arc::new(Launcher::default());
-    let (_, started) = reconnect::launch_pinless(&fx, &launcher);
+    let (_, started) = if expired {
+        reconnect::launch_pinless(&fx, &launcher)
+    } else {
+        reconnect::launch(&fx, &launcher)
+    };
     let before = fx.rig.sends().len();
     let registry_guard = fx.rig.registry_on_this_thread();
     let admission_guard = open_admission();
-    let intake = Intake::with_expected_pin(&fx, &started, ExpectedPin::Registered);
+    let intake = if expired {
+        Intake::with_expected_pin(&fx, &started, ExpectedPin::Registered)
+    } else {
+        Intake::new(&fx, &started)
+    };
     native_busy(&started);
     intake.runtime.block_on(async {
         let router = app(&fx, &intake).await;
@@ -165,7 +182,8 @@ fn e0_herdr_channel_key_routine_withdraws_while_waiting_for_idle_pg() {
             },
             "channel_id":CHANNEL.to_string(),"synthetic_label":null,"is_dm":false,
             "channel_name_hint":fx.logical().strip_prefix("AgentDesk-claude-"),
-            (ChannelMailboxHandle::ROUTINE_DELIVERY_DEADLINE):now.timestamp_millis()
+            (ChannelMailboxHandle::ROUTINE_DELIVERY_DEADLINE):
+                (now + chrono::Duration::seconds(if expired { 0 } else { 60 })).timestamp_millis()
         });
         let owned = owner_input_actor().owned_start(
             &intake.mailbox,
@@ -193,6 +211,15 @@ fn e0_herdr_channel_key_routine_withdraws_while_waiting_for_idle_pg() {
                 .await
                 .unwrap()
         );
+        if !expired {
+            intake.install_holder(&fx, &started).await;
+            let holder = intake.mailbox.cancel_token().await.unwrap().unwrap();
+            let heads = answer_on_enter(&fx, &intake, &started, true);
+            registry.wake_owner("claude", CHANNEL).await;
+            assert_same_busy_holder(&fx, &intake, &heads, &holder, before).await;
+            assert_eq!(launcher.creates.load(Ordering::SeqCst), 1);
+            return;
+        }
         let drives = OwnerTurn::drive_results(CHANNEL).len();
         registry.wake_owner("claude", CHANNEL).await;
         await_within(

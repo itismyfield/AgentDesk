@@ -143,6 +143,42 @@ async fn owner_thread_key(
         .await
 }
 
+#[cfg(unix)]
+pub(in crate::services::discord) async fn can_reuse_owner_pane(
+    shared: &Arc<SharedData>,
+    channel: ChannelId,
+    context: &serde_json::Value,
+    prompt: &str,
+) -> bool {
+    use super::super::goal_lifecycle::{GoalCommandKind, classify_codex_goal_command};
+    use super::routine_metadata::{fresh_routine_turn, routine_metadata_agent_id};
+    let metadata = context.get("metadata");
+    if fresh_routine_turn(metadata)
+        || (shared.provider == ProviderKind::Codex
+            && matches!(
+                classify_codex_goal_command(prompt),
+                GoalCommandKind::FreshStart | GoalCommandKind::Lifecycle(_)
+            ))
+    {
+        return false;
+    }
+    if routine_metadata_agent_id(metadata).is_some()
+        && let Some(hint) = context["channel_name_hint"]
+            .as_str()
+            .filter(|hint| !hint.trim().is_empty())
+        && shared
+            .core
+            .lock()
+            .await
+            .sessions
+            .get(&channel)
+            .is_some_and(|session| session.channel_name.as_deref() != Some(hint))
+    {
+        return false;
+    }
+    true
+}
+
 /// A start whose pane its channel's name gives, while the lookup of that name failed.
 #[derive(Debug)]
 pub(in crate::services::discord) struct Unnamed;
