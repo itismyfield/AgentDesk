@@ -40,7 +40,7 @@ pub fn current_launchd_domain() -> Option<String> {
     Some(format!("gui/{uid}"))
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(test, unix, not(target_os = "macos")))]
 pub fn current_launchd_domain() -> Option<String> {
     None
 }
@@ -101,6 +101,7 @@ pub(crate) fn current_dcserver_tmux_fallback_session() -> String {
         .unwrap_or_else(|| AGENTDESK_DCSERVER_TMUX_FALLBACK_SESSION.to_string())
 }
 
+#[cfg(any(target_os = "macos", all(test, unix)))]
 pub(crate) fn is_tmux_fallback_session_loaded(session_name: &str) -> bool {
     if config::test_instance::environment::refuse_service_management().is_err() {
         return false;

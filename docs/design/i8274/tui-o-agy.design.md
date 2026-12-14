@@ -10,8 +10,8 @@
 
 | # | 코드 좌표 | 통과 조건과 모델 행동 |
 |---:|---|---|
-| 1 | `src/services/discord/router/message_handler/intake_turn.rs:1009,1898,1926`; `src/services/discord/router/message_handler/intake_turn/worker_entry.rs:49,160` | foreground mailbox claim, 실제 목적지·논리 채널과 nonce를 보존해 `AgyReserve`. |
-| 2 | `src/services/discord/router/message_handler/intake_turn.rs`의 provider spawn·`spawn_turn_bridge` 호출 | 프로듀서·panic·기존 bridge 입구. owner 토큰을 확보한 경우에만 `AgySpawn`; 한 종료 경로로 합친다. |
+| 1 | [기준 커밋의 mailbox claim](https://github.com/itismyfield/AgentDesk/blob/881cc5c5d5933cdffc7db87eeb35075d846064a9/src/services/discord/router/message_handler/intake_turn.rs#L1009), [nonce·논리 채널 기록](https://github.com/itismyfield/AgentDesk/blob/881cc5c5d5933cdffc7db87eeb35075d846064a9/src/services/discord/router/message_handler/intake_turn.rs#L1898-L1926); `src/services/discord/router/message_handler/intake_turn/worker_entry.rs:49,160` | foreground mailbox claim, 실제 목적지·논리 채널과 nonce를 보존해 `AgyReserve`. |
+| 2 | [당시 provider spawn과 `spawn_turn_bridge`](https://github.com/itismyfield/AgentDesk/blob/80fd088005872462e1af934d1950cf055523fd22/src/services/discord/router/message_handler/intake_turn.rs#L1758-L1823) | 프로듀서·panic·기존 bridge 입구. owner 토큰을 확보한 경우에만 `AgySpawn`; 한 종료 경로로 합친다. |
 | 3 | `src/services/discord/health/turn_deliver.rs:330,432,510,518` | iMessage 등 인증된 HTTP 사용자 입력은 기존 headless starter를 사용한다. 조각 1의 입장은 Discord foreground로 한정하며 인증된 HTTP는 조각 1b 설계 보강이 필요하다. |
 | 4 | `src/services/discord/router/message_handler/provider_dispatch.rs:277,340,510,866` | StreamJson 분기와 요청 구성. 타입이 지정된 agy 채널 프로듀서만 `AgySpawn`; 루틴은 `AgyHeadlessAnswer`. |
 | 5 | `src/services/stream_json_cli/request.rs:15,31,54`; `src/services/stream_json_cli/mod.rs:18,28`; `src/services/stream_json_cli/dialects/agy.rs` | 요청·인증·dialect 라우팅. spool handle은 채널 턴 호출자만 전달한다. `AgySpawn`, `AgyHeadlessAnswer`. |

@@ -28,7 +28,6 @@ const POLICIES: &[SourcePolicy] = &[
     policy!("lifecycle_notifier", LOOPBACK),
     policy!("routing_transition", LOOPBACK),
     policy!("routine-runtime", LOOPBACK),
-    policy!("scheduled_message", LOOPBACK),
     policy!("headless_turn", LOOPBACK),
     policy!("slo_alerter", LOOPBACK),
     policy!("auto-queue-monitor", LOOPBACK),
@@ -51,7 +50,7 @@ const POLICIES: &[SourcePolicy] = &[
     policy!("dashboard", DASHBOARD),
 ];
 
-pub const RETIRED_SEND_SOURCES: &[&str] = &["merge-automation"];
+pub const RETIRED_SEND_SOURCES: &[&str] = &["merge-automation", "scheduled_message"];
 
 pub(crate) fn is_allowed_static_source(source: &str, caller_mask: u8) -> bool {
     POLICIES
@@ -63,10 +62,12 @@ pub(crate) fn is_static_loopback_source(source: &str) -> bool {
     is_allowed_static_source(source, LOOPBACK)
 }
 
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) fn static_source_count(caller_mask: u8) -> usize {
-    POLICIES
-        .iter()
-        .filter(|policy| policy.caller_mask == caller_mask)
-        .count()
+#[cfg(test)]
+pub(crate) mod tests {
+    pub(crate) fn static_source_count(caller_mask: u8) -> usize {
+        super::POLICIES
+            .iter()
+            .filter(|policy| policy.caller_mask == caller_mask)
+            .count()
+    }
 }

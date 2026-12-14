@@ -222,31 +222,4 @@ pub(super) mod pre_admission_control_tests {
         assert_eq!(carried("/model"), cont());
         assert_eq!(carried("/frobnicate"), cont());
     }
-
-    pub(crate) fn session_with(uploads: &[&str], cleared: bool) -> DiscordSession {
-        DiscordSession {
-            session_id: None,
-            memento_context_loaded: false,
-            memento_reflected: false,
-            current_path: None,
-            history: Vec::new(),
-            pending_uploads: uploads.iter().map(|u| (*u).into()).collect(),
-            cleared,
-            channel_id: None,
-            channel_name: None,
-            category_name: None,
-            last_active: tokio::time::Instant::now(),
-            worktree: None,
-            born_generation: 0,
-        }
-    }
-
-    pub(crate) async fn fixture(session: Option<DiscordSession>) -> (Arc<SharedData>, ChannelId) {
-        let shared = crate::services::discord::make_shared_data_for_tests();
-        let channel = ChannelId::new(5_660_003);
-        if let Some(session) = session {
-            shared.core.lock().await.sessions.insert(channel, session);
-        }
-        (shared, channel)
-    }
 }

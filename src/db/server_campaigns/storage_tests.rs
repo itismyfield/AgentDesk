@@ -1115,14 +1115,6 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
         (
             230,
             &[
-                "!table:scheduled_external_delivery_outbox",
-                "!table:scheduled_message_deliveries",
-                "!table:scheduled_messages",
-                "!table:scheduled_message_context_snapshots",
-                "!function:agentdesk_scrub_terminal_scheduled_provider_targets",
-                "!function:agentdesk_assert_scheduled_discord_mention_consumer_v1_ready",
-                "!function:agentdesk_require_scheduled_discord_mention_consumer_v1",
-                "!function:agentdesk_require_scheduled_image_consumer_v1",
                 "function:agentdesk_require_outbox_image_consumer_v1",
                 "trigger:message_outbox:trg_outbox_image_consumer_v1",
             ],

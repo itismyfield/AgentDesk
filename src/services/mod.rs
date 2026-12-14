@@ -28,8 +28,6 @@ pub use adk_engine::services::github_issue_creation;
 pub(crate) use adk_engine::services::hang_forensics;
 pub use adk_engine::services::health_diagnostics;
 pub(crate) use adk_engine::services::imsg_reply;
-#[cfg(test)]
-pub use adk_engine::services::issue_announcements;
 pub use adk_engine::services::maintenance;
 pub(crate) use adk_engine::services::message_outbox_circuit_authority;
 pub use adk_engine::services::message_outbox_recovery;

@@ -826,6 +826,10 @@ pub(in crate::services::discord) use boot_custody::{
 pub(in crate::services::discord) mod boot_reaper;
 pub mod custody_notice;
 pub use boot_reaper::reap_inflight_rows_at_boot_blocking;
+#[cfg(all(any(test, feature = "test-support"), unix))]
+pub use boot_reaper::recorded_recovery::observe_turn as observe_recorded_recovery_turn;
+#[cfg(unix)]
+pub use boot_reaper::recorded_recovery::recover_pending;
 #[cfg(any(test, feature = "test-support"))]
 pub use custody_notice::custody_notice_text;
 pub use custody_notice::fence_custody_notice;

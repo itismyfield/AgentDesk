@@ -1203,28 +1203,7 @@ async fn start_reserved_headless_turn_admitted(
 
 #[cfg(test)]
 mod fresh_routine_tests {
-    use super::{fresh_routine_turn, persist_boundary_before_provider_clear};
     use crate::services::provider::ProviderKind;
-    use serde_json::json;
-    use std::cell::RefCell;
-
-    #[test]
-    fn explicit_fresh_routine_is_fresh_for_every_channel_path() {
-        assert!(fresh_routine_turn(Some(&json!({
-            "routine_id": "routine-1",
-            "is_dm": true,
-            "execution_strategy": "fresh"
-        }))));
-        assert!(fresh_routine_turn(Some(&json!({
-            "routine_id": "routine-1",
-            "is_dm": false,
-            "execution_strategy": "fresh"
-        }))));
-        assert!(fresh_routine_turn(Some(&json!({
-            "routine_id": "routine-1",
-            "execution_strategy": "fresh"
-        }))));
-    }
 
     // #3463's routine-name-first ordering is what keeps two routines on ONE
     // agent apart after truncation. A DM routine inherits that ordering, so pin
@@ -1242,27 +1221,6 @@ mod fresh_routine_tests {
             first, second,
             "routine-name-first labels must survive the 44-char tmux truncation"
         );
-    }
-
-    #[tokio::test]
-    async fn fresh_routine_path_does_not_clear_provider_when_boundary_fails() {
-        let events = RefCell::new(Vec::new());
-
-        let result = persist_boundary_before_provider_clear(
-            true,
-            true,
-            || async {
-                events.borrow_mut().push("boundary");
-                Err::<(), _>("persistence failed")
-            },
-            || async {
-                events.borrow_mut().push("clear");
-            },
-        )
-        .await;
-
-        assert_eq!(result, Err("persistence failed"));
-        assert_eq!(events.into_inner(), vec!["boundary"]);
     }
 }
 

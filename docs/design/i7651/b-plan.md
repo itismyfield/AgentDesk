@@ -175,7 +175,7 @@ stateDiagram-v2
 
 | W34 운영 진입점 | 합류 |
 |---|---|
-| watcher 메인 루프의 세션 종료 `src/services/discord/tmux_watcher.rs:2407` | `src/services/discord/watchers/lifecycle/liveness.rs:207` |
+| watcher 메인 루프의 세션 종료: `src/services/discord/tmux_watcher.rs`의 `tmux_output_watcher_with_restore` | `src/services/discord/watchers/lifecycle/liveness.rs`의 `handle_tmux_watcher_observed_death` → `resume_aborted_restart_turn` |
 | 출력 poll의 종료 `src/services/discord/tmux_watcher/loop_poll_prologue.rs:322` | 같은 watcher 종료 통지 |
 | 생존 poll의 종료 `src/services/discord/tmux_watcher/loop_poll_prologue.rs:597` | 같은 watcher 종료 통지 |
 | 결과 없이 빠져나갈 때 감지한 종료 `src/services/discord/tmux_watcher/no_result_exits.rs:574` | 같은 watcher 종료 통지 |
@@ -200,7 +200,7 @@ stateDiagram-v2
 
 | 진입점 | `RuntimeReady` 생산 | 합류 |
 |---|---|---|
-| Discord | `src/services/discord/router/message_handler/intake_turn.rs`의 `spawn_turn_bridge` 호출 | Claude `src/services/claude_tui/hosting/fresh_lifecycle.rs:148`, `src/services/claude_tui/hosting/warm_followup.rs:508`, `src/services/claude/first_input.rs:110`, `src/services/claude/herdr_turn/first_input.rs:670`. Codex `src/services/codex/tui_session_launch.rs:498`, `src/services/codex/herdr_turn.rs:866`. 모두 `src/services/discord/turn_bridge/runtime_handoff_loop.rs:130`. |
+| Discord | [당시 `spawn_turn_bridge` 호출](https://github.com/itismyfield/AgentDesk/blob/80fd088005872462e1af934d1950cf055523fd22/src/services/discord/router/message_handler/intake_turn.rs#L1820) | Claude `src/services/claude_tui/hosting/fresh_lifecycle.rs:148`, `src/services/claude_tui/hosting/warm_followup.rs:508`, `src/services/claude/first_input.rs:110`, `src/services/claude/herdr_turn/first_input.rs:670`. Codex `src/services/codex/tui_session_launch.rs:498`, `src/services/codex/herdr_turn.rs:866`. 모두 `src/services/discord/turn_bridge/runtime_handoff_loop.rs:130`. |
 | HTTP | `src/server/routes/agents_turn_target.rs:237` → `src/services/discord/router/message_handler/headless_turn.rs`의 `spawn_turn_bridge` 호출 | 같은 provider 생산자와 같은 합류. |
 | 루틴 | `src/services/discord/health/turn_deliver.rs:453` → `src/services/discord/router/message_handler/headless_turn.rs`의 `spawn_turn_bridge` 호출 | 같은 생산자와 같은 합류. |
 | 직접 TUI | bridge와 `RuntimeReady`가 없다. 본문은 tui_o가 맡는다. | 해당 없음. |

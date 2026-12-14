@@ -117,8 +117,6 @@ async fn relay_captured(
         return delivery;
     }
     let pinned = state.requires_pinned_terminal_recovery();
-    #[cfg(all(any(test, feature = "test-support"), unix))]
-    before_claim();
     let claim = carries_body(state, text).then(|| recovery_body_claim(state, state.channel_id));
     if !pinned {
         let relay = relay_recovery_terminal_notice_with_capture(
@@ -704,20 +702,6 @@ where
         sniff_background_agent_pending,
     )
     .await
-}
-
-#[cfg(all(any(test, feature = "test-support"), unix))]
-thread_local! {
-    /// Runs once, right before a recovery or bridge handoff claims its body.
-    pub(super) static BEFORE_CLAIM: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
-}
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub(in crate::services::discord) fn before_claim() {
-    BEFORE_CLAIM.with(|slot| {
-        if let Some(run) = slot.borrow_mut().take() {
-            run();
-        }
-    });
 }
 
 #[cfg(test)]

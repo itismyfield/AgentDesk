@@ -267,13 +267,6 @@ pub async fn enqueue_outbox_pg_returning_id_with_ttl(
 }
 
 /// Enqueue an event whose dedupe identity must survive indefinitely.
-///
-/// This is intentionally narrower than the TTL helpers: callers must supply a
-/// reason/session identity that names one immutable event (for example one
-/// scheduled-message fire slot). The active partial unique index keeps the key
-/// while the row is pending or sent. A failed row releases the key so an
-/// operator or recovery path may stage a genuine retry. On duplicate, the
-/// existing row id is returned so callers retain an auditable handoff link.
 pub async fn enqueue_outbox_pg_returning_id_with_persistent_dedupe(
     pool: &PgPool,
     message: OutboxMessage<'_>,
@@ -826,8 +819,6 @@ pub async fn gc_stale_outbox_rows(pool: &PgPool) -> Result<(u64, u64, u64), sqlx
         "DELETE FROM message_outbox
           WHERE status = 'sent'
             AND created_at < NOW() - INTERVAL '30 days'
-            -- NULL expiry + a live dedupe key is an intentional permanent
-            -- sentinel (scheduled-message fire slots use this contract).
             AND NOT (dedupe_key IS NOT NULL AND dedupe_expires_at IS NULL)",
     )
     .execute(pool)
@@ -1051,12 +1042,12 @@ mod postgres_source_contract_tests {
         }
     }
 
-    fn scheduled_message_for_slot(reason_code: &str) -> OutboxMessage<'_> {
+    fn notice_for_slot(reason_code: &str) -> OutboxMessage<'_> {
         OutboxMessage {
             target: "channel:4424",
-            content: "scheduled announcement",
+            content: "announcement",
             bot: "announce",
-            source: "scheduled_message",
+            source: "system",
             reason_code: Some(reason_code),
             session_key: None,
         }
@@ -1151,10 +1142,10 @@ mod postgres_source_contract_tests {
 
         let first_id = enqueue_outbox_pg_returning_id_with_persistent_dedupe(
             &pool,
-            scheduled_message_for_slot("scheduled_message:v1:test:1000"),
+            notice_for_slot("system:v1:test:1000"),
         )
         .await
-        .expect("enqueue first scheduled-message slot");
+        .expect("enqueue first outbox slot");
         sqlx::query(
             "UPDATE message_outbox
                 SET created_at = NOW() - INTERVAL '2 hours'
@@ -1167,10 +1158,10 @@ mod postgres_source_contract_tests {
 
         let duplicate_id = enqueue_outbox_pg_returning_id_with_persistent_dedupe(
             &pool,
-            scheduled_message_for_slot("scheduled_message:v1:test:1000"),
+            notice_for_slot("system:v1:test:1000"),
         )
         .await
-        .expect("dedupe the same old scheduled-message slot");
+        .expect("dedupe the same old outbox slot");
         assert_eq!(duplicate_id, first_id);
         assert_eq!(row_count(&pool).await, 1);
         let dedupe_expires_at: Option<chrono::DateTime<chrono::Utc>> =
@@ -1183,10 +1174,10 @@ mod postgres_source_contract_tests {
 
         let next_slot_id = enqueue_outbox_pg_returning_id_with_persistent_dedupe(
             &pool,
-            scheduled_message_for_slot("scheduled_message:v1:test:2000"),
+            notice_for_slot("system:v1:test:2000"),
         )
         .await
-        .expect("enqueue a distinct scheduled-message slot");
+        .expect("enqueue a distinct outbox slot");
         assert_ne!(next_slot_id, first_id);
         assert_eq!(row_count(&pool).await, 2);
     }
@@ -1273,8 +1264,8 @@ mod postgres_held_gc_tests {
                 target: "channel:4465",
                 content: "persistent",
                 bot: "notify",
-                source: "scheduled_message",
-                reason_code: Some("scheduled_message:v1:gc-test:slot"),
+                source: "system",
+                reason_code: Some("system:v1:gc-test:slot"),
                 session_key: None,
             },
         )

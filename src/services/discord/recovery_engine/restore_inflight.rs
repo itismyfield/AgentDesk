@@ -116,7 +116,7 @@ pub async fn restore_inflight_states(
     #[cfg(unix)]
     let channels: Vec<u64> = states.iter().map(|state| state.channel_id).collect();
     for mut state in states {
-        if replay_hold::hold_agy_imessage(&state) {
+        if state.agy_recorded_output || replay_hold::hold_agy_imessage(&state) {
             continue;
         }
         #[cfg(unix)]
