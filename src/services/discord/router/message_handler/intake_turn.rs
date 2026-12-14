@@ -272,7 +272,6 @@ pub(super) async fn handle_text_message(
         } else {
             None
         };
-        let session_was_cleared = taken.map(|(_, cleared)| cleared);
         let provider = settings_provider;
         let (session_id, memento_context_loaded, current_path, auto_start_provider_isolated) =
             match session_info {
@@ -639,13 +638,14 @@ pub(super) async fn handle_text_message(
             return pre_admission_control::handled_locally(owner).await;
         };
         // #5660 [R2]: classification passed; the mailbox claim still follows below.
-        let taken_cleared = if let Some(cleared) = session_was_cleared {
-            cleared
+        let (taken_upload_count, taken_cleared) = if let Some(taken) = taken {
+            taken
         } else {
             let (taken_uploads, cleared) =
                 pre_admission_control::take_channel_input_state(shared, original_channel_id).await;
+            let count = taken_uploads.len();
             pending_uploads.splice(0..0, taken_uploads);
-            cleared
+            (count, cleared)
         };
         let session_was_cleared = intake_runtime_transition.session_was_cleared(taken_cleared);
         let goal_fresh = matches!(turn_goal_kind, GoalCommandKind::FreshStart);
@@ -708,13 +708,15 @@ pub(super) async fn handle_text_message(
                     drop(intake_runtime_transition);
                     #[cfg(unix)]
                     if let Some(owner) = owner {
+                        pending_uploads.truncate(taken_upload_count);
                         let _ = super::super::super::admin_host_guard::return_intake_input(
                             shared, original_channel_id, (pending_uploads, None),
                         ).await;
                         owner.defer_before_submit(reason);
                         return Ok(crate::services::discord::router::deferred_execution(channel_id));
                     }
-                    let _ = reason;
+                    #[cfg(not(unix))]
+                    let _ = (reason, taken_upload_count);
                     super::super::intake_dispatch::hand_back_race_lost(_queued_drain, &mut pending_uploads)?;
                     return race_loss::handle_race_loss_enqueue(
                         http, shared, token, &provider, channel_id, original_channel_id,
