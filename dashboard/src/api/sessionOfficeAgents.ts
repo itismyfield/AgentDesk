@@ -1,3 +1,4 @@
+import { parsePgTimestamp } from "../lib/pgTimestamp";
 import type { Agent, AuditLogEntry } from "../types";
 import { agentListResponseSchema, type AgentListResponse } from "./generated/dashboardResponses";
 import { getDashboardSession } from "./dashboardAuth";
@@ -13,7 +14,6 @@ function normalizeAgent(agent: Agent): Agent {
 
 function normalizeListedAgent(agent: AgentListResponse["agents"][number]): Agent {
   const { cli_provider, status, created_at, ...fields } = agent;
-  const created = created_at === null ? 0 : Date.parse(created_at);
   const provider = cli_provider === "claude" || cli_provider === "codex" ||
     cli_provider === "gemini" || cli_provider === "copilot" ||
     cli_provider === "antigravity" || cli_provider === "api" ? cli_provider : undefined;
@@ -23,7 +23,7 @@ function normalizeListedAgent(agent: AgentListResponse["agents"][number]): Agent
     avatar_emoji: agent.avatar_emoji ?? "",
     cli_provider: provider,
     status: status === "idle" || status === "working" || status === "break" ? status : "offline",
-    created_at: Number.isFinite(created) ? created : 0,
+    created_at: parsePgTimestamp(created_at) ?? 0,
   };
 }
 
