@@ -525,6 +525,7 @@ pub async fn enqueue_outbox_pg_with_ttl_origin(
         None,
         origin,
         producer_turn_nonce,
+        false,
     )
     .await?;
     tx.commit().await?;
@@ -586,7 +587,29 @@ pub(crate) async fn enqueue_outbox_pg_on_tx_with_ttl_and_attachment(
     dedupe_ttl_secs: i64,
     attachment: Option<OutboxAttachment<'_>>,
 ) -> Result<Option<i64>, OutboxEnqueueError> {
-    enqueue_outbox_pg_on_tx_with_ttl_origin(tx, message, dedupe_ttl_secs, attachment, None, None)
+    enqueue_outbox_pg_on_tx_with_ttl_origin(
+        tx,
+        message,
+        dedupe_ttl_secs,
+        attachment,
+        None,
+        None,
+        false,
+    )
+    .await
+}
+
+pub(crate) async fn enqueue_remote_agent_on_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    message: OutboxMessage<'_>,
+    dedupe_ttl_secs: i64,
+) -> Result<Option<i64>, OutboxEnqueueError> {
+    if !crate::domain::outbound::outbox::source::is_remote_agent_source(message.source) {
+        return Err(OutboxEnqueueError::SourceNotAllowed {
+            source: message.source.to_owned(),
+        });
+    }
+    enqueue_outbox_pg_on_tx_with_ttl_origin(tx, message, dedupe_ttl_secs, None, None, None, true)
         .await
 }
 
@@ -597,8 +620,11 @@ async fn enqueue_outbox_pg_on_tx_with_ttl_origin(
     attachment: Option<OutboxAttachment<'_>>,
     origin: Option<&crate::services::cluster::intake_router_hook::owner_record::output::Artifact>,
     producer_turn_nonce: Option<&str>,
+    remote_mailbox: bool,
 ) -> Result<Option<i64>, OutboxEnqueueError> {
-    validate_outbox_source(message.source)?;
+    if !remote_mailbox {
+        validate_outbox_source(message.source)?;
+    }
     let (filename, content_type, data) = attachments::parts(attachment);
     let reason_code = normalized_reason_code(message.reason_code);
     let session_key = normalized_session_key(message.target, message.session_key);

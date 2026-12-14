@@ -6021,6 +6021,20 @@
   },
   {
     "category": "integrations",
+    "description": "Discover the OAuth issuer and read, reply, and subscription scopes for the remote mailbox MCP resource. No mailbox contents are returned.",
+    "method": "GET",
+    "path": "/api/integrations/remote-agent/.well-known/oauth-protected-resource",
+    "subcategory": "remote_agent"
+  },
+  {
+    "category": "integrations",
+    "description": "Private remote mailbox MCP endpoint. It requires a scoped OAuth access token for the configured issuer, principal, and resource. It supports request.created webhook subscriptions and read_remote_request/reply_remote_request. Disabled by default; no generic AgentDesk Bearer or tailnet authorization applies.",
+    "method": "POST",
+    "path": "/api/integrations/remote-agent/mcp",
+    "subcategory": "remote_agent"
+  },
+  {
+    "category": "integrations",
     "description": "List Discord bindings",
     "method": "GET",
     "path": "/api/discord/bindings",

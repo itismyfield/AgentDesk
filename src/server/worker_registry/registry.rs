@@ -251,6 +251,20 @@ impl SupervisedWorkerRegistry {
                 });
                 Ok(None)
             }
+            ServerWorkerId::RemoteAgentMailbox => {
+                let Some(pool) = self
+                    .pg_pool
+                    .clone()
+                    .filter(|_| crate::config::remote_agents::has_work())
+                else {
+                    self.log_skip(spec, "remote mailbox disabled");
+                    return Ok(None);
+                };
+                self.register_leader_tokio(spec, move || {
+                    super::remote_agent_worker::run(pool.clone())
+                });
+                Ok(None)
+            }
             ServerWorkerId::DelegationResultCards => {
                 let Some(pool) = self.pg_pool.clone() else {
                     self.log_skip(spec, "postgres pool unavailable");

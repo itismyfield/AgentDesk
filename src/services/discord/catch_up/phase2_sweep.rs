@@ -366,6 +366,38 @@ async fn recover_messages<A: CatchUpDiscordApi + ?Sized>(
             progress.stats.skipped += 1;
             continue;
         }
+        match adk_runtime::services::remote_agent_mailbox::historical_message(
+            shared.pg_pool.as_ref(),
+            channel_id.get(),
+            mid,
+        )
+        .await
+        {
+            Ok(true) => {
+                progress.stats.duplicate += 1;
+                progress.frontier.recovered(mid);
+                progress.phase2_checkpoint =
+                    advance_phase2_checkpoint(progress.phase2_checkpoint, mid);
+                continue;
+            }
+            Ok(false) => {}
+            Err(error) => {
+                tracing::warn!(%error, %channel_id, mid, "remote mailbox custody lookup deferred");
+                progress.frontier.seal(mid);
+                progress.phase2_retry_after = rearm_catch_up_retry_after_defer(
+                    shared,
+                    channel_id,
+                    progress.frontier.retry_cursor(progress.phase2_checkpoint),
+                    evidence
+                        .consumed_retry_states_this_cycle
+                        .get(&channel_id)
+                        .copied(),
+                    clock,
+                );
+                progress.stats.deferred += 1;
+                break;
+            }
+        }
         let (rejection, deferred_human_rejection) = super::classification::catch_up_turn_rejection(
             msg,
             current_bot_user_id,

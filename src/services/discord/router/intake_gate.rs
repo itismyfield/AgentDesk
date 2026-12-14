@@ -16,6 +16,7 @@ mod gate;
 #[cfg(all(test, unix))]
 mod live_entry_tests;
 mod queue_effects;
+mod remote_agent;
 mod reply_context;
 pub(super) mod stale_turn;
 
@@ -239,6 +240,9 @@ pub(in crate::services::discord) async fn handle_event(
                 let (pool, forum) = (data.shared.pg_pool.as_ref(), thread_parent.as_ref());
                 let forum = forum.map(|(parent, _)| *parent);
                 if super::super::decisions::ingress::consumes(ctx, pool, new_message, forum).await {
+                    return Ok(());
+                }
+                if remote_agent::consumes(ctx, data, new_message, forum).await? {
                     return Ok(());
                 }
 

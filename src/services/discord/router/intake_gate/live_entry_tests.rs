@@ -49,6 +49,7 @@ impl Branch {
 struct HttpState {
     calls: Arc<Mutex<Vec<(Method, String)>>>,
     notices: Arc<Mutex<Vec<String>>>,
+    posts: Arc<Mutex<Vec<Value>>>,
 }
 
 async fn discord_http(State(state): State<HttpState>, request: Request<Body>) -> Response {
@@ -83,6 +84,7 @@ async fn discord_http(State(state): State<HttpState>, request: Request<Body>) ->
             .await
             .unwrap();
         let body: Value = serde_json::from_slice(&body).unwrap();
+        state.posts.lock().unwrap().push(body.clone());
         state
             .notices
             .lock()
@@ -115,6 +117,7 @@ struct Transport {
     ctx: serenity::Context,
     calls: Arc<Mutex<Vec<(Method, String)>>>,
     notices: Arc<Mutex<Vec<String>>>,
+    posts: Arc<Mutex<Vec<Value>>>,
     http: tokio::task::JoinHandle<()>,
     gateway: tokio::task::JoinHandle<()>,
 }
@@ -132,11 +135,13 @@ impl Transport {
             discord_mock::start(discord_mock::DiscordMockState::new()).await;
         let calls = Arc::new(Mutex::new(Vec::new()));
         let notices = Arc::new(Mutex::new(Vec::new()));
+        let posts = Arc::new(Mutex::new(Vec::new()));
         let app = axum::Router::new()
             .fallback(discord_http)
             .with_state(HttpState {
                 calls: calls.clone(),
                 notices: notices.clone(),
+                posts: posts.clone(),
             });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let proxy = format!("http://{}", listener.local_addr().unwrap());
@@ -146,6 +151,7 @@ impl Transport {
             ctx,
             calls,
             notices,
+            posts,
             http,
             gateway,
         }
@@ -557,4 +563,114 @@ fn drain_and_idle_backlog_ask_to_resend_a_lost_input() {
         "drain_and_idle_backlog_ask_to_resend_a_lost_input",
         &[Branch::DrainMode, Branch::IdleBacklog],
     );
+}
+
+#[test]
+fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_pg() {
+    use crate::config::remote_agents;
+    use crate::db::test_postgres_db::TestPostgresDb;
+    use crate::services::discord::herdr_terminate::route_tests;
+    use crate::services::discord::{health::HealthRegistry, outbound::send_gate};
+    use adk_runtime::services::remote_agent_mailbox as mailbox;
+
+    if !route_tests::in_child(concat!(
+        module_path!(),
+        "::remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_pg"
+    )) {
+        return;
+    }
+    let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    route_tests::current_thread().block_on(async {
+        let database = TestPostgresDb::create().await;
+        let pool = database.connect_and_migrate().await;
+        let transport = Transport::start().await;
+        let bot = transport.ctx.cache.current_user().id.get();
+        let channel = serenity::ChannelId::new(940_632_609_000_000);
+        let config: crate::config::Config = serde_json::from_value(json!({
+            "server": {},
+            "remote_agents": {
+                "bindings": [{"channel_id":channel.get(),"ingress_bot_user_id":bot,"service":"dot","peer":"pilot"}],
+                "peers":{"pilot":{"subject":"pilot-owner","mailbox_id":"pilot","home_node":"test-node","callback_host":"callback.example"}},
+                "oauth":{
+                    "resource":"https://mailbox.example/api/integrations/remote-agent/mcp",
+                    "issuer":"https://id.example",
+                    "introspection_url":"https://id.example/introspect",
+                    "client_id":"fixture","client_secret_env":"MAILBOX_FIXTURE_SECRET"
+                }
+            }
+        })).unwrap();
+        remote_agents::install(&config, std::collections::BTreeSet::from([channel.get()]));
+        let mut message = discord_mock::user_message(940_632_609_000_001, "  original  ");
+        message.channel_id = channel;
+        message.guild_id = Some(serenity::GuildId::new(96_326_000_999));
+        let id = message.id.get();
+        let guild = message.guild_id.unwrap().get();
+        let shared = crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        {
+            let mut settings = shared.settings.write().await;
+            settings.owner_user_id = Some(message.author.id.get());
+            settings.allowed_channel_ids = vec![channel.get()];
+            settings.allow_all_users = true;
+        }
+        let data = Data {
+            shared: shared.clone(),
+            token: "test-token".into(),
+            provider: ProviderKind::Claude,
+        };
+        let mut other = message.clone();
+        other.author.id = serenity::UserId::new(message.author.id.get() + 1);
+        other.id = serenity::MessageId::new(id + 1);
+        let other_id = other.id.get();
+        let rejected = serenity::FullEvent::Message { new_message: other };
+        router::handle_event(&transport.ctx, &rejected, &data).await.unwrap();
+        assert!(!mailbox::contains_message(&pool, other_id).await.unwrap());
+
+        let event = serenity::FullEvent::Message { new_message: message };
+        sqlx::query("ALTER TABLE remote_agent_requests ADD CONSTRAINT fixture_refuse CHECK (false)")
+            .execute(&pool).await.unwrap();
+        assert!(router::handle_event(&transport.ctx, &event, &data).await.is_err());
+        assert!(!mailbox::contains_message(&pool, id).await.unwrap());
+        sqlx::query("ALTER TABLE remote_agent_requests DROP CONSTRAINT fixture_refuse")
+            .execute(&pool).await.unwrap();
+        router::handle_event(&transport.ctx, &event, &data).await.unwrap();
+        router::handle_event(&transport.ctx, &event, &data).await.unwrap();
+        let stored: (i64, Option<String>) = sqlx::query_as(
+            "SELECT count(*), min(request_text) FROM remote_agent_requests WHERE discord_message_id=$1",
+        ).bind(id.to_string()).fetch_one(&pool).await.unwrap();
+        assert_eq!(stored, (1, Some("  original  ".into())));
+        assert!(mailbox::historical_message(Some(&pool), channel.get(), id).await.unwrap());
+        assert!(!mailbox::historical_message(Some(&pool), channel.get(), other_id).await.unwrap());
+        assert!(mailbox::historical_message(None, channel.get(), id).await.is_err());
+        assert!(!mailbox::historical_message(None, channel.get() + 1, id).await.unwrap());
+        assert!(mailbox_snapshot(&shared, channel).await.intervention_queue.is_empty());
+        assert!(transport.notices.lock().unwrap().is_empty());
+        assert!(!shared.dispatch.intake_dedup.contains_key(&format!("mid:{id}")));
+        let request: (uuid::Uuid, String, String) = sqlx::query_as(
+            "SELECT request_id, peer_identity, mailbox_id FROM remote_agent_requests WHERE discord_message_id=$1",
+        ).bind(id.to_string()).fetch_one(&pool).await.unwrap();
+        let access = mailbox::Access { peer_identity: &request.1, mailbox_id: &request.2,
+            expires_at: chrono::Utc::now() + chrono::Duration::minutes(1) };
+        let receipt = mailbox::reply(&pool, request.0, access, "/clear @everyone https://example.test/").await.unwrap();
+        let delivery = mailbox::begin_delivery(&pool, receipt.outbox_id).await.unwrap().unwrap();
+        shared.http.cached_serenity_ctx.set(transport.ctx.clone()).ok().unwrap();
+        let registry = HealthRegistry::new();
+        registry.register("claude".into(), shared).await;
+        assert!(send_gate::remote_mailbox_port(&registry, (channel.get(), guild, bot + 1)).await.is_err());
+        assert!(send_gate::remote_mailbox_port(&registry, (channel.get(), guild + 1, bot)).await.is_err());
+        let port = send_gate::remote_mailbox_port(&registry, (channel.get(), guild, bot)).await.unwrap();
+        assert_ne!(port.post(&delivery.content, "fixture-remote-mailbox").await.unwrap(), 0);
+        {
+            let posts = transport.posts.lock().unwrap();
+            assert_eq!(posts.len(), 1);
+            assert_eq!(posts[0]["content"], json!("/clear @everyone https://example.test/"));
+            assert_eq!(posts[0]["allowed_mentions"]["parse"], json!([]));
+            assert_eq!(posts[0]["allowed_mentions"]["replied_user"], json!(false));
+            assert_eq!(posts[0]["flags"], json!(4));
+            assert_eq!(posts[0]["nonce"], json!("fixture-remote-mailbox"));
+            assert_eq!(posts[0]["enforce_nonce"], json!(true));
+        }
+        pool.close().await;
+        database.drop().await;
+    });
+    drop(root);
 }

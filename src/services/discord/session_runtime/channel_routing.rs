@@ -146,6 +146,9 @@ pub async fn validate_rest_channel_routing_with_parent(
         ),
         _ => (None, None),
     };
+    if crate::config::remote_agents::blocks_local(channel_id.get(), parent.map(|id| id.get())) {
+        return Err(settings::BotChannelRoutingGuardFailure::ChannelNotAllowed);
+    }
     // Cached category names never affected routing; keep the policy's parent name live.
     let parent_name = if let Some(parent_id) = parent {
         match parent_id.to_channel(http).await {

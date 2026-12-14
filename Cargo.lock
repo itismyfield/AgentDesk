@@ -243,6 +243,7 @@ dependencies = [
  "rand 0.8.8",
  "regex",
  "reqwest",
+ "ring",
  "rquickjs",
  "same-file",
  "serde",

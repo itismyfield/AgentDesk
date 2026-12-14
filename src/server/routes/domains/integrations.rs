@@ -71,4 +71,16 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
             .route("/discord/channels/{id}", get(discord::channel_info)),
         state,
     )
+    .merge(
+        Router::new()
+            .route(
+                "/integrations/remote-agent/mcp",
+                post(super::super::remote_agent_mcp::handle),
+            )
+            .route(
+                "/integrations/remote-agent/.well-known/oauth-protected-resource",
+                get(super::super::remote_agent_mcp::metadata),
+            )
+            .layer(axum::extract::DefaultBodyLimit::max(16_384)),
+    )
 }

@@ -78,6 +78,77 @@ pub(crate) fn install_boot_snapshots(
     Ok(())
 }
 
+async fn remote_mailbox_history(
+    config: &crate::config::Config,
+    pool: Option<&sqlx::PgPool>,
+) -> Result<std::collections::BTreeSet<u64>> {
+    use adk_runtime::services::remote_agent_mailbox as mailbox;
+    let Some(pool) = pool else {
+        anyhow::ensure!(
+            config.remote_agents.is_empty(),
+            "remote_agents requires PostgreSQL"
+        );
+        return Ok(Default::default());
+    };
+    for binding in &config.remote_agents.bindings {
+        let channel = binding.channel_id;
+        let id = channel.to_string();
+        let local = sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT 1 FROM sessions WHERE channel_id=$1 OR thread_channel_id=$1)
+                 OR EXISTS (SELECT 1 FROM intake_outbox WHERE channel_id=$1 AND status IN ('pending','claimed','accepted','spawned'))
+                 OR EXISTS (SELECT 1 FROM intake_session_owners WHERE raw_channel_id=$1 AND status='active')",
+        )
+        .bind(&id)
+        .fetch_one(pool)
+        .await?;
+        let queued =
+            tokio::task::spawn_blocking(move || remote_channel_queue_files(channel)).await??;
+        anyhow::ensure!(
+            !local && !queued,
+            "remote_agents v1 requires a new channel without local input custody"
+        );
+    }
+    mailbox::historical_channels(pool)
+        .await?
+        .into_iter()
+        .map(|id| id.parse().context("invalid remote mailbox channel"))
+        .collect()
+}
+
+fn remote_channel_queue_files(channel: u64) -> Result<bool> {
+    use std::fs;
+    use std::io::ErrorKind;
+
+    let root = crate::services::discord::runtime_store::discord_pending_queue_root()
+        .ok_or_else(|| anyhow::anyhow!("remote_agents requires a runtime root"))?;
+    let providers = match fs::read_dir(root) {
+        Ok(providers) => providers,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error.into()),
+    };
+    let files = [format!("{channel}.json"), format!("{channel}.dispatch")];
+    for provider in providers {
+        let provider = provider?;
+        if !provider.file_type()?.is_dir() {
+            continue;
+        }
+        for bot in fs::read_dir(provider.path())? {
+            let bot = bot?;
+            if !bot.file_type()?.is_dir() {
+                continue;
+            }
+            for filename in &files {
+                match fs::symlink_metadata(bot.path().join(filename)) {
+                    Ok(_) => return Ok(true),
+                    Err(error) if error.kind() == ErrorKind::NotFound => {}
+                    Err(error) => return Err(error.into()),
+                }
+            }
+        }
+    }
+    Ok(false)
+}
+
 pub(crate) async fn prepare_session_hosts_boot(
     candidate: crate::config::session_hosts::BootSessionHosts,
     pool: Option<&sqlx::PgPool>,
@@ -102,8 +173,10 @@ pub(crate) async fn prepare_and_install_boot_snapshots(
         crate::config::retired_providers::warn_retired_provider_refs(config);
         let candidate = crate::config::session_hosts::BootSessionHosts::from_config(config)?;
         let selection = prepare_session_hosts_boot(candidate, pool).await;
+        let history = remote_mailbox_history(config, pool).await?;
         crate::services::session_host::policy::boot_grants::prepare(selection.hosts()).await;
         install_boot_snapshots(config, selection)?;
+        crate::config::remote_agents::install(config, history);
         crate::cli::dcserver::decision_boot::initialize_staged()
             .await
             .map_err(anyhow::Error::msg)

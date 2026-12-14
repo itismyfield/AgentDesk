@@ -53,6 +53,12 @@ async fn kickoff_queue_channel_inner(
     lane: KickoffLane,
 ) -> IdleQueueKickoffChannelOutcome {
     let shared = deps.shared;
+    if crate::config::remote_agents::blocks_local(
+        channel_id.get(),
+        session_runtime::known_thread_parent(channel_id),
+    ) {
+        return IdleQueueKickoffChannelOutcome::default();
+    }
     // An owner's queue is driven by its owner after a completion, never dequeued here.
     #[cfg(unix)]
     if queue_io::input_ingress::installed(&shared.mailbox(channel_id)).await == Ok(true) {

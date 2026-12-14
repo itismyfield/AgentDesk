@@ -1,6 +1,8 @@
 //! Authorization combines static source policy with the live agent registry.
 
-use crate::domain::outbound::outbox::source::{is_allowed_static_source, is_static_notice_kind};
+use crate::domain::outbound::outbox::source::{
+    is_allowed_static_source, is_remote_agent_source, is_static_notice_kind,
+};
 use crate::services::discord::org_schema;
 
 pub const IMESSAGE_INPUT_NOTICE_SOURCE: &str = "imessage_input_notice";
@@ -48,9 +50,10 @@ pub struct SendSourcePolicyError {
 
 /// Capture static notice identity at production time, before agent configuration changes.
 pub(crate) fn is_registered_nonbody_source(source: &str) -> bool {
-    crate::config::snapshot()
-        .is_some_and(|config| !config.agents.iter().any(|agent| agent.id == source))
-        && is_static_notice_kind(source)
+    is_remote_agent_source(source)
+        || (crate::config::snapshot()
+            .is_some_and(|config| !config.agents.iter().any(|agent| agent.id == source))
+            && is_static_notice_kind(source))
 }
 
 fn config_knows_agent(role_id: &str) -> Option<bool> {
@@ -76,7 +79,7 @@ pub fn validate_send_source_for(
     source: &str,
     caller: SendCallerClass,
 ) -> Result<(), SendSourcePolicyError> {
-    let exact = !source.is_empty() && source.trim() == source;
+    let exact = !source.is_empty() && source.trim() == source && !is_remote_agent_source(source);
     let static_allowed = exact && is_allowed_static_source(source, caller.mask());
     let known_agent = exact && is_known_agent(source);
     if static_allowed || known_agent {
@@ -159,6 +162,22 @@ mod tests {
             static_source_count(SendCallerClass::LoopbackInternal.mask()),
             CURRENT_LOOPBACK_LABELS.len() + NEW_LOOPBACK_LABELS.len()
         );
+    }
+
+    #[test]
+    fn remote_mailbox_sources_cannot_be_minted_by_a_generic_send_caller() {
+        use crate::domain::outbound::outbox::source::{REMOTE_AGENT_REPLY, REMOTE_AGENT_TIMEOUT};
+        for label in [REMOTE_AGENT_REPLY, REMOTE_AGENT_TIMEOUT] {
+            assert!(super::is_registered_nonbody_source(label));
+            for caller in [
+                SendCallerClass::LoopbackInternal,
+                SendCallerClass::Cli,
+                SendCallerClass::Dashboard,
+                SendCallerClass::Unknown,
+            ] {
+                assert!(validate_send_source_for(label, caller).is_err());
+            }
+        }
     }
 
     #[test]

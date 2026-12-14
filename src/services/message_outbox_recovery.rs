@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use sqlx::{PgPool, Postgres, Transaction};
 
-use crate::domain::outbound::outbox::source::RETIRED_SEND_SOURCES;
+use crate::domain::outbound::outbox::source::{RETIRED_SEND_SOURCES, is_remote_agent_source};
 use crate::services::message_outbox::validate_outbox_source;
 use crate::services::message_outbox_recovery_support::{
     FailedOutboxInspection, OutboxRow, RedriveOutcome, load_rows, outcome, semantic_key,
@@ -59,10 +59,9 @@ pub async fn redrive_failed_rows(
 ) -> Result<Vec<RedriveOutcome>, RecoveryError> {
     let mut tx = pool.begin().await?;
     let rows = load_rows(&mut *tx, ids, !dry_run).await?;
-    for row in rows
-        .iter()
-        .filter(|row| !RETIRED_SEND_SOURCES.contains(&row.source.as_str()))
-    {
+    for row in rows.iter().filter(|row| {
+        !RETIRED_SEND_SOURCES.contains(&row.source.as_str()) && !is_remote_agent_source(&row.source)
+    }) {
         validate_outbox_source(&row.source).map_err(|_| RecoveryError::SourceNotAllowed {
             id: row.id,
             label: row.source.clone(),
@@ -102,6 +101,9 @@ pub async fn redrive_failed_rows(
                     tracing::warn!(outbox_id = id, "retired_source: refusing outbox redrive");
                 }
                 ("retired_source", None)
+            }
+            Some(row) if is_remote_agent_source(&row.source) => {
+                ("remote_delivery_not_redriven", None)
             }
             Some(row) if canonical.get(&semantic_key(row)).copied() != Some(*id) => (
                 "duplicate_failed_identity",

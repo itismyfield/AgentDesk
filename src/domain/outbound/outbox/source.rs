@@ -94,6 +94,13 @@ const POLICIES: &[SourcePolicy] = &[
 
 pub const RETIRED_SEND_SOURCES: &[&str] = &["merge-automation"];
 
+pub const REMOTE_AGENT_REPLY: &str = "remote_agent_reply";
+pub const REMOTE_AGENT_TIMEOUT: &str = "remote_agent_timeout";
+
+pub fn is_remote_agent_source(source: &str) -> bool {
+    matches!(source, REMOTE_AGENT_REPLY | REMOTE_AGENT_TIMEOUT)
+}
+
 pub(crate) fn is_static_notice_kind(source: &str) -> bool {
     let Some(policy) = POLICIES
         .iter()

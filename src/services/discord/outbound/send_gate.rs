@@ -136,6 +136,88 @@ pub async fn post_routing_notice(
     .map_err(|error| ("500 Internal Server Error", error))
 }
 
+pub struct RemoteMailboxPort {
+    http: std::sync::Arc<serenity::Http>,
+    channel: ChannelId,
+}
+
+pub async fn remote_mailbox_port(
+    registry: &impl RuntimeHealth,
+    (channel, guild, bot): (u64, u64, u64),
+) -> Result<RemoteMailboxPort, &'static str> {
+    let channel = std::num::NonZeroU64::new(channel)
+        .map(|id| ChannelId::new(id.get()))
+        .ok_or("409 Conflict")?;
+    if guild == 0 || bot == 0 {
+        return Err("409 Conflict");
+    }
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        for (_, shared) in registry.unbound_runtime_snapshot().await.entries {
+            let Some(http) = shared.serenity_http_or_token_fallback() else {
+                continue;
+            };
+            let cached = shared.http.cached_serenity_ctx.get();
+            let matches = if let Some(ctx) = cached {
+                ctx.cache.current_user().id.get() == bot
+            } else {
+                http.get_current_user()
+                    .await
+                    .is_ok_and(|user| user.id.get() == bot)
+            };
+            if !matches {
+                continue;
+            }
+            match channel.to_channel(&http).await {
+                Ok(serenity::Channel::Guild(verified))
+                    if verified.id == channel
+                        && verified.guild_id.get() == guild
+                        && verified.kind == serenity::ChannelType::Text =>
+                {
+                    return Ok(RemoteMailboxPort { http, channel });
+                }
+                Ok(_) => return Err("409 Conflict"),
+                Err(error) => return Err(remote_mailbox_status(&error)),
+            }
+        }
+        Err("503 Service Unavailable")
+    })
+    .await
+    .map_err(|_| "503 Service Unavailable")?
+}
+
+fn remote_mailbox_status(error: &serenity::Error) -> &'static str {
+    if matches!(error, serenity::Error::Http(serenity::http::HttpError::UnsuccessfulRequest(response))
+        if matches!(response.status_code.as_u16(), 400 | 401 | 403 | 404 | 413 | 422))
+    {
+        "409 Conflict"
+    } else {
+        "503 Service Unavailable"
+    }
+}
+
+impl RemoteMailboxPort {
+    pub async fn post(&self, content: &str, nonce: &str) -> Result<u64, &'static str> {
+        let content =
+            super::super::http::discord_content_or_zwsp(content).map_err(|_| "409 Conflict")?;
+        let message = serenity::CreateMessage::new()
+            .content(content)
+            .allowed_mentions(serenity::CreateAllowedMentions::new().replied_user(false))
+            .flags(serenity::MessageFlags::SUPPRESS_EMBEDS)
+            .nonce(serenity::model::channel::Nonce::String(nonce.to_string()))
+            .enforce_nonce(true);
+        let send = super::raw_output::request(
+            self.channel,
+            super::raw_output::Operation::Post,
+            self.channel.send_message(&self.http, message),
+        );
+        tokio::time::timeout(std::time::Duration::from_secs(5), send)
+            .await
+            .map_err(|_| "503 Service Unavailable")?
+            .map(|message| message.id.get())
+            .map_err(|error| remote_mailbox_status(&error))
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn send_message_with_backends_and_delivery_options(
     registry: &(impl RuntimeHealth + ChannelRuntimeHttp),

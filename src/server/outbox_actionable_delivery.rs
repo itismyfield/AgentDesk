@@ -14,6 +14,8 @@ use super::PendingMessageOutboxRow;
 use crate::domain::outbound::outbox::source::RETIRED_SEND_SOURCES;
 use crate::services::discord::health::HealthRegistry;
 
+#[path = "outbox_actionable_delivery/remote_agent.rs"]
+mod remote_agent;
 #[path = "outbox_actionable_delivery/routine_incident.rs"]
 pub(super) mod routine_incident;
 #[cfg(test)]
@@ -143,6 +145,9 @@ pub(super) async fn deliver(
     pg_pool: &PgPool,
     row: &PendingMessageOutboxRow,
 ) -> (String, String) {
+    if crate::domain::outbound::outbox::source::is_remote_agent_source(&row.source) {
+        return remote_agent::deliver(registry, pg_pool, row).await;
+    }
     if RETIRED_SEND_SOURCES.contains(&row.source.as_str()) {
         return ("retired_source".into(), "retired_source".into());
     }
@@ -246,6 +251,9 @@ pub(super) fn failure_action(
     row: &PendingMessageOutboxRow,
     status: &str,
 ) -> super::MessageOutboxFailureAction {
+    if crate::domain::outbound::outbox::source::is_remote_agent_source(&row.source) {
+        return remote_agent::failure_action(row.retry_count, status);
+    }
     if status.starts_with("403 ")
         || status.starts_with("422 ")
         || row.attachment.is_err()

@@ -17,6 +17,8 @@ use crate::eventbus::{BatchBuffer, BroadcastTx};
 use crate::services::cluster::node_registry::ClusterRuntime;
 
 mod registry;
+#[path = "remote_agent_worker.rs"]
+mod remote_agent_worker;
 mod status;
 
 #[cfg(test)]
@@ -66,6 +68,7 @@ enum ServerWorkerId {
     RateLimitSync,
     MaintenanceScheduler,
     MessageOutbox,
+    RemoteAgentMailbox,
     DelegationResultCards,
     DispatchOutbox,
     DmReplyRetry,
@@ -193,7 +196,7 @@ pub(crate) struct WorkerSpec {
     pub(crate) notes: &'static str,
 }
 
-pub(crate) const WORKER_SPECS: [WorkerSpec; 13] = [
+pub(crate) const WORKER_SPECS: [WorkerSpec; 14] = [
     WorkerSpec {
         id: ServerWorkerId::GithubSync,
         name: "github_sync_loop",
@@ -268,6 +271,21 @@ pub(crate) const WORKER_SPECS: [WorkerSpec; 13] = [
         execution_scope: WorkerExecutionScope::LeaderOnly,
         health_owner: "message_outbox row state and delivery tracing",
         notes: "Waits three seconds for Discord runtime readiness before polling with adaptive backoff",
+    },
+    WorkerSpec {
+        id: ServerWorkerId::RemoteAgentMailbox,
+        name: "remote_agent_mailbox_loop",
+        kind: WorkerKind::TokioTask,
+        target: "remote_agent_worker::run",
+        responsibility: "Deliver leased remote mailbox wake events and enqueue timeout notices",
+        owner: "server::worker_registry",
+        start_stage: WorkerStartStage::AfterBootReconcile,
+        start_order: 41,
+        restart_policy: WorkerRestartPolicy::LoopOwned,
+        shutdown_policy: WorkerShutdownPolicy::RuntimeShutdown,
+        execution_scope: WorkerExecutionScope::LeaderOnly,
+        health_owner: "remote_agent_requests and tracing logs",
+        notes: "Disabled without a mailbox configuration or existing requests",
     },
     WorkerSpec {
         id: ServerWorkerId::DelegationResultCards,

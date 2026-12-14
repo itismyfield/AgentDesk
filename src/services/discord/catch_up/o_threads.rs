@@ -87,10 +87,15 @@ pub(super) fn candidate_allowed(
         return false;
     }
     let channel = candidate.channel_id.get();
-    if intake_route::remote_writer(provider.as_str(), channel).is_some() {
+    let parent = cutover::writer_policy_channel(channel);
+    if crate::config::remote_agents::binding(channel).is_some()
+        || crate::config::remote_agents::binding(parent).is_some()
+        || super::super::session_runtime::known_thread_parent(candidate.channel_id)
+            .is_some_and(|id| crate::config::remote_agents::binding(id).is_some())
+        || intake_route::remote_writer(provider.as_str(), channel).is_some()
+    {
         return false;
     }
-    let parent = cutover::writer_policy_channel(channel);
     if parent != channel {
         return settings::validate_bot_channel_routing(
             settings,
@@ -145,6 +150,15 @@ pub(super) async fn enqueue_recovered_message<A: CatchUpDiscordApi + ?Sized>(
         provider,
         ..
     } = context.deps;
+    if adk_runtime::services::remote_agent_mailbox::local_input_excluded(
+        shared.pg_pool.as_ref(),
+        channel_id.get(),
+        Some(msg.id.get()),
+    )
+    .await
+    {
+        return MailboxEnqueueOutcome::default();
+    }
     let queued_generation = crate::services::discord::runtime_store::process_generation();
     let source_generation = catch_up_source_generation(
         msg.id,
