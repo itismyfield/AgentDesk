@@ -71,6 +71,25 @@ fn a_stash_marker_in_scrollback_leaves_an_unread_box_unread() {
 }
 
 #[test]
+fn focus_keeps_permission_controls_beyond_the_adjacent_submit_chrome() {
+    use crate::services::claude_tui::readiness::idle::focus_modal;
+    use crate::services::tui_input::actor::gate::{PaneVerdict, judge_pane};
+    use crate::services::tui_o::shadow::ShadowProvider;
+    let check = |capture: &str, adjacent: bool, focus: bool| {
+        let modal = judge_pane(ShadowProvider::Claude, capture) == PaneVerdict::Modal;
+        assert_eq!(modal, adjacent, "{capture:?}");
+        assert_eq!(focus_modal(capture), focus, "{capture:?}");
+        assert_eq!(screen::modal(capture), adjacent || focus, "{capture:?}");
+    };
+    let draft = boxed("❯ \x1b[36mEnter to confirm\x1b[0m", "");
+    check(&draft, false, false);
+    check(&format!("Allow or Deny\n{draft}"), false, true);
+    check(&format!("Esc to cancel{draft}"), true, true);
+    check(&boxed("❯ [Image #1] Esc to cancel", ""), false, true);
+    check("❯ Enter to confirm", true, true);
+}
+
+#[test]
 fn agent_list_under_a_cut_footer_keeps_the_live_box_read() {
     let field =
         include_str!("../../../../tests/fixtures/claude_tui/subagent-list-cut-footer-empty.ansi");

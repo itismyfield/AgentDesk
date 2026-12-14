@@ -5,33 +5,8 @@ pub fn focus_modal(capture: &str) -> bool {
     let plain = crate::services::codex_tui::input::strip_ansi_escape_sequences(capture);
     let normalized =
         super::super::prompt_readiness::normalize_prompt_readiness_panel_in_capture(&plain);
-    if super::super::startup_dialog::detect_claude_startup_dialog(&normalized).is_some() {
-        return true;
-    }
-    let rows: Vec<_> = plain.lines().collect();
-    let chrome = if screen::input_box(capture) != screen::Composer::Unknown {
-        rows.iter()
-            .rposition(|row| row.starts_with('❯'))
-            .and_then(|prompt| {
-                let bottom = (prompt + 1..rows.len()).find(|&index| {
-                    let row = rows[index].trim_end();
-                    row.chars().count() >= 10 && row.chars().all(|c| c == '─')
-                })?;
-                Some(
-                    rows[..prompt]
-                        .iter()
-                        .chain(rows[bottom..].iter())
-                        .copied()
-                        .collect::<Vec<_>>()
-                        .join("\n"),
-                )
-            })
-    } else {
-        None
-    };
-    crate::services::tmux_common::tmux_capture_indicates_claude_tui_interactive_modal(
-        chrome.as_deref().unwrap_or(&plain),
-    )
+    super::super::startup_dialog::detect_claude_startup_dialog(&normalized).is_some()
+        || screen::measured_modal(capture, &plain)
 }
 
 #[cfg(unix)]
