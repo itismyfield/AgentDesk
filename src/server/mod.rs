@@ -18,7 +18,6 @@ mod outbox_retry_policy;
 mod outbox_terminal_release;
 pub(crate) mod outbox_worker;
 mod policy_tick;
-mod policy_tick_logging;
 use outbox_retry_policy::{MessageOutboxFailureAction, message_outbox_failure_action};
 use outbox_worker::message_outbox_loop;
 mod rate_limit_fetch;
@@ -50,66 +49,18 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use crate::config::Config;
-use crate::engine::PolicyEngine;
 use crate::services::cluster::node_registry;
 use crate::services::discord::health::HealthRegistry;
-use crate::services::discord::health::health_port::stale_sweep_port;
+use crate::services::discord::health::health_port::{AxisBSite, stale_sweep_port};
+use crate::services::discord::zombie_foreground_release::inflight_episode_lookup_for_tmux_name;
 
 const MEMORY_HEALTH_STARTUP_REASON: &str = "startup";
 const MESSAGE_OUTBOX_CLAIM_STALE_SECS: i64 = 300;
-const POLICY_TICK_HOOK_TIMEOUT: Duration = Duration::from_secs(5);
 const CLAUDE_RATE_LIMIT_FORCED_REFRESH_TIMEOUT: Duration = Duration::from_secs(8);
 
 fn claude_rate_limit_refresh_lock() -> &'static tokio::sync::Mutex<()> {
     static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
     LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
-}
-
-struct PolicyTickHookGuard {
-    in_flight: Arc<AtomicBool>,
-}
-
-impl PolicyTickHookGuard {
-    fn acquire(engine: &PolicyEngine) -> Option<Self> {
-        let in_flight = engine.tick_hook_in_flight();
-        in_flight
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .ok()
-            .map(|_| Self { in_flight })
-    }
-}
-
-impl Drop for PolicyTickHookGuard {
-    fn drop(&mut self) {
-        self.in_flight.store(false, Ordering::Release);
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PolicyTickHookOutcome {
-    Ok,
-    Error,
-    Timeout,
-    SkippedInFlight,
-    JoinError,
-}
-
-impl PolicyTickHookOutcome {
-    fn status(self) -> &'static str {
-        match self {
-            Self::Ok => "ok",
-            Self::Error => "error",
-            Self::Timeout => "timeout",
-            Self::SkippedInFlight => "skipped_inflight",
-            Self::JoinError => "join_error",
-        }
-    }
-}
-
-struct PolicyTickHookExecution {
-    outcome: PolicyTickHookOutcome,
-    elapsed: Duration,
-    error: Option<String>,
 }
 
 async fn try_acquire_pg_singleton_lock(
@@ -132,14 +83,12 @@ async fn refresh_memory_health_for_startup() {
 
 pub(crate) async fn run(
     config: Config,
-    engine: PolicyEngine,
     health_registry: Option<Arc<HealthRegistry>>,
     pg_pool: Option<PgPool>,
 ) -> Result<()> {
     crate::config::validate_config(&config)?;
     crate::services::running_binary::initialize();
     let modules = config.cluster.runtime_profile.modules();
-    crate::services::dispatches::wait_queue::set_runtime_cluster_config(config.cluster.clone());
     let pg_pool = match pg_pool {
         // Callers that provide a runtime pool have already completed the
         // startup migrate/config-audit/reseed sequence under the startup lock.
@@ -196,42 +145,22 @@ pub(crate) async fn run(
         };
 
     startup_preflight::run();
-    let cluster_runtime = node_registry::bootstrap(
-        &config,
-        pg_pool.clone(),
-        crate::services::dispatches::cluster_hooks::HOOKS,
-    )
-    .await;
+    let cluster_runtime = node_registry::bootstrap(&config, pg_pool.clone()).await;
     let cluster_instance_id = cluster_runtime.instance_id().to_string();
-    if modules.hub_services
-        && let Some(pool) = pg_pool.clone()
-    {
-        crate::services::dispatch_watchdog::spawn(pool);
-    }
-    crate::pipeline::refresh_override_health_report(pg_pool.as_ref()).await;
-    let boot_reconcile_engine = match startup_pg_pool.as_ref() {
-        Some(pool) => Some(crate::engine::PolicyEngine::new_with_pg(
-            &config,
-            Some(pool.clone()),
-            crate::services::discord::health::slot_row_host_refusal,
-        )?),
-        None => None,
-    };
     let startup_pool = startup_pg_pool.as_ref().or(pg_pool.as_ref());
-    crate::reconcile::reconcile_boot_runtime(
-        boot_reconcile_engine.as_ref().unwrap_or(&engine),
-        startup_pool,
-        &cluster_instance_id,
-        stale_sweep_port(health_registry.as_deref()),
-        crate::services::discord::zombie_foreground_release::inflight_episode_lookup_for_tmux_name,
-    )
-    .await?;
-    drop(boot_reconcile_engine);
+    if let Some(pool) = startup_pool {
+        crate::services::stale_turn_reconciler::reconcile_stale_turns_pg(
+            pool,
+            stale_sweep_port(health_registry.as_deref()),
+            AxisBSite::BootReconcileSweep,
+            inflight_episode_lookup_for_tmux_name,
+        )
+        .await?;
+    }
     drop(startup_pg_pool);
 
     let mut worker_registry = worker_registry::SupervisedWorkerRegistry::new(
         config.clone(),
-        engine.clone(),
         health_registry.clone(),
         pg_pool.clone().map(Arc::new),
         cluster_runtime,
@@ -256,7 +185,6 @@ pub(crate) async fn run(
     let batch_buffer = worker_registry.start_after_websocket_broadcast(broadcast_tx.clone())?;
     let control_plane_auth_state = routes::AppState {
         pg_pool: pg_pool.clone(),
-        engine: engine.clone(),
         config: Arc::new(config.clone()),
         broadcast_tx: broadcast_tx.clone(),
         batch_buffer: batch_buffer.clone(),
@@ -281,129 +209,12 @@ pub(crate) async fn run(
     let app = crate::config::test_instance::lifecycle::with_control_routes(app)
         .map_err(anyhow::Error::msg)?;
     tracing::info!("HTTP server listening on {addr}");
-    routes::audit_explicit_auth_routes_on_boot(&config);
     axum::serve(
         listener,
         app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
     )
     .await?;
     Ok(())
-}
-
-#[cfg(test)]
-pub(crate) async fn run_five_min_policy_tiers_for_test(
-    pool: &PgPool,
-    engine: &PolicyEngine,
-) -> Result<()> {
-    let mut logging = policy_tick_logging::TickLogging::default();
-    for (hook, label) in [("OnTick1min", "1min"), ("OnTick5min", "5min")] {
-        fire_tick_hook_by_name_with_pg(engine, Some(pool), &mut logging, hook, label).await;
-    }
-    crate::reconcile::reconcile_completed_queue_review_drift_pg(pool, engine).await?;
-    Ok(())
-}
-
-async fn fire_tick_hook_by_name_with_pg(
-    engine: &PolicyEngine,
-    pg_pool: Option<&PgPool>,
-    tick_logging: &mut policy_tick_logging::TickLogging,
-    hook_name: &str,
-    label: &str,
-) {
-    // The orphan review timeout runs on the one-minute tier, including five-minute cycles.
-    if hook_name == "OnTick1min"
-        && let Some(pool) = pg_pool.or_else(|| engine.pg_pool())
-        && let Err(error) =
-            crate::reconcile::reconcile_missing_queue_review_dispatches_pg(pool, engine).await
-    {
-        tracing::warn!("[policy-tick] missing queue review dispatch reconcile failed: {error}");
-    }
-    let execution =
-        fire_tick_hook_by_name_with_timeout(engine, hook_name, label, POLICY_TICK_HOOK_TIMEOUT)
-            .await;
-    if let Some(pool) = pg_pool.or_else(|| engine.pg_pool()) {
-        policy_tick_logging::record_tick_hook_execution_pg(pool, tick_logging, label, &execution)
-            .await;
-    }
-    policy_tick_logging::observe_outer_drain(engine, hook_name, label, execution.outcome);
-}
-
-async fn fire_tick_hook_by_name_with_timeout(
-    engine: &PolicyEngine,
-    hook_name: &str,
-    label: &str,
-    hook_timeout: Duration,
-) -> PolicyTickHookExecution {
-    let Some(in_flight_guard) = PolicyTickHookGuard::acquire(engine) else {
-        tracing::warn!(
-            "[policy-tick] {} skipped: previous tick hook is still running",
-            label
-        );
-        return PolicyTickHookExecution {
-            outcome: PolicyTickHookOutcome::SkippedInFlight,
-            elapsed: Duration::ZERO,
-            error: None,
-        };
-    };
-
-    let start = std::time::Instant::now();
-    let engine_for_task = engine.clone();
-    let hook_name_owned = hook_name.to_string();
-    let label_owned = label.to_string();
-    let timed_out = std::sync::Arc::new(AtomicBool::new(false));
-    let timed_out_for_task = timed_out.clone();
-    let mut handle = tokio::task::spawn_blocking(move || {
-        let _guard = in_flight_guard;
-        let result = engine_for_task.try_fire_hook_by_name(&hook_name_owned, serde_json::json!({}));
-        let elapsed = start.elapsed();
-        if timed_out_for_task.load(Ordering::Acquire) {
-            tracing::warn!(
-                engine_label = engine_for_task.actor_label(),
-                queue_depth = engine_for_task.actor_queue_depth(),
-                "[policy-tick] {} finished after timeout in {}ms (post-timeout completion)",
-                label_owned,
-                elapsed.as_millis()
-            );
-        }
-        match result {
-            Ok(()) => PolicyTickHookExecution {
-                outcome: PolicyTickHookOutcome::Ok,
-                elapsed,
-                error: None,
-            },
-            Err(error) => PolicyTickHookExecution {
-                outcome: PolicyTickHookOutcome::Error,
-                elapsed,
-                error: Some(error.to_string()),
-            },
-        }
-    });
-
-    tokio::select! {
-        joined = &mut handle => match joined {
-            Ok(execution) => execution,
-            Err(error) => PolicyTickHookExecution {
-                outcome: PolicyTickHookOutcome::JoinError,
-                elapsed: start.elapsed(),
-                error: Some(error.to_string()),
-            },
-        },
-        _ = tokio::time::sleep(hook_timeout) => {
-            timed_out.store(true, Ordering::Release);
-            tracing::warn!(
-                engine_label = engine.actor_label(),
-                queue_depth = engine.actor_queue_depth(),
-                timeout_ms = hook_timeout.as_millis() as u64,
-                "[policy-tick] {} hook timed out; tick actor continues running in background",
-                label
-            );
-            PolicyTickHookExecution {
-                outcome: PolicyTickHookOutcome::Timeout,
-                elapsed: start.elapsed(),
-                error: None,
-            }
-        }
-    }
 }
 
 async fn upsert_kv_meta_pg_ignore(pg_pool: &PgPool, key: &str, value: &str) {
@@ -1415,7 +1226,6 @@ mod control_plane_auth_tests {
         let buf = crate::eventbus::spawn_batch_flusher(tx.clone());
         AppState {
             pg_pool: None,
-            engine: crate::ke_engine_test_host::policy_engine(&config).expect("test policy engine"),
             config: Arc::new(config),
             broadcast_tx: tx,
             batch_buffer: buf,

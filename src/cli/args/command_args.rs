@@ -5,7 +5,7 @@ use clap::Args;
 
 use super::{
     AgentHandoffChannelKindArg, DoctorProfileArg, FastModeStateArg, FeatureStateArg, InputModeArg,
-    QueryAction, ReportProvider,
+    ReportProvider,
 };
 
 #[derive(Args)]
@@ -127,9 +127,6 @@ pub(crate) struct ForceKillArgs {
     /// Session key
     #[arg(long = "session-key")]
     pub(crate) session_key: String,
-    /// Requeue card after force-kill
-    #[arg(long)]
-    pub(crate) retry: bool,
 }
 
 #[derive(Args)]
@@ -253,28 +250,6 @@ pub(crate) struct AddmcptoolArgs {
     /// Tool names to add
     #[arg(required = true)]
     pub(crate) tools: Vec<String>,
-}
-
-#[derive(Args)]
-pub(crate) struct AdvanceArgs {
-    /// GitHub issue number
-    pub(crate) issue_number: String,
-}
-
-#[derive(Args)]
-pub(crate) struct QueryArgs {
-    #[command(subcommand)]
-    pub(crate) action: Option<QueryAction>,
-    /// Filter result rows. Repeatable. Format: `key:value`
-    /// (e.g. `--filter status:pending`, `--filter dispatch_type:review`).
-    #[arg(long = "filter", global = true)]
-    pub(crate) filters: Vec<String>,
-    /// Restrict to a specific agent_id when applicable.
-    #[arg(long, global = true)]
-    pub(crate) agent: Option<String>,
-    /// Maximum rows to render per section (0 = unlimited).
-    #[arg(long, global = true, default_value_t = 0)]
-    pub(crate) limit: usize,
 }
 
 #[derive(Args)]

@@ -1,50 +1,7 @@
 import { z } from "zod";
 import { agentSessions, sessionAck, sessionList } from "./sessionContracts";
-import type { DispatchedSession, DispatchDeliveryEvent, TaskDispatch } from "../types";
+import type { DispatchedSession } from "../types";
 import { readCachedSnapshot, request, type CachedApiSnapshot, type RequestOptions } from "./httpClient";
-
-export async function getCardTranscripts(
-  cardId: string,
-  limit = 10,
-): Promise<SessionTranscript[]> {
-  const data = await request<{ transcripts: SessionTranscript[] }>(
-    `/api/pipeline/cards/${cardId}/transcripts?limit=${limit}`,
-  );
-  return data.transcripts;
-}
-
-export async function getTaskDispatches(filters?: {
-  status?: string;
-  from_agent_id?: string;
-  to_agent_id?: string;
-  limit?: number;
-}, opts?: RequestOptions): Promise<TaskDispatch[]> {
-  const params = new URLSearchParams();
-  if (filters?.status) params.set("status", filters.status);
-  if (filters?.from_agent_id)
-    params.set("from_agent_id", filters.from_agent_id);
-  if (filters?.to_agent_id) params.set("to_agent_id", filters.to_agent_id);
-  if (filters?.limit) params.set("limit", String(filters.limit));
-  const q = params.toString();
-  const data = await request<{ dispatches: TaskDispatch[] }>(
-    `/api/dispatches${q ? `?${q}` : ""}`,
-    opts,
-  );
-  return data.dispatches;
-}
-
-export interface DispatchDeliveryEventsResponse {
-  dispatch_id: string;
-  events: DispatchDeliveryEvent[];
-}
-
-export async function getDispatchDeliveryEvents(
-  dispatchId: string,
-): Promise<DispatchDeliveryEventsResponse> {
-  return request(`/api/dispatches/${encodeURIComponent(dispatchId)}/events`);
-}
-
-// ── Dispatched Sessions ──
 
 export async function getDispatchedSessions(
   view: boolean | "live" = false,
@@ -219,8 +176,8 @@ export async function getAgentSkills(
 // ── Agent Timeline ──
 
 const timeline = z.object({ events: z.array(z.object({
-  id: z.string(), source: z.enum(["dispatch", "session", "kanban"]), type: z.string(),
-  title: z.string().nullable(), status: z.string().nullable(), timestamp: z.number().nullable(),
+  id: z.string(), source: z.literal("session"), type: z.string(),
+  title: z.string(), status: z.string().nullable(), timestamp: z.number().nullable(),
   duration_ms: z.number().nullable(), detail: z.record(z.string(), z.unknown()).optional(),
 })) });
 export type TimelineEvent = z.output<typeof timeline>["events"][number];

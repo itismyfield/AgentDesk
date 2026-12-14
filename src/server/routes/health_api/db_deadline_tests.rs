@@ -15,7 +15,6 @@ use crate::services::discord::health::HealthRegistry;
 use crate::services::hang_forensics;
 
 mod amplification_claim_tests;
-mod amplification_policy_tests;
 mod amplification_profile_tests;
 mod amplification_records_tests;
 mod amplification_verdict_tests;
@@ -54,15 +53,9 @@ impl Db {
         self.db.drop().await;
     }
 
-    /// kv_meta reports, an outbox past the age threshold and cleanup rows, so every DB block
-    /// is non-empty when its query succeeds.
     async fn seed_blocks(&self) {
         for (key, value) in [
             ("config_audit_report", r#"{"checked":3}"#),
-            (
-                "pipeline_override_health_report",
-                r#"{"warnings_count":0,"checked":2}"#,
-            ),
             ("runtime-config", r#"{"dispatchRateLimitGateDangerPct":77}"#),
         ] {
             sqlx::query("INSERT INTO kv_meta (key, value) VALUES ($1, $2)")
@@ -72,21 +65,6 @@ impl Db {
                 .await
                 .unwrap();
         }
-        sqlx::query(
-            "INSERT INTO dispatch_outbox (dispatch_id, action, status, retry_count, created_at)
-             VALUES ('d1', 'notify', 'pending', 1, NOW() - INTERVAL '5 minutes'),
-                    ('d2', 'notify', 'failed', 3, NOW())",
-        )
-        .execute(&self.seed)
-        .await
-        .unwrap();
-        sqlx::query(
-            "INSERT INTO auto_queue_run_cleanup_tasks (run_ids, dead_lettered_at)
-             VALUES (ARRAY['r1'], NULL), (ARRAY['r2'], NOW()), (ARRAY['r3'], NOW())",
-        )
-        .execute(&self.seed)
-        .await
-        .unwrap();
     }
 
     /// Opens `count` connections at once and returns them, so later acquires find them idle.
@@ -129,12 +107,9 @@ fn app(
     registry: Option<Arc<HealthRegistry>>,
     config: crate::config::Config,
 ) -> axum::Router {
-    let mut engine_config = crate::config::Config::default();
-    engine_config.policies.hot_reload = false;
-    let engine = crate::ke_engine_test_host::policy_engine(&engine_config).unwrap();
     let tx = crate::eventbus::new_broadcast();
     let buf = crate::eventbus::spawn_batch_flusher(tx.clone());
-    crate::server::routes::api_router_with_pg(engine, config, tx, buf, registry, Some(pool.clone()))
+    crate::server::routes::api_router_with_pg(config, tx, buf, registry, Some(pool.clone()))
 }
 
 async fn serve(app: axum::Router) -> SocketAddr {
@@ -235,35 +210,35 @@ async fn health_handler_acquire_budget_public_and_detail_body() {
     let mailboxes = registry_with_mailboxes(&[6_871_200_001, 6_871_200_002, 6_871_200_003]).await;
     let empty = || Some(Arc::new(HealthRegistry::new()));
     let cases: [BudgetCase; 6] = [
-        ("standalone public", None, Default::default(), "/health", 4),
+        ("standalone public", None, Default::default(), "/health", 2),
         (
             "standalone detail",
             None,
             Default::default(),
             "/health/detail",
-            4,
+            2,
         ),
         (
             "registry public",
             Some(mailboxes.clone()),
             Default::default(),
             "/health",
-            4,
+            2,
         ),
         (
             "registry detail",
             Some(mailboxes),
             Default::default(),
             "/health/detail",
-            5,
+            3,
         ),
-        ("standby public", empty(), standby_config(), "/health", 5),
+        ("standby public", empty(), standby_config(), "/health", 3),
         (
             "standby detail",
             empty(),
             standby_config(),
             "/health/detail",
-            5,
+            3,
         ),
     ];
     let mut seen = Vec::new();
@@ -286,8 +261,8 @@ async fn health_handler_acquire_budget_public_and_detail_body() {
     }
     for (label, probes, executed, expected) in &seen {
         assert!(
-            *probes <= 5 && *executed <= 5,
-            "{label}: over the N=5 budget: {seen:?}"
+            *probes <= 3 && *executed <= 3,
+            "{label}: over the N=3 budget: {seen:?}"
         );
         assert_eq!(
             (probes, executed),
@@ -576,12 +551,9 @@ fn state(
     registry: Option<Arc<HealthRegistry>>,
     config: crate::config::Config,
 ) -> super::AppState {
-    let mut engine_config = crate::config::Config::default();
-    engine_config.policies.hot_reload = false;
     let broadcast_tx = crate::eventbus::new_broadcast();
     super::AppState {
         pg_pool: Some(pool.clone()),
-        engine: crate::ke_engine_test_host::policy_engine(&engine_config).unwrap(),
         config: Arc::new(config),
         batch_buffer: crate::eventbus::spawn_batch_flusher(broadcast_tx.clone()),
         broadcast_tx,
@@ -663,14 +635,8 @@ async fn health_handler_parallel_db_preserves_complete_results() {
             !reasons(&body).iter().any(|reason| reason == "db_slow"),
             "{path}: {body}"
         );
-        assert_eq!(
-            body["auto_queue_cleanup"]["dead_lettered"], 2,
-            "{path}: {body}"
-        );
         if path == "/health/detail" {
-            assert_eq!(body["dispatch_outbox"]["permanent_failures"], 1, "{body}");
             assert_eq!(body["config_audit"]["checked"], 3, "{body}");
-            assert_eq!(body["pipeline_overrides"]["checked"], 2, "{body}");
             assert_eq!(body["rate_limit_dispatch_gate"]["danger_pct"], 77, "{body}");
             assert!(body.get("active_session_audit").is_none(), "{body}");
             assert_eq!(mailbox_rows(&body).len(), channels.len(), "{body}");
@@ -713,15 +679,13 @@ async fn health_handler_db_deadline_covers_late_queries() {
     // One stalled statement costs only its own block.
     let db = Db::start(Duration::ZERO, 8).await;
     db.seed_blocks().await;
-    db.proxy.stall("FROM dispatch_outbox");
+    db.proxy.stall("FROM kv_meta");
     let addr = serve(app(&db.pool, Some(registry.clone()), Default::default())).await;
     let (_, body, elapsed) = http_get(addr, "/health/detail").await;
-    assert!(elapsed < BUDGET, "stalled outbox {elapsed:?}: {body}");
+    assert!(elapsed < BUDGET, "stalled kv {elapsed:?}: {body}");
     assert_eq!(body["db"], true, "{body}");
     assert!(reasons(&body).contains(&"db_slow".to_string()), "{body}");
-    assert!(body.get("dispatch_outbox").is_none(), "{body}");
-    assert_eq!(body["config_audit"]["checked"], 3, "{body}");
-    assert_eq!(body["auto_queue_cleanup"]["pending"], 1, "{body}");
+    assert!(body.get("config_audit").is_none(), "{body}");
     assert!(body.get("active_session_audit").is_none(), "{body}");
     for row in mailbox_rows(&body) {
         assert!(row["session_lookup_error"].is_null(), "{row}");
@@ -736,7 +700,6 @@ async fn health_handler_db_deadline_covers_late_queries() {
     let (_, body, elapsed) = registry_body_after(&detail, true, Duration::from_secs(1), None).await;
     assert!(elapsed < BUDGET, "late session read {elapsed:?}: {body}");
     assert!(reasons(&body).contains(&"db_slow".to_string()), "{body}");
-    assert_eq!(body["dispatch_outbox"]["pending"], 1, "{body}");
     assert_eq!(body["config_audit"]["checked"], 3, "{body}");
     for row in mailbox_rows(&body) {
         let message = row["session_lookup_error"]["message"]
@@ -755,15 +718,8 @@ async fn health_handler_db_deadline_covers_late_queries() {
         registry_body_after(&standby, false, Duration::from_secs(1), None).await;
     assert!(elapsed < BUDGET, "late standby read {elapsed:?}: {body}");
     assert!(reasons(&body).contains(&"db_slow".to_string()), "{body}");
-    assert_eq!(
-        (&body["db"], &body["auto_queue_cleanup"]["pending"]),
-        (&Value::Bool(true), &json_one())
-    );
+    assert_eq!(body["db"], true);
     db.finish().await;
-}
-
-fn json_one() -> Value {
-    Value::from(1)
 }
 
 /// A SELECT 1 that never answers is an unready database, not a slow diagnostic: 503 with
@@ -876,7 +832,7 @@ async fn health_handler_timeout_drops_all_db_guards_body() {
     let registry = registry_with_mailboxes(&mailboxes(4)).await;
     let addr = serve(app(&db.pool, Some(registry.clone()), Default::default())).await;
     resource_regression_tests::repeated_requests_keep_resources(&db, addr).await;
-    db.proxy.stall("FROM dispatch_outbox");
+    db.proxy.stall("FROM kv_meta");
 
     let before = hang_forensics::snapshot();
     let (_, body, _) = http_get(addr, "/health/detail").await;
@@ -937,8 +893,7 @@ async fn health_handler_timeout_drops_all_db_guards_body() {
         !reasons(&body).iter().any(|reason| reason == "db_slow"),
         "{body}"
     );
-    assert_eq!(body["dispatch_outbox"]["pending"], 1, "{body}");
-    assert_eq!(body["dispatch_outbox"]["permanent_failures"], 1, "{body}");
+    assert_eq!(body["config_audit"]["checked"], 3, "{body}");
     resource_regression_tests::connections_return_after_cuts(&db).await;
     db.finish().await;
 }

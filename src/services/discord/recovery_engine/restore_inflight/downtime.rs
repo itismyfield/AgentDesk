@@ -1,5 +1,4 @@
 use super::super::*;
-use crate::services::discord::internal_api::DispatchUpdateOutcome;
 use crate::services::discord::outbound::restart_report_types::RestartCompletionReport;
 
 const COMPLETED: &str = "recovery_completed_during_downtime";
@@ -104,15 +103,7 @@ pub(super) async fn settle(
         outcome
     };
 
-    let dispatch = match state
-        .dispatch_id
-        .clone()
-        .or_else(|| parse_dispatch_id(&state.user_text))
-    {
-        Some(id) => Some(id),
-        None => lookup_pending_dispatch_for_thread(shared.api_port, state.channel_id).await,
-    };
-    let evidence = if delivery.delivered() || dispatch.is_some() {
+    if delivery.delivered() {
         let analytics = extract_turn_analytics_from_output(
             path,
             state.turn_start_offset.unwrap_or(state.last_offset),
@@ -121,20 +112,12 @@ pub(super) async fn settle(
             pool,
             provider,
             state,
-            dispatch.as_deref(),
+            state.dispatch_id.as_deref(),
             &answer,
             delivery,
             analytics,
         )
-        .await
-    } else {
-        false
-    };
-    if let Some(did) = dispatch.as_deref()
-        && (!evidence || !complete_dispatch(shared, did).await)
-    {
-        tracing::warn!(%channel, did, evidence, "recovery: dispatch incomplete, keeping row and report");
-        return;
+        .await;
     }
 
     let reason = if delivery.delivered() {
@@ -156,68 +139,4 @@ pub(super) async fn settle(
             shared, provider, channel, reason,
         );
     }
-}
-
-async fn complete_dispatch(shared: &SharedData, did: &str) -> bool {
-    let engine = shared.policy.engine.as_ref();
-    let context = serde_json::json!({"agent_response_present": true});
-    for attempt in 1..=3 {
-        if let Some(engine) = engine {
-            match crate::dispatch::finalize_dispatch_with_backends(
-                engine,
-                did,
-                COMPLETED,
-                Some(&context),
-            ) {
-                Ok(_) => {
-                    turn_bridge::queue_dispatch_followup_with_handles(
-                        shared.pg_pool.as_ref(),
-                        did,
-                        COMPLETED,
-                    )
-                    .await;
-                    return true;
-                }
-                Err(error) => {
-                    tracing::warn!(did, attempt, %error, "recovery: finalize_dispatch failed")
-                }
-            }
-        } else {
-            let payload = crate::services::dispatches::UpdateDispatchBody {
-                status: Some("completed".to_string()),
-                result: Some(
-                    serde_json::json!({"agent_response_present": true, "completion_source": COMPLETED}),
-                ),
-                allowed_from: None,
-            };
-            match internal_api::update_dispatch(did, payload).await {
-                Ok(DispatchUpdateOutcome::Updated(_)) => return true,
-                Ok(DispatchUpdateOutcome::Conflict { body }) => {
-                    tracing::info!(did, response = %body, "recovery: dispatch already terminal");
-                    return true;
-                }
-                Err(error) => {
-                    tracing::warn!(did, attempt, %error, "recovery: dispatch update failed")
-                }
-            }
-        }
-        if attempt < 3 {
-            tokio::time::sleep(recovery_retry_backoff(attempt)).await;
-        }
-    }
-    let fallback = serde_json::json!({
-        "agent_response_present": true,
-        "completion_source": "recovery_db_fallback",
-        "needs_reconcile": true,
-    });
-    let completed = turn_bridge::runtime_db_fallback_complete_with_result(did, &fallback);
-    if completed && engine.is_some() {
-        turn_bridge::queue_dispatch_followup_with_handles(
-            shared.pg_pool.as_ref(),
-            did,
-            "recovery_completed_during_downtime_fallback",
-        )
-        .await;
-    }
-    completed
 }

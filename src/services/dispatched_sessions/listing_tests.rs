@@ -124,11 +124,7 @@ async fn legacy_list_dispatched_sessions_pg(
             td.dispatch_type AS dispatch_type,
             td.status AS dispatch_row_status,
             td.created_at AS dispatch_created_at,
-            sent_evt.sent_at AS dispatch_sent_at,
-            aqe.id AS auto_queue_entry_id,
-            aqe.run_id AS auto_queue_run_id,
-            aqe.slot_index::BIGINT AS auto_queue_slot_index,
-            aqe.thread_group::BIGINT AS auto_queue_thread_group
+            sent_evt.sent_at AS dispatch_sent_at
          FROM sessions s
          LEFT JOIN agents a ON s.agent_id = a.id
          LEFT JOIN departments d ON a.department = d.id
@@ -138,13 +134,6 @@ async fn legacy_list_dispatched_sessions_pg(
             FROM dispatch_delivery_events
             WHERE dispatch_id = s.active_dispatch_id AND status = 'sent'
          ) sent_evt ON TRUE
-         LEFT JOIN LATERAL (
-            SELECT id, run_id, slot_index, thread_group
-            FROM auto_queue_entries
-            WHERE dispatch_id = s.active_dispatch_id
-            ORDER BY created_at DESC, id ASC
-            LIMIT 1
-         ) aqe ON TRUE
          ORDER BY s.id"
     } else {
         "SELECT
@@ -171,11 +160,7 @@ async fn legacy_list_dispatched_sessions_pg(
             td.dispatch_type AS dispatch_type,
             td.status AS dispatch_row_status,
             td.created_at AS dispatch_created_at,
-            sent_evt.sent_at AS dispatch_sent_at,
-            aqe.id AS auto_queue_entry_id,
-            aqe.run_id AS auto_queue_run_id,
-            aqe.slot_index::BIGINT AS auto_queue_slot_index,
-            aqe.thread_group::BIGINT AS auto_queue_thread_group
+            sent_evt.sent_at AS dispatch_sent_at
          FROM sessions s
          LEFT JOIN agents a ON s.agent_id = a.id
          LEFT JOIN departments d ON a.department = d.id
@@ -185,13 +170,6 @@ async fn legacy_list_dispatched_sessions_pg(
             FROM dispatch_delivery_events
             WHERE dispatch_id = s.active_dispatch_id AND status = 'sent'
          ) sent_evt ON TRUE
-         LEFT JOIN LATERAL (
-            SELECT id, run_id, slot_index, thread_group
-            FROM auto_queue_entries
-            WHERE dispatch_id = s.active_dispatch_id
-            ORDER BY created_at DESC, id ASC
-            LIMIT 1
-         ) aqe ON TRUE
          WHERE s.active_dispatch_id IS NOT NULL
          ORDER BY s.id"
     };
@@ -290,22 +268,6 @@ async fn legacy_list_dispatched_sessions_pg(
         let dispatch_sent_at: Option<chrono::DateTime<chrono::Utc>> =
             row.try_get("dispatch_sent_at").map_err(|error| {
                 format!("decode postgres dispatch_sent_at for session {id}: {error}")
-            })?;
-        let auto_queue_entry_id: Option<String> =
-            row.try_get("auto_queue_entry_id").map_err(|error| {
-                format!("decode postgres auto_queue_entry_id for session {id}: {error}")
-            })?;
-        let auto_queue_run_id: Option<String> =
-            row.try_get("auto_queue_run_id").map_err(|error| {
-                format!("decode postgres auto_queue_run_id for session {id}: {error}")
-            })?;
-        let auto_queue_slot_index: Option<i64> =
-            row.try_get("auto_queue_slot_index").map_err(|error| {
-                format!("decode postgres auto_queue_slot_index for session {id}: {error}")
-            })?;
-        let auto_queue_thread_group: Option<i64> =
-            row.try_get("auto_queue_thread_group").map_err(|error| {
-                format!("decode postgres auto_queue_thread_group for session {id}: {error}")
             })?;
         let tmux_session = tmux_session_name_from_session_key(session_key.as_deref());
         let resolved_thread_channel_id = normalize_thread_channel_id(dispatch_thread_id.as_deref())
@@ -409,19 +371,11 @@ async fn legacy_list_dispatched_sessions_pg(
             "dispatch_thread_id": dispatch_thread_id,
             "resolved_thread_channel_id": resolved_thread_channel_id,
             "tmux_session": tmux_session,
-            "auto_queue_entry_id": auto_queue_entry_id,
-            "auto_queue_run_id": auto_queue_run_id,
-            "auto_queue_slot_index": auto_queue_slot_index,
-            "auto_queue_thread_group": auto_queue_thread_group,
             "recovery_identifiers": {
                 "session_key": session_key,
                 "tmux_session": tmux_session,
                 "active_dispatch_id": effective.active_dispatch_id,
                 "thread_channel_id": resolved_thread_channel_id,
-                "auto_queue_entry_id": auto_queue_entry_id,
-                "auto_queue_run_id": auto_queue_run_id,
-                "auto_queue_slot_index": auto_queue_slot_index,
-                "auto_queue_thread_group": auto_queue_thread_group,
             },
         });
         let fields = session.as_object_mut().unwrap();
@@ -495,24 +449,6 @@ async fn seed_joined_rows(pool: &PgPool) {
          (dispatch_id, correlation_id, semantic_event_id, status, created_at)
          VALUES ('listing-dispatch', 'listing-correlation', 'listing-sent',
                  'sent', '2001-02-03T04:06:07Z')",
-    )
-    .execute(pool)
-    .await
-    .unwrap();
-    sqlx::query(
-        "INSERT INTO auto_queue_runs (id, repo, agent_id, status)
-         VALUES ('listing-run', 'listing-repo', 'listing-agent', 'active')",
-    )
-    .execute(pool)
-    .await
-    .unwrap();
-    sqlx::query(
-        "INSERT INTO auto_queue_entries
-         (id, run_id, agent_id, status, dispatch_id, slot_index, thread_group, created_at)
-         VALUES ('listing-entry-old', 'listing-run', 'listing-agent', 'done',
-                 'listing-dispatch', 1, 2, '2001-01-01'),
-                ('listing-entry-current', 'listing-run', 'listing-agent', 'dispatched',
-                 'listing-dispatch', 3, 4, '2001-01-02')",
     )
     .execute(pool)
     .await
@@ -612,10 +548,6 @@ async fn listing_json_matches_frozen_oracle_and_leaves_rows_unchanged_pg() {
         assert_eq!(recent["session_info_raw"], "── phase-gate dispatch ──");
         assert_eq!(recent["delivery_state"], "codex_active");
         assert_eq!(recent["resolved_thread_channel_id"], "234567890123456");
-        assert_eq!(
-            recent["recovery_identifiers"]["auto_queue_entry_id"],
-            "listing-entry-current"
-        );
     }
     assert_eq!(session_rows(&pool).await, before);
     assert!(
@@ -784,15 +716,11 @@ async fn listing_marker_refusal_preserves_heartbeat_projection_and_avoids_tmux_p
     drop(runtime_root);
 }
 
-fn app_state(pool: &PgPool, runtime_root: &std::path::Path) -> crate::server::routes::AppState {
-    let mut config = crate::config::Config::default();
-    config.policies.hot_reload = false;
-    config.policies.dir = runtime_root.join("empty-policies");
-    std::fs::create_dir_all(&config.policies.dir).unwrap();
+fn app_state(pool: &PgPool) -> crate::server::routes::AppState {
+    let config = crate::config::Config::default();
     let broadcast_tx = crate::eventbus::new_broadcast();
     crate::server::routes::AppState {
         pg_pool: Some(pool.clone()),
-        engine: crate::ke_engine_test_host::policy_engine(&config).unwrap(),
         config: Arc::new(config),
         batch_buffer: crate::eventbus::spawn_batch_flusher(broadcast_tx.clone()),
         broadcast_tx,
@@ -825,7 +753,7 @@ async fn listing_get_and_cluster_owner_summary_consume_the_same_projection_pg() 
     )
     .await;
     let before = session_rows(&pool).await;
-    let state = app_state(&pool, runtime_root.path());
+    let state = app_state(&pool);
     for include_all in [false, true] {
         let mut expected = legacy_list_dispatched_sessions_pg(&pool, include_all)
             .await
@@ -940,7 +868,7 @@ async fn listing_live_view_includes_idle_and_direct_input_pg() {
         seed_session(&pool, &key, status, Some(RECENT), true).await;
     }
 
-    let state = app_state(&pool, runtime_root.path());
+    let state = app_state(&pool);
     for path in [
         "/api/dispatched-sessions?view=live",
         "/api/dispatched-sessions?includeMerged=1&view=live",

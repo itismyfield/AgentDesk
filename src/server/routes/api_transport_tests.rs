@@ -277,13 +277,10 @@ pub(super) fn pg_route_state(pool: sqlx::PgPool, auth_token: Option<&str>) -> Ap
     if let Some(auth_token) = auth_token {
         config.server.auth_token = Some(auth_token.to_owned());
     }
-    let engine =
-        crate::ke_engine_test_host::policy_engine(&config).expect("construct policy engine");
     let broadcast_tx = crate::eventbus::new_broadcast();
     let batch_buffer = crate::eventbus::spawn_batch_flusher(broadcast_tx.clone());
     AppState {
         pg_pool: Some(pool),
-        engine,
         config: Arc::new(config),
         broadcast_tx,
         batch_buffer,
@@ -292,91 +289,12 @@ pub(super) fn pg_route_state(pool: sqlx::PgPool, auth_token: Option<&str>) -> Ap
     }
 }
 
-#[tokio::test]
-async fn dispatch_status_patch_without_allowed_from_preserves_terminal_pg() {
-    use crate::db::dispatch_test_db::DispatchPostgresTestDb;
-
-    let db =
-        DispatchPostgresTestDb::create("agentdesk_terminal_patch", "terminal status PATCH").await;
-    let pool = db.connect_and_migrate().await;
-    let original_result = json!({"summary": "completed successfully"});
-    let times = "2026-12-01T01:02:03Z";
-    sqlx::query(
-        "INSERT INTO task_dispatches (id, status, result, completed_at, updated_at)
-         VALUES ('dispatch-terminal', 'completed', $1, $2::text::timestamptz, $2::text::timestamptz)",
-    )
-    .bind(original_result.to_string())
-    .bind(times)
-    .execute(&pool)
-    .await
-    .expect("seed completed dispatch");
-
-    let state = pg_route_state(pool.clone(), None);
-    let mut receiver = state.broadcast_tx.subscribe();
-    let access = crate::server::dashboard_auth::DashboardAccess::new(&state.config);
-    let response = Router::new()
-        .nest(
-            "/api",
-            api_router_with_dashboard_access(state.clone(), access),
-        )
-        .oneshot(request(
-            "PATCH",
-            "/api/dispatches/dispatch-terminal",
-            "127.0.0.1:12345",
-            r#"{"status":"failed","result":{"error":"late failure"}}"#,
-        ))
-        .await
-        .expect("PATCH completed dispatch");
-
-    let (status, result, timestamps_preserved, events): (String, serde_json::Value, bool, i64) =
-        sqlx::query_as(
-            "SELECT status, result::jsonb,
-                    (completed_at = $1::text::timestamptz AND updated_at = $1::text::timestamptz) IS TRUE,
-                    (SELECT COUNT(*) FROM dispatch_events WHERE dispatch_id = d.id)
-             FROM task_dispatches d WHERE id = 'dispatch-terminal'",
-        )
-        .bind(times)
-        .fetch_one(&pool)
-        .await
-        .expect("load completed dispatch and its events");
-    let event = receiver.try_recv();
-
-    pool.close().await;
-    db.drop().await;
-
-    assert_eq!(status, "completed");
-    assert_eq!(result, original_result);
-    assert!(timestamps_preserved);
-    assert_eq!(events, 0);
-    assert!(matches!(
-        event,
-        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
-    ));
-    assert_eq!(response.status(), StatusCode::CONFLICT);
-}
-
-pub(super) fn pg_policy_engine(pool: sqlx::PgPool) -> PolicyEngine {
-    let mut config = crate::config::Config::default();
-    config.policies.dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("policies");
-    config.policies.hot_reload = false;
-    PolicyEngine::new_with_pg(
-        &config,
-        Some(pool),
-        crate::services::discord::health::slot_row_host_refusal,
-    )
-    .unwrap()
-}
-
 fn app(root: &std::path::Path, pool: sqlx::PgPool, token: Option<&str>, host: &str) -> Router {
     let mut config = crate::config::Config::default();
     config.server.host = host.into();
     config.server.auth_token = token.map(str::to_owned);
-    config.policies.hot_reload = false;
-    config.policies.dir = root.join("policies");
     config.data.dir = root.join("data");
-    std::fs::create_dir_all(&config.policies.dir).unwrap();
     let state = AppState {
-        engine: crate::ke_engine_test_host::policy_engine(&config).unwrap(),
         config: Arc::new(config),
         pg_pool: Some(pool),
         broadcast_tx: crate::eventbus::new_broadcast(),
@@ -569,19 +487,6 @@ async fn search_requires_auth_and_redacts_results_pg() {
             ('search-campaign', 1,
                 '{"input":{"title":"search-contract server","repository":"adk"}}',
                 '"prepared"', '{}', 1, now());
-        INSERT INTO github_repos (id) VALUES ('fixture/adk');
-        INSERT INTO kanban_cards (id, repo_id, title, github_issue_number, deleted_at) VALUES
-            ('search-card', 'fixture/adk',
-                'search-contract contact fixture.user@example.test token sk-fake12345678901234',
-                83770, NULL),
-            ('search-deleted', 'fixture/adk', 'search-contract deleted', 83771, now()),
-            ('search-unregistered', 'search-contract/private', 'search-contract hidden card', 83772, NULL),
-            ('pr-repo-card', 'fixture/adk', 'Check pull visibility', 83773, NULL);
-        INSERT INTO pr_tracking (card_id, repo_id, pr_number) VALUES
-            ('search-card', 'fixture/adk', 8377),
-            ('search-deleted', 'fixture/adk', 8378),
-            ('pr-repo-card', 'search-contract/private', 8379),
-            ('search-unregistered', 'fixture/adk', 8380);
         INSERT INTO routines (id, script_ref, name) VALUES
             ('routine-owner@example.test', 'fixture.js', 'search-contract routine');
         INSERT INTO agents (id, name)
@@ -597,7 +502,6 @@ async fn search_requires_auth_and_redacts_results_pg() {
             FROM server_campaign_keys WHERE campaign_id LIKE 'cap-server-%';
         INSERT INTO routines (id, script_ref, name)
             SELECT 'cap-routine-' || n, 'fixture.js', 'cap-check routine' FROM generate_series(1, 12) n;
-        INSERT INTO kanban_cards (id, repo_id, title) VALUES ('cap-card', 'fixture/adk', 'cap-check card');
         "#,
     )
     .execute(&pool)
@@ -623,16 +527,12 @@ async fn search_requires_auth_and_redacts_results_pg() {
     eprintln!("search fixture first request {elapsed_ms:.2} ms (target 50 ms)");
     let body = to_bytes(response.into_body(), 1_000_000).await.unwrap();
     let raw = std::str::from_utf8(&body).unwrap();
-    for sensitive in [
-        "fixture.user@example.test",
-        "routine-owner@example.test",
-        "sk-fake12345678901234",
-    ] {
+    for sensitive in ["routine-owner@example.test"] {
         assert!(!raw.contains(sensitive));
     }
     let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
     let results = body["results"].as_array().unwrap();
-    assert_eq!(results.len(), 8);
+    assert_eq!(results.len(), 6);
     let ids: Vec<_> = results
         .iter()
         .filter(|hit| hit["kind"] == "agent")
@@ -656,18 +556,6 @@ async fn search_requires_auth_and_redacts_results_pg() {
             "search-campaign",
             "search-contract server",
         ),
-        (
-            "card",
-            None,
-            "search-card",
-            "search-contract contact ***@*** token ***",
-        ),
-        (
-            "pr",
-            None,
-            "fixture/adk#8377",
-            "search-contract contact ***@*** token ***",
-        ),
         ("routine", None, "***@***", "search-contract routine"),
     ] {
         assert!(
@@ -688,19 +576,12 @@ async fn search_requires_auth_and_redacts_results_pg() {
     assert_eq!(warm_status, StatusCode::OK);
     eprintln!("search fixture warm request {elapsed_ms:.2} ms (target 50 ms)");
 
-    for (path, first_id) in [
-        ("/api/search?q=%238377", Some("fixture/adk#8377")),
-        ("/api/search?q=%20%20", None),
-        ("/api/search?q=%25_", None),
-    ] {
+    for path in ["/api/search?q=%20%20", "/api/search?q=%25_"] {
         let response = get(path, true).await;
         assert_eq!(response.status(), StatusCode::OK);
         let body = to_bytes(response.into_body(), 1_000_000).await.unwrap();
         let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(body["results"][0]["id"].as_str(), first_id);
-        if first_id.is_none() {
-            assert_eq!(body["results"], json!([]));
-        }
+        assert_eq!(body["results"], json!([]));
     }
 
     let response = get("/api/search?q=cap-check", true).await;
@@ -709,7 +590,7 @@ async fn search_requires_auth_and_redacts_results_pg() {
     let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
     let results = body["results"].as_array().unwrap();
     assert_eq!(results.len(), 30);
-    for kind in ["agent", "campaign", "card", "pr", "routine"] {
+    for kind in ["agent", "campaign", "routine"] {
         assert!(results.iter().filter(|hit| hit["kind"] == kind).count() <= 10);
     }
 
@@ -855,11 +736,6 @@ async fn tailnet_read_and_control_route_matrix_pg() {
         (
             "/api/message-outbox/failed/redrive",
             r#"{"ids":[],"idempotency_key":"fixture","reason":"fixture","dry_run":true}"#,
-            StatusCode::BAD_REQUEST,
-        ),
-        (
-            "/api/message-outbox/monitor-alerts",
-            r#"{"target":"invalid","content":"fixture","action_id":"00000000000000000000000000000000","action":"alert","kind":"STUCK"}"#,
             StatusCode::BAD_REQUEST,
         ),
     ];
@@ -1485,12 +1361,8 @@ mod pg_less_contracts {
     fn pg_less() -> PgLess {
         let root = tempfile::tempdir().unwrap();
         let mut config = crate::config::Config::default();
-        config.policies.hot_reload = false;
-        config.policies.dir = root.path().join("policies");
         config.data.dir = root.path().join("data");
-        std::fs::create_dir_all(&config.policies.dir).unwrap();
         let state = AppState {
-            engine: crate::ke_engine_test_host::policy_engine(&config).unwrap(),
             config: Arc::new(config),
             pg_pool: None,
             broadcast_tx: crate::eventbus::new_broadcast(),
@@ -1595,38 +1467,10 @@ mod pg_less_contracts {
             ),
             (
                 "GET",
-                "/api/github-closed-today",
-                "",
-                S::OK,
-                json!({"count": 0, "issues": [], "error": "postgres pool unavailable"}),
-            ),
-            (
-                "GET",
                 "/api/github-issues",
                 "",
                 S::OK,
                 json!({"issues": [], "repo": "", "error": "query param 'repo' is required"}),
-            ),
-            (
-                "GET",
-                "/api/channels/not-a-channel/queue",
-                "",
-                S::OK,
-                json!({"error": "invalid channel_id", "queue": []}),
-            ),
-            (
-                "GET",
-                "/api/channels/1/queue",
-                "",
-                S::OK,
-                json!({"error": "postgres pool unavailable", "queue": []}),
-            ),
-            (
-                "GET",
-                "/api/dispatches/pending",
-                "",
-                S::OK,
-                json!({"error": "postgres pool unavailable", "dispatches": [], "count": 0}),
             ),
             (
                 "POST",
@@ -1806,13 +1650,6 @@ mod pg_less_contracts {
             ),
             (
                 "POST",
-                "/api/agents/a-1/signal",
-                r#"{"signal":"nope"}"#,
-                S::BAD_REQUEST,
-                json!({"error": "unknown signal: nope. supported: blocked"}),
-            ),
-            (
-                "POST",
                 "/api/agents/a-1/handoff",
                 r#"{"from_agent_id":"a-0","prompt":"p","source":"decision"}"#,
                 S::BAD_REQUEST,
@@ -1846,30 +1683,9 @@ mod pg_less_contracts {
     #[tokio::test]
     async fn pg_less_docs_and_cron_bodies() {
         use StatusCode as S;
-        let mut jobs: Vec<Value> = crate::server::cron_catalog::tier_descriptors()
-            .into_iter()
-            .map(|descriptor| {
-                json!({
-                    "id": descriptor.job_id,
-                    "name": descriptor.name,
-                    "source": "cron",
-                    "enabled": true,
-                    "schedule": {"kind": "every", "everyMs": descriptor.every_ms},
-                    "state": {
-                        "status": "active",
-                        "lastStatus": "unknown",
-                        "lastRunAtMs": null,
-                        "nextRunAtMs": null,
-                    },
-                })
-            })
-            .collect();
-        assert!(!jobs.is_empty());
-        let agent_jobs = json!({"jobs": jobs.clone()});
-        let all_jobs = json!({"jobs": std::mem::take(&mut jobs)});
         assert_cases(vec![
-            ("GET", "/api/cron-jobs", "", S::OK, all_jobs),
-            ("GET", "/api/agents/a-1/cron", "", S::OK, agent_jobs),
+            ("GET", "/api/cron-jobs", "", S::OK, json!({"jobs":[]})),
+            ("GET", "/api/agents/a-1/cron", "", S::OK, json!({"jobs":[]})),
             (
                 "GET",
                 "/api/docs/no-such-segment",

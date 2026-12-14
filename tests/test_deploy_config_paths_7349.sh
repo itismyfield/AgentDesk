@@ -44,8 +44,8 @@ class DeployConfigPaths(unittest.TestCase):
         (self.root / "config").mkdir()
         self.canonical = self.root / "config/agentdesk.yaml"
         self.selected = self.root / "selected.yaml"
-        self.canonical.write_text("server:\n  port: 8111\npolicies:\n  dir: canonical-old\n")
-        self.selected.write_text("server:\n  port: 9412\npolicies:\n  dir: selected-old\n")
+        self.canonical.write_text("server:\n  port: 8111\n")
+        self.selected.write_text("server:\n  port: 9412\n")
 
     def run_shell(self, body, *, resolver_rc=0):
         env = os.environ.copy()
@@ -113,16 +113,6 @@ class DeployConfigPaths(unittest.TestCase):
         self.assertEqual((output / "PGPORT").read_text(), "25432")
         for field, name in [("PGHOST", "host"), ("PGUSER", "user"), ("PGDATABASE", "name")]:
             self.assertEqual((output / field).read_text(), rust_database_default(name))
-
-    def test_policy_rewrite_only_edits_the_selected_file(self):
-        start = SOURCE.index("\nAGENTDESK_YAML=")
-        end = SOURCE.index('\nif [ -n "${ROUTINES_STAGED:-}" ]', start)
-        original = self.canonical.read_bytes()
-        result = self.run_shell(SOURCE[start:end])
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn(f"  dir: {self.root}/policies", self.selected.read_text())
-        self.assertEqual(self.canonical.read_bytes(), original)
-        self.assertTrue(Path(str(self.selected) + ".bak-policies-dir").is_file())
 
     def test_real_shell_bridge_selects_the_same_layout_and_explicit_paths(self):
         cases = (

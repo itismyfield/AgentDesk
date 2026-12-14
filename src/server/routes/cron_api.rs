@@ -56,9 +56,8 @@ fn tick_job(job: &CronJobDescriptor, last_ms: i64, status: String) -> serde_json
     })
 }
 
-/// Build cron job list — 3-tier tick jobs (#127) + legacy per-policy entries.
 async fn build_cron_jobs(state: &AppState, _agent_filter: Option<&str>) -> Vec<serde_json::Value> {
-    let mut ticks = crate::server::cron_catalog::tier_descriptors();
+    let mut ticks = Vec::new();
     if state.pg_pool.is_some() {
         let minutes = state.config.github.sync_interval_minutes;
         ticks.extend(crate::server::cron_catalog::github_issue_sync_descriptor(
@@ -71,12 +70,6 @@ async fn build_cron_jobs(state: &AppState, _agent_filter: Option<&str>) -> Vec<s
         let status = read_kv_str(state, &format!("last_tick_{}_status", d.kv_label)).await;
         jobs.push(tick_job(&d, last_ms, status));
     }
-    for d in crate::server::cron_catalog::legacy_policy_descriptors(&state.engine) {
-        let last_ms = read_kv_i64(state, "last_tick_legacy_ms").await;
-        let status = read_kv_str(state, "last_tick_legacy_status").await;
-        jobs.push(tick_job(&d, last_ms, status));
-    }
-
     let Some(pool) = state.pg_pool_ref() else {
         return jobs;
     };

@@ -35,7 +35,6 @@ SRC_SCAN_CHECKS = {
     "Config snapshot disk-reader zero guard",
     "Dormant boot retirement census",
     "Intake-outbox done writer per-file call-site allowlist (#5071 T2)",
-    "Run-owner raw owner-write allowlist",
     "Rust test source wiring and PG classification",
     "Process-global Mutex<()> poison-recovery gate (#5185)",
 }
@@ -512,7 +511,6 @@ class ScriptCheckInputSelection(unittest.TestCase):
             "scripts/tui_o_body_probes.json": "TUI O writer census: Legacy send sites and cutover gates",
             "scripts/check_p5925_activation.py": "TUI O writer census: Legacy send sites and cutover gates",
             "tests/test_check_p5925_activation.py": "TUI O writer census: Legacy send sites and cutover gates",
-            "policies/lib/auto-queue-log.js": "Run-owner raw owner-write allowlist",
             "scripts/ci/test_wait_allowlist.txt": "Rust test source wiring and PG classification",
             "tests/runtime_root.rs": "Rust test source wiring and PG classification",
             "scripts/check_test_mutex_poison_recovery.py": MUTEX_TITLE,
