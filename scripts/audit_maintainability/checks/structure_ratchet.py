@@ -65,11 +65,14 @@ def compare(base, head):
                        "message": f"{len(new_cycles)} directed dependencies became cyclic: {sample}"})
     for hub, current in head["hubs"].items():
         accepted = base["hubs"].get(hub, {})
-        for direction, size in current.items():
-            limit = accepted.get(direction, 0)
+        growth = defaultdict(list)
+        for metric, size in current.items():
+            limit = accepted.get(metric, 0)
             if size > limit:
-                errors.append({"code": "hub-neighborhood-growth", "section": "structure",
-                               "message": f"{hub} {direction} grew from {limit} to {size}"})
+                growth[metric.rsplit("-", 1)[-1]].append(f"{metric} grew from {limit} to {size}")
+        for deltas in growth.values():
+            errors.append({"code": "hub-neighborhood-growth", "section": "structure",
+                           "message": f"{hub}: {'; '.join(deltas)}"})
     for boundary, current in head["public"].items():
         accepted = base["public"].get(boundary, {"count": 0, "opaque": []})
         if current["count"] > accepted["count"]:

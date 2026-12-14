@@ -51,8 +51,11 @@ class StructureRatchet(unittest.TestCase):
         more = structure(pairs + [("first", "new"), ("extra", "caller")], routes=routes)
         self.assertEqual({row["code"] for row in compare(old, more)}, {"hub-neighborhood-growth"})
         self.assertEqual(len(compare(old, more)), 2)
-        changed_ring = [(hub, "second"), *pairs]
-        self.assertEqual(len(compare(old, structure(changed_ring, routes=routes))), 1)
+        shortcut = structure([(hub, "second"), *pairs], routes=routes)
+        findings = compare(old, shortcut)
+        self.assertEqual([row["code"] for row in findings], ["hub-neighborhood-growth"])
+        self.assertIn("fan-out grew from 1 to 2", findings[0]["message"])
+        self.assertIn("two-hop-out grew from 2 to 3", findings[0]["message"])
 
     def test_facade_and_transitive_pub_glob_use_real_production_source(self):
         base = '''

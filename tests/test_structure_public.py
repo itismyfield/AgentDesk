@@ -18,7 +18,7 @@ const DATA: &str = "pub fn imaginary() {}";
 pub use details::{Item as Renamed, group::{self, Other}, Ignored as _};
 pub(super) use details::Hidden;
 '''
-        tokens = rust_tokens(code)
+        tokens = rust_tokens(code, extended=True)
         public = {}
         collect(tokens, [((), ("lib.rs",))] * len(tokens),
                 lambda owner: "src/lib.rs::crate", public, _code(tokens), lambda *args: None)
