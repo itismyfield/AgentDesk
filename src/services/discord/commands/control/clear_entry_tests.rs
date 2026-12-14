@@ -449,10 +449,8 @@ async fn discord_clear_audits_verified_actor_once_pg() {
 
             let text_channel = ChannelId::new(slash_channel.get() + 1_000);
             for (offset, author) in [(1, UserId::new(43)), (2, text_author)] {
-                let mut message = discord_mock::user_message(
-                    text_channel.get() + offset,
-                    "!clear private-message-body",
-                );
+                let mut message =
+                    discord_mock::user_message(text_channel.get() + offset, "  !clear  ");
                 message.channel_id = text_channel;
                 message.author.id = author;
                 let event = serenity::FullEvent::Message {
