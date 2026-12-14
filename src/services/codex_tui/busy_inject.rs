@@ -173,6 +173,13 @@ pub fn key(
         .into_key()
 }
 
+pub(crate) fn owned_veto(capture: &str) -> Result<(), Veto> {
+    if capture.trim().is_empty() {
+        return Err(Veto::PaneUnavailable);
+    }
+    screen::delivery_veto(capture).map_or(Ok(()), Err)
+}
+
 fn composer_proof(pane: &Pane, owned: bool) -> Result<ComposerProof, Veto> {
     let query = [
         "display-message",
@@ -192,12 +199,7 @@ fn composer_proof(pane: &Pane, owned: bool) -> Result<ComposerProof, Veto> {
     let after = pane.ok(&query).ok_or(Veto::PaneUnavailable)?;
     let shown = screen::read(&capture);
     if owned {
-        if capture.trim().is_empty() {
-            return Err(Veto::PaneUnavailable);
-        }
-        if let Some(veto) = screen::delivery_veto(&capture) {
-            return Err(veto);
-        }
+        owned_veto(&capture)?;
     } else {
         if shown.modal {
             return Err(Veto::Modal);
@@ -207,64 +209,60 @@ fn composer_proof(pane: &Pane, owned: bool) -> Result<ComposerProof, Veto> {
         }
     }
     tracing::debug!(native_queue = shown.queued, "Codex composer admission");
+    let unread = if owned {
+        Veto::PaneUnavailable
+    } else {
+        Veto::ComposerUnread
+    };
     if !owned && before != after {
-        return Err(Veto::ComposerUnread);
+        return Err(unread);
     }
     let fields: Vec<_> = after.trim().split('|').collect();
+    let [id, pid, width, height, x, y, mode] = fields.as_slice() else {
+        return Err(unread);
+    };
     if owned {
-        let [id, pid, width, height, _, _, mode] = fields.as_slice() else {
-            return Err(Veto::PaneUnavailable);
-        };
         let previous: Vec<_> = before.trim().split('|').collect();
         if previous.len() != 7 {
-            return Err(Veto::PaneUnavailable);
+            return Err(unread);
         }
         if *mode != "0" || previous[6] != "0" {
             return Err(Veto::Modal);
         }
-        if [0, 1, 2, 3].iter().any(|&at| previous[at] != fields[at]) {
-            return Err(Veto::PaneUnavailable);
+        if previous[..4] != fields[..4] {
+            return Err(unread);
         }
-        let positive = |value: &str| value.parse::<u32>().ok().filter(|n| *n > 0);
-        let pid = positive(pid).ok_or(Veto::PaneUnavailable)?;
-        let width = positive(width).ok_or(Veto::PaneUnavailable)? as usize;
-        let height = positive(height).ok_or(Veto::PaneUnavailable)? as usize;
-        if id.is_empty() {
-            return Err(Veto::PaneUnavailable);
-        }
-        return Ok(ComposerProof {
-            identity: (id.to_string(), pid),
-            geometry: (width, height),
-            capture,
-        });
+    } else if *x != "2" || *mode != "0" {
+        return Err(unread);
     }
-    let [id, pid, width, height, "2", y, "0"] = fields.as_slice() else {
-        return Err(Veto::ComposerUnread);
-    };
     let pid = pid
         .parse::<u32>()
         .ok()
         .filter(|pid| *pid > 0)
-        .ok_or(Veto::ComposerUnread)?;
-    let width = width
-        .parse::<usize>()
-        .ok()
-        .filter(|width| *width > 0)
-        .ok_or(Veto::ComposerUnread)?;
-    let height = height
-        .parse::<usize>()
-        .ok()
-        .filter(|height| *height > 0)
-        .ok_or(Veto::ComposerUnread)?;
-    let y = y.parse::<usize>().ok().ok_or(Veto::ComposerUnread)?;
-    let plain = crate::services::codex_tui::input::strip_ansi_escape_sequences(&capture);
-    let rows: Vec<_> = plain.lines().collect();
-    if id.is_empty()
-        || rows.len() != height
-        || y >= height
-        || rows.iter().rposition(|row| row.starts_with('›')) != Some(y)
-    {
-        return Err(Veto::ComposerUnread);
+        .ok_or(unread)?;
+    let dimension = |value: &str| {
+        if owned {
+            value.parse::<u32>().ok().map(|count| count as usize)
+        } else {
+            value.parse::<usize>().ok()
+        }
+        .filter(|value| *value > 0)
+        .ok_or(unread)
+    };
+    let (width, height) = (dimension(width)?, dimension(height)?);
+    if id.is_empty() {
+        return Err(unread);
+    }
+    if !owned {
+        let y = y.parse::<usize>().map_err(|_| unread)?;
+        let plain = crate::services::codex_tui::input::strip_ansi_escape_sequences(&capture);
+        let rows: Vec<_> = plain.lines().collect();
+        if rows.len() != height
+            || y >= height
+            || rows.iter().rposition(|row| row.starts_with('›')) != Some(y)
+        {
+            return Err(unread);
+        }
     }
     Ok(ComposerProof {
         identity: (id.to_string(), pid),
