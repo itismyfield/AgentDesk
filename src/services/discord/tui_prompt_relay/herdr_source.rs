@@ -376,6 +376,10 @@ pub(in crate::services::discord) async fn attach_restarted_herdr_source(
         Err(std::sync::TryLockError::WouldBlock) => return HerdrSourceAttach::NotPublished,
     };
     let attached = session_host::try_with_tmux_source_authority(logical, |authority| {
+        if !reader.reconnect_scope_matches() {
+            dedupe::withhold_herdr_execution_under_source_authority(authority, nonce);
+            return HerdrSourceAttach::OutsideScope;
+        }
         if !reader.reconnect_scope_is_current()
             || session_host::execution_closing(nonce)
             || dedupe::herdr_listing(logical).is_some_and(|(current, _)| current != nonce)
@@ -386,16 +390,21 @@ pub(in crate::services::discord) async fn attach_restarted_herdr_source(
         if !session_host::restore_execution_fence(stored) {
             return HerdrSourceAttach::NotPublished;
         }
-        let Some(source) = source else {
-            return if clearing
-                && awaits_own_clear(channel, logical, nonce)
+        let admit = || {
+            reader.restore_reconnect_route()
                 && dedupe::admit_herdr_execution_under_source_authority(authority, nonce)
-            {
-                HerdrSourceAttach::AwaitingClear
+        };
+        let Some(source) = source else {
+            let refused = if clearing && awaits_own_clear(channel, logical, nonce) {
+                if admit() {
+                    return HerdrSourceAttach::AwaitingClear;
+                }
+                HerdrSourceAttach::NotPublished
             } else {
-                dedupe::withhold_herdr_execution_under_source_authority(authority, nonce);
                 HerdrSourceAttach::NoBaseline
             };
+            dedupe::withhold_herdr_execution_under_source_authority(authority, nonce);
+            return refused;
         };
         let binding = match runtime_binding_for_tmux_session_under_source_authority(authority) {
             None if codex => match codex_restored_binding(logical, &source) {
@@ -423,9 +432,7 @@ pub(in crate::services::discord) async fn attach_restarted_herdr_source(
                 Record::Exact(source),
             )
         };
-        if registered.is_some_and(Persisted::published)
-            && dedupe::admit_herdr_execution_under_source_authority(authority, nonce)
-        {
+        if registered.is_some_and(Persisted::published) && admit() {
             HerdrSourceAttach::Published {
                 bound: true,
                 agent_agrees,

@@ -59,7 +59,13 @@ pub trait HerdrExecutionReader {
     fn read_pane_with_peer(&self, pane_id: &str) -> (HerdrPaneReading, Option<ServerWitness>) {
         (self.read_pane(pane_id), None)
     }
+    fn reconnect_scope_matches(&self) -> bool {
+        true
+    }
     fn reconnect_scope_is_current(&self) -> bool {
+        false
+    }
+    fn restore_reconnect_route(&self) -> bool {
         false
     }
 }

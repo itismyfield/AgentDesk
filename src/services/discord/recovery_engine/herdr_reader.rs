@@ -100,7 +100,9 @@ impl Reconnect {
                 HerdrUnknown::ProbeFailed,
             )))
             | HerdrSourceAttach::Refused(HostReconcile::Unresolved(_)) => Self::Unknown,
-            HerdrSourceAttach::Refused(_) | HerdrSourceAttach::NoBaseline => Self::Refused,
+            HerdrSourceAttach::Refused(_)
+            | HerdrSourceAttach::OutsideScope
+            | HerdrSourceAttach::NoBaseline => Self::Refused,
             _ => Self::Withheld,
         }
     }
@@ -295,9 +297,14 @@ fn reconnect_pass(
         let result = if let Some(candidate) = root_replaced::candidate_for(row) {
             fresh((Reconnect::RootReplaced, Some(candidate)))
         } else if let Some(seen) = seen.filter(|seen| {
-            seen.candidate
-                .as_ref()
-                .is_some_and(|candidate| candidate.matches(row))
+            seen.reconnect == Reconnect::Refused
+                || (record.state == HostedState::Bound
+                    && matches!(seen.reconnect, Reconnect::Published | Reconnect::AwaitingOwnClear)
+                    && record.owner.channel_id.parse::<u64>().ok()
+                        .and_then(|channel| admission(channel, record)) == Some(seen.reconnect))
+                || seen.candidate
+                    .as_ref()
+                    .is_some_and(|candidate| candidate.matches(row))
         }) {
             seen.clone()
         } else {
@@ -538,8 +545,16 @@ impl HerdrExecutionReader for RestartReader<'_> {
         self.reader.read_pane_with_peer(pane)
     }
 
+    fn reconnect_scope_matches(&self) -> bool {
+        self.scope.matches(self.record)
+    }
+
     fn reconnect_scope_is_current(&self) -> bool {
-        self.scope.current() && self.scope.matches(self.record)
+        self.scope.current() && self.reconnect_scope_matches()
+    }
+
+    fn restore_reconnect_route(&self) -> bool {
+        self.reconnect_scope_is_current() && self.scope.restore_route()
     }
 }
 
@@ -616,9 +631,12 @@ async fn reconnect_row(
     let first_ready = matches!(result, Reconnect::Published | Reconnect::AwaitingOwnClear);
     if first_ready
         && (root_replaced::current(pool, row).await.is_err()
-            || scope.ready(record) != Some(result)
-            || !scope.restore_route())
+            || scope.ready(record) != Some(result))
     {
+        crate::services::tui_prompt_dedupe::withhold_herdr_execution(
+            &record.owner.logical_key,
+            Some(&record.execution_nonce),
+        );
         return (Reconnect::Withheld, None);
     }
     let candidate = settle_old
