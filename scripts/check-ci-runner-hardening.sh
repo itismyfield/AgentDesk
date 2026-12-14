@@ -47,7 +47,6 @@ verify_helper_hash .github/actions/pr-nextest-setup/action.yml 4d3df9c76238d8616
 verify_helper_hash scripts/ci/nextest-pr-worker.sh 7782b3a3a8d3d7dedf68afea6172deb540c4efe260749432dde2cda68c33c197 || exit 1
 verify_helper_hash scripts/ci/nextest_archives.py 5d3f7178a5b9797f38d7eaedcda30d5abe8ff59605b0eabd896f64cb360d401e || exit 1
 verify_helper_hash scripts/ci/checks.d/1000-lint-rust-format.sh 18040781a26f86f83f990a421716b18585040e6c4db62651a5224c6782ffe6d9 || exit 1
-verify_helper_hash scripts/ci/checks.d/1010-lint-policy-js.sh bd98304a7a3865c0adfc16f62aa08708810db5a0f4593e9ae1f0685adc68314d || exit 1
 verify_helper_hash scripts/ci/checks.d/1020-lint-clippy-changed-lines.sh 55ea1b4045261666866da5968c5cf451ca918f0a1c2bc10ef38ba9681ce3dfb5 || exit 1
 verify_helper_hash scripts/ci/checks.d/1030-lint-windows-gnu.sh defd81bc494e541131b23d746b2392401235c7f6e55fb43aee5d6d6c19d35cbd || exit 1
 verify_helper_hash scripts/check_clippy_warning_count.py 532027cd33890491208f26afed21bdf168c309e426c11f7b6b8a0dbd29b4e397 || exit 1
@@ -778,14 +777,14 @@ targets = PrNextestWiring.targets(wsl_rust_build_runner).merge({
     "if" => built_gate,
     "runs_on" => "ubuntu-24.04",
     "job_timeout_minutes" => 50,
-    "job_sha256" => "8585e9be7c2e4cde92b32d88fab36d98d21b51339cab448166a6ebaaac7fbba2",
+    "job_sha256" => "2c080a64795b7127585e5665e70311cfc8bbf0ecd4bfa9fa41475d717bcedfb6",
     "cargo_steps" => {
       "Reuse archived lib test binary" => {
         "commands" => ['python3 scripts/ci/lib-test-artifact.py prepare-nextest --source "$RUNNER_TEMP/nextest" --directory "$RUNNER_TEMP/lib-test-artifact"'],
         "timeout_minutes" => 5, "env" => {"BASH_ENV" => "/dev/null"},
       },
       "PostgreSQL 15 exact owner proof" => {
-        "commands" => ["python3 scripts/run_test_lane.py --lane pg --max-summaries 4 --expected-ids scripts/ci/pg15_required_ids.txt -- env -u AGENTDESK_ROOT_DIR python3 scripts/ci/lib-test-artifact.py run --require-artifact -- cargo test --lib -- --exact krx_db_tests::run_owner_guard_pg_tests::cancel_rereads_dispatch_claimed_mid_cancel_pg krx_db_tests::run_owner_guard_pg_tests::concurrent_phase_gate_saves_serialize_on_dispatch_row_pg krx_db_tests::run_owner_guard_pg_tests::force_pause_cleanup_waits_for_run_token_pg krx_db_tests::run_owner_guard_pg_tests::legacy_context_only_retry_cannot_escape_cancel_pg krx_db_tests::run_owner_guard_pg_tests::legacy_context_only_retry_waits_on_run_token_not_origin_row_pg krx_db_tests::run_owner_guard_pg_tests::phase_gate_context_create_refused_after_cancel_pg krx_db_tests::run_owner_guard_pg_tests::phase_gate_transfer_foreign_to_target_refused_after_cancel_pg krx_db_tests::run_owner_guard_pg_tests::phase_gate_transfer_target_to_foreign_serializes_with_cancel_pg krx_db_tests::run_owner_guard_pg_tests::rest_revival_refused_for_cancelled_owner_pg krx_db_tests::run_owner_guard_pg_tests::review_recovery_cas_rejects_direct_cancel_pg krx_db_tests::run_owner_guard_pg_tests::review_recovery_refuses_failed_dispatch_of_cancelled_run_pg krx_db_tests::run_owner_guard_pg_tests::review_recovery_waits_for_run_cancel_and_refuses_pg krx_db_tests::run_owner_guard_pg_tests::verdict_rollback_revival_refused_for_cancelled_owner_pg ke_auto_queue_test_host::malformed_context_pg_tests::owner_context_extract_matrix_pg ke_auto_queue_test_host::malformed_context_pg_tests::public_cancel_census_failure_rolls_back_pg ke_auto_queue_test_host::malformed_context_pg_tests::public_cancel_counts_surviving_associated_dispatch_pg ke_auto_queue_test_host::malformed_context_pg_tests::public_cancel_ignores_unrelated_malformed_context_pg ke_auto_queue_test_host::malformed_context_pg_tests::public_end_ignores_unrelated_malformed_context_pg", "python3 scripts/run_test_lane.py --lane pg --max-summaries 4 --expected-ids scripts/ci/pg15_required_engine_ids.txt -- env -u AGENTDESK_ROOT_DIR python3 scripts/ci/lib-test-artifact.py run --require-artifact -- cargo test -p adk-engine --lib -- --exact dispatch::dispatch_cancel::pg_observability_tests::cancel_run_lookup_ignores_malformed_legacy_context", "python3 scripts/run_test_lane.py --lane pg --max-summaries 4 --expected-ids scripts/ci/pg15_required_runtime_ids.txt -- env -u AGENTDESK_ROOT_DIR python3 scripts/ci/lib-test-artifact.py run --require-artifact -- cargo test -p adk-runtime --lib -- --exact db::postgres::tests::postgres_json_extract_0058_up_and_down_preserve_array_path_behavior"],
+        "commands" => ["python3 scripts/run_test_lane.py --lane pg --max-summaries 4 --expected-ids scripts/ci/pg15_required_runtime_ids.txt -- env -u AGENTDESK_ROOT_DIR python3 scripts/ci/lib-test-artifact.py run --require-artifact -- cargo test -p adk-runtime --lib -- --exact db::postgres::tests::postgres_json_extract_0058_up_and_down_preserve_array_path_behavior"],
         "timeout_minutes" => 40,
         "env" => {"ADK_LIB_TEST_ARTIFACT" => "${{ runner.temp }}/lib-test-artifact", "BASH_ENV" => "/dev/null"},
       },

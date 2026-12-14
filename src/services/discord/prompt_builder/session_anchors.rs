@@ -167,8 +167,6 @@ mod tests {
                 PromptProfiles::headless(DispatchProfile::Full),
                 None,
                 None,
-                None,
-                None,
                 Some(&settings),
                 true,
                 false,

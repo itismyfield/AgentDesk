@@ -522,26 +522,6 @@ async fn fresh_routine_backstop_keeps_the_session_when_ownership_is_unreadable_p
     db.drop().await;
 }
 
-// A completed unified-thread run's kill signal keys the thread channel's row.
-#[tokio::test]
-async fn unified_thread_kill_signal_kills_only_what_the_host_guard_admits_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let (db, pool) = postgres().await;
-    let (shared, _registry) = runtime(&pool).await;
-    for (n, stored) in Stored::ALL.into_iter().enumerate() {
-        let thread = 1_479_671_301_387_060_400 + n as u64;
-        let name = ProviderKind::Claude.build_tmux_session_name(&format!("p4a-uni-t{thread}"));
-        assert!(name.ends_with(&format!("-t{thread}")), "{name}");
-        seed(&pool, &channel_key(&shared, &name), &name, thread, stored).await;
-        let (names, thread) = (vec![name.clone()], thread.to_string());
-        let target = super::kill_unified_thread_session(&shared, &thread, &names);
-        assert_eq!(target.await.is_some(), admitted(stored), "{stored:?}");
-        assert_eq!(killed(&name), admitted(stored), "{stored:?}");
-    }
-    pool.close().await;
-    db.drop().await;
-}
-
 fn n3bc_isolated(name: &str) -> bool {
     const CHILD: &str = "ADK_N3BC_REAPER_CHILD";
     if std::env::var_os(CHILD).is_some() {

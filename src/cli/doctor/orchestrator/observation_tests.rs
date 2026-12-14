@@ -657,11 +657,8 @@ async fn doctor_session_lookup_timeout_never_posts_repair() {
         poise::serenity_prelude::ChannelId::new(channel),
     )
     .await;
-    let mut engine_config = crate::config::Config::default();
-    engine_config.policies.hot_reload = false;
     let tx = crate::eventbus::new_broadcast();
     let app = crate::server::routes::api_router_with_pg(
-        crate::ke_engine_test_host::policy_engine(&engine_config).unwrap(),
         crate::config::Config::default(),
         tx.clone(),
         crate::eventbus::spawn_batch_flusher(tx),
@@ -769,11 +766,9 @@ async fn doctor_current_health_detail_reports_stale_inflight_without_repair_pg()
     );
     inflight::save_inflight_state_create_new(&row).unwrap();
 
-    let mut config = crate::config::Config::default();
-    config.policies.hot_reload = false;
+    let config = crate::config::Config::default();
     let events = crate::eventbus::new_broadcast();
     let app = crate::server::routes::api_router_with_pg(
-        crate::ke_engine_test_host::policy_engine(&config).unwrap(),
         config,
         events.clone(),
         crate::eventbus::spawn_batch_flusher(events),
@@ -1037,11 +1032,8 @@ fn doctor_stalled_actor_leaves_answered_rows_a_warning_without_repair() {
         let seed = db.connect_and_migrate().await;
         let proxy = PgWireProxy::start(&db.database_url, std::time::Duration::ZERO).await;
         let pool = proxy.pool(8);
-        let mut engine_config = crate::config::Config::default();
-        engine_config.policies.hot_reload = false;
         let tx = crate::eventbus::new_broadcast();
         let app = crate::server::routes::api_router_with_pg(
-            crate::ke_engine_test_host::policy_engine(&engine_config).unwrap(),
             crate::config::Config::default(),
             tx.clone(),
             crate::eventbus::spawn_batch_flusher(tx),

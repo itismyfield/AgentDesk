@@ -167,8 +167,8 @@ export default function AgentManagerView({
       testId="agents-page"
       title={tr("에이전트", "Agents")}
       description={tr(
-        "막히거나 실패한 에이전트가 먼저 보여요. 설정은 오른쪽 상세에서 바꿔요.",
-        "Stuck or failing agents come first. Change settings in the detail on the right.",
+        "막힌 에이전트가 먼저 보여요. 설정은 오른쪽 상세에서 바꿔요.",
+        "Stuck agents come first. Change settings in the detail on the right.",
       )}
       actions={header}
     >

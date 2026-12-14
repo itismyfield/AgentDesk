@@ -32,7 +32,6 @@ import {
 } from "./settings/SettingsModel";
 import { SettingsEditSheet, SettingsPhoneCatalog } from "./settings/SettingsNavigation";
 import { SettingsOnboardingOverlay } from "./settings/SettingsOnboardingOverlay";
-import { SettingsPipelineEditorSection } from "./settings/SettingsPipelineEditorSection";
 import { SettingsAction, SettingsButton, SettingsNotice, SettingsSectionHead, SettingsTextField } from "./settings/SettingsPrimitives";
 import { SettingsProvidersPanel } from "./settings/SettingsProvidersPanel";
 import { SettingsSaveBar } from "./settings/SettingsSaveBar";
@@ -107,7 +106,6 @@ export default function SettingsView({ isKo, language, theme, onSaveSettings, on
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [sheetKey, setSheetKey] = useState<string | null>(null);
-  const [editorOpen, setEditorOpen] = useState(false);
   const [showOnboarding, setShowOnboarding] = useState(false);
   const [saving, setSaving] = useState(false);
   const [pendingDangerous, setPendingDangerous] = useState<PendingDangerousSave | null>(null);
@@ -294,7 +292,6 @@ export default function SettingsView({ isKo, language, theme, onSaveSettings, on
   );
 
   const blocks: Partial<Record<SettingsCategory, ReactNode>> = {
-    workflow: <SettingsPipelineEditorSection tr={tr} isKo={isKo} open={editorOpen} onToggle={() => setEditorOpen((open) => !open)} notify={notify} />,
     usage: (
       <section className="min-w-0 space-y-3" data-testid="settings-section-ai-accounts">
         <SettingsSectionHead
@@ -455,17 +452,13 @@ export default function SettingsView({ isKo, language, theme, onSaveSettings, on
         open={Boolean(pendingDangerous)}
         onClose={() => setPendingDangerous(null)}
         title={tr("저장하기 전에 확인해 주세요", "Confirm before saving")}
-        description={tr(
-          "자동화, 리뷰 단계, 대화 초기화에 영향을 주는 설정이 바뀌어요.",
-          "These changes affect automation, review steps, or conversation resets.",
-        )}
         size="sm"
       >
         <div className="space-y-4">
           <SettingsNotice tone="warn" icon={<AlertTriangle size={15} />}>
             {tr(
-              "저장하면 진행 중인 카드의 리뷰·병합·대화 정책이 바로 달라질 수 있어요.",
-              "Saving can immediately change review, merge, or conversation policy for active cards.",
+              "저장하면 대화 초기화 기준이 바로 달라질 수 있어요.",
+              "Saving can immediately change when conversations reset.",
             )}
           </SettingsNotice>
           <div>

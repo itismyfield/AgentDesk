@@ -97,48 +97,7 @@ pub(super) async fn run_post_stream_exit(ctx: PostStreamExitContext) {
             .get(&channel_id)
             .and_then(|s| s.channel_name.clone())
     };
-    let dispatch_protection =
-        crate::services::discord::tmux_lifecycle::resolve_dispatch_tmux_protection(
-            shared.pg_pool.as_ref(),
-            &shared.token_hash,
-            &provider,
-            &tmux_session_name,
-            channel_name.as_deref(),
-        );
-    let dispatch_failed_for_dead_session = match dispatch_protection.as_ref() {
-        Some(protection) if teardown_admitted => {
-            crate::services::discord::tmux_lifecycle::fail_active_dispatch_for_dead_tmux_session(
-                api_port,
-                protection,
-                &tmux_session_name,
-                "tmux_watcher",
-            )
-            .await
-        }
-        _ => false,
-    };
-    let cleanup_plan = dead_session_cleanup_plan(
-        dispatch_protection.is_some() && !dispatch_failed_for_dead_session,
-    );
-
-    if let Some(protection) = dispatch_protection {
-        let ts = chrono::Local::now().format("%H:%M:%S");
-        if dispatch_failed_for_dead_session {
-            tracing::warn!(
-                "  [{ts}] tmux watcher: failed active dispatch for dead session {} — {}",
-                tmux_session_name,
-                protection.log_reason()
-            );
-        } else {
-            tracing::info!(
-                "  [{ts}] ♻ tmux watcher: preserving dispatch session {} — {}",
-                tmux_session_name,
-                protection.log_reason()
-            );
-        }
-    }
-
-    if teardown_admitted && !cleanup_plan.preserve_tmux_session {
+    if teardown_admitted {
         // #2427 A wire: pane-death explicit inflight cleanup. The
         // tmux pane is gone (or about to be killed below), so any
         // inflight row still pointing at this provider/channel will
@@ -216,14 +175,6 @@ pub(super) async fn run_post_stream_exit(ctx: PostStreamExitContext) {
             let _ = tokio::task::spawn_blocking(move || {
                 let _cleanup = cleanup;
                 if host_gate::tmux_dead_pane_present(&provider, channel_id, &sess, &host) {
-                    // Check if this is a unified-thread session before killing
-                    if let Some((_, ch_name)) =
-                        crate::services::provider::parse_provider_and_channel_from_tmux_name(&sess)
-                    {
-                        if crate::dispatch::is_unified_thread_channel_name_active(&ch_name) {
-                            return;
-                        }
-                    }
                     crate::services::termination_audit::record_termination_for_tmux(
                         &sess,
                         None,
@@ -298,7 +249,7 @@ pub(super) async fn run_post_stream_exit(ctx: PostStreamExitContext) {
                 state.tmux_session_name.as_deref() == Some(tmux_session_name.as_str())
             });
 
-    if cleanup_plan.report_idle_status && !defer_idle_status_to_bridge {
+    if !defer_idle_status_to_bridge {
         // Report idle status to DB so the dashboard doesn't show stale "working" state.
         // Always report idle when the watcher exits, even if dispatch protection
         // keeps the dead tmux session around for the active-dispatch safety path.
@@ -323,7 +274,7 @@ pub(super) async fn run_post_stream_exit(ctx: PostStreamExitContext) {
             api_port,
         )
         .await;
-    } else if cleanup_plan.report_idle_status {
+    } else {
         tracing::debug!(
             provider = %provider.as_str(),
             channel_id = channel_id.get(),

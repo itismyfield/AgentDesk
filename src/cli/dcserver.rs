@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::config;
-use crate::engine::PolicyEngine;
 use crate::server;
 use crate::services;
 
@@ -957,20 +956,6 @@ pub fn handle_dcserver(token: Option<String>) {
             }
         }
 
-        let mut discord_engine: Option<PolicyEngine> = None;
-        // Load data-driven pipeline definition (#106) — fail-fast on error
-        let pipeline_path = ad_config.policies.dir.join("default-pipeline.yaml");
-        if pipeline_path.exists() {
-            match crate::pipeline::load(&pipeline_path) {
-                Ok(()) => println!("  ▸ Pipeline : loaded {}", pipeline_path.display()),
-                Err(e) => {
-                    eprintln!("  ✖ Failed to load pipeline definition: {e}");
-                    eprintln!("    path: {}", pipeline_path.display());
-                    std::process::exit(1);
-                }
-            }
-        }
-
         // #4379: bounded exponential backoff around the boot PG connect. Before
         // this, a single `connect()` failure hit `exit(1)` immediately; under
         // launchd (KeepAlive + ThrottleInterval=5) a transient DB blip became a
@@ -1039,23 +1024,13 @@ pub fn handle_dcserver(token: Option<String>) {
         // Start axum HTTP server (background task) — now serves all API
         // endpoints including /api/discord/send, /api/discord/send-dm, /api/health
         let http_port = ad_config.server.port;
-        match PolicyEngine::new_with_pg(&ad_config, Some(discord_pg_pool.clone()), crate::services::discord::health::slot_row_host_refusal) {
-            Ok(engine) => {
-                discord_engine = Some(engine.clone());
                 crate::services::discord::health::runtime_registry::publish_runtime_registry(&health_registry);
-                // #3587: capture the main runtime handle so the policy thread
-                // drives turn-start on the durable runtime (a throwaway runtime
-                // would abort the turn's spawned streaming/bridge tasks).
-                crate::engine::ops::turn_ops::set_global_runtime_handle(
-                    tokio::runtime::Handle::current(),
-                );
                 let http_config = ad_config.clone();
                 let registry_for_http = health_registry.clone();
                 let http_pg_pool = Some(discord_pg_pool.clone());
                 tokio::spawn(async move {
                     if let Err(e) = server::run(
                         http_config,
-                        engine,
                         Some(registry_for_http),
                         http_pg_pool,
                     )
@@ -1068,11 +1043,6 @@ pub fn handle_dcserver(token: Option<String>) {
                     "  ▸ HTTP    : listening on {}:{} (unified API + health)",
                     ad_config.server.host, http_port
                 );
-            }
-            Err(e) => {
-                eprintln!("  ⚠ Policy engine init failed: {e} — HTTP server not started");
-            }
-        }
         // HTTP API port for self-referencing requests (dcserver → own HTTP server)
         let api_port = ad_config.server.port;
         // #3805 P2: two-message panel rollout gate (default OFF). Scaffolding —
@@ -1108,7 +1078,6 @@ pub fn handle_dcserver(token: Option<String>) {
                         health_registry,
                         api_port,
                         pg_pool: Some(discord_pg_pool),
-                        engine: discord_engine,
                         two_message_panel_enabled,
                         replay_restart: replay_restart.clone(),
                     },
@@ -1185,7 +1154,6 @@ pub fn handle_dcserver(token: Option<String>) {
                     let hr = health_registry.clone();
                     let port = api_port;
                     let pg_pool_clone = Some(discord_pg_pool.clone());
-                    let engine_clone = discord_engine.clone();
                     let two_message_panel = two_message_panel_enabled;
                     let replay_restart = replay_restart.clone();
                     tasks.push(tokio::spawn(async move {
@@ -1201,7 +1169,6 @@ pub fn handle_dcserver(token: Option<String>) {
                                 health_registry: hr,
                                 api_port: port,
                                 pg_pool: pg_pool_clone,
-                                engine: engine_clone,
                                 two_message_panel_enabled: two_message_panel,
                                 replay_restart,
                             },

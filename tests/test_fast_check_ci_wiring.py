@@ -23,8 +23,7 @@ from scripts.ci.script_check_registry import registry_text
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PR_WORKFLOW = REPO_ROOT / ".github/workflows/ci-pr.yml"
 # PG15 exact-proof ids file -> the workspace package whose lib binary runs it (None: the root package).
-PG15_LANES = {"scripts/ci/pg15_required_ids.txt": None, "scripts/ci/pg15_required_engine_ids.txt": "adk-engine",
-              "scripts/ci/pg15_required_runtime_ids.txt": "adk-runtime"}
+PG15_LANES = {"scripts/ci/pg15_required_runtime_ids.txt": "adk-runtime"}
 # The gate pin as the workflow holds it; fixtures that edit the gate swap this value for the edited hash.
 CI_RUNNER_HARDENING_SHA256 = re.search(
     r"pin scripts/check-ci-runner-hardening\.sh ([0-9a-f]{64})", PR_WORKFLOW.read_text(encoding="utf-8")
@@ -61,12 +60,6 @@ CFG_SHIM_CONSUMERS = (
     "src/services/discord/tui_prompt_relay/synthetic_start/claim.rs",
 )
 UNREACHABLE_RUST_FILES = (
-    ("src/dispatch/dispatch_context/completed_work.rs",
-     "src/dispatch/dispatch_context.rs"),
-    ("src/dispatch/dispatch_context/fallback_targets.rs",
-     "src/dispatch/dispatch_context.rs"),
-    ("src/dispatch/dispatch_context/issue_scope.rs",
-     "src/dispatch/dispatch_context.rs"),
     ("src/services/discord/tmux/monitor_auto_turn_inflight_tests.rs",
      "src/services/discord/tmux/monitor_auto_turn_inflight.rs"),
     ("src/services/discord/tmux/task_notification_kind_restart_roundtrip_tests.rs",
