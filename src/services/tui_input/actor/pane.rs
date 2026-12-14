@@ -59,10 +59,6 @@ pub struct TmuxPane {
 }
 
 impl TmuxPane {
-    pub fn new(session: &str) -> Result<Self, String> {
-        Self::with_program(session, PathBuf::from("tmux"), Duration::from_secs(5))
-    }
-
     pub(crate) fn with_program(
         session: &str,
         program: PathBuf,
@@ -81,10 +77,6 @@ impl TmuxPane {
         })
     }
 
-    fn target(&self) -> String {
-        format!("={}:", self.session)
-    }
-
     fn run(&self, args: &[&str]) -> Result<std::process::Output, BoundedTmuxError> {
         crate::services::session_host::TmuxHost.run_actor(
             &self.program,
@@ -101,12 +93,6 @@ impl TmuxPane {
         crate::services::session_host::TmuxHost
             .actor_input(&self.program, &self.session, self.budget, payload)
             .into_bounded()
-    }
-
-    pub fn for_provider(session: &str, provider: ShadowProvider) -> Result<Self, String> {
-        let mut pane = Self::new(session)?;
-        pane.provider = provider;
-        Ok(pane)
     }
 
     fn submit_inner(
@@ -183,14 +169,6 @@ fn stderr_of(output: &std::process::Output) -> String {
         output.status,
         String::from_utf8_lossy(&output.stderr).trim()
     )
-}
-
-pub(crate) fn canonical(provider: ShadowProvider, text: &str) -> String {
-    let text = text.replace("\r\n", "\n").replace('\r', "\n");
-    match provider {
-        ShadowProvider::Claude => text.replace('\t', "    "),
-        ShadowProvider::Codex | ShadowProvider::Antigravity => text,
-    }
 }
 
 // Busy only relaxes the turn gate; modal and exact-empty checks still precede paste.
