@@ -241,6 +241,9 @@ fn scan_watcher_lines_for_turn(
                 }
                 continue;
             }
+            if tool_state.observe_native_claude_record(&val) {
+                continue;
+            }
             tool_state.summary_outcome.observe(&val);
             if event_type == "user" && watcher_user_event_is_prompt_boundary(&val) {
                 if outcome.soft_terminal_candidate || !full_response.trim().is_empty() {
