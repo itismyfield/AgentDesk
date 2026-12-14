@@ -354,7 +354,13 @@ impl<'a> LiveReplay<'a> {
                         HistoryFloor::After(id) => snowflake_millisecond_start(id.get()),
                     };
                     match confirm_piece(
-                        self.gate, self.epoch, port, channel, &next, bot, from, true,
+                        (self.gate, self.epoch),
+                        port,
+                        channel,
+                        &next,
+                        bot,
+                        from,
+                        true,
                     )
                     .await
                     {

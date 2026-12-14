@@ -359,7 +359,13 @@ impl<'a> Replay<'a> {
             ),
         };
         confirm_piece(
-            self.gate, self.epoch, port, channel, piece, bot, from, anchored,
+            (self.gate, self.epoch),
+            port,
+            channel,
+            piece,
+            bot,
+            from,
+            anchored,
         )
         .await
     }
@@ -386,8 +392,7 @@ impl<'a> Replay<'a> {
 }
 
 async fn confirm_piece(
-    gate: &OwnershipGate,
-    epoch: u64,
+    (gate, epoch): (&OwnershipGate, u64),
     port: &impl Transport,
     channel: u64,
     piece: &Piece,

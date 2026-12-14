@@ -1,5 +1,9 @@
+#[cfg(unix)]
+use super::SharedData;
 use poise::serenity_prelude::{self as serenity, ButtonKind, ChannelId, MessageId};
 use sqlx::PgPool;
+#[cfg(unix)]
+use std::sync::Arc;
 
 // Old cards keep their captured-id delete and pointer CAS until the next user turn.
 const IDLE_RECAP_CLEAR_BUTTON_PREFIX: &str = "idle_recap:clear:";
