@@ -21,7 +21,7 @@ pub struct Expired {
 }
 
 impl Expired {
-    pub(in crate::services::session_resume) fn path(&self) -> Option<&Path> {
+    pub fn path(&self) -> Option<&Path> {
         self.path.as_deref()
     }
 }

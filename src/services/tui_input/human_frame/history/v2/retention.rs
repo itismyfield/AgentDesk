@@ -167,23 +167,6 @@ impl Snapshot {
                     .filter_map(registration_path)
                     .map(Path::to_path_buf),
             )
-            .chain(
-                self.passive
-                    .iter()
-                    .filter(|passive| held(passive))
-                    .flat_map(|passive| {
-                        [
-                            passive.entry.as_ref().map(|entry| entry.path.clone()),
-                            passive
-                                .registration
-                                .as_ref()
-                                .and_then(registration_path)
-                                .map(Path::to_path_buf),
-                        ]
-                        .into_iter()
-                        .flatten()
-                    }),
-            )
             .collect();
         let mut observed = HashMap::new();
         let mut readers = None;

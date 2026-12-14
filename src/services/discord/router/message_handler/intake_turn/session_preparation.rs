@@ -428,17 +428,23 @@ impl ExpiryTurn {
                     return Ok(false);
                 }
                 let turn = self.clone();
-                Ok(tokio::task::spawn_blocking(move || {
+                let idle = tokio::task::spawn_blocking(move || {
                     host_for(HostKind::Tmux).liveness(HostSessionRef::tmux(&turn.logical))
                         == HostLiveness::Live
                         && recorded_idle(
                             &turn.provider, &turn.probe, &turn.expired,
                             (&turn.logical, turn.channel.get(), pin.execution_nonce()),
-                            &|| processes::observe(&turn.logical),
+                            ExpiryForeground::Tmux(&|| processes::observe(&turn.logical)),
                         )
                 })
                 .await
-                .unwrap_or(false))
+                .unwrap_or(false);
+                Ok(idle && (self.expired.path().is_some()
+                    || (self.cached_selector_matches().await
+                        && self.legacy_selector_key(pool, key).await.as_deref() == Some(key)
+                        && adk_engine::services::tmux_turn_liveness::idle_cleanup_session_is_unoccupied(pool, key).await
+                        && self.quiet().await
+                        && self.still_expired().await)))
             },
         )
         .await
@@ -611,9 +617,12 @@ impl ExpiryTurn {
             StoredExpiry(self.probe.clone(), self.expired.clone())
                 .bound_idle(record, self.provider.clone(), self.channel)
                 .await
-                && self.quiet().await
                 && self.hosted_selector_matches(pool, row).await
                 && self.cached_selector_matches().await
+                && (self.expired.path().is_some()
+                    || adk_engine::services::tmux_turn_liveness::idle_cleanup_session_is_unoccupied(pool, key).await)
+                && self.quiet().await
+                && (self.expired.path().is_some() || self.still_expired().await)
         };
         herdr_terminate::close_expired_bound(&self.shared, self.channel, row, lease, holds).await
     }
@@ -696,14 +705,13 @@ impl StoredExpiry {
             record.execution_nonce.clone(),
         );
         tokio::task::spawn_blocking(move || {
-            target.expiry_foreground_idle() == Some(true)
-                && recorded_idle(
-                    &provider,
-                    &self.0,
-                    &self.1,
-                    (&logical, channel.get(), &nonce),
-                    &|| crate::services::claude_tui::activity::processes::Descendants::Unknown,
-                )
+            recorded_idle(
+                &provider,
+                &self.0,
+                &self.1,
+                (&logical, channel.get(), &nonce),
+                ExpiryForeground::Herdr(&|| target.expiry_foreground_idle()),
+            )
         })
         .await
         .unwrap_or(false)
@@ -768,7 +776,7 @@ pub(in crate::services::discord) async fn stored_legacy_idle_expiry(
                     &probe,
                     &expired,
                     (&logical, channel.get(), &nonce),
-                    &|| processes::observe(&logical),
+                    ExpiryForeground::Tmux(&|| processes::observe(&logical)),
                 )
         }
         _ => false,
@@ -850,13 +858,20 @@ fn durable_source(
 }
 
 #[cfg(unix)]
+enum ExpiryForeground<'a> {
+    Tmux(&'a dyn Fn() -> crate::services::claude_tui::activity::processes::Descendants),
+    Herdr(&'a dyn Fn() -> Option<bool>),
+}
+
+#[cfg(unix)]
 fn recorded_idle(
     provider: &ProviderKind,
     probe: &Probe,
     evidence: &Expired,
     (logical, channel, nonce): (&str, u64, &str),
-    codex_children: &dyn Fn() -> crate::services::claude_tui::activity::processes::Descendants,
+    foreground: ExpiryForeground<'_>,
 ) -> bool {
+    use crate::services::claude_tui::activity::processes::Descendants;
     use crate::services::codex_tui::readiness::{self, Pane, Verdict};
     use crate::services::platform::tmux::PaneLiveness;
     let Some((context, pin)) = durable_source(provider, logical, channel, nonce) else {
@@ -865,25 +880,33 @@ fn recorded_idle(
     if !probe.names_source(&pin, evidence) {
         return false;
     }
-    let idle = match provider {
-        ProviderKind::Claude => {
+    if let ExpiryForeground::Herdr(observe) = &foreground
+        && observe() != Some(true)
+    {
+        return false;
+    }
+    let idle = match (evidence.path(), provider, foreground) {
+        (None, _, ExpiryForeground::Tmux(observe)) => observe() == Descendants::NoneObserved,
+        (None, _, ExpiryForeground::Herdr(_)) => true,
+        (_, ProviderKind::Claude, _) => {
             crate::services::claude_tui::activity::recorded_idle(&context, &pin)
         }
-        ProviderKind::Codex => {
-            matches!(
-                readiness::decide(
-                    Pane {
-                        liveness: PaneLiveness::Live,
-                        nonce: Some(nonce.to_owned()),
-                        floor: Some(context.created_at),
-                        source: pin.path.clone(),
-                        children: codex_children,
+        (_, ProviderKind::Codex, foreground) => matches!(
+            readiness::decide(
+                Pane {
+                    liveness: PaneLiveness::Live,
+                    nonce: Some(nonce.to_owned()),
+                    floor: Some(context.created_at),
+                    source: pin.path.clone(),
+                    children: &|| match &foreground {
+                        ExpiryForeground::Tmux(observe) => observe(),
+                        ExpiryForeground::Herdr(_) => Descendants::Unknown,
                     },
-                    chrono::Utc::now(),
-                ),
-                Verdict::Idle(_)
-            )
-        }
+                },
+                chrono::Utc::now(),
+            ),
+            Verdict::Idle(_)
+        ),
         _ => false,
     };
     idle && durable_source(provider, logical, channel, nonce).as_ref() == Some(&(context, pin))
