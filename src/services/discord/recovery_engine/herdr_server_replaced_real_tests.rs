@@ -19,7 +19,16 @@ struct Real {
 impl Real {
     async fn new() -> Self {
         let home = Home::new(FALSE);
-        let root = crate::services::tui_prompt_dedupe::binding_context::tests::fixture();
+        let root_dir = tempfile::tempdir().unwrap();
+        let root_env =
+            crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root_dir.path());
+        let config_path = root_dir.path().join("config.yaml");
+        std::fs::write(&config_path, "server: {}").unwrap();
+        let config_env = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+            "AGENTDESK_CONFIG",
+            &config_path,
+        );
+        let root = (root_dir, [config_env, root_env]);
         let runtime_root = crate::config::runtime_root().unwrap().display().to_string();
         // The launch marked its session as herdr-hosted.
         let marker = session_host::session_temp_path(LOGICAL, "host_kind");
