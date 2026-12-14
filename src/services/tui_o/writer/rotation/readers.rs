@@ -148,15 +148,6 @@ impl<B: BindingEvents> Sources<B> {
                     Err((SourceAnomalyKind::Missing, _))
                 )
             };
-            let settled = self
-                .settled_parked_replay(&cursor, &key)
-                .filter(|_| add_elapsed(&mut replay.costs.source_open_verify, missing_now));
-            let mut captured_any = match settled {
-                Some(captured_any) => captured_any,
-                None => {
-                    self.replay_cursor(writer.store(), deriver, owed, source, replay, bindings)?
-                }
-            };
             let reopened = add_elapsed(&mut replay.costs.source_open_verify, || {
                 self.reopen_native(&cursor)
             });
@@ -175,21 +166,13 @@ impl<B: BindingEvents> Sources<B> {
                 }
                 Err(failed) => return Err(failed.halt_at(&cursor.source)),
             };
-            if capture.is_some() {
-                if settled.is_some() {
-                    captured_any = self.replay_cursor(
-                        writer.store(),
-                        deriver,
-                        owed,
-                        source,
-                        replay,
-                        bindings,
-                    )?;
-                }
-                if self.rotation.missing_parked.remove(&key).is_some() {
-                    self.dirty = true;
-                    tracing::info!(channel = self.channel, path = %cursor.source.path.display(), "[tui_o] parked source reopened");
-                }
+            let captured_any = match capture.is_none().then(|| self.settled_parked_replay(&cursor, &key)).flatten() {
+                Some(captured) => captured,
+                None => self.replay_cursor(writer.store(), deriver, owed, source, replay, bindings)?,
+            };
+            if capture.is_some() && self.rotation.missing_parked.remove(&key).is_some() {
+                self.dirty = true;
+                tracing::info!(channel = self.channel, path = %cursor.source.path.display(), "[tui_o] parked source reopened");
             }
             let mut reader = Reader::new(cursor.source.clone(), capture);
             reader.captured_any = captured_any

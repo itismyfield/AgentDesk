@@ -136,15 +136,10 @@ impl<B: BindingEvents> Sources<B> {
                     && event.provider == self.provider
                     && event.tmux_session == candidate.pane
                     && event.execution_nonce == candidate.nonce
-                    && matches!(
-                        event.record,
-                        BindingRecord::Bound {
-                            cause: BindingCause::Unknown,
-                            ..
-                        }
-                    )
-                    && hop(event, events)
-                        .is_some_and(|(a, b)| *a == candidate.parent && *b == link.source)
+                    && matches!(&event.record, BindingRecord::Bound { old: Some(old), cause: BindingCause::Unknown, .. }
+                        if *old == candidate.parent && *old != link.source)
+                    && super::super::historical_hops::resolved(event, events)
+                        .is_ok_and(|bound| bound.is_some_and(|(source, _)| *source == link.source))
             });
         let superseded = events.iter().any(|event| {
             event.seq > link.seq

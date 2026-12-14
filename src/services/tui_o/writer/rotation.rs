@@ -205,19 +205,6 @@ fn proving_session(event: &BindingEvent) -> Option<&str> {
     })
 }
 
-/// The old and new source of a hop O applied for `event`: its own source, or the one the
-/// `Resolved` of its Pending names.
-fn hop<'a>(
-    event: &'a BindingEvent,
-    events: &'a [BindingEvent],
-) -> Option<(&'a SourceId, &'a SourceId)> {
-    let BindingRecord::Bound { old: Some(old), .. } = &event.record else {
-        return None;
-    };
-    let (new, _) = super::historical_hops::resolved(event, events).ok()??;
-    (old != new).then_some((old, new))
-}
-
 pub fn bound_source(event: &BindingEvent) -> Option<&SourceId> {
     match &event.record {
         BindingRecord::Bound {

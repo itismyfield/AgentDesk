@@ -216,8 +216,7 @@ pub(super) struct BindingPublication {
 
 impl BindingPublication {
     pub(super) fn install(self, dir: &Path) -> Result<(), StoreError> {
-        if !dir.ends_with(self.checkpoint.channel.to_string()) || !self.checkpoint.atomic
-        {
+        if !dir.ends_with(self.checkpoint.channel.to_string()) || !self.checkpoint.atomic {
             return Err(damage("binding publication names another channel"));
         }
         replace_rotation(dir, &self.rotation)?;
