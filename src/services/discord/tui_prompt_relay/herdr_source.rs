@@ -15,7 +15,7 @@ use crate::db::dispatched_session_canonical_identity::{
 };
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedCasOutcome, HostedLookup, HostedLookupKey, HostedObservation, HostedOwner, HostedRecord,
-    HostedState, bind_pg, load_hosted_execution_pg,
+    HostedState, bind_published_source_pg, load_hosted_execution_pg,
 };
 use crate::services::session_host::{ServerWitness, with_tmux_source_authority};
 use crate::services::tui_prompt_dedupe::pane_registration::{
@@ -214,8 +214,17 @@ pub(in crate::services::discord) async fn attach_launched_herdr_source(
         return HerdrSourceAttach::NotPublished;
     };
     let baseline = nonce_baseline(channel, logical, nonce);
-    let bound = baseline.is_some()
-        && bind_pg(pool, &observed, owner, nonce).await == Ok(HostedCasOutcome::Written);
+    let bound = if let Some(source) = &baseline {
+        let proof = (
+            source.session_id.as_str(),
+            source.path.as_path(),
+            (source.dev, source.ino),
+        );
+        bind_published_source_pg(pool, &observed, owner, nonce, Some(proof)).await
+            == Ok(HostedCasOutcome::Written)
+    } else {
+        false
+    };
     let agent_agrees = agent_agrees(agent, baseline.as_ref());
     HerdrSourceAttach::Published {
         bound,
@@ -257,7 +266,7 @@ pub(in crate::services::discord) async fn attach_launched_codex_herdr_source(
     }
     admit_herdr_execution(logical, nonce);
     // A retire or another launch since the reconcile read must not leave this execution admitted.
-    if !bound_after_admit(pool, owner, nonce).await {
+    if !bound_after_admit(pool, owner, nonce, source).await {
         withhold_herdr_execution(logical, Some(nonce));
         return HerdrSourceAttach::NotPublished;
     }
@@ -292,12 +301,22 @@ fn own_live(
 
 /// Whether the row now holds `owner`'s execution `nonce` Bound, binding it from Pending; a stale
 /// bind counts only when another attach bound this same execution first.
-async fn bound_after_admit(pool: &PgPool, owner: &HostedOwner, nonce: &str) -> bool {
+async fn bound_after_admit(
+    pool: &PgPool,
+    owner: &HostedOwner,
+    nonce: &str,
+    source: &SourceId,
+) -> bool {
     let current = |lookup: HostedLookup| own_live(lookup, owner, nonce);
     match current(load(pool, owner).await) {
         Some((HostedState::Bound, _)) => true,
         Some((HostedState::Pending, observed)) => {
-            match bind_pg(pool, &observed, owner, nonce).await {
+            let proof = (
+                source.session_id.as_str(),
+                source.path.as_path(),
+                (source.dev, source.ino),
+            );
+            match bind_published_source_pg(pool, &observed, owner, nonce, Some(proof)).await {
                 Ok(HostedCasOutcome::Written) => true,
                 Ok(HostedCasOutcome::Stale) => matches!(
                     current(load(pool, owner).await),
