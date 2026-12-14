@@ -1490,7 +1490,7 @@ mod health_compare_tests {
     fn classify_machine_label_prefers_explicit_labels() {
         let node = json!({
             "labels": ["worker-a", "release"],
-            "hostname": "worker-b.local",
+            "hostname": "worker-b.example.test",
         });
         assert_eq!(classify_machine_label(&node), "worker-a");
     }

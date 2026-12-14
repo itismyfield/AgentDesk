@@ -10,6 +10,9 @@ export PATH="$WORK/tools:$PATH"
 mkdir -p "$WORK/tools" "$WORK/leader/bin" "$WORK/peer/bin" "$WORK/repo"
 export TRACE="$WORK/trace" PEER_ROOT="$WORK/peer"
 export EXPECTED_SHA=0123456789abcdef0123456789abcdef01234567
+export FIXTURE_BUNDLE_ID=org.example.agentdesk FIXTURE_CODESIGN_IDENTITY='Developer ID Application: Fixture Identity'
+export AGENTDESK_BUNDLE_ID="$FIXTURE_BUNDLE_ID" AGENTDESK_CODESIGN_IDENTITY="$FIXTURE_CODESIGN_IDENTITY"
+export AGENTDESK_ALLOW_ADHOC_RELEASE_SIGN=0
 
 extract_function() {
     awk -v start="^$1[(][)] [{]$" '
@@ -22,7 +25,7 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 for fn in _peer_binary_platform _peer_binary_platform_difference _peer_binary_signature _verify_peer_binary \
     _prepare_peer_binary _select_peer_binary _cleanup_peer_binary _cleanup_peer_binary_on_peer \
     _deploy_peer_env_prelude _deploy_to_one_peer _spawn_detached_helper \
-    _emit_terminal_deploy_marker; do
+    _emit_terminal_deploy_marker _check_release_signing_identifier; do
     body="$(extract_function "$fn")"
     [ -z "$body" ] || eval "$body"
     printf '%s\n' "$body" >>"$WORK/functions.sh"
@@ -55,8 +58,10 @@ cat >"$WORK/tools/codesign" <<'STUB'
 #!/usr/bin/env bash
 case "${1:-}" in
     --verify) [ "${FAKE_SIGNATURE:-ok}" != bad ] ;;
+    -v) [ "$#" -eq 3 ] && [ "$2" = --strict ] && [ -f "$3" ] ;;
     -dvv|-dvvv*)
-        printf '%s\n' 'Identifier=com.itismyfield.agentdesk' 'Authority=Developer ID Application: fixture' >&2
+        printf 'Identifier=%s\nAuthority=%s\nflags=0x10000(runtime)\n' \
+            "$FIXTURE_BUNDLE_ID" "$FIXTURE_CODESIGN_IDENTITY" >&2
         case "$1" in
             -dvvv*) printf '%s\n' 'CandidateCDHash sha256=0123456789abcdef' 'CDHash=0123456789abcdef' 'CMSDigest=fixture' >&2 ;;
         esac
