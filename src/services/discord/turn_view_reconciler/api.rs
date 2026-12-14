@@ -416,6 +416,25 @@ pub async fn note_tui_anchor_started(
         .await
 }
 
+pub async fn note_tui_anchor_cleared(
+    shared: &Arc<SharedData>,
+    channel_id: ChannelId,
+    message_id: MessageId,
+    generation: u64,
+    source: &'static str,
+) -> bool {
+    note_tui_anchor_delivery(
+        shared,
+        channel_id,
+        message_id,
+        generation,
+        TurnViewState::None,
+        source,
+    )
+    .await
+    .delivered()
+}
+
 pub(in crate::services::discord) async fn note_tui_anchor_completed(
     shared: &Arc<SharedData>,
     channel_id: ChannelId,

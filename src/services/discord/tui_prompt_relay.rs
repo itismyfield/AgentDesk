@@ -65,8 +65,6 @@ use self::rehydration::{
     rehydrate_existing_codex_tui_bindings, rehydrated_claude_tui_binding_for_tmux_session,
 };
 #[cfg(all(unix, test))]
-pub(in crate::services::discord) use rehydration::claude_pass_tests::rehydrate_owner_pane_for_tests;
-#[cfg(all(unix, test))]
 pub(crate) use rehydration::run_codex_rehydrate_pass_for_tests;
 
 #[cfg(test)]
@@ -133,8 +131,8 @@ pub(super) use self::claude_idle_runtime::resolve_rehydrated_claude_tmux_channel
 #[cfg(unix)]
 use self::claude_idle_runtime::{
     DEAD_ORPHANED_PANE_PROBE_DELAY, DEAD_ORPHANED_PANE_PROBE_SAMPLES,
-    advance_claude_tmux_runtime_binding_offset, claude_tui_rehydrate_start_offset,
-    resolve_rehydrated_tmux_channel_id, spawn_claude_idle_transcript_relay,
+    claude_tui_rehydrate_start_offset, resolve_rehydrated_tmux_channel_id,
+    spawn_claude_idle_transcript_relay,
 };
 #[cfg(unix)]
 use self::claude_source::{

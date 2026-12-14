@@ -104,6 +104,7 @@ async fn a_codex_observation_not_yet_awaited_waits_on_the_start_lock_before_pers
     shared
         .turn_view_reconciler
         .record_test_reactions(Arc::new(serenity::Http::new("fixture-token")));
+    let lease_generation = lease.generation;
     let lifecycle_anchor = establish_tui_direct_synthetic_lifecycle_anchor(
         &shared,
         None,
@@ -111,7 +112,7 @@ async fn a_codex_observation_not_yet_awaited_waits_on_the_start_lock_before_pers
         &prompt,
         anchor,
         &decision,
-        lease.generation,
+        lease_generation,
     )
     .await;
     let wiring = wire_tui_direct_synthetic_turn_start(
@@ -144,7 +145,7 @@ async fn a_codex_observation_not_yet_awaited_waits_on_the_start_lock_before_pers
         channel_id,
         &prompt,
         lifecycle_anchor,
-        lease.generation,
+        lease_generation,
     )
     .await;
     assert_no_legacy_start();

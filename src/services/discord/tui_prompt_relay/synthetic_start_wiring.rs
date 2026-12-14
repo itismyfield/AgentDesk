@@ -300,7 +300,7 @@ pub(super) async fn release_unclaimed_observation(
     anchor: SyntheticLifecycleAnchor,
     lease_generation: u64,
 ) {
-    use super::super::turn_view_reconciler::{TurnViewIdentity, TurnViewOwner, TurnViewTarget};
+    use super::super::turn_view_reconciler::note_tui_anchor_cleared;
 
     crate::services::tui_prompt_dedupe::clear_external_input_relay_lease_if_generation_matches(
         &prompt.provider,
@@ -316,16 +316,14 @@ pub(super) async fn release_unclaimed_observation(
             message_id: anchor.message_id.get(),
         },
     );
-    shared
-        .turn_view_reconciler
-        .note_turn_cleared(
-            shared,
-            TurnViewTarget::tui_direct_bot_anchor(channel_id, anchor.message_id),
-            TurnViewOwner::for_message(channel_id, anchor.message_id, lease_generation),
-            TurnViewIdentity::ProviderBot,
-            "tui_anchor_unclaimed",
-        )
-        .await;
+    note_tui_anchor_cleared(
+        shared,
+        channel_id,
+        anchor.message_id,
+        lease_generation,
+        "tui_anchor_unclaimed",
+    )
+    .await;
     delete_failed_synthetic_owned_placeholder(
         shared,
         &ProviderKind::from_str_or_unsupported(&prompt.provider),
