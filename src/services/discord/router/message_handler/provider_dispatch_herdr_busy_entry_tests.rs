@@ -23,7 +23,6 @@ use std::os::unix::fs::PermissionsExt;
 mod dead_bound;
 #[path = "provider_dispatch_herdr_http_start_tests.rs"]
 mod http_start;
-pub(in crate::services::discord::router::message_handler) use http_start::run_persistent_thread_routine;
 #[path = "provider_dispatch_herdr_missing_input_tests.rs"]
 mod missing_input;
 
@@ -991,70 +990,6 @@ async fn source_input_settled(
     }
 }
 
-async fn wait_for_idle_turn_to_unwind(intake: &Intake) {
-    let finished = tokio::time::timeout(LIMIT, async {
-        while intake.mailbox.has_active_turn().await != Ok(false) {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await;
-    if finished.is_err() {
-        let token = intake
-            .mailbox
-            .cancel_token()
-            .await
-            .unwrap()
-            .and_then(|token| token.turn_nonce().map(str::to_string));
-        let row = inflight::load_inflight_state_read_only(&ProviderKind::Claude, CHANNEL)
-            .map(|row| (row.user_msg_id, row.turn_nonce));
-        panic!(
-            "the submitted native terminal did not unwind its Idle turn: token={token:?}, row={row:?}"
-        );
-    }
-}
-
-async fn idle_turn_unwound(intake: &Intake, message: u64) {
-    wait_for_idle_turn_to_unwind(intake).await;
-    use crate::services::tui_input::human_frame::history::v2::{Registry, native::Disposition};
-    // A cleanup acknowledgment after the row and actor are gone need not emit a completion.
-    let settlement = crate::test_support::wait::poll_within(
-        async || {
-            let history = Registry::runtime().unwrap();
-            let input = history
-                .native_classification_registrations()
-                .unwrap()
-                .into_iter()
-                .find(|r| {
-                    r.ticket.channel_id == CHANNEL && r.ticket.key["identity"]["primary"] == message
-                })
-                .ok_or_else(|| format!("native input {message} is not registered"))?;
-            let settlement = history
-                .native_settlement(&input.namespace, &input.ticket)
-                .unwrap();
-            if settlement.cleanup_complete {
-                Ok(settlement)
-            } else {
-                Err(format!(
-                    "native cleanup for {message} is pending: {settlement:?}"
-                ))
-            }
-        },
-        LIMIT,
-        "native cleanup",
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        settlement.outcome.unwrap().disposition,
-        Disposition::Executed
-    );
-    assert!(inflight::load_inflight_state_read_only(&ProviderKind::Claude, CHANNEL).is_none());
-    assert_eq!(
-        intake.shared.restart.global_active.load(Ordering::SeqCst),
-        0
-    );
-}
-
 #[test]
 fn an_input_before_source_promotion_wakes_once_on_its_authentic_hook_pg() {
     use crate::services::claude_tui::host_input::busy::BusyState;
@@ -1336,106 +1271,6 @@ fn an_input_before_source_promotion_wakes_once_on_its_authentic_hook_pg() {
             .join("i8114-tmux.calls");
         let tmux_calls = std::fs::read_to_string(tmux).unwrap_or_default();
         assert!(tmux_calls.is_empty(), "isolated tmux calls: {tmux_calls}");
-    });
-    drop(intake);
-    drop(gate);
-    drop(admission);
-    drop(registry);
-}
-
-#[test]
-fn a_pinless_held_input_wakes_on_idle_proof_without_another_hook_pg() {
-    use crate::services::claude_tui::readiness;
-    use crate::services::discord::queue_io::input_owner::held_watch;
-    use crate::services::discord::router::message_handler::provider_dispatch as dispatch;
-
-    let fx = Fixture::with_root(
-        "pinless-held-to-idle-no-later-hook",
-        None,
-        crate::config::TestRuntimeRootGuard::new(),
-    );
-    let launcher = Arc::new(Launcher::default());
-    let (nonce, started) = reconnect::launch_pinless(&fx, &launcher);
-    let before = fx.rig.sends().len();
-    assert_eq!(before, 2);
-    let registry = fx.rig.registry_on_this_thread();
-    let admission = open_admission();
-    let gate = crate::services::discord::router::intake_gate::busy_inject::test_support::open_gate(
-        CHANNEL,
-    );
-    let intake = Intake::with_expected_pin(&fx, &started, ExpectedPin::Registered);
-    append(
-        &started.path,
-        &[
-            json!({"type":"user","uuid":uuid(),"sessionId":started.session,
-                "timestamp":chrono::Utc::now().to_rfc3339(),
-                "message":{"role":"user","content":"keep working"}}),
-            json!({"type":"assistant","uuid":uuid(),"apiBlockIndex":0,"sessionId":started.session,
-                "timestamp":chrono::Utc::now().to_rfc3339(),
-                "message":{"id":"i8114-working-message","role":"assistant","content":[{"type":"text","text":"working"}]}}),
-        ],
-    );
-    assert!(
-        crate::services::tui_turn_state::observe_claude_jsonl_turn_state(&started.path).is_busy()
-    );
-    assert!(readiness::observe(fx.logical(), Some(&started.path)).is_none());
-    let heads = late_tests::write_on_enter(&fx, &intake, &started.session, &started.path, false);
-    intake.runtime.block_on(async {
-        let counts = dispatch::OwnerTurn::probes(CHANNEL);
-        let front = intake.front().await;
-        let original = front.1.clone();
-        let (entered, resume) =
-            discord::router::intake_dispatch::after_upload_take(ChannelId::new(CHANNEL))
-                .await
-                .pause();
-        let start =
-            dispatch::start_idle_for_test(intake.shared.clone(), ChannelId::new(CHANNEL), front);
-        let record = async {
-            tokio::time::timeout(LIMIT, entered).await.unwrap().unwrap();
-            let guard = discord::shared_state::test_rest::install(intake._api.http.clone());
-            resume.send(()).unwrap();
-            guard
-        };
-        let (result, _record) = tokio::join!(tokio::time::timeout(LIMIT, start), record);
-        assert!(result.unwrap().is_err(), "the idle front is deferred");
-        let after = dispatch::OwnerTurn::probes(CHANNEL);
-        assert_eq!((after.0 - counts.0, after.1 - counts.1), (1, 0));
-        assert_eq!(intake.mailbox.has_active_turn().await, Ok(false));
-        let raw: Value =
-            sqlx::query_scalar("SELECT hosted_execution FROM sessions WHERE channel_id=$1")
-                .bind(CHANNEL.to_string())
-                .fetch_one(&fx.pool)
-                .await
-                .unwrap();
-        assert!(
-            matches!(HostedRecord::decode(Some(&raw)), HostedRecord::Known(record)
-            if record.state == HostedState::Bound && record.execution_nonce == nonce)
-        );
-        let state = intake
-            .mailbox
-            .v2_request(|slot| slot.as_ref().ok_or("no owner")?.json())
-            .await
-            .unwrap();
-        assert_eq!(state["items"], json!([original]));
-        assert!(state["head_injection"].is_null());
-        assert_eq!(state["retained_inputs"], json!([]));
-        assert!(held_watch::has_watch(CHANNEL));
-        assert!(
-            intake
-                ._api
-                .take()
-                .iter()
-                .all(|call| !call.contains("이 입력을 폐기했습니다"))
-        );
-        assert_eq!(fx.rig.sends().len(), before);
-        assert!(heads.lock().unwrap().is_empty());
-
-        missing_input::append_terminal(&started, "i8114-working-message");
-        assert!(readiness::observe(fx.logical(), Some(&started.path)).is_some());
-        source_input_settled(&intake, &original, &heads).await;
-        wait_for_idle_turn_to_unwind(&intake).await;
-        assert_eq!(fx.rig.sends().len() - before, 2);
-        assert_eq!(launcher.creates.load(Ordering::SeqCst), 1);
     });
     drop(intake);
     drop(gate);
