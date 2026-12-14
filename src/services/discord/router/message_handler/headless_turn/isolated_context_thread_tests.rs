@@ -890,8 +890,6 @@ mod routine_result_process_tests {
                 reason: &mut reason,
                 force_fresh: false,
                 cleared: false,
-                reset: false,
-                recreate: false,
                 session_key: None,
                 tmux: Some(tmux),
             },

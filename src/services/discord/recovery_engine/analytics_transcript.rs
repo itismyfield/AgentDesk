@@ -19,21 +19,6 @@ pub(in crate::services::discord) fn recovered_turn_duration_ms(
     Some(elapsed.num_milliseconds().max(0))
 }
 
-pub(super) async fn lookup_turn_finished_dispatch_kind(
-    dispatch_id: Option<&str>,
-) -> Option<String> {
-    let dispatch_id = dispatch_id?;
-    let body = super::super::internal_api::lookup_dispatch_info(dispatch_id)
-        .await
-        .ok()?;
-    super::super::turn_bridge::classify_turn_finished_dispatch_kind(
-        body.get("dispatch_context")
-            .and_then(|value| value.as_str()),
-        body.get("dispatch_type").and_then(|value| value.as_str()),
-    )
-    .map(str::to_string)
-}
-
 /// Build the transcript turn id for a recovered turn. A message-less recovery
 /// turn (`user_msg_id == 0`, e.g. TUI-direct) must NOT key on `discord:<ch>:0`
 /// (collides across every such turn → overwrite, Codex P2 r2) NOR purely on the

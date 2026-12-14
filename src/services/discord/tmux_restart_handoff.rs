@@ -2,37 +2,12 @@ use std::sync::Arc;
 
 use poise::serenity_prelude as serenity;
 use serenity::ChannelId;
-use sqlx::Row;
 
 use crate::services::provider::ProviderKind;
 
 use super::SharedData;
 use super::outbound::body_census::{BodyOffer, BodySource};
 use crate::services::tui_o::cutover::{BodySend, BodySite, claim_then_send_at};
-
-fn preserve_dispatch_on_watcher_death(dispatch_type: Option<&str>) -> bool {
-    matches!(dispatch_type, Some("review" | "phase-gate"))
-}
-
-async fn load_dispatch_type_for_restart_handoff(
-    shared: &SharedData,
-    dispatch_id: &str,
-) -> Option<String> {
-    #[cfg(any(test, feature = "test-support"))]
-    retirement_await::checkpoint("dispatch_lookup").await;
-    let pool = shared.pg_pool.as_ref()?;
-    sqlx::query("SELECT dispatch_type FROM task_dispatches WHERE id = $1")
-        .bind(dispatch_id)
-        .fetch_optional(pool)
-        .await
-        .ok()
-        .flatten()
-        .and_then(|row| {
-            row.try_get::<Option<String>, _>("dispatch_type")
-                .ok()
-                .flatten()
-        })
-}
 
 fn seed_restart_handoff_session_metadata(
     sessions: &mut std::collections::HashMap<ChannelId, super::DiscordSession>,
@@ -132,48 +107,6 @@ fn forget_completion_footer_for_restart_handoff(
     super::footer_view_reconciler::note_footer_suppressed_for_message_takeover(
         channel_id, message_id,
     )
-}
-
-pub(super) fn resolve_dispatched_thread_dispatch_from_db(
-    pg_pool: Option<&sqlx::PgPool>,
-    thread_channel_id: u64,
-) -> Option<String> {
-    let pg_pool = pg_pool?;
-    let thread_channel_id = thread_channel_id.to_string();
-    crate::utils::async_bridge::block_on_pg_result(
-        pg_pool,
-        move |pool| async move {
-            if let Some(dispatch_id) = sqlx::query_scalar::<_, String>(
-                "SELECT id FROM task_dispatches
-                 WHERE status = 'dispatched' AND thread_id = $1
-                 ORDER BY created_at DESC, id DESC
-                 LIMIT 1",
-            )
-            .bind(&thread_channel_id)
-            .fetch_optional(&pool)
-            .await
-            .map_err(|error| format!("load pg dispatched thread dispatch: {error}"))?
-            {
-                return Ok(Some(dispatch_id));
-            }
-
-            sqlx::query_scalar::<_, String>(
-                "SELECT active_dispatch_id FROM sessions
-                 WHERE thread_channel_id = $1
-                   AND status IN ('turn_active', 'working')
-                   AND active_dispatch_id IS NOT NULL
-                 ORDER BY COALESCE(last_heartbeat, created_at) DESC, id DESC
-                 LIMIT 1",
-            )
-            .bind(&thread_channel_id)
-            .fetch_optional(&pool)
-            .await
-            .map_err(|error| format!("load pg session dispatch fallback: {error}"))
-        },
-        |message| message,
-    )
-    .ok()
-    .flatten()
 }
 
 fn build_restart_handoff_session_key(
@@ -369,40 +302,6 @@ pub async fn start_restart_handoff_from_state(
     }
 
     clear_restart_handoff_provider_session(channel_id, shared, provider_kind, &state).await;
-
-    // tmux death during an inflight turn usually fails the bound dispatch.
-    // Review and phase-gate dispatches are different: their durable outcome
-    // is submitted through explicit verdict/repair paths. Marking them failed
-    // from watcher death can erase a verdict-ready turn before the endpoint
-    // write lands, so preserve those rows for recovery/retry.
-    if let Some(dispatch_id) = state.dispatch_id.as_deref() {
-        let dispatch_type = load_dispatch_type_for_restart_handoff(shared, dispatch_id).await;
-        if preserve_dispatch_on_watcher_death(dispatch_type.as_deref()) {
-            let ts = chrono::Local::now().format("%H:%M:%S");
-            tracing::warn!(
-                "  [{ts}] ↻ watcher death recovery: preserved {} dispatch {} for explicit verdict/repair recovery",
-                dispatch_type.as_deref().unwrap_or("unknown"),
-                dispatch_id
-            );
-        } else {
-            let failure_text = format!(
-                "tmux session died mid-turn (watcher death recovery) — session={}",
-                state.tmux_session_name.as_deref().unwrap_or("<unknown>")
-            );
-            #[cfg(any(test, feature = "test-support"))]
-            let record_only = retirement_await::record_dispatch_failure();
-            #[cfg(not(any(test, feature = "test-support")))]
-            let record_only = false;
-            if !record_only {
-                super::turn_bridge::fail_dispatch_with_retry(
-                    shared.api_port,
-                    Some(dispatch_id),
-                    &failure_text,
-                )
-                .await;
-            }
-        }
-    }
 
     #[cfg(any(test, feature = "test-support"))]
     retirement_await::checkpoint("core_lock").await;
@@ -939,7 +838,6 @@ mod o_cut_tests {
 #[cfg(any(test, feature = "test-support"))]
 pub mod retirement_await {
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use tokio::sync::Notify;
 
@@ -948,7 +846,6 @@ pub mod retirement_await {
         pub(super) site: &'static str,
         pub(super) entered: Arc<Notify>,
         pub(super) release: Arc<Notify>,
-        pub(super) dispatch_failures: Arc<AtomicUsize>,
     }
 
     impl HeldAwait {
@@ -957,7 +854,6 @@ pub mod retirement_await {
                 site,
                 entered: Arc::default(),
                 release: Arc::default(),
-                dispatch_failures: Arc::default(),
             }
         }
 
@@ -977,14 +873,6 @@ pub mod retirement_await {
         {
             held.hold().await;
         }
-    }
-
-    // The dispatch reducer is replaced only inside this task-local fixture; no live DB is used.
-    pub(super) fn record_dispatch_failure() -> bool {
-        HELD.try_with(|held| {
-            held.dispatch_failures.fetch_add(1, Ordering::Relaxed);
-        })
-        .is_ok()
     }
 }
 

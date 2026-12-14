@@ -1,3 +1,4 @@
+<!-- doc-path-refs: removed scripts/e2e/auto-queue-preflight.sh tests/fixtures/auto-queue-preflight/basic.json -->
 # Auto-Queue Sandbox Preflight
 
 Run the fixture-mode preflight for a selected repo/group/pipeline fixture:

@@ -16,12 +16,6 @@ import { formatDuration, formatSchedule, timeAgo } from "./AgentInfoCardModel";
 import { AgentDetailSection, SectionEmpty, SectionErrorRetry, SectionLoading, type DetailFold } from "./AgentInfoCardSections";
 import type { Read } from "./useAgentDetailData";
 
-const TIMELINE_SOURCE: Record<string, { letter: string; color: string }> = {
-  dispatch: { letter: "D", color: "var(--ok)" },
-  session: { letter: "S", color: "var(--info)" },
-  kanban: { letter: "K", color: "var(--accent)" },
-};
-
 const KST_OFFSET_MS = 9 * 3_600_000;
 const TIMELINE_LATENCY_TARGET_MS = 60_000;
 const MAX_LATENCY_BUCKETS = 16;
@@ -30,29 +24,8 @@ const cronDot = (job: CronJob) => (!job.enabled ? "var(--fg-faint)" : job.state?
 const loadingText = (tr: Translator) => tr("불러오는 중...", "Loading...");
 const pad2 = (value: number) => String(value).padStart(2, "0");
 
-function sourceLabel(source: string, tr: Translator): string {
-  if (source === "dispatch") return tr("디스패치 (dispatch)", "Dispatch");
-  if (source === "session") return tr("세션 (session)", "Session");
-  if (source === "kanban") return tr("칸반 (kanban)", "Kanban");
-  return source;
-}
-
-const IDLE_QUEUE_STATUSES = new Set([
-  "backlog",
-  "todo",
-  "ready",
-  "pending",
-  "queued",
-  "archived",
-  "inbox",
-]);
-
 function isExecutionDurationEvent(ev: api.TimelineEvent): ev is api.TimelineEvent & { duration_ms: number } {
-  if (typeof ev.duration_ms !== "number" || !Number.isFinite(ev.duration_ms) || ev.duration_ms <= 0) {
-    return false;
-  }
-  const normalizedStatus = (ev.status ?? "").trim().toLowerCase();
-  return !IDLE_QUEUE_STATUSES.has(normalizedStatus);
+  return typeof ev.duration_ms === "number" && Number.isFinite(ev.duration_ms) && ev.duration_ms > 0;
 }
 
 function percentile(sortedAsc: number[], q: number): number {
@@ -65,21 +38,9 @@ function percentile(sortedAsc: number[], q: number): number {
   return Math.round(sortedAsc[low] * (1 - weight) + sortedAsc[high] * weight);
 }
 
-/** Aggregates positive `duration_ms` timeline events by source (`dispatch`, `session`, `kanban`, etc.). */
 export function buildTimelineTimeSlices(events: api.TimelineEvent[], tr: Translator): TimeSlice[] {
-  const sums = new Map<string, number>();
-  for (const ev of events) {
-    if (!isExecutionDurationEvent(ev)) continue;
-    const key = ev.source || "other";
-    sums.set(key, (sums.get(key) ?? 0) + ev.duration_ms);
-  }
-  return Array.from(sums.entries())
-    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-    .map(([source, ms]) => ({
-      id: source,
-      label: sourceLabel(source, tr),
-      ms: Math.round(ms),
-    }));
+  const ms = events.filter(isExecutionDurationEvent).reduce((sum, event) => sum + event.duration_ms, 0);
+  return ms > 0 ? [{ id: "session", label: tr("세션 (session)", "Session"), ms: Math.round(ms) }] : [];
 }
 
 /** Buckets timed timeline events chronologically (KST day/hour/15m) and computes p50/p95 when >= 2 buckets exist. */
@@ -277,7 +238,6 @@ export function AgentSkillsSection({ tr, fold, calls, skills, onRetryCalls, onRe
   );
 }
 
-/** Activity, read when opened: the card, dispatch and session timeline, then recent audited changes. */
 export function AgentActivitySection({ tr, isKo, fold, timeline, audit, onRetryTimeline, onRetryAudit }: {
   tr: Translator; isKo: boolean; fold: DetailFold;
   timeline: Read<api.TimelineEvent[]>; audit: Read<AuditLogEntry[]>;
@@ -359,19 +319,16 @@ export function AgentActivitySection({ tr, isKo, fold, timeline, audit, onRetryT
           ) : null}
           <ul className="m-0 flex max-h-64 list-none flex-col gap-2 overflow-y-auto overscroll-contain p-0">
             {timeline.map((event) => {
-              const source = TIMELINE_SOURCE[event.source] ?? TIMELINE_SOURCE.kanban;
               const showDuration = isExecutionDurationEvent(event);
               const duration = showDuration ? formatDurationMs(event.duration_ms, isKo) : null;
               return (
                 <li key={`${event.source}-${event.id}`} className="flex items-start gap-2 text-xs">
-                  <span aria-hidden className="mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full text-[10px] font-bold" style={{ background: `color-mix(in oklch, ${source.color} 18%, transparent)`, color: source.color }}>{source.letter}</span>
                   <div className="min-w-0 flex-1">
                     <div className="text-[13px] leading-5 text-(--fg) [overflow-wrap:anywhere]">{event.title}</div>
                     <div className="flex flex-wrap gap-x-2 text-(--fg-muted)">
                       <span className="tabular-nums">{timeAgo(event.timestamp, isKo)}</span>
                       <span>{formatEventStatus(event.status, tr) ?? ""}</span>
                       {duration ? <span className="tabular-nums">{duration}</span> : null}
-                      {event.detail && "issue" in event.detail ? <span>#{String(event.detail.issue)}</span> : null}
                     </div>
                   </div>
                 </li>
