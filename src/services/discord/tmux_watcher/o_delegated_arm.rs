@@ -95,9 +95,7 @@ pub(super) fn watcher_body<'a>(
     let nonce = inflight
         .filter(|row| row.output_path.as_deref() == Some(source))
         .and_then(|row| row.turn_nonce.as_deref());
-    crate::services::tui_o::cutover::BodyClaim::tmux(channel.get(), Some(session))
-        .for_turn(nonce)
-        .for_source(Some(source))
+    crate::services::tui_o::cutover::BodyClaim::tmux(channel.get(), Some(session)).for_turn(nonce)
 }
 
 pub(super) fn o_took_channel(claim: crate::services::tui_o::cutover::BodyClaim<'_>) -> bool {

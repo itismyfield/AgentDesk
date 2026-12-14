@@ -89,6 +89,26 @@ async fn idle_cleanup_preserves_provider_selector_columns_pg() {
     assert_eq!(row.2.as_deref(), Some("claude-selector-1841"));
     assert_eq!(row.3.as_deref(), Some("raw-selector-1841"));
 
+    sqlx::query(
+        "UPDATE sessions SET status = 'idle', hosted_execution = jsonb_build_object('schema', 999) WHERE session_key = $1",
+    )
+    .bind(session_key)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert!(!mark_session_disconnected_for_idle_cleanup(Some(&pool), session_key).await);
+    let preserved: (String, String) = sqlx::query_as(
+        "SELECT status, raw_provider_session_id FROM sessions WHERE session_key = $1",
+    )
+    .bind(session_key)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        preserved,
+        ("idle".to_owned(), "raw-selector-1841".to_owned())
+    );
+
     pool.close().await;
     pg_db.drop().await;
 }

@@ -19,7 +19,7 @@ mod agy;
 mod children;
 pub use adoption::{
     Adoption, BodyClaimed, Candidate, ClaimReason, FirstAdmission, FirstPause, FirstProof,
-    LateBoundary, LegacyRun, LegacySend, SendStage, Site, first_nonce_id, first_prompt_digest,
+    LateBoundary, LegacySend, SendStage, Site, first_nonce_id, first_prompt_digest,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use adoption::{
@@ -521,7 +521,6 @@ impl BootChannels {
             .map(|view| view.candidate)
             .or_else(|| self.candidate(channel).cloned())
             .or_else(|| Some(self.child(channel)?.ok()?.candidate))
-            .filter(|candidate| !candidate.child_parked())
             .map(|candidate| candidate.with_init_scope(self.init_scope_view()))
     }
 

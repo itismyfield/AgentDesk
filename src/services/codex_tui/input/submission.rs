@@ -1,6 +1,7 @@
 //! Complete current-composer evidence used by guarded prompt submission.
 
 use super::*;
+use tracing::Instrument;
 
 const MAX_UNFOLDED_SUBMISSION_CHARS: usize = 1000;
 const SUBMISSION_RESERVED_ROWS: usize = 10;
@@ -52,11 +53,36 @@ pub fn notify_owned_draft(channel: u64) {
     let Some(pool) = crate::db::cancel_tombstones::global_pool() else {
         return;
     };
-    let result = crate::utils::async_bridge::block_on_pg_result(
-        pool,
-        move |pool| async move { enqueue_draft_notice(&pool, channel, &event).await },
-        |error| error,
+    let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+        tracing::warn!(
+            channel,
+            "Codex draft notice has no active runtime after submission"
+        );
+        return;
+    };
+    let (done, settled) = std::sync::mpsc::sync_channel(1);
+    let deadline = crate::utils::bridge_deadline::current();
+    runtime.spawn(
+        async move {
+            let enqueue = enqueue_draft_notice(pool, channel, &event);
+            let result = match deadline {
+                Some(limit) if std::time::Instant::now() >= limit => {
+                    Err("draft notice work deadline exceeded".to_owned())
+                }
+                Some(limit) => match tokio::time::timeout_at(limit.into(), enqueue).await {
+                    Ok(result) if std::time::Instant::now() < limit => result,
+                    _ => Err("draft notice work deadline exceeded".to_owned()),
+                },
+                None => enqueue.await,
+            };
+            let _ = done.send(result);
+        }
+        .instrument(crate::logging::intake_timing::carry()),
     );
+    let result = settled
+        .recv()
+        .map_err(|_| "draft notice task stopped".to_owned())
+        .and_then(std::convert::identity);
     if let Err(error) = result {
         tracing::warn!(channel, %error, "Codex draft notice enqueue failed after submission");
     }
