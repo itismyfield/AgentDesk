@@ -403,7 +403,7 @@ mod retention_pg_tests {
                 "pass {round}: the dedupe record is still there"
             );
             assert!(matches!(
-                process_pattern_issue_pg(&pool, pattern).await,
+                process_pattern_issue_pg(&pool, pattern, None).await,
                 Ok(ApiFrictionPatternProcessResult::Skipped(_))
             ));
         }
