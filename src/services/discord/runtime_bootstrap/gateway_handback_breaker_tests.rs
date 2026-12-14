@@ -542,7 +542,7 @@ async fn stale_settle_answer_does_not_open_a_restarted_or_closed_tenure_pg() {
         if close {
             crate::services::tui_o::ownership::gate(provider.as_str()).close();
         } else {
-            assert!(tenure_gate::restart(&shared, || true));
+            assert_eq!(tenure_gate::restart(&shared, || Ok::<(), ()>(())), Ok(()));
         }
         held.rollback().await.unwrap();
         observed.push(pending.await.unwrap());

@@ -32,6 +32,12 @@ impl GatewayOwnership {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GatewayResumeError {
+    Retired,
+    Expired,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct GatewayObservation {
     ownership: GatewayOwnership,
@@ -154,20 +160,27 @@ impl OwnershipGate {
         true
     }
 
-    pub fn resume_gateway(&self, previous: u64, epoch: u64, deadline: Option<Instant>) -> bool {
+    pub fn resume_gateway(
+        &self,
+        previous: u64,
+        epoch: u64,
+        deadline: Option<Instant>,
+    ) -> Result<(), GatewayResumeError> {
         let mut state = self.locked();
         if state.closed
             || state.gateway_run.is_none()
             || state.last_epoch != previous
             || epoch <= previous
             || state.observed.ownership != GatewayOwnership::Unknown
-            || deadline.is_some_and(|deadline| Instant::now() >= deadline)
         {
-            return false;
+            return Err(GatewayResumeError::Retired);
+        }
+        if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+            return Err(GatewayResumeError::Expired);
         }
         state.last_epoch = epoch;
         self.set(&mut state, GatewayOwnership::Owned { epoch }, deadline);
-        true
+        Ok(())
     }
 
     pub fn close_gateway(&self, run: u64) -> bool {
@@ -328,13 +341,16 @@ mod tests {
         assert!(gate.refresh_gateway(first, Some(deadline)));
         assert_eq!(gate.admit(|epoch| epoch), Some(first));
         assert!(gate.suspend_gateway(first));
-        assert!(gate.resume_gateway(first, 2, Some(deadline)));
+        assert_eq!(gate.resume_gateway(first, 2, Some(deadline)), Ok(()));
         assert!(!gate.refresh_gateway(first, Some(deadline)));
         assert!(!gate.suspend_gateway(first));
         assert_eq!(gate.admit(|epoch| epoch), Some(2));
         assert!(gate.begin_gateway(3, Some(deadline)));
         assert!(!gate.close_gateway(first));
-        assert!(!gate.resume_gateway(first, 4, Some(deadline)));
+        assert_eq!(
+            gate.resume_gateway(first, 4, Some(deadline)),
+            Err(GatewayResumeError::Retired)
+        );
         assert_eq!(gate.subscribe().borrow().epoch(), Some(3));
         assert!(gate.close_gateway(3));
         assert_eq!(gate.current(), GatewayOwnership::Lost);
@@ -354,7 +370,13 @@ mod tests {
         assert_eq!(gate.subscribe().borrow().epoch(), None);
         assert!(!gate.refresh_gateway(1, None));
         assert!(gate.suspend_gateway(1));
-        assert!(gate.resume_gateway(1, 2, None));
-        assert_eq!(gate.admit(|epoch| epoch), Some(2));
+        assert_eq!(
+            gate.resume_gateway(1, 2, Some(Instant::now())),
+            Err(GatewayResumeError::Expired)
+        );
+        assert_eq!(gate.current(), GatewayOwnership::Unknown);
+        assert_eq!(gate.subscribe().borrow().epoch(), None);
+        assert_eq!(gate.resume_gateway(1, 3, None), Ok(()));
+        assert_eq!(gate.admit(|epoch| epoch), Some(3));
     }
 }

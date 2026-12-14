@@ -441,7 +441,10 @@ mod gateway_waiter_tests {
         let backend = tokio::spawn(async { Ok::<(), &str>(()) });
         finish_gateway_backend(backend, &provider, None, Some(lease), async {
             let next = crate::utils::lease_epoch::LeaseEpoch::next().get();
-            assert!(!gate.resume_gateway(run, next, None));
+            assert_eq!(
+                gate.resume_gateway(run, next, None),
+                Err(crate::services::tui_o::ownership::GatewayResumeError::Retired)
+            );
         })
         .await;
         assert_eq!(gate.admit(|epoch| epoch), None);

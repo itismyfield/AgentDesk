@@ -12,7 +12,7 @@ use super::gateway_lease_recovery::{
     gateway_lease_application_name, preferred_gateway_holds_lease, restart_file_nonce,
 };
 use crate::services::discord::catch_up::tenure_gate;
-use crate::services::tui_o::ownership::OwnershipGate;
+use crate::services::tui_o::ownership::{GatewayResumeError, OwnershipGate};
 use expiry::{PreferredWaitWarning, gateway_lease_idle_expiry};
 
 mod admission;
@@ -935,17 +935,22 @@ pub(super) fn run_bot_spawn_gateway_lease_keepalive(
             .await
             {
                 Ok(Some(new_lease)) => {
+                    let successor = new_lease.epoch();
+                    match tenure_gate::restart(&shared_for_lease, || {
+                        gate.resume_gateway(epoch, successor, new_lease.deadline())
+                    }) {
+                        Ok(()) => {}
+                        Err(GatewayResumeError::Expired) => {
+                            previous_session = new_lease.session().clone();
+                            continue;
+                        }
+                        Err(GatewayResumeError::Retired) => return,
+                    }
                     let ts = chrono::Local::now().format("%H:%M:%S");
                     tracing::info!(
                         "  [{ts}] 🔐 GATEWAY-LEASE: {} re-acquired singleton lease after transient loss",
                         provider_for_lease.display_name()
                     );
-                    let successor = new_lease.epoch();
-                    if !tenure_gate::restart(&shared_for_lease, || {
-                        gate.resume_gateway(epoch, successor, new_lease.deadline())
-                    }) {
-                        return;
-                    }
                     epoch = successor;
                     shared_for_lease
                         .restart
@@ -955,11 +960,9 @@ pub(super) fn run_bot_spawn_gateway_lease_keepalive(
                     current_lease = Some(new_lease);
                 }
                 Err(error) => {
-                    // DB unreachable from here: keep the gateway up and retry. A peer
-                    // may already hold the lock; the next Ok(None) retry self-fences.
                     let ts = chrono::Local::now().format("%H:%M:%S");
                     tracing::warn!(
-                        "  [{ts}] ⚠ GATEWAY-LEASE: {} re-acquire deferred (db unavailable): {} — retrying next tick",
+                        "  [{ts}] ⚠ GATEWAY-LEASE: {} re-acquire deferred: {} — retrying next tick",
                         provider_for_lease.display_name(),
                         error
                     );

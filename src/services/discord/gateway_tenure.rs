@@ -71,11 +71,9 @@ pub fn armed(shared: &SharedData) {
 }
 
 /// A re-acquired lease starts a fresh provisional tenure.
-pub fn restart(shared: &SharedData, resume: impl FnOnce() -> bool) -> bool {
+pub fn restart<E>(shared: &SharedData, resume: impl FnOnce() -> Result<(), E>) -> Result<(), E> {
     let mut locked = cell(shared);
-    if !resume() {
-        return false;
-    }
+    resume()?;
     if let Some(tenure) = locked.as_mut() {
         tenure.started = Instant::now();
         tenure.settled = false;
@@ -83,7 +81,7 @@ pub fn restart(shared: &SharedData, resume: impl FnOnce() -> bool) -> bool {
         tenure.deferred_at = None;
         tenure.waited = None;
     }
-    true
+    Ok(())
 }
 
 fn gate_lost(tenure: &Tenure, provider: &ProviderKind) -> bool {

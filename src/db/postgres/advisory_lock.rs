@@ -193,6 +193,10 @@ impl AdvisoryLockLease {
             };
             #[cfg(test)]
             test_seam::stall_after_lock(lock_id).await;
+            if idle_expiry.is_some_and(|ttl| heartbeat.elapsed() >= ttl) {
+                drop(conn);
+                return Err(format!("{label} advisory lock grant expired before use"));
+            }
             Ok(Some(Self {
                 conn,
                 lock_id,
