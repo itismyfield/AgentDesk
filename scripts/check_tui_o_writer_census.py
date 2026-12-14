@@ -64,6 +64,11 @@ CODEX_IDLE_PRODUCERS = {
     "recover_idle_partial_response": "retained_terminal_recovery",
     "run_codex_idle_response_tail": "ownerless_inflight_recovery",
 }
+CLAUDE_IDLE_RUNTIME = PRIMITIVE_ROOT + "tui_prompt_relay/claude_idle_runtime.rs"
+CLAUDE_PERIODIC_IDLE_PRODUCERS = {
+    "spawn_claude_idle_response_tail_once": "retained_unpublished_recovery",
+    "recover_idle_partial_response": "retained_terminal_recovery",
+}
 PRIMITIVES: dict[str, str] = {
     "send_channel_message*": r"\bsend_channel_message\w*\s*\(",
     "dispatch_channel_message": r"\bdispatch_channel_message\s*\(",
@@ -163,7 +168,7 @@ EXPECTED_PRIMITIVES: dict[str, dict[str, int]] = {
     "commands/receipt.rs": {"send_long_message*": 1},
     "commands/restart.rs": {".say": 1, "send_channel_message*": 1},
     "commands/session.rs": {".say": 5, "send_long_message*": 1},
-    "commands/skill.rs": {".say": 7, "send_long_message*": 3},
+    "commands/skill.rs": {".say": 7, "send_long_message*": 2},
     "commands/system_prompt.rs": {".say": 3},
     "commands/tui_passthrough.rs": {".say": 4},
     "commands/tool_call.rs": {".say": 1},
@@ -663,6 +668,23 @@ def _gate_sites(text: str, bodies: list[tuple[str, int, int]], patterns=None) ->
     return [site for _, site in sorted(found)]
 
 
+def _claude_periodic_idle_problems(rel: str, text: str, bodies: list[tuple[str, int, int]]) -> list[str]:
+    function = "relay_legacy_claude_bodies"
+    spans = [(start + 1, end) for name, start, end in bodies if name == function]
+    if len(spans) != 1:
+        return [f"Claude periodic idle: {rel} needs one production {function}"]
+    start, end = spans[0]
+    retained, marker, fresh = text[start:end].partition("ClaudeIdleTranscriptScan::Prompt")
+    calls = {name: re.compile(rf"\b{name}\s*\(") for name in CLAUDE_PERIODIC_IDLE_PRODUCERS}
+    if not marker or any(pattern.search(fresh) for pattern in calls.values()):
+        return [f"Claude periodic idle: {rel} cannot start a body producer on the fresh prompt path"]
+    have = _gate_sites(text, bodies, calls)
+    want = [f"{function}:{name}" for name in CLAUDE_PERIODIC_IDLE_PRODUCERS]
+    if have != want or not re.search(r"\bresume_unpublished\s*\(", retained):
+        return [f"Claude periodic idle: {rel} must retain the unpublished and pinned recovery paths"]
+    return []
+
+
 def _admission_order_problems(rel: str, text: str, bodies: list[tuple[str, int, int]]) -> list[str]:
     problems = []
     for owner, tokens in TURN_ADMISSION_ORDER.get(rel, {}).items():
@@ -990,6 +1012,8 @@ def measure(root: Path, pinned_test_only_files=None):
             continue
         rel = path.relative_to(root).as_posix()
         text, bodies = source(rel)
+        if rel == CLAUDE_IDLE_RUNTIME:
+            admission_problems.extend(_claude_periodic_idle_problems(rel, text, bodies))
         if rel == CODEX_IDLE_ROLLOUT:
             names = (*CODEX_IDLE_PRODUCERS, "recover_idle_partial_response")
             calls = {name: re.compile(rf"\b{name}\s*\(") for name in names}
@@ -1215,6 +1239,7 @@ def body_probe_snapshot(root: Path, evidence=None, identity=None) -> dict:
         data = json.loads(raw)
         require(type(data["schema_version"]) is int and data["schema_version"] == 1)
         require(data["codex_idle_producers"] == CODEX_IDLE_PRODUCERS)
+        require(data["claude_periodic_idle_producers"] == CLAUDE_PERIODIC_IDLE_PRODUCERS)
         rows = data["probes"]
         require(isinstance(rows, list) and bool(rows))
         seen, measured = set(), Counter()

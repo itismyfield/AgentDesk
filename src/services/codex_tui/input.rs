@@ -471,11 +471,6 @@ fn plan_submit_bytes(prompt: &str) -> Result<Vec<TuiInputAction>, String> {
     Ok(actions)
 }
 
-#[allow(dead_code)] // #3034: test-only (see header note).
-pub fn plan_cancel() -> Vec<TuiInputAction> {
-    vec![TuiInputAction::Escape]
-}
-
 pub fn is_prompt_ready_timeout_error(error: &str) -> bool {
     error.starts_with(PROMPT_READY_TIMEOUT_ERROR_PREFIX)
 }

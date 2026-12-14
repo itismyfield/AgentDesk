@@ -447,7 +447,7 @@ impl Port {
 
 /// Each registry the custody names once; boot custody lives in the runtime registry.
 pub(super) fn registries_of(
-    live: &[NativePrepared],
+    live: &[Arc<NativePrepared>],
     boot: bool,
 ) -> Result<(Vec<Registry>, Option<Registry>), String> {
     let mut histories: Vec<Registry> = Vec::new();

@@ -13,7 +13,7 @@ fn config(root: &std::path::Path, socket: &str) -> crate::config::Config {
         "agents": [{"id": "fixture", "name": "fixture", "channels": {
             "claude": {"id": "41", "runtime": "tui"}, "codex": {"id": "42", "runtime": "tui"}
         }}], "session_hosts": {"herdr": {
-            "endpoints": {"herdr.default": {"execution_node": "test-node", "socket_path": root.join(socket),
+            "endpoints": {"herdr.default": {"execution_node": "test-node", "mode": "user_default", "socket_path": root.join(socket),
                 "herdr_home": root.join("herdr"), "herdr_session": "agentdesk"}},
             "channels": {"41": "herdr.default", "42": "herdr.default"}
         }}

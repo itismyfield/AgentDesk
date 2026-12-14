@@ -92,8 +92,14 @@ pub fn note_hook(
     fold(entry, &frame);
     if !entry.tainted {
         match kind {
-            HookEventKind::Stop if continuing => entry.continuation = frame.stamp.len,
-            HookEventKind::Stop => entry.prompted = None,
+            HookEventKind::Stop => {
+                if continuing || (frame.caught_up() && frame.terminal == 0) {
+                    entry.continuation = frame.stamp.len;
+                }
+                if !continuing {
+                    entry.prompted = None;
+                }
+            }
             HookEventKind::UserPromptSubmit => entry.prompted = Some(frame.stamp.len),
             _ => {}
         }
