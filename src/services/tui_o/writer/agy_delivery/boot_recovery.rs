@@ -122,7 +122,7 @@ pub async fn discover_before_reap(
             {
                 let journals =
                     crate::services::tui_o::store::agy_delivery::journal_channels(&runtime_root)
-                        .map_err(|error| error.to_string())?;
+                        .map_err(|error| format!("{error:?}"))?;
                 super::record_custody_scan(
                     &runtime_root,
                     journals.into_iter().chain(
@@ -483,7 +483,7 @@ pub async fn recover_pending<P, O>(
     let channels = match journal_channels(root) {
         Ok(channels) => channels,
         Err(error) => {
-            tracing::warn!(%error, "agy sealed custody destinations could not be read");
+            tracing::warn!(?error, "agy sealed custody destinations could not be read");
             return;
         }
     };
