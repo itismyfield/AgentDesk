@@ -685,14 +685,14 @@ where
     #[cfg(any(test, feature = "test-support"))]
     run_probe(&AFTER_CLOSE).await;
     read_end(target, record.clone()).await?;
-    if let Some((key, guard)) = idle
-        && (!guard.current(pool, key, record, policy).await || !unoccupied().await)
-    {
-        return Err(Refused(
-            "idle cleanup row or turn changed before retirement".into(),
-        ));
-    }
     if let Some(unsent) = unsent {
+        if let Some((key, guard)) = idle
+            && (!guard.current(pool, key, record, policy).await || !unoccupied().await)
+        {
+            return Err(Refused(
+                "idle cleanup row or turn changed before retirement".into(),
+            ));
+        }
         unsent.disarm();
     }
     retire_confirmed(pool, row, record).await
