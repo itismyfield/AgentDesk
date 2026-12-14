@@ -740,6 +740,53 @@ fn a_restarted_pending_clear_is_bound_only_for_its_admitted_nonce_pg() {
     assert_eq!(admitted(), None);
 }
 
+fn bound_for_first_input(fx: &Fixture, nonce: &str) -> HostedExecution {
+    let marker = session_host::session_temp_path(fx.logical(), "host_kind");
+    std::fs::write(marker, "herdr").unwrap();
+    let session = uuid();
+    let transcript = fx.ingress.transcript(&session);
+    append(
+        &transcript,
+        &[
+            json!({"type":"user","sessionId":session,"message":{"role":"user","content":"previous turn"}}),
+            json!({"type":"assistant","sessionId":session,"message":{"role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"done"}]}}),
+            json!({"type":"system","subtype":"turn_duration","sessionId":session}),
+        ],
+    );
+    crate::services::tui_prompt_dedupe::register_tmux_runtime_binding(
+        fx.logical(),
+        claude(&transcript, &session),
+    );
+    crate::services::claude_tui::readiness::test_support::pre_source(
+        fx.logical(),
+        &transcript,
+    );
+    HostedExecution {
+        schema: 1,
+        state: HostedState::Bound,
+        execution_nonce: nonce.into(),
+        location: Some(HostedLocation {
+            host: "herdr".into(),
+            execution_node: NODE.into(),
+            endpoint_config_key: KEY.into(),
+            socket_addr: fx.rig.socket().display().to_string(),
+            named_session: SESSION.into(),
+            pane_id: PANE.into(),
+        }),
+        expected: Some(expected(nonce)),
+        source_ref: SourceRef {
+            runtime_root: fx.owner.runtime_root.clone(),
+            channel: fx.owner.channel_id.clone(),
+            provider: "claude".into(),
+            logical_key: fx.owner.logical_key.clone(),
+            execution_nonce: nonce.into(),
+            initial_source: None,
+            baseline_event_seq: None,
+        },
+        owner: fx.owner.clone(),
+    }
+}
+
 #[test]
 fn first_input_reaches_dead_bound_before_the_restart_pass_pg() {
     use crate::services::claude_tui::busy_inject::Screen;
@@ -748,6 +795,7 @@ fn first_input_reaches_dead_bound_before_the_restart_pass_pg() {
     use crate::services::session_host::herdr_socket_rig_tests::SHELL;
     use crate::services::tui_prompt_dedupe as dedupe;
 
+    const NONCE: &str = "0123456789abcdef0123456789abcdef";
     for case in ["exited", "missing", "wrong-endpoint"] {
         let fx = Fixture::new(case, None);
         let shared = restarted_runtime(&fx);
@@ -759,7 +807,7 @@ fn first_input_reaches_dead_bound_before_the_restart_pass_pg() {
         let _writer = crate::services::herdr_launch::force_writer_accepts(Some(true));
         let _admission = open_admission();
         let runtime = first_input_runtime(&fx, config);
-        let mut record = fx.bound();
+        let mut record = bound_for_first_input(&fx, NONCE);
         fx.rig.run_provider(&fx.rig.context(NONCE), false);
         if case == "wrong-endpoint" {
             record.location.as_mut().unwrap().named_session = "foreign-session".into();
