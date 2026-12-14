@@ -31,7 +31,7 @@ pub(super) fn sweep(root: &Path, now: SystemTime) {
             let Some((stem, suffix)) = name.split_once('.') else {
                 return false;
             };
-            matches!(suffix, "json" | "lock") && stem != current && is_boot_id(stem)
+            matches!(suffix, "json" | "lock" | "boot") && stem != current && is_boot_id(stem)
         })
     } else {
         0
