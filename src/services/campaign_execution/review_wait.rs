@@ -1,74 +1,12 @@
-use chrono::{DateTime, Utc};
-use sqlx::{PgPool, Postgres, Transaction};
-
-use crate::db::server_campaigns::{
-    self as store, CommandOutcome, ReceiptResponse, StoreError, command_transaction::StoreRequest,
-};
 use crate::domain::campaign::evidence::{EvidenceEnvelope, EvidencePayload, EvidenceStatus, admit};
 use crate::domain::campaign::evidence_gate::{GateReason, StageAssessment, Verdict};
 use crate::domain::campaign::model::*;
+use chrono::{DateTime, Utc};
 
-use super::commands;
 use super::control::{observe_action, validate_new_start};
-use super::review_dispatch::{ReviewError, WebGptReply};
 use super::stage_fsm::{Transition, accept_stage_result};
-use crate::domain::campaign::profile::{ReviewExtent, ReviewRange};
+use crate::domain::campaign::profile::ReviewExtent;
 use crate::domain::campaign::review_gate::*;
-
-pub(super) async fn record(
-    pool: &PgPool,
-    campaign: &str,
-    action_id: &str,
-    fact: ReviewFact,
-) -> Result<(), ReviewError> {
-    let mut tx = pool.begin().await.map_err(StoreError::from)?;
-    let state = store::get_for_worker(&mut tx, campaign)
-        .await?
-        .ok_or(ReviewError::Binding)?;
-    send(
-        tx,
-        campaign,
-        &state,
-        Command::RecordReview {
-            action_id: action_id.into(),
-            fact: Box::new(fact),
-        },
-    )
-    .await
-}
-
-pub(super) async fn send(
-    tx: Transaction<'_, Postgres>,
-    campaign: &str,
-    state: &CampaignState,
-    command: Command,
-) -> Result<(), ReviewError> {
-    let key = format!(
-        "review:{}:{}",
-        state.event_sequence,
-        command_fingerprint(&command).map_err(StoreError::from)?
-    );
-    let (tx, reply) = commands::apply_in(
-        tx,
-        campaign,
-        &key,
-        Utc::now(),
-        StoreRequest::Command(command),
-        |outcome| {
-            Ok(ReceiptResponse {
-                status: 200,
-                body: serde_json::to_value(outcome)?,
-            })
-        },
-    )
-    .await?;
-    tx.commit().await.map_err(StoreError::from)?;
-    match serde_json::from_value(reply.response.body).map_err(StoreError::from)? {
-        CommandOutcome::Decided(Ok(_)) => Ok(()),
-        CommandOutcome::Decided(Err(rejection)) => Err(ReviewError::Rejected(rejection)),
-        CommandOutcome::NotFound => Err(ReviewError::Binding),
-    }
-}
 
 fn history<'a>(run: &'a Run, action: &Action, pin: &str) -> Vec<&'a ReviewJob> {
     let mut ordered: Vec<_> = run
@@ -108,34 +46,6 @@ fn current_candidate<'a>(
         .then_some((candidate, owner))
 }
 
-pub(super) fn request(
-    action: &Action,
-    pin_hash: String,
-    profile_hash: String,
-    implementer: ActorIdentity,
-    reviewer: ActorIdentity,
-    delta_base: Option<String>,
-    required_scopes: Vec<String>,
-) -> ReviewRequest {
-    let range = ReviewRange {
-        extent: if delta_base.is_some() {
-            ReviewExtent::Delta
-        } else {
-            ReviewExtent::Full
-        },
-        base_sha: delta_base.unwrap_or_else(|| action.binding.base_sha.clone()),
-        head_sha: action.binding.candidate_sha.clone(),
-    };
-    ReviewRequest {
-        range,
-        pin_hash,
-        profile_hash,
-        implementer,
-        reviewer,
-        required_scopes: required_scopes.into_iter().collect(),
-    }
-}
-
 fn matches_request(run: &Run, action: &Action, request: &ReviewRequest) -> bool {
     let Some((candidate, work)) = current_candidate(run, action) else {
         return false;
@@ -171,59 +81,6 @@ fn matches_request(run: &Run, action: &Action, request: &ReviewRequest) -> bool 
             .required_scopes
             .iter()
             .all(|scope| !scope.trim().is_empty())
-}
-
-fn failed(reason: &str, uncertain: bool) -> ReviewFact {
-    ReviewFact::Failed {
-        reason: reason.into(),
-        uncertain,
-    }
-}
-
-pub(super) fn answer(
-    request: &ReviewRequest,
-    reply: Option<WebGptReply>,
-    expected_receipt: &str,
-    deadline: DateTime<Utc>,
-    now: DateTime<Utc>,
-) -> Option<ReviewFact> {
-    if now >= deadline {
-        return Some(failed("review reply timed out", true));
-    }
-    match reply? {
-        WebGptReply::Pending => None,
-        WebGptReply::Unavailable => Some(failed("WebGPT disconnected while collecting", true)),
-        WebGptReply::Refused => Some(failed("review was refused", false)),
-        WebGptReply::Output { receipt, body } if receipt == expected_receipt => {
-            let Some((json, verdict)) = body.trim().rsplit_once('\n') else {
-                return Some(failed("empty or unstructured review output", false));
-            };
-            let review: ReviewEvidence = match serde_json::from_str(json) {
-                Ok(value) => value,
-                Err(_) => return Some(failed("invalid review output", false)),
-            };
-            let marker = match review.verdict {
-                ReviewVerdict::Clean => "VERDICT: CLEAN",
-                ReviewVerdict::Issues => "VERDICT: ISSUES",
-            };
-            if !matches_reply(request, &review) {
-                return Some(failed(
-                    "review did not match the dispatched range or finding IDs",
-                    false,
-                ));
-            }
-            if verdict.trim() != marker {
-                return Some(failed("review verdict did not match the response", false));
-            }
-            Some(ReviewFact::Reply {
-                receipt,
-                review: Box::new(review),
-            })
-        }
-        WebGptReply::Output { .. } => {
-            Some(failed("reply receipt did not match the sent review", true))
-        }
-    }
 }
 
 fn matches_reply(request: &ReviewRequest, review: &ReviewEvidence) -> bool {
@@ -347,24 +204,7 @@ pub(super) fn decide(
         .is_some_and(|node| node.current_attempt.as_deref() == Some(binding.attempt_id.as_str()));
     let mut payload = None;
     match fact {
-        ReviewFact::WaitingForSlot
-            if matches!(
-                job.status,
-                ReviewStatus::Planned | ReviewStatus::WaitingForSlot
-            ) =>
-        {
-            validate_new_start(state, binding)?;
-            if job.status == ReviewStatus::WaitingForSlot {
-                return Ok(None);
-            }
-            job.status = ReviewStatus::WaitingForSlot;
-        }
-        ReviewFact::Sent { receipt, deadline }
-            if matches!(
-                job.status,
-                ReviewStatus::Planned | ReviewStatus::WaitingForSlot
-            ) =>
-        {
+        ReviewFact::Sent { receipt, deadline } if job.status == ReviewStatus::Planned => {
             observe_action(
                 state,
                 action_id,
@@ -397,10 +237,6 @@ pub(super) fn decide(
             } else {
                 let mut received = (**review).clone();
                 received.verdict = received.verdict_by_severity();
-                received.webgpt = vec![WebGptResult {
-                    result_ref: receipt.clone(),
-                    target_sha: received.range.head_sha.clone(),
-                }];
                 job.status = ReviewStatus::Received {
                     record: Box::new(ReviewRecord {
                         evidence_id: format!("review-result:{action_id}"),
