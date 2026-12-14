@@ -7,7 +7,7 @@ use crate::db::dispatched_session_canonical_identity::{
 };
 use crate::db::dispatched_sessions::hosted_execution::{HostedLookupKey, load_hosted_execution_pg};
 use crate::services::agent_protocol::RuntimeHandoffKind;
-use crate::services::discord::{SharedData, inflight, org_schema, runtime_store};
+use crate::services::discord::{SharedData, inflight, runtime_store};
 use crate::services::platform::tmux::session_inventory::{Observation, observe_inventory};
 use crate::services::{
     session_host, tmux_common,
@@ -65,94 +65,39 @@ pub fn local_trace(name: &str) -> LocalTrace {
     }
 }
 // Preserve registration precedence without config hardening or recovery-catalog mutation.
-pub fn registrations() -> Result<Vec<RegisteredChannelBinding>, String> {
-    let mut bindings = BTreeMap::new();
-    if let Some(bytes) = read_optional(runtime_store::org_schema_path())? {
-        let text = std::str::from_utf8(&bytes).map_err(|e| e.to_string())?;
-        let schema = org_schema::parse_org_schema(text)?;
-        if let Some(by_id) = schema
-            .channels
-            .as_ref()
-            .and_then(|channels| channels.by_id.as_ref())
-        {
-            for (id, binding) in by_id {
-                let Ok(channel_id) = id.parse::<u64>() else {
-                    continue;
-                };
-                if let Some(owner_provider) = binding
-                    .provider
-                    .as_deref()
-                    .or_else(|| {
-                        schema
-                            .agents
-                            .get(&binding.agent)
-                            .and_then(|agent| agent.provider.as_deref())
-                    })
-                    .and_then(ProviderKind::from_str)
-                    .filter(ProviderKind::is_supported)
-                {
-                    bindings.insert(
-                        channel_id,
-                        RegisteredChannelBinding {
-                            channel_id,
-                            owner_provider,
-                            fallback_name: None,
-                        },
-                    );
-                }
-            }
-        }
+pub fn registrations() -> Result<Arc<[RegisteredChannelBinding]>, String> {
+    let org_path = runtime_store::org_schema_path().ok_or("runtime path unavailable")?;
+    let bytes = read_optional(Some(org_path.clone()))?;
+    if let Some(config) = crate::config::snapshot() {
+        let root = crate::config::runtime_root().ok_or("runtime root unavailable")?;
+        return registration_cache::LIVE.collect(
+            &root,
+            &org_path,
+            bytes.as_deref(),
+            &config,
+            registration_cache::decode,
+        );
     }
+    let document = bytes
+        .as_deref()
+        .map(registration_cache::decode)
+        .transpose()?;
+    let bindings = registration_cache::org_bindings(document.as_ref())?;
     let root = crate::config::runtime_root().ok_or("runtime root unavailable")?;
-    let config = if let Some(config) = crate::config::snapshot() {
-        Some(config)
-    } else {
-        let path = crate::config::config_path::config_path_in(&root);
-        read_optional(Some(path.clone()))?
-            .map(|bytes| {
-                serde_yaml::from_slice::<Config>(&bytes)
-                    .map(Arc::new)
-                    .map_err(|error| {
-                        crate::config::config_path::warn_unloadable(&path, format_args!("{error}"));
-                        error.to_string()
-                    })
+    let path = crate::config::config_path::config_path_in(&root);
+    let config = read_optional(Some(path.clone()))?
+        .map(|bytes| {
+            serde_yaml::from_slice::<Config>(&bytes).map_err(|error| {
+                crate::config::config_path::warn_unloadable(&path, format_args!("{error}"));
+                error.to_string()
             })
-            .transpose()?
-    };
-    if let Some(config) = config {
-        for agent in &config.agents {
-            for (key, channel) in agent.channels.iter() {
-                if !crate::config::retired_providers::binding_runs(key, channel) {
-                    continue;
-                }
-                let Some(id) = channel.channel_id().and_then(|id| id.parse::<u64>().ok()) else {
-                    continue;
-                };
-                let provider = channel.provider().unwrap_or_else(|| agent.provider.clone());
-                let Some(owner_provider) =
-                    ProviderKind::from_str(&provider).filter(ProviderKind::is_supported)
-                else {
-                    continue;
-                };
-                let fallback_name = channel
-                    .channel_name()
-                    .or_else(|| channel.aliases().into_iter().next());
-                bindings.insert(
-                    id,
-                    RegisteredChannelBinding {
-                        channel_id: id,
-                        owner_provider,
-                        fallback_name,
-                    },
-                );
-            }
-        }
-    }
-    Ok(bindings.into_values().collect())
+        })
+        .transpose()?;
+    Ok(registration_cache::merge(bindings, config.as_ref()))
 }
 #[derive(Clone)]
 pub struct Files {
-    fallback: Vec<RegisteredChannelBinding>,
+    fallback: Arc<[RegisteredChannelBinding]>,
     bindings: Vec<BindingEvent>,
     metadata: binding_metadata::Snapshot,
     pub candidates: Result<Candidates, String>,
@@ -238,7 +183,10 @@ impl Files {
 
     fn context_changed(&self, other: &Self) -> Option<&'static str> {
         let checks = [
-            (self.fallback == other.fallback, "fallback"),
+            (
+                Arc::ptr_eq(&self.fallback, &other.fallback) || self.fallback == other.fallback,
+                "fallback",
+            ),
             (self.bindings == other.bindings, "binding.events"),
             (self.metadata == other.metadata, "binding.metadata"),
             (self.candidates == other.candidates, "candidates"),
@@ -845,6 +793,8 @@ mod publication;
 #[cfg(any(test, feature = "test-support"))]
 #[path = "publication_hook_test_support.rs"]
 pub mod publication_hook_test_support;
+#[path = "registration_cache.rs"]
+mod registration_cache;
 #[path = "live_scope.rs"]
 mod scope;
 
