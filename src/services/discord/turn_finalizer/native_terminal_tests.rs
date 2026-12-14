@@ -873,12 +873,26 @@ pub(super) fn effect_fixture_at(path: &Path, channel: u64) -> Fixture {
 }
 
 pub(super) fn effect_fixture_for(path: &Path, channel: u64, generation: Option<u64>) -> Fixture {
+    effect_fixture_for_message(
+        path,
+        channel,
+        channel + 1 + u64::from(generation.is_none()),
+        generation,
+    )
+}
+
+fn effect_fixture_for_message(
+    path: &Path,
+    channel: u64,
+    message: u64,
+    generation: Option<u64>,
+) -> Fixture {
     use crate::services::tui_input::human_frame::history::v2::Registry;
     use serde_json::json;
     let mut f = Fixture::at_message(
         path.with_extension("layout"),
         channel,
-        channel + 1 + u64::from(generation.is_none()),
+        message,
         generation.is_some(),
         json!({"host":"herdr","owner":"fixture-pane","root":path.parent().unwrap(),"execution_nonce":"incarnation-1"}),
     );
@@ -942,7 +956,6 @@ pub(super) fn effect_store(
         },
         attribution: Some(Box::new(attribution)),
     });
-    let (row, end) = evidence.membership_range.unwrap();
     for command in [
         owner::Command::BindSource(owner::SourceHandle {
             owner: f.ticket.channel_id,
@@ -952,20 +965,179 @@ pub(super) fn effect_store(
             ordinal: 1,
         }),
         owner::Command::MarkKeyed,
+    ]
+    .into_iter()
+    .chain(evidence.membership_range.map(|(row, end)| {
         owner::Command::RecordReceipt(owner::Receipt {
             source: file,
             generation: 1,
             kind: owner::ReceiptKind::User,
             row,
             end,
-        }),
-    ] {
+        })
+    })) {
         persist(owner::SettlementEvent::Attempt {
             attempt: id.clone(),
             command,
         });
     }
     (store, id)
+}
+
+#[test]
+fn native_9054_withdrawal_notice_expiry_uses_only_discord_snowflakes() {
+    use crate::services::discord::turn_finalizer::terminal_handler::withdrawal_notice_expired;
+
+    let created_ms = 1_800_000_000_000_i64;
+    let message_id = ((created_ms - 1_420_070_400_000) as u64) << 22 | 19;
+    for (now_ms, expired) in [
+        (created_ms - 1, false),
+        (created_ms + 86_399_999, false),
+        (created_ms + 86_400_000, false),
+        (created_ms + 86_400_001, true),
+        (i64::MIN, false),
+        (i64::MAX, true),
+    ] {
+        assert_eq!(withdrawal_notice_expired(message_id, now_ms), expired);
+    }
+    for synthetic in [
+        0,
+        41,
+        crate::services::tui_input::input_key::SYNTHETIC_KEY_BASE,
+        u64::MAX,
+    ] {
+        assert!(!withdrawal_notice_expired(synthetic, i64::MAX));
+    }
+}
+
+#[tokio::test]
+async fn native_9054_expired_withdrawals_complete_without_outbox_pg() {
+    use crate::db::test_postgres_db::TestPostgresDb;
+    use crate::services::discord::turn_finalizer::native_effects::{
+        NativeEffectPorts, capture_result,
+    };
+    use crate::services::turn_orchestrator::native_settlement::{
+        AttemptPhase, ChannelStore, EffectStep,
+    };
+    use serde_json::json;
+
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let root = runtime.path().join("runtime");
+    fs::create_dir_all(&root).unwrap();
+    let authority =
+        adk_runtime::services::dcserver_singleton::acquire_for_tests(runtime.path()).unwrap();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let shared = b2b_shared(Some(pool.clone()));
+    let without_outbox = b2b_shared(None);
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    for (index, age_ms) in [21 * 86_400_000, 1_000].into_iter().enumerate() {
+        let recent = index == 1;
+        let notice_shared = if recent { &shared } else { &without_outbox };
+        let message_id = ((now_ms - age_ms - 1_420_070_400_000) as u64) << 22 | 19;
+        let legacy_channel = 9054400 + 2 * index as u64;
+        let f = Fixture::at_message(
+            root.join(format!("{legacy_channel}.json")),
+            legacy_channel,
+            message_id,
+            false,
+            json!({"host":"herdr","owner":"fixture-pane","execution_nonce":"incarnation-1"}),
+        );
+        let cleanup = super::s2_withdraw(&f, notice_shared).await;
+        for _ in 0..2 {
+            assert!(
+                b2b_submit(notice_shared, cleanup.clone(), &f.history)
+                    .await
+                    .unwrap()
+            );
+        }
+        let done = f
+            .history
+            .native_settlement("native-fixture", &f.ticket)
+            .unwrap();
+        assert_eq!(
+            done.outcome.unwrap().disposition,
+            Disposition::WithdrawnNotExecuted
+        );
+        assert!(done.withdrawal_notice && done.cleanup_complete);
+
+        let channel = legacy_channel + 1;
+        let f = effect_fixture_for_message(
+            &root.join(format!("{channel}.json")),
+            channel,
+            message_id,
+            Some(1),
+        );
+        let (key, actor) = b2b_active(&f, &shared).await;
+        let row = b2b_row(&f);
+        let end = supply_rows(&f, true, true);
+        let evidence = serde_json::from_value(json!({
+            "namespace": EFFECT_NAMESPACE, "ticket": f.ticket,
+            "disposition": "withdrawn_not_executed", "range": [0, end]
+        }))
+        .unwrap();
+        let (mut store, id) = effect_store(&authority, runtime.path(), &f, &evidence);
+        let cleanup = NativeCleanup::effect_fixture(evidence, key, actor, row).unwrap();
+        let (command, capture) = capture_result(store.settlement(), &id, &cleanup).unwrap();
+        store
+            .publish_effect(id.clone(), command, capture)
+            .await
+            .unwrap();
+        let notice = NativeEffectPorts::new(notice_shared, Some(&cleanup));
+        assert_eq!(
+            notice.dispatch(&mut store, &id).await.unwrap(),
+            Some(EffectStep::WithdrawalNotice)
+        );
+        drop(store);
+        let mut store = ChannelStore::open(
+            &authority,
+            runtime.path(),
+            EFFECT_NAMESPACE,
+            channel,
+            Default::default(),
+        )
+        .unwrap();
+        assert!(matches!(
+            &store.settlement().attempt(&id).unwrap().phase,
+            AttemptPhase::OutcomeCommitted {
+                withdrawal_notice_acked: true,
+                ..
+            }
+        ));
+        let port = NativeEffectPorts::new(&shared, Some(&cleanup));
+        for step in [
+            EffectStep::TerminalReceipt,
+            EffectStep::Projection,
+            EffectStep::ReleaseLease,
+            EffectStep::QueueEligible,
+        ] {
+            assert_eq!(port.dispatch(&mut store, &id).await.unwrap(), Some(step));
+        }
+        assert_eq!(port.dispatch(&mut store, &id).await.unwrap(), None);
+        assert!(store.settlement().queue_eligible(&id));
+        assert!(
+            crate::services::discord::inflight::load_inflight_state_read_only(
+                &ProviderKind::Claude,
+                channel,
+            )
+            .is_none()
+        );
+        for channel in [legacy_channel, channel] {
+            let notices: Vec<String> = sqlx::query_scalar(
+                "SELECT content FROM message_outbox WHERE target=$1 AND source='retained_input_notice'",
+            )
+            .bind(format!("channel:{channel}"))
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+            assert_eq!(notices.len(), usize::from(recent));
+            if recent {
+                assert_eq!(notices[0], "입력이 실행 전에 철회되었습니다.");
+            }
+        }
+    }
+    pool.close().await;
+    db.drop().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
