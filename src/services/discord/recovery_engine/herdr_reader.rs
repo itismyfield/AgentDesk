@@ -623,13 +623,13 @@ async fn reconnect_row(
     drop(requested);
     if first_ready {
         if result == Reconnect::Published {
-            tracing::info!(channel = id, provider = %record.owner.provider, reason = "live_reconnected", "herdr reconnect after restart");
+            tracing::info!(channel_id = id, provider = %record.owner.provider, reason = "live_reconnected", "herdr reconnect after restart");
         }
         if scope.ready(record) == Some(result) {
             wake_first_input(shared, channel).await;
         }
     } else {
-        tracing::info!(channel = id, provider = %record.owner.provider, ?attached, "herdr reconnect after restart");
+        tracing::info!(channel_id = id, provider = %record.owner.provider, ?attached, "herdr reconnect after restart");
     }
     (result, candidate)
 }
