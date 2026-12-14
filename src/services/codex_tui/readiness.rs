@@ -382,6 +382,129 @@ pub fn decide(pane: Pane<'_>, now: DateTime<Utc>) -> Verdict {
     }
 }
 
+#[cfg(unix)]
+pub(crate) fn cleanup_agents_clear(path: &Path, launched: DateTime<Utc>) -> bool {
+    use std::{
+        collections::HashSet,
+        fs::File,
+        io::{BufRead, BufReader, Read},
+        os::unix::fs::MetadataExt,
+    };
+
+    const MAX_SCAN: u64 = 64 * 1024 * 1024;
+    (|| {
+        let file = File::open(path).ok()?;
+        let meta = file.metadata().ok()?;
+        if !meta.is_file() || meta.len() > MAX_SCAN {
+            return None;
+        }
+        let mut input = BufReader::new(file.take(meta.len() + 1));
+        let mut line = Vec::new();
+        let mut bytes = 0_u64;
+        let mut calls = HashSet::new();
+        let mut agents = HashSet::new();
+        loop {
+            line.clear();
+            let read = (&mut input)
+                .take(crate::services::tui_o::shadow::capture::MAX_PARTIAL_BYTES as u64 + 1)
+                .read_until(b'\n', &mut line)
+                .ok()?;
+            if read == 0 {
+                break;
+            }
+            bytes += read as u64;
+            if !line.ends_with(b"\n") || bytes > meta.len() {
+                return None;
+            }
+            if line.iter().all(u8::is_ascii_whitespace) {
+                continue;
+            }
+            let row: Value = serde_json::from_slice(&line).ok()?;
+            let at = row["timestamp"]
+                .as_str()
+                .and_then(|s| s.parse::<DateTime<Utc>>().ok());
+            if at.is_some_and(|at| at < launched) {
+                continue;
+            }
+            let payload = &row["payload"];
+            if row["type"] == "response_item"
+                && payload["type"] == "function_call"
+                && matches!(
+                    payload["name"].as_str(),
+                    Some(
+                        "spawn_agent"
+                            | "send_input"
+                            | "resume_agent"
+                            | "followup_task"
+                            | "send_message"
+                    )
+                )
+            {
+                at?;
+                calls.insert(
+                    payload["call_id"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())?
+                        .to_owned(),
+                );
+            }
+            let item = match (row["type"].as_str()?, payload["type"].as_str()) {
+                ("event_msg", Some("sub_agent_activity")) => payload,
+                ("event_msg", Some("item_completed")) => &payload["item"],
+                _ => continue,
+            };
+            match item["type"].as_str() {
+                Some("SubAgentActivity" | "sub_agent_activity") => {
+                    at?;
+                    let agent = item["agent_thread_id"].as_str().filter(|s| !s.is_empty())?;
+                    if item["kind"] == "completed" {
+                        agents.remove(agent);
+                    } else {
+                        agents.insert(agent.to_owned());
+                    }
+                }
+                Some("CollabAgentToolCall") => {
+                    at?;
+                    let states = item["agents_states"].as_object()?;
+                    if states.is_empty() {
+                        continue;
+                    }
+                    calls.remove(item["id"].as_str().filter(|s| !s.is_empty())?);
+                    for (agent, state) in states {
+                        if state == "shutdown"
+                            || state.get("completed").is_some()
+                            || state.get("errored").is_some()
+                        {
+                            agents.remove(agent);
+                        } else {
+                            agents.insert(agent.clone());
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        let current = std::fs::metadata(path).ok()?;
+        let identity = |m: &std::fs::Metadata| {
+            (
+                m.dev(),
+                m.ino(),
+                m.len(),
+                m.mtime(),
+                m.mtime_nsec(),
+                m.ctime(),
+                m.ctime_nsec(),
+            )
+        };
+        Some(
+            bytes == meta.len()
+                && identity(&meta) == identity(&current)
+                && calls.is_empty()
+                && agents.is_empty(),
+        )
+    })() == Some(true)
+}
+
 #[cfg(all(test, unix))]
 #[path = "readiness_tests.rs"]
 mod tests;

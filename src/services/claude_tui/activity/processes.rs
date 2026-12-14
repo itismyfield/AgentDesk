@@ -82,3 +82,78 @@ fn ancestry(root: u32, text: &str) -> Descendants {
         Descendants::NoneObserved
     }
 }
+
+#[cfg(unix)]
+pub(crate) fn resident_server_command(exec: &std::path::Path, argv: &[String]) -> bool {
+    use std::path::Path;
+
+    let Some((arg0, args)) = argv.split_first() else {
+        return false;
+    };
+    let Some(binary) = exec.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    if !exec.is_absolute() {
+        return false;
+    }
+    let entry_name = Path::new(arg0).file_name().and_then(|name| name.to_str());
+    let stdio = args.len() == 1 && args[0] == "--stdio";
+    let mcp = |name: &str| {
+        matches!(
+            name,
+            "mcp-server-fetch"
+                | "mcp-server-git"
+                | "mcp-server-time"
+                | "mcp-server-filesystem"
+                | "mcp-server-memory"
+        )
+    };
+    match binary {
+        "clangd" | "rust-analyzer" => entry_name == Some(binary) && (args.is_empty() || stdio),
+        "gopls" => {
+            entry_name == Some(binary)
+                && (args.is_empty() || (args.len() == 1 && args[0] == "serve"))
+        }
+        "node" => {
+            let Some((script, flags)) = args.split_first() else {
+                return false;
+            };
+            let script = Path::new(script);
+            script.is_absolute()
+                && ((flags.len() == 1
+                    && flags[0] == "--stdio"
+                    && [
+                        "node_modules/typescript-language-server/lib/cli.mjs",
+                        "node_modules/pyright/dist/pyright-langserver.js",
+                    ]
+                    .iter()
+                    .any(|suffix| script.ends_with(suffix)))
+                    || [
+                        "node_modules/@modelcontextprotocol/server-filesystem/dist/index.js",
+                        "node_modules/@modelcontextprotocol/server-memory/dist/index.js",
+                    ]
+                    .iter()
+                    .any(|suffix| script.ends_with(suffix)))
+        }
+        interpreter
+            if matches!(interpreter, "python" | "python3")
+                || interpreter
+                    .strip_prefix("python3.")
+                    .is_some_and(|version| version.parse::<u16>().is_ok()) =>
+        {
+            args.first().is_some_and(|script| {
+                let script = Path::new(script);
+                script.is_absolute()
+                    && script
+                        .parent()
+                        .and_then(|parent| parent.file_name())
+                        .is_some_and(|leaf| leaf == "bin")
+                    && script
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .is_some_and(mcp)
+            })
+        }
+        _ => entry_name == Some(binary) && mcp(binary),
+    }
+}

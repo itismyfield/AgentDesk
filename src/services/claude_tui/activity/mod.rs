@@ -197,6 +197,23 @@ impl Snapshot {
             .is_some_and(|entry| entry.revision == self.revision && entry.turn == self.turn)
     }
 
+    #[cfg(unix)]
+    pub(crate) fn idle_turn_started_at(
+        &self,
+        path: &std::path::Path,
+        nonce: &str,
+    ) -> Option<DateTime<Utc>> {
+        let source = self.source.as_ref()?;
+        if self.foreground != Foreground::Idle
+            || self.background != Background::Clear
+            || source.path != path
+            || source.nonce != nonce
+        {
+            return None;
+        }
+        self.turn.as_ref().map(|turn| turn.at)
+    }
+
     /// Watch holders must not wait on authority or a collector that is waiting on authority.
     pub fn try_current(&self) -> bool {
         self.try_current_with(|_| true)

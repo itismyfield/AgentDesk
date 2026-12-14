@@ -73,8 +73,19 @@ impl ProcessOs for LateOs {
     fn environ(&self, pid: u32) -> Result<Vec<String>, RestoreUnverified> {
         self.now()?.environ(pid)
     }
-    fn exec_path(&self, _pid: u32) -> Option<String> {
-        None
+    fn exec_path(&self, pid: u32) -> Option<String> {
+        let os = self.now().ok()?;
+        os.argv(pid).ok()?;
+        os.exec_path(pid)
+    }
+    fn argv(&self, pid: u32) -> Result<Vec<String>, RestoreUnverified> {
+        self.now()?.argv(pid)
+    }
+    fn descendants(
+        &self,
+        root: u32,
+    ) -> Result<std::collections::BTreeMap<u32, u32>, RestoreUnverified> {
+        self.now()?.descendants(root)
     }
 }
 
@@ -386,6 +397,10 @@ impl HerdrRig {
     pub fn provider_seen(&self, context: &Path, alive: bool) {
         let os = Seen(FakeOs::launched(env_naming(context)), alive);
         *self.os.os.lock().unwrap() = Some(Arc::new(os));
+    }
+
+    pub fn use_process_os_for_tests(&self, os: Arc<dyn ProcessOs>) {
+        *self.os.os.lock().unwrap() = Some(os);
     }
 
     /// The pane's root shell was restarted after the launch recorded it; the provider is the same.
