@@ -746,3 +746,63 @@ mod command_runner {
         db.drop().await;
     }
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn routine_schedule_notifies_and_deadline_ignores_claimed_rows_pg() {
+    use crate::db::pg_wakeup::{Topic, subscribe};
+    use std::time::Duration as Wait;
+
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    insert_boot_agent(&pool).await;
+    let store = store(&pool);
+    let mut wakeup = subscribe(store.pool(), Topic::RoutineDue);
+    tokio::time::timeout(Wait::from_secs(5), wakeup.changed())
+        .await
+        .unwrap();
+    assert!(
+        store
+            .scheduler_deadlines(None, None)
+            .await
+            .unwrap()
+            .due
+            .is_none()
+    );
+
+    let mut scheduled = routine("notify.js", "persistent", Some("111"));
+    let due = Utc::now() + Duration::minutes(10);
+    scheduled.next_due_at = Some(due);
+    let row = store.attach_routine(scheduled).await.unwrap();
+    tokio::time::timeout(Wait::from_secs(1), wakeup.changed())
+        .await
+        .unwrap();
+    let observed = store
+        .scheduler_deadlines(None, None)
+        .await
+        .unwrap()
+        .due
+        .unwrap();
+    assert_eq!(observed.timestamp_millis(), due.timestamp_millis());
+    assert!(store.claim_due_runs(1).await.unwrap().is_empty());
+
+    sqlx::query("UPDATE routines SET next_due_at = NOW() WHERE id = $1")
+        .bind(row.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    tokio::time::timeout(Wait::from_secs(1), wakeup.changed())
+        .await
+        .unwrap();
+    assert_eq!(store.claim_due_runs(1).await.unwrap().len(), 1);
+    assert!(
+        store
+            .scheduler_deadlines(None, None)
+            .await
+            .unwrap()
+            .due
+            .is_none()
+    );
+    drop(wakeup);
+    pool.close().await;
+    db.drop().await;
+}

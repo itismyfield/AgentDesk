@@ -236,8 +236,9 @@ use worker_status::confirm_claim;
 #[cfg(any(test, feature = "test-support"))]
 pub use worker_status::{claim_pending_for_target, sweep_stale_pre_accept_claims};
 pub use worker_status::{
-    claim_pending_for_target_except, mark_accepted, mark_done, mark_failed_post_accept,
-    mark_failed_pre_accept, mark_spawned, return_claimed_to_pending, sweep_stamped_claims,
+    claim_pending_for_target_except, has_pending_worker_candidate, mark_accepted, mark_done,
+    mark_failed_post_accept, mark_failed_pre_accept, mark_spawned, return_claimed_to_pending,
+    sweep_stamped_claims,
 };
 
 /// Operator-driven status query. Returns the most recent `limit` rows

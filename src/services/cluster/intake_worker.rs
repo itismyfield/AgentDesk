@@ -18,11 +18,13 @@
 
 use super::intake_turn::{IntakeExecution, IntakeRequest, TurnKind};
 use crate::db::intake_outbox::{
-    IntakeOutboxRow, claim_pending_for_target_except, mark_accepted, mark_done,
-    mark_failed_post_accept, mark_failed_pre_accept, mark_spawned, return_claimed_to_pending,
+    IntakeOutboxRow, claim_pending_for_target_except, has_pending_worker_candidate, mark_accepted,
+    mark_done, mark_failed_post_accept, mark_failed_pre_accept, mark_spawned,
+    return_claimed_to_pending,
 };
 use crate::db::intake_outbox_dispatch_stamp::observe_status;
 use crate::db::intake_outbox_status::IntakeOutboxStatus;
+use crate::db::pg_wakeup;
 use crate::services::tui_o::cutover::intake_route;
 use poise::serenity_prelude as serenity;
 use serenity::{ChannelId, MessageId, UserId};
@@ -43,6 +45,8 @@ pub use host::{
 use o_input::{execute_before_effects as execute_intake_turn_core, hold_off_o_gateway};
 #[cfg(unix)]
 pub use o_input::{scope_key::WorkerScopeKey, take_before_effects};
+
+const EMPTY_QUEUE_FALLBACK: Duration = Duration::from_secs(15);
 
 #[derive(Default)]
 struct MarkDoneMissCounters {
@@ -232,14 +236,9 @@ fn admission_action(
     }
 }
 
-/// Poll-loop tunables. Defaults reflect the design doc's adaptive
-/// polling: tight cadence right after a successful claim so a burst
-/// of forwarded intakes drains fast, slower idle cadence so the
-/// worker does not pin its DB pool.
 #[derive(Clone, Copy, Debug)]
 pub struct IntakeWorkerConfig {
-    /// Sleep between poll attempts when the queue had no rows to claim.
-    pub idle_poll_interval: Duration,
+    pub retry_interval: Duration,
     /// Sleep between poll attempts when the previous tick claimed a row.
     pub busy_poll_interval: Duration,
 }
@@ -247,7 +246,7 @@ pub struct IntakeWorkerConfig {
 impl Default for IntakeWorkerConfig {
     fn default() -> Self {
         Self {
-            idle_poll_interval: Duration::from_secs(2),
+            retry_interval: Duration::from_secs(2),
             busy_poll_interval: Duration::from_millis(250),
         }
     }
@@ -592,11 +591,13 @@ pub async fn run_intake_worker_loop<S: IntakeHost>(
     // live probe handed to every checkpoint, so the loop and the tick can never
     // read different snapshots of the same flag.
     let cancelled = shared.shutdown_probe();
+    let mut wakeup = pg_wakeup::subscribe_intake(&pool, &target_instance_id, &provider);
     tracing::info!(
         target_instance_id,
         provider,
         claim_owner,
-        idle_ms = config.idle_poll_interval.as_millis() as u64,
+        fallback_ms = EMPTY_QUEUE_FALLBACK.as_millis() as u64,
+        retry_ms = config.retry_interval.as_millis() as u64,
         busy_ms = config.busy_poll_interval.as_millis() as u64,
         "[intake_worker] poll loop started"
     );
@@ -618,10 +619,23 @@ pub async fn run_intake_worker_loop<S: IntakeHost>(
         .instrument(crate::logging::pg_census::path("intake_worker"))
         .await;
 
-        let sleep_for = match tick {
-            Ok(TickOutcome::QueueEmpty) | Ok(TickOutcome::Held) => config.idle_poll_interval,
+        let (sleep_for, accept_wake) = match tick {
+            Ok(TickOutcome::QueueEmpty) => {
+                match has_pending_worker_candidate(&pool, &target_instance_id, &provider)
+                    .instrument(crate::logging::pg_census::path("intake_worker"))
+                    .await
+                {
+                    Ok(false) => (EMPTY_QUEUE_FALLBACK, true),
+                    Ok(true) => (config.retry_interval, true),
+                    Err(error) => {
+                        tracing::warn!(%error, "[intake_worker] pending work probe failed");
+                        (config.retry_interval, false)
+                    }
+                }
+            }
+            Ok(TickOutcome::Held) => (config.retry_interval, true),
             Ok(TickOutcome::Processed) | Ok(TickOutcome::LostClaimBeforeAccept) => {
-                config.busy_poll_interval
+                (config.busy_poll_interval, false)
             }
             Ok(TickOutcome::Cancelled) => {
                 tracing::info!(target_instance_id, "[intake_worker] cancelled — exiting");
@@ -629,26 +643,50 @@ pub async fn run_intake_worker_loop<S: IntakeHost>(
             }
             Err(error) => {
                 tracing::warn!("[intake_worker] tick error (pool/sqlx): {error} — backing off");
-                config.idle_poll_interval
+                (config.retry_interval, false)
             }
         };
 
-        // Sleep in small slices so a cancel flag flip unblocks within
-        // ~busy_poll_interval rather than waiting out the full idle
-        // interval. Codex Phase 3 #1: the slice is clamped to a
-        // 50ms minimum so a misconfigured `busy_poll_interval = 0`
-        // can never produce a zero-step infinite loop.
-        const MIN_SLICE: Duration = Duration::from_millis(50);
-        let slice = config.busy_poll_interval.max(MIN_SLICE).min(sleep_for);
-        let mut remaining = sleep_for;
-        while remaining > Duration::ZERO {
-            if cancelled() {
-                return;
-            }
-            let step = remaining.min(slice).max(MIN_SLICE);
-            tokio::time::sleep(step).await;
-            remaining = remaining.saturating_sub(step);
+        if accept_wake {
+            wait_for_intake_work(
+                wakeup.changed(),
+                &cancelled,
+                config.busy_poll_interval,
+                sleep_for,
+            )
+            .await;
+        } else {
+            wait_for_retry(&cancelled, config.busy_poll_interval, sleep_for).await;
         }
+    }
+}
+
+async fn wait_for_intake_work(
+    wakeup: impl std::future::Future<Output = ()>,
+    cancelled: &(dyn Fn() -> bool + Sync),
+    cancel_interval: Duration,
+    sleep_for: Duration,
+) {
+    tokio::select! {
+        () = wakeup => {},
+        () = wait_for_retry(cancelled, cancel_interval, sleep_for) => {},
+    }
+}
+
+async fn wait_for_retry(
+    cancelled: &(dyn Fn() -> bool + Sync),
+    cancel_interval: Duration,
+    sleep_for: Duration,
+) {
+    const MIN_SLICE: Duration = Duration::from_millis(50);
+    let slice = cancel_interval.max(MIN_SLICE).min(sleep_for);
+    let deadline = tokio::time::Instant::now() + sleep_for;
+    while !cancelled() {
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            return;
+        }
+        tokio::time::sleep_until((now + slice).min(deadline)).await;
     }
 }
 

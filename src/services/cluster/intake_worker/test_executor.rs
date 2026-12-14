@@ -42,6 +42,16 @@ pub(super) async fn checkpoint(point: Checkpoint) {
 pub(crate) async fn claim_selected() {
     checkpoint(Checkpoint::ClaimSelected).await;
 }
+
+pub async fn wait_for_intake_work(
+    wakeup: impl std::future::Future<Output = ()>,
+    cancelled: &(dyn Fn() -> bool + Sync),
+    cancel_interval: std::time::Duration,
+    sleep_for: std::time::Duration,
+) {
+    super::wait_for_intake_work(wakeup, cancelled, cancel_interval, sleep_for).await;
+}
+
 pub fn fail_execution() {
     FAIL.with(|fail| *fail.borrow_mut() = true);
 }

@@ -7,6 +7,34 @@ fn routing_reclaim_seconds() -> i64 {
     routing::RECLAIM_SECONDS
 }
 
+pub(super) async fn next_wakeup_delay(pool: &PgPool) -> Result<std::time::Duration, sqlx::Error> {
+    use chrono::{DateTime, Utc};
+    let (now, due): (DateTime<Utc>, Option<DateTime<Utc>>) = sqlx::query_as(
+        "SELECT NOW(), MIN(
+             CASE WHEN status = 'pending' THEN COALESCE(next_attempt_at, NOW())
+                  ELSE COALESCE(claimed_at + ((CASE WHEN source = $2 THEN $3 ELSE $1 END)::bigint
+                                            * INTERVAL '1 second'), NOW())
+             END
+         )
+         FROM message_outbox
+         WHERE status IN ('pending', 'processing')",
+    )
+    .bind(MESSAGE_OUTBOX_CLAIM_STALE_SECS)
+    .bind(routing::SOURCE)
+    .bind(routing_reclaim_seconds())
+    .fetch_one(pool)
+    .await?;
+    let fallback = crate::db::pg_wakeup::FALLBACK;
+    Ok(due.map_or(fallback, |due| {
+        (due - now)
+            .to_std()
+            .ok()
+            .filter(|delay| !delay.is_zero())
+            .unwrap_or(super::BUSY_RETRY)
+            .min(fallback)
+    }))
+}
+
 pub(in crate::server) async fn claim_pending_message_outbox_batch_pg(
     pool: &PgPool,
     claim_owner: &str,
