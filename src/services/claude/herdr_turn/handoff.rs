@@ -15,6 +15,7 @@ struct Selection {
     // The original pin and the observed file differ only by device after a verified reboot.
     target: Option<Approval>,
     renumbered: Option<events::SourceId>,
+    replaced: Option<String>,
 }
 
 struct Approval {
@@ -41,12 +42,15 @@ fn resumed_session(
     overlay: &ProviderAuthOverlay,
     selected: &Selection,
 ) -> Result<Option<events::SourceId>, String> {
+    let target = (turn.pool, turn.channel_id);
     let Some(session) = selected.session.as_deref() else {
+        if let Some(replaced) = &selected.replaced {
+            announce_herdr(runtime, target, replaced, Lost::Replaced);
+        }
         return Ok(None);
     };
     let logical = &turn.owner.logical_key;
     let profile = &overlay.profile_id;
-    let target = (turn.pool, turn.channel_id);
     if !crate::services::tmux_common::claude_session_auth_matches(logical, session, profile)? {
         announce_herdr(runtime, target, session, Lost::OtherAccount);
         return Ok(None);
@@ -421,17 +425,25 @@ fn select_session(
     let observed = file_identity(&metadata);
     let renumbered = match file_match(&source, observed) {
         FileMatch::Exact => None,
-        FileMatch::Renumbered => Some(
-            verified_file(&source, pinned_at)
-                .filter(|verified| file_match(verified, observed) == FileMatch::Exact)
-                .filter(|_| {
-                    prior
-                        .end_reason(logical, (nonce, &source.session_id), true)
-                        .is_some()
-                })
-                .ok_or("handoff transcript identity changed")?,
-        ),
-        FileMatch::Other => return Err("handoff transcript identity changed".into()),
+        matched => {
+            let own = (matched == FileMatch::Renumbered)
+                .then(|| verified_file(&source, pinned_at))
+                .flatten()
+                .filter(|verified| file_match(verified, observed) == FileMatch::Exact);
+            let ended = prior
+                .end_reason(logical, (nonce, &source.session_id), true)
+                .is_some();
+            match (own, ended) {
+                (Some(verified), true) => Some(verified),
+                (None, true) => {
+                    return Ok(Selection {
+                        replaced: Some(source.session_id),
+                        ..Default::default()
+                    });
+                }
+                (_, false) => return Err("handoff transcript identity changed".into()),
+            }
+        }
     };
     let retired = !legacy && nonce.is_some_and(|nonce| prior.retired(nonce));
     if needs_pin && !legacy {
@@ -462,6 +474,7 @@ fn select_session(
         binding: bound_event(&records, logical).cloned(),
         target,
         renumbered,
+        ..Default::default()
     })
 }
 
@@ -474,6 +487,12 @@ fn ended_tmux_execution(
     (marker == HostKindMarker::Known(crate::domain::host_observation::HostKind::Tmux)
         || (allow_unmarked && marker == HostKindMarker::Absent))
         && earlier.liveness() == session_handoff::Liveness::Ended
+}
+
+fn marked_before_boot(logical: &str) -> bool {
+    use crate::services::claude_tui::source_verify::before_boot;
+    matches!(context::observe_spawn_nonce_marker(logical), context::SpawnNonceMarker::Known(nonce)
+        if context::execution_context("claude", &nonce).is_ok_and(|launch| before_boot(launch.created_at)))
 }
 
 /// What can prove that the execution which logged a binding has ended.
@@ -497,6 +516,8 @@ impl PriorExecution<'_> {
             Some("herdr_retired")
         } else if ended_tmux_execution(logical, self.earlier, allow_unmarked) {
             Some("tmux_ended")
+        } else if reboot_handoff && marked_before_boot(logical) {
+            Some("host_rebooted")
         } else {
             None
         }
@@ -1116,9 +1137,12 @@ mod tests {
         );
         assert_eq!(
             judged("another-session", 1, 0, None, Liveness::Ended),
-            changed
+            Ok((None, false))
         );
-        assert_eq!(judged(&session, 1, 1, None, Liveness::Ended), changed);
+        assert_eq!(
+            judged(&session, 1, 1, None, Liveness::Ended),
+            Ok((None, false))
+        );
     }
 
     #[test]
@@ -1182,9 +1206,9 @@ mod tests {
         stranger.discord_token_hash = "another-bot".into();
         let other_owner = row(stranger, &nonce, HostedState::Retired);
         assert_eq!(judged(&session, 0, Some(&other_owner), true), changed);
-        assert_eq!(judged("another-session", 0, Some(&retired), true), changed);
-        assert_eq!(judged(&session, 1, Some(&retired), true), changed);
-        assert_eq!(judged(&session, 0, Some(&retired), false), changed);
+        assert_eq!(judged("another-session", 0, Some(&retired), true), Ok(None));
+        assert_eq!(judged(&session, 1, Some(&retired), true), Ok(None));
+        assert_eq!(judged(&session, 0, Some(&retired), false), Ok(None));
     }
 
     /// What a Herdr resume's own start leaves: its launch context, marker and a stat record of it.
@@ -1321,5 +1345,151 @@ mod tests {
         let retired = hosted_row(owner(), &nonce, HostedState::Retired);
         assert_eq!(start.judged((0, 0), Some(&retired)), Ok(Some(session)));
         assert!(session_host::execution_closing(&nonce));
+    }
+
+    fn idle_herdr_pin(
+        log: &Log,
+        nonce: &str,
+        started: chrono::DateTime<chrono::Utc>,
+        ino_shift: u64,
+    ) -> String {
+        use crate::services::tui_prompt_dedupe::binding_context::{BindingContext, context_path};
+        let session = uuid::Uuid::new_v4().to_string();
+        let path = log.root.path().join(format!("{session}.jsonl"));
+        let first = serde_json::json!({"sessionId": session});
+        std::fs::write(&path, format!("{first}\n")).unwrap();
+        let temp = |ext| session_host::session_temp_path(log.logical, ext);
+        std::fs::write(temp("spawn_nonce"), nonce).unwrap();
+        std::fs::write(temp("host_kind"), "herdr").unwrap();
+        let context = BindingContext {
+            schema: 1,
+            provider: "claude".into(),
+            created_at: started,
+            execution_nonce: nonce.into(),
+            tmux_session: log.logical.into(),
+            channel_id: Some(log.channel),
+            owner_runtime_root: "/root".into(),
+            host: None,
+            expected_native_session_id: None,
+            launch_mode: "fresh".into(),
+            provider_root: None,
+            first_prompt_digest: None,
+            source_policy: None,
+            resume_start: None,
+        };
+        let own = context_path("claude", nonce).unwrap();
+        std::fs::create_dir_all(own.parent().unwrap()).unwrap();
+        std::fs::write(&own, serde_json::to_vec(&context).unwrap()).unwrap();
+        let meta = std::fs::metadata(&path).unwrap();
+        let at = chrono::Utc::now();
+        let event = events::BindingEvent {
+            seq: 1,
+            channel_id: log.channel,
+            provider: "claude".into(),
+            tmux_session: log.logical.into(),
+            execution_nonce: Some(nonce.into()),
+            old: None,
+            new: events::BindingTarget::Source(events::SourceId {
+                session_id: session.clone(),
+                path,
+                dev: meta.dev(),
+                ino: meta.ino(),
+            }),
+            cause: events::BindingCause::Continuation,
+            parent_hint: None,
+            evidence: events::BindingEvidence {
+                hook_event: Some("session_start".into()),
+                received_at: at,
+            },
+            committed_at: at,
+        };
+        let mut row = serde_json::to_value(event).unwrap();
+        row["verified"] = true.into();
+        std::fs::write(log.path(), format!("{row}\n")).unwrap();
+        events::forget_channel_for_tests(log.channel);
+        renumber_record(log, 1, ino_shift, true);
+        session
+    }
+
+    #[test]
+    fn a_herdr_session_idle_across_a_reboot_resumes_or_starts_fresh_once_without_a_recorded_end() {
+        let _root_guard = crate::config::TestRuntimeRootGuard::new();
+        let boot = chrono::Utc::now();
+        let _boot = crate::services::claude_tui::source_verify::boot_time_for_tests(Some(boot));
+        let nonce = "f".repeat(32);
+        let owner = owner();
+        let judged = |log: &Log, started, ino_shift| {
+            let session = idle_herdr_pin(log, &nonce, started, ino_shift);
+            let mut prior = PriorExecution {
+                earlier: &mut Earlier(Liveness::Ended),
+                owner: &owner,
+                row: None,
+            };
+            let selected = select_session(log.channel, log.logical, None, &mut prior);
+            (session, selected)
+        };
+        let before_boot = boot - chrono::TimeDelta::days(16);
+        let log = Log::new(8928501);
+        let (session, selected) = judged(&log, before_boot, 0);
+        let selected = selected.unwrap();
+        assert_eq!(selected.session, Some(session));
+        assert_eq!(
+            selected.target.map(|approval| approval.prior_end),
+            Some("host_rebooted")
+        );
+        let log = Log::new(8928502);
+        let after_boot = boot + chrono::TimeDelta::seconds(1);
+        let (_, selected) = judged(&log, after_boot, 0);
+        assert_eq!(
+            selected.map(|selected| selected.session).unwrap_err(),
+            "handoff transcript identity changed"
+        );
+        let log = Log::new(8928503);
+        let (session, selected) = judged(&log, before_boot, 1);
+        let selected = selected.unwrap();
+        assert_eq!(selected.session, None);
+        assert_eq!(selected.replaced.as_ref(), Some(&session));
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let pool = {
+            let _entered = runtime.enter();
+            sqlx::postgres::PgPoolOptions::new()
+                .acquire_timeout(std::time::Duration::from_millis(200))
+                .connect_lazy("postgres://fixture@127.0.0.1:1/unused")
+                .unwrap()
+        };
+        let turn = HerdrTurn {
+            pool: &pool,
+            owner: owner.clone(),
+            channel_id: log.channel,
+            endpoint: HerdrLaunchEndpoint {
+                execution_node: String::new(),
+                config_key: String::new(),
+                socket_addr: String::new(),
+                herdr_session: String::new(),
+            },
+            row: None,
+            prompt: "after reboot",
+            working_dir: "/tmp",
+            session_id: None,
+            force_fresh: false,
+            system_prompt: None,
+            model: None,
+            effort: None,
+            hook_endpoint: None,
+            cancel: None,
+        };
+        let overlay = ProviderAuthOverlay::default_for(ProviderKind::Claude);
+        for _ in 0..2 {
+            let resumed = resumed_session(&turn, runtime.handle(), &overlay, &selected);
+            assert_eq!(resumed.unwrap(), None);
+        }
+        assert_eq!(
+            super::super::super::fresh_notice::posted_for_tests(&session),
+            1
+        );
     }
 }
