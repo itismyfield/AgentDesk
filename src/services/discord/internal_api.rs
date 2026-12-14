@@ -266,48 +266,27 @@ pub async fn get_provider_session_id(
     .await
 }
 
-pub fn set_kv_value(key: &str, value: &str) -> Result<(), String> {
-    let ctx = load_context()?;
-    let Some(pool) = ctx.pg_pool.as_ref() else {
-        return Err("direct runtime pg context is unavailable".to_string());
-    };
-    let key = key.to_string();
-    let value = value.to_string();
-    crate::utils::async_bridge::block_on_pg_result(
-        pool,
-        move |bridge_pool| async move {
-            sqlx::query(
-                "INSERT INTO kv_meta (key, value, expires_at)
-                 VALUES ($1, $2, NULL)
-                 ON CONFLICT (key) DO UPDATE
-                 SET value = EXCLUDED.value,
-                     expires_at = EXCLUDED.expires_at",
-            )
-            .bind(&key)
-            .bind(&value)
-            .execute(&bridge_pool)
-            .await
-            .map_err(|err| format!("upsert pg kv_meta {key}: {err}"))?;
-            Ok(())
-        },
-        |error| error,
+pub async fn set_kv_value(key: &str, value: &str) -> Result<(), String> {
+    let pool = direct_pg_pool()?;
+    sqlx::query(
+        "INSERT INTO kv_meta (key, value, expires_at)
+         VALUES ($1, $2, NULL)
+         ON CONFLICT (key) DO UPDATE
+         SET value = EXCLUDED.value,
+             expires_at = EXCLUDED.expires_at",
     )
+    .bind(key)
+    .bind(value)
+    .execute(&pool)
+    .await
+    .map_err(|err| format!("upsert pg kv_meta {key}: {err}"))?;
+    Ok(())
 }
 
 fn direct_pg_pool() -> Result<sqlx::PgPool, String> {
     load_context()?
         .pg_pool
         .ok_or_else(|| "direct runtime pg context is unavailable".to_string())
-}
-
-pub fn get_kv_value(key: &str) -> Result<Option<String>, String> {
-    let pool = direct_pg_pool()?;
-    let key = key.to_string();
-    crate::utils::async_bridge::block_on_pg_result(
-        &pool,
-        move |pool| async move { get_kv_value_async(Some(&pool), &key).await },
-        |error| error,
-    )
 }
 
 pub async fn get_kv_value_async(
@@ -331,47 +310,26 @@ pub async fn get_kv_value_async(
     .map_err(|err| format!("load pg kv_meta {key}: {err}"))
 }
 
-pub fn take_kv_value(key: &str) -> Result<Option<String>, String> {
-    let ctx = load_context()?;
-    let Some(pool) = ctx.pg_pool.as_ref() else {
-        return Err("direct runtime pg context is unavailable".to_string());
-    };
-    let key = key.to_string();
-    crate::utils::async_bridge::block_on_pg_result(
-        pool,
-        move |bridge_pool| async move {
-            sqlx::query_scalar::<_, String>(
-                "DELETE FROM kv_meta
-                 WHERE key = $1
-                   AND (expires_at IS NULL OR expires_at > NOW())
-                 RETURNING value",
-            )
-            .bind(&key)
-            .fetch_optional(&bridge_pool)
-            .await
-            .map_err(|err| format!("take pg kv_meta {key}: {err}"))
-        },
-        |error| error,
+pub async fn take_kv_value(key: &str) -> Result<Option<String>, String> {
+    let pool = direct_pg_pool()?;
+    sqlx::query_scalar::<_, String>(
+        "DELETE FROM kv_meta
+         WHERE key = $1
+           AND (expires_at IS NULL OR expires_at > NOW())
+         RETURNING value",
     )
+    .bind(key)
+    .fetch_optional(&pool)
+    .await
+    .map_err(|err| format!("take pg kv_meta {key}: {err}"))
 }
 
-pub fn clear_kv_prefix(prefix: &str) -> Result<(), String> {
-    let ctx = load_context()?;
-    let Some(pool) = ctx.pg_pool.as_ref() else {
-        return Err("direct runtime pg context is unavailable".to_string());
-    };
-    let prefix_text = prefix.to_string();
-    let pattern = format!("{prefix}%");
-    crate::utils::async_bridge::block_on_pg_result(
-        pool,
-        move |bridge_pool| async move {
-            sqlx::query("DELETE FROM kv_meta WHERE key LIKE $1")
-                .bind(&pattern)
-                .execute(&bridge_pool)
-                .await
-                .map_err(|err| format!("delete pg kv_meta prefix {prefix_text}: {err}"))?;
-            Ok(())
-        },
-        |error| error,
-    )
+pub async fn clear_kv_prefix(prefix: &str) -> Result<(), String> {
+    let pool = direct_pg_pool()?;
+    sqlx::query("DELETE FROM kv_meta WHERE key LIKE $1")
+        .bind(format!("{prefix}%"))
+        .execute(&pool)
+        .await
+        .map_err(|err| format!("delete pg kv_meta prefix {prefix}: {err}"))?;
+    Ok(())
 }
