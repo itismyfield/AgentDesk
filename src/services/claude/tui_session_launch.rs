@@ -702,13 +702,20 @@ mod herdr_env_tests {
             "claude",
             &format!(
                 r#"#!/bin/bash
-[ "$1" = --version ] && echo '2.1.0 (Claude Code)' && exit 0
+[ "$1" = --version ] && echo '2.1.346 (Claude Code)' && exit 0
 mode=${{{CODE_MODE}:-}}
-if grep -qsF '"{CODE_MODE}":"0"' "$CLAUDE_CONFIG_DIR/managed-settings.json"; then
-  mode=0
-elif [ -z "$mode" ] && grep -qsF '"{CODE_MODE}":"1"' "$CLAUDE_CONFIG_DIR/settings.json"; then
-  mode=1
-fi
+flag_settings=
+next=
+for arg in "$@"; do
+  if [ "$next" = 1 ]; then flag_settings=$arg; break; fi
+  if [ "$arg" = --settings ]; then next=1; fi
+done
+for settings in "$CLAUDE_CONFIG_DIR/settings.json" .claude/settings.json .claude/settings.local.json "$flag_settings" "$CLAUDE_CONFIG_DIR/managed-settings.json"; do
+  if [ -f "$settings" ]; then
+    setting=$(sed -nE 's/.*"{CODE_MODE}"[[:space:]]*:[[:space:]]*"([01])".*/\1/p' "$settings")
+    if [ -n "$setting" ]; then mode=$setting; fi
+  fi
+done
 if [[ $CHILD_TAG == *-resume-on && " ${{*}} " == *' --resume '* && $mode != 1 ]]; then
   echo "This session was started in Code Mode (experimental), which is off, so it can't be resumed." >&2
   exit 1
@@ -729,11 +736,13 @@ printf '%s\n' "$@" > "{dump}/$CHILD_TAG.args"
         let _bin = Guard::set_path_after_shared_test_env_lock("AGENTDESK_CLAUDE_PATH", &claude);
         let home = root.path().join("claude-home");
         std::fs::create_dir(&home).unwrap();
-        let write_mode = |name: &str, mode: &str| {
+        let project = root.path().join(".claude");
+        std::fs::create_dir_all(&project).unwrap();
+        let write_mode = |path: &Path, enabled: bool| {
+            let mode = if enabled { "1" } else { "0" };
             let settings = serde_json::json!({"env": {(CODE_MODE): mode}});
-            std::fs::write(home.join(name), settings.to_string()).unwrap();
+            std::fs::write(path, settings.to_string()).unwrap();
         };
-        write_mode("settings.json", "1");
         // The auth overlay sets a Herdr variable too: removal must follow every export.
         let auth = format!(
             "export CLAUDE_CONFIG_DIR={}\nexport HERDR_SOCKET_PATH=/overlay/herdr.sock\n",
@@ -791,7 +800,7 @@ printf '%s\n' "$@" > "{dump}/$CHILD_TAG.args"
         .unwrap();
         assert_eq!(herdr.cwd, root.path());
         let (env, args) = run("herdr", &herdr.command, false);
-        assert_eq!(env.get(CODE_MODE).map(String::as_str), Some("0"));
+        assert!(!env.contains_key(CODE_MODE));
         let herdr_env: Vec<_> = env
             .iter()
             .filter(|(key, _)| key.starts_with("HERDR_"))
@@ -817,6 +826,7 @@ printf '%s\n' "$@" > "{dump}/$CHILD_TAG.args"
         let launch_settings: serde_json::Value =
             serde_json::from_slice(&std::fs::read(settings).unwrap()).unwrap();
         assert_eq!(launch_settings["ultracode"], true);
+        assert_eq!(launch_settings["env"][CODE_MODE], "0");
         assert!(
             args.windows(2).any(|pair| pair == ["--session-id", id]),
             "{args:?}"
@@ -855,7 +865,7 @@ printf '%s\n' "$@" > "{dump}/$CHILD_TAG.args"
             run(tag, &format!("bash {script}"), inherited_mode)
         };
         let (env, _) = run_tmux("tmux", (id, None), None, false);
-        assert_eq!(env.get(CODE_MODE).map(String::as_str), Some("0"));
+        assert!(!env.contains_key(CODE_MODE));
         let kept: Vec<_> = PANE_ENV.iter().filter_map(|key| env.get(*key)).collect();
         assert_eq!(
             kept,
@@ -993,12 +1003,26 @@ invalid
                 true,
             ),
             ("fresh-managed-off", None, 75233, None, false, false, true),
+            ("fresh-managed-on", None, 75232, None, false, true, false),
         ] {
             if case == "fresh-reloaded-off" {
                 configure(false, true);
             }
-            if case == "fresh-managed-off" {
-                write_mode("managed-settings.json", "0");
+            for path in [
+                home.join("settings.json"),
+                project.join("settings.json"),
+                project.join("settings.local.json"),
+            ] {
+                write_mode(&path, !enabled);
+            }
+            let managed_mode = match case {
+                "fresh-managed-off" => Some(false),
+                "fresh-managed-on" => Some(true),
+                _ => None,
+            };
+            let managed = home.join("managed-settings.json");
+            if let Some(mode) = managed_mode {
+                write_mode(&managed, mode);
             }
             let id = uuid::Uuid::new_v4().to_string();
             let transcript = root.path().join(format!("{id}.jsonl"));
@@ -1055,14 +1079,16 @@ invalid
                         run_tmux(&format!("tmux-{case}"), native, channel, inherited),
                     ),
                 ] {
-                    assert_eq!(
-                        env.get(CODE_MODE).map(String::as_str),
-                        Some(if enabled { "1" } else { "0" }),
-                        "{host}-{case}"
-                    );
+                    assert!(!env.contains_key(CODE_MODE), "{host}-{case}");
                     let argv: Vec<_> = args.iter().map(String::as_str).collect();
                     let settings = argv.get(4).copied().expect("hook settings argument");
-                    assert!(Path::new(settings).is_file());
+                    let launch_settings: serde_json::Value =
+                        serde_json::from_slice(&std::fs::read(settings).unwrap()).unwrap();
+                    assert_eq!(
+                        launch_settings["env"][CODE_MODE],
+                        if enabled { "1" } else { "0" },
+                        "{host}-{case}"
+                    );
                     assert_eq!(
                         argv,
                         [
@@ -1089,11 +1115,14 @@ invalid
                         crate::services::claude_tui::transcript_tail::recorded_code_mode(
                             &output, &id
                         ),
-                        Some(enabled && case != "fresh-managed-off"),
+                        Some(managed_mode.unwrap_or(enabled)),
                         "{host}-{case}"
                     );
                 }
             });
+            if managed_mode.is_some() {
+                std::fs::remove_file(managed).unwrap();
+            }
         }
     }
 }
