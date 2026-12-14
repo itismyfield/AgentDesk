@@ -133,7 +133,7 @@ pub(crate) struct State {
     key: TurnKey,
     revision: NonZeroU64,
     fingerprint: Hash,
-    last_seq: u64,
+    pub(crate) last_seq: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     recorded: Option<Recorded>,
     pub receipts: Vec<Receipt>,
