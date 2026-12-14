@@ -917,7 +917,6 @@ mod routine_result_process_tests {
                 session_id: &mut session_id,
                 memento_context_loaded: &mut memory,
                 reason: &mut reason,
-                force_fresh: false,
                 cleared: false,
                 session_key: None,
                 tmux: Some(tmux),

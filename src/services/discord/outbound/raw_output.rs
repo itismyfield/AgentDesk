@@ -32,22 +32,34 @@ pub(in crate::services::discord) fn scope<T>(
 }
 
 pub trait RequestError {
+    fn rejected(&self) -> bool;
     fn authority(error: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> Self;
 }
 
 impl RequestError for serenity::Error {
+    fn rejected(&self) -> bool {
+        matches!(self, serenity::Error::Http(error) if error.status_code().is_some_and(|s| rejected_status(s.as_u16())))
+    }
     fn authority(error: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> Self {
         serenity::Error::Io(std::io::Error::other(error))
     }
 }
 
 impl RequestError for DispatchMessagePostError {
+    fn rejected(&self) -> bool {
+        self.http_status()
+            .is_some_and(|s| rejected_status(s.as_u16()))
+    }
     fn authority(error: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> Self {
         Self::new(
             DispatchMessagePostErrorKind::Other,
             error.into().to_string(),
         )
     }
+}
+
+fn rejected_status(status: u16) -> bool {
+    matches!(status, 400 | 401 | 403 | 404 | 405 | 413 | 422 | 429)
 }
 
 pub(in crate::services::discord) async fn request_for_channel<T, E: RequestError>(

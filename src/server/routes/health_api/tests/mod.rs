@@ -1,7 +1,6 @@
 use super::{
     RegistryPurgeDecision, discord_send_caller_class, public_health_json, registry_purge_decision,
 };
-use crate::test_support::wait::{WAIT_CAP, join_within};
 use axum::{
     body::{Body, to_bytes},
     http::{HeaderMap, Request, StatusCode, header::AUTHORIZATION},
