@@ -10,6 +10,54 @@ fn owner(generation: u64, suffix: &str) -> TurnViewOwner {
     TurnViewOwner::new(generation, format!("turn-{suffix}"))
 }
 
+#[tokio::test]
+async fn intake_reaction_futures_keep_small_inline_frames() {
+    let _root = scoped_runtime_root();
+    let shared = crate::services::discord::make_shared_data_for_tests();
+    let view = &shared.turn_view_reconciler;
+    let target = target();
+    let future_sizes = [
+        (
+            "accept",
+            std::mem::size_of_val(&view.note_accept_pending(&shared, target, "frame_budget")),
+        ),
+        (
+            "queued",
+            std::mem::size_of_val(&view.note_queue_marker_added(
+                &shared,
+                target,
+                owner(1, "queued"),
+                TurnViewIdentity::IntakeShared,
+                '📬',
+                "frame_budget",
+            )),
+        ),
+        (
+            "started",
+            std::mem::size_of_val(&view.note_turn_started_with_attempt(
+                &shared,
+                target,
+                owner(1, "started"),
+                TurnViewIdentity::IntakeShared,
+                "frame_budget",
+            )),
+        ),
+        (
+            "untracked",
+            std::mem::size_of_val(&view.note_untracked_reaction_added(
+                &shared,
+                target,
+                TurnViewIdentity::IntakeShared,
+                '➕',
+                "frame_budget",
+            )),
+        ),
+    ];
+    for (path, bytes) in future_sizes {
+        assert!(bytes <= 1024, "intake {path} future frame: {bytes} bytes");
+    }
+}
+
 fn expected(emoji: char, identity: &str) -> (char, String) {
     (emoji, identity.to_string())
 }
@@ -269,6 +317,180 @@ async fn queued_states_are_marker_only() {
             "queued state {state:?} must not add an hourglass"
         );
     }
+}
+
+#[tokio::test]
+async fn intake_reaction_ack_is_the_actual_first_http_success_for_one_original() {
+    use axum::http::{Method, StatusCode, Uri};
+    use axum::response::IntoResponse;
+    use std::sync::atomic::AtomicU16;
+    use tokio::sync::Notify;
+    use tracing::instrument::WithSubscriber;
+
+    #[derive(Clone, Default)]
+    struct Log(Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for Log {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let root = scoped_runtime_root();
+    let effects = Arc::new(AtomicU64::new(0));
+    let (seen, respond) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    let reject = Arc::new(AtomicU16::new(0));
+    let (thread, parent, fallback_message) = (
+        ChannelId::new(100_000_000_000_196),
+        ChannelId::new(100_000_000_000_197),
+        MessageId::new(100_000_000_000_198),
+    );
+    let app = axum::Router::new().fallback({
+        let (effects, seen, respond, reject) = (
+            effects.clone(),
+            seen.clone(),
+            respond.clone(),
+            reject.clone(),
+        );
+        move |method: Method, uri: Uri| {
+            let (effects, seen, respond, reject) = (
+                effects.clone(),
+                seen.clone(),
+                respond.clone(),
+                reject.clone(),
+            );
+            async move {
+                let prior = effects.fetch_add(1, Ordering::SeqCst);
+                if prior == 0 {
+                    assert_eq!(method, Method::PUT);
+                    seen.notify_one();
+                    respond.notified().await;
+                }
+                if method == Method::GET && uri.path().ends_with(&format!("/channels/{thread}")) {
+                    return axum::Json(serde_json::json!({
+                        "id": thread.to_string(),
+                        "type": 11,
+                        "guild_id": "1",
+                        "parent_id": parent.to_string(),
+                        "name": "mock-thread",
+                    }))
+                    .into_response();
+                }
+                if method == Method::PUT {
+                    let status = if uri
+                        .path()
+                        .contains(&format!("/channels/{thread}/messages/"))
+                    {
+                        404
+                    } else {
+                        reject.swap(0, Ordering::SeqCst)
+                    };
+                    if let Ok(status) = StatusCode::from_u16(status) {
+                        return (
+                            status,
+                            axum::Json(serde_json::json!({"code": 0, "message": "mock rejected"})),
+                        )
+                            .into_response();
+                    }
+                }
+                StatusCode::NO_CONTENT.into_response()
+            }
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let http = Arc::new(
+        serenity::HttpBuilder::new("test-token")
+            .proxy(proxy)
+            .ratelimiter_disabled(true)
+            .build(),
+    );
+    let reconciler = TurnViewReconciler::default();
+    reconciler.use_test_reaction_http(http.clone());
+    let shared = crate::services::discord::make_shared_data_for_tests();
+    let target = target_with(100_000_000_000_192, 100_000_000_000_193);
+    let follower = 100_000_000_000_194;
+    let owner = owner(99, "ack");
+    let logs = Log::default();
+    let inspect = || String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+    let subscriber = tracing_subscriber::fmt()
+        .without_time()
+        .with_ansi(false)
+        .with_writer({
+            let logs = logs.clone();
+            move || logs.clone()
+        })
+        .finish();
+    tokio::time::timeout(time::Duration::from_secs(5), async {
+        let start = |target| reconciler.note_turn_started_with_attempt(
+            &shared, target, owner.clone(), TurnViewIdentity::Test("ack"), "test_ack",
+        );
+        let original = crate::logging::intake_stage::merged(
+            target.message_id.get(), vec![follower], start(target),
+        );
+        tokio::pin!(original);
+        tokio::select! {
+            () = seen.notified() => {}
+            ready = &mut original => panic!("PUT returned before its response: {}", ready.delivered()),
+        }
+        assert_eq!(effects.load(Ordering::SeqCst), 1);
+        assert!(!inspect().contains("stage=reaction_ack "));
+        let lock = reconciler.existing_target_lock(target).expect("target serialized during PUT");
+        assert!(lock.try_lock().is_err());
+        respond.notify_one();
+        assert!(original.await.delivered());
+        assert!(start(target).await.delivered());
+        assert_eq!(effects.load(Ordering::SeqCst), 1);
+        assert!(inspect().contains("result=already_visible"));
+        assert!(start(target_with(
+            target.channel_id.get(),
+            super::super::INTERNAL_MESSAGE_ID_START,
+        )).await.delivered());
+        assert_eq!(effects.load(Ordering::SeqCst), 1);
+
+        let failed = target_with(target.channel_id.get(), follower + 1);
+        reject.store(403, Ordering::SeqCst);
+        assert!(!start(failed).await.delivered());
+        assert!(inspect().contains("result=forbidden"));
+
+        reject.store(400, Ordering::SeqCst);
+        assert!(!reconciler.note_state(
+            &shared, target, owner.clone(), TurnViewIdentity::Test("ack"),
+            TurnViewState::Completed, "test_compensated_ack",
+        ).await);
+        assert_eq!(effects.load(Ordering::SeqCst), 5);
+        assert_eq!(persisted_applied(target), TurnViewState::Pending);
+
+        let recorded = inspect();
+        let acks: Vec<_> = recorded.lines().filter(|line| line.contains("stage=reaction_ack ")).collect();
+        assert_eq!(acks.len(), 1, "no ACK for reuse, failure, synthetic or compensation: {recorded}");
+        assert!(acks[0].contains(&format!("msg_id={} ", target.message_id.get())));
+        assert!(acks[0].contains(&format!("channel_id={} ", target.channel_id.get())));
+        assert!(acks[0].contains(&format!("target_channel_id={} ", target.channel_id.get())));
+        assert!(acks[0].contains("emoji=⏳ result=success"));
+        assert_eq!(recorded.lines().filter(|line| line.contains("stage=reaction_attempt ")).count(), 2);
+        assert_eq!(recorded.lines().filter(|line| line.contains("stage=hourglass ")).count(), 1);
+        assert!(!acks[0].contains(&format!("msg_id={follower} ")));
+
+        reaction_lifecycle::try_add_reaction_raw_detailed(
+            &http, thread, fallback_message, '➕', "test_ack_parent",
+        ).await.unwrap();
+        assert_eq!(effects.load(Ordering::SeqCst), 8, "failed PUT, parent GET, successful PUT");
+        let recorded = inspect();
+        let original = format!("msg_id={fallback_message} ");
+        let parent_line = format!("channel_id={thread} target_channel_id={parent}");
+        let fallback: Vec<_> = recorded.lines().filter(|line| line.contains(&original)).collect();
+        assert!(fallback.iter().any(|line| line.contains("stage=reaction_parent_lookup ") && line.contains("result=found") && line.contains(&parent_line)));
+        let acknowledgements: Vec<_> = fallback.into_iter().filter(|line| line.contains("stage=reaction_ack ")).collect();
+        assert_eq!(acknowledgements.len(), 1);
+        assert!(acknowledgements[0].contains(&parent_line));
+    }.with_subscriber(subscriber)).await.expect("local Discord HTTP barrier completed");
+    server.abort();
+    drop(root);
 }
 
 #[tokio::test]

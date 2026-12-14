@@ -10,11 +10,18 @@ use crate::services::tui_input::human_frame::history::v2::native_delivery::settl
 use crate::services::turn_orchestrator::{
     load_channel_pending_dispatch_marker_checked, queue_holds_source,
 };
+#[cfg(unix)]
+use custody::NativeCustodySweep;
 use std::path::{Path, PathBuf};
 
 const NATIVE_RESIDUE: &str = "native_first_input_residue";
 const DEFERRAL_LOG_INTERVAL: Duration = Duration::from_secs(300);
 type Deferral = (&'static str, Option<String>);
+
+#[cfg(unix)]
+type NativePass = tokio::sync::OnceCell<Result<Arc<NativeCustodySweep>, Deferral>>;
+#[cfg(not(unix))]
+type NativePass = ();
 
 struct Candidate {
     path: PathBuf,
@@ -89,9 +96,10 @@ pub(super) async fn sweep(
         .lock()
         .expect("intake deferral logs")
         .retain(|_, (_, logged_at)| logged_at.elapsed() < DEFERRAL_LOG_INTERVAL);
+    let native = NativePass::default();
     let mut swept = 0;
     for candidate in candidates {
-        if clear(reconciler, shared, &candidate, cutoff).await {
+        if clear(reconciler, shared, &candidate, cutoff, &native).await {
             swept += 1;
         }
     }
@@ -115,10 +123,11 @@ async fn clear(
     shared: &SharedData,
     candidate: &Candidate,
     cutoff: SystemTime,
+    native: &NativePass,
 ) -> bool {
     let lock = reconciler.target_lock(candidate.target);
     let guard = lock.lock().await;
-    let result = clear_locked(reconciler, shared, candidate, cutoff, &lock).await;
+    let result = clear_locked(reconciler, shared, candidate, cutoff, &lock, native).await;
     let log_deferral = {
         let mut logs = reconciler
             .intake_deferral_logs
@@ -193,6 +202,7 @@ async fn clear_locked(
     candidate: &Candidate,
     cutoff: SystemTime,
     lock: &Arc<tokio::sync::Mutex<()>>,
+    native_pass: &NativePass,
 ) -> Result<(), Deferral> {
     let Candidate {
         path,
@@ -236,7 +246,8 @@ async fn clear_locked(
         return Err((reason, None));
     }
     if !terminal
-        && let Some((reason, detail)) = native_hold_reason(shared, target, *native_generation).await
+        && let Some((reason, detail)) =
+            native_hold_reason(shared, target, *native_generation, native_pass, |_| {}).await?
     {
         let Ok(overdue) = cutoff.duration_since(modified) else {
             return Err((reason, detail));
@@ -306,58 +317,69 @@ async fn native_hold_reason(
     shared: &SharedData,
     target: TurnViewTarget,
     settled_generation: Option<u64>,
-) -> Option<Deferral> {
+    native: &NativePass,
+    observe: impl FnMut(&Path) + Send + 'static,
+) -> Result<Option<Deferral>, Deferral> {
     if shared.provider != ProviderKind::Claude {
-        return None;
+        return Ok(None);
     }
     #[cfg(unix)]
     {
-        let Some(root) = crate::services::discord::runtime_store::runtime_root() else {
-            return Some(("native_runtime_root_unavailable", None));
-        };
-        return tokio::task::spawn_blocking(move || {
-            let history = Registry::shared(root.join("injected_frames.json"));
-            let (records, mut held) =
-                match inflight::native_boot_records_held(&root, &ProviderKind::Claude) {
-                    Ok(evidence) => evidence,
-                    Err(error) => return Some(("native_custody_unreadable", Some(error))),
-                };
-            if let Some(error) = held.remove(&target.channel_id.get()) {
-                return Some(("native_custody_channel_refused", Some(error)));
-            }
-            records
-                .iter()
-                .any(|record| {
-                    let ticket = &record.settlement.ticket;
-                    let identity = &ticket.key["identity"];
-                    let message = target.message_id.get();
-                    let superseded = settled_generation.is_some_and(|generation| {
-                        record.settlement.not_sent()
-                            && ticket
-                                .owning_episode
-                                .as_ref()
-                                .is_some_and(|episode| episode.generation == generation)
-                    });
-                    !record.settlement.cleanup_complete
-                        && !superseded
-                        && ticket.channel_id == target.channel_id.get()
-                        && (identity["primary"] == message
-                            || identity["sources"].as_array().is_some_and(|sources| {
-                                sources.iter().any(|source| source["message_id"] == message)
-                            }))
-                        && !history
-                            .try_native_settlement(&record.namespace, ticket)
-                            .is_ok_and(|current| current.cleanup_complete)
+        let snapshot = native
+            .get_or_init(|| async {
+                let root = crate::services::discord::runtime_store::runtime_root()
+                    .ok_or(("native_runtime_root_unavailable", None))?;
+                tokio::task::spawn_blocking(move || {
+                    NativeCustodySweep::read(&root, observe)
+                        .map(Arc::new)
+                        .map_err(|error| ("native_custody_unreadable", Some(error)))
                 })
-                .then_some(("native_input_owned", None))
+                .await
+                .map_err(|error| ("native_custody_probe_failed", Some(error.to_string())))?
+            })
+            .await;
+        let snapshot = match snapshot {
+            Ok(snapshot) => Arc::clone(snapshot),
+            Err(error) => return Err(error.clone()),
+        };
+        let (channel, message) = (target.channel_id.get(), target.message_id.get());
+        return tokio::task::spawn_blocking(move || {
+            let reason = if let Some(error) = snapshot.refused(channel) {
+                Some(("native_custody_channel_refused", Some(error.to_owned())))
+            } else {
+                let history = Registry::shared(snapshot.history_path().to_path_buf());
+                snapshot
+                    .records(channel, message)
+                    .any(|(record, archived)| {
+                        let ticket = &record.settlement.ticket;
+                        let superseded = settled_generation.is_some_and(|generation| {
+                            record.settlement.not_sent()
+                                && ticket
+                                    .owning_episode
+                                    .as_ref()
+                                    .is_some_and(|episode| episode.generation == generation)
+                        });
+                        !superseded
+                            && (!archived
+                                || !history
+                                    .try_native_settlement(&record.namespace, ticket)
+                                    .is_ok_and(|current| current.cleanup_complete))
+                    })
+                    .then_some(("native_input_owned", None))
+            };
+            if snapshot.current(channel) {
+                Ok(reason)
+            } else {
+                Err(("native_custody_snapshot_changed", None))
+            }
         })
         .await
-        .unwrap_or_else(|error| Some(("native_custody_probe_failed", Some(error.to_string()))));
+        .map_err(|error| ("native_custody_probe_failed", Some(error.to_string())))?;
     }
     #[cfg(not(unix))]
     {
-        let _ = (target, settled_generation);
-        None
+        let _ = (target, settled_generation, native, observe);
+        Ok(None)
     }
 }
 
@@ -442,5 +464,338 @@ fn retention_hold(provider: &ProviderKind, target: TurnViewTarget) -> Option<&'s
         }
         Err(_) => Some("inflight_unreadable"),
         _ => None,
+    }
+}
+
+#[cfg(unix)]
+mod custody {
+    use super::*;
+    use crate::services::discord::inflight::removal::custody_notice::retention;
+    use crate::services::tui_input::human_frame::history::v2::native::RestoredRecord;
+    use serde_json::Value;
+    use sha2::{Digest, Sha256};
+    use std::collections::BTreeMap;
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    struct Stamp {
+        device: u64,
+        inode: u64,
+        size: u64,
+        modified: (i64, i64),
+        changed: (i64, i64),
+    }
+
+    impl Stamp {
+        fn at(path: &Path, follow: bool) -> std::io::Result<Option<Self>> {
+            use std::os::unix::fs::MetadataExt;
+
+            let metadata = if follow {
+                fs::metadata(path)
+            } else {
+                fs::symlink_metadata(path)
+            };
+            match metadata {
+                Ok(meta) => Ok(Some(Self {
+                    device: meta.dev(),
+                    inode: meta.ino(),
+                    size: meta.len(),
+                    modified: (meta.mtime(), meta.mtime_nsec()),
+                    changed: (meta.ctime(), meta.ctime_nsec()),
+                })),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(error) => Err(error),
+            }
+        }
+    }
+
+    struct Watched {
+        path: PathBuf,
+        stamp: Option<Stamp>,
+        follow: bool,
+    }
+
+    impl Watched {
+        fn read(path: PathBuf, follow: bool) -> Result<Self, String> {
+            let stamp = Stamp::at(&path, follow).map_err(|e| e.to_string())?;
+            Ok(Self {
+                path,
+                stamp,
+                follow,
+            })
+        }
+
+        fn current(&self) -> bool {
+            Stamp::at(&self.path, self.follow).is_ok_and(|stamp| stamp == self.stamp)
+        }
+    }
+
+    #[derive(Default)]
+    struct Witnesses {
+        root: Option<Watched>,
+        scopes: BTreeMap<Option<u64>, Vec<Watched>>,
+    }
+
+    impl Witnesses {
+        fn add(&mut self, channel: Option<u64>, path: PathBuf) -> Result<(), String> {
+            self.scopes
+                .entry(channel)
+                .or_default()
+                .push(Watched::read(path, false)?);
+            Ok(())
+        }
+
+        fn episode(&mut self, dir: &Path, provider: &ProviderKind) -> Result<Option<u64>, String> {
+            let parent = Watched::read(dir.to_path_buf(), false)?;
+            let marker = Watched::read(dir.join("episode.json"), false)?;
+            let scope = (|| {
+                if !fs::symlink_metadata(&marker.path).ok()?.is_file() {
+                    return None;
+                }
+                let record: Value = serde_json::from_slice(&fs::read(&marker.path).ok()?).ok()?;
+                let key = &record["episode"];
+                let name = dir.file_name()?.to_str()?;
+                if key["provider"] != provider.as_str()
+                    || name != format!("{:x}", Sha256::digest(key.to_string().as_bytes()))
+                {
+                    return None;
+                }
+                key["channel_id"].as_u64()
+            })();
+            self.scopes
+                .entry(scope)
+                .or_default()
+                .extend([parent, marker]);
+            Ok(scope)
+        }
+    }
+
+    pub(super) struct NativeCustodySweep {
+        custody: PathBuf,
+        history: Watched,
+        witnesses: Witnesses,
+        live: usize,
+        records: Vec<RestoredRecord>,
+        held: BTreeMap<u64, String>,
+        messages: BTreeMap<(u64, u64), Vec<usize>>,
+    }
+
+    impl NativeCustodySweep {
+        pub(super) fn read(root: &Path, mut observe: impl FnMut(&Path)) -> Result<Self, String> {
+            let provider = ProviderKind::Claude;
+            let history = Watched::read(root.join("injected_frames.json"), true)?;
+            let custody = root.join("discord_custody").join(provider.as_str());
+            let mut witnesses = Witnesses::default();
+            let mut scope = None;
+            let (records, held, live) =
+                inflight::native_boot_records_held(root, &provider, |episode, path| {
+                    match episode {
+                        None => witnesses.root = Some(Watched::read(path.to_path_buf(), false)?),
+                        Some(episode) if episode == path => {
+                            scope = witnesses.episode(episode, &provider)?
+                        }
+                        Some(_) => {
+                            if path.file_name().and_then(|s| s.to_str()) == Some("manifest.json")
+                                && let Some(revision) = path.parent()
+                            {
+                                witnesses.add(scope, revision.to_path_buf())?;
+                            }
+                            witnesses.add(scope, path.to_path_buf())?;
+                        }
+                    }
+                    observe(path);
+                    Ok(())
+                })?;
+            let mut messages = BTreeMap::<_, Vec<_>>::new();
+            for (at, record) in records.iter().enumerate() {
+                if record.settlement.cleanup_complete {
+                    continue;
+                }
+                let ticket = &record.settlement.ticket;
+                let identity = &ticket.key["identity"];
+                let sources = identity["sources"].as_array().into_iter().flatten();
+                for message in std::iter::once(&identity["primary"])
+                    .chain(sources.map(|s| &s["message_id"]))
+                    .filter_map(Value::as_u64)
+                {
+                    let slots = messages.entry((ticket.channel_id, message)).or_default();
+                    if slots.last() != Some(&at) {
+                        slots.push(at);
+                    }
+                }
+            }
+            Ok(Self {
+                custody,
+                history,
+                witnesses,
+                live,
+                records,
+                held,
+                messages,
+            })
+        }
+
+        pub(super) fn current(&self, channel: u64) -> bool {
+            let Ok(_lock) = retention::lock(&self.custody, false) else {
+                return false;
+            };
+            self.history.current()
+                && self.witnesses.root.as_ref().is_some_and(Watched::current)
+                && [None, Some(channel)]
+                    .iter()
+                    .filter_map(|scope| self.witnesses.scopes.get(scope))
+                    .flatten()
+                    .all(Watched::current)
+        }
+
+        pub(super) fn history_path(&self) -> &Path {
+            &self.history.path
+        }
+
+        pub(super) fn refused(&self, channel: u64) -> Option<&str> {
+            self.held.get(&channel).map(String::as_str)
+        }
+
+        pub(super) fn records(
+            &self,
+            channel: u64,
+            message: u64,
+        ) -> impl Iterator<Item = (&RestoredRecord, bool)> {
+            self.messages
+                .get(&(channel, message))
+                .into_iter()
+                .flatten()
+                .map(|at| (&self.records[*at], *at >= self.live))
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use crate::services::tui_input::human_frame::history::v2::native_support::Fixture;
+
+    #[tokio::test]
+    async fn intake_custody_snapshot_reads_once_and_refuses_a_changed_proof() {
+        let isolated = crate::config::TestRuntimeRootGuard::new();
+        let root = isolated.path().join("runtime");
+        let shared = crate::services::discord::make_shared_data_for_tests();
+        let channel = 1_200_000_000_400_000_000;
+        let fixture = Fixture::at(root.join("injected_frames.json"), channel, true);
+        let record = fixture
+            .history
+            .native_boot_record("native-fixture", &fixture.ticket)
+            .unwrap();
+        inflight::removal::persist_native_boot_record(&root, &record).unwrap();
+        let custody = root.join("discord_custody/claude");
+        let copy = fs::read_dir(&custody)
+            .unwrap()
+            .flatten()
+            .flat_map(|episode| fs::read_dir(episode.path()).unwrap().flatten())
+            .filter(|revision| revision.file_name().to_string_lossy().starts_with("rev-"))
+            .flat_map(|revision| fs::read_dir(revision.path()).unwrap().flatten())
+            .find(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .ends_with("-native_input.json")
+            })
+            .unwrap()
+            .path();
+        let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let observe_copy = {
+            let (reads, copy) = (Arc::clone(&reads), copy.clone());
+            move |path: &Path| {
+                if path == copy.as_path() {
+                    reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
+        };
+        let pass = NativePass::default();
+        let held = |target| native_hold_reason(&shared, target, None, &pass, observe_copy.clone());
+        let target = |channel, message| {
+            TurnViewTarget::intake_user_message(ChannelId::new(channel), MessageId::new(message))
+        };
+        assert_eq!(
+            held(target(channel, channel + 1)).await,
+            Ok(Some(("native_input_owned", None))),
+        );
+        assert_eq!(held(target(channel, channel + 2)).await, Ok(None),);
+        let modified = fs::metadata(&copy).unwrap().modified().unwrap();
+        let original = fs::read(&copy).unwrap();
+        let mut bytes = original.clone();
+        bytes[0] = b'[';
+        fs::write(&copy, bytes).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&copy)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        assert_eq!(
+            held(target(channel, channel + 2)).await,
+            Err(("native_custody_snapshot_changed", None)),
+        );
+        assert_eq!(held(target(channel + 100, channel + 101)).await, Ok(None),);
+        assert_eq!(reads.load(std::sync::atomic::Ordering::Relaxed), 1);
+
+        let broken = NativePass::default();
+        let unrelated = target(channel + 100, channel + 101);
+        assert_eq!(
+            native_hold_reason(&shared, unrelated, None, &broken, |_| {})
+                .await
+                .unwrap_err()
+                .0,
+            "native_custody_unreadable",
+        );
+        fs::write(copy, original).unwrap();
+        assert_eq!(
+            native_hold_reason(&shared, unrelated, None, &broken, |_| {})
+                .await
+                .unwrap_err()
+                .0,
+            "native_custody_unreadable",
+        );
+        assert_eq!(
+            native_hold_reason(&shared, unrelated, None, &NativePass::default(), |_| {}).await,
+            Ok(None),
+        );
+    }
+
+    #[tokio::test]
+    async fn intake_custody_snapshot_rechecks_a_linked_history_target() {
+        let isolated = crate::config::TestRuntimeRootGuard::new();
+        let root = isolated.path().join("runtime");
+        fs::create_dir_all(&root).unwrap();
+        let shared = crate::services::discord::make_shared_data_for_tests();
+        let history = root.join("stable-history.json");
+        let link = root.join("injected_frames.json");
+        fs::write(&history, r#"{"entries":[]}"#).unwrap();
+        std::os::unix::fs::symlink(&history, &link).unwrap();
+        let pass = NativePass::default();
+        let channel = 1_200_000_000_500_000_000;
+        let target = TurnViewTarget::intake_user_message(
+            ChannelId::new(channel),
+            MessageId::new(channel + 1),
+        );
+        assert_eq!(
+            native_hold_reason(&shared, target, None, &pass, |_| {}).await,
+            Ok(None)
+        );
+        let before = fs::symlink_metadata(&link).unwrap().modified().unwrap();
+        let target_size = fs::metadata(&link).unwrap().len();
+        let _fixture = Fixture::at(history, channel, true);
+        assert_ne!(fs::metadata(&link).unwrap().len(), target_size);
+        assert_eq!(
+            fs::symlink_metadata(&link).unwrap().modified().unwrap(),
+            before
+        );
+        assert_eq!(
+            native_hold_reason(&shared, target, None, &pass, |_| {}).await,
+            Err(("native_custody_snapshot_changed", None)),
+        );
+        assert_eq!(
+            native_hold_reason(&shared, target, None, &NativePass::default(), |_| {}).await,
+            Ok(Some(("native_input_owned", None))),
+        );
     }
 }

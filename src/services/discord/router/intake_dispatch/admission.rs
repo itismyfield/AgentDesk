@@ -106,7 +106,17 @@ pub(super) async fn admit_after_remote_check(
             request.source_message_ids.iter().map(|id| id.get()),
             &request.user_text,
         );
-        match routed::lookup_source(pool, &input).await {
+        let lookup = crate::logging::intake_stage::Span::start(
+            request.user_msg_id.get(),
+            "routed_source_pg",
+        );
+        let stored = routed::lookup_source(pool, &input).await;
+        lookup.finish(match &stored {
+            Ok(Some(_)) => "existing",
+            Ok(None) => "missing",
+            Err(_) => "unreadable",
+        });
+        match stored {
             Ok(Some(stored)) if stored.routing_state == "admitted" => {
                 return IntakeAdmission::Forwarded {
                     target_instance_id: stored.target_instance_id,
@@ -143,7 +153,18 @@ pub(super) async fn admit_after_remote_check(
         )
         .for_channel(&channel_id);
         // Consume every absorbed source before routing or attachment effects; mixed items stay intact.
-        match replay_admission::preflight_source(&ctx, &input).await {
+        let proof = crate::logging::intake_stage::Span::start(
+            request.user_msg_id.get(),
+            "source_preflight_pg",
+        );
+        let preflight = replay_admission::preflight_source(&ctx, &input).await;
+        proof.finish(match &preflight {
+            replay_admission::ReplayPreflight::LegacyUnprotected => "legacy",
+            replay_admission::ReplayPreflight::Admit(_) => "admitted",
+            replay_admission::ReplayPreflight::ConsumeProtected(_) => "protected",
+            replay_admission::ReplayPreflight::Defer(_) => "deferred",
+        });
+        match preflight {
             replay_admission::ReplayPreflight::LegacyUnprotected
             | replay_admission::ReplayPreflight::Admit(_) => {}
             replay_admission::ReplayPreflight::ConsumeProtected(_) => {
@@ -290,7 +311,22 @@ pub(super) async fn admit_after_remote_check(
         attachment_refs: &attachment_refs,
     };
 
+    let route_started = std::time::Instant::now();
+    let message = request.user_msg_id.get();
+    let placement =
+        crate::logging::intake_stage::Span::since(message, "route_placement_pg", route_started);
     let decision = try_route_intake(pool, &ctx).await;
+    if matches!(&decision, IntakeRouterDecision::Forwarded { .. }) {
+        crate::logging::intake_stage::Span::since(message, "forward_wait", route_started)
+            .finish("durable_outbox");
+    }
+    placement.finish(match &decision {
+        IntakeRouterDecision::RanLocal { .. } => "local",
+        IntakeRouterDecision::Forwarded { .. } => "forwarded",
+        IntakeRouterDecision::DeferredOpenRoute { .. } => "open_route",
+        IntakeRouterDecision::Blocked { .. } => "blocked",
+        _ => "not_forwarded",
+    });
     crate::logging::intake_timing::mark(crate::logging::intake_timing::Stage::Route);
     crate::services::cluster::intake_routing_telemetry::record_decision(
         mode,

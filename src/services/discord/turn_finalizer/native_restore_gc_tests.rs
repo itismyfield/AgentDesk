@@ -51,6 +51,22 @@ async fn native_8148_p2_gc_keeps_boot_debt_after_an_unconfirmed_terminal_phase()
             .values()
             .all(|input| !input.settled)
     );
+    let known = Arc::clone(entry.native_boot_inputs.values().next().unwrap());
+    for _ in 0..2 {
+        let (ack, rx) = oneshot::channel();
+        super::super::handle(
+            FinalizeMsg::NativeInputs {
+                channel: key.channel_id,
+                ack,
+            },
+            &mut ledger,
+        )
+        .await;
+        let (live, restored) = await_within(rx, WAIT_CAP).await.unwrap();
+        assert!(live.is_empty());
+        assert_eq!(restored.len(), 1);
+        assert!(Arc::ptr_eq(&known, &restored[0]));
+    }
     let (ack, rx) = oneshot::channel();
     super::super::handle(
         FinalizeMsg::NativeBootReady {
