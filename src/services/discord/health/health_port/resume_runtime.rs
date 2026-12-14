@@ -6,6 +6,45 @@ use sqlx::PgPool;
 
 use crate::services::provider::ProviderKind;
 
+#[cfg(unix)]
+pub struct HostedResumeResult {
+    pub native: String,
+    pub cwd: String,
+    pub auto_selected: bool,
+}
+
+#[cfg(unix)]
+#[derive(Debug)]
+pub enum HostedResumeError {
+    ActiveTurn,
+    TransitionBusy,
+    NoPreviousSession,
+    MissingCwd,
+    TargetTranscriptMissing(String),
+    BackgroundSession(String),
+    HostUnsupported(String),
+    Database(String),
+    Filesystem(String),
+}
+
+#[cfg(unix)]
+#[derive(Clone)]
+pub struct HostedResumeRequest {
+    pub row_id: i64,
+    pub key: String,
+    pub provider: ProviderKind,
+    pub channel: ChannelId,
+    pub endpoint_key: String,
+    pub execution_node: String,
+    pub current_cwd: Option<String>,
+    pub current_session: Option<String>,
+    pub requested_id: Option<String>,
+    pub requested_cwd: Option<String>,
+}
+
+#[cfg(unix)]
+pub type HostedResumeFuture<'a> = BoxFuture<'a, Result<HostedResumeResult, HostedResumeError>>;
+
 pub trait ResumeRuntimePort: Send + Sync {
     type Runtime: Send + Sync;
     type TransitionGuard: Send + 'static;
@@ -31,6 +70,13 @@ pub trait ResumeRuntimePort: Send + Sync {
         shared: &Self::Runtime,
         channel_id: ChannelId,
     ) -> BoxFuture<'_, Option<Self::TransitionGuard>>;
+
+    #[cfg(unix)]
+    fn resume_hosted(
+        shared: &Arc<Self::Runtime>,
+        request: HostedResumeRequest,
+        transition: tokio::sync::OwnedMutexGuard<()>,
+    ) -> HostedResumeFuture<'_>;
 
     fn retain_resume_runtime_owner_before_teardown(
         shared: &Self::Runtime,

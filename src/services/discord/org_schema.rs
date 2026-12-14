@@ -117,6 +117,15 @@ pub fn spawn_auth_overlay(
     spawn_auth_overlay_for_context(provider, channel_id, agent_id.as_deref())
 }
 
+pub fn launch_role(
+    channel: ChannelId,
+    channel_name: Option<&str>,
+    parent: Option<(ChannelId, Option<&str>)>,
+) -> Option<RoleProjection> {
+    let binding = crate::services::channel_roles::resolve_role_binding;
+    binding(channel, channel_name).or_else(|| parent.and_then(|(id, name)| binding(id, name)))
+}
+
 /// The account a launch for the channel and agent is configured to use: a recovery pin first,
 /// then the channel or agent setting, then the provider primary; `true` when a pin chose it.
 fn configured_launch_profile(
@@ -295,10 +304,16 @@ pub fn channel_launch_profiles(
     Some((provider, profiles))
 }
 
-fn spawn_auth_overlay_for_context(
-    provider: ProviderKind,
+enum AccountLookup {
+    Launch,
+    Preview,
+}
+
+fn routed_launch_overlay(
+    provider: &ProviderKind,
     channel_id: Option<u64>,
     agent_id: Option<&str>,
+    lookup: AccountLookup,
 ) -> Result<crate::services::provider_auth_profile::ProviderAuthOverlay, String> {
     use crate::services::provider_auth_profile::resolve;
 
@@ -308,30 +323,46 @@ fn spawn_auth_overlay_for_context(
         .map(|schema| schema.profiles.clone())
         .unwrap_or_default();
     let (primary_overlay, fallback_route) =
-        launch_overlay_parts(schema.as_ref(), &provider, channel_id, agent_id, &catalog)?;
-    let overlay = if let Some((channel, policy)) = fallback_route {
+        launch_overlay_parts(schema.as_ref(), provider, channel_id, agent_id, &catalog)?;
+    let Some((channel, policy)) = fallback_route else {
+        return Ok(primary_overlay);
+    };
+    let selected = if fallback_selects(provider, &policy) {
         let candidates = crate::services::org_catalog::fallback_candidates(
             &policy,
-            &provider,
+            provider,
             &primary_overlay.profile_id,
             &catalog,
         );
-        let selected = if fallback_selects(&provider, &policy) {
-            crate::services::provider_auth_profile::fallback::select_for_launch(
-                &provider,
-                channel,
-                &candidates,
-                |id| fallback_profile_available(&provider, id, agent_id, &catalog),
-            )
-            .ok_or_else(|| format!("no configured {} auth profile", provider.as_str()))?
-        } else {
-            primary_overlay.profile_id.clone()
-        };
-        resolve(provider.clone(), Some(&selected), None, &catalog)
-            .map_err(|error| error.to_string())?
+        let available = |id: &str| fallback_profile_available(provider, id, agent_id, &catalog);
+        crate::services::provider_auth_profile::fallback::launch_account(
+            provider,
+            channel,
+            &candidates,
+            available,
+            matches!(lookup, AccountLookup::Preview),
+        )
+        .ok_or_else(|| format!("no configured {} auth profile", provider.as_str()))?
     } else {
-        primary_overlay
+        primary_overlay.profile_id
     };
+    resolve(provider.clone(), Some(&selected), None, &catalog).map_err(|error| error.to_string())
+}
+
+pub fn preview_resume_launch_overlay(
+    provider: &ProviderKind,
+    channel: u64,
+    agent_id: Option<&str>,
+) -> Result<crate::services::provider_auth_profile::ProviderAuthOverlay, String> {
+    routed_launch_overlay(provider, Some(channel), agent_id, AccountLookup::Preview)
+}
+
+fn spawn_auth_overlay_for_context(
+    provider: ProviderKind,
+    channel_id: Option<u64>,
+    agent_id: Option<&str>,
+) -> Result<crate::services::provider_auth_profile::ProviderAuthOverlay, String> {
+    let overlay = routed_launch_overlay(&provider, channel_id, agent_id, AccountLookup::Launch)?;
     if let Some(binding) = channel_id.and_then(|id| resolve_role_binding(ChannelId::new(id), None))
     {
         if let Some(bound_provider) = binding.provider.clone() {

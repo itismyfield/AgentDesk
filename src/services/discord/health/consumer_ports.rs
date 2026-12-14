@@ -253,6 +253,19 @@ impl ResumeRuntimePort for HealthRegistry {
         })
     }
 
+    #[cfg(unix)]
+    fn resume_hosted(
+        shared: &Arc<SharedData>,
+        request: super::health_port::HostedResumeRequest,
+        transition: tokio::sync::OwnedMutexGuard<()>,
+    ) -> super::health_port::HostedResumeFuture<'_> {
+        Box::pin(crate::services::discord::commands::resume_herdr(
+            shared.clone(),
+            request,
+            transition,
+        ))
+    }
+
     fn retain_resume_runtime_owner_before_teardown(
         shared: &SharedData,
         channel_id: ChannelId,
