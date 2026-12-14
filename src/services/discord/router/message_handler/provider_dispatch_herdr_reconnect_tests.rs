@@ -298,6 +298,7 @@ fn a_live_row_outside_the_restart_route_is_refused_once_pg() {
     assert_eq!(reconnect_counts(), refused);
     assert_eq!(ATTACHES.get(), before + 1);
     assert_eq!(fx.row(), Some(HostedState::Bound));
+    assert!(crate::services::tui_prompt_dedupe::herdr_listing(fx.logical()).is_none());
 }
 
 #[test]

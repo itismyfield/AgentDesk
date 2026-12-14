@@ -377,7 +377,6 @@ pub(in crate::services::discord) async fn attach_restarted_herdr_source(
     };
     let attached = session_host::try_with_tmux_source_authority(logical, |authority| {
         if !reader.reconnect_scope_matches() {
-            dedupe::withhold_herdr_execution_under_source_authority(authority, nonce);
             return HerdrSourceAttach::OutsideScope;
         }
         if !reader.reconnect_scope_is_current()
