@@ -600,7 +600,7 @@ pub(super) fn missing_source(source: &SourceId) -> bool {
     )
 }
 
-pub(super) fn prelaunch_needs_absence(events: &[BindingEvent]) -> bool {
+pub(crate) fn prelaunch_needs_absence(events: &[BindingEvent]) -> bool {
     let has_missing = |event: &BindingEvent| {
         bound_source(event).is_some_and(missing_source)
             || matches!(&event.record, BindingRecord::Bound {

@@ -27,7 +27,7 @@ use crate::services::tui_o::store::ChannelStore;
 mod activation_io;
 pub mod agy_host;
 mod child_retirement;
-pub(super) mod first_init;
+pub(crate) mod first_init;
 mod fresh_input;
 mod managed_start;
 mod missing;
