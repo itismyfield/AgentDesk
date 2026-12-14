@@ -291,6 +291,18 @@ def resource_spec(value):
 
 def _legacy_config(config, expected, profile):
     """Recognize exact earlier generated configs for teardown only."""
+    unpinned = copy.deepcopy(expected)
+    for agent in unpinned["agents"]:
+        for channel in agent["channels"].values():
+            if agent["provider"] == "antigravity":
+                channel["model"] = "gemini-3.8-flash-low"
+            else:
+                channel.pop("model", None)
+                channel.pop("reasoning_effort", None)
+    return same_json(config, unpinned) or any(_earlier_shape(config, declared, profile) for declared in (expected, unpinned))
+
+
+def _earlier_shape(config, expected, profile):
     previous = copy.deepcopy(expected)
     for endpoint in previous["session_hosts"]["herdr"]["endpoints"].values():
         endpoint["mode"] = "legacy_dedicated"

@@ -59,7 +59,7 @@ class TurnGate:
     def before_send(self, content):
         if self.stopped is None:
             self.settle()
-        if self.stopped is None and content.split(" ", 1)[0] in COMMANDS:
+        if self.stopped is None and content.strip() in COMMANDS:
             # A command takes no turn but is still an input, so the run's deadline applies to it.
             if time.monotonic() >= self.guard.deadline:
                 self.stopped = "TURN_BUDGET_EXHAUSTED"
