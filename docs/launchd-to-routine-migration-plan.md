@@ -311,10 +311,10 @@ legacy paths. Environment prefixes like `$AGENTDESK_OBSIDIAN_AGENTS_SRC/foo` and
 
 ## Checkpoint on confirmed delivery
 
-An operator routine that needs to advance a checkpoint only when its assistant
-reply is delivered can write a complete replacement object in
-`checkpoint.checkpointAfterDelivery`. An admitted turn without confirmed
-assistant delivery retains the pending checkpoint. Prepare that replacement
+An operator routine can write a complete replacement object in
+`checkpoint.checkpointAfterDelivery`. The runtime applies it only when the
+existing same-turn assistant transcript evidence confirms delivery. An admitted
+turn without that evidence retains the pending checkpoint. Prepare that replacement
 in the routine definition rather than relying on a per-job product hook.
 Existing checkpoint data is not migrated or replayed by deployment.
 

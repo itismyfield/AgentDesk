@@ -257,7 +257,10 @@ pub async fn create_issue(
 
     if dry_run {
         let mut validation_warnings = Vec::new();
-        let repo = state.config.github.issue_repo(&body.repo)
+        let repo = state
+            .config
+            .github
+            .issue_repo(&body.repo)
             .map_err(|error| validation_warnings.push(error))
             .ok();
         if trim_non_empty(&body.title).is_none() {
@@ -487,12 +490,19 @@ Write-Error "unexpected gh args: $Rest"; exit 2
         let mut settings = crate::config::GitHubConfig::default();
         assert!(settings.issue_repo("reports").is_err());
         assert_eq!(settings.issue_repo("ADK").unwrap(), "itismyfield/AgentDesk");
-        assert_eq!(settings.issue_repo("sample/.github").unwrap(), "sample/.github");
-        settings.repo_aliases.insert("Reports".into(), "example/reports".into());
+        assert_eq!(
+            settings.issue_repo("sample/.github").unwrap(),
+            "sample/.github"
+        );
+        settings
+            .repo_aliases
+            .insert("Reports".into(), "example/reports".into());
         assert!(settings.issue_repo("reports").is_err());
         settings.repos.push("example/reports".into());
         assert_eq!(settings.issue_repo("reports").unwrap(), "example/reports");
-        settings.repo_aliases.insert("REPORTS".into(), "example/other".into());
+        settings
+            .repo_aliases
+            .insert("REPORTS".into(), "example/other".into());
         assert!(settings.issue_repo("reports").is_err());
     }
 

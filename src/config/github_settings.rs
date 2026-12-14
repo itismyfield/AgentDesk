@@ -37,11 +37,17 @@ impl GitHubConfig {
         if is_repo_slug(input) {
             return Ok(input.to_owned());
         }
-        let mut aliases = self.repo_aliases.iter().filter(|(name, _)| name.eq_ignore_ascii_case(input));
+        let mut aliases = self
+            .repo_aliases
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case(input));
         if let Some((_, repo)) = aliases.next() {
             if aliases.next().is_none()
                 && is_repo_slug(repo)
-                && self.repos.iter().any(|registered| registered.eq_ignore_ascii_case(repo))
+                && self
+                    .repos
+                    .iter()
+                    .any(|registered| registered.eq_ignore_ascii_case(repo))
             {
                 return Ok(repo.to_owned());
             }
@@ -57,8 +63,12 @@ impl GitHubConfig {
 fn is_repo_slug(value: &str) -> bool {
     value.split_once('/').is_some_and(|(owner, name)| {
         !owner.is_empty()
-            && owner.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+            && owner
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
             && !matches!(name, "" | "." | "..")
-            && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+            && name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
     })
 }

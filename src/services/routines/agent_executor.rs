@@ -1374,7 +1374,9 @@ fn pending_checkpoint_for_completion(
 ) -> Option<Value> {
     let checkpoint = pending_checkpoint(result_json)?;
     if completion.evidence.confirms_assistant_delivery() {
-        Some(super::action::checkpoint::after_confirmed_delivery(checkpoint))
+        Some(super::action::checkpoint::after_confirmed_delivery(
+            checkpoint,
+        ))
     } else {
         Some(checkpoint)
     }
@@ -1813,10 +1815,8 @@ pub(crate) mod tests {
             }
         });
         let before = with_quiet_until(Some(checkpoint), until);
-        let pending = pending_checkpoint_for_completion(
-            Some(&json!({ "checkpoint": before })),
-            &completion,
-        );
+        let pending =
+            pending_checkpoint_for_completion(Some(&json!({ "checkpoint": before })), &completion);
         assert_eq!(
             settled_checkpoint(
                 pending,

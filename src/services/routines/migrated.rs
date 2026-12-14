@@ -813,7 +813,11 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(error.status(), StatusCode::CONFLICT);
-        assert!(error.message().contains("metadata must declare a shell entrypoint"));
+        assert!(
+            error
+                .message()
+                .contains("metadata must declare a shell entrypoint")
+        );
     }
 
     #[test]
