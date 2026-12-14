@@ -141,7 +141,7 @@ impl<T: HerdrTransport> InteractiveSessionHost for HerdrHost<T> {
 
     fn capabilities(&self) -> HostCapabilities {
         HostCapabilities {
-            idle_cleanup: false,
+            idle_cleanup: cfg!(unix),
             send_text: false,
             send_keys: self.pinned_key_target.is_some(),
             interrupt: false,

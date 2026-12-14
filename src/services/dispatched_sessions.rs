@@ -424,7 +424,9 @@ pub struct KillTmuxOptions {
 /// NOT clear inflight state. It is only safe to call on sessions whose
 /// `active_dispatch_id IS NULL` (i.e. nothing in flight); the idle-kill policy
 /// already enforces that for its `idleSessions` query.
-pub async fn kill_tmux_session<R>(
+pub async fn kill_tmux_session<
+    R: crate::services::tmux_turn_liveness::cleanup_host::HostedIdlePort,
+>(
     State(state): State<AppState<R>>,
     headers: HeaderMap,
     Path(session_key): Path<String>,

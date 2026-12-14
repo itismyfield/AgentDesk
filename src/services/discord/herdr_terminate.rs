@@ -28,6 +28,7 @@ use crate::services::termination_audit::host_terminate::herdr_terminate::{
     HerdrTerminateResult, OperatorTerminateWarrant, TerminateRefusal, terminate_fenced,
     terminate_herdr_once,
 };
+use crate::services::tmux_turn_liveness::cleanup_host::HostedIdleGuard;
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, MailboxUnreachable};
 use futures::FutureExt;
 use sqlx::PgPool;
@@ -46,11 +47,12 @@ pub struct ExplicitTerminate {
     after: Option<Postlude>,
     proof: ExplicitProof,
 }
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 enum ExplicitProof {
     Recorded,
     ByPane,
     Clear,
+    Idle(HostedIdleGuard),
 }
 impl From<OperatorTerminate> for ExplicitTerminate {
     fn from(request: OperatorTerminate) -> Self {
@@ -62,6 +64,27 @@ impl From<OperatorTerminate> for ExplicitTerminate {
     }
 }
 impl OperatorTerminate {
+    pub(super) fn for_idle_cleanup(
+        self,
+        guard: HostedIdleGuard,
+        pool: PgPool,
+    ) -> ExplicitTerminate {
+        let mut request = self.after_retire(move |held| async move {
+            let marked = super::session_idle_cleanup::mark_session_disconnected_for_idle_cleanup(
+                Some(&pool),
+                super::session_idle_cleanup::IdleCleanupRow::Retired(&held),
+            )
+            .await;
+            if marked {
+                TerminationResult::Retired
+            } else {
+                TerminationResult::Indeterminate("retired idle session changed".into())
+            }
+        });
+        request.proof = ExplicitProof::Idle(guard);
+        request
+    }
+
     /// An operator's terminate that, with the `.host_kind` marker absent, rests on the exact pane
     /// proof alone: the pane's root shell, provider and binding nonce must be the recorded ones.
     pub fn verified_by_pane(self) -> ExplicitTerminate {
@@ -377,7 +400,7 @@ pub async fn terminate_explicit_herdr(
         after,
         proof,
     } = request.into();
-    let resume_retired = after.is_some();
+    let resume_retired = after.is_some() && !matches!(&proof, ExplicitProof::Idle(_));
     match terminate_scoped(request, shared, pool, None, resume_retired, proof, None).await {
         Ok((exclusion, wake)) => {
             let result = match after {
@@ -454,6 +477,13 @@ async fn terminate_scoped(
     let turn = capture_turn(&shared, &provider, channel)
         .await
         .map_err(Refused)?;
+    if matches!(&proof, ExplicitProof::Idle(_))
+        && (record.state != HostedState::Bound || turn.is_some())
+    {
+        return Err(Refused(
+            "idle cleanup requires an unoccupied bound execution".into(),
+        ));
+    }
     let placed_pending = record.state == HostedState::Pending
         && record.expected.is_none()
         && provider == ProviderKind::Claude
@@ -585,6 +615,31 @@ async fn terminate_scoped(
                 tokio::task::spawn_blocking(move || view.ended(&read, &view.read_execution()))
                     .await
                     .map_err(|error| Indeterminate(error.to_string()))?;
+            if let ExplicitProof::Idle(guard) = &proof {
+                if ended
+                    || !idle_channel_unoccupied(&shared, actor.as_ref(), &provider, channel).await
+                    || !guard.current(pool, &request.session_key, record).await
+                {
+                    return Err(Refused(
+                        "idle cleanup row or turn changed under fence".into(),
+                    ));
+                }
+                let read_target = target.clone();
+                let read = record.clone();
+                let minutes = guard.minutes();
+                if !tokio::task::spawn_blocking(move || {
+                    read_target.idle_cleanup_proven(&read, minutes)
+                })
+                .await
+                .unwrap_or(false)
+                    || !idle_channel_unoccupied(&shared, actor.as_ref(), &provider, channel).await
+                    || !guard.current(pool, &request.session_key, record).await
+                {
+                    return Err(Refused(
+                        "idle cleanup activity could not be ruled out".into(),
+                    ));
+                }
+            }
             unsent.disarm();
             if !ended {
                 close_fenced(&target, CloseAuthority::Operator, &fence).await?;
@@ -613,6 +668,45 @@ async fn terminate_scoped(
     let wake = retired_wake::RetiredWake::clear_under(&shared, &held, !retired).await;
     Ok((held, wake))
 }
+async fn idle_channel_unoccupied(
+    shared: &SharedData,
+    mailbox: Option<&ChannelMailboxHandle>,
+    provider: &ProviderKind,
+    channel: ChannelId,
+) -> bool {
+    let current = shared.mailbox_peek(channel);
+    let same_actor = match (mailbox, &current) {
+        (Some(old), Some(current)) => old.same_actor(current),
+        (None, None) => true,
+        _ => false,
+    };
+    if !same_actor {
+        return false;
+    }
+    if let Some(mailbox) = current {
+        let Ok(snapshot) = mailbox.try_snapshot().await else {
+            return false;
+        };
+        if snapshot.cancel_token.is_some()
+            || snapshot.active_turn_nonce.is_some()
+            || snapshot.active_user_message_id.is_some()
+            || snapshot.pending_user_dispatch.is_some()
+            || snapshot.clear_takes_injection_reservation
+            || snapshot
+                .v2_queue
+                .is_some_and(|(depth, held)| depth != 0 || held)
+            || !snapshot.intervention_queue.is_empty()
+            || snapshot.recovery_started_at.is_some()
+        {
+            return false;
+        }
+    }
+    matches!(
+        super::inflight::load_inflight_state_read_only_result(provider, channel.get()),
+        Ok(None)
+    )
+}
+
 /// The service's one close. A close that cannot have reached Herdr reopens the fence; the socket
 /// work stays off the async executor.
 async fn close_fenced(

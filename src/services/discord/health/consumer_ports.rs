@@ -27,9 +27,46 @@ use crate::services::discord::shared_state::health_ports::{
     ChannelRuntimeLookup, RuntimeHealth, UnboundRuntimeSnapshot,
 };
 use crate::services::provider::ProviderKind;
+use crate::services::tmux_turn_liveness::cleanup_host::{HostedIdleGuard, HostedIdlePort};
 use crate::services::turn_orchestrator::{
     ChannelMailboxHandle, HeadlessTurnStartError, HeadlessTurnStartOutcome,
 };
+
+impl HostedIdlePort for HealthRegistry {
+    fn terminate_idle(
+        &self,
+        pool: PgPool,
+        key: String,
+        guard: HostedIdleGuard,
+    ) -> BoxFuture<'_, Result<(), &'static str>> {
+        Box::pin(async move {
+            #[cfg(unix)]
+            {
+                use crate::services::discord::herdr_terminate::{
+                    TerminationResult, terminate_registered_herdr,
+                };
+                let request = OperatorTerminate {
+                    session_key: key,
+                    execution_nonce: guard.execution_nonce().to_owned(),
+                }
+                .for_idle_cleanup(guard, pool.clone());
+                match terminate_registered_herdr(self, pool, request, "idle session expiry".into())
+                    .await
+                {
+                    TerminationResult::Retired => Ok(()),
+                    TerminationResult::Disabled => Err("idle_terminate_disabled"),
+                    TerminationResult::Refused(_) => Err("idle_terminate_refused"),
+                    other => Err(other.outcome().0),
+                }
+            }
+            #[cfg(not(unix))]
+            {
+                drop((pool, key, guard));
+                Err("host_idle_cleanup_unsupported")
+            }
+        })
+    }
+}
 
 impl QueueCancelPort for HealthRegistry {
     fn schedule_pending_queue_drain_after_cancel<'a>(

@@ -22,7 +22,7 @@ pub struct IdleWorkspaceSweep<'a> {
 
 pub(super) fn support(kind: HostKind, capabilities: HostCapabilities) -> Result<(), &'static str> {
     match kind {
-        HostKind::Tmux if capabilities.idle_cleanup => Ok(()),
+        HostKind::Tmux | HostKind::Herdr if capabilities.idle_cleanup => Ok(()),
         HostKind::Herdr => Err("herdr_idle_cleanup_requires_core"),
         _ => Err("host_idle_cleanup_unsupported"),
     }

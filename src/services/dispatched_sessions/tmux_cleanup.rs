@@ -15,7 +15,7 @@ use crate::logging::observation::{Change, Observations};
 use crate::services::session_forwarding::ForwardCallerContext;
 use crate::services::tmux_common::runtime_activity::latest_runtime_activity_unix_nanos;
 use crate::services::tmux_turn_liveness::cleanup_host::{
-    CleanupHostRefusal, confirm_idle_cleanup_key_pg,
+    CleanupHostRefusal, HostedIdlePort, confirm_idle_cleanup_key_pg,
 };
 
 use super::{
@@ -25,7 +25,7 @@ use super::{
     record_raw_provider_transcript_len_watermark_if_observed,
 };
 
-pub async fn kill_tmux_session_impl<R>(
+pub async fn kill_tmux_session_impl<R: HostedIdlePort>(
     state: &AppState<R>,
     headers: &HeaderMap,
     session_key: &str,
@@ -34,6 +34,10 @@ pub async fn kill_tmux_session_impl<R>(
 ) -> (StatusCode, Json<serde_json::Value>) {
     kill_tmux_with_context(
         &ForwardCallerContext::from(state),
+        state
+            .health_registry
+            .as_deref()
+            .map(|port| port as &dyn HostedIdlePort),
         headers,
         session_key,
         reason,
@@ -44,6 +48,7 @@ pub async fn kill_tmux_session_impl<R>(
 
 pub(super) async fn kill_tmux_with_context(
     forward_context: &ForwardCallerContext,
+    hosted: Option<&dyn HostedIdlePort>,
     headers: &HeaderMap,
     session_key: &str,
     reason: &str,
@@ -82,11 +87,12 @@ pub(super) async fn kill_tmux_with_context(
             }
         };
     // The request may name an alias; the name, markers, probe and kill follow the row's primary.
+    let primary = current_key == session_key;
     let session_key = current_key.as_str();
     let Some(tmux_name) = tmux_name_from_session_key(session_key) else {
         return malformed();
     };
-    let (active_dispatch_id, _agent_id, _runtime_channel_id, session_provider, owner_instance_id) =
+    let (active_dispatch_id, _agent_id, runtime_channel_id, session_provider, owner_instance_id) =
         session;
     let provider = crate::services::provider::session_source::session_provider(
         session_provider.as_deref(),
@@ -132,7 +138,9 @@ pub(super) async fn kill_tmux_with_context(
         (provider.as_ref().map(|provider| provider.as_str())).or(session_provider.as_deref());
 
     // The owner checks the host before its first probe or write, whatever the reason.
-    let host = confirm_idle_cleanup_key_pg(pool, session_key).await;
+    let hosted_threshold = minimum_idle_minutes
+        .filter(|_| primary && active_dispatch_id.is_none() && reason.starts_with("idle "));
+    let host = confirm_idle_cleanup_key_pg(pool, session_key, hosted_threshold).await;
     static OBSERVATIONS: LazyLock<Observations<String, Option<CleanupHostRefusal>>> =
         LazyLock::new(Observations::default);
     let change = OBSERVATIONS.record(session_key.to_owned(), host.as_ref().err().copied());
@@ -153,6 +161,41 @@ pub(super) async fn kill_tmux_with_context(
             session_key,
             reason,
             "kill-tmux: host check admitted cleanup"
+        );
+    }
+    if let Ok(Some(guard)) = host {
+        if runtime_channel_id
+            .as_deref()
+            .is_some_and(|channel| channel != guard.channel_id())
+        {
+            return preserved_without_probe(pool, session_key, &tmux_name, "host_row_conflict")
+                .await;
+        }
+        let Some(port) = hosted else {
+            return preserved_without_probe(
+                pool,
+                session_key,
+                &tmux_name,
+                "idle_runtime_unavailable",
+            )
+            .await;
+        };
+        if let Err(reason) = port
+            .terminate_idle(pool.clone(), current_key.clone(), guard)
+            .await
+        {
+            return preserved_without_probe(pool, session_key, &tmux_name, reason).await;
+        }
+        return (
+            StatusCode::OK,
+            Json(json!({
+                "ok": true,
+                "tmux_killed": false,
+                "tmux_was_alive": null,
+                "hosted_terminated": true,
+                "session_row_disconnected": true,
+                "session_row_preserved": true,
+            })),
         );
     }
     let reason_is_idle_cleanup = reason_is_idle_cleanup_reason(reason);

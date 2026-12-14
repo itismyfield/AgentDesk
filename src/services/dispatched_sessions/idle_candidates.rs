@@ -1,6 +1,7 @@
 //! Idle cleanup selection and read-only host checks on each row's current owner.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::{
@@ -21,7 +22,9 @@ use crate::services::session_forwarding::{
     ForwardCallerContext, ForwardResolution, enforce_receiver_fence, is_forwarded_request,
     resolve_forward_target, trusted_request,
 };
-use crate::services::tmux_turn_liveness::cleanup_host::idle_cleanup_support;
+use crate::services::tmux_turn_liveness::cleanup_host::{
+    HostedIdlePort, eligible_hosted_pg, idle_cleanup_support,
+};
 
 use super::tmux_cleanup::kill_tmux_with_context;
 
@@ -56,8 +59,11 @@ impl Decision {
         }
     }
 
-    fn for_row(row: &CleanupRow) -> Self {
+    fn for_row(row: &CleanupRow, eligible: &[i64]) -> Self {
         match idle_cleanup_support(row) {
+            Ok(()) if !row.is_legacy() && !eligible.contains(&row.id) => {
+                Self::refused("session_occupied_or_recent")
+            }
             Ok(()) => Self {
                 supported: true,
                 reason: None,
@@ -102,11 +108,9 @@ async fn classify_page(
         .map(|key| (key, Decision::refused("host_row_missing_or_conflict")))
         .collect();
     if is_forwarded_request(headers) {
-        decisions.extend(local_decisions(
-            rows,
-            headers,
-            context.cluster_instance_id.as_deref(),
-        ));
+        decisions.extend(
+            local_decisions(pool, rows, headers, context.cluster_instance_id.as_deref()).await,
+        );
         return Ok(Json(CandidateReply { decisions }));
     }
 
@@ -131,7 +135,7 @@ async fn classify_page(
             || local_id.is_none()
             || owner.as_deref() == local_id.map(str::trim)
         {
-            decisions.extend(local_decisions(rows, headers, local_id));
+            decisions.extend(local_decisions(pool, rows, headers, local_id).await);
         } else {
             remote.insert(owner, rows);
         }
@@ -157,11 +161,22 @@ async fn classify_page(
     Ok(Json(CandidateReply { decisions }))
 }
 
-fn local_decisions(rows: PageRows, headers: &HeaderMap, local_id: Option<&str>) -> DecisionMap {
+async fn local_decisions(
+    pool: &PgPool,
+    rows: PageRows,
+    headers: &HeaderMap,
+    local_id: Option<&str>,
+) -> DecisionMap {
+    let ids = rows
+        .iter()
+        .filter(|(row, _)| !row.is_legacy())
+        .map(|(row, _)| row.id)
+        .collect::<Vec<_>>();
+    let eligible = eligible_hosted_pg(pool, &ids, idle_cleanup_threshold().minutes()).await;
     rows.into_iter()
         .filter_map(|(row, owner)| {
             let decision = if enforce_receiver_fence(headers, owner.as_deref(), local_id).is_ok() {
-                Decision::for_row(&row)
+                Decision::for_row(&row, &eligible)
             } else {
                 Decision::refused("session_forward_owner_conflict")
             };
@@ -221,9 +236,14 @@ type Cursor = (chrono::DateTime<chrono::Utc>, i64);
 #[derive(Default)]
 pub struct IdleCleanupScan {
     after: Option<Cursor>,
+    hosted: Option<Arc<dyn HostedIdlePort>>,
 }
 
 impl IdleCleanupScan {
+    pub fn set_hosted_port<R: HostedIdlePort + 'static>(&mut self, registry: Option<Arc<R>>) {
+        self.hosted = registry.map(|port| port as Arc<dyn HostedIdlePort>);
+    }
+
     pub async fn tick(&mut self, context: &ForwardCallerContext, work_time: Duration) {
         let Some(pool) = context.pg_pool.as_ref() else {
             return;
@@ -300,9 +320,11 @@ impl IdleCleanupScan {
                 let idle_duration = idle_minutes.saturating_add(unit_minutes / 2) / unit_minutes;
                 let reason = format!("idle {idle_duration}{unit} 초과 — 자동 정리");
                 let request_context = context.clone();
+                let hosted = self.hosted.clone();
                 let attempted = tokio::spawn(async move {
                     let (status, Json(body)) = kill_tmux_with_context(
                         &request_context,
+                        hosted.as_deref(),
                         &HeaderMap::new(),
                         &key,
                         &reason,
@@ -369,7 +391,7 @@ async fn read_scan_page(
           WHERE s.status = 'idle'
             AND s.provider IN ('claude', 'codex')
             AND s.active_dispatch_id IS NULL
-            AND s.hosted_execution IS NULL
+            AND (s.hosted_execution IS NULL OR s.hosted_execution->>'state' = 'bound')
             AND s.thread_channel_id IS NULL
             AND NULLIF(BTRIM(s.session_key), '') IS NOT NULL
             AND BTRIM(s.session_key) !~ '-t[0-9]{15,}(-dev)?$'
@@ -396,7 +418,9 @@ fn count_kill_attempt(key: &str, status: StatusCode, body: &serde_json::Value) -
         tracing::warn!(session_key = key, %status, error = %body, "[idle-kill] owner cleanup request failed");
         return false;
     }
-    if body["tmux_killed"].as_bool() == Some(true) {
+    if body["tmux_killed"].as_bool() == Some(true)
+        || body["hosted_terminated"].as_bool() == Some(true)
+    {
         tracing::info!(
             session_key = key,
             "[idle-kill] native tick killed idle session"
