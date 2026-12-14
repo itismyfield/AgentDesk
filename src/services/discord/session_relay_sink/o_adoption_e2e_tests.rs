@@ -994,8 +994,6 @@ async fn a_turn_legacy_owes_after_a_restart_goes_through_legacy_before_o_adopts(
 }
 
 async fn held_answer_over_an_aliased_transcript() {
-    use crate::services::discord::inflight::PersistedHostLocator;
-    use crate::services::session_host::{HostKind, HostedRuntimeLocator};
     use crate::services::tui_input::human_frame::history::v2::{
         native::Disposition, native_support::Fixture,
     };
@@ -1027,12 +1025,9 @@ async fn held_answer_over_an_aliased_transcript() {
     row.output_path = Some(transcript.to_str().unwrap().into());
     row.hosted_record_id = Some(1);
     row.hosted_execution_nonce = Some("incarnation-1".into());
-    row.host_locator = Some(PersistedHostLocator::Known(HostedRuntimeLocator {
-        execution_node: None,
-        host_kind: HostKind::Herdr,
-        host_session_id: "fixture-pane".into(),
-        pane: None,
-    }));
+    row.host_locator = serde_json::from_value(serde_json::json!({"host_kind":"herdr",
+        "host_session_id":"fixture-pane","pane":null,"execution_node":null}))
+    .unwrap();
     assert!(inflight::clear_inflight_state(&ProviderKind::Claude, A));
     inflight::save_inflight_state(&row).unwrap();
     crate::services::tui_prompt_dedupe::register_tmux_runtime_binding(
