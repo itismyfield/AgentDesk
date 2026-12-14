@@ -147,11 +147,6 @@ pub(super) async fn run_bot_framework_setup(
     // within the configured threshold.
     super::idle_detector::spawn_idle_detector(shared_clone.clone(), provider_for_setup.clone());
 
-    // Background: periodic reaper for dead tmux sessions that
-    // still show as working in the DB (catches watcher gaps)
-    #[cfg(unix)]
-    super::spawns::run_bot_spawn_dead_tmux_reaper(&shared_clone, &provider_for_setup);
-
     // Background: periodic GC for stale thread sessions in DB.
     // Normal idle/disconnected thread rows expire after 1 hour,
     // but rows still carrying an active_dispatch_id stay until the
