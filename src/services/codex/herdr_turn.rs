@@ -453,14 +453,19 @@ fn owned_composer(
     if cancel_requested(cancel) {
         return Err(owned_hold("cancelled"));
     }
+    use crate::services::codex_tui::busy_inject::{Veto, owned_veto, screen};
+
     let capture = target
         .capture_ansi(-80)
-        .filter(|text| !text.trim().is_empty())
         .ok_or_else(|| owned_hold("capture_unavailable"))?;
-    if crate::services::codex_tui::busy_inject::screen::delivery_veto(&capture).is_some() {
-        return Err(owned_hold("Modal"));
-    }
-    Ok(crate::services::codex_tui::busy_inject::screen::draft_may_be_present(&capture))
+    owned_veto(&capture).map_err(|veto| {
+        owned_hold(if veto == Veto::Modal {
+            "Modal"
+        } else {
+            "capture_unavailable"
+        })
+    })?;
+    Ok(screen::draft_may_be_present(&capture))
 }
 
 /// The launch of `turn`, for tests outside this module.

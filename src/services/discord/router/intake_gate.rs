@@ -124,16 +124,8 @@ pub(in crate::services::discord) async fn handle_event(
     data: &Data,
 ) -> Result<(), Error> {
     let event_started = std::time::Instant::now();
-    let maintenance = if let serenity::FullEvent::Message { new_message } = event {
-        let message = new_message.id.get();
-        intake_stage::mark(message, "gate_enter", None);
-        Some(Span::start(message, "maintenance"))
-    } else {
-        None
-    };
-    maybe_cleanup_sessions(&data.shared).await;
-    if let Some(maintenance) = maintenance {
-        maintenance.finish("complete");
+    if let serenity::FullEvent::Message { new_message } = event {
+        intake_stage::mark(new_message.id.get(), "gate_enter", None);
     }
     match event {
         serenity::FullEvent::InteractionCreate { interaction } => {
