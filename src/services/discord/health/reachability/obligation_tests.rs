@@ -4,14 +4,6 @@ use std::path::{Path, PathBuf};
 
 use super::*;
 
-const DEV: u64 = 16_777_232;
-const INO: u64 = 90_210_123;
-const GENERATION: i64 = 1_786_000_000_123_456_789;
-
-fn identity() -> TranscriptFileId {
-    TranscriptFileId { dev: DEV, ino: INO }
-}
-
 fn fixture_root() -> PathBuf {
     Path::new(crate::runtime_layout::REPO_ROOT).join("tests/fixtures/relay_obligation")
 }
@@ -44,14 +36,6 @@ fn corpus() -> Vec<Case> {
                 .expect("oversized_line_limit"),
         })
         .collect()
-}
-
-fn scan_bytes(bytes: &[u8]) -> ObligationScan {
-    scan_canonical(bytes, 0, GENERATION, identity(), 1024 * 1024)
-}
-
-fn reasons(scan: &ObligationScan) -> Vec<ObligationReason> {
-    scan.records.iter().map(|record| record.reason).collect()
 }
 
 /// The gate. Every case in the corpus, byte for byte.
@@ -92,20 +76,4 @@ fn canonical_output_matches_the_golden_corpus_byte_for_byte() {
             String::from_utf8_lossy(&expected),
         );
     }
-}
-
-/// A chunk boundary inside a UTF-8 sequence must not reach a decoder at all.
-/// The bytes are re-read whole by the next read, so half a character can never be
-/// classified — and, in particular, can never be classified as malformed.
-#[test]
-fn a_chunk_cut_inside_a_multibyte_character_is_only_a_partial_line() {
-    let mut bytes = "{\"type\":\"user\",\"t\":\"한\"}".as_bytes().to_vec();
-    bytes.truncate(bytes.len() - 4);
-    assert!(
-        std::str::from_utf8(&bytes).is_err(),
-        "fixture must be cut mid-character"
-    );
-    let scan = scan_bytes(&bytes);
-    assert_eq!(reasons(&scan), vec![ObligationReason::PartialLine]);
-    assert_eq!(scan.next_offset, 0);
 }

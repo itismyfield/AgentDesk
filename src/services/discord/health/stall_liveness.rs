@@ -872,15 +872,7 @@ mod tests {
             );
             let basis = StallWatchdogJudgmentBasis::from_snapshot(&snap, now, now - age);
             assert_eq!(basis.turn_age_secs, Some(age as u64));
-            let decision = evaluate_stall_watchdog_liveness(
-                &provider,
-                channel,
-                &snap,
-                Some(&inflight),
-                now,
-                STALL_WATCHDOG_POSITIVE_LIVENESS_SECS,
-                STALL_WATCHDOG_MAX_LIVENESS_DEFERRALS,
-            );
+            let decision = test_liveness(&provider, channel, &snap, Some(&inflight), now);
             assert!(
                 decision.should_defer(),
                 "positive liveness at age {age}: {decision:?}"
@@ -899,6 +891,24 @@ mod tests {
     };
 
     use super::*;
+
+    fn test_liveness(
+        provider: &ProviderKind,
+        channel: ChannelId,
+        snapshot: &WatcherStateSnapshot,
+        inflight: Option<&InflightTurnState>,
+        now: i64,
+    ) -> StallWatchdogLivenessDecision {
+        evaluate_stall_watchdog_liveness(
+            provider,
+            channel,
+            snapshot,
+            inflight,
+            now,
+            STALL_WATCHDOG_POSITIVE_LIVENESS_SECS,
+            STALL_WATCHDOG_MAX_LIVENESS_DEFERRALS,
+        )
+    }
 
     fn capture_warns<F>(f: F) -> String
     where
@@ -1088,15 +1098,7 @@ mod tests {
         snap.unread_bytes = Some(0);
         snap.relay_health.unread_bytes = Some(0);
         let now = chrono::Utc::now().timestamp();
-        let decision = evaluate_stall_watchdog_liveness(
-            &provider,
-            channel,
-            &snap,
-            Some(&inflight),
-            now,
-            STALL_WATCHDOG_POSITIVE_LIVENESS_SECS,
-            STALL_WATCHDOG_MAX_LIVENESS_DEFERRALS,
-        );
+        let decision = test_liveness(&provider, channel, &snap, Some(&inflight), now);
         assert!(decision.should_defer());
         assert_eq!(
             decision
@@ -1140,15 +1142,7 @@ mod tests {
         inflight.updated_at = "2026-06-12 00:00:00".to_string();
         let now = 1_800_000_000;
 
-        let first = evaluate_stall_watchdog_liveness(
-            &provider,
-            channel,
-            &snap,
-            Some(&inflight),
-            now,
-            STALL_WATCHDOG_POSITIVE_LIVENESS_SECS,
-            STALL_WATCHDOG_MAX_LIVENESS_DEFERRALS,
-        );
+        let first = test_liveness(&provider, channel, &snap, Some(&inflight), now);
         assert_eq!(
             first.action,
             StallWatchdogLivenessAction::ProceedNoEvidence,
@@ -1162,14 +1156,12 @@ mod tests {
             "has_undelivered_backlog"
         );
 
-        let still_inside_grace = evaluate_stall_watchdog_liveness(
+        let still_inside_grace = test_liveness(
             &provider,
             channel,
             &snap,
             Some(&inflight),
             now + STALL_WATCHDOG_BACKLOG_NO_PROGRESS_GRACE_SECS as i64 - 1,
-            STALL_WATCHDOG_POSITIVE_LIVENESS_SECS,
-            STALL_WATCHDOG_MAX_LIVENESS_DEFERRALS,
         );
         assert_eq!(
             still_inside_grace.action,
@@ -1177,14 +1169,12 @@ mod tests {
             "bounded backlog observation remains telemetry, not positive liveness"
         );
 
-        let expired = evaluate_stall_watchdog_liveness(
+        let expired = test_liveness(
             &provider,
             channel,
             &snap,
             Some(&inflight),
             now + STALL_WATCHDOG_BACKLOG_NO_PROGRESS_GRACE_SECS as i64,
-            STALL_WATCHDOG_POSITIVE_LIVENESS_SECS,
-            STALL_WATCHDOG_MAX_LIVENESS_DEFERRALS,
         );
         assert_eq!(
             expired.action,
@@ -1217,15 +1207,7 @@ mod tests {
         inflight.updated_at = "2026-06-12 00:00:00".to_string();
         let now = 1_800_000_000;
 
-        let first = evaluate_stall_watchdog_liveness(
-            &provider,
-            channel,
-            &snap,
-            Some(&inflight),
-            now,
-            STALL_WATCHDOG_POSITIVE_LIVENESS_SECS,
-            STALL_WATCHDOG_MAX_LIVENESS_DEFERRALS,
-        );
+        let first = test_liveness(&provider, channel, &snap, Some(&inflight), now);
         assert_eq!(
             first.action,
             StallWatchdogLivenessAction::ProceedNoEvidence,
@@ -1240,14 +1222,12 @@ mod tests {
             snap.unread_bytes = Some(unread);
             snap.relay_health.unread_bytes = Some(unread);
 
-            let decision = evaluate_stall_watchdog_liveness(
+            let decision = test_liveness(
                 &provider,
                 channel,
                 &snap,
                 Some(&inflight),
                 now + i64::from(tick) * 30,
-                STALL_WATCHDOG_POSITIVE_LIVENESS_SECS,
-                STALL_WATCHDOG_MAX_LIVENESS_DEFERRALS,
             );
 
             assert_eq!(
@@ -1273,15 +1253,7 @@ mod tests {
         snap.relay_health.last_relay_offset = capture_offset;
         snap.unread_bytes = Some(0);
         snap.relay_health.unread_bytes = Some(0);
-        let drained = evaluate_stall_watchdog_liveness(
-            &provider,
-            channel,
-            &snap,
-            Some(&inflight),
-            now + 120,
-            STALL_WATCHDOG_POSITIVE_LIVENESS_SECS,
-            STALL_WATCHDOG_MAX_LIVENESS_DEFERRALS,
-        );
+        let drained = test_liveness(&provider, channel, &snap, Some(&inflight), now + 120);
         assert!(!drained.evidence.has_undelivered_backlog);
 
         clear_stall_watchdog_liveness_state(&provider, channel, Some(tmux_session));
@@ -1300,15 +1272,7 @@ mod tests {
         let mut inflight = inflight_with_output(channel.get(), tmux_session, None);
         inflight.updated_at = "2026-06-12 00:00:00".to_string();
 
-        let decision = evaluate_stall_watchdog_liveness(
-            &provider,
-            channel,
-            &snap,
-            Some(&inflight),
-            now,
-            STALL_WATCHDOG_POSITIVE_LIVENESS_SECS,
-            STALL_WATCHDOG_MAX_LIVENESS_DEFERRALS,
-        );
+        let decision = test_liveness(&provider, channel, &snap, Some(&inflight), now);
 
         assert_eq!(
             decision.action,
@@ -1369,15 +1333,7 @@ mod tests {
                 snap.last_relay_offset = 0;
                 snap.relay_health.last_relay_offset = 0;
 
-                let progressing = evaluate_stall_watchdog_liveness(
-                    &provider,
-                    channel,
-                    &snap,
-                    Some(&inflight),
-                    now,
-                    STALL_WATCHDOG_POSITIVE_LIVENESS_SECS,
-                    STALL_WATCHDOG_MAX_LIVENESS_DEFERRALS,
-                );
+                let progressing = test_liveness(&provider, channel, &snap, Some(&inflight), now);
                 assert!(
                     progressing.should_defer(),
                     "{provider:?} {capture_offset:?}"
@@ -1401,15 +1357,7 @@ mod tests {
                     )
                     .expect("age source transcript beyond the freshness budget");
                 let stale_now = chrono::Utc::now().timestamp();
-                let stale = evaluate_stall_watchdog_liveness(
-                    &provider,
-                    channel,
-                    &snap,
-                    Some(&inflight),
-                    stale_now,
-                    STALL_WATCHDOG_POSITIVE_LIVENESS_SECS,
-                    STALL_WATCHDOG_MAX_LIVENESS_DEFERRALS,
-                );
+                let stale = test_liveness(&provider, channel, &snap, Some(&inflight), stale_now);
                 assert_eq!(stale.action, StallWatchdogLivenessAction::ProceedNoEvidence);
                 assert!(
                     stale
@@ -1421,15 +1369,7 @@ mod tests {
                 // Unknown source also has no positive evidence; it is not healthy
                 // delivery, a confirmed dead owner, or permission to clear a turn.
                 inflight.output_path = None;
-                let unknown = evaluate_stall_watchdog_liveness(
-                    &provider,
-                    channel,
-                    &snap,
-                    Some(&inflight),
-                    stale_now,
-                    STALL_WATCHDOG_POSITIVE_LIVENESS_SECS,
-                    STALL_WATCHDOG_MAX_LIVENESS_DEFERRALS,
-                );
+                let unknown = test_liveness(&provider, channel, &snap, Some(&inflight), stale_now);
                 assert_eq!(
                     unknown.action,
                     StallWatchdogLivenessAction::ProceedNoEvidence
@@ -1457,15 +1397,7 @@ mod tests {
         let now = chrono::Utc::now().timestamp();
 
         for pass in 1..=2 {
-            let decision = evaluate_stall_watchdog_liveness(
-                &provider,
-                channel,
-                &snap,
-                Some(&inflight),
-                now,
-                STALL_WATCHDOG_POSITIVE_LIVENESS_SECS,
-                STALL_WATCHDOG_MAX_LIVENESS_DEFERRALS,
-            );
+            let decision = test_liveness(&provider, channel, &snap, Some(&inflight), now);
             assert_eq!(
                 decision.action,
                 StallWatchdogLivenessAction::Defer { deferral_count: 0 },
@@ -1477,15 +1409,7 @@ mod tests {
         next_turn.inflight_user_msg_id = Some(9003);
         next_turn.mailbox_active_user_msg_id = Some(9003);
         next_turn.inflight_started_at = Some("2026-06-12 00:05:00".to_string());
-        let decision = evaluate_stall_watchdog_liveness(
-            &provider,
-            channel,
-            &next_turn,
-            Some(&inflight),
-            now,
-            STALL_WATCHDOG_POSITIVE_LIVENESS_SECS,
-            STALL_WATCHDOG_MAX_LIVENESS_DEFERRALS,
-        );
+        let decision = test_liveness(&provider, channel, &next_turn, Some(&inflight), now);
 
         assert_eq!(
             decision.action,
@@ -1550,15 +1474,7 @@ mod tests {
                 basis.turn_age_secs
             );
 
-            let decision = evaluate_stall_watchdog_liveness(
-                &provider,
-                channel,
-                &snap,
-                Some(&inflight),
-                now,
-                STALL_WATCHDOG_POSITIVE_LIVENESS_SECS,
-                STALL_WATCHDOG_MAX_LIVENESS_DEFERRALS,
-            );
+            let decision = test_liveness(&provider, channel, &snap, Some(&inflight), now);
             assert!(
                 decision.should_defer(),
                 "a live turn that survived a restart must keep deferring ({raw_age_secs}s), got {:?}",
@@ -1642,15 +1558,7 @@ mod tests {
         snap.unread_bytes = Some(0);
         snap.relay_health.unread_bytes = Some(0);
 
-        let decision = evaluate_stall_watchdog_liveness(
-            &provider,
-            channel,
-            &snap,
-            Some(&inflight),
-            now,
-            STALL_WATCHDOG_POSITIVE_LIVENESS_SECS,
-            STALL_WATCHDOG_MAX_LIVENESS_DEFERRALS,
-        );
+        let decision = test_liveness(&provider, channel, &snap, Some(&inflight), now);
         assert_eq!(decision.evidence.open_tool_execution_age_secs, Some(616));
         // The tool budget must be the ONLY surviving reason: the 123s transcript
         // mtime and every offset/outbound signal are already stale at 16:32:19.
@@ -1687,15 +1595,7 @@ mod tests {
         snap.tmux_session_alive = Some(false);
         snap.relay_health.tmux_alive = Some(false);
 
-        let decision = evaluate_stall_watchdog_liveness(
-            &provider,
-            channel,
-            &snap,
-            Some(&inflight),
-            now,
-            STALL_WATCHDOG_POSITIVE_LIVENESS_SECS,
-            STALL_WATCHDOG_MAX_LIVENESS_DEFERRALS,
-        );
+        let decision = test_liveness(&provider, channel, &snap, Some(&inflight), now);
         assert_eq!(
             decision.evidence.open_tool_execution_age_secs, None,
             "dead pane must not earn tool-phase evidence (I6)"
@@ -1772,15 +1672,7 @@ mod tests {
         snap.relay_health.unread_bytes = Some(0);
 
         // FIRST-ever evaluation: no pane previous in OFFSET_OBSERVATIONS.
-        let decision = evaluate_stall_watchdog_liveness(
-            &provider,
-            channel,
-            &snap,
-            Some(&inflight),
-            now,
-            STALL_WATCHDOG_POSITIVE_LIVENESS_SECS,
-            STALL_WATCHDOG_MAX_LIVENESS_DEFERRALS,
-        );
+        let decision = test_liveness(&provider, channel, &snap, Some(&inflight), now);
         assert_eq!(
             decision.evidence.pane_offset_previous, None,
             "precondition: the legacy cross-tick pane signal is blind this tick"

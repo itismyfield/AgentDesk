@@ -21,6 +21,14 @@ const TEXT: &str = "status?\nline two\nline three";
 
 #[test]
 fn turn_deliver_inject_settings_share_cached_policy() {
+    assert_eq!(INJECT_ENV, "ADK_BUSY_INJECT");
+    #[rustfmt::skip]
+    let cases = [(None, InjectMode::Off), (Some(""), InjectMode::Off), (Some("on"), InjectMode::Off),
+        (Some("External"), InjectMode::Off), (Some("external"), InjectMode::External),
+        (Some(" all\n"), InjectMode::All), (Some("off"), InjectMode::Off)];
+    for (value, mode) in cases {
+        assert_eq!(InjectMode::parse(value), mode, "{value:?}");
+    }
     static GATES: AtomicUsize = AtomicUsize::new(0);
     let allowed = |provider, channel| {
         Origin::queued_head_gate_enabled(provider, channel, None, |_, _| {

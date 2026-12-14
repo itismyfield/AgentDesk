@@ -176,11 +176,25 @@ fn a_recorded_head_needs_the_whole_absorbed_chain() {
         "another attempt's paste is not a rival"
     );
 
-    let field =
-        |record: &Value, path: &[&str], value: Option<Value>| edit(record.clone(), path, value);
+    let edited = |case, index: usize, path: &[&str], value| {
+        let mut records = vec![enqueue.clone(), remove.clone(), command.clone()];
+        records[index] = edit(records[index].clone(), path, value);
+        (case, records)
+    };
     let assistant = json!({"type": "assistant", "sessionId": SESSION,
         "message": {"content": prompt(NONCE, true)}});
-    let cases: Vec<(&str, Vec<Value>)> = vec![
+    let stray_first = vec![
+        enqueue.clone(),
+        command.clone(),
+        remove.clone(),
+        command.clone(),
+    ];
+    assert_eq!(
+        ok(stray_first).as_deref(),
+        Some(NONCE),
+        "a later removal and command still prove it"
+    );
+    let cases = [
         ("enqueue only", vec![enqueue.clone()]),
         ("no human command", vec![enqueue.clone(), remove.clone()]),
         (
@@ -192,6 +206,10 @@ fn a_recorded_head_needs_the_whole_absorbed_chain() {
             vec![remove.clone(), enqueue.clone(), command.clone()],
         ),
         (
+            "command before the removal",
+            vec![enqueue.clone(), command.clone(), remove.clone()],
+        ),
+        (
             "enqueued twice",
             vec![
                 enqueue.clone(),
@@ -200,117 +218,52 @@ fn a_recorded_head_needs_the_whole_absorbed_chain() {
                 command.clone(),
             ],
         ),
-        (
-            "another reason",
-            vec![
-                enqueue.clone(),
-                field(&remove, &["reason"], Some(json!("cancelled"))),
-                command.clone(),
-            ],
-        ),
-        (
+        edited("another reason", 1, &["reason"], Some(json!("cancelled"))),
+        edited(
             "not a human turn",
-            vec![
-                enqueue.clone(),
-                remove.clone(),
-                field(&command, &["attachment", "humanTurn"], Some(json!(false))),
-            ],
+            2,
+            &["attachment", "humanTurn"],
+            Some(json!(false)),
         ),
-        (
-            "human turn unstated",
-            vec![
-                enqueue.clone(),
-                remove.clone(),
-                field(&command, &["attachment", "humanTurn"], None),
-            ],
-        ),
-        (
+        edited("human turn unstated", 2, &["attachment", "humanTurn"], None),
+        edited(
             "not human",
-            vec![
-                enqueue.clone(),
-                remove.clone(),
-                field(
-                    &command,
-                    &["attachment", "origin", "kind"],
-                    Some(json!("system")),
-                ),
-            ],
+            2,
+            &["attachment", "origin", "kind"],
+            Some(json!("system")),
         ),
-        (
-            "mode unstated",
-            vec![
-                enqueue.clone(),
-                remove.clone(),
-                field(&command, &["attachment", "commandMode"], None),
-            ],
-        ),
-        (
+        edited("mode unstated", 2, &["attachment", "commandMode"], None),
+        edited(
             "bash mode",
-            vec![
-                enqueue.clone(),
-                remove.clone(),
-                field(
-                    &command,
-                    &["attachment", "commandMode"],
-                    Some(json!("bash")),
-                ),
-            ],
+            2,
+            &["attachment", "commandMode"],
+            Some(json!("bash")),
         ),
-        (
+        edited(
             "other command id",
-            vec![
-                enqueue.clone(),
-                remove.clone(),
-                field(&command, &["attachment", "source_uuid"], Some(json!("x"))),
-            ],
+            2,
+            &["attachment", "source_uuid"],
+            Some(json!("x")),
         ),
-        (
+        edited(
             "other delivery id",
-            vec![
-                enqueue.clone(),
-                remove.clone(),
-                field(&command, &["attachment", "delivery_id"], Some(json!("x"))),
-            ],
+            2,
+            &["attachment", "delivery_id"],
+            Some(json!("x")),
         ),
-        (
-            "other session",
-            vec![
-                enqueue.clone(),
-                remove.clone(),
-                field(&command, &["sessionId"], Some(json!("other"))),
-            ],
-        ),
-        (
-            "no session",
-            vec![
-                field(&enqueue, &["sessionId"], None),
-                remove.clone(),
-                command.clone(),
-            ],
-        ),
-        (
+        edited("other session", 2, &["sessionId"], Some(json!("other"))),
+        edited("no session", 0, &["sessionId"], None),
+        edited(
             "a suffix in the block",
-            vec![
-                field(
-                    &enqueue,
-                    &["content"],
-                    Some(json!(prompt(NONCE, true).replace("status?", "status?\nX"))),
-                ),
-                remove.clone(),
-                command.clone(),
-            ],
+            0,
+            &["content"],
+            Some(json!(prompt(NONCE, true).replace("status?", "status?\nX"))),
         ),
-        (
+        edited(
             "a non-text prompt",
-            vec![
-                field(
-                    &enqueue,
-                    &["content"],
-                    Some(json!([{"type": "text", "text": prompt(NONCE, true)}])),
-                ),
-                remove.clone(),
-                command.clone(),
-            ],
+            0,
+            &["content"],
+            Some(json!([{"type": "text", "text": prompt(NONCE, true)}])),
         ),
         (
             "quoted by the assistant",
@@ -430,44 +383,6 @@ fn a_record_still_being_written_or_a_replaced_file_proves_nothing_yet() {
     assert!(replaced.search().is_none(), "another file at the same path");
     std::fs::remove_file(&transcript.path).unwrap();
     assert!(missing.search().is_none(), "no file");
-}
-
-#[test]
-fn a_command_counts_only_after_its_removal_in_file_order() {
-    let _runtime = crate::config::TestRuntimeRootGuard::new();
-    let [enqueue, remove, command] = chain(NONCE, AFTER);
-    let ok = |records: Vec<Value>| Transcript::new(&records).proven();
-    let id = |key: &str| {
-        edit(
-            command.clone(),
-            &["attachment", key],
-            Some(json!("other-id")),
-        )
-    };
-    assert_eq!(
-        ok(vec![enqueue.clone(), command.clone(), remove.clone()]),
-        None,
-        "the command came before its removal"
-    );
-    assert_eq!(
-        ok(vec![enqueue.clone(), remove.clone(), command.clone()]).as_deref(),
-        Some(NONCE)
-    );
-    let stray_first = vec![
-        enqueue.clone(),
-        command.clone(),
-        remove.clone(),
-        command.clone(),
-    ];
-    assert_eq!(
-        ok(stray_first).as_deref(),
-        Some(NONCE),
-        "a later removal and command still prove it"
-    );
-    for key in ["source_uuid", "delivery_id"] {
-        let records = vec![enqueue.clone(), remove.clone(), id(key)];
-        assert_eq!(ok(records), None, "the command names another {key}");
-    }
 }
 
 #[test]

@@ -1203,14 +1203,12 @@ mod stall_watchdog_pure_tests {
         assert!(!completed_stale_no_answer_orphan_should_clean(true, 0));
     }
 
-    /// All three signals (`attached`, `desynced`, stale `updated_at`) must
-    /// be present before the watchdog cleans. A regression that drops any
-    /// one of the AND-conditions is caught by these inversions.
     #[test]
     fn stall_watchdog_should_force_clean_requires_all_signals() {
-        let now_unix = chrono::Utc::now().timestamp();
-        let stale_unix = now_unix - (STALL_WATCHDOG_THRESHOLD_SECS as i64) - 1;
-        let to_local = |unix: i64| {
+        let now = chrono::Utc::now().timestamp();
+        let threshold = STALL_WATCHDOG_THRESHOLD_SECS;
+        let stale_at = now - threshold as i64 - 1;
+        let to_local = |unix| {
             chrono::Local
                 .timestamp_opt(unix, 0)
                 .single()
@@ -1218,276 +1216,80 @@ mod stall_watchdog_pure_tests {
                 .format("%Y-%m-%d %H:%M:%S")
                 .to_string()
         };
-        let stale_str = to_local(stale_unix);
-        let fresh_str = to_local(now_unix - 5);
-        // Boot far in the past so `max(started_at, boot)` resolves to
-        // `started_at` — these cases assert the pre-#3041 semantics.
-        let boot_unix = stale_unix - 100;
-
-        // Happy path: attached + desynced + stale + not-committed → clean.
-        assert!(stall_watchdog_should_force_clean(
-            true,
-            true,
-            false,
-            false,
-            Some(stale_str.as_str()),
-            now_unix,
-            STALL_WATCHDOG_THRESHOLD_SECS,
-            boot_unix,
-        ));
-
-        // detached → no clean.
-        assert!(!stall_watchdog_should_force_clean(
-            false,
-            true,
-            false,
-            false,
-            Some(stale_str.as_str()),
-            now_unix,
-            STALL_WATCHDOG_THRESHOLD_SECS,
-            boot_unix,
-        ));
-
-        // synced → no clean.
-        assert!(!stall_watchdog_should_force_clean(
-            true,
-            false,
-            false,
-            false,
-            Some(stale_str.as_str()),
-            now_unix,
-            STALL_WATCHDOG_THRESHOLD_SECS,
-            boot_unix,
-        ));
-
-        // fresh started_at → no clean (live-turn safety net).
-        assert!(!stall_watchdog_should_force_clean(
-            true,
-            true,
-            false,
-            false,
-            Some(fresh_str.as_str()),
-            now_unix,
-            STALL_WATCHDOG_THRESHOLD_SECS,
-            boot_unix,
-        ));
-
-        // missing started_at → no clean.
-        assert!(!stall_watchdog_should_force_clean(
-            true,
-            true,
-            false,
-            false,
-            None,
-            now_unix,
-            STALL_WATCHDOG_THRESHOLD_SECS,
-            boot_unix,
-        ));
-
-        // unparseable started_at → no clean.
-        assert!(!stall_watchdog_should_force_clean(
-            true,
-            true,
-            false,
-            false,
-            Some("not-a-real-timestamp"),
-            now_unix,
-            STALL_WATCHDOG_THRESHOLD_SECS,
-            boot_unix,
-        ));
-
-        // #3041 post-restart grace: identical stale+desynced+uncommitted
-        // signature, but the process booted recently → the staleness clock
-        // restarts at boot, so the row is NOT yet old enough to clean. This is
-        // the watcher that simply hasn't re-synced since the restart.
-        assert!(
-            !stall_watchdog_should_force_clean(
-                true,
-                true,
+        let stale = to_local(stale_at);
+        let fresh = to_local(now - 5);
+        let boot = stale_at - 100;
+        let stale = Some(stale.as_str());
+        let fresh = Some(fresh.as_str());
+        let hung = [true, true, false, false];
+        let cases = [
+            ("attached desynced hung turn", hung, stale, boot, true),
+            ("detached", [false, true, false, false], stale, boot, false),
+            ("synced", [true, false, false, false], stale, boot, false),
+            ("fresh start", hung, fresh, boot, false),
+            ("missing start", hung, None, boot, false),
+            (
+                "invalid start",
+                hung,
+                Some("not-a-real-timestamp"),
+                boot,
                 false,
+            ),
+            ("#3041 recent restart", hung, stale, now - 5, false),
+            ("#3041 elapsed boot grace", hung, stale, stale_at, true),
+            (
+                "#3656 fresh turn in same session",
+                hung,
+                fresh,
+                now - 10_000,
                 false,
-                Some(stale_str.as_str()),
-                now_unix,
-                STALL_WATCHDOG_THRESHOLD_SECS,
-                /* boot_unix_secs */ now_unix - 5,
             ),
-            "a pre-restart-stale row must get a full staleness window after boot before force-clean"
-        );
-
-        // …and once that post-boot window has fully elapsed, a still-desynced
-        // (genuinely hung) row IS cleaned even with the grace anchor.
-        assert!(stall_watchdog_should_force_clean(
-            true,
-            true,
-            false,
-            false,
-            Some(stale_str.as_str()),
-            now_unix,
-            STALL_WATCHDOG_THRESHOLD_SECS,
-            /* boot_unix_secs */ now_unix - (STALL_WATCHDOG_THRESHOLD_SECS as i64) - 1,
-        ));
-    }
-
-    #[test]
-    fn stall_watchdog_capture_advancing_blocks_force_clean() {
-        let now_unix = chrono::Utc::now().timestamp();
-        let stale_unix = now_unix - (STALL_WATCHDOG_THRESHOLD_SECS as i64) - 1;
-        let stale_str = chrono::Local
-            .timestamp_opt(stale_unix, 0)
-            .single()
-            .expect("valid local time")
-            .format("%Y-%m-%d %H:%M:%S")
-            .to_string();
-
-        assert!(
-            !stall_watchdog_should_force_clean(
-                true,
-                true,
-                /* capture_advancing */ true,
-                /* inflight_terminal_delivery_committed */ false,
-                Some(stale_str.as_str()),
-                now_unix,
-                STALL_WATCHDOG_THRESHOLD_SECS,
-                stale_unix - 100,
-            ),
-            "#4178: advancing capture offset means the tmux turn is alive, so the watchdog must not force-clean"
-        );
-    }
-
-    /// #3656: consecutive short turns under the same session key must not
-    /// inherit an old channel-level update anchor. The force-clean age is based
-    /// on the current turn's `started_at`, so a freshly-started turn is not
-    /// killed just because a prior turn in the same session was old.
-    #[test]
-    fn stall_watchdog_age_uses_current_turn_started_at() {
-        let now_unix = chrono::Utc::now().timestamp();
-        let fresh_started_unix = now_unix - 5;
-        let fresh_started = chrono::Local
-            .timestamp_opt(fresh_started_unix, 0)
-            .single()
-            .expect("valid local time")
-            .format("%Y-%m-%d %H:%M:%S")
-            .to_string();
-
-        assert!(
-            !stall_watchdog_should_force_clean(
-                true,
-                true,
+            (
+                "#4178 advancing capture",
+                [true, true, true, false],
+                stale,
+                boot,
                 false,
+            ),
+            (
+                "#3126 committed idle wakeup",
+                [true, true, false, true],
+                stale,
+                boot,
                 false,
-                Some(fresh_started.as_str()),
-                now_unix,
-                STALL_WATCHDOG_THRESHOLD_SECS,
-                now_unix - 10_000,
             ),
-            "a fresh current-turn started_at must reset the watchdog age even for the same session"
-        );
-    }
-
-    /// #3126 false-positive guard: a normally-completed turn that is now idle
-    /// (wakeup / loop wind-down) carries `terminal_delivery_committed == true`.
-    /// Even when it reads as attached + desynced + stale — exactly the
-    /// otherwise-clean signature — the watchdog must NOT force-clean it,
-    /// because killing a healthy wakeup-waiting session is the regression in
-    /// issue #3126.
-    #[test]
-    fn stall_watchdog_skips_completed_idle_wakeup_turn() {
-        let now_unix = chrono::Utc::now().timestamp();
-        let stale_unix = now_unix - (STALL_WATCHDOG_THRESHOLD_SECS as i64) - 1;
-        let stale_str = chrono::Local
-            .timestamp_opt(stale_unix, 0)
-            .single()
-            .expect("valid local time")
-            .format("%Y-%m-%d %H:%M:%S")
-            .to_string();
-
-        // Boot far in the past so the grace anchor is inert for this test.
-        let boot_unix = stale_unix - 100;
-
-        // Same attached+desynced+stale signature as the happy path, but the
-        // turn already committed its terminal response → completed-then-idle.
-        assert!(
-            !stall_watchdog_should_force_clean(
-                true,
-                true,
-                /* capture_advancing */ false,
-                /* inflight_terminal_delivery_committed */ true,
-                Some(stale_str.as_str()),
-                now_unix,
-                STALL_WATCHDOG_THRESHOLD_SECS,
-                boot_unix,
-            ),
-            "completed-then-idle (wakeup-waiting) session must not be force-cleaned"
-        );
-
-        // Control: the identical signature with an uncommitted (still hung)
-        // turn IS force-cleaned, proving the guard is the only difference.
-        assert!(stall_watchdog_should_force_clean(
-            true,
-            true,
-            /* capture_advancing */ false,
-            /* inflight_terminal_delivery_committed */ false,
-            Some(stale_str.as_str()),
-            now_unix,
-            STALL_WATCHDOG_THRESHOLD_SECS,
-            boot_unix,
-        ));
+        ];
+        for (case, [attached, desynced, advancing, committed], started, boot, expected) in cases {
+            assert_eq!(
+                stall_watchdog_should_force_clean(
+                    attached, desynced, advancing, committed, started, now, threshold, boot
+                ),
+                expected,
+                "{case}"
+            );
+        }
     }
 
     /// #3041 B: resume-selector preserve/discard classifier.
     #[test]
     fn force_clean_resume_selector_preserve_vs_discard() {
-        // Unknown selector → never preserve.
-        assert!(!force_clean_should_preserve_resume_selector(
-            None,
-            Some("host:sess"),
-            true,
-            Some(true),
-        ));
-        assert!(!force_clean_should_preserve_resume_selector(
-            Some("sid"),
-            None,
-            true,
-            Some(true),
-        ));
-        // Blank selector strings count as unknown.
-        assert!(!force_clean_should_preserve_resume_selector(
-            Some("   "),
-            Some("host:sess"),
-            true,
-            Some(true),
-        ));
-
-        // Committed turn → preserve even if the pane already exited.
-        assert!(force_clean_should_preserve_resume_selector(
-            Some("sid"),
-            Some("host:sess"),
-            /* terminal_delivery_committed */ true,
-            /* tmux_session_alive */ Some(false),
-        ));
-
-        // Live pane, not yet committed (interrupted but healthy) → preserve.
-        assert!(force_clean_should_preserve_resume_selector(
-            Some("sid"),
-            Some("host:sess"),
-            false,
-            Some(true),
-        ));
-
-        // Genuine hang signature: pane dead AND never committed → discard.
-        assert!(!force_clean_should_preserve_resume_selector(
-            Some("sid"),
-            Some("host:sess"),
-            false,
-            Some(false),
-        ));
-        // Pane liveness unknown AND never committed → discard (no evidence).
-        assert!(!force_clean_should_preserve_resume_selector(
-            Some("sid"),
-            Some("host:sess"),
-            false,
-            None,
-        ));
+        let sid = Some("sid");
+        let session = Some("host:sess");
+        for (sid, session, committed, alive, expected) in [
+            (None, session, true, Some(true), false),
+            (sid, None, true, Some(true), false),
+            (Some("   "), session, true, Some(true), false),
+            (sid, session, true, Some(false), true),
+            (sid, session, false, Some(true), true),
+            (sid, session, false, Some(false), false),
+            (sid, session, false, None, false),
+        ] {
+            assert_eq!(
+                force_clean_should_preserve_resume_selector(sid, session, committed, alive),
+                expected,
+                "{sid:?}/{session:?} committed={committed} alive={alive:?}"
+            );
+        }
     }
 }
 

@@ -467,6 +467,25 @@ fn an_abandoned_ledger_past_its_ttl_expires_out_of_the_health_judgment() {
         vec!["relay_verdict_expired_claude_1519100943889727641".to_string()],
         "expiry must stay observable under its own name"
     );
+
+    let report = RelayVerdictReport::of(&composed, true);
+    assert_eq!(report.verdict, "expired");
+    assert_eq!(report.reason, Some("ledger_unobserved_past_ttl"));
+    assert_eq!(
+        report.unobserved_for_secs,
+        Some(LEDGER_OBSERVATION_TTL_SECS + 60)
+    );
+    assert!(report.health_polarity_abstained);
+    assert!(
+        report.governs_health_polarity,
+        "the §5.1 switch was live; abstention is this entry's own answer, not the switch's"
+    );
+    assert!(!report.manual_redelivery_banned);
+
+    let unexpired = compose_relay_verdict(unexpired_verdict());
+    let unexpired_report = RelayVerdictReport::of(&unexpired, true);
+    assert_eq!(unexpired_report.unobserved_for_secs, None);
+    assert!(!unexpired_report.health_polarity_abstained);
 }
 
 /// Over-expiry guard 4 — an outstanding obligation. This is the one that keeps
@@ -487,32 +506,6 @@ fn an_outstanding_obligation_blocks_expiry_of_a_stale_ledger() {
         "an unsatisfied obligation must survive the TTL, got {verdict:?}"
     );
     assert_eq!(verdict, unexpired_verdict());
-}
-
-/// Expiry must be READABLE, not merely quiet: the detail surface names the
-/// verdict, its reason, its age, and the fact that it abstained.
-#[test]
-fn the_expired_report_publishes_its_age_and_its_abstention() {
-    let composed = compose_relay_verdict(abandoned_ledger_case().classify());
-    let report = RelayVerdictReport::of(&composed, true);
-    assert_eq!(report.verdict, "expired");
-    assert_eq!(report.reason, Some("ledger_unobserved_past_ttl"));
-    assert_eq!(
-        report.unobserved_for_secs,
-        Some(LEDGER_OBSERVATION_TTL_SECS + 60)
-    );
-    assert!(report.health_polarity_abstained);
-    assert!(
-        report.governs_health_polarity,
-        "the §5.1 switch was live; abstention is this entry's own answer, not the switch's"
-    );
-    assert!(!report.manual_redelivery_banned);
-
-    // And the pair is not published on anything else.
-    let unexpired = compose_relay_verdict(unexpired_verdict());
-    let unexpired_report = RelayVerdictReport::of(&unexpired, true);
-    assert_eq!(unexpired_report.unobserved_for_secs, None);
-    assert!(!unexpired_report.health_polarity_abstained);
 }
 
 /// #5942 r4 (P1-3): the TTL runs on the ledger `observe_relay_verdict` LOCATES,
@@ -946,6 +939,14 @@ fn a_rowless_turn_inside_its_grace_takes_the_ladder_a_row_backed_turn_takes() {
             "shape {index}: a rowless turn inside its grace must not diverge from the ladder"
         );
 
+        if index == 0 {
+            assert_eq!(
+                *within_grace.in_band(),
+                ReachabilityVerdict::Reachable,
+                "an empty ledger with a growing transcript is the transition window, not a stall"
+            );
+        }
+
         let stuck = observe(channel + 2, RowlessTurn::OutlivedGrace);
         assert!(
             matches!(
@@ -957,18 +958,6 @@ fn a_rowless_turn_inside_its_grace_takes_the_ladder_a_row_backed_turn_takes() {
         );
         assert!(!stuck.permits_health(), "shape {index}");
     }
-    assert_eq!(
-        *observe_rowless_channel(
-            5_946_000_000_000_000_019,
-            Vec::new(),
-            proven_incarnation(),
-            Vec::new(),
-            RowlessTurn::WithinGrace,
-        )
-        .in_band(),
-        ReachabilityVerdict::Reachable,
-        "an empty ledger with a growing transcript is the transition window, not a stall"
-    );
 }
 
 // Goldens: the health-detail wire shape and the destructive-warrant operand.

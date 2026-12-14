@@ -425,21 +425,7 @@ impl QueuedCodex {
     }
 
     async fn attempt(&self) -> InjectAttempt {
-        let request = HumanInputRequest {
-            channel_id: ChannelId::new(self.pane.channel),
-            provider: ProviderKind::Codex,
-            text: self.head.text.clone(),
-            author_id: 1,
-            source: "queued".into(),
-            metadata: None,
-            channel_name_hint: None,
-        };
-        let origin = inject::Origin::QueuedHead {
-            expected: crate::services::turn_orchestrator::QueueIdentity::of(&self.head),
-            parent: None,
-            gate: |_, _| true,
-        };
-        super::inject_human_input(&self.shared, &request, origin).await
+        super::inject_human_input(&self.shared, &self.request(), self.origin()).await
     }
 
     fn persistence(&self) -> crate::services::turn_orchestrator::QueuePersistenceContext {

@@ -790,18 +790,6 @@ async fn an_earlier_drain_containing_the_frame_is_not_its_receipt_pg() {
     assert_eq!(observed, expected);
 }
 
-#[test]
-fn the_switch_opens_only_on_external_or_all() {
-    assert_eq!(inject::INJECT_ENV, "ADK_BUSY_INJECT");
-    #[rustfmt::skip]
-    let cases = [(None, InjectMode::Off), (Some(""), InjectMode::Off), (Some("on"), InjectMode::Off),
-        (Some("External"), InjectMode::Off), (Some("external"), InjectMode::External),
-        (Some(" all\n"), InjectMode::All), (Some("off"), InjectMode::Off)];
-    for (value, mode) in cases {
-        assert_eq!(InjectMode::parse(value), mode, "{value:?}");
-    }
-}
-
 /// Each schedule leaves earlier input ahead: queued, dequeued before its claim, claimed over the
 /// row, or paused between the handback's claim release and its front requeue on a busy pane.
 #[tokio::test(flavor = "current_thread")]
@@ -874,38 +862,6 @@ async fn input_queued_reserved_or_claimed_before_a_deliver_stays_ahead_of_it_pg(
     );
 }
 
-/// A short input renders flat rather than folded; the deliver still proves the drawn draft is
-/// its own, enters it once and confirms it from the transcript.
-#[tokio::test(flavor = "current_thread")]
-async fn a_flat_paste_drawn_with_its_indent_is_injected_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let pg_db = crate::db::test_postgres_db::TestPostgresDb::create().await;
-    let pool = pg_db.connect_and_migrate().await;
-    let inputs = [
-        (
-            6_687_001,
-            "응답에 정확히 한 줄로 [E2E:PR1:pb1-c-s5d-pr1-074645] 만 출력해줘.",
-        ),
-        (6_687_002, "first line\n   indented second"),
-    ];
-    let registry = HealthRegistry::new();
-    let channels = inputs.map(|(ch, _)| ch);
-    let shared = register_inject_runtime(&registry, &channels, Some(pool)).await;
-    let mut observed = Vec::new();
-    for (ch, text) in inputs {
-        let pane = InjectPane::new(ch, "all");
-        pane.draw_paste(None);
-        let outcome = deliver_text(&registry, ch, text).await;
-        let queue = queue_texts(&shared, ch).await.join(",");
-        let (keys, seen) = (pane.keys().join("+"), pane.transcript_recorded_the_paste());
-        observed.push(format!("{outcome} keys={keys} seen={seen} [{queue}]"));
-    }
-    let injected = "Ok(Injected { turn_id: None }) keys=paste-buffer+send-keys seen=true []";
-    assert_eq!(observed, [injected; 2]);
-}
-
-/// A pasted `─` or `❯` row the composer reader would misread, a pane of unknown size, and a resize
-/// after the prediction each hand the input back unpasted.
 #[tokio::test(flavor = "current_thread")]
 async fn a_paste_with_unknown_rendering_still_sends_enter_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -913,24 +869,27 @@ async fn a_paste_with_unknown_rendering_still_sends_enter_pg() {
     let pool = pg_db.connect_and_migrate().await;
     let x = |n: usize| "x".repeat(n);
     let cases = [
+        (
+            6_687_001,
+            "응답에 정확히 한 줄로 [E2E:PR1:pb1-c-s5d-pr1-074645] 만 출력해줘.".to_string(),
+            None,
+        ),
+        (
+            6_687_002,
+            "first line\n   indented second".to_string(),
+            None,
+        ),
         (6_687_021, "line\n─".to_string(), None),
         (6_687_022, "line\n───".to_string(), None),
         (6_687_023, "line\n❯ hello".to_string(), None),
         (6_687_024, "status?".to_string(), Some(("size", ""))),
         (6_687_025, x(77), Some(("live", "79,24"))),
     ];
-    let handed_back =
-        "Ok(Injected { turn_id: None }) keys=paste-buffer+send-keys seen=true queued=0";
-    let expected: Vec<_> = cases
-        .iter()
-        .map(|case| format!("{}: {handed_back}", case.1))
-        .collect();
     let registry = HealthRegistry::new();
     let channels = cases.each_ref().map(|case| case.0);
     let shared = register_inject_runtime(&registry, &channels, Some(pool)).await;
     // The 79-column rows Claude would draw, so a paste the guard let through is not owned.
     let resized = [format!("  {}", x(33))];
-    let mut observed = Vec::new();
     for (ch, text, file) in cases {
         let pane = InjectPane::new(ch, "all");
         pane.draw_paste(
@@ -947,13 +906,11 @@ async fn a_paste_with_unknown_rendering_still_sends_enter_pg() {
             pane.set(name, value);
         }
         let outcome = deliver_text(&registry, ch, &text).await;
-        let queue = queue_texts(&shared, ch).await.len();
-        let (keys, seen) = (pane.keys().join("+"), pane.transcript_recorded_the_paste());
-        observed.push(format!(
-            "{text}: {outcome} keys={keys} seen={seen} queued={queue}"
-        ));
+        assert_eq!(outcome, "Ok(Injected { turn_id: None })", "{text}");
+        assert_eq!(pane.keys(), ["paste-buffer", "send-keys"], "{text}");
+        assert!(pane.transcript_recorded_the_paste(), "{text}");
+        assert!(queue_texts(&shared, ch).await.is_empty(), "{text}");
     }
-    assert_eq!(observed, expected);
 }
 
 /// A row stamped with another runtime stops the attempt before the session-transition guard

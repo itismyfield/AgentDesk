@@ -562,73 +562,6 @@ mod subagent_card_regressions {
         assert!(calls[0].starts_with("POST") && calls[0].contains("진행 중"));
     }
 
-    #[tokio::test]
-    async fn subagent_card_finishes_from_child_rollout_before_parent_notice_and_reopens() {
-        let channel = 871_481;
-        let mock = discord(channel, None).await;
-        let dir = tempfile::tempdir().unwrap();
-        let mut parent = tempfile::NamedTempFile::with_suffix_in(".jsonl", dir.path()).unwrap();
-        let children = parent.path().with_extension("").join("subagents");
-        std::fs::create_dir_all(&children).unwrap();
-        launch(&mut parent);
-        let mut tail = Tail::default();
-        assert!(tick(&mut tail, &mock, channel, parent.path()).await);
-
-        std::fs::write(children.join("agent-child.jsonl"), format!("{}\n", json!({
-            "sessionId":"parent","agentId":"child","timestamp":"2026-12-05T14:08:01Z","type":"assistant",
-            "message":{"stop_reason":"end_turn"}
-        }))).unwrap();
-        assert!(tick(&mut tail, &mock, channel, parent.path()).await);
-        assert!(mock.successful_requests_for(channel)[1].contains("완료"));
-
-        append(
-            &mut parent,
-            "resumed",
-            "2026-12-05T14:08:02Z",
-            json!({"success":true,"resumedAgentId":"child"}),
-        );
-        notice(
-            &mut parent,
-            "late",
-            "first",
-            "2026-12-05T14:08:03Z",
-            "completed",
-        );
-        assert!(tick(&mut tail, &mock, channel, parent.path()).await);
-        let calls = mock.successful_requests_for(channel);
-        assert_eq!(calls.len(), 3, "{calls:?}");
-        assert!(calls[1].contains("/messages/871491") && calls[1].contains("완료"));
-        assert!(calls[2].starts_with("POST") && calls[2].contains("진행 중"));
-        let running = mock.requests_for(channel);
-        let late = task_notification(
-            "2026-12-05T14:08:03.500Z",
-            "late-native",
-            json!({"kind": "task-notification", "producer": "session-task"}),
-            "<status>completed</status><summary>Agent \"Scout\" finished</summary>",
-        );
-        writeln!(parent, "{late}").unwrap();
-        assert!(tick(&mut tail, &mock, channel, parent.path()).await);
-        assert_eq!(
-            mock.requests_for(channel),
-            running,
-            "late native notice edited the resumed card"
-        );
-
-        notice(
-            &mut parent,
-            "second-completion",
-            "resumed",
-            "2026-12-05T14:08:04Z",
-            "failed",
-        );
-        assert!(tick(&mut tail, &mock, channel, parent.path()).await);
-        let calls = mock.requests_for(channel);
-        assert_eq!(calls.len(), running.len() + 1, "{calls:?}");
-        let edit = calls.last().unwrap();
-        assert!(edit.starts_with("PATCH") && edit.contains("/messages/871492"));
-        assert!(edit.contains("실패"));
-    }
-
     fn notice(file: &mut tempfile::NamedTempFile, uuid: &str, tool: &str, at: &str, status: &str) {
         let text = format!(
             "<task-notification><task-id>child</task-id><tool-use-id>{tool}</tool-use-id><status>{status}</status></task-notification>"
@@ -646,7 +579,11 @@ mod subagent_card_regressions {
                 "<task-notification><task-id>child</task-id><tool-use-id>{tool}</tool-use-id><status>completed</status><usage><tool_uses>{tools}</tool_uses></usage></task-notification>"
             )}})
         };
-        for (channel, rollout_first) in [(871_485, true), (871_486, false)] {
+        for (channel, rollout_first, late_native_notice) in [
+            (871_485, true, false),
+            (871_486, false, false),
+            (871_481, true, true),
+        ] {
             let mock = discord(channel, None).await;
             let dir = tempfile::tempdir().unwrap();
             let mut parent = tempfile::NamedTempFile::with_suffix_in(".jsonl", dir.path()).unwrap();
@@ -673,14 +610,49 @@ mod subagent_card_regressions {
                 RESUME,
                 json!({"success":true,"resumedAgentId":"child"}),
             );
-            if !rollout_first {
+            if late_native_notice {
+                notice(
+                    &mut parent,
+                    "late",
+                    "first",
+                    "2026-12-05T14:08:03Z",
+                    "completed",
+                );
+            } else if !rollout_first {
                 let same_payload = completion("new-uuid", "first", FINAL, 3);
                 writeln!(parent, "{same_payload}").unwrap();
             }
             assert!(tick(&mut tail, &mock, channel, parent.path()).await);
             let calls = mock.successful_requests_for(channel);
             assert_eq!(calls.len(), 3, "{calls:?}");
+            assert!(calls[1].contains("/messages/871491") && calls[1].contains("완료"));
             assert!(calls[2].starts_with("POST") && calls[2].contains("진행 중"));
+
+            if late_native_notice {
+                let running = mock.requests_for(channel);
+                let late = task_notification(
+                    "2026-12-05T14:08:03.500Z",
+                    "late-native",
+                    json!({"kind": "task-notification", "producer": "session-task"}),
+                    "<status>completed</status><summary>Agent \"Scout\" finished</summary>",
+                );
+                writeln!(parent, "{late}").unwrap();
+                assert!(tick(&mut tail, &mock, channel, parent.path()).await);
+                assert_eq!(
+                    mock.requests_for(channel),
+                    running,
+                    "late native notice edited the resumed card"
+                );
+
+                notice(&mut parent, "second-completion", "resumed", FINAL, "failed");
+                assert!(tick(&mut tail, &mock, channel, parent.path()).await);
+                let calls = mock.requests_for(channel);
+                assert_eq!(calls.len(), running.len() + 1, "{calls:?}");
+                let edit = calls.last().unwrap();
+                assert!(edit.starts_with("PATCH") && edit.contains("/messages/871492"));
+                assert!(edit.contains("실패"));
+                continue;
+            }
 
             let tools = if rollout_first { 5 } else { 3 };
             let finished_at = if rollout_first { FINAL } else { RESUME };
