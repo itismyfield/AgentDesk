@@ -1,5 +1,5 @@
 stateDiagram-v2
-    [*] --> Collecting: First call starts the three-second window
+    [*] --> Collecting: First call starts the two-second window
     Collecting --> Collecting: Call joins or result updates its row
     Collecting --> Closed: Eighth call, deadline, or native boundary
     Closed --> Prepared: Record membership and payload
@@ -12,5 +12,5 @@ stateDiagram-v2
     Replay --> Published: Restore Posted ID or confirm from history
     Published --> Published: Restart restores membership and the same ID
     Published --> EditDue: Matching late result
-    EditDue --> EditDue: More results in the three-second window
+    EditDue --> EditDue: More results in the two-second window
     EditDue --> Published: PATCH the recorded ID and save the applied statuses
