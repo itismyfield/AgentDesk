@@ -330,9 +330,32 @@ fn first_successful_write_migrates_legacy_history_without_losing_any_receipt_byt
             .unwrap_err(),
         "fixture write refused"
     );
+    let lock_path = history.path.with_extension("lock");
+    let writer = std::fs::File::options()
+        .write(true)
+        .open(&lock_path)
+        .unwrap();
+    let permissions = writer.metadata().unwrap().permissions();
+    let mut readonly = permissions.clone();
+    readonly.set_readonly(true);
+    writer.set_permissions(readonly).unwrap();
+    assert_eq!(history.json().unwrap(), migrated);
+    history
+        .inspect_cache(|_| {
+            let reader = std::fs::File::open(&lock_path).unwrap();
+            reader.try_lock_shared().unwrap();
+            drop(reader);
+            assert!(matches!(
+                writer.try_lock(),
+                Err(std::fs::TryLockError::WouldBlock)
+            ));
+            Ok(())
+        })
+        .unwrap();
+    writer.set_permissions(permissions).unwrap();
+    drop(writer);
     assert_eq!(std::fs::read(&history.path).unwrap(), raw);
     assert!(!history.path.with_extension("").exists());
-    assert_eq!(history.json().unwrap(), migrated);
     history.transaction(|_| Ok(())).unwrap();
     let head = std::fs::read(&history.path).unwrap();
     assert!(head.starts_with(journal::PREFIX.as_bytes()));

@@ -590,13 +590,16 @@ impl Registry {
         let mut cache = observation
             .cache
             .hold(self.cached.lock().unwrap_or_else(|e| e.into_inner()));
-        let _lock = match std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(self.path.with_extension("lock"))
-        {
+        let mut options = std::fs::File::options();
+        options.read(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK);
+        let _lock = match options.open(self.path.with_extension("lock")) {
             Ok(lock) => {
-                lock.lock().map_err(|e| e.to_string())?;
+                if !lock.metadata().map_err(|e| e.to_string())?.is_file() {
+                    return Err("history lock is not a regular file".into());
+                }
+                lock.lock_shared().map_err(|e| e.to_string())?;
                 Some(observation.history.hold(lock))
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
