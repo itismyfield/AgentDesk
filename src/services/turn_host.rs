@@ -350,9 +350,6 @@ async fn resolve(
             false,
         );
     }
-    if *provider == ProviderKind::Antigravity {
-        return (TurnHost::Tmux, false);
-    }
     let facts = ThreadLaunchFacts::new(channel_id, ThreadLaunchQuery::Turn);
     let preflight = facts.preflight(Some(provider));
     if let Some(ThreadLaunch::Herdr { endpoint, .. }) = preflight {

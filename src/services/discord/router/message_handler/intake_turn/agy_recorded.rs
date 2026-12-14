@@ -45,19 +45,15 @@ pub(super) fn capture_admission(
     INTAKE_ADMISSION.with(|slot| slot.set(Some(AdmissionInput { turn, source })));
 }
 
-pub(super) fn waits_for_writer(
+pub(super) fn input_writer_ready(
     shared: &SharedData,
     provider: &ProviderKind,
     destination: ChannelId,
     owner: Option<&super::OwnerTurn>,
-) -> bool {
-    let input = INTAKE_ADMISSION.try_with(Cell::take).ok().flatten();
-    owner.is_none()
-        && input.is_some_and(|input| {
-            input.turn.0 == destination
-                && selected(provider, input.turn, input.source)
-                && candidate(shared, provider, input.turn, input.source).is_none()
-        })
+) -> Option<bool> {
+    let input = INTAKE_ADMISSION.try_with(Cell::take).ok().flatten()?;
+    (owner.is_none() && input.turn.0 == destination && selected(provider, input.turn, input.source))
+        .then(|| candidate(shared, provider, input.turn, input.source).is_some())
 }
 
 pub(super) struct Candidate {

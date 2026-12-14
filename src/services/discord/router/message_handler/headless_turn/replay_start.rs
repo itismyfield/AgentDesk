@@ -63,6 +63,34 @@ impl Request<'_> {
     }
 
     #[cfg(unix)]
+    fn has_recorded_imessage_claim(&self) -> bool {
+        #[cfg(any(test, feature = "test-support"))]
+        if crate::services::imsg_reply::agy_input::SELECTED_WRITER
+            .try_with(|_| ())
+            .is_ok()
+        {
+            return false;
+        }
+        crate::services::imsg_reply::agy_input::claimed().is_some()
+    }
+
+    #[cfg(unix)]
+    pub(super) fn recorded_imessage_candidate(
+        &self,
+        ordinary: bool,
+    ) -> Option<super::super::agy_recorded::Candidate> {
+        if !ordinary || self.source != Some("imessage") || !self.has_recorded_imessage_claim() {
+            return None;
+        }
+        super::super::agy_recorded::candidate(
+            self.shared,
+            self.provider,
+            (self.channel, self.reservation.user_msg_id()),
+            (None, TurnKind::Foreground, true),
+        )
+    }
+
+    #[cfg(unix)]
     pub(super) async fn recorded_imessage(
         &self,
         http: &Arc<serenity::Http>,
@@ -77,30 +105,11 @@ impl Request<'_> {
         )>,
         HeadlessTurnStartError,
     > {
-        use super::super::agy_recorded;
-        if crate::services::imsg_reply::agy_input::claimed().is_none() {
-            return Ok(None);
-        }
-        #[cfg(any(test, feature = "test-support"))]
-        if crate::services::imsg_reply::agy_input::SELECTED_WRITER
-            .try_with(|_| ())
-            .is_ok()
-        {
+        if !self.has_recorded_imessage_claim() {
             return Ok(None);
         }
         super::super::provider_dispatch::AgyForeground::stamp_http(state);
-        let candidate = agy_recorded::candidate(
-            self.shared,
-            self.provider,
-            (self.channel, self.reservation.user_msg_id()),
-            (
-                None,
-                crate::services::discord::router::TurnKind::Foreground,
-                true,
-            ),
-        )
-        .filter(|_| ordinary && self.source == Some("imessage"))
-        .ok_or_else(|| {
+        let candidate = self.recorded_imessage_candidate(ordinary).ok_or_else(|| {
             HeadlessTurnStartError::Conflict("agy recorded iMessage writer held".into())
         })?;
         let (recorded, host) = candidate

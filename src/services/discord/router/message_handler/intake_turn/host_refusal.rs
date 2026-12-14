@@ -17,12 +17,13 @@ pub(super) async fn admitted_owner_uploads(
     owner: Option<&super::super::OwnerTurn>,
     (uploads, was_cleared): (PendingUploads, Option<bool>),
 ) -> Result<Option<PendingUploads>, Error> {
+    use crate::services::turn_host::HerdrRefusal;
     #[cfg(unix)]
-    let recorded_held = super::agy_recorded::waits_for_writer(shared, provider, channel_id, owner);
+    let recorded = super::agy_recorded::input_writer_ready(shared, provider, channel_id, owner);
     #[cfg(not(unix))]
-    let recorded_held = false;
-    let refusal = if recorded_held {
-        Some(crate::services::turn_host::HerdrRefusal::OWriterNotReady)
+    let recorded = None;
+    let refusal = if recorded == Some(false) {
+        Some(HerdrRefusal::OWriterNotReady)
     } else {
         let session_key = || build_adk_session_key(shared, channel_id, provider, None);
         crate::services::turn_host::intake_refusal_before_turn(
@@ -32,6 +33,9 @@ pub(super) async fn admitted_owner_uploads(
             session_key,
         )
         .await
+        .filter(|refusal| {
+            recorded != Some(true) || !matches!(refusal, HerdrRefusal::ProviderUnsupported { .. })
+        })
     };
     let Some(refusal) = refusal else {
         return Ok(Some(uploads));

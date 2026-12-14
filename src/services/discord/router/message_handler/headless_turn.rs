@@ -160,7 +160,25 @@ async fn start_reserved_headless_turn_admitted(
     );
     let pool = shared.pg_pool.as_ref();
     let standing = admission::observe_standing(kept, label, owner.is_some());
-    if !prepared_herdr && let Some(refusal) = start_key.refusal(&replay_request, standing).await {
+    #[cfg(unix)]
+    let recorded_ready = replay_request
+        .recorded_imessage_candidate(
+            owner.is_none() && label.is_none() && headless_session_basis(kept, label).is_none(),
+        )
+        .is_some();
+    #[cfg(not(unix))]
+    let recorded_ready = false;
+    let blocks = |refusal: &crate::services::turn_host::HerdrRefusal| {
+        !recorded_ready
+            || !matches!(
+                refusal,
+                crate::services::turn_host::HerdrRefusal::ProviderUnsupported { .. }
+            )
+    };
+    if !prepared_herdr
+        && let Some(refusal) = start_key.refusal(&replay_request, standing).await
+        && blocks(&refusal)
+    {
         #[cfg(unix)]
         if let Some(owner) = owner.as_ref() {
             owner.refused(refusal.clone());
@@ -242,7 +260,10 @@ async fn start_reserved_headless_turn_admitted(
     {
         return outcome;
     }
-    if prepared_herdr && let Some(refusal) = start_key.refusal(&replay_request, standing).await {
+    if prepared_herdr
+        && let Some(refusal) = start_key.refusal(&replay_request, standing).await
+        && blocks(&refusal)
+    {
         admission::observe_host(&replay_request, standing, Err(&refusal), false).await;
         return Err(HeadlessTurnStartError::InvalidTarget(refusal.to_string()));
     }

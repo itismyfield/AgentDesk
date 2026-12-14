@@ -442,7 +442,10 @@ async fn an_off_plan_keeps_the_turn_host_judgement_and_a_relay_plan_is_never_tmu
     elsewhere.socket_addr = "/adk/other.sock".into();
     let held = HerdrRefusal::RecordedPlanHeld { detail: "endpoint" };
     assert_eq!(refusal(judge(on(elsewhere), CHANNEL).await), held);
-    assert_eq!(refusal(judge(on(endpoint.clone()), 8).await), held);
+    assert_eq!(
+        refusal(judge(on(endpoint.clone()), 8).await),
+        HerdrRefusal::RecordedPlanHeld { detail: "owner" }
+    );
     // Past its plan the relay turn reads the row; it is neither tmux nor provider-refused.
     assert!(matches!(
         refusal(judge(on(endpoint), CHANNEL).await),
