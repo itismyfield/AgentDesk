@@ -225,7 +225,7 @@ impl Relay {
         let wait = async {
             let status = tokio::select! {
                 status = child.wait() => status,
-                Ok(_) = retire.wait_for(|progress| progress.retiring) => {
+                Ok(()) = async { retire.wait_for(|progress| progress.retiring).await.map(drop) } => {
                     match tokio::time::timeout(std::time::Duration::from_secs(5), child.wait()).await {
                         Ok(status) => status,
                         Err(_) => {

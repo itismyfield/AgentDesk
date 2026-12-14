@@ -473,6 +473,7 @@ fn cache() -> RwLock<Cache> {
                 default_claude_account: None,
             },
         )]),
+        antigravity: None,
     })
 }
 
