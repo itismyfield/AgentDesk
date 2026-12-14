@@ -184,6 +184,10 @@ impl Drop for LockedFile {
     }
 }
 
+pub(super) fn replace_json(path: &Path, record: &impl serde::Serialize) -> Result<(), StoreError> {
+    Ok(replace(path, &serde_json::to_vec(record)?)?)
+}
+
 /// Reads a JSON file; absent is `None`, unparsable is store damage.
 pub(super) fn read_json<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, StoreError> {
     match fs::read(path) {

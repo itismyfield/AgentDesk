@@ -1,4 +1,30 @@
+use super::rotation::CHECKPOINT_FILE;
+use super::spool::{Cursor, source_key, write_cursor};
 use super::*;
+
+impl ChannelStore {
+    pub fn set_binding_checkpoint(&mut self, seq: u64) -> Result<(), StoreError> {
+        let checkpoint = serde_json::json!({"channel": self.init.channel, "seq": seq});
+        self.mutate(|store| {
+            Ok(durable::replace(
+                &store.dir.join(CHECKPOINT_FILE),
+                &serde_json::to_vec(&checkpoint)?,
+            )?)
+        })
+    }
+
+    pub fn attach_source(&mut self, source: &SourceId) -> Result<Cursor, StoreError> {
+        if let Some(cursor) = self.cursor(source) {
+            return Ok(cursor.clone());
+        }
+        let cursor = Cursor::initial(source.clone());
+        self.mutate(|store| {
+            write_cursor(&store.dir, &source_key(source), &cursor)?;
+            store.install_binding_cursor(cursor.clone());
+            Ok(cursor)
+        })
+    }
+}
 
 impl OStore {
     pub fn seed_boundary_resolved(
