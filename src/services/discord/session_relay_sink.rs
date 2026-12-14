@@ -202,7 +202,7 @@ fn pin_answer(
             }
             fresh.runtime_kind = Some(binding.runtime_kind);
             fresh.session_id = binding.session_id;
-            fresh.output_path = Some(path.to_str()?.into());
+            fresh.output_path.get_or_insert(path.to_str()?.into());
             fresh.last_offset = end;
             fresh.full_response.clone_from(&delivery.response_text);
             fresh.tui_terminal_source_file_identity = Some((dev, ino));
