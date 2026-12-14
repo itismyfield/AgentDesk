@@ -47,14 +47,14 @@ fn launch_option_fields(options: &CodexLaunchOptions) -> Vec<(&'static str, Stri
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-struct LaunchOptionsSnapshot {
+pub(crate) struct LaunchOptionsSnapshot {
     schema: String,
     fingerprint: String,
     fields: BTreeMap<String, Vec<String>>,
 }
 
 impl LaunchOptionsSnapshot {
-    fn of(options: &CodexLaunchOptions) -> Self {
+    pub(crate) fn of(options: &CodexLaunchOptions) -> Self {
         let mut hasher = Sha256::new();
         hash_field(&mut hasher, "schema", LAUNCH_OPTIONS_SCHEMA);
         let mut fields = BTreeMap::<String, Vec<String>>::new();
@@ -70,14 +70,19 @@ impl LaunchOptionsSnapshot {
     }
 
     fn changes_from(&self, stored: &Self) -> Vec<LaunchOptionChange> {
-        let names: BTreeSet<&String> = self.fields.keys().chain(stored.fields.keys()).collect();
+        let names: BTreeSet<&str> = self
+            .fields
+            .keys()
+            .map(String::as_str)
+            .chain(["add_dir"])
+            .collect();
         names
             .into_iter()
             .filter_map(|name| {
                 let before = stored.fields.get(name).cloned().unwrap_or_default();
                 let after = self.fields.get(name).cloned().unwrap_or_default();
                 (before != after).then(|| LaunchOptionChange {
-                    name: name.clone(),
+                    name: name.to_string(),
                     before,
                     after,
                 })
@@ -98,13 +103,24 @@ pub(crate) fn write(
     options: &CodexLaunchOptions,
     nonce: Option<&str>,
 ) -> Result<(), String> {
-    let snapshot = LaunchOptionsSnapshot::of(options);
+    write_snapshot(
+        tmux_session_name,
+        &LaunchOptionsSnapshot::of(options),
+        nonce,
+    )
+}
+
+pub(crate) fn write_snapshot(
+    tmux_session_name: &str,
+    snapshot: &LaunchOptionsSnapshot,
+    nonce: Option<&str>,
+) -> Result<(), String> {
     let fingerprint = match nonce {
         Some(nonce) => format!("{nonce} {}", snapshot.fingerprint),
         None => snapshot.fingerprint.clone(),
     };
     session::write_codex_tui_launch_options_fingerprint(tmux_session_name, &fingerprint)?;
-    let written = serde_json::to_string(&snapshot)
+    let written = serde_json::to_string(snapshot)
         .map_err(|error| error.to_string())
         .and_then(|json| {
             session::write_codex_tui_launch_options_snapshot(tmux_session_name, &json)
@@ -206,8 +222,11 @@ fn stored_launch_options_snapshot(
         }
         LaunchEvidenceFile::Present(text) => text,
     };
-    let snapshot: LaunchOptionsSnapshot =
-        serde_json::from_str(&text).map_err(|error| format!("snapshot unreadable: {error}"))?;
+    let snapshot: LaunchOptionsSnapshot = serde_json::from_str(&text)
+        .map_err(|_| "snapshot unreadable: invalid fields".to_string())?;
+    if snapshot.schema != LAUNCH_OPTIONS_SCHEMA {
+        return Err("snapshot schema mismatch".to_string());
+    }
     if snapshot.fingerprint != stored_fingerprint {
         return Err("snapshot describes another fingerprint".to_string());
     }
@@ -219,7 +238,18 @@ pub(crate) fn judge(
     options: &CodexLaunchOptions,
     nonce: Option<&str>,
 ) -> Result<(), LaunchOptionsMismatch> {
-    let current = LaunchOptionsSnapshot::of(options);
+    judge_snapshot(
+        tmux_session_name,
+        &LaunchOptionsSnapshot::of(options),
+        nonce,
+    )
+}
+
+pub(crate) fn judge_snapshot(
+    tmux_session_name: &str,
+    current: &LaunchOptionsSnapshot,
+    nonce: Option<&str>,
+) -> Result<(), LaunchOptionsMismatch> {
     let stored_fingerprint =
         match session::read_codex_tui_launch_options_fingerprint_file(tmux_session_name) {
             LaunchEvidenceFile::Missing => return Err(LaunchOptionsMismatch::Missing),
