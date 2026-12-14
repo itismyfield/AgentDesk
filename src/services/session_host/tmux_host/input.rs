@@ -10,8 +10,6 @@ use crate::services::session_host::submit::{
     AuthorizedHostTarget, InputSource, KeyOutcome, PinnedInput, SubmitOutcome, SubmitPayload,
     Target, TmuxInputMode,
 };
-#[cfg(any(test, feature = "test-support"))]
-use crate::services::tui_input::bounded_tmux::run_with_budget;
 use crate::services::tui_input::bounded_tmux::{BoundedTmuxError, run_bounded_tmux};
 use crate::services::tui_input::writer_lease;
 
@@ -100,23 +98,19 @@ impl TmuxHost {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub fn actor_input_for_test(
+    pub fn pinned_input_for_test(
         &self,
         program: &Path,
         session: &str,
-        budget: Duration,
-        payload: SubmitPayload<'_>,
-    ) -> SubmitOutcome {
-        self.submit_tmux(
-            session,
-            TmuxInputMode::Actor {
-                program,
-                session,
-                budget,
-            },
-            InputSource::Inherited,
-            payload,
+        input: PinnedInput<'_>,
+        codex: bool,
+    ) -> KeyOutcome {
+        self.busy_input(
+            program,
+            &format!("={session}:"),
+            SubmitPayload::Pinned { input, codex },
         )
+        .into_key()
     }
 
     pub(crate) fn busy_input(
@@ -267,12 +261,6 @@ fn keys_command(
 fn command(mode: TmuxInputMode<'_>, target: &str, args: &[&str]) -> SubmitOutcome {
     match mode {
         TmuxInputMode::Submission => SubmitOutcome::output(run_submission(args)),
-        #[cfg(any(test, feature = "test-support"))]
-        TmuxInputMode::Actor {
-            program,
-            session,
-            budget,
-        } => SubmitOutcome::bounded(run_actor(program, session, budget, args)),
         TmuxInputMode::Busy { program, .. } => {
             SubmitOutcome::bounded(run_busy(program, target, args))
         }
@@ -392,33 +380,6 @@ pub(crate) fn run_submission(args: &[&str]) -> Result<Output, String> {
             .join()
             .unwrap_or_else(|_| Err("tmux submission worker panicked".into()))
     })
-}
-
-#[cfg(any(test, feature = "test-support"))]
-fn run_actor(
-    program: &Path,
-    session: &str,
-    budget: Duration,
-    args: &[&str],
-) -> Result<std::process::Output, BoundedTmuxError> {
-    if matches!(args.first(), Some(&"send-keys" | &"paste-buffer")) {
-        crate::services::platform::tmux::session_identity::require_managed_with_program(
-            session, program, budget,
-        )
-        .map_err(|error| {
-            BoundedTmuxError::Spawn(std::io::Error::new(
-                std::io::ErrorKind::PermissionDenied,
-                error,
-            ))
-        })?;
-    }
-    let mut command = runtime_command(program).map_err(BoundedTmuxError::Spawn)?;
-    tmux::input_command(&mut command, args).map_err(BoundedTmuxError::Spawn)?;
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(BoundedTmuxError::Spawn)?
-        .block_on(run_with_budget(&mut command, budget))
 }
 
 pub(crate) fn run_busy(
