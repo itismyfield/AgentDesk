@@ -17,15 +17,18 @@ pub(super) fn load(
         .then_some(restore)
 }
 
+fn clear_reconciled_row(provider: &ProviderKind, state: &inflight::InflightTurnState) -> bool {
+    inflight::clear_inflight_state_for_reconcile(provider, state)
+        == inflight::ReconcileClearOutcome::Delegated(inflight::GuardedClearOutcome::Cleared)
+}
+
 pub(super) async fn clear_writer_handoff(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     state: &inflight::InflightTurnState,
     channel: ChannelId,
 ) {
-    let cleared = inflight::clear_inflight_state_for_reconcile(provider, state);
-    if cleared == inflight::ReconcileClearOutcome::Delegated(inflight::GuardedClearOutcome::Cleared)
-    {
+    if clear_reconciled_row(provider, state) {
         finish_recovered_turn_mailbox(shared, provider, channel, COMPLETED).await;
         crate::services::discord::queue_io::input_owner::closed::closed(
             shared, provider, channel, COMPLETED,
@@ -154,7 +157,7 @@ pub(super) async fn settle(
     };
     finish_recovered_turn_mailbox(shared, provider, channel, reason).await;
     if delivery.delivered() {
-        inflight::clear_inflight_state_for_reconcile(provider, state);
+        clear_reconciled_row(provider, state);
     } else if inflight::GuardedClearOutcome::for_downtime(provider, state)
         != inflight::GuardedClearOutcome::Cleared
     {

@@ -220,6 +220,37 @@ async fn read_reclaim_messages(
     }
 }
 
+async fn reclaim_unowned(
+    http: &serenity::Http,
+    shared: &SharedData,
+    provider: &ProviderKind,
+    channel: serenity::ChannelId,
+    message: serenity::MessageId,
+    pass: ReclaimPass,
+) -> Option<serenity::Result<()>> {
+    use super::delete_ownership::{DeleteTarget, Extent, delete_permitted};
+    use super::outbound::raw_output::{Operation, request};
+
+    let source = match pass {
+        ReclaimPass::FrozenPanels => "startup_reclaim_footer",
+        ReclaimPass::OrphanPlaceholders => SOURCE,
+    };
+    let target = DeleteTarget {
+        provider,
+        token_hash: &shared.token_hash,
+        channel_id: channel.get(),
+        message_id: message.get(),
+    };
+    if !delete_permitted(shared, target, Some(Extent::Base), source) {
+        return None;
+    }
+    let delete = channel.delete_message(http, message);
+    Some(match pass {
+        ReclaimPass::FrozenPanels => request(channel, Operation::Delete, delete).await,
+        ReclaimPass::OrphanPlaceholders => delete.await,
+    })
+}
+
 async fn reclaim_frozen_panels(
     http: &Arc<serenity::Http>,
     shared: &Arc<SharedData>,
@@ -274,22 +305,17 @@ async fn reclaim_frozen_panels(
             && msg.embeds.is_empty()
             && msg.components.is_empty()
         {
-            let target = super::delete_ownership::DeleteTarget {
-                provider,
-                token_hash: &shared.token_hash,
-                channel_id,
-                message_id: msg.id.get(),
-            };
             !plan.protected_message_ids.contains(&msg.id.get())
-                && super::delete_ownership::delete_permitted(
+                && reclaim_unowned(
+                    http,
                     shared,
-                    target,
-                    Some(super::delete_ownership::Extent::Base),
-                    "startup_reclaim_footer",
+                    provider,
+                    channel,
+                    msg.id,
+                    ReclaimPass::FrozenPanels,
                 )
-                && super::http::delete_channel_message(http, channel, msg.id)
-                    .await
-                    .is_ok()
+                .await
+                .is_some_and(|result| result.is_ok())
         } else {
             edit_outbound_message(
                 http.clone(),
@@ -353,18 +379,19 @@ async fn reclaim_orphan_placeholders(
         }
         let operation_kind =
             super::placeholder_cleanup::PlaceholderCleanupOperation::DeleteNonterminal.as_str();
-        let target = super::delete_ownership::DeleteTarget {
+        let Some(result) = reclaim_unowned(
+            http,
+            shared,
             provider,
-            token_hash: &shared.token_hash,
-            channel_id,
-            message_id: msg.id.get(),
-        };
-        let base = Some(super::delete_ownership::Extent::Base);
-        if !super::delete_ownership::delete_permitted(shared, target, base, SOURCE) {
+            channel,
+            msg.id,
+            ReclaimPass::OrphanPlaceholders,
+        )
+        .await
+        else {
             continue;
-        }
+        };
         attempted += 1;
-        let result = channel.delete_message(http, msg.id).await;
         crate::services::observability::emit_relay_delete_result(
             provider.as_str(),
             channel_id,
