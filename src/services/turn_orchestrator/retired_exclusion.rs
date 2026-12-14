@@ -10,10 +10,9 @@ use poise::serenity_prelude::ChannelId;
 use super::ChannelMailboxHandle;
 use crate::db::dispatched_sessions::hosted_execution::http_force::disconnect_retired_pg;
 use crate::db::dispatched_sessions::hosted_execution::{HostedObservation, HostedRecord};
-use crate::services::discord::session_transition::SessionTransitionGuard;
 use crate::services::provider::CancelToken;
 use crate::services::provider::ProviderKind;
-use crate::services::session_host::TerminationFence;
+use crate::services::session_host::{TerminationFence, transition_lock::SessionTransitionGuard};
 
 /// The transition, the execution fence, the channel's actor seen under the transition with the
 /// captured turn's token, the row as read and the dispatch the run was bound to.
