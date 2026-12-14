@@ -260,6 +260,7 @@ struct AppliedTarget {
     identity: ResolvedIdentity,
     start_attempt: Option<TurnStartAttempt>,
     early_accept: bool,
+    classifier_abort_attempt: Option<TurnStartAttempt>,
     legacy_queue_reactions: Vec<char>,
 }
 
@@ -340,6 +341,8 @@ struct PersistedTargetState {
     start_attempt_id: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     accept_attempt_id: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    classifier_abort_attempt_id: Option<u64>,
 }
 
 #[derive(Default)]
@@ -423,6 +426,7 @@ impl TurnViewReconciler {
                 .then_some(start_attempt)
                 .flatten(),
             early_accept: false,
+            classifier_abort_attempt: None,
             legacy_queue_reactions: Vec::new(),
         }
     }
@@ -443,6 +447,7 @@ impl TurnViewReconciler {
             identity: current.identity.clone(),
             start_attempt: Some(start_attempt),
             early_accept: false,
+            classifier_abort_attempt: None,
             legacy_queue_reactions: current.legacy_queue_reactions.clone(),
         };
         self.targets.insert(target, updated.clone());
