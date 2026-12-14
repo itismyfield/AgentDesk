@@ -2,6 +2,7 @@
 use super::*;
 use crate::db::session_transcripts::channel_clear_fence_tx;
 
+#[derive(Clone)]
 pub(crate) struct Preparation {
     pub clear_generation: i64,
     pub clear_token: Option<uuid::Uuid>,
@@ -11,10 +12,220 @@ pub(crate) struct Preparation {
     pub deadline: chrono::DateTime<chrono::Utc>,
     pub profile: String,
     pub spent: Option<String>,
+    pub operator: Option<OperatorResume>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+pub struct OperatorTarget {
+    pub owner: HostedOwner,
+    pub predecessor: String,
+    pub source: OperatorSource,
+    pub cwd: String,
+    pub provider_root: std::path::PathBuf,
+    pub profile: String,
+    pub clear_generation: i64,
+    pub clear_token: Option<uuid::Uuid>,
+    pub launch_nonce: Option<String>,
+    pub completed: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+pub struct OperatorSource {
+    pub session_id: String,
+    pub path: std::path::PathBuf,
+    pub dev: u64,
+    pub ino: u64,
+    pub binding_seq: u64,
+    pub binding_nonce: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OperatorResume {
+    pub version: i64,
+    pub target: OperatorTarget,
+}
+
+pub async fn operator_clear_pg(
+    pool: &PgPool,
+    owner: &HostedOwner,
+    row_id: i64,
+) -> anyhow::Result<(i64, Option<uuid::Uuid>)> {
+    let (mut tx, clear) = channel_clear_fence_tx(pool, &owner.channel_id).await?;
+    let token: Option<String> =
+        sqlx::query_scalar("SELECT provider_resume_fence->>'token' FROM sessions WHERE id = $1")
+            .bind(row_id)
+            .fetch_one(&mut *tx)
+            .await?;
+    tx.commit().await?;
+    Ok((
+        clear.generation,
+        token
+            .map(|value| uuid::Uuid::parse_str(&value))
+            .transpose()?,
+    ))
+}
+
+pub async fn operator_profile_pg(
+    pool: &PgPool,
+    row_id: i64,
+    nonce: &str,
+) -> sqlx::Result<Option<(String, Option<String>)>> {
+    sqlx::query_as(
+        "SELECT profile, provider_root FROM hosted_resume_attempt_auth
+         WHERE session_id = $1 AND execution_nonce = $2",
+    )
+    .bind(row_id)
+    .bind(nonce)
+    .fetch_optional(pool)
+    .await
+}
+
+pub async fn operator_target_available_pg(
+    pool: &PgPool,
+    row_id: i64,
+    provider: &str,
+    native: &str,
+) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT NOT EXISTS (SELECT 1 FROM sessions WHERE id <> $1 AND provider = $2
+                            AND ($3 = claude_session_id OR $3 = raw_provider_session_id))",
+    )
+    .bind(row_id)
+    .bind(provider)
+    .bind(native)
+    .fetch_one(pool)
+    .await
+}
+
+pub async fn save_operator_target_pg(
+    pool: &PgPool,
+    row_id: i64,
+    execution: &HostedExecution,
+    target: &OperatorTarget,
+) -> anyhow::Result<bool> {
+    if execution.owner != target.owner || execution.execution_nonce != target.predecessor {
+        return Ok(false);
+    }
+    let mut retired = execution.clone();
+    retired.state = HostedState::Retired;
+    let (mut tx, clear) = channel_clear_fence_tx(pool, &target.owner.channel_id).await?;
+    if clear.generation != target.clear_generation {
+        return Ok(false);
+    }
+    let updated = sqlx::query(
+        "UPDATE sessions s SET status = 'disconnected', cwd = $3,
+             claude_session_id = $4, raw_provider_session_id = $4,
+             claude_session_id_recorded_at = NOW(), raw_provider_transcript_len_watermark = 0,
+             raw_provider_transcript_watermark_session_id = NULL,
+             raw_provider_transcript_growth_proven = FALSE
+         WHERE s.id = $1 AND s.hosted_execution = $2 AND s.active_dispatch_id IS NULL
+           AND (s.provider_resume_fence->>'token') IS NOT DISTINCT FROM $5
+           AND NOT EXISTS (
+                SELECT 1 FROM sessions other WHERE other.id <> s.id AND other.provider = $6
+                  AND ($4 = other.claude_session_id OR $4 = other.raw_provider_session_id))",
+    )
+    .bind(row_id)
+    .bind(serde_json::to_value(retired)?)
+    .bind(&target.cwd)
+    .bind(&target.source.session_id)
+    .bind(target.clear_token.map(|token| token.to_string()))
+    .bind(&target.owner.provider)
+    .execute(&mut *tx)
+    .await?;
+    if updated.rows_affected() != 1 {
+        return Ok(false);
+    }
+    sqlx::query("INSERT INTO hosted_resume_targets(session_id, evidence) VALUES ($1, $2)")
+        .bind(row_id)
+        .bind(serde_json::json!({"operator_resume": target}))
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(true)
+}
+
+pub async fn load_operator_target_pg(
+    pool: &PgPool,
+    observed: &HostedObservation,
+) -> anyhow::Result<Option<OperatorResume>> {
+    let HostedRecord::Known(record) = &observed.record else {
+        return Ok(None);
+    };
+    if record.state != HostedState::Retired {
+        return Ok(None);
+    }
+    let (mut tx, clear) = channel_clear_fence_tx(pool, &record.owner.channel_id).await?;
+    type OperatorRow = (i64, Value, Option<String>, Option<String>, Option<String>);
+    let latest: Option<OperatorRow> = sqlx::query_as(
+        "SELECT t.target_version, t.evidence->'operator_resume', s.provider_resume_fence->>'token',
+                s.claude_session_id, s.cwd
+         FROM sessions s JOIN hosted_resume_targets t ON t.session_id = s.id
+         WHERE s.id = $1 AND t.evidence ? 'operator_resume'
+         ORDER BY t.target_version DESC LIMIT 1",
+    )
+    .bind(observed.session_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    let Some((version, evidence, token, session, cwd)) = latest else {
+        return Ok(None);
+    };
+    let target: OperatorTarget = serde_json::from_value(evidence)?;
+    if target.completed
+        || target.clear_generation != clear.generation
+        || target.clear_token.map(|token| token.to_string()) != token
+    {
+        return Ok(None);
+    }
+    if target.owner != record.owner
+        || (target.predecessor != record.execution_nonce
+            && target.launch_nonce.as_deref() != Some(&record.execution_nonce))
+        || session.as_deref() != Some(&target.source.session_id)
+        || cwd.as_deref() != Some(&target.cwd)
+    {
+        anyhow::bail!("operator resume target no longer matches the retired selection");
+    }
+    Ok(Some(OperatorResume { version, target }))
+}
+
+async fn start_operator_pg(
+    tx: &mut Transaction<'_, Postgres>,
+    id: i64,
+    pinned: &OperatorResume,
+    next: &HostedExecution,
+    native: &str,
+    root: Option<&str>,
+) -> anyhow::Result<bool> {
+    let target = &pinned.target;
+    if target.owner != next.owner
+        || target.source.session_id != native
+        || target.provider_root.to_str() != root
+        || target.completed
+    {
+        return Ok(false);
+    }
+    let updated = sqlx::query(
+        "UPDATE hosted_resume_targets
+         SET evidence = jsonb_set(evidence, '{operator_resume,launch_nonce}', to_jsonb($4::text))
+         WHERE session_id = $1 AND target_version = $2 AND evidence->'operator_resume' = $3
+           AND target_version = (SELECT MAX(target_version) FROM hosted_resume_targets
+               WHERE session_id = $1 AND evidence ? 'operator_resume')
+           AND EXISTS (SELECT 1 FROM sessions WHERE id = $1 AND cwd = $5
+                       AND claude_session_id = $6 AND raw_provider_session_id = $6)",
+    )
+    .bind(id)
+    .bind(pinned.version)
+    .bind(serde_json::to_value(target)?)
+    .bind(&next.execution_nonce)
+    .bind(&target.cwd)
+    .bind(native)
+    .execute(&mut **tx)
+    .await?;
+    Ok(updated.rows_affected() == 1)
 }
 
 pub async fn load_target_pg(pool: &PgPool, id: i64) -> sqlx::Result<Option<Value>> {
-    sqlx::query_scalar("SELECT evidence || jsonb_build_object('target_version', target_version) FROM hosted_resume_targets WHERE session_id = $1 ORDER BY target_version DESC LIMIT 1")
+    sqlx::query_scalar("SELECT evidence || jsonb_build_object('target_version', target_version) FROM hosted_resume_targets WHERE session_id = $1 AND NOT (evidence ? 'operator_resume') ORDER BY target_version DESC LIMIT 1")
         .bind(id).fetch_optional(pool).await
 }
 
@@ -61,9 +272,14 @@ pub(crate) async fn install_pg(
     {
         return Ok(HostedCasOutcome::Stale);
     }
+    if let Some(operator) = &plan.operator
+        && (!resume || !start_operator_pg(&mut tx, id, operator, &next, native, root).await?)
+    {
+        return Ok(HostedCasOutcome::Stale);
+    }
     let version: Option<i64> = if let Some(evidence) = &plan.target {
         sqlx::query_scalar(
-            "WITH latest AS (SELECT target_version, evidence FROM hosted_resume_targets WHERE session_id = $1 ORDER BY target_version DESC LIMIT 1),
+            "WITH latest AS (SELECT target_version, evidence FROM hosted_resume_targets WHERE session_id = $1 AND NOT (evidence ? 'operator_resume') ORDER BY target_version DESC LIMIT 1),
              saved AS (INSERT INTO hosted_resume_targets (session_id, evidence)
                 SELECT $1, $2 WHERE NOT EXISTS (SELECT 1 FROM latest WHERE evidence = $2) RETURNING target_version)
              SELECT target_version FROM saved UNION ALL SELECT target_version FROM latest WHERE evidence = $2",
@@ -107,12 +323,19 @@ pub(crate) async fn install_pg(
     Ok(HostedCasOutcome::Written)
 }
 
+type BoundAuth = (String, String, Option<Value>);
+
 pub(crate) async fn bound_auth_pg(
     pool: &PgPool,
     id: i64,
     nonce: &str,
-) -> sqlx::Result<Option<(String, String)>> {
-    sqlx::query_as("SELECT a.native_session_id, a.profile FROM hosted_resume_attempt_auth a JOIN sessions s ON s.id = a.session_id
+) -> sqlx::Result<Option<BoundAuth>> {
+    sqlx::query_as("SELECT a.native_session_id, a.profile,
+                       (SELECT t.evidence->'operator_resume' FROM hosted_resume_targets t
+                        WHERE t.session_id = a.session_id AND t.evidence#>>'{operator_resume,launch_nonce}' = $2
+                          AND t.evidence#>>'{operator_resume,completed}' = 'false'
+                        ORDER BY t.target_version DESC LIMIT 1)
+                     FROM hosted_resume_attempt_auth a JOIN sessions s ON s.id = a.session_id
                      WHERE a.session_id = $1 AND a.execution_nonce = $2
                      AND s.hosted_execution->>'execution_nonce' = $2 AND s.hosted_execution->>'state' = 'bound'")
         .bind(id).bind(nonce).fetch_optional(pool).await

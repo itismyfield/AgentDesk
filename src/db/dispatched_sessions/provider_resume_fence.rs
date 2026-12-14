@@ -250,6 +250,60 @@ pub async fn release_pg(
     Ok(updated.rows_affected() == 1)
 }
 
+#[cfg(unix)]
+pub async fn confirm_operator_resume_pg(
+    pool: &PgPool,
+    owner: &HostedOwner,
+    execution_nonce: &str,
+    native: &str,
+) -> anyhow::Result<bool> {
+    let Some(row_id) = owner_row(pool, owner).await.map_err(anyhow::Error::msg)? else {
+        return Ok(false);
+    };
+    let (mut tx, clear) =
+        crate::db::session_transcripts::channel_clear_fence_tx(pool, &owner.channel_id).await?;
+    let updated = sqlx::query_scalar::<_, Option<String>>(
+        "UPDATE hosted_resume_targets t
+         SET evidence = jsonb_set(t.evidence, '{operator_resume,completed}', 'true')
+         FROM sessions s, hosted_resume_attempt_auth a
+         WHERE s.id = $1 AND t.session_id = s.id AND a.session_id = s.id
+           AND s.hosted_execution->>'state' = 'bound'
+           AND s.hosted_execution->>'execution_nonce' = $2 AND a.execution_nonce = $2
+           AND a.native_session_id = $3
+           AND t.evidence#>>'{operator_resume,launch_nonce}' = $2
+           AND t.evidence#>>'{operator_resume,source,session_id}' = $3
+           AND t.evidence#>>'{operator_resume,clear_generation}' = $4
+           AND ((t.evidence#>>'{operator_resume,clear_token}')
+                    IS NOT DISTINCT FROM (s.provider_resume_fence->>'token')
+                OR (t.evidence#>>'{operator_resume,completed}' = 'true'
+                    AND s.provider_resume_fence IS NULL))
+         RETURNING s.provider_resume_fence->>'token'",
+    )
+    .bind(row_id)
+    .bind(execution_nonce)
+    .bind(native)
+    .bind(clear.generation.to_string())
+    .fetch_optional(&mut *tx)
+    .await?;
+    if let Some(Some(token)) = &updated {
+        let released = sqlx::query(
+            "UPDATE sessions SET provider_resume_fence = NULL
+             WHERE id = $1 AND provider_resume_fence->>'token' = $2
+               AND hosted_execution->>'execution_nonce' = $3",
+        )
+        .bind(row_id)
+        .bind(token)
+        .bind(execution_nonce)
+        .execute(&mut *tx)
+        .await?;
+        if released.rows_affected() != 1 {
+            return Ok(false);
+        }
+    }
+    tx.commit().await?;
+    Ok(updated.is_some())
+}
+
 #[cfg(all(test, unix))]
 #[path = "provider_resume_fence/tests.rs"]
 mod tests;

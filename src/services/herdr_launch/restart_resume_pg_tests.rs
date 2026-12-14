@@ -42,12 +42,25 @@ impl HerdrLaunchHost for CodexHost {
 
 #[tokio::test]
 async fn codex_restart_pending_keeps_resume_boundary_before_create_pg() {
+    codex_resume_boundary_pg(false).await;
+}
+
+#[tokio::test]
+async fn codex_operator_resume_pins_exact_worktree_and_cannot_fall_back_pg() {
+    codex_resume_boundary_pg(true).await;
+}
+
+async fn codex_resume_boundary_pg(operator_mode: bool) {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let runtime = crate::config::runtime_root().unwrap();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let mut owner = owner(CHANNEL);
     owner.provider = "codex".into();
+    owner.runtime_root = runtime.to_str().unwrap().into();
+    let worktree = runtime.join("worktree");
+    std::fs::create_dir_all(&worktree).unwrap();
+    let worktree = worktree.canonicalize().unwrap();
     let key = "codex/restart-boundary";
     let native = uuid::Uuid::new_v4().to_string();
     let root = runtime.join("codex/sessions");
@@ -56,7 +69,7 @@ async fn codex_restart_pending_keeps_resume_boundary_before_create_pg() {
     let bytes = format!(
         "{}\n",
         serde_json::json!({"type":"session_meta","payload":{
-        "id":native,"source":"cli","cwd":"/tmp","originator":"codex_cli_rs"}})
+        "id":native,"source":"cli","cwd":worktree,"originator":"codex_cli_rs"}})
     )
     .into_bytes();
     std::fs::write(&path, &bytes).unwrap();
@@ -117,8 +130,91 @@ async fn codex_restart_pending_keeps_resume_boundary_before_create_pg() {
     assert!(matches!(drifted, Err(HerdrLaunchError::Prepare(_))));
     assert_eq!(host.0.creates.load(Ordering::SeqCst), 0);
     std::fs::write(&cursor_path, serde_json::to_vec(&cursor).unwrap()).unwrap();
+    let (start, preparation) = if operator_mode {
+        use crate::db::dispatched_sessions::hosted_execution::resume_plan::{
+            self, OperatorSource, OperatorTarget, Preparation,
+        };
+        let observed = load_row(&pool, &owner, CHANNEL_OWNER).await.unwrap();
+        let (clear_generation, clear_token) =
+            resume_plan::operator_clear_pg(&pool, &owner, observed.session_id())
+                .await
+                .unwrap();
+        let mut target = OperatorTarget {
+            owner: owner.clone(),
+            predecessor: old.execution_nonce.clone(),
+            source: OperatorSource {
+                session_id: native.clone(),
+                path: path.clone(),
+                dev: meta.dev(),
+                ino: meta.ino(),
+                binding_seq: 1,
+                binding_nonce: old.execution_nonce.clone(),
+            },
+            cwd: runtime.to_str().unwrap().into(),
+            provider_root: root.clone(),
+            profile: "fixture".into(),
+            clear_generation,
+            clear_token,
+            launch_nonce: None,
+            completed: false,
+        };
+        assert!(
+            operator_codex_start(&target).is_err(),
+            "another worktree cannot use this native ID"
+        );
+        target.cwd = worktree.to_str().unwrap().into();
+        let approved = operator_codex_start(&target).unwrap();
+        assert_eq!(approved.offset, start.offset);
+        assert!(
+            resume_plan::save_operator_target_pg(&pool, observed.session_id(), &old, &target)
+                .await
+                .unwrap()
+        );
+        let operator = resume_plan::load_operator_target_pg(&pool, &observed)
+            .await
+            .unwrap()
+            .unwrap();
+        let plan = Preparation {
+            clear_generation,
+            clear_token,
+            original: None,
+            target: None,
+            pin: None,
+            deadline: chrono::Utc::now() + chrono::TimeDelta::seconds(30),
+            profile: target.profile,
+            spent: None,
+            operator: Some(operator),
+        };
+        let prepare = || ResumePreparation {
+            observed: observed.clone(),
+            plan: plan.clone(),
+            recheck: Box::new(|_| true),
+        };
+        let wrong_pane_cwd = launch_with_preparation(
+            &pool,
+            request(Some(approved.clone())),
+            |prepared| {
+                command(prepared).map(|mut command| {
+                    command.cwd = runtime.clone();
+                    command
+                })
+            },
+            host.clone(),
+            Some(prepare()),
+        )
+        .await;
+        assert!(matches!(
+            wrong_pane_cwd,
+            Err(HerdrLaunchError::Ineligible(_))
+        ));
+        assert_eq!(host.0.creates.load(Ordering::SeqCst), 0);
+        (approved, Some(prepare()))
+    } else {
+        (start, None)
+    };
     let prepared_boundary = start.clone();
-    let outcome = launch_herdr_session(
+    let expected_native = native.clone();
+    let outcome = launch_with_preparation(
         &pool,
         request(Some(start.clone())),
         move |prepared| {
@@ -130,9 +226,19 @@ async fn codex_restart_pending_keeps_resume_boundary_before_create_pg() {
                 execution_context("codex", &prepared.context.execution_nonce).unwrap(),
                 prepared.context
             );
-            command(prepared)
+            assert_eq!(
+                prepared.context.expected_native_session_id.as_deref(),
+                Some(expected_native.as_str())
+            );
+            command(prepared).map(|mut command| {
+                if operator_mode {
+                    command.cwd = worktree;
+                }
+                command
+            })
         },
         host.clone(),
+        preparation,
     )
     .await
     .unwrap();

@@ -4,6 +4,11 @@
 pub mod clear_epoch;
 #[cfg(unix)]
 mod codex_resume;
+#[cfg(unix)]
+pub use codex_resume::operator_codex_start;
+
+#[cfg(unix)]
+pub use crate::services::tui_prompt_dedupe::binding_context::herdr_resume::operator_resume_records;
 mod owner_port;
 pub mod policy;
 mod prepared;
@@ -620,6 +625,10 @@ async fn launch_as(
         expected_native,
         launch.provider_root.as_deref(),
         launch.resume_start.as_ref(),
+        preparation
+            .as_ref()
+            .and_then(|prep| prep.plan.operator.as_ref())
+            .map(|pin| &pin.target),
     )
     .map_err(HerdrLaunchError::Prepare)?;
     #[cfg(not(unix))]
@@ -639,6 +648,15 @@ async fn launch_as(
     let command = prepare(&incarnation).map_err(HerdrLaunchError::Prepare)?;
     launch_command_eligible(&command.cwd, &command.command)
         .map_err(HerdrLaunchError::Ineligible)?;
+    if let Some(operator) = preparation
+        .as_ref()
+        .and_then(|prep| prep.plan.operator.as_ref())
+        && command.cwd.canonicalize().ok().as_deref() != Some(Path::new(&operator.target.cwd))
+    {
+        return Err(HerdrLaunchError::Ineligible(
+            "operator resume worktree changed".into(),
+        ));
+    }
     let nonce = incarnation.context.execution_nonce.clone();
     // Held until this call and its create worker are both done, so no resolver judges it meanwhile.
     let in_flight = unplaced::LaunchInFlight::begin(&nonce);
