@@ -279,6 +279,16 @@ class RemovedRetiredPathTests(unittest.TestCase):
                 self.assertTrue(self.inspect(item))
                 self.assertTrue(self.inspect('#[cfg(any(test, target_os = "linux"))]\n' + item))
 
+    def test_installer_reference_in_prose_does_not_hide_real_reinclude(self):
+        for source in (
+            'const PROSE: &str = "#[";\n'
+            '#[path = "watchers/lifecycle/o_only_install.rs"] mod hidden;',
+            'const SOURCE: (&str, &str) = ("include!(", '
+            'include!("watchers/lifecycle/o_only_install.rs"));',
+        ):
+            with self.subTest(source=source):
+                self.assertEqual(self.inspect(source), ["source.rs: removed installer reinclude"])
+
     def test_installer_prose_is_ignored_but_test_only_symbols_are_removed(self):
         source = ('// install_retired_o_watcher\n'
                   'fn prose() { let a = r#"include!(\"o_only_install.rs\");"#; }\n')

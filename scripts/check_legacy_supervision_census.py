@@ -88,8 +88,8 @@ def retired_installer_errors(name, parsed):
         for match in RETIRED_INSTALLER_SYMBOL.finditer("\n".join(parsed.code_lines))
     ]
     if "o_only_install" in no_comments:
-        for match in INSTALLER_REFERENCE.finditer(no_comments):
-            if "o_only_install" in match.group() and INSTALLER_REFERENCE.match(code, match.start()):
+        for match in INSTALLER_REFERENCE.finditer(code):
+            if "o_only_install" in no_comments[match.start():match.end()]:
                 errors.append(f"{name}: removed installer reinclude")
     return errors
 
@@ -135,7 +135,7 @@ def check(root):
         files, skips = classifier._scan_inputs(root, classifier.PINNED_TEST_ONLY_MODULE_FILES)
         retired_paths = {root / relative for relative in RETIRED_INSTALLER_FILES}
         errors = [
-            f"{path.relative_to(root)}: deleted installer restored"
+            f"{path.relative_to(root).as_posix()}: deleted installer restored"
             for path in sorted(retired_paths)
             if path.exists() or path.is_symlink() or path in files or path in skips
         ]
