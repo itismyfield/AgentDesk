@@ -45,18 +45,6 @@ use super::config::{
 const SETTINGS_CHANGE: &str = "세션 설정 변경";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum ManagedSessionClearBehavior {
-    ResetManagedProcess,
-    Noop,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum ManagedSessionResetBehavior {
-    ResetManagedProcess,
-    Noop,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct PendingSessionResetPlan {
     reset_source: &'static str,
     recreate_tmux: bool,
@@ -72,29 +60,6 @@ enum PendingAction {
     Relaunch,
     /// No process runs, so the next launch already takes the setting.
     ConsumeOnly,
-}
-
-fn managed_session_clear_behavior(provider: &ProviderKind) -> ManagedSessionClearBehavior {
-    match provider {
-        // Claude and Codex keep reusable local wrapper state; `/clear` must
-        // drop that process/tmux state instead of sending provider-native keys.
-        ProviderKind::Claude | ProviderKind::Codex => {
-            ManagedSessionClearBehavior::ResetManagedProcess
-        }
-        ProviderKind::Antigravity | ProviderKind::Unsupported(_) => {
-            ManagedSessionClearBehavior::Noop
-        }
-    }
-}
-
-fn managed_session_reset_behavior(provider: &ProviderKind) -> ManagedSessionResetBehavior {
-    match provider {
-        ProviderKind::Claude => ManagedSessionResetBehavior::ResetManagedProcess,
-        ProviderKind::Codex => ManagedSessionResetBehavior::ResetManagedProcess,
-        ProviderKind::Antigravity | ProviderKind::Unsupported(_) => {
-            ManagedSessionResetBehavior::Noop
-        }
-    }
 }
 
 fn pending_session_reset_plan(
@@ -710,39 +675,17 @@ async fn clear_channel_session_state_with_audit(
     clear_teardown::write_boundary(shared, channel_id, previous, &mut report).await;
     native::clear_session_memory(shared, channel_id).await;
     native::clear_process_reset_pending(shared, channel_id).await;
-    if !stop_released_turn(provider, cleared.removed_token, clear_source).await {
-        report.stop_unconfirmed = true;
-    }
+    let ended_nonce = cleared
+        .removed_token
+        .as_ref()
+        .and_then(|token| token.turn_nonce())
+        .map(str::to_owned);
+    let stopped = stop_released_turn(provider, cleared.removed_token, clear_source).await;
+    report.stop_unconfirmed = !stopped;
 
     if let (Some(audit), Some(session_key)) = (audit.as_deref_mut(), session_key.as_deref()) {
         audit.record_session_key(session_key).await;
     }
-    match session_key.as_deref() {
-        Some(session_key) => {
-            clear_teardown::forget_selector(shared, session_key, &mut report).await;
-            super::super::adk_session::post_adk_session_status(
-                Some(session_key),
-                None,
-                None,
-                "idle",
-                provider,
-                None,
-                Some(0),
-                None,
-                None,
-                None,
-                Some(channel_id),
-                None,
-                shared.api_port,
-            )
-            .await;
-        }
-        None => report.fail(
-            "session_selector",
-            "no session key resolved for the channel",
-        ),
-    }
-
     let session = (tmux_name.as_deref(), session_key.as_deref());
     let transition = transition_guard.ok();
     clear_teardown::end_session(
@@ -751,7 +694,7 @@ async fn clear_channel_session_state_with_audit(
         channel_id,
         session,
         transition,
-        &clear_epoch,
+        (&clear_epoch, ended_nonce.as_deref().filter(|_| stopped)),
         &mut report,
     )
     .await;

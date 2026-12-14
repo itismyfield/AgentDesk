@@ -8,7 +8,7 @@ use poise::serenity_prelude as serenity;
 use tokio::sync::OwnedMutexGuard;
 
 use super::super::super::SharedData;
-use super::{ClearReport, ManagedSessionClearBehavior, managed_session_clear_behavior};
+use super::ClearReport;
 use crate::db::session_transcripts::{
     PreviousProviderSession, RecentContextBoundary, RecentContextBoundaryKind,
     record_recent_context_boundary,
@@ -51,16 +51,24 @@ pub(super) async fn write_boundary(
 }
 
 /// Forgets the stored provider session so the next launch starts fresh instead of resuming it.
-pub(super) async fn forget_selector(shared: &SharedData, key: &str, report: &mut ClearReport) {
+async fn forget_selector(
+    shared: &SharedData,
+    key: Option<&str>,
+    ended_nonce: Option<&str>,
+    report: &mut ClearReport,
+) {
     use super::super::super::adk_session;
-    let Some(pool) = shared.pg_pool.as_ref() else {
-        // Without a pool the API clear stays best-effort; the skipped boundary already warns.
-        adk_session::clear_provider_session_id(key, shared.api_port).await;
+    let Some(key) = key else {
+        report.fail(
+            "session_selector",
+            "no session key resolved for the channel",
+        );
         return;
     };
     let forget = || async {
-        let cleared = adk_session::clear_provider_session_id_pg(pool, key).await;
-        cleared.map_err(anyhow::Error::msg)
+        adk_session::finish_provider_reset(shared, key, ended_nonce)
+            .await
+            .map_err(anyhow::Error::msg)
     };
     report.attempt("session_selector", forget).await;
 }
@@ -74,7 +82,10 @@ pub(super) async fn end_session(
     channel_id: serenity::ChannelId,
     (tmux, session_key): (Option<&str>, Option<&str>),
     mut transition: Option<OwnedMutexGuard<()>>,
-    clear_epoch: &crate::services::herdr_launch::clear_epoch::ClearGuard,
+    (clear_epoch, ended_nonce): (
+        &crate::services::herdr_launch::clear_epoch::ClearGuard,
+        Option<&str>,
+    ),
     report: &mut ClearReport,
 ) {
     let host = crate::services::discord::admin_host_guard::host_decision_of;
@@ -110,8 +121,8 @@ pub(super) async fn end_session(
         &mut transition,
         clear_epoch,
     );
-    let managed = managed_session_clear_behavior(provider);
-    if let (ManagedSessionClearBehavior::ResetManagedProcess, Some(name)) = (managed, tmux) {
+    let mut ended_legacy = false;
+    if let Some(name) = tmux.filter(|_| provider.uses_managed_tmux_backend()) {
         use crate::services::tui_prompt_dedupe::clear_relaunch;
         let captured = if matches!(provider, ProviderKind::Codex) && !herdr {
             match clear_relaunch::capture(name) {
@@ -131,6 +142,7 @@ pub(super) async fn end_session(
         let codex_end =
             codex_end_record::capture_for(provider, (channel_id.get(), herdr), name, &transition);
         let ended = super::managed_reset::end_managed_process_session(name);
+        ended_legacy = !ended.tmux_unconfirmed && transition.is_some() && !herdr;
         if ended.tmux_unconfirmed {
             tracing::warn!(tmux_session = name, "clear could not confirm its tmux end");
             report.end_unconfirmed = true;
@@ -162,7 +174,13 @@ pub(super) async fn end_session(
             Err(error) => report.fail("codex_retirement_capture", &error),
         }
     }
-    drop(transition);
+    forget_selector(
+        shared,
+        session_key,
+        ended_nonce.filter(|_| ended_legacy),
+        report,
+    )
+    .await;
 }
 
 /// What a clear's end found stored for a Herdr execution.

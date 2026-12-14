@@ -178,12 +178,6 @@ pub async fn get_claude_session_id<R>(
     Query(params): Query<DeleteSessionQuery>,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
     if let Some(pool) = state.pg_pool_ref() {
-        let _ = dispatched_sessions_db::disconnect_stale_fixed_session_by_key_pg(
-            pool,
-            &params.session_key,
-        )
-        .await;
-
         let provider = params.provider.as_deref().filter(|s| !s.is_empty());
         return match dispatched_sessions_db::load_provider_session_ids_pg(
             pool,
@@ -275,7 +269,7 @@ pub async fn clear_session_id_by_key<R>(
         return Err(AppError::bad_request("session_key required"));
     };
     if let Some(pool) = state.pg_pool_ref() {
-        return match dispatched_sessions_db::clear_session_id_by_key_pg(pool, key).await {
+        return match dispatched_sessions_db::clear_legacy_session_pg(pool, key, None).await {
             Ok(result) => Ok((StatusCode::OK, Json(json!({"cleared": result})))),
             Err(error) => {
                 Err(AppError::internal(format!("{error}")).with_code(ErrorCode::Database))

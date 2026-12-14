@@ -3,7 +3,9 @@
 
 use super::*;
 use crate::db::dispatched_sessions::hosted_execution::http_force::disconnect_retired_pg;
-use crate::services::discord::herdr_terminate::{TerminationResult, capture_turn, settle_captured};
+use crate::services::discord::herdr_terminate::{
+    TerminationResult, capture_turn, retire_with_turn, settle_captured,
+};
 use crate::services::provider::CancelToken;
 use crate::services::provider::cancel_token_claude_interrupt::{HerdrInterruptState, herdr_turn};
 use crate::services::provider::herdr_before_start::HerdrInputState;
@@ -77,8 +79,13 @@ pub(super) async fn end_live(
         Some(true) => return None,
         None => return source_unread(&state, &turn.token),
     }
+    let turn_nonce = turn.nonce().filter(|value| {
+        Some(*value) == row.turn_nonce.as_deref() && turn.dispatch_id == row.dispatch_id
+    })?;
+    let dispatch = row.dispatch_id.as_deref();
     if fresh_end {
-        let retired = retire_confirmed(pool, &observation, &record).await;
+        let retired =
+            retire_with_turn(pool, &observation, &record, Some((turn_nonce, dispatch))).await;
         retired
             .ok()
             .or_else(|| keep(&row, "the ended execution's retire did not land"))?;
@@ -114,7 +121,14 @@ pub(super) async fn end_live(
         notices().insert(notice_key);
     }
     // Before the settlement wakes the reader, so its late active status finds the row ended.
-    disconnect_ended(pool, &observation, &record).await;
+    if !fresh_end {
+        let id = observation.session_id();
+        if let Err(error) =
+            disconnect_retired_pg(pool, id, &record, (dispatch, Some(turn_nonce)), true).await
+        {
+            tracing::warn!(row_id = id, %error, "ended Herdr row disconnect failed");
+        }
+    }
     #[cfg(any(test, feature = "test-support"))]
     super::row_end_hook_tests::hook("live_before_settle").await;
     let token = turn.token.clone();
@@ -131,21 +145,6 @@ pub(super) async fn end_live(
 fn keep<T>(row: &InflightTurnState, why: &str) -> Option<T> {
     kept(row, why);
     None
-}
-
-/// The row disconnects only while it still records this retired execution and no dispatch; the
-/// provider session id stays for a resume. A row that moved on is left as it is.
-async fn disconnect_ended(
-    pool: &sqlx::PgPool,
-    observation: &HostedObservation,
-    record: &HostedExecution,
-) {
-    let id = observation.session_id();
-    match disconnect_retired_pg(pool, id, record, None, true).await {
-        Ok(true) => {}
-        Ok(false) => tracing::info!(row_id = id, "ended Herdr row moved on; not disconnected"),
-        Err(error) => tracing::warn!(row_id = id, %error, "ended Herdr row disconnect failed"),
-    }
 }
 
 /// The pinned execution's end with whether this pass must still retire it (`false` once it is

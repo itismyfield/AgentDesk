@@ -35,36 +35,45 @@ pub(in crate::services::discord) async fn reset_channel_provider_state(
         })
     };
 
-    if reset_provider_state
-        && let Some(session_key) =
-            resolve_session_key_for_clear(http, shared, channel_id, provider).await
-    {
-        crate::services::discord::adk_session::clear_provider_session_id(
-            &session_key,
-            shared.api_port,
-        )
-        .await;
+    if reset_provider_state {
+        let key = resolve_session_key_for_clear(http, shared, channel_id, provider).await;
+        let ended_nonce = tmux_name
+            .as_deref()
+            .filter(|_| provider.uses_managed_tmux_backend())
+            .and_then(|name| {
+                let row = crate::services::discord::inflight::load_inflight_state_read_only(
+                    provider,
+                    channel_id.get(),
+                );
+                let ended = reset_managed_process_session(name);
+                row.filter(|row| {
+                    ended
+                        && row.tmux_session_name.as_deref() == Some(name)
+                        && row.hosted_execution_nonce.is_none()
+                })
+                .and_then(|row| row.turn_nonce)
+            });
+        if let Some(key) = key
+            && let Err(error) = crate::services::discord::adk_session::finish_provider_reset(
+                shared,
+                &key,
+                ended_nonce.as_deref(),
+            )
+            .await
+        {
+            tracing::warn!(%error, "session reset write failed");
+        }
     }
 
-    if let Some(name) = tmux_name.as_deref() {
-        if reset_provider_state {
-            match managed_session_reset_behavior(provider) {
-                ManagedSessionResetBehavior::ResetManagedProcess => {
-                    reset_managed_process_session(name);
-                }
-                ManagedSessionResetBehavior::Noop => {}
-            }
-        }
-        if recreate_tmux {
-            crate::services::discord::commands::tmux_recreate::recreate_channel_tmux(
-                shared,
-                provider,
-                channel_id,
-                name,
-                reset_source,
-            )
-            .await;
-        }
+    if recreate_tmux && let Some(name) = tmux_name.as_deref() {
+        crate::services::discord::commands::tmux_recreate::recreate_channel_tmux(
+            shared,
+            provider,
+            channel_id,
+            name,
+            reset_source,
+        )
+        .await;
     }
 
     ManagedReset::Applied(tmux_name)

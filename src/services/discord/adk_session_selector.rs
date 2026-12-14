@@ -15,18 +15,25 @@ pub async fn clear_provider_session_id(session_key: &str, _api_port: u16) {
     }
 }
 
-/// The same selector clear written straight to PostgreSQL, the store the route itself writes, so
-/// a clear learns whether it landed without a running API.
-pub async fn clear_provider_session_id_pg(
-    pool: &sqlx::PgPool,
-    session_key: &str,
+pub(in crate::services::discord) async fn finish_provider_reset(
+    shared: &super::super::SharedData,
+    key: &str,
+    ended_nonce: Option<&str>,
 ) -> Result<(), String> {
-    let clear = crate::db::dispatched_sessions::clear_session_id_by_key_pg;
-    clear(pool, session_key).await?;
-    if let Some(legacy_key) = legacy_session_key_from_namespaced(session_key) {
-        clear(pool, &legacy_key).await?;
+    let Some(pool) = shared.pg_pool.as_ref() else {
+        clear_provider_session_id(key, shared.api_port).await;
+        return Ok(());
+    };
+    use crate::db::dispatched_sessions::clear_legacy_session_pg;
+    let mut n = clear_legacy_session_pg(pool, key, ended_nonce).await?;
+    if (ended_nonce.is_none() || n == 0)
+        && let Some(legacy_key) = legacy_session_key_from_namespaced(key)
+    {
+        n += clear_legacy_session_pg(pool, &legacy_key, ended_nonce).await?;
     }
-    Ok(())
+    (ended_nonce.is_none() || n == 1)
+        .then_some(())
+        .ok_or_else(|| "ended session owner changed".into())
 }
 
 /// Save a provider session selector to DB so it survives dcserver restarts.

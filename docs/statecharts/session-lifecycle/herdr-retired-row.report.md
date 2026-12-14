@@ -13,7 +13,7 @@ read the owned row as gone) is split from `lost` (the writer released); the rule
 |---|---|
 | Retire | `herdr_terminate.rs` `retire_confirmed` via `queue.rs` force cancel or `herdr_row_end_live.rs` |
 | ForcePostlude | `cancel_effects.rs` `herdr_force_steps` → `hosted_execution/http_force.rs` `disconnect_retired_pg` |
-| LiveEnd | `herdr_row_end_live.rs` `end_live`: (After) `disconnect_ended`, then `settle_captured`, then cancel the reader. The model takes these as one step and does not check their order; the live end PG test asserts the row is `disconnected` while the captured token is still held just before settlement |
+| LiveEnd | `herdr_row_end_live.rs` `end_live`: (After) retire and disconnect the exact ended turn in one CAS (`retire_with_turn`), or recheck a previously retired row (`disconnect_retired_pg`), then `settle_captured`, then cancel the reader. The model takes these as one step and does not check their order; the live end PG test asserts the row is `disconnected` while the captured token is still held just before settlement |
 | Heartbeat | `turn_bridge/stream_tick.rs` 30 s `working` hook; a force cancel settles the reader mutely (`turn_finalizer/finalize.rs` keeps the token uncancelled), so it keeps posting until `ReaderStops` ends it once `lost` |
 | NextPreflight / ToolUse | the next tick's preflight releases a writer the dirty flush did not; `stream_loop/tool_arms.rs` tool-use mark and background child registration (`session_activity.rs`) |
 | (lost) | the force cancel clears the reader's inflight row; a live row end settles and clears it; the reader's guarded save then reads `RowAbsent`/`SuccessorOwned` (`stream_tick/runtime.rs`) |
