@@ -118,9 +118,30 @@ async fn takeover() {
         persist(&pending(provider, channel)).unwrap();
         assert_eq!(
             host.local_custody(channel, provider),
-            Ok(Custody::PendingStart)
+            Ok(Custody::PendingStart(None))
         );
     }
+    let path = stores.path().join("pending-source.jsonl");
+    let mut row = crate::services::discord::inflight::InflightTurnState::new(
+        crate::services::provider::ProviderKind::Claude,
+        claude,
+        None,
+        1,
+        10,
+        0,
+        "hi".into(),
+        Some("pending-source".into()),
+        Some("takeover-custody".into()),
+        Some(path.to_str().unwrap().into()),
+        None,
+        55,
+    );
+    row.turn_start_offset = Some(41);
+    crate::services::discord::inflight::save_inflight_state(&row).unwrap();
+    assert_eq!(
+        host.local_custody(claude, Claude),
+        Ok(Custody::PendingStart(Some((path, 41)))),
+    );
     persist(&pending(Codex, queued)).unwrap();
     persist(&pending(Claude, held)).unwrap();
     open_intake(&pool, foreign, "codex").await;
@@ -228,7 +249,10 @@ async fn takeover() {
     assert_eq!(codex_entry, Ok(()));
     assert_eq!(candidate.peek(), Adoption::Committed);
     assert!(store.read_init(codex).unwrap().is_some());
-    assert_eq!(host.local_custody(codex, Codex), Ok(Custody::PendingStart));
+    assert_eq!(
+        host.local_custody(codex, Codex),
+        Ok(Custody::PendingStart(None))
+    );
 
     for (channel, provider) in [
         (codex, Codex),

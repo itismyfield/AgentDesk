@@ -91,7 +91,7 @@ channel's `turn_presence` status; an `init` alone does not confirm turn mode.
 - `<runtime_root>/o_store/o_era` exists (first canary only) and
   `<runtime_root>/o_store/<channel>/init` exists and lists the current transcript with
   `delivery_start` of 0 for the fresh Claude source. Historical adoption uses the verified
-  cursor described in §3.1.
+  transcript boundary described in §3.1.
 - The release log has no `[tui_o] writer host held the channel` or `left the channel to Legacy`
   line for the channel, and `/api/health` has no `tui_o:halted:<channel>` or
   `tui_o:released:<channel>` reason. `tui_o:paused_no_gateway:<channel>` is
@@ -118,68 +118,23 @@ A held store is never initialized again: an era channel whose `init` is missing 
 
 ### 3.1 A channel whose transcript already holds output
 
-A selected Claude TUI channel whose transcript already holds output can use historical adoption.
-Its binding log must name a transcript and have no pending bind. Apply the placement and custody
-checks in §1. Verify the actual cursor and delivery frontier after restart.
+A selected channel can adopt a transcript already named by its binding log. Historical adoption
+pins a readable closed EOF, does not repost earlier bodies, and never asks the old relay for its
+cursor, frontier or delivery history.
 
-#### Late adoption
-
-The writer selection in §2 uses late adoption for this channel. The writer retries while a live
-pane's Legacy cursor is unavailable. Historical adoption waits for a closed turn and an
-authoritative Legacy delivery frontier that covers EOF. The reservation uses the end of its
-first binding-log read as its baseline when Legacy has started no body and local custody is free.
-Otherwise the baseline starts at sequence 0.
-
-#### Non-late adoption
-
-The 60-second rehydrate wait and the stall handoff described here apply only to non-late adoption.
-O starts at the cursor Legacy establishes for that transcript. Legacy's cursor lives in memory,
-and boot rehydration uses the launch script's transcript length. The adoption reports any
-undelivered range before that cursor once as `tui_o:abandoned:<channel>` (`Abandoned { source,
-from, to }`). The following checks apply after restart:
-
-- Legacy's first rehydrate pass ran within 60 seconds (`legacy cursor not established` otherwise),
-  and it holds a cursor on the transcript the binding log bound last.
-- The transcript ends at that cursor on a line boundary, and its last turn is closed: no user or
-  assistant record follows the last turn end.
-- The delivery record is authoritative and its frontier ends a record at or before the cursor
-  (`frontier F ends no record`). Legacy's reader can end a turn at its `stop_hook_summary`, so
-  turn ends and TUI bookkeeping after it are not undelivered: `turn_duration`, `informational`,
-  `last-prompt`, `ai-title`, `mode`, `permission-mode`, `atis-latch`, `cost-state`,
-  `file-history-snapshot` and `hook_success` attachments. The first prompt or other record there
-  starts the abandoned range; it no longer holds the channel.
-- Earlier transcripts are pinned newest first within a 64-source scan and cumulative 128 MiB
-  budget. Missing past sources are skipped and the byte budget stops further pinning; exceeding
-  it does not reject the whole adoption. Inspect the actual pinned set rather than assuming it
-  covers all history (P27/P28: `src/services/tui_o/writer/adoption.rs:592–620`).
-- Nothing moved before the `init`: the log, the transcripts' length and mtime, and no Legacy
-  response tail runs for the session.
-
-An open last turn, delivery debt, lagging cursor, custody or other transient Legacy state can defer
-adoption; sessions on another node or a node override release it first. The channel stays on Legacy, logged as
-`adoption waits for Legacy`, and its writer host looks again every 5 seconds without a restart. It
-reads the transcript again only once the reason it waited on may have cleared: the transcript
-changed, Legacy's cursor reached its end, the frontier moved or the binding log moved. It adopts
-once all of these hold, logged as `deferred adoption committed`:
-
-- The transcript has not changed for 10 seconds.
-- Legacy holds no inflight row, custody, pending start, response tail, mailbox turn, queued
-  intervention or pending dispatch for the channel, and is not emitting a terminal delivery.
-- Every check above passes, and in the normal clean branch nothing past Legacy's frontier is left
-  undelivered. This branch abandons nothing; the stall-EOF branch below is a separate outcome.
-
-A deferred channel is released for good, with `adoption held: <reason>`, if the reason is final
-(sessions on another node, a node override or a non-authoritative delivery record) or if
-the binding log bound another transcript while it waited (`was bound while the adoption
-waited`), since Legacy may still owe output it read from that one.
-
-Deferred adoption does not promise an unlimited wait. After 40 minutes without delivery progress
-(soft stall), or the 80-minute frontier-progress cap (hard stall), the guarded non-late path may
-handoff at EOF. The log is `Legacy delivered nothing through the stall; O starts at the source's
-end`. Preserve the stall kind, source, frontier and abandoned ranges. Do not approve that sample
-as a clean comparison baseline until the historical debt/abandon evidence is established; elapsed time or
-`deferred adoption committed` alone is insufficient (P31:
-`src/services/tui_o/writer/deferred.rs:19–28,325–428`).
+- For an existing Claude transcript, `src/services/tui_o/writer/adoption.rs` (`pin`) checks that no
+  binding is pending and the current transcript has no open turn. Earlier sources are pinned newest
+  first, within 64 sources and 128 MiB of past-source bytes. Inspect the actual pinned set.
+- Late adoption captures the binding sequence and send counts. For a pre-existing Codex rollout,
+  `src/services/tui_o/writer/late_adopt/codex/eof.rs` requires a strict read of the named session
+  through its own closed turn. A fresh admitted rollout takes its existing first-input path instead.
+  Verified Claude child launch and explicit resume proofs retain their own start position.
+- Before writing `init`, the writer rechecks the binding and pinned file and requires its gateway
+  ownership, intake, real delivery custody, and send fence. A source that is still open, changed or
+  not verified is held. A different node or node override is a final blocker.
+- A deferred host wakes on binding changes or the existing five-second check. Elapsed time does not
+  settle a turn or authorize adoption. The old rehydrate, quiet-window, and 40/80-minute stall
+  handoff rules no longer apply.
 
 #### Checks before expanding selection
 
@@ -194,9 +149,8 @@ log. If either fails, stop the expansion; neither may be skipped.
    another node selects. After the restart, every channel with `<runtime_root>/o_store/<channel>/init`
    on the O home must still be in its selection: the home has no `tui_o:selection_missing` reason.
 
-Confirm as in §3. The channel's `init` lists its current transcript with `delivery_start` at
-Legacy's cursor, which is that transcript's length when it was adopted, and each pinned earlier
-transcript at its length. Unpinned history is not covered by these entries: a later bind to an
+Confirm as in §3. For historical adoption the channel's `init` lists `delivery_start` at the
+verified EOF for each pinned transcript. Fresh and verified resume paths use their own boundary. Unpinned history is not covered by these entries: a later bind to an
 unpinned source holds it Pending (`src/services/tui_o/writer/past_bind.rs:9–40`). Replace these
 manual checks with the automated check once it lands.
 

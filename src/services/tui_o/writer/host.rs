@@ -12,7 +12,6 @@ use tokio::task::JoinHandle;
 
 use super::activation::ActivationFacts;
 use super::actor::{self, Demand, Owing, Undelivered};
-use super::adoption::LegacyView;
 use super::binding::BindingEvents;
 use super::deliver::{ChannelWriter, StopCause};
 
@@ -117,11 +116,7 @@ pub trait HostIo: Send + Sync + 'static {
     }
     /// Legacy custody under its adoption lock before first `init`; never judges TUI output.
     fn local_custody(&self, channel: u64, provider: ShadowProvider) -> Result<Custody, String>;
-    /// Legacy's relay state, asked only for a Claude channel whose sources already hold output.
-    fn legacy(&self) -> Arc<dyn LegacyView>;
-    /// Whether Legacy's mailbox for the channel holds a turn, an intervention or a pending dispatch.
-    fn legacy_busy(&self, channel: u64) -> impl Future<Output = bool> + Send;
-    /// Whether Legacy's watcher is emitting the channel's terminal delivery or its chrome now.
+    fn intake_busy(&self, channel: u64) -> impl Future<Output = bool> + Send;
     fn relaying(&self, channel: u64) -> bool;
     /// Called once a first activation committed the channel, before it is ready for intake.
     fn adopted(&self, channel: u64, provider: ShadowProvider) {
