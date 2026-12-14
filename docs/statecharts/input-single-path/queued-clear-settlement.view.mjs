@@ -1,7 +1,8 @@
 export const title = "A queued Claude input completes across !clear";
 export const state = (v) => {
   const effect = v.checks.old === 1 ? "A has ✅" : "A has ⏳";
-  const next = v.row === "next" ? "new session running" : "new session can open";
+  const next = v.row === "next" ? "new session running" :
+    v.row === "empty" ? "new session can open" : "old row still present";
   if (!v.cleared) {
     return v.proof === "none" ? effect : `${effect}, terminal evidence seen`;
   }
@@ -15,6 +16,7 @@ export const state = (v) => {
 export const step = (action) => ({
   AcquireProof: "terminal evidence arrives",
   Clear: "!clear commits",
+  DetachAfterCustody: "detach the old inflight row",
   StartSuccessor: "next input starts",
   Restart: "restart keeps old duty",
   ResolveRetained: "recover exact native outcome",

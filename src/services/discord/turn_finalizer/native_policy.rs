@@ -5,7 +5,7 @@ use crate::services::tui_input::human_frame::history::v2::{
     Registry,
     native::{Disposition, Outcome, Ticket, control::Intent},
 };
-use crate::services::turn_orchestrator::policy_close::ControlCustody;
+use crate::services::turn_orchestrator::policy_close::{ClearRowPin, ControlCustody};
 
 struct Custody {
     input: String,
@@ -42,13 +42,59 @@ impl ControlCustody for Custody {
         self.admit_release(operator, None)
     }
 
-    fn admit_clear(&self) -> Result<(), String> {
-        self.history.try_native_clear(&self.namespace, &self.ticket, self.row()?)
+    fn admit_clear(&self) -> Result<Option<ClearRowPin>, String> {
+        let intent = self
+            .history
+            .try_native_clear(&self.namespace, &self.ticket, self.row()?)?;
+        if !intent.validates_clear(&self.namespace, &intent.ticket) {
+            return Ok(None);
+        }
+        let row = intent.row.clone().ok_or("native clear row missing")?;
+        let row = serde_json::from_value(row).map_err(|error| error.to_string())?;
+        let owner = intent
+            .ticket
+            .owning_episode
+            .as_ref()
+            .ok_or("native clear owner missing")?;
+        let source = intent
+            .ticket
+            .source
+            .as_ref()
+            .ok_or("native clear source missing")?;
+        Ok(Some(ClearRowPin {
+            message: owner.user_message_id,
+            generation: owner.generation,
+            turn_nonce: owner.turn_nonce.clone(),
+            execution_nonce: source.target["execution_nonce"]
+                .as_str()
+                .ok_or("native clear execution missing")?
+                .into(),
+            receipt_signature: clear_receipt_signature(&row)?,
+        }))
     }
 
     fn admit_hold_bound(&self, notice_id: uuid::Uuid) -> Result<(), String> {
         self.admit_release(true, Some(notice_id))
     }
+}
+
+pub(in crate::services::discord) fn clear_receipt_signature(
+    row: &crate::services::discord::inflight::InflightTurnState,
+) -> Result<String, String> {
+    let bytes = serde_json::to_vec(&(
+        &row.started_at,
+        row.turn_start_offset,
+        &row.session_id,
+        &row.output_path,
+        row.logical_channel_id,
+        &row.session_key,
+        &row.input_origin_ids,
+        &row.source_message_ids,
+        &row.terminal_receipt,
+        row.silent_turn,
+    ))
+    .map_err(|error| error.to_string())?;
+    Ok(blake3::hash(&bytes).to_hex().to_string())
 }
 
 impl Custody {
@@ -208,10 +254,10 @@ impl NativePrepared {
             intent.row.clone(),
             intent.hold_bound_notice,
         )?;
-        let committed = if outcome.disposition == Disposition::Executed {
+        let committed = if outcome.disposition == Disposition::Executed || intent.clear.is_some() {
             let record = history.try_native_boot_record(&self.namespace, &ticket)?;
             let Some(committed) =
-                super::native_supply::native_completion::settle_controlled_execution(
+                super::native_supply::native_completion::settle_controlled_outcome(
                     shared,
                     &record,
                     &intent,
@@ -329,7 +375,10 @@ fn resolve_clear_blocking(history: &Registry, intent: &Intent) -> Result<Option<
     let Some(through) = intent.clear.as_ref().and_then(|clear| clear.through) else {
         return Ok(None);
     };
-    let source = ticket.source.as_ref().ok_or("native clear source missing")?;
+    let source = ticket
+        .source
+        .as_ref()
+        .ok_or("native clear source missing")?;
     let Some(replay) = o_pending::clear_projection(ticket, through)? else {
         return Ok(None);
     };
@@ -337,9 +386,12 @@ fn resolve_clear_blocking(history: &Registry, intent: &Intent) -> Result<Option<
         .native_classification_for_channel(ticket.channel_id)?
         .registrations
         .into_iter()
-        .filter(|registration| registration.ticket.source.is_none() || registration.matches(&replay.binding))
+        .filter(|registration| {
+            registration.ticket.source.is_none() || registration.matches(&replay.binding)
+        })
         .collect();
-    let mut exact = replay.projection
+    let mut exact = replay
+        .projection
         .analyze(&scoped)?
         .evidence
         .into_iter()
@@ -356,12 +408,18 @@ fn resolve_clear_blocking(history: &Registry, intent: &Intent) -> Result<Option<
             };
             let fingerprint = registrations_fingerprint(&scoped)?;
             history.record_scoped_native_outcome_at_stamp(
-                &intent.namespace, ticket, &outcome, (&fingerprint, &[]),
+                &intent.namespace,
+                ticket,
+                &outcome,
+                (&fingerprint, &[]),
             )?;
         }
         (Some(_), None) => history.finish_native_clear(intent)?,
         (None, None) => {
-            let start = intent.row.as_ref().and_then(|row| row["turn_start_offset"].as_u64())
+            let start = intent
+                .row
+                .as_ref()
+                .and_then(|row| row["turn_start_offset"].as_u64())
                 .map_or(source.offset, |start| start.min(source.offset));
             if replay.through != through
                 || !o_pending::no_clear_completion(ticket.channel_id, source, start, through)?
@@ -372,7 +430,9 @@ fn resolve_clear_blocking(history: &Registry, intent: &Intent) -> Result<Option<
         }
         _ => return Err("native clear completion evidence ambiguous".into()),
     }
-    Ok(history.try_native_settlement(&intent.namespace, ticket)?.outcome)
+    Ok(history
+        .try_native_settlement(&intent.namespace, ticket)?
+        .outcome)
 }
 
 pub(in crate::services::discord::turn_finalizer) fn publish_hold_bound_notice(

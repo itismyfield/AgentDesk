@@ -231,7 +231,11 @@ impl RestoredInput {
         if settlement.outcome.is_none() && pending_clear(&settlement) {
             let intent = serde_json::from_value(settlement.extra["control_intent"].clone())
                 .map_err(|error| error.to_string())?;
-            match super::super::terminal_handler::native_policy::resolve_pending_clear(history, &intent).await {
+            match super::super::terminal_handler::native_policy::resolve_pending_clear(
+                history, &intent,
+            )
+            .await
+            {
                 Ok(Some(_)) => settlement = history.try_native_settlement(namespace, ticket)?,
                 Ok(None) => return Ok(false),
                 Err(error) => {
@@ -244,16 +248,14 @@ impl RestoredInput {
         current.settlement = settlement;
         validate_record(&current)?;
         if let Some(value) = current.settlement.extra.get("control_intent")
-            && current
-                .settlement
-                .outcome
-                .as_ref()
-                .is_some_and(|outcome| outcome.disposition == Disposition::Executed)
+            && current.settlement.outcome.as_ref().is_some_and(|outcome| {
+                outcome.disposition == Disposition::Executed || value["clear"].is_object()
+            })
             && !current.settlement.cleanup_complete
         {
             let intent =
                 serde_json::from_value(value.clone()).map_err(|error| error.to_string())?;
-            let done = super::super::terminal_handler::native_supply::native_completion::settle_controlled_execution(
+            let done = super::super::terminal_handler::native_supply::native_completion::settle_controlled_outcome(
                 shared, &current, &intent, self.key, None,
             ).await?;
             return Ok(done.is_some());
@@ -721,8 +723,13 @@ impl TurnFinalizer {
 #[path = "native_restore_gc_tests.rs"]
 mod gc_tests;
 
-fn pending_clear(settlement: &crate::services::tui_input::human_frame::history::v2::native::Settlement) -> bool {
-    settlement.extra.get("control_intent").is_some_and(|intent| intent["clear"].is_object())
+fn pending_clear(
+    settlement: &crate::services::tui_input::human_frame::history::v2::native::Settlement,
+) -> bool {
+    settlement
+        .extra
+        .get("control_intent")
+        .is_some_and(|intent| intent["clear"].is_object())
 }
 
 pub fn validate_record(record: &RestoredRecord) -> Result<(), String> {

@@ -107,6 +107,7 @@ pub struct ClearPersistence {
     /// Durable input could not be counted, or the mailbox did not answer.
     pub count_unknown: bool,
     pub(super) native_busy: bool,
+    pub native_row_custody: Option<super::policy_close::ClearRowPin>,
     /// The running turn's ids with its absorbed sources and a starting turn's: never waiting.
     pub not_waiting: Vec<MessageId>,
 }
@@ -175,23 +176,29 @@ pub(super) fn clear_channel_state(
             ..Default::default()
         };
     }
-    if active == ActivePolicy::Release
-        && let Err(error) = super::policy_close::admit_clear(state, channel_id)
-    {
-        #[cfg(unix)]
-        let busy = Registry::is_native_control_busy(&error);
-        #[cfg(not(unix))]
-        let busy = false;
-        tracing::debug!(channel_id = channel_id.get(), %error, busy, "clear native input control was refused");
-        return native_refused(busy);
-    }
-    if active == ActivePolicy::Release
-        && state.control_custody.is_some()
+    let native_row_custody = if active == ActivePolicy::Release {
+        match super::policy_close::admit_clear(state, channel_id) {
+            Ok(pin) => pin,
+            Err(error) => {
+                #[cfg(unix)]
+                let busy = Registry::is_native_control_busy(&error);
+                #[cfg(not(unix))]
+                let busy = false;
+                tracing::debug!(channel_id = channel_id.get(), %error, busy, "clear native input control was refused");
+                return native_refused(busy);
+            }
+        }
+    } else {
+        None
+    };
+    if native_row_custody.is_some()
         && let Some(message) = state.active_user_message_id
     {
         state.remint_fence.note_discarded(&[message]);
     }
-    if let Some(result) = queued_head::clear_v2_channel(state, channel_id, &persistence, active) {
+    if let Some(mut result) = queued_head::clear_v2_channel(state, channel_id, &persistence, active)
+    {
+        result.persistence.native_row_custody = native_row_custody;
         return result;
     }
     state.last_persistence = Some(persistence.clone());
@@ -282,6 +289,7 @@ pub(super) fn clear_channel_state(
     state.remint_fence.begin_clear();
     let mut persistence = write_cleared_files(state, channel_id, &persistence, disk_trusted);
     persistence.not_waiting = not_waiting;
+    persistence.native_row_custody = native_row_custody;
     persistence.count_unknown = marker_unreadable || queue_unreadable || unknown_reservation;
     let removed_inputs = (queue_exit_events.iter())
         .map(|event| event.intervention.clone())

@@ -34,13 +34,22 @@ pub trait ControlCustody: Send + Sync {
     ) -> bool;
     fn admit(&self, operator: bool) -> Result<(), String>;
 
-    fn admit_clear(&self) -> Result<(), String> {
-        self.admit(false)
+    fn admit_clear(&self) -> Result<Option<ClearRowPin>, String> {
+        self.admit(false).map(|()| None)
     }
 
     fn admit_hold_bound(&self, _notice_id: uuid::Uuid) -> Result<(), String> {
         Err("native custody cannot bind a hold-bound notice".into())
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClearRowPin {
+    pub message: u64,
+    pub generation: u64,
+    pub turn_nonce: String,
+    pub execution_nonce: String,
+    pub receipt_signature: String,
 }
 
 pub(super) struct InstallCustody {
@@ -91,23 +100,31 @@ pub(super) fn admit_control_with_notice(
     operator: bool,
     notice_id: Option<uuid::Uuid>,
 ) -> Result<(), String> {
-    checked_custody(state, channel, |custody| match notice_id {
+    let Some(custody) = checked_custody(state, channel)? else {
+        return Ok(());
+    };
+    match notice_id {
         Some(id) => custody.admit_hold_bound(id),
         None => custody.admit(operator),
-    })
+    }
 }
 
-pub(super) fn admit_clear(state: &ChannelMailboxState, channel: ChannelId) -> Result<(), String> {
-    checked_custody(state, channel, |custody| custody.admit_clear())
+pub(super) fn admit_clear(
+    state: &ChannelMailboxState,
+    channel: ChannelId,
+) -> Result<Option<ClearRowPin>, String> {
+    match checked_custody(state, channel)? {
+        Some(custody) => custody.admit_clear(),
+        None => Ok(None),
+    }
 }
 
 fn checked_custody(
     state: &ChannelMailboxState,
     channel: ChannelId,
-    admit: impl FnOnce(&dyn ControlCustody) -> Result<(), String>,
-) -> Result<(), String> {
+) -> Result<Option<&dyn ControlCustody>, String> {
     let Some(custody) = &state.control_custody else {
-        return Ok(());
+        return Ok(None);
     };
     if !custody.owns(
         channel,
@@ -117,7 +134,7 @@ fn checked_custody(
     ) {
         return Err("native control custody superseded".into());
     }
-    admit(custody.as_ref())
+    Ok(Some(custody.as_ref()))
 }
 
 pub trait PolicyReceipt: Send {

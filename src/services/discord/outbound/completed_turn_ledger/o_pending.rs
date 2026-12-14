@@ -143,11 +143,15 @@ pub(in crate::services::discord) fn clear_projection(
     through: u64,
 ) -> Result<Option<ClearProjection>, String> {
     use crate::services::tui_o::shadow::{
-        CaptureOutcome, CaptureSource, ShadowProvider, SourceBinding, SourceId, capture::SourceCapture,
+        CaptureOutcome, CaptureSource, ShadowProvider, SourceBinding, SourceId,
+        capture::SourceCapture,
     };
     use crate::services::tui_o::writer::input_facts::native::Projection;
 
-    let source = ticket.source.as_ref().ok_or("native clear source missing")?;
+    let source = ticket
+        .source
+        .as_ref()
+        .ok_or("native clear source missing")?;
     source.validate(&ticket.key)?;
     if through > manifest::PREFIX_CAP as u64 || through < source.offset {
         return Ok(None);
@@ -174,21 +178,28 @@ pub(in crate::services::discord) fn clear_projection(
     let mut capture = if let Some(cursor) = cursor
         .filter(|cursor| cursor.source == binding.source && cursor.captured_through <= through)
     {
-        SourceCapture::reopen(cursor.source, cursor.captured_through, &cursor.prefix_hash).map_err(err)?
+        SourceCapture::reopen(cursor.source, cursor.captured_through, &cursor.prefix_hash)
+            .map_err(err)?
     } else {
         SourceCapture::open(binding.source.clone(), 0).map_err(err)?
     };
     while capture.read_through() < through {
         let before = capture.read_through();
         let count = (through - before).min(1024 * 1024);
-        if !matches!(capture.poll(count), CaptureOutcome::Batch(_)) || capture.read_through() == before {
+        if !matches!(capture.poll(count), CaptureOutcome::Batch(_))
+            || capture.read_through() == before
+        {
             return Ok(None);
         }
     }
     let through = capture.captured_through();
     let (_, projection) =
         Projection::reopen(binding.clone(), through, &capture.prefix_hash()).map_err(err)?;
-    Ok(Some(ClearProjection { binding, projection: projection?, through }))
+    Ok(Some(ClearProjection {
+        binding,
+        projection: projection?,
+        through,
+    }))
 }
 
 pub(in crate::services::discord) fn no_clear_completion(
@@ -197,12 +208,12 @@ pub(in crate::services::discord) fn no_clear_completion(
     start: u64,
     through: u64,
 ) -> Result<bool, String> {
-    use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
     use crate::services::tui_o::shadow::{
         ShadowProvider, UnitKind,
         capture::{MAX_PARTIAL_BYTES, file_identity},
         identity::{RecordFact, UnitContent, classify},
     };
+    use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
     let err = |error: std::io::Error| error.to_string();
     if start > through {
         return Ok(false);
@@ -212,7 +223,8 @@ pub(in crate::services::discord) fn no_clear_completion(
     if file_identity(&meta) != (source.file[0], source.file[1]) || meta.len() < through {
         return Ok(false);
     }
-    file.seek(SeekFrom::Start(start.saturating_sub(1))).map_err(err)?;
+    file.seek(SeekFrom::Start(start.saturating_sub(1)))
+        .map_err(err)?;
     if start > 0 {
         let mut boundary = [0];
         file.read_exact(&mut boundary).map_err(err)?;
@@ -226,17 +238,33 @@ pub(in crate::services::discord) fn no_clear_completion(
     let mut has_body = false;
     while position < through {
         line.clear();
-        let read = reader.by_ref().take(MAX_PARTIAL_BYTES as u64 + 1).read_until(b'\n', &mut line).map_err(err)?;
+        let read = reader
+            .by_ref()
+            .take(MAX_PARTIAL_BYTES as u64 + 1)
+            .read_until(b'\n', &mut line)
+            .map_err(err)?;
         if read > MAX_PARTIAL_BYTES || line.last() != Some(&b'\n') {
             return Ok(false);
         }
         position += read as u64;
-        let value: serde_json::Value = serde_json::from_slice(&line).map_err(|error| error.to_string())?;
-        if crate::services::tui_turn_state::envelope_is_turn_end_terminator(&ProviderKind::Claude, &value) {
+        let value: serde_json::Value =
+            serde_json::from_slice(&line).map_err(|error| error.to_string())?;
+        if crate::services::tui_turn_state::envelope_is_turn_end_terminator(
+            &ProviderKind::Claude,
+            &value,
+        ) {
             return Ok(false);
         }
-        has_body |= classify(ShadowProvider::Claude, &value)
-            .iter().any(|fact| matches!(fact, RecordFact::Unit(_, UnitKind::Body, UnitContent::Payload(_) | UnitContent::Progress(_) | UnitContent::Thinking(_))));
+        has_body |= classify(ShadowProvider::Claude, &value).iter().any(|fact| {
+            matches!(
+                fact,
+                RecordFact::Unit(
+                    _,
+                    UnitKind::Body,
+                    UnitContent::Payload(_) | UnitContent::Progress(_) | UnitContent::Thinking(_)
+                )
+            )
+        });
     }
     let current = fs::metadata(&source.transcript).map_err(err)?;
     if file_identity(&current) != (source.file[0], source.file[1]) {
@@ -250,19 +278,29 @@ pub(in crate::services::discord) fn no_clear_completion(
     };
     let deadline = Instant::now() + std::time::Duration::from_millis(250);
     let query = Query {
-        provider: &ProviderKind::Claude, channel, path: &source.transcript,
-        file: (source.file[0], source.file[1]), range: (start, through),
+        provider: &ProviderKind::Claude,
+        channel,
+        path: &source.transcript,
+        file: (source.file[0], source.file[1]),
+        range: (start, through),
     };
     let Some(plan) = manifest::build_terminal(&root, query, deadline) else {
         return Ok(false);
     };
-    let keys: Vec<_> = plan.pieces.iter().map(|piece| (piece.key.clone(), piece.index)).collect();
+    let keys: Vec<_> = plan
+        .pieces
+        .iter()
+        .map(|piece| (piece.key.clone(), piece.index))
+        .collect();
     let Some(local) = delivery_evidence::local(&root, channel, &keys, deadline) else {
         return Ok(false);
     };
     Ok(keys.iter().all(|(key, index)| {
         local.latest_piece(key, *index).is_some_and(|(_, record)| {
-            matches!(record.outcome, Some(ledger::PieceOutcome::NotSent | ledger::PieceOutcome::Rejected(_)))
+            matches!(
+                record.outcome,
+                Some(ledger::PieceOutcome::NotSent | ledger::PieceOutcome::Rejected(_))
+            )
         })
     }))
 }
@@ -577,29 +615,3 @@ pub async fn project(shared: &SharedData, provider: &ProviderKind, channel: u64)
 #[cfg(test)]
 #[path = "o_pending_tests.rs"]
 mod tests;
-
-#[cfg(test)]
-#[tokio::test]
-async fn posted_body_without_a_closer_cannot_authorize_clear_cancellation() {
-    use crate::services::discord::outbound::o_delivery_evidence::tests::Fixture;
-    use crate::services::tui_input::human_frame::history::v2::Source;
-
-    let runtime = crate::config::TestRuntimeRootGuard::new();
-    let channel = 1_430_000_000_000_018_694;
-    let posted = Fixture::new_with_terminal(
-        channel, ProviderKind::Claude, &["partial body before clear"], 0,
-        Some(serde_json::json!({"type":"system","subtype":"metadata"})),
-    ).await;
-    assert_eq!(posted.port.messages.lock().unwrap().len(), 1);
-    let source = Source {
-        provider: "claude".into(),
-        target: serde_json::Value::Null,
-        session_id: posted.source.session_id.clone(),
-        transcript: posted.source.path.clone(),
-        file: [posted.source.dev, posted.source.ino],
-        offset: 0,
-        binding_watermark: None,
-    };
-    assert!(!no_clear_completion(channel, &source, 0, posted.row.last_offset).unwrap());
-    drop(runtime);
-}

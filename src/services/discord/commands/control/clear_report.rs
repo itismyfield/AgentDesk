@@ -39,6 +39,8 @@ pub(in crate::services::discord) struct ClearReport {
     /// The session transition stayed held past its wait, so the clear went ahead without it.
     pub(super) transition_busy: bool,
     pub(super) turn_removed: bool,
+    pub(super) native_row_custody:
+        Option<crate::services::turn_orchestrator::policy_close::ClearRowPin>,
     pub(super) stop_unconfirmed: bool,
     pub(super) end_unconfirmed: bool,
     pub(super) previous_session_unconfirmed: bool,
@@ -151,6 +153,7 @@ impl ClearReport {
     /// source id once, without the active or starting turn's.
     pub(super) fn absorb(&mut self, cleared: &ClearChannelResult) {
         self.turn_removed = cleared.removed_token.is_some();
+        self.native_row_custody = cleared.persistence.native_row_custody.clone();
         self.retried.extend_from_slice(&cleared.persistence.retried);
         self.failed.extend_from_slice(&cleared.persistence.failed);
         self.discarded = (!cleared.persistence.count_unknown).then(|| {

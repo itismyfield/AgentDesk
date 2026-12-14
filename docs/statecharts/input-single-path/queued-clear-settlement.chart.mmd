@@ -4,24 +4,33 @@ title: "A queued Claude input completes across !clear"
 stateDiagram-v2
   s0: A has #9203;
   s1: A has #9203;, terminal evidence seen
-  s2: A has #9203;, old result unresolved, new session can open
-  s3: A has #9203;, exact result recovered, new session can open
-  s4: A has #9203;, old result unresolved, new session running
-  s5: A has #9203;, exact result recovered, new session running
-  s6: A has #9989;, exact result recovered, new session can open
-  s7: A has #9989;, cleanup acknowledged, new session can open
-  s8: A has #9989;, exact result recovered, new session running
-  s9: A has #9989;, cleanup acknowledged, new session running
+  s2: A has #9203;, old result unresolved, old row still present
+  s3: A has #9203;, exact result recovered, old row still present
+  s4: A has #9203;, old result unresolved, new session can open
+  s5: A has #9203;, exact result recovered, new session can open
+  s6: A has #9989;, exact result recovered, old row still present
+  s7: A has #9203;, old result unresolved, new session running
+  s8: A has #9989;, cleanup acknowledged, new session can open
+  s9: A has #9203;, exact result recovered, new session running
+  s10: A has #9989;, exact result recovered, new session can open
+  s11: A has #9989;, cleanup acknowledged, new session running
+  s12: A has #9989;, exact result recovered, new session running
   [*] --> s0
   s0 --> s1: terminal evidence arrives
   s1 --> s2: !clear commits
   s2 --> s3: recover exact native outcome
-  s2 --> s4: next input starts
-  s3 --> s5: next input starts
+  s2 --> s4: detach the old inflight row
+  s3 --> s5: detach the old inflight row
   s3 --> s6: old #9203; removed, #9989; added
   s4 --> s5: recover exact native outcome
-  s5 --> s8: old #9203; removed, #9989; added
-  s6 --> s7: cleanup acknowledged
-  s6 --> s8: next input starts
-  s7 --> s9: next input starts
-  s8 --> s9: cleanup acknowledged
+  s4 --> s7: next input starts
+  s5 --> s9: next input starts
+  s5 --> s10: old #9203; removed, #9989; added
+  s6 --> s8: cleanup acknowledged
+  s6 --> s10: detach the old inflight row
+  s7 --> s9: recover exact native outcome
+  s8 --> s11: next input starts
+  s9 --> s12: old #9203; removed, #9989; added
+  s10 --> s8: cleanup acknowledged
+  s10 --> s12: next input starts
+  s12 --> s11: cleanup acknowledged

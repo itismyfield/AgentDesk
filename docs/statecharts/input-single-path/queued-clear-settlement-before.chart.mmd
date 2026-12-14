@@ -12,16 +12,14 @@ stateDiagram-v2
   class lg2 repeats
   s0: A has #9203;
   s1: A has #9203;, terminal evidence seen
-  s2: A has #9203;, new session can open
+  s2: A has #9203;, old row still present
   s3: A has #9203;, cleanup acknowledged, new session can open
-  s4: A has #9203;, new session running
-  s5: A has #9203;, cleanup acknowledged, new session running
+  s4: A has #9203;, cleanup acknowledged, new session running
   [*] --> s0
   s0 --> s1: terminal evidence arrives
   s1 --> s2: !clear commits
   s2 --> s3: clear discards the old duty
-  s2 --> s4: next input starts
-  s3 --> s5: next input starts
+  s3 --> s4: next input starts
   classDef breaks fill:#ffecee,stroke:#e72e3b,stroke-width:2.5px,color:#cd2834
   class s0 bugPath
   class s1 bugPath
@@ -31,4 +29,3 @@ stateDiagram-v2
   class s3 bugPath
   class s4 breaks
   class s4 repeats
-  class s5 breaks

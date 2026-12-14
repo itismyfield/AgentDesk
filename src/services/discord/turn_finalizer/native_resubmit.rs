@@ -337,8 +337,10 @@ impl Port {
                     };
                     let (ns, t) = input.identity();
                     match history.native_settlement(ns, t) {
-                        Ok(saved) if !saved.cleanup_complete
-                            && (saved.outcome.is_some() || input.has_pending_clear()) => {
+                        Ok(saved)
+                            if !saved.cleanup_complete
+                                && (saved.outcome.is_some() || input.has_pending_clear()) =>
+                        {
                             let job = Job::Boot(Box::new(input), history.clone(), None);
                             jobs.insert(id, Some(job));
                         }
@@ -360,7 +362,8 @@ impl Port {
                 }
                 _ => None,
             };
-            let clear_debt = matches!(&job, Some(Job::Boot(input, _, _)) if input.has_pending_clear());
+            let clear_debt =
+                matches!(&job, Some(Job::Boot(input, _, _)) if input.has_pending_clear());
             let result = match job {
                 Some(job) => self.submit(&id, job).await,
                 None => Ok(false),
@@ -380,8 +383,13 @@ impl Port {
             if let Some(stamp) = &stamp {
                 let mut stamp = stamp.clone();
                 stamp.executed_live = executed;
-                self.retried
-                    .record_with_clear((id, self.channel), stamp, &result, failures, clear_debt);
+                self.retried.record_with_clear(
+                    (id, self.channel),
+                    stamp,
+                    &result,
+                    failures,
+                    clear_debt,
+                );
             } else {
                 self.retried.forget(&id);
             }

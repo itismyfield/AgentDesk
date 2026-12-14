@@ -181,7 +181,8 @@ async fn clear_and_finish_original_reaction(already_posted: bool) {
 
     use crate::services::discord::outbound::o_delivery_evidence::tests::Fixture as Posted;
     use crate::services::tui_input::human_frame::history::v2::{
-        Registry, native::{Episode, Ticket},
+        Registry,
+        native::{Episode, Ticket},
     };
     use crate::services::tui_o::store::{delivery_evidence, ledger::PieceOutcome};
 
@@ -195,11 +196,18 @@ async fn clear_and_finish_original_reaction(already_posted: bool) {
         assert_eq!(answer.port.messages.lock().unwrap().len(), 1);
         let piece = &plan.pieces[0];
         let snapshot = delivery_evidence::local(
-            &answer.root, channel, &[(piece.key.clone(), piece.index)], Instant::now() + WAIT_CAP,
+            &answer.root,
+            channel,
+            &[(piece.key.clone(), piece.index)],
+            Instant::now() + WAIT_CAP,
         )
         .unwrap();
         assert!(matches!(
-            snapshot.latest_piece(&piece.key, piece.index).unwrap().1.outcome,
+            snapshot
+                .latest_piece(&piece.key, piece.index)
+                .unwrap()
+                .1
+                .outcome,
             Some(PieceOutcome::Posted(_))
         ));
 
@@ -227,7 +235,11 @@ async fn clear_and_finish_original_reaction(already_posted: bool) {
         };
         history.prepare_native(NS, &ticket).unwrap();
         posted = Some(answer);
-        Fixture { history, ticket, input }
+        Fixture {
+            history,
+            ticket,
+            input,
+        }
     } else {
         Fixture::at(fixture.root.join("clear.json"), channel, true)
     };
@@ -284,7 +296,10 @@ async fn clear_and_finish_original_reaction(already_posted: bool) {
     assert!(!pending.cleanup_complete);
     if let Some(posted) = posted.as_ref() {
         use std::io::Write;
-        let mut transcript = std::fs::OpenOptions::new().append(true).open(&posted.source.path).unwrap();
+        let mut transcript = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&posted.source.path)
+            .unwrap();
         transcript.write_all(br#"{"type":"system""#).unwrap();
     }
 
@@ -302,9 +317,17 @@ async fn clear_and_finish_original_reaction(already_posted: bool) {
     .unwrap();
     let mailbox = shared.mailbox(key.channel_id);
     assert!(mailbox.cancel_token().await.unwrap().is_none());
-    let rerun = Arc::new(CancelToken::from_persisted_turn_nonce(Some("obsolete-remint".into())));
+    let rerun = Arc::new(CancelToken::from_persisted_turn_nonce(Some(
+        "obsolete-remint".into(),
+    )));
     assert_eq!(
-        mailbox.recovery_kickoff(rerun, poise::serenity_prelude::UserId::new(7), Some(message)).await,
+        mailbox
+            .recovery_kickoff(
+                rerun,
+                poise::serenity_prelude::UserId::new(7),
+                Some(message)
+            )
+            .await,
         crate::services::turn_orchestrator::RecoveryKickoffResult::Unavailable,
     );
     let next_actor = Arc::new(CancelToken::from_persisted_turn_nonce(Some(
@@ -342,7 +365,7 @@ async fn clear_and_finish_original_reaction(already_posted: bool) {
     successor_row.turn_nonce = next_actor.turn_nonce().map(str::to_owned);
     successor_row.born_generation = key.generation;
     successor_row.hosted_execution_nonce = Some("successor-execution".into());
-    inflight::save_inflight_state(&successor_row).unwrap();
+    inflight::save_inflight_state_create_new(&successor_row).unwrap();
     assert!(
         tv::note_intake_turn_started_current(
             &shared,
@@ -361,11 +384,18 @@ async fn clear_and_finish_original_reaction(already_posted: bool) {
         let bytes = std::fs::read(&posted.source.path).unwrap();
         let original = &bytes[..posted.row.last_offset as usize];
         use std::io::Write;
-        let mut file = std::fs::OpenOptions::new().append(true).open(&posted.source.path).unwrap();
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&posted.source.path)
+            .unwrap();
         file.write_all(b",\"subtype\":\"metadata\"}\n").unwrap();
         file.write_all(original).unwrap();
         assert_eq!(
-            f.history.receipt(NS, &f.ticket.key, (&posted.source.path, 0, "user", Some("input"), "input")),
+            f.history.receipt(
+                NS,
+                &f.ticket.key,
+                (&posted.source.path, 0, "user", Some("input"), "input")
+            ),
             Some(true),
         );
     }
@@ -385,7 +415,12 @@ async fn clear_and_finish_original_reaction(already_posted: bool) {
         WAIT_CAP,
     )
     .await;
-    let outcome = f.history.try_native_settlement(NS, &f.ticket).unwrap().outcome.unwrap();
+    let outcome = f
+        .history
+        .try_native_settlement(NS, &f.ticket)
+        .unwrap()
+        .outcome
+        .unwrap();
     assert_eq!(outcome.disposition, Disposition::Executed);
     if let Some(posted) = posted.as_ref() {
         assert_eq!(outcome.range.unwrap()[1], posted.row.last_offset);
@@ -442,6 +477,37 @@ async fn clear_and_finish_original_reaction(already_posted: bool) {
 }
 
 #[tokio::test]
+async fn posted_body_without_a_closer_at_clear_cannot_authorize_cancellation() {
+    use crate::services::discord::outbound::{
+        completed_turn_ledger::o_pending, o_delivery_evidence::tests::Fixture as Posted,
+    };
+    use crate::services::tui_input::human_frame::history::v2::Source;
+
+    let runtime = TestRuntimeRootGuard::new();
+    let channel = 1_430_000_000_000_018_694;
+    let posted = Posted::typed_with_prefix(channel, &["body before the closer"], 0).await;
+    assert_eq!(posted.port.messages.lock().unwrap().len(), 1);
+    let bytes = std::fs::read(&posted.source.path).unwrap();
+    let through = bytes[..bytes.len() - 1]
+        .iter()
+        .rposition(|byte| *byte == b'\n')
+        .unwrap() as u64
+        + 1;
+    let source = Source {
+        provider: "claude".into(),
+        target: serde_json::Value::Null,
+        session_id: posted.source.session_id.clone(),
+        transcript: posted.source.path.clone(),
+        file: [posted.source.dev, posted.source.ino],
+        offset: 0,
+        binding_watermark: None,
+    };
+    assert!(!o_pending::no_clear_completion(channel, &source, 0, through).unwrap());
+    drop(posted);
+    drop(runtime);
+}
+
+#[tokio::test]
 async fn boot_recovers_a_retained_clear_before_native_outcome_pg() {
     use crate::services::discord::{admin_host_guard::tests::Recorder, turn_view_reconciler as tv};
     use poise::serenity_prelude::MessageId;
@@ -456,27 +522,54 @@ async fn boot_recovers_a_retained_clear_before_native_outcome_pg() {
     let channel = ChannelId::new(row.channel_id);
     let message = MessageId::new(row.user_msg_id);
     let old = fixture.shared(1);
-    assert!(tv::note_intake_turn_started_current(
-        &old, &api.http, channel, message, "queued_replay_input_started",
-    ).await);
+    assert!(
+        tv::note_intake_turn_started_current(
+            &old,
+            &api.http,
+            channel,
+            message,
+            "queued_replay_input_started",
+        )
+        .await
+    );
     assert_eq!(old.turn_view_reconciler.ops().last().unwrap().emoji, '⏳');
 
-    f.history.try_native_clear(NS, &f.ticket, Some(serde_json::to_value(&row).unwrap())).unwrap();
+    f.history
+        .try_native_clear(NS, &f.ticket, Some(serde_json::to_value(&row).unwrap()))
+        .unwrap();
     let saved = f.history.try_native_settlement(NS, &f.ticket).unwrap();
     assert!(saved.outcome.is_none());
+    assert_eq!(
+        inflight::GuardedClearOutcome::for_native_snapshot_with_detail(
+            &ProviderKind::Claude,
+            &row,
+            false
+        )
+        .0,
+        inflight::GuardedClearOutcome::Cleared,
+    );
 
     let booted = fixture.shared(2);
     fixture.restore(&booted).await;
     assert!(cleanup_complete(&f));
     assert_eq!(
-        f.history.try_native_settlement(NS, &f.ticket).unwrap().outcome.unwrap().disposition,
+        f.history
+            .try_native_settlement(NS, &f.ticket)
+            .unwrap()
+            .outcome
+            .unwrap()
+            .disposition,
         Disposition::Executed,
     );
     let target = tv::TurnViewTarget::intake_user_message(channel, message);
     assert_eq!(
-        booted.turn_view_reconciler.ops().into_iter()
+        booted
+            .turn_view_reconciler
+            .ops()
+            .into_iter()
             .filter(|operation| operation.target == target)
-            .map(|operation| (operation.emoji, operation.add)).collect::<Vec<_>>(),
+            .map(|operation| (operation.emoji, operation.add))
+            .collect::<Vec<_>>(),
         [('⏳', false), ('✅', true)],
     );
     drop(rest);

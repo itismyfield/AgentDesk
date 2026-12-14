@@ -23,8 +23,12 @@ RetireBeforeSettlement ==
     /\ cleared /\ ~Preserve /\ row = "old"
     /\ row' = "empty" /\ ack' = TRUE /\ receipt' = terminal
     /\ UNCHANGED <<proof, terminal, cleared, retained, hourglass, checks, restarted>>
+DetachAfterCustody ==
+    /\ cleared /\ retained /\ row = "old"
+    /\ row' = "empty"
+    /\ UNCHANGED <<proof, terminal, cleared, retained, receipt, hourglass, checks, ack, restarted>>
 StartSuccessor ==
-    /\ cleared /\ row # "next"
+    /\ cleared /\ row = "empty"
     /\ row' = "next" /\ hourglass' = hourglass \cup {"next"}
     /\ UNCHANGED <<proof, terminal, cleared, retained, receipt, checks, ack, restarted>>
 Restart ==
@@ -49,11 +53,11 @@ Finish ==
     /\ receipt' = terminal /\ row' = IF row = "old" THEN "empty" ELSE row
     /\ UNCHANGED <<proof, terminal, cleared, hourglass, checks, restarted>>
 
-Next == AcquireProof \/ Clear \/ RetireBeforeSettlement \/ StartSuccessor
+Next == AcquireProof \/ Clear \/ RetireBeforeSettlement \/ DetachAfterCustody \/ StartSuccessor
         \/ Restart \/ ResolveRetained \/ RecordBeforeRetire \/ Finish
 Spec == Init /\ [][Next]_vars
         /\ WF_vars(AcquireProof) /\ WF_vars(Clear)
-        /\ WF_vars(StartSuccessor) /\ WF_vars(ResolveRetained)
+        /\ WF_vars(DetachAfterCustody) /\ WF_vars(StartSuccessor) /\ WF_vars(ResolveRetained)
         /\ WF_vars(RecordBeforeRetire) /\ WF_vars(RetireBeforeSettlement) /\ WF_vars(Finish)
 NoFalseCancellation == OwnProof => terminal # "cancelled"
 NoLostCompletionCustody ==

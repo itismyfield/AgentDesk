@@ -90,7 +90,7 @@ pub async fn record(
     }
 }
 
-pub(in crate::services::discord::turn_finalizer) async fn settle_controlled_execution(
+pub(in crate::services::discord::turn_finalizer) async fn settle_controlled_outcome(
     shared: &Arc<SharedData>,
     record: &crate::services::tui_input::human_frame::history::v2::native::RestoredRecord,
     intent: &crate::services::tui_input::human_frame::history::v2::native::control::Intent,
@@ -104,11 +104,12 @@ pub(in crate::services::discord::turn_finalizer) async fn settle_controlled_exec
         .source
         .as_ref()
         .ok_or("native control source missing")?;
-    if settlement
+    let disposition = &settlement
         .outcome
         .as_ref()
-        .map(|outcome| &outcome.disposition)
-        != Some(&Disposition::Executed)
+        .ok_or("native control outcome missing")?
+        .disposition;
+    if (*disposition != Disposition::Executed && intent.clear.is_none())
         || intent.namespace != record.namespace
         || intent.ticket != *ticket
         || intent.row.as_ref().is_some_and(|row| !intent.owns_row(row))
@@ -147,11 +148,13 @@ pub(in crate::services::discord::turn_finalizer) async fn settle_controlled_exec
     }) {
         return Ok(None);
     }
-    let Some(committed) =
-        super::super::record_native_terminal(shared, row, &Disposition::Executed).await
+    let Some(committed) = super::super::record_native_terminal(shared, row, disposition).await
     else {
         return Ok(None);
     };
+    if *disposition != Disposition::Executed {
+        return Ok(Some(committed));
+    }
     if let Some(mailbox) = shared.mailbox_peek(key.channel_id) {
         let active = mailbox.snapshot().await;
         if active.active_user_message_id.map(|id| id.get()) == Some(row.user_msg_id)
@@ -180,7 +183,10 @@ pub(in crate::services::discord::turn_finalizer) async fn record_live(
     work: &super::super::NativeCleanup,
 ) {
     if let Some((key, actor)) = &work.admission.cleanup
-        && !settlement.extra.contains_key("control_intent")
+        && !settlement
+            .extra
+            .get("control_intent")
+            .is_some_and(|intent| intent["clear"].is_object())
     {
         record(
             shared,

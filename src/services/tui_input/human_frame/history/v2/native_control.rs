@@ -35,7 +35,8 @@ impl ClearBoundary {
             .ok()
             .filter(|meta| {
                 meta.is_file()
-                    && crate::services::tui_o::shadow::capture::file_identity(meta) == (source.file[0], source.file[1])
+                    && crate::services::tui_o::shadow::capture::file_identity(meta)
+                        == (source.file[0], source.file[1])
                     && meta.len() >= source.offset
             })
             .map(|meta| meta.len());
@@ -349,7 +350,14 @@ impl Registry {
         row: Option<Value>,
         hold_bound_notice: Option<uuid::Uuid>,
     ) -> Result<(), String> {
-        self.try_control(namespace, ticket, disposition, row, Control::Release(hold_bound_notice))
+        self.try_control(
+            namespace,
+            ticket,
+            disposition,
+            row,
+            Control::Release(hold_bound_notice),
+        )
+        .map(drop)
     }
 
     #[track_caller]
@@ -358,8 +366,14 @@ impl Registry {
         namespace: &str,
         ticket: &Ticket,
         row: Option<Value>,
-    ) -> Result<(), String> {
-        self.try_control(namespace, ticket, Disposition::Cancelled, row, Control::Clear)
+    ) -> Result<Intent, String> {
+        self.try_control(
+            namespace,
+            ticket,
+            Disposition::Cancelled,
+            row,
+            Control::Clear,
+        )
     }
 
     #[track_caller]
@@ -371,6 +385,7 @@ impl Registry {
             None,
             Control::FinishClear(intent),
         )
+        .map(drop)
     }
 
     fn try_control(
@@ -380,7 +395,7 @@ impl Registry {
         disposition: Disposition,
         row: Option<Value>,
         control: Control<'_>,
-    ) -> Result<(), String> {
+    ) -> Result<Intent, String> {
         let hold_bound_notice = match control {
             Control::Release(notice) => notice,
             _ => None,
@@ -418,7 +433,9 @@ impl Registry {
                 {
                     return Err("native control ownership/key evidence missing".into());
                 }
-                let existing: Option<Intent> = current.extra.get("control_intent")
+                let existing: Option<Intent> = current
+                    .extra
+                    .get("control_intent")
                     .cloned()
                     .map(serde_json::from_value)
                     .transpose()
@@ -455,9 +472,7 @@ impl Registry {
                                 .into(),
                         );
                     }
-                    let clear = if matches!(control, Control::Clear)
-                        && current.outcome.is_none() && row.is_some()
-                    {
+                    let clear = if matches!(control, Control::Clear) && row.is_some() {
                         expected.source.as_ref().map(ClearBoundary::capture)
                     } else {
                         None
@@ -472,7 +487,8 @@ impl Registry {
                     };
                     merge_source(&intent.ticket.key, None, intent.ticket.source.as_ref())?;
                     if intent.row.as_ref().is_some_and(|row| !intent.owns_row(row))
-                        || (intent.clear.is_some() && !intent.validates_clear(namespace, &intent.ticket))
+                        || (intent.clear.is_some()
+                            && !intent.validates_clear(namespace, &intent.ticket))
                     {
                         return Err("native control row belongs to another execution".into());
                     }
@@ -493,9 +509,9 @@ impl Registry {
                 } else {
                     None
                 };
-                Ok((control_intent, outcome))
+                Ok((control_intent, outcome, intent))
             },
-            |state, (control_intent, outcome)| {
+            |state, (control_intent, outcome, intent)| {
                 with_settlement(state, namespace, &ticket.key, |native| {
                     if let Some(control_intent) = control_intent {
                         native.extra.insert("control_intent".into(), control_intent);
@@ -505,7 +521,7 @@ impl Registry {
                     }
                 })?;
                 state.version = 3;
-                Ok(())
+                Ok(intent)
             },
         )
     }
