@@ -2459,12 +2459,13 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/claude/herdr_turn.rs`
 - `src/services/claude_tui/hook_relay/ordered_queue.rs`
 - `src/services/codex.rs`
-- `src/services/codex/herdr_turn.rs`
 - `src/services/codex_tmux_wrapper.rs`
 - `src/services/codex_tui/input.rs`
 - `src/services/discord/commands/control.rs`
+- `src/services/discord/commands/restart/herdr.rs`
 - `src/services/discord/health/relay_state/lease.rs`
 - `src/services/discord/health/snapshot.rs`
+- `src/services/discord/herdr_terminate.rs`
 - `src/services/discord/recovery_engine/restore_inflight.rs`
 - `src/services/discord/router/intake_gate.rs`
 - `src/services/discord/router/message_handler/headless_turn.rs`
