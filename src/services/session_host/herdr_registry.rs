@@ -269,6 +269,14 @@ impl HerdrRegistry {
         stored: Option<&HostedExecution>,
     ) -> Result<(), &'static str> {
         stored
+            .filter(|record| {
+                record.state == HostedState::Bound
+                    && record.expected.is_some()
+                    && record
+                        .location
+                        .as_ref()
+                        .is_some_and(|location| location.execution_node == record.owner.owner_node)
+            })
             .and_then(|stored| self.host_for_execution(stored))
             .map(|host| host as &dyn InteractiveSessionHost)
             .unwrap_or(&UnconfiguredHerdrHost)
