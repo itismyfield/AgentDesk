@@ -156,7 +156,9 @@ async fn clear(
             channel_id = candidate.target.channel_id.get(),
             message_id = candidate.target.message_id.get(),
             native_residue,
-            source = if native_residue {
+            source = if candidate.classifier_abort.is_some() {
+                CLASSIFIER_ABORT_SOURCE
+            } else if native_residue {
                 NATIVE_RESIDUE
             } else {
                 INTAKE_RETENTION_SOURCE
@@ -267,9 +269,6 @@ async fn clear_locked(
     if !terminal
         && let Some((reason, detail)) = native_hold_reason(shared, target, settled_generation).await
     {
-        if classifier_abort.is_some() {
-            return Err((reason, detail));
-        }
         let Ok(overdue) = cutoff.duration_since(modified) else {
             return Err((reason, detail));
         };
