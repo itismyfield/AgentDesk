@@ -23,6 +23,7 @@ use crate::services::tui_o::writer::binding::{
 use crate::services::tui_o::writer::codex_adoption::scan::{Scanned, scan};
 use crate::services::tui_o::writer::codex_adoption::{Parse, Suffix};
 use crate::services::tui_o::writer::{deferred, late_adopt, renumbered};
+use crate::services::tui_prompt_dedupe::binding_events::claude_fold;
 
 use super::recover::{Recovered, recover_boot};
 
@@ -320,11 +321,23 @@ pub(in crate::services::tui_o::writer) async fn prelaunch_once<I: HostIo>(
     candidate: &Candidate,
     (gate, prelaunch): (&OwnershipGate, bool),
 ) -> Result<bool, String> {
+    let fresh_thread =
+        !prelaunch && provider == ShadowProvider::Claude && candidate.child_surface().is_some();
     let history = || {
         if prelaunch {
             return log.binding_events_since(channel, 0);
         }
         let events = log.binding_history(channel)?;
+        if fresh_thread {
+            return if io.execution_permit(channel).is_none()
+                && events.is_empty()
+                && claude_fold::read_thread_resumes(channel).is_ok_and(|resumes| resumes.is_empty())
+            {
+                Ok(events)
+            } else {
+                Err("a fresh thread requires no execution, binding or resume history".into())
+            };
+        }
         if events.iter().any(names_source)
             || logged(&events).is_err_and(|r| r.hold == adoption::Hold::Binding)
         {
@@ -340,9 +353,10 @@ pub(in crate::services::tui_o::writer) async fn prelaunch_once<I: HostIo>(
         Err(_) => None,
     };
     let expected = gate.current();
-    let fenced = match prelaunch {
-        true => io.prelaunch_fence(channel, provider).await?,
-        false => io.intake_fence(channel, provider).await?,
+    let fenced = if prelaunch || fresh_thread {
+        io.prelaunch_fence(channel, provider).await?
+    } else {
+        io.intake_fence(channel, provider).await?
     };
     // Facts a fence read under an earlier gateway epoch are not acted on, as late adoption's.
     let current = gate.current() == expected && owned_now(gate);
@@ -352,7 +366,8 @@ pub(in crate::services::tui_o::writer) async fn prelaunch_once<I: HostIo>(
         if settled_prefix(&history()?, channel)? != judged {
             return Err(format!("the binding log moved past seq {judged}"));
         }
-        Ok(io.local_custody(channel, provider)? != Custody::Free)
+        Ok(io.local_custody(channel, provider)? != Custody::Free
+            || (fresh_thread && (io.relaying(channel) || candidate.sends().0 != 0)))
     };
     let recheck = |pinned: &adoption::Snapshot| pinned.recheck(log, channel);
     let settled = || {

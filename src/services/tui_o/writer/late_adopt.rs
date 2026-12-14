@@ -69,7 +69,7 @@ pub(super) async fn unbound<I: HostIo>(
     at: (u64, ShadowProvider),
     ((store, log), candidate, gate): ((&OStore, &I::Bindings), &Candidate, &OwnershipGate),
 ) -> Option<bool> {
-    if candidate.child_surface().is_some() {
+    if at.1 != ShadowProvider::Claude && candidate.child_surface().is_some() {
         return None;
     }
     let init =

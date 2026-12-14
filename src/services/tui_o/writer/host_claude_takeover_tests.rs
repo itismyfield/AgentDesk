@@ -190,8 +190,11 @@ struct Reserved {
 
 impl Reserved {
     fn start_host(&mut self) {
+        self.start_host_with(Arc::new(Readiness::default()));
+    }
+
+    fn start_host_with(&mut self, readiness: Arc<Readiness>) {
         assert!(self.host.is_none());
-        let readiness = Arc::new(Readiness::default());
         let owned = cutover::boot_ownership()
             .into_iter()
             .filter(|(channel, _, _)| *channel == self.harness.channel_id)
@@ -463,11 +466,12 @@ async fn protected_child_adopts_the_verified_session_after_clear_with_a_missing_
     let pool = db.connect_and_migrate().await;
     seed_resume_row(&pool, CH, &Binds::new(CH).tmux).await;
     tokio::time::pause();
-    let mut f = reserved_for(CH, Some(PARENT), |h, _| {
+    let mut f = reserved_for_with_custody(CH, Some(PARENT), Custody::Row, |h, _| {
         h._runtime.path().join("legacy.jsonl")
     })
     .await;
     f.stop_host().await;
+    assert!(f.harness.store.read_init(CH).unwrap().is_none());
     mark_fixture_launch(&f, SESSION, false);
     let project = f.root().join("project");
     std::fs::create_dir(&project).unwrap();
@@ -990,6 +994,62 @@ async fn a_new_herdr_claude_root_is_ready_before_its_first_launch_and_posts_its_
         "{:?}",
         f.io.alarms.halted()
     );
+}
+
+#[cfg(unix)]
+#[tokio::test(start_paused = true)]
+async fn a_new_claude_thread_accepts_its_first_input_before_any_binding_and_posts_once() {
+    use crate::services::cluster::intake_router_hook::TransientIntake::WriterStarting;
+    use crate::services::tui_o::cutover::intake_route::{IntakeRoute, classify_input_placement};
+    use crate::services::tui_o::writer::host::{channel_accepts, process_readiness};
+
+    if !test_override::isolated_binding_case(concat!(
+        module_path!(),
+        "::a_new_claude_thread_accepts_its_first_input_before_any_binding_and_posts_once"
+    )) {
+        return;
+    }
+    const CH: u64 = 8_657_009;
+    const PARENT: u64 = 8_657_010;
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let mut f = reservation(Harness::before_adoption(CH), Some(PARENT), Custody::Free, |h, _| {
+        h._runtime.path().join("first-thread.jsonl")
+    });
+    assert!(!f.path.exists());
+    assert!(!f.harness.store.has_channel_dir(CH));
+    assert!(ChannelBindingLog::new(CH, ShadowProvider::Claude)
+        .binding_history(CH)
+        .unwrap()
+        .is_empty());
+    f.harness.gate = crate::services::tui_o::ownership::gate("claude");
+    f.harness.gate.acquired();
+    assert_eq!(classify_input_placement("claude", CH).await, Err(WriterStarting));
+
+    *f.io.custody.lock().unwrap() = Err("fixture custody unreadable".into());
+    f.start_host_with(process_readiness());
+    polls(3).await;
+    assert_eq!(classify_input_placement("claude", CH).await, Err(WriterStarting));
+    assert!(f.harness.store.read_init(CH).unwrap().is_none());
+    f.stop_host().await;
+
+    *f.io.custody.lock().unwrap() = Ok(Custody::Free);
+    f.io.busy.store(true, Ordering::SeqCst);
+    f.start_host_with(process_readiness());
+    polls(3).await;
+    assert!(channel_accepts(CH), "the writer must be ready before the first bind");
+    assert_eq!(classify_input_placement("claude", CH).await, Ok(IntakeRoute::Gateway));
+    assert_prelaunch_init(&f, 0, &[]);
+    let init = f.harness.store.read_init(CH).unwrap().unwrap();
+    assert_eq!(init.policy_parent, Some(PARENT));
+    assert!(!f.path.exists());
+
+    std::fs::write(&f.path, prompted()).unwrap();
+    launched(&f, SESSION, &f.path, "startup");
+    polls(3).await;
+    append(&f.path, &[answer("first-thread", "first thread answer"), turn_end()].concat());
+    polls(6).await;
+    assert_eq!(f.body_posts(), ["first thread answer"]);
+    f.stop_host().await;
 }
 
 /// The ended Legacy session of a dead launch's restart starts O at its delivered end, so the resume
