@@ -530,9 +530,11 @@ async fn start_reserved_headless_turn_admitted(
             reservation.turn_id(channel_id),
         ));
     }
-    let session_retry_context = shares_channel_session
-        .then(|| take_session_retry_context(shared, channel_id, Some(&turn_id)))
-        .flatten();
+    let session_retry_context = if shares_channel_session {
+        take_session_retry_context(shared, channel_id, Some(&turn_id)).await
+    } else {
+        None
+    };
     let retry_context = session_retry_context.as_ref();
     let reply_context = retry_context.map(|c| c.formatted_context.clone());
     let lead = crate::services::imsg_reply::with_started_contract;

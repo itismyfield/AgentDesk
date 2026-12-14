@@ -8,18 +8,13 @@ pub(super) async fn register_restored_core(
     if !owned_sessions.is_empty() {
         let mut data = shared.core.lock().await;
         for (channel_id, channel_name) in &owned_sessions {
-            let persisted_path = load_last_session_path(
+            let persisted_path = load_last_session_path_async(
                 shared.pg_pool.as_ref(),
                 &shared.token_hash,
                 channel_id.get(),
-            );
-            let persisted_session_id = load_restored_provider_session_id(
-                shared.pg_pool.as_ref(),
-                &shared.token_hash,
-                provider,
-                channel_name,
-                channel_id.get(),
-            );
+                crate::utils::bridge_deadline::current(),
+            )
+            .await;
             let configured_path = crate::services::discord::settings::resolve_workspace(
                 *channel_id,
                 Some(channel_name.as_str()),
@@ -31,11 +26,17 @@ pub(super) async fn register_restored_core(
                 provider,
                 &tmux_name,
                 Some(channel_id.get()),
-            ) else {
+            )
+            .await
+            else {
                 continue;
             };
+            let persisted_session_id =
+                load_restored_provider_session_id(shared.pg_pool.as_ref(), &session_keys, provider)
+                    .await;
             let db_cwd =
-                load_restored_session_cwd(shared.pg_pool.as_ref(), &session_keys, channel_id.get());
+                load_restored_session_cwd(shared.pg_pool.as_ref(), &session_keys, channel_id.get())
+                    .await;
 
             let session = data.sessions.entry(*channel_id).or_insert_with(|| {
                 crate::services::discord::DiscordSession {

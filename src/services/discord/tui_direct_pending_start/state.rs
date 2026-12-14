@@ -305,6 +305,33 @@ pub fn root() -> Option<std::path::PathBuf> {
     runtime_store::tui_direct_pending_start_root()
 }
 
+#[cfg(unix)]
+pub(in crate::services::discord) fn no_pending_channel_start(provider: &str, channel: u64) -> bool {
+    if pending_synthetic_start_present(provider, channel) {
+        return false;
+    }
+    let Some(root) = root() else {
+        return false;
+    };
+    let prefix = format!("{provider}_{channel}_");
+    match std::fs::symlink_metadata(&root) {
+        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+        Ok(meta) => {
+            meta.is_dir()
+                && std::fs::read_dir(root).is_ok_and(|mut files| {
+                    files.all(|entry| {
+                        entry.is_ok_and(|entry| {
+                            !entry
+                                .file_name()
+                                .as_encoded_bytes()
+                                .starts_with(prefix.as_bytes())
+                        })
+                    })
+                })
+        }
+    }
+}
+
 fn write_record(record: &TuiDirectPendingStart) -> Result<(), String> {
     let Some(root) = root() else {
         return Ok(());
