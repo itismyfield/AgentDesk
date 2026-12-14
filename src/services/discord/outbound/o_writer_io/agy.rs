@@ -248,8 +248,7 @@ pub mod projection {
     };
     use crate::services::turn_orchestrator::QueuePersistenceContext;
 
-    /// SharedData as the dormant agy delivery projection; a local wrapper because the trait lives in the runtime crate.
-    pub struct AgyProjection(pub(crate) Arc<SharedData>);
+    pub struct AgyProjection(pub Arc<SharedData>);
 
     impl Projection for AgyProjection {
         async fn apply(&self, lease: TurnLease, effect: Effect) -> Result<(), String> {

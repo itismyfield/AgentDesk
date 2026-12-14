@@ -13,6 +13,7 @@ use crate::domain::file_sync::{PARENT_DIR_FSYNC_FLUSHES, fsync_parent_dir};
 use super::{STORE_DIR_NAME, durable};
 
 pub(crate) mod replay;
+pub use replay::AgyTarget;
 
 pub(crate) const SEGMENT: &str = "0000.jsonl";
 pub(crate) const CHECKPOINT: &str = "committed.json";

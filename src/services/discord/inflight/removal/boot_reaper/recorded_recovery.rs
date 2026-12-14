@@ -323,7 +323,7 @@ pub(in crate::services::discord::inflight) mod test_rows {
 }
 
 #[cfg(unix)]
-pub(in crate::services::discord) async fn recover_pending(
+pub async fn recover_pending(
     http: &std::sync::Arc<crate::services::discord::serenity::Http>,
     shared: &std::sync::Arc<crate::services::discord::SharedData>,
 ) {

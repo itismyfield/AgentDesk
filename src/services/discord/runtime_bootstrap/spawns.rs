@@ -637,11 +637,7 @@ pub(super) fn run_bot_spawn_periodic_catch_up(
         loop {
             catch_up_missed_messages(&http, &shared_for_catch_up, &provider_for_catch_up).await;
             #[cfg(unix)]
-            super::super::inflight::removal::boot_reaper::recorded_recovery::recover_pending(
-                &http,
-                &shared_for_catch_up,
-            )
-            .await;
+            super::super::inflight::removal::recover_pending(&http, &shared_for_catch_up).await;
             #[cfg(unix)]
             super::super::session_idle_cleanup::cleanup_idle_agy(&shared_for_catch_up).await;
             tokio::time::sleep(interval).await;
