@@ -777,6 +777,45 @@ async fn reprove_codex_rollout_cases(tmux_probe: &std::path::Path) {
 
 #[test]
 fn herdr_idle_six_hour_scan_rechecks_occupancy_before_disconnect_pg() {
+    check_herdr_idle_scan(
+        concat!(
+            module_path!(),
+            "::herdr_idle_six_hour_scan_rechecks_occupancy_before_disconnect_pg"
+        ),
+        IdleScanCase::Occupied,
+    );
+}
+
+#[test]
+fn herdr_idle_six_hour_scan_retires_a_channel_without_a_runtime_pg() {
+    check_herdr_idle_scan(
+        concat!(
+            module_path!(),
+            "::herdr_idle_six_hour_scan_retires_a_channel_without_a_runtime_pg"
+        ),
+        IdleScanCase::Unowned,
+    );
+}
+
+#[test]
+fn herdr_idle_six_hour_scan_retires_an_ended_pane_without_another_close_pg() {
+    check_herdr_idle_scan(
+        concat!(
+            module_path!(),
+            "::herdr_idle_six_hour_scan_retires_an_ended_pane_without_another_close_pg"
+        ),
+        IdleScanCase::Ended,
+    );
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum IdleScanCase {
+    Occupied,
+    Unowned,
+    Ended,
+}
+
+fn check_herdr_idle_scan(name: &str, case: IdleScanCase) {
     use crate::db::dispatched_sessions::hosted_execution::HostedState;
     use crate::db::dispatched_sessions::hosted_execution::test_support::{
         location, owner, record, wire,
@@ -799,10 +838,6 @@ fn herdr_idle_six_hour_scan_rechecks_occupancy_before_disconnect_pg() {
     const NONCE: &str = "81280600000000000000000000000001";
     const SID: &str = "81280600-0000-0000-0000-000000000001";
     const IDLE: &str = include_str!("../../../tests/fixtures/tui_input/claude-2.1.293-idle.txt");
-    let name = concat!(
-        module_path!(),
-        "::herdr_idle_six_hour_scan_rechecks_occupancy_before_disconnect_pg"
-    );
     if !herdr_termination_rig::in_child(name, CHANNEL) {
         return;
     }
@@ -840,7 +875,11 @@ fn herdr_idle_six_hour_scan_rechecks_occupancy_before_disconnect_pg() {
             owner.logical_key = LOGICAL.into();
             owner.owner_node = NODE.into();
             owner.runtime_root = root.display().to_string();
-            owner.discord_token_hash = shared.token_hash.clone();
+            owner.discord_token_hash = if case == IdleScanCase::Unowned {
+                "idle-fixture-former-bot".into()
+            } else {
+                shared.token_hash.clone()
+            };
             let mut execution = record(&owner, NONCE, HostedState::Bound);
             let mut pane = location(PANE);
             pane.execution_node = NODE.into();
@@ -849,7 +888,7 @@ fn herdr_idle_six_hour_scan_rechecks_occupancy_before_disconnect_pg() {
             pane.named_session = SESSION.into();
             execution.location = Some(pane);
             execution.expected = Some(rig.expected(NONCE));
-            let key = format!("claude/{}/{NODE}:{LOGICAL}", shared.token_hash);
+            let key = format!("claude/{}/{NODE}:{LOGICAL}", owner.discord_token_hash);
             let id: i64 = sqlx::query_scalar(
                 "INSERT INTO sessions (session_key, provider, identity_kind, discord_token_hash, channel_id,
                                      instance_id, hosted_execution, status, last_heartbeat, claude_session_id)
@@ -857,7 +896,7 @@ fn herdr_idle_six_hour_scan_rechecks_occupancy_before_disconnect_pg() {
                  RETURNING id",
             )
             .bind(&key)
-            .bind(&shared.token_hash)
+            .bind(&owner.discord_token_hash)
             .bind(&owner.channel_id)
             .bind(NODE)
             .bind(wire(&execution))
@@ -939,36 +978,105 @@ fn herdr_idle_six_hour_scan_rechecks_occupancy_before_disconnect_pg() {
             let mut scan = crate::services::dispatched_sessions::IdleCleanupScan::default();
             let ctx = (&state).into();
             let channel = poise::serenity_prelude::ChannelId::new(CHANNEL);
-            let (active, busy) = host_runtime::runtime(&pool).await;
-            host::allow_channels(&active, &[CHANNEL]).await;
-            let token = host::busy_turn(&active, channel, LOGICAL).await;
-            scan.set_hosted_port(Some(busy));
+            let read_row = || {
+                sqlx::query_as::<_, (String, String, String)>(
+                    "SELECT status, hosted_execution->>'state', claude_session_id FROM sessions WHERE id = $1",
+                )
+                .bind(id)
+                .fetch_one(&pool)
+            };
+            let preserved = || ("idle".to_owned(), "bound".to_owned(), SID.to_owned());
+            pane(IDLE);
+            match case {
+                IdleScanCase::Occupied => {
+                    let (active, busy) = host_runtime::runtime(&pool).await;
+                    host::allow_channels(&active, &[CHANNEL]).await;
+                    let token = host::busy_turn(&active, channel, LOGICAL).await;
+                    scan.set_hosted_port(Some(busy));
+                    crate::server::maintenance_tick::run_idle_cleanup(&ctx, &mut scan).await;
+                    assert!(host::turn_kept(&active, channel, &token).await);
+                    assert_eq!(closes(), 0);
+                    let path = host::inflight_needing_backfill(channel);
+                    let before = std::fs::read(&path).unwrap();
+                    scan.set_hosted_port(Some(registry));
+                    crate::server::maintenance_tick::run_idle_cleanup(&ctx, &mut scan).await;
+                    assert_eq!(closes(), 0);
+                    assert_eq!(std::fs::read(&path).unwrap(), before);
+                    std::fs::remove_file(path).unwrap();
+                    rig.foreground(&[PROVIDER, 30]);
+                    crate::server::maintenance_tick::run_idle_cleanup(&ctx, &mut scan).await;
+                    assert_eq!(closes(), 0);
+                    rig.foreground(&[PROVIDER]);
+                    pane(&format!("{IDLE}\n  1 background task · ↓ to manage"));
+                    crate::server::maintenance_tick::run_idle_cleanup(&ctx, &mut scan).await;
+                    assert_eq!(closes(), 0);
+                    assert!(supported().await);
+                }
+                IdleScanCase::Unowned => {
+                    scan.set_hosted_port(Some(registry.clone()));
+                    crate::server::maintenance_tick::run_idle_cleanup(&ctx, &mut scan).await;
+                    assert_eq!(read_row().await.unwrap(), preserved());
+
+                    let duplicate = host_runtime::shared_on(&pool).await;
+                    host::allow_channels(&duplicate, &[CHANNEL]).await;
+                    registry.register("claude".into(), duplicate.clone()).await;
+                    crate::server::maintenance_tick::run_idle_cleanup(&ctx, &mut scan).await;
+                    assert_eq!(read_row().await.unwrap(), preserved());
+                    assert_eq!(closes(), 0);
+                    host::allow_channels(&shared, &[CHANNEL + 10]).await;
+                    host::allow_channels(&duplicate, &[CHANNEL + 11]).await;
+
+                    let (active, busy) = host_runtime::runtime(&pool).await;
+                    host::allow_channels(&active, &[CHANNEL + 12]).await;
+                    let token = host::nameless_turn(&active, channel).await;
+                    scan.set_hosted_port(Some(busy));
+                    crate::server::maintenance_tick::run_idle_cleanup(&ctx, &mut scan).await;
+                    assert_eq!(read_row().await.unwrap(), preserved());
+                    assert!(host::mailbox_turn_active(&active, channel).await);
+                    assert!(!crate::services::provider::cancel_requested(Some(token.as_ref())));
+                    assert_eq!(closes(), 0);
+
+                    let disk = host_runtime::shared_on(&pool).await;
+                    host::busy_turn(&disk, channel, LOGICAL).await;
+                    let path = host::inflight_needing_backfill(channel);
+                    scan.set_hosted_port(Some(registry));
+                    for bytes in [std::fs::read(&path).unwrap(), b"unreadable inflight".to_vec()] {
+                        std::fs::write(&path, &bytes).unwrap();
+                        crate::server::maintenance_tick::run_idle_cleanup(&ctx, &mut scan).await;
+                        assert_eq!(read_row().await.unwrap(), preserved());
+                        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+                        assert_eq!(closes(), 0);
+                    }
+                    std::fs::remove_file(path).unwrap();
+                }
+                IdleScanCase::Ended => {
+                    rig.show_panes(&[]);
+                    rig.provider_seen(&context, true);
+                    scan.set_hosted_port(Some(registry.clone()));
+                    crate::server::maintenance_tick::run_idle_cleanup(&ctx, &mut scan).await;
+                    assert_eq!(read_row().await.unwrap(), preserved());
+                    assert_eq!(closes(), 0);
+                    rig.provider_seen(&context, false);
+
+                    let (active, busy) = host_runtime::runtime(&pool).await;
+                    host::allow_channels(&active, &[CHANNEL]).await;
+                    let token = host::nameless_turn(&active, channel).await;
+                    scan.set_hosted_port(Some(busy));
+                    crate::server::maintenance_tick::run_idle_cleanup(&ctx, &mut scan).await;
+                    assert_eq!(read_row().await.unwrap(), preserved());
+                    assert!(host::mailbox_turn_active(&active, channel).await);
+                    assert!(!crate::services::provider::cancel_requested(Some(token.as_ref())));
+                    assert_eq!(closes(), 0);
+                    scan.set_hosted_port(Some(registry));
+                }
+            }
             pane(IDLE);
             crate::server::maintenance_tick::run_idle_cleanup(&ctx, &mut scan).await;
-            assert!(host::turn_kept(&active, channel, &token).await);
-            assert_eq!(closes(), 0);
-            let path = host::inflight_needing_backfill(channel);
-            let before = std::fs::read(&path).unwrap();
-            scan.set_hosted_port(Some(registry));
+            let expected_closes = usize::from(case != IdleScanCase::Ended);
+            assert_eq!(closes(), expected_closes);
+            assert_eq!(read_row().await.unwrap(), ("disconnected".into(), "retired".into(), SID.into()));
             crate::server::maintenance_tick::run_idle_cleanup(&ctx, &mut scan).await;
-            assert_eq!(closes(), 0);
-            assert_eq!(std::fs::read(&path).unwrap(), before);
-            std::fs::remove_file(path).unwrap();
-            rig.foreground(&[PROVIDER, 30]);
-            crate::server::maintenance_tick::run_idle_cleanup(&ctx, &mut scan).await;
-            assert_eq!(closes(), 0);
-            rig.foreground(&[PROVIDER]);
-            pane(&format!("{IDLE}\n  1 background task · ↓ to manage"));
-            crate::server::maintenance_tick::run_idle_cleanup(&ctx, &mut scan).await;
-            assert_eq!(closes(), 0);
-            assert!(supported().await);
-            pane(IDLE);
-            crate::server::maintenance_tick::run_idle_cleanup(&ctx, &mut scan).await;
-            assert_eq!(closes(), 1);
-            let row = sqlx::query_as::<_, (String, String, String)>(
-                "SELECT status, hosted_execution->>'state', claude_session_id FROM sessions WHERE id = $1",
-            ).bind(id).fetch_one(&pool).await.unwrap();
-            assert_eq!(row, ("disconnected".into(), "retired".into(), SID.into()));
+            assert_eq!(closes(), expected_closes);
             assert!(!supported().await);
             pool.close().await;
             db.drop().await;
