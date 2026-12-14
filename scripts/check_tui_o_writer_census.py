@@ -265,6 +265,7 @@ EXPECTED_PRIMITIVES: dict[str, dict[str, int]] = {
     "turn_bridge/terminal_outcome_delivery/cancel_prompt_replace.rs": {"replace_message_with_outcome": 2},
     "turn_bridge/terminal_outcome_delivery/foreign_terminal_handoff.rs": {"TurnGateway::send_message": 1},
     "turn_bridge/terminal_outcome_delivery/recovery_retry.rs": {".edit_message": 1},
+    "turn_presence/safeguard.rs": {"dispatch_channel_message": 1},
     "turn_presence/supervisor.rs": {".say": 1},
 }
 # file (relative to PRIMITIVE_ROOT): (census rows, target[, gate file]).
@@ -391,6 +392,7 @@ CENSUS: dict[str, tuple[str, ...]] = {
     "turn_bridge/terminal_outcome_delivery/cancel_prompt_replace.rs": ("W11", "KEEP_36"),
     "turn_bridge/terminal_outcome_delivery/foreign_terminal_handoff.rs": ("W13", "KEEP_36"),
     "turn_bridge/terminal_outcome_delivery/recovery_retry.rs": ("W18", "KEEP_NONBODY"),
+    "turn_presence/safeguard.rs": ("1-D-notice", "KEEP_NONBODY"),
     "turn_presence/supervisor.rs": ("1-D-notice", "KEEP_NONBODY"),
 }
 # Each file's cutover gates as `enclosing fn:kind`, in source order.
