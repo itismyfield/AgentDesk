@@ -84,6 +84,268 @@ fn bound(seq: u64, channel: u64, old: Option<&SourceId>, new: &SourceId) -> Bind
     }
 }
 
+struct Historical {
+    ended: Result<bool, String>,
+    owns_tail: bool,
+}
+
+impl LegacyView for Historical {
+    fn started(&self) -> bool {
+        true
+    }
+
+    fn cursor(&self, _: &str) -> LegacyCursor {
+        LegacyCursor::NoPane
+    }
+
+    fn frontier(&self, _: u64, _: &str, _: u64) -> Option<u64> {
+        None
+    }
+
+    fn tail_running(&self, _: &str) -> bool {
+        self.owns_tail
+    }
+
+    fn session_ended(&self, _: &str) -> Result<bool, String> {
+        self.ended.clone()
+    }
+}
+
+#[test]
+fn deleted_prelaunch_source_requires_ended_custody_and_stays_missing_through_init() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join("projects");
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("old.jsonl");
+    std::fs::write(&path, turn("old")).unwrap();
+    let source = source_id_for("source", &path).unwrap();
+    let alias = SourceId {
+        dev: source.dev ^ 1,
+        ..source.clone()
+    };
+    let log = Log(vec![
+        bound(1, 92_991, None, &source),
+        bound(2, 92_991, Some(&source), &alias),
+    ]);
+    let named = super::super::renumbered::first_named(log.0.clone());
+    assert_ne!(named[1], log.0[1]);
+    let ended = Historical {
+        ended: Ok(true),
+        owns_tail: false,
+    };
+    std::fs::remove_file(&path).unwrap();
+    let pin = || pin_for_prelaunch(&ended, &named, 92_991, At::Cleared, None);
+    let missing = pin().unwrap();
+    assert!(missing.recheck(&ended, &log, 92_991).unwrap().is_empty());
+    for legacy in [
+        Historical {
+            ended: Ok(false),
+            owns_tail: false,
+        },
+        Historical {
+            ended: Err("unreadable host".into()),
+            owns_tail: false,
+        },
+        Historical {
+            ended: Ok(true),
+            owns_tail: true,
+        },
+    ] {
+        assert!(pin_for_prelaunch(&legacy, &log.0, 92_991, At::Cursor, None).is_err());
+        assert!(missing.recheck(&legacy, &log, 92_991).is_err());
+    }
+    std::fs::write(&path, turn("stale")).unwrap();
+    assert!(missing.recheck(&ended, &log, 92_991).is_err());
+    std::fs::remove_file(&path).unwrap();
+    std::fs::remove_dir(&dir).unwrap();
+    std::fs::write(&dir, b"not a transcript directory").unwrap();
+    assert!(pin().is_err());
+    assert!(missing.recheck(&ended, &log, 92_991).is_err());
+}
+
+#[test]
+fn deleted_hosted_prelaunch_source_needs_the_exact_observed_nonce_and_local_context() {
+    use crate::services::tui_prompt_dedupe::binding_context::{
+        BindingContext, PreparedIncarnation,
+    };
+
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let path = root.path().join("old.jsonl");
+    std::fs::write(&path, turn("retired")).unwrap();
+    let source = source_id_for("old-native", &path).unwrap();
+    let channel = 92_992;
+    let nonce = uuid::Uuid::new_v4().simple().to_string();
+    let mut event = bound(1, channel, None, &source);
+    event.tmux_session = format!("cold-herdr-{channel}");
+    event.execution_nonce = nonce.clone();
+    let BindingRecord::Bound { cause, .. } = &mut event.record else {
+        panic!("expected a bound source");
+    };
+    *cause = BindingCause::Clear;
+    std::fs::remove_file(&path).unwrap();
+    let log = Log(vec![event]);
+    let prior = &log.0[0];
+    let legacy = Historical {
+        ended: Ok(false),
+        owns_tail: false,
+    };
+    let pin = |nonce| pin_for_prelaunch(&legacy, &log.0, channel, At::Cursor, nonce);
+    assert!(pin(Some(nonce.clone())).is_err());
+    let context = PreparedIncarnation::create(BindingContext {
+        schema: 1,
+        provider: "claude".into(),
+        created_at: chrono::Utc::now(),
+        execution_nonce: nonce.clone(),
+        tmux_session: prior.tmux_session.clone(),
+        channel_id: Some(channel),
+        owner_runtime_root: crate::services::session_host::current_tmux_owner_marker(),
+        host: None,
+        expected_native_session_id: Some("before-clear".into()),
+        launch_mode: "fresh".into(),
+        provider_root: Some(root.path().to_owned()),
+        first_prompt_digest: None,
+        source_policy: None,
+        resume_start: None,
+    })
+    .unwrap();
+    assert!(pin(Some(uuid::Uuid::new_v4().simple().to_string())).is_err());
+    let mut compact = prior.clone();
+    let BindingRecord::Bound { cause, .. } = &mut compact.record else {
+        panic!("expected a bound source");
+    };
+    *cause = BindingCause::Compact;
+    assert!(
+        pin_for_prelaunch(
+            &legacy,
+            &[compact],
+            channel,
+            At::Cursor,
+            Some(nonce.clone())
+        )
+        .is_ok()
+    );
+    let settled = pin(Some(nonce)).unwrap();
+    assert!(settled.recheck(&legacy, &log, channel).unwrap().is_empty());
+    std::fs::remove_file(context.path).unwrap();
+    assert!(settled.recheck(&legacy, &log, channel).is_err());
+}
+
+#[test]
+fn cold_prelaunch_recovers_after_an_absent_execution_without_a_pending_binding() {
+    use crate::services::tmux_common::spawn_markers::stamp_spawn_markers;
+    use crate::services::tui_o::cutover::claude_thread::superseded_before_binding;
+    use crate::services::tui_prompt_dedupe::{
+        binding_context::{BindingContext, PreparedIncarnation},
+        binding_events as p5,
+    };
+    struct RestoreBindingRoot(Option<PathBuf>);
+    impl Drop for RestoreBindingRoot {
+        fn drop(&mut self) {
+            p5::set_test_root(self.0.as_deref());
+        }
+    }
+
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let _namespace = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+        "TMUX_TMPDIR",
+        root.path(),
+    );
+    let _restore = RestoreBindingRoot(p5::test_root());
+    p5::set_test_root(Some(root.path()));
+    let channel = 92_993;
+    let pane = format!("cold-unplaced-{channel}");
+    let projects = root.path().join("projects");
+    let project = projects.join("fixture");
+    std::fs::create_dir_all(&project).unwrap();
+    let prepare = |native: &str| {
+        PreparedIncarnation::create(BindingContext {
+            schema: 1,
+            provider: "claude".into(),
+            created_at: chrono::Utc::now(),
+            execution_nonce: uuid::Uuid::new_v4().simple().to_string(),
+            tmux_session: pane.clone(),
+            channel_id: Some(channel),
+            owner_runtime_root: crate::services::session_host::current_tmux_owner_marker(),
+            host: None,
+            expected_native_session_id: Some(native.to_owned()),
+            launch_mode: "fresh".into(),
+            provider_root: Some(projects.clone()),
+            first_prompt_digest: None,
+            source_policy: None,
+            resume_start: None,
+        })
+        .unwrap()
+    };
+    let old = uuid::Uuid::new_v4().to_string();
+    let fresh = uuid::Uuid::new_v4().to_string();
+    let first = prepare(&old);
+    let failed = prepare(&fresh);
+    let n2 = &failed.context.execution_nonce;
+    let path = project.join(format!("{old}.jsonl"));
+    std::fs::write(&path, turn("former")).unwrap();
+    let source = source_id_for(&old, &path).unwrap();
+    let mut binding = bound(1, channel, None, &source);
+    binding.tmux_session = pane.clone();
+    binding.execution_nonce = first.context.execution_nonce.clone();
+    let record = p5::BindingEvent {
+        seq: binding.seq,
+        channel_id: channel,
+        provider: "claude".into(),
+        tmux_session: pane.clone(),
+        execution_nonce: Some(binding.execution_nonce.clone()),
+        old: None,
+        new: p5::BindingTarget::Source(source.clone()),
+        cause: p5::BindingCause::Startup,
+        parent_hint: None,
+        evidence: p5::BindingEvidence {
+            hook_event: Some("SessionStart".into()),
+            received_at: binding.committed_at,
+        },
+        committed_at: binding.committed_at,
+    };
+    let file = root
+        .path()
+        .join(p5::BINDING_EVENTS_DIR)
+        .join(format!("{channel}.log"));
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let mut row = serde_json::to_value(record).unwrap();
+    row["verified"] = true.into();
+    std::fs::write(file, format!("{row}\n")).unwrap();
+    let log = Log(vec![binding]);
+    std::fs::remove_file(&path).unwrap();
+    assert!(prelaunch_needs_absence(&log.0));
+    let legacy = Historical {
+        ended: Ok(false),
+        owns_tail: false,
+    };
+    let pin = |nonce| pin_for_prelaunch(&legacy, &log.0, channel, At::Cursor, nonce);
+
+    assert!(pin(None).is_err());
+    let absent = pin(Some(n2.clone())).unwrap();
+    stamp_spawn_markers(&pane, Some(&failed)).unwrap();
+    assert!(absent.recheck(&legacy, &log, channel).unwrap().is_empty());
+    let expected = project.join(format!("{fresh}.jsonl"));
+    std::fs::write(&expected, turn("unsettled")).unwrap();
+    assert!(pin(Some(n2.clone())).is_err());
+    assert!(absent.recheck(&legacy, &log, channel).is_err());
+    std::fs::write(&expected, b"").unwrap();
+    assert!(absent.recheck(&legacy, &log, channel).is_ok());
+
+    let installing = prepare(&uuid::Uuid::new_v4().to_string());
+    let n3 = &installing.context.execution_nonce;
+    stamp_spawn_markers(&pane, Some(&installing)).unwrap();
+    assert!(pin(Some(n2.clone())).is_err());
+    assert!(superseded_before_binding(&log.0[0], &source, n2, Some(n3)));
+    assert!(!superseded_before_binding(
+        &log.0[0],
+        &source,
+        n2,
+        Some(&first.context.execution_nonce),
+    ));
+    std::fs::remove_file(first.path).unwrap();
+    assert!(!superseded_before_binding(&log.0[0], &source, n2, Some(n3)));
+}
+
 fn turn(key: &str) -> String {
     let rows = [
         serde_json::json!({"type":"user", "uuid":format!("{key}-q"), "message":{"content":"question"}}),
