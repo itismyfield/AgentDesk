@@ -301,6 +301,8 @@ pub(super) fn live_sender_excluded_from_human_preservation(
     announce_resolution: crate::services::discord::health::UtilityBotUserIdResolution,
     notify_resolution: crate::services::discord::health::UtilityBotUserIdResolution,
 ) -> bool {
+    use crate::services::discord::health::UtilityBotUserIdResolution;
+
     let utility_identity_excludes_human = |resolution| match resolution {
         UtilityBotUserIdResolution::Resolved(utility_bot_id) => utility_bot_id == author_id,
         UtilityBotUserIdResolution::Unconfigured => false,
@@ -342,7 +344,6 @@ pub(super) fn should_merge_consecutive_messages(text: &str, is_allowed_bot: bool
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::services::discord::health::UtilityBotUserIdResolution;
 
     #[test]
     fn human_slash_policy_preserves_raw_text_and_bot_boundaries() {
