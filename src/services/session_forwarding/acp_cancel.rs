@@ -1,5 +1,6 @@
 #![cfg(unix)]
 
+use std::future::Future;
 use std::io::ErrorKind::{ConnectionRefused, NotFound};
 use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
@@ -13,10 +14,15 @@ use uuid::Uuid;
 use super::*;
 use crate::db::dispatched_sessions::hosted_execution::{HostedState, http_force::herdr_execution};
 use crate::services::agy_acp::relay::{CancelExecution, cancel_execution};
-use crate::services::turn_orchestrator::ChannelMailboxRegistry;
 
 const EXECUTION: &str = "x-agentdesk-acp-execution";
 const CAPABILITY: &str = "recorded_acp_cancel_v1";
+
+pub enum LiveMailboxCancel {
+    NoActiveTurn,
+    Cancelled,
+    Changed,
+}
 
 fn moved() -> ServiceError {
     ServiceError::conflict("recorded ACP cancel execution changed")
@@ -116,48 +122,20 @@ async fn locked_target(
     }))
 }
 
-async fn admit(
+async fn admit<F: Future<Output = LiveMailboxCancel> + Send + 'static>(
     tx: Transaction<'static, Postgres>,
     dir: PathBuf,
     execution: CancelExecution,
     allow_current_token: bool,
+    cancel_live_mailbox: impl FnOnce(NonZeroU64, Uuid, bool) -> F + Send + 'static,
 ) -> ServiceResult<bool> {
     tokio::spawn(async move {
         let operate = async {
-            let channel = NonZeroU64::new(execution.destination)
-                .ok_or_else(moved)?
-                .into();
-            if let Some(mailbox) = ChannelMailboxRegistry::global_handle(channel) {
-                let snapshot = mailbox.try_snapshot().await.map_err(|_| moved())?;
-                if !ChannelMailboxRegistry::global_handle(channel)
-                    .is_some_and(|current| current.same_actor(&mailbox))
-                {
-                    return Err(moved());
-                }
-                if let Some(token) = snapshot.cancel_token {
-                    let same_turn = |value: Option<&str>| {
-                        value.and_then(|value| Uuid::parse_str(value).ok())
-                            == Some(execution.turn_nonce)
-                    };
-                    if !allow_current_token
-                        || !same_turn(token.turn_nonce())
-                        || !same_turn(snapshot.active_turn_nonce.as_deref())
-                        || snapshot.active_user_message_id.is_none()
-                    {
-                        return Err(moved());
-                    }
-                    let result = mailbox
-                        .cancel_active_turn_if_current_with_reason(
-                            token,
-                            "user_cancel_recorded_acp".into(),
-                        )
-                        .await;
-                    return result.token.map_or_else(|| Err(moved()), |_| Ok(true));
-                }
-                if snapshot.active_turn_nonce.is_some() || snapshot.active_user_message_id.is_some()
-                {
-                    return Err(moved());
-                }
+            let channel = NonZeroU64::new(execution.destination).ok_or_else(moved)?;
+            match cancel_live_mailbox(channel, execution.turn_nonce, allow_current_token).await {
+                LiveMailboxCancel::NoActiveTurn => {}
+                LiveMailboxCancel::Cancelled => return Ok(true),
+                LiveMailboxCancel::Changed => return Err(moved()),
             }
             match cancel_execution(&dir, execution).await {
                 Ok(sent) => Ok(sent),
@@ -175,11 +153,12 @@ async fn admit(
     .map_err(|error| ServiceError::internal(format!("recorded ACP cancel task: {error}")))?
 }
 
-pub async fn cancel_recovered_local(
+pub async fn cancel_recovered_local<F: Future<Output = LiveMailboxCancel> + Send + 'static>(
     pool: &PgPool,
     (token_hash, node, root): (&str, &str, &Path),
     destination: NonZeroU64,
     (execution, turn): (Uuid, Uuid),
+    cancel_live_mailbox: impl FnOnce(NonZeroU64, Uuid, bool) -> F + Send + 'static,
 ) -> ServiceResult<bool> {
     let mut tx = pool.begin().await.map_err(db_error)?;
     let Some(target) = locked_target(
@@ -199,14 +178,15 @@ pub async fn cancel_recovered_local(
     {
         return Err(moved());
     }
-    admit(tx, target.dir, target.execution, false).await
+    admit(tx, target.dir, target.execution, false, cancel_live_mailbox).await
 }
 
-pub async fn cancel(
+pub async fn cancel<F: Future<Output = LiveMailboxCancel> + Send + 'static>(
     state: &ForwardCallerContext,
     headers: &HeaderMap,
     channel: &str,
     force: bool,
+    cancel_live_mailbox: impl FnOnce(NonZeroU64, Uuid, bool) -> F + Send + 'static,
 ) -> ServiceResult<Option<Value>> {
     let pinned = headers.get(EXECUTION);
     if force || is_forwarded_request(headers) != pinned.is_some() {
@@ -260,7 +240,7 @@ pub async fn cancel(
         }
         return Ok(Some(body.0));
     }
-    if !admit(tx, dir, execution, true).await? {
+    if !admit(tx, dir, execution, true, cancel_live_mailbox).await? {
         return Err(missed());
     }
     Ok(Some(

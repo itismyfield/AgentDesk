@@ -144,6 +144,7 @@ pub(in crate::services::discord) async fn cancel_restarted(
         (&shared.token_hash, &node, &root),
         turn.lease.key.destination,
         (turn.execution, turn.lease.key.nonce),
+        crate::services::queue::cancel_recorded_acp_mailbox,
     )
     .await
     .map(Some)

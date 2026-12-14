@@ -457,7 +457,7 @@ pub async fn recover_pending<P, O>(
     )
     .bind(provider.as_str())
     .bind(token_hash)
-    .bind(node)
+    .bind(&node)
     .fetch_all(pool)
     .await;
     let channels = match channels {
