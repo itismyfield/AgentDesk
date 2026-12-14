@@ -20,10 +20,6 @@ pub struct RuntimeSettingsConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub intake_delivery_sweep_batch_limit: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub requested_timeout_min: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub in_progress_stale_min: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_compact_percent: Option<u64>,
     /// Minimum transcript size for rotation; absence disables the rotation endpoints.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -40,18 +36,6 @@ pub struct RuntimeSettingsConfig {
     /// Unset uses the live consumer default (currently 300_000 tokens for Claude).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_compact_lower_bound_tokens: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_retries: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_entry_retries: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub stale_dispatched_grace_min: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub stale_dispatched_terminal_statuses: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub stale_dispatched_recover_null_dispatch: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub stale_dispatched_recover_missing_dispatch: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rate_limit_warning_pct: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -116,20 +100,12 @@ impl RuntimeSettingsConfig {
             && self.intake_delivery_sweep_dispatched_cutoff_secs.is_none()
             && self.intake_delivery_sweep_spawned_cutoff_secs.is_none()
             && self.intake_delivery_sweep_batch_limit.is_none()
-            && self.requested_timeout_min.is_none()
-            && self.in_progress_stale_min.is_none()
             && self.context_compact_percent.is_none()
             && self.transcript_rotation_soft_bytes.is_none()
             && self.context_compact_percent_codex.is_none()
             && self.context_compact_percent_claude.is_none()
             && self.context_compact_window_claude.is_none()
             && self.context_compact_lower_bound_tokens.is_none()
-            && self.max_retries.is_none()
-            && self.max_entry_retries.is_none()
-            && self.stale_dispatched_grace_min.is_none()
-            && self.stale_dispatched_terminal_statuses.is_none()
-            && self.stale_dispatched_recover_null_dispatch.is_none()
-            && self.stale_dispatched_recover_missing_dispatch.is_none()
             && self.rate_limit_warning_pct.is_none()
             && self.rate_limit_danger_pct.is_none()
             && self.rate_limit_stale_sec.is_none()

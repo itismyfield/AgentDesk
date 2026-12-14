@@ -181,7 +181,7 @@ stage = stage_start + source.split(stage_start, 1)[1]
 (work / 'leader-stage-block').write_text(stage.split('_clean_release_build_cache_after_staging', 1)[0])
 promote_start = 'rm -f "$REL_BINARY.source.json"'
 promote = promote_start + source.split(promote_start, 1)[1]
-(work / 'leader-promote-block').write_text(promote.split('# Swap policies with nothing fallible', 1)[0])
+(work / 'leader-promote-block').write_text(promote.split('# NOTE: the immutable re-lock', 1)[0])
 smoke = source.split('# >>> BEGIN smoke-disposition region', 1)[1].split('\n', 1)[1]
 (work / 'smoke-block').write_text(smoke.split('# <<< END smoke-disposition region', 1)[0])
 # Retain the entry point and dispatch, but end before any actual local staging.
@@ -229,9 +229,8 @@ if rc == 0 and sys.argv[1] == '--release-source':
 sys.exit(rc)
 PY
 cp "$ROOT/scripts/release_source.py" "$WORK/repo/scripts/"
-mkdir -p "$WORK/repo/scripts/lib" "$WORK/repo/skills" "$WORK/repo/policies" "$WORK/repo/dashboard"
+mkdir -p "$WORK/repo/scripts/lib" "$WORK/repo/skills" "$WORK/repo/dashboard"
 cp "$ROOT/scripts/lib/"*.sh "$WORK/repo/scripts/lib/"
-cp "$ROOT/scripts/_deploy_policy_generation.sh" "$WORK/repo/scripts/"
 cp "$WORK/entry.sh" "$WORK/repo/scripts/entry.sh"
 cat >"$WORK/entry-stubs.sh" <<'STUB'
 . "$ROOT/scripts/_defaults.sh"

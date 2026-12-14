@@ -11,7 +11,6 @@
 pub mod agent_execution_node;
 pub mod attachment_transfer;
 pub mod capability_routing;
-pub mod dispatch_hooks;
 pub mod execution_capacity;
 pub mod execution_requirements;
 #[cfg(test)]

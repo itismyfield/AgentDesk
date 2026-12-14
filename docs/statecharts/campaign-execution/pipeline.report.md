@@ -1,3 +1,5 @@
+<!-- doc-path-refs: removed dashboard/src/components/campaigns/QueueAddToCampaign.tsx dashboard/src/components/campaigns/useServerCampaignHolds.ts src/server/routes/pipeline.rs -->
+<!-- doc-path-refs: removed src/services/auto_queue/campaign_handoff.rs -->
 # Campaign pipeline free edit: 0단계 상태 차트 (#8249 P0)
 
 코드 SHA는 `7ee248ddea8ac5de3991f7c8d65a9f1441fd0e0c`(origin/main)이다. 설계 r1의 기준 `a3dc4cc4a8`과 이 SHA 사이에는 #8246 한 커밋만 있고, 그 커밋은 CI 파일 7개만 바꿨다. `src/`·`migrations/`·`dashboard/src` 차이는 0이다. 따라서 설계 표 12의 좌표는 대부분 그대로 유효하다. 독립 리뷰는 `97daacf1f7`(M0~M5 착지 전)을 기준으로 읽었는데, 그 기준 탓에 생긴 P2-1("모델·host_worker 파일이 없다")은 이 SHA에서 해당하지 않는다. `CampaignNodeLifecycle.tla`, `host_worker.rs`, `stage_fsm.rs` 같은 파일은 모두 있다.

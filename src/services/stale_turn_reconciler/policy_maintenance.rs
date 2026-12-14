@@ -7,7 +7,6 @@ const WORKING_GRACE_MINUTES: i32 = 10;
 const DEADLOCK_SCAN_MINUTES: i32 = 30;
 const DEADLOCK_SCAN_LIMIT: i32 = 50;
 const HISTORY_RETENTION_MS: i64 = 7 * 24 * 60 * 60 * 1000;
-const FAIL_REASON: &str = "Stale working session recovery — no active tmux session after 10min";
 
 // These are the existing typed DB/host/file operations. Only this owner chooses
 // their thresholds, candidate order, observations and repair arguments.
@@ -85,7 +84,6 @@ fn repair(
     host: &Value,
     row: &Value,
     working: bool,
-    fail_dispatch: bool,
 ) -> Result<Value, String> {
     let dispatch = row["active_dispatch_id"]
         .as_str()
@@ -97,8 +95,6 @@ fn repair(
             "active_dispatch_id": dispatch,
             "active_turn_nonce": row["active_turn_nonce"],
             "observed": host["state"],
-            "fail_dispatch": fail_dispatch,
-            "fail_reason": if working { FAIL_REASON } else { "" },
             "clear_active_dispatch_id": working,
         }),
     )?;
@@ -137,34 +133,9 @@ pub(crate) fn maintain_policy_sessions(io: &mut impl PolicyMaintenanceIo) -> Res
         if observed["state"] == "live" && inflight {
             continue;
         }
-        let dispatch = row["active_dispatch_id"]
-            .as_str()
-            .filter(|id| !id.is_empty());
-        let fail = dispatch.is_some()
-            && matches!(
-                row["active_dispatch_status"].as_str(),
-                Some("pending" | "dispatched")
-            );
-        let result = repair(io, key, &observed, &row, true, fail)?;
+        let result = repair(io, key, &observed, &row, true)?;
         if result["repaired"] != true {
             continue;
-        }
-        if let Some(error) = result["dispatch_error"]
-            .as_str()
-            .filter(|error| !error.is_empty())
-        {
-            io.log(
-                "warn",
-                format!("[deadlock] Failed to mark dispatch for {key}: {error}"),
-            )?;
-        } else if let Some(dispatch) = dispatch.filter(|_| fail) {
-            if result["dispatch_rows_affected"] == 0 {
-                io.log("warn", format!("[dispatch.markFailed] no rows affected for {dispatch} — already terminal or missing"))?;
-            }
-            io.log(
-                "warn",
-                format!("[deadlock] Failed stale dispatch {dispatch} for session {key}"),
-            )?;
         }
         io.log(
             "info",
@@ -186,7 +157,7 @@ pub(crate) fn maintain_policy_sessions(io: &mut impl PolicyMaintenanceIo) -> Res
         if observed["state"] == "live" && inflight {
             continue;
         }
-        if repair(io, key, &observed, &row, false, false)?["repaired"] == true {
+        if repair(io, key, &observed, &row, false)?["repaired"] == true {
             io.log(
                 "info",
                 format!("[deadlock] Stale working session → idle (no active turn): {key}"),

@@ -1,7 +1,5 @@
 // Shared humanizer and aggregator for server `degraded_reasons` / `startup_degraded_reasons` across Home and Settings.
 
-import { formatDurationSeconds } from "./formatDuration";
-
 export interface AggregatedHealthReason {
   groupKey: string;
   label: string;
@@ -68,11 +66,6 @@ export function describeDegradedReason(reason: string, isKo: boolean): string {
       : tr(`${name} 프로바이더 주의`, `${name} provider issue`);
   }
 
-  const outbox = trimmed.match(/^dispatch_outbox_oldest_pending_age:(\d+)$/);
-  if (outbox) {
-    const age = formatDurationSeconds(Number(outbox[1]), isKo);
-    return tr(`전달 대기 ${age}째`, `Dispatch outbox waiting ${age}`);
-  }
 
   const relay = trimmed.match(/^relay_verdict_unknown[_:]([a-z0-9-]+)[_:]\d+$/i);
   if (relay) return tr(`${relay[1]} 응답 전달 확인 안 됨`, `${relay[1]} relay delivery unconfirmed`);

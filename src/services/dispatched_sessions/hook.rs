@@ -1,13 +1,13 @@
 use super::*;
 use crate::db::dispatched_session_canonical_identity::HookSessionUpsertError;
 
-async fn hook_session_pg<R: ManagedResetPort>(
+async fn hook_session_pg<R>(
     state: &AppState<R>,
     pool: &sqlx::PgPool,
     body: HookSessionBody,
     expected_terminal_nonce: Option<&str>,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
-    let mut thread_channel_id = normalize_thread_channel_id(body.thread_channel_id.as_deref())
+    let thread_channel_id = normalize_thread_channel_id(body.thread_channel_id.as_deref())
         .or_else(|| {
             body.name
                 .as_deref()
@@ -15,12 +15,6 @@ async fn hook_session_pg<R: ManagedResetPort>(
                 .map(|(_, tid)| tid.to_string())
         })
         .or_else(|| parse_thread_channel_id_from_session_key(&body.session_key));
-    if thread_channel_id.is_none()
-        && let Some(dispatch_id) = body.dispatch_id.as_deref()
-    {
-        thread_channel_id =
-            dispatched_sessions_db::load_dispatch_thread_id_pg(pool, dispatch_id).await;
-    }
 
     let evidence = SessionAgentEvidence {
         session_key: Some(&body.session_key),
@@ -121,32 +115,6 @@ async fn hook_session_pg<R: ManagedResetPort>(
         Ok(outcome) => {
             let is_new_session = outcome.inserted;
             let resolved_session_key = outcome.session_key;
-            let dispatch_id = body.dispatch_id.clone();
-
-            // A write its row fence skipped changed no status, so no status-change hook runs.
-            if outcome.applied {
-                crate::kanban::fire_event_hooks_with_backends(
-                    &state.engine,
-                    "on_session_status_change",
-                    "OnSessionStatusChange",
-                    json!({
-                        "session_key": resolved_session_key,
-                        "instance_id": instance_id,
-                        "status": status,
-                        "agent_id": agent_id,
-                        "dispatch_id": dispatch_id,
-                        "provider": provider,
-                    }),
-                );
-            }
-
-            if outcome.applied
-                && is_user_wait_status(status)
-                && let Some(aid) = agent_id.as_ref()
-            {
-                spawn_auto_queue_activate_for_agent(state.clone(), aid.clone());
-            }
-
             match dispatched_sessions_db::load_session_event_payload_pg(pool, &resolved_session_key)
                 .await
             {
@@ -239,7 +207,7 @@ pub struct HookSessionQuery {
     pub expected_turn_nonce: Option<String>,
 }
 
-pub async fn hook_session_with_query<R: ManagedResetPort>(
+pub async fn hook_session_with_query<R>(
     State(state): State<AppState<R>>,
     Query(query): Query<HookSessionQuery>,
     Json(body): Json<HookSessionBody>,

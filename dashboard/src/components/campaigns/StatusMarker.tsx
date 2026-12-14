@@ -2,17 +2,6 @@ import { CAMPAIGN_STAGES, campaignStageStep } from "./campaignModel";
 
 export type MarkerTone = "plan" | "open" | "progress" | "warn" | "err" | "done";
 
-/** Where a kanban status sits on the way to done: a dashed ring before ready, then a growing pie, a full disc at done. */
-const CARD_STEPS = ["ready", "in_progress", "review", "qa_pending", "qa_in_progress", "done"];
-export function cardMarker(status: string): { tone: MarkerTone; ratio: number } {
-  if (status === "backlog") return { tone: "plan", ratio: 0 };
-  if (status === "failed" || status === "qa_failed") return { tone: "err", ratio: 0 };
-  const step = CARD_STEPS.indexOf(status === "requested" ? "ready" : status);
-  if (step < 0) return { tone: "open", ratio: 0 };
-  const ratio = step / (CARD_STEPS.length - 1);
-  return { tone: ratio >= 1 ? "done" : ratio > 0 ? "progress" : "open", ratio };
-}
-
 const NODE_MARKERS: Record<string, { tone: MarkerTone; ratio: number }> = {
   pending: { tone: "open", ratio: 0 },
   running: { tone: "progress", ratio: 0.5 },

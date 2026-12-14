@@ -1,3 +1,5 @@
+<!-- doc-path-refs: removed kanban.rs src/dispatch/dispatch_cancel.rs src/dispatch/dispatch_channel.rs src/dispatch/dispatch_context.rs src/dispatch/dispatch_create.rs src/dispatch/dispatch_query.rs -->
+<!-- doc-path-refs: removed src/dispatch/dispatch_status.rs src/dispatch/mod.rs src/dispatch/types.rs src/domain/dispatch_summary.rs -->
 # Dispatch Mod Extraction Plan
 
 > Last refreshed: 2026-05-06 (against #1785 extraction-planning pass).

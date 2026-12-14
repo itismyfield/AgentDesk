@@ -21,7 +21,7 @@ import { AlertDialog } from "../kit/free/dialog-clean";
 import { agentName, buildRunningNowTasks, classifyAgents } from "../components/home/homeModel";
 import { AgentTurnsProvider, reconcileStaleSessionTurn, stopAgentTurn, useAgentTurns } from "../components/home/useHomeData";
 import { MOBILE_LAYOUT_MEDIA_QUERY, TABLET_RAIL_MEDIA_QUERY } from "./breakpoints";
-import { DEFAULT_ROUTE_PATH, PRIMARY_ROUTES, findRouteByPath, type AppRouteEntry, type AppRouteId } from "./routes";
+import { DEFAULT_ROUTE_PATH, PRIMARY_ROUTES, findRouteByPath, type AppRouteEntry } from "./routes";
 import { AppMobileNavigation } from "./AppMobileNavigation";
 import { AppSidebar } from "./AppSidebar";
 import { AppTopBar } from "./AppTopBar";
@@ -225,7 +225,6 @@ export default function AppShell({
   const unreadCount = notifications.filter(
     (notification) => Date.now() - notification.ts < 60_000,
   ).length;
-  const attentionCount = (stats?.kanban.review_queue ?? 0) + (stats?.kanban.blocked ?? 0);
   const resolvedTheme = useMemo(
     () => resolveThemePreference(themePreference, prefersDarkScheme),
     [prefersDarkScheme, themePreference],
@@ -556,12 +555,6 @@ export default function AppShell({
     (currentRoute && !MOBILE_PRIMARY_ROUTE_IDS.includes(currentRoute.id))
       ? "more"
       : currentRoute?.id ?? "home";
-  const sidebarBadgeForRoute = useCallback(
-    (routeId: AppRouteId): number | undefined => {
-      return routeId === "campaigns" && attentionCount > 0 ? attentionCount : undefined;
-    },
-    [attentionCount],
-  );
 
   return (
     <AgentTurnsProvider turns={runningTurns} watched={workingAgentIds}>
@@ -583,7 +576,6 @@ export default function AppShell({
             currentRouteId={currentRoute?.id ?? null}
             iconForRoute={iconForRoute}
             isKo={isKo}
-            routeBadge={sidebarBadgeForRoute}
             routes={PRIMARY_ROUTES}
             sections={SIDEBAR_SECTION_ORDER}
             setAgentsPageTab={setAgentsPageTab}
@@ -690,7 +682,6 @@ export default function AppShell({
           navigateToRoute={navigateToRoute}
           primaryRoutes={mobilePrimaryRoutes}
           resolvedTheme={resolvedTheme}
-          routeBadge={sidebarBadgeForRoute}
           setMoreOpen={setShowMobileMoreMenu}
           setShowTweaksPanel={setShowTweaksPanel}
           toggleShellTheme={toggleShellTheme}

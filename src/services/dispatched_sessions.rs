@@ -4,10 +4,9 @@ use crate::db::session_agent_resolution::{
     SessionAgentEvidence, normalize_thread_channel_id, parse_thread_channel_id_from_session_key,
     parse_thread_channel_name, resolve_session_agent_pg,
 };
-use crate::db::session_status::{is_user_wait_status, normalize_incoming_session_status};
+use crate::db::session_status::normalize_incoming_session_status;
 use crate::domain::session_identity::tmux_name_from_session_key;
 use crate::error::{AppError, AppResult, ErrorCode};
-use crate::services::discord::health::health_port::ManagedResetPort;
 use crate::services::session_selector_validity::{
     claude_selector_file_activity_sample, provider_is_claude, raw_provider_resume_selector,
     selected_provider_resume_selector_with_claude_home, selected_provider_session,
@@ -50,26 +49,6 @@ pub mod herdr_probe_tests;
 mod hook;
 mod termination;
 pub use hook::{HookSessionQuery, hook_session_with_query};
-use termination::session::ForceKillRegistry;
-
-fn spawn_auto_queue_activate_for_agent<R: ManagedResetPort>(state: AppState<R>, agent_id: String) {
-    tokio::spawn(async move {
-        // Let the session/dispatch cleanup commit before queue activation probes.
-        tokio::time::sleep(tokio::time::Duration::from_secs(2)).await;
-        let _ = crate::services::auto_queue::route::activate(
-            State(state),
-            Json(crate::services::auto_queue::route::ActivateBody {
-                run_id: None,
-                repo: None,
-                agent_id: Some(agent_id),
-                thread_group: None,
-                unified_thread: None,
-                active_only: Some(true),
-            }),
-        )
-        .await;
-    });
-}
 
 // ── Query / Body types ────────────────────────────────────────
 
@@ -411,11 +390,7 @@ pub struct TmuxOutputQuery {
 const TMUX_OUTPUT_DEFAULT_LINES: i32 = 80;
 const TMUX_OUTPUT_MAX_LINES: i32 = 2000;
 
-/// POST /api/sessions/{session_key}/force-kill
-///
-/// Atomically: kill tmux session + clear inflight file + set session disconnected
-/// + mark active dispatch failed. Optionally creates a retry dispatch.
-pub async fn force_kill_session<R: ForceKillRegistry>(
+pub async fn force_kill_session<R: crate::services::queue::CancelRegistry + 'static>(
     State(state): State<AppState<R>>,
     headers: HeaderMap,
     Path(session_key): Path<String>,
