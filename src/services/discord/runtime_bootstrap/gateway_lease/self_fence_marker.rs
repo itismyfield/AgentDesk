@@ -11,6 +11,7 @@ pub(in crate::services::discord::runtime_bootstrap) enum SelfFenceReason {
     PreferredYield,
     /// Re-acquire found the singleton lease held by another instance.
     LeaseHeld,
+    LeaseUnverified,
 }
 
 impl SelfFenceReason {
@@ -18,6 +19,7 @@ impl SelfFenceReason {
         match self {
             Self::PreferredYield => "gateway_preferred_yield",
             Self::LeaseHeld => "gateway_lease_held",
+            Self::LeaseUnverified => "gateway_lease_unverified",
         }
     }
 }

@@ -12,6 +12,8 @@ pub struct RetryWait {
     pub(crate) due_at_ms: u64,
     /// The dues this front consumed for the same execution.
     pub(crate) attempts: u32,
+    #[serde(default)]
+    pub(crate) issued: u32,
     pub(crate) armed: bool,
 }
 

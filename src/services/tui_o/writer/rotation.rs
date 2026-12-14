@@ -170,7 +170,7 @@ fn record_keys(
         match fact {
             RecordFact::Unit(key, kind, _) => keys.push((key, kind, Seen::Sealed)),
             RecordFact::Announced(key, kind) => keys.push((key, kind, Seen::Announced)),
-            RecordFact::Blocked(_) => return None,
+            RecordFact::Blocked(_) | RecordFact::UnplacedResumeChrome => return None,
             _ => {}
         }
     }

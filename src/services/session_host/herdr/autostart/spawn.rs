@@ -96,7 +96,21 @@ pub(crate) async fn ensure_at(socket: &Path, context: &Context) -> Ensured {
         Err(reason) => return finish(socket, Ensured::Refused(reason), value),
     };
     let gate = socket_gate(socket);
-    let _in_process = gate.lock().await;
+    let Ok(_in_process) = tokio::time::timeout(context.lock_wait, gate.lock()).await else {
+        use adk_base::domain::failure_policy::{Failure, RetryBudget, resolve};
+        resolve(
+            Failure::Transient(RetryBudget::Time {
+                elapsed: context.lock_wait,
+                cap: context.lock_wait,
+            }),
+            |alarm| {
+                tracing::warn!(
+                    socket = %socket.display(), ?alarm, "Herdr start could not acquire its in-process socket gate"
+                )
+            },
+        );
+        return finish(socket, Ensured::Refused("lock_timeout"), value);
+    };
     let rounds = context.grace_rounds;
     let (seen, excused) = judge(socket, move |socket| {
         presence::settle(socket, &HostOs, rounds)
@@ -206,7 +220,7 @@ fn finish(socket: &Path, outcome: Ensured, mut value: Value) -> Ensured {
 type Gate = Arc<tokio::sync::Mutex<()>>;
 static GATES: Mutex<BTreeMap<PathBuf, Gate>> = Mutex::new(BTreeMap::new());
 
-fn socket_gate(socket: &Path) -> Gate {
+pub(super) fn socket_gate(socket: &Path) -> Gate {
     let mut gates = GATES
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());

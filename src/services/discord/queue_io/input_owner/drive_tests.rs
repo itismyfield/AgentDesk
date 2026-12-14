@@ -16,6 +16,27 @@ mod claimed_followers_tests;
 mod retry_wait_tests;
 const NOTICE_START: u64 = 1_800_000_000_000;
 
+#[tokio::test(start_paused = true)]
+async fn deadline_settlement_retry_cap_alarms_and_does_not_poison_another_deadline() {
+    let alarm = std::cell::Cell::new(None);
+    let first_key = 10;
+    let never = Instant::now();
+    for failures in 0..TICK_FAILURE_CAP - 1 {
+        let state = DeadlineRetry::failed(first_key, failures, |why| alarm.set(Some(why)));
+        assert_eq!(
+            state.next_at(first_key, never),
+            Some(Instant::now() + Duration::from_millis(TICK_RETRY_MS))
+        );
+        assert_eq!(alarm.get(), None);
+        tokio::time::advance(Duration::from_millis(TICK_RETRY_MS)).await;
+    }
+    let exhausted =
+        DeadlineRetry::failed(first_key, TICK_FAILURE_CAP - 1, |why| alarm.set(Some(why)));
+    assert_eq!(alarm.get(), Some(Alarm::RetryCapReached));
+    assert_eq!(exhausted.next_at(first_key, never), None);
+    assert_eq!(exhausted.next_at(first_key + 1, never), Some(never));
+}
+
 fn original(channel: u64, n: u64) -> PendingQueueItem {
     let id = 8_000_000_000_000_006_000 + channel % 100 * 10 + n;
     serde_json::from_value(json!({"author_id":7,"message_id":id,"channel_id":channel,

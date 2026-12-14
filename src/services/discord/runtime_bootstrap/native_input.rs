@@ -128,11 +128,15 @@ where
 {
     use super::super::boot_sigterm;
     use crate::services::discord::health::boot_hold;
+    use adk_base::domain::failure_policy::{Disposition, Failure, RetryBudget, resolve};
     let stop_requested = |sigterm: &tokio::sync::watch::Receiver<bool>| {
         *sigterm.borrow() || shared.restart.shutting_down.load(Ordering::SeqCst)
     };
+    let cap = Duration::from_secs(300);
+    let began = tokio::time::Instant::now();
+    let deadline = began + cap;
     let mut held = 0u64;
-    let mut next_warning = tokio::time::Instant::now();
+    let mut next_warning = began;
     loop {
         let outcome = attempt().await;
         // An attempt that finished after the shutdown request starts nothing, even when ready.
@@ -166,7 +170,7 @@ where
         held += 1;
         boot_hold::hold(provider.as_str(), "native_boot_restore_held", &error);
         let now = tokio::time::Instant::now();
-        if now >= next_warning {
+        if now < deadline && now >= next_warning {
             next_warning = now + NATIVE_RESTORE_WARN_INTERVAL;
             tracing::warn!(
                 provider = provider.as_str(),
@@ -177,11 +181,27 @@ where
             );
         }
         tokio::select! {
-            () = tokio::time::sleep(interval) => {}
+            () = tokio::time::sleep_until((now + interval).min(deadline)) => {}
             () = boot_sigterm::signalled(&mut sigterm) => {}
         }
         if stop_requested(&sigterm) {
             boot_sigterm::stop_before_start(shared, *sigterm.borrow());
+            return false;
+        }
+        let elapsed = began.elapsed();
+        let action = resolve(
+            Failure::Transient(RetryBudget::Time { elapsed, cap }),
+            |alarm| {
+                tracing::warn!(
+                    provider = provider.as_str(), %error, ?alarm, held,
+                    elapsed_secs = elapsed.as_secs(),
+                    "native boot restore retry cap reached; custody retained"
+                );
+            },
+        );
+        if action == Disposition::Halt {
+            boot_hold::hold(provider.as_str(), "native_boot_restore_capped", &error);
+            boot_sigterm::release_boot_slot(shared, || *sigterm.borrow());
             return false;
         }
     }

@@ -23,6 +23,7 @@ pub(crate) const ALARM_SOURCE: &str = "tui_o_alarm";
 pub(crate) const ALARM_REASON_CODE: &str = "tui_o.writer_alarm";
 const ENQUEUE_TIMEOUT: Duration = Duration::from_secs(10);
 const RETRY_BACKOFF_MAX: Duration = Duration::from_secs(30);
+const ENQUEUE_ATTEMPT_CAP: u32 = 12;
 /// Two hourly sweep opportunities before a below-limit backlog is considered stuck.
 const READER_RETENTION_GRACE: Duration = Duration::from_secs(2 * 3600);
 
@@ -46,6 +47,7 @@ pub struct AlarmHealth {
 enum NotificationState {
     Pending,
     RetryWaiting,
+    Exhausted,
     Enqueued,
     Existing,
 }
@@ -86,6 +88,11 @@ impl NotificationAttempt {
 
     fn existing(mut self) {
         self.state(NotificationState::Existing);
+        self.finished = true;
+    }
+
+    fn exhausted(mut self) {
+        self.state(NotificationState::Exhausted);
         self.finished = true;
     }
 
@@ -209,6 +216,7 @@ fn alarm_kind(alarm: &WriterAlarm) -> Option<&'static str> {
         WriterAlarm::Blocked { .. } => "blocked",
         WriterAlarm::PausedNoGateway => PAUSED_NO_GATEWAY,
         WriterAlarm::SchemaBlocked { .. } => "schema_blocked",
+        WriterAlarm::ResumeChromeSkipped { .. } => "resume_chrome_skipped",
         WriterAlarm::LedgerViolation { .. } => "ledger_violation",
         WriterAlarm::Halted { .. } | WriterAlarm::HaltedMissingSource { .. } => "halted",
         WriterAlarm::Released { .. } => "released",
@@ -279,7 +287,7 @@ impl AlarmRouter {
         };
         let kind = match alarm_kind(alarm) {
             Some(kind) => {
-                if incident.is_none() {
+                if incident.is_none() && !matches!(alarm, WriterAlarm::ResumeChromeSkipped { .. }) {
                     self.health.activate(&format!("tui_o:{kind}:{channel}"));
                 }
                 kind
@@ -388,7 +396,6 @@ impl AlarmNotifier for OutboxNotifier {
     }
 }
 
-/// Keeps the owned alarm and slot alive independently of the writer, with capped retry delays.
 async fn enqueue_with_retry<F, Fut, E>(
     alert_channel: u64,
     attempt: NotificationAttempt,
@@ -398,7 +405,9 @@ async fn enqueue_with_retry<F, Fut, E>(
     Fut: Future<Output = Result<bool, E>>,
     E: std::fmt::Display,
 {
+    use adk_base::domain::failure_policy::{Disposition, Failure, RetryBudget, resolve};
     let mut delay = Duration::from_secs(1);
+    let mut used = 0;
     loop {
         match tokio::time::timeout(ENQUEUE_TIMEOUT, enqueue()).await {
             Ok(Ok(true)) => {
@@ -411,9 +420,26 @@ async fn enqueue_with_retry<F, Fut, E>(
                 return;
             }
             Ok(Err(error)) => {
-                tracing::warn!(alert_channel, %error, "[tui_o] alarm enqueue failed; will retry");
+                tracing::warn!(alert_channel, %error, "[tui_o] alarm enqueue failed");
             }
-            Err(_) => tracing::warn!(alert_channel, "[tui_o] alarm enqueue timed out; will retry"),
+            Err(_) => tracing::warn!(alert_channel, "[tui_o] alarm enqueue timed out"),
+        }
+        used += 1;
+        let disposition = resolve(
+            Failure::Transient(RetryBudget::Attempts {
+                used,
+                cap: ENQUEUE_ATTEMPT_CAP,
+            }),
+            |alarm| {
+                tracing::error!(
+                    alert_channel, reason = %attempt.reason, used, ?alarm,
+                    "[tui_o] alarm outbox retry cap reached; local alarm retained"
+                )
+            },
+        );
+        if disposition == Disposition::Halt {
+            attempt.exhausted();
+            return;
         }
         attempt.state(NotificationState::RetryWaiting);
         tokio::time::sleep(delay).await;
@@ -533,6 +559,28 @@ mod tests {
         assert!(!locked(&health.notifications).contains_key(&reason));
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn alarm_enqueue_exhaustion_preserves_health_and_does_not_claim_delivery() {
+        let health = Arc::new(AlarmHealth::default());
+        let reason = format!("tui_o:halted:{FAILING}");
+        health.activate(&reason);
+        let attempt = NotificationAttempt::begin(health.clone(), reason.clone()).unwrap();
+        let mut used = 0;
+        enqueue_with_retry(ALERT, attempt, || {
+            used += 1;
+            std::future::ready(Err("notification outbox is unavailable"))
+        })
+        .await;
+        assert_eq!(used, ENQUEUE_ATTEMPT_CAP);
+        assert_eq!(health.current_at(Instant::now()), [reason.as_str()]);
+        assert_eq!(
+            locked(&health.notifications).get(&reason),
+            Some(&NotificationState::Exhausted)
+        );
+        assert!(NotificationAttempt::begin(health.clone(), reason.clone()).is_none());
+        assert!(NotificationAttempt::begin(health, format!("{reason}:new")).is_some());
+    }
+
     #[derive(Default)]
     struct Recorder(Mutex<Vec<(u64, String)>>);
 
@@ -642,6 +690,19 @@ mod tests {
         assert!(
             health.current_at(Instant::now()).contains(&reason),
             "c remained stuck while d retired"
+        );
+    }
+
+    #[test]
+    fn skipped_resume_chrome_is_reported_without_degrading_a_running_channel() {
+        let (router, recorder, health) = router(Some(ALERT));
+        let now = Instant::now();
+        router.raise_at(FAILING, &WriterAlarm::ResumeChromeSkipped { at: 42 }, now);
+        router.raise_at(FAILING, &WriterAlarm::ResumeChromeSkipped { at: 99 }, now);
+        assert!(health.current_at(now).is_empty());
+        let sent = sent(&recorder);
+        assert!(
+            matches!(sent.as_slice(), [(ALERT, text)] if text.contains("resume_chrome_skipped on channel 42"))
         );
     }
 

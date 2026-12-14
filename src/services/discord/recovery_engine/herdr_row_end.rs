@@ -7,6 +7,9 @@ use std::io::Read;
 use std::os::unix::fs::MetadataExt;
 use std::sync::LazyLock;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+use adk_base::domain::failure_policy::{Failure, RetryBudget, resolve};
 
 use chrono::{DateTime, Utc};
 
@@ -180,13 +183,38 @@ pub fn request_row_end(
         if ask == RowEndAsk::Input {
             super::herdr_server_replaced::ensure_server(&shared, channel.get()).await;
         }
-        let transition = shared
-            .session_transition_locks
-            .lock(channel)
-            .lock_owned()
-            .await;
-        end_locked(&shared, &provider, picked, transition).await;
+        if let Some(transition) =
+            row_end_transition(&shared, &provider, channel, Duration::from_secs(15)).await
+        {
+            end_locked(&shared, &provider, picked, transition).await;
+        }
     });
+}
+
+async fn row_end_transition(
+    shared: &SharedData,
+    provider: &ProviderKind,
+    channel: ChannelId,
+    cap: Duration,
+) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+    let transition = shared.session_transition_locks.lock(channel).lock_owned();
+    match tokio::time::timeout(cap, transition).await {
+        Ok(guard) => Some(guard),
+        Err(_) => {
+            resolve(
+                Failure::Transient(RetryBudget::Time { elapsed: cap, cap }),
+                |alarm| {
+                    tracing::warn!(
+                        provider = provider.as_str(),
+                        channel_id = channel.get(),
+                        ?alarm,
+                        "Herdr row end transition wait exhausted; retaining custody"
+                    )
+                },
+            );
+            None
+        }
+    }
 }
 
 /// Why an end left the row this time, as its diagnostics name the gate.

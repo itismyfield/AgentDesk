@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use super::*;
+use adk_base::domain::failure_policy::{Failure, resolve};
 
 /// A change this soon after the channel's last line is counted into its next one.
 const CHANGE_EVERY: Duration = Duration::from_secs(5);
@@ -173,6 +174,28 @@ fn record(
         .or_insert_with(|| Held::new(reason, phase, now));
     if !entry.observe(reason, phase, now) {
         return false;
+    }
+    let failure = match reason {
+        "row_missing" | "fresh_mismatch" | "cleanup_owner_changed" => Some(Failure::IsolatedItem),
+        "ending_busy"
+        | "transition_busy"
+        | "composer_busy"
+        | "composer_draft"
+        | "transcript_open"
+        | "provider_alive_after_pane_exit"
+        | "actor_present" => None,
+        _ => Some(Failure::IntegrityUnproved),
+    };
+    if let Some(failure) = failure {
+        resolve(failure, |alarm| {
+            tracing::warn!(
+                provider = provider.as_str(),
+                channel_id = row.channel_id,
+                reason,
+                ?alarm,
+                "Herdr row recovery withheld this settlement"
+            )
+        });
     }
     tracing::info!(
         provider = provider.as_str(),

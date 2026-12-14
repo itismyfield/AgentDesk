@@ -807,8 +807,12 @@ impl<I: HostIo> Hosted<'_, I> {
             (actor, &stop_tx),
             on_resumed,
             input_ready,
+            &self.alarms,
         );
         let cause = ended.await;
+        if !self.claim.settled.load(Ordering::SeqCst) {
+            self.io.writer_unavailable(channel);
+        }
         drop(stop_tx);
         readiness.close_transition(channel, port);
         cause.map(|cause| (cause, ready.load(Ordering::SeqCst)))
@@ -833,6 +837,7 @@ async fn publish(
     (mut actor, stop_actor): (JoinHandle<Option<StopCause>>, &watch::Sender<bool>),
     on_resumed: impl FnOnce(),
     input_ready: impl Fn(),
+    alarms: &impl AlarmSink,
 ) -> Option<StopCause> {
     let readiness = &claim.readiness;
     let mut on_resumed = Some(on_resumed);
@@ -871,6 +876,7 @@ async fn publish(
     ended.unwrap_or_else(|error| {
         claim.settled.store(false, Ordering::SeqCst);
         tracing::error!(channel, %error, "writer actor ended abnormally; hosting remains reserved");
+        hold(alarms, channel, "writer actor ended abnormally");
         None
     })
 }
@@ -893,6 +899,7 @@ pub async fn after_actor_abort_for_test<T, U>(
     let (stop, stop_rx) = watch::channel(false);
     let actor = tokio::spawn(std::future::pending());
     actor.abort();
+    let alarms = super::test_support::Harness::before_adoption(channel).alarms;
     publish(
         channel,
         &claim,
@@ -900,9 +907,13 @@ pub async fn after_actor_abort_for_test<T, U>(
         (actor, &stop),
         || {},
         || {},
+        &alarms,
     )
     .await;
     assert!(!claim.settled.load(Ordering::SeqCst));
+    assert!(
+        matches!(alarms.taken().as_slice(), [WriterAlarm::Halted { detail }] if detail.contains("writer actor ended abnormally"))
+    );
     drop((gate, resumed));
     claim.clear(false);
     assert!(!channel_starting(channel));

@@ -1,5 +1,6 @@
 use super::*;
 use crate::services::discord::shared_state::gateway_lease_diagnostics::LeaseResult;
+use adk_base::domain::failure_policy::{Failure, RetryBudget, resolve};
 
 pub(super) static STANDBY_PROMOTION_IN_PROGRESS: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
@@ -401,7 +402,10 @@ pub(super) enum PromotionHandoffOutcome {
     Committed,
     Cancelled,
     Superseded,
+    Unproved,
 }
+
+pub(super) const PROMOTION_HANDOFF_CAP: Duration = Duration::from_secs(300);
 
 pub(super) async fn wait_for_promotion_handoff(
     root: &std::path::Path,
@@ -420,20 +424,6 @@ pub(super) async fn wait_for_promotion_handoff(
         match terminal_proof(root, nonce) {
             TerminalProof::Proven => return PromotionHandoffOutcome::Committed,
             TerminalProof::LegacyIndexOnly => {
-                // R3-E5: the index is not a durability authority, and this arm
-                // asserts no durability of its own. It decides more than the
-                // shared fence, though: `Committed` keeps every runtime fenced,
-                // returns `true` out of `attempt_clean_standby_promotion`, and
-                // so ends `spawn_standby_gateway_retry`'s loop for good behind a
-                // success log that does not restate this demotion. That is
-                // deliberately main's disposition, which #5254 S1 must preserve
-                // for a nonce-bearing marker: a pre-I2c publisher that already
-                // renamed our nonce into place has resolved the handoff, so stop
-                // retrying the lease. What this arm cannot claim is that nothing
-                // promotes an index observation — the deploy gate in
-                // `scripts/_defaults.sh` still matches this fixed-name body by
-                // nonce and calls that green (`acknowledged:nonce`) until S4/S5
-                // remove it. The label below is this arm's honesty, not its fix.
                 tracing::warn!(
                     root = %root.display(),
                     "GATEWAY-LEASE: restart handoff resolved by a legacy fixed-name publisher; durability is not proven for this nonce"
@@ -461,29 +451,41 @@ pub(super) async fn follow_promotion_handoff_chain(
     root: &std::path::Path,
     initial_nonce: String,
 ) -> PromotionHandoffOutcome {
-    let mut nonce = initial_nonce;
-    loop {
-        match wait_for_promotion_handoff(root, &nonce).await {
-            PromotionHandoffOutcome::Superseded => {
-                // The process-wide cancellation owner transfers to the current
-                // pending nonce. Keep following until the chain commits or is
-                // cancelled; no provider poller is assumed to have observed it.
-                if restart_file_nonce(root, "restart_pending").as_deref() == Some(nonce.as_str()) {
-                    continue;
+    let began = tokio::time::Instant::now();
+    let followed = tokio::time::timeout_at(began + PROMOTION_HANDOFF_CAP, async {
+        let mut nonce = initial_nonce;
+        loop {
+            match wait_for_promotion_handoff(root, &nonce).await {
+                PromotionHandoffOutcome::Superseded => {
+                    tokio::task::yield_now().await;
+                    match restart_file_nonce(root, "restart_pending") {
+                        Some(next_nonce) => nonce = next_nonce,
+                        None => return PromotionHandoffOutcome::Cancelled,
+                    }
                 }
-                if let Some(next_nonce) = restart_file_nonce(root, "restart_pending") {
-                    nonce = next_nonce;
-                    continue;
-                }
-                // #5254 D8: no nonce-free shortcut. A marker that carries no
-                // nonce cannot attribute a terminal artifact to any request, so
-                // the chain folds to cancellation and the caller restores its
-                // preflight fence and resumes lease retry.
-                return PromotionHandoffOutcome::Cancelled;
+                terminal => return terminal,
             }
-            terminal => return terminal,
         }
+    })
+    .await;
+    if let Ok(terminal) = followed
+        && began.elapsed() < PROMOTION_HANDOFF_CAP
+    {
+        return terminal;
     }
+    resolve(
+        Failure::Transient(RetryBudget::Time {
+            elapsed: began.elapsed(),
+            cap: PROMOTION_HANDOFF_CAP,
+        }),
+        |alarm| {
+            tracing::error!(
+                ?alarm,
+                "standby promotion handoff retry cap reached; admission remains fenced"
+            )
+        },
+    );
+    PromotionHandoffOutcome::Unproved
 }
 
 pub(super) fn recover_cancelled_promotion(runtimes: &[Arc<SharedData>]) {
@@ -507,11 +509,18 @@ async fn release_observed_lease(
     released
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum StandbyPromotionAttempt {
+    Retry,
+    Committed,
+    FencedUnproved,
+}
+
 pub(super) async fn attempt_clean_standby_promotion(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     lease: crate::db::postgres::AdvisoryLockLease,
-) -> bool {
+) -> StandbyPromotionAttempt {
     if STANDBY_PROMOTION_IN_PROGRESS
         .compare_exchange(
             false,
@@ -522,7 +531,7 @@ pub(super) async fn attempt_clean_standby_promotion(
         .is_err()
     {
         release_observed_lease(shared, lease).await;
-        return false;
+        return StandbyPromotionAttempt::Retry;
     }
 
     let runtimes = crate::services::discord::health::registry_for(shared)
@@ -545,7 +554,7 @@ pub(super) async fn attempt_clean_standby_promotion(
         release_observed_lease(shared, lease).await;
         unfence_runtimes(&runtimes);
         STANDBY_PROMOTION_IN_PROGRESS.store(false, std::sync::atomic::Ordering::Release);
-        return false;
+        return StandbyPromotionAttempt::Retry;
     }
 
     for runtime in &runtimes {
@@ -555,18 +564,18 @@ pub(super) async fn attempt_clean_standby_promotion(
             release_observed_lease(shared, lease).await;
             unfence_runtimes(&runtimes);
             STANDBY_PROMOTION_IN_PROGRESS.store(false, std::sync::atomic::Ordering::Release);
-            return false;
+            return StandbyPromotionAttempt::Retry;
         }
     }
 
     if !release_observed_lease(shared, lease).await {
         recover_cancelled_promotion(&runtimes);
-        return false;
+        return StandbyPromotionAttempt::Retry;
     }
     let Some(root) = crate::config::runtime_root() else {
         unfence_runtimes(&runtimes);
         STANDBY_PROMOTION_IN_PROGRESS.store(false, std::sync::atomic::Ordering::Release);
-        return false;
+        return StandbyPromotionAttempt::Retry;
     };
     let nonce = uuid::Uuid::new_v4().to_string();
     let request = format!(
@@ -588,18 +597,19 @@ pub(super) async fn attempt_clean_standby_promotion(
                 // to stand in for attribution is retired. Restore the preflight
                 // fence and let the retry loop take another lease attempt.
                 recover_cancelled_promotion(&runtimes);
-                return false;
+                return StandbyPromotionAttempt::Retry;
             };
             return match follow_promotion_handoff_chain(&root, existing_nonce).await {
                 PromotionHandoffOutcome::Committed => {
                     STANDBY_PROMOTION_IN_PROGRESS
                         .store(false, std::sync::atomic::Ordering::Release);
-                    true
+                    StandbyPromotionAttempt::Committed
                 }
                 PromotionHandoffOutcome::Cancelled => {
                     recover_cancelled_promotion(&runtimes);
-                    false
+                    StandbyPromotionAttempt::Retry
                 }
+                PromotionHandoffOutcome::Unproved => StandbyPromotionAttempt::FencedUnproved,
                 PromotionHandoffOutcome::Superseded => {
                     unreachable!("handoff chain resolves supersession internally")
                 }
@@ -609,18 +619,19 @@ pub(super) async fn attempt_clean_standby_promotion(
             tracing::error!(%error, "GATEWAY-LEASE: failed to publish standby promotion restart marker");
             unfence_runtimes(&runtimes);
             STANDBY_PROMOTION_IN_PROGRESS.store(false, std::sync::atomic::Ordering::Release);
-            return false;
+            return StandbyPromotionAttempt::Retry;
         }
     }
     // Keep every runtime fenced while the process-wide owner watches the nonce.
     // A cancellation may remove the marker before any 10s provider poller sees
     // it; this owner still restores every runtime and permits lease retries.
     match follow_promotion_handoff_chain(&root, nonce).await {
-        PromotionHandoffOutcome::Committed => true,
+        PromotionHandoffOutcome::Committed => StandbyPromotionAttempt::Committed,
         PromotionHandoffOutcome::Cancelled => {
             recover_cancelled_promotion(&runtimes);
-            false
+            StandbyPromotionAttempt::Retry
         }
+        PromotionHandoffOutcome::Unproved => StandbyPromotionAttempt::FencedUnproved,
         PromotionHandoffOutcome::Superseded => {
             unreachable!("handoff chain resolves supersession internally")
         }
@@ -656,6 +667,9 @@ pub(super) async fn spawn_standby_gateway_retry(
             {
                 return;
             }
+            if STANDBY_PROMOTION_IN_PROGRESS.load(std::sync::atomic::Ordering::Acquire) {
+                continue;
+            }
             let diagnostics = &shared.restart.gateway_lease_diagnostics;
             match super::gateway_lease::try_acquire_standby_gateway(
                 &pool,
@@ -667,13 +681,20 @@ pub(super) async fn spawn_standby_gateway_retry(
             .await
             {
                 Ok(Some(lease)) => {
-                    if attempt_clean_standby_promotion(&shared, &provider, lease).await {
-                        diagnostics.adopted(None);
-                        tracing::warn!(
-                            provider = provider.as_str(),
-                            "GATEWAY-LEASE: standby published a fenced graceful promotion restart"
-                        );
-                        return;
+                    match attempt_clean_standby_promotion(&shared, &provider, lease).await {
+                        StandbyPromotionAttempt::Committed => {
+                            diagnostics.adopted(None);
+                            tracing::warn!(
+                                provider = provider.as_str(),
+                                "GATEWAY-LEASE: standby published a fenced graceful promotion restart"
+                            );
+                            return;
+                        }
+                        StandbyPromotionAttempt::FencedUnproved => {
+                            diagnostics.record(LeaseResult::Err);
+                            return;
+                        }
+                        StandbyPromotionAttempt::Retry => {}
                     }
                     let result = diagnostics
                         .projection()

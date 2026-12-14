@@ -3,7 +3,8 @@ use std::str::FromStr;
 use sqlx::Connection;
 
 use super::gateway_lease_recovery::{
-    GatewayLeaseHolder, PromotionHandoffOutcome, STANDBY_PROMOTION_IN_PROGRESS, TerminalProof,
+    GatewayLeaseHolder, PROMOTION_HANDOFF_CAP, PromotionHandoffOutcome,
+    STANDBY_PROMOTION_IN_PROGRESS, StandbyPromotionAttempt, TerminalProof,
     attempt_clean_standby_promotion, follow_promotion_handoff_chain, gateway_holder_is_reapable,
     gateway_lease_application_name_for, reap_orphaned_gateway_lease_with_min_age,
     recover_cancelled_promotion, restart_artifact_proof, restart_file_nonce,
@@ -162,6 +163,22 @@ impl PromotionFixture {
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn unresolved_standby_promotion_stops_following_without_clearing_the_marker() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("restart_pending");
+    std::fs::write(&path, "nonce=a\nsource=deploy\n").unwrap();
+    let started = tokio::time::Instant::now();
+    let followed = follow_promotion_handoff_chain(root.path(), "a".into());
+    let (outcome, ()) = tokio::join!(followed, tokio::time::advance(PROMOTION_HANDOFF_CAP));
+    assert_eq!(outcome, PromotionHandoffOutcome::Unproved);
+    assert_eq!(started.elapsed(), PROMOTION_HANDOFF_CAP);
+    assert_eq!(
+        restart_file_nonce(root.path(), "restart_pending").as_deref(),
+        Some("a")
+    );
+}
+
 #[tokio::test]
 async fn committed_existing_handoff_returns_true_and_preserves_every_runtime_fence_pg() {
     let _flag = PROMOTION_FLAG_LOCK.lock().await;
@@ -195,7 +212,7 @@ async fn committed_existing_handoff_returns_true_and_preserves_every_runtime_fen
     .await
     .expect("existing promotion handoff resolves");
 
-    assert!(promoted, "identity-bound Committed handoff returns true");
+    assert_eq!(promoted, StandbyPromotionAttempt::Committed);
     fixture.assert_fenced();
     assert_eq!(
         restart_file_nonce(fixture.root.path(), "restart_pending").as_deref(),
@@ -262,10 +279,7 @@ async fn committed_owned_handoff_returns_true_and_preserves_every_runtime_fence_
     .expect("owned promotion handoff resolves");
     let nonce = acknowledge.await.expect("acknowledgement task joins");
 
-    assert!(
-        promoted,
-        "owned identity-bound Committed handoff returns true"
-    );
+    assert_eq!(promoted, StandbyPromotionAttempt::Committed);
     assert_eq!(
         restart_file_nonce(fixture.root.path(), "restart_pending").as_deref(),
         Some(nonce.as_str())
@@ -310,10 +324,7 @@ async fn missing_existing_persisted_artifact_returns_false_and_reopens_every_run
     .await
     .expect("cancelled promotion handoff resolves");
 
-    assert!(
-        !promoted,
-        "missing persisted artifact keeps the cancelled handoff on the retry path"
-    );
+    assert_eq!(promoted, StandbyPromotionAttempt::Retry);
     assert_eq!(
         terminal_proof(fixture.root.path(), existing_nonce),
         TerminalProof::Absent
@@ -1127,7 +1138,7 @@ async fn promotion_cancel_keeps_the_writer_incarnation_pg() {
     )
     .await
     .expect("cancelled promotion handoff resolves");
-    assert!(!promoted);
+    assert_eq!(promoted, StandbyPromotionAttempt::Retry);
     fixture.assert_recovered();
     assert_eq!(
         incarnation(),

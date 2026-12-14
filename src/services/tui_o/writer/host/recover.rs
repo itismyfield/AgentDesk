@@ -90,7 +90,15 @@ pub(super) async fn recover_boot(
     loop {
         match recover(runtime_root, channel, None) {
             Err(error) if error.transient => {
-                let wait = backoff.next_wait();
+                let Some(wait) = backoff.next_wait(|policy_alarm| {
+                    tracing::error!(
+                        channel,
+                        ?policy_alarm,
+                        "[tui_o] boot store retry budget exhausted"
+                    );
+                }) else {
+                    return Some(Err(Unrecovered::from("boot store retry cap reached")));
+                };
                 tracing::warn!(
                     channel,
                     detail = error.detail,

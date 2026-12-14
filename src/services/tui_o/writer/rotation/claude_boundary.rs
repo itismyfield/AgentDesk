@@ -224,7 +224,7 @@ impl<B: BindingEvents> Sources<B> {
                             let key = match &work {
                                 Derived::Piece(p) | Derived::Image(p, _) => p.unit_key.clone(),
                                 Derived::Excluded { unit_key, .. } => unit_key.clone(),
-                                Derived::Blocked { .. } => {
+                                Derived::Blocked { .. } | Derived::SkipResumeChrome { .. } => {
                                     invalid = true;
                                     return;
                                 }

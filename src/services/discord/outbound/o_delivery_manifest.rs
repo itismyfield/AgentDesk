@@ -544,7 +544,7 @@ fn derive_lines(
                     }
                     manifest.input = Some(text.clone());
                 }
-                RecordFact::Blocked(_) => return None,
+                RecordFact::Blocked(_) | RecordFact::UnplacedResumeChrome => return None,
                 RecordFact::Unit(
                     native,
                     UnitKind::Body,

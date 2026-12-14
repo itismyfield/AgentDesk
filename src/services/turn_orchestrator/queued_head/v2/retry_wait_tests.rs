@@ -115,3 +115,65 @@ fn stale_claim_cannot_request_auto_terminate() {
     assert!(owner.claimed(front.1.message_id, &front), "the claim stays");
     assert_original_and_ticket_kept(&owner, &front);
 }
+
+#[test]
+fn a_host_retry_cap_survives_restart_and_changed_nonce_without_losing_the_next_input() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    use tracing_subscriber::prelude::*;
+
+    struct Warnings(Arc<AtomicUsize>);
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Warnings {
+        fn on_event(
+            &self,
+            event: &tracing::Event<'_>,
+            _: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            if event.metadata().target().ends_with("::retry_wait")
+                && *event.metadata().level() == tracing::Level::WARN
+                && event.metadata().fields().field("alarm").is_some()
+            {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
+    crate::logging::test_capture::pin_callsite_interest();
+    let alarms = Arc::new(AtomicUsize::new(0));
+    let subscriber = tracing_subscriber::registry().with(Warnings(alarms.clone()));
+    tracing::subscriber::with_default(subscriber, || {
+        let _root = TestRuntimeRootGuard::new();
+        let dir = queue_dir();
+        let mut owner = adopt(&dir);
+        admit(&mut owner, 31);
+        admit(&mut owner, 32);
+        for i in 0..5 {
+            let expected = owner.front().unwrap();
+            assert_eq!(expected.1.message_id, 31);
+            let at = i * 30_000;
+            let sequence = refuse(&mut owner, unstarted(&format!("execution-{i}")), at);
+            assert!(owner.release_retry_wait(31, sequence).unwrap());
+            drop(owner);
+            owner = adopt(&dir);
+        }
+        let (front, number) = claim(&mut owner);
+        assert_eq!(
+            owner.enter_retry_wait_claimed((&front, number), RetryCause::RootRecoveryHeld, 160_000),
+            Ok(None)
+        );
+        assert!(!owner.claimed(31, &front));
+        assert_eq!(owner.snapshot.retained_inputs.len(), 1);
+        let retained = &owner.snapshot.retained_inputs[0];
+        assert_eq!(retained.input.original.text, "original 31");
+        assert!(retained.input.attempt.is_none());
+        assert!(!retained.notice.enqueued);
+        assert_eq!(owner.front().unwrap().1.message_id, 32);
+        let (next, next_number) = claim(&mut owner);
+        assert_eq!(next.1.message_id, 32);
+        assert!(owner.claimed(32, &next) && next_number != number);
+        assert!(owner.snapshot.retry.wait.is_none());
+    });
+    assert_eq!(alarms.load(Ordering::Relaxed), 1);
+}

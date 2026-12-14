@@ -36,6 +36,7 @@ impl Owner {
         }
         if actual != self.bytes {
             self.observe_snapshot(actual.as_deref(), &candidate, true);
+            self.alarm_unproved_snapshot("snapshot changed outside owner");
             return Err("snapshot changed outside owner".into());
         }
         if Some(&candidate) == self.bytes.as_ref() {
@@ -139,11 +140,25 @@ impl Owner {
             self.warming = false;
             Err("old snapshot confirmed; transition not committed".into())
         } else {
+            self.alarm_unproved_snapshot("neither original nor candidate");
             Err("commit unknown: preserve original and candidate; inspect storage manually".into())
         }
     }
 
     /// Correlates adoptions and conflicts without exposing queue contents or namespace/path text.
+    fn alarm_unproved_snapshot(&self, reason: &'static str) {
+        use adk_base::domain::failure_policy::{Failure, resolve};
+        resolve(Failure::IntegrityUnproved, |alarm| {
+            tracing::error!(
+                owner_incarnation = %self.incarnation,
+                path_sha256 = %fingerprint(Some(self.path.as_os_str().as_encoded_bytes())),
+                reason,
+                ?alarm,
+                "queued input custody preserved without commit authority"
+            );
+        });
+    }
+
     fn observe_snapshot(&self, actual: Option<&str>, candidate: &str, mismatch: bool) {
         let expected = self.bytes.as_deref();
         let observation = if mismatch { "cas_mismatch" } else { "adopt" };

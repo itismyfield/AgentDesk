@@ -1,5 +1,6 @@
 //! A joined writer can restart once under its original claim.
 
+use super::super::actor::native_input::hold_after_policy;
 use super::recover::recover;
 use super::*;
 use crate::services::tui_o::writer::resume;
@@ -18,15 +19,26 @@ impl<I: HostIo> Hosted<'_, I> {
                     (cursor.source.clone(), present)
                 })
                 .collect();
-            let Some(absent) = unless_stopped(&self.stopping, observed.starting(&self)).await
-            else {
+            let observation = resume::with_proof_budget(observed.starting(&self), |alarm| {
+                hold_after_policy(
+                    &self.alarms,
+                    channel,
+                    "missing-source restart metadata wait cap reached",
+                    alarm,
+                );
+            });
+            let Some(observation) = unless_stopped(&self.stopping, observation).await else {
+                break;
+            };
+            let Some(absent) = observation else {
+                self.quarantine().await;
                 break;
             };
             let Some((cause, ready)) = self.run(store, u32::from(retried), absent).await else {
                 break;
             };
             let alarm = &cause.alarm;
-            tracing::error!(channel, ?alarm, "[tui_o] writer stopped and stays stopped");
+            tracing::error!(channel, ?alarm, "[tui_o] writer actor stopped");
             if retried {
                 self.alarms.resume_pending(channel, false);
             }
@@ -59,9 +71,20 @@ impl<I: HostIo> Hosted<'_, I> {
                     && !retried
                     && unless_stopped(
                         &self.stopping,
-                        observed.wait_for_evidence(&self, source, &known),
+                        resume::with_proof_budget(
+                            observed.wait_for_evidence(&self, source, &known),
+                            |alarm| {
+                                hold_after_policy(
+                                    &self.alarms,
+                                    channel,
+                                    "missing-source evidence wait cap reached",
+                                    alarm,
+                                )
+                            },
+                        ),
                     )
                     .await
+                    .flatten()
                     .is_some()
                 {
                     self.replay(&cause)
@@ -148,7 +171,14 @@ impl<I: HostIo> Hosted<'_, I> {
     async fn retry_io(&self, cause: &StopCause) -> Option<ChannelStore> {
         let mut backoff = resume::Backoff::default();
         loop {
-            let wait = backoff.next_wait();
+            let wait = backoff.next_wait(|alarm| {
+                hold_after_policy(
+                    &self.alarms,
+                    self.channel,
+                    "writer store retry cap reached",
+                    alarm,
+                );
+            })?;
             tracing::warn!(
                 channel = self.channel, ?wait,
                 io = ?cause.io, "[tui_o] waiting to replay after a transient store halt"
