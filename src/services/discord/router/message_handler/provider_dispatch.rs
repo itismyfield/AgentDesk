@@ -370,17 +370,18 @@ fn drive(turn: StreamingTurn<'_>, sender: Sender<StreamMessage>) -> Result<(), S
         TurnHost::Return(_) => return Err("herdr return: not returned before the turn".into()),
     }
     #[cfg(unix)]
-    let _registration = crate::services::discord::session_locator::RegistrationScope::enter(
-        turn.pool,
-        turn.shared
-            .map(|shared| shared.token_hash.as_str())
-            .unwrap_or(""),
-        turn.provider,
-        turn.channel_id,
-        turn.tmux_session_name,
-        turn.cancel.turn_nonce(),
-        turn.registration_origin,
-    )?;
+    let _registration =
+        crate::services::discord::session_locator::RegistrationScope::enter_for_legacy_launch(
+            turn.pool,
+            turn.shared
+                .map(|shared| shared.token_hash.as_str())
+                .unwrap_or(""),
+            turn.provider,
+            turn.channel_id,
+            turn.tmux_session_name,
+            turn.cancel.turn_nonce(),
+            turn.registration_origin,
+        )?;
     #[cfg(any(test, feature = "test-support"))]
     count_dispatch(turn.channel_id)?;
     #[cfg(any(test, feature = "test-support"))]
