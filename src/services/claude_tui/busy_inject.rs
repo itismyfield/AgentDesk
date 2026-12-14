@@ -342,11 +342,14 @@ impl Pane {
     }
 
     pub fn input_ok(&self, payload: session_host::SubmitPayload<'_>) -> Option<String> {
-        self.input(payload)
-            .into_output()
-            .ok()
-            .filter(|output| output.status.success())
-            .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+        Self::successful_text(self.input(payload).into_output().ok()?)
+    }
+
+    fn successful_text(output: Output) -> Option<String> {
+        output
+            .status
+            .success()
+            .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
     }
 
     pub(crate) fn first_key(&self) -> bool {
@@ -354,10 +357,7 @@ impl Pane {
     }
 
     pub fn ok(&self, args: &[&str]) -> Option<String> {
-        self.run(args)
-            .ok()
-            .filter(|output| output.status.success())
-            .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+        Self::successful_text(self.run(args).ok()?)
     }
 
     /// `Gone` only on tmux's own word that the pane died or its session is missing.
@@ -378,15 +378,15 @@ impl Pane {
     }
 
     pub(crate) fn capture(&self) -> Option<String> {
-        self.capture_window(Some(CAPTURE_SCROLLBACK))
-    }
-
-    fn capture_window(&self, scrollback: Option<&str>) -> Option<String> {
-        let mut args = vec!["capture-pane", "-p", "-e", "-t", self.target()];
-        if let Some(scrollback) = scrollback {
-            args.extend(["-S", scrollback]);
-        }
-        self.ok(&args)
+        self.ok(&[
+            "capture-pane",
+            "-p",
+            "-e",
+            "-t",
+            self.target(),
+            "-S",
+            CAPTURE_SCROLLBACK,
+        ])
     }
 }
 

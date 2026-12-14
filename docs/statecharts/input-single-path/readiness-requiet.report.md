@@ -21,7 +21,7 @@ settlement, and `ClaudeReadiness.tla`'s `Unproven` reads no Stamp either. This m
 | `Retain`, `Notice` | the no-key settlement and its one notice: the unmoved end is the retained proven-unsent input, the end after windows is a refusal for good ([refused-disposition.report.md](refused-disposition.report.md)) | `input_owner/effect.rs` `run` and `held()`, `queued_head/v2/retained.rs` `retain_not_sent`, `queued_head/v2/refused.rs` `refuse_not_sent`, `input_owner/notice.rs` `owed` and `tell` |
 | `requiet`, `WindowEnds`, `Rounds` | the same wait again on a fresh Stamp, at most `Rounds` short windows | `readiness/watched.rs:9-10`, `:105-119` `Watched::expired`, `readiness/wait.rs:51-56`, `composer.rs:181-185` |
 | `turn = "running"`, `"fenced"` | a turn the transcript shows; a pending, continuation or compact fence in the ledger | `readiness/watched.rs:71-104` |
-| `turn = "unrecorded"`, `PersonSubmits`, `LateRecord` | a person's Enter whose hook this run lost and whose record is not written yet: only the screen shows it | `readiness/idle.rs:38-43` `shows_no_turn`, read at `readiness/watched.rs:116` |
+| `turn = "unrecorded"`, `PersonSubmits`, `LateRecord` | a person's Enter whose hook this run lost and whose record is not written yet: only the screen shows it | `ddf6590120`: `readiness/idle.rs` `shows_no_turn`, read at `readiness/watched.rs:116` |
 | `restorable` (Herdr) | the restart proof over an idle screen; neutral metadata keeps it, a marker ends it | `readiness/mod.rs:317-335`, `composer.rs:170` |
 | `Churn` | metadata keeps arriving in every window | `readiness/watched.rs:108-119` (the windows are counted, then the screen decides) |
 

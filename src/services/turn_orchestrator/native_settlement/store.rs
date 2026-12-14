@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::thread::JoinHandle;
 
 use serde::{Deserialize, Serialize};
@@ -61,7 +61,7 @@ pub struct ChannelStore {
     settlement: ChannelSettlement,
     flight: Option<(u64, usize, Worker)>,
     size: usize,
-    slot: Slot,
+    slot: Arc<Slot>,
 }
 
 impl ChannelStore {
@@ -72,31 +72,7 @@ impl ChannelStore {
         channel: u64,
         budget: Budget,
     ) -> Result<Self, StoreError> {
-        let named = namespace.split('/').all(|part| {
-            !part.is_empty()
-                && part
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
-        });
-        if !named || namespace.matches('/').count() > 1 {
-            return Err(StoreError::InvalidNamespace);
-        }
-        let runtime = runtime_root
-            .canonicalize()
-            .map_err(|error| StoreError::Unreadable(error.to_string()))?;
-        if !root.covers(&runtime) {
-            return Err(StoreError::ForeignRoot);
-        }
-        let dir = runtime.join("runtime/native-settlement");
-        let path = dir
-            .join(namespace.replace('/', "~"))
-            .join(format!("{channel}.json"));
-        let mut open = OPEN.lock().unwrap_or_else(|error| error.into_inner());
-        if !open.insert(path.clone()) {
-            return Err(StoreError::PredecessorLive);
-        }
-        drop(open);
-        let slot = Slot(path);
+        let (runtime, slot) = reserve_slot(root, runtime_root, namespace, channel)?;
         let mut settlement = load(&slot.0, namespace, channel, budget)?;
         let bytes = opening_snapshot(namespace, &mut settlement)?;
         confirmed(write(&runtime, &slot.0, &bytes))?;
@@ -111,18 +87,47 @@ impl ChannelStore {
         })
     }
 
+    pub fn effect_io<R: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> R + Send + 'static,
+    ) -> tokio::task::JoinHandle<R> {
+        let held = (self._root.clone(), Arc::clone(&self.slot));
+        tokio::task::spawn_blocking(move || {
+            let _held = held;
+            work()
+        })
+    }
+
+    pub fn runtime_base(&self) -> &Path {
+        &self.runtime
+    }
+
+    pub fn namespace(&self) -> &str {
+        &self.namespace
+    }
+
     pub fn settlement(&self) -> &ChannelSettlement {
         &self.settlement
     }
 
     pub fn apply(&mut self, epoch: u64, event: SettlementEvent) -> Result<Option<u64>, StoreError> {
+        #[cfg(unix)]
+        let initial_import =
+            self.settlement.revision() == 0 && matches!(event, SettlementEvent::Restore(_));
+        #[cfg(not(unix))]
+        let initial_import = false;
         let Some(revision) = (self.settlement)
             .apply(epoch, event)
             .map_err(StoreError::Refused)?
         else {
             return Ok(None);
         };
-        let encoded = candidate(&self.namespace, &mut self.settlement, self.size);
+        let encoded = candidate(
+            &self.namespace,
+            &mut self.settlement,
+            self.size,
+            initial_import,
+        );
         let (root, path) = (self.runtime.clone(), self.slot.0.clone());
         let refused = match encoded {
             Ok(bytes) => {
@@ -146,9 +151,27 @@ impl ChannelStore {
         epoch: u64,
         event: SettlementEvent,
     ) -> Result<(), StoreError> {
-        let revision = self
-            .apply(epoch, event)?
+        self.commit_event_at(epoch, event)
+            .await?
             .ok_or(StoreError::Refused(Refusal::AttemptExists))?;
+        Ok(())
+    }
+
+    pub(super) async fn commit_event(
+        &mut self,
+        event: SettlementEvent,
+    ) -> Result<Option<u64>, StoreError> {
+        self.commit_event_at(self.settlement.epoch(), event).await
+    }
+
+    async fn commit_event_at(
+        &mut self,
+        epoch: u64,
+        event: SettlementEvent,
+    ) -> Result<Option<u64>, StoreError> {
+        let Some(revision) = self.apply(epoch, event)? else {
+            return Ok(None);
+        };
         if let Some((_, _, worker)) = &mut self.flight {
             let _ = (&mut worker.done).await;
         }
@@ -160,7 +183,7 @@ impl ChannelStore {
                 "stale commit acknowledgement".into(),
             ));
         }
-        Ok(())
+        Ok(Some(revision))
     }
 
     pub fn wait_commit(&mut self) -> Result<Option<u64>, StoreError> {
@@ -170,16 +193,21 @@ impl ChannelStore {
         let Ok(written) = worker.thread.join() else {
             return Err(StoreError::Unconfirmed("store worker panicked".into()));
         };
-        let result = confirmed(written);
-        match &result {
-            Ok(()) => {
+        match confirmed(written) {
+            Ok(()) if self.settlement.commit_ack(revision) => {
                 self.size = len;
-                self.settlement.commit_ack(revision)
+                Ok(Some(revision))
             }
-            Err(StoreError::PublishFailed(_)) => self.settlement.commit_failed(revision),
-            Err(_) => false,
-        };
-        result.map(|()| Some(revision))
+            Ok(()) => Err(StoreError::Unconfirmed(
+                "store acknowledgement was not promoted".into(),
+            )),
+            Err(error) => {
+                if matches!(error, StoreError::PublishFailed(_)) {
+                    self.settlement.commit_failed(revision);
+                }
+                Err(error)
+            }
+        }
     }
 }
 
@@ -189,6 +217,81 @@ impl Drop for ChannelStore {
             let _ = worker.thread.join();
         }
     }
+}
+
+fn reserve_slot(
+    root: &OwnedRuntimeRoot,
+    runtime_root: &Path,
+    namespace: &str,
+    channel: u64,
+) -> Result<(PathBuf, Arc<Slot>), StoreError> {
+    let named = namespace.split('/').all(|part| {
+        !part.is_empty()
+            && part
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+    });
+    if !named || namespace.matches('/').count() > 1 {
+        return Err(StoreError::InvalidNamespace);
+    }
+    let runtime = runtime_root
+        .canonicalize()
+        .map_err(|error| StoreError::Unreadable(error.to_string()))?;
+    if !root.covers(&runtime) {
+        return Err(StoreError::ForeignRoot);
+    }
+    let dir = runtime.join("runtime/native-settlement");
+    let path = dir
+        .join(namespace.replace('/', "~"))
+        .join(format!("{channel}.json"));
+    let mut open = OPEN.lock().unwrap_or_else(|error| error.into_inner());
+    if !open.insert(path.clone()) {
+        return Err(StoreError::PredecessorLive);
+    }
+    drop(open);
+    Ok((runtime, Arc::new(Slot(path))))
+}
+
+#[cfg(unix)]
+pub(super) fn inspect_boot(
+    root: &OwnedRuntimeRoot,
+    runtime_root: &Path,
+    namespace: &str,
+    channel: u64,
+    budget: Budget,
+) -> Result<Option<(ChannelSettlement, String)>, StoreError> {
+    let (_runtime, slot) = reserve_slot(root, runtime_root, namespace, channel)?;
+    match slot.0.canonicalize() {
+        Ok(canonical) if canonical != slot.0 => return Err(StoreError::ForeignRoot),
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(StoreError::Unreadable(error.to_string())),
+    }
+    let Some((envelope, size)) = load_existing(&slot.0, namespace, channel)? else {
+        return Ok(None);
+    };
+    if envelope.epoch == 0
+        || envelope
+            .state
+            .migration_drain
+            .as_ref()
+            .is_some_and(|frozen| size as u64 > frozen.quota)
+    {
+        return Err(StoreError::Corrupt(
+            "native boot obligations exceed the stored budget".into(),
+        ));
+    }
+    Ok(Some((
+        ChannelSettlement {
+            channel,
+            epoch: envelope.epoch,
+            budget,
+            issued: envelope.state.revision,
+            committed: envelope.state,
+            pending: None,
+        },
+        envelope.digest,
+    )))
 }
 
 fn publish(root: PathBuf, path: PathBuf, bytes: String) -> Result<Worker, String> {
@@ -264,6 +367,7 @@ fn candidate(
     namespace: &str,
     settlement: &mut ChannelSettlement,
     size: usize,
+    initial_import: bool,
 ) -> Result<String, StoreError> {
     let (channel, epoch, budget) = (settlement.channel, settlement.epoch, settlement.budget);
     let state = settlement
@@ -272,6 +376,22 @@ fn candidate(
         .ok_or_else(|| StoreError::PublishFailed("candidate missing".into()))?;
     let snapshot =
         |state: &State| encode(namespace, channel, epoch, state).map_err(StoreError::PublishFailed);
+    if initial_import && state.migration_drain.is_none() {
+        let bytes = snapshot(state)?;
+        if budget.normal(state, bytes.len() as u128) {
+            return Ok(bytes);
+        }
+        let frozen =
+            MigrationDrain::freeze(state, bytes.len()).map_err(StoreError::PublishFailed)?;
+        let quota = frozen.quota;
+        state.migration_drain = Some(frozen);
+        let bytes = snapshot(state)?;
+        return if bytes.len() as u64 <= quota {
+            Ok(bytes)
+        } else {
+            Err(StoreError::Refused(Refusal::OverBudget))
+        };
+    }
     let limit = if let Some(drain) = state.migration_drain.take() {
         let mut bytes = snapshot(state)?;
         let epoch_room = (u64::MAX.ilog10() - epoch.ilog10()) as usize;
@@ -310,11 +430,30 @@ fn load(
     channel: u64,
     budget: Budget,
 ) -> Result<ChannelSettlement, StoreError> {
+    let Some((envelope, _)) = load_existing(path, namespace, channel)? else {
+        return Ok(ChannelSettlement::new(channel, 1, budget));
+    };
+    Ok(ChannelSettlement {
+        channel,
+        epoch: envelope
+            .epoch
+            .checked_add(1)
+            .ok_or_else(|| StoreError::Corrupt("native owner epoch exhausted".into()))?,
+        budget,
+        issued: envelope.state.revision,
+        committed: envelope.state,
+        pending: None,
+    })
+}
+
+fn load_existing(
+    path: &Path,
+    namespace: &str,
+    channel: u64,
+) -> Result<Option<(Envelope<State>, usize)>, StoreError> {
     let raw = match std::fs::read_to_string(path) {
         Ok(raw) => raw,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(ChannelSettlement::new(channel, 1, budget));
-        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(StoreError::Unreadable(error.to_string())),
     };
     let envelope: Envelope<State> =
@@ -328,14 +467,7 @@ fn load(
             "native settlement envelope mismatch".into(),
         ));
     }
-    Ok(ChannelSettlement {
-        channel,
-        epoch: envelope.epoch + 1,
-        budget,
-        issued: envelope.state.revision,
-        committed: envelope.state,
-        pending: None,
-    })
+    Ok(Some((envelope, raw.len())))
 }
 
 pub(super) mod pairs {
