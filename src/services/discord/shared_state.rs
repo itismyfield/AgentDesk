@@ -691,11 +691,10 @@ impl SharedData {
             .is_some()
             && self.mailbox_peek(channel).is_some()
         {
-            super::queue_io::schedule_deferred_idle_queue_kickoff_immediate(
+            super::queue_io::backstop::schedule_recovered_queue_kick(
                 self.clone(),
                 self.provider.clone(),
                 channel,
-                "channel_restart_recovered",
             );
         }
     }

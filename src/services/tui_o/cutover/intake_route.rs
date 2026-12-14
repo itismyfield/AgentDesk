@@ -240,6 +240,12 @@ fn provider_kind(provider: &str) -> Option<RuntimeHandoffKind> {
     }
 }
 
+pub fn local_writer_starting(provider: &str, channel: u64) -> bool {
+    crate::services::tui_o::writer::host::channel_starting(channel)
+        && provider_kind(provider).is_some_and(|kind| super::owned_kind(channel) == Some(kind))
+        && writer_wait(provider, channel) == Some(TransientIntake::WriterStarting)
+}
+
 fn writer_route(channel: u64) -> IntakeRoute {
     if accepts(channel) {
         IntakeRoute::Gateway

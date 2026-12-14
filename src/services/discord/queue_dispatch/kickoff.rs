@@ -104,7 +104,13 @@ async fn kickoff_queue_channel_inner(
     )
     .await;
     // The queued-only lane ends here whatever the paste answered: it never owns an idle start.
-    if held || lane != KickoffLane::Idle {
+    if held
+        || lane != KickoffLane::Idle
+        || crate::services::tui_o::cutover::intake_route::local_writer_starting(
+            provider.as_str(),
+            channel_id.get(),
+        )
+    {
         return IdleQueueKickoffChannelOutcome::default();
     }
     let fresh_snapshot = mailbox_snapshot(shared, channel_id).await;

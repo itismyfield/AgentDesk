@@ -248,6 +248,27 @@ pub fn schedule_deferred_idle_queue_kickoff_immediate(
     );
 }
 
+pub(in crate::services::discord) fn schedule_recovered_queue_kick(
+    shared: Arc<SharedData>,
+    provider: ProviderKind,
+    channel: ChannelId,
+) {
+    use crate::services::tui_o::cutover::intake_route::local_writer_starting;
+    let reason = "channel_restart_recovered";
+    if !local_writer_starting(provider.as_str(), channel.get()) {
+        schedule_deferred_idle_queue_kickoff_immediate(shared, provider, channel, reason);
+        return;
+    }
+    super::task_supervisor::spawn_observed("recovered_writer_queue_backstop", async move {
+        #[cfg(unix)]
+        if owned(&shared, channel).await {
+            (shared.router_ports.owner_wake)(&shared, channel);
+            return;
+        }
+        arm_slow_idle_queue_backstop_if_queue_nonempty(&shared, &provider, channel, reason).await;
+    });
+}
+
 fn idle_queue_snapshot_blocked_by_live_turn(snapshot: &ChannelMailboxSnapshot) -> bool {
     !snapshot.active_turn_kind.is_background()
         && snapshot
