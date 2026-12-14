@@ -576,7 +576,6 @@ fn inject_locked(
     report
 }
 
-/// Checks the transcript once for a sent paste, within the receipt window.
 pub fn confirm(
     request: &Request<'_>,
     report: &Report,
