@@ -330,6 +330,9 @@ fn publish_runtime_binding(
             Some(Ok(persisted)) => persisted,
             None => record.unlogged(),
         };
+        if registered_channel.is_none() && persisted == Persisted::Logged {
+            pane_registration::index_launch(&mut state.tmux_by_provider_session, proposal);
+        }
         if let Some(channel_id) = registered_channel {
             state.channel_by_tmux.insert(
                 tmux_session_name.to_owned(),
