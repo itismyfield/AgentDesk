@@ -29,6 +29,7 @@ use crate::services::discord::shared_state::health_ports::{
 };
 use crate::services::provider::ProviderKind;
 use crate::services::session_host::herdr_host::{HostedIdleGuard, HostedIdlePort};
+use crate::services::session_host::transition_lock::SessionTransitionGuard;
 use crate::services::turn_orchestrator::{
     ChannelMailboxHandle, HeadlessTurnStartError, HeadlessTurnStartOutcome,
 };
@@ -93,7 +94,7 @@ impl UnownedIdle {
 
 #[cfg(unix)]
 impl UnownedIdleRuntime for UnownedIdle {
-    fn transitions(&self) -> Result<Vec<tokio::sync::OwnedMutexGuard<()>>, &'static str> {
+    fn transitions(&self) -> Result<Vec<SessionTransitionGuard>, &'static str> {
         self.runtimes
             .iter()
             .map(|shared| {
@@ -353,7 +354,7 @@ impl RoutineProcessPort for HealthRegistry {
 
 impl ResumeRuntimePort for HealthRegistry {
     type Runtime = SharedData;
-    type TransitionGuard = crate::services::discord::session_transition::SessionTransitionGuard;
+    type TransitionGuard = SessionTransitionGuard;
 
     fn resume_runtime_for_channel<'a>(
         &'a self,

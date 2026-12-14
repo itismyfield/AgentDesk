@@ -941,7 +941,7 @@ async fn logged_run(
 }
 
 pub trait UnownedIdleRuntime: Send + Sync {
-    fn transitions(&self) -> Result<Vec<tokio::sync::OwnedMutexGuard<()>>, &'static str>;
+    fn transitions(&self) -> Result<Vec<SessionTransitionGuard>, &'static str>;
     fn unoccupied(&self) -> impl std::future::Future<Output = bool> + Send;
 }
 
