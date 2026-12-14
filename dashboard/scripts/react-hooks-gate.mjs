@@ -106,9 +106,15 @@ export function analyze(directory, snapshot) {
         ts.isLabeledStatement(p) || ts.isBreakOrContinueStatement(p)) return false;
     return true;
   }
+  const transparent = (n) => n && (ts.isParenthesizedExpression(n) || ts.isAsExpression(n) ||
+    ts.isNonNullExpression(n) || ts.isSatisfiesExpression(n) || ts.isTypeAssertionExpression(n) ||
+    ts.isExpressionWithTypeArguments(n));
   const unwrap = (n) => {
-    while (n && (ts.isParenthesizedExpression(n) || ts.isAsExpression(n) ||
-          ts.isNonNullExpression(n) || ts.isSatisfiesExpression(n))) n = n.expression;
+    while (transparent(n)) n = n.expression;
+    return n;
+  };
+  const outerExpression = (n) => {
+    while (transparent(n.parent) && n.parent.expression === n) n = n.parent;
     return n;
   };
   function pathOf(raw) {
@@ -124,18 +130,21 @@ export function analyze(directory, snapshot) {
   function reactive(node, owner, checking = new Set()) {
     const reads = [];
     function visit(n) {
-      if (ts.isTypeNode(n)) return;
+      if (ts.isTypeNode(n) && (!ts.isExpressionWithTypeArguments(n) || ts.isHeritageClause(n.parent))) return;
       if (ts.isIdentifier(n) && reference(n)) {
         const sym = symbol(n);
         const ds = sym?.declarations ?? [];
         if (ds.some(d => descend(d, owner)) && ds.every(d => !descend(d, node)) &&
             !stable(sym, owner, checking)) {
-          let access = n;
-          let next = n.parent;
-          while ((ts.isPropertyAccessExpression(next) || ts.isElementAccessExpression(next)) &&
+          let access = outerExpression(n);
+          let next = access.parent;
+          while (next && (ts.isPropertyAccessExpression(next) || ts.isElementAccessExpression(next)) &&
                   next.expression === access && pathOf(next)) {
-            access = next;
-            next = next.parent;
+            const member = outerExpression(next);
+            if (member.parent && ts.isCallExpression(member.parent) &&
+                member.parent.expression === member) break;
+            access = member;
+            next = member.parent;
           }
           reads.push({ sym, parts: pathOf(access).parts });
         }
