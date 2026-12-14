@@ -38,3 +38,6 @@ routine-run/RoutineAdoptedThreadRestartOnWPublishes.cfg	RoutineAdoptedThread	-	-
 routine-run/RoutineAdoptedThreadRollbackAfterDrained.cfg	RoutineAdoptedThread	-	-
 routine-run/RoutineAdoptedThreadRollbackGatePublishes.cfg	RoutineAdoptedThread	-	StoredBodyPublishes
 routine-run/RoutineAdoptedThreadRollbackToReader.cfg	RoutineAdoptedThread	-	-
+routine-run/RoutineAdoptedThreadUnselectedAfter.cfg	RoutineAdoptedThread	-	-
+routine-run/RoutineAdoptedThreadUnselectedBefore.cfg	RoutineAdoptedThread	HumanBoundaryKept,HumanCanonicalKept,HumanSelectorKept	-
+routine-run/RoutineAdoptedThreadUnselectedMutPrivate.cfg	RoutineAdoptedThread	ResultInConversation	-

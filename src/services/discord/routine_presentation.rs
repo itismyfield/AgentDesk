@@ -20,6 +20,8 @@ pub struct RoutinePresentation {
     scheduled_start: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub process_thread: Option<ProcessThread>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    result_in_conversation: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     final_message: Option<String>,
 }
@@ -96,6 +98,7 @@ impl RoutinePresentation {
             && !self.routine
             && !self.scheduled_start
             && self.process_thread.is_none()
+            && !self.result_in_conversation
             && self.final_message.is_none()
     }
 
@@ -109,9 +112,13 @@ impl RoutinePresentation {
         self.isolation == Isolation::PerRun
     }
 
+    pub fn include_in_conversation(&mut self) {
+        self.result_in_conversation = true;
+    }
+
     /// A per-run result shown on its own thread stays in that conversation; any other stays out.
     pub fn out_of_conversation(&self) -> bool {
-        self.isolated_run() && self.process_thread.is_none()
+        self.isolated_run() && self.process_thread.is_none() && !self.result_in_conversation
     }
 
     pub fn at_start(provider: &ProviderKind, source: Option<&str>, routine_process: bool) -> Self {

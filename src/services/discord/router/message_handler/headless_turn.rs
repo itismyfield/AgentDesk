@@ -168,7 +168,7 @@ async fn start_reserved_headless_turn_admitted(
         admission::observe_host(&replay_request, standing, Err(&refusal), false).await;
         return Err(HeadlessTurnStartError::InvalidTarget(refusal.to_string()));
     }
-    let result_thread = routine_result_process::authorize(
+    let result_publication = routine_result_process::authorize(
         &replay_request,
         early_thread_parent.as_ref().map(|(parent, _)| parent.get()),
     )
@@ -188,7 +188,7 @@ async fn start_reserved_headless_turn_admitted(
     let isolated_run = isolated_context::IsolatedRoutineProcess::resolve(
         (shared, channel_id, &provider),
         prompt,
-        (metadata.as_ref(), result_thread.is_some()),
+        (metadata.as_ref(), result_publication.is_some()),
         tmux_session_label.as_deref(),
         is_dm_hint,
         || {
@@ -1015,7 +1015,7 @@ async fn start_reserved_headless_turn_admitted(
     .await;
     routine_result_process::pin(
         &replay_request,
-        result_thread,
+        result_publication,
         (&turn_host, tmux_session_name.as_deref()),
         &mut inflight_state,
         &cancel_token,

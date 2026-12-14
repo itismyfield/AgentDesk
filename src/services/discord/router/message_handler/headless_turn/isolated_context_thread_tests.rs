@@ -139,6 +139,7 @@ async fn a_thread_create_nobody_confirmed_is_repeated_by_neither_the_run_nor_its
     )) {
         return;
     }
+    let writer = crate::services::tui_o::cutover::test_override::force_candidates(&[]);
     let fixture = fixture().await;
     let before = channel_state(&fixture, PRIMARY).await;
     let prompt = || "nightly report".to_string();
@@ -248,6 +249,7 @@ async fn a_thread_create_nobody_confirmed_is_repeated_by_neither_the_run_nor_its
         deferred.result_json.unwrap()["deferred_reason"],
         "thread_unavailable"
     );
+    drop(writer);
     fixture.db.drop().await;
 }
 
@@ -260,6 +262,7 @@ async fn unusable_result_thread_moves_its_pin_pg() {
     )) {
         return;
     }
+    let writer = crate::services::tui_o::cutover::test_override::force_candidates(&[]);
     let fixture = fixture().await;
     fixture.discord.unname_channel(THREAD.get());
     fixture.discord.add_thread(THREAD.get(), PRIMARY.get());
@@ -349,6 +352,7 @@ async fn unusable_result_thread_moves_its_pin_pg() {
         assert_eq!(thread_outcome(&fixture, &run).await, unsaved, "{refuse}");
         assert!(nothing_ran(&fixture, &[PRIMARY, THREAD]), "{refuse}");
     }
+    drop(writer);
     fixture.db.drop().await;
 }
 
@@ -436,7 +440,7 @@ mod routine_result_process_tests {
         channel_policy::{Adoption, Candidate},
         cutover,
     };
-    use poise::serenity_prelude::Channel;
+    use poise::serenity_prelude::{Channel, MessageId};
 
     const ANSWER: &str = "routine result delivered to its selected thread";
     const PROCESS_SESSION: &str = "81170000-0000-4000-8000-000000000001";
@@ -581,15 +585,16 @@ mod routine_result_process_tests {
     }
 
     async fn publish_process(fixture: &Fixture, kind: RuntimeHandoffKind, order: ThreadOrder) {
-        publish_process_on(fixture, kind, order, Taken::Undecided).await;
+        publish_process_on(fixture, Some(kind), order, Taken::Undecided, None).await;
     }
 
     /// Runs the routine to its delivered answer and returns the row it ran under.
     async fn publish_process_on(
         fixture: &Fixture,
-        kind: RuntimeHandoffKind,
+        kind: Option<RuntimeHandoffKind>,
         order: ThreadOrder,
         taken: Taken,
+        pending: Option<&serenity::Message>,
     ) -> crate::services::discord::inflight::InflightTurnState {
         let api = real_api(fixture).await;
         let http = fixture
@@ -619,7 +624,7 @@ mod routine_result_process_tests {
                 .await;
             assert_eq!(attached.status, "ok", "{attached:?}");
         }
-        if matches!(order, ThreadOrder::MessageBeforeRun) {
+        if let Some(kind) = kind.filter(|_| matches!(order, ThreadOrder::MessageBeforeRun)) {
             // The message event uses this checked child recorder before filtering bot messages.
             assert!(
                 cutover::record_thread_child_by_id(THREAD.get(), PRIMARY.get())
@@ -676,9 +681,9 @@ mod routine_result_process_tests {
                 .count(),
             1
         );
-        match taken {
-            Taken::Undecided => assert_deferred(kind),
-            Taken::WhileRunning => adoption = take_thread(fixture, taken),
+        match (kind, taken) {
+            (Some(kind), Taken::Undecided) => assert_deferred(kind),
+            (Some(_), Taken::WhileRunning) => adoption = take_thread(fixture, taken),
             _ => {}
         }
         let before = load_inflight_state_read_only(provider, THREAD.get())
@@ -696,6 +701,33 @@ mod routine_result_process_tests {
                 .all(|text| !text.contains(ANSWER))
         );
 
+        if let Some(message) = pending {
+            fixture
+                .shared
+                .restart
+                .restart_pending
+                .store(true, Ordering::Relaxed);
+            send_live(fixture, message.clone()).await;
+            let (queued, _) =
+                crate::services::turn_orchestrator::load_channel_pending_queue_for_tests(
+                    &Claude,
+                    &fixture.shared.token_hash,
+                    THREAD,
+                );
+            assert_eq!(
+                queued
+                    .iter()
+                    .map(|item| item.message_id)
+                    .collect::<Vec<_>>(),
+                [message.id]
+            );
+            assert_eq!(
+                load_inflight_state_read_only(provider, THREAD.get())
+                    .unwrap()
+                    .turn_nonce,
+                before.turn_nonce,
+            );
+        }
         std::fs::write(fixture.stubs.join("answer"), ANSWER).unwrap();
         std::fs::write(fixture.stubs.join("release"), "").unwrap();
         let outbox = async {
@@ -743,7 +775,10 @@ mod routine_result_process_tests {
             1,
             "{texts:?}"
         );
-        assert_eq!(before.runtime_kind, Some(ProcessBackend));
+        if kind.is_some() {
+            assert_eq!(before.runtime_kind, Some(ProcessBackend));
+        }
+        assert!(before.headless_process_start);
         assert!(load_inflight_state_read_only(provider, THREAD.get()).is_none());
         assert_eq!(
             std::fs::read_to_string(fixture.stubs.join("spawned"))
@@ -758,7 +793,9 @@ mod routine_result_process_tests {
             (ended[0].run_id.as_str(), ended[0].status.as_str()),
             (run.as_str(), "succeeded")
         );
-        assert_eq!(result_thread().peek(), adoption, "{taken:?}");
+        if kind.is_some() {
+            assert_eq!(result_thread().peek(), adoption, "{taken:?}");
+        }
         api.abort();
         before
     }
@@ -777,7 +814,14 @@ mod routine_result_process_tests {
         ] {
             let _boot = cutover::test_override::force_candidates(&[(PRIMARY.get(), ClaudeTui)]);
             let fixture = fixture_for(Claude, true).await;
-            publish_process_on(&fixture, ClaudeTui, ThreadOrder::MessageBeforeRun, taken).await;
+            publish_process_on(
+                &fixture,
+                Some(ClaudeTui),
+                ThreadOrder::MessageBeforeRun,
+                taken,
+                None,
+            )
+            .await;
             fixture.db.drop().await;
         }
     }
@@ -792,8 +836,10 @@ mod routine_result_process_tests {
         use crate::db::session_transcripts::fetch_recent_channel_prompt_context;
         let thread = THREAD.get().to_string();
         let retry = format!("session_retry_context:{thread}");
-        for own_folder in [true, false] {
-            let _boot = cutover::test_override::force_candidates(&[(PRIMARY.get(), ClaudeTui)]);
+        for (selected, own_folder) in [(true, true), (true, false), (false, true)] {
+            let parents = [(PRIMARY.get(), ClaudeTui)];
+            let writer =
+                cutover::test_override::force_candidates(if selected { &parents } else { &[] });
             let fixture = fixture_for(Claude, true).await;
             let folder = tempfile::tempdir().unwrap();
             {
@@ -812,10 +858,13 @@ mod routine_result_process_tests {
             let rows = session_rows(&fixture, THREAD).await;
 
             let (order, taken) = (ThreadOrder::MessageBeforeRun, Taken::Undecided);
-            let row = publish_process_on(&fixture, ClaudeTui, order, taken).await;
+            let row =
+                publish_process_on(&fixture, selected.then_some(ClaudeTui), order, taken, None)
+                    .await;
             // It ran under a key of its own, pinned to the thread, in the person's folder.
             let (pin, key) = (&row.routine_presentation, row.session_key.as_deref());
-            assert!(pin.isolated_run() && pin.process_thread.is_some());
+            assert!(pin.isolated_run() && !pin.out_of_conversation());
+            assert_eq!(pin.process_thread.is_some(), selected);
             let tmux = Claude.build_tmux_session_name("thread-agent");
             assert_ne!(key, Some(channel_key(&fixture.shared, &tmux).as_str()));
             assert_eq!(row.session_id, None);
@@ -850,8 +899,283 @@ mod routine_result_process_tests {
                 }
             };
             await_within(retired, WAIT_CAP).await;
+            drop(writer);
             fixture.db.drop().await;
         }
+    }
+
+    #[tokio::test]
+    async fn mismatched_result_thread_cannot_start_process_pg() {
+        use crate::services::discord::router::HeadlessTurnStartError;
+        if !test_child("mismatched_result_thread_cannot_start_process_pg") {
+            return;
+        }
+        let writer = cutover::test_override::force_candidates(&[]);
+        let fixture = fixture_for(Claude, true).await;
+        fixture.discord.unname_channel(THREAD.get());
+        fixture.discord.add_thread(THREAD.get(), PRIMARY.get());
+        let (store, _, claimed, routine_id) = routine_claim(&fixture, false, Some(THREAD), 0).await;
+        let reservation = reserve_headless_agent_turn(THREAD);
+        let result = json!({
+            "provider": "claude", "execution_mode": "process", "channel_id": THREAD.to_string(),
+            "discord_thread_id": THREAD.to_string(), "parent_channel_id": PRIMARY.to_string()
+        });
+        let mut metadata = routine(None);
+        metadata["routine_id"] = json!(routine_id);
+        metadata["routine_run_id"] = json!(claimed.run_id);
+        metadata["discord_thread_id"] = json!(THREAD.to_string());
+        metadata["parent_channel_id"] = json!(PRIMARY.to_string());
+        let before = channel_state(&fixture, THREAD).await;
+        let rows = session_rows(&fixture, THREAD).await;
+        let start = |metadata: Value| {
+            start_reserved_headless_agent_turn_with_owner_channel(
+                &fixture.registry,
+                PRIMARY,
+                THREAD,
+                Claude,
+                "nightly report".into(),
+                Some("routine".into()),
+                Some(metadata),
+                Some("thread-agent".into()),
+                Some(LABEL.into()),
+                reservation.clone(),
+            )
+        };
+        for fault in [
+            "child", "parent", "run", "turn", "provider", "discord", "read",
+        ] {
+            let mut wire = metadata.clone();
+            let mut recorded = result.clone();
+            match fault {
+                "child" => wire["discord_thread_id"] = json!(PRIMARY.to_string()),
+                "parent" => wire["parent_channel_id"] = json!((PRIMARY.get() + 50).to_string()),
+                "run" => wire["routine_run_id"] = json!("missing"),
+                "provider" => recorded["provider"] = json!("codex"),
+                "discord" => fixture.discord.fail_channel(THREAD.get()),
+                _ => {}
+            }
+            let turn = if fault == "turn" {
+                "prior-attempt"
+            } else {
+                reservation.turn_id()
+            };
+            assert!(
+                store
+                    .mark_agent_turn_started(
+                        &claimed.run_id,
+                        turn,
+                        Some(recorded),
+                        "agent8117",
+                        "initial"
+                    )
+                    .await
+                    .unwrap()
+            );
+            if fault == "read" {
+                sqlx::query("ALTER TABLE routine_runs RENAME TO unavailable_routine_runs")
+                    .execute(&fixture.pool)
+                    .await
+                    .unwrap();
+            }
+            let refused = start(wire).await;
+            if fault == "read" {
+                sqlx::query("ALTER TABLE unavailable_routine_runs RENAME TO routine_runs")
+                    .execute(&fixture.pool)
+                    .await
+                    .unwrap();
+                assert!(
+                    matches!(&refused, Err(HeadlessTurnStartError::Internal(detail)) if detail.contains("routine_runs")),
+                    "{fault}: {refused:?}"
+                );
+            } else {
+                assert!(
+                    matches!(&refused, Err(HeadlessTurnStartError::Conflict(detail)) if detail == "routine result thread output is held"),
+                    "{fault}: {refused:?}"
+                );
+            }
+            fixture.discord.heal_channel(THREAD.get());
+            assert!(nothing_ran(&fixture, &[PRIMARY, THREAD]));
+            assert_eq!(channel_state(&fixture, THREAD).await, before, "{fault}");
+            assert_eq!(session_rows(&fixture, THREAD).await, rows, "{fault}");
+            assert!(fixture.discord.delivered_texts().is_empty(), "{fault}");
+        }
+        drop(writer);
+        fixture.db.drop().await;
+    }
+
+    #[inline(never)]
+    fn live_event<'a>(
+        ctx: &'a serenity::Context,
+        event: &'a serenity::FullEvent,
+        data: &'a crate::services::discord::Data,
+    ) -> impl std::future::Future<Output = Result<(), crate::services::discord::Error>> + 'a {
+        Box::pin(crate::services::discord::router::handle_event(
+            ctx, event, data,
+        ))
+    }
+
+    async fn send_live(fixture: &Fixture, new_message: serenity::Message) {
+        let (ctx, data, event) = (
+            fixture
+                .shared
+                .http
+                .cached_serenity_ctx
+                .get()
+                .unwrap()
+                .clone(),
+            crate::services::discord::Data {
+                shared: fixture.shared.clone(),
+                token: "test-token".into(),
+                provider: Claude,
+            },
+            serenity::FullEvent::Message { new_message },
+        );
+        let task = tokio::spawn(async move { live_event(&ctx, &event, &data).await });
+        await_within(task, WAIT_CAP).await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn unselected_result_thread_preserves_and_answers_original_pg() {
+        use crate::services::discord::router::message_handler::{
+            hold_input_effect_for_tests,
+            provider_dispatch::{COUNTED_DISPATCHES, INPUT_PROMPT_PROBE, input_result},
+        };
+        use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock::{
+            USER_ID, user_message,
+        };
+        if !test_child("unselected_result_thread_preserves_and_answers_original_pg") {
+            return;
+        }
+        const HUMAN_SESSION: &str = "81170000-0000-4000-8000-000000000003";
+        const QUESTION: &str = "What needs follow-up in this routine?";
+        const REPLY: &str = "Follow-up from the human turn";
+        let writer = cutover::test_override::force_candidates(&[]);
+        for resume in [None, Some(HUMAN_SESSION)] {
+            let fixture = fixture_for(Claude, true).await;
+            let ready = &fixture.shared.restart;
+            ready.reconcile_done.store(true, Ordering::Relaxed);
+            {
+                let mut settings = fixture.shared.settings.write().await;
+                settings.owner_user_id = Some(USER_ID);
+                settings.allow_all_users = true;
+                settings.allowed_channel_ids = vec![PRIMARY.get(), THREAD.get()];
+            }
+            fixture
+                .discord
+                .park_first_placeholder
+                .store(false, Ordering::Relaxed);
+            {
+                let mut core = fixture.shared.core.lock().await;
+                let session = core.sessions.get_mut(&THREAD).unwrap();
+                session.session_id = resume.map(str::to_owned);
+                session.cleared = false;
+            }
+            sqlx::query("UPDATE sessions SET claude_session_id = $1 WHERE channel_id = $2")
+                .bind(resume)
+                .bind(THREAD.to_string())
+                .execute(&fixture.pool)
+                .await
+                .unwrap();
+
+            let id = u64::try_from(chrono::Utc::now().timestamp_millis() - 1_420_070_400_000)
+                .unwrap()
+                << 22;
+            let mut message = user_message(id, QUESTION);
+            message.channel_id = THREAD;
+            message.guild_id = Some(serenity::GuildId::new(940487400000009));
+            let row = publish_process_on(
+                &fixture,
+                None,
+                ThreadOrder::RunBeforeMessage,
+                Taken::Undecided,
+                resume.map(|_| &message),
+            )
+            .await;
+            assert!(row.routine_presentation.isolated_run());
+            assert!(row.routine_presentation.process_thread.is_none());
+            let api = real_api(&fixture).await;
+            let ctx = fixture.shared.http.cached_serenity_ctx.get().unwrap();
+            if resume.is_none() {
+                let replied_to = MessageId::new(id - (1 << 22));
+                fixture.discord.seed_message(replied_to.get(), ANSWER);
+                message.kind = serenity::model::channel::MessageType::InlineReply;
+                message.message_reference =
+                    Some(serenity::MessageReference::from((THREAD, replied_to)));
+                message.referenced_message = Some(Box::new(
+                    THREAD.message(&ctx.http, replied_to).await.unwrap(),
+                ));
+            }
+            let answer = input_result::set_result(THREAD.get(), REPLY.into());
+            let (capture, submitted) = tokio::sync::oneshot::channel();
+            *INPUT_PROMPT_PROBE.lock().unwrap() = Some((THREAD.get(), capture));
+            *COUNTED_DISPATCHES.lock().unwrap() = Some((THREAD.get(), 0));
+            let (entered, release) = hold_input_effect_for_tests(THREAD.get());
+            if resume.is_some() {
+                ready.restart_pending.store(false, Ordering::Relaxed);
+                let deps = crate::services::discord::router::IntakeDeps {
+                    http: &ctx.http,
+                    cache: Some(&ctx.cache),
+                    ctx_for_chained_dispatch: Some(ctx),
+                    shared: &fixture.shared,
+                    token: "test-token",
+                };
+                let kickoff =
+                    crate::services::discord::queue_dispatch::kickoff::kickoff_idle_queue_channel;
+                await_within(kickoff(&deps, &Claude, THREAD), WAIT_CAP).await;
+            } else {
+                send_live(&fixture, message.clone()).await;
+            }
+            await_within(entered, WAIT_CAP).await.unwrap();
+            let prompt = await_within(submitted, WAIT_CAP).await.unwrap();
+            assert_eq!(prompt.session_id.as_deref(), resume);
+            assert_ne!(prompt.session_id.as_deref(), Some(PROCESS_SESSION));
+            assert!(prompt.prompt.contains(QUESTION), "{}", prompt.prompt);
+            if resume.is_none() {
+                assert!(
+                    prompt.prompt.contains(&format!("어시스턴트:\n{ANSWER}")),
+                    "{}",
+                    prompt.prompt
+                );
+                assert!(
+                    prompt.prompt.contains("[Reply context"),
+                    "{}",
+                    prompt.prompt
+                );
+            }
+            let active = load_inflight_state_read_only(&Claude, THREAD.get()).unwrap();
+            assert_eq!(active.user_msg_id, message.id.get());
+            release.send(()).unwrap();
+            turn_ended(&fixture, THREAD).await;
+            send_live(&fixture, message).await;
+            assert_eq!(
+                COUNTED_DISPATCHES.lock().unwrap().take(),
+                Some((THREAD.get(), 1))
+            );
+            let texts = fixture.discord.delivered_texts();
+            assert_eq!(
+                texts.iter().filter(|text| text.contains(REPLY)).count(),
+                1,
+                "{texts:?}"
+            );
+            assert_eq!(
+                texts.iter().filter(|text| text.contains(ANSWER)).count(),
+                1,
+                "{texts:?}"
+            );
+            let notices: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM message_outbox WHERE source = 'retained_input_notice'",
+            )
+            .fetch_one(&fixture.pool)
+            .await
+            .unwrap();
+            assert_eq!(notices, 0);
+            let mailbox = crate::services::discord::mailbox_snapshot(&fixture.shared, THREAD).await;
+            assert!(mailbox.intervention_queue.is_empty());
+            drop(answer);
+            api.abort();
+            fixture.db.drop().await;
+        }
+        drop(writer);
     }
 
     #[tokio::test]

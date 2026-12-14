@@ -37,7 +37,8 @@ Rest == {"idle", "posted", "failed"}
 Live == {"running", "terminal", "held"}
 Isolated == Kind = "silent" \/ Iso # "shared"
 \* channel_gate.rs:750-790 and adoption.rs:401-421.
-Rule(g) == CASE g = "mm2"     -> own = "late" /\ ~fence
+Rule(g) == CASE own = "unselected" -> TRUE
+             [] g = "mm2"     -> own = "late" /\ ~fence
              [] g = "aFenced" -> own \in {"late", "committed", "parked", "dormant"} /\ ~fence
              [] g = "aHeld"   -> TRUE
              [] OTHER         -> own \in {"late", "committed", "parked", "dormant"}
