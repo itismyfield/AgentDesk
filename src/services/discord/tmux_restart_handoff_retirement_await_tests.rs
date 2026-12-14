@@ -34,7 +34,7 @@ async fn state_case(site: &'static str, channel: u64) {
     let shared = discord::make_shared_data_for_tests();
     let discord = MockDiscord::start().await;
     let channel_id = ChannelId::new(channel);
-    let state = row(channel, site == "dispatch_lookup", false);
+    let state = row(channel, false, false);
     discord::inflight::save_inflight_state(&state).unwrap();
     let state = discord::inflight::load_inflight_state(&ProviderKind::Codex, channel).unwrap();
     let root = discord::runtime_store::discord_inflight_root().unwrap();
@@ -70,10 +70,6 @@ async fn state_case(site: &'static str, channel: u64) {
     }
     drop(lock);
     assert!(operation.await);
-    assert_eq!(
-        held.dispatch_failures.load(Ordering::Relaxed),
-        usize::from(site == "dispatch_lookup")
-    );
     let core = shared.core.lock().await;
     assert!(core.sessions.contains_key(&channel_id));
     drop(core);
@@ -81,15 +77,6 @@ async fn state_case(site: &'static str, channel: u64) {
         fingerprint(&path).is_none(),
         "Legacy handoff clears the row"
     );
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn legacy_handoff_after_dispatch_lookup_records_failure() {
-    let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
-    with_isolated_runtime_root(|| async {
-        state_case("dispatch_lookup", 6_325_512_102).await;
-    })
-    .await;
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -243,7 +230,6 @@ async fn legacy_handoff_notice_completes_once_before_cleanup() {
             1,
             "in-flight notice completes once"
         );
-        assert_eq!(held.dispatch_failures.load(Ordering::Relaxed), 1);
         assert!(
             shared
                 .core

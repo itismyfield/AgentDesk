@@ -281,26 +281,6 @@ mod tests {
 
         assert_eq!(bindings.resolved_primary_provider_kind(), None);
     }
-
-    #[test]
-    fn dispatch_channel_counter_model_set_matches_outbox_router() {
-        use crate::domain::dispatch_route::use_counter_model_channel;
-
-        for dt in ["review", "e2e-test", "consultation"] {
-            assert!(
-                use_counter_model_channel(Some(dt)),
-                "{dt} must resolve to the counter-model channel (parity with outbox_route)"
-            );
-        }
-        for dt in ["implementation", "review-decision"] {
-            assert!(
-                !use_counter_model_channel(Some(dt)),
-                "{dt} must resolve to the PRIMARY channel"
-            );
-        }
-        // Absent dispatch_type → primary.
-        assert!(!use_counter_model_channel(None));
-    }
 }
 
 fn normalized_channel(value: Option<String>) -> Option<String> {

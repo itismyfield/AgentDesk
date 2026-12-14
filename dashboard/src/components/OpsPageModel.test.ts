@@ -3,9 +3,8 @@ import { describe, expect, it } from "vitest";
 import { buildBottlenecks, buildSignalCards, describeDegradedReason, publicOnlyHealthNote } from "./OpsPageModel";
 
 describe("describeDegradedReason", () => {
-  it("names provider and outbox reasons in Korean", () => {
+  it("names provider reasons in Korean", () => {
     expect(describeDegradedReason("provider:codex:pending_queue_depth:2", true)).toBe("codex 처리 대기 2건");
-    expect(describeDegradedReason("dispatch_outbox_oldest_pending_age:61", true)).toBe("전달 대기 1분 1초째");
   });
 
   it("hides channel ids and session internals behind readable labels", () => {

@@ -13,14 +13,6 @@ pub fn install_codex_absence_reader() {
     row::install(read_codex_row);
 }
 
-/// Installs the inflight-store probes engine code reaches without naming this store.
-pub fn install_engine_probes() {
-    crate::services::dispatches::thread_archive_defer::install(
-        crate::services::discord::has_fresh_inflight_for_channel,
-    );
-    crate::engine::ops::install_policy_op_remove(crate::services::discord::policy_op::remove_row);
-}
-
 fn read_codex_row(channel: u64) -> Result<Option<CodexRow>, String> {
     let row = super::load_inflight_state_read_only_result(&ProviderKind::Codex, channel)?;
     Ok(row.map(|state| {

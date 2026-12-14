@@ -45,7 +45,6 @@ import {
   formatEventStatus,
   orderTicks,
   shouldRefreshAgent,
-  shouldRefreshCard,
   timeAxis,
   toneLabel,
   transcriptEvents,
@@ -273,11 +272,7 @@ export default function TurnTranscriptPanel({
       setError(null);
 
       try {
-        const limit = source.limit ?? (source.type === "agent" ? 8 : 10);
-        const next =
-          source.type === "agent"
-            ? await api.getAgentTranscripts(source.id, limit)
-            : await api.getCardTranscripts(source.id, limit);
+        const next = await api.getAgentTranscripts(source.id, source.limit ?? 8);
         if (!cancelled && requestSeqRef.current === requestId) {
           setTranscripts(next);
         }
@@ -307,11 +302,7 @@ export default function TurnTranscriptPanel({
     scheduleSilentRefreshRef.current = scheduleSilentRefresh;
 
     const handleWs = (event: Event) => {
-      const shouldRefresh =
-        source.type === "agent"
-          ? shouldRefreshAgent(event, source.id)
-          : shouldRefreshCard(event, source.id);
-      if (shouldRefresh) {
+      if (shouldRefreshAgent(event, source.id)) {
         scheduleSilentRefresh();
       }
     };
@@ -473,9 +464,7 @@ export default function TurnTranscriptPanel({
               {title ?? tr("턴 트랜스크립트", "Turn Transcript")}
             </h4>
             <p className="m-0 mt-0.5 text-xs text-th-text-muted [word-break:keep-all]">
-              {source.type === "agent"
-                ? tr("완료된 턴을 다시 살펴봅니다.", "Replay completed turns.")
-                : tr("이 카드에 연결된 턴 로그를 확인합니다.", "Review turn logs linked to this card.")}
+              {tr("완료된 턴을 다시 살펴봅니다.", "Replay completed turns.")}
             </p>
           </div>
         )}
