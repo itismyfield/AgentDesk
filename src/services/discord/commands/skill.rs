@@ -138,16 +138,7 @@ async fn run_skill_slash_command(
             send_long_message_ctx(ctx, &text).await?;
             return Ok(());
         }
-        "status" => {
-            let text = super::diagnostics::build_status_report(
-                &ctx.data().shared,
-                &ctx.data().provider,
-                ctx.channel_id(),
-            )
-            .await;
-            send_long_message_ctx(ctx, &text).await?;
-            return Ok(());
-        }
+        "status" => return super::diagnostics::run_status(ctx).await,
         "inflight" => {
             let text = super::diagnostics::build_inflight_report(
                 &ctx.data().shared,
