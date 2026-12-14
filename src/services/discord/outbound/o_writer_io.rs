@@ -12,7 +12,9 @@ use std::time::Duration;
 use poise::serenity_prelude as serenity;
 use serenity::{ChannelId, GetMessages, MessageId};
 
-use super::super::{DeliveryLeaseCell, DeliveryLeaseKey, LeaseHolder, SharedData, lease_now_ms};
+use super::super::{
+    DeliveryLeaseCell, DeliveryLeaseKey, LeaseHolder, LeaseToken, SharedData, lease_now_ms,
+};
 use crate::services::tui_o::repost::io::{RepostHttp, Unsupported};
 use crate::services::tui_o::writer::deliver::POST_TIMEOUT;
 use crate::services::tui_o::writer::{
@@ -374,20 +376,12 @@ impl ChannelLeases {
 /// Releases the lease when the piece's result is recorded or the writer gives up on it.
 pub struct OLeaseHold {
     cell: Arc<DeliveryLeaseCell>,
-    key: DeliveryLeaseKey,
-    serial: u64,
+    epoch: LeaseToken,
 }
 
 impl Drop for OLeaseHold {
     fn drop(&mut self) {
-        let (holder, serial) = (
-            LeaseHolder::OWriter {
-                serial: self.serial,
-            },
-            self.serial,
-        );
-        self.cell
-            .release(holder, self.key.clone(), serial, serial + 1);
+        self.cell.release(self.epoch);
     }
 }
 
@@ -400,8 +394,8 @@ impl DeliveryLease for ChannelLeases {
         let key = DeliveryLeaseKey::new(channel_id, 0, 0, Some("o_writer"), Some(serial));
         let deadline = lease_now_ms().saturating_add(O_LEASE_DEADLINE_MS);
         let holder = LeaseHolder::OWriter { serial };
-        let won = cell.try_acquire(key.clone(), holder, serial, serial + 1, deadline);
-        won.then(|| OLeaseHold { cell, key, serial })
+        let epoch = cell.acquire(key, holder, serial, serial + 1, deadline)?;
+        Some(OLeaseHold { cell, epoch })
     }
 
     fn writer_unavailable(&self, channel: u64) {

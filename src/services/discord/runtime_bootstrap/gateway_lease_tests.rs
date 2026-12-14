@@ -40,6 +40,103 @@ fn observability_breaker() -> GatewayHandbackBreaker {
     )
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn expired_gateway_reacquire_keeps_the_keepalive_running_pg() {
+    use crate::config::runtime_profile::GatewayHandbackBreakerConfig;
+    use crate::db::postgres::AdvisoryLockLease;
+    use crate::services::tui_o::ownership::GatewayOwnership;
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    const TOKEN: &str = "discord_6b30386578707274";
+    let (root, _live, _paths) = snapshot_root();
+    let mut config = crate::config::Config::default();
+    config.data.dir = root.path().join("data");
+    config.cluster.gateway_lease_idle_expiry_secs = 1;
+    crate::config_live_reload::install(config);
+    let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = fixture.connect_and_migrate().await;
+    let shared =
+        crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    tenure_gate::begin(&shared, Some("preferred"));
+    let provider = ProviderKind::Unsupported("gateway-reacquire-expiry-test".into());
+    let lease = AdvisoryLockLease::try_acquire_named_expiring(
+        &pool,
+        discord_gateway_lock_id(TOKEN),
+        "gateway expiry fixture",
+        gateway_lease_application_name(&provider),
+        None,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let pid = lease.session().pid;
+    let after_delay = Arc::new(tokio::sync::Notify::new());
+    let notify = after_delay.clone();
+    let calls = AtomicUsize::new(0);
+    let breaker = GatewayHandbackBreaker::with_sources(
+        provider.as_str(),
+        TOKEN,
+        None,
+        || 0,
+        move || {
+            if calls.fetch_add(1, Ordering::SeqCst) == 1 {
+                std::thread::sleep(Duration::from_secs(1));
+                notify.notify_one();
+            }
+            GatewayHandbackBreakerConfig {
+                enabled: false,
+                ..Default::default()
+            }
+        },
+    );
+    let task = run_bot_spawn_gateway_lease_keepalive(
+        lease,
+        &shared,
+        &provider,
+        TOKEN.into(),
+        test_shard_manager(),
+        breaker,
+    )
+    .expect("fixture starts with a valid grant");
+    tokio::task::yield_now().await;
+    assert!(
+        sqlx::query_scalar::<_, bool>("SELECT pg_terminate_backend($1, 5000)")
+            .bind(pid)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    );
+
+    tokio::time::pause();
+    tokio::time::advance(DISCORD_GATEWAY_LEASE_KEEPALIVE_INTERVAL).await;
+    tokio::time::resume();
+    await_within(after_delay.notified(), WAIT_CAP).await;
+    let observed = shared.restart.gateway_lease_diagnostics.projection();
+    assert_eq!(observed.results.get(&LeaseResult::Acquired), Some(&1));
+    assert!(
+        !task.join.is_finished(),
+        "an expired re-acquisition must not retire the live run"
+    );
+    assert_eq!(task.gate.current(), GatewayOwnership::Unknown);
+    assert_eq!(task.gate.admit(|epoch| epoch), None);
+    assert_eq!(tenure_gate::tenure_sequence(&shared), Some(0));
+
+    let mut changes = task.gate.subscribe();
+    tokio::time::pause();
+    tokio::time::advance(DISCORD_GATEWAY_LEASE_KEEPALIVE_INTERVAL).await;
+    tokio::time::resume();
+    await_within(changes.changed(), WAIT_CAP).await.unwrap();
+    let resumed = task.gate.admit(|epoch| epoch).unwrap();
+    assert!(resumed > task.run);
+    assert_eq!(tenure_gate::tenure_sequence(&shared), Some(1));
+    assert!(task.gate.close_gateway(task.run));
+    task.join.abort();
+    let _ = await_within(task.join, WAIT_CAP).await;
+    pool.close().await;
+    fixture.drop().await;
+}
+
 #[tokio::test]
 async fn gateway_observability_snapshot_timeout_preserves_held_and_budget_pg() {
     use sqlx::Connection;
@@ -753,7 +850,8 @@ async fn saturated_pool_still_self_fences_when_a_peer_takes_the_lease_pg() {
         TOKEN.to_owned(),
         test_shard_manager(),
         observability_breaker(),
-    );
+    )
+    .expect("live gateway");
     tokio::task::yield_now().await;
 
     let _busy = pool.acquire().await.unwrap();
@@ -777,7 +875,8 @@ async fn saturated_pool_still_self_fences_when_a_peer_takes_the_lease_pg() {
     tokio::time::resume();
     poll_within(
         async || {
-            task.is_finished()
+            task.join
+                .is_finished()
                 .then_some(())
                 .ok_or_else(|| "keepalive still serving the gateway".to_string())
         },

@@ -1041,16 +1041,9 @@ async fn stale_foreign_demote_under_delivery_lease(
         shared.restart.current_generation,
         "s4_r2_tui_delivery_fence_test",
     );
-    let (lease_key, deadline_ms) = match arm {
-        DeliveryLeaseArm::LiveMatched => (
-            matched_key,
-            super::super::lease_now_ms().saturating_add(super::super::DELIVERY_LEASE_DEADLINE_MS),
-        ),
-        // Strictly in the past on the same monotonic clock the fence reads,
-        // which only moves forward from here.
-        DeliveryLeaseArm::ExpiredMatched => {
-            (matched_key, super::super::lease_now_ms().saturating_sub(1))
-        }
+    let (lease_key, expire) = match arm {
+        DeliveryLeaseArm::LiveMatched => (matched_key, false),
+        DeliveryLeaseArm::ExpiredMatched => (matched_key, true),
         DeliveryLeaseArm::LiveForeign => {
             let foreign = super::super::DeliveryLeaseKey::new_for_site(
                 channel,
@@ -1064,35 +1057,28 @@ async fn stale_foreign_demote_under_delivery_lease(
                 matched_key, foreign,
                 "the foreign arm needs a genuinely different turn key"
             );
-            (
-                foreign,
-                super::super::lease_now_ms()
-                    .saturating_add(super::super::DELIVERY_LEASE_DEADLINE_MS),
-            )
+            (foreign, false)
         }
     };
 
     let hook_shared = Arc::clone(&shared);
-    let lease_slot = Mutex::new(Some((lease_key, deadline_ms)));
+    let lease_slot = Mutex::new(Some(lease_key));
     let _hook = set_destructive_cancel_post_gate_hook_for_tests(Arc::new(move |point| {
         if point != DestructiveCancelHookPoint::PreRegistryCas {
             return;
         }
-        if let Some((key, deadline_ms)) = lease_slot
+        if let Some(key) = lease_slot
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .take()
         {
-            assert!(
-                hook_shared.delivery_lease(channel).try_acquire(
-                    key,
-                    super::super::LeaseHolder::Sink,
-                    0,
-                    128,
-                    deadline_ms,
-                ),
-                "the pre-CAS window must be able to take this channel's delivery lease"
-            );
+            let cell = hook_shared.delivery_lease(channel);
+            let epoch = cell
+                .acquire(key, super::super::LeaseHolder::Sink, 0, 128, u64::MAX)
+                .expect("the pre-CAS window must be able to take this channel's delivery lease");
+            if expire {
+                assert!(cell.expire_for_test(epoch));
+            }
         }
     }));
 

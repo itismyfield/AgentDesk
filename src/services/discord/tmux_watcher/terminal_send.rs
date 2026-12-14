@@ -1,8 +1,4 @@
 //! #3089 A4 watcher terminal cutover to the unified turn-output controller.
-//!
-//! This sibling keeps the A4 controller helpers out of the frozen
-//! `tmux_watcher.rs` root. Long-chunk helpers live in `terminal_long_chunks.rs`;
-//! the shared heartbeat adapter lives in `controller_heartbeat.rs`.
 
 use crate::services::discord::outbound::body_census::{BodyOffer, BodySource};
 use crate::services::tui_o::cutover::BodySite;
@@ -17,10 +13,9 @@ use crate::services::discord::outbound::delivery_record as dr;
 use crate::services::discord::outbound::turn_output_controller as toc;
 use crate::services::discord::placeholder_controller::{PlaceholderKey, PlaceholderLifecycle};
 use crate::services::discord::turn_finalizer::TurnKey;
-use crate::services::discord::{DeliveryLeaseCell, LeaseHolder, SharedData, lease_now_ms};
+use crate::services::discord::{DeliveryLeaseCell, LeaseHolder, SharedData};
 use crate::services::provider::ProviderKind;
 
-use super::controller_heartbeat::WatcherPostHeartbeat;
 pub(in crate::services::discord) use super::terminal_delivery_types::WatcherShortReplaceResult;
 
 #[path = "committed_placeholder_cleanup.rs"]
@@ -196,10 +191,6 @@ pub(in crate::services::discord) async fn deliver_short_replace_via_controller<
     let delivery_mutation = std::sync::Mutex::new(None);
     let landed_stale = std::sync::atomic::AtomicBool::new(false);
     let holder = LeaseHolder::Watcher { instance_id };
-    // Reclaim an expired prior holder first, so a dead lease cannot make this acquire
-    // lose and skip a deliverable range.
-    cell.reclaim_if_expired(lease_now_ms());
-    let heartbeat = WatcherPostHeartbeat { cell: cell.clone() };
     // Identity-gated advance, inline before any post-send await: the controller calls it
     // only on confirmed transport, advancing to `end` and returning `true` (Delivered).
     let advance = |range: (u64, u64)| -> bool {
@@ -276,7 +267,7 @@ pub(in crate::services::discord) async fn deliver_short_replace_via_controller<
                     // NOT re-send. Mirrors the legacy `watcher_lease_b2_skip` arm.
                     acquire_failure_mode: toc::AcquireFailureMode::Transient,
                     advance: Some(&advance),
-                    heartbeat: Some(&heartbeat),
+                    heartbeat: Some(cell),
                     body_claim,
                 },
                 Some(&revalidate_after_edit_failure),

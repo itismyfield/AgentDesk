@@ -85,16 +85,22 @@ pub(super) async fn run_bot_start_gateway_runtime(
         .await
         .expect("Failed to create Discord client");
 
-    let gateway_lease_task = gateway_lease.map(|lease| {
-        run_bot_spawn_gateway_lease_keepalive(
+    let gateway_lease_task = if let Some(lease) = gateway_lease {
+        let Some(task) = run_bot_spawn_gateway_lease_keepalive(
             lease,
             &shared,
             &provider,
             crate::utils::discord::discord_token_hash(token),
             client.shard_manager.clone(),
             handback_breaker,
-        )
-    });
+        ) else {
+            super::boot_sigterm::release_failed_lease_slot(&shared);
+            return;
+        };
+        Some(task)
+    } else {
+        None
+    };
 
     run_bot_run_gateway_backend(
         client,

@@ -324,7 +324,7 @@ async fn boot_input_recovery_keeps_writer_after_lease_socket_eof_pg() {
                 let task = run_bot_spawn_gateway_lease_keepalive(
                     lease, &f.shared, &provider, token_hash.clone(), client.shard_manager.clone(),
                     GatewayHandbackBreaker::for_owner(provider.as_str(), token_hash),
-                );
+                ).expect("live gateway");
                 tokio::task::yield_now().await;
                 disconnect.send(()).unwrap();
                 tokio::time::pause();
@@ -353,12 +353,12 @@ async fn boot_input_recovery_keeps_writer_after_lease_socket_eof_pg() {
                         .ok_or_else(|| "fresh same-process lease and original writer not ready".into())
                 }, Duration::from_secs(6), "the same runtime recovers the lease in place").await.unwrap();
                 assert!(!root.join("restart_pending").exists());
-                assert!(!task.is_finished());
+                assert!(!task.join.is_finished());
                 assert!(f.handles[0].live());
                 assert_eq!(f.handles[0].generation(), generation);
                 assert_eq!(f.shared.restart.current_generation, ready);
-                task.abort();
-                let _ = await_within(task, Duration::from_secs(5)).await;
+                task.join.abort();
+                let _ = await_within(task.join, Duration::from_secs(5)).await;
                 server.abort();
             })
         },
