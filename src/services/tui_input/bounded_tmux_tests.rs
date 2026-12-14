@@ -1,12 +1,21 @@
 #![cfg(any(target_os = "macos", target_os = "linux"))]
 
-use super::bounded_tmux::{BoundedTmuxError, run_with_budget, spawn_bounded};
+use super::bounded_tmux::{BoundedTmuxError, spawn_bounded, spawn_with_budget};
 use std::fs;
 use std::os::fd::AsRawFd;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, Output};
 use std::time::{Duration, Instant};
+
+async fn run_with_budget(
+    command: &mut Command,
+    budget: Duration,
+) -> Result<Output, BoundedTmuxError> {
+    spawn_with_budget(&tokio::runtime::Handle::current(), command, budget)?
+        .wait()
+        .await
+}
 
 struct Fixture {
     directory: tempfile::TempDir,

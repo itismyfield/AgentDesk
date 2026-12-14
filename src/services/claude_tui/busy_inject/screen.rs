@@ -4,6 +4,7 @@
 mod paste_footer;
 
 use crate::services::tmux_common::claude_footer::{self, BYPASS_FOOTER as FOOTER};
+use crate::services::tui_input::actor::gate::{self, PaneVerdict, judge_pane};
 
 /// Draft chips whose payload is not measured to survive a stash round trip.
 const UNMEASURED_CHIPS: [&str; 3] = [
@@ -97,17 +98,18 @@ fn sgr_faint(params: &str, mut faint: bool) -> bool {
     faint
 }
 
-/// Equal box edges and a single prompt delimit the input independently of footer chrome.
+fn border_width(text: &str) -> Option<usize> {
+    let text = text.trim_end();
+    let width = text.chars().count();
+    (width >= MIN_BORDER && text.chars().all(|c| c == '─')).then_some(width)
+}
+
 fn box_bounds(rows: &[Row]) -> Option<(usize, usize)> {
     let prompt = rows.iter().rposition(|row| row.plain.starts_with('❯'))?;
-    let border = |index: usize| -> Option<usize> {
-        let text = rows.get(index)?.plain.trim_end();
-        let width = text.chars().count();
-        (width >= MIN_BORDER && text.chars().all(|c| c == '─')).then_some(width)
-    };
-    let width = border(prompt.checked_sub(1)?)?;
-    let bottom = (prompt + 1..rows.len()).find(|&index| border(index).is_some())?;
-    (border(bottom) == Some(width)).then_some((prompt, bottom))
+    let width = border_width(&rows[prompt.checked_sub(1)?].plain)?;
+    let bottom =
+        (prompt + 1..rows.len()).find(|&index| border_width(&rows[index].plain).is_some())?;
+    (border_width(&rows[bottom].plain) == Some(width)).then_some((prompt, bottom))
 }
 
 /// A typed draft C-s may park: not while `› stashed` above the box shows a stash C-s would replace.
@@ -140,23 +142,13 @@ pub(in crate::services::claude_tui) fn input_box(capture: &str) -> Composer {
 /// first footer row, then blanks or two-column task rows such as a running agent list.
 pub(super) fn read(capture: &str) -> Screen {
     let rows: Vec<Row> = capture.lines().map(row).collect();
-    let border = |index: usize| -> Option<usize> {
-        let text = rows.get(index)?.plain.trim_end();
-        let width = text.chars().count();
-        (width >= MIN_BORDER && text.chars().all(|c| c == '─')).then_some(width)
-    };
-    let Some(prompt) = rows.iter().rposition(|row| row.plain.starts_with('❯')) else {
+    let Some((prompt, bottom)) = box_bounds(&rows) else {
         return UNKNOWN;
     };
-    let (Some(top), Some(status)) = (prompt.checked_sub(1), prompt.checked_sub(2)) else {
+    let Some(status) = prompt.checked_sub(2) else {
         return UNKNOWN;
     };
-    let Some(width) = border(top) else {
-        return UNKNOWN;
-    };
-    let Some(bottom) = (prompt + 1..rows.len()).find(|&index| border(index).is_some()) else {
-        return UNKNOWN;
-    };
+    let width = rows[prompt - 1].plain.trim_end().chars().count();
     // A box that closes at another width, no footer, or a row between that is no status line
     // (another box, a `!` bash-mode prompt, a blank) is stale or unread.
     let Some(foot) = (bottom + 1..rows.len()).find(|&index| {
@@ -171,10 +163,7 @@ pub(super) fn read(capture: &str) -> Screen {
         let text = row.plain.trim_end();
         text.is_empty() || (status_line(text) && !paste_footer::recognized(text))
     };
-    if border(bottom) != Some(width)
-        || !statusline.iter().all(|row| status_line(&row.plain))
-        || !below.iter().all(task_row)
-    {
+    if !statusline.iter().all(|row| status_line(&row.plain)) || !below.iter().all(task_row) {
         return UNKNOWN;
     }
     // A cut or unmeasured footer still proves the live box, but leaves stash and footer unread.
@@ -247,37 +236,26 @@ pub(crate) fn interrupt_footer(capture: &str) -> bool {
 }
 
 pub(super) fn modal(capture: &str) -> bool {
-    use crate::services::tui_input::actor::gate::{PaneVerdict, judge_pane};
+    use crate::services::codex_tui::input::strip_ansi_escape_sequences;
     use crate::services::tui_o::shadow::ShadowProvider;
-    if judge_pane(ShadowProvider::Claude, capture) == PaneVerdict::Modal {
-        return true;
-    }
-    let plain = crate::services::codex_tui::input::strip_ansi_escape_sequences(capture);
-    let rows: Vec<&str> = plain.lines().collect();
-    let chrome = if input_box(capture) != Composer::Unknown {
+    judge_pane(ShadowProvider::Claude, capture) == PaneVerdict::Modal
+        || measured_modal(capture, &strip_ansi_escape_sequences(capture))
+}
+
+pub(in crate::services::claude_tui) fn measured_modal(capture: &str, plain: &str) -> bool {
+    let rows = plain.lines().collect::<Vec<_>>();
+    let outside = if input_box(capture) == Composer::Unknown {
+        None
+    } else {
         rows.iter()
             .rposition(|row| row.starts_with('❯'))
             .and_then(|prompt| {
-                let bottom = (prompt + 1..rows.len()).find(|&index| {
-                    let row = rows[index].trim_end();
-                    row.chars().count() >= MIN_BORDER && row.chars().all(|c| c == '─')
-                })?;
-                Some(
-                    rows[..prompt]
-                        .iter()
-                        .chain(rows[bottom..].iter())
-                        .copied()
-                        .collect::<Vec<_>>()
-                        .join("\n"),
-                )
+                let bottom =
+                    (prompt + 1..rows.len()).find(|&index| border_width(rows[index]).is_some())?;
+                Some([&rows[..prompt], &rows[bottom..]])
             })
-    } else {
-        None
     };
-    // Retain the older permission-card veto outside a proven composer, including above blanks.
-    crate::services::tmux_common::tmux_capture_indicates_claude_tui_interactive_modal(
-        chrome.as_deref().unwrap_or(&plain),
-    )
+    gate::claude_chrome_modal(plain, outside)
 }
 
 /// A status-line or task-list row, drawn two columns in like the footer; never a box edge, a
@@ -380,10 +358,7 @@ pub(super) fn typed(capture: &str) -> Option<bool> {
     let rows: Vec<Row> = capture.lines().map(row).collect();
     let prompt_row = |row: &Row| row.plain.trim_start().starts_with('❯');
     let prompt = rows.iter().rposition(prompt_row)?;
-    let border = |row: &Row| {
-        let text = row.plain.trim();
-        text.chars().count() >= MIN_BORDER && text.chars().all(|c| c == '─')
-    };
+    let border = |row: &Row| border_width(row.plain.trim_start()).is_some();
     let end = prompt + 1 + rows[prompt + 1..].iter().position(border)?;
     let solid = rows[prompt..end].iter().map(|row| row.solid.as_str());
     let text = solid.collect::<String>().replacen('❯', "", 1);

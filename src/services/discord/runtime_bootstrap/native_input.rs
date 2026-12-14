@@ -80,6 +80,38 @@ pub(in crate::services::discord::runtime_bootstrap) async fn prepare_native_boot
     true
 }
 
+#[cfg(all(unix, test))]
+pub(super) mod settlement_boot {
+    use crate::domain::replay_evidence::recovery::root::OwnedRuntimeRoot;
+    use crate::services::tui_o::writer::host::WriterStopped;
+    use crate::services::turn_orchestrator::native_settlement::{
+        Budget, StoreError,
+        boot::{BootActivation, BootChannel, inspect_channel},
+    };
+    use std::path::Path;
+
+    pub fn inspect(
+        (root, runtime): (&OwnedRuntimeRoot, &Path),
+        (namespace, channel): (&str, u64),
+        (stopped, expected_generation): (&WriterStopped, u64),
+        intake_closed: bool,
+        activation: BootActivation<'_>,
+    ) -> Result<BootChannel, StoreError> {
+        if !intake_closed || stopped.channel != channel || stopped.generation != expected_generation
+        {
+            return Ok(BootChannel::ImportBlocked);
+        }
+        inspect_channel(
+            root,
+            runtime,
+            namespace,
+            channel,
+            Budget::default(),
+            activation,
+        )
+    }
+}
+
 /// Repeats `attempt` while restore is held, so a transient hold cannot drop the runtime and its
 /// gateway waiter; outcomes go to health. `true` once ready, `false` on refusal or shutdown.
 #[cfg(unix)]

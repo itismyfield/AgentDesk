@@ -44,9 +44,23 @@ pub(in crate::services::discord) struct ClearReport {
     pub(super) previous_session_unconfirmed: bool,
     /// The waiting messages the clear discarded; `None` when the mailbox could not say.
     pub(super) discarded: Option<BTreeSet<MessageId>>,
+    pub(super) native_completion: Option<bool>,
 }
 
 impl ClearReport {
+    #[cfg(test)]
+    pub fn from_native(
+        progress: &crate::services::turn_orchestrator::native_settlement::ClearProgress,
+    ) -> Self {
+        Self {
+            native_completion: Some(progress.confirmed()),
+            discarded: progress
+                .discarded()
+                .map(|ids| ids.iter().copied().map(MessageId::new).collect()),
+            ..Default::default()
+        }
+    }
+
     pub(in crate::services::discord) fn stopped_turn(&self) -> bool {
         self.turn_removed && !self.stop_unconfirmed
     }
@@ -56,7 +70,8 @@ impl ClearReport {
     }
 
     pub(in crate::services::discord) fn confirmed(&self) -> bool {
-        self.failed.is_empty()
+        self.native_completion != Some(false)
+            && self.failed.is_empty()
             && self.discarded.is_some()
             && !self.transition_busy
             && !self.stop_unconfirmed
@@ -111,6 +126,9 @@ impl ClearReport {
             Some(ids) => format!("대기 메시지 {}건을 비웠어요.", ids.len()),
             None => COUNT_UNKNOWN.to_string(),
         };
+        if self.native_completion == Some(false) {
+            return format!("{count}\n세션 정리를 아직 확인하지 못했어요.");
+        }
         let execution = match &self.execution {
             Some(ExecutionCleanup::Held(reason)) => {
                 format!("이전 Herdr 실행은 정리하지 못했어요. {reason}")
