@@ -705,16 +705,17 @@ pub(super) async fn handle_text_message(
             match expires {
                 Ok(expired) => expired,
                 Err(reason) => {
-                    drop(intake_runtime_transition);
                     #[cfg(unix)]
                     if let Some(owner) = owner {
                         pending_uploads.truncate(taken_upload_count);
                         let _ = super::super::super::admin_host_guard::return_intake_input(
                             shared, original_channel_id, (pending_uploads, None),
                         ).await;
+                        drop(intake_runtime_transition);
                         owner.defer_before_submit(reason);
                         return Ok(crate::services::discord::router::deferred_execution(channel_id));
                     }
+                    drop(intake_runtime_transition);
                     #[cfg(not(unix))]
                     let _ = (reason, taken_upload_count);
                     super::super::intake_dispatch::hand_back_race_lost(_queued_drain, &mut pending_uploads)?;

@@ -716,7 +716,6 @@ async fn start_reserved_headless_turn_admitted(
             {
                 Ok(expired) => expired,
                 Err(reason) => {
-                    drop(session_transition_guard);
                     if !replay_start::retrying() {
                         crate::services::discord::admin_host_guard::return_intake_input(
                             shared,
@@ -725,6 +724,7 @@ async fn start_reserved_headless_turn_admitted(
                         )
                         .await;
                     }
+                    drop(session_transition_guard);
                     put_back_session_retry_context(
                         shared,
                         channel_id,
