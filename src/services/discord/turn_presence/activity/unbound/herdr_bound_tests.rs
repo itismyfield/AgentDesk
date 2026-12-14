@@ -233,7 +233,13 @@ async fn a_verified_parent_recovers_only_the_thread_own_admitted_execution_pg() 
     publish_restarted_source(id, &name, &path);
     admit_herdr_execution(&name, "restarted");
     let provider = ProviderKind::Claude;
-    let admitted = || super::herdr_bound::admitted(&rig.shared, &provider, rig.channel);
+    let admitted = || {
+        crate::services::discord::turn_presence::activity::unbound::herdr_bound::admitted(
+            &rig.shared,
+            &provider,
+            rig.channel,
+        )
+    };
     assert_eq!(
         thread_host::current_execution_cached(id),
         thread_host::Execution::Unknown

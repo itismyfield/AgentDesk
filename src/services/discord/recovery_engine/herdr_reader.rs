@@ -655,7 +655,7 @@ enum InputReadiness {
     Reattached,
 }
 
-pub(in crate::services::discord) async fn first_input_waits(
+pub async fn first_input_waits(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,

@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 /// The logical session of this node's Bound Herdr execution on `channel` once a reconcile admitted
 /// it, judged as a claimed watcher would be; `None` leaves the channel to the Unbound read.
-pub(in crate::services::discord::turn_presence::activity) async fn admitted(
+pub async fn admitted(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,
