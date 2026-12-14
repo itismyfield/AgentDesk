@@ -273,13 +273,14 @@ impl TestDatabase {
                 "db::postgres Config fixtures require POSTGRES_TEST_DATABASE_URL_BASE before CREATE"
             )
         });
-        let parsed_base = crate::db::fixture_target::parse_fixture_url(
-            &base,
-            "db::postgres configured fixture base",
-        )
-        .unwrap_or_else(|error| {
-            panic!("db::postgres fixture base is invalid before CREATE: {error}")
-        });
+        let (parsed_base, base_password, base_url) =
+            crate::db::fixture_target::parse_fixture_url_parts(
+                &base,
+                "db::postgres configured fixture base",
+            )
+            .unwrap_or_else(|error| {
+                panic!("db::postgres fixture base is invalid before CREATE: {error}")
+            });
         crate::db::fixture_target::config_base_is_representable(&parsed_base).unwrap_or_else(
             |error| {
                 panic!(
@@ -293,7 +294,7 @@ impl TestDatabase {
             .unwrap_or_else(|| "postgres".to_string());
         let database_name = format!("agentdesk_pg_{}", uuid::Uuid::new_v4().simple());
         let database_url_for = |database: &str| {
-            let mut url = parsed_base.url.clone();
+            let mut url = base_url.clone();
             url.set_path(&format!("/{database}"));
             url.to_string()
         };
@@ -308,7 +309,7 @@ impl TestDatabase {
             database_name,
             database_url,
             base_options: parsed_base.options,
-            base_password: parsed_base.password,
+            base_password,
             cleanup_armed: true,
         }
     }

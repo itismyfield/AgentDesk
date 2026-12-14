@@ -247,18 +247,6 @@ pub fn record_detached_reporting(
 /// that state. Settling back to `'pending'` makes the row claimable again, so a
 /// claim is once per attempt, not once per row. A claim lost to a crash stays
 /// `'claimed'`; abandoned claims have no automatic recovery.
-///
-/// The body was posted to the channel.
-pub(crate) const REDELIVERY_DELIVERED: &str = "delivered";
-/// Every byte of this row was already covered by a sibling row in the same plan.
-pub(crate) const REDELIVERY_SUPERSEDED: &str = "superseded";
-/// A witness answered that the body is already in the channel. Final.
-pub(crate) const REDELIVERY_DECLINED: &str = "declined";
-/// Back to the start: no witness could be READ, or the POST errored. Neither is
-/// a verdict about the body, so a later claim picks the row up again instead of
-/// retiring it unread.
-pub(crate) const REDELIVERY_PENDING: &str = "pending";
-
 /// Claimed for one attempt; settlement may return it to pending.
 #[cfg(test)]
 const REDELIVERY_CLAIMED: &str = "claimed";
@@ -335,6 +323,11 @@ mod migration_tests;
 mod tests {
     use super::*;
     use sqlx::Row;
+
+    pub(super) const REDELIVERY_DELIVERED: &str = "delivered";
+    pub(super) const REDELIVERY_SUPERSEDED: &str = "superseded";
+    pub(super) const REDELIVERY_DECLINED: &str = "declined";
+    pub(super) const REDELIVERY_PENDING: &str = "pending";
 
     /// Settle a claimed row into its next `redelivery_state`. Guarded on the claim,
     /// so a repeated settle writes nothing and returns 0. `redelivered_at` is stamped
