@@ -486,7 +486,7 @@ impl<'a> NativeEffectPorts<'a> {
                 TurnViewTarget::intake_user_message(channel, message),
                 owner,
                 TurnViewIdentity::IntakeShared,
-                '⏳',
+                crate::services::discord::queue_reactions::QUEUE_STANDALONE_PENDING_REACTION,
                 "native_classifier_refused",
             )
             .await
