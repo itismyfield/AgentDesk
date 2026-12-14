@@ -341,7 +341,6 @@ async fn node_readiness_reprobe_refreshes_only_verified_target_pg() {
         Router::new().nest(
             "/api",
             crate::server::routes::api_router_with_pg_and_cluster(
-                crate::ke_engine_test_host::policy_engine(&config).unwrap(),
                 config,
                 tx.clone(),
                 crate::eventbus::spawn_batch_flusher(tx),
@@ -404,7 +403,6 @@ async fn node_readiness_reprobe_refreshes_only_verified_target_pg() {
     let tx = crate::eventbus::new_broadcast();
     let state = crate::server::routes::AppState {
         pg_pool: None,
-        engine: crate::ke_engine_test_host::policy_engine(&config).unwrap(),
         config: Arc::new(config.clone()),
         batch_buffer: crate::eventbus::spawn_batch_flusher(tx.clone()),
         broadcast_tx: tx,
