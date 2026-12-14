@@ -12,7 +12,9 @@ use super::{AlarmSink, DeliveryLease, DiscordPort};
 use crate::services::tui_o::shadow::identity::{RecordFact, classify};
 use crate::services::tui_o::shadow::{CapturedRecord, ShadowProvider, SourceId, UnitKey, UnitKind};
 use crate::services::tui_o::store::codex_provenance::Sidecar;
-use crate::services::tui_o::store::ledger::tool_cards::{Row, card_key as closing_key};
+use crate::services::tui_o::store::ledger::tool_cards::{
+    Row, card_key as closing_key, card_last_member,
+};
 use crate::services::tui_o::store::ledger::{LedgerState, PieceOutcome};
 use crate::services::tui_o::store::spool::{SpoolFrame, source_key};
 use crate::services::tui_o::store::{ChannelStore, StoreError};
@@ -190,16 +192,12 @@ impl OwedLog {
     }
 }
 
-fn card_key(derived: &Derived) -> Option<&UnitKey> {
-    match derived {
-        Derived::Piece(piece)
-            if piece.unit_key.kind == UnitKind::Tool
-                && piece.unit_key.native_key.ends_with("#card") =>
-        {
-            Some(&piece.unit_key)
-        }
-        _ => None,
-    }
+pub(super) fn card_key(derived: &Derived) -> Option<&UnitKey> {
+    let Derived::Piece(piece) = derived else {
+        return None;
+    };
+    card_last_member(&piece.unit_key)?;
+    Some(&piece.unit_key)
 }
 
 /// What one re-evaluation read: no origin is kept unless the whole read succeeded.
