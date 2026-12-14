@@ -226,12 +226,10 @@ async fn thread_session_hook_lists_under_parent_session_agent_pg() {
         thread_keys.push(thread_key);
     }
 
-    let (status, Json(listed)) = super::agents::agent_dispatched_sessions(
-        State(state(pool.clone())),
-        Path(agent.to_owned()),
-    )
-    .await
-    .expect("list dispatched sessions");
+    let (status, Json(listed)) =
+        super::agent_dispatched_sessions(State(state(pool.clone())), Path(agent.to_owned()))
+            .await
+            .expect("list dispatched sessions");
     crate::server::dashboard_contract_tests::check("session_agent", Some(status.as_u16()), &listed);
     let keys: Vec<&str> = listed["sessions"]
         .as_array()
