@@ -96,6 +96,11 @@ fn identity_unresolved_idle_front(name: &str, resolves: bool) {
     let tui = crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(fx.logical())
         .expect("the launched pane's Claude binding");
     assert!(crate::services::tui_prompt_dedupe::clear_tmux_runtime_binding(fx.logical()));
+    if !resolves {
+        let previous = started.path.with_extension("previous.jsonl");
+        std::fs::rename(&started.path, &previous).unwrap();
+        std::fs::copy(previous, &started.path).unwrap();
+    }
     let heads = late_tests::write_on_enter(&fx, &intake, &started.session, &started.path, false);
     intake.runtime.block_on(async {
         let original = front_is_held(&fx, &intake, before, &heads).await;

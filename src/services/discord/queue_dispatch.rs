@@ -228,11 +228,48 @@ pub async fn mailbox_take_next_soft_intervention(
     .await
 }
 
+pub struct AutomaticQueueTarget {
+    channel: ChannelId,
+    #[cfg(unix)]
+    transition: Option<Arc<tokio::sync::OwnedMutexGuard<()>>>,
+}
+
+impl From<ChannelId> for AutomaticQueueTarget {
+    fn from(channel: ChannelId) -> Self {
+        Self {
+            channel,
+            #[cfg(unix)]
+            transition: None,
+        }
+    }
+}
+
+pub(super) async fn mailbox_take_next_automatic_under_transition(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    channel: ChannelId,
+    transition: tokio::sync::OwnedMutexGuard<()>,
+) -> MailboxTakeNextSoftOutcome {
+    #[cfg(unix)]
+    let target = AutomaticQueueTarget {
+        channel,
+        transition: Some(Arc::new(transition)),
+    };
+    #[cfg(not(unix))]
+    let target = channel;
+    let outcome = mailbox_take_next_automatic_intervention(shared, provider, target).await;
+    #[cfg(not(unix))]
+    drop(transition);
+    outcome
+}
+
 pub async fn mailbox_take_next_automatic_intervention(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
-    channel_id: ChannelId,
+    target: impl Into<AutomaticQueueTarget>,
 ) -> MailboxTakeNextSoftOutcome {
+    let target = target.into();
+    let channel_id = target.channel;
     // Recover a known replaced root before dequeue; prior-process inflight stays with its owner.
     #[cfg(unix)]
     {
@@ -255,7 +292,14 @@ pub async fn mailbox_take_next_automatic_intervention(
         }
     }
     #[cfg(unix)]
-    if super::recovery_engine::herdr_reader::first_input_waits(shared, provider, channel_id).await {
+    if super::recovery_engine::herdr_reader::first_input_waits_with_transition(
+        shared,
+        provider,
+        channel_id,
+        target.transition.as_ref(),
+    )
+    .await
+    {
         super::arm_slow_idle_queue_backstop_if_queue_nonempty(
             shared,
             provider,

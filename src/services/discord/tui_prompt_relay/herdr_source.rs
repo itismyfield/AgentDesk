@@ -450,7 +450,7 @@ pub(in crate::services::discord) async fn attach_restarted_herdr_source(
                     authority,
                     channel,
                     binding,
-                    Record::Exact(source),
+                    Record::RestoreLogged(source),
                 )
             }
         };

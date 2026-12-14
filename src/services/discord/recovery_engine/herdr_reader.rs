@@ -595,7 +595,7 @@ async fn reconnect_row(
     pool: &PgPool,
     record: &HostedExecution,
     row: &HostedObservation,
-    requested: Option<OwnedMutexGuard<()>>,
+    requested: Option<Arc<OwnedMutexGuard<()>>>,
 ) -> (Reconnect, Option<RootReplacedCandidate>) {
     let settle_old = requested.is_none();
     let Ok(id) = record.owner.channel_id.parse::<u64>() else {
@@ -710,6 +710,15 @@ pub async fn first_input_waits(
     provider: &ProviderKind,
     channel: ChannelId,
 ) -> bool {
+    first_input_waits_with_transition(shared, provider, channel, None).await
+}
+
+pub(in crate::services::discord) async fn first_input_waits_with_transition(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    channel: ChannelId,
+    transition: Option<&Arc<OwnedMutexGuard<()>>>,
+) -> bool {
     let Some(pool) = &shared.pg_pool else {
         return false;
     };
@@ -764,9 +773,18 @@ pub async fn first_input_waits(
     if !scope.route_current() {
         return route_unknown(channel.get());
     }
-    let Ok(held) = shared.transition_locks().lock(channel).try_lock_owned() else {
-        return true;
+    let held = match transition {
+        Some(held) => Arc::clone(held),
+        None => {
+            let Ok(held) = shared.transition_locks().lock(channel).try_lock_owned() else {
+                return true;
+            };
+            Arc::new(held)
+        }
     };
+    if SessionTransitionLease::borrow(shared.as_ref(), channel, &held).is_err() {
+        return true;
+    }
     if let Some(ready) = scope.ready(record) {
         return !thread_host::runs_herdr(channel.get())
             && !scope.publish(pool, &row, record, ready).await;

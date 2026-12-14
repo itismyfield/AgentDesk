@@ -802,6 +802,18 @@ fn first_input_reaches_dead_bound_before_the_restart_pass_pg() {
         let _registry = fx.rig.registry_on_this_thread();
         let _switch = force_switch_for_test(Some(true));
         let _writer = crate::services::herdr_launch::force_writer_accepts(Some(true));
+        let _owned = crate::services::tui_o::cutover::test_override::force_channels(&[(
+            CHANNEL,
+            crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
+        )]);
+        let (store, era) =
+            crate::services::herdr_launch::o_store_for_test(fx._root.path(), &[CHANNEL]);
+        store
+            .open_channel(&era, CHANNEL)
+            .unwrap()
+            .unwrap()
+            .set_binding_checkpoint(1)
+            .unwrap();
         let _admission = open_admission();
         let runtime = first_input_runtime(&fx, config);
         let mut record = bound_for_first_input(&fx, NONCE);
