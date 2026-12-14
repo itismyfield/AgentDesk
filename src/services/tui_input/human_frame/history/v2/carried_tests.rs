@@ -260,6 +260,13 @@ fn carried_invalid_source_owner_path_inode_and_frame_are_preserved() {
     }
 }
 
+fn journal_runtime() -> (TestRuntimeRootGuard, PathBuf) {
+    let root = TestRuntimeRootGuard::new();
+    let runtime = root.path().join("runtime");
+    std::fs::create_dir(&runtime).unwrap();
+    (root, runtime)
+}
+
 fn legacy_journal_entry(path: &Path, id: u64, session: &str) -> Entry {
     let key = key(id, path, false);
     let mut entry = Frame::new("7", "migrated receipt").bind(&key, &source(&key, path));
@@ -282,11 +289,11 @@ fn journal_extent(history: &Registry, shard: u8) -> (PathBuf, Value) {
 }
 
 #[test]
-fn first_access_migrates_legacy_history_without_losing_any_receipt_bytes() {
-    let dir = tempfile::tempdir().unwrap();
-    let transcript = dir.path().join("source.jsonl");
+fn first_successful_write_migrates_legacy_history_without_losing_any_receipt_bytes() {
+    let (_root, dir) = journal_runtime();
+    let transcript = dir.join("source.jsonl");
     std::fs::write(&transcript, "user\n").unwrap();
-    let history = Registry::at(dir.path().join("injected_frames.json"));
+    let history = Registry::at(dir.join("injected_frames.json"));
     let original = vec![
         legacy_journal_entry(&transcript, 1006, "native-a"),
         legacy_journal_entry(&transcript, 1007, "native-b"),
@@ -311,8 +318,28 @@ fn first_access_migrates_legacy_history_without_losing_any_receipt_bytes() {
         assert_eq!(row["state"], "settled");
         assert_eq!(&row["entry"], expected);
     }
+    assert_eq!(std::fs::read(&history.path).unwrap(), raw);
+    assert!(!history.path.with_extension("lock").exists());
+    assert!(!history.path.with_extension("").exists());
+    assert_eq!(
+        history
+            .transaction::<()>(|state| {
+                state.version = 3;
+                Err("fixture write refused".into())
+            })
+            .unwrap_err(),
+        "fixture write refused"
+    );
+    assert_eq!(std::fs::read(&history.path).unwrap(), raw);
+    assert!(!history.path.with_extension("").exists());
+    assert_eq!(history.json().unwrap(), migrated);
+    history.transaction(|_| Ok(())).unwrap();
     let head = std::fs::read(&history.path).unwrap();
     assert!(head.starts_with(journal::PREFIX.as_bytes()));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&head).unwrap()["sequence"],
+        1
+    );
     let restarted = Registry::at(history.path.clone());
     assert_eq!(restarted.json().unwrap(), migrated);
     assert_eq!(std::fs::read(&history.path).unwrap(), head);
@@ -320,10 +347,10 @@ fn first_access_migrates_legacy_history_without_losing_any_receipt_bytes() {
 
 #[test]
 fn steady_frame_commit_appends_one_record_and_leaves_the_other_partition_untouched() {
-    let dir = tempfile::tempdir().unwrap();
-    let transcript = dir.path().join("source.jsonl");
+    let (_root, dir) = journal_runtime();
+    let transcript = dir.join("source.jsonl");
     std::fs::write(&transcript, "").unwrap();
-    let history = Registry::at(dir.path().join("injected_frames.json"));
+    let history = Registry::at(dir.join("injected_frames.json"));
     let target = legacy_journal_entry(&transcript, 1010, "native");
     let target_shard = journal::entry_shard(&target);
     let peer = (0..256)
@@ -339,7 +366,7 @@ fn steady_frame_commit_appends_one_record_and_leaves_the_other_partition_untouch
         .unwrap(),
     )
     .unwrap();
-    history.json().unwrap();
+    history.transaction(|_| Ok(())).unwrap();
     let (target, target_extent) = journal_extent(&history, target_shard);
     let (peer, peer_extent) = journal_extent(&history, peer_shard);
     let peer_file = std::fs::File::options().write(true).open(&peer).unwrap();
@@ -384,10 +411,10 @@ fn steady_frame_commit_appends_one_record_and_leaves_the_other_partition_untouch
 
 #[test]
 fn restart_ignores_truncated_uncommitted_tail_and_preserves_committed_frame_receipts() {
-    let dir = tempfile::tempdir().unwrap();
-    let transcript = dir.path().join("source.jsonl");
+    let (_root, dir) = journal_runtime();
+    let transcript = dir.join("source.jsonl");
     std::fs::write(&transcript, "").unwrap();
-    let history = Registry::at(dir.path().join("injected_frames.json"));
+    let history = Registry::at(dir.join("injected_frames.json"));
     let legacy = legacy_journal_entry(&transcript, 1020, "native");
     let shard = journal::entry_shard(&legacy);
     std::fs::write(
@@ -398,6 +425,7 @@ fn restart_ignores_truncated_uncommitted_tail_and_preserves_committed_frame_rece
         .unwrap(),
     )
     .unwrap();
+    history.transaction(|_| Ok(())).unwrap();
     let received = history.json().unwrap();
     let (part, before) = journal_extent(&history, shard);
     let prefix = std::fs::read(&part).unwrap();
@@ -459,11 +487,10 @@ fn restart_ignores_truncated_uncommitted_tail_and_preserves_committed_frame_rece
 fn compaction_removes_only_proven_expired_rows_and_keeps_live_and_unknown_receipts() {
     use std::time::{Duration, SystemTime};
 
-    let _root = TestRuntimeRootGuard::new();
-    let dir = tempfile::tempdir().unwrap();
-    let history = Registry::at(dir.path().join("injected_frames.json"));
+    let (_root, dir) = journal_runtime();
+    let history = Registry::at(dir.join("injected_frames.json"));
     let paths = ["expired", "recent", "missing", "active"].map(|name| {
-        let path = dir.path().join(name);
+        let path = dir.join(name);
         std::fs::write(&path, name).unwrap();
         path
     });

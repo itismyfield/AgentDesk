@@ -16,10 +16,6 @@ pub(super) fn view<T>(
     let registry = Registry::shared(path.to_path_buf());
     let mut cache = registry.cached.lock().unwrap_or_else(|e| e.into_inner());
     let present = cache.refresh_reader(path)?;
-    if cache.needs_import() {
-        drop(cache);
-        return registry.inspect(|state| Ok(apply(Some(state))));
-    }
     Ok(apply(present.then(|| cache.state()).flatten()))
 }
 

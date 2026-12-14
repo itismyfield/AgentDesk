@@ -111,12 +111,6 @@ impl Cache {
         self.kept.as_ref().is_some_and(|kept| kept.head.is_some())
     }
 
-    pub(super) fn needs_import(&self) -> bool {
-        self.kept
-            .as_ref()
-            .is_some_and(|kept| kept.present && kept.head.is_none())
-    }
-
     pub(super) fn reap_orphans(&self, path: &Path) {
         if let Some(head) = self.kept.as_ref().and_then(|kept| kept.head.as_ref()) {
             head.reap_orphans(path);

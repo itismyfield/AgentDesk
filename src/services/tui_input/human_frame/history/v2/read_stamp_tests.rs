@@ -404,8 +404,8 @@ fn rejected_native_receipt_keeps_a_twelve_megabyte_history_warm() {
     std::fs::write(&path, &raw).unwrap();
 
     let history = Registry::at(path.clone());
-    history.json().unwrap();
-    let before_rejection = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(history.json().unwrap()["version"], synthetic["version"]);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), raw);
     history
         .cached
         .lock()
@@ -440,12 +440,28 @@ fn rejected_native_receipt_keeps_a_twelve_megabyte_history_warm() {
             .is_empty()
     );
     assert_eq!(cache_stamp(), before);
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), before_rejection);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), raw);
     eprintln!(
         "synthetic receipt history bytes={} tick_reads={}",
         raw.len(),
         cache_stamp().0 - before.0
     );
+
+    assert_eq!(
+        history
+            .try_control_transaction_checked::<(), ()>(
+                &f.ticket,
+                |_| Ok(()),
+                |state, ()| {
+                    state.version = 2;
+                    Err("fixture control refused".into())
+                },
+            )
+            .unwrap_err(),
+        "fixture control refused"
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), raw);
+    assert_eq!(history.json().unwrap()["version"], synthetic["version"]);
 
     let expected = native::registrations_fingerprint(&view).unwrap();
     history

@@ -411,12 +411,6 @@ impl Registry {
     ) -> Result<T, String> {
         self.try_with_transaction_cache(ticket, |cached, pending| {
             let checked = check(cached)?;
-            if cached.needs_import() {
-                if self.encode_fault.load(std::sync::atomic::Ordering::SeqCst) {
-                    return Err("history encoding failed".into());
-                }
-                self.commit_journal(cached, pending, false)?;
-            }
             let state = cached.state_mut().ok_or("history cache unavailable")?;
             let result = match apply(state, checked) {
                 Ok(result) if !self.encode_fault.load(std::sync::atomic::Ordering::SeqCst) => {

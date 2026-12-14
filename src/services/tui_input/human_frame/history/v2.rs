@@ -353,12 +353,6 @@ impl Registry {
             .hold(self.pending.lock().unwrap_or_else(|e| e.into_inner()));
         self.refresh_transaction_cache(&mut cached, &mut pending, CANDIDATE_UNCONFIRMED)?;
         check(cached.state().ok_or("history cache unavailable")?)?;
-        if cached.needs_import() {
-            if self.encode_fault.load(std::sync::atomic::Ordering::SeqCst) {
-                return Err("history encoding failed".into());
-            }
-            self.commit_journal(&mut cached, &mut pending, true)?;
-        }
         let journaled = cached.journaled();
         let state = cached.state_mut().ok_or("history cache unavailable")?;
         let pruned = journaled && self.prune_due(state);
@@ -587,7 +581,6 @@ impl Registry {
     fn inspect<T>(&self, apply: impl FnOnce(&Snapshot) -> Result<T, String>) -> Result<T, String> {
         self.inspect_cache(|cache| apply(cache.state().ok_or("history cache missing")?))
     }
-    /// `apply` over the cache once it holds the file's current history, under the history lock.
     #[track_caller]
     fn inspect_cache<T>(
         &self,
@@ -597,25 +590,19 @@ impl Registry {
         let mut cache = observation
             .cache
             .hold(self.cached.lock().unwrap_or_else(|e| e.into_inner()));
-        let lock = std::fs::OpenOptions::new()
+        let _lock = match std::fs::OpenOptions::new()
             .read(true)
             .write(true)
-            .create(true)
-            .truncate(false)
             .open(self.path.with_extension("lock"))
-            .map_err(|e| e.to_string())?;
-        lock.lock().map_err(|e| e.to_string())?;
-        let _lock = observation.history.hold(lock);
-        cache.refresh(&self.path, std::time::SystemTime::now(), read_stamp::fstat)?;
-        if cache.needs_import() {
-            let mut pending = observation
-                .publication
-                .hold(self.pending.lock().unwrap_or_else(|e| e.into_inner()));
-            self.refresh_transaction_cache(&mut cache, &mut pending, CANDIDATE_UNCONFIRMED)?;
-            if cache.needs_import() {
-                self.commit_journal(&mut cache, &mut pending, true)?;
+        {
+            Ok(lock) => {
+                lock.lock().map_err(|e| e.to_string())?;
+                Some(observation.history.hold(lock))
             }
-        }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error.to_string()),
+        };
+        cache.refresh(&self.path, std::time::SystemTime::now(), read_stamp::fstat)?;
         apply(&mut cache)
     }
     pub fn source(&self, namespace: &str, key: &Value) -> Result<Source, String> {
