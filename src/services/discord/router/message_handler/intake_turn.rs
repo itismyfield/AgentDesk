@@ -812,30 +812,30 @@ pub(super) async fn handle_text_message(
         let cancel_token = Arc::new(CancelToken::new());
         cancel_token.native_stop.receipt_sink().arm_first_key();
         let claim_stage = crate::logging::intake_stage::Span::start(user_msg_id.get(), "claim");
-        let mut claim_context = intake_claim_context(
-            adk_session_key.as_deref(),
-            &provider,
-            tmux_session_name.as_deref(),
-            &mut current_path,
-            &mut session_id,
-            &mut memento_context_loaded,
-            &mut session_strategy_reason,
-        );
-        if expired_provider_session {
-            claim_context.1 = None;
-        }
         let started = intake_runtime_transition
-            .complete_mailbox_claim(try_start_turn_with_stale_busy_heal(
+            .complete_mailbox_claim(try_start_intake_turn(
                 shared,
                 channel_id,
                 cancel_token.clone(),
                 request_owner,
                 user_msg_id,
-                claim_context,
+                intake_claim_context(
+                    adk_session_key.as_deref(),
+                    &provider,
+                    &mut current_path,
+                    &mut session_id,
+                    &mut memento_context_loaded,
+                    &mut session_strategy_reason,
+                ),
                 owner.as_ref().map(|owner| owner.front().clone()),
             ))
             .await;
         claim_stage.finish(if started { "claimed" } else { "not_claimed" });
+        if expired_provider_session {
+            session_id = None;
+            memento_context_loaded = false;
+            session_strategy_reason = session_preparation::EXPIRED;
+        }
         // The claim owns the route: publish it before this turn can be observed.
         if started {
             adk_thread::publish(&route, shared, &provider);
