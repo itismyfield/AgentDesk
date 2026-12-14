@@ -1,5 +1,58 @@
 use poise::serenity_prelude::{self as serenity, ButtonKind, ChannelId, MessageId};
 use sqlx::PgPool;
+pub enum IdleCleanupRow<'a> {
+    Legacy(&'a str),
+    Retired(&'a crate::services::turn_orchestrator::RetiredExclusion),
+}
+
+impl<'a> From<&'a str> for IdleCleanupRow<'a> {
+    fn from(key: &'a str) -> Self {
+        Self::Legacy(key)
+    }
+}
+
+impl<'a> From<&'a String> for IdleCleanupRow<'a> {
+    fn from(key: &'a String) -> Self {
+        Self::Legacy(key.as_str())
+    }
+}
+
+pub async fn mark_session_disconnected_for_idle_cleanup<'a>(
+    pg_pool: Option<&sqlx::PgPool>,
+    target: impl Into<IdleCleanupRow<'a>>,
+) -> bool {
+    let Some(pool) = pg_pool else {
+        return false;
+    };
+    let session_key = match target.into() {
+        IdleCleanupRow::Legacy(key) => key,
+        IdleCleanupRow::Retired(held) => {
+            return held
+                .disconnect_session_keeping_provider(pool)
+                .await
+                .unwrap_or(false);
+        }
+    };
+    let prior_status = sqlx::query_scalar::<_, String>(
+        "SELECT status FROM sessions WHERE session_key = $1 AND hosted_execution IS NULL",
+    )
+    .bind(session_key)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten();
+
+    let _ = sqlx::query(
+        "UPDATE sessions
+         SET status = 'disconnected', active_dispatch_id = NULL
+         WHERE session_key = $1 AND hosted_execution IS NULL",
+    )
+    .bind(session_key)
+    .execute(pool)
+    .await;
+
+    prior_status.is_some_and(|status| status != "disconnected")
+}
 
 // Old cards keep their captured-id delete and pointer CAS until the next user turn.
 const IDLE_RECAP_CLEAR_BUTTON_PREFIX: &str = "idle_recap:clear:";
@@ -149,28 +202,7 @@ pub mod test_support {
         pg_pool: Option<&sqlx::PgPool>,
         session_key: &str,
     ) -> bool {
-        let Some(pool) = pg_pool else {
-            return false;
-        };
-        let prior_status = sqlx::query_scalar::<_, String>(
-            "SELECT status FROM sessions WHERE session_key = $1 AND hosted_execution IS NULL",
-        )
-        .bind(session_key)
-        .fetch_optional(pool)
-        .await
-        .ok()
-        .flatten();
-
-        let _ = sqlx::query(
-            "UPDATE sessions
-             SET status = 'disconnected', active_dispatch_id = NULL
-             WHERE session_key = $1 AND hosted_execution IS NULL",
-        )
-        .bind(session_key)
-        .execute(pool)
-        .await;
-
-        prior_status.is_some_and(|status| status != "disconnected")
+        super::mark_session_disconnected_for_idle_cleanup(pg_pool, session_key).await
     }
 
     pub async fn discord(
