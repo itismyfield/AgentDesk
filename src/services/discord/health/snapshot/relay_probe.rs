@@ -11,7 +11,6 @@
 //! reader in this repo yet — #5947 tracks adding one or removing the field.
 
 use std::path::Path;
-use std::time::Duration;
 
 use poise::serenity_prelude::ChannelId;
 use tokio::time::{Instant, timeout_at};
@@ -24,11 +23,8 @@ use crate::services::turn_orchestrator::pending_queue_persistence::channel_has_r
 use super::super::e2e_cells::E2eCells;
 use super::super::reachability::composite::{
     IdleOutputEvidence, RelayVerdict, RelayVerdictProbe, RelayVerdictReport, RowlessTurn,
-    apply_relay_verdict_polarity, observe_relay_health,
+    apply_relay_verdict_polarity, observe_relay_health, outbound_quiet_long_enough,
 };
-use super::super::reachability::discovery::TranscriptStat;
-use super::super::reachability::ledger::{ledger_file_exists, ledger_path};
-use super::super::reachability::observation::REACHABILITY_OBSERVATION_INTERVAL_SECS;
 use super::super::session_enrichment::{ExecutorWitness, SessionEnrichment};
 use super::super::{HealthRegistry, ProviderEntry};
 use super::HealthStatus;
@@ -149,12 +145,10 @@ impl ChannelRelayVerdict {
         let operational = governs && !cell;
         let idle = operational
             && locally_idle
-            && relay_health.last_outbound_activity_ms.is_none_or(|at| {
-                i64::try_from(operands.now_epoch_ms)
-                    .unwrap_or(i64::MAX)
-                    .saturating_sub(at)
-                    >= 1000 * REACHABILITY_OBSERVATION_INTERVAL_SECS as i64
-            })
+            && outbound_quiet_long_enough(
+                operands.now_epoch_ms,
+                relay_health.last_outbound_activity_ms,
+            )
             && idle_relay_evidence(output_evidence, bindings, provider_kind, session, deadline)
                 .await;
         let governs = operational && !matches!(provider_kind, Some(ProviderKind::Antigravity));
@@ -214,9 +208,9 @@ async fn idle_relay_evidence(
                 .iter()
                 .all(|binding| retired_source_without_output(binding, deadline))
         }),
-        IdleOutputEvidence::Covered(stat) => provider.zip(path).is_some_and(|(provider, path)| {
-            settled_inactive_source(&provider, Path::new(&path), stat)
-        }),
+        IdleOutputEvidence::Covered(source) => provider
+            .zip(path)
+            .is_some_and(|(provider, path)| source.confirms_inactive(&provider, Path::new(&path))),
         IdleOutputEvidence::Unproved => false,
     };
     matches!(
@@ -253,26 +247,6 @@ fn retired_source_without_output(name: &str, deadline: Instant) -> bool {
         })
 }
 
-fn settled_inactive_source(provider: &ProviderKind, path: &Path, expected: TranscriptStat) -> bool {
-    let observed = || {
-        let meta = std::fs::metadata(path).ok()?;
-        let stat = TranscriptStat {
-            file_id: super::super::reachability::discovery::file_id_of(&meta),
-            len: meta.len(),
-        };
-        (meta.is_file() && stat == expected)
-            .then(|| meta.modified().ok())
-            .flatten()
-    };
-    observed().is_some_and(|modified| {
-        modified
-            .elapsed()
-            .is_ok_and(|age| age >= Duration::from_secs(REACHABILITY_OBSERVATION_INTERVAL_SECS))
-            && crate::services::tui_turn_state::jsonl_turn_end_terminator_idle(provider, path)
-            && observed() == Some(modified)
-    })
-}
-
 pub(super) struct RelayVerdictProbeOperands {
     pub(super) pane_idle_confirmed: bool,
     pub(super) rowless_turn: RowlessTurn,
@@ -283,12 +257,6 @@ pub(super) struct RelayVerdictProbeOperands {
     pub(super) executor: ExecutorWitness,
     pub(super) now_epoch_ms: u64,
     pub(super) process_started_at_epoch_ms: u64,
-}
-
-pub(super) fn reachability_ledger_operand_exists(provider: &ProviderKind, channel_id: u64) -> bool {
-    ledger_path(provider, channel_id)
-        .as_deref()
-        .is_some_and(ledger_file_exists)
 }
 
 pub(super) fn relay_verdict_probe_operands(

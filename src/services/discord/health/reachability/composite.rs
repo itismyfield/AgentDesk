@@ -1,6 +1,7 @@
 //! Tier A obligation↔receipt verdict, its health-detail report, and the 4987 §5.1 polarity switch.
 
 use std::path::Path;
+use std::time::Duration;
 
 use serde::Serialize;
 
@@ -14,9 +15,11 @@ use crate::services::provider::ProviderKind;
 
 use super::super::session_enrichment::ExecutorWitness;
 use super::coverage::{CoverageProvenanceCounts, CoverageReport};
-use super::discovery::TranscriptStat;
+use super::discovery::{TranscriptStat, file_id_of};
 use super::divergence::{CoordinateObservation, RowCoordinateDivergence, divergence};
-use super::ledger::{LedgerObligation, ReachabilityLedger, ledger_path, read_ledger_snapshot_at};
+use super::ledger::{
+    LedgerObligation, ReachabilityLedger, ledger_file_exists, ledger_path, read_ledger_snapshot_at,
+};
 use super::ledger_ttl::{EXPIRED_REASON, expired_without_a_producer};
 use super::observation::REACHABILITY_OBSERVATION_INTERVAL_SECS;
 use super::verdict::{
@@ -640,10 +643,59 @@ pub(in crate::services::discord) fn observe_relay_verdict(
     observe_relay_health(probe).0
 }
 
+pub(in crate::services::discord) struct CoveredIdleSource(TranscriptStat);
+
+impl CoveredIdleSource {
+    pub(in crate::services::discord) fn confirms_inactive(
+        &self,
+        provider: &ProviderKind,
+        path: &Path,
+    ) -> bool {
+        let observed = || {
+            let meta = std::fs::metadata(path).ok()?;
+            let stat = TranscriptStat {
+                file_id: file_id_of(&meta),
+                len: meta.len(),
+            };
+            (meta.is_file() && stat == self.0)
+                .then(|| meta.modified().ok())
+                .flatten()
+        };
+        observed().is_some_and(|modified| {
+            modified
+                .elapsed()
+                .is_ok_and(|age| age >= Duration::from_secs(REACHABILITY_OBSERVATION_INTERVAL_SECS))
+                && crate::services::tui_turn_state::jsonl_turn_end_terminator_idle(provider, path)
+                && observed() == Some(modified)
+        })
+    }
+}
+
 pub(in crate::services::discord) enum IdleOutputEvidence {
     Unproved,
     NotObserved,
-    Covered(TranscriptStat),
+    Covered(CoveredIdleSource),
+}
+
+pub(in crate::services::discord) fn outbound_quiet_long_enough(
+    now_epoch_ms: u64,
+    last_outbound_activity_ms: Option<i64>,
+) -> bool {
+    last_outbound_activity_ms.is_none_or(|at| {
+        i64::try_from(now_epoch_ms)
+            .unwrap_or(i64::MAX)
+            .saturating_sub(at)
+            >= 1000 * REACHABILITY_OBSERVATION_INTERVAL_SECS as i64
+    })
+}
+
+pub(in crate::services::discord) fn reachability_ledger_operand_exists(
+    provider: &ProviderKind,
+    channel_id: u64,
+) -> bool {
+    ledger_path(provider, channel_id)
+        .as_deref()
+        .is_some_and(ledger_file_exists)
 }
 
 pub(in crate::services::discord) fn observe_relay_health(
@@ -739,10 +791,10 @@ fn covered_source_for_idle(
     {
         return IdleOutputEvidence::Unproved;
     }
-    IdleOutputEvidence::Covered(TranscriptStat {
+    IdleOutputEvidence::Covered(CoveredIdleSource(TranscriptStat {
         file_id: ledger.incarnation.identity(),
         len: eof,
-    })
+    }))
 }
 
 /// Resolve the registry's transcript and decide 4987 §-1.4's alive question.

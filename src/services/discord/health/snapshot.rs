@@ -14,7 +14,8 @@ use super::mailbox::{MailboxHealthSnapshot, PersistedQueues};
 use super::provider_probe::{self, ProviderHealthSnapshot};
 #[cfg(unix)]
 use super::reachability::composite::{
-    RelayVerdictProbe, observe_relay_verdict, relay_verdict_source,
+    RelayVerdictProbe, observe_relay_verdict, reachability_ledger_operand_exists,
+    relay_verdict_source,
 };
 #[cfg(unix)]
 use super::reachability::verdict::ReachabilityVerdict;
@@ -31,7 +32,7 @@ use crate::services::provider::ProviderKind;
 #[cfg(unix)]
 use relay_probe::{
     RelayPolaritySinks, detail_executor_witness, o_owned_output_channels,
-    reachability_ledger_operand_exists, relay_verdict_probe_operands,
+    relay_verdict_probe_operands,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
