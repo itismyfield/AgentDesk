@@ -174,7 +174,7 @@ S1a·S1b는 소비자만 바꿨다. **Herdr 부모 아래 스레드의 새 실�
 | E77 | selector 지움 | `src/db/dispatched_sessions.rs,2123` | `clear_stale_session_id_pg`/`clear_session_id_by_key_pg` | 설정 채널 목록 vs 행 채널 | 행 모양에 따라 다름 | Q2(selector 출처) | 모델 밖 |
 | E78 | 슬롯 리셋 | `auto_queue/runtime.rs:389-392,498-507`(호출 `:248`; `dispatches/discord_delivery/transport.rs`의 `reset_stale_slot_thread_if_needed`; `dispatches/discord_delivery/orchestration.rs:758,775` (삭제됨); `auto_queue/control_routes.rs:65`) | `filter_safe_slot_thread_reset_targets` | `host_decision_for_rows` | Bound → Herdr → **건너뜀**, Pending → Hold → 건너뜀 | A?: Bound 자식 슬롯 회전(Q6) | S2 `SlotReset` |
 | E79 | 슬롯 리셋 | `auto_queue/runtime.rs:555-590` → `host_teardown_gate.rs:223` | `slot_thread_host_refusal` | keyed row gate | 행 기준 | B | S2 `SlotReset` |
-| E80 | 출력 | `discord/tui_prompt_relay.rs:754` | `owner_channel_for_tmux_session` | `runs_herdr` | JUDGED | D | S1 `SyncRead` |
+| E80 | 출력 | `src/services/discord/tui_prompt_relay.rs` | `owner_channel_for_tmux_session` | `runs_herdr` | JUDGED | D | S1 `SyncRead` |
 | E81 | 출력 | `discord/tui_prompt_relay/synthetic_start/admission_fence.rs:168` | `read_current` | `current_execution_cached` | 미판정 → None | D | 〃 |
 | E82 | 출력 | `tui_prompt_dedupe/hosted_source.rs:63` | `herdr_evidence` | `runs_herdr` ∨ 목록 ∨ marker ∨ 행 | 보완됨 | B | — |
 | E83 | presence | `discord/turn_presence/activity/unbound/herdr_bound.rs:19`; `unbound/completed_scheduled.rs:162` | `admitted`/`collect` | `current_execution_cached`/`next_is_herdr` | JUDGED | D | 〃 |
