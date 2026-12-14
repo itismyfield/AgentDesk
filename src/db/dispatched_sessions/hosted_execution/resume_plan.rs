@@ -224,6 +224,60 @@ async fn start_operator_pg(
     Ok(updated.rows_affected() == 1)
 }
 
+pub(super) async fn complete_operator_bind_pg(
+    tx: &mut Transaction<'_, Postgres>,
+    id: i64,
+    nonce: &str,
+    generation: i64,
+    source: Option<BoundSource<'_>>,
+) -> sqlx::Result<bool> {
+    let source = source.and_then(|(session, path, (dev, ino))| {
+        Some(serde_json::json!({"session_id": session, "path": path.to_str()?, "dev": dev, "ino": ino}))
+    });
+    sqlx::query_scalar(
+        "WITH selected AS (
+             SELECT target_version, evidence->'operator_resume' AS target
+             FROM hosted_resume_targets WHERE session_id = $1
+               AND evidence#>>'{operator_resume,launch_nonce}' = $2
+         ), completed AS (
+             UPDATE hosted_resume_targets t
+             SET evidence = jsonb_set(t.evidence, '{operator_resume,completed}', 'true')
+             FROM selected b, sessions s, hosted_resume_attempt_auth a
+             WHERE t.session_id = $1 AND t.target_version = b.target_version AND s.id = $1
+               AND a.session_id = $1 AND a.execution_nonce = $2
+               AND s.hosted_execution->>'state' = 'bound'
+               AND s.hosted_execution->>'execution_nonce' = $2
+               AND s.hosted_execution->'owner' = b.target->'owner'
+               AND b.target->'completed' = 'false'::jsonb
+               AND b.target->'clear_generation' = to_jsonb($3::bigint)
+               AND b.target->'source' @> $4::jsonb
+               AND a.native_session_id = $4::jsonb->>'session_id'
+               AND a.profile = b.target->>'profile' AND a.provider_root = b.target->>'provider_root'
+               AND ((s.provider_resume_fence IS NULL AND b.target->'clear_token' = 'null'::jsonb)
+                 OR (s.provider_resume_fence->>'cause' = 'user_clear'
+                     AND s.provider_resume_fence->>'token' = b.target->>'clear_token'))
+               AND (SELECT COUNT(*) FROM selected) = 1
+               AND t.target_version = (SELECT MAX(target_version) FROM hosted_resume_targets
+                   WHERE session_id = $1 AND evidence ? 'operator_resume')
+             RETURNING s.provider_resume_fence->>'token' AS token
+         ), released AS (
+             UPDATE sessions s SET provider_resume_fence = NULL FROM completed c
+             WHERE s.id = $1 AND c.token IS NOT NULL AND s.provider_resume_fence->>'token' = c.token
+               AND s.hosted_execution->>'execution_nonce' = $2
+             RETURNING s.id
+         )
+         SELECT NOT EXISTS (SELECT 1 FROM selected)
+            OR EXISTS (SELECT 1 FROM completed WHERE token IS NULL)
+            OR EXISTS (SELECT 1 FROM released)",
+    )
+    .bind(id)
+    .bind(nonce)
+    .bind(generation)
+    .bind(source)
+    .fetch_one(&mut **tx)
+    .await
+}
+
 pub async fn load_target_pg(pool: &PgPool, id: i64) -> sqlx::Result<Option<Value>> {
     sqlx::query_scalar("SELECT evidence || jsonb_build_object('target_version', target_version) FROM hosted_resume_targets WHERE session_id = $1 AND NOT (evidence ? 'operator_resume') ORDER BY target_version DESC LIMIT 1")
         .bind(id).fetch_optional(pool).await
@@ -323,20 +377,14 @@ pub(crate) async fn install_pg(
     Ok(HostedCasOutcome::Written)
 }
 
-type BoundAuth = (String, String, Option<Value>);
-
 pub(crate) async fn bound_auth_pg(
     pool: &PgPool,
     id: i64,
     nonce: &str,
-) -> sqlx::Result<Option<BoundAuth>> {
-    sqlx::query_as("SELECT a.native_session_id, a.profile,
-                       (SELECT t.evidence->'operator_resume' FROM hosted_resume_targets t
-                        WHERE t.session_id = a.session_id AND t.evidence#>>'{operator_resume,launch_nonce}' = $2
-                          AND t.evidence#>>'{operator_resume,completed}' = 'false'
-                        ORDER BY t.target_version DESC LIMIT 1)
-                     FROM hosted_resume_attempt_auth a JOIN sessions s ON s.id = a.session_id
-                     WHERE a.session_id = $1 AND a.execution_nonce = $2
-                     AND s.hosted_execution->>'execution_nonce' = $2 AND s.hosted_execution->>'state' = 'bound'")
+) -> sqlx::Result<Option<(String, String)>> {
+    sqlx::query_as("SELECT a.native_session_id, a.profile
+                    FROM hosted_resume_attempt_auth a JOIN sessions s ON s.id = a.session_id
+                    WHERE a.session_id = $1 AND a.execution_nonce = $2
+                      AND s.hosted_execution->>'execution_nonce' = $2 AND s.hosted_execution->>'state' = 'bound'")
         .bind(id).bind(nonce).fetch_optional(pool).await
 }

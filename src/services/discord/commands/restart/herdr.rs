@@ -541,7 +541,7 @@ async fn resume_inner(
     if !host_clear {
         return Err(resume_refusal());
     }
-    let (pin, auto) = prepare_resume_target(&target, &request).await?;
+    let (pin, auto) = prepare_resume_target(&shared, &target, &request).await?;
     if request
         .target_is_background(&pin.source.session_id, &expected_logical)
         .await
@@ -616,6 +616,7 @@ async fn resume_inner(
 }
 
 async fn prepare_resume_target(
+    shared: &SharedData,
     current: &Target,
     request: &HostedResumeRequest,
 ) -> Result<(OperatorTarget, bool), HostedResumeError> {
@@ -630,8 +631,45 @@ async fn prepare_resume_target(
         .is_none_or(|session| session.trim().is_empty());
     let request = (*request).clone();
     let record = current.record.clone();
+    let channel = request.channel;
+    let parent = crate::services::discord::session_runtime::known_thread_parent(channel)
+        .map(ChannelId::new)
+        .or_else(|| super::super::config::provider_settings::feature_settings_parent(channel));
+    let (channel_name, parent_name) = {
+        let data = shared.core.lock().await;
+        let name = |id| {
+            data.sessions
+                .get(&id)
+                .and_then(|session| session.channel_name.clone())
+        };
+        (name(channel), parent.and_then(name))
+    };
+    let alternate = shared
+        .dispatch
+        .role_overrides
+        .get(&channel)
+        .map(|role| *role);
     let target = tokio::task::spawn_blocking(move || {
-        find_resume_target(request, record, (clear_generation, clear_token))
+        let inherited = parent
+            .map(|id| (id, parent_name.as_deref()))
+            .filter(|(id, name)| {
+                crate::services::discord::agentdesk_config::thread_inheritance_enabled(*id, *name)
+            });
+        let launch_role = crate::services::discord::org_schema::launch_role;
+        let role = match alternate {
+            Some(role) => Some(launch_role(role, None, None).ok_or_else(resume_refusal)?),
+            None => launch_role(channel, channel_name.as_deref(), inherited),
+        };
+        if alternate.is_some()
+            && role
+                .as_ref()
+                .and_then(|role| role.provider.as_ref())
+                .is_some_and(|provider| provider != &request.provider)
+        {
+            return Err(resume_refusal());
+        }
+        let agent = role.as_ref().map(|role| role.role_id.as_str());
+        find_resume_target(request, record, (clear_generation, clear_token), agent)
     })
     .await
     .map_err(|error| HostedResumeError::Filesystem(error.to_string()))??;
@@ -668,18 +706,16 @@ fn find_resume_target(
     request: HostedResumeRequest,
     record: hosted_execution::HostedExecution,
     (clear_generation, clear_token): (i64, Option<uuid::Uuid>),
+    agent: Option<&str>,
 ) -> Result<OperatorTarget, HostedResumeError> {
     use crate::services::tui_prompt_dedupe::{binding_context::execution_context, binding_events};
     use binding_events::BindingTarget;
     let provider = &request.provider;
     let channel = request.channel.get();
-    let overlay = crate::services::discord::org_schema::configured_launch_overlay(
-        provider.clone(),
-        channel,
-        None,
+    let overlay = crate::services::discord::org_schema::preview_resume_launch_overlay(
+        provider, channel, agent,
     )
-    .map_err(HostedResumeError::Filesystem)?
-    .ok_or_else(resume_refusal)?;
+    .map_err(HostedResumeError::Filesystem)?;
     let root = match provider {
         ProviderKind::Claude => {
             crate::services::claude::herdr_turn::handoff::operator_claude_root(&overlay)

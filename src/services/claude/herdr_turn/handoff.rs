@@ -469,6 +469,10 @@ pub(super) fn launched_source(
             ))
             .map_err(|error| launch_error("release_resume_fence", error))?;
     }
+    if let Some(target) = attached_target {
+        operator_claude_source(&target)
+            .map_err(|error| launch_error("operator_resume_confirm", error))?;
+    }
     let mut attached = attach(
         turn,
         runtime,
@@ -477,21 +481,9 @@ pub(super) fn launched_source(
         (&session_id, resumed.is_some()),
     )
     .map_err(|e| launch_error("attach", e))?;
-    if let Some(target) = attached_target {
-        operator_claude_source(&target)
-            .map_err(|error| launch_error("operator_resume_confirm", error))?;
+    if operator_approved && !attached.bound {
+        attached.bound = runtime.block_on(bind_once_logged(turn, &nonce));
         if !attached.bound {
-            attached.bound = runtime.block_on(bind_once_logged(turn, &nonce));
-        }
-        let confirmed = runtime
-            .block_on(provider_resume_fence::confirm_operator_resume_pg(
-                turn.pool,
-                &turn.owner,
-                &nonce,
-                &session_id,
-            ))
-            .map_err(|error| launch_error("operator_resume_confirm", error.to_string()))?;
-        if !confirmed || !attached.bound {
             return Err(launch_error(
                 "operator_resume_confirm",
                 "selection was superseded".into(),
@@ -825,40 +817,23 @@ fn verified_file(
 }
 
 pub(super) async fn promote_auth(turn: &HerdrTurn<'_>, id: i64, nonce: &str) -> Result<(), String> {
-    let Some((native, profile, operator)) = resume_plan::bound_auth_pg(turn.pool, id, nonce)
+    let Some((native, profile)) = resume_plan::bound_auth_pg(turn.pool, id, nonce)
         .await
         .map_err(|e| e.to_string())?
     else {
         return Ok(());
     };
-    let operator = operator
-        .map(serde_json::from_value::<resume_plan::OperatorTarget>)
-        .transpose()
-        .map_err(|error| error.to_string())?;
     let logical = &turn.owner.logical_key;
-    let promoted = session_host::with_tmux_source_authority(logical, |_| {
+    session_host::with_tmux_source_authority(logical, |_| {
         if !matches!(context::observe_spawn_nonce_marker(logical), context::SpawnNonceMarker::Known(current) if current == nonce)
             || crate::services::tui_prompt_dedupe::herdr_listing(logical) != Some((nonce.to_owned(), true))
             || !latest_logged(turn.channel_id, logical).is_some_and(|event| event.execution_nonce.as_deref() == Some(nonce)
                 && matches!(event.new, BindingTarget::Source(file) | BindingTarget::Resolved { source: file, .. } if file.session_id == native && verified_file(&file, None).ok().flatten().is_some()))
         {
-            return Ok(false);
+            return Ok(());
         }
         crate::services::tmux_common::write_claude_session_auth(logical, &native, &profile)
-            .map(|()| true)
-    })?;
-    if promoted && let Some(operator) = operator {
-        operator_claude_source(&operator)?;
-        crate::db::dispatched_sessions::provider_resume_fence::confirm_operator_resume_pg(
-            turn.pool,
-            &turn.owner,
-            nonce,
-            &native,
-        )
-        .await
-        .map_err(|error| error.to_string())?;
-    }
-    Ok(())
+    })
 }
 
 #[cfg(test)]

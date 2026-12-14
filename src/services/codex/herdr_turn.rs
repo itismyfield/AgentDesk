@@ -654,55 +654,7 @@ fn first_prompt(
     let Some(submitted) = submitted else {
         return Ok(());
     };
-    let outcome = first_input::observe(turn, runtime, ports, nonce, created, sender, submitted);
-    #[cfg(unix)]
-    if let Some(source) = operator_resume_source(turn, nonce) {
-        let confirmed = runtime.block_on(
-            crate::db::dispatched_sessions::provider_resume_fence::confirm_operator_resume_pg(
-                turn.pool,
-                &turn.owner,
-                nonce,
-                &source.session_id,
-            ),
-        );
-        if let Err(error) = confirmed {
-            tracing::warn!(%error, "Codex operator resume confirmation unavailable");
-        }
-    }
-    outcome
-}
-
-#[cfg(unix)]
-fn operator_resume_source(turn: &CodexHerdrTurn<'_>, nonce: &str) -> Option<SourceId> {
-    let context =
-        crate::services::tui_prompt_dedupe::binding_context::execution_context("codex", nonce)
-            .ok()?;
-    let start = context
-        .resume_start
-        .as_ref()
-        .filter(|start| start.operation.starts_with("operator-resume:"))?;
-    let native = context.expected_native_session_id.as_deref()?;
-    let events = binding_events_since(turn.channel_id, 0).ok()?;
-    events.into_iter().rev().find_map(|event| {
-        if event.channel_id != turn.channel_id
-            || event.tmux_session != turn.owner.logical_key
-            || event.provider != "codex"
-            || event.execution_nonce.as_deref() != Some(nonce)
-            || event.cause != BindingCause::Resume
-        {
-            return None;
-        }
-        match event.new {
-            BindingTarget::Source(source) | BindingTarget::Resolved { source, .. }
-                if source.session_id == native
-                    && source.path == start.path
-                    && (source.dev, source.ino) == (start.dev, start.ino) =>
-            {
-                Some(source)
-            }
-            _ => None,
-        }
-    })
+    first_input::observe(turn, runtime, ports, nonce, created, sender, submitted)
 }
 
 /// One gated write under the token's submission observation, as a stop delivery reads it; a

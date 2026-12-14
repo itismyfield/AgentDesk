@@ -1235,12 +1235,30 @@ fn resume_closes_herdr_and_pins_the_exact_previous_or_named_source_pg() {
         return;
     };
     let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
-    let home = root.path().join("claude");
+    let simulated_home = root.path().join("operator-resume-home");
+    let profile = "fixture-resume-agent";
+    let home = simulated_home.join(".adk/profiles/claude").join(profile);
+    let default_home = simulated_home.join(".claude");
     std::fs::create_dir_all(&home).unwrap();
-    let home_env = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-        "CLAUDE_CONFIG_DIR",
-        &home,
-    );
+    std::fs::create_dir_all(&default_home).unwrap();
+    let home = home.canonicalize().unwrap();
+    let set_env = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock;
+    let fake_home_env = set_env("HOME", &simulated_home.canonicalize().unwrap());
+    let home_env = set_env("CLAUDE_CONFIG_DIR", &default_home);
+    let parent = ChannelId::new(CHANNEL + 1);
+    crate::services::discord::session_runtime::remember_thread_parent_for_tests(channel(), parent);
+    let org = crate::services::discord::runtime_store::org_schema_path().unwrap();
+    std::fs::create_dir_all(org.parent().unwrap()).unwrap();
+    std::fs::write(
+        org,
+        serde_json::to_vec(&json!({
+            "version": 1,
+            "agents": {"resume-agent": {"display_name": "Resume Agent", "provider": "claude", "auth_profile": profile}},
+            "channels": {"by_id": {(parent.get().to_string()): {"agent": "resume-agent"}}},
+            "provider_auth_profiles": {(profile): {"provider": "claude", "home": home}},
+            "provider_auth_fallbacks": {"claude": {"enabled": true, "include_remaining": false, "priority": ["default"]}},
+        })).unwrap(),
+    ).unwrap();
     let tmux = crate::services::discord::host_defer_gate::tests::ScriptedTmux::install();
     let cli = root.path().join("claude-fixture");
     std::fs::write(&cli, "#!/bin/sh\nprintf '[]\\n'\n").unwrap();
@@ -1283,11 +1301,7 @@ fn resume_closes_herdr_and_pins_the_exact_previous_or_named_source_pg() {
         let row_id = observed.session_id();
         let HostedRecord::Known(record) = observed.record else {panic!("known fixture row")};
         let logical = &record.owner.logical_key;
-        let selected_overlay = crate::services::discord::org_schema::configured_launch_overlay(
-            ProviderKind::Claude, CHANNEL, None,
-        ).unwrap().unwrap();
-        let projects = crate::services::claude::herdr_turn::handoff::operator_claude_root(&selected_overlay).unwrap();
-        assert_eq!(projects, home.join("projects"));
+        let projects = home.join("projects");
         let context = binding_context::context_path("claude", herdr::EXECUTION).unwrap();
         std::fs::create_dir_all(context.parent().unwrap()).unwrap();
         let now = chrono::Utc::now();
@@ -1329,7 +1343,7 @@ fn resume_closes_herdr_and_pins_the_exact_previous_or_named_source_pg() {
         }
         std::fs::write(bindings.join(format!("{CHANNEL}.log")),log).unwrap();
         sqlx::query("INSERT INTO hosted_resume_attempt_auth VALUES ($1, $2, $3, $4, $5)")
-            .bind(row_id).bind(herdr::EXECUTION).bind(SELECTOR).bind(&selected_overlay.profile_id)
+            .bind(row_id).bind(herdr::EXECUTION).bind(SELECTOR).bind(profile)
             .bind(projects.to_str().unwrap()).execute(&node.pool).await.unwrap();
         sqlx::query("UPDATE sessions SET cwd=$2, claude_session_id=$3, raw_provider_session_id=$3 WHERE id=$1")
             .bind(row_id).bind(current.to_str().unwrap()).bind(SELECTOR).execute(&node.pool).await.unwrap();
@@ -1370,6 +1384,22 @@ fn resume_closes_herdr_and_pins_the_exact_previous_or_named_source_pg() {
         let pin = resume_plan::load_operator_target_pg(&node.pool, &retired).await.unwrap().unwrap();
         assert_eq!(pin.target.source.session_id, previous_sid);
         assert_eq!(pin.target.cwd, prior.to_str().unwrap());
+        assert_eq!(pin.target.profile, profile);
+        assert_eq!(pin.target.provider_root, projects);
+        let launched_overlay = crate::services::platform::with_provider_execution_context(
+            crate::services::provider_cli::ProviderExecutionContext {
+                provider: "claude".into(),
+                agent_id: Some("resume-agent".into()),
+                channel_id: Some(CHANNEL.to_string()),
+                ..Default::default()
+            },
+            || crate::services::discord::org_schema::overlay_from_tmux_session(ProviderKind::Claude, logical),
+        ).unwrap();
+        assert_eq!(launched_overlay.profile_id, pin.target.profile);
+        assert_eq!(
+            crate::services::claude::herdr_turn::handoff::operator_claude_root(&launched_overlay),
+            Some(pin.target.provider_root.clone()),
+        );
         assert_eq!(
             crate::services::discord::resume_launch_state_for_tests(&node.shared, channel()).await,
             Some((Some(previous_sid.into()), prior.to_str().unwrap().into())),
@@ -1385,5 +1415,5 @@ fn resume_closes_herdr_and_pins_the_exact_previous_or_named_source_pg() {
         assert!(!tmux.take_calls().iter().any(|call| call.starts_with("kill-session")));
         node.finish().await;
     });
-    drop((cli_env, home_env));
+    drop((cli_env, home_env, fake_home_env));
 }

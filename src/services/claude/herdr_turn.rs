@@ -32,7 +32,7 @@ use crate::db::dispatched_session_canonical_identity::{
 };
 use crate::db::dispatched_sessions::hosted_execution::{
     ExpectedExecution, HostedCasOutcome, HostedExecution, HostedLookup, HostedLookupKey,
-    HostedOwner, HostedRecord, HostedState, HostedTransitionError, bind_pg,
+    HostedOwner, HostedRecord, HostedState, HostedTransitionError, bind_published_source_pg,
     load_hosted_execution_pg,
 };
 use crate::domain::provider_auth_profile::ProviderAuthOverlay;
@@ -965,20 +965,24 @@ fn is_root_prompt(json: &serde_json::Value) -> bool {
 /// call bound it; until then it stays Pending and the next turn attaches it again.
 async fn bind_once_logged(turn: &HerdrTurn<'_>, nonce: &str) -> bool {
     let logical = turn.owner.logical_key.as_str();
-    let logged = latest_logged(turn.channel_id, logical).is_some_and(|event| {
-        event.execution_nonce.as_deref() == Some(nonce)
-            && matches!(
-                event.new,
-                BindingTarget::Source(_) | BindingTarget::Resolved { .. }
-            )
-    });
-    if !logged {
+    let Some(event) = latest_logged(turn.channel_id, logical).filter(|event| {
+        event.provider == "claude" && event.execution_nonce.as_deref() == Some(nonce)
+    }) else {
         return false;
-    }
+    };
+    let (BindingTarget::Source(source) | BindingTarget::Resolved { source, .. }) = event.new else {
+        return false;
+    };
     let HostedLookup::Found(observed) = load(turn.pool, &turn.owner).await else {
         return false;
     };
-    let bound = bind_pg(turn.pool, &observed, &turn.owner, nonce).await;
+    let proof = (
+        source.session_id.as_str(),
+        source.path.as_path(),
+        (source.dev, source.ino),
+    );
+    let bound =
+        bind_published_source_pg(turn.pool, &observed, &turn.owner, nonce, Some(proof)).await;
     let own_bound = matches!(
         bound,
         Ok(HostedCasOutcome::Written)
