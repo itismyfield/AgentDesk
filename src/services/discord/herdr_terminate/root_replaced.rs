@@ -225,7 +225,7 @@ pub fn result_for_test(row: &HostedObservation) -> Option<Recovery> {
             .map(|entry| entry.result.clone())
     })
 }
-pub(in crate::services::discord) fn local(
+pub fn local(
     shared: &SharedData,
     record: &HostedExecution,
 ) -> Result<(ProviderKind, ChannelId), String> {

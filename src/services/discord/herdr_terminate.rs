@@ -720,7 +720,7 @@ fn sent_close(
     Ok(())
 }
 
-pub(in crate::services::discord) async fn recover_expiry(
+pub async fn recover_expiry(
     shared: &Arc<SharedData>,
     row: &HostedObservation,
     transition: Option<&SessionTransitionLease<'_, SharedData>>,

@@ -258,9 +258,9 @@ async fn t7638_a_pane_reads_as_ended_across_a_reboot_only_on_a_replacing_server(
 #[tokio::test(flavor = "current_thread")]
 #[ignore = "needs ADK_TEST_HERDR_BIN: a protocol-22 herdr run in an isolated HOME"]
 async fn expired_thirty_day_bound_row_restarts_without_a_cached_candidate_pg() {
-    use crate::services::discord::router::message_handler::input_payload::{
-        EXPIRED, ExpiryTarget, Selected, expire_before_resume,
-    };
+    use crate::services::discord::herdr_terminate::{recover_expiry, root_replaced};
+    use crate::services::discord::session_transition::SessionTransitionLease;
+    use adk_engine::services::session_resume::catalog::expiry::Probe;
 
     let mut real = Real::new().await;
     let claude_home = real.home.home.join("fixture-claude");
@@ -279,9 +279,11 @@ async fn expired_thirty_day_bound_row_restarts_without_a_cached_candidate_pg() {
     .remove(0);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, "{}\n").unwrap();
+    let now = SystemTime::now();
+    let modified = now - Duration::from_secs(30 * 86_400);
     std::fs::File::open(&path)
         .unwrap()
-        .set_modified(SystemTime::now() - Duration::from_secs(30 * 86_400))
+        .set_modified(modified)
         .unwrap();
     real.fx
         .insert(|record| {
@@ -301,41 +303,30 @@ async fn expired_thirty_day_bound_row_restarts_without_a_cached_candidate_pg() {
     crate::services::claude::herdr_turn::hold(NONCE).unwrap();
     real.serve();
     let channel = ChannelId::new(CHANNEL);
-    let transition = real
-        .fx
-        .shared
-        .session_transition_locks
-        .acquire(channel)
-        .await
-        .unwrap();
-    let (mut selected, mut memento, mut reason) = (None, true, "fixture");
-    assert_eq!(
-        expire_before_resume(
-            &real.fx.shared,
-            &ProviderKind::Claude,
-            channel,
-            ExpiryTarget {
-                cwd: cwd.to_str().unwrap(),
-                key: Some(LOGICAL),
-                logical: Some(LOGICAL),
-                transition: &transition,
-                current: None,
-            },
-            Selected {
-                session_id: &mut selected,
-                memento_context_loaded: &mut memento,
-                reason: &mut reason,
-            },
-        )
-        .await,
-        Ok(true),
-    );
-    assert_eq!((selected, memento, reason), (None, false, EXPIRED));
+    let probe = Probe::for_channel(ProviderKind::Claude, cwd, id, CHANNEL, LOGICAL).unwrap();
+    assert!(probe.expired(modified).is_none());
+    assert!(probe.expired(now).is_some());
+    let row = real.fx.row().await.unwrap();
+    assert!(root_replaced::candidate_for(&row).is_none());
+    {
+        let transition = real
+            .fx
+            .shared
+            .session_transition_locks
+            .acquire(channel)
+            .await
+            .unwrap();
+        let lease =
+            SessionTransitionLease::borrow(real.fx.shared.as_ref(), channel, &transition).unwrap();
+        assert_eq!(
+            recover_expiry(&real.fx.shared, &row, Some(&lease), false).await,
+            Some(Ok(())),
+        );
+    }
     assert_eq!(real.state().await, HostedState::Retired);
     assert!(
         path.exists(),
-        "expiry retires the selector without deleting the transcript"
+        "expiry recovery retires the row without deleting the transcript"
     );
-    drop(transition);
     real.fx.close().await;
 }

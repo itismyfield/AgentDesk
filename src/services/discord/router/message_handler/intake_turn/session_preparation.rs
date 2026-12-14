@@ -696,7 +696,7 @@ impl StoredExpiry {
             record.execution_nonce.clone(),
         );
         tokio::task::spawn_blocking(move || {
-            target.expiry_foreground_idle() == Ok(true)
+            target.expiry_foreground_idle() == Some(true)
                 && recorded_idle(
                     &provider,
                     &self.0,

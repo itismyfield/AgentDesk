@@ -7,11 +7,6 @@ pub(in crate::services::discord) use super::intake_turn::session_preparation::{
 };
 pub(in crate::services::discord) use super::turn_context::TurnContext;
 use super::*;
-#[cfg(all(test, unix))]
-pub(in crate::services::discord) use super::{
-    intake_turn::session_preparation::{EXPIRED, ExpiryTarget, expire_before_resume},
-    unverified_thread_resume::Selected,
-};
 use crate::services::cluster::attachment_transfer::{materialize, uploads::Upload};
 use crate::services::turn_orchestrator::retry_prompt_codec::RetryPromptContext;
 

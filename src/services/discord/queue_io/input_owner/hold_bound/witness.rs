@@ -248,9 +248,9 @@ fn read_herdr(
         return Unknown("binding_unavailable");
     };
     match pane.hold_bound_foreground_idle() {
-        Ok(true) => (),
-        Ok(false) => return NotIdle("running"),
-        Err(()) => return Unknown("pane_unavailable"),
+        Some(true) => (),
+        Some(false) => return NotIdle("running"),
+        None => return Unknown("pane_unavailable"),
     }
     let end = match provider {
         ProviderKind::Claude => claude_end(session, Path::new(&binding.output_path)),
