@@ -803,7 +803,20 @@ async fn postgres_campaign_stale_reports_satisfied_waits_and_overdue_nodes_pg() 
 #[tokio::test]
 async fn postgres_campaign_stale_reports_legacy_blocked_node_pg() {
     let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
-    let pool = fixture.connect_and_migrate().await;
+    let pool = crate::db::postgres::connect_test_pool(&fixture.database_url, "legacy campaign")
+        .await
+        .unwrap();
+    let migrations = sqlx::migrate!("./migrations/postgres");
+    sqlx::migrate::Migrator::with_migrations(
+        migrations
+            .iter()
+            .filter(|m| m.version < 233)
+            .cloned()
+            .collect(),
+    )
+    .run(&pool)
+    .await
+    .unwrap();
     let app = app(pool.clone());
     let legacy = json!({"id": "legacy", "title": "Legacy", "description": "", "status": "active",
     "round": 1, "revision": 1, "auto_queue": false,
@@ -830,10 +843,14 @@ async fn postgres_campaign_stale_reports_legacy_blocked_node_pg() {
             .unwrap();
     }
 
+    migrations.run(&pool).await.unwrap();
     let (_, read) = request(&app, Method::GET, "/campaigns/legacy", None, true).await;
     let mut update = read["campaign"].clone();
     update["expected_revision"] = json!(1);
     update["nodes"][1]["title"] = json!("Other, renamed");
+    update["nodes"][1]["phase"] = json!("deploy_check");
+    update["nodes"][1]["head_sha"] = json!("abc1234");
+    update["nodes"][1]["checks"] = json!([{"kind":"ci","cmd":"check","due_h":1}]);
     let (status, saved) = request(&app, Method::PUT, "/campaigns/legacy", Some(update), true).await;
     assert_eq!(
         status,
@@ -842,7 +859,29 @@ async fn postgres_campaign_stale_reports_legacy_blocked_node_pg() {
     );
     assert_eq!(saved["campaign"]["nodes"][0]["status"], "blocked");
 
+    let mut old_write = saved["campaign"].clone();
+    old_write["revision"] = json!(3);
+    for node in old_write["nodes"].as_array_mut().unwrap() {
+        for key in ["wait", "due_at", "checks"] {
+            node.as_object_mut().unwrap().remove(key);
+        }
+    }
+    for status in ["pending", "completed"] {
+        old_write["nodes"][1]["status"] = json!(status);
+        let error = sqlx::query(
+            "UPDATE campaigns SET revision = 3, document = $1 WHERE id = 'legacy' AND revision = 2",
+        )
+        .bind(&old_write)
+        .execute(&pool)
+        .await
+        .expect_err("old manual and sync writes must not discard the deploy check");
+        assert_eq!(
+            error.as_database_error().unwrap().constraint(),
+            Some("campaigns_node_plans")
+        );
+    }
     let (_, read) = request(&app, Method::GET, "/campaigns/legacy", None, true).await;
+    assert_eq!(read["campaign"], saved["campaign"]);
     assert_eq!(
         read["stale"],
         json!([{"node_id": "old-hold", "issue_url": null, "status": "blocked",
@@ -1148,6 +1187,650 @@ async fn postgres_github_open_issues_migration_keys_rows_by_repo_and_number_pg()
             .as_deref(),
         Some("23505")
     );
+    pool.close().await;
+    fixture.drop().await;
+}
+
+#[tokio::test]
+async fn postgres_deploy_gate_requires_exact_rollout_and_settles_once_pg() {
+    use crate::db::campaigns::deploy_checks::{
+        self as ledger, CheckReceipt, HostEvidence, HostRollout, Probe, Rollout, Stage, Targets,
+        Verdict,
+    };
+    use crate::server::campaign_deploy_checks::{self as service, Evidence, Live};
+    use chrono::{Duration, Utc};
+    use std::collections::{BTreeMap, BTreeSet};
+    use uuid::Uuid;
+
+    struct Witness {
+        boot: BTreeMap<String, HostEvidence>,
+        pause_live: Option<(Notify, Notify)>,
+    }
+    #[async_trait::async_trait]
+    impl Evidence for Witness {
+        async fn live(&self, rollout: &Rollout) -> Option<Live> {
+            if let Some((entered, resume)) = &self.pause_live {
+                entered.notify_one();
+                resume.notified().await;
+            }
+            Some(Live {
+                hosts: self.boot.clone(),
+                health: Some(Verdict::Passed),
+                relay_hosts: BTreeSet::from(["front".to_owned()]),
+            })
+            .filter(|live| live.hosts.len() == rollout.hosts.len())
+        }
+
+        async fn ancestor(&self, merge: &str, release: &str) -> bool {
+            merge == "a".repeat(40) && release == "b".repeat(40)
+        }
+
+        async fn main_ci(&self, release: &str) -> Option<CheckReceipt> {
+            (release == "b".repeat(40)).then(|| CheckReceipt {
+                verdict: Verdict::Passed,
+                evidence_ref: "ci-main:123/1".into(),
+            })
+        }
+    }
+
+    let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = fixture.connect_and_migrate_with_max_connections(8).await;
+    let app = app(pool.clone());
+    let launch_order = async |id: &str| {
+        let path = format!("/campaigns/{id}");
+        let (status, body) = request(&app, Method::GET, &path, None, true).await;
+        assert_eq!(status, StatusCode::OK);
+        body.get("launch_order").cloned().unwrap()
+    };
+    let sha = "a".repeat(40);
+    let targets = Targets {
+        local: Some("front".into()),
+        configured: BTreeSet::from(["peer".into()]),
+    };
+    let plan = || {
+        let mut input = document(false);
+        input["nodes"][0]["status"] = json!("blocked");
+        input["nodes"][0]["phase"] = json!("deploy_check");
+        input["nodes"][0]["wait"] = json!({"kind":"deploy","ref":sha});
+        input["nodes"][0]["head_sha"] = json!(sha);
+        input["nodes"][0]["deploy_target"] = json!("cluster");
+        input["nodes"][0]["due_at"] = json!(Utc::now() + Duration::hours(1));
+        input["nodes"][0]["checks"] = json!([
+            {"kind":"ci","probe":"main_ci","cmd":"reference only","due_h":1},
+            {"kind":"api","probe":"health_detail","cmd":"reference only","due_h":1}
+        ]);
+        serde_json::from_value::<CampaignInput>(input).unwrap()
+    };
+    let start = campaigns::create_with_deploy_targets(&pool, "patch".into(), plan(), &targets)
+        .await
+        .unwrap();
+    assert!(ledger::dependency_held(&start.nodes[0]));
+    assert_eq!(launch_order("patch").await, json!([]));
+    let armed = start.nodes[0].deploy_verification.as_ref().unwrap();
+    let deploy = |started_at| Rollout {
+        rollout_id: Uuid::new_v4(),
+        release_sha: "b".repeat(40),
+        deploy_target: "cluster".into(),
+        started_at,
+        hosts: ["front", "peer"]
+            .into_iter()
+            .map(|host| {
+                (
+                    host.to_owned(),
+                    HostRollout {
+                        previous_boot: Uuid::new_v4().to_string(),
+                        boot: Uuid::new_v4().to_string(),
+                        binary_digest: "f".repeat(64),
+                        checks: BTreeMap::new(),
+                    },
+                )
+            })
+            .collect(),
+    };
+    let witness = |rollout: &Rollout| Witness {
+        boot: rollout
+            .hosts
+            .iter()
+            .map(|(id, host)| {
+                (
+                    id.clone(),
+                    HostEvidence {
+                        boot: host.boot.clone(),
+                        binary_digest: host.binary_digest.clone(),
+                        boot_started_at_ms: rollout.started_at.timestamp_millis() + 1,
+                    },
+                )
+            })
+            .collect(),
+        pause_live: None,
+    };
+    let rollout = deploy(armed.armed_at);
+    let good = witness(&rollout);
+    let mut event = serde_json::to_value(&rollout).unwrap();
+    event["event"] = json!("deploy_complete");
+    let route = "/campaigns/patch/deploy-check/events";
+    assert_eq!(
+        request(&app, Method::POST, route, Some(event), false)
+            .await
+            .0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        request(
+            &app,
+            Method::POST,
+            route,
+            Some(json!({"event":"deploy_complete"})),
+            true
+        )
+        .await
+        .0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let mut partial = rollout.clone();
+    partial.hosts.remove("peer");
+    let mut wrong_sha = rollout.clone();
+    wrong_sha.release_sha = "c".repeat(40);
+    let mut wrong_boot = witness(&rollout);
+    wrong_boot.boot.get_mut("peer").unwrap().boot = Uuid::new_v4().to_string();
+    let mut wrong_digest = witness(&rollout);
+    wrong_digest.boot.get_mut("peer").unwrap().binary_digest = "e".repeat(64);
+    let missing = Witness {
+        boot: BTreeMap::new(),
+        pause_live: None,
+    };
+    for (bad, ports) in [
+        (partial, &good),
+        (wrong_sha, &good),
+        (rollout.clone(), &wrong_boot),
+        (rollout.clone(), &wrong_digest),
+        (rollout.clone(), &missing),
+        (deploy(armed.armed_at - Duration::seconds(1)), &good),
+    ] {
+        assert!(matches!(
+            service::receive(&pool, "patch", bad, ports).await,
+            Err(CampaignError::Conflict)
+        ));
+        assert_eq!(campaigns::get(&pool, "patch").await.unwrap().revision, 1);
+    }
+
+    let mut interleaved = witness(&rollout);
+    interleaved.pause_live = Some((Notify::new(), Notify::new()));
+    let (entered, resume) = interleaved.pause_live.as_ref().unwrap();
+    let observe = service::receive(&pool, "patch", rollout.clone(), &interleaved);
+    tokio::pin!(observe);
+    tokio::select! {
+        () = entered.notified() => {}
+        _ = observe.as_mut() => panic!("observation finished before its live host witness"),
+    }
+    let (status, patched) = patch(
+        &app,
+        "second",
+        json!({"expected_revision":1,"next_action":"review after deployment"}),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "unrelated concurrent PATCH: {patched}"
+    );
+    assert_eq!(patched["campaign"]["revision"], 2);
+    resume.notify_one();
+    let observed = observe.await.unwrap();
+    assert_eq!((observed.accepted, observed.revision), (1, 3));
+    let duplicate = service::receive(&pool, "patch", rollout.clone(), &good)
+        .await
+        .unwrap();
+    assert!(duplicate.duplicate);
+    assert_eq!(duplicate.revision, observed.revision);
+    let mut conflict = rollout.clone();
+    conflict.hosts.get_mut("peer").unwrap().binary_digest = "d".repeat(64);
+    assert!(matches!(
+        service::receive(&pool, "patch", conflict, &good).await,
+        Err(CampaignError::Conflict)
+    ));
+    assert_eq!(
+        patch(
+            &app,
+            "first",
+            json!({"expected_revision":observed.revision,"status":"completed"})
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    let before_poll = campaigns::get(&pool, "patch").await.unwrap();
+    assert_eq!(
+        before_poll.nodes[1].input.next_action.as_deref(),
+        Some("review after deployment")
+    );
+    let history = json!(campaigns::history(&pool, "patch").await.unwrap());
+    for _ in 0..6 {
+        assert!(
+            service::tick_one(&pool, "patch", &missing)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+    let after_poll = campaigns::get(&pool, "patch").await.unwrap();
+    assert_eq!(after_poll.revision, before_poll.revision);
+    assert_eq!(after_poll.updated_at, before_poll.updated_at);
+    assert_eq!(
+        after_poll.nodes[0].updated_at,
+        before_poll.nodes[0].updated_at
+    );
+    assert_eq!(
+        json!(campaigns::history(&pool, "patch").await.unwrap()),
+        history
+    );
+    let verification = after_poll.nodes[0].deploy_verification.as_ref().unwrap();
+    assert_eq!(verification.stage, Stage::Observed);
+    assert!(verification.claim.is_none());
+    assert!(json!(verification)["last_claimed_at"].is_string());
+    let now = Utc::now();
+    let (first, second) = tokio::join!(
+        ledger::claim(&pool, "patch", now),
+        ledger::claim(&pool, "patch", now),
+    );
+    let mut claims: Vec<_> = [first.unwrap(), second.unwrap()]
+        .into_iter()
+        .flatten()
+        .collect();
+    assert_eq!(claims.len(), 1);
+    let first = claims.pop().unwrap();
+    let after_crash = first.claim.expires_at + Duration::milliseconds(1);
+    assert!(
+        ledger::due_campaigns(&pool, after_crash)
+            .await
+            .unwrap()
+            .contains(&"patch".into())
+    );
+    let second = ledger::claim(&pool, "patch", after_crash)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_ne!(first.claim.id, second.claim.id);
+    let ci = BTreeMap::from([(
+        Probe::MainCi,
+        CheckReceipt {
+            verdict: Verdict::Passed,
+            evidence_ref: "ci-main:123/1".into(),
+        },
+    )]);
+    assert!(matches!(
+        ledger::settle(&pool, &first, ci.clone(), after_crash).await,
+        Err(CampaignError::Conflict)
+    ));
+    let partial = ledger::settle(&pool, &second, ci, after_crash)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(partial.revision, observed.revision + 1);
+    assert_eq!(
+        partial.nodes[0].input.status,
+        campaigns::NodeStatus::Running
+    );
+    assert!(ledger::dependency_held(&partial.nodes[0]));
+    assert_eq!(launch_order("patch").await, json!([]));
+    let done = service::tick_one(&pool, "patch", &good)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(done.revision, partial.revision + 1);
+    assert_eq!(done.nodes[0].input.status, campaigns::NodeStatus::Completed);
+    assert!(!ledger::dependency_held(&done.nodes[0]));
+    let ready = launch_order("patch").await;
+    assert_eq!(ready.as_array().unwrap().len(), 1);
+    assert_eq!(ready[0]["node_id"], "second");
+    assert_eq!(
+        done.nodes[0].deploy_verification.as_ref().unwrap().stage,
+        Stage::Passed
+    );
+    assert!(
+        service::tick_one(&pool, "patch", &good)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        campaigns::get(&pool, "patch").await.unwrap().revision,
+        done.revision
+    );
+
+    for (id, expire) in [("repair", false), ("expire", true)] {
+        let initial = campaigns::create_with_deploy_targets(&pool, id.into(), plan(), &targets)
+            .await
+            .unwrap();
+        let armed_at = initial.nodes[0]
+            .deploy_verification
+            .as_ref()
+            .unwrap()
+            .armed_at;
+        let rollout = deploy(armed_at);
+        let ports = witness(&rollout);
+        service::receive(&pool, id, rollout, &ports).await.unwrap();
+        let work = ledger::claim(&pool, id, Utc::now()).await.unwrap().unwrap();
+        let failed = BTreeMap::from([(
+            Probe::MainCi,
+            CheckReceipt {
+                verdict: Verdict::Failed,
+                evidence_ref: "ci-main:124/1".into(),
+            },
+        )]);
+        if expire {
+            let late = work.observation.verified_at + Duration::hours(1);
+            assert!(ledger::claim(&pool, id, late).await.unwrap().is_none());
+            assert!(matches!(
+                ledger::settle(&pool, &work, failed, late).await,
+                Err(CampaignError::Conflict)
+            ));
+            let retained = campaigns::get(&pool, id).await.unwrap();
+            assert_eq!(retained.revision, 3);
+            assert_eq!(
+                retained.nodes[0]
+                    .deploy_verification
+                    .as_ref()
+                    .unwrap()
+                    .stage,
+                Stage::Expired
+            );
+            assert_eq!(retained.nodes[0].attempts, Some(0));
+            assert!(ledger::dependency_held(&retained.nodes[0]));
+            assert_eq!(launch_order(id).await, json!([]));
+            continue;
+        }
+        let repaired = ledger::settle(&pool, &work, failed.clone(), Utc::now())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(repaired.revision, 3);
+        assert_eq!(
+            repaired.nodes[0].input.phase,
+            Some(campaigns::NodePhase::Repair)
+        );
+        assert_eq!(repaired.nodes[0].attempts, Some(1));
+        assert!(ledger::dependency_held(&repaired.nodes[0]));
+        assert_eq!(launch_order(id).await, json!([]));
+        assert!(matches!(
+            ledger::settle(&pool, &work, failed, Utc::now()).await,
+            Err(CampaignError::Conflict)
+        ));
+        assert_eq!(
+            campaigns::get(&pool, id).await.unwrap().revision,
+            repaired.revision
+        );
+    }
+    pool.close().await;
+    fixture.drop().await;
+}
+
+#[tokio::test]
+async fn postgres_campaign_priority_orders_ready_nodes_and_survives_legacy_put_pg() {
+    let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = fixture.connect_and_migrate().await;
+    let app = app(pool.clone());
+    let node = |id: &str, priority: Option<&str>, roi: Option<u8>, dependencies: &[&str]| {
+        json!({"id": id, "title": id, "status": "pending", "stage": "implement", "round": 1,
+               "priority": priority, "roi": roi, "dependencies": dependencies})
+    };
+    let overdue = |id: &str, priority: &str| {
+        let mut node = node(id, Some(priority), Some(99), &[]);
+        node["status"] = json!("blocked");
+        node["wait"] = json!({"kind": "time", "ref": "2001-01-01T00:00:00Z"});
+        node["due_at"] = json!("2001-01-02T00:00:00Z");
+        node
+    };
+    let mut completed = node("completed", Some("0"), Some(100), &[]);
+    completed["status"] = json!("completed");
+    let mut skipped = node("skipped", Some("0"), Some(100), &[]);
+    skipped["status"] = json!("skipped");
+    let mut held = node("held-child", Some("0"), Some(100), &["beta"]);
+    held["post_merge_hold"] = json!("verification still needed");
+    let mut repair = node("repair", Some("0"), Some(100), &[]);
+    repair["phase"] = json!("repair");
+    let mut deploy = node("deploy", Some("0"), Some(100), &[]);
+    deploy["phase"] = json!("deploy_check");
+    deploy["head_sha"] = json!("abcd123");
+    deploy["checks"] = json!([{"kind": "ci", "cmd": "see CI", "due_h": 1}]);
+    let nodes = [
+        node("unassigned", None, Some(100), &[]),
+        node("two", Some("2"), Some(100), &[]),
+        node("one", Some("1"), Some(100), &[]),
+        node("zero-prime", Some("0'"), Some(100), &[]),
+        node("no-roi", Some("0"), None, &[]),
+        node("roi-zero", Some("0"), Some(0), &[]),
+        node("tie-b", Some("0"), Some(7), &[]),
+        node("tie-a", Some("0"), Some(7), &[]),
+        node("alpha", Some("0"), Some(7), &["completed"]),
+        node("beta", Some("0"), Some(7), &[]),
+        node("roi-max", Some("0"), Some(100), &[]),
+        node("alpha-child", None, None, &["alpha"]),
+        node("beta-child-a", None, None, &["beta", "skipped"]),
+        node("beta-child-b", None, None, &["beta"]),
+        node("beta-grandchild", None, None, &["beta-child-a"]),
+        node("needs-both", None, None, &["alpha", "beta"]),
+        overdue("overdue-two", "2"),
+        overdue("overdue-zero", "0"),
+        held,
+        repair,
+        deploy,
+        completed,
+        skipped,
+    ];
+    let body =
+        json!({"id": "patch", "title": "Priority", "status": "active", "round": 1, "nodes": nodes});
+    let (status, created) = request(&app, Method::POST, "/campaigns", Some(body), true).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+
+    let ledger = || {
+        sqlx::query_scalar::<_, sqlx::types::Json<Value>>(
+            "SELECT jsonb_build_array(c.xmin::text, c.revision, c.document,
+                 (SELECT count(*) FROM campaign_revisions r WHERE r.campaign_id = c.id))
+             FROM campaigns c WHERE c.id = 'patch'",
+        )
+        .fetch_one(&pool)
+    };
+    let before = ledger().await.unwrap().0;
+    let read = |etag: Option<HeaderValue>| {
+        let app = app.clone();
+        async move {
+            let mut request = Request::builder()
+                .uri("/campaigns/patch")
+                .header(header::AUTHORIZATION, "Bearer campaign-test-token");
+            if let Some(etag) = etag {
+                request = request.header(header::IF_NONE_MATCH, etag);
+            }
+            let response = app
+                .oneshot(request.body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            let status = response.status();
+            let etag = response.headers().get(header::ETAG).cloned();
+            let bytes = to_bytes(response.into_body(), 1_000_000).await.unwrap();
+            (
+                status,
+                etag,
+                serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null),
+            )
+        }
+    };
+    let (status, etag, detail) = read(None).await;
+    assert_eq!(status, StatusCode::OK, "{detail}");
+    assert_eq!(
+        read(Some(etag.expect("detail ETag"))).await.0,
+        StatusCode::NOT_MODIFIED
+    );
+    assert_eq!(ledger().await.unwrap().0, before);
+    let expected = json!([
+        {"node_id": "roi-max", "priority": "0", "roi": 100, "newly_unblocked": 0},
+        {"node_id": "beta", "priority": "0", "roi": 7, "newly_unblocked": 2},
+        {"node_id": "alpha", "priority": "0", "roi": 7, "newly_unblocked": 1},
+        {"node_id": "tie-a", "priority": "0", "roi": 7, "newly_unblocked": 0},
+        {"node_id": "tie-b", "priority": "0", "roi": 7, "newly_unblocked": 0},
+        {"node_id": "roi-zero", "priority": "0", "roi": 0, "newly_unblocked": 0},
+        {"node_id": "no-roi", "priority": "0", "roi": null, "newly_unblocked": 0},
+        {"node_id": "zero-prime", "priority": "0'", "roi": 100, "newly_unblocked": 0},
+        {"node_id": "one", "priority": "1", "roi": 100, "newly_unblocked": 0},
+        {"node_id": "two", "priority": "2", "roi": 100, "newly_unblocked": 0},
+        {"node_id": "unassigned", "priority": null, "roi": 100, "newly_unblocked": 0}
+    ]);
+    assert_eq!(detail["launch_order"], expected);
+    let stalls = detail["priority_stall"].as_array().unwrap();
+    assert_eq!(
+        stalls
+            .iter()
+            .map(|entry| entry["node_id"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["overdue-zero", "overdue-two"]
+    );
+    for entry in stalls {
+        let stale = detail["stale"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|stale| stale["node_id"] == entry["node_id"])
+            .unwrap();
+        assert_eq!(entry["reasons"], stale["reasons"]);
+    }
+
+    let mut legacy = created["campaign"].clone();
+    legacy["expected_revision"] = json!(1);
+    let legacy_nodes = legacy["nodes"].as_array_mut().unwrap();
+    legacy_nodes.reverse();
+    for saved in legacy_nodes {
+        let saved = saved.as_object_mut().unwrap();
+        saved.remove("priority");
+        saved.remove("roi");
+    }
+    let (status, saved) = request(&app, Method::PUT, "/campaigns/patch", Some(legacy), true).await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    let (_, _, reordered) = read(None).await;
+    assert_eq!(reordered["launch_order"], expected);
+    assert_eq!(reordered["priority_stall"], detail["priority_stall"]);
+
+    let mut cleared = saved["campaign"].clone();
+    cleared["expected_revision"] = json!(2);
+    let beta = cleared["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|node| node["id"] == "beta")
+        .unwrap();
+    beta["priority"] = Value::Null;
+    beta["roi"] = Value::Null;
+    let (status, put) = request(&app, Method::PUT, "/campaigns/patch", Some(cleared), true).await;
+    assert_eq!(status, StatusCode::OK, "{put}");
+    let (_, _, detail) = read(None).await;
+    let beta = detail["launch_order"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| node["node_id"] == "beta")
+        .unwrap();
+    assert_eq!(
+        beta,
+        &json!({"node_id": "beta", "priority": null, "roi": null, "newly_unblocked": 2})
+    );
+
+    let (status, saved) = patch(
+        &app,
+        "alpha",
+        json!({"expected_revision": 3, "stage": "ready"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    let (_, _, detail) = read(None).await;
+    assert_eq!(
+        detail["launch_order"][1],
+        json!({"node_id": "alpha", "priority": "0", "roi": 7, "newly_unblocked": 1})
+    );
+    let (status, replaced) = patch(
+        &app,
+        "alpha",
+        json!({"expected_revision": 4, "priority": null, "roi": null}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{replaced}");
+    let (_, _, detail) = read(None).await;
+    let alpha = detail["launch_order"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| node["node_id"] == "alpha")
+        .unwrap();
+    assert_eq!(
+        alpha,
+        &json!({"node_id": "alpha", "priority": null, "roi": null, "newly_unblocked": 1})
+    );
+
+    for (field, value) in [
+        ("priority", json!("3")),
+        ("priority", json!(0)),
+        ("roi", json!(-1)),
+        ("roi", json!(101)),
+        ("roi", json!(1.5)),
+        ("roi", json!("7")),
+    ] {
+        let mut update = json!({"expected_revision": 5});
+        update[field] = value;
+        let (status, body) = patch(&app, "alpha", update).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{field}: {body}");
+        assert_eq!(body["code"], "validation");
+    }
+    let mut invalid = replaced["campaign"].clone();
+    invalid["expected_revision"] = json!(5);
+    invalid["nodes"][0]["roi"] = json!(101);
+    assert_eq!(
+        request(
+            &app,
+            Method::PUT,
+            "/campaigns/patch",
+            Some(invalid.clone()),
+            true
+        )
+        .await
+        .0,
+        StatusCode::UNPROCESSABLE_ENTITY,
+    );
+    invalid["id"] = json!("invalid");
+    assert_eq!(
+        request(&app, Method::POST, "/campaigns", Some(invalid), true)
+            .await
+            .0,
+        StatusCode::UNPROCESSABLE_ENTITY,
+    );
+    for field in ["launch_order", "priority_stall"] {
+        let mut forbidden = replaced["campaign"].clone();
+        forbidden["expected_revision"] = json!(5);
+        forbidden[field] = Value::Null;
+        for (method, url) in [
+            (Method::PUT, "/campaigns/patch"),
+            (Method::POST, "/campaigns"),
+        ] {
+            assert_eq!(
+                request(&app, method, url, Some(forbidden.clone()), true)
+                    .await
+                    .0,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "{field} is a read projection"
+            );
+        }
+    }
+    let (_, _, detail) = read(None).await;
+    assert_eq!(detail["campaign"]["revision"], 5);
+    let mut paused = detail["campaign"].clone();
+    paused["expected_revision"] = json!(5);
+    paused["status"] = json!("paused");
+    assert_eq!(
+        request(&app, Method::PUT, "/campaigns/patch", Some(paused), true)
+            .await
+            .0,
+        StatusCode::OK,
+    );
+    let (_, _, detail) = read(None).await;
+    assert_eq!(detail["launch_order"], json!([]));
+    assert_eq!(detail["priority_stall"], json!([]));
     pool.close().await;
     fixture.drop().await;
 }

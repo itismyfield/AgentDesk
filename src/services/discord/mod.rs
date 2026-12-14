@@ -140,15 +140,14 @@ pub(crate) mod session_notice_delivery;
 use adk_discord::services::discord::task_notification_delivery;
 #[cfg(unix)]
 mod subagent_card;
-pub(in crate::services::discord) use adk_discord::services::discord::task_supervisor;
-use adk_engine::services::discord::synthetic_headless_message_id;
-mod terminal_coordinate;
 #[cfg(unix)]
 use adk_discord::services::discord::execution_identity;
+pub(in crate::services::discord) use adk_discord::services::discord::task_supervisor;
 #[cfg(test)]
 pub(crate) use adk_discord::services::discord::test_fixtures;
 #[cfg(unix)]
 use adk_discord::services::discord::tmux;
+use adk_engine::services::discord::synthetic_headless_message_id;
 #[cfg(all(test, unix))]
 pub(crate) use test_fixtures::{
     RestGuardForTest, claim_cross_channel_tmux_watcher_for_high_risk_test,

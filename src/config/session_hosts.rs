@@ -187,6 +187,16 @@ impl BootSessionHosts {
     pub fn config(&self) -> &SessionHostsConfig {
         &self.config
     }
+
+    pub(super) fn retired_endpoints(&self) -> Vec<String> {
+        self.config
+            .herdr
+            .endpoints
+            .iter()
+            .filter(|(_, endpoint)| endpoint.mode == EndpointMode::LegacyDedicated)
+            .map(|(key, _)| key.clone())
+            .collect()
+    }
 }
 
 /// Every endpoint complete with absolute paths, every channel a registered TUI on a known endpoint.
@@ -238,7 +248,7 @@ fn user_default_platform(config: &Config, adapter: bool) -> Result<()> {
         ensure!(
             endpoint.mode != EndpointMode::UserDefault || remote,
             "session_hosts.herdr.endpoints.{key}.mode: user_default needs a loaded-image \
-             adapter on its execution node and this platform has none; keep legacy_dedicated \
+             adapter on its execution node and this platform has none; use a supported execution node \
              (이 플랫폼 미지원)"
         );
     }
@@ -414,12 +424,14 @@ pub fn install(config: &Config) -> Result<()> {
     Ok(())
 }
 
-pub fn install_selected(selection: migration::HostsBootSelection) {
+pub fn install_selected(selection: migration::HostsBootSelection) -> Result<()> {
+    selection.check_installable()?;
     let (hosts, migration) = selection.into_parts();
     BOOT.get_or_init(|| {
         let _ = BOOT_MIGRATION.set(migration);
         hosts
     });
+    Ok(())
 }
 
 /// The boot section, or `None` before install, which configures nothing.

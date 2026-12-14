@@ -67,7 +67,7 @@ The handwritten feature rows also carry `needs_live` and `test_names`.
 `needs_live: true` means the complete user-visible contract still needs live
 execution evidence, including when supporting unit tests already exist.
 `test_names` references existing definitions as
-`<path.py>::Class.test_method` or `<path.rs>::test_fn`. A declaration
+a relative Python file with `::Class.test_method` or a relative Rust file with `::test_fn`. A declaration
 establishes a source link only: it neither runs that test nor records PASS,
 execution count, current-head freshness, or provider/Discord contact. Empty
 lists remain valid when no matching implementation test has been identified;

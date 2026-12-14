@@ -610,7 +610,7 @@ def _run_checked(driver, scenario, args, client, run_id, result):
                     # A follow-up after the hold already ended proves nothing about busy input.
                     require_absent(str(step["requires_absent"]).replace("{run_id}", run_id))
                 gap_token = None
-                is_clear = prompt.strip().split(maxsplit=1)[0:1] == ["!clear"]
+                is_clear = prompt.strip() == "!clear"
                 if is_clear:
                     first_response, prompt_count = False, -1
                 elif profile and profile["issue"] == herdr_stop.GAP and prompt_count and first_response:

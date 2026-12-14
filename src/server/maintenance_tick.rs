@@ -27,6 +27,7 @@ pub(super) struct MaintenanceEpoch<'a> {
 
 pub(super) enum Work<'a> {
     Slo(&'static str),
+    Minute,
     FiveMinutes(&'a ForwardCallerContext, &'a mut IdleCleanupScan),
 }
 
@@ -117,6 +118,7 @@ impl MaintenanceEpoch<'_> {
             crate::services::maintenance::run_thirty_second_maintenance_pg(pool).await;
         }
         if count % 2 == 0 {
+            work(Work::Minute).await;
             if let Some(pool) = self.pool {
                 self.reconcile_minute(pool).await;
             }
@@ -276,6 +278,7 @@ mod tests {
                 assert_eq!(*owner.get_or_insert(pid), pid);
                 trace.push(match work {
                     Work::Slo(reason) => reason,
+                    Work::Minute => "60s",
                     Work::FiveMinutes(_, current) => {
                         assert!(std::ptr::eq(scan, current));
                         "300s"
@@ -283,7 +286,7 @@ mod tests {
                 });
             };
             epoch.run_due(&mut state, &mut record).await;
-            assert_eq!(trace.join(" "), "five_min_tick 300s");
+            assert_eq!(trace.join(" "), "five_min_tick 60s 300s");
         }
         pool.close().await;
         db.drop().await;
