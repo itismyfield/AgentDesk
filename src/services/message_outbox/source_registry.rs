@@ -95,7 +95,7 @@ pub fn validate_send_source_for(
 #[cfg(test)]
 mod tests {
     use super::{SendCallerClass, validate_send_source_for};
-    use crate::domain::outbound::outbox::source::static_source_count;
+    use crate::domain::outbound::outbox::source::tests::static_source_count;
 
     const CURRENT_LOOPBACK_LABELS: &[&str] = &[
         "kanban-rules",

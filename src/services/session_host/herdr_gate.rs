@@ -613,11 +613,6 @@ impl HerdrTarget {
         self.send_content(HerdrRequest::PaneSendText { pane_id, text })
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn send_paste_for_test(&self, text: &str) -> Result<HostMutation, HostError> {
-        self.send_paste(text)
-    }
-
     /// One bracketed paste, as tmux `paste-buffer -p` delivers it; a body holding the end
     /// marker would close the paste early, so it is refused unsent.
     pub(crate) fn send_paste(&self, text: &str) -> Result<HostMutation, HostError> {

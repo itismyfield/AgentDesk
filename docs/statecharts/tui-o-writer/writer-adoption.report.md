@@ -138,28 +138,26 @@ Herdr readiness reads the shared output gate in `src/services/herdr_launch.rs`. 
 
 `WriterAdoptionProviderSwitch.cfg` checks boot progress, peer independence, pane readoption and first activation, shadow isolation, and preservation of the two stores.
 
-## 상태 차트
+## L1①c: 늦은 채택의 전사 경계
 
-지연 채택 대기 상태에서 바인딩과 transcript EOF가 안정됐고 활성 응답의 소유권이 없다고 가정한다. 모델은 Discord에 실제 게시된 턴과 Legacy가 기억하는 frontier를 독립적으로 기록한다. frontier가 EOF와 같으면 기존 경로로 채택한다. 불일치하면 현재 EOF를 시작점으로 채택한다. 이전 미전달분은 건너뛸 수 있다.
+`LateFrontierSpec`은 정산된 EOF, 현재 바인딩 판, 게시 fence를 독립적으로 모델링한다.
+전사가 닫히고 동일 바인딩을 pin하며 현재 전송 fence가 비면 채택한다.
+채택은 pin한 EOF에서 시작하고 그 앞의 옛 본문을 게시하지 않는다. 새 바인딩이 pin과 commit 사이에 오면 다시 pin한다.
+기존 Codex 보호된 새 prefix와 child delivery의 정확한 소스·fence 모델은 별도 계약으로 유지한다.
 
-| TLC 1.7.4 설정 | `LateFrontierAdopts` | `LateFrontierNoRepost` |
-|---|---|---|
-| `WriterAdoptionLateFrontierBefore.cfg` | RED. frontier 0, EOF 2에서 대기 상태가 지속된다. | 통과 |
-| `WriterAdoptionLateFrontierAfter.cfg` | GREEN. frontier 0과 EOF 모두에서 결국 채택한다. | 통과 |
-
-두 cfg만 선택한 `scripts/ci/statecharts_tlc.py` 결과는 `STEP_RC=0`이다.
-
-`src/services/discord/outbound/o_writer_legacy.rs:71`은 메모리 오프셋과 영속 전달 기록을 합친 값을 `Some`으로 반환한다. `delivery_record/frontier.rs:50–84,210–225`에서 기록이 없거나 세대·EOF 검증을 통과하지 못하면 메모리 값만 남는다. 재시작 뒤 확인된 새 전달이 없으면 이 값은 0이다.
-
-| 규칙 또는 진입점 | 코드 확인 |
+| TLC 설정 | 판정 |
 |---|---|
-| 지연 채택의 EOF 초기화 | `writer/deferred.rs:340–366`에서 안정된 소스를 대상으로 pin한다. `writer/adoption.rs:622–635`에서 frontier를 한 번 읽어 불일치를 판정하고, `At::Cleared`와 같은 분기로 EOF까지의 prefix를 고정한다. |
-| 게시 직전 재검사 | `writer/adoption.rs:795–824`에서 바인딩, 파일 버전, 커서, Legacy tail을 다시 검사한다. EOF 초기화에서는 frontier를 다시 읽지 않는다. EOF가 일치한 pin은 기존 frontier 재검사를 거친다. |
-| 채택 후 게시 및 로그 | `writer/adoption.rs:336–343`에서 고정한 EOF가 O의 전달 시작점이 된다. 일반 지연 채택과 Herdr prelaunch는 커밋 뒤 `Snapshot::log_skipped`로 건너뛴 범위를 한 번 기록한다. 이후 턴은 같은 provider 세션의 EOF 뒤에서 읽으므로 provider 종료가 필요 없다. |
-| Herdr prelaunch | `writer/host/first_init.rs:369–431`은 같은 EOF 초기화 pin을 사용한다. 기존 intake fence와 로컬 custody 검사, 바인딩 재검사를 통과한 뒤 init을 커밋한다. |
-| 스레드 실행 경계 | `writer/late_adopt/child_run.rs:193–202`는 실제 전달 완료가 확인된 settled pin을 사용한다. `writer/deferred.rs:711–729`는 초기화 pin을 전달 완료의 증거로 샘플링하지 않는다. |
+| `WriterAdoptionLateFrontierBefore.cfg` | RED: `LateFrontierAdopts`. 폐기한 대기를 적용하면 세 현재 증거를 갖추어도 멈춘다. |
+| `WriterAdoptionLateFrontierAfter.cfg` | GREEN: 현재 pin·fence, EOF 전 재게시 없음, 채택과 이후 게시 진행. |
+| `WriterAdoptionLateFrontierStalePinMut.cfg` | RED: `LateFrontierExactPin`. 바인딩 교체 전 pin을 사용하면 실패한다. |
 
-수정 전 `late_adopt_zero_frontier_starts_at_eof_without_reposting`은 `Deferred`에 머물러 실패했다. 1건 실행, 0건 통과, 종료 101.
+기존 Legacy cursor, frontier, tail, stall 및 옛 child 턴 전달 증명은 채택의 입력이 아니다.
+
+| 전이 | 코드 입구와 증거 |
+|---|---|
+| 현재 전사 pin | `src/services/tui_o/writer/adoption.rs`의 `pin` (Claude), `codex_end` (Codex). 현재 닫힌 EOF와 파일 신원·길이·해시를 고정한다. |
+| 같은 바인딩 및 fence 확인 | `src/services/tui_o/writer/deferred.rs`의 `attempt`, `src/services/tui_o/writer/host/first_init.rs`의 `prelaunch_once`, `src/services/tui_o/writer/late_adopt/codex/eof.rs`의 `take`. PG intake, 현역 custody, 전송 내역과 바인딩 재검사를 거쳐 init을 쓴다. |
+| 현역 자식 PendingStart, Codex 첫 입장 | `src/services/discord/runtime_bootstrap/o_writer_host.rs`의 `local_custody`가 제공한 row의 경로·시작 위치를 `src/services/tui_o/writer/host/activation_io.rs`의 `owns_pending`으로 보호 전사와 대조한다. `src/services/tui_o/cutover/channel_gate.rs`의 동일 nonce 첫 입장 대기는 보존한다. |
 
 ## W04 완료 푸터 (#7651 D06)
 
@@ -256,12 +254,15 @@ stateDiagram-v2
 
 ## 모든 TUI 채널의 O 소유 (#8705 o-all)
 
-코드 기준 `7967de1fd2`. `AllOSpec`은 늦은 예약 하나를 provider(claude·codex), 바인딩 기록(없음·소스 있음), Legacy 유휴 여부로 나눈다.
-Legacy 전달(`AllOLegacyDelivers`)과 새 세션(`AllONewSession`)에는 공정성을 두지 않는다. 운영의 쉬는 채널은 둘 다 일어나지 않을 수 있다.
+`AllOSpec`은 Claude·Codex의 빈 바인딩과 소스가 있는 바인딩을 각각 검사한다.
+빈 바인딩은 첫 init 경계, 소스가 있으면 닫힌 전사의 정확한 EOF pin 경계로 진행한다.
+지워진 Legacy 대기, 별도 새 세션 도착, 옛 턴 전달에는 공정성 가정이 없다.
 
-| cfg | 대상 | `EventuallyOwned` | `AllOLossOnlyAfterStall` |
-|---|---|---|---|
-| `WriterAdoptionAllOBefore.cfg` | 늦은 예약은 stall EOF 인계를 건너뜀(`deferred.rs:408`), 바인딩이 없으면 새 세션만 기다림 | RED: Claude·소스 있음·Legacy 바쁨에서 stall 뒤에도 Deferred | 유지 |
-| `WriterAdoptionAllOAfter.cfg` | 늦은 예약도 stall 뒤 EOF 인계(Claude는 LateClearing 핀, Codex는 변하지 않은 rollout의 끝), 바인딩이 없으면 바로 init | GREEN | 유지: 미전달분은 stall 뒤 EOF 인계에서만 버린다 |
+| TLC 설정 | 판정 |
+|---|---|
+| `WriterAdoptionAllOBefore.cfg` | RED: 제거된 대기를 적용하면 `EventuallyOwned` 위반. |
+| `WriterAdoptionAllOAfter.cfg` | GREEN: `AllOExactStart`, `EventuallyOwned`. |
 
-코드 대응: `deferred.rs` EOF 인계와 `pin_late`, `late_adopt.rs` `unbound`, `host/first_init.rs` `prelaunch_once`, `late_adopt/codex/eof.rs`.
+L1①c 확인: TLC 1.7.4의 WriterAdoption, WriterThreadChildHeld, WriterThreadActive
+관련 설정 61개에서 기대 일치 61개, 실행 오류 0개였다. 기준 코드의 대표 Before
+설정 7개도 기대 위반과 일치했다. Rust 빌드·시험과 운영 실행 결과는 아니다.

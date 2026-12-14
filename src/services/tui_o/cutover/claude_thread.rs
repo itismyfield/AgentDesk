@@ -17,8 +17,8 @@ pub fn launch_policy(channel: u64) -> Option<String> {
         let child = snapshot?.child(channel)?.ok()?;
         (child.kind == RuntimeHandoffKind::ClaudeTui
             && child.candidate.late_adopt_origin()
-            && (child.candidate.peek() == Adoption::Deferred || child.candidate.child_parked()))
-        .then(|| BindingContext::claude_thread_writer_policy(child.parent))
+            && child.candidate.peek() == Adoption::Deferred)
+            .then(|| BindingContext::claude_thread_writer_policy(child.parent))
     })
 }
 
@@ -274,36 +274,6 @@ pub(super) fn resume_fenced(channel: u64, session: Option<&str>, parent: Option<
                 && session.is_none_or(|session| session == entry.tmux)
         })
     })
-}
-
-pub(super) fn names_legacy_turn(
-    channel: u64,
-    candidate: &super::channel_policy::Candidate,
-    nonce: Option<[u8; 32]>,
-    source: Option<[u8; 32]>,
-) -> bool {
-    let (Some(nonce), Some(source)) = (nonce, source) else {
-        return false;
-    };
-    let fingerprint = super::channel_policy::first_nonce_id;
-    let Ok(resumes) = claude_fold::read_thread_resumes(channel) else {
-        return false;
-    };
-    candidate
-        .legacy_run()
-        .into_iter()
-        .chain(candidate.owed_runs())
-        .any(|run| {
-            let (Some(turn), Some(delivery)) = (run.turn, run.delivery) else {
-                return false;
-            };
-            turn.4.as_deref().map(fingerprint) == Some(nonce)
-                && delivery.source_path.to_str().map(fingerprint) == Some(source)
-                && resumes.iter().all(|entry| {
-                    entry.source.path != delivery.source_path
-                        || turn.3.is_some_and(|start| start < entry.offset)
-                })
-        })
 }
 
 pub fn record_restored(destination: &poise::serenity_prelude::GuildChannel, session: &str) {

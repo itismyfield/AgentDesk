@@ -1270,6 +1270,3 @@ pub(in crate::services::discord) async fn handle_event(
     }
     Ok(())
 }
-
-#[cfg(test)]
-pub(super) use queue_effects::queue_pending_reaction_for;
