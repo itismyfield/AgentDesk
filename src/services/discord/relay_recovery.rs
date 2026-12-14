@@ -610,9 +610,8 @@ mod axis_b_tests {
     #[test]
     fn destructive_consumers_cannot_read_reachability_for_routing() {
         let snapshot = include_str!("health/snapshot.rs");
-        let production_snapshot = snapshot
-            .split("#[cfg(test)]")
-            .next()
+        let (production_snapshot, _) = snapshot
+            .split_once("#[cfg(test)]\nmod tests {")
             .expect("watcher snapshot production section");
         assert_eq!(
             production_snapshot

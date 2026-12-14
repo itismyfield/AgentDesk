@@ -151,6 +151,7 @@ pub struct WatcherStateSnapshot {
     #[serde(skip)]
     pub(in crate::services::discord) inflight_identity:
         Option<discord::inflight::InflightTurnIdentity>,
+    #[cfg(test)]
     #[serde(skip)]
     pub(in crate::services::discord) inflight_finalizer_turn_id: Option<u64>,
     #[serde(skip)]
@@ -711,6 +712,7 @@ async fn watcher_state_snapshot_for_shared(
             .inflight
             .as_ref()
             .map(discord::inflight::InflightTurnIdentity::from_state),
+        #[cfg(test)]
         inflight_finalizer_turn_id: session
             .inflight
             .as_ref()
@@ -1202,7 +1204,7 @@ mod tests {
                     .restore_owner_channel_for_tmux_session(&name, channel)
             );
             let reason = format!("relay_verdict_unknown_claude_{channel}");
-            let check = |degraded| {
+            let check = |degraded: bool| {
                 let registry = &registry;
                 let reason = &reason;
                 async move {
