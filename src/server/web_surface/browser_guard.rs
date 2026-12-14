@@ -36,10 +36,6 @@ pub(crate) const RAW_JSON_ROUTES: &[&str] = &[
     "/api/discord/send",
     "/api/discord/send-to-agent",
     "/api/discord/send-dm",
-    "/api/queue/runs/{}/phase-gates/repair",
-    "/api/queue/reset",
-    "/api/queue/reset-global",
-    "/api/queue/pause",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

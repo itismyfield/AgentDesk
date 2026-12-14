@@ -169,10 +169,6 @@ impl TestServer {
         let data_dir = temp_dir.join("data");
         std::fs::create_dir_all(&data_dir).expect("failed to create data dir");
 
-        // Resolve the policies directory relative to the project root.
-        let manifest_dir = env!("CARGO_MANIFEST_DIR");
-        let policies_dir = std::path::Path::new(manifest_dir).join("policies");
-
         // Write a minimal config file.
         let config_path = temp_dir.join("agentdesk.yaml");
         let config_content = format!(
@@ -184,9 +180,6 @@ agents: []
 github:
   repos: []
   sync_interval_minutes: 0
-policies:
-  dir: "{policies}"
-  hot_reload: false
 data:
   dir: "{data}"
   db_name: "test.sqlite"
@@ -194,7 +187,6 @@ database:
   enabled: true
 "#,
             port = port,
-            policies = policies_dir.display(),
             data = data_dir.display(),
         );
         std::fs::write(&config_path, &config_content).expect("failed to write test config");
@@ -475,148 +467,6 @@ async fn delete_agent(ctx: &TestContext, agent_id: &str) -> (StatusCode, Value) 
     .await
 }
 
-async fn list_cards(ctx: &TestContext) -> Vec<Value> {
-    let (status, body) = json_response(
-        ctx.client
-            .get(ctx.server.api_url("/kanban-cards"))
-            .send()
-            .await
-            .unwrap(),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    body["cards"].as_array().unwrap().clone()
-}
-
-async fn get_card(ctx: &TestContext, card_id: &str) -> (StatusCode, Value) {
-    json_response(
-        ctx.client
-            .get(ctx.server.api_url(&format!("/kanban-cards/{card_id}")))
-            .send()
-            .await
-            .unwrap(),
-    )
-    .await
-}
-
-async fn create_card(ctx: &TestContext, title: &str, priority: &str) -> String {
-    let (status, body) = json_response(
-        ctx.client
-            .post(ctx.server.api_url("/kanban-cards"))
-            .json(&json!({
-                "title": title,
-                "priority": priority,
-            }))
-            .send()
-            .await
-            .unwrap(),
-    )
-    .await;
-    assert!(
-        status.is_success(),
-        "create card should succeed: {status} {body}"
-    );
-    body["card"]["id"]
-        .as_str()
-        .expect("card id should be a string")
-        .to_string()
-}
-
-async fn update_card(ctx: &TestContext, card_id: &str, body: Value) {
-    let (status, response_body) = json_response(
-        ctx.client
-            .patch(ctx.server.api_url(&format!("/kanban-cards/{card_id}")))
-            .json(&body)
-            .send()
-            .await
-            .unwrap(),
-    )
-    .await;
-    assert!(
-        status.is_success(),
-        "update card should succeed: {status} {response_body}"
-    );
-}
-
-async fn delete_card(ctx: &TestContext, card_id: &str) -> (StatusCode, Value) {
-    json_response(
-        ctx.client
-            .delete(ctx.server.api_url(&format!("/kanban-cards/{card_id}")))
-            .send()
-            .await
-            .unwrap(),
-    )
-    .await
-}
-
-async fn list_dispatches_for_card(ctx: &TestContext, card_id: &str) -> Vec<Value> {
-    let (status, body) = json_response(
-        ctx.client
-            .get(
-                ctx.server
-                    .api_url(&format!("/dispatches?kanban_card_id={card_id}")),
-            )
-            .send()
-            .await
-            .unwrap(),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    body["dispatches"].as_array().unwrap().clone()
-}
-
-async fn get_dispatch(ctx: &TestContext, dispatch_id: &str) -> (StatusCode, Value) {
-    json_response(
-        ctx.client
-            .get(ctx.server.api_url(&format!("/dispatches/{dispatch_id}")))
-            .send()
-            .await
-            .unwrap(),
-    )
-    .await
-}
-
-async fn create_dispatch(ctx: &TestContext, card_id: &str, agent_id: &str, title: &str) -> String {
-    let (status, body) = json_response(
-        ctx.client
-            .post(ctx.server.api_url("/dispatches"))
-            .json(&json!({
-                "kanban_card_id": card_id,
-                "to_agent_id": agent_id,
-                "title": title,
-                "dispatch_type": "implementation",
-            }))
-            .send()
-            .await
-            .unwrap(),
-    )
-    .await;
-    assert!(
-        status.is_success(),
-        "create dispatch should succeed: {status} {body}"
-    );
-    body["dispatch"]["id"]
-        .as_str()
-        .expect("dispatch id should be a string")
-        .to_string()
-}
-
-async fn update_dispatch(ctx: &TestContext, dispatch_id: &str, body: Value) {
-    let (status, response_body) = json_response(
-        ctx.client
-            .patch(ctx.server.api_url(&format!("/dispatches/{dispatch_id}")))
-            .json(&body)
-            .send()
-            .await
-            .unwrap(),
-    )
-    .await;
-    assert!(
-        status.is_success(),
-        "update dispatch should succeed: {status} {response_body}"
-    );
-}
-
 async fn get_settings(ctx: &TestContext) -> (StatusCode, Value) {
     json_response(
         ctx.client
@@ -717,9 +567,6 @@ async fn smoke_health_and_agents() {
         "non-existent agent should have error field"
     );
 
-    let (status, _) = get_card(&ctx, "nonexistent-id").await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
-
     let (status, body) = delete_agent(&ctx, &agent_id).await;
     assert!(
         status.is_success(),
@@ -731,104 +578,6 @@ async fn smoke_health_and_agents() {
         find_by_id(&agents, &agent_id).is_none(),
         "agent should be removed after cleanup"
     );
-}
-
-#[tokio::test]
-#[cfg_attr(
-    target_os = "windows",
-    ignore = "server startup unreliable on Windows CI"
-)]
-#[ignore = "requires PG-aware smoke server boot; create_dispatch_with_options is PG-only after R4"]
-async fn smoke_cards_and_dispatches() {
-    let Some(ctx) = TestContext::new("smoke-cards-and-dispatches").await else {
-        return;
-    };
-
-    let agent_id = create_agent(&ctx, "dispatch").await;
-    let card_title = ctx.title("Implement Feature X");
-
-    let cards = list_cards(&ctx).await;
-    assert!(
-        cards.iter().all(|card| card["title"] != card_title),
-        "shared server should not already contain this test's card"
-    );
-
-    let card_id = create_card(&ctx, &card_title, "high").await;
-
-    let cards = list_cards(&ctx).await;
-    let card = find_by_id(&cards, &card_id).expect("created card should be listed");
-    assert_eq!(card["title"], card_title);
-    assert_eq!(card["priority"], "high");
-
-    let (status, body) = get_card(&ctx, &card_id).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["card"]["id"], card_id);
-
-    update_card(
-        &ctx,
-        &card_id,
-        json!({
-            "assigned_agent_id": agent_id,
-            "status": "ready",
-        }),
-    )
-    .await;
-
-    let (status, body) = get_card(&ctx, &card_id).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["card"]["assigned_agent_id"], agent_id);
-    assert_eq!(body["card"]["status"], "ready");
-
-    let dispatch_id = create_dispatch(&ctx, &card_id, &agent_id, &ctx.title("Dispatch")).await;
-
-    let dispatches = list_dispatches_for_card(&ctx, &card_id).await;
-    let dispatch = find_by_id(&dispatches, &dispatch_id).expect("dispatch should be listed");
-    assert_eq!(dispatch["kanban_card_id"], card_id);
-
-    let (status, body) = get_dispatch(&ctx, &dispatch_id).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["dispatch"]["id"], dispatch_id);
-    assert_eq!(body["dispatch"]["status"], "pending");
-
-    update_dispatch(
-        &ctx,
-        &dispatch_id,
-        json!({
-            "status": "completed",
-            "result": {
-                "summary": "Feature X implemented successfully",
-                "agent_response_present": true
-            },
-        }),
-    )
-    .await;
-
-    let (status, body) = get_dispatch(&ctx, &dispatch_id).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["dispatch"]["status"], "completed");
-
-    // Dispatch delete is not exposed in the smoke-test API surface, so this
-    // scenario relies on per-test prefixes rather than full DB cleanup.
-    let (status, body) = delete_agent(&ctx, &agent_id).await;
-    assert!(
-        status == StatusCode::OK || status == StatusCode::INTERNAL_SERVER_ERROR,
-        "agent cleanup should either succeed or fail gracefully with FK references: {status} {body}"
-    );
-    if status == StatusCode::INTERNAL_SERVER_ERROR {
-        let (health_status, _) = json_response(
-            ctx.client
-                .get(ctx.server.api_url("/health"))
-                .send()
-                .await
-                .unwrap(),
-        )
-        .await;
-        assert_eq!(
-            health_status,
-            StatusCode::OK,
-            "server should stay healthy after FK-constrained cleanup"
-        );
-    }
 }
 
 #[tokio::test]
@@ -859,25 +608,10 @@ async fn smoke_settings_and_errors() {
     assert_eq!(status, StatusCode::OK);
 
     let agent_id = create_agent(&ctx, "cleanup").await;
-    let cleanup_card_title = ctx.title("Cleanup Card");
-    let card_id = create_card(&ctx, &cleanup_card_title, "medium").await;
-
-    let (status, body) = delete_card(&ctx, &card_id).await;
-    assert!(
-        status.is_success(),
-        "card cleanup should succeed for an unreferenced smoke-test card: {status} {body}"
-    );
-
     let (status, body) = delete_agent(&ctx, &agent_id).await;
     assert!(
         status.is_success(),
         "agent cleanup should succeed for an unreferenced smoke-test agent: {status} {body}"
-    );
-
-    let cards = list_cards(&ctx).await;
-    assert!(
-        find_by_id(&cards, &card_id).is_none(),
-        "cleanup card should be removed"
     );
 
     let agents = list_agents(&ctx).await;

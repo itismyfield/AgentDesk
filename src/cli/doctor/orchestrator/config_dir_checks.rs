@@ -1,7 +1,3 @@
-//! Doctor checks for the configured directories: `data.dir`, `policies.dir`
-//! and the routine script directories (`routines.dir` + `additional_dirs`)
-//! versus the `routines` table (#5727).
-
 use std::path::PathBuf;
 
 use super::{Check, CheckGroup};
@@ -164,29 +160,6 @@ pub(super) fn check_routine_script_registration(cfg: &config::Config) -> Check {
         .with_subsystem("routines")
         .with_path(dirs_display)
         .with_expected_actual("SELECT script_ref FROM routines succeeds", error),
-    }
-}
-
-pub(super) fn check_policies_dir(cfg: &config::Config) -> Check {
-    if cfg.policies.dir.exists() && cfg.policies.dir.is_dir() {
-        Check::ok(
-            "policies_directory",
-            CheckGroup::Core,
-            "Policies Directory",
-            format!("{}", cfg.policies.dir.display()),
-        )
-        .with_path(cfg.policies.dir.display().to_string())
-        .with_expected_actual("policies directory exists", "policies directory exists")
-    } else {
-        Check::fail(
-            "policies_directory",
-            CheckGroup::Core,
-            "Policies Directory",
-            format!("{} — missing", cfg.policies.dir.display()),
-            "Create a policies folder at this path or correct the policies.dir path in agentdesk.yaml.",
-        )
-        .with_path(cfg.policies.dir.display().to_string())
-        .with_expected_actual("policies directory exists", "policies directory missing")
     }
 }
 
