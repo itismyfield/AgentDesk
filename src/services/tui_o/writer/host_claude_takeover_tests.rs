@@ -430,7 +430,9 @@ async fn exercise_protected_thread_restart(
     cutover::claude_thread::record_restored(&thread_for(channel, parent), &f.binds.tmux);
     assert_eq!(
         route_for_placement("claude", channel),
-        IntakeRoute::Unselected
+        IntakeRoute::Hold(format!(
+            "O channel {channel} runs only on the gateway with its writer ready"
+        ))
     );
     *f.io.custody.lock().unwrap() = Ok(Custody::PendingStart(Some((next.path.clone(), 0))));
     *f.io.intake_pool.lock().unwrap() = Some(pool.clone());
@@ -616,7 +618,9 @@ async fn exercise_replaced_pending(pool: &sqlx::PgPool, channel: u64, parent: u6
 
     assert_eq!(
         route_for_placement("claude", channel),
-        IntakeRoute::Unselected
+        IntakeRoute::Hold(format!(
+            "O channel {channel} runs only on the gateway with its writer ready"
+        ))
     );
     let tmux = f.binds.tmux.clone();
     let body = BodyClaim::tmux(channel, Some(&tmux));
