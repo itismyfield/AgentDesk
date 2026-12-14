@@ -7,7 +7,7 @@
   "license": "Apache-2.0",
   "scripts": {
     "dev": "vite",
-    "build": "npm run lint:hooks && tsc -b && vite build",
+    "build": "tsc -b && npm run lint:hooks && vite build",
     "preview": "vite preview",
     "test": "npm run lint:hooks && node --test scripts/react-hooks-fixture-check.mjs && vitest run",
     "lint:hooks": "node scripts/react-hooks-gate.mjs"
