@@ -337,7 +337,10 @@ fn busy_restart_case(channel: u64, recovering: bool, one_upload: bool) {
     ]);
     assert!(!runtime.catch_up_scan_in_progress.contains_key(&candidate));
     assert!(runtime.channel_restart_recovery_pending(candidate));
-    runtime.restart.reconcile_done.store(false, Ordering::Release);
+    runtime
+        .restart
+        .reconcile_done
+        .store(false, Ordering::Release);
 
     mock.allow_channel(channel);
     let server = rig.runtime.block_on(async {
@@ -381,13 +384,22 @@ fn busy_restart_case(channel: u64, recovering: bool, one_upload: bool) {
         MessageId::new(1),
     ));
 
-    let count_pastes = || rig.events().iter().filter(|event| *event == "paste").count();
+    let count_pastes = || {
+        rig.events()
+            .iter()
+            .filter(|event| *event == "paste")
+            .count()
+    };
     let no_queue_notice = || {
         let texts = mock.written_texts();
         assert_eq!(mock.local_note_posts.load(Ordering::SeqCst), 0, "{texts:?}");
-        assert!(!texts.iter().any(|text| text.contains("큐에 들어갔습니다")), "{texts:?}");
+        assert!(
+            !texts.iter().any(|text| text.contains("큐에 들어갔습니다")),
+            "{texts:?}"
+        );
     };
-    let wait = |passes: &std::sync::mpsc::Receiver<()>| recv_within(passes, Duration::from_secs(20));
+    let wait =
+        |passes: &std::sync::mpsc::Receiver<()>| recv_within(passes, Duration::from_secs(20));
     if recovering {
         let provider = &ProviderKind::Claude;
         let persistence = persistence_context(&shared, provider, id);
@@ -403,17 +415,29 @@ fn busy_restart_case(channel: u64, recovering: bool, one_upload: bool) {
         let (settled, passes) = std::sync::mpsc::channel();
         let created = Arc::new(AtomicUsize::new(0));
         let probes = SETTLEMENT_PROBES.get_or_init(Default::default);
-        assert!(probes.lock().unwrap().insert(channel, SettlementProbe {
-            settled,
-            created: created.clone(),
-        }).is_none());
+        assert!(
+            probes
+                .lock()
+                .unwrap()
+                .insert(
+                    channel,
+                    SettlementProbe {
+                        settled,
+                        created: created.clone(),
+                    }
+                )
+                .is_none()
+        );
         rig.runtime.block_on(owner_recover(&shared, id));
         wait(&passes);
         assert!(rig.events().is_empty());
         no_queue_notice();
         let snapshot = rig.snapshot();
         assert_eq!(snapshot["items"].as_array().map(Vec::len), Some(1));
-        assert_eq!(snapshot["items"][0]["message_id"].as_u64(), Some(item.message_id));
+        assert_eq!(
+            snapshot["items"][0]["message_id"].as_u64(),
+            Some(item.message_id)
+        );
         assert!(snapshot["head_injection"].is_null());
         assert_eq!(snapshot["retained_inputs"], json!([]));
         let before = created.load(Ordering::SeqCst);
@@ -430,7 +454,9 @@ fn busy_restart_case(channel: u64, recovering: bool, one_upload: bool) {
         assert!(rig.snapshot()["items"].as_array().unwrap().is_empty());
         assert_eq!(count_pastes(), 1);
         rig.runtime.block_on(async {
-            rig.mailbox.finish_turn(persistence_context(&shared, provider, id)).await;
+            rig.mailbox
+                .finish_turn(persistence_context(&shared, provider, id))
+                .await;
             owner_wake(&shared, id);
         });
         wait(&passes);
