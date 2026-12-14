@@ -488,7 +488,7 @@ async fn recorded_pending_recovery_settles_a_sealed_exit_to_idle_once_pg() {
     row.turn_nonce = Some(nonce.into());
     row.agy_recorded_output = true;
     row.hosted_execution_nonce = Some(archived_nonce);
-    inflight::save_inflight_state(&row).unwrap();
+    inflight::save_inflight_state_create_new(&row).unwrap();
 
     let delivery_dir = root
         .path()
