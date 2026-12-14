@@ -143,6 +143,15 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
         })
     }
 
+    pub(super) fn has_local_tool_card_retry(&mut self) -> bool {
+        let (store, cycle) = self.retry_state();
+        with_selection(store, cycle, |selection, ledger| {
+            selection
+                .body(ledger)
+                .is_some_and(|pending| !pending.piece.tool_card_members.is_empty())
+        })
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub async fn retry_local_for_test(&mut self, now: DateTime<Utc>) -> Step {
         self.retry_local(now).await

@@ -86,7 +86,7 @@ async fn claude_and_codex_cards_close_at_two_seconds() {
             start = end;
         }
         let cards = deriver.cards.as_mut().unwrap();
-        advance(Duration::from_millis(124)).await;
+        advance(Duration::from_millis(1_999)).await;
         assert!(cards.expire(Instant::now()).is_empty(), "{provider:?}");
         advance(Duration::from_millis(1)).await;
         let closed = cards.expire(Instant::now());
@@ -95,7 +95,6 @@ async fn claude_and_codex_cards_close_at_two_seconds() {
         };
         assert_eq!(piece.unit_key.native_key, format!("{native_key}#card"));
         assert_eq!(piece.tool_card_members, [native_key]);
-        assert_eq!(piece.payload, "-# ▸ Bash  cargo check  ?");
         assert!(cards.expire(Instant::now()).is_empty());
 
         cards.resolve("tool-call", Some(false));
@@ -149,13 +148,13 @@ async fn replayed_three_minute_tool_posts_by_three_seconds_without_another_recor
     let first = Instant::now();
     let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Claude, bindings);
     tokio::task::yield_now().await;
-    advance(Duration::from_millis(124)).await;
+    advance(Duration::from_secs(1)).await;
     tokio::task::yield_now().await;
     assert!(harness.port.posts().is_empty());
-    advance(Duration::from_millis(1)).await;
+    advance(Duration::from_secs(1)).await;
     tokio::task::yield_now().await;
     let elapsed = Instant::now() - first;
-    assert_eq!(elapsed, Duration::from_millis(125));
+    assert_eq!(elapsed, Duration::from_secs(2));
     assert_eq!(harness.port.posts(), ["-# ▸ Bash  cargo check  ?"]);
 
     advance(Duration::from_secs(180) - elapsed).await;
@@ -198,60 +197,9 @@ fn card_key(harness: &Harness, native_key: &str) -> UnitKey {
 }
 
 #[tokio::test(start_paused = true)]
-async fn quiet_source_posts_new_tool_in_375_ms_without_a_hook_or_tool_result() {
-    use std::time::Duration;
-    use tokio::time::{Instant, advance};
-
-    let _live = crate::config_live_reload::test_live_guard(
-        crate::config::test_env_lock::acquire_shared_test_env_lock(),
-    );
-    let (harness, path, bindings) = live_card_fixture(8_800_006);
-    let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-        "AGENTDESK_ROOT_DIR",
-        harness._runtime.path(),
-    );
-    crate::config_live_reload::install(crate::config::Config {
-        tui_o: Some(TuiOConfig::default()),
-        ..crate::config::Config::default()
-    });
-
-    let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Claude, bindings);
-    tokio::task::yield_now().await;
-    assert_eq!(harness.channel().binding_checkpoint().unwrap(), Some(1));
-    let call = bare_tool("fresh-call", "Bash");
-    let start = Instant::now();
-    append(&path, &call);
-    advance(Duration::from_millis(250)).await;
-    tokio::task::yield_now().await;
-    assert!(harness.port.posts().is_empty());
-    advance(Duration::from_millis(125)).await;
-    for _ in 0..4 {
-        tokio::task::yield_now().await;
-    }
-    assert_eq!(Instant::now() - start, Duration::from_millis(375));
-    assert_eq!(harness.port.posts(), ["-# ▸ Bash  ?"]);
-    let key = card_key(&harness, "fresh-call");
-    let receipt = harness.channel().ledger().tool_card_message(&key).unwrap();
-    assert_eq!(*harness.port.prepared_before_post.lock().unwrap(), [true]);
-
-    append(&path, &call);
-    advance(Duration::from_millis(250)).await;
-    tokio::task::yield_now().await;
-    assert_eq!(
-        harness.channel().cursors().next().unwrap().captured_through,
-        (2 * call.len()) as u64,
-    );
-    advance(Duration::from_millis(125)).await;
-    halt(stop, task).await;
-    assert_eq!(harness.port.posts(), ["-# ▸ Bash  ?"]);
-    assert_eq!(
-        harness.channel().ledger().tool_card_message(&key),
-        Some(receipt)
-    );
-}
-
-#[tokio::test(start_paused = true)]
 async fn an_observed_first_post_precedes_an_edit_that_just_became_due() {
+    use crate::services::tui_o::writer::{local_retry, test_support::Reply};
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
     use tokio::time::advance;
 
@@ -308,12 +256,73 @@ async fn an_observed_first_post_precedes_an_edit_that_just_became_due() {
     append(&path, &bare_tool("newer", "Read"));
     advance(Duration::from_millis(10)).await;
     tokio::task::yield_now().await;
-    advance(Duration::from_millis(125)).await;
+    assert!(harness.port.edits.lock().unwrap().is_empty());
+    advance(Duration::from_secs(1)).await;
+    tokio::task::yield_now().await;
+
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&attempts);
+    let lease = Arc::downgrade(&harness.lease);
+    *harness.lease.on_acquire.lock().unwrap() = Some(Box::new(move || {
+        lease
+            .upgrade()
+            .unwrap()
+            .busy
+            .store(count.fetch_add(1, Ordering::SeqCst) == 0, Ordering::SeqCst);
+    }));
+    advance(Duration::from_secs(1)).await;
     for _ in 0..4 {
         tokio::task::yield_now().await;
     }
+    assert_eq!(attempts.load(Ordering::SeqCst), 1);
+    assert_eq!(harness.port.posts(), ["-# ▸ Bash  ?"]);
+    assert!(harness.port.edits.lock().unwrap().is_empty());
+
+    *harness.lease.on_acquire.lock().unwrap() = None;
+    harness.lease.busy.store(false, Ordering::SeqCst);
+    harness
+        .port
+        .replies
+        .lock()
+        .unwrap()
+        .push_back(Reply::Unsent);
+    advance(Duration::from_secs(1)).await;
+    for _ in 0..4 {
+        tokio::task::yield_now().await;
+    }
+    let newer = card_key(&harness, "newer");
+    let pending = local_retry::pending(harness.channel().ledger()).expect("staged card retry");
+    assert_eq!(pending.piece.unit_key, newer);
+    assert!(
+        harness
+            .channel()
+            .ledger()
+            .tool_card_message(&newer)
+            .is_none()
+    );
+    assert!(harness.port.edits.lock().unwrap().is_empty());
+
+    advance(Duration::from_secs(1)).await;
+    tokio::task::yield_now().await;
     assert_eq!(harness.port.posts(), ["-# ▸ Bash  ?", "-# ▸ Read  ?"]);
-    assert_eq!(*edits_at_post.lock().unwrap(), [0]);
+    assert!(harness.port.edits.lock().unwrap().is_empty());
+
+    advance(local_retry::LOCAL_RETRY_DELAY).await;
+    for _ in 0..4 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        harness.port.posts(),
+        ["-# ▸ Bash  ?", "-# ▸ Read  ?", "-# ▸ Read  ?"]
+    );
+    assert!(
+        harness
+            .channel()
+            .ledger()
+            .tool_card_message(&newer)
+            .is_some()
+    );
+    assert_eq!(*edits_at_post.lock().unwrap(), [0, 0]);
     assert_eq!(
         *harness.port.edits.lock().unwrap(),
         [(older_id, "-# ▸ Bash  ✓".to_owned())]
@@ -473,10 +482,11 @@ async fn short_turn_posts_and_edits(
             })),
         );
     }
+    step().await;
     if result_before_body {
         results();
+        step().await;
     }
-    step().await;
     append(&path, &row("body", "answer"));
     step().await;
     if !result_before_body {

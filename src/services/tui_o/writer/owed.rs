@@ -190,7 +190,7 @@ impl OwedLog {
     }
 }
 
-fn card_key(derived: &Derived) -> Option<&UnitKey> {
+pub(super) fn card_key(derived: &Derived) -> Option<&UnitKey> {
     match derived {
         Derived::Piece(piece)
             if piece.unit_key.kind == UnitKind::Tool

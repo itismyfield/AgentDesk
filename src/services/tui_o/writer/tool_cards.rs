@@ -21,7 +21,6 @@ pub(super) mod edits;
 use edits::Edits;
 
 const WINDOW: Duration = Duration::from_secs(2);
-const FIRST_POST_WINDOW: Duration = Duration::from_millis(125);
 const MAX_CALLS: usize = 8;
 const MAX_ROWS: usize = 14;
 const MAX_UNITS: usize = 1800;
@@ -86,16 +85,8 @@ impl ToolCardRun {
         }
     }
 
-    pub(super) fn deadline(&self) -> Option<Instant> {
-        self.deadline.or_else(|| self.edits.deadline())
-    }
-
-    pub(super) fn first_post_pending(&self) -> bool {
-        self.deadline.is_some()
-    }
-
-    pub(super) fn source_wake_enabled(&self) -> bool {
-        (self.inputs.switch)()
+    pub(super) fn post_deadline(&self) -> Option<Instant> {
+        self.deadline
     }
 
     pub(super) fn expire(&mut self, now: Instant) -> Vec<Derived> {
@@ -234,7 +225,7 @@ impl ToolCardRun {
                         .ok()
                 })
                 .unwrap_or_default();
-            self.deadline = Some(now + FIRST_POST_WINDOW.saturating_sub(age));
+            self.deadline = Some(now + WINDOW.saturating_sub(age));
         }
         self.rows.push(row);
         out.push(Derived::Excluded {

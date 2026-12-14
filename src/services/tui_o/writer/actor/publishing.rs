@@ -294,14 +294,7 @@ where
             actor.sources.offer_native(port).await;
         }
         actor.prepare_notices(&fresh).await;
-        let defer_card_edits = card_staged
-            || (restart_ready
-                && actor
-                    .deriver
-                    .cards
-                    .as_ref()
-                    .is_some_and(|cards| cards.first_post_pending()));
-        if !defer_card_edits {
+        if !card_staged {
             actor.edit_tool_cards().await;
         }
         actor.poll_transition(sources_resumed, &unsettled).await;

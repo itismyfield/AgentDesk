@@ -326,21 +326,6 @@ impl<B: BindingEvents> Sources<B> {
         self
     }
 
-    pub(super) fn card_append_probe(&self) -> Option<(&std::path::Path, u64)> {
-        self.readers.iter().rev().find_map(|reader| {
-            if reader.rotated_at.is_some()
-                || reader.retired_watch.is_some()
-                || reader.parked
-                || reader.pending.is_some()
-                || self.suspension.contains(&reader.source)
-            {
-                return None;
-            }
-            let capture = reader.capture.as_ref()?;
-            Some((reader.source.path.as_path(), capture.read_through()))
-        })
-    }
-
     pub fn is_parked(&self, source: &SourceId) -> bool {
         self.readers
             .iter()
