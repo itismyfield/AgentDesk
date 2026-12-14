@@ -11,7 +11,6 @@ use crate::services::tui_o::channel_policy::{Adoption, BootChannels};
 use crate::services::tui_o::cutover::{self, test_override};
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::shadow::{ShadowProvider, binding_reader::source_id_for};
-use crate::services::tui_o::writer::adoption::{LegacyCursor, LegacyView};
 use crate::services::tui_o::writer::host::{
     self, Custody, FencedFacts, HostIo, HostParts, ManagedWriterHandle,
     test_io::{Alarms, Posts, TestHost},
@@ -31,36 +30,6 @@ mod missing_input;
 const MESSAGE: u64 = 1_570_000_811_403_001_001;
 const INPUT: &str = "join the running Herdr turn now";
 const THREAD_PARENT_NAME: &str = "thread-http-parent";
-
-struct DeliveredLegacy {
-    logical: String,
-    path: PathBuf,
-    end: u64,
-}
-
-impl LegacyView for DeliveredLegacy {
-    fn started(&self) -> bool {
-        true
-    }
-    fn cursor(&self, logical: &str) -> LegacyCursor {
-        match logical == self.logical {
-            true => LegacyCursor::Bound {
-                path: self.path.clone(),
-                offset: self.end,
-            },
-            false => LegacyCursor::NoPane,
-        }
-    }
-    fn late_cursor(&self, logical: &str) -> Result<LegacyCursor, String> {
-        Ok(self.cursor(logical))
-    }
-    fn frontier(&self, channel: u64, logical: &str, eof: u64) -> Option<u64> {
-        (channel == CHANNEL && logical == self.logical && eof >= self.end).then_some(self.end)
-    }
-    fn tail_running(&self, _: &str) -> bool {
-        false
-    }
-}
 
 thread_local! {
     static WORKER_GUARDS: std::cell::RefCell<Vec<Box<dyn std::any::Any>>> = const { std::cell::RefCell::new(Vec::new()) };
@@ -129,11 +98,8 @@ impl HostIo for SourceHost {
     fn local_custody(&self, channel: u64, provider: ShadowProvider) -> Result<Custody, String> {
         self.io.local_custody(channel, provider)
     }
-    fn legacy(&self) -> Arc<dyn LegacyView> {
-        self.io.legacy()
-    }
-    fn legacy_busy(&self, channel: u64) -> impl std::future::Future<Output = bool> + Send {
-        self.io.legacy_busy(channel)
+    fn intake_busy(&self, channel: u64) -> impl std::future::Future<Output = bool> + Send {
+        self.io.intake_busy(channel)
     }
     fn relaying(&self, channel: u64) -> bool {
         self.io.relaying(channel)
@@ -494,11 +460,6 @@ impl Intake {
             };
             let source = source_id_for(&started.session, &started.path).unwrap();
             let io = TestHost::new([(CHANNEL, source)]);
-            *io.legacy.lock().unwrap() = Some(Arc::new(DeliveredLegacy {
-                logical: fx.logical().into(),
-                path: started.path.clone(),
-                end: std::fs::metadata(&started.path).unwrap().len(),
-            }));
             io.sessions
                 .lock()
                 .unwrap()

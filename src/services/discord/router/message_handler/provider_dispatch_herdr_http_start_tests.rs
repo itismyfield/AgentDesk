@@ -1351,11 +1351,8 @@ impl host::HostIo for OutputHost {
     ) -> Result<crate::services::tui_o::writer::host::Custody, String> {
         self.base.local_custody(channel, provider)
     }
-    fn legacy(&self) -> Arc<dyn LegacyView> {
-        self.base.legacy()
-    }
-    fn legacy_busy(&self, channel: u64) -> impl std::future::Future<Output = bool> + Send {
-        self.base.legacy_busy(channel)
+    fn intake_busy(&self, channel: u64) -> impl std::future::Future<Output = bool> + Send {
+        self.base.intake_busy(channel)
     }
     fn relaying(&self, channel: u64) -> bool {
         self.base.relaying(channel)
