@@ -19,6 +19,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
     HostedRecord, HostedState,
 };
 use crate::services::claude::herdr_turn::{HoldRelease, release_hold};
+use crate::services::discord::session_transition::SessionTransitionGuard;
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::session_host::TerminationFence;
 use crate::services::session_host::herdr_gate::placed_pending::PlacedPendingTarget;
@@ -436,7 +437,7 @@ struct TerminateScope<'a> {
     resume_retired: bool,
     proof: ExplicitProof,
     never_started: Option<&'a NeverStartedTerminate>,
-    transition: Option<tokio::sync::OwnedMutexGuard<()>>,
+    transition: Option<SessionTransitionGuard>,
 }
 
 pub async fn require_resume_idle(

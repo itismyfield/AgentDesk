@@ -24,6 +24,7 @@ use crate::services::discord::queue_io::input_owner::restart_gate::{self, Gate};
 use crate::services::discord::queue_io::input_owner::restart_seed::{
     self as seed, Admitted, Seed, SeedStatus,
 };
+use crate::services::discord::session_transition::SessionTransitionGuard;
 use crate::services::herdr_launch::clear_epoch::{self, Epoch};
 use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::restart_operation::Operation;
@@ -399,7 +400,7 @@ async fn end_exact<T, P>(
     shared: &Arc<SharedData>,
     target: Target,
     expected: http_force::Expected,
-    (reason, mut transition): (&str, Option<tokio::sync::OwnedMutexGuard<()>>),
+    (reason, mut transition): (&str, Option<SessionTransitionGuard>),
     postlude: P,
 ) -> Result<T, TerminationResult>
 where
@@ -461,7 +462,7 @@ impl Released for Rebound {
 pub(in crate::services::discord) async fn resume(
     shared: Arc<SharedData>,
     request: HostedResumeRequest,
-    transition: tokio::sync::OwnedMutexGuard<()>,
+    transition: SessionTransitionGuard,
 ) -> Result<HostedResumeResult, HostedResumeError> {
     tokio::spawn(resume_inner(shared, request, transition))
         .await
@@ -486,7 +487,7 @@ fn resume_close_error(result: TerminationResult) -> HostedResumeError {
 async fn resume_inner(
     shared: Arc<SharedData>,
     request: HostedResumeRequest,
-    transition: tokio::sync::OwnedMutexGuard<()>,
+    transition: SessionTransitionGuard,
 ) -> Result<HostedResumeResult, HostedResumeError> {
     let channel = request.channel;
     let provider = &request.provider;

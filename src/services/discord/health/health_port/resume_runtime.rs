@@ -75,7 +75,7 @@ pub trait ResumeRuntimePort: Send + Sync {
     fn resume_hosted(
         shared: &Arc<Self::Runtime>,
         request: HostedResumeRequest,
-        transition: tokio::sync::OwnedMutexGuard<()>,
+        transition: Self::TransitionGuard,
     ) -> HostedResumeFuture<'_>;
 
     fn retain_resume_runtime_owner_before_teardown(

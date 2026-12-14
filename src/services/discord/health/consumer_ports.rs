@@ -257,7 +257,7 @@ impl ResumeRuntimePort for HealthRegistry {
     fn resume_hosted(
         shared: &Arc<SharedData>,
         request: super::health_port::HostedResumeRequest,
-        transition: tokio::sync::OwnedMutexGuard<()>,
+        transition: Self::TransitionGuard,
     ) -> super::health_port::HostedResumeFuture<'_> {
         Box::pin(crate::services::discord::commands::resume_herdr(
             shared.clone(),

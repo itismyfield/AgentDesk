@@ -44,7 +44,7 @@ pub async fn recover_ended_with_transition(
     expected: Expected,
     shared: Arc<SharedData>,
     pool: &PgPool,
-    transition: &mut Option<tokio::sync::OwnedMutexGuard<()>>,
+    transition: &mut Option<SessionTransitionGuard>,
 ) -> Result<Option<RetiredExclusion>, TerminationResult> {
     use TerminationResult::{Indeterminate, Refused};
     let idle_only = transition.is_some();
