@@ -119,6 +119,11 @@ fn native_claude_tool_parent_span_roundtrips() {
 
 #[test]
 fn native_claude_deduplicates_proven_children_before_the_span_limit() {
+    assert_native_claude_child_spans(260, false);
+    assert_native_claude_child_spans(270, true);
+}
+
+fn assert_native_claude_child_spans(first_file_count: usize, inline_only: bool) {
     use serde_json::json;
 
     let temp = tempfile::tempdir().unwrap();
@@ -137,13 +142,13 @@ fn native_claude_deduplicates_proven_children_before_the_span_limit() {
         json!({"type":"progress","sessionId":"native","parentToolUseID":parent,
             "data":{"type":"agent_progress","agentId":child,"message":message}})
     };
-    let mut outer = progress("a", "first", row("Read", ids("outer", 1)));
+    let mut outer = progress("a", "child-a", row("Read", ids("outer", 1)));
     outer["agentId"] = json!("unrelated");
-    let mut nested = progress("a", "first", row("Read", ids("nested", 1)));
+    let mut nested = progress("a", "child-a", row("Read", ids("nested", 1)));
     nested["data"]["message"]["agentId"] = json!("unrelated");
     let agents = [
-        ("a", "first"),
-        ("b", "second"),
+        ("a", "child-a"),
+        ("b", "child-b"),
         ("c", "shared"),
         ("d", "shared"),
     ];
@@ -156,18 +161,20 @@ fn native_claude_deduplicates_proven_children_before_the_span_limit() {
         outer,
         nested,
         progress("c", "shared", row("Read", ids("duplicate", 1))),
-        progress("a", "first", row("Read", ids("conflict", 1))),
-        progress("b", "second", row("Read", ids("conflict", 1))),
-        progress("a", "first", row("Read", ids("first", 260))),
-        progress("a", "first", row("Read", ids("first", 260))),
-        progress("a", "first", row("Read", ids("inline", 1))),
+        progress("a", "child-a", row("Read", ids("conflict", 1))),
+        progress("b", "child-b", row("Read", ids("conflict", 1))),
+        progress("a", "child-a", row("Read", ids("child-a", 260))),
+        progress("a", "child-a", row("Read", ids("child-a", 260))),
     ];
+    if inline_only {
+        records.push(progress("a", "child-a", row("Read", ids("inline", 1))));
+    }
     for (parent, child) in agents {
         records.push(json!({"type":"user","sessionId":"native","toolUseResult":{"agentId":child},
             "message":{"role":"user","content":[{"type":"tool_result","tool_use_id":parent,"content":"done"}]}}));
     }
     let mut expected = Vec::new();
-    for (parent, child, count) in [("a", "first", 270), ("b", "second", 10)] {
+    for (parent, child, count) in [("a", "child-a", first_file_count), ("b", "child-b", 10)] {
         let spans = ids(child, count);
         let message = row("Read", spans.clone());
         std::fs::write(
@@ -191,7 +198,9 @@ fn native_claude_deduplicates_proven_children_before_the_span_limit() {
         .into_iter()
         .filter_map(|e| Some((e.span_id?, e.parent_span_id?)))
         .collect();
-    expected.insert(260, ("inline-0".to_string(), "a".to_string()));
+    if inline_only {
+        expected.insert(260, ("inline-0".to_string(), "a".to_string()));
+    }
     assert_eq!(actual, expected);
 }
 
