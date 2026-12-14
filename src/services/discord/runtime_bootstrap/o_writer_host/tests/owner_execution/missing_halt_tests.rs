@@ -191,7 +191,9 @@ pub(super) fn until(mut predicate: impl FnMut() -> bool) -> impl std::future::Fu
             }
         })
         .await
-        .unwrap_or_else(|error| panic!("{at}: production writer must reach the requested state: {error:?}"));
+        .unwrap_or_else(|error| {
+            panic!("{at}: production writer must reach the requested state: {error:?}")
+        });
     }
 }
 
@@ -587,7 +589,11 @@ async fn scenario(role: &str, wake: Wake) {
         drop(initial);
         let reopened = store.open_channel(&era, channel).unwrap().unwrap();
         let ledger = reopened.ledger();
-        assert_eq!(ledger.violation(), None, "invalid old output fixture for {wake:?}");
+        assert_eq!(
+            ledger.violation(),
+            None,
+            "invalid old output fixture for {wake:?}"
+        );
         assert_eq!(
             ledger.piece(0).unwrap().outcome,
             fresh_allowed.then_some(PieceOutcome::Posted(9000))

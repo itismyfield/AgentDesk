@@ -295,6 +295,12 @@ async fn cache_antigravity_usage(
     pg_pool: &PgPool,
     result: anyhow::Result<Buckets>,
 ) -> anyhow::Result<()> {
+    let fetched = chrono::Utc::now();
+    crate::services::turn_summary_line::quota::antigravity::publish(
+        None,
+        result.as_deref().ok(),
+        fetched,
+    );
     let buckets = result?;
     let data = serde_json::json!({ "buckets": buckets }).to_string();
     upsert_rate_limit_cache_entry(
@@ -302,7 +308,7 @@ async fn cache_antigravity_usage(
         ProviderKind::Antigravity.as_str(),
         "default",
         &data,
-        chrono::Utc::now().timestamp(),
+        fetched.timestamp(),
     )
     .await;
     Ok(())

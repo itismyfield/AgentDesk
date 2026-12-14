@@ -1,6 +1,8 @@
 //! Authorization combines static source policy with the live agent registry.
 
-use crate::domain::outbound::outbox::source::{is_allowed_static_source, is_static_notice_kind};
+use crate::domain::outbound::outbox::source::{
+    RETIRED_SEND_SOURCES, is_allowed_static_source, is_static_notice_kind,
+};
 use crate::services::discord::org_schema;
 
 pub const IMESSAGE_INPUT_NOTICE_SOURCE: &str = "imessage_input_notice";
@@ -76,7 +78,8 @@ pub fn validate_send_source_for(
     source: &str,
     caller: SendCallerClass,
 ) -> Result<(), SendSourcePolicyError> {
-    let exact = !source.is_empty() && source.trim() == source;
+    let exact =
+        !source.is_empty() && source.trim() == source && !RETIRED_SEND_SOURCES.contains(&source);
     let static_allowed = exact && is_allowed_static_source(source, caller.mask());
     let known_agent = exact && is_known_agent(source);
     if static_allowed || known_agent {
@@ -92,7 +95,7 @@ pub fn validate_send_source_for(
 #[cfg(test)]
 mod tests {
     use super::{SendCallerClass, validate_send_source_for};
-    use crate::domain::outbound::outbox::source::static_source_count;
+    use crate::domain::outbound::outbox::source::tests::static_source_count;
 
     const CURRENT_LOOPBACK_LABELS: &[&str] = &[
         "kanban-rules",
@@ -110,7 +113,6 @@ mod tests {
         "inventory",
     ];
     const NEW_LOOPBACK_LABELS: &[&str] = &[
-        "scheduled_message",
         "github_sync",
         "catch_up_too_old",
         "boot_custody_notice",
@@ -143,10 +145,10 @@ mod tests {
 
     #[test]
     fn producer_contract_lists_every_loopback_source() {
-        assert!(
-            validate_send_source_for("merge-automation", SendCallerClass::LoopbackInternal)
-                .is_err()
-        );
+        for &source in super::RETIRED_SEND_SOURCES {
+            assert!(validate_send_source_for(source, SendCallerClass::LoopbackInternal).is_err());
+            assert!(!super::is_static_notice_kind(source));
+        }
         let mut expected = CURRENT_LOOPBACK_LABELS.to_vec();
         expected.extend_from_slice(NEW_LOOPBACK_LABELS);
         for label in expected {

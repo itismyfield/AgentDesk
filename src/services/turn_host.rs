@@ -225,6 +225,17 @@ fn recorded_execution(host: &TurnHost, verified_bound: bool) -> Option<bool> {
     }
 }
 
+#[cfg(unix)]
+pub fn recorded_endpoint(channel: u64) -> Option<HerdrLaunchEndpoint> {
+    let facts = ThreadLaunchFacts::new(channel, ThreadLaunchQuery::Turn);
+    let ThreadLaunch::Herdr { endpoint, .. } = facts.preflight(Some(&ProviderKind::Antigravity))?
+    else {
+        return None;
+    };
+    (session_hosts::local_node().as_deref() == Some(endpoint.execution_node.as_str()))
+        .then(|| launch_endpoint(endpoint))
+}
+
 /// The turn host of `plan`'s turn. Without a recorded relay it is [`for_turn`]'s judgement; with
 /// one, a configured channel is judged on the relay's capability, never as tmux.
 pub async fn for_planned_turn(

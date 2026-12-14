@@ -84,6 +84,8 @@ pub mod herdr_registry_for_test {
 }
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub use herdr_host::HerdrHost;
+#[cfg(unix)]
+pub use idle_cleanup::agy_process_ended;
 pub use idle_cleanup::{IdleCleanupPreserved, IdleCleanupRequest, IdleWorkspaceSweep};
 
 #[cfg(unix)]
