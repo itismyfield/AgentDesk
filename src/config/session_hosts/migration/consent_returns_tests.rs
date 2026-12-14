@@ -103,8 +103,8 @@ async fn migration_returned_rollback_passes_only_its_binding_and_adopts_after_du
     let approvals_dir = tempfile::tempdir().unwrap();
     let approvals = FileApprovalStore(Some(approvals_dir.path().into()));
     let user = hosts(EndpointMode::UserDefault, "/adk/herdr/agentdesk.sock");
-    let legacy = hosts(EndpointMode::LegacyDedicated, "/adk/herdr/agentdesk.sock");
-    let other = hosts(EndpointMode::LegacyDedicated, "/adk/herdr/other.sock");
+    let next = hosts(EndpointMode::UserDefault, "/adk/herdr/next.sock");
+    let other = hosts(EndpointMode::UserDefault, "/adk/herdr/other.sock");
     let digest = |hosts: &BootSessionHosts| binding_digest(hosts, 41).unwrap();
     approvals
         .save(&user)
@@ -115,21 +115,19 @@ async fn migration_returned_rollback_passes_only_its_binding_and_adopts_after_du
     let a = denied.intents[0].clone();
     let state = || consents.load(&denied.key).unwrap().unwrap().resolution(&a);
     let refused = (user.clone(), Some("session_hosts_migration_refused"));
-    let (installed, reason, blockers) = boot(&approvals, &legacy, false).await;
+    let (installed, reason, blockers) = boot(&approvals, &next, false).await;
     assert_eq!((installed, reason), refused.clone(), "an unreturned hold");
     assert_eq!(blockers, vec!["channel 41 unresolved hold".to_string()]);
     let reserve = |target| vec![(a.clone(), Resolution::Returned { target })];
     let returned = consents.settle(&denied, &reserve(digest(&other))).unwrap();
-    let (installed, reason, _) = boot(&approvals, &legacy, false).await;
+    let (installed, reason, _) = boot(&approvals, &next, false).await;
     assert_eq!((installed, reason), refused.clone(), "another binding");
-    consents
-        .settle(&returned, &reserve(digest(&legacy)))
-        .unwrap();
-    let (installed, reason, blockers) = boot(&approvals, &legacy, true).await;
+    consents.settle(&returned, &reserve(digest(&next))).unwrap();
+    let (installed, reason, blockers) = boot(&approvals, &next, true).await;
     assert_eq!((installed, reason), refused, "a live row still refuses");
     assert_eq!(blockers, vec!["channel 41 row 7".to_string()]);
     FAIL_CURRENT_SYNC.with(|fault| fault.set(true));
-    let (installed, reason, _) = boot(&approvals, &legacy, false).await;
+    let (installed, reason, _) = boot(&approvals, &next, false).await;
     assert_eq!(
         (installed, reason),
         (user.clone(), Some("approval_snapshot_not_durable"))
@@ -137,25 +135,25 @@ async fn migration_returned_rollback_passes_only_its_binding_and_adopts_after_du
     assert_eq!(
         state(),
         Some(Resolution::Returned {
-            target: digest(&legacy)
+            target: digest(&next)
         }),
         "an approval that is not durable adopts nothing"
     );
-    let (installed, reason, _) = boot(&approvals, &legacy, false).await;
-    assert_eq!((installed, reason), (legacy.clone(), None));
+    let (installed, reason, _) = boot(&approvals, &next, false).await;
+    assert_eq!((installed, reason), (next.clone(), None));
     let adopted = Resolution::Adopted {
-        target: digest(&legacy),
+        target: digest(&next),
     };
     assert_eq!(state(), Some(adopted));
     let (installed, reason, _) = boot(&approvals, &user, false).await;
     assert_eq!(
         (installed, reason),
-        (legacy.clone(), Some("session_hosts_migration_refused")),
-        "an open return refuses the user-default re-switch"
+        (next.clone(), Some("session_hosts_migration_refused")),
+        "an open return refuses the re-switch"
     );
     let latest = consents.load(&denied.key).unwrap().unwrap();
     let closed = Resolution::Closed {
-        target: digest(&legacy),
+        target: digest(&next),
     };
     consents.settle(&latest, &[(a.clone(), closed)]).unwrap();
     let (installed, reason, _) = boot(&approvals, &user, false).await;

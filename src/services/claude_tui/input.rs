@@ -163,13 +163,7 @@ fn plan_submit_bytes(prompt: &str) -> Result<Vec<TuiInputAction>, String> {
     Ok(actions)
 }
 
-// #3034: test-only — pins the Escape cancel-key plan; production cancel now
-// routes through the orchestrator, not this helper.
-#[allow(dead_code)]
-pub fn plan_cancel() -> Vec<TuiInputAction> {
-    vec![TuiInputAction::Escape]
-}
-
+#[cfg(test)]
 pub fn send_followup_prompt(
     session_name: &str,
     prompt: &str,
@@ -306,13 +300,6 @@ fn prompt_draft_cleanup_actions(snapshot: &PromptReadinessSnapshot) -> Vec<TuiIn
 
 pub(crate) fn claude_prompt_draft_backspace_budget_from_tail(pane_tail: &str) -> Option<usize> {
     crate::services::tmux_common::tmux_capture_claude_tui_prompt_draft_backspace_budget(pane_tail)
-}
-
-// #3034: test-only thin wrapper retained to pin the tmux_common backspace
-// budget contract from this module's test suite.
-#[allow(dead_code)]
-pub(crate) fn claude_prompt_draft_backspace_budget_from_line(line: &str) -> Option<usize> {
-    crate::services::tmux_common::claude_tui_prompt_draft_backspace_budget_from_line(line)
 }
 
 fn check_prompt_cancel(cancel_token: Option<&CancelToken>) -> Result<(), String> {

@@ -1,8 +1,11 @@
 use std::io::BufRead;
 use std::path::{Path, PathBuf};
+#[cfg(test)]
 use std::sync::mpsc::Sender;
 
+#[cfg(test)]
 use crate::services::agent_protocol::StreamMessage;
+#[cfg(test)]
 use crate::services::session_backend::{
     StreamLineState, process_claude_transcript_line as process_stream_line,
 };
@@ -10,10 +13,7 @@ use chrono::{DateTime, Utc};
 
 pub use crate::services::tui_o::shadow::identity::visible_assistant_block_text;
 
-// #3034: test-only replay surface — `replay_transcript_file` and its outcome
-// type are exercised by the transcript-parser regression suite but not wired to
-// a production caller (replay now happens via the streaming session backend).
-#[allow(dead_code)]
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TranscriptReplayOutcome {
     pub bytes_read: u64,
@@ -60,9 +60,7 @@ pub fn claude_transcript_path_candidates(
         .collect()
 }
 
-// #3034: test-only single-candidate helper; production resolves transcripts via
-// `claude_project_dir_candidates_for_cwd` (the multi-candidate form).
-#[allow(dead_code)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn claude_project_dir_for_cwd(
     cwd: &Path,
     claude_home: Option<&Path>,
@@ -351,9 +349,7 @@ fn claude_transcript_may_be_tui(path: &Path) -> bool {
     )
 }
 
-// #3034: test-only — see `TranscriptReplayOutcome` note. Pins the JSONL replay
-// parser contract; no production caller (streaming backend owns live replay).
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn replay_transcript_file(
     transcript_path: &Path,
     sender: &Sender<StreamMessage>,
