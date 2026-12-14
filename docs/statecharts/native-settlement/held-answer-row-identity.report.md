@@ -27,3 +27,5 @@ The `cache busy` refusal itself is retried on the next writer poll (`src/service
 ## Execution evidence
 
 The regression `a_held_answer_keeps_the_row_its_native_custody_can_release` in `src/services/discord/session_relay_sink/o_adoption_e2e_tests.rs` holds a candidate answer whose transcript is reached through a symlinked directory. It then asks native custody to admit an operator release with the pinned row. A row with another execution nonce is refused, and the episode's own row is admitted.
+
+GCP job `i8081-tcr-rg2` at `f248899da0fdab476dac6287172f57d41e8a30e3` passed `cargo check --workspace --lib --tests` and the 13 existing `adoption::` E2E tests with the fix. GCP job `i8081-tcr-rg4` at `c6a023cf28c501066192adbb4006b93320b1b407` passed the regression with the fix (`STEP=green STEP_RC=0`). With the pin line restored to the canonical write inside the job, the same test failed at the own-row admission with `Err("native control row belongs to another execution")` (`STEP=red STEP_RC=101`), the refusal logged by the incident's operator release.
