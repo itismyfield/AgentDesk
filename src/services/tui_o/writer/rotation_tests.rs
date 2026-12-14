@@ -149,7 +149,9 @@ fn interrupted_binding_publication_recovers_the_whole_clear_or_rebind() {
         rotation::{BOUNDARY_FILE, Boundary, CHECKPOINT_FILE},
         spool::source_key,
     };
-    use crate::services::tui_o::writer::{pieces::UnitDeriver, rotation::Sources, test_support::transition::hop_at};
+    use crate::services::tui_o::writer::{
+        pieces::UnitDeriver, rotation::Sources, test_support::transition::hop_at,
+    };
     use std::{collections::VecDeque, io::ErrorKind};
 
     for rebound in [false, true] {
@@ -164,7 +166,9 @@ fn interrupted_binding_publication_recovers_the_whole_clear_or_rebind() {
             let fresh = || Sources::new(CHANNEL, ShadowProvider::Claude, bindings.clone());
             let mut sources = fresh();
             let mut writer = harness.writer();
-            sources.resume(&mut writer, &mut deriver, &mut owed).unwrap();
+            sources
+                .resume(&mut writer, &mut deriver, &mut owed)
+                .unwrap();
             sources.follow(&mut writer).unwrap();
             if rebound {
                 bindings.commit(hop_at(2, pane, Some(&a), &b, BindingCause::Clear, hook));
@@ -173,66 +177,116 @@ fn interrupted_binding_publication_recovers_the_whole_clear_or_rebind() {
                 drop((writer, sources));
                 writer = harness.writer();
                 sources = fresh();
-                sources.resume(&mut writer, &mut deriver, &mut owed).unwrap();
+                sources
+                    .resume(&mut writer, &mut deriver, &mut owed)
+                    .unwrap();
             }
             let (previous, old, new) = if rebound { (2, &b, &a) } else { (1, &a, &b) };
             let next = previous + 1;
             let before = writer.store().rotation().unwrap();
             let before_cursor = writer.store().cursor(new).cloned();
-            assert_eq!(before_cursor.as_ref().map(|cursor| cursor.retired), rebound.then_some(true));
-            let dir = harness._runtime.path().join(STORE_DIR_NAME).join(CHANNEL.to_string());
-            let step = if cut == "before" { fault::Step::RefreshBeforeIntent } else { fault::Step::ReplaceDirSync };
+            assert_eq!(
+                before_cursor.as_ref().map(|cursor| cursor.retired),
+                rebound.then_some(true)
+            );
+            let dir = harness
+                ._runtime
+                .path()
+                .join(STORE_DIR_NAME)
+                .join(CHANNEL.to_string());
+            let step = if cut == "before" {
+                fault::Step::RefreshBeforeIntent
+            } else {
+                fault::Step::ReplaceDirSync
+            };
             let path = if cut == "before" { dir } else { dir.join(cut) };
             let plant = fault::plant(&path, step, ErrorKind::StorageFull, Some(1));
             bindings.commit(hop_at(
-                next, pane, Some(old), new, BindingCause::Clear, hook,
+                next,
+                pane,
+                Some(old),
+                new,
+                BindingCause::Clear,
+                hook,
             ));
-            assert!(sources.follow(&mut writer).is_err(), "{cut}, rebound={rebound}");
+            assert!(
+                sources.follow(&mut writer).is_err(),
+                "{cut}, rebound={rebound}"
+            );
             assert_eq!(writer.store().io_failure(), Some(ErrorKind::StorageFull));
             drop((plant, writer, sources));
 
             if cut == "before" {
-                assert_eq!(harness.store.peek_binding_checkpoint(CHANNEL).unwrap(), Some(previous));
+                assert_eq!(
+                    harness.store.peek_binding_checkpoint(CHANNEL).unwrap(),
+                    Some(previous)
+                );
                 assert_eq!(harness.store.peek_rotation(CHANNEL).unwrap(), before);
                 let mut writer = harness.writer();
                 assert_eq!(writer.store().cursor(new), before_cursor.as_ref());
                 let mut sources = fresh();
-                sources.resume(&mut writer, &mut deriver, &mut owed).unwrap();
+                sources
+                    .resume(&mut writer, &mut deriver, &mut owed)
+                    .unwrap();
                 sources.follow(&mut writer).unwrap();
             } else {
                 let blocked = |error| matches!(error, StoreError::Io(error) if error.kind() == ErrorKind::WouldBlock);
                 assert!(blocked(harness.store.peek_rotation(CHANNEL).unwrap_err()));
-                assert!(blocked(harness.store.peek_binding_checkpoint(CHANNEL).unwrap_err()));
+                assert!(blocked(
+                    harness.store.peek_binding_checkpoint(CHANNEL).unwrap_err()
+                ));
                 assert!(blocked(harness.store.peek_cursors(CHANNEL).unwrap_err()));
             }
 
             let opened = harness.channel();
             let rotation = opened.rotation().unwrap();
             let link = rotation.successors.get(&source_key(old)).unwrap();
-            assert_eq!((&link.source, link.seq, link.proof), (new, Some(next), Some(next)));
+            assert_eq!(
+                (&link.source, link.seq, link.proof),
+                (new, Some(next), Some(next))
+            );
             assert!(!rotation.successors.contains_key(&source_key(new)));
             assert!(!opened.cursor(new).unwrap().retired);
             if let Some(mut before) = before_cursor {
                 before.retired = false;
                 assert_eq!(opened.cursor(new), Some(&before));
             } else {
-                assert_eq!(rotation.link(new).unwrap().boundary, Boundary::Owed { from: 0 });
+                assert_eq!(
+                    rotation.link(new).unwrap().boundary,
+                    Boundary::Owed { from: 0 }
+                );
                 assert_eq!(opened.cursor(new).unwrap().captured_through, 0);
             }
-            assert_eq!(opened.binding_snapshot().unwrap(), (rotation.clone(), Some(next), true));
+            assert_eq!(
+                opened.binding_snapshot().unwrap(),
+                (rotation.clone(), Some(next), true)
+            );
             drop(opened);
             assert_eq!(harness.store.peek_rotation(CHANNEL).unwrap(), rotation);
-            assert_eq!(harness.store.peek_binding_checkpoint(CHANNEL).unwrap(), Some(next));
+            assert_eq!(
+                harness.store.peek_binding_checkpoint(CHANNEL).unwrap(),
+                Some(next)
+            );
 
             bindings.commit(hop_at(
-                next + 1, pane, Some(new), &c, BindingCause::Clear, hook,
+                next + 1,
+                pane,
+                Some(new),
+                &c,
+                BindingCause::Clear,
+                hook,
             ));
             let mut writer = harness.writer();
             let mut sources = fresh();
-            sources.resume(&mut writer, &mut deriver, &mut owed).unwrap();
+            sources
+                .resume(&mut writer, &mut deriver, &mut owed)
+                .unwrap();
             sources.follow(&mut writer).unwrap();
             assert_eq!(writer.store().binding_checkpoint().unwrap(), Some(next + 1));
-            assert_eq!(writer.store().rotation().unwrap().successors[&source_key(old)], *link);
+            assert_eq!(
+                writer.store().rotation().unwrap().successors[&source_key(old)],
+                *link
+            );
         }
     }
 }

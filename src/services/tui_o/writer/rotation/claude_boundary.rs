@@ -28,7 +28,8 @@ impl<B: BindingEvents> Sources<B> {
             *new = source.clone();
             *parent = parent_hint.cloned();
         }
-        store.plan_provisional_hot_link(link, &event)
+        store
+            .plan_provisional_hot_link(link, &event)
             .map_err(halted("explicit boundary refinement"))
     }
 

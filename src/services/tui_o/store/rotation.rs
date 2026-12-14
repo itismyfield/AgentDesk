@@ -219,7 +219,10 @@ pub(super) struct BindingPublication {
 
 impl BindingPublication {
     pub(super) fn install(self, dir: &Path) -> Result<(), StoreError> {
-        if dir.file_name().and_then(|name| name.to_str()).and_then(|name| name.parse().ok())
+        if dir
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.parse::<u64>().ok())
             != Some(self.checkpoint.channel)
             || !self.checkpoint.atomic
         {
@@ -243,7 +246,10 @@ impl Checkpoint {
     }
 
     fn write(self, dir: &Path) -> Result<(), StoreError> {
-        Ok(durable::replace(&dir.join(CHECKPOINT_FILE), &serde_json::to_vec(&self)?)?)
+        Ok(durable::replace(
+            &dir.join(CHECKPOINT_FILE),
+            &serde_json::to_vec(&self)?,
+        )?)
     }
 }
 
@@ -254,7 +260,10 @@ pub(crate) struct RefinedLink {
 }
 
 fn replace_rotation(dir: &Path, next: &Rotation) -> Result<(), StoreError> {
-    Ok(durable::replace(&dir.join(BOUNDARY_FILE), &serde_json::to_vec(next)?)?)
+    Ok(durable::replace(
+        &dir.join(BOUNDARY_FILE),
+        &serde_json::to_vec(next)?,
+    )?)
 }
 
 fn immutable_boundaries(
@@ -269,7 +278,9 @@ fn immutable_boundaries(
                 || refined.is_some_and(|edit| &edit.before == link && &edit.after == next)
         });
         if !kept {
-            return Err(StoreError::Rejected(format!("boundary of {key} is decided")));
+            return Err(StoreError::Rejected(format!(
+                "boundary of {key} is decided"
+            )));
         }
     }
     Ok(())
@@ -278,18 +289,18 @@ fn immutable_boundaries(
 impl ChannelStore {
     pub fn binding_checkpoint(&self) -> Result<Option<u64>, StoreError> {
         let _publication = super::source_refresh::snapshot(&self.dir)?;
-        Checkpoint::read(&self.dir, self.init.channel).map(|read| read.map(|checkpoint| checkpoint.seq))
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn set_binding_checkpoint(&mut self, seq: u64) -> Result<(), StoreError> {
-        self.mutate(|store| Checkpoint { channel: store.init.channel, seq, atomic: false }.write(&store.dir))
+        Checkpoint::read(&self.dir, self.init.channel)
+            .map(|read| read.map(|checkpoint| checkpoint.seq))
     }
 
     pub(crate) fn binding_snapshot(&self) -> Result<(Rotation, Option<u64>, bool), StoreError> {
         let _publication = super::source_refresh::snapshot(&self.dir)?;
         let checkpoint = Checkpoint::read(&self.dir, self.init.channel)?;
-        Ok((self.rotation_unlocked()?, checkpoint.map(|p| p.seq), checkpoint.is_some_and(|p| p.atomic)))
+        Ok((
+            self.rotation_unlocked()?,
+            checkpoint.map(|p| p.seq),
+            checkpoint.is_some_and(|p| p.atomic),
+        ))
     }
 
     pub(super) fn rotation_unlocked(&self) -> Result<Rotation, StoreError> {
@@ -321,8 +332,14 @@ impl ChannelStore {
             let current = store.rotation_unlocked()?;
             let previous = Checkpoint::read(&store.dir, store.init.channel)?;
             if let Some(previous) = previous {
-                if seq < previous.seq || previous.atomic && seq == previous.seq && (current != *next || cursor.is_some()) {
-                    return Err(StoreError::Rejected("binding checkpoint is no longer current".into()));
+                if seq < previous.seq
+                    || previous.atomic
+                        && seq == previous.seq
+                        && (current != *next || cursor.is_some())
+                {
+                    return Err(StoreError::Rejected(
+                        "binding checkpoint is no longer current".into(),
+                    ));
                 }
                 if previous.atomic && seq == previous.seq {
                     return Ok(());
@@ -335,15 +352,22 @@ impl ChannelStore {
                 return Err(StoreError::Rejected("boundary refinement changed".into()));
             }
             immutable_boundaries(&current, next, refined.as_ref())?;
-            let checkpoint = Checkpoint { channel: store.init.channel, seq, atomic: true };
+            let checkpoint = Checkpoint {
+                channel: store.init.channel,
+                seq,
+                atomic: true,
+            };
             if current == *next && cursor.is_none() {
                 return checkpoint.write(&store.dir);
             }
-            super::source_refresh::publish_binding(&store.dir, BindingPublication {
-                checkpoint,
-                rotation: next.clone(),
-                cursor: cursor.clone(),
-            })?;
+            super::source_refresh::publish_binding(
+                &store.dir,
+                BindingPublication {
+                    checkpoint,
+                    rotation: next.clone(),
+                    cursor: cursor.clone(),
+                },
+            )?;
             if let Some(cursor) = cursor {
                 store.install_binding_cursor(cursor);
             }
@@ -452,37 +476,39 @@ impl ChannelStore {
         self.mutate(|store| {
             let _publication = super::source_refresh::lock_for_publish(&store.dir)?;
             let mut rotation = store.rotation_unlocked()?;
-        let mut applied = Vec::new();
-        for link in rotation.links.values_mut() {
-            if !selected(&link.source) {
-                continue;
-            }
-            let from = store.ledger.boundary_resolved(&link.source);
-            if let (Boundary::Pending { .. }, Some(from)) = (&link.boundary, from) {
-                if let Some(evidence) = store.ledger.boundary_evidence(&link.source) {
-                    if link.hot_candidate.as_ref() != Some(&evidence.candidate)
-                        || link.seq != evidence.seq
-                        || evidence.candidate.channel != store.init.channel
-                        || evidence.candidate.parent == link.source
-                        || from >= evidence.through
-                    {
-                        return Err(damage("automatic boundary evidence does not match link"));
-                    }
-                    if !selected(&evidence.candidate.parent) {
-                        return Err(StoreError::Rejected("boundary parent is suspended".into()));
-                    }
-                    link.parent = Some(evidence.candidate.parent.clone());
-                } else {
-                    link.hot_candidate = None;
+            let mut applied = Vec::new();
+            for link in rotation.links.values_mut() {
+                if !selected(&link.source) {
+                    continue;
                 }
-                link.boundary = Boundary::Owed { from };
-                applied.push(link.source.clone());
+                let from = store.ledger.boundary_resolved(&link.source);
+                if let (Boundary::Pending { .. }, Some(from)) = (&link.boundary, from) {
+                    if let Some(evidence) = store.ledger.boundary_evidence(&link.source) {
+                        if link.hot_candidate.as_ref() != Some(&evidence.candidate)
+                            || link.seq != evidence.seq
+                            || evidence.candidate.channel != store.init.channel
+                            || evidence.candidate.parent == link.source
+                            || from >= evidence.through
+                        {
+                            return Err(damage("automatic boundary evidence does not match link"));
+                        }
+                        if !selected(&evidence.candidate.parent) {
+                            return Err(StoreError::Rejected(
+                                "boundary parent is suspended".into(),
+                            ));
+                        }
+                        link.parent = Some(evidence.candidate.parent.clone());
+                    } else {
+                        link.hot_candidate = None;
+                    }
+                    link.boundary = Boundary::Owed { from };
+                    applied.push(link.source.clone());
+                }
             }
-        }
-        if !applied.is_empty() {
-            replace_rotation(&store.dir, &rotation)?;
-        }
-        Ok(applied)
+            if !applied.is_empty() {
+                replace_rotation(&store.dir, &rotation)?;
+            }
+            Ok(applied)
         })
     }
 

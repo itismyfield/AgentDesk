@@ -78,7 +78,10 @@ impl<B: BindingEvents> Sources<B> {
         };
         resolved.map_err(halted("resolved boundary"))?;
         renumbered::unique(writer.store().cursors()).map_err(halt)?;
-        let (rotation, checkpoint, atomic) = writer.store().binding_snapshot().map_err(halted("rotation"))?;
+        let (rotation, checkpoint, atomic) = writer
+            .store()
+            .binding_snapshot()
+            .map_err(halted("rotation"))?;
         self.rotation = rotation;
         self.checkpoint = checkpoint;
         let logged = self.read_log(writer, 0)?;
