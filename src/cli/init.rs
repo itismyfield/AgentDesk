@@ -551,6 +551,7 @@ fn render_launchd_env_entries_xml(env_file: &Path, excluded_keys: &[&str]) -> St
     xml
 }
 
+#[cfg(target_os = "macos")]
 fn read_launchd_env_entries(env_file: &Path) -> Vec<(String, String)> {
     let Ok(contents) = fs::read_to_string(env_file) else {
         return Vec::new();
@@ -562,6 +563,7 @@ fn read_launchd_env_entries(env_file: &Path) -> Vec<(String, String)> {
         .collect()
 }
 
+#[cfg(target_os = "macos")]
 fn parse_launchd_env_line(line: &str) -> Option<(String, String)> {
     let mut line = line.trim().trim_end_matches('\r');
     if line.is_empty() || line.starts_with('#') {
@@ -594,6 +596,7 @@ fn parse_launchd_env_line(line: &str) -> Option<(String, String)> {
     Some((key.to_string(), value))
 }
 
+#[cfg(target_os = "macos")]
 fn xml_escape(value: &str) -> String {
     value
         .replace('&', "&amp;")

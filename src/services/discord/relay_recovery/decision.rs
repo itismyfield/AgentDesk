@@ -212,15 +212,6 @@ pub(super) const ORPHAN_TOKEN_REACHABILITY_UNOBSERVED: &str =
     "axis_b_orphan_token_reachability_unobserved";
 pub(super) const ORPHAN_TOKEN_EPISODE_UNMEASURED: &str = "axis_b_orphan_token_episode_unmeasured";
 
-/// Orphan-token refusals whose deciding operand was never measured; each one
-/// leaves the anchor held rather than retiring it without a witness (I20).
-pub(in crate::services::discord) const ORPHAN_TOKEN_UNMEASURED_REFUSALS: [&str; 4] = [
-    ORPHAN_TOKEN_PRODUCER_LIVENESS_UNMEASURED,
-    ORPHAN_TOKEN_SNAPSHOT_ABSENT,
-    ORPHAN_TOKEN_REACHABILITY_UNOBSERVED,
-    ORPHAN_TOKEN_EPISODE_UNMEASURED,
-];
-
 /// No unix-only reachability ledger means no warrant: automatic orphan clears are withheld (I20).
 #[cfg(any(test, not(unix)))]
 pub(super) fn withhold_orphan_token_clear_without_ledger(

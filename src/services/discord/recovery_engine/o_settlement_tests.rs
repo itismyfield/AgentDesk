@@ -1,13 +1,8 @@
-use super::completion_delivery::BEFORE_CLAIM;
 use super::*;
 use crate::services::discord::outbound::{
     completed_turn_ledger, o_delivery_evidence::tests::Fixture,
 };
 use crate::services::tui_o::cutover::test_override::force_channels;
-
-thread_local! {
-    static TAKEOVER: std::cell::RefCell<Option<crate::services::tui_o::cutover::test_override::ChannelsGuard>> = const { std::cell::RefCell::new(None) };
-}
 
 #[tokio::test]
 async fn i7441b_recovery_early_o_return_preserves_context_without_marker_receipt() {
