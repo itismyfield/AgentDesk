@@ -59,6 +59,7 @@ pub const FIELDS: &[FieldReload] = &[
     row("agents.*.department", Live, "`src/config/agent_memory.rs` AgentDef (parsed for compatibility only)"),
     row("agents.*.avatar_emoji", SeededAtBoot, "`src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (agents.avatar_emoji)"),
     row("agents.*.preferred_intake_node_labels", SeededAtBoot, "`src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (COALESCE: absent key keeps DB value)"),
+    row("github.repo_aliases", Restart, "`src/server/routes/github.rs` issue create resolves aliases from boot config"),
     row("github.repos", SeededAtBoot, "`src/services/settings/startup.rs` startup_reseed (register_repo INSERT ... ON CONFLICT DO NOTHING into github_repos)"),
     row("github.repo_dirs", Restart, "`src/services/cluster/readiness.rs` collect (config captured by readiness::spawn_probe at node_registry::bootstrap)"),
     row("github.sync_interval_minutes", Restart, "`src/server/worker_registry/registry.rs` start_worker (GithubSync arm captures sync_interval)"),

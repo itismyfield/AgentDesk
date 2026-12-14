@@ -129,7 +129,7 @@ fn runtime_cache_copies_of_vault_listed_skills_are_not_unlisted() {
     let runtime = temp.path().join("runtime");
     let home = temp.path().join("home");
     let cache = crate::runtime_layout::managed_skills_root(&runtime);
-    let vault = home.join("ObsidianVault/RemoteVault/99_Skills");
+    let vault = temp.path().join("configured-source");
     for dir in [&cache, &vault] {
         std::fs::create_dir_all(dir).unwrap();
     }
@@ -164,7 +164,11 @@ fn runtime_cache_copies_of_vault_listed_skills_are_not_unlisted() {
             ids.clone(),
             Some(ids),
             Some(BTreeSet::new()),
-            skills::skill_manifest_paths(Some(runtime.clone()), Some(home.clone())),
+            skills::skill_manifest_paths(
+                Some(runtime.clone()),
+                Some(home.clone()),
+                Some(vault.clone()),
+            ),
         ))
     };
     let clean = audit();
@@ -190,7 +194,7 @@ fn source_directories_still_require_their_own_manifest() {
     let runtime = temp.path().join("runtime");
     let home = temp.path().join("home");
     let cache = crate::runtime_layout::managed_skills_root(&runtime);
-    let vault = home.join("ObsidianVault/RemoteVault/99_Skills");
+    let vault = temp.path().join("configured-source");
     std::fs::create_dir_all(&cache).unwrap();
     std::fs::create_dir_all(vault.join("borrowed")).unwrap();
     std::fs::write(cache.join("manifest.json"), r#"{"skills":{"borrowed":{}}}"#).unwrap();
@@ -201,7 +205,7 @@ fn source_directories_still_require_their_own_manifest() {
         ids.clone(),
         Some(ids),
         Some(BTreeSet::new()),
-        skills::skill_manifest_paths(Some(runtime), Some(home)),
+        skills::skill_manifest_paths(Some(runtime), Some(home), Some(vault.clone())),
     ));
     assert_eq!(report.to_json()["findings"].as_array().unwrap().len(), 1);
     // Compare as paths: the vault root is built from separate components on Windows.

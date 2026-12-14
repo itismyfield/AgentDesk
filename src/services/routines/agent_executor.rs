@@ -17,7 +17,7 @@ mod surface;
 pub mod test_support;
 mod thread_target;
 use reliability::{current_attempt_started_at, provider_error_from_completion};
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use sqlx::PgPool;
 use std::sync::Arc;
 
@@ -1374,7 +1374,7 @@ fn pending_checkpoint_for_completion(
 ) -> Option<Value> {
     let checkpoint = pending_checkpoint(result_json)?;
     if completion.evidence.confirms_assistant_delivery() {
-        Some(finalize_family_profile_probe_pending_delivery(checkpoint))
+        Some(super::action::checkpoint::after_confirmed_delivery(checkpoint))
     } else {
         Some(checkpoint)
     }
@@ -1533,67 +1533,6 @@ fn claimed_from_running_run(run: &RunningAgentRoutineRun) -> ClaimedRoutineRun {
         timeout_secs: run.timeout_secs,
         lease_expires_at: Utc::now(),
     }
-}
-
-fn finalize_family_profile_probe_pending_delivery(mut checkpoint: Value) -> Value {
-    let Some(object) = checkpoint.as_object_mut() else {
-        return checkpoint;
-    };
-    let Some(pending_delivery) = object.remove("pendingDelivery") else {
-        return checkpoint;
-    };
-    if pending_delivery.get("kind").and_then(Value::as_str) != Some("family-profile-probe") {
-        object.insert("pendingDelivery".to_string(), pending_delivery);
-        return checkpoint;
-    }
-
-    let Some(trigger_date) = pending_delivery
-        .get("triggerDate")
-        .and_then(Value::as_str)
-        .map(str::to_string)
-    else {
-        object.insert("pendingDelivery".to_string(), pending_delivery);
-        return checkpoint;
-    };
-    let triggered_at = pending_delivery
-        .get("triggeredAt")
-        .and_then(Value::as_str)
-        .map(str::to_string);
-
-    object.insert(
-        "lastTriggeredDate".to_string(),
-        Value::String(trigger_date.clone()),
-    );
-    if let Some(triggered_at) = triggered_at.clone() {
-        object.insert("lastTriggeredAt".to_string(), Value::String(triggered_at));
-    }
-
-    let mut history = object
-        .get("history")
-        .and_then(Value::as_array)
-        .map(|items| {
-            let start = items.len().saturating_sub(199);
-            items[start..].to_vec()
-        })
-        .unwrap_or_default();
-    let mut item = Map::new();
-    if let Some(target_key) = pending_delivery.get("targetKey").cloned() {
-        item.insert("targetKey".to_string(), target_key);
-    }
-    if let Some(target) = pending_delivery.get("target").cloned() {
-        item.insert("target".to_string(), target);
-    }
-    item.insert("triggerDate".to_string(), Value::String(trigger_date));
-    if let Some(triggered_at) = triggered_at {
-        item.insert("triggeredAt".to_string(), Value::String(triggered_at));
-    }
-    if let Some(plan) = pending_delivery.get("plan").cloned() {
-        item.insert("plan".to_string(), plan);
-    }
-    history.push(Value::Object(item));
-    object.insert("history".to_string(), Value::Array(history));
-
-    checkpoint
 }
 
 fn pending_next_due_at(result_json: Option<&Value>) -> Option<DateTime<Utc>> {
@@ -1849,126 +1788,79 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn pending_checkpoint_finalizes_family_profile_probe_after_confirmed_delivery() {
+    fn pending_checkpoint_uses_routine_replacement_after_confirmed_delivery() {
+        let before = json!({
+            "attempt": 4,
+            "checkpointAfterDelivery": { "cursor": 5 }
+        });
         let completion = completion_with_evidence(AgentTurnCompletionEvidence::AssistantTranscript);
-        let result = pending_checkpoint_for_completion(
-            Some(&json!({
-                "checkpoint": {
-                    "plan": {"date": "2026-05-30", "hour": 12, "minute": 0},
-                    "history": [{"targetKey": "obujang", "triggerDate": "2026-05-29"}],
-                    "pendingDelivery": {
-                        "kind": "family-profile-probe",
-                        "targetKey": "obujang",
-                        "target": "000000000000847601",
-                        "triggerDate": "2026-05-30",
-                        "triggeredAt": "2026-05-30T12:00:00+09:00",
-                        "plan": {"date": "2026-05-30", "hour": 12, "minute": 0}
-                    }
-                }
-            })),
-            &completion,
-        )
-        .expect("checkpoint");
-
         assert_eq!(
-            result.get("lastTriggeredDate").and_then(Value::as_str),
-            Some("2026-05-30")
-        );
-        assert_eq!(
-            result.get("lastTriggeredAt").and_then(Value::as_str),
-            Some("2026-05-30T12:00:00+09:00")
-        );
-        assert!(
-            result.get("pendingDelivery").is_none(),
-            "confirmed delivery must clear the pending marker"
-        );
-        let history = result
-            .get("history")
-            .and_then(Value::as_array)
-            .expect("history");
-        assert_eq!(history.len(), 2);
-        assert_eq!(
-            history[1].get("targetKey").and_then(Value::as_str),
-            Some("obujang")
+            pending_checkpoint_for_completion(Some(&json!({ "checkpoint": before })), &completion),
+            Some(json!({ "cursor": 5 }))
         );
     }
 
     #[test]
-    fn fresh_dm_probe_transcript_completion_promotes_pending_delivery_marker() {
-        let completion = completion_with_evidence(AgentTurnCompletionEvidence::AssistantTranscript);
-        let result = pending_checkpoint_for_completion(
-            Some(&json!({
-                "status": "started",
-                "turn_id": "discord:500:run-family-profile",
-                "agent_id": "family-counsel",
-                "provider": "codex",
-                "channel_id": "500",
-                "parent_channel_id": "100",
-                "dm_user_id": "000000000000847601",
-                "is_dm": true,
-                "routine_id": "routine-family-profile",
-                "run_id": "run-family-profile",
-                "script_ref": "family-profile-probe-obujang.js",
-                "execution_strategy": "fresh",
-                "completion_evidence": "session_transcripts",
-                "fresh_context_guaranteed": true,
-                "checkpoint": {
-                    "plan": {"date": "2026-05-30", "hour": 12, "minute": 0},
-                    "pendingDelivery": {
-                        "kind": "family-profile-probe",
-                        "targetKey": "obujang",
-                        "target": "000000000000847601",
-                        "triggerDate": "2026-05-30",
-                        "triggeredAt": "2026-05-30T12:00:00+09:00",
-                        "plan": {"date": "2026-05-30", "hour": 12, "minute": 0}
-                    }
-                }
-            })),
-            &completion,
-        )
-        .expect("checkpoint");
+    fn confirmed_delivery_cannot_replace_the_engine_quiet_window() {
+        use super::super::action::checkpoint::{settled_checkpoint, with_quiet_until};
 
-        assert_eq!(
-            result.get("lastTriggeredDate").and_then(Value::as_str),
-            Some("2026-05-30")
+        let until = "2026-05-30T03:00:00Z".parse::<DateTime<Utc>>().unwrap();
+        let completion = completion_with_evidence(AgentTurnCompletionEvidence::AssistantTranscript);
+        let checkpoint = json!({
+            "checkpointAfterDelivery": {
+                "cursor": 5,
+                "$adk": { "quiet_until": "2099-01-01T00:00:00Z", "checkpoint": ["spoofed"] }
+            }
+        });
+        let before = with_quiet_until(Some(checkpoint), until);
+        let pending = pending_checkpoint_for_completion(
+            Some(&json!({ "checkpoint": before })),
+            &completion,
         );
-        assert!(
-            result.get("pendingDelivery").is_none(),
-            "fresh DM transcript evidence must consume the pending delivery marker"
+        assert_eq!(
+            settled_checkpoint(
+                pending,
+                Some(&json!({ "completion_evidence": "session_transcripts" })),
+            ),
+            (Some(json!({ "cursor": 5 })), Some(until))
         );
     }
 
     #[test]
-    fn pending_checkpoint_keeps_family_profile_marker_for_no_reply_completion() {
+    fn confirmed_delivery_rejects_nested_checkpoint_replacements() {
+        let completion = completion_with_evidence(AgentTurnCompletionEvidence::AssistantTranscript);
+        let checkpoint = json!({
+            "attempt": 4, "checkpointAfterDelivery": {
+                "cursor": 5,
+                "checkpointAfterDelivery": { "cursor": 6 }
+            }
+        });
+        assert_eq!(
+            pending_checkpoint_for_completion(
+                Some(&json!({ "checkpoint": checkpoint })),
+                &completion,
+            ),
+            Some(checkpoint)
+        );
+    }
+
+    #[test]
+    fn pending_checkpoint_keeps_replacement_pending_without_assistant_delivery() {
+        let checkpoint = json!({
+            "attempt": 4,
+            "checkpointAfterDelivery": { "cursor": 5 }
+        });
         for evidence in [
             AgentTurnCompletionEvidence::NoReplyTranscript,
             AgentTurnCompletionEvidence::TerminalTurn,
         ] {
             let completion = completion_with_evidence(evidence);
-            let result = pending_checkpoint_for_completion(
-                Some(&json!({
-                    "checkpoint": {
-                        "pendingDelivery": {
-                            "kind": "family-profile-probe",
-                            "targetKey": "yohoejang",
-                            "triggerDate": "2026-05-31"
-                        }
-                    }
-                })),
-                &completion,
-            )
-            .expect("checkpoint");
-
-            assert!(
-                result.get("lastTriggeredDate").is_none(),
-                "{evidence:?} must not consume today's delivery marker"
-            );
             assert_eq!(
-                result
-                    .pointer("/pendingDelivery/triggerDate")
-                    .and_then(Value::as_str),
-                Some("2026-05-31"),
-                "{evidence:?} must leave pendingDelivery for the next real send"
+                pending_checkpoint_for_completion(
+                    Some(&json!({ "checkpoint": checkpoint })),
+                    &completion,
+                ),
+                Some(checkpoint.clone()),
             );
         }
     }

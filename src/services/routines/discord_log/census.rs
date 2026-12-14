@@ -13,11 +13,25 @@ fn render(outcome: &RoutineRunOutcome) -> String {
     } else {
         "INCONCLUSIVE"
     };
-    let count = |host: &str, field: &str| {
-        if report["hosts"][host]["status"] == "NO_TUI_BINDING" {
+    let hosts: Vec<_> = report["hosts"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(id, _)| id.as_str())
+        .filter(|id| {
+            !id.is_empty()
+                && id.len() <= 100
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        })
+        .take(2)
+        .collect();
+    let count = |host: &Value, field: &str| {
+        if host["status"] == "NO_TUI_BINDING" {
             return "N/A".to_owned();
         }
-        let value = &report["hosts"][host][field];
+        let value = &host[field];
         value
             .as_u64()
             .or_else(|| {
@@ -29,14 +43,21 @@ fn render(outcome: &RoutineRunOutcome) -> String {
             .map(|n| n.to_string())
             .unwrap_or_else(|| "?".into())
     };
+    let metric = |field, denominator| {
+        hosts
+            .iter()
+            .map(|id| format!("{id}={}{denominator}", count(&report["hosts"][*id], field)))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    if hosts.is_empty() {
+        return format!("Legacy body census {verdict} | no selected hosts | complete=false");
+    }
     format!(
-        "Legacy body census {verdict} | TUI turns mini={}/10 book={}/10 | restarts mini={}/1 book={}/1 | O ACK mini={} book={} | complete={}",
-        count("mac-mini-release", "tui_turns"),
-        count("mac-book-release", "tui_turns"),
-        count("mac-mini-release", "restarts"),
-        count("mac-book-release", "restarts"),
-        count("mac-mini-release", "o_ack"),
-        count("mac-book-release", "o_ack"),
+        "Legacy body census {verdict} | TUI turns {} | restarts {} | O ACK {} | complete={}",
+        metric("tui_turns", "/10"),
+        metric("restarts", "/1"),
+        metric("o_ack", ""),
         report["complete"] == true
     )
 }

@@ -34,6 +34,7 @@ class ReleasePackagingTests(unittest.TestCase):
             "routines/timeouts/default.js": "module.exports = 30;\n",
             "routines/queue.js": "module.exports = {};\n",
             "scripts/_defaults.sh": "# defaults\n",
+            "scripts/launchd-migrated/operator-only.sh": "exit 1\n",
             "migrations/postgres/0001_initial.sql": "SELECT 1;\n",
         }.items():
             path = cls.seed / name
@@ -41,7 +42,7 @@ class ReleasePackagingTests(unittest.TestCase):
             path.write_text(text, encoding="utf-8")
         for relative in runtime_assets.runtime_assets(ROOT):
             path = cls.seed / relative
-            if relative in {"routines", "skills", "scripts/launchd-migrated"} or (ROOT / relative).is_dir():
+            if relative in {"routines", "skills"} or (ROOT / relative).is_dir():
                 path = path / "contract-fixture.dat"
             path.parent.mkdir(parents=True, exist_ok=True)
             if not path.exists():
@@ -126,6 +127,7 @@ class ReleasePackagingTests(unittest.TestCase):
                 self.assertIn("dashboard/dist/index.html", manifest["files"])
                 self.assertNotIn("agentdesk.yaml", manifest["files"])
                 self.assertNotIn("routines/operator-local.yaml", manifest["files"])
+                self.assertFalse(any("/launchd-migrated/" in path for path in files))
                 for relative, digest in manifest["files"].items():
                     self.assertEqual(hashlib.sha256(files[prefix + relative]).hexdigest(), digest)
                 runtime = json.loads(files[prefix + "runtime/release-source.json"])

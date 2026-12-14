@@ -345,7 +345,7 @@ mod dm_reserved_label_tests {
 
     const DM_USER_ID: u64 = 8_476_001;
     const DM_CHANNEL_HINT: &str = "dm-8476001";
-    const ROUTINE_LABEL: &str = "routine family-profile-probe-obujang - obujang";
+    const ROUTINE_LABEL: &str = "routine sample-delivery-probe - fixture-owner";
 
     // The stub runtime fails after the starter forwards both labels.
     #[tokio::test]

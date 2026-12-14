@@ -492,7 +492,10 @@ pub fn evaluate(
         .filter_map(|o| o["coverage_start"]["started_at_ms"].as_i64())
         .min()
         .unwrap_or(i64::MAX);
-    if expected[0] == expected[1] || observations.len() != 2 {
+    if expected[0] == expected[1]
+        || expected.iter().any(|name| name.is_empty())
+        || observations.len() != 2
+    {
         error(&mut errors, "HOST_INVENTORY_INCOMPLETE");
     }
     for observation in observations {

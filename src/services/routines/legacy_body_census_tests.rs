@@ -100,6 +100,8 @@ async fn due_census_tick_collects_both_hosts_and_posts_one_verdict_pg() {
         ("oversized", "INCONCLUSIVE"),
         ("redirect", "INCONCLUSIVE"),
         ("ordinary", "INCONCLUSIVE"),
+        ("unconfigured", "INCONCLUSIVE"),
+        ("duplicate_selection", "INCONCLUSIVE"),
     ] {
         sqlx::query("UPDATE routines SET next_due_at = NOW() + INTERVAL '7 days'")
             .execute(&pool)
@@ -117,19 +119,16 @@ async fn due_census_tick_collects_both_hosts_and_posts_one_verdict_pg() {
             .execute(&pool)
             .await
             .unwrap();
-        for (host, id) in [
-            ("mac-mini", "mac-mini-release"),
-            ("mac-book", "mac-book-release"),
-        ] {
+        for (host, id) in [("alpha", "alpha-release"), ("beta", "beta-release")] {
             let mut data = observation(
                 id,
-                if case == "wrong_host_body" && host == "mac-book" {
+                if case == "wrong_host_body" && host == "beta" {
                     "body"
                 } else {
                     case
                 },
             );
-            if host == "mac-book" {
+            if host == "beta" {
                 match case {
                     "wrong_build" => data["build_sha"] = json!("c".repeat(40)),
                     "wrong_census" => data["census_hash"] = json!("c".repeat(64)),
@@ -140,8 +139,8 @@ async fn due_census_tick_collects_both_hosts_and_posts_one_verdict_pg() {
                     _ => {}
                 }
             }
-            if matches!(case, "wrong_host" | "wrong_host_body") && host == "mac-book" {
-                data["host"] = json!("mac-mini-release");
+            if matches!(case, "wrong_host" | "wrong_host_body") && host == "beta" {
+                data["host"] = json!("alpha-release");
             }
             let path = root.path().join(format!("{host}.json"));
             std::fs::write(&path, json!({"legacy_body_census":data}).to_string()).unwrap();
@@ -161,7 +160,7 @@ async fn due_census_tick_collects_both_hosts_and_posts_one_verdict_pg() {
                             if case != "missing" {
                                 both.wait().await;
                             }
-                            if host == "mac-book" {
+                            if host == "beta" {
                                 match case {
                                     "auth" => {
                                         return axum::http::StatusCode::UNAUTHORIZED
@@ -226,11 +225,19 @@ async fn due_census_tick_collects_both_hosts_and_posts_one_verdict_pg() {
                     ..Default::default()
                 },
             );
-            if !(case == "missing" && host == "mac-book") {
+            if !(case == "missing" && host == "beta") {
                 sqlx::query("INSERT INTO worker_nodes(instance_id,hostname,status,capabilities,last_heartbeat_at) VALUES ($1,$2,'online',$3,NOW())")
                     .bind(id).bind(host).bind(json!({"agentdesk_api":{"base_url":origin,"node_probe_v1":true}})).execute(&pool).await.unwrap();
             }
             origins.push(origin);
+        }
+        config.cluster.nodes.insert(
+            "gamma-release".into(),
+            config.cluster.nodes["alpha-release"].clone(),
+        );
+        if case == "valid" {
+            sqlx::query("INSERT INTO worker_nodes(instance_id,hostname,status,capabilities,last_heartbeat_at) VALUES ('gamma-release','gamma','online','{}',NOW())")
+                .execute(&pool).await.unwrap();
         }
         crate::runtime_layout::ensure_credential_layout(root.path()).unwrap();
         std::fs::write(
@@ -285,7 +292,7 @@ async fn due_census_tick_collects_both_hosts_and_posts_one_verdict_pg() {
         let context = session_forwarding::ForwardCallerContext {
             pg_pool: Some(pool.clone()),
             config: Arc::new(config),
-            cluster_instance_id: Some("mac-mini-release".into()),
+            cluster_instance_id: Some("alpha-release".into()),
         };
         let outcomes = TEST_INPUT
             .scope(
@@ -293,6 +300,12 @@ async fn due_census_tick_collects_both_hosts_and_posts_one_verdict_pg() {
                     context,
                     json!({"build_sha":"a".repeat(40),"census_hash":"b".repeat(64)}),
                     CUT,
+                    match case {
+                        "unconfigured" => "",
+                        "duplicate_selection" => "alpha-release,alpha-release",
+                        _ => "alpha-release,beta-release",
+                    }
+                    .into(),
                 ),
                 run_due_tick(
                     &store,
@@ -341,12 +354,12 @@ async fn due_census_tick_collects_both_hosts_and_posts_one_verdict_pg() {
         if case == "valid" {
             assert_eq!(
                 content,
-                "Legacy body census PASS | TUI turns mini=10/10 book=10/10 | restarts mini=1/1 book=1/1 | O ACK mini=1 book=1 | complete=true"
+                "Legacy body census PASS | TUI turns alpha-release=10/10 beta-release=10/10 | restarts alpha-release=1/1 beta-release=1/1 | O ACK alpha-release=1 beta-release=1 | complete=true"
             );
             let hosts = result["hosts"].as_object().unwrap();
             assert_eq!(hosts.len(), 2);
-            assert!(hosts.contains_key("mac-mini-release"));
-            assert!(hosts.contains_key("mac-book-release"));
+            assert!(hosts.contains_key("alpha-release"));
+            assert!(hosts.contains_key("beta-release"));
         }
         assert!(
             !content.contains("72h")
@@ -364,7 +377,11 @@ async fn due_census_tick_collects_both_hosts_and_posts_one_verdict_pg() {
         }
         assert_eq!(
             requests.lock().unwrap().len(),
-            if case == "missing" { 1 } else { 2 },
+            match case {
+                "unconfigured" | "duplicate_selection" => 0,
+                "missing" => 1,
+                _ => 2,
+            },
             "{case}"
         );
         assert!(

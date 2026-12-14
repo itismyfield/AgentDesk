@@ -6,7 +6,6 @@ use super::store::RoutineStore;
 use crate::services::{legacy_body_census as census, session_forwarding};
 
 pub const SCRIPT_REF: &str = "monitoring/legacy-body-census.js";
-const HOSTS: [&str; 2] = ["mac-mini-release", "mac-book-release"];
 const HOST_TIMEOUT: Duration = Duration::from_secs(10);
 const TICK_TIMEOUT: Duration = Duration::from_secs(30);
 pub const MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
@@ -21,25 +20,47 @@ fn failed(id: &str, reason: &str) -> Value {
 
 #[cfg(any(test, feature = "test-support"))]
 tokio::task_local! {
-    pub static TEST_INPUT: (session_forwarding::ForwardCallerContext, Value, i64);
+    pub static TEST_INPUT: (session_forwarding::ForwardCallerContext, Value, i64, String);
 }
 
 pub(super) async fn observation(store: &RoutineStore) -> Value {
     let context =
         session_forwarding::ForwardCallerContext::from_live_globals(Some(store.pool().clone()));
     let identity = census::detail_json();
-    #[cfg(any(test, feature = "test-support"))]
-    let (context, identity) = TEST_INPUT
-        .try_with(|(context, identity, _)| (context.clone(), identity.clone()))
-        .unwrap_or((context, identity));
-    let inputs = tokio::time::timeout(TICK_TIMEOUT, collect(store, &context))
-        .await
-        .unwrap_or_else(|_| HOSTS.map(|id| failed(id, "TICK_TIMEOUT")));
+    let selection = std::env::var("AGENTDESK_LEGACY_BODY_CENSUS_HOSTS").unwrap_or_default();
     let now = chrono::Utc::now().timestamp_millis();
     #[cfg(any(test, feature = "test-support"))]
-    let now = TEST_INPUT.try_with(|(_, _, now)| *now).unwrap_or(now);
+    let (context, identity, now, selection) = TEST_INPUT
+        .try_with(Clone::clone)
+        .unwrap_or((context, identity, now, selection));
+    let mut items = selection.split(',').map(str::trim);
+    let (hosts, inputs) = match (items.next(), items.next(), items.next()) {
+        (Some(first), Some(second), None)
+            if first != second
+                && [first, second].iter().copied().all(|id| {
+                    !id.is_empty()
+                        && id.len() <= 100
+                        && id
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+                        && context
+                            .config
+                            .cluster
+                            .nodes
+                            .get(id)
+                            .is_some_and(|node| node.trusted_forward_origin.is_some())
+                }) =>
+        {
+            let hosts = [first, second];
+            let inputs = tokio::time::timeout(TICK_TIMEOUT, collect(store, &context, hosts))
+                .await
+                .unwrap_or_else(|_| hosts.map(|id| failed(id, "TICK_TIMEOUT")));
+            (hosts, Vec::from(inputs))
+        }
+        _ => (["", ""], Vec::new()),
+    };
     let report = census::evaluate(
-        HOSTS,
+        hosts,
         &inputs,
         now,
         identity["build_sha"].as_str().unwrap_or_default(),
@@ -52,6 +73,7 @@ pub(super) async fn observation(store: &RoutineStore) -> Value {
 async fn collect(
     store: &RoutineStore,
     context: &session_forwarding::ForwardCallerContext,
+    hosts: [&str; 2],
 ) -> [Value; 2] {
     let nodes = tokio::time::timeout(
         HOST_TIMEOUT,
@@ -62,11 +84,11 @@ async fn collect(
     )
     .await;
     let Ok(Ok(nodes)) = nodes else {
-        return HOSTS.map(|id| failed(id, "HOST_REGISTRY_UNAVAILABLE"));
+        return hosts.map(|id| failed(id, "HOST_REGISTRY_UNAVAILABLE"));
     };
     let (first, second) = tokio::join!(
-        fetch(context, &nodes, HOSTS[0]),
-        fetch(context, &nodes, HOSTS[1]),
+        fetch(context, &nodes, hosts[0]),
+        fetch(context, &nodes, hosts[1]),
     );
     [first, second]
 }

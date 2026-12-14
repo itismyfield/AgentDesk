@@ -2247,8 +2247,6 @@ EOF
 # so `agentdesk codex-tmux-wrapper` shares that path). See #4255.
 
 _preflight_cpu_count() {
-  # Logical CPU count, used to scale the default load-average ceiling so one
-  # default is sane on both the mac-mini (more cores) and the mac-book (fewer).
   # Prints NOTHING when the count is unreadable — it must NEVER fabricate a value,
   # because a guessed count fed into the load ceiling would fail CLOSED and
   # falsely block a high-core host whose hw.ncpu happens to be unreadable. The

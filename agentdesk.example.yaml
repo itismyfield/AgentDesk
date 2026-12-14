@@ -231,6 +231,7 @@ agents:
 github:
   repos:
     - "owner/repo"
+  repo_aliases: {}
 
 memory:
   backend: auto

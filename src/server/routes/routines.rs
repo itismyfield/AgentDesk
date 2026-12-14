@@ -8,8 +8,6 @@ use crate::services::routines::execution_mode::{
 };
 use crate::services::routines::provider_choice::{ProviderChoice, choice_for_patch};
 
-const PARALLEL_SAFE_MIGRATED_LAUNCHD_SCRIPT_REF: &str = "migrated-launchd/queue-stability-batch.js";
-
 #[derive(Debug, Deserialize)]
 pub struct ListRoutinesQuery {
     pub agent_id: Option<String>,
