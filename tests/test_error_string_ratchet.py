@@ -236,6 +236,26 @@ fn fixture(err: String) -> bool { err == "lost" }
         self.commit()
         self.assertIn("ratchet PASS", self.check(0))
 
+    def test_admission_counts_only_product_calls_in_a_crlf_blob(self):
+        subprocess.run(["git", "init", "-q"], cwd=self.root, check=True, capture_output=True)
+        subprocess.run(["git", "config", "core.autocrlf", "false"], cwd=self.root,
+                       check=True, capture_output=True)
+        fixture = (
+            "fn one() {}\nfn two() {}\nfn three() {}\nfn four() { prior(); }\n"
+            "#[test]\nfn test_only() { let error = \"fixture\"; assert!(error.contains(\"fixture\")); }\n"
+            + DIRECT + "\n"
+        )
+        raw = fixture.replace("\n", "\r\n").encode()
+        (self.root / SOURCE).write_bytes(raw)
+        self.commit()
+        saved = subprocess.check_output(["git", "show", f"HEAD:{SOURCE}"], cwd=self.root)
+        self.assertEqual(saved, raw)
+
+        self.write(fixture, {"contains": 1})
+        self.assertIn("ratchet PASS: 1/1", self.check(0))
+        self.write(fixture + DIRECT.replace("check", "next") + "\n", {"contains": 2})
+        self.assertIn("contains baseline increase over HEAD: 1 -> 2", self.check(1))
+
     def test_initial_and_existing_baselines_cannot_grow_and_stale_counts_must_drop(self):
         self.write(DIRECT)
         self.commit()
