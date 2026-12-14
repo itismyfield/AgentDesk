@@ -424,9 +424,7 @@ pub mod spy {
 
     use super::*;
     pub(crate) use crate::services::claude_tui::host_input::exit;
-    use crate::services::session_host::{
-        HostKind, TargetHost, TargetSource, UnknownHost, tmux_key_name,
-    };
+    use crate::services::session_host::{HostKind, TargetHost, TargetSource, tmux_key_name};
 
     pub struct SpyState {
         pub calls: Vec<String>,
@@ -609,32 +607,6 @@ pub mod spy {
         }
     }
 
-    /// Every resolved host that is not a confirmed tmux session.
-    pub(crate) fn non_tmux_targets() -> Vec<(InputTarget, InputRefusal)> {
-        let conflict = TargetHost::Conflict {
-            first: (HostKind::Herdr, TargetSource::SessionRecord),
-            second: (HostKind::Tmux, TargetSource::InflightLocator),
-        };
-        [
-            (
-                known(HostKind::Herdr),
-                InputRefusal::Unsupported(HostKind::Herdr),
-            ),
-            (
-                known(HostKind::Process),
-                InputRefusal::Unsupported(HostKind::Process),
-            ),
-            (
-                TargetHost::Unknown(UnknownHost::NoHostEvidence),
-                InputRefusal::Unknown,
-            ),
-            (conflict, InputRefusal::Conflict),
-        ]
-        .into_iter()
-        .map(|(host, refusal)| (resolved(host), refusal))
-        .collect()
-    }
-
     /// Routes this thread's legacy Codex input through a spy until dropped.
     pub struct SpyGuard(pub Rc<RefCell<SpyState>>);
 
@@ -659,12 +631,36 @@ pub mod spy {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::spy::{SpyGuard, SpyState, exit, non_tmux_targets};
+pub(super) mod tests {
+    use super::spy::{SpyGuard, SpyState, exit, known, resolved};
     use super::*;
     use crate::services::codex_tui::input::{
         CodexFollowupPromptSubmitOutcome, submit_codex_followup_prompt,
     };
+    use crate::services::session_host::{HostKind, TargetHost, TargetSource, UnknownHost};
+
+    pub(in crate::services::codex_tui) fn non_tmux_cases() -> [(InputTarget, InputRefusal); 4] {
+        let conflict = TargetHost::Conflict {
+            first: (HostKind::Herdr, TargetSource::SessionRecord),
+            second: (HostKind::Tmux, TargetSource::InflightLocator),
+        };
+        [
+            (
+                known(HostKind::Herdr),
+                InputRefusal::Unsupported(HostKind::Herdr),
+            ),
+            (
+                known(HostKind::Process),
+                InputRefusal::Unsupported(HostKind::Process),
+            ),
+            (
+                TargetHost::Unknown(UnknownHost::NoHostEvidence),
+                InputRefusal::Unknown,
+            ),
+            (conflict, InputRefusal::Conflict),
+        ]
+        .map(|(host, refusal)| (resolved(host), refusal))
+    }
 
     const READY: &str = "\
 ╭──────────────────────────────────────────────────────────────╮
@@ -892,7 +888,7 @@ mod tests {
             TuiInputAction::Literal("x".to_string()),
             TuiInputAction::Enter,
         ];
-        for (target, refusal) in non_tmux_targets() {
+        for (target, refusal) in non_tmux_cases() {
             assert_eq!(target, InputTarget::Refused(refusal));
             let guard = SpyGuard::install(SpyState::default());
             let run = run_plan(&target, &LegacyTmuxGate, &plan, None, Protocol::Codex);
@@ -916,9 +912,6 @@ mod tests {
         // Positive control: a confirmed tmux session keeps the legacy kill order.
         #[cfg(unix)]
         {
-            use super::spy::{known, resolved};
-            use crate::services::session_host::HostKind;
-
             let tmux = resolved(known(HostKind::Tmux));
             assert_eq!(tmux, InputTarget::Tmux("AgentDesk-codex-p6b".to_string()));
             let guard = SpyGuard::install(SpyState {

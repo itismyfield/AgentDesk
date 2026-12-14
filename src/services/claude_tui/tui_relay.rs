@@ -163,7 +163,8 @@ pub fn router() -> Router {
     send_routes(handle_send_with_backend)
 }
 
-type SendHandler = fn(SendRequest) -> (StatusCode, Json<Value>);
+type SendReply = (StatusCode, Json<Value>);
+type SendHandler = fn(SendRequest) -> SendReply;
 
 fn send_routes(send: SendHandler) -> Router {
     Router::new()
@@ -172,10 +173,7 @@ fn send_routes(send: SendHandler) -> Router {
         .with_state(send)
 }
 
-async fn handle_send(
-    State(send): State<SendHandler>,
-    Json(req): Json<SendRequest>,
-) -> (StatusCode, Json<Value>) {
+async fn handle_send(State(send): State<SendHandler>, Json(req): Json<SendRequest>) -> SendReply {
     // P3 #4616: `handle_send_with_backend` acquires the per-pane composer mutation
     // lock (a `std::sync::Mutex`) and holds it across the blocking tmux paste +
     // Enter, which can wait several seconds behind a busy-pane auto `/compact`.
@@ -195,7 +193,7 @@ async fn handle_send(
     }
 }
 
-fn handle_send_with_backend(req: SendRequest) -> (StatusCode, Json<Value>) {
+fn handle_send_with_backend(req: SendRequest) -> SendReply {
     let session_name = req.session_name.trim().to_string();
     if session_name.is_empty() {
         return bad_request_json("session_name is required");
@@ -224,7 +222,7 @@ fn handle_send_with_backend(req: SendRequest) -> (StatusCode, Json<Value>) {
     // deadlock). The hold is narrowed to just the paste + Enter mutation.
     let mutation = crate::services::claude_tui::composer_lock::with_composer_mutation_lock(
         &session_name,
-        || -> Result<(bool, Option<DateTime<Utc>>), (StatusCode, Json<Value>)> {
+        || -> Result<(bool, Option<DateTime<Utc>>), SendReply> {
             let protected = crate::services::claude_tui::composer_lock::admit_composer_write(
                 &session_name,
                 || host_input::observe_draft(&session_name),
