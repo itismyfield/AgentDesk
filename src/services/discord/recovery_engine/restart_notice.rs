@@ -64,20 +64,31 @@ pub(super) async fn interrupt(
     text: &str,
     owner: Option<&ProviderKind>,
 ) -> RecoveryRelayOutcome {
-    let reserved = schedule(http, shared, row, channel, shadow, text).await;
-    let captured = match owner {
+    let reserved = row.terminal_delivery_completed()
+        || schedule(http, shared, row, channel, shadow, text).await;
+    let captured = capture(row, owner).await;
+    if reserved && captured {
+        RecoveryRelayOutcome::NoticeOnly
+    } else {
+        RecoveryRelayOutcome::SettlementPending
+    }
+}
+
+pub(super) async fn capture(
+    row: &inflight::InflightTurnState,
+    owner: Option<&ProviderKind>,
+) -> bool {
+    match owner {
         None => true,
         #[cfg(unix)]
         Some(provider) => {
             super::super::outbound::completed_turn_ledger::o_pending::capture(provider, row).await
         }
         #[cfg(not(unix))]
-        Some(_) => false,
-    };
-    if reserved && captured {
-        RecoveryRelayOutcome::NoticeOnly
-    } else {
-        RecoveryRelayOutcome::SettlementPending
+        Some(_) => {
+            let _ = row;
+            false
+        }
     }
 }
 
@@ -105,8 +116,12 @@ async fn schedule(
     let marker = if text == completion_delivery::RECOVERY_NEUTRAL_NOTICE {
         text.to_owned()
     } else {
-        interrupted_recovery_message(row, "")
+        stale_inflight_message("")
     };
+    tracing::info!(
+        channel_id = channel.get(), ?provider, turn_nonce = row.turn_nonce.as_deref(),
+        ?row.restart_mode, "recovery reserved an undelivered-response notice"
+    );
     let (http, shared) = (http.clone(), shared.clone());
     super::super::task_supervisor::spawn_observed("restart_recovery_notice", async move {
         if let Err(error) = send_terminal_notice_http_once(&http, &shared, channel, &marker).await {

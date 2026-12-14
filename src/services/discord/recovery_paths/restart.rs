@@ -598,7 +598,7 @@ pub(in crate::services::discord) async fn try_recover_anchor_repost(
     let repost = super::super::outbound::body_census::BodySource::from_state(state).observe(
         crate::services::tui_o::cutover::BodySite::RestartAnchor,
         super::super::outbound::body_census::BodyOffer::recovered(
-            super::super::recovery_engine::carries_body(state, terminal_text),
+            super::super::recovery_engine::carries_body(terminal_text),
         ),
         super::super::recovery_engine::relay_recovered_body_to_placeholder(
             http,

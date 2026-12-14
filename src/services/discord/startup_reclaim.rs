@@ -12,9 +12,6 @@
 //!   * #3402 slot rehydration restores slots onto NEW panels, never editing the
 //!     old frozen message.
 //!
-//! Two independent one-shot passes run at startup. After 30 seconds, the frozen-
-//! panel pass scans prior-generation inflight channels and applies one finalize
-//! edit that strips the animated footer and appends `⏹ (재시작으로 중단됨)`.
 //! After 301 seconds, the orphan-placeholder pass scans configured provider
 //! channels and deletes at most ten current-bot-authored exact intake placeholders
 //! whose age exceeds five minutes, and id is absent
@@ -88,7 +85,6 @@ fn reset_reclaim_guard_for_test() {
 struct ReclaimReport {
     channels_scanned: usize,
     messages_finalized: usize,
-    markers_replaced: usize,
     orphan_placeholders_deleted: usize,
 }
 
@@ -232,7 +228,7 @@ async fn reclaim_frozen_panels(
     bot_user_id: u64,
     boot_unix_secs: i64,
     plan: &ReclaimScanPlan,
-) -> (usize, usize) {
+) -> usize {
     let mut messages = read_reclaim_messages(http, provider, channel_id)
         .await
         .unwrap_or_default();
@@ -249,7 +245,6 @@ async fn reclaim_frozen_panels(
         }
     }
     let mut finalized = 0usize;
-    let mut markers = 0usize;
     for msg in &messages {
         if msg.author.id.get() != bot_user_id
             || plan.live_anchor_ids.contains(&msg.id.get())
@@ -269,21 +264,44 @@ async fn reclaim_frozen_panels(
         let replacement = if subagent {
             Some(msg.content.replacen("진행 중", "알 수 없음", 1))
         } else {
-            reclaim_finalize_text(&msg.content, provider)
+            reclaim_finalize_text(&msg.content)
         };
         let Some(finalized_text) = replacement else {
             continue;
         };
-        if edit_outbound_message(
-            http.clone(),
-            shared.clone(),
-            channel,
-            msg.id,
-            &finalized_text,
-        )
-        .await
-        .is_ok()
+        let cleaned = if finalized_text.is_empty()
+            && msg.attachments.is_empty()
+            && msg.embeds.is_empty()
+            && msg.components.is_empty()
         {
+            let target = super::delete_ownership::DeleteTarget {
+                provider,
+                token_hash: &shared.token_hash,
+                channel_id,
+                message_id: msg.id.get(),
+            };
+            !plan.protected_message_ids.contains(&msg.id.get())
+                && super::delete_ownership::delete_permitted(
+                    shared,
+                    target,
+                    Some(super::delete_ownership::Extent::Base),
+                    "startup_reclaim_footer",
+                )
+                && super::http::delete_channel_message(http, channel, msg.id)
+                    .await
+                    .is_ok()
+        } else {
+            edit_outbound_message(
+                http.clone(),
+                shared.clone(),
+                channel,
+                msg.id,
+                &finalized_text,
+            )
+            .await
+            .is_ok()
+        };
+        if cleaned {
             if subagent {
                 super::status_panel_orphan_store::forget_subagent_card(
                     &shared.token_hash,
@@ -292,16 +310,15 @@ async fn reclaim_frozen_panels(
                 );
             }
             finalized += 1;
-            markers += 1;
             tracing::info!(
-                "startup-reclaim: finalized frozen panel channel_id={channel_id} \
-                 message_id={} markers_replaced=1 ({})",
-                msg.id.get(),
-                provider.as_str()
+                channel_id,
+                message_id = msg.id.get(),
+                provider = provider.as_str(),
+                "startup reclaimed a frozen panel without a notice"
             );
         }
     }
-    (finalized, markers)
+    finalized
 }
 
 async fn reclaim_orphan_placeholders(
@@ -448,7 +465,7 @@ async fn run_startup_reclaim_plan(
         report.channels_scanned += 1;
         match pass {
             ReclaimPass::FrozenPanels => {
-                let (finalized, markers) = reclaim_frozen_panels(
+                report.messages_finalized += reclaim_frozen_panels(
                     http,
                     shared,
                     provider,
@@ -458,8 +475,6 @@ async fn run_startup_reclaim_plan(
                     plan,
                 )
                 .await;
-                report.messages_finalized += finalized;
-                report.markers_replaced += markers;
             }
             ReclaimPass::OrphanPlaceholders => {
                 report.orphan_placeholders_deleted += reclaim_orphan_placeholders(
@@ -490,12 +505,11 @@ async fn run_delayed_reclaim_pass(
     let report = run_startup_reclaim_sweep(&http, &shared, &provider, boot_unix_secs, pass).await;
     if report.messages_finalized > 0 || report.orphan_placeholders_deleted > 0 {
         tracing::info!(
-            "startup-reclaim ({}, {}): channels_scanned={} messages_finalized={} markers_replaced={} orphan_placeholders_deleted={}",
+            "startup-reclaim ({}, {}): channels_scanned={} messages_finalized={} orphan_placeholders_deleted={}",
             provider.as_str(),
             pass.as_str(),
             report.channels_scanned,
             report.messages_finalized,
-            report.markers_replaced,
             report.orphan_placeholders_deleted
         );
     } else {
@@ -543,13 +557,8 @@ mod tests {
         // ① prior-generation footer spinner is replaced; body preserved.
         let body = "여기 작업 결과입니다.\n\n수정한 내용을 검토하세요.";
         let frozen = format!("{body}\n\nTasks\n└ Bash 백그라운드 실행 ⠧");
-        let out = reclaim_finalize_text(&frozen, &ProviderKind::Claude)
-            .expect("frozen Tasks footer must reclaim");
-        assert!(out.starts_with(body), "body must be preserved verbatim");
-        assert!(
-            out.contains(super::super::single_message_panel::STARTUP_RECLAIM_STOP_MARKER),
-            "stop marker must be appended"
-        );
+        let out = reclaim_finalize_text(&frozen).expect("frozen Tasks footer must reclaim");
+        assert_eq!(out, body, "body only, no interruption line");
         // No spinner glyph survives anywhere.
         for frame in ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"] {
             assert!(!out.contains(frame), "spinner glyph {frame} must be gone");
@@ -564,11 +573,10 @@ mod tests {
     fn finalize_strips_streaming_status_line() {
         let body = "진행 상황 본문";
         let frozen = format!("{body}\n\n⠧ 진행 중 — claude (<t:1700000000:R>)");
-        let out = reclaim_finalize_text(&frozen, &ProviderKind::Claude)
-            .expect("streaming status footer must reclaim");
-        assert!(out.starts_with(body));
+        let out = reclaim_finalize_text(&frozen).expect("streaming status footer must reclaim");
+        assert_eq!(out, body);
         assert!(!out.contains("진행 중"), "status line must be stripped");
-        assert!(out.contains("⏹"));
+        assert!(!out.contains("⏹"));
     }
 
     #[test]
@@ -576,15 +584,12 @@ mod tests {
         // ② a completed footer (only ✓ marks, no spinner) must NOT be touched.
         let done = "완료된 본문\n\nTasks\n└ Bash 백그라운드 실행 ✓";
         assert_eq!(
-            reclaim_finalize_text(done, &ProviderKind::Claude),
+            reclaim_finalize_text(done),
             None,
             "finalized panel must be left untouched"
         );
         // Plain prose without any footer is also untouched.
-        assert_eq!(
-            reclaim_finalize_text("그냥 일반 응답입니다.", &ProviderKind::Claude),
-            None
-        );
+        assert_eq!(reclaim_finalize_text("그냥 일반 응답입니다."), None);
     }
 
     #[test]
@@ -592,11 +597,11 @@ mod tests {
         // ④ a body that ended mid code fence stays renderable after reclaim.
         let frozen =
             "결과:\n```rust\nfn main() {}\n```\n\n```bash\nrunning…\n\nTasks\n└ Bash 실행 중 ⠹";
-        let out = reclaim_finalize_text(frozen, &ProviderKind::Claude)
-            .expect("frozen footer with dangling fence must reclaim");
+        let out =
+            reclaim_finalize_text(frozen).expect("frozen footer with dangling fence must reclaim");
         let fences = out.matches("```").count();
         assert_eq!(fences % 2, 0, "triple-backtick fences must stay balanced");
-        assert!(out.contains("⏹"));
+        assert!(!out.contains("⏹"));
     }
 
     #[test]

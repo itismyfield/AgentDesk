@@ -275,24 +275,6 @@ pub(super) fn clear_last_edit_text_if_current_message_changed(
     }
 }
 
-pub(super) fn resumed_long_running_placeholder_notice_message_id(
-    bridge_clear_applied: bool,
-    before: &InflightTurnState,
-    merged: &InflightTurnState,
-) -> Option<MessageId> {
-    (bridge_clear_applied
-        && before.long_running_placeholder_active
-        && !merged.long_running_placeholder_active
-        && before.current_msg_id != 0
-        && (before.current_msg_id, before.current_msg_len)
-            == (merged.current_msg_id, merged.current_msg_len)
-        && before.full_response == merged.full_response
-        && before.response_sent_offset == merged.response_sent_offset
-        && merged.effective_relay_owner_kind()
-            == crate::services::discord::inflight::RelayOwnerKind::None)
-        .then(|| MessageId::new(merged.current_msg_id))
-}
-
 /// Saves bridge-entry mutations without recreating or overwriting a row this
 /// turn no longer owns. A successful store patch replaces `inflight_state` with
 /// the lock-held merge; mirror that merge into detached loop locals so the next
@@ -876,65 +858,6 @@ mod tests {
             &mut last_edit_text,
         );
         assert!(last_edit_text.is_empty());
-    }
-
-    #[test]
-    fn durable_placeholder_clear_and_response_advance_suppresses_restart_notice_edit() {
-        let mut before = InflightTurnState::new(
-            ProviderKind::Codex,
-            42_590_003,
-            Some("notice-race".to_string()),
-            343_742_347_365_974_026,
-            77_010,
-            18,
-            "prompt".to_string(),
-            Some("session".to_string()),
-            Some("AgentDesk-notice-race".to_string()),
-            Some("/tmp/notice-race.jsonl".to_string()),
-            Some("/tmp/notice-race.input".to_string()),
-            512,
-        );
-        before.long_running_placeholder_active = true;
-        before.current_msg_id = 901;
-        before.current_msg_len = 12;
-        before.full_response = "partial".to_string();
-
-        let mut durable = before.clone();
-        durable.long_running_placeholder_active = false;
-        durable.current_msg_id = 902;
-        durable.current_msg_len = 24;
-        durable.full_response = "partial watcher completion".to_string();
-        durable.response_sent_offset = durable.full_response.len();
-
-        assert_eq!(
-            resumed_long_running_placeholder_notice_message_id(true, &before, &durable),
-            None
-        );
-        durable.current_msg_id = before.current_msg_id;
-        durable.current_msg_len = before.current_msg_len;
-        assert_eq!(
-            resumed_long_running_placeholder_notice_message_id(true, &before, &durable),
-            None,
-            "same-id watcher response progress must also suppress the destructive edit"
-        );
-
-        let mut bridge_cleared = before.clone();
-        bridge_cleared.long_running_placeholder_active = false;
-        assert_eq!(
-            resumed_long_running_placeholder_notice_message_id(true, &before, &bridge_cleared),
-            Some(MessageId::new(901))
-        );
-        assert_eq!(
-            resumed_long_running_placeholder_notice_message_id(false, &before, &bridge_cleared),
-            None,
-            "a durable writer that already cleared the flag owns the visible result"
-        );
-        bridge_cleared.set_relay_owner_kind(RelayOwnerKind::Watcher);
-        assert_eq!(
-            resumed_long_running_placeholder_notice_message_id(true, &before, &bridge_cleared),
-            None,
-            "a live external relay owns visible response edits"
-        );
     }
 
     #[test]

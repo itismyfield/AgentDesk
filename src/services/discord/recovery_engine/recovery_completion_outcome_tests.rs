@@ -128,7 +128,7 @@ async fn recovered_notices_record_bodies_without_counting_neutral_markers() {
     let partial = format!("saved answer\n\n{neutral}");
     for (entry, text) in [
         ("notice", "saved provider answer"),
-        ("notice", super::RECOVERED_WITHOUT_TEXT),
+        ("notice", ""),
         ("notice", neutral),
         ("notice", partial.as_str()),
         ("terminal", neutral),
@@ -175,7 +175,11 @@ async fn recovered_notices_record_bodies_without_counting_neutral_markers() {
             }
         };
         assert_eq!(outcome, super::RecoveryRelayOutcome::Delivered, "{entry}");
-        assert_eq!(mock.requests().len(), 1, "{entry}");
+        assert_eq!(
+            mock.requests().len(),
+            usize::from(!text.is_empty()),
+            "{entry}"
+        );
     }
     observation::flushed().await;
     let recorded: Vec<serde_json::Value> = std::fs::read_to_string(journal)

@@ -196,7 +196,7 @@ pub(in crate::services::discord) async fn publish_retained_terminal_recovery(
         .observe(
             crate::services::tui_o::cutover::BodySite::RecoveryNotice,
             BodyOffer::recovered(crate::services::discord::recovery_engine::carries_body(
-                row, text,
+                text,
             )),
             PinnedTerminalTransport {
                 census: crate::services::discord::outbound::body_census::BodySource::from_state(

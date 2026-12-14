@@ -1,7 +1,7 @@
 //! A recorded restart notice through the running actor: posted once, not again after a restart.
 use super::*;
+use crate::domain::lifecycle::INCOMPLETE_RESPONSE_NOTICE;
 use crate::services::tui_o::store::restart_notice::{self, Intent};
-use crate::services::tui_o::writer::restart_notice::TEXT;
 
 #[tokio::test(start_paused = true)]
 async fn the_actor_posts_a_recorded_restart_notice_once_across_a_restart() {
@@ -15,7 +15,11 @@ async fn the_actor_posts_a_recorded_restart_notice_once_across_a_restart() {
         let (stop, task) = spawn(harness.writer());
         polls(3).await;
         halt(stop, task).await;
-        assert_eq!(harness.port.posts(), [TEXT], "boot {boot}");
+        assert_eq!(
+            harness.port.posts(),
+            [INCOMPLETE_RESPONSE_NOTICE],
+            "boot {boot}"
+        );
         assert!(restart_notice::pending(&root, CHANNEL).is_empty());
     }
 }

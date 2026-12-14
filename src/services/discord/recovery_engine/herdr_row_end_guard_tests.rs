@@ -188,7 +188,7 @@ fn an_o_owned_relayed_turn_ends_without_a_notice_pg() {
             run.pass().await;
             let ended = wait(Duration::from_secs(30), || run.durable().is_none()).await;
             assert!(ended, "the row ends: {:?}", run.texts());
-            let marker = interrupted_recovery_message(&run.row, "");
+            let marker = interrupted_recovery_message("");
             let texts = run.texts();
             assert!(
                 !texts.iter().any(|t| t.contains(&marker)

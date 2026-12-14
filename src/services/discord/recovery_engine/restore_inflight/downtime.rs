@@ -17,6 +17,22 @@ pub(super) fn load(
         .then_some(restore)
 }
 
+pub(super) async fn clear_writer_handoff(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    state: &inflight::InflightTurnState,
+    channel: ChannelId,
+) {
+    let cleared = inflight::clear_inflight_state_for_reconcile(provider, state);
+    if cleared == inflight::ReconcileClearOutcome::Delegated(inflight::GuardedClearOutcome::Cleared)
+    {
+        finish_recovered_turn_mailbox(shared, provider, channel, COMPLETED).await;
+        crate::services::discord::queue_io::input_owner::closed::closed(
+            shared, provider, channel, COMPLETED,
+        );
+    }
+}
+
 pub(super) async fn settle(
     http: &Arc<serenity::Http>,
     shared: &Arc<SharedData>,
@@ -26,43 +42,54 @@ pub(super) async fn settle(
     report: Option<&RestartCompletionReport>,
     (path, confirmed_end): (&str, u64),
 ) {
-    use crate::db::turns::TerminalOutcome::Failed;
+    use crate::db::turns::TerminalOutcome;
     let pool = shared.pg_pool.as_ref();
     let channel = ChannelId::new(state.channel_id);
     let mut answer = extract_response_from_output(path, state.last_offset);
     if answer.trim().is_empty() {
         answer.clone_from(&state.full_response);
     }
-    let delivery = if let Some(shadow) = shadow {
+    let (delivery, quiet_tui_completion) = if let Some(shadow) = shadow {
         let Ok(owned) = completion_delivery::o_owns_recovery_body(state, state.channel_id) else {
             return;
         };
-        let notice = restart_notice::interrupt(
-            http,
-            shared,
-            state,
-            channel,
-            shadow,
-            "",
-            owned.then_some(provider),
-        )
-        .await;
-        if notice == RecoveryRelayOutcome::SettlementPending {
-            return;
-        }
+        let already_delivered = state.terminal_delivery_completed();
+        let receipt = if already_delivered || answer.trim().is_empty() {
+            receipt_settle::body_outcome(&answer)
+        } else {
+            TerminalOutcome::Failed
+        };
+        let notice = if owned || receipt != TerminalOutcome::Failed {
+            if !restart_notice::capture(state, owned.then_some(provider)).await {
+                return;
+            }
+            tracing::info!(
+                channel_id = channel.get(),
+                provider = provider.as_str(),
+                turn_nonce = state.turn_nonce.as_deref(),
+                owned,
+                already_delivered,
+                confirmed_end,
+                "downtime result settled without a notice"
+            );
+            RecoveryRelayOutcome::NoticeOnly
+        } else {
+            let outcome =
+                restart_notice::interrupt(http, shared, state, channel, shadow, "", None).await;
+            if outcome == RecoveryRelayOutcome::SettlementPending {
+                return;
+            }
+            outcome
+        };
         if !owned
             && ((state.owes_origin_receipt() && pool.is_none())
-                || !receipt_settle::record(pool, state, Failed, chrono::Utc::now()).await)
+                || !receipt_settle::record(pool, state, receipt, chrono::Utc::now()).await)
         {
             return;
         }
-        notice
+        (notice, owned || receipt != TerminalOutcome::Failed)
     } else {
-        let text = if answer.trim().is_empty() {
-            RECOVERED_WITHOUT_TEXT.to_owned()
-        } else {
-            formatting::format_for_discord_with_provider(&answer, provider)
-        };
+        let text = formatting::format_for_discord_with_provider(&answer, provider);
         let context = RecoveryDeliveryContext::from_state(
             shared,
             provider,
@@ -100,7 +127,7 @@ pub(super) async fn settle(
             tracing::warn!(%channel, "recovery: downtime visible completion deferred");
             return;
         }
-        outcome
+        (outcome, false)
     };
 
     if delivery.delivered() {
@@ -120,7 +147,7 @@ pub(super) async fn settle(
         .await;
     }
 
-    let reason = if delivery.delivered() {
+    let reason = if delivery.delivered() || quiet_tui_completion {
         COMPLETED
     } else {
         "recovery_interrupted_during_downtime"

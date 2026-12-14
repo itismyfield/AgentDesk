@@ -2,8 +2,8 @@
 //! a captured range is consumed without a send, and no delivery evidence is written.
 
 use super::completion_delivery::{
-    RECOVERED_WITHOUT_TEXT, RECOVERY_NEUTRAL_NOTICE, relay_captured_recovery_terminal_notice,
-    relay_recovery_body_notice, relay_recovery_body_to_placeholder,
+    RECOVERY_NEUTRAL_NOTICE, relay_captured_recovery_terminal_notice, relay_recovery_body_notice,
+    relay_recovery_body_to_placeholder,
 };
 use super::o_cut_recorder::{start, start_watching};
 use super::*;
@@ -431,8 +431,8 @@ async fn o_delegated_recovery_body_posts_only_the_marker_without_evidence() {
             let recorder = start(channel).await;
             let mut state = recovery_state(channel, placeholder, kind);
             state.provider = provider.as_str().to_owned();
-            let text = interrupted_recovery_message(&state, &state.full_response);
-            let marker = interrupted_recovery_message(&state, "");
+            let text = stale_inflight_message(&state.full_response);
+            let marker = stale_inflight_message("");
             #[cfg(unix)]
             if channel == 9_425_001 {
                 use crate::services::discord::queue_io::input_admission::{Admission, AdmissionTicket, admit};
@@ -483,7 +483,7 @@ async fn o_delegated_recovery_body_posts_only_the_marker_without_evidence() {
             let channel = 9_425_003;
             let recorder = start(channel).await;
             let state = recovery_state(channel, 0, RuntimeHandoffKind::LegacyTmuxWrapper);
-            let text = interrupted_recovery_message(&state, &state.full_response);
+            let text = stale_inflight_message(&state.full_response);
             assert!(
                 relay_recovery_body_notice(
                     &recorder.http,
@@ -505,7 +505,7 @@ async fn o_delegated_recovery_body_posts_only_the_marker_without_evidence() {
         let recorder = start(channel).await;
         let mut state = recovery_state(channel, 0, RuntimeHandoffKind::ClaudeTui);
         state.runtime_kind = None;
-        let text = interrupted_recovery_message(&state, &state.full_response);
+        let text = stale_inflight_message(&state.full_response);
         let outcome = relay_recovery_body_notice(
             &recorder.http,
             &shared,
@@ -538,22 +538,21 @@ async fn only_a_recovered_body_ends_a_pending_adoption() {
         let state = recovery_state(CHANNEL, 0, RuntimeHandoffKind::ClaudeTui);
         let recorder = start_watching(CHANNEL, check.clone(), false).await;
         let channel = ChannelId::new(CHANNEL);
-        let no_text = RECOVERED_WITHOUT_TEXT;
         relay_recovery_body_to_placeholder(
             &recorder.http,
             &shared,
             &state,
             channel,
             None,
-            no_text,
+            "",
             None,
         )
         .await;
-        assert_eq!(recorder.contents(), vec![no_text.to_string()]);
+        assert!(recorder.contents().is_empty());
         check.assert_settled();
         assert_eq!(check.adoption(), Adoption::Pending);
 
-        let text = interrupted_recovery_message(&state, &state.full_response);
+        let text = stale_inflight_message(&state.full_response);
         for _ in 0..2 {
             relay_recovery_body_notice(
                 &recorder.http,
@@ -568,10 +567,7 @@ async fn only_a_recovered_body_ends_a_pending_adoption() {
             &recorder,
             &ProviderKind::Claude,
             &state,
-            vec![
-                no_text.to_string(),
-                interrupted_recovery_message(&state, ""),
-            ],
+            vec![stale_inflight_message("")],
         )
         .await;
         check.assert_settled();
@@ -605,6 +601,19 @@ async fn o_delegated_captured_recovery_range_is_consumed_without_send() {
             recorder.calls().is_empty(),
             "no Discord request for O's body"
         );
+        assert!(no_delivery_record(&ProviderKind::Claude, channel));
+        let outcome = relay_recovery_body_to_placeholder(
+            &recorder.http,
+            &shared,
+            &state,
+            ChannelId::new(channel),
+            None,
+            BODY,
+            None,
+        )
+        .await;
+        assert_eq!(outcome, RecoveryRelayOutcome::NoticeOnly);
+        assert!(recorder.calls().is_empty());
         assert!(no_delivery_record(&ProviderKind::Claude, channel));
 
         let channel = 9_425_012;
@@ -806,7 +815,7 @@ async fn boot_tui_recovery_skips_legacy_reader_pg() {
             &recorder,
             &provider,
             &row,
-            vec![interrupted_recovery_message(&row, "")],
+            vec![stale_inflight_message("")],
         )
         .await;
         poll_within(

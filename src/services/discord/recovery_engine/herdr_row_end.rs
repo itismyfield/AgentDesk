@@ -338,6 +338,9 @@ async fn notice(
 ) -> RecoveryRelayOutcome {
     let text = match settle {
         Settle::Notice(text) => {
+            if text.is_empty() {
+                return RecoveryRelayOutcome::NoticeOnly;
+            }
             return relay_recovery_body_notice(http, shared, provider, row, &text).await;
         }
         Settle::Neutral(text) => text,

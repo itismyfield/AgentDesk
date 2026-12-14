@@ -15,6 +15,7 @@ use super::*;
 
 pub(super) enum RecoveryPayload<'a> {
     Text(&'a str),
+    Interrupted(&'a str),
     #[cfg(unix)]
     LiveExecutionEnded,
 }
@@ -28,7 +29,7 @@ impl<'a, T: AsRef<str> + ?Sized> From<&'a T> for RecoveryPayload<'a> {
 impl RecoveryPayload<'_> {
     pub(super) fn text(&self) -> &str {
         match self {
-            Self::Text(text) => text,
+            Self::Text(text) | Self::Interrupted(text) => text,
             #[cfg(unix)]
             Self::LiveExecutionEnded => "",
         }
@@ -39,26 +40,17 @@ impl RecoveryPayload<'_> {
         state: &inflight::InflightTurnState,
         owned: bool,
     ) -> Option<String> {
-        match self {
-            Self::Text(_) if !owned => None,
+        match (self, state.restart_mode) {
+            (Self::Text(_), _) => None,
+            (Self::Interrupted(_), _) if !owned => None,
             #[cfg(unix)]
-            Self::LiveExecutionEnded if state.restart_mode.is_none() => Some(
+            (Self::LiveExecutionEnded, None) => Some(
                 "⚠️ 공급자 프로세스가 종료되어 진행 중이던 응답을 이어붙이지 못했습니다."
                     .to_owned(),
             ),
-            _ => Some(interrupted_recovery_message(state, "")),
+            _ => Some(stale_inflight_message("")),
         }
     }
-}
-
-pub(super) fn interrupted_recovery_message(
-    state: &inflight::InflightTurnState,
-    saved_response: &str,
-) -> String {
-    state
-        .restart_mode
-        .map(|mode| super::turn_stop::handoff_interrupted_message(mode, saved_response))
-        .unwrap_or_else(|| stale_inflight_message(saved_response))
 }
 
 /// WARN-only trace (160-char response tail) — writes NOTHING to disk. The
