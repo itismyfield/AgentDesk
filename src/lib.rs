@@ -326,7 +326,7 @@ pub mod campaign_adapter {
         adk_adapter, adk_observe, adk_profile, adk_resources, adk_workspace, candidate_seal,
         ci_exception, deploy_observe, effect_envelope, evidence, evidence_gate, execution_pin,
         host_gate, host_worker, landing_effects, landing_merge, landing_prepare, main_integration,
-        pipeline_rules, resource_admission, review_dispatch, runtime_profile, verification_driver,
+        pipeline_rules, resource_admission, runtime_profile, verification_driver,
         verification_runner, verification_spec,
     };
 }
