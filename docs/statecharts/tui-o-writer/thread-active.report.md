@@ -2,13 +2,21 @@
 
 `WriterThreadActive.tla` models one thread child from its first input to a retired store, written against main `33d1f4b5a9` and revised over main `8896695e65`. The parent is either an O writer channel (possibly dormant) or a Legacy channel, chosen at the start. It replaces no existing rule: the O-a reader projection (`thread-prep.report.md`) stays as it is.
 
-Values come only from the entry table in `docs/session-host-parity.design.md` §1 and the code it names. Every producer (Discord intake, dispatch, routine TUI, terminal input) is one `Arrive` at the input placement boundary; `Admit` is the checked parent read there, which on failure holds the input at placement before it reaches the session; `Resolve` is that held placement tried again; `EarlyPlace` is the next input's placement recording a boot-reserved child while Legacy still sends its open turn; `Boot` reads recorded children without REST and reserves known unrecorded ones late, leaving their open turn to Legacy; a Legacy body send is a claim (`LegacyClaim`) that stays counted until it ends (`LegacyDone`); `GcDelete` is the `thread_gc` row delete; `InstallExec` is the owner refresh installing a Bound execution view over a recorded child's own adoption; `LegacyCut` is Legacy's terminal settling, with no body, a turn the gate calls O's; `DeployCheck`/`DeployStop`/`DeploySwap` are the rollback guard, the service stop and the binary replacement.
+Every producer reaches `Arrive` at the input placement boundary. `Admit` and
+`Resolve` hold an unresolved parent before session input. In the L1①c model
+`RetireOldInput` drops the pre-deployment input without a post or successor
+transfer, and `Boot` restores recorded membership or redispatches an unresolved
+current input to placement. The child gives no old body a Legacy escape.
+Non-O-parent bodies are an independent case.
+`GcDelete`, exact retirement, dormant inheritance, and rollback checks are
+unchanged. The separate routine projection retains current-source evidence,
+confirmation, and its real send fence; it is not a TUI Legacy transfer.
 
 ## Rules
 
 | Rule | Meaning |
 |---|---|
-| `NoLegacyBody` | Legacy posts no body for a child of an O parent, except the late reservation's own turn before the handoff |
+| `NoLegacyBody` | Legacy posts no body for a child of an O parent |
 | `ExactlyOnce` | one input is never posted by both Legacy and O |
 | `OwnAuthority` | the child uses its own adoption and its own ready writer, never the parent's |
 | `FloorBeforeInit` | a child `init` exists only after the floor |
@@ -16,14 +24,27 @@ Values come only from the entry table in `docs/session-host-parity.design.md` §
 | `OldReaderBoots` | a binary without the child capability never boots over a child `init` |
 | `TombExact` | a retirement mark names the child's current generation |
 | `NoSilentLoss` | an input held at placement for an unresolved child is never dropped |
-| `LateTurnLegacyOnce` | the late reservation's own turn ends sent by Legacy exactly once and never by O |
+| `OldInputNotReplayed` | neither writer posts the old pre-deployment input |
+| `BootKeepsInit` | boot preserves the exact previously initialized child membership |
 | `InheritDormant` | a running child writer reads in its parent's dormant or active mode |
 | `ChildInputAnswered` (liveness) | a waiting child input is posted by its ready writer or fails visibly |
 | `HeldResolves` (liveness) | an input held at placement is resolved while its process runs |
 
-Fairness is weak fairness on `Admit`, `Resolve`, `LegacyClaim`, `LegacyDone`, `StartWriter`, `PublishFloor`, `PublishInit`, `Ready`, `Post`, `HeldVisible`, `Boot`, `Retire` and `DeploySwap`. No SYMMETRY. Progress is claimed only while the checked parent read eventually succeeds; a failed init ends in a visible halt, not in progress.
+Fairness is weak fairness on `Admit`, `Resolve`, `LegacyClaim`, `LegacyDone`, `StartWriter`, `PublishFloor`, `PublishInit`, `Ready`, `Post`, `HeldVisible`, `RetireOldInput`, `Boot`, `Retire` and `DeploySwap`. No SYMMETRY. Progress is claimed only while the checked parent read eventually succeeds; a failed init ends in a visible halt, not in progress.
 
-## Results
+## L1①c verification
+
+`WriterThreadActiveAfter.cfg` checks both live inputs and boot with a pre-deployment
+input. The latter ends without a post and cannot be assigned to the new writer.
+Before and direct-send mutants still falsify the no-Legacy policy. The boot
+mutant now loses initialized membership rather than exposing a retired Legacy
+handoff. Old late-wait, late-init-failure and execution-first mutants are retired;
+they exercised the removed exception, not the active send fence retained by
+`RoutineSpec`. Alias and Pending now violate only their ownership properties;
+ReadyEarly still violates the init check but cannot double-post through the
+removed Legacy route.
+
+## Historical results before L1①c
 
 Plain TLC 1.7.4 through `scripts/ci/statecharts_tlc.py`, 17 configs, 24.9 s (rerun with `LateTurnLegacyOnce`; `NoWait`, `ReadyEarly` and `ParentReady` also break it, After stays GREEN at 2957 states), on 2026-11-14, after the boot hold was replaced by the late reservation (decision E). State counts are the first-violation runs.
 

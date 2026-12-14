@@ -802,24 +802,6 @@ fn in_child(name: &str) -> bool {
     false
 }
 
-/// Legacy has started; the stalled pin never reads anything else.
-struct Started;
-
-impl crate::services::tui_o::writer::adoption::LegacyView for Started {
-    fn started(&self) -> bool {
-        true
-    }
-    fn cursor(&self, _: &str) -> crate::services::tui_o::writer::adoption::LegacyCursor {
-        crate::services::tui_o::writer::adoption::LegacyCursor::Unbound
-    }
-    fn frontier(&self, _: u64, _: &str, _: u64) -> Option<u64> {
-        None
-    }
-    fn tail_running(&self, _: &str) -> bool {
-        false
-    }
-}
-
 #[tokio::test]
 async fn a_stalled_adoption_does_not_delay_a_neighbours_first_rehydration() {
     if !in_child("a_stalled_adoption_does_not_delay_a_neighbours_first_rehydration") {
@@ -862,7 +844,6 @@ async fn a_stalled_adoption_does_not_delay_a_neighbours_first_rehydration() {
     std::fs::write(&a_path, "{\"type\":\"result\"}\n").unwrap();
     let source = crate::services::tui_o::shadow::binding_reader::source_id_for("t3bb", &a_path);
     let io = TestHost::new([(candidate, source.unwrap())]);
-    *io.legacy.lock().unwrap() = Some(Arc::new(Started));
     let (entered_tx, entered) = std::sync::mpsc::channel();
     let (release, released) = std::sync::mpsc::channel::<()>();
     test_hook::set(candidate, test_hook::Step::Snapshot, move || {

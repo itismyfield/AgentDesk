@@ -1,7 +1,6 @@
 //! A reserved store-less Claude channel through the real host: a transcript bound after the floor
 //! commits before its first output; a moved source rebases on proof the old one was delivered.
 
-use super::super::late_host::Legacy;
 use super::*;
 use crate::config::Config;
 use crate::services::session_host;
@@ -183,7 +182,7 @@ impl Binds {
 struct Reserved {
     harness: Harness,
     io: Arc<TestIo>,
-    legacy: Arc<Legacy>,
+    path: PathBuf,
     binds: Binds,
     host: Option<ManagedWriterHandle>,
     _reserved: test_override::ChannelsGuard,
@@ -285,15 +284,10 @@ fn reservation(
     let io = TestIo::over(&harness);
     *io.custody.lock().unwrap() = Ok(custody);
     io.late_enabled.store(true, Ordering::SeqCst);
-    let legacy = Arc::new(Legacy {
-        path,
-        frontier: AtomicU64::new(0),
-    });
-    *io.legacy.lock().unwrap() = Some(legacy.clone());
     Reserved {
         harness,
         io,
-        legacy,
+        path,
         binds,
         host: None,
         _reserved: reserved,
@@ -307,96 +301,6 @@ fn reserved_adoption(channel: u64) -> Adoption {
             .unwrap()
             .peek()
     })
-}
-
-#[cfg(unix)]
-#[tokio::test(start_paused = true)]
-async fn reserved_child_preserves_old_source_offer_but_holds_reused_turn_nonce_on_new_source() {
-    use crate::services::tui_o::channel_policy::LegacyRun;
-    use crate::services::tui_o::cutover::{
-        BodyClaim, BodySend, BodySite, IdentityError, claim_then_send_at,
-    };
-    use crate::services::tui_o::writer::adoption::LegacyDelivery;
-    use crate::services::tui_o::writer::binding::{BindingEvents, ChannelBindingLog};
-    use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
-
-    const CH: u64 = 8_118_134;
-    const PARENT: u64 = 8_118_135;
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let f = reserved_for(CH, Some(PARENT), |h, binds| {
-        let root = h._runtime.path();
-        let old = root.join("old.jsonl");
-        std::fs::write(
-            &old,
-            [prompted(), answer("old", "old answer"), turn_end()].concat(),
-        )
-        .unwrap();
-        binds.source(root, "old-execution", &old);
-        old
-    })
-    .await;
-    let candidate =
-        test_override::with_channels(|boot| boot.unwrap().output_candidate_for_test(CH).unwrap());
-    let binding = ChannelBindingLog::new(CH, ShadowProvider::Claude)
-        .binding_events_since(CH, 0)
-        .unwrap()
-        .remove(0);
-    let old = &f.legacy.path;
-    let run = LegacyRun {
-        binding,
-        turn: Some((
-            1,
-            "start".into(),
-            Some(f.binds.tmux.clone()),
-            Some(0),
-            Some("same-turn".into()),
-        )),
-        observed_end: old.metadata().unwrap().len(),
-        delivery: Some(LegacyDelivery {
-            source_path: old.clone(),
-            execution_nonce: Some("old-execution".into()),
-            owner: CH,
-            generation: 1,
-        }),
-    };
-    assert!(candidate.release_child_run_for_test(CH, run.clone()));
-    assert!(candidate.retry_child_at_boundary_for_test(&run, 1));
-    let launch = PreparedIncarnation::prepare_pinned(
-        "claude",
-        &f.binds.tmux,
-        Some(CH),
-        Some(SESSION),
-        false,
-        Some(f.root().to_owned()),
-        (None, cutover::claude_thread::launch_policy(CH)),
-    )
-    .unwrap();
-    session_host::record_tmux_host_marker(&f.binds.tmux);
-    std::fs::write(
-        session_host::session_temp_path(&f.binds.tmux, "spawn_nonce"),
-        &launch.context.execution_nonce,
-    )
-    .unwrap();
-    let body = BodyClaim::tmux(CH, Some(&f.binds.tmux)).for_turn(Some("same-turn"));
-    let old_body = body.for_source(old.to_str());
-    let new_body = body.for_source(f.root().join("new.jsonl").to_str());
-    assert_eq!(old_body.peek(), Ok(false));
-    assert_eq!(new_body.peek(), Err(IdentityError::ChildDeliveryHeld));
-    assert_eq!(
-        claim_then_send_at(BodySite::WatcherStreaming, Some(old_body), || async {
-            "old answer"
-        })
-        .await,
-        Ok(BodySend::Sent("old answer"))
-    );
-    assert_eq!(
-        claim_then_send_at(BodySite::WatcherStreaming, Some(new_body), || async {
-            panic!("new body escaped")
-        })
-        .await,
-        Err::<BodySend<()>, _>(IdentityError::ChildDeliveryHeld)
-    );
-    assert_eq!(candidate.sends(), (1, 1));
 }
 
 #[cfg(unix)]
@@ -525,7 +429,7 @@ async fn exercise_protected_thread_restart(
         route_for_placement("claude", channel),
         IntakeRoute::Unselected
     );
-    *f.io.custody.lock().unwrap() = Ok(Custody::Free);
+    *f.io.custody.lock().unwrap() = Ok(Custody::PendingStart(Some((next.path.clone(), 0))));
     *f.io.intake_pool.lock().unwrap() = Some(pool.clone());
     f.start_host();
     tokio::time::resume();
@@ -808,7 +712,7 @@ async fn first_thread_answer(order: FirstTurnOrder) {
     assert_eq!(reserved_adoption(CH), Adoption::Deferred);
     tui_session_launch::install_claude_thread_writer_policy_for_test();
     let launch = fixture_launch(&f, SESSION, false);
-    let path = &f.legacy.path;
+    let path = &f.path;
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     assert!(tui_session_launch::register_reserved_thread_launch(
         Some(CH),
@@ -979,55 +883,12 @@ fn a_reserved_thread_launch_registers_its_pane_before_the_first_input() {
     );
 }
 
-/// Legacy as a restart finds a bound session: its pane ended or live, delivered through `delivered`.
-#[cfg(unix)]
-struct Settled {
-    path: PathBuf,
-    ended: std::sync::atomic::AtomicBool,
-    delivered: AtomicU64,
-}
-
-#[cfg(unix)]
-impl crate::services::tui_o::writer::adoption::LegacyView for Settled {
-    fn started(&self) -> bool {
-        true
-    }
-
-    fn cursor(&self, tmux: &str) -> crate::services::tui_o::writer::adoption::LegacyCursor {
-        self.late_cursor(tmux).unwrap()
-    }
-
-    fn late_cursor(
-        &self,
-        _: &str,
-    ) -> Result<crate::services::tui_o::writer::adoption::LegacyCursor, String> {
-        use crate::services::tui_o::writer::adoption::LegacyCursor;
-        Ok(match self.ended.load(Ordering::SeqCst) {
-            true => LegacyCursor::NoPane,
-            false => LegacyCursor::Bound {
-                path: self.path.clone(),
-                offset: std::fs::metadata(&self.path).map_or(0, |meta| meta.len()),
-            },
-        })
-    }
-
-    fn frontier(&self, _: u64, _: &str, _: u64) -> Option<u64> {
-        Some(self.delivered.load(Ordering::SeqCst))
-    }
-
-    fn tail_running(&self, _: &str) -> bool {
-        false
-    }
-}
-
-/// A reserved Herdr Claude root over a binding log `history` wrote, with its host started. Legacy's
-/// session on the bound source ended after delivering all of it unless `setup` says otherwise.
 #[cfg(unix)]
 async fn prelaunched(
     channel: u64,
     history: impl FnOnce(&Path, &Binds) -> Option<SourceId>,
-    setup: impl FnOnce(&Arc<TestIo>, &Arc<crate::services::tui_o::ownership::OwnershipGate>, &Settled),
-) -> (Reserved, impl Drop, Option<SourceId>, Arc<Settled>) {
+    setup: impl FnOnce(&Arc<TestIo>, &Arc<crate::services::tui_o::ownership::OwnershipGate>),
+) -> (Reserved, impl Drop, Option<SourceId>) {
     let hosts = crate::config::session_hosts::force_for_test(None, &[(channel, "local")]);
     let harness = fresh_on(channel);
     harness.gate.acquired();
@@ -1037,31 +898,19 @@ async fn prelaunched(
     let old = history(harness._runtime.path(), &binds);
     let io = TestIo::over(&harness);
     io.late_enabled.store(true, Ordering::SeqCst);
-    let path = harness._runtime.path().join("no-legacy.jsonl");
-    let legacy_path = old.as_ref().map_or(path.clone(), |old| old.path.clone());
-    let eof = std::fs::metadata(&legacy_path).map_or(0, |meta| meta.len());
-    let settled = Arc::new(Settled {
-        path: legacy_path,
-        ended: true.into(),
-        delivered: AtomicU64::new(eof),
-    });
-    setup(&io, &harness.gate, &settled);
-    *io.legacy.lock().unwrap() = Some(settled.clone());
-    let legacy = Arc::new(Legacy {
-        path,
-        frontier: AtomicU64::new(0),
-    });
+    let path = harness._runtime.path().join("prelaunch.jsonl");
+    setup(&io, &harness.gate);
     let mut fixture = Reserved {
         harness,
         io,
-        legacy,
+        path,
         binds,
         host: None,
         _reserved: reserved,
     };
     fixture.start_host();
     polls(3).await;
-    (fixture, hosts, old, settled)
+    (fixture, hosts, old)
 }
 
 /// A start hook as P5 records it on the channel's pane, waking the writer.
@@ -1125,7 +974,7 @@ fn assert_prelaunch_init(f: &Reserved, floor: u64, sources: &[(SourceId, u64)]) 
 async fn a_new_herdr_claude_root_is_ready_before_its_first_launch_and_posts_its_first_output() {
     const CH: u64 = 8_657_001;
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let (f, _hosts, _, _) = prelaunched(CH, |_, _| None, |_, _, _| ()).await;
+    let (f, _hosts, _) = prelaunched(CH, |_, _| None, |_, _| ()).await;
     assert_prelaunch_init(&f, 0, &[]);
     let new = f.file("new.jsonl", &prompted());
     launched(&f, SESSION, &new, "startup");
@@ -1151,7 +1000,7 @@ async fn a_herdr_claude_root_restarted_after_ended_legacy_sessions_posts_only_ne
     const CH: u64 = 8_657_002;
     const DEAD: &str = "dead0000-0000-4000-8000-000000008657";
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let (f, _hosts, old, _) = prelaunched(
+    let (f, _hosts, old) = prelaunched(
         CH,
         |root, binds| {
             let dead = p5::BindingTarget::Pending {
@@ -1167,7 +1016,7 @@ async fn a_herdr_claude_root_restarted_after_ended_legacy_sessions_posts_only_ne
             );
             Some(source_id_for(SESSION, &old).unwrap())
         },
-        |_, _, _| (),
+        |_, _| (),
     )
     .await;
     let old = old.unwrap();
@@ -1191,17 +1040,15 @@ async fn a_herdr_claude_root_restarted_after_ended_legacy_sessions_posts_only_ne
     assert!(f.io.alarms.halted().is_empty());
 }
 
-/// A Legacy session that ended over `legacy` before the restart, torn down by `!clear` or leaving
-/// its spawn markers, with `delivered` short of its end, starts O at its end: the first input posts once.
 #[cfg(unix)]
-async fn restarted_after_a_legacy_clear(ch: u64, legacy: Vec<u8>, clear: bool, delivered: u64) {
+async fn restarted_after_a_legacy_clear(ch: u64, legacy: Vec<u8>) {
     use crate::services::tmux_common::spawn_markers::{
         read_generation_file_mtime_ns, stamp_spawn_markers,
     };
     use crate::services::tui_o::cutover::intake_route;
     let _root = crate::config::TestRuntimeRootGuard::new();
     let tmux = Binds::new(ch).tmux;
-    let (f, _hosts, old, _) = prelaunched(
+    let (f, _hosts, old) = prelaunched(
         ch,
         |root, _| {
             let old = root.join("legacy.jsonl");
@@ -1212,13 +1059,11 @@ async fn restarted_after_a_legacy_clear(ch: u64, legacy: Vec<u8>, clear: bool, d
             );
             stamp_spawn_markers(&tmux, None).unwrap();
             assert_ne!(read_generation_file_mtime_ns(&tmux), 0);
-            if clear {
-                crate::services::tmux_common::cleanup_session_temp_files(&tmux);
-                assert_eq!(read_generation_file_mtime_ns(&tmux), 0);
-            }
+            crate::services::tmux_common::cleanup_session_temp_files(&tmux);
+            assert_eq!(read_generation_file_mtime_ns(&tmux), 0);
             Some(source_id_for(SESSION, &old).unwrap())
         },
-        |_, _, settled| settled.delivered.store(delivered, Ordering::SeqCst),
+        |_, _| (),
     )
     .await;
     let old = old.unwrap();
@@ -1239,86 +1084,7 @@ async fn restarted_after_a_legacy_clear(ch: u64, legacy: Vec<u8>, clear: bool, d
 #[cfg(unix)]
 #[tokio::test(start_paused = true)]
 async fn a_herdr_claude_root_restarted_after_a_legacy_clear_takes_its_first_input() {
-    restarted_after_a_legacy_clear(
-        8_657_007,
-        closed_reply(SESSION, "old", "old answer"),
-        true,
-        0,
-    )
-    .await;
-}
-
-/// A turn `!clear` cut off before its end record stays open in the transcript for good; the cleared
-/// session still starts O at its end instead of holding the prelaunch init forever.
-#[cfg(unix)]
-#[tokio::test(start_paused = true)]
-async fn a_herdr_claude_root_restarted_after_a_clear_cut_an_open_turn_takes_its_first_input() {
-    let open = [prompt_in(SESSION, "u-old"), answer("old", "cut off")].concat();
-    restarted_after_a_legacy_clear(8_657_008, open, true, 0).await;
-}
-
-/// A session that ended without `!clear` keeps its spawn markers, and its delivered frontier, read off
-/// an earlier transcript, ends mid-record short of a quiet tail: it still starts O at its end.
-#[cfg(unix)]
-#[tokio::test(start_paused = true)]
-async fn a_herdr_claude_root_restarted_after_a_legacy_session_ended_unclear_takes_its_first_input()
-{
-    let quiet = [closed_reply(SESSION, "old", "old answer"), turn_end()].concat();
-    restarted_after_a_legacy_clear(8_657_012, quiet, false, 7).await;
-}
-
-/// A Legacy launch that ended before it wrote a transcript, cleared by `!clear` or leaving its spawn
-/// markers, leaves a Pending that holds nothing: the root's prelaunch init commits, its input posts.
-#[cfg(unix)]
-#[tokio::test(start_paused = true)]
-async fn a_dead_legacy_pending_does_not_hold_a_herdr_claude_roots_first_input() {
-    dead_pending_restart(8_657_010, true).await;
-}
-
-#[cfg(unix)]
-#[tokio::test(start_paused = true)]
-async fn a_dead_unclear_legacy_pending_does_not_hold_a_herdr_claude_roots_first_input() {
-    dead_pending_restart(8_657_013, false).await;
-}
-
-#[cfg(unix)]
-async fn dead_pending_restart(ch: u64, clear: bool) {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let tmux = Binds::new(ch).tmux;
-    let (f, _hosts, _, _) = prelaunched(
-        ch,
-        |root, binds| {
-            let dead = p5::BindingTarget::Pending {
-                payload_session_id: "dead0000-0000-4000-8000-000000008657".into(),
-                payload_transcript_path: None,
-            };
-            binds.bind(root, "dead-launch", dead);
-            crate::services::tmux_common::spawn_markers::stamp_spawn_markers(&tmux, None).unwrap();
-            if clear {
-                crate::services::tmux_common::cleanup_session_temp_files(&tmux);
-            }
-            None
-        },
-        |_, _, _| (),
-    )
-    .await;
-    tokio::time::sleep(std::time::Duration::from_secs(6)).await;
-    polls(3).await;
-    assert_prelaunch_init(&f, 1, &[]);
-    let new = f.file("new.jsonl", &prompted());
-    launched(&f, SESSION, &new, "startup");
-    polls(3).await;
-    append(
-        &new,
-        &[answer("first", "first answer"), turn_end()].concat(),
-    );
-    polls(3).await;
-    assert_eq!(
-        f.body_posts(),
-        ["first answer"],
-        "{:?}",
-        f.io.alarms.halted()
-    );
+    restarted_after_a_legacy_clear(8_657_007, closed_reply(SESSION, "old", "old answer")).await;
 }
 
 /// A cleared Legacy Pending whose transcript already holds output is not dead: O neither starts
@@ -1329,7 +1095,7 @@ async fn a_cleared_legacy_pending_with_written_output_holds_a_herdr_claude_roots
     const CH: u64 = 8_657_011;
     let _root = crate::config::TestRuntimeRootGuard::new();
     let tmux = Binds::new(CH).tmux;
-    let (f, _hosts, _, _) = prelaunched(
+    let (f, _hosts, _) = prelaunched(
         CH,
         |root, binds| {
             let written = root.join("written.jsonl");
@@ -1342,7 +1108,7 @@ async fn a_cleared_legacy_pending_with_written_output_holds_a_herdr_claude_roots
             crate::services::tmux_common::cleanup_session_temp_files(&tmux);
             None
         },
-        |_, _, _| (),
+        |_, _| (),
     )
     .await;
     tokio::time::sleep(std::time::Duration::from_secs(6)).await;
@@ -1359,7 +1125,7 @@ async fn a_cleared_legacy_pending_with_written_output_holds_a_herdr_claude_roots
 async fn a_prelaunch_init_waits_on_a_pending_bind_after_bound_output() {
     const CH: u64 = 8_657_009;
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let (f, _hosts, _, _) = prelaunched(
+    let (f, _hosts, _) = prelaunched(
         CH,
         |root, binds| {
             let old = root.join("legacy.jsonl");
@@ -1372,7 +1138,7 @@ async fn a_prelaunch_init_waits_on_a_pending_bind_after_bound_output() {
             binds.bind(root, "pending-launch", pending);
             Some(old)
         },
-        |_, _, _| (),
+        |_, _| (),
     )
     .await;
     tokio::time::sleep(std::time::Duration::from_secs(6)).await;
@@ -1386,7 +1152,7 @@ async fn a_prelaunch_init_waits_on_a_pending_bind_after_bound_output() {
 async fn a_prelaunch_init_waits_while_legacy_owes_a_bound_sessions_answer() {
     const CH: u64 = 8_657_004;
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let (f, _hosts, old, _) = prelaunched(
+    let (f, _hosts, old) = prelaunched(
         CH,
         |root, _| {
             let old = root.join("legacy.jsonl");
@@ -1397,9 +1163,7 @@ async fn a_prelaunch_init_waits_while_legacy_owes_a_bound_sessions_answer() {
             );
             Some(source_id_for(SESSION, &old).unwrap())
         },
-        |io, _, settled| {
-            settled.ended.store(false, Ordering::SeqCst);
-            settled.delivered.store(0, Ordering::SeqCst);
+        |io, _| {
             *io.custody.lock().unwrap() = Ok(Custody::Active);
         },
     )
@@ -1428,10 +1192,10 @@ async fn a_prelaunch_init_waits_while_legacy_owes_a_bound_sessions_answer() {
 async fn a_prelaunch_blocker_read_across_a_gateway_epoch_change_releases_nothing() {
     const CH: u64 = 8_657_005;
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let (f, _hosts, _, _) = prelaunched(
+    let (f, _hosts, _) = prelaunched(
         CH,
         |_, _| None,
-        |io, gate, _| {
+        |io, gate| {
             *io.facts.lock().unwrap() = Ok(ActivationFacts {
                 node_override: Some("stale-node".into()),
                 ..ActivationFacts::default()
@@ -1457,7 +1221,7 @@ async fn a_prelaunch_blocker_read_across_a_gateway_epoch_change_releases_nothing
 async fn a_prelaunch_writer_halts_on_an_old_source_the_log_never_bound() {
     const CH: u64 = 8_657_006;
     let _root = crate::config::TestRuntimeRootGuard::new();
-    let (f, _hosts, _, _) = prelaunched(CH, |_, _| None, |_, _, _| ()).await;
+    let (f, _hosts, _) = prelaunched(CH, |_, _| None, |_, _| ()).await;
     assert_prelaunch_init(&f, 0, &[]);
     const GONE: &str = "90e00000-0000-4000-8000-000000008657";
     let unbound = f.file("unbound.jsonl", &closed_reply(GONE, "u", "unbound answer"));

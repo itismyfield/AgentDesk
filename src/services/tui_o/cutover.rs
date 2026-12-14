@@ -62,9 +62,9 @@ pub fn boot_ownership() -> Vec<(u64, Option<RuntimeHandoffKind>, Option<Candidat
                 .execution(channel)
                 .is_some_and(|view| view.permit.is_err());
             // A retired or mid-transition child keeps its adoption and gets no writer.
-            let candidate = snapshot.output_candidate(channel).filter(|candidate| {
-                hosted && !blocked && !snapshot.child_dormant(channel) && !candidate.child_parked()
-            });
+            let candidate = snapshot
+                .output_candidate(channel)
+                .filter(|_| hosted && !blocked && !snapshot.child_dormant(channel));
             (channel, kind, candidate)
         };
         snapshot.output_channels().into_iter().map(judged).collect()
@@ -92,19 +92,13 @@ fn owned_kind(channel: u64) -> Option<RuntimeHandoffKind> {
 fn owned_in(snapshot: &BootChannels, channel: u64) -> Option<RuntimeHandoffKind> {
     let kind = snapshot.kind(channel);
     let child = snapshot.child(channel);
-    let late_child = matches!(&child, Some(Ok(c)) if c.body_owner() == Some(false));
-    if let Some(view) = snapshot.execution(channel)
-        && (view.permit.is_err() || !late_child)
-    {
+    if snapshot.execution(channel).is_some() {
         return kind;
     }
-    // A child is O's unless its late reservation still waits for Legacy's open turn.
-    let kept = match child {
-        Some(Ok(child)) => child.body_owner() != Some(false),
-        _ => snapshot
+    let kept = matches!(&child, Some(Ok(_)))
+        || snapshot
             .output_candidate(channel)
-            .is_some_and(|c| c.peek().owned()),
-    };
+            .is_some_and(|candidate| candidate.peek().owned());
     kind.filter(|_| kept && snapshot.hosts_output(channel))
 }
 
