@@ -1,10 +1,8 @@
 //! A completed reply of this launch, over the exact pinned source and an audited quiet suffix.
 mod source;
 use super::{closed_turn, evidence::Stamp, source::Source};
-use crate::services::tui_turn_state::{
-    claude_closed_compactions, claude_completed_reply, claude_idle_metadata,
-    claude_sidechain_record,
-};
+use crate::services::agent_protocol::claude_record::{ClaudeKind as Kind, ClaudeRecord};
+use crate::services::tui_turn_state::claude_closed_compactions;
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use std::collections::HashSet;
@@ -20,16 +18,15 @@ fn checked(source: &Source, stamp: &Stamp) -> Option<()> {
     let mut summaries = HashSet::new();
     let mut stops = HashSet::new();
     for (record, compacted) in records.iter().zip(compacted).rev() {
-        if claude_sidechain_record(record) {
+        let row = ClaudeRecord::new(record);
+        if row.sidechain {
             continue;
         }
-        let native = record["sessionId"]
-            .as_str()
-            .or_else(|| record["session_id"].as_str());
+        let native = row.session_id();
         if native.is_some_and(|id| id != source.native) {
             return None;
         }
-        if claude_completed_reply(record) {
+        if row.completed_reply() {
             let at = DateTime::parse_from_rfc3339(record["timestamp"].as_str()?)
                 .ok()?
                 .to_utc();
@@ -42,7 +39,7 @@ fn checked(source: &Source, stamp: &Stamp) -> Option<()> {
         let attachment = &record["attachment"];
         // A closed idle compaction passes its boundary, summary and its quiet `SessionStart`.
         if compacted
-            && (record["type"] != "attachment"
+            && (row.kind != Kind::Attachment
                 || attachment["type"] != "hook_success"
                 || (attachment["hookEvent"] == "SessionStart"
                     && attachment["stdout"].as_str().map(str::trim)
@@ -66,25 +63,23 @@ fn checked(source: &Source, stamp: &Stamp) -> Option<()> {
             && !attachment["stdout"]
                 .as_str()
                 .is_some_and(|text| text.trim().is_empty());
-        if record["type"] == "attachment"
+        if row.kind == Kind::Attachment
             && attachment["type"] == "hook_success"
             && !stop
             && (starts_work || has_output)
         {
             return None;
         }
-        if record["type"] == "attachment" && stop {
+        if row.kind == Kind::Attachment && stop {
             if !closed_turn::quiet_relay_stop(attachment, &source.native) {
                 return None;
             }
             if let Some(id) = attachment["toolUseID"].as_str() {
                 stops.insert(id);
             }
-        } else if record["type"] == "system" && record["subtype"] == "stop_hook_summary" {
-            summaries.insert(closed_turn::quiet_summary(record)?);
-        } else if !(record["type"] == "system" && record["subtype"] == "turn_duration")
-            && !claude_idle_metadata(record)
-        {
+        } else if row.kind == Kind::StopSummary {
+            summaries.insert(row.quiet_stop_summary()?);
+        } else if row.kind != Kind::TurnDuration && !row.idle_metadata() {
             return None;
         }
     }
