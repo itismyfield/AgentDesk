@@ -852,11 +852,7 @@ fn history_v2_state_copy_preserves_passive_reads() -> Result<(), Box<dyn std::er
         ))
     };
     let notices = |file: &Path, session: &str| -> Result<_, String> {
-        Ok(reader::notice_rows(file, session)?
-            .ok_or("no notices")?
-            .into_iter()
-            .map(|(entry, registration)| (entry.is_some(), !registration.is_null()))
-            .collect::<Vec<_>>())
+        reader::notice_rows(file, session)?.ok_or_else(|| "no notices".into())
     };
     eprintln!(
         "source={:?} copy={:?} notices={}/{}",
