@@ -135,8 +135,12 @@ class BlockedAgyLogin(InstanceError):
 
 
 AGY_CLI_CANDIDATES = ('/opt/homebrew/bin/agy', '/usr/local/bin/agy')
-# Cheapest model with effort in the id; agy honours it as `--model`, not as a settings.json key.
 AGY_MODEL = 'gemini-3.8-flash-low'
+CHANNEL_MODELS = {
+    'claude': {'model': 'haiku', 'reasoning_effort': 'low'},
+    'codex': {'model': 'gpt-6-luna', 'reasoning_effort': 'low'},
+    'antigravity': {'model': AGY_MODEL},
+}
 
 
 def validate_agy_login(value, root):
@@ -261,7 +265,7 @@ def build_config(root: Path, profile: dict, api_port: int, pg_port: int,
                 **runtime_entry(provider),
                 "peer_agents": False,
                 "workspace": str(root / "workspaces" / provider),
-                **({"model": AGY_MODEL} if provider == "antigravity" else {}),
+                **CHANNEL_MODELS[provider],
                 "prompt_file": str(root / "config" / "agents" / f"{provider}.md"),
             }},
         })
