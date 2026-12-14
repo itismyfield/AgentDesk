@@ -10,7 +10,7 @@ use super::stream_tick::{
 use super::{streaming_edit_text::TuiErrorClassification, *};
 use content_arms::{
     StreamContentArmContext, StreamContentArmMessage, StreamContentArmOutcome,
-    StreamContentArmState, handle_stream_content_message,
+    StreamContentArmState, TranscriptObservation, handle_stream_content_message,
 };
 use tool_arms::{
     StreamToolArmContext, StreamToolArmMessage, StreamToolArmOutcome, StreamToolArmState,
@@ -87,6 +87,7 @@ pub(super) async fn run_stream_loop(
     let mut transport_error = *state.transport_error;
     let mut tui_error_classification = TuiErrorClassification::default();
     let mut transcript_events = std::mem::take(state.transcript_events);
+    let mut transcript_observation = TranscriptObservation::default();
     let mut resume_failure_detected = *state.resume_failure_detected;
     let mut session_handshake_seen = *state.session_handshake_seen;
     let mut terminal_session_reset_required = *state.terminal_session_reset_required;
@@ -390,6 +391,7 @@ pub(super) async fn run_stream_loop(
                                     new_raw_provider_session_id: &mut new_raw_provider_session_id,
                                     inflight_state: &mut inflight_state,
                                     transcript_events: &mut transcript_events,
+                                    transcript_observation: &mut transcript_observation,
                                     session_handshake_seen: &mut session_handshake_seen,
                                     streamed_assistant_text_this_turn:
                                         &mut streamed_assistant_text_this_turn,

@@ -8,10 +8,9 @@
 //! types stay in `server::dto::agents` because they are presentation DTOs used
 //! solely by the route handlers.
 
+use adk_runtime::services::cluster::routing_audit::RoutingDecisionTrace;
 use serde::Serialize;
 use serde_json::{Value, json};
-
-pub use adk_runtime::services::transcript_view::TranscriptView;
 
 #[derive(Debug, Serialize)]
 pub struct AgentSkillView {
@@ -56,6 +55,7 @@ pub struct TimelineEventView {
     pub status: Option<String>,
     pub timestamp: Option<i64>,
     pub duration_ms: Option<i64>,
+    pub decision_trace: Option<RoutingDecisionTrace>,
 }
 
 pub fn agent_skill_json(
@@ -134,6 +134,7 @@ pub fn timeline_event_json(
         status,
         timestamp,
         duration_ms,
+        decision_trace: None,
     })
 }
 
@@ -293,6 +294,7 @@ mod tests {
                 "status": "completed",
                 "timestamp": 1777777000,
                 "duration_ms": 4200,
+                "decision_trace": null,
             })
         );
     }

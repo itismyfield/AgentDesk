@@ -227,6 +227,9 @@ fn scan_watcher_lines_for_turn(
                     outcome.pre_turn_bytes_skipped.saturating_add(line_len);
                 continue;
             }
+            if tool_state.native_codex_enabled && event_type == "turn_context" {
+                tool_state.observe_native_codex_model(&val);
+            }
             if tool_state.native_codex_enabled
                 && let Some(messages) = tool_state.codex_rollout.decode(&val)
             {
@@ -310,6 +313,7 @@ fn scan_watcher_lines_for_turn(
                                                 &mut tool_state.transcript_events,
                                                 SessionTranscriptEvent {
                                                     content: text.to_string(),
+                                                    model: message["model"].as_str().map(str::to_owned),
                                                     status: Some("success".to_string()),
                                                     ..SessionTranscriptEvent::new(SessionTranscriptEventKind::Assistant)
                                                 },
@@ -402,6 +406,11 @@ fn scan_watcher_lines_for_turn(
                             content: result_str.clone(),
                             status: Some(if is_error { "error" } else { "success" }.to_string()),
                             is_error,
+                            model: val["model"].as_str().map(str::to_owned),
+                            cost_usd: val["cost_usd"]
+                                .as_number()
+                                .filter(|value| value.as_f64().is_some_and(|cost| cost >= 0.0))
+                                .cloned(),
                             ..SessionTranscriptEvent::new(if is_error {
                                 SessionTranscriptEventKind::Error
                             } else {

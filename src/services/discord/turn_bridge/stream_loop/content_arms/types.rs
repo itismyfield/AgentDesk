@@ -30,6 +30,8 @@ pub(in super::super) enum StreamContentArmMessage {
         cache_read_tokens: u64,
     },
     StatusUpdate {
+        model: Option<String>,
+        cost_usd: Option<f64>,
         input_tokens: Option<u64>,
         cache_create_tokens: Option<u64>,
         cache_read_tokens: Option<u64>,
@@ -67,6 +69,12 @@ pub(in super::super) struct StreamContentArmContext<'a> {
     pub(in super::super) context_compact_percent: u64,
 }
 
+#[derive(Default)]
+pub(in super::super) struct TranscriptObservation {
+    pub model: Option<String>,
+    pub cost_usd: Option<serde_json::Number>,
+}
+
 pub(in super::super) struct StreamContentArmState<'a> {
     pub(in super::super) state_dirty: &'a mut bool,
     pub(in super::super) full_response: &'a mut String,
@@ -82,6 +90,7 @@ pub(in super::super) struct StreamContentArmState<'a> {
     pub(in super::super) new_raw_provider_session_id: &'a mut Option<String>,
     pub(in super::super) inflight_state: &'a mut InflightTurnState,
     pub(in super::super) transcript_events: &'a mut Vec<SessionTranscriptEvent>,
+    pub(in super::super) transcript_observation: &'a mut TranscriptObservation,
     pub(in super::super) session_handshake_seen: &'a mut bool,
     pub(in super::super) streamed_assistant_text_this_turn: &'a mut bool,
     pub(in super::super) last_assistant_text_line: &'a mut Option<String>,

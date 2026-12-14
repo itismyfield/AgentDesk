@@ -2424,9 +2424,30 @@
   },
   {
     "category": "agents",
-    "description": "List recent completed turn transcripts for agent",
+    "description": "List recent completed turn transcripts for agent Requires dashboard authentication; default limit is 8. Returns {agent_id, transcripts}. Each turn keeps duration_ms and can include model, input_tokens, output_tokens, cost_usd, parent_turn_id, child_turn_ids. Token counts require a matching turn identity; stored default zeros are not treated as observations. Model and cost come only from same-turn provider facts, never current agent/session settings or cumulative billing. Turn links require unambiguous recorded dispatch ancestry within the same agent and card scope. Individual events may carry span_id, parent_span_id, offset_ms, queued_ms, waiting_ms, exec_ms, tokens. Native child span IDs and measured subagent execution elapsed time/tokens travel on their exact spans. Missing facts (including queue/wait timings not recorded per event) are omitted, not inferred from duration.",
     "method": "GET",
     "path": "/api/agents/{id}/transcripts"
+  },
+  {
+    "category": "dispatches",
+    "description": "Read recent stored transcripts for historical pipeline cards via the recorded dispatch-to-card relation. Requires dashboard authentication; read-only, does not restore the legacy pipeline engine. Returns {card_id, transcripts}; missing card is 404. Turn and event metadata follow GET /api/agents/{id}/transcripts and remain optional. Parent/child links never cross card or owner boundaries. Tool arguments, tool results and child-body text are not included in the card event details.",
+    "method": "GET",
+    "params": {
+      "card_id": {
+        "description": "Recorded card ID",
+        "location": "path",
+        "required": true,
+        "type": "string"
+      },
+      "limit": {
+        "description": "Maximum number of transcript rows (default 10)",
+        "location": "query",
+        "required": false,
+        "type": "integer"
+      }
+    },
+    "path": "/api/pipeline/cards/{card_id}/transcripts",
+    "subcategory": "sessions"
   },
   {
     "category": "agents",
@@ -2499,7 +2520,7 @@
   },
   {
     "category": "agents",
-    "description": "Agent activity timeline",
+    "description": "Agent activity timeline A successful capability-based worker claim with an exact agent binding adds a dispatch/routing event. Optional decision_trace contains {policy_name, hit_policy, matched_rule_ids, inputs:{eligible_candidates}} captured from the committed claim. Older events or missing evidence return null. Current mutable routing diagnostics, labels, prompts and raw provider details are not joined onto history.",
     "method": "GET",
     "path": "/api/agents/{id}/timeline"
   },
@@ -5158,7 +5179,7 @@
   },
   {
     "category": "ops",
-    "description": "List audit logs newest first (limit defaults to 20). Use entity=session for session logs, entityId for the session ID, actor for an exact actor match, and since for an inclusive RFC 3339 lower bound with Z or a numeric UTC offset (URL-encode + as %2B). An invalid since returns 400. Session responses include logs and daily_counts, an ascending array of {date, count} for matching rows with timestamps, bucketed at midnight KST (Asia/Seoul) before applying limit. entityType is an alias for entity. Kanban queries continue to accept entityType=kanban_card, entityId, and agentId (assigned agent).",
+    "description": "List audit logs newest first (limit defaults to 20). Use entity=session for session logs, entityId for the session ID, actor for an exact actor match, and since for an inclusive RFC 3339 lower bound with Z or a numeric UTC offset (URL-encode + as %2B). An invalid since returns 400. Session responses include logs and daily_counts, an ascending array of {date, count} for matching rows with timestamps, bucketed at midnight KST (Asia/Seoul) before applying limit. entityType is an alias for entity. Kanban queries continue to accept entityType=kanban_card, entityId, and agentId (assigned agent). Use entity=task_dispatch and optional entityId for dispatch routing audit events. Where a committed capability-based claim recorded evidence, logs[].decision_trace is {policy_name, hit_policy, matched_rule_ids, inputs:{eligible_candidates}}. Legacy or unverified evidence is null. The unfiltered and session/kanban feeds retain their existing scope.",
     "method": "GET",
     "path": "/api/audit-logs",
     "subcategory": "analytics"
@@ -8243,7 +8264,7 @@
   },
   {
     "category": "queue",
-    "description": "List human waits for all open server campaigns without query parameters or detail reads. Rows are ordered by campaign_id, then node_id. human_status is decision_required, awaiting_approval, awaiting_deploy or awaiting_start. wait_started_at is the RFC 3339 opening time of the current bound gate through the campaign snapshot's event sequence, or null when unavailable. A successful empty result is {waits:[]}. Requires dashboard authentication and uses Cache-Control: no-store. PostgreSQL unavailable is 503 and other read errors are 500.",
+    "description": "List human waits for all open server campaigns without query parameters or detail reads. Rows are ordered by campaign_id, then node_id. human_status is decision_required, awaiting_approval, awaiting_deploy or awaiting_start. wait_started_at is the RFC 3339 opening time of the current bound gate through the campaign snapshot's event sequence, or null when unavailable. A successful empty result is {waits:[]}. Requires dashboard authentication and uses Cache-Control: no-store. PostgreSQL unavailable is 503 and other read errors are 500. Rows for a concrete pending approval gate include optional required_inputs (predecessor IDs), satisfied_inputs (predecessors integrated into main), and awaiting_human. Informational waits without a pending approval gate return null for these fields.",
     "example": {
       "request": {},
       "response": {
@@ -8251,9 +8272,12 @@
           {
             "campaign_id": "release",
             "campaign_title": "Release",
+            "awaiting_human": true,
             "human_status": "awaiting_approval",
             "issue_url": "https://github.com/itismyfield/AgentDesk/issues/7438",
             "node_id": "a",
+            "required_inputs": [],
+            "satisfied_inputs": [],
             "source": "server",
             "title": "Verify release",
             "wait_started_at": "2026-11-19T00:00:00Z"
@@ -8269,7 +8293,7 @@
   },
   {
     "category": "queue",
-    "description": "List server campaigns as {campaigns:[{definition,view}]}. Definition is the input document; view includes campaign_id, revision, server as_of, execution_readiness=unavailable and the same nodes[].runtime schema as the detail endpoint. Uses existing authentication; PostgreSQL absence is 503, never an empty fallback.",
+    "description": "List server campaigns as {campaigns:[{definition,view}]}. Definition is the input document; view includes campaign_id, revision, server as_of, execution_readiness=unavailable and the same nodes[].runtime schema as the detail endpoint. Uses existing authentication; PostgreSQL absence is 503, never an empty fallback. The full view includes optional required_inputs, satisfied_inputs and awaiting_human on runtime.pending_gate; summary does not include nodes.",
     "example": {
       "request": {},
       "response": {
@@ -8370,7 +8394,10 @@
                           "kind": "candidate"
                         }
                       },
-                      "gate": "start"
+                      "gate": "start",
+                      "required_inputs": [],
+                      "satisfied_inputs": [],
+                      "awaiting_human": true
                     },
                     "quality_failures": 0,
                     "reminder_interval_seconds": null,
@@ -8494,7 +8521,7 @@
   },
   {
     "category": "queue",
-    "description": "Read {campaign:{definition,view}} from one stored state. Definition has repository/title/goal/profile_version/nodes and optional pipeline and workflow_options, without an input/hashes wrapper. View supplies identity/revision/control/events/as_of. Each nodes[].runtime adds nullable pending_gate {gate,binding} (binding is null until opened), wait_started_at (latest matching opening event through last_event_sequence, or null), evidence_url and reminder_interval_seconds (currently null), and nullable human_status (decision_required, awaiting_approval, awaiting_deploy, awaiting_start). Invalid ID is 400; missing campaign is 404.",
+    "description": "Read {campaign:{definition,view}} from one stored state. Definition has repository/title/goal/profile_version/nodes and optional pipeline and workflow_options, without an input/hashes wrapper. View supplies identity/revision/control/events/as_of. Each nodes[].runtime adds nullable pending_gate {gate,binding} (binding is null until opened), wait_started_at (latest matching opening event through last_event_sequence, or null), evidence_url and reminder_interval_seconds (currently null), and nullable human_status (decision_required, awaiting_approval, awaiting_deploy, awaiting_start). Invalid ID is 400; missing campaign is 404. A pending gate carries optional required_inputs and satisfied_inputs (predecessor IDs from the same scheduler view) and awaiting_human. A node still waiting on prerequisites exposes partial input satisfaction on runtime; this does not open or approve a gate.",
     "example": {
       "request": {},
       "response": {

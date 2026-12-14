@@ -239,6 +239,7 @@ fn join_gate_inputs_follow_main_integration() {
     assert_eq!(partial["required_inputs"], json!(["a", "c"]));
     assert_eq!(partial["satisfied_inputs"], json!(["a"]));
     assert_eq!(partial["awaiting_human"], false);
+    assert!(partial["pending_gate"].is_null());
 
     state.nodes.get_mut("c").unwrap().main_integrated = true;
     let state = step(
@@ -262,4 +263,7 @@ fn join_gate_inputs_follow_main_integration() {
     assert_eq!(waiting["satisfied_inputs"], json!(["a", "c"]));
     assert_eq!(waiting["human_status"], "awaiting_approval");
     assert_eq!(waiting["awaiting_human"], true);
+    for field in ["required_inputs", "satisfied_inputs", "awaiting_human"] {
+        assert_eq!(waiting["pending_gate"][field], waiting[field]);
+    }
 }

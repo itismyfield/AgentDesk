@@ -74,7 +74,7 @@ pub(super) fn process_native_codex_messages(
             }
             StreamMessage::Done { result, session_id } => {
                 canonical_terminal_response = Some(result.clone());
-                serde_json::json!({"type": "result", "result": result, "session_id": session_id})
+                serde_json::json!({"type": "result", "result": result, "session_id": session_id, "model": tools.native_codex_model()})
             }
             _ => continue,
         };

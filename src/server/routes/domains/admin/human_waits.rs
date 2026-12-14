@@ -33,6 +33,9 @@ pub(in crate::server::routes) struct HumanWait {
     campaign_title: String,
     issue_url: String,
     human_status: Value,
+    required_inputs: Option<Vec<String>>,
+    satisfied_inputs: Option<Vec<String>>,
+    awaiting_human: Option<bool>,
     pub(in crate::server::routes) wait_started_at: Option<DateTime<Utc>>,
 }
 
@@ -109,6 +112,7 @@ pub(in crate::server::routes) async fn project_page(
             let Some(spec) = specs.get(node.id) else {
                 continue;
             };
+            let gate = node.runtime.pending_gate.as_ref();
             waits.push(HumanWait {
                 source: "server",
                 campaign_id: view.campaign_id.to_owned(),
@@ -117,6 +121,13 @@ pub(in crate::server::routes) async fn project_page(
                 campaign_title: definition.title.clone(),
                 issue_url: spec.issue_url.clone(),
                 human_status: json!(human_status),
+                required_inputs: gate
+                    .and_then(|gate| gate.required_inputs)
+                    .map(<[String]>::to_vec),
+                satisfied_inputs: gate
+                    .and_then(|gate| gate.satisfied_inputs.as_ref())
+                    .map(|inputs| inputs.iter().map(|id| (*id).to_owned()).collect()),
+                awaiting_human: gate.and_then(|gate| gate.awaiting_human),
                 wait_started_at: campaign_openings.and_then(|times| times.get(node.id).copied()),
             });
         }

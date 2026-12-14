@@ -21,6 +21,9 @@ pub enum HumanStatus {
 pub struct PendingGate<'a> {
     pub gate: ApprovalGate,
     pub binding: Option<&'a ApprovalBinding>,
+    pub required_inputs: Option<&'a [String]>,
+    pub satisfied_inputs: Option<Vec<&'a str>>,
+    pub awaiting_human: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -68,6 +71,9 @@ impl<'a> NodeRuntimeView<'a> {
                 projection.pending_gate = Some(PendingGate {
                     gate,
                     binding: None,
+                    required_inputs: Some(projection.required_inputs),
+                    satisfied_inputs: Some(projection.satisfied_inputs.clone()),
+                    awaiting_human: Some(true),
                 });
                 projection.human_status = Some(HumanStatus::DecisionRequired);
             }
@@ -75,6 +81,9 @@ impl<'a> NodeRuntimeView<'a> {
                 projection.pending_gate = Some(PendingGate {
                     gate,
                     binding: current_binding(state, node_id, gate),
+                    required_inputs: Some(projection.required_inputs),
+                    satisfied_inputs: Some(projection.satisfied_inputs.clone()),
+                    awaiting_human: Some(true),
                 });
                 projection.human_status = Some(HumanStatus::AwaitingApproval);
             }

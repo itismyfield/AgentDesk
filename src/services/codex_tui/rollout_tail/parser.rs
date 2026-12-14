@@ -74,6 +74,23 @@ impl RolloutRecordDecoder {
         self.0.started_turn.is_some()
     }
 
+    pub fn model_for_started_turn<'a>(&self, record: &'a Value) -> Option<&'a str> {
+        let payload = record.get("payload")?;
+        let started = self.0.started_turn.as_ref().and_then(Option::as_deref);
+        if record["type"] == "turn_context"
+            && self.reading_started_turn()
+            && same_codex_turn(started, codex_payload_turn_id(payload))
+        {
+            payload["model"].as_str()
+        } else {
+            None
+        }
+    }
+
+    pub fn completed_started_turn(&self) -> bool {
+        self.0.own_turn_complete_seen && self.reading_started_turn() && !self.0.mixed_turn
+    }
+
     pub fn reading_started_turn(&self) -> bool {
         let started = self.0.started_turn.as_ref().and_then(Option::as_deref);
         same_codex_turn(started, self.0.latest_turn.as_deref())

@@ -426,9 +426,12 @@ fn process_watcher_lines_for_turn_keeps_valid_post_start_terminal_evidence() {
     assert!(buffer.is_empty());
 
     let native = concat!(
+        "{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\",\"turn_id\":\"same-turn\"}}\n",
+        "{\"type\":\"turn_context\",\"payload\":{\"turn_id\":\"same-turn\",\"model\":\"observed-model\"}}\n",
+        "{\"type\":\"turn_context\",\"payload\":{\"turn_id\":\"other-turn\",\"model\":\"foreign-model\"}}\n",
         "{\"type\":\"event_msg\",\"payload\":{\"type\":\"agent_message\",\"message\":\"ADK5071-native\"}}\n",
         "{\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"ADK5071-native\"}]}}\n",
-        "{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\",\"last_agent_message\":\"ADK5071-native\"}}\n",
+        "{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\",\"turn_id\":\"same-turn\",\"last_agent_message\":\"ADK5071-native\"}}\n",
     );
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("rollout-restart.jsonl");
@@ -460,6 +463,10 @@ fn process_watcher_lines_for_turn_keeps_valid_post_start_terminal_evidence() {
         Some(turn_start_offset + native.rfind("{\"type\":\"event_msg\"").unwrap() as u64)
     );
     assert!(buffer.is_empty());
+    assert!(tools.transcript_events.iter().any(|event| {
+        event.kind == SessionTranscriptEventKind::Result
+            && event.model.as_deref() == Some("observed-model")
+    }));
 
     let call = "{\"type\":\"response_item\",\"payload\":{\"type\":\"function_call\",\"name\":\"exec_command\",\"call_id\":\"pending\",\"arguments\":\"{}\"}}\n";
     let output = "{\"type\":\"response_item\",\"payload\":{\"type\":\"function_call_output\",\"call_id\":\"pending\",\"output\":\"done\"}}\n";

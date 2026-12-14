@@ -6,6 +6,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
 import {
+  getAgentTranscripts,
+  getCardTranscripts,
   getSkillRanking,
   onApiError,
   readCachedGet,
@@ -35,18 +37,18 @@ afterEach(() => {
 
 const unparsedRequestBaseline = {
   files: {
-    "agentActivity.ts": 12,
+    "agentActivity.ts": 10,
     "analytics.ts": 1,
     "clusterNodes.ts": 1,
     "communication.ts": 3,
     "httpClient.ts": 1,
     "providers.ts": 5,
     "routines.ts": 5,
-    "sessionOfficeAgents.ts": 8,
+    "sessionOfficeAgents.ts": 7,
     "settingsRuntime.ts": 13,
     "stats.ts": 3,
   },
-  total: 52,
+  total: 49,
 };
 
 type RequestValue = "Request" | "Other" | "Unresolved";
@@ -337,6 +339,37 @@ function unparsedRequestChanges(
 }
 
 describe("runtime response parsing", () => {
+  it("keeps observed transcript metadata nullable in both projections", async () => {
+    const base = {
+      id: 1, turn_id: "old", session_key: null, channel_id: null, agent_id: "example",
+      provider: null, dispatch_id: null, kanban_card_id: null, dispatch_title: null,
+      card_title: null, github_issue_number: null, user_message: "ask", assistant_message: "reply",
+      events: [{ kind: "tool_use", tool_name: "Read" }], duration_ms: null, created_at: "",
+    };
+    const enriched = {
+      ...base, id: 2, turn_id: "new", parent_turn_id: "old", model: "known-model",
+      input_tokens: 203, output_tokens: null, cost_usd: 0.25,
+      events: [{ kind: "tool_use", span_id: "child", parent_span_id: "parent", offset_ms: 17,
+        queued_ms: null, waiting_ms: 0, exec_ms: 52, tokens: 21 }],
+    };
+    const fetchMock = vi.fn().mockImplementation(async () =>
+      mockJsonResponse({ transcripts: [enriched, base] }));
+    vi.stubGlobal("fetch", fetchMock);
+    for (const get of [getAgentTranscripts, getCardTranscripts]) {
+      const [observed, old] = await get("transcript fixture");
+      expect(observed).toMatchObject({ parent_turn_id: "old", model: "known-model",
+        input_tokens: 203, output_tokens: null, cost_usd: 0.25 });
+      expect(observed.events[0]).toMatchObject({ parent_span_id: "parent", offset_ms: 17,
+        queued_ms: null, waiting_ms: 0, exec_ms: 52, tokens: 21 });
+      expect(old.model).toBeUndefined();
+      expect(old.events[0]).toEqual({ kind: "tool_use", tool_name: "Read", content: "", is_error: false });
+    }
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      "/api/agents/transcript%20fixture/transcripts?limit=8",
+      "/api/pipeline/cards/transcript%20fixture/transcripts?limit=10",
+    ]);
+  });
+
   it("ratchets requests without response parsers per API file and in total", () => {
     const changes = unparsedRequestChanges(import.meta.dirname, unparsedRequestBaseline);
     expect(changes).toEqual([]);

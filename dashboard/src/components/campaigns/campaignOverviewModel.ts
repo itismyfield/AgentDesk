@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { campaignGateInputsSchema } from "../../api/serverCampaigns";
 import type { Campaign, CampaignNode, CampaignNodeLive, CampaignNodeStatus } from "../../api/campaigns";
 import type { ServerCampaignDocument, ServerCampaignEvent, ServerCampaignSummary } from "../../api/serverCampaigns";
 import type { Agent } from "../../types";
@@ -98,7 +99,9 @@ const runtimeGateSchema = z.looseObject({
   human_status: z.string().nullable().optional(),
   wait_started_at: z.string().nullable().optional(),
   evidence_url: z.string().nullable().optional(),
-  pending_gate: z.looseObject({ gate: z.enum(GATES), binding: gateBindingSchema.nullable().optional() }).nullable().optional(),
+  pending_gate: z.looseObject({
+    gate: z.enum(GATES), binding: gateBindingSchema.nullish(), ...campaignGateInputsSchema.shape,
+  }).nullish(),
 });
 const gateEventSchema = z.looseObject({
   event: z.enum(["approval_gate_opened", "approval_gate_approved"]),

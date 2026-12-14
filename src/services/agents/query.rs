@@ -1,3 +1,4 @@
+use adk_runtime::services::cluster::routing_audit::{self, RoutingDecisionTrace};
 use chrono::{DateTime, Utc};
 use sqlx::{Row, postgres::PgRow};
 
@@ -59,6 +60,8 @@ struct AgentTimelineEventRow {
     status: Option<String>,
     timestamp: Option<i64>,
     duration_ms: Option<i64>,
+    decision_trace: Option<RoutingDecisionTrace>,
+    dispatch_id: Option<String>,
 }
 
 pub async fn agent_exists_pg(pool: &sqlx::PgPool, id: &str) -> Result<bool, sqlx::Error> {
@@ -321,15 +324,26 @@ async fn list_agent_timeline_pg_json(
                     WHEN last_heartbeat IS NOT NULL AND created_at IS NOT NULL
                     THEN ((EXTRACT(EPOCH FROM last_heartbeat) - EXTRACT(EPOCH FROM created_at)) * 1000)::BIGINT
                     ELSE NULL
-                END AS duration_ms
+                END AS duration_ms,
+                NULL::JSONB AS routing_detail, NULL::TEXT AS dispatch_id
             FROM sessions
             WHERE agent_id = $1
+            UNION ALL
+            SELECT 'route:' || a.id::TEXT, 'dispatch', 'routing', td.title, 'selected',
+                (EXTRACT(EPOCH FROM a.timestamp) * 1000)::BIGINT, NULL::BIGINT, a.detail, td.id
+            FROM task_dispatches td
+            JOIN audit_logs a ON a.entity_id = td.id
+            WHERE td.to_agent_id = $1 AND a.detail->>'agent_id' = $1
+              AND a.entity_type = $3 AND a.action = $4 AND a.actor = $5
         ORDER BY timestamp DESC
         LIMIT $2
     ",
     )
     .bind(agent_id)
     .bind(limit)
+    .bind(routing_audit::ENTITY)
+    .bind(routing_audit::ACTION)
+    .bind(routing_audit::ACTOR)
     .fetch_all(pool)
     .await?;
 
@@ -354,6 +368,7 @@ pub async fn load_agent_timeline_pg_json(
 }
 
 fn agent_timeline_event_row_from_pg(row: &PgRow) -> Result<AgentTimelineEventRow, sqlx::Error> {
+    let detail: Option<serde_json::Value> = row.try_get("routing_detail")?;
     Ok(AgentTimelineEventRow {
         id: row.try_get::<String, _>("id").unwrap_or_default(),
         source: row.try_get::<String, _>("source").unwrap_or_default(),
@@ -362,13 +377,15 @@ fn agent_timeline_event_row_from_pg(row: &PgRow) -> Result<AgentTimelineEventRow
         status: row.try_get::<Option<String>, _>("status").ok().flatten(),
         timestamp: row.try_get::<Option<i64>, _>("timestamp").ok().flatten(),
         duration_ms: row.try_get::<Option<i64>, _>("duration_ms").ok().flatten(),
+        decision_trace: detail.and_then(routing_audit::trace_from_detail),
+        dispatch_id: row.try_get("dispatch_id")?,
     })
 }
 
 fn build_agent_timeline_json(rows: Vec<AgentTimelineEventRow>) -> Vec<serde_json::Value> {
     rows.into_iter()
         .map(|row| {
-            timeline_event_json(
+            let mut event = timeline_event_json(
                 row.id,
                 row.source,
                 row.event_type,
@@ -376,7 +393,12 @@ fn build_agent_timeline_json(rows: Vec<AgentTimelineEventRow>) -> Vec<serde_json
                 row.status,
                 row.timestamp,
                 row.duration_ms,
-            )
+            );
+            if let Some(trace) = row.decision_trace {
+                event["decision_trace"] = serde_json::json!(trace);
+                event["detail"] = serde_json::json!({"dispatch_id": row.dispatch_id});
+            }
+            event
         })
         .collect()
 }
@@ -460,6 +482,8 @@ mod tests {
             status: Some("completed".to_string()),
             timestamp: Some(1_777_777_000),
             duration_ms: Some(4200),
+            decision_trace: None,
+            dispatch_id: None,
         }]);
 
         assert_eq!(events.len(), 1);

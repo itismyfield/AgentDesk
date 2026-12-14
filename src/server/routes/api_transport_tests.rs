@@ -631,6 +631,19 @@ async fn session_audit_logs_filters_and_counts_pg() {
             ('session', 'session-b', 'reset', 'api:operator', '2026-12-04 15:00:02+00'),
             ('session', 'session-a', 'reset', 'api:other', '2026-12-04 15:00:03+00'),
             ('kanban_card', 'session-a', 'updated', 'api:operator', '2026-12-04 15:00:04+00');
+        INSERT INTO agents (id, name) VALUES ('audit-other-agent', 'Other audit agent');
+        INSERT INTO task_dispatches (id, kanban_card_id, to_agent_id, title, routing_diagnostics) VALUES
+            ('session-a', 'session-a', 'audit-agent', 'Audit route', '{"policy_name":"mutable routing snapshot"}'),
+            ('foreign-route', 'session-a', 'audit-other-agent', 'Foreign route', NULL);
+        INSERT INTO audit_logs (entity_type, entity_id, action, actor, timestamp, detail) VALUES
+            ('task_dispatch', 'session-a', 'capability_route_selected', 'system:dispatch-routing-v1',
+             '2026-12-04 15:00:05+00', '{"agent_id":"audit-agent","eligible_candidates":2}'),
+            ('task_dispatch', 'session-a', 'capability_route_selected', 'api:operator',
+             '2026-12-04 15:00:06+00', '{"agent_id":"audit-agent","eligible_candidates":900}'),
+            ('task_dispatch', 'foreign-route', 'capability_route_selected', 'system:dispatch-routing-v1',
+             '2026-12-04 15:00:07+00', '{"agent_id":"audit-agent","eligible_candidates":400}');
+        UPDATE audit_logs SET detail = '{"decision_trace":{"policy_name":"unverified detail"}}'
+            WHERE entity_type = 'session' AND actor = 'api:operator' AND action = 'reset';
         "#,
     )
     .execute(&pool)
@@ -666,6 +679,10 @@ async fn session_audit_logs_filters_and_counts_pg() {
     assert_eq!(body["logs"][0]["entity_id"], "session-a");
     assert_eq!(body["logs"][0]["actor"], "api:operator");
     assert_eq!(body["logs"][0]["action"], "reset");
+    assert_eq!(
+        body["logs"][0].get("decision_trace"),
+        Some(&serde_json::Value::Null)
+    );
 
     let response = get(
         "/api/audit-logs?entity=session&since=2026-12-04T23:59:59",
@@ -686,6 +703,35 @@ async fn session_audit_logs_filters_and_counts_pg() {
     assert_eq!(body["logs"][0]["entity_type"], "kanban_card");
     assert_eq!(body["logs"][0]["card_title"], "Audit card");
     assert_eq!(body["logs"][0]["card_assigned_agent_id"], "audit-agent");
+    assert_eq!(
+        body["logs"][0].get("decision_trace"),
+        Some(&serde_json::Value::Null)
+    );
+    let expected_trace = json!({
+        "policy_name": "capability_routing",
+        "hit_policy": "first_eligible",
+        "matched_rule_ids": ["eligible_candidate", "preferred_eligible_candidate", "semaphore_acquire_passed"],
+        "inputs": {"eligible_candidates": 2},
+    });
+    let path = "/api/audit-logs?entity=task_dispatch&entityId=session-a";
+    assert_eq!(get(path, false).await.status(), StatusCode::UNAUTHORIZED);
+    let response = get(path, true).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: serde_json::Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 1_000_000).await.unwrap()).unwrap();
+    assert_eq!(body["logs"].as_array().unwrap().len(), 2);
+    assert!(body["logs"][0]["decision_trace"].is_null());
+    assert_eq!(body["logs"][1]["decision_trace"], expected_trace);
+    assert!(body["logs"][1].get("detail").is_none());
+
+    let response = get("/api/agents/audit-agent/timeline", true).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: serde_json::Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 1_000_000).await.unwrap()).unwrap();
+    assert_eq!(body["events"].as_array().unwrap().len(), 1);
+    assert_eq!(body["events"][0]["decision_trace"], expected_trace);
+    assert_eq!(body["events"][0]["title"], "Audit route");
+    assert_eq!(body["events"][0]["detail"]["dispatch_id"], "session-a");
     fixture.drop().await;
 }
 

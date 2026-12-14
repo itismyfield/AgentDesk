@@ -29,12 +29,16 @@ pub(super) fn into_content_message(message: StreamMessage) -> Option<StreamConte
             message, stderr, ..
         } => Some(StreamContentArmMessage::Error { message, stderr }),
         StreamMessage::StatusUpdate {
+            model,
+            cost_usd,
             input_tokens,
             cache_create_tokens,
             cache_read_tokens,
             output_tokens,
             ..
         } => Some(StreamContentArmMessage::StatusUpdate {
+            model,
+            cost_usd,
             input_tokens,
             cache_create_tokens,
             cache_read_tokens,

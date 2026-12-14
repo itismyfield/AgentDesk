@@ -386,6 +386,11 @@ mod human_waits {
         assert_eq!(current.len(), 1);
         assert_eq!(current[0]["human_status"], "awaiting_approval");
         assert_eq!(current[0]["human_status"], runtime["human_status"]);
+        assert_eq!(current[0]["awaiting_human"], true);
+        for field in ["required_inputs", "satisfied_inputs", "awaiting_human"] {
+            assert_eq!(current[0][field], runtime["pending_gate"][field]);
+            assert_eq!(current[0][field], runtime[field]);
+        }
         assert_eq!(current[0]["wait_started_at"], json!(reopened_at));
         assert_eq!(current[0]["wait_started_at"], runtime["wait_started_at"]);
 

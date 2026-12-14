@@ -1,3 +1,4 @@
+import type { RoutingDecisionTrace } from "./routingDecision";
 import type { UiLanguage } from "../i18n";
 
 export type { UiLanguage };
@@ -137,6 +138,7 @@ export interface AuditLogEntry {
   entity_id: string;
   summary: string;
   metadata?: Record<string, unknown> | null;
+  decision_trace?: RoutingDecisionTrace | null;
   created_at: number;
   /* Enrichment fields populated by the audit-logs LEFT JOIN with kanban_cards
      when entity_type === "kanban_card". Used by the agent drawer's restored

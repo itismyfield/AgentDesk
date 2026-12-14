@@ -1,3 +1,5 @@
+import { z } from "zod";
+import { routingDecisionTraceSchema } from "../types/routingDecision";
 import type { Agent, AuditLogEntry } from "../types";
 import { getDashboardSession } from "./dashboardAuth";
 import { readCachedSnapshot, request, type CachedApiSnapshot, type RequestOptions } from "./httpClient";
@@ -128,6 +130,24 @@ export async function duplicateAgent(
 
 // ── Audit Logs ──
 
+const auditLogsSchema = z.object({
+  logs: z.array(z.object({
+    id: z.string(),
+    actor: z.string(),
+    action: z.string(),
+    entity_type: z.string(),
+    entity_id: z.string(),
+    summary: z.string(),
+    metadata: z.record(z.string(), z.unknown()).nullish(),
+    decision_trace: routingDecisionTraceSchema.nullish(),
+    created_at: z.number(),
+    card_title: z.string().nullish(),
+    card_issue_number: z.number().nullish(),
+    card_issue_url: z.string().nullish(),
+    card_assigned_agent_id: z.string().nullish(),
+  })),
+});
+
 export async function getAuditLogs(
   limit = 20,
   filter?: { entityType?: string; entityId?: string; agentId?: string },
@@ -139,6 +159,7 @@ export async function getAuditLogs(
   if (filter?.agentId) params.set("agentId", filter.agentId);
   const data = await request<{ logs: AuditLogEntry[] }>(
     `/api/audit-logs?${params.toString()}`,
+    undefined, auditLogsSchema,
   );
   return data.logs;
 }

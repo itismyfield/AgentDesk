@@ -1,5 +1,6 @@
 use super::dto::{AuditLogDailyCount, AuditLogsParams, AuditLogsResponse};
-use serde_json::json;
+use crate::services::cluster::routing_audit::{self, trace_from_detail};
+use serde_json::{Value, json};
 use sqlx::{PgPool, QueryBuilder, Row};
 
 pub async fn audit_logs_pg(
@@ -7,12 +8,22 @@ pub async fn audit_logs_pg(
     params: AuditLogsParams<'_>,
 ) -> Result<AuditLogsResponse, sqlx::Error> {
     let session_logs = params.entity_type == Some("session");
+    let routing_logs = params.entity_type == Some(routing_audit::ENTITY);
     let mut response = AuditLogsResponse::default();
     let limit = params.limit.max(0);
     response.logs = if session_logs
-        || sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM audit_logs)")
-            .fetch_one(pool)
-            .await?
+        || routing_logs
+        || sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (
+                SELECT 1 FROM audit_logs
+                WHERE (entity_type, action, actor) IS DISTINCT FROM ($1, $2, $3)
+             )",
+        )
+        .bind(routing_audit::ENTITY)
+        .bind(routing_audit::ACTION)
+        .bind(routing_audit::ACTOR)
+        .fetch_one(pool)
+        .await?
     {
         let mut query = QueryBuilder::new("");
         if session_logs {
@@ -20,6 +31,16 @@ pub async fn audit_logs_pg(
         }
         query.push(
             "SELECT a.id, a.entity_type, a.entity_id, a.action, a.timestamp, a.actor,
+                    CASE WHEN a.entity_type = ",
+        );
+        query
+            .push_bind(routing_audit::ENTITY)
+            .push(" AND a.action = ")
+            .push_bind(routing_audit::ACTION)
+            .push(" AND a.actor = ")
+            .push_bind(routing_audit::ACTOR)
+            .push(
+                " THEN a.detail ELSE NULL END AS routing_detail,
                     c.title AS card_title,
                     c.github_issue_number AS card_issue_number,
                     c.github_issue_url AS card_issue_url,
@@ -28,7 +49,17 @@ pub async fn audit_logs_pg(
              LEFT JOIN kanban_cards c
                ON a.entity_type = 'kanban_card' AND a.entity_id = c.id
              WHERE 1=1",
-        );
+            );
+        if params.entity_type.is_none() {
+            query
+                .push(" AND (a.entity_type, a.action, a.actor) IS DISTINCT FROM (")
+                .push_bind(routing_audit::ENTITY)
+                .push(", ")
+                .push_bind(routing_audit::ACTION)
+                .push(", ")
+                .push_bind(routing_audit::ACTOR)
+                .push(")");
+        }
         if let Some(entity_type) = params.entity_type {
             query.push(" AND a.entity_type = ").push_bind(entity_type);
         }
@@ -125,6 +156,7 @@ pub async fn audit_logs_pg(
                     .try_get::<Option<String>, _>("card_assigned_agent_id")
                     .ok()
                     .flatten();
+                let routing_detail: Option<Value> = row.try_get("routing_detail")?;
                 let summary = build_audit_summary(
                     &entity_type,
                     &entity_id,
@@ -132,21 +164,22 @@ pub async fn audit_logs_pg(
                     card_title.as_deref(),
                     card_issue_number,
                 );
-                json!({
+                Ok(json!({
                     "id": row.try_get::<i64, _>("id").unwrap_or(0).to_string(),
                     "actor": actor,
                     "action": action,
                     "entity_type": entity_type,
                     "entity_id": entity_id,
                     "summary": summary,
+                    "decision_trace": routing_detail.and_then(trace_from_detail),
                     "created_at": created_at,
                     "card_title": card_title,
                     "card_issue_number": card_issue_number,
                     "card_issue_url": card_issue_url,
                     "card_assigned_agent_id": card_assigned_agent_id,
-                })
+                }))
             })
-            .collect::<Vec<_>>()
+            .collect::<Result<Vec<_>, sqlx::Error>>()?
     } else {
         if let Some(entity_type) = params.entity_type {
             if entity_type != "kanban_card" {
@@ -239,6 +272,7 @@ pub async fn audit_logs_pg(
                     "entity_type": "kanban_card",
                     "entity_id": card_id,
                     "summary": summary,
+                    "decision_trace": null,
                     "metadata": {
                         "from_status": from_status,
                         "to_status": to_status,

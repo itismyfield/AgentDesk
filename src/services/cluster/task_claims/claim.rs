@@ -8,6 +8,7 @@ use super::{
 };
 use crate::config::{ClusterConfig, ClusterSemaphoreConfig};
 use crate::db::cluster::task_semaphores;
+use crate::services::cluster::routing_audit::{CommittedRoute, append_committed_routes};
 use crate::services::cluster::{capability_routing, node_registry};
 use crate::utils::input_validation::normalize_required;
 
@@ -79,6 +80,7 @@ pub(super) async fn claim_task_dispatches_with_cluster_config(
 
     let mut claimed = Vec::new();
     let mut skipped = Vec::new();
+    let mut committed_routes = Vec::new();
 
     for row in rows {
         let id: String = row.get("id");
@@ -87,6 +89,7 @@ pub(super) async fn claim_task_dispatches_with_cluster_config(
             .ok()
             .flatten();
 
+        let mut eligible_candidates = None;
         if let Some(required) = required_capabilities.as_ref().filter(|value| match value {
             Value::Null => false,
             Value::Object(map) => !map.is_empty(),
@@ -191,6 +194,7 @@ pub(super) async fn claim_task_dispatches_with_cluster_config(
                 });
                 continue;
             }
+            eligible_candidates = Some(candidates.iter().filter(|c| c.decision.eligible).count());
         }
 
         let updated = sqlx::query(
@@ -213,12 +217,23 @@ pub(super) async fn claim_task_dispatches_with_cluster_config(
         .fetch_one(&mut *tx)
         .await
         .map_err(|error| format!("claim task dispatch {id}: {error}"))?;
-        claimed.push(claim_from_row(updated));
+        let claim = claim_from_row(updated);
+        if let Some(eligible_candidates) = eligible_candidates {
+            committed_routes.push(CommittedRoute {
+                dispatch_id: claim.id.clone(),
+                agent_id: claim.to_agent_id.clone(),
+                eligible_candidates,
+            });
+        }
+        claimed.push(claim);
     }
 
     tx.commit()
         .await
         .map_err(|error| format!("claim task dispatches commit: {error}"))?;
+    if let Err(error) = append_committed_routes(pool, committed_routes).await {
+        tracing::warn!(%error, "could not append committed dispatch routing audit");
+    }
     Ok(TaskDispatchClaimOutcome { claimed, skipped })
 }
 

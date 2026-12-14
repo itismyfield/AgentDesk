@@ -12,7 +12,7 @@ use std::sync::Arc;
 use tui_error_classification::resolve_tui_error;
 pub(super) use types::{
     StreamContentArmContext, StreamContentArmMessage, StreamContentArmOutcome,
-    StreamContentArmState,
+    StreamContentArmState, TranscriptObservation,
 };
 
 fn active_usage_snapshot_is_eligible_for_compact(
@@ -145,6 +145,7 @@ pub(super) async fn handle_stream_content_message(
                             session_id: sid,
                             raw_session_id,
                         } => {
+                            *state.transcript_observation = TranscriptObservation::default();
                             crate::services::provider::session_prompt::observe(ctx.cancel_token, raw_session_id.as_deref().unwrap_or(&sid));
                             new_session_id = Some(sid.clone());
                             new_raw_provider_session_id =
@@ -384,6 +385,8 @@ pub(super) async fn handle_stream_content_message(
                                         }),
                                         content: result,
                                         status: Some(inflight_state.routine_presentation.result_status().to_string()),
+                                        model: state.transcript_observation.model.take(),
+                                        cost_usd: state.transcript_observation.cost_usd.take(),
                                         ..SessionTranscriptEvent::new(SessionTranscriptEventKind::Result)
                                     },
                                 );
@@ -508,6 +511,9 @@ pub(super) async fn handle_stream_content_message(
                             cache_create_tokens,
                             cache_read_tokens,
                         } => {
+                            if model.is_some() {
+                                state.transcript_observation.model.clone_from(&model);
+                            }
                             let managed_turn = crate::services::discord::
                                 ManagedCompactTurnIdentity::capture(inflight_state);
                             if active_usage_snapshot_is_eligible_for_compact(
@@ -526,11 +532,19 @@ pub(super) async fn handle_stream_content_message(
                             }
                         }
         StreamContentArmMessage::StatusUpdate {
+                            model,
+                            cost_usd,
                             input_tokens,
                             cache_create_tokens,
                             cache_read_tokens,
                             output_tokens,
                         } => {
+                            if model.is_some() {
+                                state.transcript_observation.model = model;
+                            }
+                            if let Some(cost) = cost_usd.filter(|value| *value >= 0.0).and_then(serde_json::Number::from_f64) {
+                                state.transcript_observation.cost_usd = Some(cost);
+                            }
                             let has_context_token_data = input_tokens.is_some()
                                 || cache_create_tokens.is_some()
                                 || cache_read_tokens.is_some();

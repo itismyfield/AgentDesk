@@ -1,3 +1,4 @@
+use adk_runtime::services::transcript_view::{TranscriptScope, list_transcripts_pg};
 use axum::{
     Json,
     extract::{Path, Query, State},
@@ -11,7 +12,7 @@ use super::{AppState, agents_turn_target::start_metadata};
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::server::dto::agents::{
     AgentDispatchedSessionsResponse, AgentSkillsResponse, AgentTimelineResponse,
-    AgentTranscriptsResponse,
+    AgentTranscriptsResponse, CardTranscriptsResponse,
 };
 use crate::services::agents::query::{
     AgentQueryLookupError, agent_exists_pg, find_diag_session_pg, list_agent_skills_pg_json,
@@ -20,8 +21,8 @@ use crate::services::agents::query::{
 };
 use crate::services::agents::turn::{
     AgentTurnLookupError, collect_turn_tool_events, extract_tmux_name, find_agent_turn_session_pg,
-    inflight_recent_output, list_agent_turn_history_pg_json, load_agent_turn_status_pg,
-    load_inflight_snapshot, loop_suspicion, parse_local_timestamp_to_unix,
+    inflight_recent_output, load_agent_turn_status_pg, load_inflight_snapshot, loop_suspicion,
+    parse_local_timestamp_to_unix,
 };
 use crate::services::observability::session_inventory::{
     derive_visual_status, load_child_inventory_by_parent_key_pg,
@@ -631,7 +632,7 @@ pub async fn agent_transcripts(
         }
     }
 
-    match list_agent_turn_history_pg_json(pool, &id, params.limit.unwrap_or(8)).await {
+    match list_transcripts_pg(pool, TranscriptScope::Agent(&id), params.limit.unwrap_or(8)).await {
         Ok(transcripts) => Ok((
             StatusCode::OK,
             Json(json!(AgentTranscriptsResponse {
@@ -639,10 +640,37 @@ pub async fn agent_transcripts(
                 transcripts,
             })),
         )),
-        Err(e) => {
-            Err(AppError::internal(format!("transcripts: {e}")).with_code(ErrorCode::Database))
-        }
+        Err(error) => Err(transcript_database_error(error)),
     }
+}
+
+pub async fn card_transcripts(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(params): Query<TranscriptQuery>,
+) -> AppResult<Json<CardTranscriptsResponse>> {
+    let pool = state.pg_pool_ref().ok_or_else(pg_required_error)?;
+    let exists =
+        sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM kanban_cards WHERE id = $1)")
+            .bind(&id)
+            .fetch_one(pool)
+            .await
+            .map_err(transcript_database_error)?;
+    if !exists {
+        return Err(AppError::not_found("card not found"));
+    }
+    let transcripts =
+        list_transcripts_pg(pool, TranscriptScope::Card(&id), params.limit.unwrap_or(10))
+            .await
+            .map_err(transcript_database_error)?;
+    Ok(Json(CardTranscriptsResponse {
+        card_id: id,
+        transcripts,
+    }))
+}
+
+fn transcript_database_error(error: sqlx::Error) -> AppError {
+    AppError::internal(format!("transcripts: {error}")).with_code(ErrorCode::Database)
 }
 
 /// POST /api/agents/{id}/handoff

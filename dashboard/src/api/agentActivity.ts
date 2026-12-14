@@ -1,3 +1,5 @@
+import { z } from "zod";
+import { routingDecisionTraceSchema, type RoutingDecisionTrace } from "../types/routingDecision";
 import type { DispatchedSession } from "../types";
 import { readCachedSnapshot, request, type CachedApiSnapshot, type RequestOptions } from "./httpClient";
 
@@ -66,55 +68,73 @@ export async function getAgentDispatchedSessions(
   return data.sessions;
 }
 
-export type SessionTranscriptEventKind =
-  | "user"
-  | "assistant"
-  | "thinking"
-  | "tool_use"
-  | "tool_result"
-  | "result"
-  | "error"
-  | "task"
-  | "system";
+const transcriptEventKindSchema = z.enum([
+  "user", "assistant", "thinking", "tool_use", "tool_result", "result", "error", "task", "system",
+]);
+const measuredCountSchema = z.number().int().nonnegative().nullish().catch(undefined);
+const transcriptEventSchema = z.object({
+  kind: transcriptEventKindSchema.catch("system"),
+  tool_name: z.string().nullish(),
+  summary: z.string().nullish(),
+  content: z.string().nullish().transform((value) => value ?? ""),
+  status: z.string().nullish(),
+  is_error: z.boolean().nullish().transform((value) => value ?? false),
+  span_id: z.string().nullish().catch(undefined),
+  parent_span_id: z.string().nullish().catch(undefined),
+  offset_ms: measuredCountSchema,
+  queued_ms: measuredCountSchema,
+  waiting_ms: measuredCountSchema,
+  exec_ms: measuredCountSchema,
+  tokens: measuredCountSchema,
+});
 
-export interface SessionTranscriptEvent {
-  kind: SessionTranscriptEventKind;
-  tool_name?: string | null;
-  summary?: string | null;
-  content: string;
-  status?: string | null;
-  is_error: boolean;
-}
+const transcriptSchema = z.object({
+  id: z.number(),
+  turn_id: z.string(),
+  session_key: z.string().nullable(),
+  channel_id: z.string().nullable(),
+  agent_id: z.string().nullable(),
+  provider: z.string().nullable(),
+  dispatch_id: z.string().nullable(),
+  kanban_card_id: z.string().nullable(),
+  dispatch_title: z.string().nullable(),
+  card_title: z.string().nullable(),
+  github_issue_number: z.number().nullable(),
+  user_message: z.string(),
+  assistant_message: z.string(),
+  model: z.string().nullish(),
+  input_tokens: measuredCountSchema,
+  output_tokens: measuredCountSchema,
+  cache_create_tokens: measuredCountSchema,
+  cache_read_tokens: measuredCountSchema,
+  cost_usd: z.number().nonnegative().nullish(),
+  parent_turn_id: z.string().nullish(),
+  child_turn_ids: z.array(z.string()).nullish(),
+  events: z.array(transcriptEventSchema),
+  duration_ms: z.number().nullable(),
+  created_at: z.string(),
+});
 
-export interface SessionTranscript {
-  id: number;
-  turn_id: string;
-  session_key: string | null;
-  channel_id: string | null;
-  agent_id: string | null;
-  provider: string | null;
-  dispatch_id: string | null;
-  kanban_card_id: string | null;
-  dispatch_title: string | null;
-  card_title: string | null;
-  github_issue_number: number | null;
-  user_message: string;
-  assistant_message: string;
-  input_tokens?: number;
-  output_tokens?: number;
-  events: SessionTranscriptEvent[];
-  duration_ms: number | null;
-  created_at: string;
-}
+export type SessionTranscriptEventKind = z.infer<typeof transcriptEventKindSchema>;
+export type SessionTranscriptEvent = z.infer<typeof transcriptEventSchema>;
+export type SessionTranscript = z.infer<typeof transcriptSchema>;
+export type { RoutingDecisionTrace } from "../types/routingDecision";
 
-export async function getAgentTranscripts(
-  agentId: string,
-  limit = 8,
-): Promise<SessionTranscript[]> {
-  const data = await request<{ transcripts: SessionTranscript[] }>(
-    `/api/agents/${agentId}/transcripts?limit=${limit}`,
+const transcriptsSchema = z.object({ transcripts: z.array(transcriptSchema) });
+
+async function getTranscripts(path: string, limit: number): Promise<SessionTranscript[]> {
+  const { transcripts } = await request(
+    `${path}?limit=${limit}`, undefined, transcriptsSchema,
   );
-  return data.transcripts;
+  return transcripts;
+}
+
+export function getAgentTranscripts(agentId: string, limit = 8): Promise<SessionTranscript[]> {
+  return getTranscripts(`/api/agents/${encodeURIComponent(agentId)}/transcripts`, limit);
+}
+
+export function getCardTranscripts(cardId: string, limit = 10): Promise<SessionTranscript[]> {
+  return getTranscripts(`/api/pipeline/cards/${encodeURIComponent(cardId)}/transcripts`, limit);
 }
 
 export interface AgentTurnToolEvent {
@@ -174,21 +194,37 @@ export async function getAgentSkills(
 
 export interface TimelineEvent {
   id: string;
-  source: "session";
+  source: "session" | "dispatch";
   type: string;
   title: string;
   status: string;
-  timestamp: number;
+  timestamp: number | null;
   duration_ms: number | null;
   detail?: Record<string, unknown>;
+  decision_trace?: RoutingDecisionTrace | null;
 }
+
+const timelineSchema = z.object({
+  events: z.array(z.object({
+    id: z.string(),
+    source: z.enum(["session", "dispatch"]),
+    type: z.string(),
+    title: z.string().nullable().transform((value) => value ?? ""),
+    status: z.string().nullable().transform((value) => value ?? ""),
+    timestamp: z.number().nullable(),
+    duration_ms: z.number().nullable(),
+    detail: z.record(z.string(), z.unknown()).optional(),
+    decision_trace: routingDecisionTraceSchema.nullish(),
+  })),
+});
 
 export async function getAgentTimeline(
   agentId: string,
   limit = 30,
 ): Promise<TimelineEvent[]> {
   const data = await request<{ events: TimelineEvent[] }>(
-    `/api/agents/${agentId}/timeline?limit=${limit}`,
+    `/api/agents/${encodeURIComponent(agentId)}/timeline?limit=${limit}`,
+    undefined, timelineSchema,
   );
   return data.events;
 }

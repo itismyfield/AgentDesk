@@ -673,19 +673,49 @@ async fn completed_transcript_token_usage_matches_agent_and_card_routes_pg() {
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     sqlx::raw_sql(
-        "INSERT INTO agents (id, name) VALUES ('usage-agent', 'Usage agent');
-         INSERT INTO turns (turn_id, channel_id, started_at, finished_at,
-                            terminal_outcome, terminal_confirmed_at, input_tokens, output_tokens,
-                            cache_create_tokens, cache_read_tokens)
-         VALUES ('measured', '42', NOW(), NOW(), 'completed', NOW(), 1234, 56, 234, 345),
-                ('partial', '42', NOW(), NOW(), 'completed', NOW(), DEFAULT, 12, DEFAULT, 456),
-                ('unmeasured', '42', NOW(), NOW(), 'completed', NOW(), DEFAULT, DEFAULT, DEFAULT, DEFAULT);
-         INSERT INTO session_transcripts (id, turn_id, agent_id,
-                                          user_message, assistant_message, events_json)
-         SELECT id, turn_id, 'usage-agent', 'question', 'answer',
-                '[{\"kind\":\"result\",\"content\":\"answer\",\"status\":\"success\"}]'::jsonb
-         FROM (VALUES (4, 'measured'), (3, 'partial'), (2, 'unmeasured'), (1, 'legacy'))
-              AS fixture(id, turn_id)",
+        r#"INSERT INTO agents (id, name) VALUES ('usage-agent', 'Usage agent'), ('foreign-agent', 'Foreign');
+         INSERT INTO sessions (session_key, agent_id, model)
+            VALUES ('usage-session', 'usage-agent', 'newer-session-model');
+         INSERT INTO kanban_cards (id, title) VALUES ('usage-card', 'Usage'), ('foreign-card', 'Foreign');
+         INSERT INTO task_dispatches (id, kanban_card_id, to_agent_id, parent_dispatch_id) VALUES
+            ('dispatch-parent', 'usage-card', 'usage-agent', NULL),
+            ('dispatch-child', 'usage-card', 'usage-agent', 'dispatch-parent'),
+            ('dispatch-zero', 'usage-card', 'usage-agent', NULL),
+            ('dispatch-legacy', 'usage-card', 'usage-agent', NULL),
+            ('dispatch-foreign', 'foreign-card', 'foreign-agent', 'dispatch-parent'),
+            ('dispatch-ambiguous', 'usage-card', 'usage-agent', 'dispatch-parent');
+         INSERT INTO turns (turn_id, session_key, agent_id, channel_id, provider, dispatch_id,
+                            started_at, finished_at, terminal_outcome, terminal_confirmed_at,
+                            input_tokens, output_tokens, cache_create_tokens, cache_read_tokens)
+         VALUES ('measured', 'usage-session', 'usage-agent', '42', 'claude', 'dispatch-parent',
+                 NOW(), NOW(), 'completed', NOW(), 1234, 56, 234, 345),
+                ('partial', 'usage-session', 'usage-agent', '42', 'claude', 'dispatch-child',
+                 NOW(), NOW(), 'completed', NOW(), DEFAULT, 12, DEFAULT, 456),
+                ('zero', 'usage-session', 'usage-agent', '42', 'claude', 'dispatch-zero',
+                 NOW(), NOW(), 'completed', NOW(), DEFAULT, DEFAULT, DEFAULT, DEFAULT),
+                ('legacy', 'usage-session', 'foreign-agent', '42', 'claude', 'dispatch-legacy',
+                 NOW(), NOW(), 'completed', NOW(), 99, 100, DEFAULT, DEFAULT);
+         INSERT INTO session_transcripts (id, turn_id, agent_id, session_key, channel_id, provider,
+                                          dispatch_id, user_message, assistant_message, events_json, duration_ms)
+         SELECT id, turn_id, agent_id, 'usage-session', '42', 'claude',
+                dispatch_id, 'question', 'answer',
+                '[{"kind":"result","content":"answer","status":"success"}]'::jsonb, 3200
+         FROM (VALUES (7, 'measured', 'usage-agent', 'dispatch-parent'),
+                      (6, 'partial', 'usage-agent', 'dispatch-child'),
+                      (5, 'zero', 'usage-agent', 'dispatch-zero'),
+                      (4, 'legacy', 'usage-agent', 'dispatch-legacy'),
+                      (3, 'foreign', 'foreign-agent', 'dispatch-foreign'),
+                      (2, 'ambiguous-1', 'usage-agent', 'dispatch-ambiguous'))
+              AS fixture(id, turn_id, agent_id, dispatch_id);
+         INSERT INTO session_transcripts_archive (id, turn_id, agent_id, dispatch_id)
+              VALUES (1, 'ambiguous-2', 'usage-agent', 'dispatch-ambiguous');
+         UPDATE session_transcripts SET events_json = '[
+            {"kind":"result","model":"recorded-model","cost_usd":0.25,"content":"answer","status":"success"},
+            {"kind":"tool_use","span_id":"span-parent","offset_ms":17,"exec_ms":52,"tokens":21,
+             "queued_ms":4,"waiting_ms":0,"content":"private tool argument","summary":"private summary"},
+            {"kind":"tool_use","span_id":"span-child","parent_span_id":"span-parent","offset_ms":18,
+             "content":"private child input","model":"child-model","exec_ms":-7}
+         ]'::jsonb WHERE turn_id = 'measured';"#,
     )
     .execute(&pool)
     .await
@@ -695,42 +725,106 @@ async fn completed_transcript_token_usage_matches_agent_and_card_routes_pg() {
         router_with(crate::config::Config::default(), Some(pool.clone())),
     );
 
-    let uri = "/api/agents/usage-agent/transcripts";
-    let (status, body) = local_get(&app, uri).await;
-    assert_eq!(status, StatusCode::OK, "{uri}: {body}");
-    let transcripts = body["transcripts"].as_array().unwrap();
-    let expected = [
-        ("measured", [Some(1234), Some(56), Some(234), Some(345)]),
-        ("partial", [None, Some(12), None, Some(456)]),
-        ("unmeasured", [None; 4]),
-        ("legacy", [None; 4]),
-    ];
-    assert_eq!(transcripts.len(), expected.len(), "{uri}: {body}");
-    for (row, (turn_id, counts)) in transcripts.iter().zip(expected) {
-        assert_eq!(row["turn_id"], turn_id, "{uri}");
-        for (field, count) in [
-            "input_tokens",
-            "output_tokens",
-            "cache_create_tokens",
-            "cache_read_tokens",
-        ]
-        .into_iter()
-        .zip(counts)
-        {
-            assert_eq!(
-                row.get(field),
-                count.map(|value| json!(value)).as_ref(),
-                "{uri}: {row}"
-            );
-        }
-        assert_eq!(row["user_message"], "question", "{uri}: {row}");
-        assert_eq!(row["assistant_message"], "answer", "{uri}: {row}");
+    for (path, is_card) in [
+        ("/api/agents/usage-agent/transcripts", false),
+        ("/api/pipeline/cards/usage-card/transcripts", true),
+    ] {
+        let (status, body) = local_get(&app, path).await;
+        assert_eq!(status, StatusCode::OK, "{path}: {body}");
         assert_eq!(
-            row["events"],
-            json!([{"kind": "result", "content": "answer", "status": "success"}]),
-            "{uri}: {row}"
+            body[if is_card { "card_id" } else { "agent_id" }],
+            if is_card { "usage-card" } else { "usage-agent" }
         );
+        let transcripts = body["transcripts"].as_array().unwrap();
+        let expected = [
+            ("measured", [Some(1234), Some(56), Some(234), Some(345)]),
+            ("partial", [None, Some(12), None, Some(456)]),
+            ("zero", [None; 4]),
+            ("legacy", [None; 4]),
+            ("ambiguous-1", [None; 4]),
+        ];
+        assert_eq!(transcripts.len(), expected.len(), "{path}: {body}");
+        for (row, (turn_id, counts)) in transcripts.iter().zip(expected) {
+            assert_eq!(row["turn_id"], turn_id, "{path}");
+            for (field, count) in [
+                "input_tokens",
+                "output_tokens",
+                "cache_create_tokens",
+                "cache_read_tokens",
+            ]
+            .into_iter()
+            .zip(counts)
+            {
+                assert_eq!(
+                    row.get(field),
+                    count.map(|value| json!(value)).as_ref(),
+                    "{path}: {row}"
+                );
+            }
+            assert_eq!(row["user_message"], "question", "{path}: {row}");
+            assert_eq!(row["assistant_message"], "answer", "{path}: {row}");
+            assert_eq!(row["duration_ms"], 3200);
+            if turn_id == "measured" {
+                assert_eq!(row["model"], "recorded-model");
+                assert_eq!(row["cost_usd"], 0.25);
+                assert_eq!(row["child_turn_ids"], json!(["partial"]));
+                assert!(row.get("parent_turn_id").is_none());
+                let events = &row["events"];
+                assert_eq!(events[1]["span_id"], "span-parent");
+                assert_eq!(events[1]["offset_ms"], 17);
+                assert_eq!(events[1]["exec_ms"], 52);
+                assert_eq!(events[1]["tokens"], 21);
+                assert_eq!(events[1]["queued_ms"], 4);
+                assert_eq!(events[1]["waiting_ms"], 0);
+                assert_eq!(events[2]["parent_span_id"], "span-parent");
+                assert!(events[2].get("exec_ms").is_none());
+                if is_card {
+                    assert!(events[1].get("content").is_none());
+                    assert!(events[1].get("summary").is_none());
+                    assert!(events[2].get("content").is_none());
+                } else {
+                    assert_eq!(events[1]["content"], "private tool argument");
+                }
+            } else {
+                assert!(row.get("model").is_none());
+                assert!(row.get("cost_usd").is_none());
+                assert!(row.get("child_turn_ids").is_none());
+                if turn_id == "partial" {
+                    assert_eq!(row["parent_turn_id"], "measured");
+                } else {
+                    assert!(row.get("parent_turn_id").is_none());
+                }
+                assert_eq!(
+                    row["events"],
+                    json!([{"kind": "result", "content": "answer", "status": "success"}])
+                );
+            }
+        }
     }
+    let (status, foreign) = local_get(&app, "/api/pipeline/cards/foreign-card/transcripts").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(foreign["transcripts"][0]["turn_id"], "foreign");
+    assert!(foreign["transcripts"][0].get("parent_turn_id").is_none());
+    assert_eq!(
+        local_get(&app, "/api/pipeline/cards/missing/transcripts")
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+    let mut guarded = crate::config::Config::default();
+    guarded.server.auth_token = Some("transcript-fixture-token".into());
+    let guarded = Router::new().nest("/api", router_with(guarded, Some(pool.clone())));
+    assert_eq!(
+        get_from(
+            &guarded,
+            "/api/pipeline/cards/usage-card/transcripts",
+            Some("192.168.0.10:50000"),
+            &[]
+        )
+        .await
+        .0,
+        StatusCode::UNAUTHORIZED
+    );
 
     pool.close().await;
     db.drop().await;

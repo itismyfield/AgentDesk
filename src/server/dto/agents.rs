@@ -1,3 +1,4 @@
+use adk_runtime::services::transcript_view::TranscriptView;
 use serde::Serialize;
 use serde_json::Value;
 
@@ -23,7 +24,13 @@ pub struct AgentTimelineResponse {
 #[derive(Debug, Serialize)]
 pub struct AgentTranscriptsResponse {
     pub agent_id: String,
-    pub transcripts: Vec<Value>,
+    pub transcripts: Vec<TranscriptView>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CardTranscriptsResponse {
+    pub card_id: String,
+    pub transcripts: Vec<TranscriptView>,
 }
 
 #[cfg(test)]
@@ -50,14 +57,14 @@ mod tests {
 
         let transcripts = serde_json::to_value(AgentTranscriptsResponse {
             agent_id: "agent-1".to_string(),
-            transcripts: vec![json!({"turn_id": "turn-1"})],
+            transcripts: Vec::new(),
         })
         .unwrap();
         assert_eq!(
             transcripts,
             json!({
                 "agent_id": "agent-1",
-                "transcripts": [{"turn_id": "turn-1"}],
+                "transcripts": [],
             })
         );
     }

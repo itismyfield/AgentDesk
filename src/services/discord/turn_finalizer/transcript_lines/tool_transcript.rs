@@ -21,6 +21,7 @@ const MAX_CHILD_TOOLS: usize = 512;
 pub(super) struct NativeRun {
     started_at: Option<DateTime<Utc>>,
     claude: Option<Box<ClaudeTools>>,
+    codex_model: Option<String>,
 }
 
 impl NativeRun {
@@ -28,6 +29,7 @@ impl NativeRun {
         Self {
             started_at,
             claude: None,
+            codex_model: None,
         }
     }
 
@@ -48,6 +50,8 @@ struct AgentCall {
     at: Option<DateTime<Utc>>,
     child: Option<String>,
     ambiguous: bool,
+    completion: Option<(Option<u64>, Option<u64>)>,
+    completion_conflicted: bool,
 }
 
 impl AgentCall {
@@ -119,13 +123,17 @@ impl ClaudeTools {
                     at: claude_transcript_line_timestamp(record),
                     child: None,
                     ambiguous: false,
+                    completion: None,
+                    completion_conflicted: false,
                 },
             );
         }
     }
 
     fn observe_results(&mut self, record: &Value) {
-        use crate::services::claude_tui::activity::events::agent_id_from_tool_use_result;
+        use crate::services::claude_tui::activity::events::{
+            agent_id_from_tool_use_result, tool_use_result_is_async_launch,
+        };
 
         let results = blocks(record).filter_map(|block| {
             (block["type"] == "tool_result").then_some(())?;
@@ -152,6 +160,22 @@ impl ClaudeTools {
             };
             if let Some(child) = agent_id_from_tool_use_result(aggregate) {
                 call.associate(child);
+                let result = &aggregate["toolUseResult"];
+                let measured = (
+                    result["totalDurationMs"].as_u64(),
+                    result["totalTokens"].as_u64(),
+                );
+                if !call.completion_conflicted
+                    && !tool_use_result_is_async_launch(aggregate)
+                    && measured != (None, None)
+                {
+                    if call.completion.is_some_and(|old| old != measured) {
+                        call.completion = None;
+                        call.completion_conflicted = true;
+                    } else {
+                        call.completion = Some(measured);
+                    }
+                }
             }
         }
     }
@@ -379,6 +403,14 @@ impl ClaudeTools {
             nested.sort_by_key(|event| (event.offset_ms.is_none(), event.offset_ms));
         }
         for i in (0..events.len()).rev() {
+            if let Some(parent) = events[i].span_id.as_deref()
+                && matches(parent, None)
+                && let Some((exec_ms, tokens)) =
+                    self.calls.get(parent).and_then(|call| call.completion)
+            {
+                events[i].exec_ms = exec_ms;
+                events[i].tokens = tokens;
+            }
             if let Some(nested) = events[i]
                 .span_id
                 .as_ref()
@@ -439,6 +471,7 @@ impl WatcherToolState {
             native_run: Some(NativeRun {
                 started_at,
                 claude: Some(Box::new(claude)),
+                codex_model: None,
             }),
             ..Self::new()
         }
@@ -473,6 +506,23 @@ impl WatcherToolState {
             && self.codex_rollout.reading_started_turn()
         {
             self.native_run = Some(NativeRun::codex(claude_transcript_line_timestamp(record)));
+        }
+    }
+
+    pub(super) fn observe_native_codex_model(&mut self, record: &Value) {
+        let model = self.codex_rollout.model_for_started_turn(record);
+        if let Some(run) = self.native_run.as_mut()
+            && let Some(model) = model
+        {
+            run.codex_model = Some(model.to_owned());
+        }
+    }
+
+    pub(super) fn native_codex_model(&self) -> Option<&str> {
+        if self.codex_rollout.completed_started_turn() {
+            self.native_run.as_ref()?.codex_model.as_deref()
+        } else {
+            None
         }
     }
 

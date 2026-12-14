@@ -816,6 +816,8 @@ async fn native_claude_tool_offsets_persist_pg() {
             inflight::save_inflight_state(&row).unwrap();
         }
         let source = f.ticket.source.as_ref().unwrap();
+        let mut reply = assistant("answer", json!({"type":"text","text":"own answer"}), None);
+        reply["message"]["model"] = json!("claude-observed");
         let records = [
             prompt("before", "earlier prompt", Some("2026-12-05T02:59:00Z")),
             tool("earlier", Some("toolu_earlier"), Some(started_at)),
@@ -840,7 +842,7 @@ async fn native_claude_tool_offsets_persist_pg() {
                 "message":{"content":[{"type":"tool_use","id":"toolu_foreign_progress","name":"Read"}]}
             }}}),
             json!({"type":"user","sessionId":"native","timestamp":"2026-12-05T03:00:01.300Z",
-            "sourceToolAssistantUUID":"agent-a","toolUseResult":{"agentId":"child-a"},
+            "sourceToolAssistantUUID":"agent-a","toolUseResult":{"agentId":"child-a","totalDurationMs":400,"totalTokens":23},
             "message":{"role":"user","content":[
                 {"type":"tool_result","tool_use_id":"toolu_agent_a","content":"done"},
                 {"type":"tool_result","tool_use_id":"toolu_agent_b","content":"done",
@@ -858,7 +860,7 @@ async fn native_claude_tool_offsets_persist_pg() {
                 Some("2026-12-05T03:00:00.099999Z"),
             ),
             tool("unidentified", None, Some("2026-12-05T03:00:02.100Z")),
-            assistant("answer", json!({"type":"text","text":"own answer"}), None),
+            reply,
             close.clone(),
             prompt("after", "later prompt", None),
             tool("later", Some("toolu_later"), None),
@@ -965,6 +967,21 @@ async fn native_claude_tool_offsets_persist_pg() {
         .collect::<Vec<_>>();
         assert_eq!(actual, expected, "{host} in {channel}: {events}");
         assert_eq!(answer, "own answer");
+        let own_events = events.as_array().unwrap();
+        let named = |span: &str| {
+            own_events
+                .iter()
+                .find(|event| event["span_id"] == span)
+                .unwrap()
+        };
+        assert_eq!(named("toolu_agent_a")["exec_ms"], 400);
+        assert_eq!(named("toolu_agent_a")["tokens"], 23);
+        assert!(named("toolu_agent_b").get("tokens").is_none());
+        assert!(
+            own_events
+                .iter()
+                .any(|event| event["kind"] == "assistant" && event["model"] == "claude-observed")
+        );
         assert!(!events.to_string().contains("child-private-argument"));
     }
     fixture.close().await;

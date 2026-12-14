@@ -47,7 +47,7 @@ export function buildTimelineTimeSlices(events: api.TimelineEvent[], tr: Transla
 export function buildTimelineLatencyPoints(events: api.TimelineEvent[]): LatencyPoint[] {
   const timed = events
     .filter(
-      (ev): ev is api.TimelineEvent & { duration_ms: number } =>
+      (ev): ev is api.TimelineEvent & { duration_ms: number; timestamp: number } =>
         isExecutionDurationEvent(ev) &&
         typeof ev.timestamp === "number" &&
         Number.isFinite(ev.timestamp) &&
@@ -326,7 +326,7 @@ export function AgentActivitySection({ tr, isKo, fold, timeline, audit, onRetryT
                   <div className="min-w-0 flex-1">
                     <div className="text-[13px] leading-5 text-(--fg) [overflow-wrap:anywhere]">{event.title}</div>
                     <div className="flex flex-wrap gap-x-2 text-(--fg-muted)">
-                      <span className="tabular-nums">{timeAgo(event.timestamp, isKo)}</span>
+                      {event.timestamp === null ? null : <span className="tabular-nums">{timeAgo(event.timestamp, isKo)}</span>}
                       <span>{formatEventStatus(event.status, tr) ?? ""}</span>
                       {duration ? <span className="tabular-nums">{duration}</span> : null}
                     </div>
