@@ -166,9 +166,15 @@ impl<B: BindingEvents> Sources<B> {
                 }
                 Err(failed) => return Err(failed.halt_at(&cursor.source)),
             };
-            let captured_any = match capture.is_none().then(|| self.settled_parked_replay(&cursor, &key)).flatten() {
+            let captured_any = match capture
+                .is_none()
+                .then(|| self.settled_parked_replay(&cursor, &key))
+                .flatten()
+            {
                 Some(captured) => captured,
-                None => self.replay_cursor(writer.store(), deriver, owed, source, replay, bindings)?,
+                None => {
+                    self.replay_cursor(writer.store(), deriver, owed, source, replay, bindings)?
+                }
             };
             if capture.is_some() && self.rotation.missing_parked.remove(&key).is_some() {
                 self.dirty = true;
