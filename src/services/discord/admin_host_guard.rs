@@ -32,31 +32,47 @@ pub(super) async fn channel_refusal(
         })
 }
 
-/// The stored execution's pane presence for a session [`channel_refusal`] keeps off its tmux
-/// name, read through the endpoint that owns it; `None` when no execution or endpoint answers.
-pub(super) async fn stored_presence(
+pub(super) async fn diagnostic_pane(
     shared: &SharedData,
     provider: &ProviderKind,
-    channel_id: u64,
-    tmux_name: &str,
-) -> Option<crate::services::session_host::model::HostPresence> {
+    channel_id: ChannelId,
+    tmux_name: Option<&str>,
+    include_cwd: bool,
+) -> (&'static str, Option<String>) {
+    use super::host_key_derivation::derive_hosted_lookup;
     use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedRecord};
-    let hashes = [shared.token_hash.clone()];
-    let derive = super::host_key_derivation::derive_hosted_lookup;
-    let lookup = derive(
-        shared.pg_pool.as_ref()?,
-        &hashes,
-        provider,
-        channel_id,
-        tmux_name,
-    );
-    let HostedLookup::Found(row) = lookup.await else {
-        return None;
+    use crate::services::session_host::model::HostPresence;
+
+    let Some(name) = tmux_name else {
+        return ("unknown", None);
+    };
+    let Some(pool) = shared.pg_pool.as_ref() else {
+        return ("unsupported-host", None);
+    };
+    let hashes = std::slice::from_ref(&shared.token_hash);
+    let lookup = derive_hosted_lookup(pool, hashes, provider, channel_id.get(), name).await;
+    let HostedLookup::Found(row) = lookup else {
+        return ("unsupported-host", None);
     };
     let HostedRecord::Known(record) = row.record else {
-        return None;
+        return ("unsupported-host", None);
     };
-    crate::services::session_host::herdr_endpoints().execution_presence(&record)
+    let endpoints = crate::services::session_host::herdr_endpoints();
+    tokio::task::spawn_blocking(move || match endpoints.execution_presence(&record) {
+        Some(HostPresence::Present) => {
+            let cwd = include_cwd
+                .then(|| endpoints.working_dir(&record))
+                .flatten()
+                .and_then(|path| path.into_os_string().into_string().ok())
+                .filter(|path| !path.trim().is_empty());
+            ("alive", cwd)
+        }
+        Some(HostPresence::Missing) => ("missing", None),
+        Some(HostPresence::ProbeFailed) => ("probe-failed", None),
+        None => ("unsupported-host", None),
+    })
+    .await
+    .unwrap_or(("probe-failed", None))
 }
 
 /// A managed reset's outcome; a refusal is never read as a channel with nothing to reset.
