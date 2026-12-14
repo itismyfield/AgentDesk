@@ -208,7 +208,7 @@ Q8의 C행 13개 중 판정 사용은 E34·35·47·56·59·60·74, 남김 근거
 
 `git grep -nwE 'herdr_endpoint|has_herdr_endpoint' -- src/server src/services`의 줄 단위 결과다.
 42행 중 경로에 `_tests`, `/tests`, `test_fixture`, `test_support`가 들어간 시험 21행을 뺀다.
-남은 21행에서 인라인 시험 `discord/router/message_handler/provider_dispatch.rs:956,1023`과
+남은 21행에서 인라인 시험 [당시 provider dispatch 시험](https://github.com/itismyfield/AgentDesk/blob/80fd088005872462e1af934d1950cf055523fd22/src/services/discord/router/message_handler/provider_dispatch.rs#L956-L1023)과
 `discord_config_audit.rs:573`, import인 `discord/turn_presence/activity/unbound.rs:572`를 제외한다.
 제품 판독 17행 = 아래 17행. 공통 판정·선택한 서버 검증 2행과 남김 15행을 구별한다.
 남김 15행 중 자기 ID를 직접 읽는 곳은 12행이고, 나머지 3행은 인자로 받은 채널·부모 힌트·등록 채널 각 1행이다.

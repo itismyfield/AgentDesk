@@ -174,7 +174,7 @@ held_watch는 Gone을 wake 없이 끝낸다(held_watch.rs:65-71, 모델 `GoneNoR
 
 추정: prod 9파일(신규 1 + 수정 8), 순 코드 증가 약 **+190**(+310/−119). 감사 결과에 따라 최대 11파일/+220. 상한 30파일/+1500, 정지선 +1200 안이다.
 giant 규칙: intake_turn.rs(인자 1개)와 owner_input.rs(closure 블록 이동·arm 호출)에는 호출 교체만 넣는다. 본체는 `dead_bound.rs`·`owner_input_start_wait.rs`·`start_failure.rs`·`control.rs`에 둔다.
-시험 추정: +600 안팎(새 `owner_input_start_wait_tests.rs`, `owned_busy/dead_bound_tests.rs`, control·start_failure 단위 시험).
+시험 추정: +600 안팎(당시 추가한 [당시 start-wait 시험](https://github.com/itismyfield/AgentDesk/blob/80fd088005872462e1af934d1950cf055523fd22/src/services/discord/router/message_handler/provider_dispatch/owner_input_start_wait_tests.rs) (삭제 전), `owned_busy/dead_bound_tests.rs`, control·start_failure 단위 시험).
 
 ### 5.3 수용 시험(수정 전 RED → 수정 후 GREEN)
 
