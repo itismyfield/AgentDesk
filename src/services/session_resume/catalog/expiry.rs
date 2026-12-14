@@ -27,11 +27,6 @@ impl Expired {
 }
 
 impl Probe {
-    #[cfg(unix)]
-    pub(in crate::services::session_resume) fn matches_id(&self, observed: Option<&str>) -> bool {
-        observed == Some(self.id.as_str())
-    }
-
     pub fn for_channel(
         provider: ProviderKind,
         cwd: PathBuf,

@@ -24,60 +24,6 @@ use poise::serenity_prelude::ChannelId;
 mod background;
 pub mod catalog;
 
-#[cfg(unix)]
-pub fn close_idle_codex_tmux(
-    probe: &catalog::expiry::Probe,
-    evidence: &catalog::expiry::Expired,
-    logical: &str,
-    channel: u64,
-) -> bool {
-    use crate::services::agent_protocol::RuntimeHandoffKind;
-    use crate::services::codex_tui::busy_inject::screen::{self, Composer};
-    use crate::services::session_host::{HostKind, IdleCleanupRequest, host_for};
-    use crate::services::tui_prompt_dedupe as bindings;
-
-    let request = IdleCleanupRequest {
-        session_name: logical,
-        reason: "expired_provider_session",
-        prove_idle: Box::new(|authority| {
-            let same = bindings::runtime_binding_for_tmux_session_under_source_authority(authority)
-                .is_some_and(|binding| {
-                    binding.runtime_kind == RuntimeHandoffKind::CodexTui
-                        && probe.matches_id(binding.session_id.as_deref())
-                        && probe.names(&binding.output_path, evidence)
-                });
-            if !same || bindings::owner_channel_for_tmux_session(logical) != Some(channel) {
-                return Err(("expired_source_changed", None));
-            }
-            let path = evidence
-                .path()
-                .map(std::path::Path::to_owned)
-                .ok_or(("expired_rollout_missing_liveness_unverified", None))?;
-            crate::services::tmux_turn_liveness::provider_session_is_proven_idle_under_authority(
-                authority,
-                || Ok(path),
-            )?;
-            let capture = crate::services::platform::tmux::capture_pane_with_escapes(logical, -80)
-                .ok_or(("expired_composer_unreadable", None))?;
-            let view = screen::read(&capture);
-            if view.modal
-                || view.queued
-                || view.attachments
-                || view.composer != Composer::Empty
-                || screen::delivery_veto(&capture).is_some()
-                || !probe.still_expired(evidence)
-            {
-                return Err(("expired_composer_or_source_changed", None));
-            }
-            Ok(())
-        }),
-    };
-    crate::services::codex_tui::input::try_with_composer_mutation_lock(logical, || {
-        host_for(HostKind::Tmux).cleanup_idle(request) == Ok(true)
-    })
-    .unwrap_or(false)
-}
-
 mod errors;
 
 use catalog::discover_previous_claude_session_off_runtime;

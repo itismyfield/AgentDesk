@@ -63,7 +63,7 @@ mod intake_outbox_state_builder_tests {
 
     #[test]
     fn expired_turn_cannot_take_a_reappeared_or_unverified_host() {
-        use crate::services::session_host::SessionPresence::{Missing, Present, ProbeFailed};
+        use crate::services::session_host::HostPresence::{Missing, Present, ProbeFailed};
         use crate::services::turn_host::{HerdrRefusal, HerdrTurnPlan, TurnHost};
         let plan = |row| {
             TurnHost::Herdr(Box::new(HerdrTurnPlan {

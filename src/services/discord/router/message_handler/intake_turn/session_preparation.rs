@@ -149,7 +149,11 @@ pub(in crate::services::discord) async fn expire_before_resume(
         #[cfg(unix)]
         logical,
     };
-    if !turn.cached_selector_matches().await || !turn.quiet().await {
+    if !turn.cached_selector_matches().await
+        || !turn.quiet().await
+        || !crate::services::discord::turn_finalizer::native_prepare::boot_ready(shared, channel)
+            .await
+    {
         return Err("expired_session_has_unresolved_input_or_new_selector");
     }
     let host =
@@ -182,7 +186,6 @@ pub(in crate::services::discord) async fn expire_before_resume(
             return Err("expired_session_selector_changed");
         }
         session.clear_provider_session();
-        session.memento_context_loaded = false;
     }
     *selected.session_id = None;
     *selected.memento_context_loaded = false;
@@ -194,19 +197,23 @@ pub(in crate::services::discord) fn permits_cold_dispatch(
     host: &crate::services::turn_host::TurnHost,
     logical: Option<&str>,
 ) -> bool {
-    use crate::services::platform::tmux::session_presence;
-    cold_dispatch(host, logical.map(session_presence))
+    cold_dispatch(host, logical.map(tmux_presence))
+}
+
+fn tmux_presence(logical: &str) -> crate::services::session_host::HostPresence {
+    use crate::services::session_host::{HostKind, HostSessionRef, host_for};
+    host_for(HostKind::Tmux).presence(HostSessionRef::tmux(logical))
 }
 
 pub(super) fn cold_dispatch(
     host: &crate::services::turn_host::TurnHost,
-    presence: Option<crate::services::session_host::SessionPresence>,
+    presence: Option<crate::services::session_host::HostPresence>,
 ) -> bool {
     use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, HostedState};
-    use crate::services::session_host::SessionPresence;
+    use crate::services::session_host::HostPresence;
     use crate::services::turn_host::TurnHost;
 
-    if presence != Some(SessionPresence::Missing) {
+    if presence != Some(HostPresence::Missing) {
         return false;
     }
     match host {
@@ -299,21 +306,22 @@ impl ExpiryTurn<'_> {
 
     #[cfg(unix)]
     async fn vacate_tmux(&self) -> Result<(), &'static str> {
-        use crate::services::platform::tmux::{PaneLiveness, pane_liveness, session_presence};
-        use crate::services::session_host::{HostLiveness, SessionPresence};
+        use crate::services::session_host::{
+            HostKind, HostLiveness, HostPresence, HostSessionRef, host_for,
+        };
 
         let logical = self.logical.to_owned();
-        let presence = tokio::task::spawn_blocking(move || session_presence(&logical))
+        let presence = tokio::task::spawn_blocking(move || tmux_presence(&logical))
             .await
-            .unwrap_or(SessionPresence::ProbeFailed);
-        if presence == SessionPresence::Missing {
+            .unwrap_or(HostPresence::ProbeFailed);
+        if presence == HostPresence::Missing {
             return self
                 .still_expired()
                 .await
                 .then_some(())
                 .ok_or("expired_session_source_changed");
         }
-        if presence != SessionPresence::Present
+        if presence != HostPresence::Present
             || !self.bound_source_matches()
             || crate::services::tui_prompt_dedupe::owner_channel_for_tmux_session(self.logical)
                 != Some(self.channel.get())
@@ -351,10 +359,9 @@ impl ExpiryTurn<'_> {
                 self.logical.to_string(),
                 self.channel.get(),
             );
+            let id = self.id.to_owned();
             let closed = tokio::task::spawn_blocking(move || {
-                adk_engine::services::session_resume::close_idle_codex_tmux(
-                    &probe, &expired, &logical, channel,
-                )
+                close_idle_codex_tmux(&probe, &expired, &logical, channel, &id)
             })
             .await
             .unwrap_or(false);
@@ -372,9 +379,10 @@ impl ExpiryTurn<'_> {
                 }
                 let logical = self.logical.to_owned();
                 Ok(tokio::task::spawn_blocking(move || {
-                    pane_liveness(&logical) == PaneLiveness::Live
+                    host_for(HostKind::Tmux).liveness(HostSessionRef::tmux(&logical))
+                        == HostLiveness::Live
                         && claude_idle_for_expiry(&logical)
-                        && crate::services::platform::tmux::capture_pane_with_escapes(&logical, -80)
+                        && crate::services::claude_tui::host_input::observe_draft(&logical)
                             .is_some_and(|capture| composer_empty(&ProviderKind::Claude, &capture))
                 })
                 .await
@@ -389,11 +397,10 @@ impl ExpiryTurn<'_> {
             .map_err(|_| "expired_claude_tmux_not_closed")?;
         }
         let name = self.logical.to_owned();
-        let vacant = tokio::task::spawn_blocking(move || {
-            session_presence(&name) == SessionPresence::Missing
-        })
-        .await
-        .unwrap_or(false);
+        let vacant =
+            tokio::task::spawn_blocking(move || tmux_presence(&name) == HostPresence::Missing)
+                .await
+                .unwrap_or(false);
         vacant.then_some(()).ok_or("expired_tmux_not_vacant")
     }
 
@@ -590,6 +597,77 @@ impl ExpiryTurn<'_> {
         drop(fence);
         retirement.map_err(|_| "expired_herdr_retirement_changed")
     }
+}
+
+#[cfg(unix)]
+fn close_idle_codex_tmux(
+    probe: &adk_engine::services::session_resume::catalog::expiry::Probe,
+    evidence: &adk_engine::services::session_resume::catalog::expiry::Expired,
+    logical: &str,
+    channel: u64,
+    id: &str,
+) -> bool {
+    use crate::services::agent_protocol::RuntimeHandoffKind;
+    use crate::services::claude_tui::{activity::processes, host_input::observe_draft};
+    use crate::services::codex_tui::readiness::{self, Pane, Verdict};
+    use crate::services::platform::tmux::PaneLiveness;
+    use crate::services::session_host::{
+        HostKind, HostLiveness, HostSessionRef, IdleCleanupRequest, host_for,
+    };
+    use crate::services::tui_prompt_dedupe as bindings;
+    use bindings::binding_context::{
+        SpawnNonceMarker, execution_context, observe_spawn_nonce_marker,
+    };
+
+    let host = host_for(HostKind::Tmux);
+    let request = IdleCleanupRequest {
+        session_name: logical,
+        reason: EXPIRED,
+        prove_idle: Box::new(|authority| {
+            let refused = || ("expired_codex_execution_unverified", None);
+            let binding =
+                bindings::runtime_binding_for_tmux_session_under_source_authority(authority)
+                    .filter(|binding| {
+                        binding.runtime_kind == RuntimeHandoffKind::CodexTui
+                            && binding.session_id.as_deref() == Some(id)
+                            && probe.names(&binding.output_path, evidence)
+                    })
+                    .ok_or_else(refused)?;
+            let SpawnNonceMarker::Known(nonce) = observe_spawn_nonce_marker(logical) else {
+                return Err(refused());
+            };
+            let context = execution_context("codex", &nonce).map_err(|_| refused())?;
+            if context.tmux_session != logical
+                || context.channel_id != Some(channel)
+                || bindings::owner_channel_for_tmux_session(logical) != Some(channel)
+                || host.liveness(HostSessionRef::tmux(logical)) != HostLiveness::Live
+            {
+                return Err(refused());
+            }
+            let pane = Pane {
+                liveness: PaneLiveness::Live,
+                nonce: Some(nonce.clone()),
+                floor: Some(context.created_at),
+                source: binding.output_path.into(),
+                children: &|| processes::observe(logical),
+            };
+            if !matches!(
+                readiness::decide(pane, chrono::Utc::now()),
+                Verdict::Idle(_)
+            ) || !observe_draft(logical)
+                .is_some_and(|capture| composer_empty(&ProviderKind::Codex, &capture))
+                || !probe.still_expired(evidence)
+                || !matches!(observe_spawn_nonce_marker(logical), SpawnNonceMarker::Known(current) if current == nonce)
+            {
+                return Err(refused());
+            }
+            Ok(())
+        }),
+    };
+    crate::services::codex_tui::input::try_with_composer_mutation_lock(logical, || {
+        host.cleanup_idle(request) == Ok(true)
+    })
+    .unwrap_or(false)
 }
 
 #[cfg(unix)]
