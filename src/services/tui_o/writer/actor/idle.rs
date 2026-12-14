@@ -6,6 +6,9 @@ use crate::services::tui_o::{
     shadow::capture::Fingerprint,
     store::{ChannelStore, wake::Listener},
 };
+use std::path::{Path, PathBuf};
+
+const CARD_APPEND_POLL: Duration = Duration::from_millis(250);
 
 #[derive(PartialEq)]
 struct Stamp {
@@ -50,6 +53,7 @@ impl Stamp {
 
 pub(super) struct Tick {
     stamp: Option<Stamp>,
+    card_append: Option<(PathBuf, Fingerprint, u64)>,
     listener: Listener,
     binding: Option<watch::Receiver<u64>>,
     ownership: Option<watch::Receiver<GatewayOwnership>>,
@@ -60,6 +64,7 @@ pub(super) enum Wake {
     Stop,
     Timer,
     Signal,
+    TranscriptAppend,
 }
 
 struct Observations {
@@ -103,6 +108,7 @@ impl Tick {
         let channel = actor.writer.channel();
         Self {
             stamp: None,
+            card_append: None,
             listener: Listener::new(channel),
             binding: Some(actor.bindings.subscribe(channel)),
             ownership: Some(actor.writer.gate.subscribe()),
@@ -132,6 +138,25 @@ impl Tick {
         stop: &mut watch::Receiver<bool>,
         delay: Duration,
     ) -> Wake {
+        let card_source = if delay > CARD_APPEND_POLL
+            && matches!(
+                actor.sources.transition_provider(),
+                ShadowProvider::Claude | ShadowProvider::Codex
+            )
+            && self
+                .ownership
+                .as_ref()
+                .is_some_and(|owner| owner.borrow().epoch().is_some())
+            && actor
+                .deriver
+                .cards
+                .as_ref()
+                .is_some_and(|cards| cards.source_wake_enabled())
+        {
+            actor.sources.card_append_probe()
+        } else {
+            None
+        };
         tokio::select! {
             biased;
             result = stop.changed() => if result.is_err() || *stop.borrow() { return Wake::Stop; },
@@ -148,9 +173,37 @@ impl Tick {
                     tokio::time::sleep(delay).await;
                 }
             } => return Wake::Timer,
+            () = card_append(card_source, &mut self.card_append) => {
+                return Wake::TranscriptAppend;
+            },
         }
         self.stamp = None;
         Wake::Signal
+    }
+}
+
+async fn card_append(source: Option<(&Path, u64)>, seen: &mut Option<(PathBuf, Fingerprint, u64)>) {
+    let Some((path, read_through)) = source else {
+        return std::future::pending().await;
+    };
+    loop {
+        tokio::time::sleep(CARD_APPEND_POLL).await;
+        let Some(Some(stamp)) = path_stamp(path) else {
+            continue;
+        };
+        if stamp.len <= read_through
+            || seen
+                .as_ref()
+                .is_some_and(|(previous, fingerprint, previous_read)| {
+                    previous.as_path() == path
+                        && fingerprint == &stamp
+                        && *previous_read == read_through
+                })
+        {
+            continue;
+        }
+        *seen = Some((path.to_path_buf(), stamp, read_through));
+        return;
     }
 }
 

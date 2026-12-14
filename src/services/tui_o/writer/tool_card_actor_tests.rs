@@ -86,7 +86,7 @@ async fn claude_and_codex_cards_close_at_two_seconds() {
             start = end;
         }
         let cards = deriver.cards.as_mut().unwrap();
-        advance(Duration::from_millis(1_999)).await;
+        advance(Duration::from_millis(124)).await;
         assert!(cards.expire(Instant::now()).is_empty(), "{provider:?}");
         advance(Duration::from_millis(1)).await;
         let closed = cards.expire(Instant::now());
@@ -95,6 +95,7 @@ async fn claude_and_codex_cards_close_at_two_seconds() {
         };
         assert_eq!(piece.unit_key.native_key, format!("{native_key}#card"));
         assert_eq!(piece.tool_card_members, [native_key]);
+        assert_eq!(piece.payload, "-# ▸ Bash  cargo check  ?");
         assert!(cards.expire(Instant::now()).is_empty());
 
         cards.resolve("tool-call", Some(false));
@@ -148,17 +149,175 @@ async fn replayed_three_minute_tool_posts_by_three_seconds_without_another_recor
     let first = Instant::now();
     let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Claude, bindings);
     tokio::task::yield_now().await;
-    advance(Duration::from_secs(1)).await;
+    advance(Duration::from_millis(124)).await;
     tokio::task::yield_now().await;
     assert!(harness.port.posts().is_empty());
-    advance(Duration::from_secs(1)).await;
+    advance(Duration::from_millis(1)).await;
     tokio::task::yield_now().await;
     let elapsed = Instant::now() - first;
-    assert_eq!(elapsed, Duration::from_secs(2));
+    assert_eq!(elapsed, Duration::from_millis(125));
     assert_eq!(harness.port.posts(), ["-# ▸ Bash  cargo check  ?"]);
 
     advance(Duration::from_secs(180) - elapsed).await;
     append(&path, &records[1]);
+    halt(stop, task).await;
+}
+
+fn live_card_fixture(channel: u64) -> (Harness, std::path::PathBuf, Arc<FakeBindings>) {
+    let (harness, path, source) = switched_over_on(channel, &[]);
+    let bindings = Arc::new(FakeBindings::new());
+    let mut binding = bound(
+        1,
+        None,
+        BindingTarget::Source(source),
+        BindingCause::Startup,
+        None,
+    );
+    binding.channel_id = channel;
+    bindings.commit(binding);
+    harness.gate.acquired();
+    (harness, path, bindings)
+}
+
+fn bare_tool(id: &str, name: &str) -> Vec<u8> {
+    native(serde_json::json!({
+        "type": "assistant", "uuid": id, "apiBlockIndex": 0,
+        "message": {"id": id, "content": [{
+            "type": "tool_use", "id": id, "name": name, "input": {}
+        }]},
+    }))
+}
+
+fn card_key(harness: &Harness, native_key: &str) -> UnitKey {
+    UnitKey {
+        channel_id: harness.channel_id,
+        provider: ShadowProvider::Claude,
+        native_key: format!("{native_key}:0#card"),
+        kind: UnitKind::Tool,
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn quiet_source_posts_new_tool_in_375_ms_without_a_hook_or_tool_result() {
+    use std::time::Duration;
+    use tokio::time::{Instant, advance};
+
+    let _live = crate::config_live_reload::test_live_guard(
+        crate::config::test_env_lock::acquire_shared_test_env_lock(),
+    );
+    let (harness, path, bindings) = live_card_fixture(8_800_006);
+    let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+        "AGENTDESK_ROOT_DIR",
+        harness._runtime.path(),
+    );
+    crate::config_live_reload::install(crate::config::Config {
+        tui_o: Some(TuiOConfig::default()),
+        ..crate::config::Config::default()
+    });
+
+    let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Claude, bindings);
+    tokio::task::yield_now().await;
+    assert_eq!(harness.channel().binding_checkpoint().unwrap(), Some(1));
+    let call = bare_tool("fresh-call", "Bash");
+    let start = Instant::now();
+    append(&path, &call);
+    advance(Duration::from_millis(250)).await;
+    tokio::task::yield_now().await;
+    assert!(harness.port.posts().is_empty());
+    advance(Duration::from_millis(125)).await;
+    for _ in 0..4 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(Instant::now() - start, Duration::from_millis(375));
+    assert_eq!(harness.port.posts(), ["-# ▸ Bash  ?"]);
+    let key = card_key(&harness, "fresh-call");
+    let receipt = harness.channel().ledger().tool_card_message(&key).unwrap();
+    assert_eq!(*harness.port.prepared_before_post.lock().unwrap(), [true]);
+
+    append(&path, &call);
+    advance(Duration::from_millis(250)).await;
+    tokio::task::yield_now().await;
+    assert_eq!(
+        harness.channel().cursors().next().unwrap().captured_through,
+        (2 * call.len()) as u64,
+    );
+    advance(Duration::from_millis(125)).await;
+    halt(stop, task).await;
+    assert_eq!(harness.port.posts(), ["-# ▸ Bash  ?"]);
+    assert_eq!(
+        harness.channel().ledger().tool_card_message(&key),
+        Some(receipt)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_observed_first_post_precedes_an_edit_that_just_became_due() {
+    use std::time::Duration;
+    use tokio::time::advance;
+
+    let _live = crate::config_live_reload::test_live_guard(
+        crate::config::test_env_lock::acquire_shared_test_env_lock(),
+    );
+    let (harness, path, bindings) = live_card_fixture(8_800_007);
+    let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+        "AGENTDESK_ROOT_DIR",
+        harness._runtime.path(),
+    );
+    crate::config_live_reload::install(crate::config::Config {
+        tui_o: Some(TuiOConfig::default()),
+        ..crate::config::Config::default()
+    });
+
+    let first = bare_tool("older", "Bash");
+    append(&path, &first);
+    let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Claude, bindings);
+    tokio::task::yield_now().await;
+    for _ in 0..2 {
+        advance(Duration::from_secs(1)).await;
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(harness.port.posts(), ["-# ▸ Bash  ?"]);
+    let key = card_key(&harness, "older");
+    let (_, older_id) = harness.channel().ledger().tool_card_message(&key).unwrap();
+
+    let result = native(serde_json::json!({
+        "type": "user", "uuid": "older-result",
+        "message": {"content": [{
+            "type": "tool_result", "tool_use_id": "older", "is_error": false, "content": "fixture result"
+        }]},
+    }));
+    append(&path, &result);
+    crate::services::tui_o::store::wake::wake(harness.channel_id);
+    tokio::task::yield_now().await;
+    assert_eq!(
+        harness.channel().cursors().next().unwrap().captured_through,
+        (first.len() + result.len()) as u64,
+    );
+    advance(Duration::from_secs(1)).await;
+    tokio::task::yield_now().await;
+    advance(Duration::from_millis(990)).await;
+    tokio::task::yield_now().await;
+    assert!(harness.port.edits.lock().unwrap().is_empty());
+
+    let edits_at_post = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let observe = Arc::clone(&edits_at_post);
+    let edits = Arc::clone(&harness.port.edits);
+    *harness.port.on_construct.lock().unwrap() = Some(Box::new(move || {
+        observe.lock().unwrap().push(edits.lock().unwrap().len());
+    }));
+    append(&path, &bare_tool("newer", "Read"));
+    advance(Duration::from_millis(10)).await;
+    tokio::task::yield_now().await;
+    advance(Duration::from_millis(125)).await;
+    for _ in 0..4 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(harness.port.posts(), ["-# ▸ Bash  ?", "-# ▸ Read  ?"]);
+    assert_eq!(*edits_at_post.lock().unwrap(), [0]);
+    assert_eq!(
+        *harness.port.edits.lock().unwrap(),
+        [(older_id, "-# ▸ Bash  ✓".to_owned())]
+    );
     halt(stop, task).await;
 }
 
@@ -314,11 +473,10 @@ async fn short_turn_posts_and_edits(
             })),
         );
     }
-    step().await;
     if result_before_body {
         results();
-        step().await;
     }
+    step().await;
     append(&path, &row("body", "answer"));
     step().await;
     if !result_before_body {

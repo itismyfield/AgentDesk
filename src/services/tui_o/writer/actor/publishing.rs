@@ -251,7 +251,6 @@ where
                 writer::diagnostics::drain_piece(piece, "local_retry", None);
             }
         }
-        actor.edit_tool_cards().await;
         // A restart-cut episode's one notice goes after this poll's owed pieces.
         let notice_ready =
             sources_resumed && actor.delivery_allowed() && !actor.writer.has_local_retry();
@@ -286,7 +285,8 @@ where
         } else {
             Vec::new()
         };
-        if restart_ready && actor.stage_tool_cards(true) {
+        let card_staged = restart_ready && actor.stage_tool_cards(true);
+        if card_staged {
             next = Some(Duration::ZERO);
         }
         #[cfg(unix)]
@@ -294,6 +294,16 @@ where
             actor.sources.offer_native(port).await;
         }
         actor.prepare_notices(&fresh).await;
+        let defer_card_edits = card_staged
+            || (restart_ready
+                && actor
+                    .deriver
+                    .cards
+                    .as_ref()
+                    .is_some_and(|cards| cards.first_post_pending()));
+        if !defer_card_edits {
+            actor.edit_tool_cards().await;
+        }
         actor.poll_transition(sources_resumed, &unsettled).await;
         actor.observe_waiting(sources_resumed);
         let position = actor.progress();
