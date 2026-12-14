@@ -65,7 +65,7 @@ impl From<OperatorTerminate> for ExplicitTerminate {
     }
 }
 impl OperatorTerminate {
-    pub(crate) fn for_idle_cleanup(
+    pub fn for_idle_cleanup(
         self,
         guard: HostedIdleGuard,
         pool: PgPool,
