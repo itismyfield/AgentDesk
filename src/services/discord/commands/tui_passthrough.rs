@@ -537,6 +537,7 @@ mod host_guard_tests {
             let nonce = uuid::Uuid::new_v4().simple().to_string();
             let context = rig.context(&nonce);
             rig.run_provider(&context, false);
+            rig.show_panes(&[PANE]);
             let owner = HostedOwner {
                 provider: "claude".into(), discord_token_hash: shared.token_hash.clone(),
                 channel_id: thread.to_string(), logical_key: logical.clone(), owner_node: NODE.into(),

@@ -193,11 +193,10 @@ pub fn observation_unknown(reason: &str) {
 pub fn start() {
     JOURNAL.get_or_init(|| {
         let root: Option<PathBuf> = crate::config::runtime_root();
-        Journal(writer::Writer::spawn(
-            root,
-            crate::services::process_boot::initialize().clone(),
-            Default::default(),
-        ))
+        let boot = crate::services::process_boot::initialize();
+        crate::runtime_layout::boot_id::observe_start(root.as_deref(), boot.started_at_ms);
+        let writer = writer::Writer::spawn(root, boot.clone(), Default::default());
+        Journal(writer)
     });
 }
 

@@ -33,6 +33,30 @@ impl HostsBootSelection {
         &self.hosts
     }
 
+    pub fn check_installable(&self) -> anyhow::Result<()> {
+        let retired = self.hosts.retired_endpoints();
+        anyhow::ensure!(
+            retired.is_empty(),
+            "legacy_dedicated endpoint installation refused: {}; {}",
+            retired.join(", "),
+            self.diagnostic
+                .as_ref()
+                .map_or("legacy_dedicated_retired", |notice| notice.reason)
+        );
+        Ok(())
+    }
+
+    fn reject_retired_candidate(self, reason: Option<&'static str>, retired: Vec<String>) -> Self {
+        self.diagnose(
+            reason.unwrap_or("legacy_dedicated_retired"),
+            &BTreeSet::new(),
+            retired
+                .into_iter()
+                .map(|key| format!("retired endpoint {key}"))
+                .collect(),
+        )
+    }
+
     fn new(hosts: BootSessionHosts, candidate: &BootSessionHosts) -> Self {
         Self {
             hosts,
@@ -135,7 +159,9 @@ pub fn approved_binding_digest(channel: u64) -> Option<[u8; 32]> {
             || metadata.migration().is_some_and(|migration| {
                 !matches!(
                     migration.reason,
-                    "session_hosts_migration_refused" | "session_hosts_migration_unverified"
+                    "session_hosts_migration_refused"
+                        | "session_hosts_migration_unverified"
+                        | "legacy_dedicated_retired"
                 )
             })
         {
@@ -302,7 +328,11 @@ pub async fn select<S: ApprovalStore, R: RowSource, H: HoldSource>(
 ) -> HostsBootSelection {
     let mut selected = select_projection(candidate, store, rows, holds, read_only).await;
     if let Some(diagnostic) = &mut selected.diagnostic {
-        diagnostic.action = store.recovery_action(diagnostic.reason, selected.admission_stopped);
+        diagnostic.action = if diagnostic.reason == "legacy_dedicated_retired" {
+            "Remove retired legacy_dedicated endpoints from the candidate and restart with supported endpoints. Preserve the existing approval and custody records.".into()
+        } else {
+            store.recovery_action(diagnostic.reason, selected.admission_stopped)
+        };
     }
     selected
 }
@@ -315,10 +345,14 @@ async fn select_projection<S: ApprovalStore, R: RowSource, H: HoldSource>(
     read_only: bool,
 ) -> HostsBootSelection {
     let loaded = store.load();
+    let retired = candidate.retired_endpoints();
     let (approved, warning) =
         match loaded {
             Loaded::Missing => {
                 let selection = HostsBootSelection::new(candidate.clone(), &candidate);
+                if !retired.is_empty() {
+                    return selection.reject_retired_candidate(None, retired);
+                }
                 if !read_only {
                     if let Err(error) = store.save(&candidate) {
                         return selection.diagnose(
@@ -346,6 +380,10 @@ async fn select_projection<S: ApprovalStore, R: RowSource, H: HoldSource>(
             }
             Loaded::Known(approved, warning) => (approved, warning),
         };
+    if !retired.is_empty() {
+        return HostsBootSelection::new(approved, &candidate)
+            .reject_retired_candidate(warning, retired);
+    }
     let unchanged = Projection::of(&approved) == Projection::of(&candidate);
     let changes = if unchanged {
         BTreeSet::new()

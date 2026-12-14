@@ -2,7 +2,7 @@ use super::super::super::inflight::InflightTurnState;
 
 pub(super) async fn build_session_details(
     tmux_name: Option<&str>,
-    cached_cwd: Option<&str>,
+    cwd: Option<&str>,
     cached_session_id: Option<&str>,
     raw_session_id: Option<&str>,
     inflight: Option<&InflightTurnState>,
@@ -33,7 +33,7 @@ pub(super) async fn build_session_details(
     };
     let mut text = format!(
         "- cwd: `{}`\n- session_id: `{session_id}`\n- transcript: `{transcript_state}`",
-        cached_cwd.unwrap_or("없음"),
+        cwd.unwrap_or("없음"),
     );
     if let Some(path) = transcript {
         text.push_str(&format!("\n- transcript_path: `{path}`"));

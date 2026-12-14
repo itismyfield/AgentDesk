@@ -142,10 +142,18 @@ class RunnerMemoryTests(unittest.TestCase):
         for limit in ("memory.max", "build/memory.max"):
             self.write(self.cgroup / limit, "max")
         job = workflow_seed("ci-pr.yml")["jobs"]["rust_build"]
+        main_job = workflow_seed("ci-main.yml")["jobs"]["rust_build"]
         flag = job["steps"][1]["env"]["GCP_RUST_BUILD"]
+        self.assertEqual(main_job["steps"][1]["env"]["GCP_RUST_BUILD"], flag)
+        self.assertEqual(main_job["env"]["CARGO_BUILD_JOBS"], job["env"]["CARGO_BUILD_JOBS"])
         cpus = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 1
-        for runner, selector, expected in (("self-hosted", "", str(max(2, min(6, cpus)))),
-                                           ("self-hosted", "wsl", "2"), ("github-hosted", "", "2")):
+        for runner, selector, expected in (
+            ("self-hosted", "gcp", str(max(2, min(6, cpus)))),
+            ("self-hosted", "", "2"),
+            ("self-hosted", "wsl", "2"),
+            ("github-hosted", "", "2"),
+            ("github-hosted", "gcp", "2"),
+        ):
             with self.subTest(runner=runner, selector=selector), tempfile.TemporaryDirectory() as temp:
                 enabled = eval_expression(flag, {"runner.environment": runner, "vars.ADK_CI_BUILD_RUNNER": selector})
                 env_file = Path(temp) / "env"

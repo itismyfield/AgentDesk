@@ -124,7 +124,7 @@ pub fn codex_hook_config_overrides(config: &HookBundleConfig) -> Vec<String> {
 /// The hook bundle alone, as the fixtures that need no launch setting write it.
 #[cfg(test)]
 pub fn write_claude_hook_settings(path: &Path, config: &HookBundleConfig) -> Result<(), String> {
-    write_claude_launch_settings(path, config, None, None)
+    write_claude_launch_settings(path, config, None, None, None)
 }
 
 fn hook_relay_command(config: &HookBundleConfig, event: &str) -> String {
@@ -612,13 +612,6 @@ static LAUNCH_SELF_CHECK_SEEN: std::sync::LazyLock<
 ///
 /// Returns `true` if the launch binary passed the check (or was already
 /// reported in this process); `false` if a warning was logged.
-// #3034: test-only default-exec-path convenience wrapper; production callers
-// invoke `run_codex_hook_launch_self_check_with_exec_path` directly.
-#[allow(dead_code)]
-pub fn run_codex_hook_launch_self_check(codex_bin_path: &str) -> bool {
-    run_codex_hook_launch_self_check_with_exec_path(codex_bin_path, None)
-}
-
 pub fn run_codex_hook_launch_self_check_with_exec_path(
     codex_bin_path: &str,
     exec_path: Option<&str>,

@@ -35,11 +35,14 @@ pub(in crate::services::discord) async fn cmd_status(ctx: Context<'_>) -> Result
     }
 
     log_command_received!(ctx.channel_id().get(), user_name, "/status");
+    run_status(ctx).await
+}
 
+pub(super) async fn run_status(ctx: Context<'_>) -> Result<(), Error> {
+    ctx.defer().await?;
     let text =
         build_status_report(&ctx.data().shared, &ctx.data().provider, ctx.channel_id()).await;
-    send_long_message_ctx(ctx, &text).await?;
-    Ok(())
+    send_long_message_ctx(ctx, &text).await
 }
 
 /// /inflight — Show saved inflight turn state

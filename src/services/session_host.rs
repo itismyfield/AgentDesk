@@ -8,8 +8,6 @@ pub mod herdr {
     pub mod contract;
     #[cfg(unix)]
     pub mod launch_host;
-    #[cfg(unix)]
-    pub mod managed_config;
     pub mod model;
     pub mod observe;
     pub mod pane_probe;
@@ -73,8 +71,7 @@ pub mod traits;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub mod herdr_for_test {
     pub use super::herdr::{
-        contract, launch_host, managed_config, model, observe, pane_probe, policy, provenance,
-        transport, wire,
+        contract, launch_host, model, observe, pane_probe, policy, provenance, transport, wire,
     };
 }
 #[cfg(all(any(test, feature = "test-support"), unix))]
@@ -89,12 +86,9 @@ pub mod herdr_registry_for_test {
 pub use herdr_host::HerdrHost;
 pub use idle_cleanup::{IdleCleanupPreserved, IdleCleanupRequest, IdleWorkspaceSweep};
 
-pub use herdr::contract::ServerWitness;
-// Dedicated Herdr config upkeep: the boot pass, the 30-second task, doctor and health.
 #[cfg(unix)]
 pub use herdr::autostart;
-#[cfg(unix)]
-pub use herdr::managed_config;
+pub use herdr::contract::ServerWitness;
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub use herdr::model::HerdrEndpoint;
 pub use herdr::policy;

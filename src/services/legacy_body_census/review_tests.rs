@@ -793,3 +793,417 @@ async fn a_new_enqueue_cannot_reuse_the_previous_drain() {
             .contains(&json!("LIVE_CUT_UNVERIFIED"))
     );
 }
+
+fn write_start_marker(root: &Path, id: &str, at: i64) {
+    let dir = root.join("runtime/doctor/startup");
+    std::fs::create_dir_all(&dir).unwrap();
+    let at = chrono::DateTime::from_timestamp_millis(at)
+        .unwrap()
+        .to_rfc3339();
+    std::fs::write(
+        dir.join(format!("{id}.boot")),
+        json!({
+            "schema_version":1,"kind":"boot_start","boot_id":id,"started_at":at
+        })
+        .to_string(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn census_start_is_independent_of_a_completed_diagnostic() {
+    use crate::runtime_layout::boot_id::{current_boot_id_at, record_owned_start};
+
+    let root = tempfile::tempdir().unwrap();
+    let runtime = root.path().join("runtime");
+    let dir = runtime.join("doctor/startup");
+    std::fs::create_dir(&runtime).unwrap();
+    let now = chrono::Utc::now().timestamp_millis();
+    let pid_file = runtime.join("dcserver.pid");
+    record_owned_start(root.path(), now).unwrap();
+    assert!(!dir.exists());
+    std::fs::write(&pid_file, "0").unwrap();
+    record_owned_start(root.path(), now).unwrap();
+    assert!(!dir.exists());
+    std::fs::write(&pid_file, std::process::id().to_string()).unwrap();
+    let boot_id = current_boot_id_at(root.path()).unwrap();
+    let pid_ms = boot_id.split_once('-').unwrap().1.parse::<i64>().unwrap() * 1000;
+    record_owned_start(root.path(), pid_ms + 1000).unwrap();
+    assert!(!dir.exists());
+    record_owned_start(root.path(), now).unwrap();
+    let stamp = dir.join(format!("{boot_id}.boot"));
+    let bytes = std::fs::read(&stamp).unwrap();
+    let data: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(data["boot_id"], boot_id);
+    assert_eq!(data["kind"], "boot_start");
+    assert!(chrono::DateTime::parse_from_rfc3339(data["started_at"].as_str().unwrap()).is_ok());
+    assert!(!dir.join(format!("{boot_id}.json")).exists());
+    assert!(record_owned_start(root.path(), now).is_err());
+    assert_eq!(std::fs::read(stamp).unwrap(), bytes);
+}
+
+#[test]
+fn startup_inventory_recovers_without_a_completed_doctor_but_not_without_a_boot() {
+    let root = tempfile::tempdir().unwrap();
+    let id = boot();
+    let state = Arc::new(Mutex::new(State::new_for_test(
+        &id,
+        Some("test-node".into()),
+    )));
+    let mut file =
+        prepare_with_sync_for_test(root.path(), &id, Some("7-1".into()), &state, |_| Ok(()))
+            .unwrap();
+    append_line_for_test(
+        &mut file,
+        &json!({"kind":"drain","boot_id":id.id,"cut":0,"closed":false,"invalid":false}),
+    )
+    .unwrap();
+    let mut reader = Collector::default();
+    let before = reader.fixture(root.path(), &id.id, id.started_at_ms + 2);
+    assert_eq!(before["read_error"], true);
+    assert!(
+        before["errors"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("START_INVENTORY_UNAVAILABLE"))
+    );
+
+    let dir = root.path().join("runtime/doctor/startup");
+    std::fs::create_dir_all(&dir).unwrap();
+    let started = chrono::DateTime::from_timestamp_millis(id.started_at_ms + 1)
+        .unwrap()
+        .to_rfc3339();
+    std::fs::write(dir.join("7-1.lock"), format!("started_at={started}\n")).unwrap();
+    let from_lock = reader.fixture(root.path(), &id.id, id.started_at_ms + 3);
+    assert_eq!(from_lock["read_error"], false);
+    assert_eq!(from_lock["doctor_starts"][0]["doctor_boot_id"], "7-1");
+
+    write_start_marker(root.path(), "7-1", id.started_at_ms + 1);
+    std::fs::write(dir.join("7-1.lock"), "doctor running").unwrap();
+    let after = reader.fixture(root.path(), &id.id, id.started_at_ms + 3);
+    assert_eq!(after["read_error"], false);
+    assert_eq!(after["inventory_source"]["available"], true);
+    assert_eq!(after["doctor_starts"][0]["doctor_boot_id"], "7-1");
+    assert_eq!(after["local_evaluation"]["status"], "INCONCLUSIVE");
+
+    let other_id = format!("8-{}", id.started_at_ms / 1000);
+    std::fs::write(dir.join(format!("{other_id}.lock")), "unmatched boot").unwrap();
+    let missing = reader.fixture(root.path(), &id.id, id.started_at_ms + 4);
+    assert_eq!(missing["read_error"], true);
+    assert_eq!(missing["inventory_source"]["available"], false);
+    assert!(
+        missing["errors"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("START_INVENTORY_UNAVAILABLE"))
+    );
+
+    write_start_marker(root.path(), &other_id, id.started_at_ms + 1);
+    let unjournaled = reader.fixture(root.path(), &id.id, id.started_at_ms + 5);
+    assert_eq!(unjournaled["read_error"], false);
+    assert_eq!(unjournaled["local_evaluation"]["status"], "INCONCLUSIVE");
+    assert!(
+        unjournaled["local_evaluation"]["reasons"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("MISSING_BOOT"))
+    );
+}
+
+#[test]
+fn old_torn_journals_open_a_fresh_window_without_certifying_the_old_one() {
+    use std::{fs, io::Write, time::SystemTime};
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("legacy_body_census");
+    fs::create_dir(&dir).unwrap();
+    let mut prior = boot();
+    prior.started_at_ms = 60_000;
+    let state = Arc::new(Mutex::new(State::new_for_test(
+        &prior,
+        Some("test-node".into()),
+    )));
+    let mut old_file =
+        prepare_with_sync_for_test(root.path(), &prior, Some("5-60".into()), &state, |_| Ok(()))
+            .unwrap();
+    let violation = json!({"kind":"target","phase":"begin","op":"POST","at_ms":65_000,
+        "census":{"site":"W11","output_class":"LegacyBody","binding_mode":"TUI","body_owner":"Legacy",
+        "actual_runtime":"codex_tui","source_incarnation":{"file":1,"generation":1}}});
+    let mut non_tui = violation.clone();
+    non_tui["census"]["binding_mode"] = json!("NON_TUI");
+    append_line_for_test(&mut old_file, &non_tui).unwrap();
+    append_line_for_test(&mut old_file, &violation).unwrap();
+    let mut later_violation = violation.clone();
+    later_violation["at_ms"] = json!(66_000);
+    append_line_for_test(&mut old_file, &later_violation).unwrap();
+    old_file.write_all(b"{").unwrap();
+    let old_path = dir.join(format!("{}.jsonl", prior.id));
+    let empty_id = uuid::Uuid::new_v4();
+    let empty_path = dir.join(format!("{empty_id}.jsonl"));
+    let empty_file = fs::File::create(&empty_path).unwrap();
+    for file in [&old_file, &empty_file] {
+        file.set_times(
+            fs::FileTimes::new().set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(70)),
+        )
+        .unwrap();
+    }
+    let raw = fs::read(&old_path).unwrap();
+    write_start_marker(root.path(), "5-60", 60_001);
+    let before = Collector::default().fixture(root.path(), &prior.id, 90_000);
+    assert_eq!(before["read_error"], true);
+    assert_eq!(before["local_evaluation"]["status"], "FAIL");
+    for error in ["JOURNAL_TRUNCATED", "JOURNAL_HEADER_INVALID"] {
+        assert!(before["errors"].as_array().unwrap().contains(&json!(error)));
+    }
+
+    let mut fresh = boot();
+    fresh.started_at_ms = 120_000;
+    let state = Arc::new(Mutex::new(State::new_for_test(
+        &fresh,
+        Some("test-node".into()),
+    )));
+    let mut fresh_file = prepare_with_sync_for_test(
+        root.path(),
+        &fresh,
+        Some("6-120".into()),
+        &state,
+        |_| Ok(()),
+    )
+    .unwrap();
+    let fresh_header = header(root.path(), &fresh);
+    assert_eq!(fresh_header["root_reason"], "HISTORY_RECOVERY_EPOCH");
+    assert_eq!(fresh_header["coverage_start"]["boot_id"], fresh.id);
+    assert_eq!(
+        fresh_header["recovered_history"].as_object().unwrap().len(),
+        2
+    );
+    append_line_for_test(
+        &mut fresh_file,
+        &json!({"kind":"drain","boot_id":fresh.id,"cut":0,"closed":false,"invalid":false}),
+    )
+    .unwrap();
+    write_start_marker(root.path(), "6-120", 120_001);
+    let after = Collector::default().fixture(root.path(), &fresh.id, 150_000);
+    assert_eq!(after["read_error"], false);
+    assert_eq!(after["local_evaluation"]["status"], "INCONCLUSIVE");
+    assert_eq!(
+        after["historical_journal_damage"].as_array().unwrap().len(),
+        2
+    );
+    assert!(
+        after["historical_journal_damage"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|journal| {
+                journal["boot_id"] == prior.id
+                    && journal["prior_status"] == "FAIL"
+                    && journal["known_violation"] == violation
+            })
+    );
+    assert_eq!(fs::read(&old_path).unwrap(), raw);
+    assert_eq!(fs::metadata(&empty_path).unwrap().len(), 0);
+
+    let mut next = boot();
+    next.started_at_ms = 180_000;
+    let state = Arc::new(Mutex::new(State::new_for_test(
+        &next,
+        Some("test-node".into()),
+    )));
+    let next_file =
+        prepare_with_sync_for_test(root.path(), &next, Some("7-180".into()), &state, |_| Ok(()))
+            .unwrap();
+    drop(next_file);
+    drop(fresh_file);
+    write_start_marker(root.path(), "7-180", 180_001);
+    seal_recovered_test_epoch(root.path(), &fresh, &next);
+    let complete = Collector::default().fixture(root.path(), &next.id, 240_000);
+    assert_eq!(complete["read_error"], false);
+    assert_eq!(complete["probe_coverage"], true);
+    assert_eq!(complete["local_evaluation"]["restarts"], 1);
+    assert_eq!(complete["local_evaluation"]["status"], "PASS", "{complete}");
+
+    fs::write(&empty_path, b"still torn, but different").unwrap();
+    let changed = Collector::default().fixture(root.path(), &next.id, 240_001);
+    assert_eq!(changed["read_error"], true);
+    assert!(
+        changed["errors"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("JOURNAL_RECOVERY_UNVERIFIED"))
+    );
+    fs::remove_file(&empty_path).unwrap();
+    let missing = Collector::default().fixture(root.path(), &next.id, 240_002);
+    assert_eq!(missing["read_error"], true);
+    assert!(
+        missing["errors"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("JOURNAL_RECOVERY_UNVERIFIED"))
+    );
+}
+
+fn seal_recovered_test_epoch(root: &Path, fresh: &Boot, next: &Boot) {
+    let dir = root.join("legacy_body_census");
+    let selection = json!({"kind":"selection","installed":true,"tui_bindings":[1],
+        "effective":[1],"dormant":[]});
+    for (id, closed) in [(fresh, true), (next, false)] {
+        let mut header = header(root, id);
+        header["build_sha"] = json!("a".repeat(40));
+        header["census_hash"] = json!("b".repeat(64));
+        header["probe_coverage"] = json!(true);
+        header["pending_probes"] = json!(0);
+        header["static_instrumentation"] = json!({"schema_version":1,"complete":true,
+            "manifest_error":null,"pending":0,"census_hash":header["census_hash"]});
+        let final_record = if closed {
+            json!({"kind":"end","outputs_drained":true,"ended_at_ms":next.started_at_ms-1})
+        } else {
+            json!({"kind":"denominator","bucket_start_ms":next.started_at_ms,"bucket_end_ms":next.started_at_ms+60_000,
+                "complete":true,"tui_turns":10,"o_ack":1,"opportunities":{"W11":1}})
+        };
+        let path = dir.join(format!("{}.jsonl", id.id));
+        let mut file = std::fs::File::create(path).unwrap();
+        for record in [
+            header,
+            selection.clone(),
+            final_record,
+            json!({"kind":"drain","boot_id":id.id,"cut":2,"closed":closed,"invalid":false}),
+        ] {
+            append_line_for_test(&mut file, &record).unwrap();
+        }
+    }
+}
+
+fn target_in_recovered_test_journal() -> Value {
+    json!({"kind":"target","phase":"begin","op":"POST","at_ms":65_000,
+        "census":{"site":"W11","output_class":"LegacyBody","binding_mode":"NON_TUI","body_owner":"Legacy",
+        "actual_runtime":"codex_tui","source_incarnation":{"file":1,"generation":1}}})
+}
+
+fn collect_over_cap_torn_journal(tail: &Value) -> (Value, String) {
+    use std::{fs::FileTimes, io::Write, time::SystemTime};
+    let root = tempfile::tempdir().unwrap();
+    let open_boot = |boot: &Boot, doctor: &str| {
+        let state = Arc::new(Mutex::new(State::new_for_test(
+            boot,
+            Some("test-node".into()),
+        )));
+        let file =
+            prepare_with_sync_for_test(root.path(), boot, Some(doctor.into()), &state, |_| Ok(()))
+                .unwrap();
+        write_start_marker(root.path(), doctor, boot.started_at_ms + 1);
+        file
+    };
+    let mut prior = boot();
+    prior.started_at_ms = 60_000;
+    let mut old_file = open_boot(&prior, "5-60");
+    let non_tui = target_in_recovered_test_journal();
+    for _ in 0..2048 {
+        append_line_for_test(&mut old_file, &non_tui).unwrap();
+    }
+    append_line_for_test(&mut old_file, tail).unwrap();
+    append_line_for_test(&mut old_file, &non_tui).unwrap();
+    old_file.write_all(b"{").unwrap();
+    old_file
+        .set_times(FileTimes::new().set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(70)))
+        .unwrap();
+    drop(old_file);
+
+    let mut fresh = boot();
+    fresh.started_at_ms = 120_000;
+    drop(open_boot(&fresh, "6-120"));
+    let fresh_header = header(root.path(), &fresh);
+    assert_eq!(fresh_header["root_reason"], "HISTORY_RECOVERY_EPOCH");
+    assert_eq!(fresh_header["coverage_start"]["boot_id"], fresh.id);
+    assert!(fresh_header["recovered_history"][prior.id.as_str()].is_object());
+
+    let mut next = boot();
+    next.started_at_ms = 180_000;
+    drop(open_boot(&next, "7-180"));
+    seal_recovered_test_epoch(root.path(), &fresh, &next);
+    let complete = Collector::default().fixture(root.path(), &next.id, 240_000);
+    (complete, prior.id)
+}
+
+#[test]
+fn recovered_over_cap_journal_keeps_tail_violation_without_truncating_new_epoch() {
+    let mut violation = target_in_recovered_test_journal();
+    violation["census"]["binding_mode"] = json!("TUI");
+    let (complete, prior) = collect_over_cap_torn_journal(&violation);
+    assert_eq!(complete["read_error"], false);
+    assert_eq!(complete["evidence_truncated"], false);
+    assert_eq!(complete["local_evaluation"]["status"], "PASS", "{complete}");
+    assert_eq!(
+        complete["historical_journal_damage"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let damage = &complete["historical_journal_damage"][0];
+    assert_eq!(damage["boot_id"], prior);
+    assert_eq!(damage["prior_status"], "FAIL");
+    assert_eq!(damage["known_violation"], violation);
+}
+
+#[test]
+fn recovered_over_cap_journal_rejects_tail_at_or_after_epoch_or_without_time() {
+    for at in [Some(120_000), Some(120_001), None] {
+        let mut target = target_in_recovered_test_journal();
+        if let Some(at) = at {
+            target["at_ms"] = json!(at);
+        } else {
+            target.as_object_mut().unwrap().remove("at_ms");
+        }
+        let (complete, prior) = collect_over_cap_torn_journal(&target);
+        assert_eq!(complete["read_error"], true, "{at:?}");
+        assert_eq!(complete["evidence_truncated"], true, "{at:?}");
+        assert!(
+            complete["historical_journal_damage"]
+                .as_array()
+                .unwrap()
+                .is_empty(),
+            "{at:?}"
+        );
+        assert!(
+            complete["errors"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("JOURNAL_RECOVERY_UNVERIFIED")),
+            "{at:?}"
+        );
+        assert!(
+            complete["boot_files"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|file| {
+                    file["header"]["boot_id"] == prior
+                        && file["targets"].as_array().unwrap().len() == 2048
+                }),
+            "{at:?}"
+        );
+        assert_ne!(complete["local_evaluation"]["status"], "PASS", "{at:?}");
+    }
+}
+
+#[test]
+fn an_existing_final_journal_is_never_replaced_by_a_header_retry() {
+    let root = tempfile::tempdir().unwrap();
+    let id = boot();
+    let state = Arc::new(Mutex::new(State::new_for_test(
+        &id,
+        Some("test-node".into()),
+    )));
+    let result =
+        prepare_with_sync_for_test(root.path(), &id, Some("doctor".into()), &state, |_| Ok(()));
+    assert!(result.is_ok());
+    drop(result);
+    let raw = records(root.path(), &id);
+    let pointer = head(root.path());
+    assert!(matches!(
+        prepare_with_sync_for_test(root.path(), &id, Some("doctor".into()), &state, |_| Ok(())),
+        Err("JOURNAL_CREATE_FAILED")
+    ));
+    assert_eq!(records(root.path(), &id), raw);
+    assert_eq!(head(root.path()), pointer);
+}
