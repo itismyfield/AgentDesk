@@ -975,6 +975,96 @@ mod preferred_holder {
         .await
     }
 
+    #[test]
+    fn gateway_application_name_preserves_legacy_names_and_bounds_opaque_keys() {
+        let name = |provider: &str| gateway_lease_application_name_for("abc", u32::MAX, provider);
+        let prefix = "agentdesk:gateway:ba7816bf8f01cfea:4294967295:";
+        for provider in ["claude", "codex", "antigravity"] {
+            assert_eq!(name(provider), format!("{prefix}{provider}"));
+        }
+        let at_limit = "a".repeat(63 - prefix.len());
+        let literal = format!("{prefix}{at_limit}");
+        assert_eq!(name(&at_limit), literal);
+        assert_eq!(literal.len(), 63);
+
+        let keys = [
+            format!("{at_limit}a"),
+            format!("{at_limit}b"),
+            format!("{at_limit}가"),
+            format!("{at_limit}나"),
+            String::from("가"),
+        ];
+        let mut encoded = std::collections::HashSet::new();
+        for key in &keys {
+            let marker = name(key);
+            assert!(marker.len() <= 63);
+            assert!(marker.bytes().all(|byte| byte.is_ascii_graphic()));
+            assert_eq!(marker, name(key));
+            assert_ne!(marker, literal);
+            assert!(encoded.insert(marker));
+        }
+    }
+
+    #[tokio::test]
+    async fn preferred_holder_matches_encoded_provider_and_current_process_pg() {
+        let (_root, _live, _paths) = snapshot_root();
+        let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = fixture.connect_and_migrate().await;
+        let process_id = std::process::id();
+        sqlx::query(
+            "INSERT INTO worker_nodes(instance_id, process_id, status, last_heartbeat_at)
+             VALUES ('home', $1, 'online', NOW()), ('other', $1, 'online', NOW())",
+        )
+        .bind(process_id as i32)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let provider = ProviderKind::Unsupported(format!("{}가", "alias".repeat(16)));
+        let alias = ProviderKind::Unsupported(format!("{}나", "alias".repeat(16)));
+        let key = discord_gateway_lock_id(TOKEN);
+        let held = AdvisoryLockLease::try_acquire_named_expiring(
+            &pool,
+            key,
+            "opaque gateway provider fixture",
+            gateway_lease_application_name_for("home", process_id, provider.as_str()),
+            None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        for (lock_id, instance, candidate, expected) in [
+            (key, "home", &provider, true),
+            (key, "home", &alias, false),
+            (key, "other", &provider, false),
+            (key + 1, "home", &provider, false),
+        ] {
+            assert_eq!(
+                preferred_gateway_holds_lease(&pool, lock_id, instance, candidate)
+                    .await
+                    .unwrap(),
+                expected,
+                "{instance} {} {lock_id}",
+                candidate.as_str()
+            );
+        }
+
+        sqlx::query(
+            "UPDATE worker_nodes SET process_id = process_id + 1 WHERE instance_id = 'home'",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert!(
+            !preferred_gateway_holds_lease(&pool, key, "home", &provider)
+                .await
+                .unwrap()
+        );
+        held.unlock().await.unwrap();
+        pool.close().await;
+        fixture.drop().await;
+    }
+
     #[tokio::test]
     async fn preferred_holder_at_boot_enters_standby_before_first_poll_pg() {
         let (_root, _live, _paths) = snapshot_root();

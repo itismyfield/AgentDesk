@@ -34,12 +34,18 @@ pub(super) fn gateway_lease_application_name_for(
     dcserver_pid: u32,
     provider: &str,
 ) -> String {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    use sha2::{Digest, Sha256};
+
     let name = format!(
         "{GATEWAY_LEASE_APPLICATION_PREFIX}{}:{dcserver_pid}:{provider}",
         gateway_instance_tag(instance_id)
     );
-    debug_assert!(name.len() <= 63);
-    name
+    if name.len() <= 63 && name.bytes().all(|byte| matches!(byte, b' '..=b'~')) {
+        return name;
+    }
+    let digest = URL_SAFE_NO_PAD.encode(Sha256::digest(name.as_bytes()));
+    format!("{GATEWAY_LEASE_APPLICATION_PREFIX}~{digest}")
 }
 
 /// The waiter advertisement survives acquisition. Match the actual lock to the registered
