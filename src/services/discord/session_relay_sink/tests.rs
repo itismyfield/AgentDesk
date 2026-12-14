@@ -2487,24 +2487,21 @@ mod inflight_sink_marker {
         }
     }
 
-    /// A STALE-EXPIRED prior holder is self-healed by `acquire`'s
-    /// `reclaim_if_expired` (mirrors the watcher) so the sink's acquire still
-    /// wins instead of deferring forever behind a dead holder.
     #[tokio::test]
     async fn acquire_self_heals_an_expired_prior_holder() {
         let ch = ChannelId::new(7305);
         let cell = Arc::new(DeliveryLeaseCell::new(ch));
         let turn = lease_key(ch);
-        let now = crate::services::discord::lease_now_ms();
-        // A dead prior holder whose deadline is already in the past.
-        assert!(cell.try_acquire(
-            turn.clone(),
-            LeaseHolder::Watcher { instance_id: 9 },
-            START,
-            END,
-            now.saturating_sub(1),
-        ));
-        // The sink's acquire reclaims the expired holder first, then wins.
+        let prior = cell
+            .acquire(
+                turn.clone(),
+                LeaseHolder::Watcher { instance_id: 9 },
+                START,
+                END,
+                u64::MAX,
+            )
+            .expect("previous lease");
+        assert!(cell.expire_for_test(prior));
         let guard = SinkDeliveryLeaseGuard::acquire(&cell, turn, START, END)
             .expect("acquire wins after self-healing the expired holder");
         match cell.read() {

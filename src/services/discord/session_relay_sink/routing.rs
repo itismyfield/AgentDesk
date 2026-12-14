@@ -156,118 +156,51 @@ impl Drop for SessionBoundExternalInputLeaseGuard {
     }
 }
 
-/// #3151: RAII in-flight sink-delivery marker on the per-channel
-/// [`super::DeliveryLeaseCell`], acquired as [`super::LeaseHolder::Sink`] for the SAME
-/// `(channel, turn, [start,end))` the watcher's §3.2 reconciliation computes, BEFORE the
-/// POST; a [`super::DeliveryLeaseHeartbeat`] renews the deadline so the watcher reads
-/// `Leased{Sink, fresh}` and WAITS instead of re-sending (slow-sink dup). RECLAIMABLE: a
-/// crashed sink stops renewing → the watcher reclaims within ~one deadline (no black-hole).
-/// CLEAR ordering (SUCCESS): advance committed FIRST (`advance_after_confirmed_post`) THEN
-/// [`Self::commit`] → watcher reads `committed >= end` → Skip. EVERY exit Drop RELEASES
-/// (full-identity → stale no-ops); a never-committed failure leaves `Unleased`, committed
-/// NOT advanced → watcher SendFull.
 pub(super) struct SinkDeliveryLeaseGuard {
     cell: Arc<super::DeliveryLeaseCell>,
-    key: super::super::DeliveryLeaseKey,
-    start: u64,
-    end: u64,
-    /// The in-flight heartbeat; aborted on Drop (mirrors the watcher's RAII).
+    epoch: super::super::LeaseToken,
     _heartbeat: super::DeliveryLeaseHeartbeat,
 }
 
 impl SinkDeliveryLeaseGuard {
-    /// Self-heal a dead PRIOR holder, then CAS-acquire as `LeaseHolder::Sink` for
-    /// `(turn, [start,end))`. `Some` (spawning the heartbeat) only when the acquire wins;
-    /// `None` means another holder owns the range and the caller must return NotDelivered
-    /// without reaching transport.
     pub(super) fn acquire(
         cell: &Arc<super::DeliveryLeaseCell>,
         key: super::super::DeliveryLeaseKey,
         start: u64,
         end: u64,
     ) -> Option<Self> {
-        // Mirror the watcher's self-healing acquire (tmux_watcher.rs:8594): reclaim an
-        // EXPIRED prior holder so a stale dead lease can't lose this acquire.
-        cell.reclaim_if_expired(super::super::lease_now_ms());
-        let acquired = cell.try_acquire(
-            key.clone(),
+        let epoch = cell.acquire(
+            key,
             super::LeaseHolder::Sink,
             start,
             end,
             super::super::lease_now_ms().saturating_add(super::super::DELIVERY_LEASE_DEADLINE_MS),
-        );
-        if !acquired {
-            return None;
-        }
-        let heartbeat = super::DeliveryLeaseHeartbeat::spawn(
-            cell.clone(),
-            super::LeaseHolder::Sink,
-            key.clone(),
-        );
+        )?;
         Some(Self {
             cell: cell.clone(),
-            key,
-            start,
-            end,
-            _heartbeat: heartbeat,
+            epoch,
+            _heartbeat: super::DeliveryLeaseHeartbeat::spawn(cell.clone(), epoch),
         })
     }
 
-    /// Terminal-decision commit, AFTER the advance was attempted: `outcome` reflects
-    /// whether it ACTUALLY happened — `Delivered` only when the offset advanced (so the
-    /// watcher reads `committed >= end` → Skip), else `NotDelivered` (offset `< end` →
-    /// the watcher re-sends → SendFull, no black-hole). Full-identity compare-and-X →
-    /// a stale older-turn clear no-ops. Drop still releases.
-    pub(super) fn commit(&self, outcome: super::super::LeaseOutcome) {
-        self.cell.commit(
-            super::LeaseHolder::Sink,
-            self.key.clone(),
-            self.start,
-            self.end,
-            outcome,
-        );
+    #[cfg(test)]
+    pub(super) fn commit(&self, outcome: super::super::LeaseOutcome) -> bool {
+        self.cell.commit(self.epoch, outcome)
+    }
+
+    pub(super) fn commit_after(
+        &self,
+        effect: &mut dyn FnMut() -> super::super::LeaseOutcome,
+    ) -> bool {
+        self.cell.commit_after(self.epoch, effect).is_some()
     }
 }
 
 impl Drop for SinkDeliveryLeaseGuard {
     fn drop(&mut self) {
-        // Release on EVERY exit. `release` is valid from `Leased` (failure) and `Committed`
-        // (success) and full-identity-gated, so it clears ONLY our marker — a newer turn
-        // that re-leased this cell survives. (`_heartbeat` Drop aborts the renew task.)
-        self.cell.release(
-            super::LeaseHolder::Sink,
-            self.key.clone(),
-            self.start,
-            self.end,
-        );
+        self.cell.release(self.epoch);
     }
 }
-
-/// #3089 A2b: adapts the sink's `DeliveryLeaseHeartbeat` to [`toc::PostHeartbeat`]. Holds the
-/// `Arc` (the controller drives the lease behind a borrowed `&cell`) and spawns the SAME
-/// `DeliveryLeaseHeartbeat::spawn` the legacy guard used (#3151 — identical renew); the guard
-/// Drop aborts the renew task BEFORE the inline commit.
-pub(super) struct SinkPostHeartbeat {
-    pub(super) cell: Arc<super::DeliveryLeaseCell>,
-}
-
-impl toc::PostHeartbeat for SinkPostHeartbeat {
-    fn start(
-        &self,
-        holder: super::LeaseHolder,
-        key: super::super::DeliveryLeaseKey,
-    ) -> Box<dyn toc::PostHeartbeatGuard> {
-        Box::new(SinkPostHeartbeatGuard {
-            _heartbeat: super::DeliveryLeaseHeartbeat::spawn(self.cell.clone(), holder, key),
-        })
-    }
-}
-
-struct SinkPostHeartbeatGuard {
-    _heartbeat: super::DeliveryLeaseHeartbeat,
-}
-
-impl toc::PostHeartbeatGuard for SinkPostHeartbeatGuard {}
 
 pub(super) fn session_bound_should_send_new_chunks_for_placeholder(response_text: &str) -> bool {
     super::super::formatting::needs_multiple_messages(response_text)

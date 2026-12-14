@@ -44,7 +44,7 @@ use routing::session_bound_terminal_delivery_route;
 use routing::{
     SessionBoundExternalInputLeaseGuard, SessionBoundTerminalDeliveryRoute,
     SessionBoundTerminalDeliveryRouteDecision, SessionRelayTraceContext, SinkDeliveryLeaseGuard,
-    SinkPostHeartbeat, session_bound_should_send_new_chunks_for_placeholder,
+    session_bound_should_send_new_chunks_for_placeholder,
     session_bound_terminal_delivery_route_decision_with_lease, session_relay_trace_context,
     sink_delivery_lease_coordinate,
 };

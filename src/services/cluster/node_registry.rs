@@ -1,5 +1,6 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(any(test, feature = "test-support"))]
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use sqlx::{PgPool, Row};
@@ -11,6 +12,7 @@ use crate::services::cluster::session_routing::worker_api_base_url_from_capabili
 pub mod force_kill;
 mod leader_lease;
 mod registration;
+pub(super) use leader_lease::LeaderAuthority;
 use leader_lease::LeaderLease;
 use registration::{WorkerNodeRegistration, upsert_worker_node};
 
@@ -33,7 +35,7 @@ pub struct ClusterRuntime {
     instance_id: String,
     configured_role: ClusterRole,
     effective_role: ClusterRole,
-    leader_active: Arc<AtomicBool>,
+    leadership: LeaderAuthority,
 }
 
 impl ClusterRuntime {
@@ -46,12 +48,20 @@ impl ClusterRuntime {
             instance_id: "single-node".to_string(),
             configured_role: ClusterRole::Hub,
             effective_role: ClusterRole::Hub,
-            leader_active: Arc::new(AtomicBool::new(true)),
+            leadership: LeaderAuthority::default(),
         }
     }
 
     pub fn is_leader(&self) -> bool {
-        !self.enabled || self.leader_active.load(Ordering::Acquire)
+        self.leader_epoch().is_some()
+    }
+
+    pub fn leader_epoch(&self) -> Option<u64> {
+        if self.enabled {
+            self.leadership.epoch()
+        } else {
+            Some(0)
+        }
     }
 
     /// Builds an enabled runtime whose leadership is controlled by the caller's flag.
@@ -62,7 +72,7 @@ impl ClusterRuntime {
             instance_id: "test-node".to_string(),
             configured_role: ClusterRole::Auto,
             effective_role: ClusterRole::Runner,
-            leader_active,
+            leadership: LeaderAuthority::for_test(leader_active),
         }
     }
 
@@ -70,13 +80,13 @@ impl ClusterRuntime {
         &self.instance_id
     }
 
-    pub async fn wait_until_not_leader(&self) {
+    pub async fn wait_until_leader_epoch_ends(&self, epoch: u64) {
         if !self.enabled {
             std::future::pending::<()>().await;
             return;
         }
         loop {
-            if !self.is_leader() {
+            if self.leader_epoch() != Some(epoch) {
                 return;
             }
             tokio::time::sleep(Duration::from_secs(1)).await;
@@ -142,8 +152,15 @@ pub async fn bootstrap(config: &Config, pg_pool: Option<PgPool>) -> ClusterRunti
         ClusterRole::Auto => auto_node_can_attempt_leadership(config),
         ClusterRole::Hub => true,
     };
+    let heartbeat_secs = config.cluster.heartbeat_interval_secs.max(1);
+    let ttl = Duration::from_secs(
+        config
+            .cluster
+            .lease_ttl_secs
+            .max(heartbeat_secs.saturating_mul(3)),
+    );
     let leader_lease = if leader_eligible {
-        AdvisoryLockLease::try_acquire(&pool, CLUSTER_LEADER_ADVISORY_LOCK_ID, "cluster-leader")
+        LeaderLease::acquire(&pool, ttl)
             .await
             .unwrap_or_else(|error| {
                 tracing::warn!("[cluster] leader lease acquisition failed: {error}");
@@ -158,12 +175,13 @@ pub async fn bootstrap(config: &Config, pg_pool: Option<PgPool>) -> ClusterRunti
         }
         None
     };
-    let effective_role = if leader_lease.is_some() {
+    let leader_lease = LeaderLease::new(leader_lease, leader_eligible, ttl);
+    let leadership = leader_lease.authority();
+    let effective_role = if leadership.epoch().is_some() {
         ClusterRole::Hub
     } else {
         ClusterRole::Runner
     };
-    let leader_active = Arc::new(AtomicBool::new(leader_lease.is_some()));
     let labels = serde_json::Value::Array(
         config
             .cluster
@@ -222,7 +240,7 @@ pub async fn bootstrap(config: &Config, pg_pool: Option<PgPool>) -> ClusterRunti
         base_capabilities,
         config.cluster.heartbeat_interval_secs,
         config.cluster.lease_ttl_secs,
-        LeaderLease::new(leader_lease, leader_eligible, leader_active.clone()),
+        leader_lease,
     );
 
     let runtime = ClusterRuntime {
@@ -230,7 +248,7 @@ pub async fn bootstrap(config: &Config, pg_pool: Option<PgPool>) -> ClusterRunti
         instance_id,
         configured_role,
         effective_role,
-        leader_active,
+        leadership,
     };
     tracing::info!(cluster = %runtime.describe_for_log(), "[cluster] runtime bootstrapped");
     runtime
@@ -285,13 +303,13 @@ fn spawn_heartbeat_loop(
     lease_ttl_secs: u64,
     mut leader_lease: LeaderLease,
 ) -> tokio::task::JoinHandle<()> {
-    let leader_active = leader_lease.active_flag();
+    let leadership = leader_lease.authority();
     let interval_secs = heartbeat_interval_secs.max(1);
-    let stale_threshold_secs = lease_ttl_secs.max(interval_secs * 3);
+    let stale_threshold_secs = lease_ttl_secs.max(interval_secs.saturating_mul(3));
     let resource_recorder = super::machine_resources::store::spawn_recorder(
         pool.clone(),
         instance_id.clone(),
-        leader_active.clone(),
+        leadership.clone(),
     );
     crate::services::resident_loops::spawn_resident("cluster_node_heartbeat", async move {
         let mut interval = tokio::time::interval(Duration::from_secs(interval_secs));
@@ -302,7 +320,7 @@ fn spawn_heartbeat_loop(
         loop {
             interval.tick().await;
             leader_lease.on_heartbeat(&pool, &instance_id).await;
-            let current_effective_role = if leader_active.load(Ordering::Acquire) {
+            let current_effective_role = if leadership.epoch().is_some() {
                 ClusterRole::Hub
             } else {
                 ClusterRole::Runner
@@ -330,7 +348,7 @@ fn spawn_heartbeat_loop(
                 tracing::debug!("[cluster] machine sample dropped while recorder is busy");
             }
             // Defer stale-node cleanup under pool pressure while keeping the heartbeat live.
-            if leader_active.load(Ordering::Acquire) {
+            if leadership.epoch().is_some() {
                 let throttle = crate::db::postgres::BACKPRESSURE_LOG_THROTTLE;
                 if crate::db::postgres::background_should_yield(&pool) {
                     if last_pressure_log.elapsed() >= throttle {
@@ -577,9 +595,9 @@ pub async fn list_worker_nodes(
 #[cfg(test)]
 mod tests {
     use super::{
-        AdvisoryLockLease, CLUSTER_LEADER_ADVISORY_LOCK_ID, ClusterRole, ClusterRuntime,
-        LeaderLease, PgPool, WorkerNodeRegistration, auto_node_can_attempt_leadership,
-        current_intake_retry_config, select_capability_route,
+        AdvisoryLockLease, ClusterRole, ClusterRuntime, LeaderLease, PgPool,
+        WorkerNodeRegistration, auto_node_can_attempt_leadership, current_intake_retry_config,
+        select_capability_route,
     };
     use crate::config::{BotConfig, ClusterIntakeRoutingMode, Config};
     use crate::db::test_postgres_db::TestPostgresDb;
@@ -785,7 +803,7 @@ mod tests {
     }
 
     async fn try_leader_lock(pool: &PgPool) -> Option<AdvisoryLockLease> {
-        AdvisoryLockLease::try_acquire(pool, CLUSTER_LEADER_ADVISORY_LOCK_ID, "cluster-leader")
+        LeaderLease::acquire(pool, Duration::from_secs(30))
             .await
             .unwrap()
     }
@@ -795,14 +813,14 @@ mod tests {
         let fixture = TestPostgresDb::create().await;
         let pool = fixture.connect_and_migrate().await;
         let original = try_leader_lock(&pool).await.unwrap();
-        let standby_active = Arc::new(AtomicBool::new(false));
-        let mut standby = LeaderLease::new(None, true, standby_active.clone());
+        let mut standby = LeaderLease::new(None, true, Duration::from_secs(30));
+        let standby_active = standby.authority();
 
         standby.on_heartbeat(&pool, "standby").await;
-        assert!(!standby_active.load(Ordering::Acquire));
+        assert!(!standby_active.epoch().is_some());
         terminate(&pool, original.session().pid).await;
         standby.on_heartbeat(&pool, "standby").await;
-        assert!(standby_active.load(Ordering::Acquire));
+        assert!(standby_active.epoch().is_some());
         assert!(try_leader_lock(&pool).await.is_none());
 
         drop((standby, original));
@@ -818,7 +836,9 @@ mod tests {
         let id = format!("leader-{}", uuid::Uuid::new_v4().simple());
         let lease = try_leader_lock(&pool).await.unwrap();
         let pid = lease.session().pid;
-        let leader_active = Arc::new(AtomicBool::new(true));
+        let original_epoch = lease.epoch();
+        let leader_lease = LeaderLease::new(Some(lease), true, Duration::from_secs(30));
+        let leader_active = leader_lease.authority();
         let heartbeat = super::spawn_heartbeat_loop(
             pool.clone(),
             id.clone(),
@@ -829,7 +849,7 @@ mod tests {
             json!({}),
             1,
             30,
-            LeaderLease::new(Some(lease), true, leader_active.clone()),
+            leader_lease,
         );
         terminate(&pool, pid).await;
         tokio::time::timeout(Duration::from_secs(10), async {
@@ -863,7 +883,9 @@ mod tests {
         assert_eq!(fences.len(), 1, "{fences:?}");
         assert_eq!(fences[0]["component"], "cluster_leader");
         assert!(
-            leader_active.load(Ordering::Acquire),
+            leader_active
+                .epoch()
+                .is_some_and(|epoch| epoch > original_epoch),
             "failover re-acquires the free lock"
         );
         heartbeat.abort();

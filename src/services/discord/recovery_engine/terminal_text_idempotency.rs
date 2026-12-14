@@ -10,7 +10,7 @@ use crate::services::discord::outbound::body_census::{BodyOffer, BodySource};
 use crate::services::discord::outbound::{delivery_frontier_probe, delivery_record};
 use crate::services::discord::{
     DELIVERY_LEASE_DEADLINE_MS, DeliveryLeaseCell, DeliveryLeaseHeartbeat, DeliveryLeaseKey,
-    LeaseHolder, LeaseOutcome, SharedData, inflight, lease_now_ms,
+    LeaseHolder, LeaseOutcome, LeaseToken, SharedData, inflight, lease_now_ms,
 };
 use crate::services::provider::ProviderKind;
 use crate::services::tui_o::cutover::{
@@ -289,24 +289,14 @@ impl RecoveryDeliveryContext {
         text: &str,
     ) -> Option<RecoveryFreshSendLease> {
         let cell = shared.delivery_lease(self.channel_id);
-        cell.reclaim_if_expired(lease_now_ms());
         let (start, end) = self.lease_range(text);
         let holder = LeaseHolder::Sink;
         let deadline = lease_now_ms().saturating_add(DELIVERY_LEASE_DEADLINE_MS);
-        if !cell.try_acquire(self.lease_key.clone(), holder, start, end, deadline) {
-            return None;
-        }
+        let epoch = cell.acquire(self.lease_key.clone(), holder, start, end, deadline)?;
         Some(RecoveryFreshSendLease {
             cell: cell.clone(),
-            holder,
-            key: self.lease_key.clone(),
-            start,
-            end,
-            heartbeat: Some(DeliveryLeaseHeartbeat::spawn(
-                cell,
-                holder,
-                self.lease_key.clone(),
-            )),
+            epoch,
+            heartbeat: Some(DeliveryLeaseHeartbeat::spawn(cell, epoch)),
             released: false,
         })
     }
@@ -701,10 +691,7 @@ pub(in crate::services::discord) async fn relay_no_anchor_terminal_text(
 
 pub(in crate::services::discord) struct RecoveryFreshSendLease {
     cell: Arc<DeliveryLeaseCell>,
-    holder: LeaseHolder,
-    key: DeliveryLeaseKey,
-    start: u64,
-    end: u64,
+    epoch: LeaseToken,
     heartbeat: Option<DeliveryLeaseHeartbeat>,
     released: bool,
 }
@@ -714,8 +701,7 @@ impl RecoveryFreshSendLease {
         if let Some(heartbeat) = self.heartbeat.take() {
             heartbeat.stop();
         }
-        self.cell
-            .commit(self.holder, self.key.clone(), self.start, self.end, outcome)
+        self.cell.commit(self.epoch, outcome)
     }
 
     pub(in crate::services::discord) fn release(&mut self) {
@@ -723,8 +709,7 @@ impl RecoveryFreshSendLease {
             return;
         }
         self.released = true;
-        self.cell
-            .release(self.holder, self.key.clone(), self.start, self.end);
+        self.cell.release(self.epoch);
     }
 }
 

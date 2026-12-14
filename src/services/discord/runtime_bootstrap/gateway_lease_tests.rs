@@ -753,7 +753,8 @@ async fn saturated_pool_still_self_fences_when_a_peer_takes_the_lease_pg() {
         TOKEN.to_owned(),
         test_shard_manager(),
         observability_breaker(),
-    );
+    )
+    .expect("live gateway");
     tokio::task::yield_now().await;
 
     let _busy = pool.acquire().await.unwrap();
@@ -777,7 +778,8 @@ async fn saturated_pool_still_self_fences_when_a_peer_takes_the_lease_pg() {
     tokio::time::resume();
     poll_within(
         async || {
-            task.is_finished()
+            task.join
+                .is_finished()
                 .then_some(())
                 .ok_or_else(|| "keepalive still serving the gateway".to_string())
         },

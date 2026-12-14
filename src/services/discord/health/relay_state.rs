@@ -583,7 +583,7 @@ pub mod registry {
     }
 
     mod fences {
-        use super::super::lease::{DeliveryLeaseKey, lease_now_ms};
+        use super::super::lease::{DeliveryLeaseKey, LeaseSnapshot};
         use super::*;
         use crate::config::ExecutionIdentityMode;
         struct PinnedWatcherBinding {
@@ -697,18 +697,14 @@ pub mod registry {
             fn commit_if_permitted<T>(&self, commit: impl FnOnce() -> T) -> Option<T> {
                 self.lease.with_state_locked(|snapshot| {
 
-            let now_ms = lease_now_ms();
-            if let Some(deadline_ms) = snapshot
-                .identity_matched(&self.expected_key)
-                .and_then(|matched| matched.deadline_ms)
-                && deadline_ms > now_ms
+            if let LeaseSnapshot::Leased { key, deadline_ms, .. } = snapshot
+                && key == self.expected_key
             {
                 tracing::info!(
                     counter = "terminal_delivery_fence_veto",
                     site = self.site,
                     channel_id = self.expected_key.channel_id().get(),
                     deadline_ms,
-                    now_ms,
                     "identity-matched delivery lease is still live; refusing the destructive watcher removal"
                 );
                 return None;
