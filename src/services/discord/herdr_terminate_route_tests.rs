@@ -303,57 +303,17 @@ fn act_route_retired_is_the_only_success_pg() {
 
 #[test]
 fn act_child_clear_closes_only_the_captured_pane_pg() {
-    use crate::config::TestEnvVarGuard;
-    use crate::ke_assembly_test_host::{
-        archive_fixture::ArchiveFixture,
-        slot_reset_host_pg_tests::host::{slot, slot_map},
-    };
-    use crate::services::auto_queue::runtime::reset_slot_thread_bindings_excluding_pg;
-    use crate::services::discord::health::slot_row_host_refusal;
     use crate::services::discord::herdr_terminate::{
-        OperatorTerminate, TerminationResult, load, probe_settlement_window,
-        terminate_explicit_herdr,
+        OperatorTerminate, TerminationResult, load, terminate_explicit_herdr,
     };
     use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
-
-    fn replace_nonce_after_guard<'a>(
-        pool: &'a sqlx::PgPool,
-        provider: Option<&'a str>,
-        channel: Option<&'a str>,
-        key: &'a str,
-        name: &'a str,
-        caller: &'a str,
-    ) -> futures::future::BoxFuture<'a, Option<String>> {
-        Box::pin(async move {
-            let verdict = slot_row_host_refusal(pool, provider, channel, key, name, caller).await;
-            assert_eq!(verdict, None);
-            sqlx::query(
-                "UPDATE sessions
-                 SET hosted_execution = jsonb_set(hosted_execution, '{execution_nonce}', to_jsonb('next-nonce'::text))
-                 WHERE session_key = $1",
-            )
-            .bind(key)
-            .execute(pool)
-            .await
-            .unwrap();
-            verdict
-        })
-    }
 
     let name = "act_child_clear_closes_only_the_captured_pane_pg";
     let Some((rig, runtime)) = rig_child(name) else {
         return;
     };
-    let root = crate::config::TestRuntimeRootGuard::new();
     runtime.block_on(async {
-        crate::services::discord::install_engine_probes();
         let node = Node::bind(&rig, None).await;
-        let archive = ArchiveFixture::install(root.path()).await;
-        let base = format!("http://{}", archive.address());
-        let _rest = TestEnvVarGuard::set_value_after_shared_test_env_lock(
-            "AGENTDESK_DISCORD_API_BASE_URL",
-            std::ffi::OsStr::new(&base),
-        );
         let child = CHANNEL + 1;
         let _parent = force_relation_for_test(child, Relation::Child { parent: CHANNEL });
         let stale = load(&node.pool, &node.key).await.unwrap();
@@ -370,12 +330,12 @@ fn act_child_clear_closes_only_the_captured_pane_pg() {
                  raw_provider_session_id='child-raw-selector'
              WHERE session_key=$1",
         )
-            .bind(&node.key)
-            .bind(child.to_string())
-            .bind(serde_json::to_value(&execution).unwrap())
-            .execute(&node.pool)
-            .await
-            .unwrap();
+        .bind(&node.key)
+        .bind(child.to_string())
+        .bind(serde_json::to_value(&execution).unwrap())
+        .execute(&node.pool)
+        .await
+        .unwrap();
         let mut untouched = Vec::new();
         for (channel, logical, pane) in [
             (CHANNEL, "AgentDesk-claude-s2-parent", "w1-2"),
@@ -407,34 +367,6 @@ fn act_child_clear_closes_only_the_captured_pane_pg() {
             .unwrap();
             untouched.push((key, document));
         }
-        let agent = "herdr-child-reset";
-        slot(&node.pool, agent, &[child]).await;
-        let map = slot_map(&node.pool, agent).await;
-        let rotate = || {
-            reset_slot_thread_bindings_excluding_pg(
-                slot_row_host_refusal, &node.pool, agent, 0, None, None,
-            )
-        };
-        assert_eq!(rotate().await.unwrap(), (0, 0, 0));
-        assert_eq!(slot_map(&node.pool, agent).await, map);
-        let pool = node.pool.clone();
-        let key = node.key.clone();
-        let before = map.clone();
-        probe_settlement_window(Box::new(move || {
-            Box::pin(async move {
-                assert_eq!(
-                    herdr::row(&pool, &key).await,
-                    Some((herdr::HostedState::Retired, herdr::EXECUTION.to_string()))
-                );
-                assert_eq!(
-                    reset_slot_thread_bindings_excluding_pg(
-                        slot_row_host_refusal, &pool, agent, 0, None, None,
-                    ).await.unwrap(),
-                    (0, 0, 0),
-                );
-                assert_eq!(slot_map(&pool, agent).await, before);
-            })
-        }));
         let clear = |row| {
             OperatorTerminate {
                 session_key: node.key.clone(),
@@ -458,51 +390,6 @@ fn act_child_clear_closes_only_the_captured_pane_pg() {
             node.row().await,
             Some((herdr::HostedState::Retired, herdr::EXECUTION.to_string()))
         );
-        assert!(archive.take_patches().is_empty());
-        let retired: Value =
-            sqlx::query_scalar("SELECT hosted_execution FROM sessions WHERE session_key=$1")
-                .bind(&node.key)
-                .fetch_one(&node.pool)
-                .await
-                .unwrap();
-        assert_eq!(
-            reset_slot_thread_bindings_excluding_pg(replace_nonce_after_guard, &node.pool, agent, 0, None, None)
-                .await.unwrap(),
-            (0, 0, 0),
-        );
-        assert_eq!(slot_map(&node.pool, agent).await, map);
-        assert!(archive.take_patches().is_empty());
-        let protected: (Value, Option<String>) = sqlx::query_as(
-            "SELECT hosted_execution, claude_session_id FROM sessions WHERE session_key=$1",
-        )
-        .bind(&node.key)
-        .fetch_one(&node.pool)
-        .await
-        .unwrap();
-        assert_eq!(protected.0["execution_nonce"], "next-nonce");
-        assert_eq!(protected.1.as_deref(), Some("child-selector"));
-        sqlx::query("UPDATE sessions SET hosted_execution=$2 WHERE session_key=$1")
-            .bind(&node.key)
-            .bind(&retired)
-            .execute(&node.pool)
-            .await
-            .unwrap();
-        let (first, second) = tokio::join!(rotate(), rotate());
-        let mut results = [first.unwrap(), second.unwrap()];
-        results.sort_unstable();
-        assert_eq!(results, [(0, 0, 0), (1, 1, 1)]);
-        assert_eq!(archive.take_patches(), [child]);
-        assert_eq!(slot_map(&node.pool, agent).await, ["{}"]);
-        let selector: (Option<String>, Option<String>) = sqlx::query_as(
-            "SELECT claude_session_id, raw_provider_session_id FROM sessions WHERE session_key=$1",
-        )
-        .bind(&node.key)
-        .fetch_one(&node.pool)
-        .await
-        .unwrap();
-        assert_eq!(selector, (None, None));
-        assert_eq!(rotate().await.unwrap(), (0, 0, 0));
-        assert!(archive.take_patches().is_empty());
         for (key, document) in untouched {
             let preserved: (Value, String) = sqlx::query_as(
                 "SELECT hosted_execution, claude_session_id FROM sessions WHERE session_key=$1",
@@ -513,45 +400,6 @@ fn act_child_clear_closes_only_the_captured_pane_pg() {
             .unwrap();
             assert_eq!(preserved, (document, "keep-selector".into()));
         }
-        let unplaced_child = CHANNEL + 3;
-        let _unplaced_parent =
-            force_relation_for_test(unplaced_child, Relation::Child { parent: CHANNEL });
-        let logical = "AgentDesk-claude-s2-unplaced";
-        let unplaced_key = format!("claude/{}/{}:{logical}", node.shared.token_hash, herdr::NODE);
-        let mut unplaced = execution.clone();
-        unplaced.state = herdr::HostedState::Retired;
-        unplaced.execution_nonce = "s2-unplaced-nonce".into();
-        unplaced.owner.channel_id = unplaced_child.to_string();
-        unplaced.owner.logical_key = logical.into();
-        unplaced.source_ref.channel = unplaced_child.to_string();
-        unplaced.source_ref.logical_key = logical.into();
-        unplaced.source_ref.execution_nonce = unplaced.execution_nonce.clone();
-        (unplaced.location, unplaced.expected) = (None, None);
-        sqlx::query(
-            "INSERT INTO sessions (session_key, provider, status, identity_kind, discord_token_hash,
-                                   channel_id, hosted_execution, claude_session_id)
-             VALUES ($1, 'claude', 'idle', 'discord_channel', $2, $3, $4, 'unplaced-selector')",
-        )
-        .bind(&unplaced_key)
-        .bind(&node.shared.token_hash)
-        .bind(unplaced_child.to_string())
-        .bind(serde_json::to_value(&unplaced).unwrap())
-        .execute(&node.pool)
-        .await
-        .unwrap();
-        let unplaced_agent = "herdr-unplaced-reset";
-        slot(&node.pool, unplaced_agent, &[unplaced_child]).await;
-        assert_eq!(
-            reset_slot_thread_bindings_excluding_pg(
-                slot_row_host_refusal, &node.pool, unplaced_agent, 0, None, None,
-            )
-            .await
-            .unwrap(),
-            (1, 1, 1),
-        );
-        assert_eq!(archive.take_patches(), [unplaced_child]);
-        assert_eq!(slot_map(&node.pool, unplaced_agent).await, ["{}"]);
-        assert_eq!(closes(&rig), 1);
         assert!(!herdr::held());
         node.finish().await;
     });

@@ -6,7 +6,6 @@ use std::{
 };
 
 use super::taxonomy::{canonical_category, effective_category};
-use crate::queue_contract::THREAD_GROUP_SERIAL_LANE_CONTRACT;
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -99,20 +98,6 @@ fn validate_inventory(endpoints: &[EndpointDoc]) {
             endpoint.category,
             canonical_category(effective_category(endpoint)),
             "invalid API endpoint category for {route:?}"
-        );
-
-        let thread_group_param = match (endpoint.method.as_str(), endpoint.path.as_str()) {
-            ("POST", "/api/queue/generate") => "entries[].thread_group",
-            ("POST", "/api/queue/runs/{id}/entries") => "thread_group",
-            _ => continue,
-        };
-        assert_eq!(
-            endpoint
-                .params
-                .get(thread_group_param)
-                .map(|param| param.description.as_str()),
-            Some(THREAD_GROUP_SERIAL_LANE_CONTRACT),
-            "invalid thread group contract for {route:?}"
         );
     }
 }

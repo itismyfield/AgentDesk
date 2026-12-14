@@ -1,3 +1,4 @@
+<!-- doc-path-refs: removed policies/lib policies/review-automation.cap.yaml policies/timeouts/active-monitor.cap.yaml scripts/check_policy_db_capabilities.py src/engine/sql_guard.rs -->
 # Policy SQL Guard And Capability Manifest
 
 This document is the source of truth for the policy SQL guard boundary and the

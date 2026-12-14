@@ -651,50 +651,10 @@ pub(super) use feature_settings::{
     codex_goals_override_for_turn, feature_key, native_fast_mode_override_for_turn,
 };
 
-pub(super) fn select_final_path<'a>(
-    dispatch: &'a str,
-    workspace: Option<&'a str>,
-    authoritative: bool,
-) -> &'a str {
-    workspace.filter(|_| !authoritative).unwrap_or(dispatch)
-}
-
-pub(super) async fn apply_final_thread_workspace(
-    shared: &Arc<SharedData>,
-    channel_id: ChannelId,
-    thread_parent: Option<&(ChannelId, Option<String>)>,
-    selection: (&mut String, bool),
-) -> bool {
-    let (dispatch_path, authoritative) = selection;
-    let data = shared.core.lock().await;
-    let channel_name = data
-        .sessions
-        .get(&channel_id)
-        .and_then(|session| session.channel_name.as_deref());
-    let workspace = resolve_thread_workspace(channel_id, channel_name, thread_parent);
-    let has_workspace = workspace.is_some();
-    *dispatch_path =
-        select_final_path(dispatch_path, workspace.as_deref(), authoritative).to_owned();
-    has_workspace
-}
-
-pub(super) fn dispatch_type_bypasses_provider_worktree_isolation(
-    dispatch_type: Option<&str>,
-) -> bool {
-    dispatch_type
-        .map(str::trim)
-        .map(|value| value.to_ascii_lowercase())
-        .is_some_and(|value| matches!(value.as_str(), "review" | "e2e-test" | "consultation"))
-}
-
 pub(super) fn should_force_provider_worktree_isolation(
     non_main_provider_channel: bool,
     isolate_override: Option<bool>,
-    dispatch_type: Option<&str>,
 ) -> bool {
-    if dispatch_type_bypasses_provider_worktree_isolation(dispatch_type) {
-        return false;
-    }
     isolate_override.unwrap_or(non_main_provider_channel)
 }
 
@@ -724,7 +684,6 @@ pub(super) async fn ensure_provider_worktree_isolation(
     current_path: &mut String,
     provider: &ProviderKind,
     channel_name: Option<&str>,
-    dispatch_type: Option<&str>,
 ) -> ProviderWorktreeIsolationOutcome {
     if let Some(workspace) =
         crate::services::agent_recovery::inherit_workspace(&channel_id.get().to_string())
@@ -745,7 +704,6 @@ pub(super) async fn ensure_provider_worktree_isolation(
     if !should_force_provider_worktree_isolation(
         policy.non_main_provider_channel,
         policy.isolate_override,
-        dispatch_type,
     ) {
         return ProviderWorktreeIsolationOutcome::default();
     }
@@ -1082,8 +1040,6 @@ mod thread_role_inheritance_tests {
             ),
             None,
             None,
-            None,
-            None,
             Some(&memory),
             true,
             true,
@@ -1141,11 +1097,5 @@ mod thread_role_inheritance_tests {
         ));
         assert_eq!(fast_mode_key, final_parent.0);
         assert_ne!(fast_mode_key, incoming_channel);
-        let workspace = workspace.to_str();
-        let inherited = select_final_path("/default", workspace, false);
-        assert_eq!(inherited, workspace.unwrap());
-        let should_update = dispatch_session_path_should_update;
-        assert!(should_update(true, None, false, false, "/in", inherited));
-        assert_eq!(select_final_path("/explicit", workspace, true), "/explicit");
     }
 }

@@ -104,10 +104,6 @@ async fn list_dispatched_sessions_with_mode_pg(
             dispatch_row_status,
             dispatch_created_at,
             dispatch_sent_at,
-            auto_queue_entry_id,
-            auto_queue_run_id,
-            auto_queue_slot_index,
-            auto_queue_thread_group,
         } = snapshot;
         let last_heartbeat = last_heartbeat.map(|value| value.to_rfc3339());
         let tmux_session = tmux_session_name_from_session_key(session_key.as_deref());
@@ -193,19 +189,11 @@ async fn list_dispatched_sessions_with_mode_pg(
             "dispatch_thread_id": dispatch_thread_id,
             "resolved_thread_channel_id": resolved_thread_channel_id,
             "tmux_session": tmux_session,
-            "auto_queue_entry_id": auto_queue_entry_id,
-            "auto_queue_run_id": auto_queue_run_id,
-            "auto_queue_slot_index": auto_queue_slot_index,
-            "auto_queue_thread_group": auto_queue_thread_group,
             "recovery_identifiers": {
                 "session_key": session_key,
                 "tmux_session": tmux_session,
                 "active_dispatch_id": effective.active_dispatch_id,
                 "thread_channel_id": resolved_thread_channel_id,
-                "auto_queue_entry_id": auto_queue_entry_id,
-                "auto_queue_run_id": auto_queue_run_id,
-                "auto_queue_slot_index": auto_queue_slot_index,
-                "auto_queue_thread_group": auto_queue_thread_group,
             },
         }));
     }

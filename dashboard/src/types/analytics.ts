@@ -1,5 +1,3 @@
-import type { KanbanCardStatus } from "./kanban";
-
 // Dashboard Stats
 export interface DashboardStats {
   agents: {
@@ -10,21 +8,6 @@ export interface DashboardStats {
     offline: number;
   };
   dispatched_count: number;
-  github_closed_today?: number;
-  kanban: {
-    open_total: number;
-    review_queue: number;
-    blocked: number;
-    failed: number;
-    waiting_acceptance: number;
-    stale_in_progress: number;
-    by_status: Record<KanbanCardStatus, number>;
-    top_repos: Array<{
-      github_repo: string;
-      open_count: number;
-      pressure_count: number;
-    }>;
-  };
 }
 
 export interface ReceiptSnapshotModelLine {

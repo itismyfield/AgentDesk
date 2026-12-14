@@ -139,7 +139,6 @@ fn snapshot(config: &Config) -> serde_json::Result<Value> {
         serde_json::to_value(&routing.intake_routing)?,
     );
     put(&["kanban"], serde_json::to_value(&config.kanban)?);
-    put(&["review"], serde_json::to_value(&config.review)?);
     put(&["runtime"], serde_json::to_value(&config.runtime)?);
     put(&["routines"], serde_json::to_value(&config.routines)?);
     put(&["onboarding"], serde_json::to_value(&config.onboarding)?);

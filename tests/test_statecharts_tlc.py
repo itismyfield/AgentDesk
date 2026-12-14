@@ -757,11 +757,10 @@ class SelectionCliTest(unittest.TestCase):
         rc, out, err, checked = self.run_main()
         self.assertEqual(rc, 1)
         self.assertIn("M.cfg: listed in expectations but the file is gone", err)
-        self.assertIn("FAIL NO_TARGETS:", err)
         self.assertNotRegex(out + err, r"(?m)^NO_TARGETS")
         checked.assert_not_called()
 
-    def test_git_rename_checks_new_config_and_clean_deletion_has_no_targets(self) -> None:
+    def test_git_rename_checks_new_config_and_clean_deletion_skips(self) -> None:
         (self.root / "M.cfg").rename(self.root / "Renamed.cfg")
         self.expected.write_text("Renamed.cfg\tM\t-\n", encoding="utf-8")
         self.commit()
@@ -773,9 +772,8 @@ class SelectionCliTest(unittest.TestCase):
         self.expected.unlink()
         self.commit()
         rc, out, err, checked = self.run_main()
-        self.assertEqual(rc, 1)
-        self.assertIn("FAIL NO_TARGETS:", err)
-        self.assertNotRegex(out + err, r"(?m)^NO_TARGETS")
+        self.assertEqual((rc, err), (0, ""))
+        self.assertIn("NO_TARGETS(skip)", out)
         checked.assert_not_called()
 
     def test_unavailable_base_checks_all_with_an_explicit_fallback(self) -> None:

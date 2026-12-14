@@ -66,14 +66,6 @@ async fn db_retention_keeps_rows_the_resume_and_recovery_readers_use() {
     .await;
 
     let readers = |pool: PgPool| async move {
-        let mut prior = Vec::new();
-        for (card, to) in [("k1", "pending_decision"), ("k1", "review"), ("k2", "done")] {
-            prior.push(
-                crate::server::routes::resume::prior_status_into_pg(&pool, card, to)
-                    .await
-                    .expect("prior status"),
-            );
-        }
         let mut events = Vec::new();
         for channel in ["c1", "c2"] {
             let loaded = crate::services::agent_recovery::checkpoint::load_checkpoint_events(
@@ -85,13 +77,9 @@ async fn db_retention_keeps_rows_the_resume_and_recovery_readers_use() {
             .expect("checkpoint events");
             events.push(loaded.into_iter().map(|e| e.id).collect::<Vec<_>>());
         }
-        (prior, events)
+        events
     };
     let before = readers(pool.clone()).await;
-    assert_eq!(
-        before.0,
-        [Some("in_progress"), Some("b"), Some("null")].map(|s| s.map(String::from))
-    );
 
     let live = db_retention_job(&pool, false).await.expect("live pass");
     for (table, deleted) in [

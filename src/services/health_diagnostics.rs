@@ -3,93 +3,10 @@
 //! Every Postgres await here runs under [`ProbedPool`](crate::services::hang_forensics::ProbedPool),
 //! so a watchdog kill line can say whether the health handler was inside one.
 
-//! Acquires per request, one per executor call: SELECT 1, outbox, cleanup and kv_meta always, the
-//! detail mailbox sessions or the standby worker lookup; N=5 at most.
-
 use serde::Serialize;
-use sqlx::{PgPool, Row, postgres::PgRow};
+use sqlx::{PgPool, Row};
 
 use crate::services::hang_forensics::ProbedPool;
-
-pub const OUTBOX_AGE_DEGRADED_SECS: i64 = 60;
-
-#[derive(Debug, Clone, Serialize)]
-pub struct DispatchOutboxStats {
-    pub pending: i64,
-    pub retrying: i64,
-    pub permanent_failures: i64,
-    pub oldest_pending_age: i64,
-}
-
-/// Backlog of the auto-queue post-commit cleanup outbox (`auto_queue_run_cleanup_tasks`).
-///
-/// `dead_lettered` rows exhausted `MAX_CLEANUP_ATTEMPTS` (~15 minutes of retries)
-/// and are never retried, leaving their run's slot token and provider session id
-/// behind: non-zero is an operator action item. `pending` rows are still retrying.
-///
-/// Unlike detail-only [`DispatchOutboxStats`], the counts also reach the public
-/// `/api/health`: no other endpoint reports this outbox, so hiding it would
-/// leave a stalled cleanup reporting `ok: true`.
-#[derive(Debug, Clone, Copy, Serialize)]
-pub struct AutoQueueCleanupBacklog {
-    pub pending: i64,
-    pub dead_lettered: i64,
-}
-
-/// Test-only injection point for [`load_auto_queue_cleanup_backlog`], so router
-/// tests can assert on the real health body without a database. The guard from
-/// `inject` holds a process-wide lock and clears the value on drop.
-#[cfg(any(test, feature = "test-support"))]
-pub mod backlog_probe {
-    use super::AutoQueueCleanupBacklog;
-    use std::sync::{Mutex, MutexGuard, OnceLock};
-
-    static SERIALIZE: OnceLock<Mutex<()>> = OnceLock::new();
-    static VALUE: Mutex<Option<AutoQueueCleanupBacklog>> = Mutex::new(None);
-
-    /// Clears the injected value and releases the serialization lock on drop.
-    pub struct InjectedBacklog {
-        _lock: MutexGuard<'static, ()>,
-    }
-
-    impl Drop for InjectedBacklog {
-        fn drop(&mut self) {
-            *VALUE.lock().unwrap_or_else(|poison| poison.into_inner()) = None;
-        }
-    }
-
-    pub fn inject(backlog: AutoQueueCleanupBacklog) -> InjectedBacklog {
-        let lock = SERIALIZE
-            .get_or_init(|| Mutex::new(()))
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        *VALUE.lock().unwrap_or_else(|poison| poison.into_inner()) = Some(backlog);
-        InjectedBacklog { _lock: lock }
-    }
-
-    pub(crate) fn injected() -> Option<AutoQueueCleanupBacklog> {
-        *VALUE.lock().unwrap_or_else(|poison| poison.into_inner())
-    }
-}
-
-/// Load the auto-queue cleanup backlog. `None` without a pool or on a failed
-/// query, so a diagnostics read cannot turn into a health outage.
-pub async fn load_auto_queue_cleanup_backlog(
-    pg_pool: Option<&PgPool>,
-) -> Option<AutoQueueCleanupBacklog> {
-    #[cfg(any(test, feature = "test-support"))]
-    if let Some(injected) = backlog_probe::injected() {
-        return Some(injected);
-    }
-    let pg_pool = ProbedPool::wrap(pg_pool)?;
-    match request_batch::load_auto_queue_cleanup_backlog_pg(pg_pool).await {
-        Ok(backlog) => Some(backlog),
-        Err(error) => {
-            tracing::warn!("[health] failed to load auto_queue_run_cleanup_tasks backlog: {error}");
-            None
-        }
-    }
-}
 
 #[derive(Clone, Debug, Serialize)]
 pub struct ChannelSessionState {
@@ -113,8 +30,6 @@ pub async fn probe_server_up(pg_pool: Option<&PgPool>) -> bool {
         .is_ok()
 }
 
-/// The config audit, pipeline override and runtime-config rows in one read; no pool gives
-/// every value `None`, and a failed read gives `None` itself.
 pub async fn load_health_kv_meta(pg_pool: Option<&PgPool>) -> Option<HealthKvMeta> {
     match ProbedPool::wrap(pg_pool) {
         Some(pg_pool) => request_batch::load_health_kv_meta(pg_pool).await,
@@ -161,8 +76,6 @@ pub async fn is_recent_cluster_worker(
 
 mod request_batch;
 mod session_state;
-#[cfg(any(test, feature = "test-support"))]
-pub use request_batch::load_auto_queue_cleanup_backlog_pg;
 pub use request_batch::{HealthKvMeta, SessionLookups};
 
 pub async fn load_channel_session_state(
@@ -251,109 +164,9 @@ pub async fn enrich_mailbox_sessions(json: &mut serde_json::Value, sessions: &Ma
     .await;
 }
 
-pub async fn load_dispatch_outbox_stats(pg_pool: Option<&PgPool>) -> Option<DispatchOutboxStats> {
-    if let Some(pg_pool) = ProbedPool::wrap(pg_pool) {
-        if let Some(stats) = request_batch::load_dispatch_outbox_stats_pg(pg_pool).await {
-            return Some(stats);
-        }
-        tracing::warn!("[health] failed to load dispatch_outbox stats from PostgreSQL");
-    }
-    None
-}
-
-pub async fn load_failed_dispatch_outbox_rows(
-    pool: &PgPool,
-    ids: Option<&[i64]>,
-) -> Result<Vec<serde_json::Value>, sqlx::Error> {
-    macro_rules! failed_outbox_sql {
-        ($filter:literal, $limit:literal) => {
-            concat!(
-                "SELECT o.id, o.dispatch_id, o.action, o.agent_id, o.card_id, o.title,
-                        o.retry_count, o.error, o.delivery_status, o.delivery_result,
-                        o.created_at, o.processed_at, td.status AS dispatch_status
-                   FROM dispatch_outbox o
-              LEFT JOIN task_dispatches td ON td.id = o.dispatch_id
-                  WHERE o.status = 'failed'",
-                $filter,
-                " ORDER BY o.processed_at DESC NULLS LAST, o.id DESC",
-                $limit
-            )
-        };
-    }
-
-    let rows = match ids {
-        Some([]) => Vec::new(),
-        Some(ids) => {
-            sqlx::query(failed_outbox_sql!(" AND o.id = ANY($1)", ""))
-                .bind(ids)
-                .fetch_all(pool)
-                .await?
-        }
-        None => {
-            sqlx::query(failed_outbox_sql!("", " LIMIT 100"))
-                .fetch_all(pool)
-                .await?
-        }
-    };
-
-    rows.into_iter()
-        .map(dispatch_outbox_failure_row_json)
-        .collect()
-}
-
-fn dispatch_outbox_failure_row_json(row: PgRow) -> Result<serde_json::Value, sqlx::Error> {
-    Ok(serde_json::json!({
-        "id": row.try_get::<i64, _>("id")?,
-        "dispatch_id": row.try_get::<Option<String>, _>("dispatch_id")?,
-        "action": row.try_get::<String, _>("action")?,
-        "agent_id": row.try_get::<Option<String>, _>("agent_id")?,
-        "card_id": row.try_get::<Option<String>, _>("card_id")?,
-        "title": row.try_get::<Option<String>, _>("title")?,
-        "retry_count": row.try_get::<i64, _>("retry_count")?,
-        "error": row.try_get::<Option<String>, _>("error")?,
-        "delivery_status": row.try_get::<Option<String>, _>("delivery_status")?,
-        "delivery_result": row.try_get::<Option<serde_json::Value>, _>("delivery_result")?,
-        "created_at": row.try_get::<Option<chrono::DateTime<chrono::Utc>>, _>("created_at")?,
-        "processed_at": row.try_get::<Option<chrono::DateTime<chrono::Utc>>, _>("processed_at")?,
-        "dispatch_status": row.try_get::<Option<String>, _>("dispatch_status")?,
-    }))
-}
-
-pub async fn acknowledge_failed_dispatch_outbox_rows(
-    pool: &PgPool,
-    ids: &[i64],
-    reason: &str,
-) -> Result<Vec<i64>, sqlx::Error> {
-    if ids.is_empty() {
-        return Ok(Vec::new());
-    }
-    sqlx::query_scalar(
-        "UPDATE dispatch_outbox
-            SET status = 'acknowledged',
-                delivery_status = 'acknowledged',
-                delivery_result = jsonb_build_object(
-                    'acknowledged_at', NOW(),
-                    'reason', $2::TEXT,
-                    'previous_delivery_status', delivery_status,
-                    'previous_delivery_result', delivery_result
-                ),
-                claimed_at = NULL,
-                claim_owner = NULL
-          WHERE status = 'failed'
-            AND id = ANY($1)
-      RETURNING id",
-    )
-    .bind(ids)
-    .bind(reason)
-    .fetch_all(pool)
-    .await
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{AutoQueueCleanupBacklog, DispatchOutboxStats};
     use crate::services::hang_forensics;
-    use serde_json::json;
 
     /// A pool that never connects: port 1 refuses instantly and the short
     /// `acquire_timeout` bounds sqlx's retries, so every await fails fast in its bracket.
@@ -404,16 +217,6 @@ mod tests {
                 // The `GET /api/health` path from the module table.
                 assert_bracketed!("probe_server_up", 1, super::probe_server_up(Some(&pool)));
                 assert_bracketed!(
-                    "load_dispatch_outbox_stats",
-                    1,
-                    super::load_dispatch_outbox_stats(Some(&pool))
-                );
-                assert_bracketed!(
-                    "load_auto_queue_cleanup_backlog",
-                    1,
-                    super::load_auto_queue_cleanup_backlog(Some(&pool))
-                );
-                assert_bracketed!(
                     "load_health_kv_meta",
                     1,
                     super::load_health_kv_meta(Some(&pool))
@@ -428,34 +231,6 @@ mod tests {
                     1,
                     super::is_recent_cluster_worker(Some(&pool), "node-1", 30)
                 );
-            },
-        );
-    }
-
-    /// Router tests rely on an injected backlog returning before any probe.
-    #[test]
-    fn an_injected_backlog_short_circuits_before_any_probe() {
-        adk_test_support::test_support::serial_runtime::run(
-            hang_forensics::counter_test_lock,
-            async {
-                let pool = unreachable_pool();
-                let _injected = super::backlog_probe::inject(AutoQueueCleanupBacklog {
-                    pending: 7,
-                    dead_lettered: 3,
-                });
-
-                let before = hang_forensics::snapshot();
-                let backlog = super::load_auto_queue_cleanup_backlog(Some(&pool))
-                    .await
-                    .expect("an injected backlog is returned"); // agentdesk-audit: allow-unwrap — test assertion
-                let after = hang_forensics::snapshot();
-
-                assert_eq!((backlog.pending, backlog.dead_lettered), (7, 3));
-                assert_eq!(
-                    after.db_probes_started, before.db_probes_started,
-                    "the injected path must not reach the database at all"
-                );
-                assert_eq!(after.db_in_flight, before.db_in_flight);
             },
         );
     }
@@ -495,46 +270,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn dispatch_outbox_stats_json_contract_keeps_field_names() {
-        let stats = DispatchOutboxStats {
-            pending: 2,
-            retrying: 1,
-            permanent_failures: 3,
-            oldest_pending_age: 60,
-        };
-
-        assert_eq!(
-            serde_json::to_value(stats).unwrap(),
-            json!({
-                "pending": 2,
-                "retrying": 1,
-                "permanent_failures": 3,
-                "oldest_pending_age": 60,
-            })
-        );
-    }
-
-    /// Health consumers key off these names, so a rename must fail a test.
-    #[test]
-    fn auto_queue_cleanup_backlog_json_contract_keeps_field_names() {
-        let backlog = AutoQueueCleanupBacklog {
-            pending: 4,
-            dead_lettered: 2,
-        };
-
-        assert_eq!(
-            serde_json::to_value(backlog).unwrap(),
-            json!({
-                "pending": 4,
-                "dead_lettered": 2,
-            })
-        );
-    }
-
     #[tokio::test]
     async fn diagnostics_without_pg_pool_stay_safe() {
-        assert!(super::load_dispatch_outbox_stats(None).await.is_none());
         assert!(!super::probe_server_up(None).await);
         assert!(!super::is_recent_cluster_worker(None, "node-1", 30).await);
     }
