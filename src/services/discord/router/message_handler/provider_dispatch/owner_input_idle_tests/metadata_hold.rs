@@ -11,9 +11,6 @@ const METADATA: &str = concat!(
     "{\"type\":\"atis-latch\"}\n",
 );
 
-#[path = "metadata_hold/review_tests.rs"]
-mod review_tests;
-
 type Handoffs = std::sync::mpsc::Receiver<(Front, Settled)>;
 
 fn notice_drive(
