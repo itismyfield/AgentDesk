@@ -42,9 +42,7 @@ thread_local! {
 }
 
 impl Child {
-    /// Who has the child's body now: O (`true`), or Legacy while a late reservation waits for its
-    /// open turn. `None` is an undecided adoption, which is held and never handed to Legacy.
-    pub(crate) fn body_owner(&self) -> Option<bool> {
+    pub(crate) fn body_owner(&self) -> bool {
         let state = self.candidate.lock();
         #[cfg(test)]
         OWNER_STATE_READ.with(|hook| {
@@ -53,12 +51,7 @@ impl Child {
                 callback();
             }
         });
-        match *state {
-            state if state.owned() => Some(true),
-            Adoption::Deferred if self.candidate.late_adopt_origin() => Some(false),
-            Adoption::Released if self.candidate.legacy_run().is_some() => Some(false),
-            _ => None,
-        }
+        state.owned()
     }
 }
 
