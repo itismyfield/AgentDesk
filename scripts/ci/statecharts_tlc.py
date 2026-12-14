@@ -44,7 +44,6 @@ CONFIG_TIMEOUTS = {
         "eight TLC runs plus fairness validation; keep every rule and state."),
 }
 
-TLC_THREAD_BUDGET = 9
 JVM_THREAD_CAPS = (
     ("TLC_ACTIVE_PROCESSOR_COUNT", "-XX:ActiveProcessorCount", 1, 1),
     ("TLC_JIT_THREADS", "-XX:CICompilerCount", 2, 2),
@@ -261,24 +260,17 @@ def run_java(java: str, jar: Path, workdir: Path, cfg_name: str, arguments: list
     return proc.returncode, output
 
 
-def jvm_thread_policy(environ: dict[str, str]) -> tuple[list[str], int]:
-    flags, slots = ["-XX:+UseSerialGC"], 0
+def jvm_thread_flags(environ: dict[str, str]) -> list[str]:
+    flags = ["-XX:+UseSerialGC"]
     for name, flag, default, minimum in JVM_THREAD_CAPS:
         text = environ.get(name, "").strip() or str(default)
-        try:
-            value = int(text)
-        except ValueError:
-            value = 0
-        if not re.fullmatch(r"[0-9]+", text) or value < minimum:
+        if not re.fullmatch(r"[0-9]+", text) or int(text) < minimum:
             raise CheckError(f"{name} must be an integer >= {minimum}, got {text!r}")
-        flags.append(f"{flag}={value}")
-        slots += value
-    if slots > TLC_THREAD_BUDGET:
-        raise CheckError(f"TLC_ACTIVE_PROCESSOR_COUNT + TLC_JIT_THREADS must be at most {TLC_THREAD_BUDGET}, got {slots}")
-    return flags, TLC_THREAD_BUDGET // slots
+        flags.append(f"{flag}={int(text)}")
+    return flags
 
 
-JVM_THREAD_FLAGS = jvm_thread_policy({})[0]
+JVM_THREAD_FLAGS = jvm_thread_flags({})
 
 
 def run_tlc(java: str, jar: Path, workdir: Path, module: str, cfg_name: str, deadline: float) -> tuple[int, str]:
@@ -645,8 +637,7 @@ def main(argv: list[str] | None = None) -> int:
                         help="seconds per config (recorded config-specific limits may allow more)")
     parser.add_argument("--base", help="select configs changed from this commit's merge-base with --head")
     parser.add_argument("--head", default="HEAD", help="diff head (default HEAD); model files come from --root")
-    parser.add_argument("--jobs", type=int, default=1,
-                        help="requested config concurrency (default 1, capped by the JVM thread budget)")
+    parser.add_argument("--jobs", type=int, default=1, help="number of configs to check concurrently (default 1)")
     parser.add_argument("--shard-index", type=int, default=0, help="zero-based shard index")
     parser.add_argument("--shard-count", type=int, default=1, help="number of deterministic config shards")
     parser.add_argument("--report-json", type=Path, help="write timings and coverage for aggregation")
@@ -660,7 +651,7 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--shard-count must be positive and 0 <= --shard-index < --shard-count")
     global JVM_THREAD_FLAGS
     try:
-        JVM_THREAD_FLAGS, jobs_cap = jvm_thread_policy(dict(os.environ))
+        JVM_THREAD_FLAGS = jvm_thread_flags(dict(os.environ))
     except CheckError as error:
         parser.error(str(error))
     root = args.root.resolve()
@@ -757,11 +748,8 @@ def main(argv: list[str] | None = None) -> int:
                          base_problems + [p for _, _, diagnostics in done for p in diagnostics])
         return result, result_row, cfg_problems
 
-    jobs = min(args.jobs, jobs_cap)
-    if selected and jobs < args.jobs:
-        print(f"TLC_JOBS_CAPPED requested={args.jobs} effective={jobs} thread_budget={TLC_THREAD_BUDGET}", flush=True)
     results, rows = [], []
-    with ThreadPoolExecutor(max_workers=jobs) as pool:
+    with ThreadPoolExecutor(max_workers=args.jobs) as pool:
         for result, result_row, cfg_problems in pool.map(check, selected):
             status = "FAIL" if cfg_problems else "ok"
             print(f"{status:4} {result.cfg} runs={result.runs} {result.seconds:.1f}s broken={','.join(sorted(result.broken)) or '-'}",

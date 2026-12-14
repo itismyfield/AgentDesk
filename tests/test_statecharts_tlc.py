@@ -350,7 +350,7 @@ class JvmThreadCapTest(unittest.TestCase):
             ({"TLC_ACTIVE_PROCESSOR_COUNT": "0"}, None),
             ({"TLC_ACTIVE_PROCESSOR_COUNT": "x"}, None),
             ({"TLC_JIT_THREADS": "1"}, None),
-            ({"TLC_ACTIVE_PROCESSOR_COUNT": "8"}, None),
+            ({"TLC_ACTIVE_PROCESSOR_COUNT": "8"}, (8, 2)),
         )
         for env, expected in cases:
             with self.subTest(env), tempfile.TemporaryDirectory() as tmp, \
@@ -373,7 +373,7 @@ class JvmThreadCapTest(unittest.TestCase):
                 popen.assert_called_once()
                 argv = popen.call_args.args[0]
                 processors, compilers = expected
-                self.assertEqual([arg for arg in argv if arg.startswith("-XX:")], [
+                self.assertEqual([arg for arg in argv[:argv.index("-cp")] if arg.startswith("-XX:")], [
                     "-XX:+UseSerialGC", f"-XX:ActiveProcessorCount={processors}", f"-XX:CICompilerCount={compilers}",
                 ])
                 self.assertEqual(argv.count("-workers"), 1)
@@ -879,28 +879,22 @@ class ShardReportTest(unittest.TestCase):
         self.assertCountEqual(checked, tlc.read_expected(self.root / "expected"))
         self.assertEqual(len(checked), len(set(checked)))
 
-    def test_jobs_are_capped_by_jvm_thread_budget_without_dropping_configs(self) -> None:
+    def test_jobs_passes_requested_concurrency_unchanged(self) -> None:
         selected = self.populate(9)
         report = self.reports / "tlc-0.json"
-        cases = (
-            ((), {}, 1, None),
-            (("--jobs", "2"), {}, 2, None),
-            (("--jobs", "8"), {}, 3, "TLC_JOBS_CAPPED requested=8 effective=3"),
-            (("--jobs", "8"), {"TLC_ACTIVE_PROCESSOR_COUNT": "2", "TLC_JIT_THREADS": "4"},
-             1, "TLC_JOBS_CAPPED requested=8 effective=1"),
-        )
         defaults = {"TLC_ACTIVE_PROCESSOR_COUNT": "", "TLC_JIT_THREADS": ""}
-        for args, env, jobs, notice in cases:
+        for args, env, jobs in (
+            ((), {}, 1),
+            (("--jobs", "4"), {}, 4),
+            (("--jobs", "8"), {"TLC_ACTIVE_PROCESSOR_COUNT": "2", "TLC_JIT_THREADS": "4"}, 8),
+        ):
             with self.subTest(args=args, env=env), mock.patch.dict(os.environ, {**defaults, **env}), \
                     mock.patch.object(tlc, "JVM_THREAD_FLAGS", tlc.JVM_THREAD_FLAGS.copy()), \
                     mock.patch.object(tlc, "ThreadPoolExecutor", wraps=tlc.ThreadPoolExecutor) as pool:
                 rc, out, err = self.run_main(*args, "--report-json", str(report))
                 self.assertEqual((rc, err), (0, ""))
+                self.assertNotIn("TLC_JOBS_CAPPED", out)
                 pool.assert_called_once_with(max_workers=jobs)
-                if notice:
-                    self.assertIn(notice, out)
-                else:
-                    self.assertNotIn("TLC_JOBS_CAPPED", out)
                 final = json.loads(report.read_text())
                 self.assertEqual([row["cfg"] for row in final["results"]], selected)
                 self.assertEqual(final["pending"], [])
