@@ -45,7 +45,7 @@
     {
       "path": "src/services/claude.rs",
       "lint": "too_many_arguments",
-      "count": 6
+      "count": 5
     },
     {
       "path": "src/services/claude/tui_session_launch.rs",
@@ -95,7 +95,7 @@
     {
       "path": "src/services/codex.rs",
       "lint": "too_many_arguments",
-      "count": 5
+      "count": 3
     },
     {
       "path": "src/services/codex/process_session_launch.rs",
