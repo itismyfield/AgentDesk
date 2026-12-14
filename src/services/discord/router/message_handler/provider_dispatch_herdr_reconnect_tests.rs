@@ -312,21 +312,31 @@ fn a_stale_restart_row_cannot_leave_its_nonce_admitted_pg() {
     let (nonce, _) = launch(&fx, &Arc::new(Launcher::default()));
     forget_launched_process(&fx, &nonce);
     let mut shared = restarted_runtime(&fx);
-    Arc::get_mut(&mut shared).unwrap().router_ports.attach_restarted_herdr_source =
-        |pool, row, channel, reader| Box::pin(async move {
+    Arc::get_mut(&mut shared)
+        .unwrap()
+        .router_ports
+        .attach_restarted_herdr_source = |pool, row, channel, reader| {
+        Box::pin(async move {
             let attached = attach_restarted_herdr_source(pool, row, channel, reader).await;
-            assert!(matches!(attached, HerdrSourceAttach::Published { bound: true, .. }));
+            assert!(matches!(
+                attached,
+                HerdrSourceAttach::Published { bound: true, .. }
+            ));
             let HostedRecord::Known(record) = &row.record else {
                 panic!("expected the launched execution");
             };
-            assert!(admitted_herdr_source_is_live(channel, &record.owner.logical_key));
+            assert!(admitted_herdr_source_is_live(
+                channel,
+                &record.owner.logical_key
+            ));
             sqlx::query("UPDATE sessions SET hosted_execution = NULL WHERE id = $1")
                 .bind(row.session_id())
                 .execute(pool)
                 .await
                 .unwrap();
             attached
-        });
+        })
+    };
     let _hosts = crate::config::session_hosts::force_config_for_test(&restart_hosts(&fx));
     let _registry = fx.rig.registry_on_this_thread();
     let _runtime = fx.rt.enter();

@@ -299,10 +299,19 @@ fn reconnect_pass(
         } else if let Some(seen) = seen.filter(|seen| {
             seen.reconnect == Reconnect::Refused
                 || (record.state == HostedState::Bound
-                    && matches!(seen.reconnect, Reconnect::Published | Reconnect::AwaitingOwnClear)
-                    && record.owner.channel_id.parse::<u64>().ok()
-                        .and_then(|channel| admission(channel, record)) == Some(seen.reconnect))
-                || seen.candidate
+                    && matches!(
+                        seen.reconnect,
+                        Reconnect::Published | Reconnect::AwaitingOwnClear
+                    )
+                    && record
+                        .owner
+                        .channel_id
+                        .parse::<u64>()
+                        .ok()
+                        .and_then(|channel| admission(channel, record))
+                        == Some(seen.reconnect))
+                || seen
+                    .candidate
                     .as_ref()
                     .is_some_and(|candidate| candidate.matches(row))
         }) {
@@ -630,8 +639,7 @@ async fn reconnect_row(
     let result = Reconnect::of(&attached);
     let first_ready = matches!(result, Reconnect::Published | Reconnect::AwaitingOwnClear);
     if first_ready
-        && (root_replaced::current(pool, row).await.is_err()
-            || scope.ready(record) != Some(result))
+        && (root_replaced::current(pool, row).await.is_err() || scope.ready(record) != Some(result))
     {
         crate::services::tui_prompt_dedupe::withhold_herdr_execution(
             &record.owner.logical_key,
