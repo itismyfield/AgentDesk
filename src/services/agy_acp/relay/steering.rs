@@ -61,6 +61,7 @@ impl State {
         } = request;
         let action = action_key(key, message);
         if self.header != header
+            || !self.steering
             || self.check_epoch(epoch).is_err()
             || key.destination.get() != header.destination
             || key.nonce.is_nil()

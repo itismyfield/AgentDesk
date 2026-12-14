@@ -24,6 +24,7 @@ const MAX_FRAME: usize = 64 << 20;
 #[serde(tag = "op", content = "data", rename_all = "snake_case")]
 enum Request {
     Attach(Header),
+    AttachWithoutSteering(Header),
     Recover(Header),
     FenceSteering {
         header: Header,
@@ -131,9 +132,10 @@ pub(super) async fn serve(mut socket: UnixStream, shared: Shared) -> io::Result<
             .await?;
         return write(&mut socket, &Reply::Frontier(end)).await;
     }
-    let (header, vacant) = match first {
-        Request::Attach(header) => (header, false),
-        Request::Recover(header) => (header, true),
+    let (header, vacant, steering) = match first {
+        Request::Attach(header) => (header, false, true),
+        Request::AttachWithoutSteering(header) => (header, false, false),
+        Request::Recover(header) => (header, true, true),
         _ => return Err(invalid("expected relay attach")),
     };
     let grant = shared
@@ -141,7 +143,7 @@ pub(super) async fn serve(mut socket: UnixStream, shared: Shared) -> io::Result<
             if vacant && state.seat.receiver_count() != 0 {
                 return Ok(None);
             }
-            state.attach(header).map(Some)
+            state.attach(header, steering).map(Some)
         })
         .await?;
     let Some((grant, mut seat)) = grant else {
@@ -178,6 +180,7 @@ pub(super) async fn serve(mut socket: UnixStream, shared: Shared) -> io::Result<
                         Request::Accept(action) => s.accept(epoch, action).map(Reply::Recorded),
                         Request::Frontier => Ok(Reply::Frontier(s.log.end())),
                         Request::Attach(_)
+                        | Request::AttachWithoutSteering(_)
                         | Request::Recover(_)
                         | Request::FenceSteering { .. }
                         | Request::Cancel(_)
@@ -351,7 +354,20 @@ pub struct Controller {
 
 impl Controller {
     pub async fn attach(dir: &Path, header: &Header) -> io::Result<Self> {
-        Self::attach_mode(dir, header, Request::Attach(header.clone()))
+        Self::attach_for_turn(dir, header, true).await
+    }
+
+    pub(super) async fn attach_for_turn(
+        dir: &Path,
+        header: &Header,
+        steering: bool,
+    ) -> io::Result<Self> {
+        let request = if steering {
+            Request::Attach(header.clone())
+        } else {
+            Request::AttachWithoutSteering(header.clone())
+        };
+        Self::attach_mode(dir, header, request)
             .await?
             .ok_or_else(|| invalid("relay attach held"))
     }

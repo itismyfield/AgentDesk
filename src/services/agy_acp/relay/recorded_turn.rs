@@ -100,7 +100,7 @@ async fn drive(
 ) -> Result<(), String> {
     let error = |error: std::io::Error| error.to_string();
     let controller = launch
-        .attach(Duration::from_secs(10))
+        .attach_for_turn(Duration::from_secs(10), observer.steering_enabled())
         .await
         .map_err(error)?;
     let mut driver = Driver {
@@ -203,20 +203,16 @@ async fn drive(
                 Some(handed_off),
             )
             .await?;
-        let seat = driver
-            .controller
-            .steering_epoch()
-            .filter(|_| observer.steering_enabled())
-            .map(|epoch| {
-                SteeringSeat::register(
-                    relay.0,
-                    relay.1,
-                    relay.2,
-                    epoch,
-                    authority.1,
-                    observer.steering_cancel(),
-                )
-            });
+        let seat = driver.controller.steering_epoch().map(|epoch| {
+            SteeringSeat::register(
+                relay.0,
+                relay.1,
+                relay.2,
+                epoch,
+                authority.1,
+                observer.steering_cancel(),
+            )
+        });
         loop {
             if let Some(mut prompt) = driver.next_prompt(relay).await? {
                 if prompt.terminal.is_some()

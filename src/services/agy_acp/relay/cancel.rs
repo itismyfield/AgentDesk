@@ -130,7 +130,7 @@ impl State {
             || header.log_id != target.log_id
             || header.owner_node.as_deref() != Some(&target.owner_node)
             || target.turn_nonce.is_nil()
-            || self.seat.receiver_count() != 0
+            || (self.steering && self.seat.receiver_count() != 0)
             || self.prompts.stopping.is_some()
         {
             return Ok(false);

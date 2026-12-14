@@ -25,7 +25,7 @@ impl Recording {
             .0
             .lock()
             .unwrap()
-            .attach(header.clone())
+            .attach(header.clone(), true)
             .unwrap()
             .0
             .epoch;

@@ -203,7 +203,7 @@ mod tests {
         assert!(!state.retire_idle(&header, end - 1, now));
         assert!(state.retire_idle(&header, end, now));
         assert!(!state.retire_idle(&header, end, now));
-        assert!(state.attach(header).is_err());
+        assert!(state.attach(header, true).is_err());
         assert_eq!(state.log.end(), end);
     }
 
