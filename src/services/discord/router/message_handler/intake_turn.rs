@@ -63,8 +63,11 @@ mod intake_outbox_state_builder_tests {
 
     #[test]
     fn expired_turn_cannot_take_a_reappeared_or_unverified_host() {
+        use crate::db::dispatched_sessions::hosted_execution::{
+            HostedObservation, HostedState, test_support,
+        };
         use crate::services::session_host::HostPresence::{Missing, Present, ProbeFailed};
-        use crate::services::turn_host::{HerdrRefusal, HerdrTurnPlan, TurnHost};
+        use crate::services::turn_host::{HerdrRefusal, HerdrTurnPlan, ReturnPlan, TurnHost};
         let plan = |row| {
             TurnHost::Herdr(Box::new(HerdrTurnPlan {
                 endpoint: crate::services::herdr_launch::HerdrLaunchEndpoint {
@@ -77,13 +80,23 @@ mod intake_outbox_state_builder_tests {
                 bootstrap: false,
             }))
         };
-        let unknown = crate::db::dispatched_sessions::hosted_execution::HostedObservation::for_test(
-            10,
-            Some(serde_json::json!({"unknown": true})),
-        );
+        let record = |state| test_support::record(&test_support::owner("42"), "fixture", state);
+        let retired = HostedObservation::known_fixture(record(HostedState::Retired));
+        let returning = |state| {
+            let record = record(state);
+            TurnHost::Return(Box::new(ReturnPlan {
+                row: HostedObservation::known_fixture(record.clone()),
+                record,
+            }))
+        };
+        let retired_return = returning(HostedState::Retired);
+        let unknown = HostedObservation::for_test(10, Some(serde_json::json!({"unknown": true})));
         let read = session_preparation::cold_dispatch;
         assert!(read(&TurnHost::Tmux, Some(Missing)));
         assert!(read(&plan(None), Some(Missing)));
+        assert!(read(&plan(Some(retired)), Some(Missing)));
+        assert!(read(&retired_return, Some(Missing)));
+        assert!(!read(&returning(HostedState::Bound), Some(Missing)));
         assert!(!read(&plan(Some(unknown)), Some(Missing)));
         assert!(!read(
             &TurnHost::Refused(HerdrRefusal::OWriterNotReady),
@@ -92,7 +105,28 @@ mod intake_outbox_state_builder_tests {
         for presence in [None, Some(Present), Some(ProbeFailed)] {
             assert!(!read(&TurnHost::Tmux, presence));
             assert!(!read(&plan(None), presence));
+            assert!(!read(&retired_return, presence));
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn expired_live_herdr_cannot_close_or_retire_without_terminate_opt_in() {
+        let effects = std::cell::Cell::new(0);
+        let close_and_retire = || async {
+            effects.set(effects.get() + 1);
+            Ok(())
+        };
+        assert_eq!(
+            session_preparation::close_live_herdr_if_enabled(false, close_and_retire()).await,
+            Err("expired_herdr_termination_disabled")
+        );
+        assert_eq!(effects.get(), 0);
+        assert_eq!(
+            session_preparation::close_live_herdr_if_enabled(true, close_and_retire()).await,
+            Ok(())
+        );
+        assert_eq!(effects.get(), 1);
     }
 
     #[test]
@@ -778,6 +812,18 @@ pub(super) async fn handle_text_message(
         let cancel_token = Arc::new(CancelToken::new());
         cancel_token.native_stop.receipt_sink().arm_first_key();
         let claim_stage = crate::logging::intake_stage::Span::start(user_msg_id.get(), "claim");
+        let mut claim_context = intake_claim_context(
+            adk_session_key.as_deref(),
+            &provider,
+            tmux_session_name.as_deref(),
+            &mut current_path,
+            &mut session_id,
+            &mut memento_context_loaded,
+            &mut session_strategy_reason,
+        );
+        if expired_provider_session {
+            claim_context.1 = None;
+        }
         let started = intake_runtime_transition
             .complete_mailbox_claim(try_start_turn_with_stale_busy_heal(
                 shared,
@@ -785,15 +831,7 @@ pub(super) async fn handle_text_message(
                 cancel_token.clone(),
                 request_owner,
                 user_msg_id,
-                intake_claim_context(
-                    adk_session_key.as_deref(),
-                    &provider,
-                    tmux_session_name.as_deref(),
-                    &mut current_path,
-                    &mut session_id,
-                    &mut memento_context_loaded,
-                    &mut session_strategy_reason,
-                ),
+                claim_context,
                 owner.as_ref().map(|owner| owner.front().clone()),
             ))
             .await;

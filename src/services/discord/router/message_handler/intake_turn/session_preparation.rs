@@ -163,7 +163,14 @@ pub(in crate::services::discord) async fn expire_before_resume(
     match &host {
         crate::services::turn_host::TurnHost::Tmux => turn.vacate_tmux().await?,
         crate::services::turn_host::TurnHost::Herdr(plan) => {
-            turn.vacate_herdr(plan, &lease).await?
+            turn.vacate_herdr(plan.row.as_ref(), Some(&plan.endpoint), &lease)
+                .await?
+        }
+        crate::services::turn_host::TurnHost::Return(plan)
+            if plan.record.state
+                == crate::db::dispatched_sessions::hosted_execution::HostedState::Retired =>
+        {
+            turn.vacate_herdr(Some(&plan.row), None, &lease).await?
         }
         _ => return Err("expired_session_host_unverified"),
     }
@@ -223,7 +230,8 @@ pub(super) fn cold_dispatch(
             HostedRecord::Unknown(_) => false,
         }),
         TurnHost::Tmux => true,
-        TurnHost::Refused(_) | TurnHost::Return(_) => false,
+        TurnHost::Return(plan) => plan.record.state == HostedState::Retired,
+        TurnHost::Refused(_) => false,
     }
 }
 
@@ -430,18 +438,19 @@ impl ExpiryTurn<'_> {
     #[cfg(unix)]
     async fn vacate_herdr(
         &self,
-        plan: &crate::services::turn_host::HerdrTurnPlan,
+        row: Option<&crate::db::dispatched_sessions::hosted_execution::HostedObservation>,
+        endpoint: Option<&crate::services::herdr_launch::HerdrLaunchEndpoint>,
         lease: &crate::services::discord::session_transition::SessionTransitionLease<
             '_,
             SharedData,
         >,
     ) -> Result<(), &'static str> {
         use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, HostedState};
-        use crate::services::discord::herdr_terminate::{self, root_replaced};
+        use crate::services::discord::herdr_terminate::{self, ExecutionEnd, root_replaced};
         use crate::services::herdr_launch::retire;
         use crate::services::termination_audit::host_terminate::CloseAuthority;
 
-        let Some(row) = plan.row.as_ref() else {
+        let Some(row) = row else {
             return self.vacate_tmux().await;
         };
         let record = match &row.record {
@@ -460,7 +469,7 @@ impl ExpiryTurn<'_> {
             || std::path::Path::new(&owner.runtime_root) != root
             || crate::config::session_hosts::local_node().as_deref()
                 != Some(owner.owner_node.as_str())
-            || owner.owner_node != plan.endpoint.execution_node
+            || endpoint.is_some_and(|at| owner.owner_node != at.execution_node)
         {
             return Err("expired_herdr_owner_changed");
         }
@@ -489,13 +498,13 @@ impl ExpiryTurn<'_> {
             HostedState::Pending => return Err("expired_herdr_start_pending"),
             HostedState::Bound => {}
         }
-        let Some(at) = record.location.as_ref() else {
+        let (Some(at), Some(endpoint)) = (record.location.as_ref(), endpoint) else {
             return Err("expired_herdr_location_unavailable");
         };
-        if at.execution_node != plan.endpoint.execution_node
-            || at.endpoint_config_key != plan.endpoint.config_key
-            || at.socket_addr != plan.endpoint.socket_addr
-            || at.named_session != plan.endpoint.herdr_session
+        if at.execution_node != endpoint.execution_node
+            || at.endpoint_config_key != endpoint.config_key
+            || at.socket_addr != endpoint.socket_addr
+            || at.named_session != endpoint.herdr_session
         {
             return Err("expired_herdr_endpoint_changed");
         }
@@ -519,6 +528,12 @@ impl ExpiryTurn<'_> {
             .await
             .map_err(|_| "expired_herdr_end_unverified")?;
         if proof.ended {
+            let target = crate::services::claude::herdr_turn::gate(record)
+                .map_err(|_| "expired_herdr_identity_unverified")?;
+            if herdr_terminate::execution_end(target, record.clone()).await != ExecutionEnd::Ended
+            {
+                return Err("expired_herdr_end_unverified");
+            }
             if !self.cached_selector_matches().await
                 || !self.hosted_selector_matches(pool, row).await
                 || !self.quiet().await
@@ -538,6 +553,23 @@ impl ExpiryTurn<'_> {
             );
             return Ok(());
         }
+
+        close_live_herdr_if_enabled(
+            CloseAuthority::Operator.enabled(),
+            self.close_live_herdr(pool, row, record),
+        )
+        .await
+    }
+
+    #[cfg(unix)]
+    async fn close_live_herdr(
+        &self,
+        pool: &sqlx::PgPool,
+        row: &crate::db::dispatched_sessions::hosted_execution::HostedObservation,
+        record: &crate::db::dispatched_sessions::hosted_execution::HostedExecution,
+    ) -> Result<(), &'static str> {
+        use crate::services::discord::herdr_terminate::{self, root_replaced};
+        use crate::services::termination_audit::host_terminate::CloseAuthority;
 
         let held = crate::services::claude::herdr_turn::input_held(&record.execution_nonce);
         if !self.bound_source_matches() || !matches!(held, Ok(false)) {
@@ -597,6 +629,17 @@ impl ExpiryTurn<'_> {
         drop(fence);
         retirement.map_err(|_| "expired_herdr_retirement_changed")
     }
+}
+
+#[cfg(unix)]
+pub(super) async fn close_live_herdr_if_enabled(
+    terminate_enabled: bool,
+    close_and_retire: impl std::future::Future<Output = Result<(), &'static str>>,
+) -> Result<(), &'static str> {
+    if !terminate_enabled {
+        return Err("expired_herdr_termination_disabled");
+    }
+    close_and_retire.await
 }
 
 #[cfg(unix)]
