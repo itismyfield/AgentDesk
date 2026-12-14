@@ -313,19 +313,9 @@ async fn finish_cancelled_anchor(
     if !permits(snapshot) {
         return ZombieForegroundReleaseOutcome::default();
     }
-    release_with_evidence(
-        shared,
-        provider,
-        channel,
-        "queued_cancelled_anchor",
-        |observed| {
-            collect_zombie_foreground_evidence(provider, channel, observed.cancel_token.as_ref())
-        },
-        |observed| {
-            permits(observed)
-                && !super::inflight::inflight_state_file_exists(provider, channel.get())
-        },
-    )
+    release_zombie_foreground_turn_guarded(shared, provider, channel, "queued_cancelled_anchor", |observed| {
+        permits(observed) && !super::inflight::inflight_state_file_exists(provider, channel.get())
+    })
     .await
 }
 
@@ -361,27 +351,14 @@ fn watch_cancelled_host(
     {
         return;
     }
-    let output = session
-        .as_deref()
-        .and_then(|name| crate::services::session_host::resolve_session_temp_path(name, "jsonl"))
-        .map(std::path::PathBuf::from);
     let row_watch = super::jsonl_watcher::JsonlWatcher::spawn_evidence(row);
-    let output_watch = output.map(super::jsonl_watcher::JsonlWatcher::spawn_evidence);
     let mut completion = super::turn_completion_events::subscribe_turn_completion_events(shared);
     let (provider, token) = (provider.clone(), token.clone());
     super::task_supervisor::spawn_observed("cancelled_anchor_host_evidence", async move {
         let row_changed = row_watch.notify();
-        let output_changed = output_watch.as_ref().map(|watch| watch.notify());
         loop {
             let row = row_changed.notified();
-            let source = async {
-                if let Some(change) = &output_changed {
-                    change.notified().await;
-                } else {
-                    std::future::pending::<()>().await;
-                }
-            };
-            tokio::pin!(row, source);
+            tokio::pin!(row);
             row.as_mut().enable();
             let verdict = {
                 let Some(shared) = watch.0.upgrade() else {
@@ -400,12 +377,12 @@ fn watch_cancelled_host(
                 }
                 result.verdict
             };
-            let confirm_host = !row_watch.attached() || verdict == Some(ZombieForegroundVerdict::HoldTuiNotIdle);
+            let confirm_host =
+                !row_watch.attached() || verdict == Some(ZombieForegroundVerdict::HoldTuiNotIdle);
             let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
             loop {
                 tokio::select! {
                     () = &mut row => break,
-                    () = &mut source => break,
                     () = tokio::time::sleep_until(deadline), if confirm_host => break,
                     event = completion.recv() => match event {
                         Ok(event) if event.channel_id != channel => continue,

@@ -245,16 +245,12 @@ impl IntakeChannelObservation {
                     .or(facts.channel_name.as_deref()),
                 resolve_is_dm_channel(is_dm_hint, facts.is_dm),
             ),
-            None => validate_queue_channel_route(
-                http,
-                provider,
-                settings,
-                self.channel_id,
-                is_dm_hint,
-            )
-            .await
-            .0
-            .map(|_| ()),
+            None => {
+                validate_queue_channel_route(http, provider, settings, self.channel_id, is_dm_hint)
+                    .await
+                    .0
+                    .map(|_| ())
+            }
         }
     }
 }

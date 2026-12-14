@@ -179,22 +179,8 @@ struct AbandonedCleanupPlan {
     allows_state_delete: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct AbandonedMailboxFinishActions {
-    cancel_removed_token: bool,
-    wake_after_delete: bool,
-    settle_completion_admission: bool,
-}
-
-fn abandoned_mailbox_finish_actions(
-    removed_token_present: bool,
-    has_pending: bool,
-) -> AbandonedMailboxFinishActions {
-    AbandonedMailboxFinishActions {
-        cancel_removed_token: removed_token_present,
-        wake_after_delete: has_pending && !removed_token_present,
-        settle_completion_admission: removed_token_present,
-    }
+fn tokenless_cleanup_wakes_backlog(removed_token: bool, has_pending: bool) -> bool {
+    !removed_token && has_pending
 }
 
 /// Pure plan consumed directly by [`finalize_abandoned_mailbox`]. Owner-death
@@ -378,19 +364,11 @@ async fn finalize_abandoned_mailbox_admitted(
         sweep_started_before,
     )
     .await;
-    let actions =
-        abandoned_mailbox_finish_actions(finish.removed_token.is_some(), finish.has_pending);
-    if actions.cancel_removed_token
-        && let Some(removed_token) = finish.removed_token.as_ref()
-    {
+    if let Some(removed_token) = finish.removed_token.as_ref() {
         super::super::turn_stop::cancel_active_token(
-            removed_token,
-            plan.cleanup_policy,
-            "placeholder_sweeper abandoned",
+            removed_token, plan.cleanup_policy, "placeholder_sweeper abandoned",
         );
         super::super::saturating_decrement_global_active(shared);
-    }
-    if actions.settle_completion_admission {
         let key = super::super::turn_finalizer::TurnKey::new(
             channel,
             state.effective_finalizer_turn_id(),
@@ -402,7 +380,7 @@ async fn finalize_abandoned_mailbox_admitted(
             .note_mailbox_released(key, shared.clone());
     }
     AbandonedTmuxCleanupOutcome {
-        wake_after_delete: actions.wake_after_delete,
+        wake_after_delete: tokenless_cleanup_wakes_backlog(finish.removed_token.is_some(), finish.has_pending),
         ..AbandonedTmuxCleanupOutcome::from_plan(plan)
     }
 }
@@ -458,8 +436,15 @@ async fn commit_abandoned_cleanup(
     let deleted = same_turn && cleanup.delete_state_if_allowed(provider, state);
     if should_detach_after_cleanup(same_turn, deleted) {
         detach_abandoned_placeholder_controller(shared, state).await;
-        if cleanup.wake_after_delete && let Some(channel) = opt_channel_id(state.channel_id) {
-            super::super::queue_io::input_owner::closed::closed(shared, provider, channel, "placeholder_sweeper_abandon");
+        if cleanup.wake_after_delete
+            && let Some(channel) = opt_channel_id(state.channel_id)
+        {
+            super::super::queue_io::input_owner::closed::closed(
+                shared,
+                provider,
+                channel,
+                "placeholder_sweeper_abandon",
+            );
         }
     }
     deleted
@@ -538,9 +523,10 @@ mod tests {
     use super::{
         AbandonedCleanupEvidence, AbandonedTmuxCleanupDecision, RevivedVisibleRepair,
         RuntimeActivityEvidence, abandoned_cleanup_evidence_for_probe, abandoned_cleanup_plan,
-        abandoned_mailbox_finish_actions, abandoned_tmux_cleanup_decision,
+        abandoned_tmux_cleanup_decision,
         abandoned_tmux_cleanup_decision_for, decision_for_user_identity, revived_visible_repair,
         run_blocking_cleanup_probe, runtime_activity_evidence_from, should_detach_after_cleanup,
+        tokenless_cleanup_wakes_backlog,
     };
     use crate::services::discord::inflight::InflightTurnState;
     use crate::services::platform::tmux::PaneLiveness;
@@ -762,22 +748,13 @@ mod tests {
 
     #[test]
     fn tokenless_finalize_with_pending_soft_queue_still_schedules_kickoff() {
-        let tokenless_pending = abandoned_mailbox_finish_actions(false, true);
-        let tokenless_idle = abandoned_mailbox_finish_actions(false, false);
-
-        assert!(!tokenless_pending.cancel_removed_token);
-        assert!(tokenless_pending.wake_after_delete);
-        assert!(!tokenless_pending.settle_completion_admission);
-        assert!(!tokenless_idle.wake_after_delete);
+        assert!(tokenless_cleanup_wakes_backlog(false, true));
+        assert!(!tokenless_cleanup_wakes_backlog(false, false));
     }
 
     #[test]
     fn destructive_finalize_defers_queue_to_completion_authority() {
-        let actions = abandoned_mailbox_finish_actions(true, true);
-
-        assert!(actions.cancel_removed_token);
-        assert!(!actions.wake_after_delete);
-        assert!(actions.settle_completion_admission);
+        assert!(!tokenless_cleanup_wakes_backlog(true, true));
     }
 
     #[test]

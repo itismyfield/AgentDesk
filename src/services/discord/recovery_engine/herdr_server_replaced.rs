@@ -193,7 +193,9 @@ pub(in crate::services::discord) fn request(
             }
             tokio::time::sleep(Duration::from_secs(60)).await;
             if super::herdr_row_end::owner::server_replaced_hold(&shared, &provider, channel)
-                .await.is_none() {
+                .await
+                .is_none()
+            {
                 break;
             }
         }

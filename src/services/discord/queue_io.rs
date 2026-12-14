@@ -304,73 +304,13 @@ fn post_enqueue_idle_queue_kick_suppressed() -> bool {
         .unwrap_or(false)
 }
 
-fn race_loss_requeue_snapshot_has_active_holder(snapshot: &ChannelMailboxSnapshot) -> bool {
-    snapshot.cancel_token.is_some()
-        || snapshot.active_request_owner.is_some()
-        || snapshot.active_user_message_id.is_some()
-}
-
-fn race_loss_requeue_snapshot_has_idle_kickable_backlog(
-    shared: &SharedData,
-    provider: &ProviderKind,
-    channel_id: ChannelId,
-    snapshot: &ChannelMailboxSnapshot,
-) -> bool {
-    !race_loss_requeue_snapshot_has_active_holder(snapshot)
-        && idle_queue_snapshot_has_kickable_backlog(shared, provider, channel_id, snapshot)
-}
-
 pub fn schedule_race_loss_requeue_post_enqueue_idle_recheck(
     shared: Arc<SharedData>,
     provider: ProviderKind,
     channel_id: ChannelId,
 ) {
-    super::task_supervisor::spawn_observed("race_loss_requeue_idle_recheck", async move {
-        let Ok(transition_guard) = shared
-            .session_transition_locks
-            .lock(channel_id)
-            .try_lock_owned()
-        else {
-            kick_queue_after_transition(
-                &shared,
-                &provider,
-                channel_id,
-                channel_id,
-                "race_loss_requeue_transition_busy",
-            );
-            return;
-        };
-
-        let snapshot = super::mailbox_snapshot(&shared, channel_id).await;
-        if !race_loss_requeue_snapshot_has_idle_kickable_backlog(
-            &shared, &provider, channel_id, &snapshot,
-        ) {
-            tracing::debug!(
-                provider = provider.as_str(),
-                channel_id = channel_id.get(),
-                active_holder = race_loss_requeue_snapshot_has_active_holder(&snapshot),
-                queue_len = snapshot.intervention_queue.len(),
-                "Deferred drain: race-loss requeue post-enqueue recheck found no idle kickable backlog"
-            );
-            // The paste takes the transition itself, so the one held here is released first.
-            drop(transition_guard);
-            let reason = "race_loss_requeue_queued_head";
-            auto_queue_eligibility::run_queued_lane(
-                &shared, &provider, channel_id, &snapshot, reason,
-            )
-            .await;
-            return;
-        }
-
-        drop(transition_guard);
-        kick_idle_queue_channel_if_context_available(
-            &shared,
-            &provider,
-            channel_id,
-            "race_loss_requeue_idle_recheck",
-        )
-        .await;
-    });
+    let lock = shared.session_transition_locks.lock(channel_id);
+    lock.after_release(channel_id, move || enqueue_wake(shared, provider, channel_id, true));
 }
 
 /// A resumed writer wakes its V2 owner even while a foreground turn holds the channel.
@@ -410,26 +350,17 @@ pub fn schedule_post_enqueue_idle_queue_kick(
         return;
     }
 
-    // #4048 S3 enqueue-then-check closes the lost-wakeup window that remains
-    // after subscribe-then-snapshot on the completion listener: a turn can
-    // publish/release before this enqueue is durable, so the event listener's
-    // snapshot legitimately sees an empty queue. Once persistence succeeds, the
-    // spawned task mirrors the listener by taking a fresh mailbox snapshot and
-    // kicking immediately when no real active turn owns the channel. Spawning
-    // keeps the dispatch future acyclic: the kick path can re-enter
-    // `handle_text_message`, whose race-loss branch can enqueue again. The drain
-    // is idempotent: actor-serialized dequeue plus the foreground guard prevent
-    // double-starts when older race-loss compensation also schedules a kick.
+    enqueue_wake(shared, provider, channel_id, false);
+}
+
+fn enqueue_wake(shared: Arc<SharedData>, provider: ProviderKind, channel_id: ChannelId, race_loss: bool) {
     super::task_supervisor::spawn_observed("post_enqueue_idle_queue_kick", async move {
         let snapshot = super::mailbox_snapshot(&shared, channel_id).await;
-        if idle_queue_snapshot_has_kickable_backlog(&shared, &provider, channel_id, &snapshot) {
-            kick_idle_queue_channel_if_context_available(
-                &shared,
-                &provider,
-                channel_id,
-                "post_enqueue_idle_snapshot",
-            )
-            .await;
+        let holding = race_loss && (snapshot.cancel_token.is_some()
+            || snapshot.active_request_owner.is_some() || snapshot.active_user_message_id.is_some());
+        if !holding && idle_queue_snapshot_has_kickable_backlog(&shared, &provider, channel_id, &snapshot) {
+            let reason = if race_loss { "race_loss_requeue_idle_recheck" } else { "post_enqueue_idle_snapshot" };
+            kick_idle_queue_channel_if_context_available(&shared, &provider, channel_id, reason).await;
         } else if super::zombie_foreground_release::cancelled_foreground(&snapshot).is_some() {
             super::zombie_foreground_release::release_cancelled_queue_anchor(
                 &shared, &provider, channel_id, &snapshot,
@@ -444,10 +375,12 @@ pub fn schedule_post_enqueue_idle_queue_kick(
             .await;
         }
         #[cfg(any(test, feature = "test-support"))]
-        cancel_backstop_test_support::post_enqueue_snapshot_finished(
+        if !race_loss {
+            cancel_backstop_test_support::post_enqueue_snapshot_finished(
             channel_id,
-            snapshot.intervention_queue.len(),
-        );
+                snapshot.intervention_queue.len(),
+            );
+        }
     });
 }
 

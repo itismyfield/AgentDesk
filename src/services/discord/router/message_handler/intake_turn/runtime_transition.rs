@@ -49,7 +49,11 @@ pub(super) async fn acquire_after_redirect_or_requeue(
                 .await
                 {
                     crate::services::discord::queue_io::kick_queue_after_transition(
-                        shared, provider, channel_id, original_channel_id, "owner_transition_released",
+                        shared,
+                        provider,
+                        channel_id,
+                        original_channel_id,
+                        "owner_transition_released",
                     );
                 }
                 return Err(Box::new(

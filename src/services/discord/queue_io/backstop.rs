@@ -71,15 +71,7 @@ pub const DEFERRED_IDLE_QUEUE_KICKOFF_INITIAL_DELAY: std::time::Duration =
     std::time::Duration::from_secs(2);
 #[cfg(any(test, feature = "test-support"))]
 pub fn deferred_idle_queue_initial_presleep(immediate_once: bool) -> std::time::Duration {
-    initial_presleep(immediate_once)
-}
-
-fn initial_presleep(immediate: bool) -> std::time::Duration {
-    if immediate {
-        std::time::Duration::ZERO
-    } else {
-        DEFERRED_IDLE_QUEUE_KICKOFF_INITIAL_DELAY
-    }
+    if immediate_once { std::time::Duration::ZERO } else { DEFERRED_IDLE_QUEUE_KICKOFF_INITIAL_DELAY }
 }
 
 impl Drop for DeferredHookBacklogGuard {
@@ -249,38 +241,27 @@ fn schedule_deferred_idle_queue_kickoff_inner(
     #[cfg(any(test, feature = "test-support"))]
     slot.observe_initial_request(channel_id);
     super::task_supervisor::spawn_observed("deferred_idle_queue_kickoff", async move {
-        let direct = input_owner::closed::owned(&shared, channel_id).await;
-        #[cfg(unix)]
-        if direct {
-            (shared.router_ports.owner_wake)(&shared, channel_id);
-        }
-        let initial_presleep = initial_presleep(immediate);
-        if !direct && !initial_presleep.is_zero() {
+        if !immediate && !input_owner::closed::owned(&shared, channel_id).await {
             tokio::select! {
-                _ = tokio::time::sleep(initial_presleep) => {}
+                _ = tokio::time::sleep(DEFERRED_IDLE_QUEUE_KICKOFF_INITIAL_DELAY) => {}
                 _ = slot.wake.notified() => {}
             }
         }
-        let mut start_legacy = !direct && !input_owner::closed::owned(&shared, channel_id).await;
+        let mut first = true;
         loop {
             let requested = slot.consume_requests();
-            if start_legacy || requested {
+            if first || requested {
                 #[cfg(unix)]
-                let handled = if input_owner::closed::owned(&shared, channel_id).await {
-                    (shared.router_ports.owner_wake)(&shared, channel_id);
-                    true
-                } else {
-                    false
-                };
+                let owned = input_owner::closed::owned(&shared, channel_id).await;
                 #[cfg(not(unix))]
-                let handled = false;
-                if !handled {
-                    kick_idle_queue_channel_if_context_available(
-                        &shared, &provider, channel_id, reason,
-                    )
-                    .await;
+                let owned = false;
+                if owned {
+                    #[cfg(unix)]
+                    (shared.router_ports.owner_wake)(&shared, channel_id);
+                } else {
+                    kick_idle_queue_channel_if_context_available(&shared, &provider, channel_id, reason).await;
                 }
-                start_legacy = false;
+                first = false;
             }
             #[cfg(any(test, feature = "test-support"))]
             slot.complete_requests();

@@ -270,7 +270,7 @@ async fn race_loss_recheck_fences_on_transition_without_parking_a_waiter_5170() 
                 if channel != channel_id {
                     return None;
                 }
-                assert_eq!(reason, "race_loss_requeue_transition_busy");
+                assert_eq!(reason, "race_loss_requeue_idle_recheck");
                 hook_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 let taken = super::super::mailbox_take_next_automatic_intervention(
                     &shared, &provider, channel,
