@@ -321,7 +321,7 @@ pub fn register_restored_codex_pane_under_source_authority(
     binding: TuiRuntimeBinding,
     source: binding_events::SourceId,
 ) -> Option<Persisted> {
-    let record = Record::Exact(source);
+    let record = Record::RestoreLogged(source);
     let cause = CauseSource::Observed;
     register_rehydrated_under_source_authority(authority, "codex", channel, binding, record, cause)
 }
