@@ -102,12 +102,16 @@ impl Activity {
                 };
                 let key = (session.to_owned(), tool.to_owned());
                 match update["status"].as_str() {
-                    Some("completed" | "failed" | "cancelled") => {
+                    Some("completed" | "failed" | "cancelled" | "canceled") => {
                         self.tools.remove(&key);
                     }
-                    Some(_) | None => {
+                    status
+                        if update["sessionUpdate"] == "tool_call"
+                            || matches!(status, Some("pending" | "in_progress")) =>
+                    {
                         self.tools.insert(key);
                     }
+                    _ => {}
                 }
             }
         }
@@ -251,4 +255,49 @@ mod tests {
         idle.rpc(br#"{"jsonrpc":"2.0","id":"server","result":{}}"#, true);
         assert!(idle.expired(later + MIN_IDLE));
     }
+
+    #[test]
+    fn canceled_and_statusless_tool_patches_stay_quiet_in_the_sealed_relay() {
+        use crate::services::agy_acp::relay::Relay;
+
+        let root = tempfile::tempdir().unwrap();
+        for (terminal, partial) in [("canceled", false), ("completed", true)] {
+            let dir = root.path().join(terminal);
+            let header = Header::new(42, uuid::Uuid::new_v4(), "fixture".into());
+            let relay = Relay::create(&dir, header.clone()).unwrap();
+            let mut state = relay.state.0.lock().unwrap();
+            let update = |kind, status: Option<&str>| {
+                let mut update = serde_json::json!({
+                    "sessionUpdate": kind,
+                    "toolCallId": "a"
+                });
+                if let Some(status) = status {
+                    update["status"] = status.into();
+                }
+                Record::Inbound {
+                    raw: serde_json::to_vec(&serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "method": "session/update",
+                        "params": { "sessionId": "fixture", "update": update }
+                    }))
+                    .unwrap(),
+                }
+            };
+            state.append(update("tool_call", None)).unwrap();
+            assert!(!state.idle.quiet());
+            state
+                .append(update("tool_call_update", Some(terminal)))
+                .unwrap();
+            assert!(state.idle.quiet(), "{terminal}");
+            if partial {
+                state.append(update("tool_call_update", None)).unwrap();
+                assert!(state.idle.quiet(), "partial update reopened a terminal tool");
+            }
+            state.append(Record::Exit { code: Some(0), signal: None }).unwrap();
+            let end = state.append(Record::Seal).unwrap().end;
+            drop(state);
+            assert!(sealed_quiet(Prefix::open(&dir, &header).unwrap(), end).unwrap());
+        }
+    }
+
 }

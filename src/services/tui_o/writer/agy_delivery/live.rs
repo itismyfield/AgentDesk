@@ -6,6 +6,7 @@ use chrono::{DateTime, Utc};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+use super::plan::FAILED_FOOTER;
 use super::{
     Error, Evidence, Piece, Plan, Post, Progress, Transport, confirm_piece, guarded, hash,
     history_floor, snowflake_millisecond_start,
@@ -172,6 +173,9 @@ impl<'a> LiveReplay<'a> {
         let stop = match terminal {
             RecordedTerminal::Stop(stop) => stop,
             RecordedTerminal::Refused => &StopReason::Refusal,
+            RecordedTerminal::Exited => {
+                return self.save_seal(*last_seq, Terminal::Failed, FAILED_FOOTER.into());
+            }
         };
         let mut body = prompt.output.body.clone();
         if !body.trim().is_empty()
@@ -211,12 +215,30 @@ impl<'a> LiveReplay<'a> {
             StopReason::Other(_) => {
                 return Err(Error::Unconfirmed("agy stop reason not recognized".into()));
             }
-            _ => (Terminal::Failed, "-# Antigravity 실행 실패".to_owned()),
+            _ => (Terminal::Failed, FAILED_FOOTER.into()),
         };
+        self.save_seal(*last_seq, terminal, footer)
+    }
+
+    pub(super) fn seal_unsent(&mut self) -> Result<Plan, Error> {
+        if self.journal.state().sealed() {
+            let plan = self.journal.state().restore_plan()?;
+            if plan.last_seq != 0 {
+                return Err(damage("agy sent custody cannot be sealed unsent").into());
+            }
+            return Ok(plan);
+        }
+        if self.slots() != 0 {
+            return Err(damage("agy observed custody cannot be sealed unsent").into());
+        }
+        self.save_seal(0, Terminal::Failed, FAILED_FOOTER.into())
+    }
+
+    fn save_seal(&mut self, last_seq: u64, terminal: Terminal, footer: String) -> Result<Plan, Error> {
         let plan = Plan::record(
             Seal {
                 key: self.lease.key,
-                last_seq: *last_seq,
+                last_seq,
                 terminal,
             },
             self.origin,

@@ -3,7 +3,8 @@
 
 #[path = "recorded_turn.rs"]
 mod recorded_turn;
-pub use recorded_turn::{RecordedObserver, RecordedRequest, prompt_recorded};
+pub(crate) use recorded_turn::recover_prompt;
+pub use recorded_turn::{PromptFailure, RecordedObserver, RecordedRequest, prompt_recorded};
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};

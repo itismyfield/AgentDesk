@@ -11,14 +11,14 @@ use crate::db::dispatched_session_canonical_identity::{
     CanonicalSessionIdentity, SessionIdentityKind,
 };
 use crate::db::dispatched_sessions::hosted_execution::{
-    HostedExecution, HostedLookup, HostedLookupKey, HostedOwner, HostedRecord, HostedState,
-    load_hosted_execution_pg,
+    HostedCasOutcome, HostedExecution, HostedLookup, HostedLookupKey, HostedOwner, HostedRecord,
+    HostedState, load_hosted_execution_pg, retire_pg,
 };
 use crate::services::agy_acp::{
     self,
     plan::{Driver, ExecutionPlan, RecordedStdio},
     relay::{
-        launch::{RecordedObserver, RecordedRequest, RelayLaunch, prompt_recorded},
+        launch::{PromptFailure, RecordedObserver, RecordedRequest, RelayLaunch, prompt_recorded},
         output::RecordedPrompt,
     },
 };
@@ -57,14 +57,26 @@ fn lookup(owner: &HostedOwner, kind: SessionIdentityKind) -> HostedLookupKey<'_>
     }
 }
 
-fn reusable(execution: &HostedExecution) -> bool {
+enum Resident {
+    Same,
+    Ended,
+    Unknown,
+}
+
+fn resident(execution: &HostedExecution) -> Resident {
     use crate::services::session_host::{
-        HostKind, HostRecover, HostRecovery, SocketHerdrReader, host_for,
+        HostKind, HostRecover, HostRecovery, SocketHerdrReader, agy_process_ended, host_for,
     };
-    SocketHerdrReader::of(execution).is_some_and(|reader| {
+    if SocketHerdrReader::of(execution).is_some_and(|reader| {
         host_for(HostKind::Herdr).recover(HostRecover::herdr(execution, &reader))
             == HostRecovery::SameExecution
-    })
+    }) {
+        Resident::Same
+    } else if agy_process_ended(execution) {
+        Resident::Ended
+    } else {
+        Resident::Unknown
+    }
 }
 
 pub async fn prepare_recorded(
@@ -89,7 +101,7 @@ pub async fn prepare_recorded(
     let host = crate::services::claude::herdr_turn::boot_launch_host()
         .ok_or("agy recorded launch host is unavailable")?;
     let identity = SessionIdentityKind::DiscordChannel;
-    let HostedLookup::Found(current) =
+    let HostedLookup::Found(mut current) =
         load_hosted_execution_pg(pool, lookup(&owner, identity)).await
     else {
         return Err("agy canonical recorded session unavailable".into());
@@ -97,6 +109,7 @@ pub async fn prepare_recorded(
     let mut execution_nonce = Uuid::new_v4();
     let mut source = None;
     let mut selector = None;
+    let mut retired = false;
     if let HostedRecord::Known(record) = &current.record {
         if record.owner != owner || record.state == HostedState::Pending {
             return Err("agy recorded execution still holds its channel".into());
@@ -114,30 +127,49 @@ pub async fn prepare_recorded(
                     && at.socket_addr == endpoint.socket_addr
                     && at.named_session == endpoint.herdr_session
             });
-            execution_nonce = Uuid::parse_str(&record.execution_nonce).map_err(problem)?;
-            if !exact
-                || selector.is_none()
-                || !super::recovery::can_reattach(root, channel, execution_nonce)
-            {
+            let nonce = Uuid::parse_str(&record.execution_nonce).map_err(problem)?;
+            if !exact || !super::recovery::can_reattach(root, channel, nonce, selector.is_none()) {
                 return Err("agy recorded execution is still unsettled".into());
             }
-            source = Some(
-                record
-                    .source_ref
-                    .initial_source
-                    .clone()
-                    .ok_or("agy relay source is missing")?,
-            );
-            let record = record.clone();
-            if !tokio::task::spawn_blocking(move || reusable(&record))
-                .await
-                .map_err(problem)?
-            {
-                return Err("agy recorded server or process is unverified".into());
+            let expected = record.clone();
+            match tokio::task::spawn_blocking(move || resident(&expected)).await.map_err(problem)? {
+                Resident::Same => {
+                    execution_nonce = nonce;
+                    source = Some(record.source_ref.initial_source.clone().ok_or("agy relay source is missing")?);
+                }
+                Resident::Ended => {
+                    if retire_pg(pool, &current, &owner, &record.execution_nonce)
+                        .await
+                        .map_err(problem)? != HostedCasOutcome::Written
+                    {
+                        return Err("agy ended execution changed before retirement".into());
+                    }
+                    crate::services::tui_prompt_dedupe::withhold_herdr_execution(
+                        &owner.logical_key, Some(&record.execution_nonce),
+                    );
+                    retired = true;
+                }
+                Resident::Unknown => {
+                    return Err("agy recorded server or process is unverified".into());
+                }
             }
         }
     } else if !matches!(current.record, HostedRecord::Legacy) {
         return Err("agy recorded session is unreadable".into());
+    }
+    if retired {
+        let HostedLookup::Found(fresh) = load_hosted_execution_pg(pool, lookup(&owner, identity)).await
+        else {
+            return Err("agy retired execution disappeared before approval".into());
+        };
+        if !matches!((&current.record, &fresh.record),
+            (HostedRecord::Known(previous), HostedRecord::Known(record))
+            if record.owner == owner && record.state == HostedState::Retired
+                && record.execution_nonce == previous.execution_nonce)
+        {
+            return Err("agy retired execution changed before approval".into());
+        }
+        current = fresh;
     }
     if selector
         .as_deref()
@@ -214,20 +246,25 @@ pub struct ApprovedTurn<'a> {
     pub origin: Option<&'a Origin>,
 }
 
+#[derive(Debug)]
+pub enum ProduceFailure {
+    Unreserved(String),
+    Held(String),
+}
+
 pub async fn produce_recorded(
     turn: ApprovedTurn<'_>,
     port: &impl LiveTransport,
     delivery: &impl DeliveryLease,
-) -> Result<Plan, String> {
-    if crate::services::provider::cancel_requested(turn.request.cancel.as_deref()) {
-        return Err("agy recorded turn cancelled before launch".into());
-    }
+) -> Result<Plan, ProduceFailure> {
     let plan = turn.placement.launch.plan();
     if turn.placement.execution.driver != Driver::Acp
         || turn.placement.execution.recorded.as_ref() != Some(plan)
         || plan.owner.channel_id != turn.lease.key.destination.to_string()
     {
-        return Err("agy recorded execution was not approved".into());
+        return Err(ProduceFailure::Unreserved(
+            "agy recorded execution was not approved".into(),
+        ));
     }
     let mut live = LiveReplay::reserve_recorded(
         turn.root,
@@ -237,7 +274,31 @@ pub async fn produce_recorded(
         plan.execution_nonce,
         turn.origin,
     )
-    .map_err(problem)?;
+    .map_err(|error| ProduceFailure::Held(problem(error)))?;
+    let channel = turn.lease.key.destination.get();
+    let mut handed_off = false;
+    match launch_and_prompt(turn, port, delivery, &mut live, &mut handed_off).await {
+        Ok(plan) => Ok(plan),
+        Err(error) if !handed_off => {
+            tracing::warn!(channel, %error, "agy recorded prompt failed before send");
+            live.seal_unsent()
+                .map_err(|error| ProduceFailure::Held(problem(error)))
+        }
+        Err(error) => Err(ProduceFailure::Held(error)),
+    }
+}
+
+async fn launch_and_prompt(
+    turn: ApprovedTurn<'_>,
+    port: &impl LiveTransport,
+    delivery: &impl DeliveryLease,
+    live: &mut LiveReplay<'_>,
+    handed_off: &mut bool,
+) -> Result<Plan, String> {
+    if crate::services::provider::cancel_requested(turn.request.cancel.as_deref()) {
+        return Err("agy recorded turn cancelled before launch".into());
+    }
+    let plan = turn.placement.launch.plan();
     let owner = &plan.owner;
     if !turn.placement.reattach {
         let relay = &turn.placement.launch;
@@ -292,7 +353,7 @@ pub async fn produce_recorded(
         return Err("agy recorded execution binding changed".into());
     }
     let mut observer = Writer {
-        live: &mut live,
+        live,
         port,
         delivery,
         pool: turn.pool,
@@ -318,7 +379,15 @@ pub async fn produce_recorded(
         (turn.gate, turn.epoch.get()),
         &mut observer,
     )
-    .await?;
+    .await
+    .map_err(|error| match error {
+        PromptFailure::Unsent(error) => error,
+        PromptFailure::Held(error) => {
+            *handed_off = true;
+            error
+        }
+    })?;
+    *handed_off = true;
     observer
         .plan
         .ok_or_else(|| "agy output awaits a terminal seal".into())

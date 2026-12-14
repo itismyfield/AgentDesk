@@ -96,6 +96,55 @@ fn done(id: u64) -> Value {
 }
 
 #[test]
+fn recorded_stop_rejects_foreign_identity_and_never_retires_the_next_prompt() {
+    use super::cancel::{PromptStop, PromptStopProgress};
+
+    let mut log = Recording::new();
+    log.append(&[prompt(1)]);
+    let mut first = PromptStop {
+        header: log.relay.header.clone(),
+        epoch: log.epoch,
+        id: 1,
+        key: "1".into(),
+        force: false,
+    };
+    {
+        let mut state = log.relay.state.0.lock().unwrap();
+        let end = state.log.end();
+        for bad in [
+            PromptStop { epoch: first.epoch + 1, ..first.clone() },
+            PromptStop { key: "different-turn".into(), ..first.clone() },
+            PromptStop {
+                header: Header { execution_nonce: Uuid::new_v4(), ..first.header.clone() },
+                ..first.clone()
+            },
+        ] {
+            assert!(matches!(state.stop_prompt(&bad).unwrap(), PromptStopProgress::Rejected));
+        }
+        assert_eq!(state.log.end(), end);
+        assert!(matches!(state.stop_prompt(&first).unwrap(), PromptStopProgress::Accepted));
+        let once = state.log.end();
+        assert!(matches!(state.stop_prompt(&first).unwrap(), PromptStopProgress::Accepted));
+        assert_eq!(state.log.end(), once);
+    }
+    log.append(&[done(1), prompt(2)]);
+    first.force = true;
+    let mut state = log.relay.state.0.lock().unwrap();
+    let end = state.log.end();
+    assert!(matches!(state.stop_prompt(&first).unwrap(), PromptStopProgress::Rejected));
+    assert_eq!(state.finish_prompt_stop(&first, true), Some(false));
+    assert!(!state.progress.borrow().retiring);
+    assert_eq!(state.log.end(), end);
+
+    let second = PromptStop { id: 2, key: "2".into(), ..first };
+    assert!(matches!(state.stop_prompt(&second).unwrap(), PromptStopProgress::Writing(_)));
+    assert_eq!(state.finish_prompt_stop(&second, false), None);
+    assert!(!state.progress.borrow().retiring);
+    assert_eq!(state.finish_prompt_stop(&second, true), Some(true));
+    assert!(state.progress.borrow().retiring);
+}
+
+#[test]
 fn recorded_approval_replays_only_the_exact_written_prompt() {
     use super::output::{RecordedTerminal, prompt_action, prompt_intent, recorded_prompt};
     use crate::services::tui_o::store::agy_delivery::TurnKey;

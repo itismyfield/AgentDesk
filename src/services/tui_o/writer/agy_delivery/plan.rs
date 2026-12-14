@@ -20,6 +20,7 @@ pub struct Plan {
 }
 
 /// The footer after a completed body; it reports progress, not the reply.
+pub(super) const FAILED_FOOTER: &str = "-# Antigravity 실행 실패";
 pub const DONE_FOOTER: &str = "-# 완료";
 
 #[derive(Debug, PartialEq, Eq)]
@@ -68,7 +69,10 @@ impl Plan {
         output_origin: Option<&Origin>,
         recorded_footer: Option<String>,
     ) -> Result<Self, &'static str> {
-        if seal.key.nonce.is_nil() || seal.last_seq == 0 {
+        let unsent = seal.last_seq == 0
+            && matches!(&seal.terminal, Terminal::Failed)
+            && recorded_footer.as_deref() == Some(FAILED_FOOTER);
+        if seal.key.nonce.is_nil() || (seal.last_seq == 0 && !unsent) {
             return Err("invalid agy seal identity");
         }
         let mut fingerprint = Sha256::new();
@@ -86,7 +90,7 @@ impl Plan {
                 (split_with_source_ranges(body), DONE_FOOTER)
             }
             Terminal::Done { .. } => return Err("invalid or unsupported agy Done"),
-            Terminal::Failed => (Vec::new(), "-# Antigravity 실행 실패"),
+            Terminal::Failed => (Vec::new(), FAILED_FOOTER),
         };
         let footer_text = match recorded_footer.as_deref() {
             Some(text)

@@ -4,11 +4,16 @@ use std::sync::{LazyLock, Mutex, PoisonError};
 
 use uuid::Uuid;
 
-use super::{LiveReplay, LiveTransport, Plan, Progress, Projection, Replay};
-use crate::services::agy_acp::relay::{Header, output::recorded_prompt};
+use super::{Effect, LiveReplay, LiveTransport, Plan, Progress, Projection, Replay, TurnLease};
+use crate::services::agy_acp::relay::{
+    Header,
+    launch::recover_prompt,
+    output::RecordedPrompt,
+};
+use crate::services::session_host::HostRecovery;
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::store::StoreError;
-use crate::services::tui_o::store::agy_delivery::{Stage, survey};
+use crate::services::tui_o::store::agy_delivery::{Stage, TurnKey, survey};
 use crate::services::tui_o::writer::DeliveryLease;
 
 static CUSTODY_SCANNED: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Default::default);
@@ -33,15 +38,28 @@ pub fn idle_scan_complete(root: &Path) -> bool {
         .contains(root)
 }
 
+#[derive(PartialEq, Eq)]
+enum Completion {
+    Idle,
+    Reattach,
+    UnsentSetup,
+}
+
 pub fn idle_clear(root: &Path, channel: u64, execution: Uuid) -> bool {
-    execution_complete(root, channel, execution, true)
+    execution_complete(root, channel, execution, Completion::Idle)
 }
 
-pub(super) fn can_reattach(root: &Path, channel: u64, execution: Uuid) -> bool {
-    execution_complete(root, channel, execution, false)
+pub(super) fn can_reattach(
+    root: &Path,
+    channel: u64,
+    execution: Uuid,
+    setup_only: bool,
+) -> bool {
+    let completion = if setup_only { Completion::UnsentSetup } else { Completion::Reattach };
+    execution_complete(root, channel, execution, completion)
 }
 
-fn execution_complete(root: &Path, channel: u64, execution: Uuid, require_cards: bool) -> bool {
+fn execution_complete(root: &Path, channel: u64, execution: Uuid, completion: Completion) -> bool {
     if !idle_scan_complete(root) || execution.is_nil() {
         return false;
     }
@@ -54,10 +72,15 @@ fn execution_complete(root: &Path, channel: u64, execution: Uuid, require_cards:
             return false;
         }
         if let Some(live) = &state.live {
-            if require_cards && live.cards.iter().any(|card| card.pending.is_some()) {
+            if completion == Completion::Idle && live.cards.iter().any(|card| card.pending.is_some()) {
                 return false;
             }
-            found |= live.execution_nonce == execution;
+            if live.execution_nonce == execution {
+                if completion == Completion::UnsentSetup && state.last_seq != 0 {
+                    return false;
+                }
+                found = true;
+            }
         }
     }
     found
@@ -66,7 +89,7 @@ fn execution_complete(root: &Path, channel: u64, execution: Uuid, require_cards:
 pub async fn recover_custody(
     root: &Path,
     channel: u64,
-    relay: (&Path, &Header),
+    relay: (&Path, &Header, Option<HostRecovery>),
     gate: &OwnershipGate,
     port: &impl LiveTransport,
     delivery: &impl DeliveryLease,
@@ -75,7 +98,7 @@ pub async fn recover_custody(
     let Some(epoch) = gate.current().epoch().filter(|_| idle_scan_complete(root)) else {
         return Ok(false);
     };
-    let (dir, header) = relay;
+    let (dir, header, host) = relay;
     if header.destination != channel {
         return Ok(false);
     }
@@ -107,10 +130,21 @@ pub async fn recover_custody(
                     StoreError::Rejected(format!("agy activity custody held: {error:?}"))
                 })?;
         if plan.is_none() {
-            let (dir, header, key) = (dir.to_owned(), header.clone(), state.lease().key);
-            let prompt = tokio::task::spawn_blocking(move || recorded_prompt(&dir, &header, key))
-                .await
-                .map_err(|error| StoreError::Rejected(error.to_string()))??;
+            let key = state.lease().key;
+            let (mut prompt, unsent) =
+                snapshot(dir, header, key, host == Some(HostRecovery::Gone)).await?;
+            if host == Some(HostRecovery::SameExecution)
+                && let Some(open) = prompt.as_ref().filter(|prompt| prompt.terminal.is_none())
+            {
+                match recover_prompt((dir, header, key), open, (gate, epoch)).await {
+                    Ok(Some(terminal)) => prompt = Some(terminal),
+                    Ok(None) => prompt = snapshot(dir, header, key, false).await?.0,
+                    Err(error) => {
+                        tracing::warn!(channel, %error, "agy live recovery controller held");
+                        prompt = snapshot(dir, header, key, false).await?.0;
+                    }
+                }
+            }
             if let Some(prompt) = prompt {
                 for card in prompt.output.render_activity() {
                     activity.queue(card).map_err(|error| {
@@ -122,6 +156,10 @@ pub async fn recover_custody(
                         StoreError::Rejected(format!("agy source seal held: {error:?}"))
                     })?);
                 }
+            } else if unsent {
+                plan = Some(activity.seal_unsent().map_err(|error| {
+                    StoreError::Rejected(format!("agy unsent seal held: {error:?}"))
+                })?);
             }
         }
         for index in 0..activity.slots() {
@@ -142,6 +180,51 @@ pub async fn recover_custody(
     Ok(settled)
 }
 
+async fn snapshot(
+    dir: &Path,
+    header: &Header,
+    key: TurnKey,
+    relay_ended: bool,
+) -> Result<(Option<RecordedPrompt>, bool), StoreError> {
+    let (dir, header) = (dir.to_owned(), header.clone());
+    tokio::task::spawn_blocking(move || {
+        RecordedPrompt::read_for_recovery(&dir, &header, key, relay_ended)
+    })
+    .await
+    .map_err(|error| StoreError::Rejected(error.to_string()))?
+    .map_err(Into::into)
+}
+
+pub(super) fn unsent_plans(root: &Path, channel: u64) -> Result<Vec<Plan>, StoreError> {
+    survey(root, channel)?
+        .into_iter()
+        .filter(|state| {
+            state.live.is_some()
+                && state.sealed()
+                && state.last_seq == 0
+                && state.ended != Some(Stage::Complete)
+        })
+        .map(|state| state.restore_plan())
+        .collect()
+}
+
+pub async fn finish_unreserved(
+    gate: &OwnershipGate,
+    epoch: u64,
+    lease: TurnLease,
+    projection: &impl Projection,
+) -> Result<(), String> {
+    let finish = async {
+        projection.apply(lease, Effect::ClearInflight).await?;
+        projection.apply(lease, Effect::ReleaseLease).await?;
+        projection.wake_queue(lease).await?;
+        Ok(())
+    };
+    super::guarded(gate, epoch, finish, || Ok(()))
+        .await
+        .map_err(|error| format!("agy unreserved settlement held: {error:?}"))?
+}
+
 pub async fn finish_recorded(
     root: &Path,
     gate: &OwnershipGate,
@@ -153,7 +236,7 @@ pub async fn finish_recorded(
 ) -> Result<bool, StoreError> {
     let mut replay = Replay::recover_recorded(root, gate, epoch, plan)
         .map_err(|error| StoreError::Rejected(format!("agy replay custody held: {error:?}")))?;
-    for _ in 0..(plan.body.len().min(16) * 2 + 8) {
+    for _ in 0..plan.body.len().saturating_mul(2).saturating_add(8) {
         match replay.advance(port, delivery, projection).await {
             Ok(Progress::More) => {}
             Ok(Progress::Complete) => return Ok(true),

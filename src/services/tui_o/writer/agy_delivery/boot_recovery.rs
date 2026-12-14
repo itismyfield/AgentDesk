@@ -309,7 +309,7 @@ pub async fn recover_pending<P: super::LiveTransport + Send>(
     lease: &impl crate::services::tui_o::writer::DeliveryLease,
     projection: &(impl super::Projection + Sync),
 ) {
-    use super::recover_custody;
+    use super::{finish_recorded, recover_custody, recovery::unsent_plans};
     use crate::services::tui_o::{cutover, ownership};
 
     let RecoveryScope {
@@ -326,9 +326,9 @@ pub async fn recover_pending<P: super::LiveTransport + Send>(
         return;
     };
     let gate = ownership::gate(provider.as_str());
-    if gate.current().epoch().is_none() || selection.agy_channels().is_empty() {
+    let Some(epoch) = gate.current().epoch().filter(|_| !selection.agy_channels().is_empty()) else {
         return;
-    }
+    };
     let records = match local_records(Some(pool), provider).await {
         Ok(records) => records,
         Err(error) => {
@@ -353,25 +353,48 @@ pub async fn recover_pending<P: super::LiveTransport + Send>(
             continue;
         }
         let scope_root = root.to_owned();
-        let owner = record.owner.owner_node;
         let candidate = tokio::task::spawn_blocking(move || {
             let within = dir
                 .canonicalize()
                 .ok()?
                 .starts_with(scope_root.canonicalize().ok()?);
             let header = crate::services::agy_acp::relay::Prefix::header(&dir, log_id).ok()?;
-            (within
-                && header.destination == channel
-                && header.execution_nonce == nonce
-                && header.owner_node.as_deref() == Some(owner.as_str()))
-            .then_some((dir, header))
+            if !within
+                || header.destination != channel
+                || header.execution_nonce != nonce
+                || header.owner_node.as_deref() != Some(record.owner.owner_node.as_str())
+            {
+                return None;
+            }
+            let host = recover(&record);
+            Some((dir, header, host, record))
         })
         .await
         .ok()
         .flatten();
-        let Some((dir, header)) = candidate else {
+        let Some((dir, header, host, record)) = candidate else {
             continue;
         };
+        let current = sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT 1 FROM sessions
+              WHERE provider = $1 AND identity_kind = 'discord_channel' AND channel_id = $2
+                AND discord_token_hash = $3 AND instance_id = $4 AND hosted_execution = $5)",
+        )
+        .bind(provider.as_str())
+        .bind(&record.owner.channel_id)
+        .bind(token_hash)
+        .bind(&record.owner.owner_node)
+        .bind(sqlx::types::Json(&record))
+        .fetch_one(pool)
+        .await;
+        match current {
+            Ok(true) => {}
+            Ok(false) => continue,
+            Err(error) => {
+                tracing::warn!(channel, %error, "agy recovery execution could not be rechecked");
+                continue;
+            }
+        }
         if let Some(connect) = connect.take() {
             transport = connect.await;
         }
@@ -381,7 +404,7 @@ pub async fn recover_pending<P: super::LiveTransport + Send>(
         if let Err(error) = recover_custody(
             root,
             channel,
-            (&dir, &header),
+            (&dir, &header, host),
             &gate,
             port,
             lease,
@@ -390,6 +413,58 @@ pub async fn recover_pending<P: super::LiveTransport + Send>(
         .await
         {
             tracing::warn!(channel, ?error, "agy delivery custody recovery held");
+        }
+    }
+    let Some(node) = crate::config::session_hosts::local_node() else {
+        return;
+    };
+    let channels: Result<Vec<String>, _> = sqlx::query_scalar(
+        "SELECT s.channel_id FROM sessions s
+          WHERE s.provider = $1 AND s.identity_kind = 'discord_channel'
+            AND s.discord_token_hash = $2 AND s.channel_id IS NOT NULL
+            AND (s.instance_id IS NULL OR s.instance_id = $3)
+            AND NOT EXISTS (SELECT 1 FROM sessions other WHERE other.id <> s.id
+              AND other.provider = s.provider AND other.identity_kind = s.identity_kind
+              AND other.channel_id = s.channel_id)",
+    )
+    .bind(provider.as_str())
+    .bind(token_hash)
+    .bind(node)
+    .fetch_all(pool)
+    .await;
+    let channels = match channels {
+        Ok(channels) => channels,
+        Err(error) => {
+            tracing::warn!(%error, "agy unsent custody owners could not be read");
+            return;
+        }
+    };
+    for channel in channels.into_iter().filter_map(|value| value.parse::<u64>().ok()) {
+        if selection.agy_target(channel).is_none()
+            || crate::services::turn_host::recorded_endpoint(channel).is_none()
+        {
+            continue;
+        }
+        let plans = match unsent_plans(root, channel) {
+            Ok(plans) => plans,
+            Err(error) => {
+                tracing::warn!(channel, ?error, "agy unsent custody could not be read");
+                continue;
+            }
+        };
+        if plans.is_empty() {
+            continue;
+        }
+        if let Some(connect) = connect.take() {
+            transport = connect.await;
+        }
+        let Some(port) = transport.as_ref() else {
+            return;
+        };
+        for plan in plans {
+            if let Err(error) = finish_recorded(root, &gate, epoch, &plan, port, lease, projection).await {
+                tracing::warn!(channel, ?error, "agy unsent custody settlement held");
+            }
         }
     }
 }

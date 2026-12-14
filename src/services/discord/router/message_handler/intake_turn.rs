@@ -1808,7 +1808,7 @@ pub(super) async fn handle_text_message(
                 let result = recorded.run(shared, replay_start).await;
                 drop(materialized_uploads);
                 if let Err(error) = &result {
-                    tracing::warn!(channel_id=channel_id.get(), %error, "agy recorded turn held in its journal");
+                    tracing::warn!(channel_id=channel_id.get(), %error, "agy recorded turn did not settle");
                 }
                 result
             });
