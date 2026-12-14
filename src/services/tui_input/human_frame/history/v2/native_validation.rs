@@ -10,7 +10,7 @@ impl Source {
         self.validate_stored_identity(key)
     }
 
-    pub(super) fn validate_stored_identity(&self, key: &Value) -> Result<(), String> {
+    pub fn validate_stored_identity(&self, key: &Value) -> Result<(), String> {
         let attempt = &key["attempt"];
         let expected = &attempt["source"];
         if attempt["provider"] != self.provider
