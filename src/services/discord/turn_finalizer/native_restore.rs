@@ -99,8 +99,12 @@ impl RestoredInput {
         if let Some(source) = &ticket.source {
             source.validate(&ticket.key)?;
         }
-        let mut current = self.clone();
-        current.record = history.native_boot_record(namespace, &ticket)?;
+        let current = Self {
+            record: history.native_boot_record(namespace, &ticket)?,
+            row: self.row.clone(),
+            key: self.key,
+            settled: self.settled,
+        };
         current.proof()?;
         Ok(current)
     }
@@ -389,7 +393,8 @@ impl BootInputs {
     }
 
     pub fn prepare(root: &std::path::Path, generation: u64) -> Result<Self, String> {
-        let (records, held) = inflight::native_boot_records_held(root, &ProviderKind::Claude)?;
+        let (records, held, _) =
+            inflight::native_boot_records_held(root, &ProviderKind::Claude, |_, _| Ok(()))?;
         for (channel, error) in &held {
             tracing::warn!(channel_id = channel, %error, "native boot record refused; channel held");
         }
@@ -568,7 +573,7 @@ pub(super) async fn restore(
             input.settled = true;
         }
         let now_settled = input.settled;
-        let previous = entry.native_boot_inputs.insert(id, input);
+        let previous = entry.native_boot_inputs.insert(id, Arc::new(input));
         let released = now_settled && previous.is_some_and(|known| !known.settled);
         let settled = entry.native_boot_inputs.values().all(|input| input.settled);
         entry.completion_admission.native_input = Some(settled);

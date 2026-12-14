@@ -11,6 +11,8 @@ pub(super) async fn build_reply_context(
         .iter()
         .map(AttachmentReplyItem::from)
         .collect::<Vec<_>>();
+    let history =
+        crate::logging::intake_stage::Span::start(new_message.id.get(), "reply_history_http");
     let preceding = channel_id
         .messages(
             &ctx.http,
@@ -18,8 +20,13 @@ pub(super) async fn build_reply_context(
                 .before(ref_msg.id)
                 .limit(4),
         )
-        .await
-        .unwrap_or_default();
+        .await;
+    history.finish(if preceding.is_ok() {
+        "read"
+    } else {
+        "unavailable"
+    });
+    let preceding = preceding.unwrap_or_default();
     let preceding = preceding
         .iter()
         .map(|m| (m.author.name.as_str(), m.content.as_str()))

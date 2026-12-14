@@ -1,3 +1,4 @@
+use super::apply::display_result;
 use super::*;
 
 impl TurnViewReconciler {
@@ -24,9 +25,11 @@ impl TurnViewReconciler {
         desired: TurnViewState,
         source: &'static str,
     ) -> TurnViewDelivery {
-        let (delivery, _) = self
-            .note_state_delivery_with_attempt(shared, target, owner, identity, desired, source)
-            .await;
+        let effect =
+            self.note_state_delivery_with_attempt(shared, target, owner, identity, desired, source);
+        let observe = target.kind == TurnViewTargetKind::IntakeUserMessage
+            && (desired == TurnViewState::Pending || desired.is_queue_marker());
+        let (delivery, _) = crate::logging::intake_stage::after_if(observe, effect).await;
         delivery
     }
 
@@ -70,7 +73,19 @@ impl TurnViewReconciler {
         }
 
         let target_lock = self.target_lock(target);
-        let _target_guard = target_lock.lock().await;
+        let intake_message = if target.kind == TurnViewTargetKind::IntakeUserMessage
+            && (desired == TurnViewState::Pending || desired.is_queue_marker())
+        {
+            target.message_id.get()
+        } else {
+            0
+        };
+        let target_guard = crate::logging::intake_stage::lock_wait_for(
+            intake_message,
+            "reaction_target_lock",
+            target_lock.lock(),
+        )
+        .await;
 
         if desired.is_queue_marker()
             && target.kind == TurnViewTargetKind::IntakeUserMessage
@@ -80,6 +95,7 @@ impl TurnViewReconciler {
                 time::Instant::now(),
             ) == Some(super::super::inject_disposition::InjectionOutcome::Observed)
         {
+            display_result(target, desired, "already_injected");
             return (TurnViewDelivery::Delivered, None);
         }
 
@@ -96,6 +112,7 @@ impl TurnViewReconciler {
                 queued_generation = owner.generation,
                 "turn view queued notification ignored for recently finalized generation"
             );
+            display_result(target, desired, "already_finalized");
             return (TurnViewDelivery::Delivered, None);
         }
 
@@ -112,12 +129,14 @@ impl TurnViewReconciler {
                 && owner.generation <= current.owner.generation
             {
                 self.finalize_target_locked(target, current, source, &target_lock);
+                display_result(target, desired, "already_finalized");
                 return (TurnViewDelivery::Delivered, None);
             }
             if current.is_none() && finalized == Some(TurnViewState::Completed) {
-                drop(_target_guard);
+                drop(target_guard);
                 drop(target_lock);
                 self.prune_target_lock_if_idle(target);
+                display_result(target, desired, "already_finalized");
                 return (TurnViewDelivery::Delivered, None);
             }
         }
@@ -181,6 +200,7 @@ impl TurnViewReconciler {
                 } else {
                     self.targets.insert(target, current.clone());
                 }
+                display_result(target, desired, "already_started");
                 return (TurnViewDelivery::Delivered, None);
             }
             if current.owner != owner {
@@ -202,6 +222,7 @@ impl TurnViewReconciler {
                         );
                         self.targets.insert(target, transferred.clone());
                         self.persist_target(target, &transferred, shared, source);
+                        display_result(target, desired, "already_visible");
                         return (TurnViewDelivery::Delivered, transferred.start_attempt);
                     }
                 } else {
@@ -220,10 +241,12 @@ impl TurnViewReconciler {
                     if current.applied.terminal() {
                         self.finalize_target_locked(target, current, source, &target_lock);
                     }
+                    display_result(target, desired, "stale_owner");
                     return (TurnViewDelivery::Delivered, None);
                 }
             }
             if current.applied == desired {
+                display_result(target, desired, "already_visible");
                 if desired == TurnViewState::Pending {
                     let attempt = self.update_matching_pending_attempt(
                         shared,
@@ -247,7 +270,10 @@ impl TurnViewReconciler {
             Some(current) => current.identity.clone(),
             None => match self.resolve_identity(shared, target.kind, identity, source) {
                 Some(identity) => identity,
-                None => return (TurnViewDelivery::Failed, None),
+                None => {
+                    display_result(target, desired, "identity_unavailable");
+                    return (TurnViewDelivery::Failed, None);
+                }
             },
         };
 
