@@ -85,7 +85,7 @@ jobs:
           fetch-depth: 0
       - name: Detect changed areas
         id: filter
-        uses: dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad # v3.0.4
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4
         with:
           list-files: json
           filters: |
@@ -421,6 +421,7 @@ jobs:
               - 'src/services/discord/tmux_watcher_registry/**'
               - 'src/services/discord/tmux_watcher_registry_restore_tests.rs'
               - 'src/services/discord/tui_direct_abort_marker/**'
+              - 'src/services/discord/tui_direct_pending_start.rs'
               - 'src/services/discord/tui_direct_pending_start/**'
               - 'src/services/discord/tui_prompt_relay.rs'
               - 'src/services/discord/tui_prompt_relay/bridge_completion.rs'
@@ -552,7 +553,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup Node.js
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version-file: ".nvmrc"
           cache: npm
@@ -624,7 +625,7 @@ jobs:
           persist-credentials: false
 
       - name: Provision Python 3.11 (tomllib owner for rust_test_sources)
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.11"
 
@@ -695,7 +696,7 @@ jobs:
           persist-credentials: false
 
       - name: Provision Python 3.11 (tomllib owner for rust_test_sources)
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.11"
 
@@ -767,7 +768,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with: {python-version: "3.11"}
       - shell: pwsh
         run: git cat-file -e "HEAD:scripts/build_token_win32.py" && git cat-file -e "HEAD:tests/test_build_token_win32_5663.py" && python -m unittest -v tests.test_build_token_win32_5663
@@ -896,7 +897,7 @@ jobs:
         timeout-minutes: 1
         run: if command -v sccache >/dev/null; then sccache --show-stats; fi
       - name: Upload nextest plan
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: nextest-plan
           path: ${{ runner.temp }}/nextest
@@ -918,7 +919,7 @@ jobs:
         if: always()
         continue-on-error: true
         timeout-minutes: 2
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: runner-memory-${{ github.job }}-${{ strategy.job-index || 0 }}-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/runner-memory
@@ -1004,7 +1005,7 @@ jobs:
         if: always()
         continue-on-error: true
         timeout-minutes: 2
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: runner-memory-${{ github.job }}-${{ strategy.job-index || 0 }}-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/runner-memory
@@ -1067,7 +1068,7 @@ jobs:
       - name: Upload worker results
         if: always()
         timeout-minutes: 10
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: nextest-worker-${{ matrix.worker }}-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/nextest-result
@@ -1133,7 +1134,7 @@ jobs:
       - name: Upload worker results
         if: always()
         timeout-minutes: 10
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: nextest-worker-${{ matrix.worker }}-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/nextest-result
@@ -1203,7 +1204,7 @@ jobs:
           python3 scripts/ci/nextest_ci.py pr-scope-unavailable --reason "$reason" --output "$RUNNER_TEMP/scope-observation.json"
       - name: Upload PR scope observation
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: nextest-pr-scope-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/scope-observation.json
@@ -1212,7 +1213,7 @@ jobs:
       - name: Upload census execution evidence
         if: ${{ steps.audit.outputs.census_evidence_dir != '' }}
         continue-on-error: true
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: legacy-body-census-test-evidence-${{ github.run_attempt }}
           path: ${{ steps.audit.outputs.census_evidence_dir }}
@@ -1230,7 +1231,7 @@ jobs:
         if: steps.sweep_proof.outcome == 'success'
         continue-on-error: true
         timeout-minutes: 1
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: nextest-reuse-${{ steps.sweep_proof.outputs.tree }}
           path: |
@@ -1299,7 +1300,7 @@ jobs:
             fi
           }
           pin scripts/ci/nextest_required.py 34595a04fbcce98fddcc37decacb909c1e7d84ce201a3c42d32a691f4c73c1ad
-          pin scripts/check-ci-runner-hardening.sh de8cc0709108f48656c9653a2fccf6a3e9d84e4fa6ab32687041953f65764775
+          pin scripts/check-ci-runner-hardening.sh e9b412aa33658f76bcea7d29c8c0f1e4a7374b7f0dbae2b5a14436df9e323b26
           scripts/check-ci-runner-hardening.sh
           python3 scripts/check_writer_gate_ci_wiring.py
       - name: Mark cancelled run
@@ -1397,7 +1398,7 @@ jobs:
       - name: Upload runner memory checkpoint
         continue-on-error: true
         timeout-minutes: 2
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: runner-memory-${{ github.job }}-${{ strategy.job-index || 0 }}-attempt-${{ github.run_attempt }}-before-build
           path: ${{ runner.temp }}/runner-memory-checkpoint
@@ -1457,7 +1458,7 @@ jobs:
         if: always()
         continue-on-error: true
         timeout-minutes: 2
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: runner-memory-${{ github.job }}-${{ strategy.job-index || 0 }}-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/runner-memory
@@ -1538,7 +1539,7 @@ jobs:
         if: always()
         continue-on-error: true
         timeout-minutes: 2
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: runner-memory-${{ github.job }}-${{ strategy.job-index || 0 }}-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/runner-memory
@@ -1598,9 +1599,10 @@ jobs:
         run: just fmt-check
 
       - name: Setup Node.js
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version-file: ".nvmrc"
+          package-manager-cache: false
 
 
       # Workspace clippy can exhaust hosted-runner memory; swap pages it instead of killing the runner.
@@ -1616,7 +1618,7 @@ jobs:
       - name: Upload runner memory checkpoint
         continue-on-error: true
         timeout-minutes: 2
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: runner-memory-${{ github.job }}-${{ strategy.job-index || 0 }}-attempt-${{ github.run_attempt }}-before-build
           path: ${{ runner.temp }}/runner-memory-checkpoint
@@ -1662,7 +1664,7 @@ jobs:
         if: always()
         continue-on-error: true
         timeout-minutes: 2
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: runner-memory-${{ github.job }}-${{ strategy.job-index || 0 }}-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/runner-memory
@@ -1723,7 +1725,7 @@ jobs:
         uses: ./.github/actions/ensure-swap
 
       - name: Setup Python for script checks
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.11"
 
@@ -1774,7 +1776,7 @@ jobs:
         if: always()
         continue-on-error: true
         timeout-minutes: 10
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           path: target/giant-file-progress/evidence.json
 
@@ -1792,7 +1794,7 @@ jobs:
         if: always()
         continue-on-error: true
         timeout-minutes: 2
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: runner-memory-${{ github.job }}-${{ strategy.job-index || 0 }}-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/runner-memory
@@ -1811,7 +1813,7 @@ jobs:
           fetch-depth: 0
 
       - name: Setup Python for script checks
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.11"
 
@@ -1851,7 +1853,7 @@ jobs:
           fetch-depth: 0
 
       - name: Setup Python for script checks
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.11"
 
@@ -1881,7 +1883,7 @@ jobs:
         if: always()
         continue-on-error: true
         timeout-minutes: 10
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: landing-regeneration-${{ github.run_attempt }}
           path: target/landing-regen/
@@ -1901,7 +1903,7 @@ jobs:
           fetch-depth: 0
 
       - name: Setup Python for script checks
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.11"
 
@@ -1941,7 +1943,7 @@ jobs:
           fetch-depth: 0
 
       - name: Setup Python for script checks
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.11"
 
@@ -1970,7 +1972,7 @@ jobs:
           SCRIPT_CHECK_CHANGED_FILES: ${{ needs.changes.outputs.script_check_files }}
 
       - name: Upload statechart index
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: statechart-index-pr-${{ github.run_attempt }}
           path: target/generated-contracts/statechart-index/
@@ -1978,7 +1980,7 @@ jobs:
           retention-days: 14
 
       - name: Upload user feature map
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: user-feature-map-pr-${{ github.run_attempt }}
           path: target/generated-contracts/user-feature-map/
@@ -1998,7 +2000,7 @@ jobs:
           fetch-depth: 0
 
       - name: Setup Python for script checks
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.11"
 
@@ -2028,7 +2030,7 @@ jobs:
         if: always()
         continue-on-error: true
         timeout-minutes: 10
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: maintainability-audit
           path: target/maintainability-audit.yaml
@@ -2048,7 +2050,7 @@ jobs:
           fetch-depth: 0
 
       - name: Setup Python for script checks
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.11"
 
@@ -2115,7 +2117,7 @@ jobs:
       # Filter mutation setup and execution; a missing output still runs the gate.
       - name: Detect relay-authority mutation sources
         id: mutation_paths
-        uses: dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad # v3.0.4
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4
         with:
           filters: |
             mutation_sources:
@@ -2216,7 +2218,7 @@ jobs:
         if: always()
         continue-on-error: true
         timeout-minutes: 2
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: runner-memory-${{ github.job }}-${{ strategy.job-index || 0 }}-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/runner-memory

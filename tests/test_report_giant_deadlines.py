@@ -22,6 +22,8 @@ from unittest import mock
 
 import yaml
 
+from scripts.ci.check_action_pins import pinned_action
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
@@ -467,8 +469,11 @@ class WorkflowStructure(unittest.TestCase):
         self.assertNotIn("concurrency", self.workflow)
         self.assertEqual(self.job["if"], "github.repository == 'itismyfield/AgentDesk' && github.ref == 'refs/heads/main'")
         self.assertEqual(self.job["timeout-minutes"], 5)
-        self.assertEqual({s["uses"] for s in self.job["steps"] if "uses" in s},
-                         {"actions/checkout@11d5960a326750d5838078e36cf38b85af677262", "actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065", "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02"})
+        actions = {s["uses"] for s in self.job["steps"] if "uses" in s}
+        self.assertEqual(len(actions), 3)
+        self.assertIn("actions/checkout@11d5960a326750d5838078e36cf38b85af677262", actions)
+        for action in ("actions/setup-python", "actions/upload-artifact"):
+            self.assertTrue(any(pinned_action(ref, action) for ref in actions))
         self.assertNotIn("secrets.", WORKFLOW.read_text(encoding="utf-8"))
         for step in self.job["steps"]:
             self.assertNotIn("continue-on-error", step)

@@ -10,8 +10,16 @@ from yaml.nodes import MappingNode, Node, ScalarNode, SequenceNode
 
 
 EXTERNAL = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/[^@\s]+)*@[0-9a-fA-F]{40}")
+SHARED_REVISIONS = frozenset({
+    "actions/setup-node", "dorny/paths-filter", "actions/setup-java",
+    "actions/upload-artifact", "actions/setup-python",
+})
 STRING = "tag:yaml.org,2002:str"
 MERGE = "tag:yaml.org,2002:merge"
+
+
+def pinned_action(ref: object, action: str) -> bool:
+    return isinstance(ref, str) and ref.partition("@")[0] == action and EXTERNAL.fullmatch(ref) is not None
 
 
 def entries(mapping: Node) -> Iterator[tuple[Node, Node]]:
@@ -63,6 +71,7 @@ def failures(root: Path) -> list[str]:
         *((path, False) for glob in ("action.yml", "action.yaml") for path in actions.rglob(glob)),
     )
     errors = []
+    shared = {}
     for path, workflow in sorted(files):
         relative = path.relative_to(root)
         if path.is_symlink():
@@ -79,11 +88,14 @@ def failures(root: Path) -> list[str]:
         for node in uses_in(document, workflow):
             if isinstance(node, ScalarNode) and node.tag == STRING:
                 ref = node.value
-                if (
-                    (ref.startswith("./") and len(ref) > 2)
-                    or (ref.startswith("docker://") and len(ref) > 9)
-                    or EXTERNAL.fullmatch(ref)
-                ):
+                if (ref.startswith("./") and len(ref) > 2) or (ref.startswith("docker://") and len(ref) > 9):
+                    continue
+                if EXTERNAL.fullmatch(ref):
+                    action, _, sha = ref.partition("@")
+                    if action.lower() in SHARED_REVISIONS:
+                        first = shared.setdefault(action.lower(), (sha.lower(), relative))
+                        if first[0] != sha.lower():
+                            errors.append(f"{relative}:{node.start_mark.line + 1}: {action} commit SHA differs from {first[1]}")
                     continue
             errors.append(f"{relative}:{node.start_mark.line + 1}: external uses must name a full 40-character commit SHA")
     return errors

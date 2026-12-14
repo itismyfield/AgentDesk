@@ -4,7 +4,7 @@ import unittest
 
 import yaml
 
-from scripts.ci.check_action_pins import failures
+from scripts.ci.check_action_pins import SHARED_REVISIONS, failures
 
 
 COMMIT = "1234567890abcdef" * 2 + "12345678"
@@ -79,6 +79,22 @@ class CiActionPinsTests(unittest.TestCase):
         self.assertEqual(len(errors), 1)
         self.assertIn("cannot read action references", errors[0])
 
+    def test_shared_dependency_updates_change_every_use_to_one_commit(self):
+        def workflow(action, revision):
+            return f"jobs: {{check: {{steps: [{{uses: {action}@{revision}}}]}}}}\n"
+
+        for action in sorted(SHARED_REVISIONS):
+            rotated = "a" * 40
+            files = {
+                "workflows/first.yml": workflow(action, rotated),
+                "workflows/second.yml": workflow(action, COMMIT),
+            }
+            with self.subTest(action=action):
+                self.assertEqual(self.check(files), [
+                    f".github/workflows/second.yml:1: {action} commit SHA differs from .github/workflows/first.yml",
+                ])
+                files["workflows/second.yml"] = workflow(action, rotated)
+                self.assertEqual(self.check(files), [])
 
     def test_jobs_in_a_merged_mapping_are_checked(self):
         errors = self.check({

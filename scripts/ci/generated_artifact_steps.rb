@@ -11,11 +11,11 @@ module GeneratedArtifactSteps
     shard == "contracts" ? {"GENERATED_ARTIFACT_REPORT_DIR" => DIRECTORY} : {}
   end
 
-  def self.uploads(workflow, raw: false)
+  def self.uploads(workflow, upload_action, raw: false)
     REPORTS.map do |slug, label|
       {
         "name" => "Upload #{label}",
-        "uses" => "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
+        "uses" => upload_action,
         "with" => {
           "name" => "#{slug}-#{workflow}-${{ github.run_attempt }}",
           "path" => "#{DIRECTORY}/#{slug}/",
@@ -26,10 +26,10 @@ module GeneratedArtifactSteps
     end
   end
 
-  def self.tail(shard, workflow, raw: false)
+  def self.tail(shard, workflow, upload_action, raw: false)
     case shard
     when "contracts"
-      steps = uploads(workflow, raw: raw)
+      steps = uploads(workflow, upload_action, raw: raw)
       steps << LANDING_CHECK if workflow == "main"
       return steps
     when "e2e"
@@ -46,7 +46,7 @@ module GeneratedArtifactSteps
 
     step = {
       "name" => label, "if" => "always()", "timeout-minutes" => raw ? "10" : 10,
-      "uses" => "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02", "with" => artifact.merge("retention-days" => raw ? "14" : 14),
+      "uses" => upload_action, "with" => artifact.merge("retention-days" => raw ? "14" : 14),
     }
     step["continue-on-error"] = raw ? "true" : true if workflow == "pr"
     [step]

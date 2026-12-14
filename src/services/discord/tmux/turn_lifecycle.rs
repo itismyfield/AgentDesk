@@ -5,7 +5,7 @@ use std::sync::Arc;
 use poise::serenity_prelude::{ChannelId, MessageId};
 
 use crate::services::agent_protocol::TaskNotificationKind;
-use crate::services::message_outbox::enqueue_lifecycle_notification_best_effort;
+use crate::services::message_outbox::enqueue_lifecycle_notification_best_effort_async;
 use crate::services::provider::ProviderKind;
 
 use super::{
@@ -265,7 +265,7 @@ pub fn consume_monitor_auto_turn_preamble_once(injected: &mut bool) -> Option<&'
     }
 }
 
-pub(super) fn enqueue_monitor_auto_turn_deferred_notification(
+pub(super) async fn enqueue_monitor_auto_turn_deferred_notification(
     pg_pool: Option<&sqlx::PgPool>,
     channel_id: ChannelId,
     data_start_offset: u64,
@@ -276,13 +276,14 @@ pub(super) fn enqueue_monitor_auto_turn_deferred_notification(
         channel_id.get(),
         data_start_offset
     );
-    enqueue_lifecycle_notification_best_effort(
+    enqueue_lifecycle_notification_best_effort_async(
         pg_pool,
         target.as_str(),
         Some(session_key.as_str()),
         MONITOR_AUTO_TURN_DEFERRED_REASON_CODE,
         "🔔 Monitor 트리거 유예 (유저 턴 종료 후 처리)",
     )
+    .await
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

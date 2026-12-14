@@ -16,6 +16,8 @@ from unittest import mock
 from pathlib import Path, PurePosixPath
 
 import yaml
+
+from scripts.ci.check_action_pins import pinned_action
 from scripts.ci.nextest_required import SCRIPT_JOBS
 from scripts.ci.script_check_registry import registry_text
 
@@ -189,7 +191,7 @@ def comment_out_in_filter(workflow: str, block: str, selector: str) -> str:
 
 @functools.cache  # pure in pattern; selector mutants rematch every consumer (#8475)
 def glob_matcher(pattern: str) -> re.Pattern[str]:
-    """Reproduce picomatch `{dot: true}` for the shapes dorny/paths-filter@v3 resolves.
+    """Reproduce picomatch `{dot: true}` for the shapes dorny/paths-filter resolves.
 
     Cross-checked against picomatch 2.3.2 over every tracked file and every
     ci-pr.yml filter pattern: identical selection for all 191 non-negated
@@ -247,7 +249,7 @@ def paths_filter_definitions(workflow: str) -> dict[str, list[str]]:
     parsed = yaml.safe_load(workflow)
     steps = parsed["jobs"]["changes"]["steps"]
     filter_step = next(
-        step for step in steps if step.get("uses") == "dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad"
+        step for step in steps if pinned_action(step.get("uses"), "dorny/paths-filter")
     )
     return yaml.safe_load(filter_step["with"]["filters"])
 
@@ -318,7 +320,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
     def test_pr_nextest_plan_upload_does_not_recompress_archive(self) -> None:
         steps = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["rust_build"]["steps"]
         upload = next(step for step in steps if step.get("name") == "Upload nextest plan")
-        self.assertEqual(upload["uses"], "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02")
+        self.assertTrue(pinned_action(upload["uses"], "actions/upload-artifact"))
         self.assertEqual(upload["with"]["name"], "nextest-plan")
         self.assertEqual(upload["with"]["path"], "${{ runner.temp }}/nextest")
         self.assertEqual(upload["with"].get("compression-level"), 0)
@@ -739,7 +741,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
         self.assertEqual(check["steps"][: len(setup)], targets["steps"][: len(setup)])
         self.assertLess(setup.index(python_step_name), setup.index("Install Rust toolchain"))
         python_step = check["steps"][setup.index(python_step_name)]
-        self.assertEqual(python_step["uses"], "actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065")
+        self.assertTrue(pinned_action(python_step["uses"], "actions/setup-python"))
         self.assertEqual(python_step["with"]["python-version"], "3.11")
 
         runs = [
@@ -1136,7 +1138,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
         path_filter_index = next(i for i, step in enumerate(steps) if step.get("id") == "mutation_paths")
         path_filter = steps[path_filter_index]
         self.assertEqual(path_filter.get("id"), "mutation_paths")
-        self.assertEqual(path_filter.get("uses"), "dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad")
+        self.assertTrue(pinned_action(path_filter.get("uses"), "dorny/paths-filter"))
         self.assertNotIn("if", path_filter)
         self.assertNotIn("continue-on-error", path_filter)
         names = [step.get("name") for step in steps]
@@ -2121,27 +2123,42 @@ class FastCheckCiWiringTests(unittest.TestCase):
             (REPO_ROOT / ".github/workflows/test-lane-baseline-main.yml").exists()
         )
 
+    def test_dependabot_rotation_preserves_exact_artifact_and_python_wiring(self):
+        def rotate(workflow):
+            return re.sub(
+                r"(uses: actions/(?:setup-python|upload-artifact)@)[0-9a-f]{40}",
+                lambda match: match[1] + "b" * 40,
+                workflow,
+            )
+
+        pr = rotate(PR_WORKFLOW.read_text(encoding="utf-8"))
+        extra = {
+            name: rotate((PR_WORKFLOW.parent / name).read_text(encoding="utf-8"))
+            for name in ("ci-main.yml", "ci-nightly.yml", WARM_WORKFLOW.name)
+        }
+        result = self.run_hardening_fixture(pr, extra_workflows=extra)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_lint_node_setup_does_not_enable_implicit_npm_caching(self):
+        for workflow in (PR_WORKFLOW, MAIN_WORKFLOW):
+            lint = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]["lint"]
+            step = next(step for step in lint["steps"] if pinned_action(step.get("uses"), "actions/setup-node"))
+            self.assertEqual(step["with"], {"node-version-file": ".nvmrc", "package-manager-cache": False})
+
     def _repin_job_hash(
         self, hardening: str, workflow: str, job_id: str
     ) -> str:
         ruby = r"""
-require "yaml"; require "json"; require "digest"
-def canonical_yaml(v)
-  case v
-  when Hash then v.keys.sort_by(&:to_s).each_with_object({}) { |k, h| h[k.to_s] = canonical_yaml(v[k]) unless k.to_s == "continue-on-error" && (v[k].nil? || v[k] == false) }
-  when Array then v.map { |x| canonical_yaml(x) }
-  else v
-  end
-end
-workflow, job_id = ARGV
-canonical = canonical_yaml(YAML.load_file(workflow).fetch("jobs").fetch(job_id))
-puts Digest::SHA256.hexdigest(JSON.generate(canonical))
+require "yaml"
+workflow, job_id, wiring = ARGV
+require wiring
+puts PrNextestWiring.job_fingerprint(YAML.load_file(workflow).fetch("jobs").fetch(job_id))
 """
         with tempfile.TemporaryDirectory() as temp:
             workflow_path = Path(temp) / "ci-pr.yml"
             workflow_path.write_text(workflow, encoding="utf-8")
             digest = subprocess.run(
-                ["ruby", "-e", ruby, str(workflow_path), job_id],
+                ["ruby", "-e", ruby, str(workflow_path), job_id, str(REPO_ROOT / PR_NEXTEST_WIRING)],
                 text=True,
                 capture_output=True,
                 check=False,
@@ -2969,6 +2986,10 @@ class StatechartsMatrixWorkflowTests(unittest.TestCase):
 
     def step(self, job, name):
         return next(step for step in job["steps"] if step.get("name") == name)
+
+    def test_java_setup_preserves_tlc_jdk_and_diagnostics(self) -> None:
+        java = next(step for step in self.tlc["steps"] if pinned_action(step.get("uses"), "actions/setup-java"))
+        self.assertEqual(java["with"], {"distribution": "temurin", "java-version": "17", "problem-matcher": True})
 
     def test_matrix_covers_every_shard_and_does_not_cancel_siblings(self) -> None:
         strategy = self.tlc["strategy"]

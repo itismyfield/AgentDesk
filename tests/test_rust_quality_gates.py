@@ -8,6 +8,7 @@ import os
 import tempfile
 import shutil
 import re
+from scripts.ci.check_action_pins import pinned_action
 from scripts.ci.script_check_registry import check_files, registry_text
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -24,7 +25,18 @@ def valid(document):
     steps = job["steps"]
     lint = [s for s in steps if s.get("name") == "just lint"]
     upload = [s for s in steps if s.get("name") == "Upload Clippy observation"]
-    return lint == [{"name": "just lint", "shell": "bash", "run": RUN}] and upload == [{"name": "Upload Clippy observation", "uses": "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02", "with": {"name": "clippy-observation-${{ github.sha }}", "path": "target/clippy-observation/", "if-no-files-found": "error"}}] and "continue-on-error" not in job and job.get("if") == "${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}"
+    if len(upload) != 1 or not pinned_action(upload[0].get("uses"), "actions/upload-artifact"):
+        return False
+    expected_upload = {
+        "name": "Upload Clippy observation",
+        "with": {"name": "clippy-observation-${{ github.sha }}", "path": "target/clippy-observation/", "if-no-files-found": "error"},
+    }
+    return (
+        lint == [{"name": "just lint", "shell": "bash", "run": RUN}]
+        and {key: value for key, value in upload[0].items() if key != "uses"} == expected_upload
+        and "continue-on-error" not in job
+        and job.get("if") == "${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}"
+    )
 
 
 class QualityWiringTest(unittest.TestCase):
