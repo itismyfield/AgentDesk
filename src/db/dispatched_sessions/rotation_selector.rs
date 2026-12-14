@@ -66,3 +66,239 @@ pub async fn store_provider_selector_pg(
     .map(|result| result.rows_affected() > 0)
     .map_err(|error| format!("store session {session_key} provider selector: {error}"))
 }
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SelectorSnapshot {
+    session_row_id: i64,
+    provider: String,
+    discord_token_hash: String,
+    channel_id: String,
+    clear_generation: i64,
+    row: SelectorRow,
+}
+
+impl SelectorSnapshot {
+    pub fn matches_scope(&self, provider: &str, token_hash: &str, channel_id: u64) -> bool {
+        self.provider == provider
+            && self.discord_token_hash == token_hash
+            && self.channel_id == channel_id.to_string()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, sqlx::FromRow)]
+struct SelectorRow {
+    selector: Option<String>,
+    raw_selector: Option<String>,
+    recorded_at: Option<chrono::DateTime<chrono::Utc>>,
+    hosted_execution: Option<serde_json::Value>,
+    resume_fence: Option<serde_json::Value>,
+    version: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SelectorClear {
+    Cleared,
+    Changed,
+    Superseded,
+    Unconfirmed,
+}
+
+struct SelectorOwner<'a> {
+    session_row_id: i64,
+    provider: &'a str,
+    discord_token_hash: &'a str,
+    channel_id: &'a str,
+}
+
+impl SelectorOwner<'_> {
+    fn hosted(
+        &self,
+        row: &SelectorRow,
+    ) -> Option<Option<super::hosted_execution::HostedExecution>> {
+        use super::hosted_execution::HostedRecord;
+        match HostedRecord::decode(row.hosted_execution.as_ref()) {
+            HostedRecord::Legacy => Some(None),
+            HostedRecord::Known(record)
+                if record.owner.provider == self.provider
+                    && record.owner.discord_token_hash == self.discord_token_hash
+                    && record.owner.channel_id == self.channel_id =>
+            {
+                Some(Some(record))
+            }
+            _ => None,
+        }
+    }
+}
+
+async fn lock_selector(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    owner: &SelectorOwner<'_>,
+) -> Result<Option<SelectorRow>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT claude_session_id AS selector,
+                raw_provider_session_id AS raw_selector,
+                claude_session_id_recorded_at AS recorded_at, hosted_execution,
+                provider_resume_fence AS resume_fence, xmin::text AS version
+         FROM sessions
+         WHERE id = $1 AND provider = $2 AND discord_token_hash = $3 AND channel_id = $4
+           AND identity_kind = 'discord_channel'
+         FOR UPDATE",
+    )
+    .bind(owner.session_row_id)
+    .bind(owner.provider)
+    .bind(owner.discord_token_hash)
+    .bind(owner.channel_id)
+    .fetch_optional(&mut **tx)
+    .await
+}
+
+pub async fn capture_selector_pg(
+    pool: &PgPool,
+    session_row_id: i64,
+    provider: &str,
+    discord_token_hash: &str,
+    channel_id: &str,
+    expected_execution_nonce: Option<&str>,
+) -> Result<Option<SelectorSnapshot>, String> {
+    if session_row_id <= 0
+        || provider.trim().is_empty()
+        || discord_token_hash.trim().is_empty()
+        || channel_id.parse::<std::num::NonZeroU64>().is_err()
+        || expected_execution_nonce.is_some_and(|nonce| nonce.trim().is_empty())
+    {
+        return Ok(None);
+    }
+    let owner = SelectorOwner {
+        session_row_id,
+        provider,
+        discord_token_hash,
+        channel_id,
+    };
+    let (mut tx, fence) = crate::db::session_transcripts::channel_clear_fence_tx(pool, channel_id)
+        .await
+        .map_err(|error| error.to_string())?;
+    let row = lock_selector(&mut tx, &owner)
+        .await
+        .map_err(|error| format!("capture native selector: {error}"))?;
+    tx.commit()
+        .await
+        .map_err(|error| format!("commit native selector capture: {error}"))?;
+    Ok(row
+        .filter(|row| {
+            owner.hosted(row).is_some_and(|record| {
+                record
+                    .as_ref()
+                    .map(|record| record.execution_nonce.as_str())
+                    == expected_execution_nonce
+            })
+        })
+        .map(|row| SelectorSnapshot {
+            session_row_id,
+            provider: provider.to_owned(),
+            discord_token_hash: discord_token_hash.to_owned(),
+            channel_id: channel_id.to_owned(),
+            clear_generation: fence.generation,
+            row,
+        }))
+}
+
+pub async fn clear_selector_pg(
+    pool: &PgPool,
+    snapshot: &SelectorSnapshot,
+    request: uuid::Uuid,
+) -> Result<SelectorClear, String> {
+    use SelectorClear::{Changed, Cleared, Superseded, Unconfirmed};
+    let owner = SelectorOwner {
+        session_row_id: snapshot.session_row_id,
+        provider: &snapshot.provider,
+        discord_token_hash: &snapshot.discord_token_hash,
+        channel_id: &snapshot.channel_id,
+    };
+    if request.is_nil() || owner.provider != "claude" {
+        return Ok(Unconfirmed);
+    }
+    let Some(expected) = owner.hosted(&snapshot.row) else {
+        return Ok(Unconfirmed);
+    };
+    let (mut tx, fence) =
+        crate::db::session_transcripts::channel_clear_fence_tx(pool, owner.channel_id)
+            .await
+            .map_err(|error| error.to_string())?;
+    let current = lock_selector(&mut tx, &owner)
+        .await
+        .map_err(|error| format!("lock native selector: {error}"))?;
+    let observed = match current {
+        Some(ref current)
+            if owner.hosted(current) == Some(expected.clone())
+                && current.selector.is_none()
+                && current.raw_selector.is_none()
+                && current.recorded_at.is_none()
+                && current.resume_fence.as_ref().is_some_and(|value| {
+                    value["cause"] == "user_clear"
+                        && value["token"]
+                            .as_str()
+                            .and_then(|token| uuid::Uuid::parse_str(token).ok())
+                            == Some(request)
+                }) =>
+        {
+            if fence.generation > snapshot.clear_generation {
+                Cleared
+            } else {
+                Unconfirmed
+            }
+        }
+        Some(current)
+            if fence.generation == snapshot.clear_generation && current == snapshot.row =>
+        {
+            let affected = sqlx::query(
+                "WITH reset AS (
+                     UPDATE sessions
+                     SET claude_session_id = NULL, raw_provider_session_id = NULL,
+                         claude_session_id_recorded_at = NULL,
+                         raw_provider_transcript_len_watermark = 0,
+                         raw_provider_transcript_watermark_session_id = NULL,
+                         raw_provider_transcript_growth_proven = FALSE,
+                         provider_resume_fence = $2
+                     WHERE id = $1 RETURNING channel_id
+                 )
+                 INSERT INTO channel_session_clear_boundaries AS boundary
+                     (channel_id, cleared_at, cleared_through_id, clear_generation)
+                 SELECT reset.channel_id, statement_timestamp(),
+                        COALESCE((SELECT MAX(id) FROM session_transcripts
+                                  WHERE channel_id = reset.channel_id), 0), 1
+                 FROM reset WHERE TRUE
+                 ON CONFLICT (channel_id) DO UPDATE SET
+                     cleared_at = GREATEST(boundary.cleared_at, EXCLUDED.cleared_at),
+                     cleared_through_id = GREATEST(boundary.cleared_through_id, EXCLUDED.cleared_through_id),
+                     clear_generation = boundary.clear_generation + 1",
+            )
+            .bind(owner.session_row_id)
+            .bind(serde_json::json!({"token":request,"set_at":chrono::Utc::now(),"cause":"user_clear"}))
+            .execute(&mut *tx)
+            .await
+            .map_err(|error| format!("clear exact native selector: {error}"))?
+            .rows_affected();
+            if affected != 1 {
+                return Ok(Unconfirmed);
+            }
+            Cleared
+        }
+        Some(current) => match owner.hosted(&current) {
+            Some(Some(current))
+                if expected.as_ref().is_some_and(|expected| {
+                    current.owner == expected.owner
+                        && current.execution_nonce != expected.execution_nonce
+                }) =>
+            {
+                Superseded
+            }
+            Some(_) => Changed,
+            None => Unconfirmed,
+        },
+        None => Unconfirmed,
+    };
+    tx.commit()
+        .await
+        .map_err(|error| format!("commit exact native selector clear: {error}"))?;
+    Ok(observed)
+}
