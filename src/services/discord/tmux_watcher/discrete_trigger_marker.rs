@@ -9,7 +9,7 @@ use crate::services::discord::task_notification_delivery;
 // Reuse the canonical reason code rather than re-declaring the literal: it lives
 // next to its `.deferred` sibling in tmux_kill_policy, and two copies drift.
 use crate::services::discord::tmux::tmux_kill_policy::MONITOR_AUTO_TURN_REASON_CODE;
-use crate::services::message_outbox::enqueue_lifecycle_notification_best_effort;
+use crate::services::message_outbox::enqueue_lifecycle_notification_best_effort_async;
 
 struct SuppressedTaskNotificationMarker<'a> {
     channel_id: ChannelId,
@@ -90,13 +90,14 @@ async fn enqueue_suppressed_task_notification(
             }
         };
     }
-    enqueue_lifecycle_notification_best_effort(
+    enqueue_lifecycle_notification_best_effort_async(
         pg_pool,
         target.as_str(),
         Some(session_key.as_str()),
         reason_code,
         content.as_str(),
     )
+    .await
 }
 
 #[cfg(test)]
