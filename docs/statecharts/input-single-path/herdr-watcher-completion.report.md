@@ -35,7 +35,7 @@
 | 출처 | 시작점과 terminal 권한 |
 | --- | --- |
 | 사람의 owner front | `owned_busy.rs:33–95,144–184`가 이전 episode의 active 상태에서 확인되지 않은 source를 만나면 front를 유지한다. 이전 episode의 exact terminal과 `QueueEligible` 뒤 다시 배달한다. 자기 턴이 되면 자기 nonce와 저장 시작을 사용한다. |
-| busy follow-up retry | `router/message_handler/intake_turn.rs:1865–1884`, `busy_followup_retry_store.rs:264,645`의 retry message id는 원래 front/notice 추적에 쓰인다. terminal 시작점 대신 사용할 수 없으며, follow-up이 새 턴을 이루면 새 episode와 그 시작 증거를 사용한다. |
+| busy follow-up retry | [당시 intake follow-up 경계](https://github.com/itismyfield/AgentDesk/blob/80fd088005872462e1af934d1950cf055523fd22/src/services/discord/router/message_handler/intake_turn.rs#L1865-L1884), `busy_followup_retry_store.rs:264,645`의 retry message id는 원래 front/notice 추적에 쓰인다. terminal 시작점 대신 사용할 수 없으며, follow-up이 새 턴을 이루면 새 episode와 그 시작 증거를 사용한다. |
 | 시스템 주입 | `src/server/routes/domains/runtime.rs:133`, `router/message_handler/headless_turn/entrypoints.rs:200–223`, `health/turn_deliver.rs:164–181`의 machine start는 헤드리스 예약과 기존 admission을 사용한다. 시스템 출처 자체로 terminal 권한을 얻지 않는다. 동일 ClaudeTui·Watcher·Herdr proof가 생긴 episode에 같은 판정을 적용한다. |
 
 ## 설계 선택

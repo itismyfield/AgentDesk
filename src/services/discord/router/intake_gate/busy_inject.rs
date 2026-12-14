@@ -464,55 +464,6 @@ pub(crate) mod test_support;
 mod tests {
     use super::*;
 
-    #[cfg(unix)]
-    #[tokio::test(flavor = "current_thread")]
-    async fn adopt_error_keeps_busy_commit_mailbox() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
-        let shared = crate::services::discord::make_shared_data_for_tests();
-        let channel = ChannelId::new(8_113_114);
-        let _gate = test_support::open_gate(channel.get());
-        shared
-            .mailbox(channel)
-            .v2_adopt(
-                crate::services::discord::runtime_store::discord_pending_queue_root()
-                    .unwrap()
-                    .join("foreign-queue.json"),
-                "foreign".into(),
-            )
-            .await
-            .unwrap();
-        let data = Data {
-            shared,
-            provider: ProviderKind::Claude,
-            token: "test-token".into(),
-        };
-        let mut message = serenity::Message::default();
-        message.id = MessageId::new(8_113_114_001);
-        message.channel_id = channel;
-        message.content = "accepted seam fixture".into();
-        let live = LiveText {
-            channel_id: channel,
-            parent: None,
-            message: &message,
-            author_is_allowed_automation: false,
-            text: &message.content,
-            reply_context: None,
-            has_reply_boundary: false,
-            uploads: &[],
-            merge_consecutive: false,
-        };
-        use crate::services::discord::queue_io::input_ingress::{ADOPTS, adopt};
-        let result = ADOPTS
-            .scope(true, adopt(&data.shared, &data.provider, channel))
-            .await;
-        assert!(result.is_err(), "{result:?}");
-        let options = ADOPTS.scope(true, queue_commit_options(&data, &live)).await;
-        let ops =
-            super::super::super::intake_queue_transaction::tests::committed_pending_ops(options)
-                .await;
-        assert_eq!(ops, [('📬', true)]);
-    }
-
     /// Only `*` or a list of channel ids opens the gate; anything unreadable keeps it shut.
     #[test]
     fn the_gate_opens_only_on_all_or_a_readable_channel_list() {

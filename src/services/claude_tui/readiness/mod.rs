@@ -496,8 +496,6 @@ pub fn reserve(proof: Proof) -> Option<Reservation> {
         clear: proof.clear,
     };
     drop(state);
-    #[cfg(all(any(test, feature = "test-support"), unix))]
-    test_support::after_reserve();
     Some(reservation)
 }
 pub struct Reservation {
@@ -527,11 +525,6 @@ impl Reservation {
             &self.source.path,
             warm,
         )
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn current_for_test(&self) -> bool {
-        self.current()
     }
 
     pub(crate) fn current(&self) -> bool {

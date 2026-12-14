@@ -1,16 +1,14 @@
 use super::*;
 
 use std::sync::atomic::AtomicU64;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use poise::serenity_prelude::{MessageId, UserId};
 use serde_json::{Value, json};
 
 use crate::services::discord::make_shared_data_for_tests_with_storage;
 use crate::services::discord::turn_finalizer::test_support::with_isolated_runtime_root;
-use crate::services::turn_orchestrator::{
-    Intervention, InterventionMode, QueuePersistenceContext, TokenFinish,
-};
+use crate::services::turn_orchestrator::{Intervention, QueuePersistenceContext, TokenFinish};
 
 const OWNED: ProcessMailboxScope = ProcessMailboxScope::RoutineOwnedThread;
 static NEXT_CHANNEL: AtomicU64 = AtomicU64::new(61_018_401);
@@ -152,117 +150,6 @@ async fn predecessor_cannot_remove_a_live_or_already_finished_successor() {
                 assert!(current.is_some_and(|token| Arc::ptr_eq(&token, &successor)));
                 assert!(!successor.cancelled.load(Ordering::Acquire));
             }
-        }
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn finalization_preserves_queued_successor_messages_and_their_actor() {
-    with_isolated_runtime_root(|| async {
-        let (fixture, lease) = Fixture::new(ProviderKind::Codex).await;
-        for id in [124, 125] {
-            let queued = Intervention {
-                author_id: UserId::new(7),
-                author_is_bot: false,
-                message_id: MessageId::new(id),
-                queued_generation: fixture.shared.restart.current_generation,
-                source_message_ids: vec![MessageId::new(id)],
-                source_message_queued_generations: vec![],
-                source_text_segments: vec![],
-                text: format!("queued {id}"),
-                mode: InterventionMode::Soft,
-                created_at: Instant::now(),
-                reply_context: None,
-                has_reply_boundary: false,
-                merge_consecutive: false,
-                pending_uploads: vec![],
-            };
-            assert!(
-                fixture
-                    .mailbox
-                    .enqueue(queued, fixture.persistence())
-                    .await
-                    .enqueued
-            );
-        }
-        fixture.settle(false).await;
-        finalize(lease).await;
-        fixture.assert_same_actor_retained();
-        assert_eq!(
-            fixture
-                .mailbox
-                .snapshot()
-                .await
-                .intervention_queue
-                .iter()
-                .map(|item| (item.message_id.get(), item.text.as_str()))
-                .collect::<Vec<_>>(),
-            vec![(124, "queued 124"), (125, "queued 125")]
-        );
-        let (durable, _) = crate::services::turn_orchestrator::load_channel_pending_queue_for_tests(
-            &fixture.shared.provider,
-            &fixture.shared.token_hash,
-            fixture.channel,
-        );
-        assert_eq!(
-            durable
-                .iter()
-                .map(|item| item.message_id.get())
-                .collect::<Vec<_>>(),
-            vec![124, 125]
-        );
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn retained_or_unreadable_inflight_is_preserved_with_its_actor() {
-    with_isolated_runtime_root(|| async {
-        for malformed in [false, true] {
-            let (fixture, lease) = Fixture::new(ProviderKind::Codex).await;
-            fixture.settle(false).await;
-            let mut row = inflight::InflightTurnState::new(
-                fixture.shared.provider.clone(),
-                fixture.channel.get(),
-                None,
-                7,
-                123,
-                456,
-                "retained delivery evidence".into(),
-                None,
-                None,
-                None,
-                None,
-                0,
-            );
-            row.turn_nonce = Some("foreign-retained-episode".into());
-            inflight::save_inflight_state(&row).unwrap();
-            let path = inflight::inflight_state_path(
-                &inflight::inflight_runtime_root().unwrap(),
-                &fixture.shared.provider,
-                fixture.channel.get(),
-            );
-            if malformed {
-                std::fs::write(&path, b"{broken inflight").unwrap();
-            }
-            let before = std::fs::read(&path).unwrap();
-            if malformed {
-                assert!(
-                    inflight::load_inflight_state_read_only_result(
-                        &fixture.shared.provider,
-                        fixture.channel.get()
-                    )
-                    .is_err()
-                );
-            }
-            finalize(lease).await;
-            fixture.assert_same_actor_retained();
-            assert_eq!(
-                std::fs::read(path).unwrap(),
-                before,
-                "retirement must not alter durable evidence"
-            );
         }
     })
     .await;

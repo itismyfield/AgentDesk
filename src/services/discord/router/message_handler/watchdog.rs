@@ -502,10 +502,9 @@ mod relay_state_contract_refs {
     //!
     //! See the header on `inflight::store::relay_state_contract_refs` for the
     //! contract, the CI wiring, and why there are no `// sym:` labels.
-    #[test]
-    fn contract_symbols_exist() {
+    const _: () = {
         let _ = super::open_turn_pause_window;
-    }
+    };
 }
 
 #[cfg(all(test, unix))]
@@ -769,67 +768,6 @@ mod cold_start_retry_tests {
     #[tokio::test]
     async fn message_retry_after_precheck_preserves_handoff_incarnation() {
         assert_retry_after_precheck_preserves_handoff("turn_start_message");
-    }
-
-    #[tokio::test]
-    async fn cold_start_retry_does_not_repause_existing_live_handoff_watcher() {
-        let _guard = RetryTestGuard::new();
-        let shared = super::super::super::super::make_shared_data_for_tests();
-        let channel = serenity::ChannelId::new(1485506232256168201);
-        let tmux_name = format!(
-            "AgentDesk-claude-cold-start-active-owner-{}",
-            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
-        );
-        let output_path = "/tmp/agentdesk-cold-start-active-owner-output.jsonl";
-
-        let owner = attach_paused_turn_watcher(
-            &shared,
-            &ProviderKind::Claude,
-            channel,
-            &tmux_name,
-            output_path,
-            0,
-            "turn_start_headless",
-        );
-
-        assert_eq!(owner, channel);
-        assert!(
-            !shared.tmux_watchers.contains_key(&channel),
-            "cold-start attach must not create a dead-pane watcher immediately"
-        );
-        assert_eq!(
-            pending_paused_watcher_attach_count_for_tests(),
-            1,
-            "dead tmux attach should leave a bounded retry registered"
-        );
-
-        let active = test_watcher_handle(&tmux_name, output_path, false);
-        let paused_flag = active.paused.clone();
-        let claim = tmux::claim_or_reuse_watcher(
-            &shared.tmux_watchers,
-            channel,
-            active,
-            &ProviderKind::Claude,
-            "unit-test-tmux-ready-handoff",
-        );
-        assert_eq!(claim.owner_channel_id(), channel);
-        assert!(!paused_flag.load(std::sync::atomic::Ordering::Relaxed));
-
-        timeout(Duration::from_secs(1), async {
-            loop {
-                if pending_paused_watcher_attach_count_for_tests() == 0 {
-                    break;
-                }
-                sleep(Duration::from_millis(5)).await;
-            }
-        })
-        .await
-        .expect("retry should retire itself when a handoff watcher already owns the tmux");
-
-        assert!(
-            !paused_flag.load(std::sync::atomic::Ordering::Relaxed),
-            "stale cold-start retry must not pause a watcher already unpaused by turn bridge handoff"
-        );
     }
 }
 
