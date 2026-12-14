@@ -13,7 +13,7 @@ use crate::services::tui_o::writer::adoption;
 use crate::services::tui_o::writer::binding::{
     BindingEvent, BindingEvents, BindingRecord, BindingTarget,
 };
-use crate::services::tui_o::writer::host::{FencedFacts, HostIo, release, until_owned};
+use crate::services::tui_o::writer::host::{Custody, FencedFacts, HostIo, release, until_owned};
 use crate::services::tui_o::writer::renumbered;
 
 mod eof;
@@ -87,7 +87,7 @@ pub(super) struct Takeover<'a, I: HostIo> {
     pub(super) judge: fn(&SourceId) -> Verdict,
     pub(super) origin: InitOrigin,
     pub(super) protected_parent: Option<u64>,
-    pub(super) first_successor: Option<&'a super::claude::first_successor::Proof>,
+    pub(super) predecessor: Option<super::claude::Predecessor<'a>>,
 }
 
 /// Waits for a rollout bound after the baseline that holds no output yet and commits it; false
@@ -113,12 +113,11 @@ pub(super) async fn activate<I: HostIo>(
         judge: prefix::judge,
         origin: InitOrigin::LateCodexTakeover,
         protected_parent: None,
-        first_successor: None,
+        predecessor: None,
     };
     let mut admission_changes = candidate.first_changes();
     let (mut baseline, mut logged) = (None, None);
     let (mut retry_order, mut short_retries) = (0, 0);
-    let mut stall = eof::Stall::default();
     loop {
         if candidate.peek() != Adoption::Deferred {
             return false;
@@ -136,24 +135,6 @@ pub(super) async fn activate<I: HostIo>(
             if let Some(done) = super::unbound(io, (channel, takeover.provider), parts).await {
                 return done;
             }
-            if let Some(progress) = stall.expired(&takeover) {
-                match eof::take(&takeover, progress).await {
-                    Ok(()) => {
-                        tracing::info!(channel, "[tui_o] Codex takeover committed at EOF");
-                        return true;
-                    }
-                    Err(Taken::Final(detail)) => {
-                        release(candidate, &alarms, channel, &detail);
-                        return false;
-                    }
-                    Err(taken) => {
-                        let detail = taken.detail().to_owned();
-                        if logged.replace(detail.clone()) != Some(detail.clone()) {
-                            tracing::info!(channel, detail, "[tui_o] Codex takeover waits");
-                        }
-                    }
-                }
-            }
             let mut used = None;
             let outcome = match sampled {
                 Ok(at) => {
@@ -163,7 +144,18 @@ pub(super) async fn activate<I: HostIo>(
                     if retry_order != at.order {
                         (retry_order, short_retries) = (at.order, 0);
                     }
-                    takeover.attempt(at).await
+                    if at.turn_mark {
+                        takeover.attempt(at).await
+                    } else {
+                        match eof::take(&takeover, at).await {
+                            Ok(false) => takeover.attempt(at).await,
+                            Ok(true) => {
+                                tracing::info!(channel, "[tui_o] Codex takeover committed at EOF");
+                                return true;
+                            }
+                            Err(refused) => Err(refused),
+                        }
+                    }
                 }
                 Err(taken) => Err(taken),
             };
@@ -308,29 +300,10 @@ impl<I: HostIo> Takeover<'_, I> {
     /// The intake fence is held from before the final checks until the init is published.
     pub(super) async fn commit(
         &self,
-        mut at: Baseline,
+        at: Baseline,
         bound: &(SourceId, u64),
         prefix: &Prefix,
     ) -> Result<(), Taken> {
-        let debts = if self.protected_parent.is_none() {
-            Some(
-                adoption::ChildDebt::pin(
-                    self.candidate,
-                    self.io.legacy(),
-                    self.io.bindings(self.channel, self.provider),
-                    self.channel,
-                )
-                .await
-                .map_err(Taken::Retry)?,
-            )
-        } else {
-            None
-        };
-        if matches!(prefix.class, prefix::PrefixClass::OutputFree)
-            && let Some(sends) = debts.as_ref().and_then(adoption::ChildDebt::sends)
-        {
-            at.sends = sends;
-        }
         let admission = if self.provider == ShadowProvider::Codex {
             let guard = self.candidate.lock();
             let proof = self.candidate.first_proof(&bound.0).map_err(Taken::Skip)?;
@@ -412,7 +385,7 @@ impl<I: HostIo> Takeover<'_, I> {
             }
             let mut why = None;
             let sources = || {
-                self.recheck(at, fence_sends, bound, &checked, debts.as_ref())
+                self.recheck(at, fence_sends, bound, &checked)
                     .map_err(|taken| {
                         let detail = taken.detail().to_owned();
                         why = Some(taken);
@@ -426,12 +399,9 @@ impl<I: HostIo> Takeover<'_, I> {
                     return Ok(true);
                 }
                 if let Some(sources) = checked.protected.as_deref()
-                    && custody == super::super::host::Custody::PendingStart
+                    && matches!(&custody, Custody::PendingStart(_))
                 {
-                    return io
-                        .legacy()
-                        .late_epoch(channel)
-                        .map(|epoch| !super::claude::thread::owns_row(epoch, sources));
+                    return Ok(!custody.owns_pending(sources));
                 }
                 Ok(false)
             };
@@ -470,7 +440,6 @@ impl<I: HostIo> Takeover<'_, I> {
         fence_sends: (u64, u64),
         (source, seq): &(SourceId, u64),
         checked: &Checked,
-        debts: Option<&adoption::ChildDebt>,
     ) -> Result<Vec<InitSource>, Taken> {
         let prefix = &checked.prefix;
         if self.provider == ShadowProvider::Codex
@@ -502,17 +471,19 @@ impl<I: HostIo> Takeover<'_, I> {
         } else {
             self.events()?
         };
-        if let Some(debts) = debts {
-            debts
-                .recheck(&events, self.candidate)
-                .map_err(Taken::Retry)?;
-        }
-        if let Some(proof) = self.first_successor
-            && !proof.still_holds(self.store, self.candidate, self.channel, &events, sends)
-        {
-            return Err(Taken::Skip(
-                "the first Claude successor no longer has a proven output-free predecessor".into(),
-            ));
+        match self.predecessor.as_ref() {
+            Some(super::claude::Predecessor::Closed(snapshot)) => snapshot
+                .verify(super::claude::predecessor_log(&events, at.seq))
+                .map_err(|detail| Taken::Retry(detail.to_string()))?,
+            Some(super::claude::Predecessor::First(proof))
+                if !proof.still_holds(self.store, self.candidate, self.channel, &events, sends) =>
+            {
+                return Err(Taken::Skip(
+                    "the first Claude successor no longer has a proven output-free predecessor"
+                        .into(),
+                ));
+            }
+            _ => {}
         }
         if checked.admission.as_ref().is_some_and(|proof| {
             !events
