@@ -3,22 +3,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from collections import ChainMap
-import re
 
-from ci.rust_test_sources import Inventory, crate_roots, walk
-from rust_lex import StripState, lex_segments
+from ci.rust_test_sources import INERT_MACROS, Inventory, crate_roots, walk
+from rust_lex import TOKEN, Token, pairs, tokens, type_arguments_end
 
 from . import common
-
-TOKEN = re.compile(r"(?:r#)?[A-Za-z_]\w*|[0-9][A-Za-z0-9_]*|::|->|=>|[^\s]")
-
-
-@dataclass(frozen=True)
-class Token:
-    value: str
-    start: int
-    line: int
-    kind: str = "code"
 
 
 @dataclass(frozen=True)
@@ -51,39 +40,27 @@ def _walk_roots(repo):
     return ProductionWalk(roots, inventory, tuple(failures))
 
 
-def tokens(text):
-    """Keep literal values in hashes while never treating their contents as code."""
-    result, state, offset, line = [], StripState(), 0, 1
-    for raw in text.splitlines(keepends=True):
-        for kind, part in lex_segments(raw, state):
-            if kind == "literal":
-                if result and result[-1].kind == "literal" and result[-1].start + len(result[-1].value) == offset:
-                    old = result.pop()
-                    result.append(Token(old.value + part, old.start, old.line, "literal"))
-                else:
-                    result.append(Token(part, offset, line, "literal"))
-            elif kind == "code":
-                result.extend(Token(m[0].removeprefix("r#"), offset + m.start(), line) for m in TOKEN.finditer(part))
-            offset += len(part)
-            line += part.count("\n")
-    return result
+def production_inventory(repo):
+    walk = production_walk(repo)
+    if walk.error is not None:
+        raise ValueError(f"Rust production walk failed: {walk.error}") from walk.error
+    inventory = walk.inventory
+    for errors in (*walk.failures, inventory.read_failures, inventory.errors, inventory.unreadable):
+        if errors:
+            raise ValueError("; ".join(errors))
+    if not walk.roots:
+        raise ValueError("no Rust crate roots found")
+    if not inventory.sources or not inventory.source_tokens:
+        raise ValueError("no Rust production sources found")
+    return inventory
 
 
-def pairs(ts):
-    stack, result = [], {}
-    for i, token in enumerate(ts):
-        if token.kind == "literal":
-            continue
-        if token.value in {"(", "[", "{"}:
-            stack.append(i)
-        elif token.value in {")", "]", "}"}:
-            if not stack or ts[stack[-1]].value != {")": "(", "]": "[", "}": "{"}[token.value]:
-                raise ValueError(f"unbalanced Rust delimiter at line {token.line}")
-            start = stack.pop()
-            result[start] = i
-    if stack:
-        raise ValueError(f"unclosed Rust delimiter at line {ts[stack[-1]].line}")
-    return result
+def inert_tokens(values, matched):
+    inert = set()
+    for index, name in enumerate(values):
+        if name in INERT_MACROS and index + 2 in matched and values[index + 1] == "!":
+            inert.update(range(index, matched[index + 2] + 1))
+    return inert
 
 
 def _namespaces(ts, matched):
@@ -263,11 +240,7 @@ def call_arguments(values, index):
     """Find the argument opener after an optional Rust turbofish."""
     cursor = index + 1
     if values[cursor:cursor + 2] == ["::", "<"]:
-        cursor += 2
-        depth = 1
-        while cursor < len(values) and depth:
-            depth += (values[cursor] == "<") - (values[cursor] == ">")
-            cursor += 1
+        cursor = type_arguments_end(values, cursor + 1)
     return cursor if values[cursor:cursor + 1] == ["("] else None
 
 
