@@ -79,7 +79,6 @@ async fn recover(channel_seed: u64, reply: Option<&str>, uploads: Vec<&str>) {
         &request,
         uploads,
         input_ingress::IntakeSource::Live,
-        false,
     );
     assert!(
         matches!(intake.await, Some(Intake::Pending(_))),
@@ -182,7 +181,6 @@ async fn boot_live_pending_auto_reset_catch_up_commits_once_and_preserves_metada
         &request,
         vec!["original local upload".into()],
         input_ingress::IntakeSource::Live,
-        false,
     )
     .await;
     let Some(Intake::Pending(pending)) = intake else {
@@ -599,7 +597,7 @@ fn existing_v2_boots_twice_and_commits_live_and_catch_up_inputs() {
             };
             assert_restored(&before);
             let live = live_request(channel, id(boot * 10, 500), None);
-            assert_eq!(input_ingress::intake(&fx.shared, &fx.provider, &live, vec![], input_ingress::IntakeSource::Live, false).await,
+            assert_eq!(input_ingress::intake(&fx.shared, &fx.provider, &live, vec![], input_ingress::IntakeSource::Live,).await,
                 Some(Intake::Accepted));
             let q = id(boot * 10 + 1, 150);
             let checkpoint = id(boot * 10, 300);
@@ -770,7 +768,6 @@ async fn outside_owner_commits_and_resets_refuse_stale_intake() {
             &request,
             vec![],
             input_ingress::IntakeSource::Live,
-            false,
         )
         .await;
         assert!(

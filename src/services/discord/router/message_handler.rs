@@ -24,7 +24,7 @@ use crate::services::discord::session_runtime::load_session_runtime_state;
 use crate::services::provider::CancelToken;
 use std::sync::Arc;
 use url::Url;
-mod attachments;
+pub(super) mod attachments;
 mod busy_retry;
 mod control;
 mod foreign_row;
