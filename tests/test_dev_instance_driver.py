@@ -631,7 +631,8 @@ class AgyRecordedObservationTests(unittest.TestCase):
             files.validate_tree(self.root)
             owner = files._open_dir(self.root)
             try:
-                self.assertIn(path.relative_to(self.root).parts, down._scan(owner, root=self.root))
+                entries = down._scan(owner, root=self.root)
+                self.assertIn(path.relative_to(self.root).parts, entries)
                 path.chmod(0o660)
                 with self.assertRaises(files.InstanceError):
                     files.validate_tree(self.root)
@@ -641,6 +642,11 @@ class AgyRecordedObservationTests(unittest.TestCase):
                     files.validate_tree(self.root)
                 with self.assertRaises(files.InstanceError):
                     down._scan(owner, root=self.root)
+                (self.root / "manifest.json").unlink()
+                (relay / "durable-end").unlink()
+                down._erase(owner, entries, root=self.root)
+                self.assertFalse(path.exists())
+                self.assertEqual(os.listdir(owner), [])
             finally:
                 os.close(owner)
 

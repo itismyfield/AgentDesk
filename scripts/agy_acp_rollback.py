@@ -106,14 +106,30 @@ def relay_is_listening(path):
         return None
     if not stat.S_ISSOCK(attributes.st_mode) or attributes.st_uid != os.geteuid():
         raise ValueError("recorded ACP relay endpoint is not an owned socket")
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
-        probe.settimeout(0.25)
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    cwd = os.open(".", flags)
+    try:
+        parent = os.open(path.parent, flags)
         try:
-            probe.connect(str(path))
-        except ConnectionRefusedError:
-            if metadata(path) != attributes:
-                raise ValueError("recorded ACP relay endpoint changed")
-            return False
+            os.fchdir(parent)
+            endpoint = Path(path.name)
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+                probe.settimeout(0.25)
+                if metadata(endpoint) != attributes:
+                    raise ValueError("recorded ACP relay endpoint changed")
+                try:
+                    probe.connect(path.name)
+                except ConnectionRefusedError:
+                    if metadata(endpoint) != attributes:
+                        raise ValueError("recorded ACP relay endpoint changed")
+                    return False
+        finally:
+            try:
+                os.fchdir(cwd)
+            finally:
+                os.close(parent)
+    finally:
+        os.close(cwd)
     return True
 
 

@@ -239,10 +239,10 @@ import sys
 import uuid
 
 sys.path.insert(0, sys.argv[1])
-from agy_acp_rollback import incompatible
+from agy_acp_rollback import incompatible, relay_is_listening
 
 base = Path(sys.argv[2])
-root, binary = base / "ag", base / "reader"
+root, binary = base / ("ag-" + "r" * 105), base / "reader"
 root.mkdir()
 execution, log_id = uuid.uuid4(), uuid.uuid4()
 relay = root / "ar" / execution.hex / "relay"
@@ -267,6 +267,8 @@ frame = len(payload).to_bytes(8, "big") + payload + bytes(32)
 (relay / "relay.log").write_bytes(frame)
 (relay / "durable-end").write_text(json.dumps({"log_id": str(log_id), "end": len(frame), "digest": [0] * 32}))
 
+endpoint = relay / "control.sock"
+assert len(os.fsencode(endpoint)) > 104
 with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
     original = os.getcwd()
     os.chdir(relay)
@@ -286,6 +288,9 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
             assert connection.recv(1) == b""
     reader()
     assert incompatible(root, str(binary)) is None
+    assert os.getcwd() == original
+assert relay_is_listening(endpoint) is False
+assert os.getcwd() == original
 
 reader(journal_versions=[])
 assert "journal" in incompatible(root, str(binary))
@@ -317,7 +322,7 @@ else:
     raise AssertionError("unreadable ACP O custody was treated as absent")
 PY_ACP
 then
-    pass "wire/log/procedure, O debt, steering and closed-custody compatibility"
+    pass "long relay path, wire/log/procedure, O debt, steering and closed-custody compatibility"
 else
     fail "recorded ACP compatibility probe"
 fi
