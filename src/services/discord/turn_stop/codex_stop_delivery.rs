@@ -749,17 +749,9 @@ fn deliver(
             if !held() {
                 return Err(Holder);
             }
-            let observe_foreground =
-                || ForegroundEvidence::observe(logical, &binding.output_path, Some(nonce), None);
-            let foreground = (*provider == ProviderKind::Claude).then(observe_foreground);
-            let judge = |evidence: ForegroundEvidence, screen: &str| {
-                evidence.for_herdr(
-                    &binding,
-                    nonce,
-                    identity.as_ref().and(state.turn_start.get()),
-                    screen,
-                )
-            };
+            let foreground = (*provider == ProviderKind::Claude).then(|| {
+                ForegroundEvidence::observe(logical, &binding.output_path, Some(nonce), None)
+            });
             let mut generation = SpentOnUnwind {
                 generation: Some(
                     token
@@ -774,7 +766,7 @@ fn deliver(
             if current.output_path != binding.output_path || !identity_current() {
                 return Err(Identity);
             }
-            let captured = match provider {
+            match provider {
                 ProviderKind::Claude => {
                     let screen = target.capture(-160).ok_or_else(|| {
                         unread.set(match identity {
@@ -783,7 +775,7 @@ fn deliver(
                         });
                         unobserved()
                     })?;
-                    let (evidence, structured) = judge(foreground.ok_or(Unobserved)?, &screen);
+                    let evidence = foreground.as_ref().ok_or(Unobserved)?;
                     let phase = evidence.phase(Some(&screen));
                     if phase != ClaudeTuiInterruptPhase::ActiveGeneration {
                         if identity.is_none() {
@@ -795,13 +787,12 @@ fn deliver(
                             provider,
                             (channel, logical.as_str(), nonce),
                             (&binding, &current),
-                            (structured, ready, active, draft),
+                            (evidence.foreground(), ready, active, draft),
                             phase,
                             &screen,
                         )));
                         return Err(Idle);
                     }
-                    Some((evidence, screen))
                 }
                 ProviderKind::Codex => {
                     let screen = target.capture_ansi(-160).ok_or_else(|| {
@@ -811,16 +802,14 @@ fn deliver(
                     if !crate::services::codex_tui::input::herdr_turn_in_progress(&screen) {
                         return Err(Idle);
                     }
-                    None
                 }
                 _ => return Err(NotAdmitted),
-            };
+            }
             target.pin(HerdrMutation::Cancel).map_err(|_| Gate)?;
             if !identity_current()
                 || !source_current()
-                || captured.is_some_and(|(evidence, screen)| {
-                    let (now, _) = judge(observe_foreground(), &screen);
-                    !evidence.still_active(&now) || !now.current()
+                || foreground.as_ref().is_some_and(|evidence| {
+                    !evidence.still_active(logical, &binding.output_path, Some(nonce))
                 })
             {
                 target.discard_pin();

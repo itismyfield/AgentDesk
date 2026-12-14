@@ -21,7 +21,7 @@ pub(super) fn spawn_blocking<R: Send + 'static>(
 
 pub(super) struct ForegroundEvidence {
     snapshot: Snapshot,
-    active: bool,
+    matches_source: bool,
 }
 
 impl ForegroundEvidence {
@@ -35,46 +35,25 @@ impl ForegroundEvidence {
         let snapshot = activity::observe_for_stop(session);
         let file = owned.map(|owned| (owned.source.dev, owned.source.ino));
         let channel = owned.map(|owned| owned.channel_id);
-        let active = owned.is_none_or(|owned| {
+        let matches_source = owned.is_none_or(|owned| {
             owned.provider == ShadowProvider::Claude && owned.source.path == path
         }) && snapshot.foreground_matches(path, nonce, file, channel);
-        Self { snapshot, active }
+        Self {
+            snapshot,
+            matches_source,
+        }
     }
 
-    #[cfg(unix)]
-    pub(super) fn for_herdr(
-        mut self,
-        binding: &crate::services::tui_prompt_dedupe::TuiRuntimeBinding,
-        nonce: &str,
-        start: Option<&crate::services::provider::cancel_token_claude_interrupt::HerdrTurnStart>,
-        screen: &str,
-    ) -> (Self, Option<crate::services::tui_turn_state::TuiTurnState>) {
-        use crate::services::provider::ProviderKind;
-        use crate::services::tui_turn_state::{TuiTurnState, runtime_binding_turn_state};
-
-        let structured = runtime_binding_turn_state(&ProviderKind::Claude, binding);
-        match structured {
-            Some(TuiTurnState::Idle) => self.active = false,
-            Some(TuiTurnState::Streaming | TuiTurnState::Unknown) if !self.active => {
-                self.active = start.is_some_and(|start| {
-                    start.execution_nonce == nonce
-                        && start.source == Path::new(&binding.output_path)
-                        && binding.relay_output_path() == binding.output_path
-                        && self.snapshot.herdr_stream_matches(start)
-                }) && (structured == Some(TuiTurnState::Streaming)
-                    || super::claude_stop_delivery::claude_tui_stop_pane_evidence(screen)
-                        == (false, true, false));
-            }
-            _ => {}
-        }
-        (self, structured)
+    pub(super) fn foreground(&self) -> Foreground {
+        self.snapshot.foreground
     }
 
     pub(super) fn phase(&self, screen: Option<&str>) -> ClaudeTuiInterruptPhase {
         use ClaudeTuiInterruptPhase::*;
         match self.snapshot.foreground {
-            _ if self.active
-                && screen.is_some_and(|screen| !super::claude_stop_pane::veto(screen)) =>
+            Foreground::Generating | Foreground::Tool
+                if self.matches_source
+                    && screen.is_some_and(|screen| !super::claude_stop_pane::veto(screen)) =>
             {
                 ActiveGeneration
             }
@@ -84,12 +63,13 @@ impl ForegroundEvidence {
         }
     }
 
-    pub(super) fn still_active(&self, now: &Self) -> bool {
-        self.active && now.active && self.snapshot.same_turn(&now.snapshot)
+    pub(super) fn still_active(&self, session: &str, path: &str, nonce: Option<&str>) -> bool {
+        let now = Self::observe(session, path, nonce, None);
+        self.matches_source && now.matches_source && self.snapshot.same_turn(&now.snapshot)
     }
 
     pub(super) fn current(&self) -> bool {
-        self.active && self.snapshot.try_current()
+        self.matches_source && self.snapshot.try_current()
     }
 }
 
@@ -130,7 +110,7 @@ impl TmuxForegroundProbe {
             .capture_screen(HostSessionRef::tmux(session), -160)
             .ok();
         let now = ForegroundEvidence::observe(session, &self.path, None, owned);
-        if !self.initial.still_active(&now)
+        if !self.initial.snapshot.same_turn(&now.snapshot)
             || now.phase(screen.as_deref()) != ClaudeTuiInterruptPhase::ActiveGeneration
         {
             return Err("Claude stop no longer has foreground permission".into());
