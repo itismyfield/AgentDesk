@@ -24,6 +24,12 @@ async fn pending_worker_owns_transition_between_actor_admission_and_inflight_sav
             relay_last_offset: None,
         },
     );
+    synthetic_start::tests::install_covering_watcher(
+        &shared,
+        channel,
+        logical,
+        transcript.to_str().unwrap(),
+    );
     let record: tui_direct_pending_start::TuiDirectPendingStart =
         serde_json::from_value(serde_json::json!({
             "provider": "claude",

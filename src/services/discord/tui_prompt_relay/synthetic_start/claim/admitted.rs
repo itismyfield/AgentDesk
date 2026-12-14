@@ -166,10 +166,10 @@ pub(super) async fn claim_tui_direct_synthetic_turn_prepared(
     // authority for the nonce persisted below and the allocation handed to the bridge.
     let active_snapshot = super::super::super::super::mailbox_snapshot(shared, channel_id).await;
     if active_snapshot.active_user_message_id != Some(anchor_message_id)
-        || active_snapshot.cancel_token.as_ref().is_none_or(|active| {
-            (mailbox_activation_occurred || relay_owner == ExternalInputRelayOwner::BridgeAdapter)
-                && !Arc::ptr_eq(active, &cancel_token)
-        })
+        || active_snapshot
+            .cancel_token
+            .as_ref()
+            .is_none_or(|active| mailbox_activation_occurred && !Arc::ptr_eq(active, &cancel_token))
     {
         return TuiDirectSyntheticTurnClaim::new(relay_owner, false);
     }
@@ -368,16 +368,10 @@ impl SyntheticClaimIdentity<'_> {
             // Rejected old pending records must never replace a current execution's lease.
             let mut lease = self.lease.clone();
             lease.relay_owner = owner;
-            let recorded = crate::services::tui_prompt_dedupe::record_external_input_turn_lease(
+            crate::services::tui_prompt_dedupe::record_external_input_turn_lease(
                 self.provider.as_str(),
                 self.tmux_session_name,
                 lease,
-            );
-            clear_external_input_bridge_lease_if_current(
-                self.provider,
-                self.tmux_session_name,
-                self.channel_id,
-                &recorded,
             );
         }
     }

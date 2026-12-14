@@ -48,8 +48,6 @@ pub(in crate::services::discord::tui_prompt_relay) fn tui_direct_watcher_can_own
     }
 }
 
-/// Owner stamped on a new TUI-direct synthetic row. The sink only gets a session-bound
-/// turn's frames from a live tmux watcher reading this output, else the bridge tail delivers.
 pub(in crate::services::discord::tui_prompt_relay) fn tui_direct_synthetic_relay_owner(
     watcher_can_own: bool,
     session_bound_discord_delivery_enabled: bool,
@@ -63,30 +61,6 @@ pub(in crate::services::discord::tui_prompt_relay) fn tui_direct_synthetic_relay
     } else {
         ExternalInputRelayOwner::BridgeAdapter
     }
-}
-
-pub(in crate::services::discord::tui_prompt_relay) fn tui_direct_synthetic_inflight_active_for_prompt(
-    provider: &str,
-    channel_id: ChannelId,
-    tmux_session_name: &str,
-) -> bool {
-    let Some(provider) = ProviderKind::from_str(provider) else {
-        return false;
-    };
-    tui_direct_synthetic_inflight_matches(
-        super::super::super::inflight::load_inflight_state(&provider, channel_id.get()).as_ref(),
-        tmux_session_name,
-    )
-}
-
-fn tui_direct_synthetic_inflight_matches(
-    state: Option<&InflightTurnState>,
-    tmux_session_name: &str,
-) -> bool {
-    state.is_some_and(|state| {
-        state.turn_source == TurnSource::ExternalInput
-            && state.tmux_session_name.as_deref() == Some(tmux_session_name)
-    })
 }
 
 /// A passive synthetic claim has resolved away from the BridgeAdapter once

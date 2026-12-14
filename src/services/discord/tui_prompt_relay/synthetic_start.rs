@@ -17,19 +17,60 @@ pub(in crate::services::discord) use ownership::synthetic_start_offset_carry_for
 #[cfg(unix)]
 pub(super) use ownership::wait_for_tui_direct_synthetic_non_bridge_claim;
 pub(super) use ownership::{
-    TuiDirectSyntheticTurnClaim, tui_direct_synthetic_inflight_active_for_prompt,
-    tui_direct_synthetic_relay_owner, tui_direct_watcher_can_own_output,
+    TuiDirectSyntheticTurnClaim, tui_direct_synthetic_relay_owner,
+    tui_direct_watcher_can_own_output,
 };
 use stale_reclaim::release_reclaimable_stale_synthetic_mailbox_owner_if_current;
 pub(super) use stale_reclaim::release_stale_ownerless_tui_direct_mailbox_if_current;
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::services::discord::inflight::{self, InflightTurnState, TurnSource};
     use crate::services::discord::mailbox_try_start_turn_kinded;
     use crate::services::turn_orchestrator::ActiveTurnKind;
     use ::serenity::model::id::{MessageId, UserId};
+
+    pub(in crate::services::discord::tui_prompt_relay) fn install_covering_watcher(
+        shared: &SharedData,
+        channel: ChannelId,
+        tmux: &str,
+        output: &str,
+    ) {
+        use crate::services::discord::{TmuxWatcherHandle, tmux_watcher_now_ms};
+        shared.tmux_watchers.insert(
+            channel,
+            TmuxWatcherHandle {
+                tmux_session_name: tmux.into(),
+                output_path: output.into(),
+                paused: Arc::default(),
+                resume_offset: Arc::default(),
+                cancel: Arc::default(),
+                pause_epoch: Arc::default(),
+                turn_delivered: Arc::default(),
+                last_heartbeat_ts_ms: Arc::new(std::sync::atomic::AtomicI64::new(
+                    tmux_watcher_now_ms(),
+                )),
+            },
+        );
+    }
+
+    #[cfg(unix)]
+    pub(in crate::services::discord::tui_prompt_relay) async fn restore_legacy_claim(
+        shared: &Arc<SharedData>,
+        mut row: InflightTurnState,
+    ) -> Arc<CancelToken> {
+        let token = seed_synthetic_mailbox_owner(
+            shared,
+            ChannelId::new(row.channel_id),
+            MessageId::new(row.user_msg_id),
+        )
+        .await;
+        row.turn_nonce = token.turn_nonce().map(str::to_owned);
+        inflight::save_inflight_state(&row).unwrap();
+        assert!(bridge_handoff::record(&row, Some(&token), None));
+        token
+    }
 
     pub(super) fn synthetic_owner() -> UserId {
         UserId::new(TUI_DIRECT_SYNTHETIC_OWNER_USER_ID)
@@ -314,6 +355,7 @@ mod tests {
         stale_id: MessageId,
         lease_turn_id: &str,
     ) -> Arc<CancelToken> {
+        install_covering_watcher(shared, channel_id, tmux, "");
         let record = crate::services::discord::tui_direct_pending_start::TuiDirectPendingStart {
             hosted_source: None,
             provider: provider.as_str().into(),
@@ -529,6 +571,7 @@ mod tests {
         let shared = crate::services::discord::make_shared_data_for_tests();
         let channel_id = ChannelId::new(4_019_230);
         let tmux = "AgentDesk-claude-4019-adopt";
+        install_covering_watcher(&shared, channel_id, tmux, "");
         let anchor_id = MessageId::new(4_019_330);
         let mut lease = ExternalInputRelayLease::unassigned(Some(channel_id.get()));
         lease.session_key = Some("session-4019-adopt".to_string());
@@ -582,6 +625,7 @@ mod tests {
         let shared = crate::services::discord::make_shared_data_for_tests();
         let channel_id = ChannelId::new(5_071_923);
         let tmux = "AgentDesk-5071-foreign-adoption";
+        install_covering_watcher(&shared, channel_id, tmux, "");
         let anchor_id = MessageId::new(5_071_924);
         let token = seed_synthetic_mailbox_owner(&shared, channel_id, anchor_id).await;
         let mut state = synthetic_state(channel_id, anchor_id, tmux, false);

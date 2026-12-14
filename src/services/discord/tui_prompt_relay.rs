@@ -94,10 +94,10 @@ use self::relay_ownership::external_input_relay_owner_for_watchers;
 use self::relay_ownership::resolved_codex_idle_relay_binding;
 use self::relay_ownership::{
     RelayEmissionKind, TuiDirectObservedLeaseEarlyReturnGuard, claim_should_adopt_relay_owner,
-    clear_external_input_bridge_lease_if_current, clear_observed_external_turn_lease_if_current,
-    external_input_relay_binding, external_input_relay_output_path,
-    external_input_relay_start_offset, parse_external_input_relay_owner,
-    record_observed_external_turn_lease, session_bound_discord_delivery_enabled,
+    clear_observed_external_turn_lease_if_current, external_input_relay_binding,
+    external_input_relay_output_path, external_input_relay_start_offset,
+    parse_external_input_relay_owner, record_observed_external_turn_lease,
+    session_bound_discord_delivery_enabled,
 };
 
 mod synthetic_orphan_reclaim; // #3982 orphan-at-birth reclaim trigger (see module doc)
@@ -107,13 +107,11 @@ pub(in crate::services::discord) use synthetic_start::bridge_handoff::capture_do
 mod synthetic_start_wiring; // #4002 shared Path-X wiring with #4082 neutral-note gate
 #[cfg(test)]
 use self::synthetic_start::build_tui_direct_synthetic_inflight_state;
+use self::synthetic_start::restore_pending_starts;
 #[cfg(test)]
 pub(in crate::services::discord) use self::synthetic_start::synthetic_start_offset_carry_forward;
 #[cfg(unix)]
 use self::synthetic_start::wait_for_tui_direct_synthetic_non_bridge_claim;
-use self::synthetic_start::{
-    restore_pending_starts, tui_direct_synthetic_inflight_active_for_prompt,
-};
 #[cfg(all(test, unix))]
 pub(in crate::services::discord) use super::watcher_lifecycle_decision::tui_direct_watcher_synthetic_inflight_matches;
 
@@ -338,15 +336,31 @@ pub(super) async fn relay_observed_prompt(shared: &Arc<SharedData>, prompt: Obse
     else {
         return;
     };
-    // #3811: TUI-direct is an id-0 synthetic turn — clear any stale interactive 요청 anchor.
-    let live_events = &shared.ui.placeholder_live_events;
-    live_events.set_turn_request_anchor(channel_id, None, None);
-    let mut lease = record_observed_external_turn_lease(shared, &prompt, channel_id);
+    let has_consumer = relay_prompt_decision.starts_external_turn_lifecycle()
+        && synthetic_start::claim::synthetic_relay_has_consumer(
+            shared,
+            &prompt.provider,
+            channel_id,
+            &prompt.tmux_session_name,
+        );
+    let mut lease = if has_consumer {
+        shared
+            .ui
+            .placeholder_live_events
+            .set_turn_request_anchor(channel_id, None, None);
+        record_observed_external_turn_lease(shared, &prompt, channel_id)
+    } else {
+        ExternalInputRelayLease::unassigned(Some(channel_id.get()))
+    };
     let mut observed_lease_early_return_guard = TuiDirectObservedLeaseEarlyReturnGuard::arm(
         &prompt.provider,
         &prompt.tmux_session_name,
         channel_id,
-        lease.generation,
+        if has_consumer {
+            lease.generation
+        } else {
+            prompt.external_input_lease_generation
+        },
     );
     let Some(task_gate) = task_notification_prompt::resolve_gate(
         shared,
@@ -362,34 +376,12 @@ pub(super) async fn relay_observed_prompt(shared: &Arc<SharedData>, prompt: Obse
     };
     let notify_http = task_gate.notify_http;
     let task_card_anchor = task_gate.card_anchor;
-    // #3164 / #750 invariant: the `⏳` MUST be added by the SAME bot identity that
-    // later removes it (the shared reaction remove path only removes `@me`; a
-    // different bot leaves the hourglass forever). The note BODY may be any bot
-    // (`notify_http`), but the reaction never falls back to it — on resolve failure
-    // we skip the add (warn). R2 issue-1: resolve the add-bot from the SAME source
-    // the completion removes with (this relay's `serenity_http_or_token_fallback()`,
-    // the watcher's `http`), NOT a name-only `resolve_bot_http` (which in a multi-
-    // runtime/same-provider deployment can pick a DIFFERENT account and re-break add≡remove).
-    let command_http = shared.serenity_http_or_token_fallback();
-    if command_http.is_none() {
-        tracing::warn!(
-            provider = %prompt.provider,
-            channel_id = channel_id.get(),
-            turn_id = lease.turn_id.as_deref().unwrap_or(""),
-            session_key = lease.session_key.as_deref().unwrap_or(""),
-            relay_owner = lease.relay_owner.as_str(),
-            runtime_kind = lease.runtime_kind.map(RuntimeHandoffKind::as_str).unwrap_or("unknown"),
-            "skipping TUI-direct ⏳ reaction; provider serenity http unavailable \
-             (adding with a different bot would leave an un-removable hourglass)"
-        );
-    }
     // #5188 (R3): kind-aware gate — a session-resetting `/clear` joins the
     // passive classes; its inflight was pinned to a transcript about to freeze.
     let suppresses_user_turn_lifecycle = injected_prompt_suppresses_user_turn_lifecycle(
         injected_class,
         relay_prompt_decision.slash_command_kind.as_deref(),
     );
-    let deferred_synthetic_start: bool;
     if suppresses_user_turn_lifecycle {
         // #3178/#5188: SystemContinuation and a session-resetting `/clear` render
         // a neutral note and stop there — no anchor, no ⏳, no synthetic inflight.
@@ -454,6 +446,10 @@ pub(super) async fn relay_observed_prompt(shared: &Arc<SharedData>, prompt: Obse
                 }
             }
         };
+        if !has_consumer {
+            return;
+        }
+        let command_http = shared.serenity_http_or_token_fallback();
         let synthetic_anchor =
             synthetic_start_wiring::establish_tui_direct_synthetic_lifecycle_anchor(
                 shared,
@@ -516,16 +512,26 @@ pub(super) async fn relay_observed_prompt(shared: &Arc<SharedData>, prompt: Obse
                 ),
             "passive system injections must not reach active-turn handling",
         );
-        deferred_synthetic_start = synthetic_start_wiring::wire_tui_direct_synthetic_turn_start(
+        let owns_lifecycle = synthetic_start_wiring::wire_tui_direct_synthetic_turn_start(
             shared,
             channel_id,
             &prompt,
             anchor_message_id,
-            synthetic_anchor.owned_placeholder,
-            &relay_prompt_decision,
             &mut lease,
         )
         .await;
+        if owns_lifecycle {
+            observed_lease_early_return_guard.disarm();
+        } else {
+            synthetic_start_wiring::release_unclaimed_observation(
+                shared,
+                channel_id,
+                &prompt,
+                synthetic_anchor,
+                lease.generation,
+            )
+            .await;
+        }
         tracing::info!(
             provider = %prompt.provider,
             channel_id = channel_id.get(),
@@ -535,17 +541,8 @@ pub(super) async fn relay_observed_prompt(shared: &Arc<SharedData>, prompt: Obse
             relay_owner = lease.relay_owner.as_str(),
             runtime_kind = lease.runtime_kind.map(RuntimeHandoffKind::as_str).unwrap_or("unknown"),
             anchor_message_id = anchor_message_id.get(),
-            synthetic_inflight = tui_direct_synthetic_inflight_active_for_prompt(&prompt.provider, channel_id, &prompt.tmux_session_name),
+            owns_lifecycle,
             "SSH-direct TUI prompt notified; runtime relay attached synthetic ownership when possible"
-        );
-    }
-    observed_lease_early_return_guard.disarm();
-    if !deferred_synthetic_start && let Some(provider) = ProviderKind::from_str(&prompt.provider) {
-        clear_external_input_bridge_lease_if_current(
-            &provider,
-            &prompt.tmux_session_name,
-            channel_id,
-            &lease,
         );
     }
 }

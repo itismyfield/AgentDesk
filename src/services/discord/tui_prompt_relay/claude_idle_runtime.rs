@@ -1,3 +1,4 @@
+use super::super::inflight::synthetic_claim::clear_external_input_bridge_lease_if_current;
 #[cfg(unix)]
 use super::super::recovery_engine::recover_idle_partial_response;
 use super::*;

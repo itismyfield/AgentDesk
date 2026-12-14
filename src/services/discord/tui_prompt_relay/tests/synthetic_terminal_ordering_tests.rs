@@ -47,11 +47,11 @@ fn synthetic_terminal_duplicate_finalizer_preserves_same_nonce_recovery_actor() 
             lease.runtime_kind = Some(runtime);
             let lease = crate::services::tui_prompt_dedupe::record_external_input_turn_lease(
                 provider.as_str(), tmux, lease);
-            assert!(synthetic_start::claim_tui_direct_synthetic_turn(
-                &shared, &provider, channel, tmux, "terminal ordering prompt", anchor, &lease,
-            ).await.claimed);
-            let original_actor = crate::services::discord::mailbox_snapshot(&shared, channel)
-                .await.cancel_token.expect("synthetic admission retains A");
+            let legacy_row = build_tui_direct_synthetic_inflight_state(
+                provider.clone(), channel, anchor, None, "terminal ordering prompt", tmux,
+                Some(&output), 0, &lease, RelayOwnerKind::None,
+            );
+            let original_actor = synthetic_start::tests::restore_legacy_claim(&shared, legacy_row).await;
             let original_row = crate::services::discord::inflight::load_inflight_state_read_only(
                 &provider, channel.get()).expect("synthetic admission persists A's row");
             assert_eq!(original_actor.turn_nonce(), original_row.turn_nonce.as_deref());

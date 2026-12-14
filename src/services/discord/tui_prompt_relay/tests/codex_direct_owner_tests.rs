@@ -258,6 +258,131 @@ pub(super) fn turn(n: u32) -> String {
 }
 
 #[test]
+fn codex_direct_prompt_without_terminal_consumer_keeps_only_its_notice() {
+    use crate::services::discord::{
+        mailbox_snapshot, mailbox_try_start_turn, tui_direct_pending_start,
+    };
+    use crate::services::tui_prompt_dedupe as dedupe;
+
+    run(|root| {
+        Box::pin(async move {
+            dedupe::reset_state_for_tests();
+            enable_session_bound_delivery();
+            let registry = Arc::new(crate::services::discord::health::HealthRegistry::new());
+            let mut shared =
+                crate::services::discord::make_shared_data_for_tests_with_storage(None);
+            let runtime = Arc::get_mut(&mut shared).unwrap();
+            runtime.provider = ProviderKind::Codex;
+            runtime.health_registry = (&registry).into();
+            let codex =
+                CodexChannel::new(&shared, &root, 5_704_980, "AgentDesk-codex-5704-unowned");
+            {
+                let mut settings = shared.settings.write().await;
+                settings.provider = ProviderKind::Codex;
+                settings.allowed_channel_ids = vec![codex.channel.get()];
+            }
+            registry.register("codex".into(), shared.clone()).await;
+            let (requests, http, _server) = recording_discord(codex.channel.get()).await;
+            let _rest = crate::services::discord::shared_state::test_rest::install(http);
+            assert!(!crate::services::tui_o::turn_mode::transcript_turns(
+                codex.channel.get()
+            ));
+
+            let native_turn = turn(4);
+            append(&codex.rollout, &opening(&native_turn, PROMPT));
+            let lease = codex.lease(&shared);
+            assert_eq!(lease.relay_owner, ExternalInputRelayOwner::BridgeAdapter);
+            let claim = codex.claim(&shared, 5_704_981, &lease).await;
+            assert_eq!(claim.relay_owner, ExternalInputRelayOwner::BridgeAdapter);
+            assert!(!claim.claimed);
+            assert!(codex.row().is_none());
+
+            let prompt = ObservedTuiPrompt {
+                provider: "codex".into(),
+                tmux_session_name: codex.tmux.clone(),
+                prompt: PROMPT.into(),
+                source_event_id: None,
+                observed_at: chrono::Utc::now(),
+                external_input_lease_generation: lease.generation,
+                ssh_direct_observation_generation:
+                    dedupe::SSH_DIRECT_OBSERVATION_GENERATION_UNRECORDED,
+                hook_prompt_id: None,
+                row_prompt_id: None,
+                native_turn_id: Some(native_turn),
+                steer_echo: false,
+                hosted_source: None,
+            };
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                super::super::relay_observed_prompt(&shared, prompt),
+            )
+            .await
+            .unwrap();
+
+            let route = format!("/channels/{}/", codex.channel.get());
+            let writes: Vec<_> = requests
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(method, path, _)| method != "GET" && path.contains(&route))
+                .cloned()
+                .collect();
+            let [(method, path, body)] = writes.as_slice() else {
+                panic!("{writes:?}")
+            };
+            assert_eq!(method, "POST");
+            assert!(path.ends_with("/messages"));
+            assert!(body.contains(PROMPT));
+            assert!(
+                dedupe::prompt_anchor_for_response("codex", &codex.tmux, codex.channel.get())
+                    .is_none()
+            );
+            assert!(
+                dedupe::external_input_relay_lease("codex", &codex.tmux, codex.channel.get())
+                    .is_none()
+            );
+            assert!(
+                tui_direct_pending_start::load_all()
+                    .into_iter()
+                    .all(|record| record.channel_id != codex.channel.get())
+            );
+            assert!(
+                inflight::load_inflight_state_read_only(&ProviderKind::Codex, codex.channel.get())
+                    .is_none()
+            );
+            assert!(
+                mailbox_snapshot(&shared, codex.channel)
+                    .await
+                    .active_user_message_id
+                    .is_none()
+            );
+            let next = MessageId::new(1_570_400_000_000_982);
+            assert!(
+                mailbox_try_start_turn(
+                    &shared,
+                    codex.channel,
+                    Arc::new(CancelToken::new()),
+                    serenity::UserId::new(42),
+                    next,
+                )
+                .await
+            );
+            assert_eq!(
+                mailbox_snapshot(&shared, codex.channel)
+                    .await
+                    .active_user_message_id,
+                Some(next)
+            );
+            crate::services::tmux_diagnostics::set_pane_liveness_override_for_tests(
+                &codex.tmux,
+                None,
+            );
+            dedupe::clear_tmux_runtime_binding(&codex.tmux);
+        })
+    });
+}
+
+#[test]
 fn codex_idle_scan_does_not_start_a_legacy_body_tail() {
     use crate::services::discord::outbound::o_writer_io::{ChannelLeases, GatewayPort};
     use crate::services::tui_o::{
@@ -398,20 +523,20 @@ async fn check_claims_unchanged(root: PathBuf) {
         &repeat.tmux,
         lease,
     );
-    assert!(
-        synthetic_start::claim_tui_direct_synthetic_turn_inner::<false>(
-            &shared,
-            &ProviderKind::Codex,
-            repeat.channel,
-            &repeat.tmux,
-            (PROMPT, MessageId::new(5_704_601)),
-            &lease,
-            (None, Some(&next)),
-        )
-        .await
-        .0
-        .claimed
+    let mut legacy_row = build_tui_direct_synthetic_inflight_state(
+        ProviderKind::Codex,
+        repeat.channel,
+        MessageId::new(5_704_601),
+        None,
+        PROMPT,
+        &repeat.tmux,
+        Some(&repeat.rollout),
+        cursor,
+        &lease,
+        RelayOwnerKind::None,
     );
+    legacy_row.native_turn_id = Some(next.clone());
+    synthetic_start::tests::restore_legacy_claim(&shared, legacy_row).await;
     let row_before = repeat.row().expect("claim");
     assert_eq!(row_before.turn_start_offset, Some(cursor));
     assert_eq!(row_before.native_turn_id.as_deref(), Some(next.as_str()));
@@ -450,6 +575,10 @@ async fn check_claims_unchanged(root: PathBuf) {
         chrono::Utc::now(),
     );
     let lease = rebinding.lease(&shared);
+    shared.tmux_watchers.insert(
+        rebinding.channel,
+        live_watcher(&rebinding.tmux, rebinding.rollout.to_str().unwrap()),
+    );
     assert!(!rebinding.claim(&shared, 5_704_303, &lease).await.claimed);
     super::super::CODEX_IDLE_ROLLOUT_RELAY_STARTED.store(false, Ordering::Release);
     super::super::spawn_codex_idle_rollout_relay(shared.clone());

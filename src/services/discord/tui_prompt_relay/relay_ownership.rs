@@ -6,8 +6,6 @@ pub(super) enum RelayEmissionKind {
     ObservedPrompt,
 }
 
-pub(super) use super::super::inflight::synthetic_claim::clear_external_input_bridge_lease_if_current;
-
 /// Early-return RAII guard for [`relay_observed_prompt`]: armed right after
 /// [`record_observed_external_turn_lease`] records & stores a (possibly
 /// `BridgeAdapter`-owned, hence delivery-blocking) lease, it clears that exact

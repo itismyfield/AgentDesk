@@ -91,6 +91,9 @@ fn assert_no_legacy_start() {
 async fn a_codex_observation_not_yet_awaited_waits_on_the_start_lock_before_persisting() {
     let temp = tempfile::tempdir().unwrap();
     let _env = crate::config::set_agentdesk_root_for_test(temp.path());
+    let _dedupe = crate::services::tui_prompt_dedupe::TEST_LOCK
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
     let deferred = adopted_and_selected(Adoption::Deferred);
     let shared = crate::services::discord::make_shared_data_for_tests();
     let (prompt, decision, mut lease) = observed(&shared).await;
@@ -98,8 +101,25 @@ async fn a_codex_observation_not_yet_awaited_waits_on_the_start_lock_before_pers
     let confirming = lock.try_lock().unwrap();
     let anchor = MessageId::new(940_000_000_005_303);
     let channel_id = ChannelId::new(CHANNEL);
+    shared
+        .turn_view_reconciler
+        .record_test_reactions(Arc::new(serenity::Http::new("fixture-token")));
+    let lifecycle_anchor = establish_tui_direct_synthetic_lifecycle_anchor(
+        &shared,
+        None,
+        channel_id,
+        &prompt,
+        anchor,
+        &decision,
+        lease.generation,
+    )
+    .await;
     let wiring = wire_tui_direct_synthetic_turn_start(
-        &shared, channel_id, &prompt, anchor, false, &decision, &mut lease,
+        &shared,
+        channel_id,
+        &prompt,
+        lifecycle_anchor.message_id,
+        &mut lease,
     );
     tokio::pin!(wiring);
     for _ in 0..8 {
@@ -115,6 +135,33 @@ async fn a_codex_observation_not_yet_awaited_waits_on_the_start_lock_before_pers
     let _confirmed = TestConfirmation::confirmed(CHANNEL);
     drop(confirming);
 
-    assert!(wiring.await, "the observer stands down without a tail");
+    assert!(
+        !wiring.await,
+        "the observer stands down without a Legacy claim"
+    );
+    release_unclaimed_observation(
+        &shared,
+        channel_id,
+        &prompt,
+        lifecycle_anchor,
+        lease.generation,
+    )
+    .await;
     assert_no_legacy_start();
+    assert!(
+        crate::services::tui_prompt_dedupe::prompt_anchor_for_response(
+            "codex",
+            &prompt.tmux_session_name,
+            CHANNEL,
+        )
+        .is_none()
+    );
+    let hourglass: Vec<_> = shared
+        .turn_view_reconciler
+        .ops()
+        .into_iter()
+        .filter(|op| op.target.message_id == anchor && op.emoji == '⏳')
+        .map(|op| op.add)
+        .collect();
+    assert_eq!(hourglass, [true, false]);
 }

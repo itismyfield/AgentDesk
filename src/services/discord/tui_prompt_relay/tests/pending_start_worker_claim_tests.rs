@@ -24,6 +24,12 @@ async fn pending_start_worker_writes_its_claimed_row_and_consumes_the_record() {
             relay_last_offset: None,
         },
     );
+    synthetic_start::tests::install_covering_watcher(
+        &shared,
+        channel,
+        tmux,
+        transcript.to_str().unwrap(),
+    );
     let anchor = 6_325_961u64;
     let record = tui_direct_pending_start::TuiDirectPendingStart {
         hosted_source: None,

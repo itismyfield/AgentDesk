@@ -9,7 +9,6 @@ pub(in crate::services::discord::tui_prompt_relay) fn defer_synthetic_turn_start
     prompt: &ObservedTuiPrompt,
     anchor_message_id: MessageId,
     lease: &ExternalInputRelayLease,
-    captured_source: Option<(String, u64)>,
 ) {
     let now_ms = chrono::Utc::now().timestamp_millis().max(0) as u64;
     let record = super::super::super::tui_direct_pending_start::TuiDirectPendingStart {
@@ -27,7 +26,7 @@ pub(in crate::services::discord::tui_prompt_relay) fn defer_synthetic_turn_start
         observed_at_ms: prompt.observed_at.timestamp_millis().max(0) as u64,
         state: super::super::super::tui_direct_pending_start::PendingStartState::Waiting,
         attempt_count: 0,
-        captured_source,
+        captured_source: None,
         native_turn_id: prompt.native_turn_id.clone(),
         hosted_source: lease.hosted_source.clone(),
         hosted_source_checked: true,
@@ -152,7 +151,6 @@ pub(in crate::services::discord::tui_prompt_relay) fn pending_start_claim_fn()
                 ),
             )
             .await
-            .0
             .claimed
         })
     })

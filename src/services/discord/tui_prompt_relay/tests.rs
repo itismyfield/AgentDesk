@@ -1,3 +1,4 @@
+use super::super::inflight::synthetic_claim::clear_external_input_bridge_lease_if_current;
 use super::injected_prompt_policy::slash_command_control_kind;
 use super::*;
 #[cfg(unix)]
@@ -955,9 +956,13 @@ async fn observed_prompt_note_on_wire(active_loop: bool) -> serde_json::Value {
     registry.register("claude".into(), shared.clone()).await;
     let _http = super::super::shared_state::test_rest::install(api.http.clone());
     let tmux = format!("p2-mentions-{}", uuid::Uuid::new_v4());
-    shared
-        .tmux_watchers
-        .restore_owner_channel_for_tmux_session(&tmux, channel);
+    if active_loop {
+        synthetic_start::tests::install_covering_watcher(&shared, channel, &tmux, "");
+    } else {
+        shared
+            .tmux_watchers
+            .restore_owner_channel_for_tmux_session(&tmux, channel);
+    }
     let body = if active_loop {
         "/loop @everyone @here <@&5678> <@1234> inspect relay"
     } else {
