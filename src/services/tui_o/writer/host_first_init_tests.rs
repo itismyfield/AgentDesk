@@ -159,13 +159,6 @@ async fn a_gate_closed_before_the_held_write_creates_nothing_until_owned_again()
     harness.gate.acquired();
     let _selected = test_override::force_candidates(&[(HELD, ClaudeTui)]);
     let (io, ready) = (TestIo::over(&harness), Arc::new(Readiness::default()));
-    let len = delivered.len() as u64;
-    let legacy = Cursor {
-        path,
-        cursor: len,
-        frontier: len,
-    };
-    *io.legacy.lock().unwrap() = Some(Arc::new(legacy));
     let closing = Arc::clone(&harness.gate);
     let reached = Arc::new(AtomicBool::new(false));
     let seen = Arc::clone(&reached);
@@ -183,7 +176,7 @@ async fn a_gate_closed_before_the_held_write_creates_nothing_until_owned_again()
     );
     assert_eq!(io.alarms.halted(), []);
     assert_eq!(io.alarms.released(), []);
-    assert_eq!(adoption(HELD), Adoption::Pending);
+    assert_eq!(adoption(HELD), Adoption::Deferred);
     harness.gate.acquired();
     polls(3).await;
     assert_eq!(
@@ -270,33 +263,10 @@ async fn a_transition_waits_while_its_activation_waits_on_the_serial_lock() {
 }
 
 #[cfg(unix)]
-struct EndedBoot(bool);
-
-#[cfg(unix)]
-impl LegacyView for EndedBoot {
-    fn started(&self) -> bool {
-        true
-    }
-
-    fn cursor(&self, _: &str) -> LegacyCursor {
-        LegacyCursor::NoPane
-    }
-
-    fn frontier(&self, _: u64, _: &str, _: u64) -> Option<u64> {
-        None
-    }
-
-    fn tail_running(&self, _: &str) -> bool {
-        false
-    }
-
-    fn session_ended(&self, _: &str) -> Result<bool, String> {
-        Ok(self.0)
-    }
-}
-
-#[cfg(unix)]
 async fn cold_claude_boot(channel: u64, pending: bool) {
+    use crate::services::tui_o::writer::{ProducerObservation, ProducerPresence};
+    use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
+
     let runtime = crate::config::TestRuntimeRootGuard::new();
     let hosts = crate::config::session_hosts::force_for_test(None, &[(channel, "local")]);
     let config = serde_json::from_value(serde_json::json!({
@@ -327,13 +297,26 @@ async fn cold_claude_boot(channel: u64, pending: bool) {
     let old = source_id_for(&old_native, &path).unwrap();
     std::fs::remove_file(&path).unwrap();
 
-    let bind = |seq, new, old| {
+    let prepare = |native: &str| {
+        PreparedIncarnation::prepare_at(
+            "claude",
+            &tmux,
+            Some(channel),
+            Some(native),
+            false,
+            Some(root.to_owned()),
+        )
+        .unwrap()
+        .context
+        .execution_nonce
+    };
+    let bind = |seq, new, old, nonce: &str| {
         let event = p5::BindingEvent {
             seq,
             channel_id: channel,
             provider: "claude".into(),
             tmux_session: tmux.clone(),
-            execution_nonce: Some(uuid::Uuid::new_v4().simple().to_string()),
+            execution_nonce: Some(nonce.into()),
             old,
             new,
             cause: p5::BindingCause::Startup,
@@ -348,10 +331,12 @@ async fn cold_claude_boot(channel: u64, pending: bool) {
         bytes.push(b'\n');
         bytes
     };
-    let mut history = bind(1, p5::BindingTarget::Source(old.clone()), None);
+    let mut retired = prepare(&old_native);
+    let mut history = bind(1, p5::BindingTarget::Source(old.clone()), None, &retired);
     if pending {
         let session = uuid::Uuid::new_v4().to_string();
         let pending_path = root.join(format!("{session}.jsonl"));
+        retired = prepare(&session);
         history.extend(bind(
             2,
             p5::BindingTarget::Pending {
@@ -359,13 +344,17 @@ async fn cold_claude_boot(channel: u64, pending: bool) {
                 payload_transcript_path: Some(pending_path.display().to_string()),
             },
             Some(old.clone()),
+            &retired,
         ));
     }
     p5_log(root, channel, &history);
 
     harness.gate.acquired();
     let io = TestIo::for_late_adoption(&harness);
-    *io.legacy.lock().unwrap() = Some(Arc::new(EndedBoot(true)));
+    *io.producer.lock().unwrap() = ProducerObservation {
+        presence: ProducerPresence::Absent,
+        incarnation: Some(retired),
+    };
     let readiness = Arc::new(Readiness::default());
     assert!(cutover::intake_route::prelaunch_reserved(channel));
     let changed = Arc::new(AtomicBool::new(false));
@@ -536,8 +525,7 @@ fn a_retired_herdr_pending_closes_the_older_own_pane_prefix_at_boot() {
             },
         ),
     ];
-    let held =
-        |events: &[BindingEvent], end| !only_dead_pending(&EndedBoot(false), events, CHANNEL, end);
+    let held = |events: &[BindingEvent], end| !only_dead_pending(events, CHANNEL, end);
     assert!(held(&events, None));
     assert!(held(&events, Some(old.context.execution_nonce.as_str())));
     assert!(!held(&events, Some(nonce)));

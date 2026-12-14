@@ -15,14 +15,16 @@ use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::shadow::capture::{FileMatch, file_match};
 use crate::services::tui_o::shadow::{ShadowProvider, SourceId};
 use crate::services::tui_o::store::{ChannelStore, InitSource, OStore};
-use crate::services::tui_o::writer::activation::{self, ActivationFacts};
-use crate::services::tui_o::writer::adoption::{self, LegacyView, logged};
+use crate::services::tui_o::writer::activation;
+use crate::services::tui_o::writer::adoption::{self, logged};
 use crate::services::tui_o::writer::binding::{
     BindingEvent, BindingEvents, BindingRecord, BindingTarget,
 };
 use crate::services::tui_o::writer::codex_adoption::scan::{Scanned, scan};
 use crate::services::tui_o::writer::codex_adoption::{Parse, Suffix};
+use crate::services::tui_o::writer::rotation::bound_source;
 use crate::services::tui_o::writer::{ProducerPresence, deferred, late_adopt, renumbered};
+use crate::services::tui_prompt_dedupe::binding_events::claude_fold;
 
 use super::recover::{Recovered, recover_boot};
 
@@ -72,15 +74,32 @@ pub(super) async fn start<I: HostIo>(
         if unless_stopped(stopping, late).await != Some(true) {
             return None;
         }
-    } else {
-        let held = provider == ShadowProvider::Claude && adoption::holds_output(&*log, channel);
-        let legacy = held.then(|| io.legacy());
-        if let Some(legacy) = &legacy
-            && unless_stopped(stopping, adoption::legacy_started(&**legacy)).await != Some(true)
-        {
-            release(candidate, &alarms, channel, "legacy cursor not established");
+    } else if provider == ShadowProvider::Claude && adoption::holds_output(&*log, channel) {
+        if !candidate.defer(channel) {
+            stop(
+                candidate,
+                &alarms,
+                channel,
+                &format!(
+                    "first activation: adoption is already {:?}",
+                    candidate.peek()
+                ),
+            );
             return None;
         }
+        let waiting = deferred::Waiting {
+            io: &**io,
+            channel,
+            provider,
+            candidate,
+            gate: &**gate,
+            store: &fresh,
+            log: &*log,
+        };
+        if unless_stopped(stopping, deferred::retry(waiting)).await != Some(true) {
+            return None;
+        }
+    } else {
         let created = loop {
             let facts = loop {
                 unless_stopped(stopping, until_owned(gate)).await?;
@@ -92,77 +111,15 @@ pub(super) async fn start<I: HostIo>(
                 }
             };
             let local = || Ok(io.local_custody(channel, provider)? != Custody::Free);
-            let decided = match legacy.clone() {
-                None if provider == ShadowProvider::Codex => {
-                    let sources = || codex_sources(&*log, channel);
-                    admitted(channel, gate, None, || {
-                        activation::activate_with(&fresh, channel, facts, local, candidate, sources)
-                    })
-                }
-                None => admitted(channel, gate, None, || {
+            let decided = if provider == ShadowProvider::Codex {
+                let sources = || codex_sources(&*log, channel);
+                admitted(channel, gate, None, || {
+                    activation::activate_with(&fresh, channel, facts, local, candidate, sources)
+                })
+            } else {
+                admitted(channel, gate, None, || {
                     activation::activate(&fresh, channel, facts, &*log, local, candidate)
-                }),
-                Some(legacy) => 'held: {
-                    // Sessions on another node or an override end it before an open turn defers it.
-                    let last = facts.as_ref().ok().and_then(ActivationFacts::final_blocker);
-                    if let Some(detail) = last {
-                        release(candidate, &alarms, channel, &detail);
-                        return None;
-                    }
-                    let events = log.binding_events_since(channel, 0);
-                    let events = events.map_err(|error| format!("binding log: {error}"));
-                    // O's own copy names each file once; the shared log keeps every dev it read.
-                    let events = events.map(renumbered::first_named);
-                    let seq = events.as_ref().map_or(0, |e| e.last().map_or(0, |e| e.seq));
-                    let current = events.as_deref().ok().and_then(adoption::current);
-                    let first = deferred::first(&**io, channel, provider, &legacy, events);
-                    let snapshot = match unless_stopped(stopping, first).await? {
-                        deferred::First::Adopt(snapshot) => snapshot,
-                        deferred::First::Wait(refused) => {
-                            let detail = refused.to_string();
-                            let Some((source, _)) = current else {
-                                release(candidate, &alarms, channel, &detail);
-                                return None;
-                            };
-                            if !candidate.defer(channel) {
-                                release(candidate, &alarms, channel, &detail);
-                                return None;
-                            }
-                            tracing::info!(channel, %refused, "[tui_o] adoption waits for Legacy");
-                            let waiting = deferred::Waiting {
-                                io: &**io,
-                                channel,
-                                provider,
-                                candidate,
-                                gate: &**gate,
-                                store: &fresh,
-                                log: &*log,
-                                legacy,
-                                bound: (source, seq),
-                                late: false,
-                                owed: Vec::new(),
-                            };
-                            let retried = deferred::retry(waiting, refused, seq);
-                            let retried = unless_stopped(stopping, retried).await;
-                            if !matches!(retried, Some(deferred::Retried::Committed)) {
-                                return None;
-                            }
-                            break 'held Some(Ok(()));
-                        }
-                        deferred::First::Leave(refused) => {
-                            release(candidate, &alarms, channel, &refused.to_string());
-                            return None;
-                        }
-                    };
-                    let sources = || {
-                        snapshot
-                            .recheck(&*legacy, &*log, channel)
-                            .map_err(String::from)
-                    };
-                    admitted(channel, gate, None, || {
-                        activation::activate_with(&fresh, channel, facts, local, candidate, sources)
-                    })
-                }
+                })
             };
             // A gate closed after the facts were judged wrote nothing; wait for Owned again.
             if let Some(created) = decided {
@@ -372,11 +329,23 @@ pub(in crate::services::tui_o::writer) async fn prelaunch_once<I: HostIo>(
     candidate: &Candidate,
     (gate, prelaunch): (&OwnershipGate, bool),
 ) -> Result<bool, String> {
+    let fresh_thread =
+        !prelaunch && provider == ShadowProvider::Claude && candidate.child_surface().is_some();
     let history = || {
         if prelaunch {
             return log.binding_events_since(channel, 0);
         }
         let events = log.binding_history(channel)?;
+        if fresh_thread {
+            return if io.execution_permit(channel).is_none()
+                && events.is_empty()
+                && claude_fold::read_thread_resumes(channel).is_ok_and(|resumes| resumes.is_empty())
+            {
+                Ok(events)
+            } else {
+                Err("a fresh thread requires no execution, binding or resume history".into())
+            };
+        }
         if events.iter().any(names_source)
             || logged(&events).is_err_and(|r| r.hold == adoption::Hold::Binding)
         {
@@ -385,7 +354,6 @@ pub(in crate::services::tui_o::writer) async fn prelaunch_once<I: HostIo>(
         Ok(events)
     };
     let events = history()?;
-    let legacy = io.legacy();
     let judged = settled_prefix(&events, channel)?;
     let producer_end = if prelaunch
         && provider == ShadowProvider::Claude
@@ -400,48 +368,62 @@ pub(in crate::services::tui_o::writer) async fn prelaunch_once<I: HostIo>(
     } else {
         None
     };
-    let absent = producer_end.as_ref().map(|(_, nonce)| nonce.to_owned());
+    let absent = producer_end.as_ref().map(|(_, nonce)| nonce.clone());
     let (pinned, dead_pending) = match logged(&events) {
         Ok(_) => (
-            Some(pin_prelaunch(Arc::clone(&legacy), events, channel, absent.clone()).await?),
+            Some(pin_prelaunch(events, channel, absent.clone()).await?),
             false,
         ),
-        Err(r) if r.hold == adoption::Hold::Binding => {
-            if !only_dead_pending(&*legacy, &events, channel, absent.as_deref()) {
-                return Err(r.to_string());
+        Err(refused) if refused.hold == adoption::Hold::Binding => {
+            if !only_dead_pending(&events, channel, absent.as_deref()) {
+                return Err(refused.to_string());
             }
             (None, true)
         }
         Err(_) => (None, false),
     };
     let expected = producer_end.map_or_else(|| gate.current(), |(epoch, _)| epoch);
-    let fenced = match prelaunch {
-        true => io.prelaunch_fence(channel, provider).await?,
-        false => io.intake_fence(channel, provider).await?,
+    let mut fenced = if prelaunch || fresh_thread {
+        io.prelaunch_fence(channel, provider).await?
+    } else {
+        io.intake_fence(channel, provider).await?
+    };
+    let saved_session = if fresh_thread {
+        fenced
+            .hold
+            .has_saved_claude_session(&channel.to_string())
+            .await
+    } else {
+        Ok(false)
     };
     // Facts a fence read under an earlier gateway epoch are not acted on, as late adoption's.
-    let current = gate.current() == expected && owned_now(gate);
+    let epoch = expected.epoch();
+    let current = epoch.is_some() && gate.current() == expected;
     let blocker = fenced.facts.final_blocker().filter(|_| current);
     let facts = (fenced.facts, fenced.queued_bodies);
     let local = || {
+        if saved_session.map_err(|error| format!("saved Claude session: {error}"))? {
+            return Err("the thread already has a saved Claude session".into());
+        }
         let current = history()?;
         if settled_prefix(&current, channel)? != judged {
             return Err(format!("the binding log moved past seq {judged}"));
         }
-        if dead_pending && !only_dead_pending(&*legacy, &current, channel, absent.as_deref()) {
+        if dead_pending && !only_dead_pending(&current, channel, absent.as_deref()) {
             return Err("the pending launch or its settlement changed".into());
         }
-        Ok(io.local_custody(channel, provider)? != Custody::Free)
+        Ok(io.local_custody(channel, provider)? != Custody::Free
+            || ((prelaunch || fresh_thread) && io.relaying(channel))
+            || (fresh_thread && candidate.sends().0 != 0))
     };
-    let recheck = |pinned: &adoption::PrelaunchPin| pinned.recheck(&*legacy, log, channel);
+    let recheck = |pinned: &adoption::PrelaunchPin| pinned.recheck(log, channel);
     let settled = || {
         let sources = pinned.as_ref().map(recheck).transpose()?;
         Ok((sources.unwrap_or_default(), judged))
     };
     let activate =
         || activation::activate_prelaunch(store, channel, facts, local, candidate, settled);
-    let created =
-        (current && blocker.is_none()).then(|| admitted(channel, gate, expected.epoch(), activate));
+    let created = (current && blocker.is_none()).then(|| admitted(channel, gate, epoch, activate));
     if let Err(error) = fenced.hold.release().await {
         tracing::warn!(channel, %error, "[tui_o] prelaunch fence release failed");
     }
@@ -456,51 +438,28 @@ pub(in crate::services::tui_o::writer) async fn prelaunch_once<I: HostIo>(
         stop(candidate, &io.alarms(), channel, &detail);
         return Ok(false);
     }
-    if let Some(pinned) = pinned {
-        pinned.log_skipped(channel);
-    }
     Ok(true)
 }
 
 async fn pin_prelaunch(
-    legacy: Arc<dyn adoption::LegacyView>,
     events: Vec<BindingEvent>,
     channel: u64,
     absent: Option<String>,
 ) -> Result<adoption::PrelaunchPin, String> {
     let events = renumbered::first_named(events);
-    let pinned = tokio::task::spawn_blocking(move || {
-        let current = adoption::current(&events);
-        let at = if current.is_some_and(|(_, tmux)| cleared(&*legacy, &tmux, channel)) {
-            adoption::At::Cleared
-        } else {
-            adoption::At::Cursor
-        };
-        adoption::pin_for_prelaunch(&*legacy, &events, channel, at, absent)
-    });
-    let pinned = pinned.await.map_err(|error| format!("pin task: {error}"))?;
-    pinned.map_err(|refused| format!("Legacy may still owe output: {refused}"))
+    tokio::task::spawn_blocking(move || adoption::pin_for_prelaunch(&events, channel, absent))
+        .await
+        .map_err(|error| format!("pin task: {error}"))?
+        .map_err(String::from)
 }
 
-/// Whether Legacy's session on `tmux` ended with no inflight turn, by `!clear` or not: its pane is
-/// gone, so nothing it ran can still write or deliver, whatever spawn markers it left.
-fn cleared(legacy: &dyn LegacyView, tmux: &str, channel: u64) -> bool {
-    let idle = legacy.late_epoch(channel);
-    let idle = idle.is_ok_and(|epoch| epoch.delivery.is_none() && epoch.turn.is_none());
-    idle && legacy.session_ended(tmux) == Ok(true)
-}
-
-/// Whether every Pending in `events` is of a cleared session and no transcript holds a byte:
-/// a launch that died before its transcript leaves nothing for O to start at.
 pub(in crate::services::tui_o::writer) fn only_dead_pending(
-    legacy: &dyn LegacyView,
     events: &[BindingEvent],
     channel: u64,
     absent_nonce: Option<&str>,
 ) -> bool {
-    use crate::services::tui_o::cutover::claude_thread::{
-        matches_prelaunch_source, owns_binding_context,
-    };
+    use crate::services::tui_o::cutover::claude_thread::owns_binding_context;
+    let frontier = events.last();
     let retired = events
         .iter()
         .rfind(|event| !matches!(event.record, BindingRecord::Rejected { .. }))
@@ -515,18 +474,11 @@ pub(in crate::services::tui_o::writer) fn only_dead_pending(
                     }
                 )
                 && adoption::dead_pending(event, |native| {
-                    matches_prelaunch_source(event, native)
-                        && adoption::prelaunch_ended(
-                            legacy,
-                            event,
-                            native,
-                            absent_nonce,
-                            events.last(),
-                        )
+                    adoption::prelaunch_ended(event, native, absent_nonce, frontier)
                 })
         });
     let ended = |event: &BindingEvent, native: &str| {
-        adoption::prelaunch_ended(legacy, event, native, absent_nonce, events.last())
+        adoption::prelaunch_ended(event, native, absent_nonce, frontier)
             || retired.is_some_and(|retired| {
                 !native.is_empty()
                     && event.seq < retired.seq
@@ -536,27 +488,21 @@ pub(in crate::services::tui_o::writer) fn only_dead_pending(
                     && owns_binding_context(event)
             })
     };
-    let dead = |event: &BindingEvent| {
-        if let BindingRecord::Bound {
-            new:
-                BindingTarget::Pending {
-                    payload_transcript_path,
-                    ..
-                },
-            ..
-        } = &event.record
-        {
-            if payload_transcript_path.as_os_str().is_empty() {
-                return cleared(legacy, &event.tmux_session, channel);
+    events.iter().all(|event| {
+        if matches!(
+            event.record,
+            BindingRecord::Bound {
+                new: BindingTarget::Pending { .. },
+                ..
             }
+        ) {
             return adoption::dead_pending(event, |native| ended(event, native));
         }
-        crate::services::tui_o::writer::rotation::bound_source(event).is_none_or(|source| {
+        bound_source(event).is_none_or(|source| {
             activation::still_empty(source).is_ok()
                 || (adoption::missing_source(source) && ended(event, &source.session_id))
         })
-    };
-    events.iter().all(dead)
+    })
 }
 
 /// A gapless log of the channel's own binds, whose last seq a prelaunch init starts above.
