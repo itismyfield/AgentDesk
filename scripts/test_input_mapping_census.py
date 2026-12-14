@@ -253,7 +253,7 @@ class Census(unittest.TestCase):
             body,
         )
         claim = root.index(
-            "letstarted=intake_runtime_transition.complete_mailbox_claim(try_start_turn_with_stale_busy_heal("
+            "letstarted=intake_runtime_transition.complete_mailbox_claim(try_start_intake_turn("
             "shared,channel_id,",
             body,
         )

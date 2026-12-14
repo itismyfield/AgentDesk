@@ -515,27 +515,107 @@ fn retired_evidence_is_pruned_and_read_transcripts_keep_theirs_across_a_restart(
 
 #[test]
 fn non_scoped_registration_survives_pruning_on_an_idle_transcript() {
-    let _root = TestRuntimeRootGuard::new();
-    let dir = tempfile::tempdir().unwrap();
-    let transcript = dir.path().join("idle.jsonl");
+    use std::time::{Duration, SystemTime};
+
+    let root = TestRuntimeRootGuard::new();
+    let transcript = root.path().join("idle.jsonl");
+    std::fs::write(&transcript, "").unwrap();
+    let old_time = SystemTime::now() - 2 * retention::RETENTION;
+    std::fs::File::options()
+        .write(true)
+        .open(&transcript)
+        .unwrap()
+        .set_modified(old_time)
+        .unwrap();
+    let history = Registry::at(super::super::path().unwrap());
+    let old = frame("old non-scoped input");
+    let attempt = key(880, &transcript, false);
+    let mut old_entry = Frame::new("7", &old).bind(&attempt, &source(&attempt, &transcript));
+    old_entry.id = "keyless".into();
+    history
+        .transaction(|state| {
+            state.passive.push(
+                Passive {
+                    registration: None,
+                    entry: Some(old_entry),
+                    state: "retained".into(),
+                    retired_at: None,
+                }
+                .into(),
+            );
+            Ok(())
+        })
+        .unwrap();
+    assert!(super::super::registered("keyless", &transcript, &old));
+
+    let fresh = frame("new non-scoped input");
+    super::super::register(("codex", "native", "keyless", "7"), &transcript, 0, &fresh).unwrap();
+    assert!(!super::super::registered("keyless", &transcript, &old));
+
+    let shared = Registry::runtime().unwrap();
+    *shared.pruned.lock().unwrap() = None;
+    Registry::prune_idle().unwrap();
+    let reopened = Registry::at(history.path.clone());
+    reopened
+        .transaction(|state| {
+            assert_eq!(state.passive.len(), 1);
+            assert!(state.passive[0].registered_at.is_some());
+            Ok(())
+        })
+        .unwrap();
+    assert!(super::super::registered("keyless", &transcript, &fresh));
+    assert!(super::super::known(&fresh));
+
+    let after_retention = SystemTime::now() + retention::RETENTION + Duration::from_secs(1);
+    reopened
+        .transaction(|state| {
+            assert_eq!(state.prune_retired(after_retention), 1);
+            Ok(())
+        })
+        .unwrap();
+    assert!(!super::super::registered("keyless", &transcript, &fresh));
+}
+
+#[test]
+fn non_scoped_pending_append_is_held_beyond_its_registration_grace() {
+    use std::time::{Duration, SystemTime};
+
+    let root = TestRuntimeRootGuard::new();
+    let transcript = root.path().join("idle-append.jsonl");
     std::fs::write(&transcript, "").unwrap();
     std::fs::File::options()
         .write(true)
         .open(&transcript)
         .unwrap()
-        .set_modified(std::time::SystemTime::now() - 2 * retention::RETENTION)
+        .set_modified(SystemTime::now() - 2 * retention::RETENTION)
         .unwrap();
-    // Create V2 through an independent handle so the non-scoped writer runs its first prune.
     let history = Registry::at(super::super::path().unwrap());
-    let other = dir.path().join("another.jsonl");
-    std::fs::write(&other, "").unwrap();
-    let seed = key(880, &other, false);
-    history.prepare(NS, &input(&seed, &frame("seed"))).unwrap();
-
-    let fresh = frame("new non-scoped input");
-    super::super::register(("codex", "native", "keyless", "7"), &transcript, 0, &fresh).unwrap();
-    assert!(super::super::registered("keyless", &transcript, &fresh));
-    assert!(super::super::known(&fresh));
+    let text = frame("pending append before paste");
+    append::register(
+        ("native", "keyless-append", "7"),
+        &transcript,
+        0,
+        &text,
+        "target",
+        Some(881),
+        false,
+    )
+    .unwrap();
+    let after_retention = SystemTime::now() + retention::RETENTION + Duration::from_secs(1);
+    history
+        .transaction(|state| {
+            assert_eq!(state.prune_retired(after_retention), 0);
+            Ok(())
+        })
+        .unwrap();
+    let pending = append::projection("codex", "native", "keyless-append").unwrap();
+    assert!(!pending.bound);
+    append::mark("keyless-append", &transcript, append::Admission::Admitted).unwrap();
+    assert!(
+        append::projection("codex", "native", "keyless-append")
+            .unwrap()
+            .admitted
+    );
 }
 
 #[test]
@@ -647,5 +727,127 @@ fn retention_prunes_expired_and_missing_transcripts_after_clearing_a_logged_bind
         removed.unwrap(),
         (0, 1),
         "cleared bindings cannot keep missing or expired evidence"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn retained_inputs_expire_only_with_an_old_verified_transcript() {
+    use std::time::{Duration, SystemTime};
+
+    let _root = TestRuntimeRootGuard::new();
+    let history = Registry::runtime().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+    let cutoff = now - retention::RETENTION;
+    let one = Duration::from_secs(1);
+    let mut cases = Vec::new();
+    for (name, modified) in [
+        ("recent", cutoff + one),
+        ("stale", cutoff - one),
+        ("at_cutoff", cutoff),
+        ("future", now + one),
+        ("missing", cutoff - one),
+        ("replacement", cutoff - one),
+        ("unverified_device", cutoff - one),
+        ("active", cutoff - one),
+        ("queue_owned", cutoff - one),
+    ] {
+        let path = dir.path().join(name);
+        std::fs::write(&path, name).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        let mut file = file_id(&std::fs::metadata(&path).unwrap());
+        if name == "missing" {
+            std::fs::remove_file(&path).unwrap();
+        } else if name == "replacement" {
+            file[1] ^= 1;
+        } else if name == "unverified_device" {
+            file[0] ^= 1;
+        }
+        cases.push((name, path, file));
+    }
+    cases.push(("blank", PathBuf::new(), [0, 0]));
+    history
+        .transaction(|state| {
+            let mut sequence = 1910;
+            for (name, path, file) in &cases {
+                sequence += 1;
+                let frame = Frame::new("7", name);
+                let mut key = key(sequence, path, true);
+                key["attempt"]["source"] = json!({
+                    "kind":"existing","session_id":"native","transcript":path,
+                    "file":file,"offset":0
+                });
+                let source = Source {
+                    provider: "codex".into(),
+                    target: key["attempt"]["target"].clone(),
+                    session_id: "native".into(),
+                    transcript: path.clone(),
+                    file: *file,
+                    offset: 0,
+                    binding_watermark: None,
+                };
+                let mut entry = frame.bind(&key, &source);
+                entry.id = (*name).into();
+                let registration = Registration {
+                    namespace: NS.into(),
+                    key,
+                    frame,
+                    source: Some(source.clone()),
+                    native_settlement: None,
+                };
+                if *name == "active" {
+                    let mut reader = registration.clone();
+                    reader.key["attempt"]["nonce"] = json!("active-reader");
+                    state.live.push(Bound {
+                        entry: reader.frame.bind(&reader.key, &source),
+                        registration: reader,
+                    });
+                }
+                state.passive.push(
+                    Passive {
+                        registration: (*name == "queue_owned").then_some(registration),
+                        entry: Some(entry),
+                        state: "retained".into(),
+                        retired_at: None,
+                    }
+                    .into(),
+                );
+            }
+            state.drop_lost();
+            assert_eq!(state.passive.len(), cases.len());
+            assert_eq!(state.prune_retired(now), 1);
+            Ok(())
+        })
+        .unwrap();
+    let raw = std::fs::read(&history.path).unwrap();
+    let reopened: Snapshot = serde_json::from_slice(&raw).unwrap();
+    let ids = reopened
+        .passive
+        .iter()
+        .map(|p| p.entry.as_ref().unwrap().id.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        ids,
+        [
+            "recent",
+            "at_cutoff",
+            "future",
+            "missing",
+            "replacement",
+            "unverified_device",
+            "active",
+            "queue_owned",
+            "blank"
+        ]
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("stale")).unwrap(),
+        "stale"
     );
 }

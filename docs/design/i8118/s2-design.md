@@ -647,7 +647,7 @@ E65~E93 — 정리·복구·출력·배치
 | E67 | tmux_watcher/host_gate.rs:153 | 남김. Herdr/Hold kill 금지 |
 | E68 | watchers/lifecycle/watch_host.rs:30–77 | 남김. 행·marker 기준 |
 | E69 | watchers/lifecycle/restore.rs:829 | 남김. keyed startup teardown |
-| E70 | tmux_reaper/host_guard.rs:75,92 | 남김. keyed 보호 |
+| E70 | `tmux_reaper/host_guard.rs` (removed; former lines 75,92) | 남김. keyed 보호 |
 | E71 | session_resume.rs:406–413 | 남김. 기존 selector Tmux 보존, Herdr/Hold 차단 |
 | E72 | herdr_reader.rs:184–218 | 바꿈. 복구 후 최신 행, seed·주기 idle 진행 — [w2-P1-5] 소비자 앞 exact retire·owner 단위 Hold. |
 | E73 | herdr_reader.rs:363–393 | 바꿈. 부모 endpoint·기존 nonce 복구 |

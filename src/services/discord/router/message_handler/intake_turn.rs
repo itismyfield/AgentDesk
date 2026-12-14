@@ -678,8 +678,9 @@ pub(super) async fn handle_text_message(
         // If another message won the race, queue ourselves and clean up.
         let cancel_token = Arc::new(CancelToken::new());
         cancel_token.native_stop.receipt_sink().arm_first_key();
+        let claim_stage = crate::logging::intake_stage::Span::start(user_msg_id.get(), "claim");
         let started = intake_runtime_transition
-            .complete_mailbox_claim(try_start_turn_with_stale_busy_heal(
+            .complete_mailbox_claim(try_start_intake_turn(
                 shared,
                 channel_id,
                 cancel_token.clone(),
@@ -688,7 +689,6 @@ pub(super) async fn handle_text_message(
                 intake_claim_context(
                     adk_session_key.as_deref(),
                     &provider,
-                    tmux_session_name.as_deref(),
                     &mut current_path,
                     &mut session_id,
                     &mut memento_context_loaded,
@@ -697,6 +697,7 @@ pub(super) async fn handle_text_message(
                 owner.as_ref().map(|owner| owner.front().clone()),
             ))
             .await;
+        claim_stage.finish(if started { "claimed" } else { "not_claimed" });
         // The claim owns the route: publish it before this turn can be observed.
         if started {
             adk_thread::publish(&route, shared, &provider);

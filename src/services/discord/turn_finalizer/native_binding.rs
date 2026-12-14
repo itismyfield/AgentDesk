@@ -163,18 +163,18 @@ impl Port {
         let Ok((live, boot)) = self.custody().await else {
             return;
         };
-        let mut inputs: Vec<_> = live
-            .into_iter()
-            .map(|i| (i.namespace, i.ticket, i.history))
-            .collect();
-        if let Ok(history) = Registry::runtime() {
-            inputs.extend(boot.into_iter().map(|i| {
-                let (ns, ticket) = i.identity();
-                (ns.to_owned(), ticket.clone(), history.clone())
+        let boot_history = (!boot.is_empty())
+            .then(Registry::runtime)
+            .and_then(Result::ok);
+        let inputs = live
+            .iter()
+            .map(|i| (i.namespace.as_str(), &i.ticket, &i.history))
+            .chain(boot.iter().filter_map(|i| {
+                let (namespace, ticket) = i.identity();
+                Some((namespace, ticket, boot_history.as_ref()?))
             }));
-        }
         for (namespace, ticket, history) in inputs {
-            if let Err(error) = self.bind_source(&namespace, &ticket, &history).await {
+            if let Err(error) = self.bind_source(namespace, ticket, history).await {
                 tracing::debug!(channel_id=self.channel, %error, "cold source binding debt pending");
             }
         }

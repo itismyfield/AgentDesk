@@ -140,15 +140,14 @@ pub(crate) mod session_notice_delivery;
 use adk_discord::services::discord::task_notification_delivery;
 #[cfg(unix)]
 mod subagent_card;
-pub(in crate::services::discord) use adk_discord::services::discord::task_supervisor;
-use adk_engine::services::discord::synthetic_headless_message_id;
-mod terminal_coordinate;
 #[cfg(unix)]
 use adk_discord::services::discord::execution_identity;
+pub(in crate::services::discord) use adk_discord::services::discord::task_supervisor;
 #[cfg(test)]
 pub(crate) use adk_discord::services::discord::test_fixtures;
 #[cfg(unix)]
 use adk_discord::services::discord::tmux;
+use adk_engine::services::discord::synthetic_headless_message_id;
 #[cfg(all(test, unix))]
 pub(crate) use test_fixtures::{
     RestGuardForTest, claim_cross_channel_tmux_watcher_for_high_risk_test,
@@ -166,8 +165,6 @@ use adk_discord::services::discord::turn_completion_events;
 use adk_discord::services::discord::turn_end_summary;
 
 use adk_discord::services::discord::live_bridge;
-#[cfg(unix)]
-mod tmux_reaper;
 #[cfg(all(test, unix))]
 use adk_discord::services::discord::tmux_restart_handoff;
 use adk_discord::services::discord::tmux_watcher_registry;
@@ -345,7 +342,6 @@ use queue_dispatch::{mailbox_requeue_intervention_front, mailbox_restore_dequeue
 use recovery_engine::restore_inflight_turns;
 use restart_report::flush_restart_reports;
 use serenity::{ChannelId, MessageId, UserId};
-use session_idle_cleanup::maybe_cleanup_sessions;
 use session_status_hook::{
     post_canonical as post_adk_session_status_with_canonical_identity,
     post_channel_turn as post_adk_session_status_for_channel,
@@ -356,8 +352,6 @@ pub(super) use skills_scan::scan_skills;
 use skills_scan::skill_dir_fingerprint_with_projects;
 #[cfg(unix)]
 use tmux::restore_tmux_watchers;
-#[cfg(unix)]
-use tmux_reaper::{cleanup_orphan_tmux_sessions, reap_dead_tmux_sessions};
 use turn_bridge::spawn_turn_bridge;
 use turn_context::TurnBridgeContext;
 use turn_stop::tmux_runtime_paths;
@@ -393,15 +387,11 @@ pub(crate) use settings::resolve_role_binding as resolve_channel_role_binding;
 
 use adk_discord::services::discord::bot_runtime;
 pub(super) use bot_runtime::Context;
-#[cfg(unix)]
-use bot_runtime::DEAD_SESSION_REAP_INTERVAL;
 use bot_runtime::DEFERRED_RESTART_POLL_INTERVAL;
 pub(super) use bot_runtime::Data;
 pub(super) use bot_runtime::Error;
 pub(super) use bot_runtime::IdleQueueKickoffChannelOutcome;
 use bot_runtime::RESTART_REPORT_FLUSH_INTERVAL;
-#[cfg(test)]
-use bot_runtime::SESSION_MAX_IDLE;
 use bot_runtime::UPLOAD_CLEANUP_INTERVAL;
 use bot_runtime::UPLOAD_MAX_AGE;
 pub(in crate::services::discord) use bot_runtime::advance_last_message_checkpoint;
@@ -447,7 +437,6 @@ use session_runtime::{
     rebind_channel_session, resolve_channel_category, resolve_is_dm_channel,
     resolve_reusable_worktree, resolve_runtime_channel_binding_status, resolve_thread_parent,
     synthetic_thread_channel_name, validate_live_channel_routing,
-    validate_live_channel_routing_with_dm_hint,
 };
 
 use adk_discord::services::discord::bot_settings_state;

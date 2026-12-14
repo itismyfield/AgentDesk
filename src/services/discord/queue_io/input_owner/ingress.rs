@@ -320,7 +320,8 @@ impl Original {
         super::admission::admit(handle, &self.item, self.ticket.clone()).await
     }
 
-    async fn admit_first(&self, handle: &ChannelMailboxHandle) -> (Intake, bool) {
+    async fn admit_first(&self, handle: &ChannelMailboxHandle) -> (Intake, bool, bool) {
+        use crate::services::turn_orchestrator::queued_head::v2::source_admission::Admitted;
         use super::admission::AdmissionState;
         let ticket = self.ticket.as_str().to_string();
         #[cfg(any(test, feature = "test-support"))]
@@ -334,18 +335,18 @@ impl Original {
             .v2_resume_ticket_at_head(self.item.clone(), ticket, same_input)
             .await
         {
-            Ok((_, _, idle_head)) => (Intake::Accepted, idle_head),
+            Ok((admission, _, idle_head)) => (Intake::Accepted, admission != Admitted::Duplicate, idle_head),
             Err(error) if error.is_pending() => {
-                (Intake::Pending(OwnerPending(self.ticket.clone())), false)
+                (Intake::Pending(OwnerPending(self.ticket.clone())), false, false)
             }
             Err(error) => {
                 let committed = super::admission::status(handle, &self.ticket)
                     .await
                     .is_ok_and(|state| state == AdmissionState::Committed);
                 if committed {
-                    (Intake::Accepted, false)
+                    (Intake::Accepted, false, false)
                 } else {
-                    (Intake::Rejected(error.into()), false)
+                    (Intake::Rejected(error.into()), false, false)
                 }
             }
         }
@@ -470,6 +471,7 @@ async fn admit_raw(
     raw: &Intervention,
     live: bool,
 ) -> Option<Intake> {
+    let commit = crate::logging::intake_stage::Span::start(raw.message_id.get(), "owner_commit");
     let admission = shared
         .mailboxes
         .with_current_mailbox(channel, |handle| async move {
@@ -485,10 +487,24 @@ async fn admit_raw(
             Ok(Some(original.admit_first(&handle).await))
         })
         .await;
-    let (intake, idle_head) = match admission {
-        Ok(row) => row?,
-        Err(error) => return Some(Intake::Rejected(error)),
+    let (intake, first, idle_head) = match admission {
+        Ok(Some(row)) => row,
+        Ok(None) => {
+            commit.finish("not_owned");
+            return None;
+        }
+        Err(error) => {
+            commit.finish("owner_unavailable");
+            return Some(Intake::Rejected(error));
+        }
     };
+    commit.finish(match &intake {
+        Intake::Accepted if first && idle_head => "committed_idle_head",
+        Intake::Accepted if first => "committed_queued",
+        Intake::Accepted => "already_committed",
+        Intake::Pending(_) => "pending",
+        Intake::Rejected(_) => "rejected",
+    });
     #[cfg(not(unix))]
     let _ = (live, idle_head);
     #[cfg(unix)]
