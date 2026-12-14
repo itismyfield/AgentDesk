@@ -385,10 +385,8 @@ async fn complete_metadata(
     let owns_channel = !isolated && !isolated_run;
     let unprotected = row.replay_receipt_id.is_none() && !row.replay_rerun_blocked();
     let ordinary = if dispatch.is_none() {
-        // No outcome is classified here, so only an unprotected turn's session is recorded.
         owns_channel && unprotected && actor.and_then(|actor| actor.replay_attempt()).is_none()
     } else {
-        // Only a live token can classify a protected outcome as ordinary.
         match actor {
             Some(actor) => {
                 !crate::services::discord::turn_bridge::should_suppress_headless_delivery_for_cancel(

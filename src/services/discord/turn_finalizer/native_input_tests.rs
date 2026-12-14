@@ -467,7 +467,6 @@ impl SupplyCapture {
         let dev = f.ticket.source.as_ref().unwrap().file[0];
         Self::resume_at_dev(f, root, enabled, (through, prefix_hash), dev)
     }
-    /// Binds the fixture transcript under `dev`, as a writer that stored it before a renumber.
     fn resume_at_dev(
         f: &Fixture,
         root: &std::path::Path,

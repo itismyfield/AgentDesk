@@ -78,7 +78,7 @@ pub(super) enum BootPreparation {
     Failed,
 }
 
-async fn prepare_before_reap(
+pub(super) async fn prepare_before_reap(
     provider: &ProviderKind,
     pg_pool: Option<&sqlx::PgPool>,
 ) -> BootPreparation {
@@ -111,27 +111,7 @@ pub async fn reap_inflight_rows_at_boot_blocking(
     .await
 }
 
-#[cfg(test)]
-pub(super) async fn reap_inflight_rows_at_boot_with_guard(
-    guard: &BootReapOnce,
-    provider: &ProviderKind,
-    pg_pool: Option<sqlx::PgPool>,
-) -> BootReapReport {
-    let prepare = prepare_before_reap(provider, pg_pool.as_ref());
-    reap_inflight_rows_after_preparation(guard, provider, pg_pool.clone(), prepare).await
-}
-
-#[cfg(test)]
-pub(super) async fn reap_inflight_rows_after_preparation(
-    guard: &BootReapOnce,
-    provider: &ProviderKind,
-    pg_pool: Option<sqlx::PgPool>,
-    prepare: impl std::future::Future<Output = BootPreparation>,
-) -> BootReapReport {
-    reap_boot_pass(guard, provider, pg_pool, prepare, BTreeSet::new()).await
-}
-
-async fn reap_boot_pass(
+pub(super) async fn reap_boot_pass(
     guard: &BootReapOnce,
     provider: &ProviderKind,
     pg_pool: Option<sqlx::PgPool>,

@@ -2,7 +2,8 @@
 //! from the custody directory on disk.
 
 use super::boot_custody::CUT_BEFORE_COPY;
-use super::boot_reaper::{BootReapOnce, BootReapReport, reap_inflight_rows_at_boot_with_guard};
+use super::boot_reaper::{BootReapOnce, BootReapReport};
+use super::input_fence_reaper_tests::reap_inflight_rows_at_boot_with_guard;
 use super::nondestructive_loader_tests::{CLAUDE, Env, G, STALE, row};
 use super::*;
 use std::collections::BTreeMap;
