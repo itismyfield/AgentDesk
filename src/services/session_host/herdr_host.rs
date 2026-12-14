@@ -16,6 +16,11 @@ use super::model::{
 };
 use super::traits::InteractiveSessionHost;
 
+pub use super::idle_cleanup::{
+    CleanupHostRefusal, HostedIdleGuard, HostedIdlePolicy, HostedIdlePort,
+    confirm_idle_cleanup_key_pg, eligible_hosted_pg, first_non_tmux_marker, idle_cleanup_support,
+};
+
 pub struct HerdrHost<T: HerdrTransport> {
     endpoint: HerdrEndpoint,
     transport: T,

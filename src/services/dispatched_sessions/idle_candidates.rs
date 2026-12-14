@@ -1,7 +1,5 @@
-//! Idle cleanup selection and read-only host checks on each row's current owner.
-
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use axum::{
@@ -11,22 +9,28 @@ use axum::{
 };
 use futures::{StreamExt, stream};
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use sqlx::PgPool;
 use tokio::time::{Instant, timeout_at};
 
 use crate::app_state::AppState;
-use crate::config::session_hosts::idle_cleanup_threshold;
+use crate::config::session_hosts::{idle_cleanup_threshold, local_node};
+use crate::db::dispatched_sessions as dispatched_sessions_db;
 use crate::db::dispatched_sessions::hosted_execution::{CleanupRow, load_idle_cleanup_rows_pg};
+use crate::domain::session_identity::tmux_name_from_session_key;
+use crate::logging::observation::{Change, Observations};
 use crate::services::cluster::node_registry::list_worker_nodes;
 use crate::services::session_forwarding::{
     ForwardCallerContext, ForwardResolution, enforce_receiver_fence, is_forwarded_request,
     resolve_forward_target, trusted_request,
 };
-use crate::services::tmux_turn_liveness::cleanup_host::{
-    HostedIdlePort, eligible_hosted_pg, idle_cleanup_support,
+use crate::services::session_host::herdr_host::{
+    CleanupHostRefusal, HostedIdlePolicy, HostedIdlePort, confirm_idle_cleanup_key_pg,
+    eligible_hosted_pg, idle_cleanup_support,
 };
+use crate::services::session_host::operation_policy::terminate_enabled;
 
-use super::tmux_cleanup::kill_tmux_with_context;
+use super::now_unix_nanos;
 
 const PAGE_KEYS: usize = 64;
 const ENDPOINT: &str = "/api/sessions/idle-cleanup-candidates";
@@ -60,7 +64,7 @@ impl Decision {
     }
 
     fn for_row(row: &CleanupRow, eligible: &[i64]) -> Self {
-        match idle_cleanup_support(row) {
+        match idle_cleanup_support(row, HOSTED_IDLE_POLICY.local_owner_enabled) {
             Ok(()) if !row.is_legacy() && !eligible.contains(&row.id) => {
                 Self::refused("session_occupied_or_recent")
             }
@@ -228,6 +232,251 @@ fn unavailable(message: &str) -> Error {
     )
 }
 
+const HOSTED_IDLE_POLICY: HostedIdlePolicy = HostedIdlePolicy {
+    local_owner_enabled: |node| terminate_enabled() && local_node().as_deref() == Some(node),
+    minimum_idle_minutes: || idle_cleanup_threshold().minutes(),
+};
+
+pub async fn kill_tmux_session_impl<R: HostedIdlePort>(
+    state: &AppState<R>,
+    headers: &HeaderMap,
+    session_key: &str,
+    reason: &str,
+    minimum_idle_minutes: Option<u64>,
+) -> (StatusCode, Json<serde_json::Value>) {
+    cleanup_with_context(
+        &ForwardCallerContext::from(state),
+        state
+            .health_registry
+            .as_deref()
+            .map(|port| port as &dyn HostedIdlePort),
+        headers,
+        session_key,
+        reason,
+        minimum_idle_minutes,
+    )
+    .await
+}
+
+async fn cleanup_with_context(
+    forward_context: &ForwardCallerContext,
+    hosted: Option<&dyn HostedIdlePort>,
+    headers: &HeaderMap,
+    session_key: &str,
+    reason: &str,
+    minimum_idle_minutes: Option<u64>,
+) -> (StatusCode, Json<serde_json::Value>) {
+    let malformed = || {
+        let error = "invalid session_key format — expected legacy host:tmux or namespaced provider/token/host:tmux";
+        (StatusCode::BAD_REQUEST, Json(json!({"error": error})))
+    };
+    if tmux_name_from_session_key(session_key).is_none() {
+        return malformed();
+    }
+
+    let Some(pool) = forward_context.pg_pool.as_ref() else {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": "postgres pool unavailable"})),
+        );
+    };
+    let (current_key, session) =
+        match dispatched_sessions_db::termination::load_force_kill_session_pg(pool, session_key)
+            .await
+        {
+            Ok(Some(selected)) => selected,
+            Ok(None) => {
+                return (
+                    StatusCode::NOT_FOUND,
+                    Json(json!({"error": "session not found"})),
+                );
+            }
+            Err(error) => {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({"error": error})),
+                );
+            }
+        };
+    let primary = current_key == session_key;
+    let session_key = current_key.as_str();
+    let Some(tmux_name) = tmux_name_from_session_key(session_key) else {
+        return malformed();
+    };
+    let (active_dispatch_id, _, runtime_channel_id, session_provider, owner_instance_id) = session;
+    let provider = crate::services::provider::session_source::session_provider(
+        session_provider.as_deref(),
+        Some(session_key),
+        &tmux_name,
+    );
+
+    if let Err(response) = crate::services::session_forwarding::enforce_receiver_fence(
+        headers,
+        owner_instance_id.as_deref(),
+        forward_context.cluster_instance_id.as_deref(),
+    ) {
+        return response;
+    }
+    if !crate::services::session_forwarding::is_forwarded_request(headers) {
+        match crate::services::session_forwarding::resolve_forward_target(
+            forward_context,
+            owner_instance_id.as_deref(),
+            pool,
+        )
+        .await
+        {
+            crate::services::session_forwarding::ForwardResolution::Local => {}
+            crate::services::session_forwarding::ForwardResolution::Forward(target) => {
+                return crate::services::session_forwarding::forward_kill_tmux(
+                    forward_context,
+                    &target,
+                    session_key,
+                    reason,
+                    minimum_idle_minutes,
+                )
+                .await;
+            }
+            crate::services::session_forwarding::ForwardResolution::Unavailable {
+                status,
+                body,
+            } => {
+                return (status, Json(body));
+            }
+        }
+    }
+    let effective_provider_name =
+        (provider.as_ref().map(|provider| provider.as_str())).or(session_provider.as_deref());
+
+    let hosted_threshold = minimum_idle_minutes
+        .filter(|_| primary && active_dispatch_id.is_none() && reason.starts_with("idle "));
+    let host =
+        confirm_idle_cleanup_key_pg(pool, session_key, hosted_threshold, HOSTED_IDLE_POLICY).await;
+    static OBSERVATIONS: LazyLock<Observations<String, Option<CleanupHostRefusal>>> =
+        LazyLock::new(Observations::default);
+    let change = OBSERVATIONS.record(session_key.to_owned(), host.as_ref().err().copied());
+    if let Err(refusal) = host {
+        adk_runtime::log_observation!(
+            change,
+            WARN,
+            target: module_path!(),
+            session_key,
+            preserved_reason = refusal.reason(),
+            reason,
+            "kill-tmux: not a legacy tmux session; tmux, row and selectors left untouched"
+        );
+        return preserved_without_probe(pool, session_key, &tmux_name, refusal.reason()).await;
+    }
+    if change == Change::Changed {
+        tracing::info!(
+            session_key,
+            reason,
+            "kill-tmux: host check admitted cleanup"
+        );
+    }
+    if let Ok(Some(guard)) = host {
+        if runtime_channel_id
+            .as_deref()
+            .is_some_and(|channel| channel != guard.channel_id())
+        {
+            return preserved_without_probe(pool, session_key, &tmux_name, "host_row_conflict")
+                .await;
+        }
+        let Some(port) = hosted else {
+            return preserved_without_probe(
+                pool,
+                session_key,
+                &tmux_name,
+                "idle_runtime_unavailable",
+            )
+            .await;
+        };
+        if let Err(reason) = port
+            .terminate_idle(pool.clone(), current_key.clone(), guard)
+            .await
+        {
+            return preserved_without_probe(pool, session_key, &tmux_name, reason).await;
+        }
+        return (
+            StatusCode::OK,
+            Json(json!({
+                "ok": true,
+                "tmux_killed": false,
+                "tmux_was_alive": null,
+                "hosted_terminated": true,
+                "session_row_disconnected": true,
+                "session_row_preserved": true,
+            })),
+        );
+    }
+    super::finish_legacy_idle_cleanup(
+        pool,
+        session_key,
+        tmux_name,
+        active_dispatch_id,
+        effective_provider_name,
+        reason,
+        minimum_idle_minutes,
+    )
+    .await
+}
+
+pub(super) async fn preserved_without_probe(
+    pool: &sqlx::PgPool,
+    session_key: &str,
+    tmux_name: &str,
+    preserved_reason: &'static str,
+) -> (StatusCode, Json<serde_json::Value>) {
+    record_idle_cleanup_preserved(pool, session_key, tmux_name, preserved_reason, None).await;
+    (
+        StatusCode::OK,
+        Json(json!({
+            "ok": true,
+            "tmux_killed": false,
+            "tmux_was_alive": null,
+            "tmux_session_name": tmux_name,
+            "session_row_preserved": true,
+            "skipped_provider_activity_guard": true,
+            "preserved_reason": preserved_reason,
+        })),
+    )
+}
+
+pub(super) async fn record_idle_cleanup_preserved(
+    pool: &sqlx::PgPool,
+    session_key: &str,
+    tmux_name: &str,
+    preserved_reason: &str,
+    last_seen_nanos: Option<i64>,
+) {
+    let last_seen_nanos = match last_seen_nanos {
+        Some(nanos) => nanos,
+        None => dispatched_sessions_db::session_last_seen_unix_nanos_pg(pool, session_key)
+            .await
+            .unwrap_or(0),
+    };
+    let channel = crate::services::provider::parse_provider_and_channel_from_tmux_name(tmux_name)
+        .map_or_else(|| tmux_name.to_string(), |(_, channel)| channel);
+    crate::services::observability::record_idle_cleanup_preserved(
+        session_key,
+        &channel,
+        preserved_reason,
+        runtime_activity_age_minutes(last_seen_nanos, now_unix_nanos()),
+    );
+}
+
+pub(super) fn runtime_activity_age_minutes(
+    runtime_activity_nanos: i64,
+    now_nanos: i64,
+) -> Option<u64> {
+    if runtime_activity_nanos <= 0 {
+        return None;
+    }
+    if now_nanos <= runtime_activity_nanos {
+        return Some(0);
+    }
+    Some(((now_nanos - runtime_activity_nanos) / 60_000_000_000) as u64)
+}
+
 const SUPPORTED_LIMIT: usize = 50;
 const KILL_LIMIT: usize = 3;
 
@@ -322,7 +571,7 @@ impl IdleCleanupScan {
                 let request_context = context.clone();
                 let hosted = self.hosted.clone();
                 let attempted = tokio::spawn(async move {
-                    let (status, Json(body)) = kill_tmux_with_context(
+                    let (status, Json(body)) = cleanup_with_context(
                         &request_context,
                         hosted.as_deref(),
                         &HeaderMap::new(),

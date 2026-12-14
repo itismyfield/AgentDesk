@@ -6,6 +6,7 @@ pub mod restart_recovery;
 mod retired_wake;
 pub mod root_replaced;
 
+use crate::config::session_hosts::{idle_cleanup_threshold, local_node};
 use crate::services::session_host::operation_policy::terminate_enabled;
 pub use crate::services::turn_orchestrator::RetiredExclusion;
 pub use never_started::{NeverStartedTerminate, terminate_never_started};
@@ -22,13 +23,13 @@ use crate::services::claude::herdr_turn::{HoldRelease, release_hold};
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::session_host::TerminationFence;
 use crate::services::session_host::herdr_gate::placed_pending::PlacedPendingTarget;
+use crate::services::session_host::herdr_host::{HostedIdleGuard, HostedIdlePolicy};
 use crate::services::session_host::{HerdrTarget, herdr_endpoints};
 use crate::services::termination_audit::host_terminate::CloseAuthority;
 use crate::services::termination_audit::host_terminate::herdr_terminate::{
     HerdrTerminateResult, OperatorTerminateWarrant, TerminateRefusal, terminate_fenced,
     terminate_herdr_once,
 };
-use crate::services::tmux_turn_liveness::cleanup_host::HostedIdleGuard;
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, MailboxUnreachable};
 use futures::FutureExt;
 use sqlx::PgPool;
@@ -616,9 +617,17 @@ async fn terminate_scoped(
                     .await
                     .map_err(|error| Indeterminate(error.to_string()))?;
             if let ExplicitProof::Idle(guard) = &proof {
+                let policy = HostedIdlePolicy {
+                    local_owner_enabled: |node| {
+                        terminate_enabled() && local_node().as_deref() == Some(node)
+                    },
+                    minimum_idle_minutes: || idle_cleanup_threshold().minutes(),
+                };
                 if ended
                     || !idle_channel_unoccupied(&shared, actor.as_ref(), &provider, channel).await
-                    || !guard.current(pool, &request.session_key, record).await
+                    || !guard
+                        .current(pool, &request.session_key, record, policy)
+                        .await
                 {
                     return Err(Refused(
                         "idle cleanup row or turn changed under fence".into(),
@@ -633,7 +642,9 @@ async fn terminate_scoped(
                 .await
                 .unwrap_or(false)
                     || !idle_channel_unoccupied(&shared, actor.as_ref(), &provider, channel).await
-                    || !guard.current(pool, &request.session_key, record).await
+                    || !guard
+                        .current(pool, &request.session_key, record, policy)
+                        .await
                 {
                     return Err(Refused(
                         "idle cleanup activity could not be ruled out".into(),

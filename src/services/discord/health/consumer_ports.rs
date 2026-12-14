@@ -27,7 +27,7 @@ use crate::services::discord::shared_state::health_ports::{
     ChannelRuntimeLookup, RuntimeHealth, UnboundRuntimeSnapshot,
 };
 use crate::services::provider::ProviderKind;
-use crate::services::tmux_turn_liveness::cleanup_host::{HostedIdleGuard, HostedIdlePort};
+use crate::services::session_host::herdr_host::{HostedIdleGuard, HostedIdlePort};
 use crate::services::turn_orchestrator::{
     ChannelMailboxHandle, HeadlessTurnStartError, HeadlessTurnStartOutcome,
 };
