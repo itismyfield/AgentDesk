@@ -166,6 +166,19 @@ impl ReadinessClaim {
         locked(&self.readiness.startup_failures).insert(self.channel, detail.to_owned());
     }
 
+    async fn quarantine_boot(
+        &self,
+        io: &impl HostIo,
+        stopping: &watch::Receiver<bool>,
+        detail: &str,
+    ) {
+        self.record_startup_failure(detail);
+        if !*stopping.borrow() {
+            io.writer_unavailable(self.channel);
+        }
+        stopped(stopping.clone()).await;
+    }
+
     fn clear(&self, release: bool) {
         let readiness = &self.readiness;
         let mut hosted = locked(&readiness.hosted);
@@ -630,7 +643,7 @@ async fn host_channel<I: HostIo>(
     let boot = super::boot::Trace::new(channel, Some(provider), claim.generation, 0);
     let mut bindings = None;
     let phase = boot.phase("recover");
-    let recovered = recover_boot(&runtime_root, channel, &stopping).await;
+    let recovered = recover_boot(&runtime_root, channel, &stopping, &alarms).await;
     phase.finish(if recovered.as_ref().is_some_and(Result::is_ok) {
         "ok"
     } else {
@@ -669,10 +682,7 @@ async fn host_channel<I: HostIo>(
             bindings = Some(started.bindings);
             started.store
         }
-        Err(error) => {
-            claim.record_startup_failure(&error.detail);
-            return hold(&alarms, channel, &error.detail);
-        }
+        Err(error) => return claim.quarantine_boot(&*io, &stopping, &error.detail).await,
     };
     // Seeded before the port wait, so a recovered panel tick already knows O's newest post.
     let phase = boot.phase("wait_metadata");

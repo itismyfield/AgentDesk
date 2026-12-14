@@ -135,7 +135,7 @@ pub(super) async fn start<I: HostIo>(
             return None;
         }
     }
-    match recover_boot(runtime_root, channel, stopping).await? {
+    match recover_boot(runtime_root, channel, stopping, &alarms).await? {
         Ok(Recovered::Store(store)) => {
             io.adopted(channel, provider);
             let bindings = log;
@@ -150,8 +150,7 @@ pub(super) async fn start<I: HostIo>(
             None
         }
         Err(error) => {
-            claim.record_startup_failure(&error.detail);
-            hold(&alarms, channel, &error.detail);
+            claim.quarantine_boot(&**io, stopping, &error.detail).await;
             None
         }
     }

@@ -138,8 +138,9 @@ impl Owner {
             .wait
             .as_ref()
             .filter(|wait| holds(wait, front));
-        let used = previous.map_or(0, |wait| wait.issued.max(wait.attempts));
-        if cause != RetryCause::IdleUnobserved
+        let used = previous.map_or(0, |wait| wait.issued);
+        let idle_observer = cause == RetryCause::IdleUnobserved;
+        if !idle_observer
             && resolve(
                 Failure::Transient(RetryBudget::Attempts {
                     used,
@@ -167,7 +168,7 @@ impl Owner {
         next.retry.seq += 1;
         let wait_seq = next.retry.seq;
         let backoff = retry_delay(attempts);
-        let attempts = attempts.saturating_add(u32::from(cause == RetryCause::IdleUnobserved));
+        let attempts = attempts.saturating_add(u32::from(idle_observer));
         next.retry.wait = Some(RetryWait {
             ticket: front.0.clone(),
             front: refused::refused_member(&front.1),
@@ -175,7 +176,7 @@ impl Owner {
             cause,
             due_at_ms: now.saturating_add(backoff),
             attempts,
-            issued: used.saturating_add(1),
+            issued: used.saturating_add(u32::from(!idle_observer)),
             armed: true,
         });
         self.commit(next)?;
@@ -258,14 +259,16 @@ impl Owner {
             .is_some_and(|wait| retry_delay(wait.attempts.saturating_sub(1)) == MAX_WAIT_MS)
     }
 
-    /// Drops the wait of `front` on execution `nonce` once that execution was closed and retired.
     #[cfg(unix)]
     pub fn end_never_started_wait(&mut self, front: &Front, nonce: &str) -> Result<bool, String> {
         if !self.never_started_close_qualified(front, nonce) {
             return Ok(false);
         }
         let mut next = self.snapshot.clone();
-        next.retry.wait = None;
+        if let Some(wait) = next.retry.wait.as_mut() {
+            wait.armed = false;
+            wait.attempts = 0;
+        }
         self.commit(next)?;
         Ok(true)
     }

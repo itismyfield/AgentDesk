@@ -150,11 +150,27 @@ fn a_host_retry_cap_survives_restart_and_changed_nonce_without_losing_the_next_i
         admit(&mut owner, 31);
         admit(&mut owner, 32);
         for i in 0..5 {
-            let expected = owner.front().unwrap();
-            assert_eq!(expected.1.message_id, 31);
             let at = i * 30_000;
-            let sequence = refuse(&mut owner, unstarted(&format!("execution-{i}")), at);
-            assert!(owner.release_retry_wait(31, sequence).unwrap());
+            if i == 0 || i == 3 {
+                for _ in 0..2 {
+                    let (front, _) = claim(&mut owner);
+                    assert!(owner.retry_idle_observer(&front, at, true).unwrap());
+                }
+            }
+            let nonce = format!("execution-{i}");
+            refuse(&mut owner, unstarted(&nonce), at);
+            owner.tick(at + 30_000).unwrap();
+            let (front, number) = claim(&mut owner);
+            assert_eq!(front.1.message_id, 31);
+            assert_eq!(
+                owner
+                    .never_started_close_claimed((&front, number))
+                    .as_deref(),
+                Some(nonce.as_str())
+            );
+            assert!(owner.end_never_started_wait(&front, &nonce).unwrap());
+            assert_eq!(owner.never_started_close_claimed((&front, number)), None);
+            assert!(!owner.end_never_started_wait(&front, &nonce).unwrap());
             drop(owner);
             owner = adopt(&dir);
         }
@@ -174,6 +190,16 @@ fn a_host_retry_cap_survives_restart_and_changed_nonce_without_losing_the_next_i
         assert_eq!(next.1.message_id, 32);
         assert!(owner.claimed(32, &next) && next_number != number);
         assert!(owner.snapshot.retry.wait.is_none());
+        assert!(
+            owner
+                .enter_retry_wait_claimed(
+                    (&next, next_number),
+                    unstarted("execution-next"),
+                    170_000
+                )
+                .unwrap()
+                .is_some()
+        );
     });
     assert_eq!(alarms.load(Ordering::Relaxed), 1);
 }

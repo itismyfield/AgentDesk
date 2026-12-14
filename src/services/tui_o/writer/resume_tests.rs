@@ -9,6 +9,7 @@ use tokio::time::Instant;
 use super::*;
 use crate::services::tui_o::cutover::test_override::ChannelsGuard;
 use crate::services::tui_o::store::fault::{self, Keep, Step as At};
+use crate::services::tui_o::writer::host::start_managed;
 
 const SECOND: Duration = Duration::from_secs(1);
 
@@ -264,8 +265,21 @@ async fn startup_store_recovery_exhausts_five_retries_without_opening_the_writer
     let store = fault::watch(&path);
     let unreadable = fault::plant(&path, At::SpoolRecovery, StorageFull, None);
     harness.gate.acquired();
+    let start = || {
+        start_managed(
+            ShadowProvider::Claude,
+            true,
+            cutover::boot_ownership(),
+            || HostParts {
+                io: io.clone(),
+                runtime_root: Some(root(&harness)),
+                gate: harness.gate.clone(),
+                readiness: ready.clone(),
+            },
+        )
+    };
     let started = Instant::now();
-    let hosts = hosted(&harness, &io, true, &ready);
+    let host = start().pop().expect("a hosted channel");
     sleep_until(started + 780 * SECOND).await;
     assert_eq!(store.opens().len(), 6);
     assert!(near(
@@ -274,17 +288,25 @@ async fn startup_store_recovery_exhausts_five_retries_without_opening_the_writer
     ));
     assert!(!ready.accepts(CHANNEL));
     assert!(harness.port.posts().is_empty());
-    assert!(
-        io.alarms
-            .halted()
-            .iter()
-            .any(|(channel, detail)| *channel == CHANNEL
-                && detail.contains("boot store retry cap reached"))
+    assert_eq!(
+        io.alarms.halted(),
+        [(
+            CHANNEL,
+            String::from("writer host: boot store retry cap reached")
+        )]
     );
+    assert_eq!(*harness.lease.unavailable.lock().unwrap(), [CHANNEL]);
+    assert_eq!(ready.hosted_by(CHANNEL), Some(host.generation()));
+    assert!(start().is_empty());
     drop(unreadable);
     sleep_until(started + 1100 * SECOND).await;
+    assert!(
+        start().is_empty(),
+        "new evidence must not restart a quarantined writer"
+    );
     assert_eq!(store.opens().len(), 6);
-    abort(hosts);
+    host.stop_and_join().await.unwrap();
+    assert_eq!(ready.hosted_by(CHANNEL), None);
 }
 
 #[tokio::test(start_paused = true)]

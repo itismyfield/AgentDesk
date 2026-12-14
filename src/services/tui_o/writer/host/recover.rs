@@ -3,12 +3,13 @@
 use std::path::Path;
 use tokio::sync::watch;
 
-use super::unless_stopped;
+use super::{hold, unless_stopped};
 use crate::services::tui_o::channel_policy;
-use crate::services::tui_o::writer::resume::Backoff;
-
 use crate::services::tui_o::store::ledger::Unsent;
 use crate::services::tui_o::store::{ChannelStore, OStore, StoreConfig, StoreError, transient_io};
+use crate::services::tui_o::writer::{
+    AlarmSink, actor::native_input::hold_after_policy, resume::Backoff,
+};
 
 pub(super) enum Recovered {
     Store(Box<ChannelStore>),
@@ -85,19 +86,17 @@ pub(super) async fn recover_boot(
     runtime_root: &Path,
     channel: u64,
     stopping: &watch::Receiver<bool>,
+    alarms: &impl AlarmSink,
 ) -> Option<Result<Recovered, Unrecovered>> {
     let mut backoff = Backoff::default();
     loop {
         match recover(runtime_root, channel, None) {
             Err(error) if error.transient => {
-                let Some(wait) = backoff.next_wait(|policy_alarm| {
-                    tracing::error!(
-                        channel,
-                        ?policy_alarm,
-                        "[tui_o] boot store retry budget exhausted"
-                    );
-                }) else {
-                    return Some(Err(Unrecovered::from("boot store retry cap reached")));
+                let detail = "boot store retry cap reached";
+                let Some(wait) =
+                    backoff.next_wait(|alarm| hold_after_policy(alarms, channel, detail, alarm))
+                else {
+                    return Some(Err(Unrecovered::from(detail)));
                 };
                 tracing::warn!(
                     channel,
@@ -107,7 +106,11 @@ pub(super) async fn recover_boot(
                 );
                 unless_stopped(stopping, tokio::time::sleep(wait)).await?;
             }
-            result => return Some(result),
+            Err(error) => {
+                hold(alarms, channel, &error.detail);
+                return Some(Err(error));
+            }
+            Ok(recovered) => return Some(Ok(recovered)),
         }
     }
 }
