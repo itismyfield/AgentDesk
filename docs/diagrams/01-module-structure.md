@@ -179,7 +179,6 @@ package "Discord Service  (src/services/discord/)" as DiscordPkg #AliceBlue {
     [discord_io.rs] as DiscordIO
     [queue_io.rs] as QueueIO
     [tmux.rs\n(session watcher)] as Tmux
-    [tmux_reaper.rs] as TmuxReaper
     [recovery_engine.rs] as Recovery
     [session_runtime.rs] as SessRT
     [prompt_builder/] as PromptBuilder
@@ -304,7 +303,6 @@ TurnMod --> Codex : execute
 TurnMod --> Gemini : execute
 SessRT --> SessBackend : spawn process
 SessRT --> TmuxWrap : tmux session
-Tmux --> TmuxReaper : cleanup stale
 
 ' --- Providers -> Platform ---
 Claude --> Shell : shell commands
