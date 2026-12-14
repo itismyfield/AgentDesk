@@ -103,6 +103,7 @@ pub struct Files {
     pub candidates: Result<Candidates, String>,
     pub row: Result<Option<InflightTurnState>, String>,
     pub row_identity: String,
+    pristine_child: Option<crate::services::tui_o::store::Initialized>,
     seq: u64,
     seq_watch: tokio::sync::watch::Receiver<u64>,
     pub traces: BTreeMap<String, LocalTrace>,
@@ -113,6 +114,7 @@ impl Files {
         provider: &ProviderKind,
         channel: u64,
         core: Option<&str>,
+        child_parent: Option<u64>,
         ports: &LivePorts,
     ) -> Result<Self, String> {
         ports.scoped(|| {
@@ -141,6 +143,15 @@ impl Files {
                         .collect()
                 })
                 .unwrap_or_default();
+            let pristine_child = child_parent
+                .filter(|_| {
+                    bindings.is_empty()
+                        && matches!(row, Ok(None))
+                        && candidates.as_ref().is_ok_and(|candidate| {
+                            candidate.names.is_empty() && !candidate.conflict
+                        })
+                })
+                .and_then(|parent| scope::pristine_child_init(channel, parent));
             let seq_watch =
                 crate::services::tui_prompt_dedupe::binding_events::subscribe_binding_events(
                     channel,
@@ -154,6 +165,7 @@ impl Files {
                 candidates,
                 row,
                 row_identity,
+                pristine_child,
                 seq,
                 seq_watch,
                 traces,
@@ -190,6 +202,10 @@ impl Files {
             (self.bindings == other.bindings, "binding.events"),
             (self.metadata == other.metadata, "binding.metadata"),
             (self.candidates == other.candidates, "candidates"),
+            (
+                self.pristine_child == other.pristine_child,
+                "child.prelaunch",
+            ),
             (self.seq == other.seq, "binding.seq"),
             (self.traces == other.traces, "local_trace"),
             (self.recovered == other.recovered, "recovered"),
@@ -277,6 +293,7 @@ pub struct Snapshot {
     runtime_root: Option<std::path::PathBuf>,
     config: Arc<Config>,
     registration: u64,
+    child_session_free: bool,
     pub files: Files,
     pub exact: HostedLookup,
     pub canonical: HostedLookup,
@@ -296,6 +313,7 @@ impl Snapshot {
     ) -> Result<Self, String> {
         let config = crate::config_live_reload::current().ok_or("host config unavailable")?;
         let registration = super::registration_channel(shared, &config, channel).await;
+        let child_parent = scope::checked_claude_child_parent(provider, channel, registration);
         let runtime_root = crate::config::runtime_root();
         let core_basis = {
             let core = shared.core.lock().await;
@@ -309,6 +327,7 @@ impl Snapshot {
                 &worker_provider,
                 channel.get(),
                 worker_basis.as_deref(),
+                child_parent,
                 &worker_ports,
             )
         })
@@ -331,6 +350,12 @@ impl Snapshot {
             },
         )
         .await;
+        let child_session_free = files.pristine_child.is_some()
+            && matches!(canonical, HostedLookup::Missing)
+            && core_basis.session_id.is_none()
+            && crate::db::o_channel_activation::saved_claude_session(pool, &channel_text)
+                .await
+                .is_ok_and(|saved| !saved);
         let mut canonical_target = if matches!(canonical, HostedLookup::Found(_))
             && files.binding_only()
             && registered_tui(&config, registration, provider)
@@ -400,6 +425,7 @@ impl Snapshot {
             runtime_root,
             config,
             registration,
+            child_session_free,
             files,
             exact,
             canonical,
@@ -472,6 +498,8 @@ impl Snapshot {
             && self.basis == other.basis
             && Arc::ptr_eq(&self.config, &other.config)
             && self.registration == other.registration
+            && self.child_session_free == other.child_session_free
+            && (!self.child_session_free || self.core_basis == other.core_basis)
             && self.files.same(&other.files)
             && self.exact == other.exact
             && self.canonical == other.canonical
@@ -591,7 +619,7 @@ impl Snapshot {
         }
         let core = shared.core.try_lock().map_err(|_| reject("core_busy"))?;
         let session = core.sessions.get(&self.channel);
-        if check == MemoryCheck::Publication {
+        if check == MemoryCheck::Publication && !self.child_session_free {
             if session.and_then(|s| s.channel_name.as_ref()) != self.basis.as_ref() {
                 return Err(reject("core.channel_name"));
             }
@@ -691,6 +719,7 @@ impl Snapshot {
             &self.provider,
             self.channel.get(),
             self.basis.as_deref(),
+            scope::checked_claude_child_parent(&self.provider, self.channel, self.registration),
             &self.ports,
         )
         .map_err(|_| Rejection::ReadFailed {
