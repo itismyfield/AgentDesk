@@ -131,7 +131,8 @@ fn startup_inventory(
     (!starts.is_empty()).then_some((starts, historical_gaps))
 }
 
-fn recovered_before(file: &Value, stamp: &Value, epoch: i64) -> bool {
+fn recovered_before(file: &Value, stamp: &Value, epoch: i64, times: (Option<i64>, bool)) -> bool {
+    let (max_target_at_ms, missing_target_at_ms) = times;
     stamp["bytes"] == file["cut_bytes"]
         && stamp["sha256"] == file["digest"]
         && file["header"]["started_at_ms"]
@@ -140,11 +141,8 @@ fn recovered_before(file: &Value, stamp: &Value, epoch: i64) -> bool {
         && file["end"]["ended_at_ms"]
             .as_i64()
             .is_none_or(|at| at < epoch)
-        && file["targets"].as_array().is_some_and(|targets| {
-            targets
-                .iter()
-                .all(|target| target["at_ms"].as_i64().is_some_and(|at| at < epoch))
-        })
+        && !missing_target_at_ms
+        && max_target_at_ms.is_none_or(|at| at < epoch)
         && file["buckets"].as_array().is_some_and(|buckets| {
             buckets.iter().all(|bucket| {
                 bucket["bucket_end_ms"]
@@ -209,9 +207,7 @@ impl Collector {
                     let mut file_errors = Vec::new();
                     let length = cut.min(MAX_JOURNAL_BYTES).min(budget);
                     budget -= length;
-                    if length != cut {
-                        truncated = true;
-                    }
+                    let mut file_truncated = length != cut;
                     let mut bytes = Vec::new();
                     if file.take(length).read_to_end(&mut bytes).is_err()
                         || bytes.len() as u64 != length
@@ -232,10 +228,11 @@ impl Collector {
                         epoch_start = header["coverage_start"]["started_at_ms"].as_i64();
                     }
                     let mut window = Window::new(id.clone());
-                    window.invalid = !file_errors.is_empty() || length != cut;
+                    window.invalid = !file_errors.is_empty() || file_truncated;
                     let (mut targets, mut buckets, mut selection, mut end) =
                         (Vec::new(), Vec::new(), Value::Null, Value::Null);
                     let mut first_violation = None;
+                    let (mut max_target_at_ms, mut missing_target_at_ms) = (None, false);
                     for line in lines {
                         if !line.ends_with(b"\n") {
                             break;
@@ -251,9 +248,11 @@ impl Collector {
                         window.observe(&record);
                         match record["kind"].as_str() {
                             Some("target") => {
-                                let violation = evaluation::is_violation(&record);
-                                if violation {
-                                    let at = record["at_ms"].as_i64();
+                                let at = record["at_ms"].as_i64();
+                                max_target_at_ms = max_target_at_ms.max(at);
+                                missing_target_at_ms |= at.is_none();
+                                if evaluation::is_violation(&record) {
+                                    first_violation.get_or_insert_with(|| record.clone());
                                     if epoch_start
                                         .is_none_or(|start| at.is_none_or(|time| time >= start))
                                         && self.known_violation.as_ref().is_none_or(|old| {
@@ -265,12 +264,9 @@ impl Collector {
                                     }
                                 }
                                 if targets.len() < 2048 {
-                                    if violation {
-                                        first_violation.get_or_insert(targets.len());
-                                    }
                                     targets.push(record);
                                 } else {
-                                    truncated = true;
+                                    file_truncated = true;
                                 }
                             }
                             Some("selection") => {
@@ -301,7 +297,9 @@ impl Collector {
                     let recorded = json!({"header":header,"cut_bytes":cut,"digest":digest,
                         "window":window.report(Some(current)),"selection":selection,"targets":targets,
                         "buckets":buckets,"end":end});
-                    journals.push((id, recorded, file_errors, first_violation));
+                    let times = (max_target_at_ms, missing_target_at_ms);
+                    let evidence = (first_violation, times, file_truncated);
+                    journals.push((id, recorded, file_errors, evidence));
                 }
             }
         }
@@ -340,7 +338,7 @@ impl Collector {
         let mut unmatched: BTreeSet<_> = recovery.keys().map(String::as_str).collect();
         let mut historical_damage = Vec::new();
         let mut files = Vec::new();
-        for (id, file, file_errors, first_violation) in journals {
+        for (id, file, file_errors, (violation, times, file_truncated)) in journals {
             if id != current
                 && let Some(stamp) = recovery.get(&id)
                 && file_errors.iter().any(|reason| {
@@ -355,10 +353,9 @@ impl Collector {
                         "JOURNAL_READ_FAILED" | "CLOSED_JOURNAL_CHANGED"
                     )
                 })
-                && epoch_start.is_some_and(|at| recovered_before(&file, stamp, at))
+                && epoch_start.is_some_and(|at| recovered_before(&file, stamp, at, times))
             {
                 unmatched.remove(id.as_str());
-                let violation = first_violation.and_then(|index| file["targets"].get(index));
                 historical_damage.push(json!({"boot_id":id,"stamp":stamp,"errors":file_errors,
                     "prior_status":if violation.is_some() {"FAIL"} else {"INCONCLUSIVE"},
                     "known_violation":violation}));
@@ -367,6 +364,7 @@ impl Collector {
             for reason in file_errors {
                 problem(&mut errors, &reason);
             }
+            truncated |= file_truncated;
             files.push(file);
         }
         if !unmatched.is_empty() {

@@ -1015,33 +1015,7 @@ fn old_torn_journals_open_a_fresh_window_without_certifying_the_old_one() {
     drop(next_file);
     drop(fresh_file);
     write_start_marker(root.path(), "7-180", 180_001);
-    let selection = json!({"kind":"selection","installed":true,"tui_bindings":[1],
-        "effective":[1],"dormant":[]});
-    for (id, closed) in [(&fresh, true), (&next, false)] {
-        let mut header = header(root.path(), id);
-        header["build_sha"] = json!("a".repeat(40));
-        header["census_hash"] = json!("b".repeat(64));
-        header["probe_coverage"] = json!(true);
-        header["pending_probes"] = json!(0);
-        header["static_instrumentation"] = json!({"schema_version":1,"complete":true,
-            "manifest_error":null,"pending":0,"census_hash":header["census_hash"]});
-        let final_record = if closed {
-            json!({"kind":"end","outputs_drained":true,"ended_at_ms":179_999})
-        } else {
-            json!({"kind":"denominator","bucket_start_ms":180_000,"bucket_end_ms":240_000,
-                "complete":true,"tui_turns":10,"o_ack":1,"opportunities":{"W11":1}})
-        };
-        let path = dir.join(format!("{}.jsonl", id.id));
-        let mut file = fs::File::create(path).unwrap();
-        for record in [
-            header,
-            selection.clone(),
-            final_record,
-            json!({"kind":"drain","boot_id":id.id,"cut":2,"closed":closed,"invalid":false}),
-        ] {
-            append_line_for_test(&mut file, &record).unwrap();
-        }
-    }
+    seal_recovered_test_epoch(root.path(), &fresh, &next);
     let complete = Collector::default().fixture(root.path(), &next.id, 240_000);
     assert_eq!(complete["read_error"], false);
     assert_eq!(complete["probe_coverage"], true);
@@ -1066,6 +1040,150 @@ fn old_torn_journals_open_a_fresh_window_without_certifying_the_old_one() {
             .unwrap()
             .contains(&json!("JOURNAL_RECOVERY_UNVERIFIED"))
     );
+}
+
+fn seal_recovered_test_epoch(root: &Path, fresh: &Boot, next: &Boot) {
+    let dir = root.join("legacy_body_census");
+    let selection = json!({"kind":"selection","installed":true,"tui_bindings":[1],
+        "effective":[1],"dormant":[]});
+    for (id, closed) in [(fresh, true), (next, false)] {
+        let mut header = header(root, id);
+        header["build_sha"] = json!("a".repeat(40));
+        header["census_hash"] = json!("b".repeat(64));
+        header["probe_coverage"] = json!(true);
+        header["pending_probes"] = json!(0);
+        header["static_instrumentation"] = json!({"schema_version":1,"complete":true,
+            "manifest_error":null,"pending":0,"census_hash":header["census_hash"]});
+        let final_record = if closed {
+            json!({"kind":"end","outputs_drained":true,"ended_at_ms":next.started_at_ms-1})
+        } else {
+            json!({"kind":"denominator","bucket_start_ms":next.started_at_ms,"bucket_end_ms":next.started_at_ms+60_000,
+                "complete":true,"tui_turns":10,"o_ack":1,"opportunities":{"W11":1}})
+        };
+        let path = dir.join(format!("{}.jsonl", id.id));
+        let mut file = std::fs::File::create(path).unwrap();
+        for record in [
+            header,
+            selection.clone(),
+            final_record,
+            json!({"kind":"drain","boot_id":id.id,"cut":2,"closed":closed,"invalid":false}),
+        ] {
+            append_line_for_test(&mut file, &record).unwrap();
+        }
+    }
+}
+
+fn target_in_recovered_test_journal() -> Value {
+    json!({"kind":"target","phase":"begin","op":"POST","at_ms":65_000,
+        "census":{"site":"W11","output_class":"LegacyBody","binding_mode":"NON_TUI","body_owner":"Legacy",
+        "actual_runtime":"codex_tui","source_incarnation":{"file":1,"generation":1}}})
+}
+
+fn collect_over_cap_torn_journal(tail: &Value) -> (Value, String) {
+    use std::{fs::FileTimes, io::Write, time::SystemTime};
+    let root = tempfile::tempdir().unwrap();
+    let open_boot = |boot: &Boot, doctor: &str| {
+        let state = Arc::new(Mutex::new(State::new_for_test(
+            boot,
+            Some("test-node".into()),
+        )));
+        let file =
+            prepare_with_sync_for_test(root.path(), boot, Some(doctor.into()), &state, |_| Ok(()))
+                .unwrap();
+        write_start_marker(root.path(), doctor, boot.started_at_ms + 1);
+        file
+    };
+    let mut prior = boot();
+    prior.started_at_ms = 60_000;
+    let mut old_file = open_boot(&prior, "5-60");
+    let non_tui = target_in_recovered_test_journal();
+    for _ in 0..2048 {
+        append_line_for_test(&mut old_file, &non_tui).unwrap();
+    }
+    append_line_for_test(&mut old_file, tail).unwrap();
+    append_line_for_test(&mut old_file, &non_tui).unwrap();
+    old_file.write_all(b"{").unwrap();
+    old_file
+        .set_times(FileTimes::new().set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(70)))
+        .unwrap();
+    drop(old_file);
+
+    let mut fresh = boot();
+    fresh.started_at_ms = 120_000;
+    drop(open_boot(&fresh, "6-120"));
+    let fresh_header = header(root.path(), &fresh);
+    assert_eq!(fresh_header["root_reason"], "HISTORY_RECOVERY_EPOCH");
+    assert_eq!(fresh_header["coverage_start"]["boot_id"], fresh.id);
+    assert!(fresh_header["recovered_history"][prior.id.as_str()].is_object());
+
+    let mut next = boot();
+    next.started_at_ms = 180_000;
+    drop(open_boot(&next, "7-180"));
+    seal_recovered_test_epoch(root.path(), &fresh, &next);
+    let complete = Collector::default().fixture(root.path(), &next.id, 240_000);
+    (complete, prior.id)
+}
+
+#[test]
+fn recovered_over_cap_journal_keeps_tail_violation_without_truncating_new_epoch() {
+    let mut violation = target_in_recovered_test_journal();
+    violation["census"]["binding_mode"] = json!("TUI");
+    let (complete, prior) = collect_over_cap_torn_journal(&violation);
+    assert_eq!(complete["read_error"], false);
+    assert_eq!(complete["evidence_truncated"], false);
+    assert_eq!(complete["local_evaluation"]["status"], "PASS", "{complete}");
+    assert_eq!(
+        complete["historical_journal_damage"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let damage = &complete["historical_journal_damage"][0];
+    assert_eq!(damage["boot_id"], prior);
+    assert_eq!(damage["prior_status"], "FAIL");
+    assert_eq!(damage["known_violation"], violation);
+}
+
+#[test]
+fn recovered_over_cap_journal_rejects_tail_at_or_after_epoch_or_without_time() {
+    for at in [Some(120_000), Some(120_001), None] {
+        let mut target = target_in_recovered_test_journal();
+        if let Some(at) = at {
+            target["at_ms"] = json!(at);
+        } else {
+            target.as_object_mut().unwrap().remove("at_ms");
+        }
+        let (complete, prior) = collect_over_cap_torn_journal(&target);
+        assert_eq!(complete["read_error"], true, "{at:?}");
+        assert_eq!(complete["evidence_truncated"], true, "{at:?}");
+        assert!(
+            complete["historical_journal_damage"]
+                .as_array()
+                .unwrap()
+                .is_empty(),
+            "{at:?}"
+        );
+        assert!(
+            complete["errors"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("JOURNAL_RECOVERY_UNVERIFIED")),
+            "{at:?}"
+        );
+        assert!(
+            complete["boot_files"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|file| {
+                    file["header"]["boot_id"] == prior
+                        && file["targets"].as_array().unwrap().len() == 2048
+                }),
+            "{at:?}"
+        );
+        assert_ne!(complete["local_evaluation"]["status"], "PASS", "{at:?}");
+    }
 }
 
 #[test]
