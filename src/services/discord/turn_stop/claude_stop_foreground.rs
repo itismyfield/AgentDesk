@@ -21,7 +21,7 @@ pub(super) fn spawn_blocking<R: Send + 'static>(
 
 pub(super) struct ForegroundEvidence {
     snapshot: Snapshot,
-    active_for_source: bool,
+    matches_source: bool,
 }
 
 impl ForegroundEvidence {
@@ -35,23 +35,24 @@ impl ForegroundEvidence {
         let snapshot = activity::observe_for_stop(session);
         let file = owned.map(|owned| (owned.source.dev, owned.source.ino));
         let channel = owned.map(|owned| owned.channel_id);
-        let active_for_source = owned.is_none_or(|owned| {
+        let matches_source = owned.is_none_or(|owned| {
             owned.provider == ShadowProvider::Claude && owned.source.path == path
         }) && snapshot.foreground_matches(path, nonce, file, channel);
         Self {
             snapshot,
-            active_for_source,
+            matches_source,
         }
     }
 
     pub(super) fn phase(&self, screen: Option<&str>) -> ClaudeTuiInterruptPhase {
         use ClaudeTuiInterruptPhase::*;
-        if self.active_for_source
-            && screen.is_some_and(|screen| !super::claude_stop_pane::veto(screen))
-        {
-            return ActiveGeneration;
-        }
         match self.snapshot.foreground {
+            Foreground::Generating | Foreground::Tool
+                if self.matches_source
+                    && screen.is_some_and(|screen| !super::claude_stop_pane::veto(screen)) =>
+            {
+                ActiveGeneration
+            }
             Foreground::Submitted => UserSubmitted,
             Foreground::Idle => PromptReady,
             _ => Ambiguous,
@@ -60,11 +61,11 @@ impl ForegroundEvidence {
 
     pub(super) fn still_active(&self, session: &str, path: &str, nonce: Option<&str>) -> bool {
         let now = Self::observe(session, path, nonce, None);
-        self.active_for_source && now.active_for_source && self.snapshot.same_turn(&now.snapshot)
+        self.matches_source && now.matches_source && self.snapshot.same_turn(&now.snapshot)
     }
 
     pub(super) fn current(&self) -> bool {
-        self.active_for_source && self.snapshot.try_current()
+        self.matches_source && self.snapshot.try_current()
     }
 }
 

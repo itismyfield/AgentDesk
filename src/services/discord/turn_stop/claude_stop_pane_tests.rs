@@ -168,6 +168,10 @@ fn claude_stop_streaming_outlives_the_tool_lease_but_not_veto_or_turn_end() {
         assert!(!claude_tui_stop_pane_evidence(screen).1);
         assert_eq!(activity::observe(session).foreground, Foreground::Unknown);
         assert_eq!(
+            activity::observe_for_stop(session).foreground,
+            Foreground::Tool
+        );
+        assert_eq!(
             observe_claude_jsonl_turn_state(path),
             TuiTurnState::Streaming
         );

@@ -11,7 +11,6 @@ mod transcript;
 
 use crate::services::cluster::stream_relay::SourceFileIdentity;
 use crate::services::session_host::{self, TmuxSourceAuthority};
-use crate::services::tui_turn_state::{TuiTurnState, observe_claude_jsonl_turn_state};
 use chrono::{DateTime, Utc};
 pub use hooks::note_hook;
 #[cfg(any(test, feature = "test-support"))]
@@ -158,7 +157,6 @@ pub struct Snapshot {
     stamp: Option<Stamp>,
     expires: Option<DateTime<Utc>>,
     terminal: u64,
-    streaming_candidate: bool,
     release_stop: Option<(std::ops::Range<u64>, DateTime<Utc>)>,
 }
 impl Snapshot {
@@ -173,7 +171,6 @@ impl Snapshot {
             stamp: None,
             expires: None,
             terminal: 0,
-            streaming_candidate: false,
             release_stop: None,
         }
     }
@@ -212,20 +209,18 @@ impl Snapshot {
         file: Option<(u64, u64)>,
         channel: Option<u64>,
     ) -> bool {
-        self.source
-            .as_ref()
-            .zip(self.turn.as_ref())
-            .is_some_and(|(source, turn)| {
-                source.path == path
-                    && turn.at >= source.visit
-                    && nonce.is_none_or(|nonce| nonce == source.nonce)
-                    && file.is_none_or(|file| file == source.file)
-                    && channel.is_none_or(|channel| channel == source.channel)
-            })
-            && (matches!(self.foreground, Foreground::Generating | Foreground::Tool)
-                || (self.streaming_candidate
-                    && observe_claude_jsonl_turn_state(path) == TuiTurnState::Streaming
-                    && self.current()))
+        matches!(self.foreground, Foreground::Generating | Foreground::Tool)
+            && self
+                .source
+                .as_ref()
+                .zip(self.turn.as_ref())
+                .is_some_and(|(source, turn)| {
+                    source.path == path
+                        && turn.at >= source.visit
+                        && nonce.is_none_or(|nonce| nonce == source.nonce)
+                        && file.is_none_or(|file| file == source.file)
+                        && channel.is_none_or(|channel| channel == source.channel)
+                })
     }
 
     pub fn same_turn(&self, other: &Self) -> bool {
@@ -457,7 +452,7 @@ fn make_snapshot(
         return Snapshot::unknown();
     };
     let lease = entry.tools.lease_end(frame, now, entry.continuation);
-    let open = explicit_stop && entry.tools.open_non_bash(frame, now, entry.continuation);
+    let open = explicit_stop && entry.tools.open_for_stop(frame, now, entry.continuation);
     let prompted = explicit_stop
         && frame
             .turn
@@ -474,18 +469,6 @@ fn make_snapshot(
         _ => None,
     };
     let coherent = !entry.tainted && frame.caught_up() && frame.turn.is_some();
-    let streaming_candidate = explicit_stop
-        && foreground == Foreground::Unknown
-        && coherent
-        && !entry.tools.uncertain()
-        && (frame
-            .progress
-            .is_some_and(|(offset, _)| offset > entry.continuation)
-            || frame.uses.iter().any(|(id, invocation)| {
-                !invocation.background
-                    && invocation.offset > entry.continuation
-                    && !frame.results.contains(id)
-            }));
     let background = if coherent {
         frame.children.state(&source)
     } else {
@@ -506,7 +489,6 @@ fn make_snapshot(
         revision: entry.revision,
         stamp: Some(frame.stamp.clone()),
         terminal: frame.terminal,
-        streaming_candidate,
         release_stop: None,
     }
 }
