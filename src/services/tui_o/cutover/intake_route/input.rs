@@ -94,7 +94,11 @@ async fn placement(provider: &str, channel: Option<u64>) -> Result<IntakeRoute, 
         return Ok(IntakeRoute::Hold(detail));
     }
     if !channel.is_some_and(|channel| selected_codex_input(provider, channel)) {
-        return super::placed_with(provider, channel, super::judge);
+        let route = super::placed_with(provider, channel, super::judge)?;
+        return Ok(match channel {
+            Some(channel) => claude_missing_route(provider, channel, route),
+            None => route,
+        });
     }
     let provider = provider.to_owned();
     tokio::task::spawn_blocking(move || super::placed_with(&provider, channel, judge))
@@ -128,6 +132,16 @@ pub async fn for_claimed_input(
 
 /// Advisory discovery only; both claimed-row boundaries observe eligibility again.
 pub async fn held_input_channels(provider: &str) -> Result<Vec<String>, String> {
+    if provider.trim().eq_ignore_ascii_case("claude") {
+        let mut held = super::held_channels(provider);
+        held.retain(|channel| {
+            !channel.parse::<u64>().is_ok_and(|channel| {
+                host::has_claude_missing_claim(channel)
+                    && admits_claude_missing(provider, channel, &super::route(provider, channel))
+            })
+        });
+        return Ok(held);
+    }
     if !provider.trim().eq_ignore_ascii_case("codex")
         || !super::super::owned_channels()
             .iter()
@@ -139,6 +153,23 @@ pub async fn held_input_channels(provider: &str) -> Result<Vec<String>, String> 
     tokio::task::spawn_blocking(move || super::held_with(&provider, judge_discovery))
         .await
         .map_err(|error| format!("O input discovery failed: {error}"))
+}
+
+fn admits_claude_missing(provider: &str, channel: u64, route: &IntakeRoute) -> bool {
+    super::can_check_claude_missing(provider, channel, route)
+        && host::admits_claude_missing(channel, None)
+}
+
+pub(super) fn claude_missing_route(
+    provider: &str,
+    channel: u64,
+    route: IntakeRoute,
+) -> IntakeRoute {
+    if admits_claude_missing(provider, channel, &route) {
+        IntakeRoute::Gateway
+    } else {
+        route
+    }
 }
 
 pub fn selected_codex_input(provider: &str, channel: u64) -> bool {

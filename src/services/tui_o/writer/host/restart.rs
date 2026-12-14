@@ -2,6 +2,7 @@
 
 use super::recover::recover;
 use super::*;
+use crate::services::tui_o::shadow::SourceId;
 use crate::services::tui_o::writer::resume;
 
 impl<I: HostIo> Hosted<'_, I> {
@@ -44,8 +45,13 @@ impl<I: HostIo> Hosted<'_, I> {
                 self.retry_io(&cause).await
             } else if let Some(source) = missing {
                 let replayed = self.replay(&cause);
+                let claude = replayed
+                    .as_ref()
+                    .and_then(|store| missing::ClaudeMissing::identify(&self, store, source))
+                    .map(Arc::new);
                 if !retried
                     && replayed.is_some()
+                    && claude.is_none()
                     && observed.sessionless_runtime_loss(source, &known, ready)
                 {
                     // Existing release for a source lost after a sessionless start.
@@ -53,18 +59,11 @@ impl<I: HostIo> Hosted<'_, I> {
                     break;
                 }
                 if !retried {
-                    self.allow_fresh(replayed.as_ref());
+                    self.allow_fresh(replayed.as_ref(), claude.as_ref());
                 }
-                if replayed.is_some()
-                    && !retried
-                    && unless_stopped(
-                        &self.stopping,
-                        observed.wait_for_evidence(&self, source, &known),
-                    )
-                    .await
-                    .is_some()
-                {
-                    self.replay(&cause)
+                if replayed.is_some() && !retried {
+                    self.retry_missing(&cause, source, &known, &mut observed, claude.as_deref())
+                        .await
                 } else {
                     None
                 }
@@ -83,7 +82,7 @@ impl<I: HostIo> Hosted<'_, I> {
                 self.quarantine().await;
                 break;
             };
-            self.allow_fresh(Some(&recovered));
+            self.allow_fresh(Some(&recovered), None);
             if unless_stopped(&self.stopping, until_owned(self.gate))
                 .await
                 .is_none()
@@ -102,14 +101,55 @@ impl<I: HostIo> Hosted<'_, I> {
         }
     }
 
-    fn allow_fresh(&self, store: Option<&ChannelStore>) {
+    fn allow_fresh(
+        &self,
+        store: Option<&ChannelStore>,
+        claude: Option<&Arc<missing::ClaudeMissing>>,
+    ) {
         if let Some(live) = locked(&self.claim.readiness.live).get_mut(&self.channel) {
             live.halted_fresh = self.provider == ShadowProvider::Codex && store.is_some();
+            live.claude_missing = claude.cloned();
+        }
+    }
+
+    async fn retry_missing(
+        &self,
+        cause: &StopCause,
+        source: &SourceId,
+        known: &[(SourceId, bool)],
+        observed: &mut missing::Observation,
+        claude: Option<&missing::ClaudeMissing>,
+    ) -> Option<ChannelStore> {
+        loop {
+            let successor = unless_stopped(
+                &self.stopping,
+                observed.wait_for_evidence(self, source, known, claude),
+            )
+            .await?;
+            let mut store = self.replay(cause)?;
+            let Some((claude, successor)) = claude.zip(successor) else {
+                return Some(store);
+            };
+            unless_stopped(&self.stopping, until_owned(self.gate)).await?;
+            match claude.retire(self, &mut store, source, &successor) {
+                Ok(true) => return Some(store),
+                Ok(false) => {
+                    unless_stopped(&self.stopping, tokio::time::sleep(actor::POLL_INTERVAL)).await?
+                }
+                Err(error) => {
+                    hold(
+                        &self.alarms,
+                        self.channel,
+                        &format!("missing source retirement: {error:?}"),
+                    );
+                    return None;
+                }
+            }
         }
     }
 
     async fn quarantine(&self) {
-        self.allow_fresh(None);
+        self.allow_fresh(None, None);
         if !*self.stopping.borrow() {
             self.io.writer_unavailable(self.channel);
         }

@@ -589,7 +589,18 @@ async fn configured_plan(
     let row = read.map_err(|detail| HerdrRefusal::HostedRowUnreadable { detail })?;
     let bootstrap = if execution {
         herdr_admission::check().map_err(|cause| HerdrRefusal::AdmissionStopped { cause })?;
-        if o_writer_ready(channel_id, kind) {
+        let ready = o_writer_ready(channel_id, kind);
+        #[cfg(unix)]
+        let ready = ready
+            || (kind == RuntimeHandoffKind::ClaudeTui
+                && claude_missing_eligible(
+                    provider,
+                    channel_id,
+                    session_key,
+                    row.as_ref(),
+                    &endpoint,
+                ));
+        if ready {
             false
         } else if kind == RuntimeHandoffKind::CodexTui
             && bootstrap_eligible(provider, channel_id, session_key, row.as_ref()).is_ok()
@@ -656,6 +667,35 @@ async fn recorded_turn(
         Ok(plan) => TurnHost::Herdr(Box::new(plan)),
         Err(refusal) => TurnHost::Refused(refusal),
     }
+}
+
+#[cfg(unix)]
+fn claude_missing_eligible(
+    provider: &ProviderKind,
+    channel: u64,
+    session_key: Option<&str>,
+    row: Option<&HostedObservation>,
+    endpoint: &ChannelEndpoint,
+) -> bool {
+    let Some(HostedRecord::Known(record)) = row.map(|observed| &observed.record) else {
+        return false;
+    };
+    record.state == HostedState::Retired
+        && crate::services::claude::herdr_turn::handoff::missing_writer_admits(
+            channel,
+            &record.owner.logical_key,
+            &record.execution_nonce,
+        )
+        && expected_owner(provider, channel, session_key).as_ref() == Some(&record.owner)
+        && record.location.as_ref().is_some_and(|at| {
+            at.host == "herdr"
+                && at.execution_node == endpoint.execution_node
+                && at.endpoint_config_key == endpoint.key
+                && at.named_session == endpoint.herdr_session
+                && std::path::Path::new(&at.socket_addr) == endpoint.socket_path
+        })
+        && hold_released(&record.execution_nonce)
+        && o_bootstrap_base(channel, RuntimeHandoffKind::ClaudeTui)
 }
 
 /// Whether the pin-blocked canary can start a Herdr turn: this host owns the writer claim,

@@ -74,7 +74,7 @@ pub fn route(provider: &str, channel: u64) -> IntakeRoute {
 /// `route` for a claimed input row: unlike a readiness read, it supersedes a retired child store.
 pub(crate) fn route_claimed(provider: &str, channel: u64) -> IntakeRoute {
     match super::claimed_child_input(channel) {
-        Ok(()) => route(provider, channel),
+        Ok(()) => input::claude_missing_route(provider, channel, route(provider, channel)),
         Err(detail) => IntakeRoute::Hold(detail),
     }
 }
@@ -246,6 +246,14 @@ fn writer_route(channel: u64) -> IntakeRoute {
     } else {
         writer_unready(channel)
     }
+}
+
+fn can_check_claude_missing(provider: &str, channel: u64, route: &IntakeRoute) -> bool {
+    use crate::services::tui_o::writer::host;
+    provider_kind(provider) == Some(RuntimeHandoffKind::ClaudeTui)
+        && host::has_claude_missing_claim(channel)
+        && super::owned_kind(channel) == Some(RuntimeHandoffKind::ClaudeTui)
+        && *route == writer_unready(channel)
 }
 
 fn writer_unready(channel: u64) -> IntakeRoute {

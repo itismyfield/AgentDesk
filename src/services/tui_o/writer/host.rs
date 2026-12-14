@@ -18,7 +18,7 @@ use super::deliver::{ChannelWriter, StopCause};
 
 use super::{AlarmSink, DeliveryLease, DiscordPort, ReaderConfig, WriterAlarm, WriterConfig};
 use crate::services::agent_protocol::RuntimeHandoffKind;
-use crate::services::tui_o::channel_policy::{Adoption, Candidate};
+use crate::services::tui_o::channel_policy::{Adoption, Candidate, Site};
 use crate::services::tui_o::cutover;
 use crate::services::tui_o::ownership::{GatewayOwnership, OwnershipGate};
 use crate::services::tui_o::shadow::ShadowProvider;
@@ -203,6 +203,7 @@ struct Live {
     submission: Option<actor::codex_submission::Port>,
     transition: Option<super::transition_port::TransitionPort>,
     halted_fresh: bool,
+    claude_missing: Option<Arc<missing::ClaudeMissing>>,
 }
 
 /// The actor's published owed view and the demand that requests a store read.
@@ -291,6 +292,7 @@ impl Readiness {
             submission: None,
             transition: None,
             halted_fresh: false,
+            claude_missing: None,
         };
         locked(&self.live).insert(channel, live);
     }
@@ -421,6 +423,11 @@ static PROCESS: LazyLock<Arc<Readiness>> = LazyLock::new(|| {
 });
 
 pub(in crate::services::tui_o) fn install_fresh_start_checks() {
+    #[cfg(unix)]
+    crate::services::claude::herdr_turn::handoff::install_missing_writer_checks(
+        has_claude_missing_claim,
+        |channel, logical, nonce| admits_claude_missing(channel, Some((logical, nonce))),
+    );
     crate::services::codex::fresh_start::install(initial_fresh_refusal, |channel| {
         if cutover::intake_route::selected_codex_input("codex", channel)
             && !channel_accepts(channel)
@@ -439,6 +446,49 @@ pub fn process_readiness() -> Arc<Readiness> {
 /// Whether this process's writer can take work for `channel`; false for any channel O does not own.
 pub fn channel_accepts(channel: u64) -> bool {
     PROCESS.accepts(channel)
+}
+
+fn claude_missing_claim(channel: u64) -> Option<Arc<missing::ClaudeMissing>> {
+    let gate = cutover::with_boot_channels(|snapshot| {
+        let snapshot = snapshot?;
+        if snapshot.kind(channel) != Some(RuntimeHandoffKind::ClaudeTui)
+            || !snapshot.hosts_output(channel)
+        {
+            return None;
+        }
+        match snapshot.execution(channel) {
+            Some(view) if !view.temporary && view.remote_owner.is_none() => {
+                let permit = view.permit.ok()?;
+                (permit.identity.provider() == "claude"
+                    && permit.identity.raw_channel_id() == channel.to_string())
+                .then(|| permit.gate())
+            }
+            None if matches!(snapshot.site(), Site::Home) => {
+                Some(super::super::ownership::gate("claude"))
+            }
+            _ => None,
+        }
+    })?;
+    let live = locked(&PROCESS.live);
+    let live = live.get(&channel)?;
+    if !Arc::ptr_eq(&live.gate, &gate) || !owned_now(&gate) || *live.stopping.borrow() {
+        return None;
+    }
+    live.claude_missing.clone()
+}
+
+pub(crate) fn has_claude_missing_claim(channel: u64) -> bool {
+    locked(&PROCESS.live)
+        .get(&channel)
+        .is_some_and(|live| live.claude_missing.is_some())
+}
+
+pub(crate) fn admits_claude_missing(channel: u64, prior: Option<(&str, &str)>) -> bool {
+    let Some(claim) = claude_missing_claim(channel) else {
+        return false;
+    };
+    claim.admits(channel, prior)
+        && claude_missing_claim(channel).is_some_and(|live| Arc::ptr_eq(&live, &claim))
 }
 
 pub fn channel_startup_failure(channel: u64) -> Option<String> {
