@@ -6,8 +6,10 @@ use crate::services::discord::outbound::completed_turn_ledger::o_pending;
 use crate::services::discord::turn_finalizer::transcript_lines::{
     WatcherToolState, process_watcher_lines,
 };
+use crate::services::discord::turn_view_reconciler::{TurnViewOwner, TurnViewTarget};
 use crate::services::tui_input::human_frame::history::v2::Source;
 use crate::services::tui_input::human_frame::history::v2::native::{Disposition, Settlement};
+use crate::services::tui_o::shadow::capture::MAX_PARTIAL_BYTES;
 use crate::services::tui_o::writer::input_facts::native::Evidence;
 use poise::serenity_prelude::MessageId;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
@@ -34,7 +36,10 @@ pub async fn record(
     ) else {
         return;
     };
-    if evidence.disposition != Disposition::Executed {
+    if !matches!(
+        evidence.disposition,
+        Disposition::Executed | Disposition::Cancelled
+    ) {
         return;
     }
     #[cfg(any(test, feature = "test-support"))]
@@ -44,7 +49,7 @@ pub async fn record(
     };
     if settlement.ticket != evidence.ticket
         || settlement.cleanup_complete
-        || saved.disposition != Disposition::Executed
+        || saved.disposition != evidence.disposition
     {
         return;
     }
@@ -63,14 +68,39 @@ pub async fn record(
     {
         return;
     }
+    let owns_intake = row.channel_id == evidence.ticket.channel_id
+        && row.user_msg_id == episode.user_message_id
+        && row.born_generation == episode.generation
+        && row.turn_nonce.as_deref() == Some(episode.turn_nonce.as_str())
+        && saved.range == Some([evidence.range.0, evidence.range.1]);
+    if evidence.disposition == Disposition::Cancelled {
+        if owns_intake
+            && !row.silent_turn
+            && serde_json::to_value(evidence)
+                .is_ok_and(|proof| saved.extra.get("native_proof") == Some(&proof))
+            && classifier_aborted(evidence, source)
+        {
+            let target = TurnViewTarget::intake_user_message(
+                key.channel_id,
+                MessageId::new(row.user_msg_id),
+            );
+            let owner =
+                TurnViewOwner::for_message(target.channel_id, target.message_id, key.generation);
+            shared
+                .turn_view_reconciler
+                .note_classifier_abort(
+                    shared,
+                    target,
+                    owner,
+                    still_owns_classifier_view(shared, key, &row, source, actor),
+                )
+                .await;
+        }
+        return;
+    }
     match read_run(evidence, source) {
         Ok((body, events)) => {
-            if row.channel_id == evidence.ticket.channel_id
-                && row.user_msg_id == episode.user_message_id
-                && row.born_generation == episode.generation
-                && row.turn_nonce.as_deref() == Some(episode.turn_nonce.as_str())
-                && saved.range == Some([evidence.range.0, evidence.range.1])
-            {
+            if owns_intake {
                 o_pending::mark_done(
                     shared,
                     &row,
@@ -88,6 +118,79 @@ pub async fn record(
             "native completion run unreadable; its records are skipped"
         ),
     }
+}
+
+fn classifier_aborted(evidence: &Evidence, source: &Source) -> bool {
+    let Some((start, end)) = evidence.closer_range else {
+        return false;
+    };
+    if start < evidence.range.0
+        || end != evidence.range.1
+        || start >= end
+        || end - start > MAX_PARTIAL_BYTES as u64
+    {
+        return false;
+    }
+    let Ok(mut file) = std::fs::File::open(&source.transcript) else {
+        return false;
+    };
+    let Ok(before) = super::native_terminal::stamp(source, &file) else {
+        return false;
+    };
+    let length = end - start;
+    let mut bytes = Vec::new();
+    if before.len < end
+        || file.seek(SeekFrom::Start(start)).is_err()
+        || (&mut file).take(length).read_to_end(&mut bytes).is_err()
+        || bytes.len() as u64 != length
+        || !super::native_terminal::stamp(source, &file).is_ok_and(|after| {
+            after.dev == before.dev && after.ino == before.ino && after.len >= end
+        })
+    {
+        return false;
+    }
+    evidence.matches_classifier_closer(&bytes)
+}
+
+async fn still_owns_classifier_view(
+    shared: &SharedData,
+    key: TurnKey,
+    row: &InflightTurnState,
+    source: &Source,
+    actor: Option<&CancelToken>,
+) -> bool {
+    let slot = match shared.mailbox_peek(key.channel_id) {
+        Some(mailbox) => {
+            let Ok(snapshot) = mailbox.try_snapshot().await else {
+                return false;
+            };
+            Some(snapshot)
+        }
+        None => None,
+    };
+    let current_actor = slot.as_ref().and_then(|slot| slot.cancel_token.as_deref());
+    match (actor, current_actor) {
+        (Some(expected), Some(current))
+            if key.generation == shared.restart.current_generation
+                && std::ptr::eq(expected, current)
+                && slot.as_ref().is_some_and(|slot| {
+                    slot.active_user_message_id.map(MessageId::get) == Some(key.user_msg_id)
+                        && key.matches_episode_nonce(slot.active_turn_nonce.as_deref())
+                }) => {}
+        (None, None) if key.generation < shared.restart.current_generation => {}
+        _ => return false,
+    }
+    crate::services::discord::inflight::load_inflight_state_read_only_result(
+        &ProviderKind::Claude,
+        key.channel_id.get(),
+    )
+    .is_ok_and(|current| {
+        current.is_some_and(|current| {
+            super::super::NativeCleanup::matches_row(&current, key, source)
+                && current.started_at == row.started_at
+                && current.turn_start_offset == row.turn_start_offset
+        })
+    })
 }
 
 /// [`record`] for a live result before its actor drive.
