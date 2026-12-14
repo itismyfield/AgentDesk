@@ -417,7 +417,69 @@ async fn terminate_scoped(
     proof: ExplicitProof,
     never_started: Option<&NeverStartedTerminate>,
 ) -> Result<(RetiredExclusion, retired_wake::RetiredWake), TerminationResult> {
+    terminate_with_scope(
+        request,
+        shared,
+        pool,
+        TerminateScope {
+            expected,
+            resume_retired,
+            proof,
+            never_started,
+            transition: None,
+        },
+    )
+    .await
+}
+
+struct TerminateScope<'a> {
+    expected: Option<http_force::Expected>,
+    resume_retired: bool,
+    proof: ExplicitProof,
+    never_started: Option<&'a NeverStartedTerminate>,
+    transition: Option<tokio::sync::OwnedMutexGuard<()>>,
+}
+
+pub async fn require_resume_idle(
+    shared: &SharedData,
+    provider: &ProviderKind,
+    channel: ChannelId,
+    nonce: &str,
+) -> Result<(), TerminationResult> {
+    let refused = || TerminationResult::Refused("resume channel is busy or unverified".into());
+    if super::mailbox_probe::mailbox_has_active_turn_or_unreachable(shared, channel).await {
+        return Err(refused());
+    }
+    let (provider, nonce) = (provider.clone(), nonce.to_owned());
+    match tokio::task::spawn_blocking(move || {
+        crate::services::claude::herdr_turn::not_held(&nonce).is_ok()
+            && matches!(
+                super::inflight::load_inflight_state_read_only_result(&provider, channel.get()),
+                Ok(None)
+            )
+    })
+    .await
+    {
+        Ok(true) => Ok(()),
+        _ => Err(refused()),
+    }
+}
+
+async fn terminate_with_scope(
+    request: OperatorTerminate,
+    shared: Arc<SharedData>,
+    pool: &PgPool,
+    scope: TerminateScope<'_>,
+) -> Result<(RetiredExclusion, retired_wake::RetiredWake), TerminationResult> {
     use TerminationResult::{Indeterminate, Refused};
+    let TerminateScope {
+        expected,
+        resume_retired,
+        proof,
+        never_started,
+        transition,
+    } = scope;
+    let idle_only = transition.is_some();
     if !terminate_enabled() {
         return Err(TerminationResult::Disabled);
     }
@@ -465,8 +527,19 @@ async fn terminate_scoped(
     }
     #[cfg(any(test, feature = "test-support"))]
     run_probe(&AFTER_CAPTURE).await;
-    let Ok(transition) = shared.session_transition_locks.acquire(channel).await else {
-        return Err(Refused("transition busy".into()));
+    let transition = match transition {
+        Some(guard) => {
+            if turn.is_some() {
+                return Err(Refused("resume channel is busy or unverified".into()));
+            }
+            require_resume_idle(&shared, &provider, channel, &record.execution_nonce).await?;
+            guard
+        }
+        None => shared
+            .session_transition_locks
+            .acquire(channel)
+            .await
+            .map_err(|_| Refused("transition busy".into()))?,
     };
     // An unreadable or replaced actor is a changed turn, never an idle channel.
     let actor = shared.mailbox_peek(channel);
@@ -586,6 +659,9 @@ async fn terminate_scoped(
                 tokio::task::spawn_blocking(move || view.ended(&read, &view.read_execution()))
                     .await
                     .map_err(|error| Indeterminate(error.to_string()))?;
+            if idle_only {
+                require_resume_idle(&shared, &provider, channel, &record.execution_nonce).await?;
+            }
             unsent.disarm();
             if !ended {
                 close_fenced(&target, CloseAuthority::Operator, &fence).await?;

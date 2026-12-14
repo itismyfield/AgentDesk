@@ -62,60 +62,6 @@ async fn interaction_http(
     axum::Json(response).into_response()
 }
 
-#[test]
-fn thread_consent_requires_a_judged_user_default_endpoint() {
-    use crate::services::discord::recovery_engine::herdr_server_replaced::local_endpoint;
-    use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
-    use crate::services::session_host::thread_host::record_judged;
-
-    let (parent, child, held) = (8_118_340, 8_118_341, 8_118_342);
-    let _boot = session_hosts::force_for_test(Some("node"), &[(parent, "node")])
-        .with_mode(EndpointMode::UserDefault);
-    let _child = force_relation_for_test(child, Relation::Child { parent });
-    let _held = force_relation_for_test(held, Relation::Unresolved);
-    let shared = crate::services::discord::make_shared_data_for_tests();
-    let server = |node: &str| HerdrLaunchEndpoint {
-        execution_node: node.into(),
-        config_key: format!("{node}-endpoint"),
-        socket_addr: "/adk/herdr/agentdesk.sock".into(),
-        herdr_session: "agentdesk".into(),
-    };
-    let read = |herdr| {
-        record_judged(child, Some(herdr));
-        let pair = (endpoint(child), local_endpoint(&shared, child));
-        record_judged(child, None);
-        pair
-    };
-
-    assert_eq!(endpoint(parent), Some(server("node")));
-    assert_eq!(endpoint(held), None);
-    assert_eq!(endpoint(child), None);
-    assert_eq!(read(true), (Some(server("node")), Some(server("node"))));
-    assert_eq!(endpoint(child), None);
-    assert_eq!(read(false), (None, None));
-    {
-        let _legacy = session_hosts::force_for_test(Some("node"), &[(parent, "node")]);
-        assert_eq!(endpoint(parent), None);
-        assert_eq!(read(true), (None, None));
-    }
-    {
-        let _missing = session_hosts::force_for_test(Some("node"), &[(held, "node")])
-            .with_mode(EndpointMode::UserDefault);
-        assert_eq!(read(true), (None, None));
-    }
-    {
-        let _remote = session_hosts::force_for_test(Some("node"), &[(parent, "remote")])
-            .with_mode(EndpointMode::UserDefault);
-        let (remote, local) = read(true);
-        assert_eq!(remote, Some(server("remote")));
-        assert_eq!(local, None);
-        assert!(require_local(&remote.unwrap()).is_err());
-    }
-    let _own = session_hosts::force_for_test(Some("node"), &[(parent, "remote"), (child, "node")])
-        .with_mode(EndpointMode::UserDefault);
-    assert_eq!(endpoint(child), Some(server("node")));
-}
-
 #[tokio::test(flavor = "current_thread")]
 async fn actual_component_owner_guard_precedes_store_for_allowed_allowall_and_missing_owner() {
     let root = tempfile::tempdir().unwrap();

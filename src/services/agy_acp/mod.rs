@@ -3,8 +3,12 @@
 
 mod actor;
 mod child;
+#[cfg(unix)]
+mod idle;
 // Agy-specific ACP rules ported from T3 Code; the resident adapter consumes them.
 pub mod edit_location;
+#[cfg(unix)]
+pub use idle::{IdleRelay, poll_idle_relay};
 mod model;
 pub mod plan;
 pub mod protocol;

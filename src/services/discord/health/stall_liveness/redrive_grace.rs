@@ -1071,7 +1071,6 @@ mod tests {
     #[test]
     fn redrive_durable_baseline_rejects_same_second_synthetic_successor_4181() {
         let _runtime = isolated_runtime_root();
-        let provider = ProviderKind::Codex;
         let channel = ChannelId::new(4_181_009);
         let snap = frozen_backlog_snapshot(channel.get(), "AgentDesk-codex-4181-synthetic", 10, 20);
         let mut successor = snap.clone();

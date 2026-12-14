@@ -281,11 +281,85 @@ fn fresh_launch(
         }
         pane_command(turn, prepared, (&launchable, &overlay, &home))
     };
+    #[cfg(unix)]
+    if previous.is_none()
+        && let Some(HostedRecord::Known(record)) = turn.row
+        && matches!(record.state, HostedState::Retired | HostedState::Pending)
+        && let Some((observed, operator)) = load_operator_resume(turn, runtime)?
+    {
+        use crate::db::dispatched_sessions::hosted_execution::resume_plan::Preparation;
+        use crate::services::herdr_launch::{ResumePreparation, launch_with_preparation};
+        let root = home.join("sessions");
+        let start =
+            restart_intent::operator_resume(turn, &overlay.profile_id, &root, &operator.target)?;
+        let target = operator.target.clone();
+        let native = target.source.session_id.clone();
+        let checked = start.clone();
+        let preparation = ResumePreparation {
+            observed,
+            recheck: Box::new(move |_| {
+                crate::services::herdr_launch::operator_codex_start(&target).as_ref()
+                    == Ok(&checked)
+            }),
+            plan: Preparation {
+                clear_generation: operator.target.clear_generation,
+                clear_token: operator.target.clear_token,
+                original: None,
+                target: None,
+                pin: None,
+                spent: None,
+                deadline: chrono::Utc::now() + chrono::TimeDelta::seconds(180),
+                profile: overlay.profile_id.clone(),
+                operator: Some(operator),
+            },
+        };
+        let launch = HerdrLaunch {
+            endpoint: Some(turn.endpoint.clone()),
+            owner: turn.owner.clone(),
+            channel_id: Some(turn.channel_id),
+            expected_native_session_id: Some(native),
+            resume: true,
+            provider_root: Some(root),
+            resume_start: Some(start),
+            takeover_ended: ports.owner_port().takeover_ended,
+        };
+        return launched(runtime.block_on(launch_with_preparation(
+            turn.pool,
+            launch,
+            prepare,
+            host,
+            Some(preparation),
+        )));
+    }
     let launch = launch_of(turn, Some(&home), ports, ports.owner_port())?;
     let _lease = previous
         .map(|previous| replacement::retire(turn, runtime, ports, previous))
         .transpose()?;
     launched(runtime.block_on(launch_herdr_session(turn.pool, launch, prepare, host)))
+}
+
+#[cfg(unix)]
+type OperatorLaunchIntent = (
+    crate::db::dispatched_sessions::hosted_execution::HostedObservation,
+    crate::db::dispatched_sessions::hosted_execution::resume_plan::OperatorResume,
+);
+
+#[cfg(unix)]
+fn load_operator_resume(
+    turn: &CodexHerdrTurn<'_>,
+    runtime: &Handle,
+) -> Result<Option<OperatorLaunchIntent>, String> {
+    use crate::db::dispatched_sessions::hosted_execution::resume_plan;
+    runtime.block_on(async {
+        let row = match load(turn.pool, &turn.owner).await {
+            HostedLookup::Found(row) => row,
+            other => return Err(format!("Codex operator resume row: {other:?}")),
+        };
+        let operator = resume_plan::load_operator_target_pg(turn.pool, &row)
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(operator.map(|operator| (row, operator)))
+    })
 }
 
 /// The pane command of `prepared`: a resume names the exact thread its incarnation expects, a

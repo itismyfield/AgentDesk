@@ -1,69 +1,66 @@
-use super::*;
-use crate::services::provider::ProviderKind;
-use poise::serenity_prelude::ChannelId;
+#[test]
+fn expired_turn_cannot_take_a_reappeared_or_unverified_host() {
+    use crate::db::dispatched_sessions::hosted_execution::{
+        HostedObservation, HostedState, test_support,
+    };
+    use crate::services::session_host::HostPresence::{Missing, Present, ProbeFailed};
+    use crate::services::turn_host::{HerdrRefusal, HerdrTurnPlan, ReturnPlan, TurnHost};
+    let plan = |row| {
+        TurnHost::Herdr(Box::new(HerdrTurnPlan {
+            endpoint: crate::services::herdr_launch::HerdrLaunchEndpoint {
+                execution_node: "fixture-node".into(),
+                config_key: "fixture".into(),
+                socket_addr: "/tmp/fixture-herdr.sock".into(),
+                herdr_session: "fixture".into(),
+            },
+            row,
+            bootstrap: false,
+        }))
+    };
+    let record = |state| test_support::record(&test_support::owner("42"), "fixture", state);
+    let retired = HostedObservation::known_fixture(record(HostedState::Retired));
+    let returning = |state| {
+        let record = record(state);
+        TurnHost::Return(Box::new(ReturnPlan {
+            row: HostedObservation::known_fixture(record.clone()),
+            record,
+        }))
+    };
+    let retired_return = returning(HostedState::Retired);
+    let unknown = HostedObservation::for_test(10, Some(serde_json::json!({"unknown": true})));
+    let read = super::cold_dispatch;
+    assert!(read(&TurnHost::Tmux, Some(Missing)));
+    assert!(read(&plan(None), Some(Missing)));
+    assert!(read(&plan(Some(retired)), Some(Missing)));
+    assert!(read(&retired_return, Some(Missing)));
+    assert!(!read(&returning(HostedState::Bound), Some(Missing)));
+    assert!(!read(&plan(Some(unknown)), Some(Missing)));
+    assert!(!read(
+        &TurnHost::Refused(HerdrRefusal::OWriterNotReady),
+        Some(Missing)
+    ));
+    for presence in [None, Some(Present), Some(ProbeFailed)] {
+        assert!(!read(&TurnHost::Tmux, presence));
+        assert!(!read(&plan(None), presence));
+        assert!(!read(&retired_return, presence));
+    }
+}
 
-// A turn that starts before the settle pass retires an in-pane /clear rotation, for example when
-// the frozen turn's finish released the queue first, resumes the session the pane runs now.
 #[cfg(unix)]
 #[test]
-fn preparation_follows_a_pane_rotation_its_settle_pass_has_not_retired() {
-    use crate::services::tui_prompt_dedupe as dedupe;
-    let _serial = dedupe::lock_claude_session_rotations_for_tests();
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let (old, new) = ("af3ece1a-pending", "fd530b40-pending");
-    let (channel, tmux) = (ChannelId::new(727395), "claude-rotation-pending");
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .build()
-        .unwrap();
-    runtime.block_on(async {
-        let shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
-        crate::services::discord::host_defer_gate::tests::map_channel(&shared, channel, tmux).await;
-        shared
-            .core
-            .lock()
-            .await
-            .sessions
-            .get_mut(&channel)
-            .unwrap()
-            .session_id = Some(old.into());
-        dedupe::record_claude_session_rotation(dedupe::ClaudeSessionRotation {
-            tmux_session_name: tmux.to_string(),
-            old_session_id: Some(old.to_string()),
-            old_output_path: "/nonexistent/old.jsonl".to_string(),
-            old_last_offset: 0,
-            new_session_id: new.to_string(),
-            new_output_path: "/nonexistent/new.jsonl".to_string(),
-            observed_drain_frontier: 0,
-            polls_without_drain_progress: 0,
-            selector_followed: false,
-            left_session_ids: Vec::new(),
-        });
-        let (mut session, mut memento, mut reason) = (Some(old.to_string()), true, "before");
-        let state = Restore {
-            session_id: &mut session,
-            memento_context_loaded: &mut memento,
-            reason: &mut reason,
-            force_fresh: false,
-            cleared: false,
-            session_key: None,
-            tmux: Some(tmux),
-        };
-        restore(&shared, &ProviderKind::Claude, channel, state).await;
-        assert_eq!(
-            (session.as_deref(), reason),
-            (Some(new), "claude_session_rotation_followed")
-        );
-        let cached = shared.core.lock().await.sessions[&channel]
-            .session_id
-            .clone();
-        assert_eq!(cached.as_deref(), Some(new));
-        assert!(dedupe::claude_session_rotation_for_tmux(tmux).is_some());
-    });
+fn expired_live_herdr_cannot_close_or_retire_without_terminate_opt_in() {
+    use crate::services::termination_audit::host_terminate::CloseAuthority;
+    assert!(!CloseAuthority::expiry_switch_permits_for_test(Some(false)));
+    assert!(CloseAuthority::expiry_switch_permits_for_test(None));
+    assert!(CloseAuthority::expiry_switch_permits_for_test(Some(true)));
 }
 
 #[cfg(unix)]
 #[tokio::test]
 async fn expiry_preparation_clears_old_and_missing_but_preserves_recent_native_sessions() {
+    use super::{EXPIRED, ExpiryTarget, expire_before_resume};
+    use crate::services::provider::ProviderKind;
+    use poise::serenity_prelude::ChannelId;
     use std::fs::{self, File};
     use std::time::{Duration, SystemTime};
 

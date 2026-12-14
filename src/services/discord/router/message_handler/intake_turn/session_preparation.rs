@@ -891,8 +891,8 @@ fn recorded_idle(
 }
 
 #[cfg(test)]
-#[path = "session_preparation/restore_tests.rs"]
-mod tests;
+#[path = "session_preparation/expiry_tests.rs"]
+mod expiry_tests;
 
 #[cfg(test)]
 pub(in crate::services::discord) async fn selected_reply(

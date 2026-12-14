@@ -242,6 +242,53 @@ fn session_launch_uses_configured_primary_when_all_accounts_are_pressured() {
 }
 
 #[test]
+fn launch_preview_matches_real_fallback_without_touching_routes() {
+    let mut router = Router::default();
+    let candidates = vec!["work".into(), "backup".into()];
+    let route = ("claude".to_string(), 82);
+    let cooldown = ("claude".to_string(), "work".to_string());
+    assert_eq!(
+        router.preview_for_launch("claude", 82, &candidates, 100, |_| true),
+        Some("work".into())
+    );
+    assert!(router.routes.is_empty());
+    router.select_for_launch("claude", 82, &candidates, 100, |_| true);
+    assert_eq!(
+        router.fail("claude", 82, 52, 300, 101, |_| true),
+        Some(("work".into(), "backup".into()))
+    );
+    let before = router.routes.get(&route).unwrap();
+    assert_eq!(
+        router.preview_for_launch("claude", 82, &candidates, 102, |_| true),
+        Some("backup".into())
+    );
+    assert_eq!(
+        router.preview_for_launch("claude", 82, &candidates, 102, |_| false),
+        Some("work".into())
+    );
+    assert_eq!(
+        router.preview_for_launch("claude", 82, &["work".into(), "other".into()], 102, |_| {
+            true
+        }),
+        Some("other".into())
+    );
+    let expired = 101 + 86400;
+    assert_eq!(
+        router.preview_for_launch("claude", 82, &candidates, expired, |_| true),
+        Some("work".into())
+    );
+    assert_eq!(before.selected, "backup");
+    assert_eq!(before.touched_at, 101);
+    assert_eq!(before.request, 52);
+    assert_eq!(before.attempted, BTreeSet::from(["work".into()]));
+    assert_eq!(router.cooldowns.get(&cooldown), Some(&401));
+    assert_eq!(
+        router.select_for_launch("claude", 82, &candidates, expired, |_| true),
+        Some("work".into())
+    );
+}
+
+#[test]
 fn session_launch_during_cooldown_preserves_bounded_retries() {
     let mut router = Router::default();
     let candidates = vec!["a".into(), "b".into()];

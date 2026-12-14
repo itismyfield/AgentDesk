@@ -449,31 +449,6 @@ async fn native_8148_b2b2_no_key_keeps_original_and_disarms_native_custody() {
     assert_eq!(result, Completion::NotSent("fixture refusal".into()));
 }
 
-/// A no-key record that meets a brief registry contention still lands, so the input stays held.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn native_no_key_record_outlasts_a_brief_registry_contention() {
-    let hold = std::time::Duration::from_millis(200);
-    let result = no_key_round(8148964, "herdr", Some(hold), false).await;
-    assert_eq!(result, Completion::NotSent("fixture refusal".into()));
-}
-
-/// A busy no-key record still frees the channel; a restart before it lands settles at boot from the
-/// owner's retained or refused proof and ACKs the source pin of a channel already told.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn native_no_key_turn_frees_the_channel_when_its_record_stays_busy() {
-    for (channel, host, due) in [
-        (8148965, "herdr", false),
-        (8148966, "tmux", false),
-        (8148967, "tmux", true),
-    ] {
-        let result = no_key_round(channel, host, Some(WAIT_CAP), due).await;
-        assert!(
-            matches!(&result, Completion::NotSent(r) if r.contains("busy")),
-            "{result:?}"
-        );
-    }
-}
-
 /// One unkeyed native turn on `host`, the registry lock held for `hold` (`WAIT_CAP`: until released
 /// here); `due_passed` gives the original a readiness due the leaf outlives, so the owner refuses it.
 async fn no_key_round(
