@@ -101,6 +101,24 @@ pub(super) fn first_named(mut events: Vec<BindingEvent>) -> Vec<BindingEvent> {
     events
 }
 
+pub(super) fn source_missing(source: &SourceId) -> bool {
+    matches!(
+        Fingerprint::path(source),
+        Err((SourceAnomalyKind::Missing, _))
+    )
+}
+
+pub(super) fn halt_if_missing(source: &SourceId, detail: impl Into<String>) -> WriterAlarm {
+    if source_missing(source) {
+        WriterAlarm::HaltedMissingSource {
+            source: source.clone(),
+            detail: detail.into(),
+        }
+    } else {
+        halted(detail)
+    }
+}
+
 /// Why a stored source did not reopen: changed bytes halt even a retired source.
 pub(super) enum Reopen {
     Changed,
@@ -117,16 +135,8 @@ impl Reopen {
 
     pub(super) fn unread_at(error: std::io::Error, source: &SourceId, stage: &str) -> WriterAlarm {
         let detail = format!("{stage}: {error}");
-        if error.kind() == std::io::ErrorKind::NotFound
-            && matches!(
-                Fingerprint::path(source),
-                Err((SourceAnomalyKind::Missing, _))
-            )
-        {
-            WriterAlarm::HaltedMissingSource {
-                source: source.clone(),
-                detail,
-            }
+        if error.kind() == std::io::ErrorKind::NotFound {
+            halt_if_missing(source, detail)
         } else {
             halted(detail)
         }

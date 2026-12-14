@@ -48,12 +48,9 @@ pub(super) fn fold(
                 (
                     old,
                     Successor {
-                        source: new.clone(),
                         seq: Some(event.seq),
                         tmux_session: Some(event.tmux_session.clone()),
-                        drain_to: None,
-                        proof: None,
-                        replaced_by: None,
+                        ..new.clone().into()
                     },
                 ),
             );

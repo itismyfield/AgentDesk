@@ -89,19 +89,28 @@ impl<B: BindingEvents> Sources<B> {
             .as_ref()
             .and_then(|l| l.0.last())
             .map_or(0, |e| e.seq);
-        let mut replay_rotation = None;
-        if let Some(logged) = &logged {
-            match checkpoint {
-                Some(checkpoint) if !atomic => self.seed_hops(writer, &logged.1, checkpoint)?,
-                None => {
-                    if let Some(seq) = self.names.start(writer.store(), logged)? {
-                        replay_rotation =
-                            Some(self.seed_rotation(writer.store(), &logged.1, seq, |_, _| {})?);
+        let replay_rotation = match (checkpoint, &logged) {
+            (Some(seq), log) if !atomic => {
+                let upgraded = match log {
+                    Some((_, events))
+                        if seq == 0 || events.binary_search_by_key(&seq, |e| e.seq).is_ok() =>
+                    {
+                        self.seed_hops(writer, events, seq)?
                     }
-                }
-                Some(_) => {}
+                    _ => None,
+                };
+                upgraded.ok_or_else(|| {
+                    self.log_unavailable("checkpoint upgrade needs the complete binding log")
+                })?;
+                None
             }
-        }
+            (None, Some(logged)) => self
+                .names
+                .start(writer.store(), logged)?
+                .map(|seq| self.seed_rotation(writer.store(), &logged.1, seq, false))
+                .transpose()?,
+            _ => None,
+        };
         let mut cursors: Vec<_> = writer
             .store()
             .cursors()
@@ -142,12 +151,7 @@ impl<B: BindingEvents> Sources<B> {
                 let source = cursor.source.clone();
                 self.raised.push(WriterAlarm::BoundaryPending { source });
             }
-            let missing_now = || {
-                matches!(
-                    Fingerprint::path(&cursor.source),
-                    Err((SourceAnomalyKind::Missing, _))
-                )
-            };
+            let missing_now = || renumbered::source_missing(&cursor.source);
             let reopened = add_elapsed(&mut replay.costs.source_open_verify, || {
                 self.reopen_native(&cursor)
             });
@@ -285,10 +289,7 @@ impl<B: BindingEvents> Sources<B> {
                 .cloned()
                 .ok_or_else(|| halt("restore cursor missing"))?;
             if !cursor.retired
-                && self
-                    .rotation
-                    .successors
-                    .contains_key(&source_key(&reader.source))
+                && self.rotation.successors.contains_key(&reader.key)
                 && reader.drain_to.is_none()
                 && let Some(capture) = reader.capture.as_ref().filter(|capture| {
                     add_elapsed(&mut replay.costs.source_open_verify, || {
@@ -361,7 +362,7 @@ impl<B: BindingEvents> Sources<B> {
             .readers
             .iter()
             .filter(|r| r.captured_any)
-            .map(|r| source_key(&r.source))
+            .map(|r| r.key.clone())
             .collect();
         for index in 0..self.readers.len() {
             let reader = &self.readers[index];
@@ -577,19 +578,7 @@ impl<B: BindingEvents> Sources<B> {
     ) -> Result<(), WriterAlarm> {
         let reader = &self.readers[index];
         let source = reader.source.clone();
-        let failure = |detail: String| {
-            if matches!(
-                Fingerprint::path(&source),
-                Err((SourceAnomalyKind::Missing, _))
-            ) {
-                WriterAlarm::HaltedMissingSource {
-                    source: source.clone(),
-                    detail,
-                }
-            } else {
-                halt(detail)
-            }
-        };
+        let failure = |detail: String| renumbered::halt_if_missing(&source, detail);
         let cursor = writer
             .store()
             .cursor(&source)
@@ -657,12 +646,7 @@ impl<B: BindingEvents> Sources<B> {
         let Ok(fp) = capture.verify_eof(cursor.captured_through, &cursor.prefix_hash) else {
             return Ok(false);
         };
-        if fp.modified > SystemTime::now()
-            || !matches!(
-                Fingerprint::path(&reader.source),
-                Err((SourceAnomalyKind::Missing, _))
-            )
-        {
+        if fp.modified > SystemTime::now() || !renumbered::source_missing(&reader.source) {
             return Ok(false);
         }
         writer
@@ -692,30 +676,15 @@ impl<B: BindingEvents> Sources<B> {
             .store()
             .cursor(&reader.source)
             .ok_or_else(|| halt("cleanup cursor missing"))?;
-        let missing = |detail: &str| {
-            if matches!(
-                Fingerprint::path(&reader.source),
-                Err((SourceAnomalyKind::Missing, _))
-            ) {
-                WriterAlarm::HaltedMissingSource {
-                    source: reader.source.clone(),
-                    detail: detail.into(),
-                }
-            } else {
-                halt(detail)
-            }
-        };
-        let next = self.rotation.successors.get(&source_key(&reader.source));
+        let missing = |detail: &str| renumbered::halt_if_missing(&reader.source, detail);
+        let next = self.rotation.successors.get(&reader.key);
         let observation = reader
             .observation
             .as_ref()
             .filter(|w| w.bound_to(cursor) && w.eligible(now));
         if !next.is_some_and(|next| next.proof.is_none())
             || !drained(reader, cursor)
-            || !matches!(
-                Fingerprint::path(&reader.source),
-                Err((SourceAnomalyKind::Missing, _))
-            )
+            || !renumbered::source_missing(&reader.source)
         {
             return Err(missing(
                 "missing source has no fresh drained cleanup evidence",

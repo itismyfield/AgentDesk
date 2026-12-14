@@ -55,12 +55,32 @@ impl<B: BindingEvents> Sources<B> {
         writer.reconcile_retained_readers(raw, &stalled);
     }
 
+    pub(super) fn read_replacements(
+        &self,
+        writer: &mut ChannelWriter<impl DiscordPort, impl DeliveryLease, impl AlarmSink>,
+        through: Option<u64>,
+    ) -> Option<Vec<BindingEvent>> {
+        through
+            .map(|seq| self.replacement_history(writer.store(), seq))
+            .transpose()
+            .map(|history| history.flatten().unwrap_or_default())
+            .map_err(|detail| writer.alarm(self.log_unavailable(detail)))
+            .ok()
+    }
+
     /// The whole log by stored name, binds the delivery policy now holds included, since a later
     /// execution's policy holds every earlier one's; `None` unless every seq from 1 is this channel's.
-    pub(super) fn replacement_history(&self, store: &ChannelStore) -> Option<Vec<BindingEvent>> {
-        let mut events = self.bindings.binding_history(self.channel).ok()?;
-        let mut whole = (events.iter().zip(1..)).all(|(e, seq)| e.seq == seq)
-            && events.iter().all(|e| e.channel_id == self.channel);
+    pub(super) fn replacement_history(
+        &self,
+        store: &ChannelStore,
+        through: u64,
+    ) -> Result<Option<Vec<BindingEvent>>, String> {
+        let mut events = self.bindings.binding_history(self.channel)?;
+        if events.last().map_or(0, |event| event.seq) < through {
+            return Err(format!("binding history ends before checkpoint {through}"));
+        }
+        let mut whole = (events.iter().zip(1..))
+            .all(|(event, seq)| event.seq == seq && event.channel_id == self.channel);
         for event in &mut events {
             renumbered::map_sources(event, |source| {
                 let named = self.names.stored_name(store, source);
@@ -68,7 +88,7 @@ impl<B: BindingEvents> Sources<B> {
                 named.unwrap_or_else(|| source.clone())
             });
         }
-        whole.then_some(events)
+        Ok(whole.then_some(events))
     }
 
     pub(super) fn replaced_source(&self, reader: &Reader) -> bool {
@@ -179,12 +199,11 @@ fn retained_reason(
 
 pub(super) fn project_replacements(
     rotation: &mut Rotation,
-    history: Option<&[BindingEvent]>,
+    history: &[BindingEvent],
     checkpoint: u64,
 ) {
-    let applied = history
-        .map(|events| &events[..events.partition_point(|event| event.seq <= checkpoint)])
-        .filter(|events| events.last().is_some_and(|event| event.seq == checkpoint));
+    let applied = &history[..history.partition_point(|event| event.seq <= checkpoint)];
+    let applied = Some(applied).filter(|events| events.last().is_some_and(|e| e.seq == checkpoint));
     for (key, next) in &mut rotation.successors {
         next.replaced_by = applied
             .and_then(|events| replacement(events, key, next.seq?, next.tmux_session.as_deref()?));
@@ -196,17 +215,7 @@ fn replacement(events: &[BindingEvent], key: &str, seq: u64, pane: &str) -> Opti
         .iter()
         .rev()
         .find(|event| event.tmux_session == pane && !event.execution_nonce.trim().is_empty())?;
-    let last = last_bind(binds(events, key), seq, pane).ok()?;
-    (superseded(&last, &now.tmux_session, &now.execution_nonce) == Some(true)
-        && now.seq > last.binder_seq)
-        .then_some(now.seq)
-}
-
-fn binds<'a>(
-    events: &'a [BindingEvent],
-    key: &'a str,
-) -> impl Iterator<Item = Result<Bind<'a>, &'static str>> {
-    events.iter().filter_map(move |event| {
+    let binds = events.iter().filter_map(|event| {
         match super::super::historical_hops::resolved(event, events) {
             Ok(Some((source, binder_seq))) if source_key(source) == key => Some(Ok(Bind {
                 seq: event.seq,
@@ -217,5 +226,9 @@ fn binds<'a>(
             Ok(_) => None,
             Err(error) => Some(Err(error)),
         }
-    })
+    });
+    let last = last_bind(binds, seq, pane).ok()?;
+    (superseded(&last, &now.tmux_session, &now.execution_nonce) == Some(true)
+        && now.seq > last.binder_seq)
+        .then_some(now.seq)
 }

@@ -318,6 +318,7 @@ impl ChannelStore {
             let previous = Checkpoint::read(&store.dir, store.init.channel)?;
             if let Some(previous) = previous {
                 if seq < previous.seq
+                    || !previous.atomic && seq > previous.seq
                     || seq == previous.seq
                         && (cursor.is_some()
                             || refined.is_some()

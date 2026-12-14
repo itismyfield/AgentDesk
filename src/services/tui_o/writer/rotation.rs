@@ -308,7 +308,7 @@ impl<B: BindingEvents> Sources<B> {
         store: &ChannelStore,
         events: &[BindingEvent],
         checkpoint: u64,
-        into_hop: impl Fn(&SourceId, &mut Successor),
+        freeze_drain: bool,
     ) -> Result<Rotation, WriterAlarm> {
         super::historical_hops::validate(events, checkpoint, self.channel)?;
         let mut rotation = self.rotation.clone();
@@ -319,7 +319,9 @@ impl<B: BindingEvents> Sources<B> {
                 stored.seq.is_none() && stored.proof.is_none() && stored.source == next.source
             });
             if stitch && attached(old) && attached(&next.source) {
-                into_hop(old, &mut next);
+                if freeze_drain {
+                    next.drain_to = std::fs::metadata(&old.path).ok().map(|m| m.len());
+                }
                 rotation.successors.insert(key, next);
             }
         }
@@ -331,17 +333,13 @@ impl<B: BindingEvents> Sources<B> {
         writer: &mut ChannelWriter<P, L, A>,
         events: &[BindingEvent],
         checkpoint: u64,
-    ) -> Result<(), WriterAlarm> {
-        let mut rotation =
-            self.seed_rotation(writer.store(), events, checkpoint, |old, next| {
-                next.drain_to = std::fs::metadata(&old.path)
-                    .ok()
-                    .map(|metadata| metadata.len());
-            })?;
-        if !rotation.successors.is_empty() {
-            let history = self.replacement_history(writer.store());
-            reader_count::project_replacements(&mut rotation, history.as_deref(), checkpoint);
-        }
+    ) -> Result<Option<u64>, WriterAlarm> {
+        let mut rotation = self.seed_rotation(writer.store(), events, checkpoint, true)?;
+        let through = (!rotation.successors.is_empty()).then_some(checkpoint);
+        let Some(history) = self.read_replacements(writer, through) else {
+            return Ok(None);
+        };
+        reader_count::project_replacements(&mut rotation, &history, checkpoint);
         writer
             .store()
             .commit_binding(&rotation, checkpoint, None, None)
@@ -349,7 +347,7 @@ impl<B: BindingEvents> Sources<B> {
         self.rotation = rotation;
         self.checkpoint = Some(checkpoint);
         self.dirty = false;
-        Ok(())
+        Ok(Some(checkpoint))
     }
 
     /// Applies binding events past the checkpoint in seq order, stopping at an unresolved bind that
@@ -371,17 +369,16 @@ impl<B: BindingEvents> Sources<B> {
         let Some((events, _)) = self.read_log(writer, checkpoint)? else {
             return Ok(());
         };
-        self.flush(writer)?;
         let can_replace = !self.rotation.successors.is_empty()
             || events
                 .iter()
                 .any(|event| matches!(event.record, BindingRecord::Bound { old: Some(_), .. }));
-        let history = can_replace
-            .then(|| self.replacement_history(writer.store()))
-            .flatten();
-        let history = history.as_deref();
-        let mut expected = checkpoint + 1;
-        for event in &events {
+        let through = can_replace.then(|| events.last().map_or(checkpoint, |e| e.seq));
+        let Some(mut history) = self.read_replacements(writer, through) else {
+            return Ok(());
+        };
+        self.flush(writer)?;
+        for (expected, event) in (checkpoint + 1..).zip(&events) {
             if event.seq != expected {
                 let found = event.seq;
                 return Err(WriterAlarm::BindingGap { expected, found });
@@ -391,11 +388,11 @@ impl<B: BindingEvents> Sources<B> {
             }
             match current::bound_target(&events, event, &events) {
                 current::BoundTarget::Source(source) => {
-                    self.refresh_binding(writer, event)?;
-                    self.bind(writer, event, source.clone(), history)?;
+                    self.refresh_binding(writer, event, &mut history)?;
+                    self.bind(writer, event, source, &history)?;
                 }
                 current::BoundTarget::Skipped => {
-                    self.commit_event(writer, event, None, None, history)?
+                    self.commit_event(writer, event, None, None, &history)?
                 }
                 current::BoundTarget::Waiting => {
                     self.wait_resolution(writer, event);
@@ -403,7 +400,6 @@ impl<B: BindingEvents> Sources<B> {
                 }
             }
             self.clear_due |= matches!(event.record, BindingRecord::Bound { .. });
-            expected += 1;
         }
         self.settle_ends(writer)
     }
@@ -416,6 +412,13 @@ impl<B: BindingEvents> Sources<B> {
         #[cfg(unix)]
         self.settle_codex_ends(writer)?;
         Ok(())
+    }
+
+    fn log_unavailable(&self, detail: impl Into<String>) -> WriterAlarm {
+        WriterAlarm::BindingLogUnavailable {
+            checkpoint: self.checkpoint,
+            detail: detail.into(),
+        }
     }
 
     /// Reads binding events past `after`; a failed read alarms once per outage and applies nothing.
@@ -432,8 +435,7 @@ impl<B: BindingEvents> Sources<B> {
             }
             Err(detail) => {
                 if !std::mem::replace(&mut self.log_alarmed, true) {
-                    let checkpoint = self.checkpoint;
-                    writer.alarm(WriterAlarm::BindingLogUnavailable { checkpoint, detail });
+                    writer.alarm(self.log_unavailable(detail));
                 }
                 Ok(None)
             }
@@ -450,11 +452,13 @@ impl<B: BindingEvents> Sources<B> {
             return Ok(None);
         };
         let seq = self.names.start(writer.store(), &logged)?;
-        let no_baseline = "no binding baseline: no event binds a source attached at the switch";
-        let seq = seq.ok_or_else(|| halt(no_baseline))?;
-        self.seed_hops(writer, &logged.1, seq)?;
+        let seq =
+            seq.ok_or_else(|| halt("no binding baseline: no event binds an attached source"))?;
+        if self.seed_hops(writer, &logged.1, seq)?.is_none() {
+            return Ok(None);
+        }
         for reader in &mut self.readers {
-            if let Some(next) = self.rotation.successors.get(&source_key(&reader.source)) {
+            if let Some(next) = self.rotation.successors.get(&reader.key) {
                 reader.rotated_at.get_or_insert(Instant::now());
                 reader.drain_to = next.drain_to.filter(|end| {
                     reader
@@ -484,8 +488,8 @@ impl<B: BindingEvents> Sources<B> {
         &mut self,
         writer: &mut ChannelWriter<P, L, A>,
         event: &BindingEvent,
-        new: SourceId,
-        history: Option<&[BindingEvent]>,
+        new: &SourceId,
+        history: &[BindingEvent],
     ) -> Result<(), WriterAlarm> {
         let BindingRecord::Bound {
             old,
@@ -497,11 +501,11 @@ impl<B: BindingEvents> Sources<B> {
             return Err(halt("a non-bind event cannot attach a source"));
         };
         let (old, cause, parent_hint) = (old.as_ref(), *cause, parent_hint.as_ref());
-        for source in old.into_iter().chain(parent_hint).chain([&new]) {
+        for source in old.into_iter().chain(parent_hint).chain([new]) {
             self.guard_selected_reference(writer.store(), source)?;
         }
         let verified = crate::services::tui_prompt_dedupe::codex_verified::historical_source_proven(
-            event, &new,
+            event, new,
         );
         // A source an earlier event of this batch attached is the stored name of its file now.
         let old = old
@@ -509,7 +513,7 @@ impl<B: BindingEvents> Sources<B> {
             .transpose()?;
         let mut stored = |source: &SourceId| self.names.bind_name(writer.store(), source);
         let parent_hint = parent_hint.map(&mut stored).transpose()?;
-        let new = stored(&new)?;
+        let new = stored(new)?;
         let (old, parent_hint) = (old.as_ref(), parent_hint.as_ref());
         if self.reader_config.is_some() {
             for source in old.into_iter().chain([&new]) {
@@ -598,12 +602,10 @@ impl<B: BindingEvents> Sources<B> {
             let old_key = source_key(old);
             let reader = self.readers.iter_mut().find(|r| r.source == *old);
             let next = Successor {
-                source: new.clone(),
                 seq: Some(event.seq),
                 tmux_session: Some(event.tmux_session.clone()),
                 drain_to: reader.as_ref().and_then(|reader| reader.backlog_end()),
-                proof: None,
-                replaced_by: None,
+                ..new.clone().into()
             };
             if let Some(reader) = reader {
                 (reader.rotated_at, reader.growth_alarmed) = (Some(Instant::now()), false);
@@ -662,7 +664,7 @@ impl<B: BindingEvents> Sources<B> {
         event: &BindingEvent,
         cursor: Option<Cursor>,
         refined: Option<RefinedLink>,
-        history: Option<&[BindingEvent]>,
+        history: &[BindingEvent],
     ) -> Result<(), WriterAlarm> {
         let proved = self.prove(event);
         reader_count::project_replacements(&mut self.rotation, history, event.seq);
