@@ -200,7 +200,7 @@ stateDiagram-v2
 
 | 진입점 | `RuntimeReady` 생산 | 합류 |
 |---|---|---|
-| Discord | `src/services/discord/router/message_handler/intake_turn.rs:1830` | Claude `src/services/claude_tui/hosting/fresh_lifecycle.rs:148`, `src/services/claude_tui/hosting/warm_followup.rs:508`, `src/services/claude/first_input.rs:110`, `src/services/claude/herdr_turn/first_input.rs:670`. Codex `src/services/codex/tui_session_launch.rs:498`, `src/services/codex/herdr_turn.rs:866`. 모두 `src/services/discord/turn_bridge/runtime_handoff_loop.rs:130`. |
+| Discord | [당시 Discord intake](https://github.com/itismyfield/AgentDesk/blob/80fd088005872462e1af934d1950cf055523fd22/src/services/discord/router/message_handler/intake_turn.rs#L1830) | Claude `src/services/claude_tui/hosting/fresh_lifecycle.rs:148`, `src/services/claude_tui/hosting/warm_followup.rs:508`, `src/services/claude/first_input.rs:110`, `src/services/claude/herdr_turn/first_input.rs:670`. Codex `src/services/codex/tui_session_launch.rs:498`, `src/services/codex/herdr_turn.rs:866`. 모두 `src/services/discord/turn_bridge/runtime_handoff_loop.rs:130`. |
 | HTTP | `src/server/routes/agents_turn_target.rs:237` → `src/services/discord/router/message_handler/headless_turn.rs:1275` | 같은 provider 생산자와 같은 합류. |
 | 루틴 | `src/services/discord/health/turn_deliver.rs:453` → `src/services/discord/router/message_handler/headless_turn.rs:1275` | 같은 생산자와 같은 합류. |
 | 직접 TUI | bridge와 `RuntimeReady`가 없다. 본문은 tui_o가 맡는다. | 해당 없음. |
