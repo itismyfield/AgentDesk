@@ -1,4 +1,6 @@
-use super::*;
+use agentdesk::router_test_support::{
+    RetryPromptContext, format_turn_end_wip_warning_injection, render_retry_prompt_context as render,
+};
 
 #[test]
 fn six_requeues_and_restarts_render_one_wip_with_exact_raw_bytes() {
@@ -6,10 +8,7 @@ fn six_requeues_and_restarts_render_one_wip_with_exact_raw_bytes() {
     let warning = "dirty worktree";
     let expected = format!(
         "{}\n\n{raw}",
-        crate::services::discord::router::response_format::format_turn_end_wip_warning_injection(
-            warning
-        )
-        .unwrap()
+        format_turn_end_wip_warning_injection(warning).unwrap()
     );
     let mut context = RetryPromptContext::raw(Some(raw.into()));
     let mut reply = None;

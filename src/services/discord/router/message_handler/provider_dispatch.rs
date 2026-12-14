@@ -17,6 +17,8 @@ use crate::services::{claude, claude_tui, codex};
 
 #[cfg(unix)]
 mod owner_input;
+#[cfg(all(feature = "test-support", unix))]
+pub use owner_input::owned_busy::dead_bound::owner_differs_for_test;
 #[cfg(unix)]
 pub(in crate::services::discord) mod start_failure;
 #[cfg(all(any(test, feature = "test-support"), unix))]

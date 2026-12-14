@@ -37,6 +37,8 @@ mod intake_turn;
 mod latency_spans;
 mod pre_admission_control;
 mod provider_dispatch;
+#[cfg(all(feature = "test-support", unix))]
+pub use self::provider_dispatch::owner_differs_for_test;
 #[cfg(all(test, unix))]
 pub(in crate::services::discord) use self::provider_dispatch::hand_busy;
 #[cfg(all(any(test, feature = "test-support"), unix))]

@@ -16,6 +16,39 @@ mod services {
         #[cfg(unix)]
         pub(crate) use adk_discord::services::discord::tmux;
 
+        mod router {
+            #[cfg(unix)]
+            mod herdr_consent {
+                #[path = "."]
+                mod startup {
+                    #[path = "startup_tests.rs"]
+                    mod tests;
+                }
+            }
+
+            mod message_handler {
+                mod provider_dispatch {
+                    #[cfg(unix)]
+                    mod owner_input {
+                        #[path = "../../intake_turn/owned_busy"]
+                        mod owned_busy {
+                            #[path = "."]
+                            mod dead_bound {
+                                #[path = "dead_bound_tests.rs"]
+                                mod tests;
+                            }
+                        }
+                    }
+                }
+            }
+
+            mod response_format {
+                mod retry_prompt_context {
+                    mod tests;
+                }
+            }
+        }
+
         mod tui_prompt_relay {
             mod tests {
                 mod scenario_census_e2e;

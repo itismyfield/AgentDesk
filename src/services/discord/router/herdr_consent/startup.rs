@@ -153,9 +153,15 @@ pub(in crate::services::discord) async fn restore_only(
     super::recover(http, shared, provider, replay).await
 }
 
-#[cfg(test)]
-#[path = "startup_tests.rs"]
-mod tests;
+#[cfg(feature = "test-support")]
+pub fn interrupt_local_for_test(
+    store: &ConsentStore,
+    node: String,
+    endpoints: Vec<(std::path::PathBuf, String)>,
+    boot: &BootState,
+) -> Result<(), String> {
+    interrupt(store, &Local { node, endpoints }, boot)
+}
 
 #[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) fn store_reads_for_test() -> usize {

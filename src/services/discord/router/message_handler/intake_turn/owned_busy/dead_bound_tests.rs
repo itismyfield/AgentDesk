@@ -1,8 +1,11 @@
 //! Recovery compares the recorded owner with the provider asking to recover the turn.
-use super::*;
-use crate::db::dispatched_sessions::hosted_execution::{HostedObservation, HostedOwner, SourceRef};
-use crate::services::herdr_launch::HerdrLaunchEndpoint;
-use crate::services::turn_host::HerdrTurnPlan;
+use adk_runtime::db::dispatched_sessions::hosted_execution::{
+    HostedExecution, HostedLocation, HostedObservation, HostedOwner, HostedState, SourceRef,
+};
+use adk_runtime::services::{
+    herdr_launch::HerdrLaunchEndpoint, provider::ProviderKind, turn_host::HerdrTurnPlan,
+};
+use agentdesk::router_test_support::owner_differs_for_test as owner_differs;
 
 const NODE: &str = "mac-mini";
 const SOCKET: &str = "/tmp/i8422-herdr.sock";
@@ -56,10 +59,10 @@ fn plan_and_record(provider: &str, channel: u64) -> (HerdrTurnPlan, HostedExecut
 
 #[test]
 fn the_owner_is_compared_with_the_asking_provider_never_a_claude_constant() {
-    let channel = ChannelId::new(8_422_001);
+    let channel = 8_422_001;
     let root = std::path::Path::new("/adk/runtime");
     for provider in [ProviderKind::Claude, ProviderKind::Codex] {
-        let (plan, record) = plan_and_record(provider.as_str(), channel.get());
+        let (plan, record) = plan_and_record(provider.as_str(), channel);
         let at = record.location.clone().unwrap();
         let ids = (&provider, "fixture", channel, "AgentDesk-dead-bound");
         assert!(

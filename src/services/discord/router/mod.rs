@@ -13,6 +13,24 @@ mod response_format;
 mod transition_wake;
 mod turn_start;
 
+#[cfg(feature = "test-support")]
+pub mod upper_relay_test_support {
+    pub use crate::services::turn_orchestrator::retry_prompt_codec::RetryPromptContext;
+
+    #[cfg(unix)]
+    pub use super::herdr_consent::startup::interrupt_local_for_test;
+    #[cfg(unix)]
+    pub use super::message_handler::owner_differs_for_test;
+
+    pub fn render_retry_prompt_context(context: &RetryPromptContext) -> Option<String> {
+        super::response_format::retry_prompt_context::render(context)
+    }
+
+    pub fn format_turn_end_wip_warning_injection(warning: &str) -> Option<String> {
+        super::response_format::format_turn_end_wip_warning_injection(warning)
+    }
+}
+
 pub(crate) use crate::services::cluster::intake_turn::IntakeExecution;
 pub(crate) use crate::services::cluster::intake_turn::TurnKind;
 #[cfg(all(test, unix))]

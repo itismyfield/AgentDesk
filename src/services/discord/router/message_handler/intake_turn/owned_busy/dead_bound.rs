@@ -171,6 +171,12 @@ fn classify(error: RetireRefusal) -> DeadBound {
     }
 }
 
-#[cfg(test)]
-#[path = "dead_bound_tests.rs"]
-mod tests;
+#[cfg(feature = "test-support")]
+pub fn owner_differs_for_test(
+    row: (&HostedExecution, &HostedLocation),
+    plan: &crate::services::turn_host::HerdrTurnPlan,
+    (provider, token_hash, channel, logical): (&ProviderKind, &str, u64, &str),
+    local: (&std::path::Path, &str),
+) -> bool {
+    owner_differs(row, plan, (provider, token_hash, ChannelId::new(channel), logical), local)
+}

@@ -1,15 +1,21 @@
-use super::*;
-use crate::services::session_host::ServerWitness;
-use crate::services::session_host::policy::consent::{
-    ConsentKey, IntentRef, Preview, Question, QuestionResult,
+use adk_runtime::services::session_host::{
+    ServerWitness,
+    policy::{
+        consent::{
+            Consent, ConsentKey, ConsentStore, IntentRef, Preview, Question, QuestionResult, State,
+            boot_recovery::BootState,
+        },
+        durable,
+    },
 };
+use agentdesk::router_test_support::interrupt_local_for_test;
 
 fn accepted(
     store: &ConsentStore,
     path: &std::path::Path,
     provider: &str,
     socket: &str,
-) -> crate::services::session_host::policy::consent::Consent {
+) -> Consent {
     std::fs::write(path, "[session]\nresume_agents_on_restore = true\n").unwrap();
     let mut witness = ServerWitness::for_test(7);
     witness.socket = socket.into();
@@ -69,22 +75,19 @@ fn startup_one_corrupt_snapshot_does_not_skip_valid_accepted_neighbors() {
         "codex",
         "/fixture/valid.sock",
     );
-    let filename = crate::services::session_host::policy::durable::key(&broken.key).unwrap();
+    let filename = durable::key(&broken.key).unwrap();
     std::fs::write(
         directory.join(format!("{filename}.json")),
         b"{broken snapshot",
     )
     .unwrap();
-    let local = Local {
-        node: "node".into(),
-        endpoints: vec![
-            (broken.key.socket, "desk".into()),
-            (valid.key.socket.clone(), "desk".into()),
-        ],
-    };
+    let endpoints = vec![
+        (broken.key.socket, "desk".into()),
+        (valid.key.socket.clone(), "desk".into()),
+    ];
     let boot = BootState::new();
     assert!(
-        interrupt(&store, &local, &boot).is_err(),
+        interrupt_local_for_test(&store, "node".into(), endpoints, &boot).is_err(),
         "startup_corrupt_neighbor_failure_is_reported_contract"
     );
     assert!(
