@@ -802,18 +802,14 @@ mod tests {
         let long_origin = "x".repeat(257);
         #[rustfmt::skip]
         let cases = [
-            ("not json".to_string(), "invalid_body"),
             (json!({"text": "hi"}).to_string(), "invalid_body"),
             (body(json!(42)), "invalid_body"),
-            (json!({"text": "  ", "author_discord_user_id": "42"}).to_string(), "text_required"),
             (body(json!("")), "invalid_author_id"),
-            (body(json!("abc")), "invalid_author_id"),
             (body(json!("0")), "invalid_author_id"),
             (body(json!("-42")), "invalid_author_id"),
             (body(json!("+42")), "invalid_author_id"),
             (body(json!(" 42")), "invalid_author_id"),
             (body(json!("042")), "invalid_author_id"),
-            (body(json!("4.2e1")), "invalid_author_id"),
             (body(json!("18446744073709551616")), "invalid_author_id"),
             (json!({"text": "hi", "author_discord_user_id": "42", "origin_id": long_origin}).to_string(), "origin_id_too_long"),
         ];

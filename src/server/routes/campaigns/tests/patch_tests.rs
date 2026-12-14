@@ -39,8 +39,14 @@ async fn patch(app: &Router, node: &str, body: Value) -> (StatusCode, Value) {
     )
 }
 
-#[tokio::test]
-async fn postgres_campaign_node_patch_preserves_full_document_and_history_pg() {
+async fn patch_fixture(
+    auto_queue: bool,
+) -> (
+    crate::db::test_postgres_db::TestPostgresDb,
+    sqlx::PgPool,
+    Router,
+    Value,
+) {
     let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
     let app = app(pool.clone());
@@ -48,11 +54,17 @@ async fn postgres_campaign_node_patch_preserves_full_document_and_history_pg() {
         &app,
         Method::POST,
         "/campaigns",
-        Some(document(false)),
+        Some(document(auto_queue)),
         true,
     )
     .await;
-    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    (fixture, pool, app, created)
+}
+
+#[tokio::test]
+async fn postgres_campaign_node_patch_preserves_full_document_and_history_pg() {
+    let (fixture, pool, app, created) = patch_fixture(false).await;
     let (_, summary) = request(&app, Method::GET, "/campaigns?view=summary", None, true).await;
     assert!(summary["campaigns"][0]["nodes"][1].get("details").is_none());
     let (status, saved) = patch(
@@ -136,17 +148,7 @@ async fn postgres_campaign_node_patch_preserves_full_document_and_history_pg() {
 
 #[tokio::test]
 async fn postgres_campaign_node_patch_rejects_conflicts_missing_nodes_and_invalid_dags_pg() {
-    let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
-    let pool = fixture.connect_and_migrate().await;
-    let app = app(pool.clone());
-    let (_, created) = request(
-        &app,
-        Method::POST,
-        "/campaigns",
-        Some(document(false)),
-        true,
-    )
-    .await;
+    let (fixture, pool, app, created) = patch_fixture(false).await;
     assert_eq!(
         request(
             &app,
@@ -237,15 +239,7 @@ async fn postgres_campaign_node_patch_rejects_conflicts_missing_nodes_and_invali
 
 #[tokio::test]
 async fn postgres_campaign_node_patch_preserves_active_auto_queue_flag_pg() {
-    let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
-    let pool = fixture.connect_and_migrate().await;
-    let app = app(pool.clone());
-    assert_eq!(
-        request(&app, Method::POST, "/campaigns", Some(document(true)), true)
-            .await
-            .0,
-        StatusCode::CREATED
-    );
+    let (fixture, pool, app, _) = patch_fixture(true).await;
     let (status, saved) = patch(
         &app,
         "second",
@@ -368,40 +362,8 @@ async fn postgres_campaign_node_patch_rejects_future_revision_before_competing_p
 }
 
 #[tokio::test]
-async fn campaign_node_patch_is_advertised_by_api_docs() {
-    let app = Router::new().route(
-        "/api/docs",
-        axum::routing::get(super::super::super::docs::api_docs),
-    );
-    let (status, docs) = request(&app, Method::GET, "/api/docs?format=flat", None, false).await;
-    assert_eq!(status, StatusCode::OK);
-    let endpoint = docs["endpoints"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|endpoint| {
-            endpoint["method"] == "PATCH"
-                && endpoint["path"] == "/api/campaigns/{id}/nodes/{node_id}"
-        });
-    assert!(
-        endpoint.is_some(),
-        "GET /api/docs must advertise node PATCH"
-    );
-}
-
-#[tokio::test]
 async fn postgres_campaign_node_phase_is_enum_and_repair_entries_count_attempts_pg() {
-    let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
-    let pool = fixture.connect_and_migrate().await;
-    let app = app(pool.clone());
-    let (_, created) = request(
-        &app,
-        Method::POST,
-        "/campaigns",
-        Some(document(false)),
-        true,
-    )
-    .await;
+    let (fixture, pool, app, created) = patch_fixture(false).await;
     let node = &created["campaign"]["nodes"][1];
     assert_eq!(node.get("phase"), Some(&Value::Null));
     assert_eq!(node.get("attempts"), Some(&Value::Null));
@@ -456,18 +418,7 @@ async fn postgres_campaign_node_phase_is_enum_and_repair_entries_count_attempts_
 
 #[tokio::test]
 async fn postgres_campaign_attempts_continue_from_stored_ledgers_written_before_null_contract_pg() {
-    let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
-    let pool = fixture.connect_and_migrate().await;
-    let app = app(pool.clone());
-    let (status, _) = request(
-        &app,
-        Method::POST,
-        "/campaigns",
-        Some(document(false)),
-        true,
-    )
-    .await;
-    assert_eq!(status, StatusCode::CREATED);
+    let (fixture, pool, app, _) = patch_fixture(false).await;
     sqlx::query(
         "UPDATE campaigns SET document = jsonb_set(document #- '{nodes,0,attempts}', \
          '{nodes,1}', document->'nodes'->1 || '{\"phase\":\"repair\",\"attempts\":1}') \
@@ -504,18 +455,7 @@ async fn postgres_campaign_attempts_continue_from_stored_ledgers_written_before_
 
 #[tokio::test]
 async fn postgres_campaign_ledger_reads_rows_mixing_null_and_counted_attempts_pg() {
-    let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
-    let pool = fixture.connect_and_migrate().await;
-    let app = app(pool.clone());
-    let (status, _) = request(
-        &app,
-        Method::POST,
-        "/campaigns",
-        Some(document(false)),
-        true,
-    )
-    .await;
-    assert_eq!(status, StatusCode::CREATED);
+    let (fixture, pool, app, _) = patch_fixture(false).await;
     sqlx::query(
         "UPDATE campaigns SET document = jsonb_set(jsonb_set(document, '{nodes,0,attempts}', \
          'null'), '{nodes,1}', document->'nodes'->1 || '{\"phase\":\"repair\",\"attempts\":1}') \
@@ -558,18 +498,7 @@ async fn postgres_campaign_ledger_reads_rows_mixing_null_and_counted_attempts_pg
 
 #[tokio::test]
 async fn postgres_campaign_rows_storing_null_attempts_stay_readable_pg() {
-    let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
-    let pool = fixture.connect_and_migrate().await;
-    let app = app(pool.clone());
-    let (status, _) = request(
-        &app,
-        Method::POST,
-        "/campaigns",
-        Some(document(false)),
-        true,
-    )
-    .await;
-    assert_eq!(status, StatusCode::CREATED);
+    let (fixture, pool, app, _) = patch_fixture(false).await;
     let stored: Value = sqlx::query_scalar("SELECT document FROM campaigns WHERE id = 'patch'")
         .fetch_one(&pool)
         .await
@@ -587,18 +516,7 @@ async fn postgres_campaign_rows_storing_null_attempts_stay_readable_pg() {
 
 #[tokio::test]
 async fn postgres_campaign_patch_refuses_blocked_without_wait_or_due_pg() {
-    let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
-    let pool = fixture.connect_and_migrate().await;
-    let app = app(pool.clone());
-    let (status, _) = request(
-        &app,
-        Method::POST,
-        "/campaigns",
-        Some(document(false)),
-        true,
-    )
-    .await;
-    assert_eq!(status, StatusCode::CREATED);
+    let (fixture, pool, app, _) = patch_fixture(false).await;
     let due = "2999-01-01T00:00:00Z";
     let wait = json!({"kind": "node", "ref": "second"});
     for body in [

@@ -269,13 +269,18 @@ mod tests {
     use super::taxonomy::CANONICAL_CATEGORIES;
     use super::*;
 
-    pub(super) fn docs_router() -> Router {
+    fn docs_router() -> Router {
         Router::new()
             .route("/api/docs/{segment}", get(api_docs_group_or_category))
             .route("/api/docs/{group}/{category}", get(api_docs_group_category))
     }
 
-    pub(super) async fn request_docs_json(router: &Router, uri: &str) -> (StatusCode, Value) {
+    async fn request_docs_json(router: &Router, uri: &str) -> (StatusCode, Value) {
+        let (status, _, body) = request_docs_response(router, uri).await;
+        (status, body)
+    }
+
+    async fn request_docs_response(router: &Router, uri: &str) -> (StatusCode, HeaderMap, Value) {
         let response = router
             .clone()
             .oneshot(
@@ -287,12 +292,12 @@ mod tests {
             )
             .await
             .expect("route docs request");
-        let status = response.status();
-        let bytes = to_bytes(response.into_body(), usize::MAX)
+        let (parts, body) = response.into_parts();
+        let bytes = to_bytes(body, usize::MAX)
             .await
             .expect("read docs response");
         let body = serde_json::from_slice(&bytes).expect("decode docs response");
-        (status, body)
+        (parts.status, parts.headers, body)
     }
 
     // Root docs routes keep their top-level JSON contract.
@@ -337,6 +342,12 @@ mod tests {
             body["endpoints"].as_array().map(Vec::len),
             Some(all_endpoints().len())
         );
+
+        let (status, flat) = request_docs_json(&router, "/api/docs?format=flat").await;
+        assert_eq!(status, StatusCode::OK, "{flat}");
+        assert!(flat["endpoints"].as_array().unwrap().iter().any(|item| {
+            item["method"] == "PATCH" && item["path"] == "/api/campaigns/{id}/nodes/{node_id}"
+        }));
     }
 
     #[tokio::test]
@@ -367,11 +378,38 @@ mod tests {
         }
 
         for group in GROUP_NAMES {
-            let (status, headers, body) = resolve_docs_segment(group, false);
+            let group_path = format!("/api/docs/{group}");
+            let (status, headers, body) = request_docs_response(&docs_router, &group_path).await;
             assert_eq!(status, StatusCode::OK, "group {group}");
-            assert!(headers.is_empty(), "group {group}");
+            assert!(!headers.contains_key("X-Deprecated"), "group {group}");
             assert_eq!(body["group"], group, "group {group}");
             assert!(body["description"].is_string(), "group {group}");
+            let collision_path = match group {
+                "agents" => Some("/api/docs/agents/agents"),
+                "integrations" => Some("/api/docs/internal/integrations"),
+                "internal" => Some("/api/docs/internal/internal"),
+                _ => None,
+            };
+            if let Some(path) = collision_path {
+                assert_eq!(body["name_collision"]["resolved_as"], "group");
+                assert_eq!(body["name_collision"]["category"], group);
+                assert_eq!(body["name_collision"]["canonical_path"], path);
+                assert_eq!(
+                    body["name_collision"]["next_request"],
+                    format!("GET {path}")
+                );
+                let (status, child) = request_docs_json(&docs_router, path).await;
+                assert_eq!(status, StatusCode::OK, "collision {group}");
+                assert_eq!(child["category"], group);
+                assert!(
+                    child["endpoints"]
+                        .as_array()
+                        .is_some_and(|items| !items.is_empty())
+                );
+            } else {
+                assert_eq!(body.as_object().expect("group body").len(), 3);
+                assert!(body.get("name_collision").is_none(), "group {group}");
+            }
 
             let categories = body["categories"]
                 .as_array()
@@ -428,25 +466,16 @@ mod tests {
                 );
             }
 
-            let (flat_status, flat_headers, flat_body) = resolve_docs_segment(group, true);
-            assert_eq!(flat_status, StatusCode::OK, "flat group {group}");
-            assert!(flat_headers.is_empty(), "flat group {group}");
-            let flat = flat_body
-                .as_object()
-                .unwrap_or_else(|| panic!("flat group {group} body"));
-            assert_eq!(flat.len(), 1, "flat group {group}");
-            assert!(
-                flat.get("endpoints")
-                    .and_then(Value::as_array)
-                    .is_some_and(|endpoints| !endpoints.is_empty()),
-                "flat group {group}"
-            );
-
-            let flat_path = format!("/api/docs/{group}?format=flat");
-            let (routed_flat_status, routed_flat_body) =
-                request_docs_json(&docs_router, &flat_path).await;
-            assert_eq!(routed_flat_status, flat_status, "routed flat group {group}");
-            assert_eq!(routed_flat_body, flat_body, "routed flat group {group}");
+            let flat_path = format!("{group_path}?format=flat");
+            let (status, headers, flat) = request_docs_response(&docs_router, &flat_path).await;
+            assert_eq!(status, StatusCode::OK, "flat group {group}");
+            assert!(!headers.contains_key("X-Deprecated"), "flat group {group}");
+            let expected: Vec<&EndpointDoc> = endpoints
+                .iter()
+                .filter(|item| category_to_group(effective_category(item)) == group)
+                .collect();
+            assert!(!expected.is_empty(), "flat group {group}");
+            assert_eq!(flat, json!({"endpoints": expected}), "flat group {group}");
         }
 
         assert_eq!(

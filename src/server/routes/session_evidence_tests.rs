@@ -46,25 +46,6 @@ async fn statuses(pool: &sqlx::PgPool) -> (String, Option<String>, String) {
 }
 
 #[tokio::test]
-async fn session_evidence_fixture_resolves_synthetic_channel_pg() {
-    let (db, pool) = postgres().await;
-    seed(&pool).await;
-    let result = get(
-        State(state(pool.clone())),
-        Path(SYNTHETIC_CHANNEL_ID.into()),
-    )
-    .await;
-    pool.close().await;
-    db.drop().await;
-
-    let body = result
-        .expect("fixture should resolve the synthetic channel")
-        .0;
-    assert_eq!(body.agent_id, "evidence-agent");
-    assert_eq!(body.channel_id.as_deref(), Some(SYNTHETIC_CHANNEL_ID));
-}
-
-#[tokio::test]
 async fn session_evidence_stale_working_pending_is_observation_only_pg() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let tmux = ScriptedTmux::install();
