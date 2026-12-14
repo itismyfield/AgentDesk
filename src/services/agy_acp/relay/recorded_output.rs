@@ -329,13 +329,13 @@ fn read_recorded_prompt(
             conversation,
             start,
             rpc_id: id,
-            session,
             terminal,
             output: if written == Some(true) {
                 session_output.turn
             } else {
                 TurnOutput::default()
             },
+            session,
             steered,
             key,
             execution_nonce: header.execution_nonce,
