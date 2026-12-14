@@ -22,7 +22,7 @@ use std::sync::{
 use std::time::Duration;
 use tokio::sync::{Mutex, Notify};
 
-mod rust_sql_prepare;
+mod rust_sql_prepare_tests;
 
 /// Contract: the three fixtures wired through
 /// `postgres_test_database_url_base()` take the shared lifecycle lock for
@@ -1271,7 +1271,7 @@ async fn core_status_constraints_reject_invalid_values_and_allow_valid_states() 
 
 #[tokio::test]
 async fn production_literal_sql_prepares_against_migrated_schema_pg() {
-    rust_sql_prepare::verify().await;
+    rust_sql_prepare_tests::verify().await;
 }
 
 #[tokio::test]
