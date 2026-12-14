@@ -1,6 +1,6 @@
 use axum::{
     Json,
-    extract::{Path, Query, State},
+    extract::{Path, Query},
     http::StatusCode,
 };
 use regex::Regex;
@@ -28,7 +28,6 @@ fn print_json(value: &Value) {
 }
 
 /// Apply embedded PostgreSQL migrations before the release binary is activated.
-/// This command intentionally initializes no runtime services or policy engine.
 pub(crate) async fn cmd_release_migrate_postgres() -> Result<(), String> {
     let config = crate::config::load().map_err(|error| format!("load release config: {error}"))?;
     if !crate::db::postgres::database_enabled(&config) {
@@ -59,7 +58,7 @@ fn route_json(status: StatusCode, Json(value): Json<Value>) -> Result<Value, Str
     }
 }
 
-fn maybe_infer_repo_from_git() -> Option<String> {
+pub(super) fn maybe_infer_repo_from_git() -> Option<String> {
     let repo_dir = crate::services::platform::resolve_repo_dir()?;
     let output = GitCommand::new()
         .repo(repo_dir)
@@ -118,45 +117,20 @@ async fn build_app_state(with_health_registry: bool) -> Result<AppState, String>
             if let Some(root) = runtime_root.as_ref() {
                 let loaded = crate::services::discord_config_audit::load_runtime_config(root)
                     .map_err(|e| format!("reload runtime config after pg migration: {e}"))?;
-                config = crate::services::discord_config_audit::audit_and_reconcile_config_only(
-                    root,
-                    loaded.config,
-                    loaded.path,
-                    loaded.existed,
-                    false,
-                )
-                .map_err(|e| format!("persist runtime config audit after pg migration: {e}"))?
-                .config;
+                config =
+                    crate::services::discord_config_audit::audit_and_reconcile_config_with_pool(
+                        root, loaded, false, pool,
+                    )
+                    .await
+                    .map_err(|e| format!("persist runtime config audit after pg migration: {e}"))?
+                    .config;
             }
             Ok(())
         })
         .await?;
     }
 
-    let pipeline_path = config.policies.dir.join("default-pipeline.yaml");
-    if pipeline_path.exists() {
-        match crate::pipeline::load(&pipeline_path) {
-            Ok(()) => {}
-            Err(error) if error.to_string().contains("already loaded") => {}
-            Err(error) => {
-                return Err(format!(
-                    "load pipeline {}: {error}",
-                    pipeline_path.display()
-                ));
-            }
-        }
-    } else {
-        crate::pipeline::ensure_loaded();
-    }
-    crate::pipeline::refresh_override_health_report(pg_pool.as_ref()).await;
     crate::services::termination_audit::init_audit_db(pg_pool.clone());
-    config.policies.hot_reload = false;
-    let engine = crate::engine::PolicyEngine::new_with_pg(
-        &config,
-        pg_pool.clone(),
-        crate::services::discord::health::slot_row_host_refusal,
-    )
-    .map_err(|e| format!("init policy engine: {e}"))?;
     let broadcast_tx = crate::eventbus::new_broadcast();
     let batch_buffer = crate::eventbus::spawn_batch_flusher(broadcast_tx.clone());
 
@@ -170,7 +144,6 @@ async fn build_app_state(with_health_registry: bool) -> Result<AppState, String>
 
     Ok(AppState {
         pg_pool,
-        engine,
         config: Arc::new(config),
         broadcast_tx,
         batch_buffer,
@@ -307,12 +280,10 @@ mod guild_tests {
             let mut config = crate::config::Config::default();
             config.discord.guild_id = discord.map(str::to_string);
             config.onboarding.guild_id = Some("222".into());
-            let engine = crate::ke_engine_test_host::policy_engine(&config).unwrap();
             let broadcast_tx = crate::eventbus::new_broadcast();
             let batch_buffer = crate::eventbus::spawn_batch_flusher(broadcast_tx.clone());
             let mut state = AppState {
                 pg_pool: None,
-                engine,
                 config: Arc::new(config),
                 broadcast_tx,
                 batch_buffer,
@@ -705,45 +676,4 @@ pub(crate) fn cmd_cherry_merge(branch: &str, close_issue: bool) -> Result<(), St
     });
     print_json(&value);
     Ok(())
-}
-
-/// Retry dispatch for a card, bypassing HTTP — calls the route handler directly.
-pub(crate) async fn cmd_dispatch_retry(card_id: &str) -> Result<(), String> {
-    run_command(false, true, |state| async move {
-        let body = crate::server::routes::kanban::RetryCardBody {
-            assignee_agent_id: None,
-            request_now: None,
-        };
-        let (status, body) = match crate::server::routes::kanban::retry_card(
-            State(state),
-            Path(card_id.to_string()),
-            Json(body),
-        )
-        .await
-        {
-            Ok(response) => response,
-            Err(error) => error.into_json_response(),
-        };
-        route_json(status, body)
-    })
-    .await
-}
-
-/// Redispatch a card, bypassing HTTP — calls the route handler directly.
-pub(crate) async fn cmd_dispatch_redispatch(card_id: &str) -> Result<(), String> {
-    run_command(false, true, |state| async move {
-        let body = crate::server::routes::kanban::RedispatchCardBody { reason: None };
-        let (status, body) = match crate::server::routes::kanban::redispatch_card(
-            State(state),
-            Path(card_id.to_string()),
-            Json(body),
-        )
-        .await
-        {
-            Ok(response) => response,
-            Err(error) => error.into_json_response(),
-        };
-        route_json(status, body)
-    })
-    .await
 }

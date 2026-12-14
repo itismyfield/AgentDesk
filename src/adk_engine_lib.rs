@@ -74,7 +74,6 @@
 )]
 
 // Lower modules under the paths the engine sources name them by.
-pub(crate) use adk_runtime::auto_queue_log;
 pub(crate) use adk_runtime::config;
 pub(crate) use adk_runtime::config_live_reload;
 pub(crate) use adk_runtime::credential;
@@ -83,8 +82,6 @@ pub(crate) use adk_runtime::domain;
 pub(crate) use adk_runtime::error;
 pub(crate) use adk_runtime::eventbus;
 pub(crate) use adk_runtime::logging;
-pub(crate) use adk_runtime::phase_gate;
-pub(crate) use adk_runtime::pipeline;
 pub(crate) use adk_runtime::runtime_layout;
 pub(crate) use adk_runtime::utils;
 
@@ -94,13 +91,7 @@ mod enum_label_macros;
 pub mod api_caller_observability;
 pub mod app_state;
 pub mod compat;
-pub mod dispatch;
-pub mod engine;
 pub mod github;
-pub mod kanban;
-pub mod manual_intervention;
-pub mod reconcile;
-pub mod supervisor;
 pub mod ui;
 
 // The scoped `dead_code` allows below moved here from the parent's `mod` lines unchanged.
@@ -114,21 +105,19 @@ pub mod services {
     pub(crate) use adk_runtime::services::cluster;
     pub(crate) use adk_runtime::services::codex;
     pub(crate) use adk_runtime::services::codex_tui;
-    pub(crate) use adk_runtime::services::dispatch_gate;
     pub(crate) use adk_runtime::services::git;
     pub(crate) use adk_runtime::services::legacy_body_census;
     pub(crate) use adk_runtime::services::memory;
     pub(crate) use adk_runtime::services::message_outbox;
     pub(crate) use adk_runtime::services::observability;
     pub(crate) use adk_runtime::services::pane_readiness;
-    pub(crate) use adk_runtime::services::pipeline_override;
-    pub(crate) use adk_runtime::services::pipeline_routes;
     pub(crate) use adk_runtime::services::platform;
     pub(crate) use adk_runtime::services::process;
     pub(crate) use adk_runtime::services::process_boot;
     pub(crate) use adk_runtime::services::provider;
     pub(crate) use adk_runtime::services::provider_auth_profile;
     pub(crate) use adk_runtime::services::provider_cli;
+    pub(crate) use adk_runtime::services::provider_usage;
     pub(crate) use adk_runtime::services::resident_loops;
     pub(crate) use adk_runtime::services::session_backend;
     pub(crate) use adk_runtime::services::session_forwarding;
@@ -148,26 +137,17 @@ pub mod services {
     pub mod agent_channels;
     pub mod agents;
     pub mod api_friction;
-    pub mod auto_queue;
-    pub mod automation_candidate_contract;
     pub mod campaign_execution;
     pub mod codex_tmux_wrapper;
     pub mod decision_gate;
     pub mod discord_config_audit;
     pub mod discord_dm_reply_store;
-    pub mod dispatch_watchdog;
     pub mod dispatched_sessions;
-    pub mod dispatches;
-    pub mod dispatches_followup;
-    pub mod escalation_cooldown;
-    pub mod explicit_auth_route;
     pub mod github_issue_creation;
     pub mod hang_forensics;
     pub mod health_diagnostics;
     pub mod imsg_reply;
     pub mod issue_announcements;
-    pub mod kanban;
-    pub mod kanban_cards;
     pub mod maintenance;
     pub mod manual_steer;
     pub mod message_outbox_circuit_authority;
@@ -188,8 +168,6 @@ pub mod services {
     // Root restart-report tests read its invocation counter.
     #[cfg(any(test, feature = "test-support"))]
     pub mod recovery_defer;
-    pub mod retrospectives;
-    pub mod review_decision;
     pub mod routines;
     pub mod running_binary;
     pub mod runtime_registry;
@@ -229,8 +207,6 @@ pub mod services {
     #[cfg(test)]
     #[path = "."]
     mod krx_config_tests {
-        #[path = "../logging/auto_queue_tests.rs"]
-        mod auto_queue_tests;
         #[path = "krx_config_tests/logging_filter_tests.rs"]
         mod logging_filter_tests;
         #[cfg(unix)]
@@ -241,10 +217,6 @@ pub mod services {
     #[cfg(test)]
     #[path = "."]
     mod krx_db_b_tests {
-        #[path = "krx_db_b_tests/auto_queue_dispatch_failure_tests.rs"]
-        mod auto_queue_dispatch_failure_tests;
-        #[path = "krx_db_b_tests/auto_queue_entries_tests.rs"]
-        mod auto_queue_entries_tests;
         #[path = "../db/replay_disposition_tests/compatibility_tests.rs"]
         mod replay_disposition_compatibility;
         #[path = "../db/replay_disposition_tests/consumer_tests.rs"]
@@ -258,12 +230,8 @@ pub mod services {
     #[cfg(test)]
     #[path = "."]
     mod krx_db_tests {
-        #[path = "../db/auto_queue/phase_gates/reconcile_phase_gate_pg_tests.rs"]
-        mod auto_queue_reconcile_phase_gate_pg;
         #[path = "krx_db_tests/dispatched_sessions_authority_tests.rs"]
         mod dispatched_sessions_authority_tests;
-        #[path = "krx_db_tests/dispatches_outbox_delivery_tests.rs"]
-        mod dispatches_outbox_delivery_tests;
         #[path = "../db/server_campaigns/storage_tests.rs"]
         mod server_campaigns_storage;
     }
@@ -279,8 +247,6 @@ pub mod services {
 #[cfg(test)]
 #[path = "."]
 mod ke_engine_test_host {
-    #[path = "engine/ops/exec_ops/exec_allowlist_tests.rs"]
-    mod exec_allowlist_tests;
     /// A routine thread admitted only on its verified provider's mailbox.
     mod routine_provider_choice {
         use crate::db::test_postgres_db::TestPostgresDb;

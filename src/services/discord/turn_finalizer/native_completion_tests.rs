@@ -14,8 +14,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 const NS: &str = "native-fixture";
 
-#[path = "native_completion_work_tests.rs"]
-mod work_dispatch;
+#[path = "native_completion_settle_tests.rs"]
+mod settle_cases;
 
 struct CompletionFixture {
     _runtime: TestRuntimeRootGuard,
@@ -289,7 +289,7 @@ async fn native_8148_completion_records_only_its_own_run_once_pg() {
             }
         }
     }
-    let completions = work_dispatch::queued_t2_clear(&fixture).await;
+    let completions = settle_cases::queued_t2_clear(&fixture).await;
     fixture.close().await;
     assert_eq!(
         completions,
@@ -454,7 +454,7 @@ async fn native_completion_keeps_the_input_checkmark_across_reconciliation_pg() 
     row.runtime_kind = Some(ClaudeTui);
     inflight::save_inflight_state(&row).unwrap();
     let _owned = force_channels(&[(row.channel_id, ClaudeTui)]);
-    let target = work_dispatch::queued_view(&fixture, &shared, &row);
+    let target = settle_cases::queued_view(&fixture, &shared, &row);
     durable(
         &f,
         &proof(&f, Some("restored answer"), Disposition::Executed),
@@ -518,7 +518,7 @@ async fn native_completion_keeps_the_input_checkmark_across_reconciliation_pg() 
             visible.remove(&op.emoji);
         }
     }
-    let refusal = work_dispatch::classifier_refusal(&fixture).await;
+    let refusal = settle_cases::classifier_refusal(&fixture).await;
     fixture.close().await;
     assert_eq!(
         refusal,

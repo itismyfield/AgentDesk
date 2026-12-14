@@ -1,7 +1,6 @@
 pub(crate) use adk_engine::services::agent_channels;
 pub use adk_engine::services::agents;
 pub use adk_engine::services::api_friction;
-pub use adk_engine::services::auto_queue;
 pub use adk_engine::services::campaign_execution;
 pub use adk_engine::services::codex_tmux_wrapper;
 pub use adk_engine::services::decision_gate;
@@ -24,24 +23,17 @@ pub(crate) use adk_runtime::services::dcserver_singleton;
 pub mod discord;
 pub use adk_engine::services::discord_config_audit;
 pub use adk_engine::services::discord_dm_reply_store;
-pub use adk_engine::services::dispatch_watchdog;
 pub use adk_engine::services::dispatched_sessions;
-pub use adk_engine::services::dispatches;
-pub use adk_engine::services::dispatches_followup;
-pub use adk_engine::services::explicit_auth_route;
 pub use adk_engine::services::github_issue_creation;
 pub(crate) use adk_engine::services::hang_forensics;
 pub use adk_engine::services::health_diagnostics;
 pub(crate) use adk_engine::services::imsg_reply;
 #[cfg(test)]
 pub use adk_engine::services::issue_announcements;
-pub use adk_engine::services::kanban;
-pub use adk_engine::services::kanban_cards;
 pub use adk_engine::services::maintenance;
 pub(crate) use adk_engine::services::message_outbox_circuit_authority;
 pub use adk_engine::services::message_outbox_recovery;
 pub use adk_runtime::services::disk_monitor;
-pub use adk_runtime::services::dispatch_gate;
 pub use adk_runtime::services::git;
 pub(crate) use adk_runtime::services::herdr_admission;
 pub(crate) use adk_runtime::services::herdr_launch;
@@ -84,8 +76,6 @@ pub use adk_engine::services::pr_summary;
 #[cfg(test)]
 pub use adk_engine::services::queue;
 pub(crate) use adk_runtime::services::legacy_body_census;
-pub use adk_runtime::services::pipeline_override;
-pub use adk_runtime::services::pipeline_routes;
 pub use adk_runtime::services::platform;
 pub use adk_runtime::services::process;
 pub(crate) use adk_runtime::services::process_boot;
@@ -97,10 +87,10 @@ pub use adk_runtime::services::provider_hosting;
 #[cfg(test)]
 pub(crate) use adk_runtime::services::provider_output_guard;
 pub(crate) use adk_runtime::services::provider_teardown;
+pub use adk_runtime::services::provider_usage;
 // The ROOT restart-report tests share this scheduler probe.
 #[cfg(test)]
 pub(crate) use adk_engine::services::recovery_defer;
-pub use adk_engine::services::review_decision;
 pub use adk_engine::services::routines;
 pub(crate) use adk_engine::services::running_binary;
 pub use adk_engine::services::session_activity;
@@ -179,8 +169,6 @@ pub(crate) use adk_runtime::services::turn_summary_line;
 
 #[cfg(test)]
 pub(crate) mod krx_claude_tests;
-#[cfg(test)]
-mod krx_db_b_tests;
 #[cfg(test)]
 pub(crate) mod krx_db_tests;
 #[cfg(test)]

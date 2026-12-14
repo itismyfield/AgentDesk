@@ -222,7 +222,7 @@ fn e08_initial_execution_identity_is_immutable_pg() {
                 let untouched = node.killed(&rig).await;
                 let flag = ran();
                 probe_before_selection(rewrite(&node, edit, flag.clone()));
-                let (status, reply) = node.kill(true).await;
+                let (status, reply) = node.kill().await;
                 assert!(flag.load(Ordering::SeqCst));
                 let refused = (StatusCode::CONFLICT, result("refused", IDENTITY));
                 let answered = (status, reply["termination"].clone());
@@ -266,7 +266,7 @@ fn e08_initial_execution_identity_is_immutable_pg() {
         let untouched = node.killed(&rig).await;
         let flag = ran();
         probe_before_selection(successor_takes_over(&node, flag.clone()));
-        let (status, reply) = node.kill(true).await;
+        let (status, reply) = node.kill().await;
         assert!(flag.load(Ordering::SeqCst));
         let refused = result("refused", "captured turn runs another dispatch");
         let answered = (status, reply["termination"].clone());

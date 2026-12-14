@@ -14,13 +14,9 @@ use tower::ServiceExt;
 fn app(pool: Option<sqlx::PgPool>) -> (axum::Router, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let mut config = crate::config::Config::default();
-    config.policies.dir = dir.path().join("policies");
-    config.policies.hot_reload = false;
     config.data.dir = dir.path().join("data");
     config.server.auth_token = Some("server-campaign-test-token".into());
-    std::fs::create_dir_all(&config.policies.dir).unwrap();
     let state = AppState {
-        engine: crate::ke_engine_test_host::policy_engine(&config).unwrap(),
         config: Arc::new(config),
         pg_pool: pool,
         broadcast_tx: crate::eventbus::new_broadcast(),

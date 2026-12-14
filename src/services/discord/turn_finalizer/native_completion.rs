@@ -352,37 +352,9 @@ async fn write(
             tracing::warn!(%turn_id, %error, "native completion transcript not persisted");
         }
     }
-    let dispatch = row.dispatch_id.as_deref().filter(|_| answered);
     let owns_channel = !isolated && !isolated_run;
     let unprotected = row.replay_receipt_id.is_none() && !row.replay_rerun_blocked();
-    let ordinary = if dispatch.is_none() {
-        // No outcome is classified here, so only an unprotected turn's session is recorded.
-        owns_channel && unprotected && actor.and_then(|actor| actor.replay_attempt()).is_none()
-    } else {
-        // Only a live token can classify a protected outcome as ordinary.
-        match actor {
-            Some(actor) => {
-                !crate::services::discord::turn_bridge::should_suppress_headless_delivery_for_cancel(
-                    Some(actor),
-                ) && crate::services::discord::replay_policy::ordinary_outcome(pool, actor, row)
-                    .await
-            }
-            None => unprotected,
-        }
-    };
-    if !ordinary {
-        return;
-    }
-    if owns_channel {
+    if owns_channel && unprotected && actor.and_then(|actor| actor.replay_attempt()).is_none() {
         record_selector(shared, row, session).await;
-    }
-    if dispatch.is_some() {
-        crate::services::discord::turn_bridge::complete_work_dispatch_on_turn_end(
-            shared,
-            dispatch,
-            row.worktree_path.as_deref(),
-            Some(body),
-        )
-        .await;
     }
 }

@@ -1,3 +1,4 @@
+<!-- doc-path-refs: removed src/github/triage.rs -->
 # GitHub Triage Agent Routing
 
 GitHub issue triage uses a deterministic first stage before PMD fallback.
