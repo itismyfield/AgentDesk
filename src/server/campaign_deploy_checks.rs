@@ -18,11 +18,11 @@ use crate::db::campaigns::{
     },
 };
 use crate::services::{
+    campaign_execution::adk_observe::{GhCli, GhExec},
     cluster::node_registry,
     session_forwarding::{ForwardCallerContext, probe::build_witness},
 };
 
-const GITHUB_REPO: &str = "https://api.github.com/repos/itismyfield/AgentDesk";
 const HTTP_TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_REPLY_BYTES: usize = 4 * 1024 * 1024;
 
@@ -102,21 +102,21 @@ impl Ports {
     async fn local_detail(&self) -> Option<Value> {
         let token = self.context.config.server.auth_token.as_deref()?;
         let port = self.context.config.server.port;
-        fetch_json(
+        fetch_health_json(
             self.http
                 .get(format!("http://127.0.0.1:{port}/api/health/detail"))
                 .bearer_auth(token),
-            true,
         )
         .await
     }
 }
 
-async fn fetch_json(request: RequestBuilder, allow_unhealthy: bool) -> Option<Value> {
+async fn fetch_health_json(request: RequestBuilder) -> Option<Value> {
     let mut response = request.send().await.ok()?;
-    if response.status() != StatusCode::OK
-        && !(allow_unhealthy && response.status() == StatusCode::SERVICE_UNAVAILABLE)
-    {
+    if !matches!(
+        response.status(),
+        StatusCode::OK | StatusCode::SERVICE_UNAVAILABLE
+    ) {
         return None;
     }
     let mut bytes = Vec::new();
@@ -235,65 +235,85 @@ impl Evidence for Ports {
     }
 
     async fn ancestor(&self, merge: &str, release: &str) -> bool {
-        if !deploy_checks::lower_hex(merge, 40) || !deploy_checks::lower_hex(release, 40) {
-            return false;
-        }
-        if merge == release {
-            return true;
-        }
-        let reply = fetch_json(
-            self.http
-                .get(format!("{GITHUB_REPO}/compare/{merge}...{release}")),
-            false,
-        )
-        .await;
-        reply.is_some_and(|body| {
-            body.pointer("/merge_base_commit/sha")
-                .and_then(Value::as_str)
-                == Some(merge)
-                && body["status"] == "ahead"
-        })
+        release_ancestor(&GhCli, merge, release).await
     }
 
     async fn main_ci(&self, release: &str) -> Option<CheckReceipt> {
-        if !deploy_checks::lower_hex(release, 40) {
-            return None;
-        }
-        let body = fetch_json(
-            self.http
-                .get(format!("{GITHUB_REPO}/actions/workflows/ci-main.yml/runs"))
-                .query(&[
-                    ("head_sha", release),
-                    ("branch", "main"),
-                    ("per_page", "10"),
-                ]),
-            false,
-        )
-        .await?;
-        let runs = body["workflow_runs"].as_array()?;
-        let run = runs
-            .iter()
-            .filter(|run| run["head_sha"] == release && run["head_branch"] == "main")
-            .filter(|run| {
-                run["path"].as_str().is_some_and(|path| {
-                    path.split('@').next() == Some(".github/workflows/ci-main.yml")
-                })
-            })
-            .max_by_key(|run| (run["id"].as_i64(), run["run_attempt"].as_i64()))?;
-        let verdict = match (run["status"].as_str()?, run["conclusion"].as_str()?) {
-            ("completed", "success") => Verdict::Passed,
-            ("completed", "failure") => Verdict::Failed,
-            _ => return None,
-        };
-        Some(CheckReceipt {
-            verdict,
-            evidence_ref: format!(
-                "ci-main:{}/{}",
-                run["id"].as_u64()?,
-                run["run_attempt"].as_u64()?
-            ),
-        })
+        release_main_ci(&GhCli, release).await
     }
+}
+
+async fn github_json(gh: &dyn GhExec, resource: &str) -> Option<Value> {
+    let endpoint = format!("repos/itismyfield/AgentDesk/{resource}");
+    let timeout_context = format!(
+        "gh api {endpoint} timed out after {}s",
+        HTTP_TIMEOUT.as_secs()
+    );
+    let raw = gh
+        .run(
+            vec![
+                "api".into(),
+                "--hostname".into(),
+                "github.com".into(),
+                endpoint,
+            ],
+            HTTP_TIMEOUT,
+            timeout_context,
+        )
+        .await
+        .ok()?;
+    if raw.len() > MAX_REPLY_BYTES {
+        return None;
+    }
+    serde_json::from_str(&raw).ok()
+}
+
+async fn release_ancestor(gh: &dyn GhExec, merge: &str, release: &str) -> bool {
+    if !deploy_checks::lower_hex(merge, 40) || !deploy_checks::lower_hex(release, 40) {
+        return false;
+    }
+    if merge == release {
+        return true;
+    }
+    let reply = github_json(gh, &format!("compare/{merge}...{release}")).await;
+    reply.is_some_and(|body| {
+        body.pointer("/merge_base_commit/sha")
+            .and_then(Value::as_str)
+            == Some(merge)
+            && body["status"] == "ahead"
+    })
+}
+
+async fn release_main_ci(gh: &dyn GhExec, release: &str) -> Option<CheckReceipt> {
+    if !deploy_checks::lower_hex(release, 40) {
+        return None;
+    }
+    let resource =
+        format!("actions/workflows/ci-main.yml/runs?head_sha={release}&branch=main&per_page=10");
+    let body = github_json(gh, &resource).await?;
+    let runs = body["workflow_runs"].as_array()?;
+    let run = runs
+        .iter()
+        .filter(|run| run["head_sha"] == release && run["head_branch"] == "main")
+        .filter(|run| {
+            run["path"]
+                .as_str()
+                .is_some_and(|path| path.split('@').next() == Some(".github/workflows/ci-main.yml"))
+        })
+        .max_by_key(|run| (run["id"].as_i64(), run["run_attempt"].as_i64()))?;
+    let verdict = match (run["status"].as_str()?, run["conclusion"].as_str()?) {
+        ("completed", "success") => Verdict::Passed,
+        ("completed", "failure") => Verdict::Failed,
+        _ => return None,
+    };
+    Some(CheckReceipt {
+        verdict,
+        evidence_ref: format!(
+            "ci-main:{}/{}",
+            run["id"].as_u64()?,
+            run["run_attempt"].as_u64()?
+        ),
+    })
 }
 
 pub(super) async fn receive(
@@ -332,7 +352,6 @@ pub(super) async fn receive(
     deploy_checks::observe(
         pool,
         id,
-        campaign.revision,
         Observation {
             rollout,
             verified_at,
@@ -473,6 +492,124 @@ mod tests {
     use super::*;
     use chrono::Duration;
     use serde_json::json;
+    use std::sync::Mutex;
+
+    use crate::services::campaign_execution::adk_observe::ExecFuture;
+
+    struct FakeGh {
+        calls: Mutex<Vec<(Vec<String>, std::time::Duration)>>,
+        output: Result<String, String>,
+    }
+
+    impl FakeGh {
+        fn new(output: Result<String, String>) -> Self {
+            Self {
+                calls: Mutex::default(),
+                output,
+            }
+        }
+    }
+
+    impl GhExec for FakeGh {
+        fn run<'a>(
+            &'a self,
+            args: Vec<String>,
+            timeout: std::time::Duration,
+            timeout_context: String,
+        ) -> ExecFuture<'a> {
+            assert!(timeout_context.contains(&args[3]));
+            self.calls.lock().unwrap().push((args, timeout));
+            let result = self.output.clone();
+            Box::pin(async move { result })
+        }
+    }
+
+    #[tokio::test]
+    async fn release_compare_uses_authenticated_host_and_exact_ancestor() {
+        let merge = "a".repeat(40);
+        let release = "b".repeat(40);
+        let gh = FakeGh::new(Ok(json!({
+            "merge_base_commit": {"sha": merge}, "status": "ahead"
+        })
+        .to_string()));
+        assert!(release_ancestor(&gh, &merge, &release).await);
+        assert!(release_ancestor(&gh, &merge, &merge).await);
+        assert!(!release_ancestor(&gh, &merge, "main").await);
+        assert_eq!(
+            *gh.calls.lock().unwrap(),
+            vec![(
+                vec![
+                    String::from("api"),
+                    String::from("--hostname"),
+                    String::from("github.com"),
+                    format!("repos/itismyfield/AgentDesk/compare/{merge}...{release}"),
+                ],
+                HTTP_TIMEOUT,
+            )]
+        );
+        let wrong = FakeGh::new(Ok(json!({
+            "merge_base_commit": {"sha": release}, "status": "ahead"
+        })
+        .to_string()));
+        assert!(!release_ancestor(&wrong, &merge, &release).await);
+        let unverified = FakeGh::new(Err("GitHub authentication unavailable".into()));
+        assert!(!release_ancestor(&unverified, &merge, &release).await);
+    }
+
+    #[tokio::test]
+    async fn release_main_ci_binds_the_latest_attempt_to_the_exact_workflow() {
+        let release = "b".repeat(40);
+        let run = |id, attempt, sha: &str, branch: &str, path: &str| {
+            json!({"id": id, "run_attempt": attempt, "head_sha": sha,
+                "head_branch": branch, "path": path, "status": "completed", "conclusion": "success"})
+        };
+        let workflow = ".github/workflows/ci-main.yml";
+        let expected = run(55, 2, &release, "main", workflow);
+        let older = run(55, 1, &release, "main", workflow);
+        let gh = FakeGh::new(Ok(json!({"workflow_runs": [
+            older, expected,
+            run(99, 1, &release, "feature", workflow),
+            run(98, 1, &"c".repeat(40), "main", workflow),
+            run(97, 1, &release, "main", ".github/workflows/ci-pr.yml"),
+        ]})
+        .to_string()));
+        assert_eq!(
+            release_main_ci(&gh, &release).await,
+            Some(CheckReceipt {
+                verdict: Verdict::Passed,
+                evidence_ref: "ci-main:55/2".into(),
+            })
+        );
+        assert!(release_main_ci(&gh, "main").await.is_none());
+        assert_eq!(
+            *gh.calls.lock().unwrap(),
+            vec![(
+                vec![
+                    String::from("api"),
+                    String::from("--hostname"),
+                    String::from("github.com"),
+                    format!(
+                        "repos/itismyfield/AgentDesk/actions/workflows/ci-main.yml/runs?head_sha={release}&branch=main&per_page=10"
+                    ),
+                ],
+                HTTP_TIMEOUT,
+            )]
+        );
+        let mut pending = expected.clone();
+        pending["status"] = json!("queued");
+        pending["conclusion"] = Value::Null;
+        let gh = FakeGh::new(Ok(json!({"workflow_runs": [older, pending]}).to_string()));
+        assert!(release_main_ci(&gh, &release).await.is_none());
+        let mut failed = expected;
+        failed["conclusion"] = json!("failure");
+        let gh = FakeGh::new(Ok(json!({"workflow_runs": [failed]}).to_string()));
+        assert_eq!(
+            release_main_ci(&gh, &release).await.unwrap().verdict,
+            Verdict::Failed
+        );
+        let malformed = FakeGh::new(Ok("unparseable".into()));
+        assert!(release_main_ci(&malformed, &release).await.is_none());
+    }
 
     #[test]
     fn current_boot_sha_and_digest_are_required_for_deploy_evidence() {

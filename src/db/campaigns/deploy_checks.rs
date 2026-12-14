@@ -439,6 +439,23 @@ async fn save(
     Ok(())
 }
 
+async fn save_claim_metadata(
+    mut tx: Transaction<'_, Postgres>,
+    campaign: &Campaign,
+) -> Result<(), CampaignError> {
+    let affected = sqlx::query("UPDATE campaigns SET document = $2 WHERE id = $1")
+        .bind(&campaign.id)
+        .bind(Json(campaign))
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+    if affected != 1 {
+        return Err(CampaignError::Conflict);
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
 #[derive(Serialize)]
 pub struct Seen {
     pub accepted: usize,
@@ -483,7 +500,6 @@ pub fn duplicate(campaign: &Campaign, rollout: &Rollout) -> Result<Option<Seen>,
 pub async fn observe(
     pool: &PgPool,
     id: &str,
-    revision: i64,
     observation: Observation,
     ancestors: &BTreeSet<String>,
     now: DateTime<Utc>,
@@ -500,7 +516,7 @@ pub async fn observe(
     if let Some(seen) = duplicate(&campaign, &observation.rollout)? {
         return Ok(seen);
     }
-    if campaign.revision != revision || campaign.status != CampaignStatus::Active {
+    if campaign.status != CampaignStatus::Active {
         return Err(CampaignError::Conflict);
     }
     let mut changed = 0;
@@ -548,20 +564,20 @@ pub async fn due_campaigns(
 ) -> Result<Vec<String>, CampaignError> {
     let rows = sqlx::query_scalar(
         "SELECT campaign.id FROM campaigns campaign
+         CROSS JOIN LATERAL jsonb_array_elements(campaign.document->'nodes') AS due(entry)
          WHERE campaign.document->>'status' = 'active'
-         AND EXISTS (
-             SELECT 1 FROM jsonb_array_elements(campaign.document->'nodes') entry
-             WHERE entry->'deploy_verification'->>'stage' IN ('armed', 'observed')
-               AND ((entry->>'due_at')::timestamptz <= $1 OR
-                   (entry->'deploy_verification'->>'stage' = 'observed'
-                    AND COALESCE((entry->'deploy_verification'->'claim'->>'expires_at')::timestamptz,
-                                 '-infinity'::timestamptz) <= $1
-                    AND EXISTS (
-                        SELECT 1 FROM jsonb_array_elements(entry->'deploy_verification'->'checks') check_row
-                        WHERE check_row->>'probe' <> 'human' AND check_row->>'receipt' IS NULL
-                    )))
-         )
-         ORDER BY campaign.updated_at, campaign.id LIMIT 4",
+           AND entry->'deploy_verification'->>'stage' IN ('armed', 'observed')
+           AND ((entry->>'due_at')::timestamptz <= $1 OR
+               (entry->'deploy_verification'->>'stage' = 'observed'
+                AND COALESCE((entry->'deploy_verification'->'claim'->>'expires_at')::timestamptz,
+                             '-infinity'::timestamptz) <= $1
+                AND EXISTS (
+                    SELECT 1 FROM jsonb_array_elements(entry->'deploy_verification'->'checks') check_row
+                    WHERE check_row->>'probe' <> 'human' AND check_row->>'receipt' IS NULL
+                )))
+         GROUP BY campaign.id
+         ORDER BY MIN(COALESCE((entry->'deploy_verification'->>'last_claimed_at')::timestamptz,
+                               '-infinity'::timestamptz)), campaign.id LIMIT 4",
     )
     .bind(now)
     .fetch_all(pool)
@@ -604,7 +620,7 @@ async fn advance(
     let mut tx = pool.begin().await?;
     let mut campaign = load_locked(&mut tx, id).await?;
     let mut pending = None;
-    let mut changed = false;
+    let mut expired_any = false;
     if campaign.status != CampaignStatus::Active {
         return Ok(None);
     }
@@ -626,7 +642,7 @@ async fn advance(
         };
         if expired(verification, now) {
             node.updated_at = now;
-            changed = true;
+            expired_any = true;
             continue;
         }
         if !can_probe
@@ -665,10 +681,11 @@ async fn advance(
         });
         verification.claim = Some(claim);
         verification.last_claimed_at = Some(now);
-        changed = true;
     }
-    if changed {
+    if expired_any {
         save(tx, &mut campaign, now).await?;
+    } else if pending.is_some() {
+        save_claim_metadata(tx, &campaign).await?;
     }
     Ok(pending)
 }
@@ -766,17 +783,18 @@ pub async fn settle(
         return Err(CampaignError::Conflict);
     }
     check.claim = None;
-    let changed = !results.is_empty();
+    if results.is_empty() {
+        save_claim_metadata(tx, &campaign).await?;
+        return Ok(None);
+    }
     for step in &mut check.checks {
         if let Some(receipt) = results.get(&step.probe) {
             step.receipt = Some(receipt.clone());
         }
     }
-    if changed {
-        apply_verdict(node, now);
-    }
+    apply_verdict(node, now);
     save(tx, &mut campaign, now).await?;
-    Ok(changed.then_some(campaign))
+    Ok(Some(campaign))
 }
 
 #[derive(Clone, Debug, Deserialize)]

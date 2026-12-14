@@ -810,7 +810,7 @@ async fn postgres_campaign_stale_reports_legacy_blocked_node_pg() {
     sqlx::migrate::Migrator::with_migrations(
         migrations
             .iter()
-            .filter(|m| m.version < 231)
+            .filter(|m| m.version < 233)
             .cloned()
             .collect(),
     )
@@ -1204,10 +1204,15 @@ async fn postgres_deploy_gate_requires_exact_rollout_and_settles_once_pg() {
 
     struct Witness {
         boot: BTreeMap<String, HostEvidence>,
+        pause_live: Option<(Notify, Notify)>,
     }
     #[async_trait::async_trait]
     impl Evidence for Witness {
         async fn live(&self, rollout: &Rollout) -> Option<Live> {
+            if let Some((entered, resume)) = &self.pause_live {
+                entered.notify_one();
+                resume.notified().await;
+            }
             Some(Live {
                 hosts: self.boot.clone(),
                 health: Some(Verdict::Passed),
@@ -1297,6 +1302,7 @@ async fn postgres_deploy_gate_requires_exact_rollout_and_settles_once_pg() {
                 )
             })
             .collect(),
+        pause_live: None,
     };
     let rollout = deploy(armed.armed_at);
     let good = witness(&rollout);
@@ -1331,6 +1337,7 @@ async fn postgres_deploy_gate_requires_exact_rollout_and_settles_once_pg() {
     wrong_digest.boot.get_mut("peer").unwrap().binary_digest = "e".repeat(64);
     let missing = Witness {
         boot: BTreeMap::new(),
+        pause_live: None,
     };
     for (bad, ports) in [
         (partial, &good),
@@ -1347,15 +1354,35 @@ async fn postgres_deploy_gate_requires_exact_rollout_and_settles_once_pg() {
         assert_eq!(campaigns::get(&pool, "patch").await.unwrap().revision, 1);
     }
 
-    let observed = service::receive(&pool, "patch", rollout.clone(), &good)
-        .await
-        .unwrap();
-    assert_eq!((observed.accepted, observed.revision), (1, 2));
+    let mut interleaved = witness(&rollout);
+    interleaved.pause_live = Some((Notify::new(), Notify::new()));
+    let (entered, resume) = interleaved.pause_live.as_ref().unwrap();
+    let observe = service::receive(&pool, "patch", rollout.clone(), &interleaved);
+    tokio::pin!(observe);
+    tokio::select! {
+        () = entered.notified() => {}
+        _ = observe.as_mut() => panic!("observation finished before its live host witness"),
+    }
+    let (status, patched) = patch(
+        &app,
+        "second",
+        json!({"expected_revision":1,"next_action":"review after deployment"}),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "unrelated concurrent PATCH: {patched}"
+    );
+    assert_eq!(patched["campaign"]["revision"], 2);
+    resume.notify_one();
+    let observed = observe.await.unwrap();
+    assert_eq!((observed.accepted, observed.revision), (1, 3));
     let duplicate = service::receive(&pool, "patch", rollout.clone(), &good)
         .await
         .unwrap();
     assert!(duplicate.duplicate);
-    assert_eq!(duplicate.revision, 2);
+    assert_eq!(duplicate.revision, observed.revision);
     let mut conflict = rollout.clone();
     conflict.hosts.get_mut("peer").unwrap().binary_digest = "d".repeat(64);
     assert!(matches!(
@@ -1366,12 +1393,41 @@ async fn postgres_deploy_gate_requires_exact_rollout_and_settles_once_pg() {
         patch(
             &app,
             "first",
-            json!({"expected_revision":2,"status":"completed"})
+            json!({"expected_revision":observed.revision,"status":"completed"})
         )
         .await
         .0,
         StatusCode::CONFLICT
     );
+    let before_poll = campaigns::get(&pool, "patch").await.unwrap();
+    assert_eq!(
+        before_poll.nodes[1].input.next_action.as_deref(),
+        Some("review after deployment")
+    );
+    let history = json!(campaigns::history(&pool, "patch").await.unwrap());
+    for _ in 0..6 {
+        assert!(
+            service::tick_one(&pool, "patch", &missing)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+    let after_poll = campaigns::get(&pool, "patch").await.unwrap();
+    assert_eq!(after_poll.revision, before_poll.revision);
+    assert_eq!(after_poll.updated_at, before_poll.updated_at);
+    assert_eq!(
+        after_poll.nodes[0].updated_at,
+        before_poll.nodes[0].updated_at
+    );
+    assert_eq!(
+        json!(campaigns::history(&pool, "patch").await.unwrap()),
+        history
+    );
+    let verification = after_poll.nodes[0].deploy_verification.as_ref().unwrap();
+    assert_eq!(verification.stage, Stage::Observed);
+    assert!(verification.claim.is_none());
+    assert!(json!(verification)["last_claimed_at"].is_string());
     let now = Utc::now();
     let (first, second) = tokio::join!(
         ledger::claim(&pool, "patch", now),
@@ -1410,6 +1466,7 @@ async fn postgres_deploy_gate_requires_exact_rollout_and_settles_once_pg() {
         .await
         .unwrap()
         .unwrap();
+    assert_eq!(partial.revision, observed.revision + 1);
     assert_eq!(
         partial.nodes[0].input.status,
         campaigns::NodeStatus::Running
@@ -1420,6 +1477,7 @@ async fn postgres_deploy_gate_requires_exact_rollout_and_settles_once_pg() {
         .await
         .unwrap()
         .unwrap();
+    assert_eq!(done.revision, partial.revision + 1);
     assert_eq!(done.nodes[0].input.status, campaigns::NodeStatus::Completed);
     assert!(!ledger::dependency_held(&done.nodes[0]));
     let ready = launch_order("patch").await;
@@ -1468,6 +1526,7 @@ async fn postgres_deploy_gate_requires_exact_rollout_and_settles_once_pg() {
                 Err(CampaignError::Conflict)
             ));
             let retained = campaigns::get(&pool, id).await.unwrap();
+            assert_eq!(retained.revision, 3);
             assert_eq!(
                 retained.nodes[0]
                     .deploy_verification
@@ -1485,6 +1544,7 @@ async fn postgres_deploy_gate_requires_exact_rollout_and_settles_once_pg() {
             .await
             .unwrap()
             .unwrap();
+        assert_eq!(repaired.revision, 3);
         assert_eq!(
             repaired.nodes[0].input.phase,
             Some(campaigns::NodePhase::Repair)
