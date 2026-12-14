@@ -2004,7 +2004,8 @@ mod tests {
         // mid-POST and is stopped before the commit so the renew loop never races it.
         #[tokio::test(flavor = "current_thread", start_paused = true)]
         async fn bridge_short_replace_heartbeat_before_commit() {
-            use crate::services::discord::{DELIVERY_LEASE_HEARTBEAT_MS, DeliveryLeaseHeartbeat};
+            use crate::services::discord::DeliveryLeaseHeartbeat;
+            use crate::services::discord::delivery_lease_cell::DELIVERY_LEASE_HEARTBEAT_MS;
             use std::sync::atomic::{AtomicU64, Ordering};
             let clock = Arc::new(AtomicU64::new(0));
             let cell = Arc::new(DeliveryLeaseCell::with_clock_for_test(ch(), clock.clone()));

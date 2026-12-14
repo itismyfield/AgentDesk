@@ -1453,8 +1453,9 @@ fn watcher_streaming_suppression_stops_at_bridge_committed_frontier() {
 }
 
 mod delivery_lease_heartbeat {
+    use crate::services::discord::DeliveryLeaseHeartbeat;
+    use crate::services::discord::delivery_lease_cell::DELIVERY_LEASE_HEARTBEAT_MS;
     use crate::services::discord::turn_finalizer::TurnKey;
-    use crate::services::discord::{DELIVERY_LEASE_HEARTBEAT_MS, DeliveryLeaseHeartbeat};
     use crate::services::discord::{
         DeliveryLeaseCell, DeliveryLeaseKey, LeaseHolder, LeaseOutcome, LeaseSnapshot,
     };
@@ -1569,11 +1570,8 @@ mod watcher_short_replace_controller {
     use crate::services::discord::{DeliveryLeaseCell, DeliveryLeaseKey};
     use crate::services::provider::ProviderKind;
     use serenity::all::{ChannelId, Http, MessageId};
+    use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::{
-        Arc,
-        atomic::{AtomicU64, Ordering},
-    };
 
     // A fake `TurnGateway` whose `replace_message_with_outcome` returns a fixed
     // outcome (or `Err`) and counts transport calls. All other methods panic — the

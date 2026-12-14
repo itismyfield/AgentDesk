@@ -183,7 +183,6 @@ impl SinkDeliveryLeaseGuard {
         })
     }
 
-    #[cfg(test)]
     pub(super) fn commit(&self, outcome: super::super::LeaseOutcome) -> bool {
         self.cell.commit(self.epoch, outcome)
     }
