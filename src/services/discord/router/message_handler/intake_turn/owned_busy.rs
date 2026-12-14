@@ -34,42 +34,6 @@ fn held_source(observation: &BusyObservation) -> String {
     effect::unsent(reason)
 }
 
-fn restart_holds_channel(
-    shared: &crate::services::discord::SharedData,
-    provider: &ProviderKind,
-    channel: ChannelId,
-) -> bool {
-    use std::sync::atomic::Ordering::Acquire;
-    let restart = &shared.restart;
-    if restart.restart_pending.load(Acquire) {
-        return true;
-    }
-    if restart.reconcile_done.load(Acquire) {
-        return false;
-    }
-    if restart.recovering_channels.contains_key(&channel)
-        || shared.catch_up_scan_in_progress.contains_key(&channel)
-        || shared.catch_up_retry_pending.contains_key(&channel)
-    {
-        return true;
-    }
-    match crate::services::discord::inflight::load_inflight_state_read_only_result(
-        provider,
-        channel.get(),
-    ) {
-        Ok(None) => false,
-        Ok(Some(row)) => {
-            row.provider != provider.as_str()
-                || row.channel_id != channel.get()
-                || row.born_generation == 0
-                || row.born_generation != restart.current_generation
-                || row.restart_mode.is_some()
-                || row.terminal_receipt.is_some()
-        }
-        Err(_) => true,
-    }
-}
-
 pub(super) async fn handoff(
     (mailbox, pool): (&ChannelMailboxHandle, Option<sqlx::PgPool>),
     provider: &ProviderKind,
@@ -92,7 +56,9 @@ pub(super) async fn handoff(
                 hold_start(mailbox, id, &front).await;
                 return Err(WRITER_HELD.into());
             }
-            if runtime.is_some_and(|shared| restart_holds_channel(shared, provider, id)) {
+            if runtime.is_some_and(|shared| {
+                crate::services::discord::queue_io::input_ingress::restart_held(shared, id)
+            }) {
                 return Err(effect::unsent("restart_recovery".into()));
             }
             let _transition = transition

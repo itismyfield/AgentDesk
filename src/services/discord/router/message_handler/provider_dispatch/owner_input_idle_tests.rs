@@ -687,6 +687,7 @@ fn clear_completion_resumes_the_busy_owner_once() {
         Some(crate::services::discord::queue_io::input_ingress::Hold::SessionSwitch),
         Some("clear"),
         false,
+        false,
     );
 }
 
@@ -708,12 +709,18 @@ fn short_intake_transition_waits_for_a_and_delivers_once() {
         Some(crate::services::discord::queue_io::input_ingress::Hold::SessionSwitch),
         Some("short_intake"),
         false,
+        false,
     );
 }
 
 #[test]
 fn busy_owner_with_no_recovery_row_does_not_wait_for_another_channel() {
-    busy_hold_case(None, None, true);
+    busy_hold_case(None, None, true, false);
+}
+
+#[test]
+fn busy_owner_pastes_one_attachment_without_a_queue_notice() {
+    busy_hold_case(None, None, true, true);
 }
 
 #[tokio::test(start_paused = true)]
@@ -828,6 +835,7 @@ fn busy_owner_keeps_the_front_while_its_channel_recovers() {
         Some(crate::services::discord::queue_io::input_ingress::Hold::RestartRecovery),
         Some("recovery"),
         true,
+        false,
     );
 }
 
@@ -835,8 +843,10 @@ fn busy_hold_case(
     hold: Option<crate::services::discord::queue_io::input_ingress::Hold>,
     resume: Option<&str>,
     boot_in_progress: bool,
+    one_upload: bool,
 ) {
     use crate::services::discord::queue_io::input_ingress::Hold;
+    use crate::services::discord::shared_state::RestartWork;
     use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
     use poise::serenity_prelude::{ChannelId, MessageId, UserId};
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -845,6 +855,7 @@ fn busy_hold_case(
         Some("standby") => 7_273_010,
         Some("clear") => 7_272_940,
         Some(_) => 7_272_910,
+        None if one_upload => 7_273_210,
         None => 7_272_810,
     }) + hold.map_or(7, |hold| Hold::ALL.iter().position(|h| *h == hold).unwrap())
         as u64;
@@ -875,14 +886,17 @@ fn busy_hold_case(
         fs::create_dir_all(generation.parent().unwrap()).unwrap();
         fs::write(generation, "7").unwrap();
         runtime.restart.current_generation = 7;
-        runtime.restart.recovering_channels.insert(
-            if hold == Some(Hold::RestartRecovery) {
-                id
-            } else {
-                ChannelId::new(channel + 100)
-            },
-            std::time::Instant::now(),
-        );
+        let candidate = if hold == Some(Hold::RestartRecovery) {
+            id
+        } else {
+            ChannelId::new(channel + 100)
+        };
+        runtime.register_restart_recovery([
+            (candidate, RestartWork::History),
+            (candidate, RestartWork::Queue),
+        ]);
+        assert!(!runtime.catch_up_scan_in_progress.contains_key(&candidate));
+        assert!(runtime.channel_restart_recovery_pending(candidate));
     }
     shared
         .restart
@@ -924,7 +938,7 @@ fn busy_hold_case(
             );
     }
     let mut item = rig.original.clone();
-    if hold == Some(Hold::Uploads) {
+    if one_upload || hold == Some(Hold::Uploads) {
         let persistence = crate::services::turn_orchestrator::QueuePersistenceContext::new(
             &ProviderKind::Claude,
             "input-owner-dispatch",
@@ -937,11 +951,14 @@ fn busy_hold_case(
         assert!(cancelled.removed.is_some());
         item.message_id += 10;
         item.source_message_ids = vec![item.message_id];
-        item.pending_uploads = vec![
-            "UPLOAD-RECORD".into();
-            crate::services::cluster::attachment_transfer::store::MAX_FILES
-                + 1
-        ];
+        item.pending_uploads = if one_upload {
+            vec!["[File uploaded] one.txt".into()]
+        } else {
+            vec![
+                "UPLOAD-RECORD".into();
+                crate::services::cluster::attachment_transfer::store::MAX_FILES + 1
+            ]
+        };
         assert!(matches!(
             rig.runtime
                 .block_on(admit(&rig.mailbox, &item, AdmissionTicket::new())),
@@ -1084,6 +1101,11 @@ fn busy_hold_case(
         );
         assert_eq!(rig.events().iter().filter(|e| *e == "paste").count(), 1);
     }
+    if one_upload {
+        let pasted = fs::read_to_string(rig.renderer.join("body")).unwrap();
+        assert_eq!(pasted.matches("one.txt").count(), 1);
+        assert!(pasted.contains(item.text.as_str()));
+    }
     if let Some(resume) = resume {
         assert!(rig.snapshot()["head_injection"].is_null());
         assert!(
@@ -1094,9 +1116,19 @@ fn busy_hold_case(
         );
         let before = created.load(std::sync::atomic::Ordering::SeqCst);
         match resume {
-            "recovery" => rig.runtime.block_on(
-                crate::services::discord::runtime_bootstrap::complete_active_reconcile(&shared),
-            ),
+            "recovery" => rig.runtime.block_on(async {
+                shared.finish_restart_work(id, RestartWork::History);
+                assert!(shared.channel_restart_recovery_pending(id));
+                assert_eq!(created.load(std::sync::atomic::Ordering::SeqCst), before);
+                shared.finish_restart_work(id, RestartWork::Queue);
+                assert!(!shared.channel_restart_recovery_pending(id));
+                assert!(
+                    !shared
+                        .restart
+                        .reconcile_done
+                        .load(std::sync::atomic::Ordering::Acquire)
+                );
+            }),
             "standby" => {
                 let health = Arc::new(crate::services::discord::health::HealthRegistry::new());
                 rig.runtime.block_on(crate::services::discord::runtime_bootstrap::register_standby_and_settle_reconcile(&health, &ProviderKind::Claude, &shared));

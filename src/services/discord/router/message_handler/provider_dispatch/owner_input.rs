@@ -274,6 +274,13 @@ pub(in crate::services::discord) fn owner_drive(
             let shared = runtime.as_ref();
             // A handoff's own hold and the first start after it settle below like any other result.
             let handoff = match origin {
+                _ if !synthetic
+                    && shared.is_some_and(|data| {
+                        data.channel_restart_recovery_pending(ChannelId::new(channel))
+                    }) =>
+                {
+                    Err(effect::unsent("restart_recovery".into()))
+                }
                 InputOrigin::EffortContinue => Ok(false),
                 _ => {
                     claude_handoff::prepare(shared, &mailbox, &provider, channel, &front, start)

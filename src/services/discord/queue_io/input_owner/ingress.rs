@@ -195,17 +195,16 @@ impl Hold {
     }
 }
 
-pub fn restart_held(shared: &SharedData) -> bool {
+pub fn restart_held(shared: &SharedData, channel: ChannelId) -> bool {
     use std::sync::atomic::Ordering::Relaxed;
-    let restart = &shared.restart;
-    !restart.reconcile_done.load(Relaxed) || restart.restart_pending.load(Relaxed)
+    shared.channel_restart_recovery_pending(channel) || shared.restart.restart_pending.load(Relaxed)
 }
 
 #[cfg(unix)]
-pub fn owed_notice(shared: &SharedData, error: &str) -> Option<Hold> {
+pub fn owed_notice(shared: &SharedData, channel: ChannelId, error: &str) -> Option<Hold> {
     match error {
         "NotSent(\"owner_start_failed\")" => None,
-        WRITER_HELD => restart_held(shared).then_some(Hold::RestartRecovery),
+        WRITER_HELD => restart_held(shared, channel).then_some(Hold::RestartRecovery),
         _ => Hold::from_refusal(error),
     }
 }
@@ -320,9 +319,13 @@ impl Original {
         super::admission::admit(handle, &self.item, self.ticket.clone()).await
     }
 
-    async fn admit_first(&self, handle: &ChannelMailboxHandle) -> (Intake, bool, bool) {
-        use crate::services::turn_orchestrator::queued_head::v2::source_admission::Admitted;
+    async fn admit_first(
+        &self,
+        handle: &ChannelMailboxHandle,
+        history: bool,
+    ) -> (Intake, bool, bool) {
         use super::admission::AdmissionState;
+        use crate::services::turn_orchestrator::queued_head::v2::source_admission::Admitted;
         let ticket = self.ticket.as_str().to_string();
         #[cfg(any(test, feature = "test-support"))]
         if let Ok(Some((entered, release))) =
@@ -332,13 +335,19 @@ impl Original {
             let _ = release.await;
         }
         match handle
-            .v2_resume_ticket_at_head(self.item.clone(), ticket, same_input)
+            .v2_resume_ticket_at_head(self.item.clone(), ticket, same_input, history)
             .await
         {
-            Ok((admission, _, idle_head)) => (Intake::Accepted, admission != Admitted::Duplicate, idle_head),
-            Err(error) if error.is_pending() => {
-                (Intake::Pending(OwnerPending(self.ticket.clone())), false, false)
-            }
+            Ok((admission, _, idle_head)) => (
+                Intake::Accepted,
+                admission != Admitted::Duplicate,
+                idle_head,
+            ),
+            Err(error) if error.is_pending() => (
+                Intake::Pending(OwnerPending(self.ticket.clone())),
+                false,
+                false,
+            ),
             Err(error) => {
                 let committed = super::admission::status(handle, &self.ticket)
                     .await
@@ -461,7 +470,7 @@ pub async fn intake(
         ),
     };
     let raw = (shared.router_ports.owned_original)(request, bot, uploads, durable_context);
-    admit_raw(shared, provider, request.channel_id, &raw, live).await
+    admit_raw(shared, provider, request.channel_id, &raw, live, false).await
 }
 
 async fn admit_raw(
@@ -470,6 +479,7 @@ async fn admit_raw(
     channel: ChannelId,
     raw: &Intervention,
     live: bool,
+    history: bool,
 ) -> Option<Intake> {
     let commit = crate::logging::intake_stage::Span::start(raw.message_id.get(), "owner_commit");
     let admission = shared
@@ -484,7 +494,7 @@ async fn admit_raw(
                 .get(&channel)
                 .map(|value| value.get());
             let original = original(provider, channel, role, raw)?;
-            Ok(Some(original.admit_first(&handle).await))
+            Ok(Some(original.admit_first(&handle, history).await))
         })
         .await;
     let (intake, first, idle_head) = match admission {
@@ -510,7 +520,11 @@ async fn admit_raw(
     #[cfg(unix)]
     if intake == Intake::Accepted {
         crate::logging::intake_timing::mark(crate::logging::intake_timing::Stage::Owner);
-        if live && idle_head && !restart_held(shared) && super::early_pending::eligible(raw) {
+        if live
+            && idle_head
+            && !restart_held(shared, channel)
+            && super::early_pending::eligible(raw)
+        {
             super::early_pending::note(shared, channel, raw.message_id).await;
         }
         (shared.router_ports.owner_wake)(shared, channel);
@@ -599,7 +613,17 @@ pub async fn enqueue(
     channel: ChannelId,
     intervention: &Intervention,
 ) -> Option<MailboxEnqueueOutcome> {
-    let intake = admit_raw(shared, provider, channel, intervention, false).await?;
+    enqueue_ordered(shared, provider, channel, intervention, false).await
+}
+
+pub(in crate::services::discord::queue_io) async fn enqueue_ordered(
+    shared: &std::sync::Arc<SharedData>,
+    provider: &ProviderKind,
+    channel: ChannelId,
+    intervention: &Intervention,
+    history: bool,
+) -> Option<MailboxEnqueueOutcome> {
+    let intake = admit_raw(shared, provider, channel, intervention, false, history).await?;
     let owner_pending = matches!(intake, Intake::Pending(_));
     let (enqueued, persistence_error) = match intake {
         Intake::Accepted => (true, None),

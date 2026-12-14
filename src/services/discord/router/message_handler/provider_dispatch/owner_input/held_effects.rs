@@ -24,7 +24,9 @@ pub(super) async fn settle(
         return;
     }
     let id = ChannelId::new(channel);
-    if let Some(hold) = ingress::owed_notice(shared, error).filter(|hold| hold.waits_for_person()) {
+    if let Some(hold) =
+        ingress::owed_notice(shared, id, error).filter(|hold| hold.waits_for_person())
+    {
         #[cfg(any(test, feature = "test-support"))]
         spy::note(channel, 0);
         ingress::handoff_held(shared, provider, id, original, hold).await;

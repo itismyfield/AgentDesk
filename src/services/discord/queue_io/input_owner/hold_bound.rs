@@ -111,7 +111,8 @@ async fn record(
     error: &str,
 ) {
     let since = Instant::now();
-    let notice = ingress::owed_notice(shared, error).filter(|hold| !hold.waits_for_person());
+    let notice = ingress::owed_notice(shared, ChannelId::new(channel), error)
+        .filter(|hold| !hold.waits_for_person());
     {
         let mut all = clocks();
         if let Some(clock) = all.get_mut(&channel).filter(|clock| {
@@ -477,7 +478,7 @@ async fn gate(shared: &SharedData, channel: u64, hold: &Arc<Hold>) -> Result<Opt
         hold.provider.as_str(),
         &shared.token_hash,
         channel,
-    ) || ingress::restart_held(shared)
+    ) || ingress::restart_held(shared, ChannelId::new(channel))
         || crate::services::discord::router::writer_boot_held(
             None,
             &hold.provider,
