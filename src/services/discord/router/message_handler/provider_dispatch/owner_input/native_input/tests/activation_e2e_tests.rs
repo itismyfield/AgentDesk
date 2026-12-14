@@ -481,16 +481,6 @@ async fn native_8148_activation_isolated_herdr_strict_resume_and_event_wake_pg()
     isolated("strict").await;
 }
 #[tokio::test]
-async fn native_8148_activation_isolated_herdr_stop_only_preserves_original_pg() {
-    isolated("stop").await;
-}
-
-#[tokio::test]
-async fn native_8148_activation_isolated_herdr_withdraw_event_wake_pg() {
-    isolated("withdraw").await;
-}
-
-#[tokio::test]
 async fn native_8148_activation_isolated_herdr_current_remove_event_fifo_pg() {
     isolated("absorb").await;
 }

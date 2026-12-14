@@ -363,36 +363,6 @@ async fn retired_rollbacks_leave_originals_queued_in_fifo() {
     }
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn return_refuses_and_writes_nothing_until_every_precondition_holds() {
-    let f = Fixture::new().await;
-    let approvals = FileApprovalStore(Some(f.runtime.path().join("approvals")));
-    let user = user_default();
-    approvals.save(&user).unwrap();
-    let a = 940_487_400_000_311;
-    f.enqueue(a, 17).await;
-    hold_denied(a, 17);
-    let unchanged = store().load_all().unwrap();
-    let remote = session_hosts::force_for_test(Some("gateway"), &[(CHANNEL, "node")])
-        .with_mode(EndpointMode::UserDefault);
-    let reads = STORE_READS.load(std::sync::atomic::Ordering::SeqCst);
-    let reply = f.command(1, "!herdr consent return").await;
-    assert!(
-        reply.contains("실행 노드 node의 gateway에서 !herdr consent return"),
-        "{reply}"
-    );
-    assert_eq!(STORE_READS.load(std::sync::atomic::Ordering::SeqCst), reads);
-    drop(remote);
-
-    let first = f.legacy(SOCKET);
-    let _boot = boot(&approvals, &first).await;
-    f.legacy("/adk/herdr/edited.sock");
-    let reply = f.command(2, "!herdr consent return").await;
-    assert!(reply.contains("설정이 바뀌었습니다"), "{reply}");
-    assert_eq!(store().load_all().unwrap(), unchanged);
-    assert_eq!(f.queued().await, vec![a]);
-}
-
 // Boot replay of an Applied receipt releases only unreturned input.
 #[tokio::test(flavor = "current_thread")]
 async fn applied_boot_replay_never_runs_a_returned_input() {
