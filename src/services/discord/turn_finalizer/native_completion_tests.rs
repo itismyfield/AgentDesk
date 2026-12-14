@@ -423,7 +423,7 @@ mod settle_cases {
                         epoch,
                         owner::SettlementEvent::Clear(owner::ClearEvent::Ack(
                             permit,
-                            owner::ClearAck::Host(owner::ClearHostResult::Ended(other)),
+                            owner::ClearAck::Host(owner::ClearHostResult::Ended(Box::new(other))),
                         ))
                     )
                     .is_err()
@@ -454,7 +454,7 @@ mod settle_cases {
             assert_ne!(new_permit, permit);
             let old_host = owner::SettlementEvent::Clear(owner::ClearEvent::Ack(
                 permit,
-                owner::ClearAck::Host(owner::ClearHostResult::Ended(episode.clone())),
+                owner::ClearAck::Host(owner::ClearHostResult::Ended(Box::new(episode.clone()))),
             ));
             assert!(store.apply(epoch, old_host).is_err());
             let progress = store.settlement().clear_fence().unwrap();
@@ -466,7 +466,7 @@ mod settle_cases {
             store
                 .commit_clear(owner::ClearEvent::Ack(
                     new_permit,
-                    owner::ClearAck::Host(owner::ClearHostResult::Ended(episode)),
+                    owner::ClearAck::Host(owner::ClearHostResult::Ended(Box::new(episode))),
                 ))
                 .await
                 .unwrap();

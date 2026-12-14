@@ -33,7 +33,7 @@ pub enum SelectorResult {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ClearHostResult {
-    Ended(ClearEpisode),
+    Ended(Box<ClearEpisode>),
     VerifiedAbsent,
 }
 
@@ -292,7 +292,9 @@ impl ChannelSettlement {
                     ClearAck::Host(result) => {
                         if !match (&clear.fence.episode, &result) {
                             (None, ClearHostResult::VerifiedAbsent) => true,
-                            (Some(expected), ClearHostResult::Ended(actual)) => expected == actual,
+                            (Some(expected), ClearHostResult::Ended(actual)) => {
+                                expected == actual.as_ref()
+                            }
                             _ => false,
                         } {
                             return Err(Refusal::ControlMismatch);

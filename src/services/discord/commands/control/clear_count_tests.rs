@@ -549,7 +549,7 @@ fn clear_holds_retired_owner_and_removed_reservation_until_confirmation() {
     assert!(!owner.clear_fence().unwrap().confirmed());
     apply(
         &mut owner,
-        ack(ClearAck::Host(ClearHostResult::Ended(episode))),
+        ack(ClearAck::Host(ClearHostResult::Ended(Box::new(episode)))),
     );
     assert!(owner.clear_fence().unwrap().confirmed());
     assert!(owner.attempt(&primary).is_none());
