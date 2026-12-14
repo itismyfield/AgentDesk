@@ -178,5 +178,10 @@ pub fn owner_differs_for_test(
     (provider, token_hash, channel, logical): (&ProviderKind, &str, u64, &str),
     local: (&std::path::Path, &str),
 ) -> bool {
-    owner_differs(row, plan, (provider, token_hash, ChannelId::new(channel), logical), local)
+    owner_differs(
+        row,
+        plan,
+        (provider, token_hash, ChannelId::new(channel), logical),
+        local,
+    )
 }

@@ -109,6 +109,8 @@ pub(crate) use receipt_settle::settle_v2_drops;
 // #1074: session identity parsing SSoT (legacy + namespaced session_key forms).
 pub(crate) mod restart_report;
 mod router;
+#[cfg(feature = "test-support")]
+pub use router::upper_relay_test_support as router_test_support;
 mod runtime_bootstrap;
 use adk_discord::services::discord::skills_scan;
 use adk_discord::services::discord::turn_presence;

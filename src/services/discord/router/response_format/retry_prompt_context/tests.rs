@@ -1,5 +1,6 @@
 use agentdesk::router_test_support::{
-    RetryPromptContext, format_turn_end_wip_warning_injection, render_retry_prompt_context as render,
+    RetryPromptContext, format_turn_end_wip_warning_injection,
+    render_retry_prompt_context as render,
 };
 
 #[test]

@@ -10,12 +10,7 @@ use adk_runtime::services::session_host::{
 };
 use agentdesk::router_test_support::interrupt_local_for_test;
 
-fn accepted(
-    store: &ConsentStore,
-    path: &std::path::Path,
-    provider: &str,
-    socket: &str,
-) -> Consent {
+fn accepted(store: &ConsentStore, path: &std::path::Path, provider: &str, socket: &str) -> Consent {
     std::fs::write(path, "[session]\nresume_agents_on_restore = true\n").unwrap();
     let mut witness = ServerWitness::for_test(7);
     witness.socket = socket.into();

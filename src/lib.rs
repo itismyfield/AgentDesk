@@ -123,6 +123,8 @@ mod server;
 mod services;
 
 #[cfg(feature = "test-support")]
+pub use services::discord::router_test_support;
+#[cfg(feature = "test-support")]
 pub use services::routines::agent_executor::test_support as routine_agent_executor_test_support;
 
 /// Opaque capability for a resolved Claude executable.
