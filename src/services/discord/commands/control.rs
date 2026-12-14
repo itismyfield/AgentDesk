@@ -680,11 +680,7 @@ async fn clear_channel_session_state_with_audit(
     clear_teardown::write_boundary(shared, channel_id, previous, &mut report).await;
     native::clear_session_memory(shared, channel_id).await;
     native::clear_process_reset_pending(shared, channel_id).await;
-    let ended_nonce = cleared
-        .removed_token
-        .as_ref()
-        .and_then(|token| token.turn_nonce())
-        .map(str::to_owned);
+    let captured_turn = cleared.removed_token.is_some();
     let stopped = stop_released_turn(provider, cleared.removed_token, clear_source).await;
     report.stop_unconfirmed = !stopped;
 
@@ -699,7 +695,7 @@ async fn clear_channel_session_state_with_audit(
         channel_id,
         session,
         transition,
-        (&clear_epoch, ended_nonce.as_deref().filter(|_| stopped)),
+        (&clear_epoch, captured_turn && stopped),
         &mut report,
     )
     .await;

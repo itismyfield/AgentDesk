@@ -59,9 +59,9 @@ pub(super) async fn end_session(
     channel_id: serenity::ChannelId,
     (tmux, session_key): (Option<&str>, Option<&str>),
     mut transition: Option<OwnedMutexGuard<()>>,
-    (clear_epoch, ended_nonce): (
+    (clear_epoch, stopped_turn): (
         &crate::services::herdr_launch::clear_epoch::ClearGuard,
-        Option<&str>,
+        bool,
     ),
     report: &mut ClearReport,
 ) {
@@ -119,7 +119,7 @@ pub(super) async fn end_session(
         let codex_end =
             codex_end_record::capture_for(provider, (channel_id.get(), herdr), name, &transition);
         let ended = super::managed_reset::end_managed_process_session(name);
-        row_end_confirmed = !ended.tmux_unconfirmed && transition.is_some() && !herdr;
+        row_end_confirmed = !ended.tmux_unconfirmed;
         if ended.tmux_unconfirmed {
             tracing::warn!(tmux_session = name, "clear could not confirm its tmux end");
             report.end_unconfirmed = true;
@@ -152,11 +152,11 @@ pub(super) async fn end_session(
         }
     }
     if let Some(key) = session_key {
-        let ended_nonce = ended_nonce.filter(|_| row_end_confirmed);
+        let close_row = stopped_turn && row_end_confirmed && transition.is_some() && !herdr;
         let finish = super::super::super::adk_session::finish_provider_reset;
         report
             .attempt("session_selector", || async {
-                finish(shared, key, ended_nonce)
+                finish(shared, key, close_row)
                     .await
                     .map_err(anyhow::Error::msg)
             })

@@ -117,7 +117,7 @@ impl Pane {
                     channel,
                     session,
                     guard,
-                    (&epoch, None),
+                    (&epoch, false),
                     &mut report,
                 )
                 .await;

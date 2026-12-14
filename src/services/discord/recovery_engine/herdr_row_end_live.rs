@@ -61,7 +61,7 @@ pub(super) async fn end_live(
     // Only the mailbox actor holding this very state is settled here.
     let turn = capture_turn(shared, provider, channel).await.ok()??;
     let own = turn.token.herdr_interrupt_state();
-    own.filter(|own| Arc::ptr_eq(own, &state))?;
+    own.filter(|own| Arc::ptr_eq(own, &state) && turn.dispatch_id == row.dispatch_id)?;
     let pin = |input: &HerdrInputState| input.execution.clone();
     let nonce = pin(&state.submission.lock().unwrap_or_else(|e| e.into_inner()))?;
     let pool = shared.pg_pool.as_ref()?;
@@ -79,13 +79,9 @@ pub(super) async fn end_live(
         Some(true) => return None,
         None => return source_unread(&state, &turn.token),
     }
-    let turn_nonce = turn.nonce().filter(|value| {
-        Some(*value) == row.turn_nonce.as_deref() && turn.dispatch_id == row.dispatch_id
-    })?;
     let dispatch = row.dispatch_id.as_deref();
     if fresh_end {
-        let retired =
-            retire_with_turn(pool, &observation, &record, Some((turn_nonce, dispatch))).await;
+        let retired = retire_with_turn(pool, &observation, &record, Some(dispatch)).await;
         retired
             .ok()
             .or_else(|| keep(&row, "the ended execution's retire did not land"))?;
@@ -123,9 +119,7 @@ pub(super) async fn end_live(
     // Before the settlement wakes the reader, so its late active status finds the row ended.
     if !fresh_end {
         let id = observation.session_id();
-        if let Err(error) =
-            disconnect_retired_pg(pool, id, &record, (dispatch, Some(turn_nonce)), true).await
-        {
+        if let Err(error) = disconnect_retired_pg(pool, id, &record, dispatch, true).await {
             tracing::warn!(row_id = id, %error, "ended Herdr row disconnect failed");
         }
     }

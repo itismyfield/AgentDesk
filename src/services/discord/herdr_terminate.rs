@@ -272,14 +272,14 @@ pub(super) async fn retire_with_turn(
     pool: &PgPool,
     row: &HostedObservation,
     record: &HostedExecution,
-    ended_turn: Option<(&str, Option<&str>)>,
+    ended_dispatch: Option<Option<&str>>,
 ) -> Result<(), TerminationResult> {
     match hosted_execution::retire_turn_pg(
         pool,
         row,
         &record.owner,
         &record.execution_nonce,
-        ended_turn,
+        ended_dispatch,
     )
     .await
     {

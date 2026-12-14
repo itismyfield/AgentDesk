@@ -110,6 +110,6 @@ impl RetiredExclusion {
         };
         let id = self.row.session_id();
         let keep = keep_provider_session;
-        disconnect_retired_pg(pool, id, record, (self.dispatch(), None), keep).await
+        disconnect_retired_pg(pool, id, record, self.dispatch(), keep).await
     }
 }

@@ -180,7 +180,7 @@ async fn a_clear_ends_a_running_tmux_session_and_forgets_its_provider_session_pg
         );
         let token = Arc::new(CancelToken::new());
         let dispatch = format!("k06-clear-{n}");
-        occupy_session(&pool, &managed.key, token.turn_nonce().unwrap(), &dispatch).await;
+        occupy_session(&pool, &managed.key, "prior-turn", &dispatch).await;
         let start = crate::services::discord::mailbox_try_start_turn;
         let turn = MessageId::new(channel.get() + 9);
         assert!(start(&shared, channel, token.clone(), UserId::new(1), turn).await);
@@ -289,9 +289,17 @@ async fn reset_closes_only_the_exact_ended_session_link_pg() {
     let shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
     let http = Arc::new(serenity::Http::new(""));
     let provider = ProviderKind::Claude;
-    for (i, case) in ["exact", "missing", "successor", "starting", "leased"]
-        .into_iter()
-        .enumerate()
+    for (i, case) in [
+        "exact",
+        "missing",
+        "successor",
+        "unknown",
+        "starting",
+        "released",
+        "leased",
+    ]
+    .into_iter()
+    .enumerate()
     {
         let channel = ChannelId::new(1_479_671_305_341_100_090 + i as u64);
         let name = format!("adk-reset-k06-{i}-{}", uuid::Uuid::new_v4().simple());
@@ -312,7 +320,8 @@ async fn reset_closes_only_the_exact_ended_session_link_pg() {
         );
         let dispatch = format!("k06-reset-{i}");
         row.dispatch_id = Some(dispatch.clone());
-        let active = matches!(case, "successor" | "starting").then(|| Arc::new(CancelToken::new()));
+        let active = matches!(case, "successor" | "starting" | "unknown")
+            .then(|| Arc::new(CancelToken::new()));
         if let Some(token) = &active {
             assert!(
                 crate::services::discord::mailbox_try_start_turn(
@@ -325,10 +334,10 @@ async fn reset_closes_only_the_exact_ended_session_link_pg() {
                 .await
             );
         }
-        let nonce = if case == "successor" {
-            active.as_ref().unwrap().turn_nonce().unwrap()
-        } else {
-            row.turn_nonce.as_deref().unwrap()
+        let nonce = match case {
+            "successor" | "unknown" => active.as_ref().unwrap().turn_nonce().unwrap(),
+            "starting" | "released" => "prior-turn",
+            _ => row.turn_nonce.as_deref().unwrap(),
         };
         occupy_session(&pool, &managed.key, nonce, &dispatch).await;
         if case == "missing" {
@@ -336,7 +345,7 @@ async fn reset_closes_only_the_exact_ended_session_link_pg() {
                 .bind(&managed.key).execute(&pool).await.unwrap();
         }
         save_inflight_state(&row).unwrap();
-        let guard = if matches!(case, "starting" | "leased") {
+        let guard = if matches!(case, "starting" | "successor" | "released" | "leased") {
             Some(
                 shared
                     .session_transition_locks
@@ -347,10 +356,12 @@ async fn reset_closes_only_the_exact_ended_session_link_pg() {
         } else {
             None
         };
-        let start = if case == "starting" {
-            Some((guard.as_ref().unwrap(), active.as_ref()))
-        } else {
-            None
+        let cancelled = Arc::new(CancelToken::new());
+        cancelled.cancelled.store(true, Ordering::SeqCst);
+        let start = match case {
+            "starting" => Some((guard.as_ref().unwrap(), active.as_ref())),
+            "successor" | "released" => Some((guard.as_ref().unwrap(), Some(&cancelled))),
+            _ => None,
         };
 
         let reset = reset_channel_provider_state(
@@ -359,7 +370,7 @@ async fn reset_closes_only_the_exact_ended_session_link_pg() {
         .await;
         let recorded = occupancy(&pool, &managed.key, &dispatch).await;
         let selectors = stored_selectors(&pool, &managed.key).await;
-        if matches!(case, "successor" | "leased") {
+        if matches!(case, "successor" | "unknown" | "leased") {
             assert!(matches!(reset, ManagedReset::Refused(_)), "{case}");
             assert!(managed.untouched(), "{case}");
             assert_eq!(
@@ -399,7 +410,7 @@ async fn non_tmux_clear_closes_the_stopped_session_and_resets_tokens_pg() {
     let managed = Managed::start(&shared, &pool, &provider, (channel, "adk-k06-gy-clear")).await;
     let token = Arc::new(CancelToken::new());
     let dispatch = "k06-non-tmux-clear";
-    occupy_session(&pool, &managed.key, token.turn_nonce().unwrap(), dispatch).await;
+    occupy_session(&pool, &managed.key, "prior-turn", dispatch).await;
     sqlx::query(
         "UPDATE sessions SET raw_provider_session_id = $2, tokens = 45 WHERE session_key = $1",
     )
@@ -438,7 +449,7 @@ async fn non_tmux_clear_closes_the_stopped_session_and_resets_tokens_pg() {
 }
 
 #[tokio::test]
-async fn clearing_a_nonhosted_selector_does_not_close_a_different_turn_pg() {
+async fn clearing_a_nonhosted_selector_without_end_authority_preserves_occupancy_pg() {
     use crate::services::discord::adk_session::finish_provider_reset;
 
     let (db, pool) = postgres().await;
@@ -449,9 +460,7 @@ async fn clearing_a_nonhosted_selector_does_not_close_a_different_turn_pg() {
     let dispatch = "k06-next-dispatch";
     occupy_session(&pool, key, "different-turn", dispatch).await;
 
-    finish_provider_reset(&shared, key, Some("old-turn"))
-        .await
-        .unwrap();
+    finish_provider_reset(&shared, key, false).await.unwrap();
     assert_eq!(stored_selectors(&pool, key).await, (None, None));
     assert_eq!(
         occupancy(&pool, key, dispatch).await,
@@ -461,7 +470,7 @@ async fn clearing_a_nonhosted_selector_does_not_close_a_different_turn_pg() {
             "dispatched".into()
         )
     );
-    finish_provider_reset(&shared, "missing-row", Some("old-turn"))
+    finish_provider_reset(&shared, "missing-row", true)
         .await
         .unwrap();
     pool.close().await;

@@ -613,7 +613,7 @@ pub async fn retire_turn_pg<'e>(
     observed: &HostedObservation,
     owner: &HostedOwner,
     execution_nonce: &str,
-    ended_turn: Option<(&str, Option<&str>)>,
+    ended_dispatch: Option<Option<&str>>,
 ) -> Result<HostedCasOutcome, HostedTransitionError> {
     let next = plan_state_change(
         &observed.record,
@@ -621,7 +621,7 @@ pub async fn retire_turn_pg<'e>(
         execution_nonce,
         HostedState::Retired,
     )?;
-    compare_and_set_pg(executor, observed, &next, ended_turn).await
+    compare_and_set_pg(executor, observed, &next, ended_dispatch).await
 }
 
 fn plan_install(
@@ -726,7 +726,7 @@ async fn compare_and_set_pg<'e>(
     executor: impl sqlx::PgExecutor<'e>,
     observed: &HostedObservation,
     next: &HostedExecution,
-    ended_turn: Option<(&str, Option<&str>)>,
+    ended_dispatch: Option<Option<&str>>,
 ) -> Result<HostedCasOutcome, HostedTransitionError> {
     // A write that would decode as Unknown would strand the row, so it never lands.
     if !next.is_consistent() {
@@ -739,9 +739,7 @@ async fn compare_and_set_pg<'e>(
         "UPDATE sessions SET hosted_execution = $2, (status, active_dispatch_id) = (
             SELECT CASE WHEN terminal THEN 'disconnected' ELSE sessions.status END,
                    CASE WHEN terminal THEN NULL ELSE sessions.active_dispatch_id END
-            FROM (SELECT $7::TEXT IS NOT NULL
-                AND (active_turn_nonce IS NULL OR active_turn_nonce = $7::TEXT)
-                AND (active_dispatch_id IS NULL OR active_dispatch_id = $8::TEXT)
+            FROM (SELECT $7::BOOLEAN AND (active_dispatch_id IS NULL OR active_dispatch_id = $8::TEXT)
                 AND NOT replay_session_held(current_replay_receipt_id, active_dispatch_id)
                 AS terminal) AS ended_actor
          ) WHERE id = $1
@@ -757,8 +755,8 @@ async fn compare_and_set_pg<'e>(
     .bind(&next.owner.provider)
     .bind(&next.owner.discord_token_hash)
     .bind(&next.owner.channel_id)
-    .bind(ended_turn.map(|(nonce, _)| nonce))
-    .bind(ended_turn.and_then(|(_, dispatch)| dispatch))
+    .bind(ended_dispatch.is_some())
+    .bind(ended_dispatch.flatten())
     .execute(executor)
     .await
     .map_err(|error| HostedTransitionError::Database(format!("write hosted execution: {error}")))?;

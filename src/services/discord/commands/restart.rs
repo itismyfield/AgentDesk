@@ -223,46 +223,50 @@ where
     Warn: FnOnce() -> WarnFut,
     WarnFut: std::future::Future<Output = Result<(), Error>>,
 {
-    {
-        // Refused before the in-flight turn is cancelled: the session is not a legacy tmux one.
-        let refusal = super::super::admin_host_guard::managed_reset_refusal;
-        if let Some(reason) = refusal(shared, provider, channel_id, true, true, None).await {
-            return Ok(Err(reason));
-        }
-        // Warn if a turn is in flight, then cancel it via the same path /stop uses.
-        if mailbox_has_active_turn(shared, channel_id).await {
-            warn_in_flight().await?;
-            let cancel = mailbox_cancel_active_turn(shared, channel_id).await;
-            if let Some(token) = cancel.token {
-                super::super::turn_stop::stop_active_turn(
-                    provider,
-                    &token,
-                    crate::domain::tmux_cleanup::TmuxCleanupPolicy::PreserveSession,
-                    command_name,
-                )
-                .await;
-            }
-        }
-
-        // Kill the managed tmux/process session without clearing session_id when the
-        // provider can resume. The seed turn below immediately respawns the provider.
-        let reset = super::control::reset_channel_provider_state(
-            http,
-            shared,
-            provider,
-            channel_id,
-            command_name,
-            !provider_supports_resume(provider),
-            false, // do NOT clear history
-            true,  // recreate (kill) the tmux session so the seed turn fully respawns provider
-            None,
-        )
-        .await;
-        Ok(match reset {
-            ManagedReset::Applied(tmux_name) => Ok(tmux_name),
-            ManagedReset::Refused(reason) => Err(reason),
-        })
+    let Ok(transition) = shared
+        .session_transition_locks
+        .lock(channel_id)
+        .try_lock_owned()
+    else {
+        return Ok(Err("세션 전환 중이라 초기화하지 않았어요".into()));
+    };
+    let refusal = super::super::admin_host_guard::managed_reset_refusal;
+    if let Some(reason) = refusal(shared, provider, channel_id, true, true, None).await {
+        return Ok(Err(reason));
     }
+    let cancelled = if mailbox_has_active_turn(shared, channel_id).await {
+        warn_in_flight().await?;
+        let cancel = mailbox_cancel_active_turn(shared, channel_id).await;
+        if let Some(token) = &cancel.token {
+            super::super::turn_stop::stop_active_turn(
+                provider,
+                token,
+                crate::domain::tmux_cleanup::TmuxCleanupPolicy::PreserveSession,
+                command_name,
+            )
+            .await;
+        }
+        cancel.token
+    } else {
+        None
+    };
+
+    let reset = super::control::reset_channel_provider_state(
+        http,
+        shared,
+        provider,
+        channel_id,
+        command_name,
+        !provider_supports_resume(provider),
+        false,
+        true,
+        Some((&transition, cancelled.as_ref())),
+    )
+    .await;
+    Ok(match reset {
+        ManagedReset::Applied(tmux_name) => Ok(tmux_name),
+        ManagedReset::Refused(reason) => Err(reason),
+    })
 }
 
 /// The restart `/restart` and `!restart` share once the sender is authorized; every
@@ -438,6 +442,28 @@ mod host_guard_tests {
             let token = busy_turn(&shared, channel, &name).await;
             let alive = process(&name, n as u32 + 68_000);
             tmux.take_calls();
+            if case.admitted() {
+                let transition = shared
+                    .session_transition_locks
+                    .lock(channel)
+                    .try_lock_owned()
+                    .unwrap();
+                let kept = restart_managed_session(
+                    &http,
+                    &shared,
+                    &provider,
+                    channel,
+                    "/restart",
+                    || async { Err("a contended restart must not warn".into()) },
+                )
+                .await
+                .expect("refused before the warning");
+                assert!(kept.is_err());
+                assert!(turn_kept(&shared, channel, &token).await);
+                assert!(alive.load(Ordering::SeqCst));
+                assert!(tmux.take_calls().is_empty());
+                drop(transition);
+            }
 
             let warned = AtomicBool::new(false);
             let warn = || {

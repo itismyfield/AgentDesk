@@ -541,7 +541,7 @@ fn live_row_end_retries_settlement_without_reposting_after_a_save_pg() {
                 .execute(&run.pool)
                 .await
                 .unwrap();
-            sqlx::query("UPDATE sessions SET status = 'turn_active', active_turn_nonce = NULL, active_dispatch_id = $2 WHERE session_key = $1")
+            sqlx::query("UPDATE sessions SET status = 'turn_active', active_turn_nonce = 'prior-turn', active_dispatch_id = $2 WHERE session_key = $1")
                 .bind(&run.key)
                 .bind(dispatch)
                 .execute(&run.pool)

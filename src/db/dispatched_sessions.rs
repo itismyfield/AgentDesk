@@ -806,7 +806,7 @@ pub mod selector_cleanup_tests {
             assert_eq!(ids.raw_provider_transcript_watermark_session_id, None);
             assert!(!ids.raw_provider_transcript_growth_proven);
 
-            clear_session_id_by_key_pg(&pool, "host:raw-selector-clear-by-key", None)
+            clear_session_id_by_key_pg(&pool, "host:raw-selector-clear-by-key", false)
                 .await
                 .expect("clear by session key"); // agentdesk-audit: allow-unwrap — test helper/assert in #[cfg(test)] mod selector_cleanup_tests
             let ids = load_provider_session_ids_pg(
@@ -1383,7 +1383,7 @@ pub async fn clear_stale_session_id_pg(pool: &PgPool, session_id: &str) -> Resul
 pub async fn clear_session_id_by_key_pg(
     pool: &PgPool,
     session_key: &str,
-    ended_nonce: Option<&str>,
+    close_row: bool,
 ) -> Result<u64, String> {
     let mut tx = pool
         .begin()
@@ -1405,12 +1405,8 @@ pub async fn clear_session_id_by_key_pg(
                  raw_provider_transcript_len_watermark = 0,
                  raw_provider_transcript_watermark_session_id = NULL,
                  raw_provider_transcript_growth_proven = FALSE,
-                 tokens = 0, (status, active_dispatch_id) = (
-                     SELECT CASE WHEN ended THEN 'disconnected' ELSE sessions.status END,
-                            CASE WHEN ended THEN NULL ELSE sessions.active_dispatch_id END
-                     FROM (SELECT $3::TEXT IS NOT NULL AND (active_turn_nonce = $3
-                         OR (active_turn_nonce IS NULL AND active_dispatch_id IS NULL)) AS ended) actor
-                 )
+                 tokens = 0, status = CASE WHEN $3 THEN 'disconnected' ELSE status END,
+                 active_dispatch_id = CASE WHEN $3 THEN NULL ELSE active_dispatch_id END
              WHERE id = $1
                AND hosted_execution IS NULL
                AND COALESCE(channel_id, '') <> ALL($2::TEXT[])
@@ -1418,7 +1414,7 @@ pub async fn clear_session_id_by_key_pg(
         )
         .bind(session_id)
         .bind(crate::config::session_hosts::configured_channel_ids())
-        .bind(ended_nonce)
+        .bind(close_row)
         .execute(&mut *tx)
         .await
         .map_err(|error| format!("clear postgres session selectors: {error}"))?

@@ -18,18 +18,18 @@ pub async fn clear_provider_session_id(session_key: &str, _api_port: u16) {
 pub async fn finish_provider_reset(
     shared: &super::super::SharedData,
     key: &str,
-    ended_nonce: Option<&str>,
+    close_row: bool,
 ) -> Result<(), String> {
     let Some(pool) = shared.pg_pool.as_ref() else {
         clear_provider_session_id(key, shared.api_port).await;
         return Ok(());
     };
     let clear = crate::db::dispatched_sessions::clear_session_id_by_key_pg;
-    let affected = clear(pool, key, ended_nonce).await?;
-    if (ended_nonce.is_none() || affected == 0)
+    let affected = clear(pool, key, close_row).await?;
+    if (!close_row || affected == 0)
         && let Some(legacy_key) = legacy_session_key_from_namespaced(key)
     {
-        clear(pool, &legacy_key, ended_nonce).await?;
+        clear(pool, &legacy_key, close_row).await?;
     }
     Ok(())
 }

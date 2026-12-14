@@ -269,7 +269,7 @@ pub async fn clear_session_id_by_key<R>(
         return Err(AppError::bad_request("session_key required"));
     };
     if let Some(pool) = state.pg_pool_ref() {
-        return match dispatched_sessions_db::clear_session_id_by_key_pg(pool, key, None).await {
+        return match dispatched_sessions_db::clear_session_id_by_key_pg(pool, key, false).await {
             Ok(result) => Ok((StatusCode::OK, Json(json!({"cleared": result})))),
             Err(error) => {
                 Err(AppError::internal(format!("{error}")).with_code(ErrorCode::Database))

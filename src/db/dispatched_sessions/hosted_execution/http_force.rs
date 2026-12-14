@@ -32,7 +32,7 @@ pub async fn disconnect_retired_pg(
     pool: &PgPool,
     session_id: i64,
     record: &HostedExecution,
-    (dispatch, ended_nonce): (Option<&str>, Option<&str>),
+    dispatch: Option<&str>,
     keep_provider_session: bool,
 ) -> Result<bool, String> {
     let owner = &record.owner;
@@ -50,8 +50,7 @@ pub async fn disconnect_retired_pg(
            AND hosted_execution->'owner'->>'owner_node' = $7
            AND hosted_execution->'owner'->>'runtime_root' = $8
            AND (active_dispatch_id IS NULL OR active_dispatch_id = $9::TEXT)
-           AND ($11::TEXT IS NULL OR ((active_turn_nonce IS NULL OR active_turn_nonce = $11::TEXT)
-                AND NOT replay_session_held(current_replay_receipt_id, active_dispatch_id)))",
+           AND NOT replay_session_held(current_replay_receipt_id, active_dispatch_id)",
     )
     .bind(session_id)
     .bind(&record.execution_nonce)
@@ -63,7 +62,6 @@ pub async fn disconnect_retired_pg(
     .bind(&owner.runtime_root)
     .bind(dispatch)
     .bind(keep_provider_session)
-    .bind(ended_nonce)
     .execute(pool)
     .await
     .map_err(|error| format!("disconnect retired session: {error}"))?;
