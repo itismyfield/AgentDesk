@@ -22,7 +22,8 @@ pub(super) async fn settings(
 ) {
     let channel = ChannelId::new(CHANNEL);
     let provider = ProviderKind::Codex;
-    let (model, effort) = commands::channel_model_and_effort(shared, &provider, channel).await;
+    let launch = commands::turn_launch_settings(shared, channel, channel, None).await;
+    let (model, effort) = launch.model_and_effort(&provider).await;
     let window = provider.resolve_context_window(model.as_deref());
     let limit = provider.compact_cli_config(80, window)[0]
         .1
@@ -67,7 +68,14 @@ pub(super) fn replacement_owner(
     }))
 }
 
-fn replace(fx: &Fixture, ports: &Ports<'_>) -> Result<PathBuf, String> {
+fn replace(
+    fx: &Fixture,
+    ports: &Ports<'_>,
+    transient_effort: Option<&str>,
+) -> Result<PathBuf, String> {
+    use crate::test_support::wait::recv_within;
+    let pause = transient_effort.is_some();
+    let (closing, closed) = std::sync::mpsc::channel();
     let launcher = &ports.launcher;
     let launched = launcher.nonces.lock().unwrap().len();
     let before = fx.rig.sends().len();
@@ -80,6 +88,11 @@ fn replace(fx: &Fixture, ports: &Ports<'_>) -> Result<PathBuf, String> {
         let request = json!(&call.request);
         if request["method"] == SINGLE_PANE_TERMINATION {
             assert_eq!(request["params"]["pane_id"], PANE);
+            if pause {
+                let (resume, resumed) = std::sync::mpsc::channel::<()>();
+                closing.send(resume).unwrap();
+                recv_within(&resumed, LIMIT);
+            }
             let rig = rig.upgrade().unwrap();
             rig.provider_seen(&context, false);
             rig.show_panes(&[]);
@@ -88,11 +101,18 @@ fn replace(fx: &Fixture, ports: &Ports<'_>) -> Result<PathBuf, String> {
     });
     let predecessor = fx.record();
     let (result, messages) = fx.drive(&predecessor, ports, true, || {
+        let transient = transient_effort.map(|level| {
+            let resume = recv_within(&closed, LIMIT);
+            let guard = fx.reasoning_effort(level);
+            resume.send(()).unwrap();
+            guard
+        });
         if !wait_for(&fx.finished, "replacement", || {
             launcher.nonces.lock().unwrap().len() > launched
         }) {
             return;
         }
+        drop(transient);
         let nonce = launcher.nonces.lock().unwrap()[launched].clone();
         assert_ne!(nonce, old);
         assert_eq!(fx.rig.sends().len(), before);
@@ -140,6 +160,44 @@ fn replace(fx: &Fixture, ports: &Ports<'_>) -> Result<PathBuf, String> {
     assert_eq!(fx.rig.sends()[before..], prompt_sends());
     assert_eq!(fx.row(), Some(HostedState::Bound));
     Ok(rollout.unwrap())
+}
+
+fn reuse(fx: &Fixture, ports: &Ports<'_>, path: &Path, turn: &str) {
+    let bound = fx.record();
+    let before = fx.rig.sends().len();
+    let (next, messages) = fx.turn(&bound, ports, || reply(fx, path, before + 2, turn, "후속"));
+    assert_eq!(next, Ok(()));
+    assert_eq!(texts(&messages), ["후속"]);
+    assert_eq!(fx.rig.sends()[before..], prompt_sends());
+    assert_eq!(fx.record(), bound);
+}
+
+fn assert_launch(fx: &Fixture, model: &str, effort: &str) {
+    let HostedRecord::Known(bound) = fx.record() else {
+        panic!("expected a bound execution");
+    };
+    let files =
+        crate::services::codex_tui::session::CodexTuiSessionFiles::for_tmux_session(fx.logical());
+    let snapshot: Value =
+        serde_json::from_slice(&std::fs::read(files.launch_options_snapshot_path).unwrap())
+            .unwrap();
+    let stored = std::fs::read_to_string(files.launch_options_fingerprint_path).unwrap();
+    let (nonce, fingerprint) = stored.split_once(' ').unwrap();
+    assert_eq!(nonce, bound.execution_nonce.as_str());
+    assert_eq!(snapshot["fingerprint"], fingerprint);
+    assert_eq!(snapshot["fields"]["model"], json!([model]));
+    assert_eq!(snapshot["fields"]["reasoning_effort"], json!([effort]));
+    for key in ["prompt", "developer_instructions", "resume_session_id"] {
+        assert!(snapshot["fields"].get(key).is_none());
+    }
+    let script =
+        std::fs::read_to_string(session_host::session_temp_path(fx.logical(), "sh")).unwrap();
+    let exec = script
+        .lines()
+        .find(|line| line.starts_with("exec "))
+        .unwrap();
+    assert!(exec.contains(&format!("'-m' '{model}'")));
+    assert!(exec.contains(&format!("'model_reasoning_effort={effort:?}'")));
 }
 
 fn blocked(fx: &Fixture, ports: &Ports<'_>, observed: &HostedRecord, why: &str, closes: usize) {
@@ -237,17 +295,34 @@ fn model_selection(terminate: Option<bool>) -> Result<(), String> {
     ports.boot.shared = Some(&shared);
     select("gpt-6-luna");
     fx.rig.show_panes(&[PANE]);
+    let mut original = None;
     let (first, _) = fx.turn(&HostedRecord::Legacy, &ports, || {
         if let Some(nonce) = fx.start_provider(&launcher, true) {
-            let _ = fx.answer(&nonce);
+            original = fx.answer(&nonce);
         }
     });
     assert_eq!(first, Ok(()));
+    let (_, path) = original.unwrap();
+    assert_launch(&fx, "gpt-6-luna", "medium");
+    reuse(&fx, &ports, &path, "t2");
+    reuse(&fx, &ports, &path, "t3");
+    assert_eq!(launcher.creates.load(Ordering::SeqCst), 1);
+    assert!(
+        fx.rig
+            .requests()
+            .iter()
+            .all(|call| call["method"] != SINGLE_PANE_TERMINATION)
+    );
     let files =
         crate::services::codex_tui::session::CodexTuiSessionFiles::for_tmux_session(fx.logical());
     let fingerprint = files.launch_options_fingerprint_path;
     let prior = std::fs::read(&fingerprint).unwrap();
     let snapshot = std::fs::read(&files.launch_options_snapshot_path).unwrap();
+    if terminate.is_none() {
+        let mut untrusted: Value = serde_json::from_slice(&snapshot).unwrap();
+        untrusted["fields"]["developer_instructions"] = json!(["not for logs"]);
+        std::fs::write(&files.launch_options_snapshot_path, untrusted.to_string()).unwrap();
+    }
     select("gpt-6-sol");
     if terminate == Some(false) {
         before_replacement(&fx, &mut ports);
@@ -266,22 +341,11 @@ fn model_selection(terminate: Option<bool>) -> Result<(), String> {
         .with_writer(log.reopen().unwrap())
         .finish();
     let _capture = tracing::subscriber::set_default(subscriber);
-    let path = replace(&fx, &ports)?;
-    let script =
-        std::fs::read_to_string(session_host::session_temp_path(fx.logical(), "sh")).unwrap();
-    assert!(
-        script
-            .lines()
-            .any(|line| line.starts_with("exec ") && line.contains("gpt-6-sol"))
-    );
-    let replaced = fx.record();
-    let (next, messages) = fx.turn(&replaced, &ports, || reply(&fx, &path, 6, "t2", "후속"));
-    assert_eq!(next, Ok(()));
-    assert_eq!(texts(&messages), ["후속"]);
-    assert_eq!(fx.rig.sends()[4..], prompt_sends());
+    let path = replace(&fx, &ports, Some("low"))?;
+    assert_launch(&fx, "gpt-6-sol", "medium");
+    reuse(&fx, &ports, &path, "t2");
     assert_eq!(launcher.creates.load(Ordering::SeqCst), 2);
     assert_eq!(launcher.nonces.lock().unwrap().len(), 2);
-    assert_eq!(fx.record(), replaced);
     assert_eq!(
         fx.rig
             .requests()
@@ -292,7 +356,7 @@ fn model_selection(terminate: Option<bool>) -> Result<(), String> {
     );
     cache_window(340000);
     fx.rig.answer("pane.read", Value::Null);
-    replace(&fx, &ports)?;
+    replace(&fx, &ports, None)?;
     let _next_effort = fx.reasoning_effort("high");
     fx.rig.answer(
         "pane.read",
@@ -302,19 +366,20 @@ fn model_selection(terminate: Option<bool>) -> Result<(), String> {
 gpt-5.4 xhigh · /tmp",
         ),
     );
-    replace(&fx, &ports)?;
+    replace(&fx, &ports, None)?;
+    assert_launch(&fx, "gpt-6-sol", "high");
     if terminate.is_none() {
         std::fs::write(&files.launch_options_snapshot_path, snapshot).unwrap();
         cache_window(350000);
-        replace(&fx, &ports)?;
+        replace(&fx, &ports, None)?;
     }
     std::fs::write(&fingerprint, prior).unwrap();
     blocked(&fx, &ports, &fx.record(), "LaunchOptionsChanged", 0);
     std::fs::rename(&fingerprint, fingerprint.with_extension("absent")).unwrap();
     let recover = || match terminate {
-        Some(true) => replace(&fx, &ports).map(drop),
+        Some(true) => replace(&fx, &ports, None).map(drop),
         _ => {
-            assert_eq!(replace(&fx, &ports).unwrap_err(), "Disabled");
+            assert_eq!(replace(&fx, &ports, None).unwrap_err(), "Disabled");
             Ok(())
         }
     };
@@ -322,6 +387,7 @@ gpt-5.4 xhigh · /tmp",
     std::fs::write(&fingerprint, [0xff]).unwrap();
     recover()?;
     let logs = std::fs::read_to_string(log.path()).unwrap();
+    assert!(!logs.contains("not for logs"));
     let changes: Vec<_> = logs
         .lines()
         .filter(|line| line.contains("launch_options_mismatch"))

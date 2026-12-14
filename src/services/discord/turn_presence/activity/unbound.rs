@@ -137,6 +137,7 @@ pub fn observe_candidates(
 pub enum Scope {
     LocalInventory,
     LocalNameless,
+    LocalNamelessChild,
     HistoricalInventory,
     /// A Herdr channel's disconnected Legacy history: only its own candidates can be its tmux.
     HerdrHistorical,
@@ -413,13 +414,18 @@ pub fn decide_unbound(
             scope.result,
             Scope::LocalInventory
                 | Scope::LocalNameless
+                | Scope::LocalNamelessChild
                 | Scope::HistoricalInventory
                 | Scope::Hold(_)
         )
     {
         return Verdict::Hold("hosted_candidate_unresolved");
     }
-    if matches!(scope.result, Scope::LocalNameless) && candidates.current.is_some() {
+    if matches!(
+        scope.result,
+        Scope::LocalNameless | Scope::LocalNamelessChild
+    ) && candidates.current.is_some()
+    {
         return Verdict::Hold("nameless_with_current");
     }
     let hosted = match scope.result {
@@ -427,7 +433,10 @@ pub fn decide_unbound(
         Scope::HerdrFirstCreate => Some(Absence::HerdrFirstCreate),
         Scope::HerdrRetired => Some(Absence::HerdrRetired),
         Scope::HerdrHistorical => Some(Absence::HerdrHistorical),
-        Scope::LocalInventory | Scope::LocalNameless | Scope::HistoricalInventory => None,
+        Scope::LocalInventory
+        | Scope::LocalNameless
+        | Scope::LocalNamelessChild
+        | Scope::HistoricalInventory => None,
     };
     let names = match inventory {
         Inventory::Sessions(names) => names.as_slice(),
@@ -477,9 +486,9 @@ pub fn decide_unbound(
     }
     if candidates.current.is_none()
         && !matches!(scope.result, Scope::HistoricalInventory)
-        && !(matches!(scope.result, Scope::LocalNameless)
-            && candidates.names.is_empty()
-            && names.is_empty())
+        && !(candidates.names.is_empty()
+            && (matches!(scope.result, Scope::LocalNamelessChild)
+                || matches!(scope.result, Scope::LocalNameless) && names.is_empty()))
     {
         return Verdict::Hold("candidate_unresolved");
     }
