@@ -243,7 +243,10 @@ fn restart_and_reconnect(fx: &Fixture, nonce: &str, queue_first: bool) -> Reconn
     }
     reconnect_restarted_herdr_with_shared(&shared, &provider);
     let published = reconnect_counts();
-    assert_eq!((published.channels, published.published, published.withheld), (1, 1, 0));
+    assert_eq!(
+        (published.channels, published.published, published.withheld),
+        (1, 1, 0)
+    );
     let attempts = ATTACHES.get();
     let reads = crate::services::discord::herdr_terminate::root_replaced::CURRENT_READS.get();
     let transition = SessionTransitionLease::try_acquire(shared.as_ref(), channel).unwrap();

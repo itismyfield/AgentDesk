@@ -648,8 +648,15 @@ fn restart_publish_requires_the_same_peer_source_and_nonce_at_effect_pg() {
             assert_eq!(dedupe::herdr_listing(&logical), Some((nonce, true)));
         } else if matches!(fault, "route" | "clear-route") {
             assert_eq!(attached, HerdrSourceAttach::NotPublished, "{fault}");
-            assert!(!admitted_herdr_source_is_live(herdr.channel, &logical), "{fault}");
-            assert_eq!(dedupe::herdr_listing(&logical), Some((nonce, false)), "{fault}");
+            assert!(
+                !admitted_herdr_source_is_live(herdr.channel, &logical),
+                "{fault}"
+            );
+            assert_eq!(
+                dedupe::herdr_listing(&logical),
+                Some((nonce, false)),
+                "{fault}"
+            );
         } else {
             assert_eq!(attached, HerdrSourceAttach::NotPublished, "{fault}");
             assert!(herdr.bound().is_none(), "{fault}");
