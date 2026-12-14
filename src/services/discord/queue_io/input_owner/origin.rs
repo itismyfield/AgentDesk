@@ -28,7 +28,7 @@ impl InputOrigin {
         matches!(self, Self::Discord | Self::Imessage | Self::Decision)
     }
 
-    pub(crate) fn requires_restart_boundary(self) -> bool {
+    pub fn requires_restart_boundary(self) -> bool {
         matches!(self, Self::EffortContinue | Self::RestartSeed)
     }
 
