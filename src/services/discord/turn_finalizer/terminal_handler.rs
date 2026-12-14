@@ -883,9 +883,11 @@ pub(super) async fn prepare_saved_notice(
         .is_some_and(|o| o.disposition == Disposition::WithdrawnNotExecuted)
         && !settlement.withdrawal_notice
     {
-        let expired = ticket.key["identity"]["primary"].as_u64().is_some_and(|message_id| {
-            withdrawal_notice_expired(message_id, chrono::Utc::now().timestamp_millis())
-        });
+        let expired = ticket.key["identity"]["primary"]
+            .as_u64()
+            .is_some_and(|message_id| {
+                withdrawal_notice_expired(message_id, chrono::Utc::now().timestamp_millis())
+            });
         if !expired {
             let pool = shared
                 .pg_pool
