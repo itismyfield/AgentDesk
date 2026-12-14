@@ -570,6 +570,20 @@ enum MergedPlaceholderReuse {
     PostFresh,
 }
 
+fn queued_card_result(
+    timing: Span,
+    outcome: crate::services::discord::placeholder_controller::PlaceholderControllerOutcome,
+) -> impl FnOnce() {
+    use crate::services::discord::placeholder_controller::PlaceholderControllerOutcome::*;
+    timing.capture_exact(match outcome {
+        Edited => "acknowledged",
+        Coalesced => "already_visible",
+        AlreadyTerminal => "already_terminal",
+        EditFailed => "failed",
+        Rejected => "rejected",
+    })
+}
+
 async fn reuse_merged_queued_placeholder(
     ctx: &serenity::Context,
     data: &Data,
@@ -677,12 +691,14 @@ async fn reuse_merged_queued_placeholder(
         request_line: Some(merged_request_text),
         progress_line: None,
     };
+    let timing = Span::start(user_msg_id.get(), "queue_card");
     let outcome = data
         .shared
         .ui
         .placeholder_controller
         .ensure_queued(&gateway, key, queued_input)
         .await;
+    let record_card = queued_card_result(timing, outcome);
 
     // codex round-1 P2 (edit-failure rollback): only commit the re-key after
     // `Edited`/`Coalesced`. On `EditFailed`/`Rejected`, restore the prior source
@@ -701,6 +717,7 @@ async fn reuse_merged_queued_placeholder(
             placeholder_msg_id,
         ).await;
         drop(persist_guard);
+        record_card();
         let ts = chrono::Local::now().format("%H:%M:%S");
         tracing::warn!(
             "  [{ts}] ⚠ QUEUE-ACK: merged reuse of placeholder {} for message {} in channel {} failed to render ({:?}); kept prior mapping, falling back to fresh card",
@@ -712,6 +729,7 @@ async fn reuse_merged_queued_placeholder(
         return MergedPlaceholderReuse::PostFresh;
     }
     drop(persist_guard);
+    record_card();
 
     let ts = chrono::Local::now().format("%H:%M:%S");
     tracing::info!(
@@ -879,12 +897,14 @@ async fn reuse_any_queued_placeholder_for_channel(
         request_line: Some(text.to_string()),
         progress_line: None,
     };
+    let timing = Span::start(user_msg_id.get(), "queue_card");
     let outcome = data
         .shared
         .ui
         .placeholder_controller
         .ensure_queued(&gateway, key, queued_input)
         .await;
+    let record_card = queued_card_result(timing, outcome);
 
     if !matches!(
         outcome,
@@ -898,6 +918,7 @@ async fn reuse_any_queued_placeholder_for_channel(
         data.shared
             .insert_queued_placeholder_on_worker_locked(channel_id, prior_owner, placeholder_msg_id).await;
         drop(persist_guard);
+        record_card();
         let ts = chrono::Local::now().format("%H:%M:%S");
         tracing::warn!(
             "  [{ts}] ⚠ QUEUE-ACK: channel-wide reuse of placeholder {} for message {} in channel {} failed to render ({:?}); kept prior mapping, falling back to fresh card",
@@ -909,6 +930,7 @@ async fn reuse_any_queued_placeholder_for_channel(
         return Some(false);
     }
     drop(persist_guard);
+    record_card();
 
     let ts = chrono::Local::now().format("%H:%M:%S");
     tracing::info!(
@@ -952,6 +974,7 @@ pub(super) async fn render_visible_queued_ack(
     {
         return true;
     }
+    let post = Span::start(user_msg_id.get(), "queue_card_post");
     let post_result = crate::services::discord::gateway::send_intake_placeholder(
         ctx.http.clone(),
         data.shared.clone(),
@@ -963,6 +986,11 @@ pub(super) async fn render_visible_queued_ack(
         true,
     )
     .await;
+    post.capture_exact(if post_result.is_ok() {
+        "stub_posted"
+    } else {
+        "failed"
+    })();
     let placeholder_msg_id = match post_result {
         Ok(msg_id) => msg_id,
         Err(error) => {
@@ -1083,18 +1111,21 @@ pub(super) async fn render_visible_queued_ack(
         request_line: Some(text.to_string()),
         progress_line: None,
     };
+    let timing = Span::start(user_msg_id.get(), "queue_card");
     let outcome = data
         .shared
         .ui
         .placeholder_controller
         .ensure_queued(&gateway, key, queued_input)
         .await;
+    let record_card = queued_card_result(timing, outcome);
     if matches!(
         outcome,
         crate::services::discord::placeholder_controller::PlaceholderControllerOutcome::Edited
             | crate::services::discord::placeholder_controller::PlaceholderControllerOutcome::Coalesced
     ) {
         drop(persist_guard);
+        record_card();
         let ts = chrono::Local::now().format("%H:%M:%S");
         tracing::info!(
             "  [{ts}] 📬 QUEUE-ACK: rendered queued placeholder for message {} in channel {}",
@@ -1108,6 +1139,7 @@ pub(super) async fn render_visible_queued_ack(
         .remove_queued_placeholder_on_worker_locked(channel_id, user_msg_id)
         .await;
     drop(persist_guard);
+    record_card();
     // #2044 F13: same deferred-cleanup fallback as the early-return
     // branch above — a delete_message error here is logged + enqueued
     // for the next `drain_pending_queue_exit_placeholder_clears` pass

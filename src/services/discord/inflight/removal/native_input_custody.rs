@@ -116,14 +116,16 @@ pub(in crate::services::discord) fn preserve_native_before_discard(
     Ok(())
 }
 
+type NativeBootRecordsHeld = (Vec<RestoredRecord>, BTreeMap<u64, String>, usize);
+
 /// Boot records that decode, and per channel the error of one that did not. A refused record
 /// holds only its own channel; root, lock and directory faults still refuse the whole boot.
 pub(in crate::services::discord) fn native_boot_records_held(
     root: &Path,
     provider: &ProviderKind,
-) -> Result<(Vec<RestoredRecord>, BTreeMap<u64, String>), String> {
-    let mut held = BTreeMap::new();
-    let mut records = Vec::new();
+    mut visit: impl FnMut(Option<&Path>, &Path) -> Result<(), String>,
+) -> Result<NativeBootRecordsHeld, String> {
+    let (mut held, mut records) = (BTreeMap::new(), Vec::new());
     for value in native::boot_records(&root.join("injected_frames.json"), provider.as_str())? {
         let channel = value["settlement"]["ticket"]["channel_id"].as_u64();
         match (RestoredRecord::decode(value), channel) {
@@ -135,12 +137,16 @@ pub(in crate::services::discord) fn native_boot_records_held(
     let custody = root.join("discord_custody").join(provider.as_str());
     let _lock =
         super::super::custody_notice::retention::lock(&custody, true).map_err(|e| e.to_string())?;
+    let live = records.len();
+    visit(None, &custody)?;
     for episode in fs::read_dir(&custody).map_err(|e| e.to_string())? {
         let episode = episode.map_err(|e| e.to_string())?;
         if !episode.file_type().map_err(|e| e.to_string())?.is_dir() {
             return Err("native custody episode is not a directory".into());
         }
-        let mut revisions = fs::read_dir(episode.path())
+        let episode_path = episode.path();
+        visit(Some(&episode_path), &episode_path)?;
+        let mut revisions = fs::read_dir(&episode_path)
             .map_err(|e| e.to_string())?
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| e.to_string())?;
@@ -152,9 +158,11 @@ pub(in crate::services::discord) fn native_boot_records_held(
             if !revision.file_type().map_err(|e| e.to_string())?.is_dir() {
                 return Err("native custody revision is not a directory".into());
             }
-            let manifest = revision.path().join("manifest.json");
+            let revision = revision.path();
+            let manifest = revision.join("manifest.json");
+            visit(Some(&episode_path), &manifest)?;
             if !manifest.exists() {
-                let files = fs::read_dir(revision.path())
+                let files = fs::read_dir(&revision)
                     .map_err(|e| e.to_string())?
                     .collect::<Result<Vec<_>, _>>()
                     .map_err(|e| e.to_string())?;
@@ -167,12 +175,7 @@ pub(in crate::services::discord) fn native_boot_records_held(
                 }
                 continue;
             }
-            if !fs::symlink_metadata(&manifest)
-                .map_err(|e| e.to_string())?
-                .is_file()
-            {
-                return Err("native custody manifest is not a file".into());
-            }
+            regular(&manifest, "native custody manifest is not a file")?;
             let value: Value =
                 serde_json::from_slice(&fs::read(manifest).map_err(|e| e.to_string())?)
                     .map_err(|e| e.to_string())?;
@@ -191,45 +194,39 @@ pub(in crate::services::discord) fn native_boot_records_held(
                 {
                     return Err("native custody copy path invalid".into());
                 }
-                let copy = revision.path().join(name);
-                if !fs::symlink_metadata(&copy)
-                    .map_err(|e| e.to_string())?
-                    .is_file()
-                {
-                    return Err("native custody copy is not a file".into());
-                }
+                let copy = revision.join(name);
+                regular(&copy, "native custody copy is not a file")?;
+                visit(Some(&episode_path), &copy)?;
                 let bytes = fs::read(&copy).map_err(|e| format!("{}: {e}", copy.display()))?;
                 if entry["sha256"].as_str() != Some(sha(&bytes).as_str()) {
                     return Err("native custody digest mismatch".into());
                 }
                 let value: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-                let record = match RestoredRecord::decode(value.clone()) {
-                    Ok(record) => record,
-                    Err(error) => {
-                        let channel = held_channel(&value, provider, &episode.file_name())?;
-                        held.insert(channel, format!("{}: {error}", copy.display()));
-                        continue;
+                let channel = held_channel(&value, provider, &episode.file_name())?;
+                match RestoredRecord::decode(value) {
+                    Ok(record)
+                        if record.settlement.ticket.key["attempt"]["provider"]
+                            == provider.as_str() =>
+                    {
+                        records.push(record);
                     }
-                };
-                let ticket = &record.settlement.ticket;
-                let message = ticket
-                    .owning_episode
-                    .as_ref()
-                    .map(|e| e.user_message_id)
-                    .or_else(|| ticket.key["identity"]["primary"].as_u64())
-                    .ok_or("native custody identity missing")?;
-                let key = episode_key(provider, [ticket.channel_id, message], None);
-                if ticket.key["attempt"]["provider"] != provider.as_str()
-                    || episode.file_name().to_str()
-                        != Some(sha(key.to_string().as_bytes()).as_str())
-                {
-                    return Err("native custody episode mismatch".into());
+                    Ok(_) => return Err("native custody episode mismatch".into()),
+                    Err(error) => {
+                        drop(held.insert(channel, format!("{}: {error}", copy.display())))
+                    }
                 }
-                records.push(record);
             }
         }
     }
-    Ok((records, held))
+    Ok((records, held, live))
+}
+
+fn regular(path: &Path, error: &str) -> Result<(), String> {
+    fs::symlink_metadata(path)
+        .map_err(|e| e.to_string())?
+        .is_file()
+        .then_some(())
+        .ok_or_else(|| error.into())
 }
 
 /// The channel a refused custody copy names, only when its episode directory is that channel's.
