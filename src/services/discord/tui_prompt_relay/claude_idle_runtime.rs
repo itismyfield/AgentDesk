@@ -362,23 +362,12 @@ async fn relay_legacy_claude_bodies(
                     continue;
                 }
                 if bridge_adapter_owns_external_turn(lease.relay_owner) {
-                    let tail_spawned = spawn_claude_idle_response_tail_once(
-                        shared.clone(),
-                        tmux_session_name.clone(),
+                    clear_external_input_bridge_lease_if_current(
+                        &ProviderKind::Claude,
+                        &tmux_session_name,
                         channel_id,
-                        transcript_path,
-                        line_end_offset,
-                        prompt,
-                        lease.clone(),
+                        &lease,
                     );
-                    if !tail_spawned {
-                        clear_external_input_bridge_lease_if_current(
-                            &ProviderKind::Claude,
-                            &tmux_session_name,
-                            channel_id,
-                            &lease,
-                        );
-                    }
                 } else {
                     tracing::debug!(
                         tmux_session_name = %tmux_session_name,

@@ -1,3 +1,4 @@
+use crate::logging::intake_stage::{self, Span};
 use crate::services::discord::adk_session;
 use crate::services::discord::mailbox_finish::mailbox_clear_channel_without_spawn;
 use crate::services::discord::session_runtime::cleanup_git_worktree;
@@ -33,11 +34,11 @@ pub async fn maybe_cleanup_sessions(shared: &Arc<SharedData>) {
     use std::sync::OnceLock;
     static LAST_CLEANUP: OnceLock<tokio::sync::Mutex<tokio::time::Instant>> = OnceLock::new();
     let last = LAST_CLEANUP.get_or_init(|| tokio::sync::Mutex::new(tokio::time::Instant::now()));
-    let mut last_guard = last.lock().await;
+    let mut last_guard = intake_stage::lock_wait("maintenance_timer_lock", last.lock()).await;
     if last_guard.elapsed() < SESSION_CLEANUP_INTERVAL {
         return;
     }
-    *last_guard = tokio::time::Instant::now();
+    **last_guard = tokio::time::Instant::now();
     drop(last_guard);
     cleanup_expired_sessions(shared).await;
 }
@@ -50,8 +51,9 @@ pub async fn cleanup_expired_sessions(shared: &Arc<SharedData>) {
     }
 
     let provider = shared.settings.read().await.provider.clone();
+    let scan = Span::current("maintenance_scan");
     let expired: Vec<ExpiredSessionCleanup> = {
-        let data = shared.core.lock().await;
+        let data = intake_stage::lock_wait("maintenance_scan_lock", shared.core.lock()).await;
         let now = tokio::time::Instant::now();
         data.sessions
             .iter()
@@ -69,6 +71,12 @@ pub async fn cleanup_expired_sessions(shared: &Arc<SharedData>) {
             })
             .collect()
     };
+    scan.finish(if expired.is_empty() {
+        "none"
+    } else {
+        "candidates"
+    });
+    let probe = Span::current("maintenance_probe");
     let mut safe_expired = Vec::new();
     for mut candidate in expired {
         // A Herdr-configured channel keeps its session, returned input, mailbox and worktree.
@@ -143,12 +151,17 @@ pub async fn cleanup_expired_sessions(shared: &Arc<SharedData>) {
             safe_expired.push(candidate);
         }
     }
+    probe.finish(if safe_expired.is_empty() {
+        "none_safe"
+    } else {
+        "ready"
+    });
     let mut expired = safe_expired;
     if expired.is_empty() {
         return;
     }
-    {
-        let mut data = shared.core.lock().await;
+    intake_stage::after(async {
+        let mut data = intake_stage::lock_wait("maintenance_apply_lock", shared.core.lock()).await;
         expired.retain(|candidate| {
             !shared.tmux_watchers.contains_key(&candidate.channel_id)
                 && data
@@ -161,12 +174,15 @@ pub async fn cleanup_expired_sessions(shared: &Arc<SharedData>) {
             // Clean up worktree if session had one
             if let Some(session) = data.sessions.get(&ch) {
                 if let Some(ref wt) = session.worktree {
+                    let git = Span::current("maintenance_git");
                     cleanup_git_worktree(shared.pg_pool.as_ref(), wt);
+                    git.defer("attempt_completed");
                 }
             }
             data.sessions.remove(&ch);
         }
-    }
+    })
+    .await;
     // #3588: idle 정리는 in-memory/worktree 메모리 회수만 수행하고 provider
     // session(claude resume id)은 DB에 보존한다. 다음 턴에서
     // `fetch_provider_session_id`로 복원되어 `--resume`으로 transcript가 이어진다.
@@ -176,6 +192,7 @@ pub async fn cleanup_expired_sessions(shared: &Arc<SharedData>) {
     // 레이블 오표시가 발생한다. (#3591에서 100턴 세션 리셋도 제거되어 reset 기반
     // 저장 경로는 없다; resume 실패 복구만 auto_retry_with_history가 별도로 저장한다.)
     // 명시적 세션 초기화는 !clear 또는 /clear 명령으로 한다.
+    let finalize = Span::current("maintenance_finalize");
     for expired_session in &expired {
         let channel_id = expired_session.channel_id;
         let cleared = mailbox_clear_channel_without_spawn(shared, &provider, channel_id).await;
@@ -207,6 +224,7 @@ pub async fn cleanup_expired_sessions(shared: &Arc<SharedData>) {
             );
         }
     }
+    finalize.finish("completed");
     tracing::info!("  [cleanup] Removed {} idle session(s)", expired.len());
 }
 

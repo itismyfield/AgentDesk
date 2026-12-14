@@ -1,4 +1,5 @@
 mod bind_security_diagnostics;
+mod campaign_deploy_checks;
 pub(crate) mod cron_catalog;
 mod dashboard_auth;
 mod dashboard_provision;
