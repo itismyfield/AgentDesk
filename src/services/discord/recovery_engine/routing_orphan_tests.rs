@@ -29,7 +29,7 @@ async fn routing_orphan_finalizes_only_a_dead_pane_the_host_guard_admits_pg() {
     let shared = shared_on(&pool).await;
     let provider = ProviderKind::Claude;
     for (n, stored) in Stored::ALL.into_iter().enumerate() {
-        let channel = ChannelId::new(1_479_671_301_387_120_000 + n as u64);
+        let channel = ChannelId::new(900_000_000_084_769_100 + n as u64);
         let name = provider.build_tmux_session_name(&format!("p4b1-orphan-final-{n}"));
         seed(
             &pool,
@@ -46,6 +46,7 @@ async fn routing_orphan_finalizes_only_a_dead_pane_the_host_guard_admits_pg() {
             RestartReportContext::from_bridge(provider.clone(), channel.get(), None, None);
         restart_report::announce_restart(&context).expect("restart report");
         let state = inflight::load_inflight_state(&provider, channel.get()).expect("row");
+        assert_eq!(state.channel_id, channel.get());
         let discord = o_cut_recorder::start(channel.get()).await;
 
         let reason = BotChannelRoutingGuardFailure::ProviderMismatch;
@@ -89,7 +90,7 @@ async fn routing_orphan_budget_clear_needs_a_confirmed_dead_pane_pg() {
         (Some(HostLiveness::DeadOrAbsent), false),
     ];
     for (n, (pane, kept)) in cases.into_iter().enumerate() {
-        let channel = ChannelId::new(1_479_671_301_387_121_000 + n as u64);
+        let channel = ChannelId::new(900_000_000_084_770_100 + n as u64);
         let name = provider.build_tmux_session_name(&format!("i6041-orphan-budget-{n}"));
         let _pane = pane.map(|pane| InjectedLivenessGuard::set(HostSessionRef::tmux(&name), pane));
         busy_turn(&shared, channel, &name).await;
