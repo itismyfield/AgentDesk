@@ -142,12 +142,10 @@ mod tests {
     use tower::ServiceExt;
 
     fn test_api_router() -> axum::Router {
-        let mut config = crate::config::Config::default();
-        config.policies.hot_reload = false;
-        let engine = crate::ke_engine_test_host::policy_engine(&config).unwrap();
+        let config = crate::config::Config::default();
         let tx = crate::eventbus::new_broadcast();
         let buffer = crate::eventbus::spawn_batch_flusher(tx.clone());
-        crate::server::routes::api_router_with_pg(engine, config, tx, buffer, None, None)
+        crate::server::routes::api_router_with_pg(config, tx, buffer, None, None)
     }
 
     fn request(method: Method, uri: &str, body: &str) -> Request<Body> {

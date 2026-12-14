@@ -169,13 +169,13 @@ pub(super) fn should_admit_turn_message(
     author_is_bot: bool,
     text: &str,
 ) -> bool {
-    crate::services::discord::dispatch_policy::is_allowed_turn_sender(
+    crate::services::discord::turn_admission::is_allowed_turn_sender(
         allowed_bot_ids,
         announce_bot_id,
         author_id,
         author_is_bot,
         text,
-    ) && !crate::services::discord::dispatch_policy::has_non_turn_provenance(text)
+    ) && !crate::services::discord::turn_admission::has_non_turn_provenance(text)
 }
 
 pub(super) fn live_sender_excluded_from_human_preservation(

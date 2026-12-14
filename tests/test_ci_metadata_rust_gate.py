@@ -25,7 +25,7 @@ EXECUTION_FILES = (
     "scripts/ci/nextest-base-diff.sh",
     "scripts/ci/lib-test-artifact.py",
     "scripts/ci/rust_test_sources.py",
-    "scripts/ci/pg15_required_ids.txt",
+    "scripts/ci/pg15_required_runtime_ids.txt",
     "scripts/check_relay_authority_contract.py",
     "tests/fixtures/herdr_t14_fake_provider.py",
     "scripts/ci/new-worker-helper.py",

@@ -1,3 +1,6 @@
+<!-- doc-path-refs: removed src/db/kanban_cards src/engine/ops/kanban_ops.rs src/kanban src/kanban/audit.rs src/kanban/github_sync.rs src/kanban/github_sync_target.rs src/kanban/hooks.rs src/kanban/mod.rs -->
+<!-- doc-path-refs: removed src/kanban/review_tuning.rs src/kanban/state_machine.rs src/kanban/terminal_cleanup.rs src/kanban/transition_cleanup.rs src/kanban/transition_core.rs src/server/dto/kanban.rs -->
+<!-- doc-path-refs: removed src/server/routes/kanban.rs src/services/auto_queue.rs src/services/kanban_cards.rs -->
 # Kanban Extraction Plan
 
 > Last refreshed: 2026-05-06 (against #1787 extraction-planning pass).

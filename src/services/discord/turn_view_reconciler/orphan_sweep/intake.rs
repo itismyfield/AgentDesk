@@ -348,7 +348,7 @@ async fn native_hold_reason(
             let reason = if let Some(error) = snapshot.refused(channel) {
                 Some(("native_custody_channel_refused", Some(error.to_owned())))
             } else {
-                let history = Registry::at(snapshot.history_path().to_path_buf());
+                let history = Registry::shared(snapshot.history_path().to_path_buf());
                 snapshot
                     .records(channel, message)
                     .any(|(record, archived)| {

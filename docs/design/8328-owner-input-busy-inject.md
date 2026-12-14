@@ -249,7 +249,7 @@ tui_o store에 채널별 durable journal `anchor_bindings`(새 child `src/servic
 
 ### 5.3 복구 kickoff 전 보류 (H10)
 
-U3로 H5에 포함된다. 조각 S1-E에서 `restore_inflight.rs:2248` kickoff → `recovery_flush.rs:120-123` `complete_active_reconcile` 순서를 고정하는 시험을 둔다.
+U3로 H5에 포함된다. 조각 S1-E에서 `restore_inflight.rs`의 `restore_inflight_states` → `mailbox_recovery_kickoff` → `recovery_flush.rs`의 `complete_active_reconcile` 호출 순서를 고정하는 시험을 둔다.
 
 ### 5.5 Claude 키와 transcript 분리 (P1-2 → P1-3, S1)
 

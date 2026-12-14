@@ -19,7 +19,7 @@ AGY_PROVIDER_CREDENTIAL_NAMES = frozenset({"gemini_api_key"})
 ADMISSION_NAME_SETS = (LIVE_CREDENTIAL_NAMES, AGY_CREDENTIAL_NAMES)
 STORED_CREDENTIAL_NAMES = LIVE_CREDENTIAL_NAMES | AGY_CREDENTIAL_NAMES | AGY_PROVIDER_CREDENTIAL_NAMES
 LAYOUT_DIRS = (
-    "config", "runtime", "data", "logs", "outputs", "policies", "workspaces",
+    "config", "runtime", "data", "logs", "outputs", "workspaces",
     "credential", "postgres", "postgres/data", "postgres/socket",
     "routines", "config/agents", "workspaces/claude", "workspaces/codex",
     "data/memory", "data/memory/shared", "data/memory/long-term", "data/memory/auto",
