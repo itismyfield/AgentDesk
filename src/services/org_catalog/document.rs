@@ -75,12 +75,27 @@ pub struct ChannelsByName {
 }
 
 pub fn parse_org_schema(content: &str) -> Result<OrgSchema, String> {
-    let mut schema: OrgSchema =
+    let schema = decode_org_schema(content)?;
+    validate_org_schema(&schema)?;
+    Ok(schema)
+}
+
+fn decode_org_schema(content: &str) -> Result<OrgSchema, String> {
+    let mut schema =
         serde_yaml::from_str(content).map_err(|error| format!("org schema yaml: {error}"))?;
     drop_retired_provider_auth(&mut schema);
+    Ok(schema)
+}
+
+fn validate_org_schema(schema: &OrgSchema) -> Result<(), String> {
     if let Some(catalog) = schema.provider_auth_profiles.as_ref() {
         validate_catalog(catalog).map_err(|error| error.to_string())?;
     }
+    let empty_catalog = HashMap::new();
+    let catalog = schema
+        .provider_auth_profiles
+        .as_ref()
+        .unwrap_or(&empty_catalog);
     for (name, policy) in &schema.provider_auth_fallbacks {
         let provider = crate::services::provider_auth_profile::intern_provider(name)
             .map_err(|error| error.to_string())?;
@@ -90,17 +105,9 @@ pub fn parse_org_schema(content: &str) -> Result<OrgSchema, String> {
                 provider.as_str()
             ));
         }
-        policy.validate(
-            &provider,
-            &schema.provider_auth_profiles.clone().unwrap_or_default(),
-        )?;
+        policy.validate(&provider, catalog)?;
     }
     if let Some(primary) = schema.provider_auth_primary_profiles.as_ref() {
-        let catalog = schema
-            .provider_auth_profiles
-            .as_ref()
-            .cloned()
-            .unwrap_or_default();
         for (provider, profile_id) in primary {
             let kind = ProviderKind::from_str(provider)
                 .ok_or_else(|| format!("unknown primary profile provider '{provider}'"))?;
@@ -120,7 +127,43 @@ pub fn parse_org_schema(content: &str) -> Result<OrgSchema, String> {
             }
         }
     }
-    Ok(schema)
+    Ok(())
+}
+
+pub struct RegistrationDocument(OrgSchema);
+
+impl RegistrationDocument {
+    pub fn decode(content: &str) -> Result<Self, String> {
+        decode_org_schema(content).map(Self)
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        validate_org_schema(&self.0)
+    }
+
+    pub fn validated_channels(
+        &self,
+    ) -> Result<impl Iterator<Item = (u64, ProviderKind)> + '_, String> {
+        self.validate()?;
+        let bindings = self
+            .0
+            .channels
+            .as_ref()
+            .and_then(|channels| channels.by_id.as_ref());
+        Ok(bindings
+            .into_iter()
+            .flatten()
+            .filter_map(move |(id, binding)| {
+                let id = id.parse().ok()?;
+                let provider = binding
+                    .provider
+                    .as_deref()
+                    .or_else(|| self.0.agents.get(&binding.agent)?.provider.as_deref())
+                    .and_then(ProviderKind::from_str)
+                    .filter(ProviderKind::is_supported)?;
+                Some((id, provider))
+            }))
+    }
 }
 
 /// Auth entries of a removed provider are left over, not errors: they are dropped before validation.

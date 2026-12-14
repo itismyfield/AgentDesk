@@ -302,7 +302,6 @@ async fn clear_locked(
     Ok(())
 }
 
-// A not-sent copy cannot hold an input settled in the same generation.
 async fn native_hold_reason(
     shared: &SharedData,
     target: TurnViewTarget,
@@ -317,7 +316,7 @@ async fn native_hold_reason(
             return Some(("native_runtime_root_unavailable", None));
         };
         return tokio::task::spawn_blocking(move || {
-            let history = Registry::at(root.join("injected_frames.json"));
+            let history = Registry::shared(root.join("injected_frames.json"));
             let (records, mut held) =
                 match inflight::native_boot_records_held(&root, &ProviderKind::Claude) {
                     Ok(evidence) => evidence,
@@ -346,7 +345,6 @@ async fn native_hold_reason(
                             || identity["sources"].as_array().is_some_and(|sources| {
                                 sources.iter().any(|source| source["message_id"] == message)
                             }))
-                        // An archived revision can predate cleanup of this same ticket.
                         && !history
                             .try_native_settlement(&record.namespace, ticket)
                             .is_ok_and(|current| current.cleanup_complete)
