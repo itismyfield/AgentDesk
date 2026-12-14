@@ -272,15 +272,7 @@ fn a_managed_herdr_busy_input_observes_early_once_without_a_late_read_pg() {
 
 impl Intake {
     pub(super) fn new(fx: &Fixture, started: &Started) -> Self {
-        Self::with_engine(fx, started, None)
-    }
-
-    pub(super) fn with_engine(
-        fx: &Fixture,
-        started: &Started,
-        engine: Option<crate::engine::PolicyEngine>,
-    ) -> Self {
-        Self::verified(fx, started, engine, None)
+        Self::verified(fx, started, None)
     }
 
     pub(super) fn with_parked_writer(fx: &Fixture, started: &Started) -> Self {
@@ -289,13 +281,12 @@ impl Intake {
             .enable_all()
             .build()
             .unwrap();
-        Self::verified(fx, started, None, Some(writer_runtime))
+        Self::verified(fx, started, Some(writer_runtime))
     }
 
     fn verified(
         fx: &Fixture,
         started: &Started,
-        engine: Option<crate::engine::PolicyEngine>,
         writer_runtime: Option<tokio::runtime::Runtime>,
     ) -> Self {
         assert_eq!(
@@ -313,7 +304,7 @@ impl Intake {
             ExpectedPin::Verified,
             Arc::default(),
             (false, None),
-            (engine, writer_runtime),
+            writer_runtime,
         )
     }
 }

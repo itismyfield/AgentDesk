@@ -92,7 +92,7 @@ async fn codex_draft_notice_is_one_non_turn_outbox_event_pg() {
         .await
         .unwrap();
     assert!(text.contains("초안의 보존 여부는 확인하지 못했습니다"));
-    assert!(crate::services::discord::dispatch_policy::has_non_turn_provenance(&text));
+    assert!(crate::services::discord::turn_admission::has_non_turn_provenance(&text));
     assert!(retained_notice::is_non_turn(&text));
     pool.close().await;
     let test = format!(

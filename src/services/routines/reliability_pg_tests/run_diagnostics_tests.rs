@@ -17,12 +17,9 @@ fn routine_api_state(
     config.routines.dir = root.into();
     config.routines.additional_dirs.clear();
     config.routines.max_consecutive_failures = 0;
-    config.policies.dir = root.join("empty-policies");
-    std::fs::create_dir_all(&config.policies.dir).unwrap();
     let broadcast_tx = crate::eventbus::new_broadcast();
     crate::app_state::AppState {
         pg_pool: Some(pool.clone()),
-        engine: crate::ke_engine_test_host::policy_engine(&config).unwrap(),
         config: Arc::new(config),
         batch_buffer: crate::eventbus::spawn_batch_flusher(broadcast_tx.clone()),
         broadcast_tx,

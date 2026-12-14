@@ -325,7 +325,6 @@ def build_config(root: Path, profile: dict, api_port: int, pg_port: int,
                 "all_owned": False,
             },
         },
-        "policies": {"dir": str(root / "policies"), "hot_reload": False},
         "routines": {
             "enabled": False, "dir": str(root / "routines"),
             "additional_dirs": [], "headless_fresh_agents": False,

@@ -21,14 +21,6 @@ pub(super) struct ConfigKey {
 
 pub(super) const CONFIG_KEYS: &[ConfigKey] = &[
     ConfigKey {
-        key: "agent_quality_monitoring_channel_id",
-        category: "quality",
-        label_ko: "GitHub 동기화 알림 채널 ID",
-        label_en: "GitHub Sync Alert Channel ID",
-        description_ko: "GitHub 동기화 중 종료된 카드와 열린 이슈의 불일치를 알릴 Discord 채널입니다.",
-        default_value: None,
-    },
-    ConfigKey {
         key: "kanban_relay_alert_threshold",
         category: "quality",
         label_ko: "릴레이 누락 신호 경보 임계",
@@ -37,44 +29,12 @@ pub(super) const CONFIG_KEYS: &[ConfigKey] = &[
         default_value: None,
     },
     ConfigKey {
-        key: "review_enabled",
-        category: "review",
-        label_ko: "리뷰 활성화",
-        label_en: "Review Enabled",
-        description_ko: "자동 리뷰를 실행할지 정합니다.",
-        default_value: None,
-    },
-    ConfigKey {
-        key: "max_review_rounds",
-        category: "review",
-        label_ko: "최대 리뷰 라운드",
-        label_en: "Max Review Rounds",
-        description_ko: "리뷰를 반복할 수 있는 최대 횟수입니다.",
-        default_value: Some("3"),
-    },
-    ConfigKey {
         key: "server_port",
         category: "system",
         label_ko: "서버 포트",
         label_en: "Server Port",
         description_ko: "서버가 요청을 받는 포트입니다.",
         default_value: None,
-    },
-    ConfigKey {
-        key: "requested_timeout_min",
-        category: "timeout",
-        label_ko: "요청됨 타임아웃 (분)",
-        label_en: "Requested Timeout (min)",
-        description_ko: "요청됨 상태의 작업을 타임아웃으로 판정할 때까지 기다리는 시간입니다.",
-        default_value: Some("45"),
-    },
-    ConfigKey {
-        key: "in_progress_stale_min",
-        category: "timeout",
-        label_ko: "진행 중 정체 판정 (분)",
-        label_en: "In-Progress Stale (min)",
-        description_ko: "진행 중인 작업을 정체로 판정할 때까지 기다리는 시간입니다.",
-        default_value: Some("120"),
     },
     ConfigKey {
         key: "context_compact_percent",

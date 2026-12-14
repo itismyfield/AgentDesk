@@ -39,8 +39,6 @@ class DriverTests(unittest.TestCase):
         self.write_record()
         fixture_json(self.root, 'runtime/resources-owner.json', {'sockets':{}})
         self.reads = []
-        self.card_id, self.dispatch_id = str(uuid.uuid4()), str(uuid.uuid4())
-        self.registrations = []
 
     def credential(self,name,value):
         path=self.root/'credential'/name
@@ -56,13 +54,6 @@ class DriverTests(unittest.TestCase):
         return {'test_instance':{k:v for k,v in self.record.items()
                                 if k not in ('verified','supervisor_pid')}}
 
-    def dispatch_request(self, url, body, deadline):
-        self.registrations.append((url, body))
-        if url.endswith('/api/kanban-cards'):return {'card': {'id': self.card_id}}
-        return {'dispatch': {'id': self.dispatch_id, 'kanban_card_id': self.card_id,
-                             'to_agent_id': body['to_agent_id'], 'dispatch_type': 'pm-decision',
-                             'status': 'pending'}}
-
     def modules(self):
         self.assertIsNotNone(importlib.util.find_spec('scripts.dev_instance.driver'),
                              'instance Driver and pre-import identity gate must exist')
@@ -73,7 +64,7 @@ class DriverTests(unittest.TestCase):
     def execute(self, **kwargs):
         driver, _, _ = self.modules()
         return driver.run(self.fixture.base,self.root.name,'claude',10,
-                          identity_request=self.request, dispatch_request=kwargs.pop('dispatch_request', self.dispatch_request), **kwargs)
+                          identity_request=self.request, **kwargs)
 
     def test_id_gate_precedes_assertion_import_and_first_post(self):
         driver, admission, _ = self.modules()
@@ -190,7 +181,7 @@ class DriverTests(unittest.TestCase):
                      mock.patch.object(driver.time, 'sleep', side_effect=lambda seconds: now.__setitem__(0, now[0]+seconds)), \
                      mock.patch.object(driver, 'preserve_instance_log', return_value={'status': 'SAVED'}):
                     result = driver.run(self.fixture.base, self.root.name, 'claude', timeout,
-                                        rest_factory=factory, dispatch_request=self.dispatch_request)
+                                        rest_factory=factory)
                 self.assertEqual(deadlines, [1000+expected])
                 self.assertEqual(now[0], 1000+expected)
                 self.assertEqual(result['status'], 'UNEVALUABLE(admission)')
@@ -212,7 +203,6 @@ class DriverTests(unittest.TestCase):
         with mock.patch.object(driver, 'admit', return_value=SimpleNamespace(manifest=manifest, run=self.record)), \
              mock.patch.object(driver.time, 'monotonic', side_effect=lambda: now[0]), \
              mock.patch.object(driver.time, 'sleep', side_effect=lambda seconds: now.__setitem__(0, now[0]+seconds)), \
-             mock.patch.object(driver.driver_dispatch.Client, '_http', side_effect=self.dispatch_request), \
              mock.patch.object(driver.discord_rest, 'Client', side_effect=factory), \
              mock.patch.object(driver, 'preserve_instance_log', return_value={'status': 'SAVED'}), \
              contextlib.redirect_stdout(output):
@@ -227,10 +217,9 @@ class DriverTests(unittest.TestCase):
         result = self.execute(rest_factory=self.client)
         encoded = json.dumps(result, sort_keys=True)
         for value, label in [(str(self.root), '<root>'), (self.manifest['head'], '<head>'),
-                             (self.root.name, '<uuid>'), (self.record['nonce'], '<nonce>'),
-                             (self.card_id, '<card>'), (self.dispatch_id, '<dispatch>')]:
+                             (self.root.name, '<uuid>'), (self.record['nonce'], '<nonce>')]:
             encoded = encoded.replace(value, label)
-        self.assertEqual(hashlib.sha256(encoded.encode()).hexdigest(), '678bb6d1e516baa2d0fe661044e687cd05edea198fb50ff6bbb402366613692e')
+        self.assertEqual(hashlib.sha256(encoded.encode()).hexdigest(), '3b86442518e1f59bf7a14f54f5d77585116d64bdf9a86886a045582515930e79')
 
     def test_driver_preserves_log_only_after_an_explicit_login_turn(self):
         from dataclasses import replace
@@ -251,138 +240,6 @@ class DriverTests(unittest.TestCase):
         self.assertEqual(result['status'], 'OBSERVED')
         self.assertEqual(result['log_capture']['status'], 'SAVED')
         self.assertEqual((self.root/result['log_capture']['path']).read_text(), 'EARLY_ADMISSION_EVIDENCE\n')
-
-    def test_dispatch_is_registered_before_discord_send_with_same_id(self):
-        events = []
-        def register(url, body, deadline):
-            events.append(('register', url))
-            return self.dispatch_request(url, body, deadline)
-        def factory(admitted, deadline):
-            child = self.client(admitted, deadline);original = child.send_prompt
-            def send(channel, text):
-                self.assertEqual(len(events), 2)
-                self.assertTrue(text.startswith('DISPATCH:'+self.dispatch_id+'\n'))
-                events.append(('send', text.splitlines()[0]))
-                return original(channel, text)
-            child.send_prompt = send;return child
-        result = self.execute(dispatch_request=register, rest_factory=factory)
-        self.assertEqual(result['status'], 'OBSERVED')
-        self.assertEqual(result['dispatch_id'], self.dispatch_id)
-        self.assertEqual([row[0] for row in events], ['register','register','send'])
-        base = 'http://127.0.0.1:'+str(self.manifest['api']['port'])
-        self.assertEqual([url for url, _ in self.registrations], [base+'/api/kanban-cards', base+'/api/dispatches'])
-        self.assertTrue(self.registrations[1][1]['skip_outbox'])
-        self.assertEqual(self.registrations[1][1]['dispatch_type'], 'pm-decision')
-        self.assertTrue(self.registrations[1][1]['context']['sidecar_dispatch'])
-
-    def test_registration_failure_or_bad_reply_prevents_all_discord_send(self):
-        for mode in ['card-failure','dispatch-failure','bad-card-shape','bad-dispatch-shape','bad-id','wrong-card','wrong-agent','wrong-type','terminal']:
-            calls = []
-            def register(url, body, deadline):
-                calls.append(url)
-                if mode == 'card-failure' or (mode == 'dispatch-failure' and url.endswith('/dispatches')):
-                    raise ValueError('synthetic registration failure')
-                row = self.dispatch_request(url, body, deadline)
-                if mode == 'bad-card-shape' and 'card' in row:return {'card': None}
-                if mode == 'bad-dispatch-shape' and 'dispatch' in row:return {'dispatch': None}
-                if 'dispatch' in row:
-                    if mode == 'bad-id':row['dispatch']['id'] = 'invalid'
-                    if mode == 'wrong-card':row['dispatch']['kanban_card_id'] = str(uuid.uuid4())
-                    if mode == 'wrong-agent':row['dispatch']['to_agent_id'] = 'foreign'
-                    if mode == 'wrong-type':row['dispatch']['dispatch_type'] = 'consultation'
-                    if mode == 'terminal':row['dispatch']['status'] = 'completed'
-                return row
-            factory = mock.Mock()
-            with self.subTest(mode=mode):
-                result = self.execute(dispatch_request=register, rest_factory=factory)
-                self.assertEqual(result['status'], 'UNEVALUABLE(registration)')
-                self.assertEqual(result['transmissions'], 0)
-                self.assertFalse(result['registration_confirmed'])
-                factory.assert_not_called()
-
-    def test_registration_client_refuses_operating_or_foreign_endpoint_before_request(self):
-        from scripts.dev_instance import driver_dispatch
-        from types import SimpleNamespace
-        admitted = SimpleNamespace(manifest=copy.deepcopy(self.manifest), run=copy.deepcopy(self.record))
-        original = copy.deepcopy(admitted.manifest['api'])
-        for api in [{'host':'127.0.0.1','port':8791,'self_url':'http://127.0.0.1:8791'},
-                    {**original, 'self_url':'http://127.0.0.1:8791'},
-                    {**original, 'host':'example.invalid'},
-                    {**original, 'self_url':'http://example.invalid:'+str(original['port'])}]:
-            admitted.manifest['api'] = api
-            admitted.run['port'] = api['port']
-            request = mock.Mock(side_effect=self.dispatch_request)
-            with self.subTest(api=api), self.assertRaises(ValueError):
-                driver_dispatch.Client(admitted, time.monotonic()+1, request=request).create('claude')
-            request.assert_not_called()
-
-    def test_registration_transport_posts_only_to_instance_without_credentials(self):
-        from contextlib import nullcontext
-        from scripts.dev_instance import driver_dispatch
-        from types import SimpleNamespace
-        calls = []
-        parent = self
-        class Response:
-            status = 201
-            def __init__(self, value):self.value = value
-            def read(self, bound):return json.dumps(self.value).encode()
-            def __enter__(self):return self
-            def __exit__(self, *args):pass
-        class Transport:
-            def open(self, request, timeout):
-                calls.append((request.full_url, request.get_method(), request.headers))
-                return Response(parent.dispatch_request(request.full_url, json.loads(request.data), time.monotonic()+1))
-        admitted = SimpleNamespace(manifest=self.manifest, run=self.record)
-        with mock.patch.object(driver_dispatch, '_transport', side_effect=lambda end: nullcontext(Transport())):
-            result = driver_dispatch.Client(admitted, time.monotonic()+1).create('claude')
-        self.assertEqual(result['dispatch_id'], self.dispatch_id)
-        base = 'http://127.0.0.1:'+str(self.manifest['api']['port'])
-        self.assertEqual([row[:2] for row in calls], [(base+'/api/kanban-cards','POST'),(base+'/api/dispatches','POST')])
-        self.assertTrue(all(not any(key.lower()=='authorization' for key in row[2]) for row in calls))
-        self.assertTrue(all(row[2]['User-agent'] for row in calls))
-
-    def test_driver_registration_avoids_alt_channel_409_for_primary_only_agents(self):
-        from contextlib import nullcontext
-        import io, re, urllib.error
-        from scripts.dev_instance import driver_dispatch
-        from types import SimpleNamespace
-        repo = Path(__file__).resolve().parents[1]
-        def rust_literals(relative, pattern):
-            source = re.sub(r'/\*.*?\*/|//[^\n]*', '', (repo / relative).read_text(), flags=re.S)
-            match = re.search(pattern, source, flags=re.S)
-            self.assertIsNotNone(match, relative)
-            return set(re.findall(r'"([^"]+)"', match.group(1)))
-        alt_types = rust_literals('src/dispatch/dispatch_channel.rs', r'fn\s+dispatch_uses_alt_channel\b[^{]*\{([^}]*)\}')
-        self.assertTrue(alt_types and alt_types == rust_literals('src/domain/dispatch_route.rs', r'fn\s+use_counter_model_channel\b[^{]*\{([^}]*)\}'))
-        worktree_types = rust_literals('src/domain/dispatch_route/session_policy.rs', r'fn\s+dispatch_type_requires_fresh_worktree\b[^{]*\{([^}]*)\}')
-        skip_kickoff = (rust_literals('src/dispatch/dispatch_channel.rs', r'fn\s+dispatch_type_skips_kickoff\b[^{]*\{([^}]*)\}')
-                        | rust_literals('src/dispatch/dispatch_channel.rs', r'SIDE_PATH_DISPATCH_TYPES\s*:[^=]*=\s*&\[([^\]]*)\]'))
-        sidecar_keys = rust_literals('src/dispatch/dispatch_create.rs', r'fn\s+dispatch_context_requests_sidecar\b[^{]*\{([^}]*)\}')
-        self.assertIn('sidecar_dispatch', sidecar_keys)
-        agent_channels = {row['id']: set(row['channels']) for row in json.loads((self.root / 'config/agentdesk.yaml').read_text())['agents']}
-        admitted = SimpleNamespace(manifest=self.manifest, run=self.record)
-        for provider in ('claude', 'codex'):
-            posted = []
-            def open_request(request, timeout):
-                body = json.loads(request.data); posted.append(body)
-                if request.full_url.endswith('/api/kanban-cards'):
-                    payload = {'card': {'id': self.card_id}}
-                else:
-                    dtype = body.get('dispatch_type')
-                    if dtype in alt_types and agent_channels[body['to_agent_id']] <= {body['to_agent_id']}:
-                        msg = f"Cannot create {dtype} dispatch: agent '{body['to_agent_id']}' has no counter-model discord channel"
-                        raise urllib.error.HTTPError(request.full_url, 409, 'Conflict', {}, io.BytesIO(json.dumps({'error': msg}).encode()))
-                    if dtype in worktree_types:
-                        raise urllib.error.HTTPError(request.full_url, 409, 'Conflict', {}, io.BytesIO(b'{"error":"fresh worktree required"}'))
-                    payload = {'dispatch': {'id': self.dispatch_id, 'kanban_card_id': body['kanban_card_id'],
-                                            'to_agent_id': body['to_agent_id'], 'dispatch_type': dtype, 'status': 'pending'}}
-                response = io.BytesIO(json.dumps(payload).encode()); response.status = 201
-                return response
-            with self.subTest(provider=provider), mock.patch.object(driver_dispatch, '_transport', side_effect=lambda end: nullcontext(SimpleNamespace(open=open_request))):
-                self.assertEqual(driver_dispatch.Client(admitted, time.monotonic()+1).create(provider),
-                                 {'card_id': self.card_id, 'dispatch_id': self.dispatch_id})
-                self.assertNotIn(posted[1]['dispatch_type'], alt_types | worktree_types)
-                self.assertTrue(posted[1]['dispatch_type'] in skip_kickoff or posted[1]['context'].get('sidecar_dispatch') is True)
 
     def test_actual_direct_message_receipt_preserves_empty_source_lineage(self):
         driver,_,_=self.modules()

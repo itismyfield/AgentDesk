@@ -8,7 +8,6 @@ use tracing::field;
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::fmt::writer::MakeWriter;
 
-pub mod auto_queue;
 pub mod intake_stage;
 pub mod intake_timing;
 pub mod observation;

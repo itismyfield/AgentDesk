@@ -14,7 +14,7 @@ mod guides;
 mod inventory;
 mod taxonomy;
 
-use guides::{api_friction_markers_body, card_lifecycle_ops_body, guide_index};
+use guides::{api_friction_markers_body, guide_index};
 use inventory::{EndpointDoc, all_endpoints};
 use taxonomy::{
     GROUP_NAMES, canonical_category, categories_for_group, category_description,
@@ -24,11 +24,6 @@ use taxonomy::{
 
 const OK: StatusCode = StatusCode::OK;
 const NOT_FOUND: StatusCode = StatusCode::NOT_FOUND;
-
-// Keep coverage constants visible at `crate::server::routes::docs::*` while
-// their bodies live in focused child modules.
-#[allow(unused_imports)]
-pub(crate) use guides::{API_FRICTION_MARKERS_LAST_REFRESHED, CARD_LIFECYCLE_OPS_LAST_REFRESHED};
 
 // Category: ops
 
@@ -100,11 +95,8 @@ pub async fn api_docs(Query(query): Query<ApiDocsQuery>) -> Reply {
 /// Core logic for the single-segment docs route, shared between the HTTP
 /// handler and the in-process CLI helper. Returns `(status, headers, body)`.
 fn resolve_docs_segment(segment: &str, flat: bool) -> (StatusCode, HeaderMap, Value) {
-    // Guide pages win over group/category names and ignore `?format=flat`.
-    match segment {
-        "card-lifecycle-ops" => return (OK, HeaderMap::new(), card_lifecycle_ops_body()),
-        "api-friction-markers" => return (OK, HeaderMap::new(), api_friction_markers_body()),
-        _ => {}
+    if segment == "api-friction-markers" {
+        return (OK, HeaderMap::new(), api_friction_markers_body());
     }
 
     let endpoints = all_endpoints();
@@ -301,178 +293,6 @@ mod tests {
             .expect("read docs response");
         let body = serde_json::from_slice(&bytes).expect("decode docs response");
         (status, body)
-    }
-
-    #[test]
-    fn kanban_assign_docs_expose_assignment_and_partial_transition_results() {
-        let endpoints = all_endpoints();
-
-        for (method, path) in [
-            ("POST", "/api/kanban-cards/assign-issue"),
-            ("POST", "/api/kanban-cards/{id}/assign"),
-        ] {
-            let endpoint = endpoints
-                .iter()
-                .find(|endpoint| endpoint.method == method && endpoint.path == path)
-                .unwrap_or_else(|| panic!("{method} {path} must be documented"));
-
-            assert!(
-                endpoint.description.contains("Assignment is guaranteed")
-                    && endpoint.description.contains("response.transition"),
-                "{method} {path} must describe assignment/transition partial-success semantics: {}",
-                endpoint.description
-            );
-
-            let happy = endpoint
-                .example
-                .as_ref()
-                .unwrap_or_else(|| panic!("{method} {path} must include a happy example"));
-            assert_eq!(happy.response["assignment"]["ok"], true);
-            assert_eq!(happy.response["transition"]["ok"], true);
-            assert!(
-                happy.response["transition"]["error"].is_null(),
-                "{method} {path} success example must keep transition.error null"
-            );
-
-            let partial = endpoint
-                .partial_success_example
-                .as_ref()
-                .unwrap_or_else(|| {
-                    panic!("{method} {path} must include a partial-success example")
-                });
-            assert_eq!(partial.status, Some(200));
-            assert_eq!(partial.scenario.as_deref(), Some("partial_success"));
-            assert_eq!(partial.response["assignment"]["ok"], true);
-            assert_eq!(partial.response["transition"]["ok"], false);
-            assert_eq!(
-                partial.response["transition"]["next_action"],
-                "inspect_transition_error"
-            );
-            assert!(
-                partial.response["transition"]["failed_step"].is_string(),
-                "{method} {path} partial-success example must identify failed_step"
-            );
-            assert!(
-                partial.response["transition"]["error"]
-                    .as_str()
-                    .is_some_and(|message| !message.is_empty()),
-                "{method} {path} partial-success example must include transition.error"
-            );
-        }
-    }
-
-    #[test]
-    fn dispatch_docs_include_patch_lifecycle_and_cancel_contract() {
-        let endpoints = all_endpoints();
-
-        let patch = endpoints
-            .iter()
-            .find(|endpoint| endpoint.method == "PATCH" && endpoint.path == "/api/dispatches/{id}")
-            .expect("PATCH /api/dispatches/{id} must be documented");
-        assert!(
-            patch.description.contains("Allowed status values")
-                && patch
-                    .description
-                    .contains("already-terminal dispatches return 409")
-                && patch
-                    .description
-                    .contains("allowed_from is a status precondition")
-                && patch.description.contains("result_summary")
-                && patch.description.contains("completed_at"),
-            "PATCH dispatch docs must describe lifecycle response semantics: {}",
-            patch.description
-        );
-        let status = patch
-            .params
-            .get("status")
-            .expect("PATCH dispatch docs must include status body param");
-        assert_eq!(status.location, "body");
-        assert_eq!(
-            status.enum_values.as_deref().expect("status enum values"),
-            ["pending", "dispatched", "completed", "cancelled", "failed"]
-        );
-        let response = &patch
-            .example
-            .as_ref()
-            .expect("PATCH dispatch docs must include a response example")
-            .response;
-        assert_eq!(response["dispatch"]["result_summary"], "done");
-        assert!(response["dispatch"]["updated_at"].is_string());
-        assert!(response["dispatch"]["completed_at"].is_string());
-        assert_eq!(
-            patch
-                .error_example
-                .as_ref()
-                .and_then(|example| example.status),
-            Some(409)
-        );
-        let error_response = &patch
-            .error_example
-            .as_ref()
-            .expect("PATCH dispatch docs must include an error response example")
-            .response;
-        assert_eq!(error_response["dispatch_id"], "dispatch-1");
-        assert!(
-            error_response["error"]
-                .as_str()
-                .is_some_and(|message| message.contains("cannot be completed")),
-            "PATCH dispatch docs must show terminal completion conflict: {error_response}"
-        );
-
-        let cancel = endpoints
-            .iter()
-            .find(|endpoint| {
-                endpoint.method == "POST" && endpoint.path == "/api/dispatches/{id}/cancel"
-            })
-            .expect("POST /api/dispatches/{id}/cancel must be documented");
-        assert_eq!(effective_category(cancel), "dispatches");
-        assert!(
-            cancel.description.contains("pending or dispatched")
-                && cancel.description.contains("active turn")
-                && cancel
-                    .description
-                    .contains("Terminal dispatches return 409"),
-            "cancel dispatch docs must describe active/terminal lifecycle semantics: {}",
-            cancel.description
-        );
-        assert_eq!(
-            cancel
-                .example
-                .as_ref()
-                .expect("cancel dispatch docs must include example")
-                .response["ok"],
-            true
-        );
-        assert_eq!(
-            cancel
-                .error_example
-                .as_ref()
-                .and_then(|example| example.status),
-            Some(409)
-        );
-
-        let delivery_events = endpoints
-            .iter()
-            .find(|endpoint| {
-                endpoint.method == "GET" && endpoint.path == "/api/dispatches/{id}/events"
-            })
-            .expect("GET /api/dispatches/{id}/events must be documented");
-        assert_eq!(effective_category(delivery_events), "dispatches");
-        assert!(
-            delivery_events.description.contains("newest-first")
-                && delivery_events.description.contains("typed delivery table")
-                && delivery_events.description.contains("never reads kv_meta"),
-            "delivery event docs must describe typed read-only semantics: {}",
-            delivery_events.description
-        );
-        assert_eq!(
-            delivery_events
-                .example
-                .as_ref()
-                .expect("delivery event docs must include example")
-                .response["events"][0]["status"],
-            "sent"
-        );
     }
 
     // Root docs routes keep their top-level JSON contract.
@@ -734,133 +554,6 @@ mod tests {
         );
         assert_eq!(dry_run.response["block_on"], json!([3718]));
         assert_eq!(dry_run.response["unsupported_features"], json!([]));
-    }
-
-    #[test]
-    fn auto_queue_docs_surface_slot_recovery_identifiers() {
-        let endpoints = all_endpoints();
-        let find = |method: &str, path: &str| {
-            endpoints
-                .iter()
-                .find(|endpoint| endpoint.method == method && endpoint.path == path)
-                .unwrap_or_else(|| panic!("{method} {path} must be documented"))
-        };
-
-        let status = find("GET", "/api/queue/status");
-        assert!(
-            status
-                .description
-                .contains("diagnostics.slot_invariant_violations"),
-            "status docs must describe slot invariant recovery diagnostics"
-        );
-        assert!(
-            status
-                .description
-                .contains("diagnostics.entry_dispatch_delivery_mismatches")
-                && status
-                    .description
-                    .contains("diagnostics.run_timeout_overruns"),
-            "status docs must describe delivery split-brain and timeout diagnostics"
-        );
-        assert!(
-            status.description.contains("entry_ids")
-                && status.description.contains("dispatch_ids")
-                && status
-                    .description
-                    .contains("/api/queue/slots/{agent_id}/{slot_index}/rebind"),
-            "status docs must expose actionable identifiers and repair endpoints"
-        );
-
-        let rebind = find("POST", "/api/queue/slots/{agent_id}/{slot_index}/rebind");
-        assert_eq!(
-            rebind
-                .params
-                .get("run_id")
-                .expect("rebind docs must include run_id")
-                .required,
-            true
-        );
-        assert_eq!(
-            rebind
-                .params
-                .get("thread_group")
-                .expect("rebind docs must include thread_group")
-                .required,
-            true
-        );
-        assert_eq!(
-            rebind
-                .example
-                .as_ref()
-                .expect("rebind docs must include an example")
-                .response["rebound"],
-            true
-        );
-
-        let sessions = find("GET", "/api/dispatched-sessions");
-        let session = &sessions
-            .example
-            .as_ref()
-            .expect("dispatched-sessions docs must include an example")
-            .response["sessions"][0];
-        assert_eq!(session["auto_queue_entry_id"], "entry-1");
-        assert_eq!(session["auto_queue_run_id"], "run-1");
-        assert_eq!(session["auto_queue_slot_index"], 0);
-        assert_eq!(
-            session["recovery_identifiers"]["auto_queue_thread_group"],
-            0
-        );
-    }
-
-    #[test]
-    fn kanban_response_contracts_document_stable_fields() {
-        let endpoints = all_endpoints();
-        let find = |method: &str, path: &str| {
-            endpoints
-                .iter()
-                .find(|endpoint| endpoint.method == method && endpoint.path == path)
-                .unwrap_or_else(|| panic!("{method} {path} must be documented"))
-        };
-
-        let assign = find("POST", "/api/kanban-cards/{id}/assign");
-        let assign_response = &assign
-            .example
-            .as_ref()
-            .expect("assign docs must include a response example")
-            .response;
-        assert_eq!(assign_response["assignment"]["ok"], true);
-        assert_eq!(assign_response["assignment"]["agent_id"], "ch-td");
-        assert_eq!(assign_response["transition"]["target_status"], "requested");
-        assert_eq!(
-            assign_response["transition"]["next_action"],
-            "none_required"
-        );
-        assert!(assign_response["transition"]["error"].is_null());
-
-        for path in [
-            "/api/kanban-cards/{id}/retry",
-            "/api/kanban-cards/{id}/redispatch",
-        ] {
-            let endpoint = find("POST", path);
-            let response = &endpoint
-                .example
-                .as_ref()
-                .unwrap_or_else(|| panic!("{path} docs must include a response example"))
-                .response;
-            assert!(response.get("card").is_some(), "{path} must document card");
-            assert!(
-                response.get("new_dispatch_id").is_some(),
-                "{path} must document new_dispatch_id"
-            );
-            assert!(
-                response.get("cancelled_dispatch_id").is_some(),
-                "{path} must document cancelled_dispatch_id"
-            );
-            assert_eq!(
-                response["next_action"], "none_required",
-                "{path} must document next_action"
-            );
-        }
     }
 
     #[test]

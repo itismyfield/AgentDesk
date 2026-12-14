@@ -14,8 +14,8 @@ use crate::server::dto::agents::{
     AgentTranscriptsResponse,
 };
 use crate::services::agents::query::{
-    AgentQueryLookupError, agent_exists_pg, block_active_card_for_agent_pg, find_diag_session_pg,
-    list_agent_skills_pg_json, load_agent_dispatched_sessions_pg_json, load_agent_timeline_pg_json,
+    AgentQueryLookupError, agent_exists_pg, find_diag_session_pg, list_agent_skills_pg_json,
+    load_agent_dispatched_sessions_pg_json, load_agent_timeline_pg_json,
     mark_session_disconnected_pg,
 };
 use crate::services::agents::turn::{
@@ -643,47 +643,6 @@ pub async fn agent_transcripts(
             Err(AppError::internal(format!("transcripts: {e}")).with_code(ErrorCode::Database))
         }
     }
-}
-
-/// POST /api/agents/:id/signal
-/// Agent sends an operational signal (e.g., "blocked" with reason).
-pub async fn agent_signal(
-    State(state): State<super::AppState>,
-    axum::extract::Path(agent_id): axum::extract::Path<String>,
-    axum::Json(body): axum::Json<serde_json::Value>,
-) -> (StatusCode, Json<serde_json::Value>) {
-    let signal = body.get("signal").and_then(|v| v.as_str()).unwrap_or("");
-    let reason = body.get("reason").and_then(|v| v.as_str()).unwrap_or("");
-
-    if signal != "blocked" {
-        return bad_request(format!("unknown signal: {signal}. supported: blocked"));
-    }
-
-    let Some(pool) = state.pg_pool_ref() else {
-        return pg_required_response();
-    };
-
-    let card_id = match block_active_card_for_agent_pg(pool, &agent_id, reason).await {
-        Ok(card_id) => card_id,
-        Err(error) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"error": format!("query: {error}")})),
-            );
-        }
-    };
-
-    let Some(card_id) = card_id else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(json!({"error": "no active card for agent"})),
-        );
-    };
-
-    (
-        StatusCode::OK,
-        Json(json!({"ok": true, "card_id": card_id, "signal": signal})),
-    )
 }
 
 /// POST /api/agents/{id}/handoff
