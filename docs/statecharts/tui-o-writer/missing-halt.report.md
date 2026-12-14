@@ -92,3 +92,11 @@ The module-layer audit against `4ce8652b89` identified these four paths. The pro
 | `ab8c9008d193` | `codex::absence_launch` → `tui_o::writer::host` | The same tmux check reads current writer readiness in the host. |
 | `ebbc2c398fc6` | `codex::absence_launch` → `turn_host` | The tmux create boundary calls `codex::fresh_start::tmux_writer_refusal`. |
 | `b82c5ecb6643` | `codex::herdr_turn` → `turn_host` | The Herdr launch fence and turn planner share `codex::fresh_start::writer_refusal`. |
+
+## #9299 fixed Claude source loss
+
+A verified fresh successor now authorizes retiring the old, exactly missing cursor under the same writer claim. The replayed ledger must have no unresolved POST; a known unread tail still prevents retirement. The old cursor's retained spool and ledger remain readable, including after a restart. Producer presence changes or a Pending hook alone do not authorize this retirement.
+
+The existing cycle configurations now also check `MissingCursorNeedsSuccessor` and `DurableFreshResume`. The first requires the bound replacement and fresh admission before cursor retirement. The second prevents the new actor from reopening a known-missing retired input dependency. `OwnerOnlyEffects` covers the retirement. The model treats proof of file identity, channel and pane as external facts, and Rust checks them at the store and bind boundaries.
+
+TLC passed all 14 WriterMissingHalt configurations with their existing expected failures. Removing only the restart prerequisite broke `DurableFreshResume`; removing only the verified-successor prerequisite broke `MissingCursorNeedsSuccessor`.

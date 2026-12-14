@@ -326,6 +326,47 @@ pub fn register_restored_codex_pane_under_source_authority(
     register_rehydrated_under_source_authority(authority, "codex", channel, binding, record, cause)
 }
 
+pub(super) fn index_launch(
+    aliases: &mut HashMap<PromptKey, TimedValue<String>>,
+    proposal: Option<Proposal<'_>>,
+) {
+    let Some(proposal) =
+        proposal.filter(|p| p.provider == "claude" && p.cause == CauseSource::Launch)
+    else {
+        return;
+    };
+    let Some(native) = proposal
+        .session_id
+        .filter(|id| uuid::Uuid::parse_str(id).is_ok())
+    else {
+        return;
+    };
+    let tmux_session = proposal.tmux_session;
+    if let std::collections::hash_map::Entry::Vacant(entry) =
+        aliases.entry(PromptKey::new("claude", native))
+        && let SpawnNonceMarker::Known(nonce) =
+            binding_context::observe_spawn_nonce_marker(tmux_session)
+        && binding_context::pane_context(tmux_session, &nonce).is_some_and(|context| {
+            context.channel_id == Some(proposal.channel_id)
+                && context.owner_runtime_root == current_tmux_owner_marker()
+                && matches!(context.launch_mode.as_str(), "fresh" | "resume")
+                && context.expected_native_session_id.as_deref() == Some(native)
+                && context.provider_root.as_deref().is_some_and(|root| {
+                    crate::services::claude_tui::source_verify::is_top_level_transcript(
+                        root,
+                        std::path::Path::new(proposal.path),
+                        native,
+                    )
+                })
+        })
+    {
+        entry.insert(TimedValue {
+            value: tmux_session.to_owned(),
+            recorded_at: Instant::now(),
+        });
+    }
+}
+
 fn begin_pane_registration(key: &Pane, binding: &TuiRuntimeBinding) {
     if let Some(launch) = binding
         .session_id
