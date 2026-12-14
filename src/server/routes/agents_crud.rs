@@ -2,7 +2,11 @@
 //! Extracted from mod.rs for #102.
 
 mod agent_read;
+mod dashboard_response;
 use agent_read::{list_agents_pg, load_agent_pg};
+use dashboard_response::{
+    AgentListItem, AgentListResponse, SessionListItem, SessionListResponse, SessionRestartGate,
+};
 
 use axum::{
     Json,
@@ -375,7 +379,7 @@ async fn write_prompt_at_path_if_changed(
 
 pub(super) async fn list_agents(
     State(state): State<AppState>,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+) -> AppResult<(StatusCode, Json<AgentListResponse>)> {
     let pool = state.pg_pool_ref().ok_or_else(|| {
         AppError::new(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -385,7 +389,7 @@ pub(super) async fn list_agents(
     })?;
     let agents = list_agents_pg(pool).await;
     let agents = agents.map_err(|e| AppError::internal(e).with_code(ErrorCode::Database))?;
-    Ok((StatusCode::OK, Json(json!({ "agents": agents }))))
+    Ok((StatusCode::OK, Json(AgentListResponse { agents })))
 }
 
 pub(super) async fn get_agent(
@@ -891,7 +895,7 @@ pub(super) struct ListSessionsQuery {
 pub(super) async fn list_sessions(
     State(state): State<AppState>,
     Query(query): Query<ListSessionsQuery>,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+) -> AppResult<(StatusCode, Json<Value>)> {
     let Some(pool) = state.pg_pool_ref() else {
         return Err(AppError::new(
             StatusCode::OK,
@@ -933,37 +937,45 @@ pub(super) async fn list_sessions(
     let mut sessions: Vec<_> = rows
         .iter()
         .map(|row| {
-            json!({
-                "id": row.try_get::<i64, _>("id").unwrap_or(0),
-                "session_key": row.try_get::<Option<String>, _>("session_key").ok().flatten(),
-                "instance_id": row.try_get::<Option<String>, _>("instance_id").ok().flatten(),
-                "agent_id": row.try_get::<Option<String>, _>("agent_id").ok().flatten(),
-                "provider": row.try_get::<Option<String>, _>("provider").ok().flatten(),
-                "status": row.try_get::<Option<String>, _>("status").ok().flatten(),
-                "active_dispatch_id": row.try_get::<Option<String>, _>("active_dispatch_id").ok().flatten(),
-                "model": row.try_get::<Option<String>, _>("model").ok().flatten(),
-                "tokens": row.try_get::<i64, _>("tokens").unwrap_or(0),
-                "cwd": row.try_get::<Option<String>, _>("cwd").ok().flatten(),
-                "last_heartbeat": row.try_get::<Option<String>, _>("last_heartbeat").ok().flatten(),
-            })
+            let text = |key: &str| row.try_get::<Option<String>, _>(key).ok().flatten();
+            let instance_id = text("instance_id");
+            let owner = session_routing::session_owner_routing_status(
+                instance_id.as_deref(),
+                local_instance_id,
+                &worker_nodes,
+            );
+            SessionListItem {
+                id: row.try_get::<i64, _>("id").unwrap_or(0),
+                session_key: text("session_key"),
+                instance_id,
+                agent_id: text("agent_id"),
+                provider: text("provider"),
+                status: text("status"),
+                active_dispatch_id: text("active_dispatch_id"),
+                model: text("model"),
+                tokens: row.try_get::<i64, _>("tokens").unwrap_or(0),
+                cwd: text("cwd"),
+                last_heartbeat: text("last_heartbeat"),
+                owner,
+                restart: None,
+            }
         })
         .collect();
-    session_routing::enrich_session_owner_routing(&mut sessions, local_instance_id, &worker_nodes);
     if query.restart_gate.as_deref() == Some("1") {
         for (session, row) in sessions.iter_mut().zip(&rows) {
             let channel = row
                 .try_get::<Option<String>, _>("channel_id")
                 .ok()
                 .flatten();
-            let key = session["session_key"].as_str().unwrap_or_default();
+            let key = session.session_key.as_deref().unwrap_or_default();
             let name = crate::domain::session_identity::tmux_name_from_session_key(key);
-            let local_tmux = if session["owner"]["is_local"] == true
-                && session["status"] == "turn_active"
+            let local_tmux = if session.owner.is_local
+                && session.status.as_deref() == Some("turn_active")
                 && let Some(name) = name
             {
                 crate::services::discord::admin_host_guard::row_is_legacy_tmux(
                     pool,
-                    session["provider"].as_str(),
+                    session.provider.as_deref(),
                     channel.as_deref(),
                     key,
                     &name,
@@ -972,12 +984,16 @@ pub(super) async fn list_sessions(
             } else {
                 false
             };
-            session["channel_id"] = json!(channel);
-            session["restart_gate_local_tmux"] = json!(local_tmux);
+            session.restart = Some(SessionRestartGate {
+                channel_id: channel,
+                restart_gate_local_tmux: local_tmux,
+            });
         }
     }
 
-    Ok((StatusCode::OK, Json(json!({ "sessions": sessions }))))
+    let body = serde_json::to_value(SessionListResponse { sessions })
+        .map_err(|error| AppError::internal(error.to_string()))?;
+    Ok((StatusCode::OK, Json(body)))
 }
 
 #[cfg(all(test, unix))]
@@ -1012,6 +1028,37 @@ mod restart_gate_tests {
             .await
             .unwrap()
             .to_vec()
+    }
+
+    #[test]
+    fn session_restart_gate_distinguishes_missing_fields_from_null_channel() {
+        let mut row = dashboard_response::SessionListItem {
+            id: 42,
+            session_key: None,
+            instance_id: None,
+            agent_id: None,
+            provider: None,
+            status: None,
+            active_dispatch_id: None,
+            model: None,
+            tokens: 0,
+            cwd: None,
+            last_heartbeat: None,
+            owner: session_routing::session_owner_routing_status(None, None, &[]),
+            restart: None,
+        };
+        let default = serde_json::to_value(&row).unwrap();
+        assert!(default.get("channel_id").is_none());
+        assert!(default.get("restart_gate_local_tmux").is_none());
+        assert_eq!(default.get("session_key"), Some(&serde_json::Value::Null));
+        assert_eq!(default["owner"]["scope"], "unknown_owner");
+        row.restart = Some(dashboard_response::SessionRestartGate {
+            channel_id: None,
+            restart_gate_local_tmux: false,
+        });
+        let gate = serde_json::to_value(&row).unwrap();
+        assert_eq!(gate.get("channel_id"), Some(&serde_json::Value::Null));
+        assert_eq!(gate["restart_gate_local_tmux"], false);
     }
 
     #[tokio::test(flavor = "current_thread")]

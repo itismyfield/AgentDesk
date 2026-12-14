@@ -1,6 +1,6 @@
 use super::{
     AppError, AppResult, AppState, ErrorCode, Json, Query, State, StatusCode,
-    dispatched_sessions_db, json,
+    dispatched_sessions_db,
 };
 use crate::db::dispatched_sessions::{DispatchedSessionSnapshot, SessionListingMode};
 use crate::db::session_agent_resolution::{
@@ -9,6 +9,10 @@ use crate::db::session_agent_resolution::{
 use crate::domain::session_identity::tmux_name_from_session_key;
 use crate::services::session_activity::SessionActivityResolver;
 use serde::Deserialize;
+
+mod dashboard_response;
+pub use dashboard_response::DispatchedSessionListResponse;
+use dashboard_response::{DashboardDispatchedSession, DashboardRecoveryIdentifiers};
 
 #[derive(Debug, Deserialize)]
 pub struct ListDispatchedSessionsQuery {
@@ -21,7 +25,7 @@ pub struct ListDispatchedSessionsQuery {
 pub async fn list_dispatched_sessions<R>(
     State(state): State<AppState<R>>,
     Query(params): Query<ListDispatchedSessionsQuery>,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+) -> AppResult<(StatusCode, Json<DispatchedSessionListResponse>)> {
     let mode = match (params.view.as_deref(), params.include_merged.as_deref()) {
         (Some("live"), _) => SessionListingMode::Live,
         (_, Some("1")) => SessionListingMode::IncludeMerged,
@@ -44,12 +48,19 @@ pub async fn list_dispatched_sessions<R>(
                         Vec::new()
                     }
                 };
-                crate::services::cluster::session_routing::enrich_session_owner_routing(
-                    &mut sessions,
-                    state.cluster_instance_id.as_deref(),
-                    &worker_nodes,
-                );
-                Ok((StatusCode::OK, Json(json!({"sessions": sessions}))))
+                for session in &mut sessions {
+                    session.owner = Some(
+                        crate::services::cluster::session_routing::session_owner_routing_status(
+                            session.instance_id.as_deref(),
+                            state.cluster_instance_id.as_deref(),
+                            &worker_nodes,
+                        ),
+                    );
+                }
+                Ok((
+                    StatusCode::OK,
+                    Json(DispatchedSessionListResponse { sessions }),
+                ))
             }
             Err(error) => Err(AppError::internal(error).with_code(ErrorCode::Database)),
         };
@@ -67,13 +78,17 @@ pub async fn list_dispatched_sessions_pg(
     } else {
         SessionListingMode::Dispatched
     };
-    list_dispatched_sessions_with_mode_pg(pool, mode).await
+    list_dispatched_sessions_with_mode_pg(pool, mode)
+        .await?
+        .into_iter()
+        .map(|session| serde_json::to_value(session).map_err(|error| error.to_string()))
+        .collect()
 }
 
 async fn list_dispatched_sessions_with_mode_pg(
     pool: &sqlx::PgPool,
     mode: SessionListingMode,
-) -> Result<Vec<serde_json::Value>, String> {
+) -> Result<Vec<DashboardDispatchedSession>, String> {
     let snapshots =
         dispatched_sessions_db::list_dispatched_session_snapshots_pg(pool, mode).await?;
     let resolve_activity = match mode {
@@ -160,42 +175,43 @@ async fn list_dispatched_sessions_with_mode_pg(
         let dispatch_created_at_iso = dispatch_created_at.map(|value| value.to_rfc3339());
         let dispatch_sent_at_iso = dispatch_sent_at.map(|value| value.to_rfc3339());
 
-        sessions.push(json!({
-            "id": id.to_string(),
-            "session_key": session_key,
-            "instance_id": instance_id,
-            "agent_id": agent_id,
-            "provider": provider,
-            "status": effective.status,
-            "active_dispatch_id": effective.active_dispatch_id,
-            "model": model,
-            "tokens": tokens,
-            "cwd": cwd,
-            "last_heartbeat": last_heartbeat,
-            "session_info": session_info_effective,
-            "session_info_raw": session_info,
-            "dispatch_type": dispatch_type,
-            "dispatch_row_status": dispatch_row_status,
-            "delivery_state": delivery_state,
-            "dispatch_created_at": dispatch_created_at_iso,
-            "dispatch_sent_at": dispatch_sent_at_iso,
-            "linked_agent_id": agent_id,
-            "last_seen_at": last_heartbeat,
-            "name": session_key,
-            "sprite_number": sprite_number,
-            "avatar_emoji": avatar_emoji.unwrap_or_else(|| "\u{1F916}".to_string()),
-            "connected_at": null,
-            "thread_channel_id": thread_channel_id,
-            "dispatch_thread_id": dispatch_thread_id,
-            "resolved_thread_channel_id": resolved_thread_channel_id,
-            "tmux_session": tmux_session,
-            "recovery_identifiers": {
-                "session_key": session_key,
-                "tmux_session": tmux_session,
-                "active_dispatch_id": effective.active_dispatch_id,
-                "thread_channel_id": resolved_thread_channel_id,
+        sessions.push(DashboardDispatchedSession {
+            active_dispatch_id: effective.active_dispatch_id.clone(),
+            agent_id: agent_id.clone(),
+            avatar_emoji: avatar_emoji.unwrap_or_else(|| "\u{1F916}".to_string()),
+            connected_at: None,
+            cwd,
+            delivery_state: delivery_state.to_owned(),
+            dispatch_created_at: dispatch_created_at_iso,
+            dispatch_row_status,
+            dispatch_sent_at: dispatch_sent_at_iso,
+            dispatch_thread_id,
+            dispatch_type,
+            id: id.to_string(),
+            instance_id,
+            last_heartbeat: last_heartbeat.clone(),
+            last_seen_at: last_heartbeat,
+            linked_agent_id: agent_id,
+            model,
+            name: session_key.clone(),
+            owner: None,
+            provider,
+            recovery_identifiers: DashboardRecoveryIdentifiers {
+                active_dispatch_id: effective.active_dispatch_id,
+                session_key: session_key.clone(),
+                thread_channel_id: resolved_thread_channel_id.clone(),
+                tmux_session: tmux_session.clone(),
             },
-        }));
+            resolved_thread_channel_id,
+            session_info: session_info_effective,
+            session_info_raw: session_info,
+            session_key,
+            sprite_number,
+            status: effective.status.to_owned(),
+            thread_channel_id,
+            tmux_session,
+            tokens,
+        });
     }
 
     Ok(sessions)

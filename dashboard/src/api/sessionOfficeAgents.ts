@@ -1,4 +1,5 @@
 import type { Agent, AuditLogEntry } from "../types";
+import { agentListResponseSchema, type AgentListResponse } from "./generated/dashboardResponses";
 import { getDashboardSession } from "./dashboardAuth";
 import { readCachedSnapshot, request, type CachedApiSnapshot, type RequestOptions } from "./httpClient";
 
@@ -7,6 +8,22 @@ function normalizeAgent(agent: Agent): Agent {
     ...agent,
     name_ko: agent.name_ko ?? agent.name,
     avatar_emoji: agent.avatar_emoji ?? "",
+  };
+}
+
+function normalizeListedAgent(agent: AgentListResponse["agents"][number]): Agent {
+  const { cli_provider, status, created_at, ...fields } = agent;
+  const created = created_at === null ? 0 : Date.parse(created_at);
+  const provider = cli_provider === "claude" || cli_provider === "codex" ||
+    cli_provider === "gemini" || cli_provider === "copilot" ||
+    cli_provider === "antigravity" || cli_provider === "api" ? cli_provider : undefined;
+  return {
+    ...fields,
+    name_ko: agent.name_ko ?? agent.name,
+    avatar_emoji: agent.avatar_emoji ?? "",
+    cli_provider: provider,
+    status: status === "idle" || status === "working" || status === "break" ? status : "offline",
+    created_at: Number.isFinite(created) ? created : 0,
   };
 }
 
@@ -21,17 +38,17 @@ export async function getSession(): Promise<{
 // ── Agents ──
 
 export function getCachedAgents(): CachedApiSnapshot<Agent[]> | null {
-  const cached = readCachedSnapshot<{ agents: Agent[] }>("/api/agents");
+  const cached = readCachedSnapshot<AgentListResponse>("/api/agents");
   if (!cached) return null;
   return {
-    data: cached.data.agents.map(normalizeAgent),
+    data: cached.data.agents.map(normalizeListedAgent),
     fetchedAt: cached.fetchedAt,
   };
 }
 
 export async function getAgents(opts?: RequestOptions): Promise<Agent[]> {
-  const data = await request<{ agents: Agent[] }>("/api/agents", opts);
-  return data.agents.map(normalizeAgent);
+  const data = await request("/api/agents", opts, agentListResponseSchema);
+  return data.agents.map(normalizeListedAgent);
 }
 
 export async function getAgent(id: string): Promise<Agent> {

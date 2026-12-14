@@ -74,16 +74,31 @@ pub fn identity_label(id: &AgentRuntimeIdentity) -> String {
     )
 }
 
+#[derive(serde::Serialize)]
+pub struct AgentIdentityResponse {
+    agent_id: String,
+    provider: String,
+    model: Option<String>,
+    model_short: String,
+    auth_profile: String,
+    label: String,
+    short: String,
+}
+
+pub fn identity_response(id: &AgentRuntimeIdentity) -> AgentIdentityResponse {
+    AgentIdentityResponse {
+        agent_id: id.agent_id.clone(),
+        provider: id.provider.as_str().to_string(),
+        model: id.model.clone(),
+        model_short: id.model_short.clone(),
+        auth_profile: id.auth_profile.clone(),
+        label: identity_label(id),
+        short: identity_short(id),
+    }
+}
+
 pub fn identity_json(id: &AgentRuntimeIdentity) -> serde_json::Value {
-    serde_json::json!({
-        "agent_id": id.agent_id,
-        "provider": id.provider.as_str(),
-        "model": id.model,
-        "model_short": id.model_short,
-        "auth_profile": id.auth_profile,
-        "label": identity_label(id),
-        "short": identity_short(id),
-    })
+    serde_json::to_value(identity_response(id)).expect("agent identity is serializable")
 }
 
 fn truncate_chars(value: &str, max: usize) -> String {

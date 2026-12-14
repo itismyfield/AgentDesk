@@ -473,7 +473,7 @@ pub fn api_agent_identity(
     agent_id: &str,
     db_provider: Option<&str>,
     db_name: Option<&str>,
-) -> serde_json::Value {
+) -> agent_identity::AgentIdentityResponse {
     let schema = load_org_schema();
     let def = schema
         .as_ref()
@@ -501,7 +501,7 @@ pub fn api_agent_identity(
         def.and_then(|def| def.model.clone()),
         Some(&effective_profile),
     );
-    agent_identity::identity_json(&identity)
+    agent_identity::identity_response(&identity)
 }
 
 pub fn org_schema_exists() -> bool {

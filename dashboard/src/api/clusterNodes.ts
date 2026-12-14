@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { request } from "./httpClient";
+import { dispatchedSessionListResponseSchema } from "./generated/dashboardResponses";
 import { machineResourcesSchema } from "./machineResources";
 
 const readinessReport = z.object({ eligible: z.boolean(), reasons: z.array(z.string()) });
@@ -40,23 +41,19 @@ const nodesSchema = z.object({
   nodes: z.array(nodeSchema),
   session_owner_error: z.object({ code: z.string(), message: z.string() }).nullish(),
 });
-const sessionSchema = z.object({
-  id: z.union([z.number(), z.string()]), session_key: z.string(),
-  instance_id: z.string().nullish(), name: z.string().nullish(), provider: z.string(), status: z.string(),
-});
 const outputSchema = z.object({
   recent_output: z.string(), backend: z.string(), available: z.boolean(),
   unavailable_reason: z.string().nullish(), output_format: z.string(), captured_at_ms: z.number(),
 });
 export type ClusterNode = z.infer<typeof nodeSchema>;
 export type ClusterNodesResponse = z.infer<typeof nodesSchema>;
-export type NodeSession = z.infer<typeof sessionSchema>;
+export type NodeSession = z.infer<typeof dispatchedSessionListResponseSchema>["sessions"][number];
 export const getClusterNodes = (signal?: AbortSignal) => request("/api/cluster/nodes", {
   signal, cache: "no-store", suppressErrorToast: true, maxRetries: 0,
 }, nodesSchema);
 export const getNodeSessions = (signal?: AbortSignal) => request("/api/dispatched-sessions", {
   signal, cache: "no-store", suppressErrorToast: true, maxRetries: 0,
-}, z.object({ sessions: z.array(sessionSchema) }));
+}, dispatchedSessionListResponseSchema);
 export const getNodeSessionOutput = (id: number | string, signal?: AbortSignal) => request(
   `/api/sessions/${encodeURIComponent(id)}/output?lines=100`,
   { signal, cache: "no-store", suppressErrorToast: true, maxRetries: 0 }, outputSchema,
