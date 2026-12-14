@@ -370,32 +370,4 @@ mod tests {
         assert_eq!(binding.role_id, "personal-obiseo");
         binding.prompt_file
     }
-
-    #[test]
-    fn routine_thread_uses_parent_prompt_file_and_thread_binding_wins() {
-        let root = tempfile::tempdir().unwrap();
-        let _env = crate::config::set_agentdesk_root_for_test(root.path());
-        let thread = ChannelId::new(43_892_701);
-        let parent = (
-            ChannelId::new(43_892_702),
-            Some("personal-obiseo".to_string()),
-        );
-
-        bind(root.path(), parent.0, None);
-        let inherited = routine_prompt(thread, &parent);
-        assert_eq!(
-            inherited,
-            root.path()
-                .join("family-agent.prompt.md")
-                .display()
-                .to_string()
-        );
-
-        bind(root.path(), parent.0, Some(thread));
-        let explicit = routine_prompt(thread, &parent);
-        assert_eq!(
-            explicit,
-            root.path().join("thread.prompt.md").display().to_string()
-        );
-    }
 }

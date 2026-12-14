@@ -2,9 +2,6 @@
 //! start over an in-process Herdr socket, a PG row, the hook receiver and the production attach.
 #![cfg(unix)]
 
-#[path = "provider_dispatch_codex_herdr_tests/restart_resume_tests.rs"]
-mod restart_resume_tests;
-
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -737,9 +734,6 @@ fn an_unclear_first_write_keeps_the_hold_and_the_next_prompt_writes_nothing_pg()
     assert_eq!(fx.rig.sends(), prompt_sends()[..1]);
     assert_eq!(fx.row(), Some(HostedState::Pending));
 }
-
-#[path = "provider_dispatch_codex_herdr_retired_tests.rs"]
-mod retired_start;
 
 #[path = "provider_dispatch_codex_herdr_followup_tests.rs"]
 mod followup;

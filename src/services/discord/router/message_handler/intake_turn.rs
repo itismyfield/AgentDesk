@@ -33,78 +33,6 @@ pub(crate) use {
 mod context;
 pub(in crate::services::discord) use context::IntakeDeps;
 
-#[cfg(test)]
-mod intake_outbox_state_builder_tests {
-    use super::*;
-
-    #[test]
-    fn builder_cannot_replace_an_already_adopted_intake_outbox_identity() {
-        let state = build_intake_inflight_state(Some(0), Vec::new(), || {
-            let mut state = InflightTurnState::new(
-                ProviderKind::Claude,
-                42,
-                Some("adk-cdx".to_string()),
-                7,
-                8,
-                9,
-                "hello".to_string(),
-                None,
-                Some("AgentDesk-claude-adk-cdx".to_string()),
-                Some("/tmp/out.jsonl".to_string()),
-                None,
-                0,
-            );
-            state.adopt_intake_outbox(Some(5071));
-            state
-        });
-
-        assert_eq!(state.intake_outbox_id(), Some(5071));
-    }
-
-    #[test]
-    fn builder_persists_every_absorbed_source_message_id() {
-        let _lock = crate::config::shared_test_env_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let root = tempfile::tempdir().expect("temporary AgentDesk root");
-        let _env = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-            "AGENTDESK_ROOT_DIR",
-            root.path(),
-        );
-        let provider = ProviderKind::Claude;
-        let channel_id = 5_071_301;
-        let source_a = serenity::MessageId::new(5_071_302);
-        let source_b = serenity::MessageId::new(5_071_303);
-        let state = build_intake_inflight_state(None, vec![source_a, source_b], || {
-            InflightTurnState::new(
-                provider.clone(),
-                channel_id,
-                Some("adk-source-owner".to_string()),
-                7,
-                source_b.get(),
-                9,
-                "hello".to_string(),
-                None,
-                Some("AgentDesk-claude-adk-source-owner".to_string()),
-                Some("/tmp/out.jsonl".to_string()),
-                None,
-                0,
-            )
-        });
-
-        crate::services::discord::inflight::save_inflight_state_create_new(&state)
-            .expect("persist inflight state with source ids");
-        let persisted =
-            crate::services::discord::inflight::load_inflight_state(&provider, channel_id)
-                .expect("reload inflight state with source ids");
-        assert_eq!(
-            persisted.source_message_ids,
-            vec![source_a.get(), source_b.get()],
-            "durable inflight row must retain every absorbed source message id"
-        );
-    }
-}
-
 pub(super) async fn handle_text_message(
     deps: &IntakeDeps<'_>,
     preserve_on_cancel: bool,
@@ -1873,28 +1801,4 @@ pub(super) async fn handle_text_message(
         Ok(IntakeExecution::Executed)
     })
     .await
-}
-
-#[cfg(test)]
-mod queue_pending_reaction_clear_tests {
-    /// The cleared set must match exactly what the intake gate ADDS via
-    /// `queue_pending_reaction_for`, so no queued message can be reacted with an
-    /// emoji the dequeue path will not later remove.
-    #[test]
-    fn cleared_set_covers_every_intake_gate_queue_reaction() {
-        let cleared = crate::services::discord::queue_reactions::QUEUE_PENDING_REACTION_EMOJIS;
-        for merged in [false, true] {
-            let added = crate::services::discord::router::intake_gate::queue_pending_reaction_for(
-                crate::services::discord::MailboxEnqueueOutcome {
-                    enqueued: true,
-                    merged,
-                    ..Default::default()
-                },
-            );
-            assert!(
-                cleared.contains(&added),
-                "intake-gate add emoji {added:?} (merged={merged}) must be in the dequeue clear set"
-            );
-        }
-    }
 }

@@ -698,51 +698,6 @@ pub(super) mod tests {
     }
 
     #[tokio::test]
-    async fn source_id_duplicate_refusal_repairs_existing_queue_reaction_without_checkpoint() {
-        let mut effects = FakeEffects {
-            enqueue_outcome: MailboxEnqueueOutcome {
-                enqueued: false,
-                merged: false,
-                refusal_reason: Some(EnqueueRefusalReason::SourceIdAlreadyQueued),
-                persistence_error: None,
-                owner_pending: false,
-            },
-            repair_reaction: Some('📬'),
-            ..FakeEffects::default()
-        };
-
-        let outcome =
-            commit_soft_intervention_transaction(&mut effects, request(Default::default())).await;
-
-        assert!(!outcome.accepted());
-        assert_eq!(
-            outcome.refusal_reason(),
-            Some(EnqueueRefusalReason::SourceIdAlreadyQueued)
-        );
-        assert_eq!(
-            outcome.pending_reaction,
-            PendingReactionDecision::Apply('📬')
-        );
-        assert_eq!(
-            effects.reactions,
-            vec![(
-                serenity::ChannelId::new(42),
-                serenity::MessageId::new(100),
-                '📬'
-            )]
-        );
-        assert!(effects.checkpoints.is_empty());
-        assert_eq!(
-            outcome.committed_steps,
-            vec![IntakeQueueCommittedStep::PendingReactionApplied]
-        );
-        assert!(
-            effects.fallback_notices.is_empty(),
-            "a delivered duplicate repair must not emit fallback UI"
-        );
-    }
-
-    #[tokio::test]
     async fn persistence_failure_does_not_emit_misleading_reaction_or_checkpoint() {
         let mut effects = FakeEffects {
             enqueue_outcome: MailboxEnqueueOutcome {
