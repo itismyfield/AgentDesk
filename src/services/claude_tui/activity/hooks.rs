@@ -93,7 +93,7 @@ pub fn note_hook(
     if !entry.tainted {
         match kind {
             HookEventKind::Stop => {
-                if continuing || frame.terminal == 0 {
+                if continuing || (frame.caught_up() && frame.terminal == 0) {
                     entry.continuation = frame.stamp.len;
                 }
                 if !continuing {
