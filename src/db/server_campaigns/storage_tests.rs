@@ -1127,6 +1127,19 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
             ],
         ),
         (233, &["constraint:campaigns_node_plans"]),
+        (
+            235,
+            &[
+                "function:adk_notify_outbox",
+                "trigger:message_outbox:adk_outbox_wakeup",
+                "function:adk_notify_cluster_intake",
+                "trigger:intake_outbox:adk_cluster_intake_wakeup",
+                "function:adk_notify_routine_due",
+                "trigger:routines:adk_routine_due_wakeup",
+                "function:adk_notify_routine_run",
+                "trigger:routine_runs:adk_routine_run_wakeup",
+            ],
+        ),
     ];
     for &(version, objects) in expected {
         if version != kakao_index_checks.0 {
