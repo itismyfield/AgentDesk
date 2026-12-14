@@ -88,10 +88,6 @@ impl HerdrExecutionReader for Pane {
     fn reconnect_scope_is_current(&self) -> bool {
         true
     }
-
-    fn restore_reconnect_route(&self) -> bool {
-        true
-    }
 }
 
 /// A Claude channel's canonical row, its scratch binding log and transcripts, and the receiver.
@@ -494,7 +490,7 @@ fn restart_publish_requires_the_same_peer_source_and_nonce_at_effect_pg() {
         refusal: Option<usize>,
         current: bool,
         restorable: bool,
-        logical: &'a str,
+        scopes: AtomicUsize,
         reads: AtomicUsize,
         after_first: &'a (dyn Fn() + Sync),
     }
@@ -520,12 +516,8 @@ fn restart_publish_requires_the_same_peer_source_and_nonce_at_effect_pg() {
         }
 
         fn reconnect_scope_is_current(&self) -> bool {
-            self.current
-        }
-
-        fn restore_reconnect_route(&self) -> bool {
-            assert!(!dedupe::herdr_listing(self.logical).is_some_and(|(_, admitted)| admitted));
-            self.restorable
+            let observed = self.scopes.fetch_add(1, Ordering::SeqCst);
+            self.current && (observed == 0 || self.restorable)
         }
     }
 
@@ -607,7 +599,7 @@ fn restart_publish_requires_the_same_peer_source_and_nonce_at_effect_pg() {
             peer_swaps: fault == "peer",
             current: fault != "generation" && refusal.is_none(),
             restorable: !matches!(fault, "route" | "clear-route"),
-            logical: &logical,
+            scopes: AtomicUsize::new(0),
             reads: AtomicUsize::new(0),
             after_first: &after_first,
         };
@@ -648,6 +640,7 @@ fn restart_publish_requires_the_same_peer_source_and_nonce_at_effect_pg() {
             assert_eq!(dedupe::herdr_listing(&logical), Some((nonce, true)));
         } else if matches!(fault, "route" | "clear-route") {
             assert_eq!(attached, HerdrSourceAttach::NotPublished, "{fault}");
+            assert!(herdr.bound().is_none(), "{fault}");
             assert!(
                 !admitted_herdr_source_is_live(herdr.channel, &logical),
                 "{fault}"

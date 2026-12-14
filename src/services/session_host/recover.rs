@@ -49,6 +49,7 @@ pub enum HerdrPaneReading {
     /// The control plane, snapshot or process read gave no usable answer.
     Unreadable(String),
     Present(HerdrPaneEvidence),
+    ProviderExited(ProcessStamp),
 }
 
 /// Reads one exact pane on its own endpoint; it never lists, searches or creates panes.
@@ -63,9 +64,6 @@ pub trait HerdrExecutionReader {
         true
     }
     fn reconnect_scope_is_current(&self) -> bool {
-        false
-    }
-    fn restore_reconnect_route(&self) -> bool {
         false
     }
 }
@@ -128,7 +126,8 @@ impl HerdrExecutionReader for SocketHerdrReader {
         // Only a provider whose environment names this execution reports its nonce.
         let provider_process = match provider {
             PaneProvider::Execution(stamp) => Some(stamp),
-            PaneProvider::Exited | PaneProvider::Unverified(_) => None,
+            PaneProvider::Exited => return (HerdrPaneReading::ProviderExited(root), peer),
+            PaneProvider::Unverified(_) => None,
         };
         (
             HerdrPaneReading::Present(HerdrPaneEvidence {
@@ -178,6 +177,7 @@ pub enum HerdrMismatch {
     OtherNonce,
     RootReplaced,
     ProviderReplaced,
+    ProviderExited,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -316,10 +316,17 @@ fn read_herdr(record: &HostedExecution, witness: &dyn HerdrExecutionReader) -> H
         }
         Some(_) => {}
     }
-    let evidence = match witness.read_pane(&stored.pane_id) {
+    let (evidence, exited) = match witness.read_pane(&stored.pane_id) {
         HerdrPaneReading::Missing => return HostRecovery::Gone,
         HerdrPaneReading::Unreadable(_) => return HostRecovery::Unknown(ProbeFailed),
-        HerdrPaneReading::Present(evidence) => evidence,
+        HerdrPaneReading::Present(evidence) => (evidence, false),
+        HerdrPaneReading::ProviderExited(root) => (
+            HerdrPaneEvidence {
+                root: Some(root),
+                ..Default::default()
+            },
+            true,
+        ),
     };
     let current = HerdrCurrentExecution {
         location: stored.clone(),
@@ -331,6 +338,9 @@ fn read_herdr(record: &HostedExecution, witness: &dyn HerdrExecutionReader) -> H
     match compare_herdr_execution(record, &current) {
         HerdrExecutionMatch::Match => HostRecovery::SameExecution,
         HerdrExecutionMatch::Mismatch(why) => HostRecovery::Withheld(why),
+        HerdrExecutionMatch::Unknown(HerdrUnknown::NotObserved) if exited => {
+            HostRecovery::Withheld(HerdrMismatch::ProviderExited)
+        }
         HerdrExecutionMatch::Unknown(why) => HostRecovery::Unknown(why),
     }
 }

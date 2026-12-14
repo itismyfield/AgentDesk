@@ -390,7 +390,7 @@ pub(in crate::services::discord) async fn attach_restarted_herdr_source(
             return HerdrSourceAttach::NotPublished;
         }
         let admit = || {
-            reader.restore_reconnect_route()
+            reader.reconnect_scope_is_current()
                 && dedupe::admit_herdr_execution_under_source_authority(authority, nonce)
         };
         let Some(source) = source else {
@@ -421,17 +421,21 @@ pub(in crate::services::discord) async fn attach_restarted_herdr_source(
             }
         };
         let agent_agrees = agent_agrees(agent, Some(&source));
-        let registered = if codex {
-            register_restored_codex_pane_under_source_authority(authority, channel, binding, source)
-        } else {
-            register_claude_pane_under_source_authority(
-                authority,
-                channel,
-                binding,
-                Record::Exact(source),
-            )
+        let register = || {
+            if codex {
+                register_restored_codex_pane_under_source_authority(
+                    authority, channel, binding, source,
+                )
+            } else {
+                register_claude_pane_under_source_authority(
+                    authority,
+                    channel,
+                    binding,
+                    Record::Exact(source),
+                )
+            }
         };
-        if registered.is_some_and(Persisted::published) && admit() {
+        if admit() && register().is_some_and(Persisted::published) {
             HerdrSourceAttach::Published {
                 bound: true,
                 agent_agrees,

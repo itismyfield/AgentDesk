@@ -103,6 +103,22 @@ fn restart_hosts(fx: &Fixture) -> crate::config::Config {
     .unwrap()
 }
 
+fn restart_thread_hosts(
+    fx: &Fixture,
+    parent: u64,
+) -> (crate::config::Config, poise::serenity_prelude::GuildChannel) {
+    let mut config = restart_hosts(fx);
+    let channels = &mut config.session_hosts.herdr.channels;
+    let key = channels.remove(&CHANNEL.to_string()).unwrap();
+    channels.insert(parent.to_string(), key);
+    let thread = serde_json::from_value(json!({
+        "id": CHANNEL.to_string(), "parent_id": parent.to_string(),
+        "type": 11, "name": "returning thread",
+    }))
+    .unwrap();
+    (config, thread)
+}
+
 /// A first turn launches the pane and binds it, as T-E1 does; returns the launched nonce and
 /// session.
 pub(super) fn launch(fx: &Fixture, launcher: &Arc<Launcher>) -> (String, Started) {
@@ -309,12 +325,209 @@ fn a_live_row_outside_the_restart_route_is_refused_once_pg() {
 }
 
 #[test]
+fn a_late_checked_thread_parent_retries_and_wakes_the_waiting_owner_pg() {
+    use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
+    use crate::services::discord::ChannelId;
+    use crate::services::discord::queue_io::{
+        cancel_backstop_test_support as wakes,
+        input_admission::{Admission, AdmissionTicket, admit},
+    };
+    use crate::services::discord::recovery_engine::herdr_reader::first_input_waits;
+    use crate::services::session_host::thread_host::{self, Execution, PolicyHost};
+    use crate::services::tui_o::cutover::{
+        record_discord_channel_read, record_thread_child, test_override::force_channels,
+    };
+    use crate::services::tui_prompt_dedupe::herdr_listing;
+
+    for unresolved in [false, true] {
+        let tag = if unresolved {
+            "parent-unreadable"
+        } else {
+            "parent-not-yet-read"
+        };
+        let fx = Fixture::new(tag, None);
+        let (nonce, _) = launch(&fx, &Arc::new(Launcher::default()));
+        forget_launched_process(&fx, &nonce);
+        fx.rig.show_panes(&[PANE]);
+        let parent = CHANNEL - 1;
+        let (config, thread) = restart_thread_hosts(&fx, parent);
+        let _hosts = crate::config::session_hosts::force_config_for_test(&config);
+        let _boot = force_channels(&[(parent, ClaudeTui)]);
+        let _registry = fx.rig.registry_on_this_thread();
+        let _runtime = fx.rt.enter();
+        if unresolved {
+            assert!(
+                record_discord_channel_read(CHANNEL, Err("parent read failed".into())).is_err()
+            );
+            assert!(matches!(
+                thread_host::parent_policy(CHANNEL),
+                PolicyHost::Unknown(_)
+            ));
+        }
+        let channel = ChannelId::new(CHANNEL);
+        let mut shared = restarted_runtime(&fx);
+        Arc::get_mut(&mut shared).unwrap().router_ports.owner_wake = |_, channel| {
+            assert!(thread_host::runs_herdr(channel.get()));
+            wakes::record_owner_wake(channel);
+        };
+        let provider = ProviderKind::Claude;
+        let input = 8_280_301u64;
+        let mailbox = shared.mailbox(channel);
+        fx.rt.block_on(async {
+            let persistence =
+                crate::services::discord::queue_persistence_context(&shared, &provider, channel);
+            mailbox
+                .v2_ensure_channel(&persistence, channel)
+                .await
+                .unwrap();
+            let original = serde_json::from_value(json!({
+                "author_id": 7, "channel_id": CHANNEL, "message_id": input,
+                "source_message_ids": [input], "queued_generation": 1, "text": "waiting for thread"
+            }))
+            .unwrap();
+            let ticket = AdmissionTicket::new();
+            assert_eq!(
+                admit(&mailbox, &original, ticket.clone()).await,
+                Admission::Accepted(ticket)
+            );
+        });
+        let woke = wakes::owner_wakes(channel);
+        reconnect_restarted_herdr_with_shared(&shared, &provider);
+        let pending = reconnect_counts();
+        assert_eq!(
+            (
+                pending.channels,
+                pending.published,
+                pending.unknown,
+                pending.withheld
+            ),
+            (1, 0, usize::from(unresolved), usize::from(!unresolved))
+        );
+        assert_eq!(herdr_listing(fx.logical()), None);
+        assert_eq!(wakes::owner_wakes(channel), woke);
+        if unresolved {
+            assert!(
+                fx.rt
+                    .block_on(first_input_waits(&shared, &provider, channel))
+            );
+        }
+
+        assert!(record_thread_child(&thread, false));
+        thread_host::record_judged(CHANNEL, None);
+        assert_eq!(
+            thread_host::current_execution_cached(CHANNEL),
+            Execution::Unknown
+        );
+        reconnect_restarted_herdr_with_shared(&shared, &provider);
+        assert_eq!(reconnect_counts().published, 1);
+        assert_eq!(
+            thread_host::current_execution_cached(CHANNEL),
+            Execution::Herdr(crate::config::session_hosts::herdr_endpoint(parent).unwrap())
+        );
+        assert_eq!(herdr_listing(fx.logical()), Some((nonce, true)));
+        assert_eq!(wakes::owner_wakes(channel), woke + 1);
+        assert!(fx.rt.block_on(mailbox.v2_holds_source(input)).unwrap());
+        reconnect_restarted_herdr_with_shared(&shared, &provider);
+        assert_eq!(wakes::owner_wakes(channel), woke + 1);
+        thread_host::record_judged(CHANNEL, None);
+        assert_eq!(fx.rig.sends(), prompt_sends());
+    }
+}
+
+#[test]
+fn transient_provider_and_marker_reads_hold_input_until_restart_retry_pg() {
+    use crate::db::dispatched_sessions::hosted_execution::{
+        HostedLookup, HostedLookupKey, load_hosted_execution_pg,
+    };
+    use crate::services::discord::ChannelId;
+    use crate::services::discord::herdr_terminate::root_replaced::{self, Recovery};
+    use crate::services::discord::recovery_engine::herdr_reader::first_input_waits;
+    use crate::services::session_host::herdr_socket_rig_tests::PROVIDER;
+    use crate::services::tui_prompt_dedupe::{admitted_herdr_source_at, herdr_listing};
+
+    for marker_lost in [false, true] {
+        let fx = Fixture::new(
+            if marker_lost {
+                "marker-lost"
+            } else {
+                "provider-unverified"
+            },
+            None,
+        );
+        let (nonce, _) = launch(&fx, &Arc::new(Launcher::default()));
+        forget_launched_process(&fx, &nonce);
+        let shared = restarted_runtime(&fx);
+        shared.restart.reconcile_done.store(true, Ordering::Release);
+        let config = restart_hosts(&fx);
+        let _hosts = crate::config::session_hosts::force_config_for_test(&config);
+        let _registry = fx.rig.registry_on_this_thread();
+        let _runtime = fx.rt.enter();
+        let runtime = first_input_runtime(&fx, config);
+        let marker = session_host::session_temp_path(fx.logical(), "host_kind");
+        fx.rig.show_panes(&[PANE]);
+        if marker_lost {
+            std::fs::remove_file(&marker).unwrap();
+        } else {
+            fx.rig.foreground(&[PROVIDER + 100]);
+            let HostedRecord::Known(record) = fx.record() else {
+                panic!("Bound fixture");
+            };
+            let reading = herdr_endpoints().view(&record).unwrap().read_execution();
+            assert!(matches!(
+                reading,
+                PaneReading::Present {
+                    provider: PaneProvider::Unverified(_),
+                    ..
+                }
+            ));
+        }
+
+        let provider = ProviderKind::Claude;
+        let channel = ChannelId::new(CHANNEL);
+        reconnect_restarted_herdr_with_shared(&shared, &provider);
+        let pending = reconnect_counts();
+        assert_eq!(
+            (pending.channels, pending.unknown, pending.withheld),
+            (1, 1, 0)
+        );
+        assert!(runtime.block_on(first_input_waits(&shared, &provider, channel)));
+        assert_eq!(fx.row(), Some(HostedState::Bound));
+        assert_eq!(herdr_listing(fx.logical()), Some((nonce.clone(), false)));
+        if marker_lost {
+            let HostedLookup::Found(row) = fx.rt.block_on(load_hosted_execution_pg(
+                &fx.pool,
+                HostedLookupKey::SessionKey(&session_key(&fx.owner)),
+            )) else {
+                panic!("Bound fixture");
+            };
+            assert!(matches!(
+                root_replaced::result_for_test(&row),
+                Some(Recovery::Held(_))
+            ));
+            std::fs::write(marker, "herdr").unwrap();
+        } else {
+            fx.rig.foreground(&[PROVIDER]);
+        }
+
+        reconnect_restarted_herdr_with_shared(&shared, &provider);
+        let ready = reconnect_counts();
+        assert_eq!((ready.channels, ready.published, ready.unknown), (1, 1, 0));
+        assert!(admitted_herdr_source_at(CHANNEL, fx.logical(), &nonce));
+        assert!(!runtime.block_on(first_input_waits(&shared, &provider, channel)));
+        assert_eq!(fx.rig.sends(), prompt_sends());
+    }
+}
+
+#[test]
 fn a_stale_restart_row_cannot_leave_its_nonce_admitted_pg() {
+    use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
     use crate::services::discord::recovery_engine::herdr_attach::HerdrSourceAttach;
     use crate::services::discord::tui_prompt_relay::herdr_source::{
         admitted_herdr_source_is_live, attach_restarted_herdr_source,
     };
-    use crate::services::tui_prompt_dedupe::herdr_listing;
+    use crate::services::session_host::thread_host::{self, Execution};
+    use crate::services::tui_o::cutover::{record_thread_child, test_override::force_channels};
+    use crate::services::tui_prompt_dedupe::{herdr_listing, runtime_binding_for_tmux_session};
 
     let fx = Fixture::new("stale-restart-admission", None);
     let (nonce, _) = launch(&fx, &Arc::new(Launcher::default()));
@@ -334,10 +547,15 @@ fn a_stale_restart_row_cannot_leave_its_nonce_admitted_pg() {
             let HostedRecord::Known(record) = &row.record else {
                 panic!("expected the launched execution");
             };
-            assert!(admitted_herdr_source_is_live(
-                channel,
-                &record.owner.logical_key
-            ));
+            assert_eq!(
+                herdr_listing(&record.owner.logical_key),
+                Some((record.execution_nonce.clone(), true))
+            );
+            assert!(runtime_binding_for_tmux_session(&record.owner.logical_key).is_some());
+            assert_eq!(
+                thread_host::current_execution_cached(channel),
+                Execution::Unknown
+            );
             sqlx::query("UPDATE sessions SET hosted_execution = NULL WHERE id = $1")
                 .bind(row.session_id())
                 .execute(pool)
@@ -346,12 +564,22 @@ fn a_stale_restart_row_cannot_leave_its_nonce_admitted_pg() {
             attached
         })
     };
-    let _hosts = crate::config::session_hosts::force_config_for_test(&restart_hosts(&fx));
+    let parent = CHANNEL - 2;
+    let (config, thread) = restart_thread_hosts(&fx, parent);
+    let _hosts = crate::config::session_hosts::force_config_for_test(&config);
+    let _boot = force_channels(&[(parent, ClaudeTui)]);
+    assert!(record_thread_child(&thread, false));
+    thread_host::record_judged(CHANNEL, None);
     let _registry = fx.rig.registry_on_this_thread();
     let _runtime = fx.rt.enter();
     reconnect_restarted_herdr_with_shared(&shared, &ProviderKind::Claude);
     assert_eq!(reconnect_counts().withheld, 1);
     assert_eq!(herdr_listing(fx.logical()), Some((nonce, false)));
+    assert_eq!(
+        thread_host::current_execution_cached(CHANNEL),
+        Execution::Unknown
+    );
+    assert!(runtime_binding_for_tmux_session(fx.logical()).is_none());
     assert!(!admitted_herdr_source_is_live(CHANNEL, fx.logical()));
 }
 
