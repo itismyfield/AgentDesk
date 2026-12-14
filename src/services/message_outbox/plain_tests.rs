@@ -255,7 +255,7 @@ async fn codex_lifecycle_fallback_respects_the_supplied_pool_pg() {
     let missing = enqueue(None, target, Some("no-pool"), reason, body).await;
     let expired = {
         let _deadline =
-            crate::utils::bridge_deadline::ScopedWorkDeadline::install(std::time::Instant::now());
+            crate::utils::bridge_deadline::ScopedBridgeDeadline::install(std::time::Instant::now());
         enqueue(Some(&observer), target, Some("expired"), reason, body).await
     };
     let rows: Vec<(String, String, String, String, String)> = sqlx::query_as(

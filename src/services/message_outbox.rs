@@ -71,12 +71,13 @@ pub fn validate_outbox_source(source: &str) -> Result<(), OutboxEnqueueError> {
 #[path = "message_outbox/identity_tests.rs"]
 mod dedupe_key_tests;
 
-pub fn enqueue_lifecycle_notification_best_effort(
+pub async fn enqueue_lifecycle_notification_before(
     pg_pool: Option<&PgPool>,
     target: &str,
     session_key: Option<&str>,
     reason_code: &str,
     content: &str,
+    deadline: Option<std::time::Instant>,
 ) -> bool {
     // PG outbox rows are authoritative whenever a pool is configured. The
     // release worker drains PG only in that mode, so writing a "fallback"
@@ -84,26 +85,19 @@ pub fn enqueue_lifecycle_notification_best_effort(
     let Some(pool) = pg_pool else {
         return false;
     };
-    let (owned_target, owned_key, owned_reason, owned_content) = (
-        target.to_owned(),
-        session_key.map(str::to_owned),
-        reason_code.to_owned(),
-        content.to_owned(),
-    );
-    let result = crate::utils::async_bridge::block_on_pg_result(
-        pool,
-        move |pool| async move {
-            enqueue_lifecycle_attempt(
-                &pool,
-                &owned_target,
-                owned_key.as_deref(),
-                &owned_reason,
-                &owned_content,
-            )
-            .await
-        },
-        |error| error,
-    );
+    let enqueue = enqueue_lifecycle_attempt(pool, target, session_key, reason_code, content);
+    let result = if let Some(limit) = deadline {
+        if std::time::Instant::now() < limit
+            && let Ok(result) = tokio::time::timeout_at(limit.into(), enqueue).await
+            && std::time::Instant::now() < limit
+        {
+            result
+        } else {
+            Err("postgres outbox work deadline exceeded".to_owned())
+        }
+    } else {
+        enqueue.await
+    };
     lifecycle_enqueued(result, target, session_key, reason_code)
 }
 
@@ -114,26 +108,14 @@ pub fn enqueue_lifecycle_notification_best_effort_async(
     reason_code: &str,
     content: &str,
 ) -> impl Future<Output = bool> {
-    let deadline = crate::utils::bridge_deadline::current();
-    async move {
-        let Some(pool) = pool else {
-            return false;
-        };
-        let enqueue = enqueue_lifecycle_attempt(pool, target, session_key, reason_code, content);
-        let result = if let Some(limit) = deadline {
-            if std::time::Instant::now() < limit
-                && let Ok(result) = tokio::time::timeout_at(limit.into(), enqueue).await
-                && std::time::Instant::now() < limit
-            {
-                result
-            } else {
-                Err("postgres bridge work deadline exceeded".to_owned())
-            }
-        } else {
-            enqueue.await
-        };
-        lifecycle_enqueued(result, target, session_key, reason_code)
-    }
+    enqueue_lifecycle_notification_before(
+        pool,
+        target,
+        session_key,
+        reason_code,
+        content,
+        crate::utils::bridge_deadline::current(),
+    )
 }
 
 async fn enqueue_lifecycle_attempt(

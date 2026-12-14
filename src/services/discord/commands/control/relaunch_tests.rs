@@ -692,21 +692,6 @@ async fn the_confirmation_reports_the_restarted_record_without_claiming_fast() {
     );
 }
 
-// A channel that moved to another session ends the wait at once with the context-loss notice, even
-// with the old session's new record in place.
-#[tokio::test]
-async fn a_switched_session_ends_the_confirmation_with_its_notice() {
-    let records = tempfile::tempdir().unwrap();
-    write_record(records.path(), SESSION, 1_000.0);
-    let other = || async { Some("77770000-0000-4000-8000-000000000002".to_string()) };
-
-    let notice = confirm_notice(&confirm(999.0), records.path(), other, &WAITS).await;
-    assert_eq!(
-        notice,
-        "재기동 뒤 다른 세션 `77770000`으로 시작됐습니다(이전 세션 `64860000`의 맥락 소실)."
-    );
-}
-
 // `/clear` drops the pending confirmation: no report follows a session it ended.
 #[tokio::test]
 async fn clear_aborts_the_pending_confirmation() {

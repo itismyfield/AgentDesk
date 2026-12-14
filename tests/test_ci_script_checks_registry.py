@@ -54,6 +54,7 @@ SPLIT_INVENTORY = (
     ('guards', 'Dead-code suppression ratchet'),
     ('guards', 'Const bool switch ratchet'),
     ('guards', 'Rust try_get swallow ratchet (#9104)'),
+    ('guards', 'Retired PostgreSQL bridge symbols'),
     ('guards', 'Environment bool single parser'),
     ('guards', 'Discord log field-key drift guard (#4218)'),
     ('guards', 'Inflight blind-save ratchet guard (#4259)'),

@@ -429,7 +429,9 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
         Commands::Config { action } => exit_for_cli(match action {
             ConfigAction::Get => super::client::cmd_config_get(),
             ConfigAction::Set { json } => super::client::cmd_config_set(&json),
-            ConfigAction::Audit { dry_run } => super::client::cmd_config_audit(dry_run),
+            ConfigAction::Audit { dry_run } => {
+                super::direct::run_async(super::client::cmd_config_audit(dry_run))
+            }
             ConfigAction::SyncMcp => super::client::cmd_config_sync_mcp(),
         }),
         Commands::Api(ApiArgs { method, path, body }) => {
