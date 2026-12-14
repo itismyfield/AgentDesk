@@ -46,6 +46,8 @@ use o_input::{execute_before_effects as execute_intake_turn_core, hold_off_o_gat
 #[cfg(unix)]
 pub use o_input::{scope_key::WorkerScopeKey, take_before_effects};
 
+const EMPTY_QUEUE_FALLBACK: Duration = Duration::from_secs(15);
+
 #[derive(Default)]
 struct MarkDoneMissCounters {
     stamp_handoff_observed: AtomicU64,
@@ -594,7 +596,7 @@ pub async fn run_intake_worker_loop<S: IntakeHost>(
         target_instance_id,
         provider,
         claim_owner,
-        fallback_ms = pg_wakeup::FALLBACK.as_millis() as u64,
+        fallback_ms = EMPTY_QUEUE_FALLBACK.as_millis() as u64,
         retry_ms = config.retry_interval.as_millis() as u64,
         busy_ms = config.busy_poll_interval.as_millis() as u64,
         "[intake_worker] poll loop started"
@@ -623,7 +625,7 @@ pub async fn run_intake_worker_loop<S: IntakeHost>(
                     .instrument(crate::logging::pg_census::path("intake_worker"))
                     .await
                 {
-                    Ok(false) => (pg_wakeup::FALLBACK, true),
+                    Ok(false) => (EMPTY_QUEUE_FALLBACK, true),
                     Ok(true) => (config.retry_interval, true),
                     Err(error) => {
                         tracing::warn!(%error, "[intake_worker] pending work probe failed");

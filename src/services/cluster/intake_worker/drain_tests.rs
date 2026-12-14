@@ -3,6 +3,7 @@ use std::cell::RefCell;
 use std::future::Future;
 use std::pin::Pin;
 use std::task::{Context, Poll, Waker};
+use std::time::Duration;
 
 thread_local! {
     static ENDS_BETWEEN_WAITER_STEPS: RefCell<Option<IntakeWorkerTickGuard<'static>>> =
@@ -58,16 +59,35 @@ async fn empty_intake_worker_waits_past_short_poll_window_and_accepts_wake() {
     let mut idle = Box::pin(super::wait_for_intake_work(
         wake.notified(),
         &running,
-        std::time::Duration::from_millis(250),
-        crate::db::pg_wakeup::FALLBACK,
+        Duration::from_millis(250),
+        super::EMPTY_QUEUE_FALLBACK,
     ));
     assert!(
-        tokio::time::timeout(std::time::Duration::from_secs(5), &mut idle)
+        tokio::time::timeout(Duration::from_secs(5), &mut idle)
             .await
             .is_err()
     );
     wake.notify_one();
-    tokio::time::timeout(std::time::Duration::from_secs(1), idle)
+    tokio::time::timeout(Duration::from_secs(1), idle)
         .await
         .unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn empty_intake_worker_fallback_leaves_heartbeat_headroom_for_legacy_peers() {
+    let heartbeat =
+        Duration::from_secs(crate::config::ClusterConfig::default().heartbeat_interval_secs);
+    let legacy_ttl = Duration::from_secs(30);
+    assert_eq!(super::EMPTY_QUEUE_FALLBACK, Duration::from_secs(15));
+    tokio::time::timeout(
+        legacy_ttl - heartbeat,
+        super::wait_for_intake_work(
+            std::future::pending(),
+            &|| false,
+            super::IntakeWorkerConfig::default().busy_poll_interval,
+            super::EMPTY_QUEUE_FALLBACK,
+        ),
+    )
+    .await
+    .expect("empty queue must repoll within the legacy TTL minus one heartbeat");
 }
