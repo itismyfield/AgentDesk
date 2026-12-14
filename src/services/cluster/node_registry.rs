@@ -2,12 +2,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use futures::future::BoxFuture;
 use sqlx::{PgPool, Row};
 
 use crate::config::{ClusterConfig, ClusterRole, Config};
 use crate::db::postgres::AdvisoryLockLease;
-use crate::services::cluster::dispatch_hooks::DispatchQueueHooks;
 use crate::services::cluster::session_routing::worker_api_base_url_from_capabilities;
 
 pub mod force_kill;
@@ -118,11 +116,7 @@ fn auto_node_can_attempt_leadership(config: &Config) -> bool {
     })
 }
 
-pub async fn bootstrap(
-    config: &Config,
-    pg_pool: Option<PgPool>,
-    hooks: DispatchQueueHooks,
-) -> ClusterRuntime {
+pub async fn bootstrap(config: &Config, pg_pool: Option<PgPool>) -> ClusterRuntime {
     let instance_id = if config.cluster.enabled && pg_pool.is_some() {
         resolve_instance_id(&config.cluster)
     } else {
@@ -210,25 +204,6 @@ pub async fn bootstrap(
         tracing::warn!("[cluster] worker node registration failed: {error}");
     }
     super::readiness::spawn_probe(config.clone());
-    if should_wake_wait_queue_after_node_join(&leader_active) {
-        (hooks.wake_wait_queue)(
-            pool.clone(),
-            config.cluster.clone(),
-            "node_join",
-            "cluster_node_join",
-            None,
-        );
-    }
-
-    let stale_reassignment_pool = pool.clone();
-    let stale_reassignment_config = config.cluster.clone();
-    spawn_stale_claim_owner_reassignment_loop(
-        stale_reassignment_pool,
-        stale_reassignment_config,
-        leader_active.clone(),
-        hooks.reassign_stale_claim_owners,
-    );
-
     crate::services::resident_loops::spawn_resident(
         "cluster_db_probe",
         run_db_probe(
@@ -259,10 +234,6 @@ pub async fn bootstrap(
     };
     tracing::info!(cluster = %runtime.describe_for_log(), "[cluster] runtime bootstrapped");
     runtime
-}
-
-fn should_wake_wait_queue_after_node_join(leader_active: &AtomicBool) -> bool {
-    leader_active.load(Ordering::Acquire)
 }
 
 pub(crate) async fn run_leader_intake_retry_maintenance_once(
@@ -452,52 +423,6 @@ async fn run_db_probe(
     }
 }
 
-fn spawn_stale_claim_owner_reassignment_loop(
-    pool: PgPool,
-    cluster_config: ClusterConfig,
-    leader_active: Arc<AtomicBool>,
-    reassign: for<'a> fn(&'a PgPool, &'a ClusterConfig) -> BoxFuture<'a, Result<usize, String>>,
-) {
-    let interval_secs = cluster_config.heartbeat_interval_secs.max(1);
-    crate::services::resident_loops::spawn_resident("cluster_claim_reassignment", async move {
-        let mut interval = tokio::time::interval(Duration::from_secs(interval_secs));
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        // #3651: throttle for the backpressure yield log.
-        let mut last_pressure_log = Instant::now() - crate::db::postgres::BACKPRESSURE_LOG_THROTTLE;
-        loop {
-            interval.tick().await;
-            if !leader_active.load(Ordering::Acquire) {
-                continue;
-            }
-            // Defer the reassignment transaction until foreground pool pressure clears.
-            if crate::db::postgres::background_should_yield(&pool) {
-                if last_pressure_log.elapsed() >= crate::db::postgres::BACKPRESSURE_LOG_THROTTLE {
-                    tracing::warn!(
-                        "[cluster] yielding stale dispatch_outbox claim-owner reassignment to foreground under pool pressure"
-                    );
-                    last_pressure_log = Instant::now();
-                }
-                continue;
-            }
-            match reassign(&pool, &cluster_config).await {
-                Ok(0) => {}
-                Ok(count) => {
-                    tracing::info!(
-                        count,
-                        "[cluster] reassigned stale dispatch_outbox claim owners"
-                    );
-                }
-                Err(error) => {
-                    tracing::warn!(
-                        error,
-                        "[cluster] stale dispatch_outbox claim-owner reassignment failed"
-                    );
-                }
-            }
-        }
-    });
-}
-
 async fn mark_stale_worker_nodes_offline(
     pool: &PgPool,
     stale_threshold_secs: u64,
@@ -655,7 +580,6 @@ mod tests {
         AdvisoryLockLease, CLUSTER_LEADER_ADVISORY_LOCK_ID, ClusterRole, ClusterRuntime,
         LeaderLease, PgPool, WorkerNodeRegistration, auto_node_can_attempt_leadership,
         current_intake_retry_config, select_capability_route,
-        should_wake_wait_queue_after_node_join,
     };
     use crate::config::{BotConfig, ClusterIntakeRoutingMode, Config};
     use crate::db::test_postgres_db::TestPostgresDb;
@@ -675,15 +599,6 @@ mod tests {
             crate::config_live_reload::install(config.clone());
             assert_eq!(current_intake_retry_config().is_some(), expected);
         }
-    }
-
-    #[test]
-    fn node_join_wake_runs_only_on_leader() {
-        let leader = AtomicBool::new(true);
-        assert!(should_wake_wait_queue_after_node_join(&leader));
-
-        leader.store(false, Ordering::Release);
-        assert!(!should_wake_wait_queue_after_node_join(&leader));
     }
 
     #[test]

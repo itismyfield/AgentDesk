@@ -216,7 +216,6 @@ tmux() { return 0; }
 xattr() { return 0; }
 _launchd_domain() { echo "gui/501"; }
 _wait_release_stopped() { return 0; }
-_restore_policy_generation() { return 0; }
 _rollback_would_brick_on_migration() { return 1; }
 _rollback_would_revert_o_writer() { return 1; }
 _rollback_would_revert_o_ledger() { return 1; }

@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sqlx::{Acquire, PgPool, Row};
+use sqlx::{PgPool, Row};
 
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedLookup, HostedLookupKey, load_hosted_execution_pg,
@@ -111,32 +111,6 @@ fn resolve_blocking(pool: &PgPool, session_key: &str) -> Result<LegacyTarget, De
     .unwrap_or_else(|error| Err(defer("lookup_failed", error)))
 }
 
-pub(crate) fn session_command_target(
-    pg_pool: Option<&PgPool>,
-    session_key: &str,
-    op: &str,
-) -> Result<String, String> {
-    let resolved = match pg_pool {
-        None => Err(defer("lookup_failed", "postgres backend is required")),
-        Some(pool) => resolve_blocking(pool, session_key.trim()),
-    };
-    let deferral = match resolved {
-        Ok(legacy) => match legacy.tmux_name() {
-            Some(name) => return Ok(name.to_string()),
-            None => defer("host_unknown", "no tmux name"),
-        },
-        Err(deferral) => deferral,
-    };
-    let (reason, error) = match deferral.reason {
-        "herdr" => (
-            "herdr_unsupported",
-            format!("session.{op} is not supported for herdr sessions"),
-        ),
-        reason => (reason, format!("session.{op} refused: {}", deferral.detail)),
-    };
-    Err(json!({ "ok": false, "refused": true, "reason": reason, "error": error }).to_string())
-}
-
 fn deferred(deferral: Deferral) -> Value {
     json!({ "state": "unknown", "reason": deferral.reason, "detail": deferral.detail })
 }
@@ -191,10 +165,6 @@ pub struct RepairRequest {
     pub active_turn_nonce: Option<String>,
     pub observed: String,
     #[serde(default)]
-    pub fail_dispatch: bool,
-    #[serde(default)]
-    pub fail_reason: String,
-    #[serde(default)]
     pub clear_active_dispatch_id: bool,
 }
 
@@ -217,12 +187,8 @@ pub async fn repair_stale_session_pg(
         "dead" => HostLiveness::DeadOrAbsent,
         _ => HostLiveness::ProbeError,
     };
-    let effect = match request.fail_dispatch {
-        true => AutomaticEffect::FailDispatch,
-        false => AutomaticEffect::Clear,
-    };
     let change = StateChange::Automatic {
-        effect,
+        effect: AutomaticEffect::Clear,
         observed: Some(observed),
     };
     match guard_first_state_change(&legacy.target, change) {
@@ -233,40 +199,6 @@ pub async fn repair_stale_session_pg(
     let db =
         |what: &'static str| move |error: sqlx::Error| format!("{what} {session_key}: {error}");
     let mut tx = pool.begin().await.map_err(db("begin repair"))?;
-    let mut observability = Vec::new();
-    let (mut dispatch_changed, mut dispatch_error) = (0, None);
-    let fail_id = (request.active_dispatch_id.as_deref()).filter(|_| request.fail_dispatch);
-    if let Some(dispatch_id) = fail_id {
-        let mut savepoint = (&mut tx).begin().await.map_err(db("dispatch savepoint"))?;
-        let reason = json!({ "reason": request.fail_reason });
-        let failed = crate::dispatch::set_dispatch_status_on_pg_tx_async(
-            &mut savepoint,
-            dispatch_id,
-            "failed",
-            Some(&reason),
-            "js_dispatch_mark_failed_raw",
-            Some(&["pending", "dispatched"]),
-            false,
-            false,
-            Some(&mut observability),
-        )
-        .await;
-        match failed {
-            Ok(changed) => {
-                savepoint.commit().await.map_err(db("dispatch savepoint"))?;
-                dispatch_changed = changed;
-            }
-            Err(error) => {
-                savepoint
-                    .rollback()
-                    .await
-                    .map_err(db("dispatch savepoint"))?;
-                observability.clear();
-                dispatch_error = Some(error.to_string());
-            }
-        }
-    }
-
     let row = sqlx::query(
         "SELECT s.hosted_execution IS NULL AS legacy, s.active_dispatch_id,
                 s.active_turn_nonce IS NOT DISTINCT FROM $3 AS same_turn
@@ -292,8 +224,7 @@ pub async fn repair_stale_session_pg(
         }
         Some(row) => {
             let active: Option<String> = row.try_get("active_dispatch_id").ok().flatten();
-            let cleared_by_fail = dispatch_changed > 0 && active.is_none();
-            (active != request.active_dispatch_id && !cleared_by_fail).then_some("dispatch changed")
+            (active != request.active_dispatch_id).then_some("dispatch changed")
         }
     };
     if let Some(detail) = changed {
@@ -315,22 +246,9 @@ pub async fn repair_stale_session_pg(
     .rows_affected();
     tx.commit().await.map_err(db("commit repair"))?;
 
-    for event in observability {
-        event.emit();
-    }
-    if let Some(dispatch_id) = fail_id.filter(|_| dispatch_changed > 0) {
-        crate::services::dispatches::wait_queue::spawn_cached_constraint_release_wake(
-            pool.clone(),
-            "constraint_release",
-            dispatch_id.to_string(),
-            "dispatch_terminal_status",
-        );
-    }
     Ok(json!({
         "ok": true,
         "repaired": true,
         "rows_affected": rows_affected,
-        "dispatch_rows_affected": dispatch_changed,
-        "dispatch_error": dispatch_error,
     }))
 }

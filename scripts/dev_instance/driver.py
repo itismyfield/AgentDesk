@@ -12,7 +12,7 @@ import sys
 import time
 import uuid
 
-from . import discord_rest, driver_dispatch
+from . import discord_rest
 from .driver_admission import IdentityRefused, admit
 from .files import InstanceError, safe_absolute, _open_parent
 from .manifest import child_environment
@@ -88,7 +88,7 @@ def preserve_instance_log(manifest):
     return {'status': 'SAVED', 'path': relative, 'source_bytes': len(data), 'limit_bytes': limit, 'redacted': True}
 
 
-def run(base, instance_id, provider, timeout, *, identity_request=None, rest_factory=None, dispatch_request=None):
+def run(base, instance_id, provider, timeout, *, identity_request=None, rest_factory=None):
     if provider not in ('claude','codex') or type(timeout) not in (int,float) or not math.isfinite(timeout) or not 0<timeout<=600:
         return {'status':'UNEVALUABLE(identity)','transmissions':0}
     deadline = time.monotonic()+timeout
@@ -101,27 +101,16 @@ def run(base, instance_id, provider, timeout, *, identity_request=None, rest_fac
     summary = {'status':'UNEVALUABLE(admission)','input_source':'allowed_bot','human_input_coverage':False,
                'instance_id':instance_id,'nonce':admitted.run['nonce'],'head':manifest['head'],
                'authors':manifest['profile']['bots'],'transmissions':0,'transmission_attempts':0}
-    registrar = None
-    try:
-        registrar = driver_dispatch.Client(admitted, deadline, request=dispatch_request)
-        registration = registrar.create(provider)
-        summary.update(registration, registration_confirmed=True,
-                       registration_requests_started=registrar.requests_started)
-    except (InstanceError, OSError, ValueError, TypeError, KeyError):
-        summary.update(status='UNEVALUABLE(registration)', registration_confirmed=False,
-                       registration_requests_started=registrar.requests_started if registrar else 0)
-        return summary
     try:
         with load_assertions(manifest['profile']['bots']) as assertions:
             client = (rest_factory or discord_rest.Client)(admitted,deadline)
             parent = manifest['profile']['channels'][('claude','codex').index(provider)]
-            run_id = registration['dispatch_id']
             summary['transmission_attempts']=1
-            thread = client.create_thread(parent,'adk-test-'+run_id)
+            thread = client.create_thread(parent,'adk-test-'+instance_id)
             summary.update(thread_id=thread,transmissions=1)
             marker = 'ADK_INSTANCE_'+uuid.uuid4().hex
             summary['transmission_attempts']=2
-            message = client.send_prompt(thread,f'DISPATCH:{run_id}\nReply with exactly: {marker}')
+            message = client.send_prompt(thread,f'DISPATCH:{instance_id}\nReply with exactly: {marker}')
             summary.update(message_id=message,transmissions=2)
             window = assertions.Window(setup_marker_id=message)
             witness = None

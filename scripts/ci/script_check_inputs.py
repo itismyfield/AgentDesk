@@ -164,12 +164,6 @@ SOURCE_SCAN_INPUTS: dict[str, tuple[str, ...]] = {
         "tests/test_rust_lex.py",
         *RUST_SCAN_INPUTS,
     ),
-    "Run-owner raw owner-write allowlist": (
-        "scripts/check_run_owner_raw_writer_call_sites.py",
-        "tests/test_check_run_owner_raw_writer_call_sites.py",
-        "policies/**",
-        *RUST_SCAN_INPUTS,
-    ),
     "Rust test source wiring and PG classification": (
         "scripts/ci/rust_test_sources.py",
         "scripts/ci/pg_test_classifier.py",

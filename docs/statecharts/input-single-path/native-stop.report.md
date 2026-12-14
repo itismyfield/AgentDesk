@@ -132,7 +132,7 @@ SourceBefore의 두 위반은 같은 3단계 shortest path다.
 
 | 단계 | 모델 사실 | 기준 CBC 코드 대조 |
 |---|---|---|
-| 1 | ExternalOpen | 기존 Claude 세션이 있다. prelaunch는 `router/message_handler/provider_isolation.rs:153–164`에서 ClaudeTui의 transcript path를 미기입으로 두며, intake는 `intake_turn.rs:1933–1953`에서 그 seed와 token birth를 저장한다. |
+| 1 | ExternalOpen | 기존 Claude 세션이 있다. prelaunch는 `router/message_handler/provider_isolation.rs:153–164`에서 ClaudeTui의 transcript path를 미기입으로 두며, intake는 `intake_turn.rs:1636–1656`에서 그 seed와 token birth를 저장한다. |
 | 2 | LiveRootBeforeRuntimeReady | 실제 정상 submit receipt가 live root를 얻는다. `turn_bridge/mod.rs:243–249`의 observer와 `inflight/native_stop_pin.rs:21–32,208–247`은 `matches_owner`인 같은 birth의 accepted pin을 source 기입 이전에도 저장한다. |
 | 3 | Stop(denied) | `native_stop_pin.rs:44–53,97–100`의 `matches_source`는 output_path Some을 요구하고 `claude_stop_identity.rs:115–122`가 restored 판독 전 Err로 거절한다. `pinned_still_current(:179–185)`가 false가 되어 `turn_stop/native_stop.rs:376–409`에서 Escape0·미확인으로 끝난다. fixed는 fresh의 미기입만 분리해 live accepted pin/current source 검증을 유지하면서 Escape1을 허용한다. |
 

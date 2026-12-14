@@ -1,27 +1,22 @@
-//! An HTTP session force-kill of a Herdr execution, picked from the force-kill's own session read:
-//! the P11 terminate service retires it and the dispatch effects run under that service's exclusion.
-
 use axum::Json;
 use axum::http::StatusCode;
 use futures::FutureExt;
 use serde_json::{Value, json};
 
-use super::termination::session::{ForceKillRegistry, Prepared};
-use super::termination::task_effects::FORCE_KILL_RETRY_LIMIT;
+use super::termination::session::Prepared;
 use crate::app_state::AppState;
 use crate::db::dispatched_sessions::hosted_execution::http_force::herdr_execution;
 use crate::services::provider::ProviderKind;
-use crate::services::turn_orchestrator::{Expected, HttpTerminate};
+use crate::services::turn_orchestrator::Expected;
 
 mod effects;
 use effects::{HERDR_TERMINATE, HerdrKillEffects, KillInput, herdr_force_kill_effects};
 
 /// The answer when the force-kill's read picked a Claude/Codex Herdr execution its row owns, under
 /// the requested key and no other runtime channel, bound to that read's owner and dispatch.
-pub(super) async fn herdr_force_kill<R: ForceKillRegistry>(
+pub(super) async fn herdr_force_kill<R: crate::services::queue::CancelRegistry + 'static>(
     state: &AppState<R>,
     prepared: &Prepared<'_>,
-    retry: bool,
     reason: &str,
 ) -> Option<(StatusCode, Json<Value>)> {
     let hosted = prepared.hosted.as_ref()?;
@@ -44,13 +39,11 @@ pub(super) async fn herdr_force_kill<R: ForceKillRegistry>(
         state: state.clone(),
         pool: prepared.pool.clone(),
         session_key: key.to_string(),
-        agent_id: prepared.agent_id.clone(),
-        retry,
         reason: reason.to_string(),
     };
     let expected = Expected {
         owner: record.owner,
-        dispatch: dispatch.clone(),
+        dispatch,
         captured_dispatch: true,
     };
     let bound = (hosted.session_key.clone(), record.execution_nonce, expected);
@@ -60,14 +53,13 @@ pub(super) async fn herdr_force_kill<R: ForceKillRegistry>(
             move |exclusion| herdr_force_kill_effects(exclusion, input).boxed()
         })
         .await;
-    Some(answer(key, dispatch, outcome, effects))
+    Some(answer(key, outcome, effects))
 }
 
 /// Only a retire whose effects all applied is success; a run or effect that cannot say what it
 /// left is a server error, and every other refusal changed nothing.
 fn answer<R>(
     session_key: &str,
-    dispatch: Option<String>,
     (name, detail): (&'static str, String),
     effects: Option<HerdrKillEffects<R>>,
 ) -> (StatusCode, Json<Value>) {
@@ -94,11 +86,6 @@ fn answer<R>(
         "lifecycle_path": HERDR_TERMINATE,
         "queued_remaining": effects.queued_remaining,
         "queue_preserved": true,
-        "dispatch_failed": dispatch,
-        "retry_dispatch_id": effects.retry_dispatch_id,
-        "retry_limit": FORCE_KILL_RETRY_LIMIT,
-        "retry_skipped_reason": effects.retry_skipped_reason,
-        "queue_activation_requested": effects.activation_requested,
         "termination": termination,
     });
     (StatusCode::OK, Json(body))

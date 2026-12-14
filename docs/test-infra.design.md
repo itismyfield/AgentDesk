@@ -175,7 +175,7 @@ claim에 `input_source: allowed_bot`을 붙이고 아래 분기를 명시한다(
 | 인간과 다른 지점 | 코드 근거 | 시험·coverage 계약 |
 | --- | --- | --- |
 | bot identity·slash 분류 | `src/services/discord/router/intake_gate.rs:314`, `:352`, `:368`; `src/services/discord/router/intake_gate/gate.rs:84` | self 무시·허용 bot ID 검사, 등록 slash 텍스트 제외는 인간만. Driver의 command 결과를 인간 slash UX로 승격 금지 |
-| 텍스트 provenance admission | `src/services/discord/dispatch_policy.rs:126`, `:255`; `src/services/discord/router/intake_gate.rs:496` | 평문 Driver 입력은 통과한다고 가정하지 않음. 현재 허용되는 DISPATCH envelope로 보내고 실제 admission witness 확인 |
+| 텍스트 provenance admission | `src/services/discord/turn_admission.rs`의 `is_allowed_turn_sender`; `src/services/discord/router/intake_gate.rs:496` | 평문 Driver 입력은 통과한다고 가정하지 않음. 현재 허용되는 DISPATCH envelope로 보내고 실제 admission witness 확인 |
 | auth·취소 보존 | `src/services/discord/router/intake_gate.rs:514`, `:526` | auth bypass·preserve_on_cancel=false. 인간 인증/입력 보존 coverage0 |
 | 봇 전용 dedup | `src/services/discord/router/intake_gate.rs:767` | 30초 dedup이 있는 입력임을 기록. 인간 dedup과 동일하다고 주장하지 않음 |
 | 연속 입력 병합 | `src/services/discord/router/intake_gate.rs:832`; `src/services/discord/router/intake_gate/gate.rs:161` | bot은 병합하지 않음. 단일 입력 또는 명시한 병합 창 밖 간격으로 공통 경로 시험; 인간 병합 coverage0 |

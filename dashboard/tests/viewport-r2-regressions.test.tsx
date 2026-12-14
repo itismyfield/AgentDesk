@@ -12,11 +12,6 @@ import { AppTopBar } from "../src/app/AppTopBar";
 import { PRIMARY_ROUTES } from "../src/app/routes";
 import EmojiPicker from "../src/components/agent-manager/EmojiPicker";
 import EmojiPickerLibraryPanel from "../src/components/agent-manager/EmojiPickerLibraryPanel";
-import PipelineVisualEditor from "../src/components/agent-manager/PipelineVisualEditor";
-import PipelineVisualEditorPhaseGatePanel from "../src/components/agent-manager/PipelineVisualEditorPhaseGatePanel";
-import PipelineVisualEditorStatePanel from "../src/components/agent-manager/PipelineVisualEditorStatePanel";
-import PipelineVisualEditorToolbar from "../src/components/agent-manager/PipelineVisualEditorToolbar";
-import PipelineVisualEditorTransitionPanel from "../src/components/agent-manager/PipelineVisualEditorTransitionPanel";
 import { FilterChipGroup } from "../src/components/audit/AuditDetailFrame";
 import { TaskInspector } from "../src/components/campaigns/CampaignGroupInspector";
 import PipelineStatePicker from "../src/components/campaigns/PipelineStatePicker";
@@ -29,7 +24,6 @@ import { OnboardingWizardLayout, ONBOARDING_WIZARD_STYLES } from "../src/compone
 import { Step3AgentSelection } from "../src/components/onboarding/Step3AgentSelection";
 import { Step4ChannelSetup } from "../src/components/onboarding/Step4ChannelSetup";
 import { I18nProvider } from "../src/i18n";
-import type { PipelineConfigFull } from "../src/types";
 
 vi.mock("emoji-picker-react", () => ({
   default: ({ searchPlaceholder, searchClearButtonLabel }: { searchPlaceholder?: string; searchClearButtonLabel?: string }) => (
@@ -39,10 +33,6 @@ vi.mock("emoji-picker-react", () => ({
   ),
   EmojiStyle: { NATIVE: "native" },
   Theme: { DARK: "dark", LIGHT: "light" },
-}));
-
-vi.mock("../src/components/agent-manager/PipelineFlowCanvas", () => ({
-  default: () => <div data-testid="mock-flow-canvas" />,
 }));
 
 let container: HTMLDivElement;
@@ -338,78 +328,6 @@ describe("Round 2B viewport, overlay, focus & light theme regressions", () => {
     expect(issueLink.className).toContain("pointer-coarse:min-h-11");
   });
 
-  it("renders type=button on stage & toolbar actions and aria-label on stage name inputs in PipelineVisualEditorStagePanel", async () => {
-    const repo = "itismyfield/AgentDesk";
-    const pipeline: PipelineConfigFull = {
-      name: "default",
-      version: 1,
-      states: [{ id: "ready", label: "Ready" }],
-      transitions: [],
-      gates: {},
-      hooks: {},
-      events: {},
-      clocks: {},
-      phase_gate: { dispatch_to: "self", dispatch_type: "phase-gate" },
-    };
-
-    const storage = new Map<string, string>();
-    Object.defineProperty(window, "localStorage", {
-      configurable: true,
-      value: {
-        getItem: (key: string) => storage.get(key) ?? null,
-        setItem: (key: string, value: string) => storage.set(key, value),
-      },
-    });
-
-    vi.spyOn(api, "getEffectivePipeline").mockResolvedValue({
-      pipeline,
-      layers: { default: true, repo: false, agent: false },
-    });
-    vi.spyOn(api, "getRepoPipeline").mockResolvedValue({ repo, pipeline_config: null });
-    vi.spyOn(api, "getPipelineStages").mockResolvedValue([
-      {
-        id: "stage-1",
-        repo,
-        stage_name: "qa",
-        stage_order: 1,
-        provider: null,
-        skip_condition: null,
-        agent_override_id: null,
-        trigger_after: "review_pass",
-      },
-      {
-        id: "stage-2",
-        repo,
-        stage_name: "deploy",
-        stage_order: 2,
-        provider: null,
-        skip_condition: null,
-        agent_override_id: null,
-        trigger_after: "ready",
-      },
-    ]);
-
-    await render(<PipelineVisualEditor tr={(_ko, en) => en} locale="en" repo={repo} agents={[]} defaultCollapsed={false} />);
-
-    const stage1Input = container.querySelector<HTMLInputElement>('input[aria-label="Stage 1 name"]')!;
-    const stage2Input = container.querySelector<HTMLInputElement>('input[aria-label="Stage 2 name"]')!;
-    expect(stage1Input).not.toBeNull();
-    expect(stage1Input.value).toBe("qa");
-    expect(stage2Input).not.toBeNull();
-    expect(stage2Input.value).toBe("deploy");
-
-    const actionLabels = ["+ State", "+ Transition", "Phase Gate", "+ Stage", "Clear all stages", "↓ Later", "↑ Earlier", "Delete"];
-    for (const label of actionLabels) {
-      const button = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
-        (candidate) => candidate.textContent?.trim() === label,
-      );
-      expect(button, `Expected button "${label}"`).toBeTruthy();
-      expect(button!.getAttribute("type")).toBe("button");
-      expect(button!.className).toContain("max-[899px]:min-h-11");
-      expect(button!.className).toContain("pointer-coarse:min-h-11");
-    }
-  });
-
   it("uses theme tokens and 16px touch font classes in Step3AgentSelection and Step4ChannelSetup", async () => {
     const noop = () => undefined;
     const asyncNoop = async () => undefined;
@@ -570,122 +488,9 @@ describe("Round 2B viewport, overlay, focus & light theme regressions", () => {
     expect(dismissButton.className).toContain("pointer-coarse:h-11");
   });
 
-  it("associates every <label> with its <input>/<textarea> across PipelineVisualEditorPhaseGatePanel, StatePanel, and TransitionPanel", async () => {
-    const getByLabelText = (rootEl: HTMLElement, labelText: string): HTMLElement => {
-      const label = Array.from(rootEl.querySelectorAll("label")).find(
-        (el) => el.textContent?.trim() === labelText,
-      );
-      expect(label, `Missing <label> with text "${labelText}"`).toBeTruthy();
-      const htmlFor = label!.getAttribute("htmlFor") ?? label!.getAttribute("for");
-      if (htmlFor) {
-        const control = document.getElementById(htmlFor);
-        expect(control, `Missing control with id="${htmlFor}" for "${labelText}"`).not.toBeNull();
-        return control!;
-      }
-      const nested = label!.querySelector<HTMLElement>("input, textarea, select");
-      expect(nested, `Missing nested control inside <label> "${labelText}"`).not.toBeNull();
-      return nested!;
-    };
-
-    const draft: PipelineConfigFull = {
-      name: "default",
-      version: 1,
-      states: [{ id: "review", label: "Review", terminal: false }],
-      transitions: [{ from: "review", to: "done", type: "gated", gates: ["qa_gate"] }],
-      gates: { qa_gate: { type: "builtin", check: "review_verdict_pass", description: "QA check" } },
-      hooks: { review: { on_enter: ["OnReviewEnter"], on_exit: ["OnStateExit"] } },
-      events: {},
-      clocks: { review: { set: "started_at", mode: "coalesce" } },
-      phase_gate: { dispatch_to: "self", dispatch_type: "phase-gate" },
-    };
-
-    const mockCtx: any = {
-      tr: (_ko: string, en: string) => en,
-      isFsmVariant: false,
-      pipelineDraft: draft,
-      selectedState: draft.states[0],
-      selectedTransition: draft.transitions[0],
-      selectedTransitionIndex: 0,
-      selectedTransitionGates: ["qa_gate"],
-    };
-    const mockActions: any = {
-      updatePhaseGate: vi.fn(),
-      updateState: vi.fn(),
-      updateStateHooks: vi.fn(),
-      clearStateHooks: vi.fn(),
-      clearStateClock: vi.fn(),
-      updateStateClock: vi.fn(),
-      updateTransition: vi.fn(),
-      updateTransitionGates: vi.fn(),
-      addGate: vi.fn(),
-      updateGate: vi.fn(),
-    };
-
+  it("sets role=alert on OnboardingWizardLayout error", async () => {
     await render(
       <>
-        <div data-testid="phase-gate-panel">
-          <PipelineVisualEditorPhaseGatePanel ctx={mockCtx} actions={mockActions} />
-        </div>
-        <div data-testid="state-panel">
-          <PipelineVisualEditorStatePanel ctx={mockCtx} actions={mockActions} />
-        </div>
-        <div data-testid="transition-panel">
-          <PipelineVisualEditorTransitionPanel ctx={mockCtx} actions={mockActions} />
-        </div>
-      </>,
-    );
-
-    const phaseGateRoot = container.querySelector<HTMLElement>('[data-testid="phase-gate-panel"]')!;
-    expect((getByLabelText(phaseGateRoot, "Checked by (self = the entry's agent)") as HTMLInputElement).value).toBe("self");
-    expect((getByLabelText(phaseGateRoot, "Dispatch type") as HTMLInputElement).value).toBe("phase-gate");
-
-    const stateRoot = container.querySelector<HTMLElement>('[data-testid="state-panel"]')!;
-    expect((getByLabelText(stateRoot, "Label") as HTMLInputElement).value).toBe("Review");
-    expect((getByLabelText(stateRoot, "Terminal state") as HTMLInputElement).type).toBe("checkbox");
-    expect((getByLabelText(stateRoot, "on_enter hooks") as HTMLTextAreaElement).value).toBe("OnReviewEnter");
-    expect((getByLabelText(stateRoot, "on_exit hooks") as HTMLTextAreaElement).value).toBe("OnStateExit");
-    expect((getByLabelText(stateRoot, "Clock field") as HTMLInputElement).value).toBe("started_at");
-    expect((getByLabelText(stateRoot, "Clock mode") as HTMLInputElement).value).toBe("coalesce");
-
-    for (const clearLabel of ["Clear hooks", "Clear clock"]) {
-      const btn = Array.from(stateRoot.querySelectorAll("button")).find((b) => b.textContent?.trim() === clearLabel)!;
-      expect(btn.getAttribute("type")).toBe("button");
-      expect(btn.className).toContain("max-[899px]:min-h-11");
-      expect(btn.className).toContain("pointer-coarse:min-h-11");
-    }
-
-    const transitionRoot = container.querySelector<HTMLElement>('[data-testid="transition-panel"]')!;
-    expect((getByLabelText(transitionRoot, "Description") as HTMLInputElement).value).toBe("QA check");
-    const gateToggle = Array.from(transitionRoot.querySelectorAll("button")).find((b) => b.textContent?.trim() === "qa_gate")!;
-    expect(gateToggle.getAttribute("aria-pressed")).toBe("true");
-    const addGateBtn = Array.from(transitionRoot.querySelectorAll("button")).find((b) => b.textContent?.trim() === "+ Gate")!;
-    expect(addGateBtn.getAttribute("type")).toBe("button");
-  });
-
-  it("sets type=button and min-h-11 on SaveButton, aria-pressed on LevelSwitch, and role=alert on OnboardingWizardLayout error", async () => {
-    const toolbarCtx: any = {
-      tr: (_ko: string, en: string) => en,
-      isFsmVariant: false,
-      editorHelpText: "Help text",
-      selectedAgentDetail: null,
-      level: "repo",
-      selectedAgentId: "agent-1",
-      saving: false,
-      overrideExists: true,
-      hasVisibleChanges: true,
-    };
-    const toolbarActions: any = {
-      setLevel: vi.fn(),
-      setReloadKey: vi.fn(),
-      handleClearOverride: vi.fn(),
-      handleSave: vi.fn(),
-    };
-
-    await render(
-      <>
-        <div data-testid="toolbar-wrap">
-          <PipelineVisualEditorToolbar ctx={toolbarCtx} actions={toolbarActions} />
-        </div>
         <OnboardingWizardLayout
           step={0}
           totalSteps={5}
@@ -703,22 +508,6 @@ describe("Round 2B viewport, overlay, focus & light theme regressions", () => {
         />
       </>,
     );
-
-    const toolbarWrap = container.querySelector<HTMLElement>('[data-testid="toolbar-wrap"]')!;
-    const buttons = Array.from(toolbarWrap.querySelectorAll<HTMLButtonElement>("button"));
-    expect(buttons.length).toBeGreaterThanOrEqual(5);
-    for (const btn of buttons) {
-      expect(btn.getAttribute("type")).toBe("button");
-    }
-
-    const repoBtn = buttons.find((b) => b.textContent?.trim() === "Repository")!;
-    const agentBtn = buttons.find((b) => b.textContent?.trim() === "Agent")!;
-    expect(repoBtn.getAttribute("aria-pressed")).toBe("true");
-    expect(agentBtn.getAttribute("aria-pressed")).toBe("false");
-
-    const saveBtn = buttons.find((b) => b.textContent?.trim() === "Save changes")!;
-    expect(saveBtn.getAttribute("type")).toBe("button");
-    expect(saveBtn.className).toContain("min-h-11");
 
     const errorAlert = container.querySelector<HTMLElement>('[role="alert"]')!;
     expect(errorAlert).not.toBeNull();
