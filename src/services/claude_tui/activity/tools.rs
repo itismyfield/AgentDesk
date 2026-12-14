@@ -155,6 +155,7 @@ impl Tools {
         frame: &Frame,
         now: DateTime<Utc>,
         continuation: u64,
+        submitted_stream: bool,
     ) -> bool {
         let Some(turn) = &frame.turn else {
             return false;
@@ -168,7 +169,9 @@ impl Tools {
                     && self
                         .pairs
                         .get(&(turn.clone(), id.clone()))
-                        .is_some_and(|pair| !pair.complete && pair.pre.is_some_and(|at| now >= at))
+                        .map_or(submitted_stream, |pair| {
+                            !pair.complete && pair.pre.is_some_and(|at| now >= at)
+                        })
             })
     }
 }
@@ -184,6 +187,7 @@ mod tests {
                 len: 200,
                 modified: SystemTime::UNIX_EPOCH,
             },
+            input_floor: 0,
             turn: Some(Turn {
                 floor: 10,
                 prompt: Some("root-a".into()),
@@ -213,15 +217,18 @@ mod tests {
         let at = turn.at;
         let later = at + chrono::Duration::seconds(31);
         let mut pairs = Tools::default();
-        assert!(!pairs.open_for_stop(&frame, later, 0));
+        assert!(!pairs.open_for_stop(&frame, later, 0, false));
+        assert!(pairs.open_for_stop(&frame, later, 0, true));
         pairs.note(turn, "same-id", at, false);
-        assert!(!pairs.open_for_stop(&frame, at - chrono::Duration::seconds(1), 0));
-        assert!(pairs.open_for_stop(&frame, later, 0));
+        assert!(!pairs.open_for_stop(&frame, at - chrono::Duration::seconds(1), 0, false));
+        assert!(pairs.open_for_stop(&frame, later, 0, false));
         assert!(pairs.lease_end(&frame, later, 0).is_none());
-        assert!(!pairs.open_for_stop(&frame, later, 20));
+        assert!(!pairs.open_for_stop(&frame, later, 20, false));
+        assert!(!pairs.open_for_stop(&frame, later, 20, true));
         assert!(pairs.lease_end(&frame, at, 20).is_none());
         pairs.note(turn, "same-id", later, true);
-        assert!(!pairs.open_for_stop(&frame, later, 0));
+        assert!(!pairs.open_for_stop(&frame, later, 0, false));
+        assert!(!pairs.open_for_stop(&frame, later, 0, true));
     }
 
     #[test]

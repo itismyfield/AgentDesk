@@ -749,9 +749,17 @@ fn deliver(
             if !held() {
                 return Err(Holder);
             }
-            let foreground = (*provider == ProviderKind::Claude).then(|| {
-                ForegroundEvidence::observe(logical, &binding.output_path, Some(nonce), None)
-            });
+            let observe_foreground =
+                || ForegroundEvidence::observe(logical, &binding.output_path, Some(nonce), None);
+            let foreground = (*provider == ProviderKind::Claude).then(observe_foreground);
+            let judge = |evidence: ForegroundEvidence, screen: &str| {
+                evidence.for_herdr(
+                    &binding,
+                    nonce,
+                    identity.as_ref().and(state.turn_start.get()),
+                    screen,
+                )
+            };
             let mut generation = SpentOnUnwind {
                 generation: Some(
                     token
@@ -766,7 +774,7 @@ fn deliver(
             if current.output_path != binding.output_path || !identity_current() {
                 return Err(Identity);
             }
-            match provider {
+            let captured = match provider {
                 ProviderKind::Claude => {
                     let screen = target.capture(-160).ok_or_else(|| {
                         unread.set(match identity {
@@ -775,15 +783,12 @@ fn deliver(
                         });
                         unobserved()
                     })?;
-                    let phase = foreground.as_ref().ok_or(Unobserved)?.phase(Some(&screen));
+                    let (evidence, structured) = judge(foreground.ok_or(Unobserved)?, &screen);
+                    let phase = evidence.phase(Some(&screen));
                     if phase != ClaudeTuiInterruptPhase::ActiveGeneration {
                         if identity.is_none() {
                             return Err(unobserved());
                         }
-                        let structured =
-                            crate::services::tui_turn_state::runtime_binding_turn_state(
-                                provider, &current,
-                            );
                         let (ready, active, draft) = claude_tui_stop_pane_evidence(&screen);
                         idle.set(Some(idle_evidence::IdleEvidence::new(
                             token,
@@ -796,6 +801,7 @@ fn deliver(
                         )));
                         return Err(Idle);
                     }
+                    Some((evidence, screen))
                 }
                 ProviderKind::Codex => {
                     let screen = target.capture_ansi(-160).ok_or_else(|| {
@@ -805,14 +811,16 @@ fn deliver(
                     if !crate::services::codex_tui::input::herdr_turn_in_progress(&screen) {
                         return Err(Idle);
                     }
+                    None
                 }
                 _ => return Err(NotAdmitted),
-            }
+            };
             target.pin(HerdrMutation::Cancel).map_err(|_| Gate)?;
             if !identity_current()
                 || !source_current()
-                || foreground.as_ref().is_some_and(|evidence| {
-                    !evidence.still_active(logical, &binding.output_path, Some(nonce))
+                || captured.is_some_and(|(evidence, screen)| {
+                    let (now, _) = judge(observe_foreground(), &screen);
+                    !evidence.still_active(&now) || !now.current()
                 })
             {
                 target.discard_pin();

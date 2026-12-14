@@ -179,7 +179,7 @@ fn claude_stop_streaming_outlives_the_tool_lease_but_not_veto_or_turn_end() {
             |nonce| ForegroundEvidence::observe(session, path.to_str().unwrap(), Some(nonce), None);
         let evidence = observe(nonce);
         assert_eq!(evidence.phase(Some(screen)), ActiveGeneration);
-        assert!(evidence.still_active(session, path.to_str().unwrap(), Some(nonce)));
+        assert!(evidence.still_active(&observe(nonce)));
         assert_eq!(observe("replacement").phase(Some(screen)), Ambiguous);
         assert_eq!(evidence.phase(None), Ambiguous);
         assert_eq!(evidence.phase(Some("─\n❯ my draft\n─")), Ambiguous);
@@ -204,7 +204,7 @@ fn claude_stop_streaming_outlives_the_tool_lease_but_not_veto_or_turn_end() {
         .unwrap();
         assert_eq!(observe_claude_jsonl_turn_state(path), TuiTurnState::Idle);
         assert_eq!(observe(nonce).phase(Some("─\n❯\n─")), PromptReady);
-        assert!(!evidence.still_active(session, path.to_str().unwrap(), Some(nonce)));
+        assert!(!evidence.still_active(&observe(nonce)));
     });
 }
 

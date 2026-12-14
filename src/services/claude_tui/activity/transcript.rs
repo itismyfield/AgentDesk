@@ -26,6 +26,7 @@ pub(super) struct Invocation {
 pub(super) struct Frame {
     pub stamp: Stamp,
     pub turn: Option<Turn>,
+    pub input_floor: u64,
     pub uses: HashMap<String, Invocation>,
     pub results: HashSet<String>,
     pub terminal: u64,
@@ -60,6 +61,7 @@ pub(super) fn read(source: &Source, previous: Option<Frame>) -> Option<Frame> {
     let mut frame = previous.unwrap_or_else(|| Frame {
         stamp: stamp.clone(),
         turn: None,
+        input_floor: 0,
         uses: HashMap::new(),
         results: HashSet::new(),
         terminal: 0,
@@ -129,16 +131,23 @@ pub(super) fn read(source: &Source, previous: Option<Frame>) -> Option<Frame> {
             || interrupted;
         if terminal {
             frame.terminal = offset;
+            frame.input_floor = offset;
             frame.uses.clear();
             frame.progress = None;
             continue;
         }
         if row["type"] == "user" && results.is_empty() && row["isMeta"] != true {
+            if let Some(previous) = &frame.turn {
+                frame.input_floor = frame.input_floor.max(previous.floor + 1);
+            }
             frame.turn = time(&row).map(|at| Turn {
                 floor,
                 prompt: row["uuid"].as_str().map(str::to_owned),
                 at,
             });
+            if frame.turn.is_none() {
+                frame.input_floor = offset;
+            }
             frame.uses.clear();
             frame.results.clear();
             frame.terminal = 0;

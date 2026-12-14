@@ -10,6 +10,7 @@ mod tools;
 mod transcript;
 
 use crate::services::cluster::stream_relay::SourceFileIdentity;
+use crate::services::provider::cancel_token_claude_interrupt::HerdrTurnStart;
 use crate::services::session_host::{self, TmuxSourceAuthority};
 use chrono::{DateTime, Utc};
 pub use hooks::note_hook;
@@ -157,6 +158,7 @@ pub struct Snapshot {
     stamp: Option<Stamp>,
     expires: Option<DateTime<Utc>>,
     terminal: u64,
+    pending_stream_from: Option<u64>,
     release_stop: Option<(std::ops::Range<u64>, DateTime<Utc>)>,
 }
 impl Snapshot {
@@ -171,6 +173,7 @@ impl Snapshot {
             stamp: None,
             expires: None,
             terminal: 0,
+            pending_stream_from: None,
             release_stop: None,
         }
     }
@@ -225,6 +228,20 @@ impl Snapshot {
 
     pub fn same_turn(&self, other: &Self) -> bool {
         self.source == other.source && self.turn == other.turn
+    }
+
+    pub fn herdr_stream_matches(&self, start: &HerdrTurnStart) -> bool {
+        let (Some(source), Some(turn), Some(submitted)) =
+            (&self.source, &self.turn, start.submitted_at)
+        else {
+            return false;
+        };
+        self.pending_stream_from
+            .is_some_and(|floor| floor <= start.offset && start.offset <= turn.floor)
+            && start.execution_nonce == source.nonce
+            && start.source == source.path
+            && start.file.is_none_or(|file| file == source.file)
+            && turn.at >= submitted.max(source.visit)
     }
 
     /// Revalidate the watcher read and observation under the same source authority.
@@ -452,7 +469,10 @@ fn make_snapshot(
         return Snapshot::unknown();
     };
     let lease = entry.tools.lease_end(frame, now, entry.continuation);
-    let open = explicit_stop && entry.tools.open_for_stop(frame, now, entry.continuation);
+    let open = explicit_stop
+        && entry
+            .tools
+            .open_for_stop(frame, now, entry.continuation, false);
     let prompted = explicit_stop
         && frame
             .turn
@@ -469,6 +489,17 @@ fn make_snapshot(
         _ => None,
     };
     let coherent = !entry.tainted && frame.caught_up() && frame.turn.is_some();
+    let pending_stream = explicit_stop
+        && foreground == Foreground::Unknown
+        && coherent
+        && !entry.tools.uncertain()
+        && frame.terminal == 0
+        && (frame
+            .progress
+            .is_some_and(|(offset, at)| offset > entry.continuation && now >= at)
+            || entry
+                .tools
+                .open_for_stop(frame, now, entry.continuation, true));
     let background = if coherent {
         frame.children.state(&source)
     } else {
@@ -489,6 +520,7 @@ fn make_snapshot(
         revision: entry.revision,
         stamp: Some(frame.stamp.clone()),
         terminal: frame.terminal,
+        pending_stream_from: pending_stream.then_some(frame.input_floor),
         release_stop: None,
     }
 }
