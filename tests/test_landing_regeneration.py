@@ -16,6 +16,7 @@ import unittest
 from unittest.mock import patch
 
 import yaml
+from tests.test_fast_check_ci_wiring import action_id
 
 from scripts.ci.script_check_registry import registry_text
 from scripts.ci.test_list_merge import FORMATS
@@ -657,7 +658,7 @@ class LandingRequiredCI(unittest.TestCase):
         self.assertIn('"$PYTHON" scripts/landing/regen_after_merge.py --check --pr-head', block)
         upload = next(step for step in self.steps if step.get("name") == "Upload landing regeneration diff")
         self.assertEqual(upload["if"], "always()")
-        self.assertEqual(upload["uses"], "actions/upload-artifact@v4")
+        self.assertEqual(action_id(upload["uses"]), "actions/upload-artifact")
         self.assertEqual(upload["with"]["path"], "target/landing-regen/")
         self.assertEqual(upload["with"]["if-no-files-found"], "error")
         self.assertIn('if run_check contracts "Landing regeneration contracts"; then\n'

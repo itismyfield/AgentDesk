@@ -18,6 +18,7 @@ from unittest.mock import patch
 import yaml
 
 from scripts.ci import script_check_inputs as selector
+from tests.test_fast_check_ci_wiring import action_id
 from scripts.ci.nextest_required import SCRIPT_JOBS
 from scripts.ci.script_check_registry import check_files, registry_text, runner_prelude
 
@@ -292,14 +293,14 @@ class ScriptCheckInputSelection(unittest.TestCase):
         self.assertEqual(run["env"]["SCRIPT_CHECK_SELF_TESTS_ONLY"], "1")
         self.assertEqual(nightly["env"]["RUSTC_WRAPPER"], "sccache")
         sccache_action = "./.github/actions/sccache-or-nothing"
-        for action in ("dtolnay/rust-toolchain@master", sccache_action):
+        for action in ("dtolnay/rust-toolchain", sccache_action):
             with self.subTest(action=action):
-                setup = [step for step in job["steps"] if step.get("uses") == action]
+                setup = [step for step in job["steps"] if action_id(step.get("uses")) == action]
                 self.assertEqual(len(setup), 1, f"nightly credential bundle needs {action}")
                 self.assertNotIn("if", setup[0])
                 self.assertNotIn("continue-on-error", setup[0])
                 self.assertLess(job["steps"].index(setup[0]), job["steps"].index(run))
-                reference = next(step for step in pr_job["steps"] if step.get("uses") == action)
+                reference = next(step for step in pr_job["steps"] if action_id(step.get("uses")) == action)
                 if action == sccache_action:
                     action_config = yaml.safe_load((ROOT / sccache_action / "action.yml").read_text())
                     default = action_config["inputs"]["enabled"]["default"]

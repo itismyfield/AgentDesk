@@ -21,6 +21,7 @@ from pathlib import Path
 from unittest import mock
 
 import yaml
+from tests.test_fast_check_ci_wiring import action_id
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
@@ -467,8 +468,8 @@ class WorkflowStructure(unittest.TestCase):
         self.assertNotIn("concurrency", self.workflow)
         self.assertEqual(self.job["if"], "github.repository == 'itismyfield/AgentDesk' && github.ref == 'refs/heads/main'")
         self.assertEqual(self.job["timeout-minutes"], 5)
-        self.assertEqual({s["uses"] for s in self.job["steps"] if "uses" in s},
-                         {"actions/checkout@v4", "actions/setup-python@v5", "actions/upload-artifact@v4"})
+        self.assertEqual({action_id(s["uses"]) for s in self.job["steps"] if "uses" in s},
+                         {"actions/checkout", "actions/setup-python", "actions/upload-artifact"})
         self.assertNotIn("secrets.", WORKFLOW.read_text(encoding="utf-8"))
         for step in self.job["steps"]:
             self.assertNotIn("continue-on-error", step)

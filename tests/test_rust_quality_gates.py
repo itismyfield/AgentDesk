@@ -9,6 +9,7 @@ import tempfile
 import shutil
 import re
 from scripts.ci.script_check_registry import check_files, registry_text
+from tests.test_fast_check_ci_wiring import action_step_identity
 
 ROOT = Path(__file__).resolve().parents[1]
 RUN = """set -o pipefail
@@ -23,8 +24,8 @@ def valid(document):
     job = document["jobs"]["lint"]
     steps = job["steps"]
     lint = [s for s in steps if s.get("name") == "just lint"]
-    upload = [s for s in steps if s.get("name") == "Upload Clippy observation"]
-    return lint == [{"name": "just lint", "shell": "bash", "run": RUN}] and upload == [{"name": "Upload Clippy observation", "uses": "actions/upload-artifact@v4", "with": {"name": "clippy-observation-${{ github.sha }}", "path": "target/clippy-observation/", "if-no-files-found": "error"}}] and "continue-on-error" not in job and job.get("if") == "${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}"
+    upload = [action_step_identity(s) for s in steps if s.get("name") == "Upload Clippy observation"]
+    return lint == [{"name": "just lint", "shell": "bash", "run": RUN}] and upload == [{"name": "Upload Clippy observation", "uses": "actions/upload-artifact", "with": {"name": "clippy-observation-${{ github.sha }}", "path": "target/clippy-observation/", "if-no-files-found": "error"}}] and "continue-on-error" not in job and job.get("if") == "${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}"
 
 
 class QualityWiringTest(unittest.TestCase):
@@ -69,7 +70,7 @@ class QualityWiringTest(unittest.TestCase):
         job = document["jobs"]["lint"]
         lint = [s for s in job["steps"] if s.get("name") == "just lint"]
         self.assertEqual(lint, [{"name": "just lint", "shell": "bash", "run": PR_RUN, "env": {"CLIPPY_BASE_REF": "${{ github.event.pull_request.base.sha }}"}}])
-        self.assertEqual(job["steps"][0], {"uses": "actions/checkout@v4", "with": {"fetch-depth": 0}})
+        self.assertEqual(action_step_identity(job["steps"][0]), {"uses": "actions/checkout", "with": {"fetch-depth": 0, "persist-credentials": False}})
 
     def test_main_step_executes_same_argv_and_preserves_failures(self):
         with tempfile.TemporaryDirectory() as tmp:

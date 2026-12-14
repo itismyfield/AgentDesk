@@ -20,7 +20,7 @@ runs:
       id: ripgrep
       if: runner.environment == 'github-hosted'
       continue-on-error: true
-      uses: taiki-e/install-action@v2
+      uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02
       with:
         tool: ripgrep
     # A release download outage must not stop the workers; any packaged rg runs the runbook command.
@@ -46,7 +46,7 @@ runs:
           sudo apt-get install -y tmux
         fi
     - name: Install Rust toolchain
-      uses: dtolnay/rust-toolchain@master
+      uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
       with:
         toolchain: "1.94.1"
     - name: Check preinstalled cargo-nextest
@@ -59,13 +59,13 @@ runs:
       run: bash scripts/ci/preinstalled-tool.sh "$TOOL"
     - name: Install cargo-nextest
       if: steps.preinstalled_nextest.outputs.found != 'true'
-      uses: taiki-e/install-action@v2
+      uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02
       with:
         tool: cargo-nextest@0.9.149
     # The real-Herdr fixture tests read this pinned binary; the key carries version and digest.
     - name: Restore herdr test binary
       id: herdr_cache
-      uses: actions/cache@v4
+      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
       with:
         path: ${{ runner.temp }}/herdr-test-bin
         key: herdr-0.9.5-14d9e8bc8b4a-linux-x86_64

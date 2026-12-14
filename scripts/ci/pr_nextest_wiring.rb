@@ -1,6 +1,6 @@
 # Exact PR phase gates and worker wiring. Main and nightly keep their full sweep.
 module PrNextestWiring
-  TRUSTED_PR = "github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository".freeze
+  TRUSTED_PR = "github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]'".freeze
   SCRIPTS_RUNNER = "${{ fromJSON(#{TRUSTED_PR} && vars.ADK_CI_SCRIPTS_RUNNER == 'self-hosted' && '[\"self-hosted\",\"linux\",\"x64\",\"adk-test\"]' || '[\"ubuntu-24.04\"]') }}".freeze
   WORKER_RUNNER = <<~EXPR.split.join(" ").freeze
     ${{ fromJSON(#{TRUSTED_PR} &&
@@ -26,14 +26,14 @@ module PrNextestWiring
   NON_LIB_GATE = cache_gate("${{ !github.event.pull_request.draft && !cancelled() && needs.changes.outputs.rust_tests == 'true' }}", CACHE_MISS)
   MAIN_SWEEP_GATE = "${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}"
   FULL_SCRIPT_SELECTOR = "${{ needs.changes.outputs.sweep_proof == 'true' && 'full-sweep' || needs.changes.result }}"
-  CACHE_LOOKUP_SHA = "731f4982ba77ec7102e27b0cb51caa24fc84333a4b6c9534f7d4a388d34d5e8a"
-  MAIN_REUSE_JOB_SHA = "728d8ad7d403822671779e10e571ed153f5fce0fc769b6f66ed5c8322f0f2a56"
+  CACHE_LOOKUP_SHA = "a86087bac32385458a17f9e0324172817543a030687c658101e4291154bbee94"
+  MAIN_REUSE_JOB_SHA = "a8565ba7848c344bcbdbb280fa2545ced2ea71c6257b52d372db755eb27162b3"
 
   def self.proof_upload
     {
       "name" => "Upload reusable sweep evidence", "id" => "sweep_upload",
       "if" => "steps.sweep_proof.outcome == 'success'", "continue-on-error" => true,
-      "timeout-minutes" => 1, "uses" => "actions/upload-artifact@v4",
+      "timeout-minutes" => 1, "uses" => "actions/upload-artifact",
       "with" => {
         "name" => "nextest-reuse-${{ steps.sweep_proof.outputs.tree }}",
         "path" => "${{ runner.temp }}/nextest/plan/plan.json\n${{ runner.temp }}/nextest-results\n",
@@ -44,14 +44,14 @@ module PrNextestWiring
 
   GCP_BUILD = "${{ runner.environment == 'self-hosted' && vars.ADK_CI_BUILD_RUNNER != 'wsl' && vars.ADK_CI_BUILD_RUNNER != 'hosted' }}"
   MAIN_JOB_SHA = {
-    "rust_build" => "764c30ccd9bda3612b48194a4c9d7ff3518fcdbf32e5941b51c668b54e5a4043",
-    "rust_tests" => "be5533f7c9b5f4a723ca3bdbfdcdeeaa4a4d87ff75105267b8429a202b4a8355",
-    "test_evidence" => "e33db54573815b05b6fb731bf1dfe8331bb74f318c062d5bdbd87161d8955c77",
+    "rust_build" => "6eba7e7f824e7e7e3a9b72dd87c0e9aa14bf621bc95e422f46a613deddb7602d",
+    "rust_tests" => "b92334d95bfb44a51381727a21b7666fdf14535af6bbbf1c3cf5f1d467e5ce18",
+    "test_evidence" => "7562b38eecaef1289b0ec89afe90d490900ebde4d8fbe239939ee1097b653463",
   }.freeze
   NIGHTLY_JOB_SHA = {
-    "rust_build" => "14fd415465776392831efe1712e5d5284b1222bc116475d5f38cacc2a4e7f5ff",
-    "rust_tests" => "5bc09740aa0144f09a65526fd12b65050ef2fd59356f62be7b9956c5ddcc0758",
-    "test_evidence" => "3ff4dd30afd72a399fba01f9c22963d990e2a1ca97d46841786661f1ae911336",
+    "rust_build" => "a7b075f4affe06bbebea4eb0e4eda33c471a7d71e3dcaeae80882b3619d364d1",
+    "rust_tests" => "da9a8dd6b8ccf738ccc4cbce2d9b525bb8ab1892dd74b20fa5bda46e08652b33",
+    "test_evidence" => "7da5baa969b9cfed7ba59addec9114039151c0ed52d7cda92caf8b9a77dd75ed",
   }.freeze
 
   def self.matrix(job_id)
@@ -64,7 +64,7 @@ module PrNextestWiring
       "rust_build" => {
         "label" => "nextest build and plan job", "name" => "Rust tests build and plan",
         "needs" => "changes", "if" => BUILD_GATE, "runs_on" => runner,
-        "job_timeout_minutes" => 100, "job_sha256" => "e22e92658151e0cdd46eeb1b40d4a7cb7208ae4323131cb3eb503780c2140a8c",
+        "job_timeout_minutes" => 100, "job_sha256" => "c8ca1bd0dbe50c4bc94800d81208a340c07880fca61a64705a5359d501f576e3",
         "cargo_steps" => {
           "Disable remote compiler cache" => {
             "commands" => [%q{printf 'RUSTC_WRAPPER=\nSCCACHE_GHA_ENABLED=\nADK_CARGO_PRIORITY=1\n' >> "$GITHUB_ENV"}], "timeout_minutes" => nil,
@@ -106,7 +106,7 @@ module PrNextestWiring
       "base_compare" => {
         "label" => "nextest base comparison job", "name" => "Rust tests base comparison",
         "needs" => %w[changes rust_build], "if" => BUILT_GATE, "runs_on" => "ubuntu-24.04",
-        "job_timeout_minutes" => 60, "job_sha256" => "7fa99d4a509cb9871dfd93f4cc5da644ec1329281356be8cd3178f57ac79c924",
+        "job_timeout_minutes" => 60, "job_sha256" => "96e5dd591e7ba584fb04d71cf138e151446c25415ee3b756c38b751821e57cb5",
         "cargo_steps" => {
           # Dropping this step or changing its argv (a report-only diff) is rejected here.
           "Compare tests with the comparison base" => {
@@ -118,7 +118,7 @@ module PrNextestWiring
       "rust_scope" => {
         "label" => "nextest worker job", "name" => "Rust tests (worker ${{ matrix.worker }})",
         "needs" => %w[changes rust_build], "if" => SCOPE_GATE, "runs_on" => WORKER_RUNNER,
-        "job_timeout_minutes" => 75, "job_sha256" => "f435213792b0a92fabb625917455ba19ef233c4497c8e2f2d6dca8f7d13e41e6", "require_debug_env" => false,
+        "job_timeout_minutes" => 75, "job_sha256" => "abe734118e42794d728051a616df1dea595b3804629557cbdad814e137479f78", "require_debug_env" => false,
         "cargo_steps" => {
           "Verify archive and plan" => {
             "commands" => ['python3 scripts/ci/nextest_ci.py verify-archive --plan "$RUNNER_TEMP/nextest/plan/plan.json" --worker ${{ matrix.worker }} --archive "$RUNNER_TEMP/nextest/lib-tests.tar.zst" --config "$RUNNER_TEMP/nextest/plan/worker-${{ matrix.worker }}.toml" --sha "$GITHUB_SHA" --record "$RUNNER_TEMP/nextest-result"'],
@@ -133,7 +133,7 @@ module PrNextestWiring
       "rust_tests" => {
         "label" => "nextest worker job", "name" => "Rust tests (worker ${{ matrix.worker }})",
         "needs" => %w[changes rust_build rust_scope], "if" => SWEEP_GATE, "runs_on" => WORKER_RUNNER,
-        "job_timeout_minutes" => 75, "job_sha256" => "c04ef57fff8bfcc60975f428005686d52b46f158dbb0a9d6389ccdf8eee450ab", "require_debug_env" => false,
+        "job_timeout_minutes" => 75, "job_sha256" => "a32a7d152c35fc149e79f89754e6fd091e9d7d5d086597379a14a1dbc2127672", "require_debug_env" => false,
         "cargo_steps" => {
           "Verify archive and plan" => {
             "commands" => ['python3 scripts/ci/nextest_ci.py verify-archive --plan "$RUNNER_TEMP/nextest/plan/plan.json" --worker ${{ matrix.worker }} --archive "$RUNNER_TEMP/nextest/lib-tests.tar.zst" --config "$RUNNER_TEMP/nextest/plan/worker-${{ matrix.worker }}.toml" --sha "$GITHUB_SHA" --record "$RUNNER_TEMP/nextest-result"'],
@@ -148,7 +148,7 @@ module PrNextestWiring
       "test_evidence" => {
         "label" => "nextest evidence job", "name" => "Rust tests evidence",
         "needs" => %w[changes rust_build rust_scope rust_tests], "if" => EVIDENCE_GATE, "runs_on" => "ubuntu-24.04",
-        "job_timeout_minutes" => 15, "job_sha256" => "2cc53ba32dbccf0cac74b8dfd2f05a8f3f75a82b0634502e430a373d32b8141b", "require_debug_env" => false,
+        "job_timeout_minutes" => 15, "job_sha256" => "a0fde4beae2805c76e36fc9ead7ce810f2939b7e7d3f839a3c4248099db2a7c2", "require_debug_env" => false,
         "cargo_steps" => {
           "Audit worker results" => {
             "commands" => [

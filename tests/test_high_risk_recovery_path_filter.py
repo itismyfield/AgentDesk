@@ -54,7 +54,7 @@ class Workflow:
         blocks = []
         for job in self.jobs.values():
             for step in job.get("steps") or []:
-                if str(step.get("uses", "")).startswith("dorny/paths-filter"):
+                if str(step.get("uses", "")).partition("@")[0] == "dorny/paths-filter":
                     assert "predicate-quantifier" not in step["with"], "quantifier moved"
                     blocks.append(yaml.safe_load(step["with"]["filters"]))
         return tuple(blocks)

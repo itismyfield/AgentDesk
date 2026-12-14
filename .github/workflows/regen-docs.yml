@@ -11,18 +11,22 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
 jobs:
   regen:
+    permissions:
+      contents: write
+      pull-requests: write
     name: Regen inventory docs
+    if: github.ref == 'refs/heads/main' && github.ref_protected
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: main
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Configure git identity
         run: |
@@ -72,7 +76,7 @@ jobs:
           git checkout -b "$branch"
           git add ARCHITECTURE.md docs/generated/route-inventory.md docs/generated/worker-inventory.md docs/generated/env-reference.md docs/generated/cli-reference.md
           git commit -m "chore: regenerate inventory docs"
-          git push -u origin "$branch"
+          git -c credential.helper= -c 'credential.helper=!gh auth git-credential' push -u origin "$branch"
 
           gh pr create \
             --base main \

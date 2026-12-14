@@ -23,6 +23,7 @@ import unittest
 from pathlib import Path
 
 import yaml
+from tests.test_fast_check_ci_wiring import action_id
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PR_WORKFLOW = REPO_ROOT / ".github/workflows/ci-pr.yml"
@@ -1083,7 +1084,7 @@ class WorkflowWiringTests(unittest.TestCase):
 
     def test_comment_only_gate_requires_exactly_the_workflow_filters(self) -> None:
         jobs = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
-        step = next(s for s in jobs["changes"]["steps"] if s.get("uses") == "dorny/paths-filter@v3")
+        step = next(s for s in jobs["changes"]["steps"] if action_id(s.get("uses")) == "dorny/paths-filter")
         self.assertEqual(gate.REQUIRED_FILTERS, set(yaml.safe_load(step["with"]["filters"])))
 
 
