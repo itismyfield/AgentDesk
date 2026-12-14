@@ -13,7 +13,7 @@ use sqlx::PgPool;
 use super::herdr::BootPorts;
 use super::producer_error_test_support::{
     append, finish_provider, fixture_pin, fixture_runtime, load_hosted_record,
-    record_fixture_attempt, wait_for,
+    record_fixture_attempt, streaming_fixture, wait_for,
 };
 
 use super::*;
@@ -248,6 +248,21 @@ struct Fixture {
 impl Fixture {
     fn new(tag: &str, hosted: Option<Value>) -> Self {
         Self::with_root(tag, hosted, TestRuntimeRootGuard::new())
+    }
+
+    fn reconnecting(tag: &str) -> (Self, Arc<Launcher>, String, Started) {
+        let fixture = Self::new(tag, None);
+        let launcher = Arc::new(Launcher::default());
+        let (nonce, started) = reconnect::launch(&fixture, &launcher);
+        (fixture, launcher, nonce, started)
+    }
+
+    async fn required_hosted_json(&self) -> Value {
+        sqlx::query_scalar("SELECT hosted_execution FROM sessions WHERE channel_id=$1")
+            .bind(CHANNEL.to_string())
+            .fetch_one(&self.pool)
+            .await
+            .unwrap()
     }
 
     fn with_root(tag: &str, hosted: Option<Value>, root: TestRuntimeRootGuard) -> Self {
@@ -860,31 +875,14 @@ async fn herdr_dispatch_passes_each_channel_effort_to_claude_launch() {
     };
     let mut turn = StreamingTurn {
         pool: Some(&pool),
-        registration_origin: None,
-        agy_foreground: None,
-        shared: None,
-        provider: &ProviderKind::Claude,
-        prompt: "question",
-        session_id: None,
         working_dir: "/fixture",
-        system_prompt: None,
-        allowed_tools: &[],
-        cancel: Arc::new(CancelToken::new()),
-        codex_observation: None,
-        tmux_session_name: None,
-        teardown: None,
-        host: &host,
-        channel_id: CHANNEL,
-        model: None,
-        native_fast_mode: None,
-        effort: None,
-        codex_goals: None,
-        compact_percent: None,
-        compact_lower_bound_tokens: 0,
-        compact_token_limit: None,
-        dispatch_type: None,
-        force_fresh: false,
-        submission: None,
+        ..streaming_fixture(
+            &ProviderKind::Claude,
+            &host,
+            CHANNEL,
+            "question",
+            Arc::new(CancelToken::new()),
+        )
     };
     for effort in [
         None,

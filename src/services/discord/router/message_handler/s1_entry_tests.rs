@@ -49,8 +49,7 @@ async fn runtime(api_port: u16, channels: &[u64], workspace: &std::path::Path) -
     }
     let (proxy, gateway, server) = discord_mock::start(mock).await;
     let ctx = discord_mock::serenity_context(proxy, gateway).await;
-    let db = TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
+    let (db, pool) = discord::host_defer_gate::tests::postgres().await;
     let mut shared = discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
     let provider = ProviderKind::Claude;
     Arc::get_mut(&mut shared).unwrap().api_port = api_port;
@@ -89,6 +88,55 @@ async fn runtime(api_port: u16, channels: &[u64], workspace: &std::path::Path) -
         server,
     }
 }
+impl Runtime {
+    async fn close(self) {
+        self.server.abort();
+        let _ = self.server.await;
+        self.pool.close().await;
+        self.db.drop().await;
+    }
+}
+
+async fn clear_channel_label(shared: &discord::SharedData, channel: ChannelId) {
+    shared
+        .core
+        .lock()
+        .await
+        .sessions
+        .get_mut(&channel)
+        .unwrap()
+        .channel_name = None;
+}
+
+async fn await_settlement(
+    shared: &discord::SharedData,
+    provider: &ProviderKind,
+    channel: ChannelId,
+) {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while discord::inflight::load_inflight_state(provider, channel.get()).is_some()
+            || discord::mailbox_snapshot(shared, channel)
+                .await
+                .cancel_token
+                .is_some()
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+async fn reset_queue(shared: &discord::SharedData, provider: &ProviderKind, channel: ChannelId) {
+    shared
+        .mailbox(channel)
+        .replace_queue(
+            vec![],
+            discord::queue_persistence_context(shared, provider, channel),
+        )
+        .await;
+}
+
 fn request(channel: ChannelId) -> HumanInputRequest {
     request_for(channel, ProviderKind::Claude)
 }
@@ -203,12 +251,7 @@ async fn s1_real_missing_namespace_reaches_selected_tmux_start_pg() {
     };
     let _root = crate::config::TestRuntimeRootGuard::new();
     let _injection = injection_off();
-    // TUI bindings outside the writer selection hold their bodies, so these Legacy turns read the
-    // process-wide empty list instead.
-    let _legacy = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
-        crate::services::tui_o::cutover::test_override::CHANNELS_ENV,
-        std::ffi::OsStr::new("[]"),
-    );
+    let _legacy = allow_legacy_turn();
     let root = tempfile::tempdir().unwrap();
     let _binding = activity::BindingRoot::enter(root.path());
     // tmux reports the realpath of TMUX_TMPDIR (macOS /var -> /private/var); match it.
@@ -218,13 +261,10 @@ async fn s1_real_missing_namespace_reaches_selected_tmux_start_pg() {
     );
     let api = discord::admin_host_guard::tests::Recorder::start().await;
     let ids = [69_184_201, 69_184_202, 69_184_203, 69_184_204];
+    let runtime = runtime(api.port, &ids, root.path()).await;
     let Runtime {
-        shared,
-        registry,
-        pool,
-        db,
-        server,
-    } = runtime(api.port, &ids, root.path()).await;
+        shared, registry, ..
+    } = &runtime;
     let provider = ProviderKind::Claude;
     let agents: Vec<_> = ids.iter().enumerate().map(|(i,id)| serde_json::json!({
         "id":format!("fixture{i}"), "name":format!("fixture{i}"), "provider":"claude",
@@ -241,14 +281,7 @@ async fn s1_real_missing_namespace_reaches_selected_tmux_start_pg() {
     std::fs::write(path, serde_yaml::to_string(&config).unwrap()).unwrap();
     for (index, explicit) in [true, false, true, true].into_iter().enumerate() {
         let channel = ChannelId::new(ids[index]);
-        shared
-            .core
-            .lock()
-            .await
-            .sessions
-            .get_mut(&channel)
-            .unwrap()
-            .channel_name = None;
+        clear_channel_label(shared, channel).await;
         let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(channel.get());
         let socket = root.path().join(format!("explicit-{channel}"));
         let namespace = explicit.then(|| ChannelNamespace::new(channel.get(), socket.clone()));
@@ -292,8 +325,7 @@ async fn s1_real_missing_namespace_reaches_selected_tmux_start_pg() {
             }
             _ => panic!("unexpected namespace control: {first:?}"),
         };
-        let read =
-            discord::turn_presence::activity::activity_now(&shared, &provider, channel).await;
+        let read = discord::turn_presence::activity::activity_now(shared, &provider, channel).await;
         assert_eq!(
             read.activity,
             discord::turn_presence::activity::Activity::Idle,
@@ -356,7 +388,7 @@ async fn s1_real_missing_namespace_reaches_selected_tmux_start_pg() {
         *discord::turn_bridge::resume_pin_tests::BRIDGE_COMPLETION_PROBE
             .lock()
             .unwrap() = Some((channel, complete));
-        let delivery = turn_deliver::deliver_human_input(&registry, request(channel))
+        let delivery = turn_deliver::deliver_human_input(registry, request(channel))
             .await
             .unwrap();
         assert!(
@@ -370,7 +402,7 @@ async fn s1_real_missing_namespace_reaches_selected_tmux_start_pg() {
         assert_eq!(count.load(Ordering::SeqCst), 1);
         assert!(reported.exists());
         assert!(
-            discord::mailbox_snapshot(&shared, channel)
+            discord::mailbox_snapshot(shared, channel)
                 .await
                 .intervention_queue
                 .is_empty()
@@ -400,18 +432,7 @@ async fn s1_real_missing_namespace_reaches_selected_tmux_start_pg() {
             unsafe { libc::geteuid() },
             count.load(Ordering::SeqCst)
         );
-        tokio::time::timeout(Duration::from_secs(20), async {
-            while discord::inflight::load_inflight_state(&provider, channel.get()).is_some()
-                || discord::mailbox_snapshot(&shared, channel)
-                    .await
-                    .cancel_token
-                    .is_some()
-            {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .unwrap();
+        await_settlement(shared, &provider, channel).await;
         if reported.exists() {
             use std::os::unix::fs::FileTypeExt;
             assert!(
@@ -426,7 +447,7 @@ async fn s1_real_missing_namespace_reaches_selected_tmux_start_pg() {
         let before = probe.calls();
         let failure = inventory::observe_inventory(channel.get());
         let (mut entered, release, completion, extra) = arm(channel.get());
-        let held = turn_deliver::deliver_human_input(&registry, request(channel))
+        let held = turn_deliver::deliver_human_input(registry, request(channel))
             .await
             .unwrap();
         assert!(
@@ -441,7 +462,7 @@ async fn s1_real_missing_namespace_reaches_selected_tmux_start_pg() {
         ));
         assert_eq!(extra.load(Ordering::SeqCst), 0);
         assert!(discord::inflight::load_inflight_state(&provider, channel.get()).is_none());
-        let snapshot = discord::mailbox_snapshot(&shared, channel).await;
+        let snapshot = discord::mailbox_snapshot(shared, channel).await;
         assert!(snapshot.cancel_token.is_none());
         assert_eq!(snapshot.intervention_queue.len(), 1);
         assert!(reported.is_file(), "probe changed the failing path");
@@ -456,11 +477,7 @@ async fn s1_real_missing_namespace_reaches_selected_tmux_start_pg() {
             .take();
         drop(release);
         drop(completion);
-        let persistence = discord::queue_persistence_context(&shared, &provider, channel);
-        shared
-            .mailbox(channel)
-            .replace_queue(vec![], persistence)
-            .await;
+        reset_queue(shared, &provider, channel).await;
         std::fs::remove_file(&reported).unwrap();
         eprintln!(
             "S1_REAL_PROBE_FAILURE case={index} selected_io=0 queue=1 probe_calls={} skip=0",
@@ -468,10 +485,7 @@ async fn s1_real_missing_namespace_reaches_selected_tmux_start_pg() {
         );
         shared.mailboxes.remove_fixture_for_test(channel);
     }
-    server.abort();
-    let _ = server.await;
-    pool.close().await;
-    db.drop().await;
+    runtime.close().await;
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -487,12 +501,7 @@ async fn s1_fallback_only_and_restored_owner_only_live_hold_real_effects_pg() {
     };
     let _root = crate::config::TestRuntimeRootGuard::new();
     let _injection = injection_off();
-    // TUI bindings outside the writer selection hold their bodies, so these Legacy turns read the
-    // process-wide empty list instead.
-    let _legacy = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
-        crate::services::tui_o::cutover::test_override::CHANNELS_ENV,
-        std::ffi::OsStr::new("[]"),
-    );
+    let _legacy = allow_legacy_turn();
     let root = tempfile::tempdir().unwrap();
     let _namespace_root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
         "TMUX_TMPDIR",
@@ -501,13 +510,10 @@ async fn s1_fallback_only_and_restored_owner_only_live_hold_real_effects_pg() {
     let _binding = activity::BindingRoot::enter(root.path());
     let api = discord::admin_host_guard::tests::Recorder::start().await;
     let ids = [69_184_301, 69_184_302];
+    let runtime = runtime(api.port, &ids, root.path()).await;
     let Runtime {
-        shared,
-        registry,
-        pool,
-        db,
-        server,
-    } = runtime(api.port, &ids, root.path()).await;
+        shared, registry, ..
+    } = &runtime;
     let mut config:crate::config::Config=serde_yaml::from_str(&format!("server: {{}}\nagents:\n  - id: fixture\n    name: fixture\n    provider: claude\n    channels:\n      claude: {{id: '{}', name: s1-entry-{}, runtime: tui}}\n  - id: fixture2\n    name: fixture2\n    provider: claude\n    channels:\n      claude: {{id: '{}', name: s1-entry-{}, runtime: tui}}\ntui_o:\n  turn: {{all_owned: false}}\n",ids[0],ids[0],ids[1],ids[1])).unwrap();
     crate::services::tui_o::channel_policy::install(&config).unwrap();
     let config_path =
@@ -518,20 +524,13 @@ async fn s1_fallback_only_and_restored_owner_only_live_hold_real_effects_pg() {
         let channel = ChannelId::new(ids[index]);
         std::fs::write(&config_path, serde_yaml::to_string(&config).unwrap()).unwrap();
         crate::config_live_reload::install(config.clone());
-        shared
-            .core
-            .lock()
-            .await
-            .sessions
-            .get_mut(&channel)
-            .unwrap()
-            .channel_name = None;
+        clear_channel_label(shared, channel).await;
         let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(channel.get());
         let socket = root.path().join(format!("live-{channel}"));
         let namespace = ChannelNamespace::new(channel.get(), socket.clone());
         let trace = ChannelProbeTrace::new(channel.get());
         let positive =
-            discord::turn_presence::activity::activity_now(&shared, &provider, channel).await;
+            discord::turn_presence::activity::activity_now(shared, &provider, channel).await;
         assert_eq!(
             positive.activity,
             discord::turn_presence::activity::Activity::Idle,
@@ -539,7 +538,7 @@ async fn s1_fallback_only_and_restored_owner_only_live_hold_real_effects_pg() {
         );
         assert!(trace.calls() > 0);
         let (entered, release, complete, extra) = arm(channel.get());
-        let delivered = turn_deliver::deliver_human_input(&registry, request(channel))
+        let delivered = turn_deliver::deliver_human_input(registry, request(channel))
             .await
             .unwrap();
         assert!(
@@ -547,29 +546,8 @@ async fn s1_fallback_only_and_restored_owner_only_live_hold_real_effects_pg() {
             "same-fixture selected execution control: {delivered:?}"
         );
         finish_driver(channel.get(), entered, release, complete, extra).await;
-        tokio::time::timeout(Duration::from_secs(20), async {
-            loop {
-                if discord::inflight::load_inflight_state(&provider, channel.get()).is_none()
-                    && discord::mailbox_snapshot(&shared, channel)
-                        .await
-                        .cancel_token
-                        .is_none()
-                {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .unwrap();
-        shared
-            .core
-            .lock()
-            .await
-            .sessions
-            .get_mut(&channel)
-            .unwrap()
-            .channel_name = None;
+        await_settlement(shared, &provider, channel).await;
+        clear_channel_label(shared, channel).await;
         if restored {
             let mut binding = config.agents[index].channels.get("claude").unwrap().clone();
             if let crate::config::AgentChannel::Detailed(c) = &mut binding {
@@ -580,7 +558,7 @@ async fn s1_fallback_only_and_restored_owner_only_live_hold_real_effects_pg() {
         std::fs::write(&config_path, serde_yaml::to_string(&config).unwrap()).unwrap();
         crate::config_live_reload::install(config.clone());
         let absent_again =
-            discord::turn_presence::activity::activity_now(&shared, &provider, channel).await;
+            discord::turn_presence::activity::activity_now(shared, &provider, channel).await;
         assert_eq!(
             absent_again.activity,
             discord::turn_presence::activity::Activity::Idle,
@@ -621,17 +599,17 @@ async fn s1_fallback_only_and_restored_owner_only_live_hold_real_effects_pg() {
         );
         let before = trace.calls();
         let observed =
-            discord::turn_presence::activity::activity_now(&shared, &provider, channel).await;
+            discord::turn_presence::activity::activity_now(shared, &provider, channel).await;
 
         assert!(trace.calls() > before);
         let first = channel.get() + 1_000_000;
-        let persistence = discord::queue_persistence_context(&shared, &provider, channel);
+        let persistence = discord::queue_persistence_context(shared, &provider, channel);
         shared
             .mailbox(channel)
             .replace_queue(vec![row(first), row(first + 1)], persistence)
             .await;
         let taken =
-            discord::mailbox_take_next_automatic_intervention(&shared, &provider, channel).await;
+            discord::mailbox_take_next_automatic_intervention(shared, &provider, channel).await;
         assert!(taken.intervention.is_none());
         assert_eq!(
             observed.activity,
@@ -643,7 +621,7 @@ async fn s1_fallback_only_and_restored_owner_only_live_hold_real_effects_pg() {
             "known live ownership was not observed"
         );
         let (mut entered, release, completion, extra) = arm(channel.get());
-        let delivery = turn_deliver::deliver_human_input(&registry, request(channel))
+        let delivery = turn_deliver::deliver_human_input(registry, request(channel))
             .await
             .unwrap();
         assert!(
@@ -658,7 +636,7 @@ async fn s1_fallback_only_and_restored_owner_only_live_hold_real_effects_pg() {
             "a held observation reached selected execution"
         );
         assert_eq!(extra.load(Ordering::SeqCst), 0);
-        let snapshot = discord::mailbox_snapshot(&shared, channel).await;
+        let snapshot = discord::mailbox_snapshot(shared, channel).await;
         assert_eq!(
             snapshot
                 .intervention_queue
@@ -679,11 +657,7 @@ async fn s1_fallback_only_and_restored_owner_only_live_hold_real_effects_pg() {
             .take();
         drop(release);
         drop(completion);
-        let persistence = discord::queue_persistence_context(&shared, &provider, channel);
-        shared
-            .mailbox(channel)
-            .replace_queue(vec![], persistence)
-            .await;
+        reset_queue(shared, &provider, channel).await;
         lifetime.release();
         tokio::time::timeout(Duration::from_secs(10), async {
             while !matches!(
@@ -698,17 +672,10 @@ async fn s1_fallback_only_and_restored_owner_only_live_hold_real_effects_pg() {
         })
         .await
         .unwrap();
-        let persistence = discord::queue_persistence_context(&shared, &provider, channel);
-        shared
-            .mailbox(channel)
-            .replace_queue(vec![], persistence)
-            .await;
+        reset_queue(shared, &provider, channel).await;
         shared.mailboxes.remove_fixture_for_test(channel);
     }
-    server.abort();
-    let _ = server.await;
-    pool.close().await;
-    db.drop().await;
+    runtime.close().await;
 }
 
 struct SessionLifetime {
@@ -771,4 +738,11 @@ fn injection_off() -> [crate::config::TestEnvVarGuard; 2] {
         set("ADK_BUSY_INJECT", std::ffi::OsStr::new("0")),
         set("ADK_QUEUED_HEAD_INJECT", std::ffi::OsStr::new("0")),
     ]
+}
+
+fn allow_legacy_turn() -> crate::config::TestEnvVarGuard {
+    crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
+        crate::services::tui_o::cutover::test_override::CHANNELS_ENV,
+        std::ffi::OsStr::new("[]"),
+    )
 }

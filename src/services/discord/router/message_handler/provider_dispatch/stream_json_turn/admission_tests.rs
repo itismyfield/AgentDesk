@@ -70,6 +70,7 @@ fn only_the_exact_saved_discord_mailbox_claim_can_supply_the_input() {
 #[cfg(unix)]
 #[test]
 fn disabled_acp_dispatch_keeps_legacy_contract_without_relay() {
+    use crate::services::discord::router::message_handler::provider_dispatch::producer_error_test_support::streaming_fixture;
     use crate::services::provider_auth_profile::ProviderAuthOverlay;
     use crate::services::stream_json_cli::policy::ToolPolicy;
     use crate::services::turn_host::TurnHost;
@@ -104,32 +105,16 @@ fn disabled_acp_dispatch_keeps_legacy_contract_without_relay() {
         "short",
     ));
     let turn = StreamingTurn {
-        pool: None,
         registration_origin: Some(false),
         agy_foreground: Some(input),
-        shared: None,
-        provider: &ProviderKind::Antigravity,
-        prompt: "hello",
-        session_id: None,
         working_dir: workdir.path().to_str().unwrap(),
-        system_prompt: None,
-        allowed_tools: &[],
-        cancel: Arc::clone(&cancel),
-        codex_observation: None,
-        tmux_session_name: None,
-        teardown: None,
-        host: &TurnHost::Tmux,
-        channel_id: DESTINATION,
-        model: None,
-        native_fast_mode: None,
-        effort: None,
-        codex_goals: None,
-        compact_percent: None,
-        compact_lower_bound_tokens: 0,
-        compact_token_limit: None,
-        dispatch_type: None,
-        force_fresh: false,
-        submission: None,
+        ..streaming_fixture(
+            &ProviderKind::Antigravity,
+            &TurnHost::Tmux,
+            DESTINATION,
+            "hello",
+            Arc::clone(&cancel),
+        )
     };
     let request = ProviderTurnRequest {
         provider: ProviderKind::Antigravity,

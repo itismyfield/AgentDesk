@@ -10,21 +10,9 @@ use axum::http::StatusCode;
 const ORIGIN: &str = "i8422-wake-watch-origin";
 const DISCARDED: &str = "이 입력을 폐기했습니다";
 
-async fn hosted(pool: &sqlx::PgPool) -> HostedRecord {
-    let raw: Value =
-        sqlx::query_scalar("SELECT hosted_execution FROM sessions WHERE channel_id=$1")
-            .bind(CHANNEL.to_string())
-            .fetch_one(pool)
-            .await
-            .unwrap();
-    HostedRecord::decode(Some(&raw))
-}
-
 #[test]
 fn a_dead_bound_wake_watch_start_launches_fresh_and_delivers_once_pg() {
-    let fx = Fixture::new("dead-bound-cold-delivery", None);
-    let launcher = Arc::new(Launcher::default());
-    let (old_nonce, previous) = reconnect::launch(&fx, &launcher);
+    let (fx, _, old_nonce, previous) = Fixture::reconnecting("dead-bound-cold-delivery");
     let _registry = fx.rig.registry_on_this_thread();
     let _admission = open_admission();
     let _gate = discord::router::intake_gate::busy_inject::test_support::open_gate(CHANNEL);
@@ -64,7 +52,7 @@ fn a_dead_bound_wake_watch_start_launches_fresh_and_delivers_once_pg() {
     let pending = fx
         .rt
         .block_on(poll_within(
-            async || match hosted(&fx.pool).await {
+            async || match HostedRecord::decode(Some(&fx.required_hosted_json().await)) {
                 HostedRecord::Known(record)
                     if record.state == HostedState::Pending
                         && record.execution_nonce != old_nonce =>
@@ -91,7 +79,7 @@ fn a_dead_bound_wake_watch_start_launches_fresh_and_delivers_once_pg() {
     continue_create.send(()).unwrap();
     fx.rt
         .block_on(poll_within(
-            async || match hosted(&fx.pool).await {
+            async || match HostedRecord::decode(Some(&fx.required_hosted_json().await)) {
                 HostedRecord::Known(record)
                     if record.execution_nonce == pending.execution_nonce
                         && record.location.is_some() =>

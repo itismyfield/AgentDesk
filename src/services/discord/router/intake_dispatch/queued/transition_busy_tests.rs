@@ -177,6 +177,50 @@ impl Fixture {
             _ => panic!("real queued local admission required"),
         }
     }
+    fn disk(&self) -> Vec<Intervention> {
+        crate::services::turn_orchestrator::load_channel_pending_queue_for_tests(
+            &self.provider,
+            &self.shared.token_hash,
+            self.channel,
+        )
+        .0
+    }
+
+    fn dispatch_marker(&self) -> Option<(Intervention, Option<ChannelId>)> {
+        crate::services::turn_orchestrator::load_channel_pending_dispatch_marker(
+            &self.provider,
+            &self.shared.token_hash,
+            self.channel,
+        )
+    }
+
+    async fn block_transition(&self) -> tokio::sync::OwnedMutexGuard<()> {
+        self.shared
+            .session_transition_locks
+            .lock(self.channel)
+            .lock_owned()
+            .await
+    }
+
+    async fn new_upload(&self) {
+        self.shared
+            .core
+            .lock()
+            .await
+            .sessions
+            .get_mut(&self.channel)
+            .unwrap()
+            .pending_uploads
+            .push("U2".into());
+    }
+
+    async fn assert_only_new_upload(&self) {
+        assert_eq!(
+            self.shared.core.lock().await.sessions[&self.channel].pending_uploads,
+            ["U2"]
+        );
+    }
+
     async fn ids(&self) -> Vec<u64> {
         discord::mailbox_snapshot(&self.shared, self.channel)
             .await
@@ -224,26 +268,13 @@ async fn t1_a_busy_restores_original_uploads_and_new_lease() {
     f.enqueue(item(8_001_003)).await;
     let taken = f.take().await;
     let admitted = f.admit(&taken).await;
-    let held = f
-        .shared
-        .session_transition_locks
-        .lock(f.channel)
-        .lock_owned()
-        .await;
+    let held = f.block_transition().await;
     let (entered, release) = pause_upload_take(f.channel);
     let deps = f.deps();
     let finish = finish_admitted_queued_intake(&deps, admitted);
     let arrivals = async {
         entered.await.unwrap();
-        f.shared
-            .core
-            .lock()
-            .await
-            .sessions
-            .get_mut(&f.channel)
-            .unwrap()
-            .pending_uploads
-            .push("U2".into());
+        f.new_upload().await;
         release.send(()).unwrap();
     };
     let (result, ()) = tokio::time::timeout(Duration::from_secs(10), async {
@@ -307,19 +338,8 @@ async fn t1_a_busy_restores_original_uploads_and_new_lease() {
     assert_eq!(restored.queued_generation, original.queued_generation);
     assert_eq!(restored.created_at, original.created_at);
     assert!(snapshot.pending_user_dispatch.is_none());
-    assert!(
-        crate::services::turn_orchestrator::load_channel_pending_dispatch_marker(
-            &f.provider,
-            &f.shared.token_hash,
-            f.channel
-        )
-        .is_none()
-    );
-    let (disk, _) = crate::services::turn_orchestrator::load_channel_pending_queue_for_tests(
-        &f.provider,
-        &f.shared.token_hash,
-        f.channel,
-    );
+    assert!(f.dispatch_marker().is_none());
+    let disk = f.disk();
     assert_eq!(
         disk.iter().map(|i| i.message_id.get()).collect::<Vec<_>>(),
         [8_001_002, 8_001_003]
@@ -373,10 +393,7 @@ async fn t1_a_busy_restores_original_uploads_and_new_lease() {
             .abs_diff(original.created_at.elapsed())
             < Duration::from_secs(1)
     );
-    assert_eq!(
-        f.shared.core.lock().await.sessions[&f.channel].pending_uploads,
-        ["U2"]
-    );
+    f.assert_only_new_upload().await;
     drop(held);
     let next = f.take().await;
     assert_eq!(next.intervention.unwrap().message_id, original.message_id);
@@ -418,11 +435,7 @@ async fn t1_b_selection_before_restore_must_not_take_tail() {
     assert!(result.selection_stale, "the observed physical head changed");
     assert!(result.dispatch_lease.is_none());
     assert_eq!(f.ids().await, [8_002_002, 8_002_003]);
-    let (disk, _) = crate::services::turn_orchestrator::load_channel_pending_queue_for_tests(
-        &f.provider,
-        &f.shared.token_hash,
-        f.channel,
-    );
+    let disk = f.disk();
     assert_eq!(
         disk.iter().map(|i| i.message_id.get()).collect::<Vec<_>>(),
         [8_002_002, 8_002_003]
@@ -433,14 +446,7 @@ async fn t1_b_selection_before_restore_must_not_take_tail() {
             .pending_user_dispatch
             .is_none()
     );
-    assert!(
-        crate::services::turn_orchestrator::load_channel_pending_dispatch_marker(
-            &f.provider,
-            &f.shared.token_hash,
-            f.channel
-        )
-        .is_none()
-    );
+    assert!(f.dispatch_marker().is_none());
     assert_eq!(
         f.take().await.intervention.unwrap().message_id.get(),
         8_002_002
@@ -461,12 +467,7 @@ async fn t4_failed_restore_holds_payload_until_sixty_second_retry() {
     let taken = f.take().await;
     let admitted = f.admit(&taken).await;
     drop(taken);
-    let _held = f
-        .shared
-        .session_transition_locks
-        .lock(f.channel)
-        .lock_owned()
-        .await;
+    let _held = f.block_transition().await;
     let (entered, release) = pause_upload_take(f.channel);
     let deps = f.deps();
     let mut finish = Box::pin(finish_admitted_queued_intake(&deps, admitted));
@@ -474,15 +475,7 @@ async fn t4_failed_restore_holds_payload_until_sixty_second_retry() {
         result = &mut finish => panic!("finish before upload barrier: {result:?}"),
         _ = entered => {}
     }
-    f.shared
-        .core
-        .lock()
-        .await
-        .sessions
-        .get_mut(&f.channel)
-        .unwrap()
-        .pending_uploads
-        .push("U2".into());
+    f.new_upload().await;
     crate::services::turn_orchestrator::test_support::fail_queue_saves(f.channel, 1);
     tokio::time::pause();
     release.send(()).unwrap();
@@ -529,10 +522,7 @@ async fn t4_failed_restore_holds_payload_until_sixty_second_retry() {
         withheld.intervention.is_none(),
         "only the owner lease prevents real-time orphan recovery"
     );
-    assert_eq!(
-        f.shared.core.lock().await.sessions[&f.channel].pending_uploads,
-        ["U2"]
-    );
+    f.assert_only_new_upload().await;
     assert_eq!(
         f.shared
             .restart
@@ -550,16 +540,9 @@ async fn t4_failed_restore_holds_payload_until_sixty_second_retry() {
         .unwrap();
     assert!(matches!(result, IntakeExecution::Deferred));
     assert_eq!(f.ids().await, [8_004_002, 8_004_003]);
-    let (disk, _) = crate::services::turn_orchestrator::load_channel_pending_queue_for_tests(
-        &f.provider,
-        &f.shared.token_hash,
-        f.channel,
-    );
+    let disk = f.disk();
     assert_eq!(disk[0].pending_uploads, ["U", "Q"]);
-    assert_eq!(
-        f.shared.core.lock().await.sessions[&f.channel].pending_uploads,
-        ["U2"]
-    );
+    f.assert_only_new_upload().await;
     f.shared.mailboxes.remove_fixture_for_test(f.channel);
 }
 
@@ -661,12 +644,7 @@ async fn race_lost_owner_returns_original_and_marker_before_exactly_one_executio
     assert!(matches!(outcome, IntakeExecution::Deferred));
     assert_eq!(f.ids().await, [original.message_id.get()]);
     assert!(
-        crate::services::turn_orchestrator::load_channel_pending_dispatch_marker(
-            &f.provider,
-            &f.shared.token_hash,
-            f.channel,
-        )
-        .is_some(),
+        f.dispatch_marker().is_some(),
         "owner return keeps durable marker"
     );
     let ctx = queue_dispatch::persistence_context(&f.shared, &f.provider, f.channel);

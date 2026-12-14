@@ -173,14 +173,7 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
         case,
         Read::Early | Read::Nameless | Read::Registered | Read::Unlooked
     );
-    let key = discord::adk_session::build_adk_session_key(
-        &rig.shared,
-        rig.channel,
-        &ProviderKind::Claude,
-        None,
-    );
-    let key = key.await.expect("channel session key");
-    discord::inflight::seed_session_row_keyed(&pool, &key, rig.channel.get(), None).await;
+    rig.seed_native_session(&pool, &ProviderKind::Claude).await;
     if matches!(case, Read::Nameless | Read::Registered | Read::Unlooked) {
         let mut core = rig.shared.core.lock().await;
         core.sessions.get_mut(&rig.channel).unwrap().channel_name = None;
@@ -208,11 +201,7 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
     fs::remove_file(&rig.transcript).unwrap();
     fs::hard_link(&native, &rig.transcript).unwrap();
     let append = |rows: &str| {
-        let mut file = fs::OpenOptions::new()
-            .append(true)
-            .open(&rig.transcript)
-            .unwrap();
-        std::io::Write::write_all(&mut file, rows.as_bytes()).unwrap();
+        rig.append_transcript(rows);
     };
     let shim = Shim::install(&rig);
     match case {
@@ -241,10 +230,7 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
             let pass = DrivePass::observe(&mut drive);
             FinalPass::Wake(drive.clone(), pass)
         });
-        let (completed, bridge) = tokio::sync::oneshot::channel();
-        *discord::turn_bridge::resume_pin_tests::BRIDGE_COMPLETION_PROBE
-            .lock()
-            .unwrap() = Some((rig.channel, completed));
+        let bridge = bridge_probe(rig.channel);
         // Observe the real handoff on subsequent production wakes as well as on the initial drive.
         let observed = drive.clone();
         discord::queue_io::cancel_backstop_test_support::set_owner_wake_for_tests(
@@ -421,10 +407,7 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
         }
         let final_pass = (case == Read::CachedSource)
             .then(|| FinalPass::Observe(DrivePass::observe(&mut drive).next_completion(None)));
-        let (completed, bridge) = tokio::sync::oneshot::channel();
-        *discord::turn_bridge::resume_pin_tests::BRIDGE_COMPLETION_PROBE
-            .lock()
-            .unwrap() = Some((rig.channel, completed));
+        let bridge = bridge_probe(rig.channel);
         wake(drive.clone());
         runs_once(
             &rig,
@@ -481,10 +464,7 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
             }
             append(IDLE);
         }
-        let (completed, bridge) = tokio::sync::oneshot::channel();
-        *discord::turn_bridge::resume_pin_tests::BRIDGE_COMPLETION_PROBE
-            .lock()
-            .unwrap() = Some((rig.channel, completed));
+        let bridge = bridge_probe(rig.channel);
         runs_once(&rig, &pool, ORIGIN, &mut settled, bridge, append, None).await;
         drop(rig);
         pool.close().await;
@@ -547,10 +527,7 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
         assert!(again.is_err(), "handed while unreadable: {again:?}");
     }
     assert!(events(&rig.renderer).is_empty());
-    let (completed, bridge) = tokio::sync::oneshot::channel();
-    *discord::turn_bridge::resume_pin_tests::BRIDGE_COMPLETION_PROBE
-        .lock()
-        .unwrap() = Some((rig.channel, completed));
+    let bridge = bridge_probe(rig.channel);
     match case {
         Read::LateBusy => append(IDLE),
         Read::Unlooked => rig.mock.heal_channel(id),
@@ -667,37 +644,15 @@ async fn runs_once(
     append: impl Fn(&str),
     final_pass: Option<FinalPass>,
 ) {
-    let outbox = pool.clone();
-    let worker = tokio::spawn(async move {
-        loop {
-            let sent = "UPDATE message_outbox SET status = 'sent' WHERE status = 'pending'";
-            let _ = sqlx::query(sent).execute(&outbox).await;
-            tokio::time::sleep(Duration::from_millis(200)).await;
-        }
-    });
+    let worker = drain_test_outbox(pool);
     let ran = next_settle(settled, &rig.trace).await;
     assert_eq!(ran, Ok(()), "{}", rig.trace.text());
-    wait("the start's own user row", || {
-        fs::read_to_string(&rig.transcript)
-            .unwrap()
-            .lines()
-            .any(|line| {
-                serde_json::from_str::<Value>(line).is_ok_and(|row| {
-                    row["type"] == "user"
-                        && row["message"]["content"]
-                            .as_str()
-                            .is_some_and(|s| s.contains(PROMPT))
-                })
-            })
-    });
+    wait_for_own_user_row(rig);
     let answer = json!({"type":"assistant","uuid":"own-answer","apiBlockIndex":0,"message":
         {"id":"own-answer","role":"assistant","content":[{"type":"text","text":"own turn answer"}],
         "stop_reason":"end_turn"}});
     append(&format!("{answer}\n{IDLE}"));
-    tokio::time::timeout(Duration::from_secs(90), bridge)
-        .await
-        .unwrap_or_else(|_| panic!("{}", rig.trace.text()))
-        .unwrap();
+    await_bridge(bridge, &rig.trace).await;
     let pass = match final_pass {
         Some(FinalPass::Observe(pass)) => Some(pass),
         Some(FinalPass::Wake(drive, pass)) => {

@@ -15,9 +15,7 @@ fn active_herdr_busy_input_rebinds_the_source_after_session_replacement_pg() {
         "prompt",
         "capture-unavailable",
     ] {
-        let fx = Fixture::new(&format!("busy-active-rebind-{case}"), None);
-        let launcher = Arc::new(Launcher::default());
-        let (_, started) = reconnect::launch(&fx, &launcher);
+        let (fx, _, _, started) = Fixture::reconnecting(&format!("busy-active-rebind-{case}"));
         let before = fx.rig.sends().len();
         let _registry = fx.rig.registry_on_this_thread();
         let _admission = open_admission();
@@ -183,9 +181,7 @@ fn active_herdr_busy_input_rebinds_the_source_after_session_replacement_pg() {
 
 #[test]
 fn a_managed_herdr_busy_input_observes_early_once_without_a_late_read_pg() {
-    let fx = Fixture::new("busy-early-entry", None);
-    let launcher = Arc::new(Launcher::default());
-    let (_, started) = reconnect::launch(&fx, &launcher);
+    let (fx, launcher, _, started) = Fixture::reconnecting("busy-early-entry");
     let before = fx.rig.sends().len();
     assert_eq!(before, 2);
     let _registry = fx.rig.registry_on_this_thread();
@@ -330,9 +326,7 @@ fn check_stale_release(mode: &str, aged: bool) {
     use crate::services::discord::router::thread_guard_test_api;
     use std::os::unix::fs::MetadataExt;
 
-    let fx = Fixture::new(&format!("stale-turn-release-{mode}"), None);
-    let launcher = Arc::new(Launcher::default());
-    let (_, started) = reconnect::launch(&fx, &launcher);
+    let (fx, _, _, started) = Fixture::reconnecting(&format!("stale-turn-release-{mode}"));
     let _registry = fx.rig.registry_on_this_thread();
     let _admission = open_admission();
     let intake = Intake::with_parked_writer(&fx, &started);

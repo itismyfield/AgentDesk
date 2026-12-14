@@ -497,18 +497,8 @@ async fn a_start_waiting_across_a_restart_runs_once_after_the_carried_row_closes
     assert_eq!(waiting, (vec![], vec![], 1), "{}", rig.trace.text());
 
     // The close archives the row and kicks the queue once, as carried_turn_close does.
-    let outbox = pool.clone();
-    let worker = tokio::spawn(async move {
-        loop {
-            let sent = "UPDATE message_outbox SET status = 'sent' WHERE status = 'pending'";
-            let _ = sqlx::query(sent).execute(&outbox).await;
-            tokio::time::sleep(Duration::from_millis(200)).await;
-        }
-    });
-    let (completed, bridge) = tokio::sync::oneshot::channel();
-    *discord::turn_bridge::resume_pin_tests::BRIDGE_COMPLETION_PROBE
-        .lock()
-        .unwrap() = Some((channel, completed));
+    let worker = drain_test_outbox(&pool);
+    let bridge = bridge_probe(channel);
     let file = inflight::inflight_state_path(
         &inflight::inflight_runtime_root().unwrap(),
         &ProviderKind::Claude,
@@ -527,19 +517,7 @@ async fn a_start_waiting_across_a_restart_runs_once_after_the_carried_row_closes
         channel,
         "carried_turn_closed",
     );
-    wait("the start's own user row", || {
-        fs::read_to_string(&rig.transcript)
-            .unwrap()
-            .lines()
-            .any(|line| {
-                serde_json::from_str::<Value>(line).is_ok_and(|row| {
-                    row["type"] == "user"
-                        && row["message"]["content"]
-                            .as_str()
-                            .is_some_and(|s| s.contains(PROMPT))
-                })
-            })
-    });
+    wait_for_own_user_row(&rig);
     let mut native = fs::OpenOptions::new()
         .append(true)
         .open(&rig.transcript)
@@ -550,10 +528,7 @@ async fn a_start_waiting_across_a_restart_runs_once_after_the_carried_row_closes
     std::io::Write::write_all(&mut native, format!("{answer}\n").as_bytes()).unwrap();
     let end = json!({"type":"system","subtype":"turn_duration"});
     std::io::Write::write_all(&mut native, format!("{end}\n").as_bytes()).unwrap();
-    tokio::time::timeout(Duration::from_secs(90), bridge)
-        .await
-        .unwrap_or_else(|_| panic!("{}", rig.trace.text()))
-        .unwrap();
+    await_bridge(bridge, &rig.trace).await;
     tokio::time::sleep(Duration::from_secs(6)).await;
     worker.abort();
     let enters = events(&rig.renderer)
@@ -580,3 +555,63 @@ async fn a_start_waiting_across_a_restart_runs_once_after_the_carried_row_closes
 mod native_read;
 #[path = "owner_input_single_marker_tests.rs"]
 mod single_marker;
+
+fn drain_test_outbox(pool: &sqlx::PgPool) -> tokio::task::JoinHandle<()> {
+    let outbox = pool.clone();
+    tokio::spawn(async move {
+        loop {
+            let sent = "UPDATE message_outbox SET status = 'sent' WHERE status = 'pending'";
+            let _ = sqlx::query(sent).execute(&outbox).await;
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    })
+}
+
+fn bridge_probe(channel: ChannelId) -> tokio::sync::oneshot::Receiver<()> {
+    let (completed, bridge) = tokio::sync::oneshot::channel();
+    *discord::turn_bridge::resume_pin_tests::BRIDGE_COMPLETION_PROBE
+        .lock()
+        .unwrap() = Some((channel, completed));
+    bridge
+}
+
+async fn await_bridge(bridge: tokio::sync::oneshot::Receiver<()>, trace: &Trace) {
+    tokio::time::timeout(Duration::from_secs(90), bridge)
+        .await
+        .unwrap_or_else(|_| panic!("{}", trace.text()))
+        .unwrap();
+}
+
+fn wait_for_own_user_row(rig: &IntakeRig) {
+    wait("the start's own user row", || {
+        fs::read_to_string(&rig.transcript)
+            .unwrap()
+            .lines()
+            .any(|line| {
+                serde_json::from_str::<Value>(line).is_ok_and(|row| {
+                    row["type"] == "user"
+                        && row["message"]["content"]
+                            .as_str()
+                            .is_some_and(|s| s.contains(PROMPT))
+                })
+            })
+    });
+}
+
+impl IntakeRig {
+    async fn seed_native_session(&self, pool: &sqlx::PgPool, provider: &ProviderKind) {
+        let key =
+            discord::adk_session::build_adk_session_key(&self.shared, self.channel, provider, None)
+                .await
+                .expect("channel session key");
+        discord::inflight::seed_session_row_keyed(pool, &key, self.channel.get(), None).await;
+    }
+
+    fn append_transcript(&self, rows: &str) {
+        let mut file = fs::OpenOptions::new()
+            .append(true)
+            .open(&self.transcript)
+            .unwrap();
+        std::io::Write::write_all(&mut file, rows.as_bytes()).unwrap();
+    }
+}

@@ -1,6 +1,9 @@
 //! A claimed intake's preservation decision reaches the turn it executes: a start called off after
 //! it claimed the channel hands its input back to the queue still marked to outlive a cancel.
 
+use crate::services::discord::router::message_handler::provider_dispatch::producer_error_test_support::{
+    block_on_foreign_row, blocked_pipe_root, pipe_shared,
+};
 use super::*;
 use crate::services::discord::admin_host_guard::tests::api_child;
 use crate::services::discord::inflight;
@@ -31,29 +34,13 @@ struct Host {
     discord: MockDiscord,
     shared: Arc<SharedData>,
     _workspace: tempfile::TempDir,
-    _env: Vec<crate::config::TestEnvVarGuard>,
+    _env: [crate::config::TestEnvVarGuard; 3],
     _root: crate::config::TestRuntimeRootGuard,
 }
 
 impl Host {
     async fn new(channels: &[ChannelId]) -> Self {
-        let root = crate::config::TestRuntimeRootGuard::new();
-        let runtime_root = crate::services::discord::runtime_store::agentdesk_root().unwrap();
-        let config_path = crate::runtime_layout::config_file_path(&runtime_root);
-        std::fs::create_dir_all(config_path.parent().unwrap()).unwrap();
-        let body = "server: {}\ndata: {dir: data}\nagents: []\nproviders: {claude: {tui_hosting: false}}\n";
-        std::fs::write(&config_path, body).unwrap();
-        let set = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock;
-        let env = vec![
-            set("AGENTDESK_CONFIG", config_path.as_os_str()),
-            set("ADK_INTAKE_ROUTING_MODE", "disabled".as_ref()),
-            set("ADK_TEST_CODEX_PROMOTE_READY", "1".as_ref()),
-        ];
-        let boot = serde_json::from_value(serde_json::json!({"server": {}, "agents": [],
-            "providers": {"claude": {"tui_hosting": false}}}))
-        .unwrap();
-        crate::services::tui_o::channel_policy::install(&boot).unwrap();
-        crate::services::provider_hosting::install_provider_hosting_config(&boot);
+        let (root, env) = blocked_pipe_root();
         let next = AtomicU64::new(980_001);
         let discord = MockDiscord::start_with(Arc::new(move |method: &Method, path: &str| {
             let channel: u64 = path
@@ -67,37 +54,16 @@ impl Host {
             })
         }))
         .await;
-        crate::services::discord::internal_api::init(discord.port, None);
-        let mut shared = crate::services::discord::make_shared_data_for_tests();
-        let own = Arc::get_mut(&mut shared).unwrap();
-        own.provider = ProviderKind::Claude;
-        own.api_port = discord.port;
-        shared.settings.write().await.provider = ProviderKind::Claude;
+        let shared = pipe_shared(discord.port).await;
         let workspace = tempfile::tempdir().unwrap();
         for &channel in channels {
-            crate::services::discord::host_defer_gate::tests::map_channel(&shared, channel, "")
-                .await;
-            let mut core = shared.core.lock().await;
-            let session = core.sessions.get_mut(&channel).unwrap();
-            session.channel_name = Some(format!("preserve-cancel-{channel}"));
-            session.current_path = Some(workspace.path().display().to_string());
-            drop(core);
-            let mut external = inflight::InflightTurnState::new(
-                ProviderKind::Claude,
-                channel.get(),
-                None,
-                0,
-                0,
-                channel.get() + 90,
-                "subagent report".to_string(),
-                None,
-                None,
-                None,
-                None,
-                0,
-            );
-            external.turn_source = inflight::TurnSource::ExternalInput;
-            inflight::save_inflight_state_create_new(&external).expect("external row");
+            block_on_foreign_row(
+                &shared,
+                channel,
+                format!("preserve-cancel-{channel}"),
+                workspace.path(),
+            )
+            .await;
         }
         Self {
             discord,

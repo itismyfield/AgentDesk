@@ -481,19 +481,19 @@ fn rr_preclaim_first_ingress_before_reader_recovers_and_submits_the_same_q_pg() 
     assert_ne!(record.execution_nonce, case.case.nonce);
 }
 
+fn unexpected_launch(claim: owner::OwnerTurn, _: &str) -> Result<(), String> {
+    let reason = "unexpected root recovery launch";
+    claim.defer_before_submit(reason);
+    Err(reason.into())
+}
+
 #[test]
 fn rr_preclaim_policy_held_keeps_the_unclaimed_front_and_owes_no_screen_notice_pg() {
     let case = PolicyCase::new("rr-preclaim-held", Some(8), true, false, false);
     let shared = case.case.shared.clone();
     let channel = ChannelId::new(CHANNEL);
     let _wake = WakeCapture::install(channel);
-    let _launch = owner::install_root_recovery_launch(
-        channel,
-        Box::new(|claim, _| {
-            claim.defer_before_submit("unexpected root recovery launch");
-            Err("unexpected root recovery launch".into())
-        }),
-    );
+    let _launch = owner::install_root_recovery_launch(channel, Box::new(unexpected_launch));
     let before = case.case.effects();
     case.case.fx.rt.block_on(ingress::ADOPTS.scope(true, async {
         let (requests, _http) =

@@ -1,6 +1,9 @@
 //! Refused starts through the real intake and kickoff entries leave none of their own placeholders;
 //! the admitted start ends in one answer.
 
+use crate::services::discord::router::message_handler::provider_dispatch::producer_error_test_support::{
+    block_on_foreign_row, blocked_pipe_root, pipe_shared,
+};
 use super::super::super::provider_dispatch::{COUNTED_DISPATCHES, INPUT_PROMPT_PROBE};
 use super::*;
 use crate::services::discord::admin_host_guard::tests::api_child;
@@ -134,66 +137,22 @@ struct Host {
 
 /// A Claude pipe channel whose durable row, anchored on its own message, belongs to another turn.
 async fn blocked_host(channel: u64) -> Host {
-    let root = crate::config::TestRuntimeRootGuard::new();
-    let runtime_root = crate::services::discord::runtime_store::agentdesk_root().unwrap();
-    let config_path = crate::runtime_layout::config_file_path(&runtime_root);
-    std::fs::create_dir_all(config_path.parent().unwrap()).unwrap();
-    std::fs::write(
-        &config_path,
-        "server: {}\ndata: {dir: data}\nagents: []\nproviders: {claude: {tui_hosting: false}}\n",
-    )
-    .unwrap();
-    let config = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-        "AGENTDESK_CONFIG",
-        &config_path,
-    );
-    let routing = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
-        "ADK_INTAKE_ROUTING_MODE",
-        "disabled".as_ref(),
-    );
-    // No tmux host backs this fixture; the hosted-TUI probe would otherwise park every kickoff.
-    let ready = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
-        "ADK_TEST_CODEX_PROMOTE_READY",
-        "1".as_ref(),
-    );
-    let boot = serde_json::from_value(serde_json::json!({"server": {}, "agents": [], "providers": {"claude": {"tui_hosting": false}}})).unwrap();
-    crate::services::tui_o::channel_policy::install(&boot).unwrap();
-    crate::services::provider_hosting::install_provider_hosting_config(&boot);
+    let (root, [config, routing, ready]) = blocked_pipe_root();
     let blocker_anchor = channel + 90;
     let channel = ChannelId::new(channel);
     let seeded = BTreeMap::from([(blocker_anchor, "blocker turn".to_string())]);
     let discord = Discord::start(channel, seeded).await;
-    crate::services::discord::internal_api::init(discord.mock.port, None);
-    let mut shared = crate::services::discord::make_shared_data_for_tests();
-    let own = Arc::get_mut(&mut shared).unwrap();
-    own.provider = ProviderKind::Claude;
-    own.api_port = discord.mock.port;
-    shared.settings.write().await.provider = ProviderKind::Claude;
+    let shared = pipe_shared(discord.mock.port).await;
     let workspace = tempfile::tempdir().unwrap();
-    crate::services::discord::host_defer_gate::tests::map_channel(&shared, channel, "").await;
-    {
-        let mut core = shared.core.lock().await;
-        let session = core.sessions.get_mut(&channel).unwrap();
-        session.channel_name = Some(format!("start-placeholder-{channel}"));
-        session.current_path = Some(workspace.path().display().to_string());
-    }
+    let anchor = block_on_foreign_row(
+        &shared,
+        channel,
+        format!("start-placeholder-{channel}"),
+        workspace.path(),
+    )
+    .await;
+    assert_eq!(anchor, blocker_anchor);
     let provider = ProviderKind::Claude;
-    let mut blocker = inflight::InflightTurnState::new(
-        provider.clone(),
-        channel.get(),
-        None,
-        0,
-        0,
-        blocker_anchor,
-        "subagent report".to_string(),
-        None,
-        None,
-        None,
-        None,
-        0,
-    );
-    blocker.turn_source = inflight::TurnSource::ExternalInput;
-    inflight::save_inflight_state_create_new(&blocker).expect("blocker row");
     *COUNTED_DISPATCHES.lock().unwrap() = Some((channel.get(), 0));
     Host {
         discord,

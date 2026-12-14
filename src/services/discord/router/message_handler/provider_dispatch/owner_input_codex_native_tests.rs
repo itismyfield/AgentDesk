@@ -146,19 +146,13 @@ async fn codex_start(id: u64, by: By, case: Rollout) {
         let holds = state["readiness_holds"].as_array().into_iter().flatten();
         holds.map(|hold| hold["cause"].clone()).collect()
     };
-    let key = discord::adk_session::build_adk_session_key(&rig.shared, rig.channel, &codex, None);
-    let key = key.await.expect("channel session key");
-    discord::inflight::seed_session_row_keyed(&pool, &key, rig.channel.get(), None).await;
+    rig.seed_native_session(&pool, &codex).await;
     let append = |rows: &str| {
         // A step with no records only lets the watch read the pane again; its file may be gone.
         if rows.is_empty() {
             return;
         }
-        let mut file = fs::OpenOptions::new()
-            .append(true)
-            .open(&rig.transcript)
-            .unwrap();
-        std::io::Write::write_all(&mut file, rows.as_bytes()).unwrap();
+        rig.append_transcript(rows);
     };
     let (earlier, ended) = (opening("t0", "earlier prompt"), answer_for("t0", "earlier"));
     // Each step keeps the start waiting; the last record ends the turn it waits on.
@@ -236,7 +230,7 @@ async fn codex_start(id: u64, by: By, case: Rollout) {
     ));
     let (drive, mut settled) = rig.drive();
     if case == Rollout::Ended {
-        let bridge = bridge_probe(&rig);
+        let bridge = bridge_probe(rig.channel);
         crate::services::discord::queue_io::input_owner::drive::wake(drive);
         codex_runs_once(&rig, &pool, ORIGIN, &mut settled, bridge, append).await;
         drop(rig);
@@ -299,7 +293,7 @@ async fn codex_start(id: u64, by: By, case: Rollout) {
             );
         }
     }
-    let bridge = bridge_probe(&rig);
+    let bridge = bridge_probe(rig.channel);
     restore();
     append(&end);
     codex_runs_once(&rig, &pool, ORIGIN, &mut settled, bridge, append).await;
@@ -426,14 +420,6 @@ async fn label_pane_reads(id: u64) {
         matches!(read, super::super::super::super::Wait::Go),
         "a bound ended pane waits"
     );
-}
-
-fn bridge_probe(rig: &IntakeRig) -> tokio::sync::oneshot::Receiver<()> {
-    let (completed, bridge) = tokio::sync::oneshot::channel();
-    *discord::turn_bridge::resume_pin_tests::BRIDGE_COMPLETION_PROBE
-        .lock()
-        .unwrap() = Some((rig.channel, completed));
-    bridge
 }
 
 #[tokio::test]
@@ -593,7 +579,7 @@ async fn codex_start_behind_pane_turn(channel: u64, lose_rollout: bool) {
     }
 
     while settled.try_recv().is_ok() {}
-    let bridge = bridge_probe(&rig);
+    let bridge = bridge_probe(rig.channel);
     append(&answer_for("native-turn", "the pane turn finished"));
     assert_eq!(next_settle(&mut settled, &rig.trace).await, Ok(()));
     let body = fs::read_to_string(rig.renderer.join("body")).unwrap();
@@ -620,24 +606,14 @@ async fn codex_runs_once(
     bridge: tokio::sync::oneshot::Receiver<()>,
     append: impl Fn(&str),
 ) {
-    let outbox = pool.clone();
-    let worker = tokio::spawn(async move {
-        loop {
-            let sent = "UPDATE message_outbox SET status = 'sent' WHERE status = 'pending'";
-            let _ = sqlx::query(sent).execute(&outbox).await;
-            tokio::time::sleep(Duration::from_millis(200)).await;
-        }
-    });
+    let worker = drain_test_outbox(pool);
     let ran = next_settle(settled, &rig.trace).await;
     assert_eq!(ran, Ok(()), "{}", rig.trace.text());
     assert_eq!(events(&rig.renderer), ["paste", "Enter"]);
     // Codex records the submitted prompt, answers it and ends the start's own turn.
     let body = fs::read_to_string(rig.renderer.join("body")).unwrap();
     append(&(opening("own-turn", &body) + &answer_for("own-turn", "own turn answer")));
-    tokio::time::timeout(Duration::from_secs(90), bridge)
-        .await
-        .unwrap_or_else(|_| panic!("{}", rig.trace.text()))
-        .unwrap();
+    await_bridge(bridge, &rig.trace).await;
     let again = tokio::time::timeout(Duration::from_secs(6), settled.recv()).await;
     worker.abort();
     let after = (events(&rig.renderer), origin_receipts(pool, origin).await);

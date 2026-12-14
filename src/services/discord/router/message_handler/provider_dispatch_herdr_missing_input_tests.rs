@@ -157,9 +157,7 @@ pub(super) fn assert_one_fresh_input(fx: &Fixture, before: usize) {
 }
 
 fn idle_case(missing: bool, restored_after_reconnect: bool, endpoint_differs: bool) {
-    let fx = Fixture::new("missing-idle", None);
-    let launcher = Arc::new(Launcher::default());
-    let (nonce, started) = reconnect::launch(&fx, &launcher);
+    let (fx, _, nonce, started) = Fixture::reconnecting("missing-idle");
     let _registry = fx.rig.registry_on_this_thread();
     let _admission = open_admission();
     let _gate = discord::router::intake_gate::busy_inject::test_support::open_gate(CHANNEL);
@@ -283,12 +281,7 @@ fn idle_case(missing: bool, restored_after_reconnect: bool, endpoint_differs: bo
             1,
             "the actual idle intake made the early decision"
         );
-        let row: Value =
-            sqlx::query_scalar("SELECT hosted_execution FROM sessions WHERE channel_id=$1")
-                .bind(CHANNEL.to_string())
-                .fetch_one(&fx.pool)
-                .await
-                .unwrap();
+        let row: Value = fx.required_hosted_json().await;
         assert_eq!(
             row["state"],
             if missing { "retired" } else { "bound" },
@@ -368,9 +361,7 @@ fn a_busy_registration_failure_keeps_live_input_and_submits_once_on_idle_pg() {
     use crate::services::claude_tui::host_input::busy::BusyState;
     use crate::services::discord::queue_io::input_owner::held_watch;
 
-    let fx = Fixture::new("busy-registration-reobserve", None);
-    let launcher = Arc::new(Launcher::default());
-    let (nonce, started) = reconnect::launch(&fx, &launcher);
+    let (fx, launcher, nonce, started) = Fixture::reconnecting("busy-registration-reobserve");
     let guards = (
         fx.rig.registry_on_this_thread(),
         open_admission(),
@@ -453,9 +444,7 @@ fn a_busy_registration_failure_keeps_live_input_and_submits_once_on_idle_pg() {
 fn an_old_readiness_due_cannot_discard_a_front_reobserving_a_live_pane_pg() {
     use crate::services::discord::queue_io::input_owner::held_watch;
 
-    let fx = Fixture::new("busy-readiness-to-reobserve", None);
-    let launcher = Arc::new(Launcher::default());
-    let (nonce, started) = reconnect::launch(&fx, &launcher);
+    let (fx, launcher, nonce, started) = Fixture::reconnecting("busy-readiness-to-reobserve");
     let _registry = fx.rig.registry_on_this_thread();
     let _admission = open_admission();
     let _gate = discord::router::intake_gate::busy_inject::test_support::open_gate(CHANNEL);

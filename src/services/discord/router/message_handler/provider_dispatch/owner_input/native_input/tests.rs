@@ -62,27 +62,16 @@ fn first_claude_input_after_clear_reaches_the_new_tmux_execution() {
         .build()
         .unwrap();
     let _entered = runtime.enter();
-    let mut shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
-    std::sync::Arc::get_mut(&mut shared)
-        .unwrap()
-        .restart
-        .current_generation = 1;
+    let shared = shared_at_generation(1);
     let mailbox = shared.mailbox(channel);
     let key = TurnKey::new(channel, message, shared.restart.current_generation);
     let original = serde_json::from_value(json!({"author_id":7,"message_id":message,
         "channel_id":channel.get(),"source_message_ids":[message],"queued_generation":1,
         "text":prompt}))
     .unwrap();
-    let persistence = crate::services::turn_orchestrator::QueuePersistenceContext::new(
-        &ProviderKind::Claude,
-        &shared.token_hash,
-        None,
-    );
-    let (queue, namespace) =
-        crate::services::turn_orchestrator::v2_queue(&persistence, channel).unwrap();
     runtime.block_on(await_within(
         async {
-            mailbox.v2_adopt(queue, namespace).await.unwrap();
+            adopt_pending(&shared, &mailbox, channel).await;
             let admission = admit(&mailbox, &original, AdmissionTicket::new()).await;
             assert!(
                 matches!(
@@ -226,6 +215,31 @@ fn cold_attempt(
     )
 }
 
+fn shared_at_generation(generation: u64) -> std::sync::Arc<SharedData> {
+    let mut shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
+    std::sync::Arc::get_mut(&mut shared)
+        .unwrap()
+        .restart
+        .current_generation = generation;
+    shared
+}
+
+async fn adopt_pending(
+    shared: &SharedData,
+    mailbox: &ChannelMailboxHandle,
+    channel: ChannelId,
+) -> std::path::PathBuf {
+    let persistence = crate::services::turn_orchestrator::QueuePersistenceContext::new(
+        &ProviderKind::Claude,
+        &shared.token_hash,
+        None,
+    );
+    let (queue, namespace) =
+        crate::services::turn_orchestrator::v2_queue(&persistence, channel).unwrap();
+    mailbox.v2_adopt(queue.clone(), namespace).await.unwrap();
+    queue
+}
+
 async fn restore_custody(
     shared: &std::sync::Arc<SharedData>,
     channel: ChannelId,
@@ -288,11 +302,7 @@ async fn native_8148_b2b2_created_primary_and_follower_ack_before_key() {
             8148962
         });
         let id = 8_000_000_000_000_000_000 + channel.get();
-        let mut shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
-        std::sync::Arc::get_mut(&mut shared)
-            .unwrap()
-            .restart
-            .current_generation = if stale { 2 } else { 1 };
+        let shared = shared_at_generation(if stale { 2 } else { 1 });
         let token = std::sync::Arc::new(CancelToken::from_persisted_turn_nonce(Some(
             "captured-native".into(),
         )));
@@ -501,24 +511,13 @@ async fn no_key_round(
     std::fs::create_dir_all(&root).unwrap();
     let id = 8_000_000_000_000_000_000 + channel;
     let channel = ChannelId::new(channel);
-    let mut shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
-    std::sync::Arc::get_mut(&mut shared)
-        .unwrap()
-        .restart
-        .current_generation = 1;
+    let shared = shared_at_generation(1);
     let token = std::sync::Arc::new(CancelToken::from_persisted_turn_nonce(Some(
         "no-key".into(),
     )));
     let key = TurnKey::new(channel, id, 1).with_episode_nonce(token.turn_nonce());
     let mailbox = restore_custody(&shared, channel, key, token.clone(), id).await;
-    let persistence = crate::services::turn_orchestrator::QueuePersistenceContext::new(
-        &ProviderKind::Claude,
-        &shared.token_hash,
-        None,
-    );
-    let (queue, namespace) =
-        crate::services::turn_orchestrator::v2_queue(&persistence, channel).unwrap();
-    mailbox.v2_adopt(queue.clone(), namespace).await.unwrap();
+    let queue = adopt_pending(&shared, &mailbox, channel).await;
     admit_original(&mailbox, channel, id).await;
     if due_passed {
         let due = mailbox.v2_request(|s| {
@@ -664,11 +663,7 @@ async fn no_key_round(
         // A process that died before that leaves these bytes; the next generation boots on them.
         std::fs::write(&frames, frames_at_crash).unwrap();
         std::fs::write(&queue, &queue_at_crash).unwrap();
-        let mut next = crate::services::discord::make_shared_data_for_tests_with_storage(None);
-        std::sync::Arc::get_mut(&mut next)
-            .unwrap()
-            .restart
-            .current_generation = 2;
+        let next = shared_at_generation(2);
         let plan = native_prepare::BootInputs::prepare(&root, 2).unwrap();
         plan.restore(&next).await.unwrap();
         assert!(native_prepare::boot_ready(&next, channel).await);
@@ -712,6 +707,7 @@ mod pre_key_row {
     use super::*;
     use crate::services::discord::inflight::{self, InflightTurnState, row_removed};
     use crate::services::discord::queue_io::input_owner::drive::claim_turn;
+    use crate::services::discord::router::message_handler::provider_dispatch::producer_error_test_support::streaming_fixture;
     use crate::services::discord::router::message_handler::foreign_row;
     use crate::services::provider::cancel_token_claude_interrupt::HerdrSubmission;
 
@@ -768,14 +764,7 @@ mod pre_key_row {
             let state = token.prepare_herdr_interrupt(ProviderKind::Claude, &owner);
             let key = TurnKey::new(channel, id, generation).with_episode_nonce(token.turn_nonce());
             let mailbox = restore_custody(&shared, channel, key, token.clone(), id).await;
-            let persistence = crate::services::turn_orchestrator::QueuePersistenceContext::new(
-                &ProviderKind::Claude,
-                &shared.token_hash,
-                None,
-            );
-            let (queue, namespace) =
-                crate::services::turn_orchestrator::v2_queue(&persistence, channel).unwrap();
-            mailbox.v2_adopt(queue, namespace).await.unwrap();
+            adopt_pending(&shared, &mailbox, channel).await;
             admit_original(&mailbox, channel, id).await;
             let attempt = cold_attempt(&root, channel.get()).0;
             // A Herdr turn's row names the execution its first input goes to.
@@ -826,32 +815,14 @@ mod pre_key_row {
             let watch = row_removed::watch(&ProviderKind::Claude, channel.get());
             let host = TurnHost::Tmux;
             let turn = StreamingTurn {
-                pool: None,
-                registration_origin: None,
-                agy_foreground: None,
                 shared: Some(&shared),
-                provider: &ProviderKind::Claude,
-                prompt: "our input",
-                session_id: None,
-                working_dir: "/tmp",
-                system_prompt: None,
-                allowed_tools: &[],
-                cancel: token.clone(),
-                codex_observation: None,
-                tmux_session_name: None,
-                teardown: None,
-                host: &host,
-                channel_id: channel.get(),
-                model: None,
-                native_fast_mode: None,
-                effort: None,
-                codex_goals: None,
-                compact_percent: None,
-                compact_lower_bound_tokens: 0,
-                compact_token_limit: None,
-                dispatch_type: None,
-                force_fresh: false,
-                submission: None,
+                ..streaming_fixture(
+                    &ProviderKind::Claude,
+                    &host,
+                    channel.get(),
+                    "our input",
+                    token.clone(),
+                )
             };
             assert_eq!(
                 failure.finish(&turn, watch, Err(HELD.into())),

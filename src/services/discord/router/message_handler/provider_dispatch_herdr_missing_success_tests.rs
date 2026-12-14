@@ -3,9 +3,7 @@ use super::*;
 
 #[test]
 fn a_missing_idle_front_launches_a_fresh_execution_and_delivers_once_pg() {
-    let fx = Fixture::new("missing-fresh-delivery", None);
-    let launcher = Arc::new(Launcher::default());
-    let (old_nonce, previous) = reconnect::launch(&fx, &launcher);
+    let (fx, _, old_nonce, previous) = Fixture::reconnecting("missing-fresh-delivery");
     let _registry = fx.rig.registry_on_this_thread();
     let _admission = open_admission();
     let _gate = discord::router::intake_gate::busy_inject::test_support::open_gate(CHANNEL);
@@ -92,13 +90,7 @@ fn a_missing_idle_front_launches_a_fresh_execution_and_delivers_once_pg() {
             .block_on(async {
                 tokio::time::timeout(LIMIT, async {
                     loop {
-                        let raw: Value = sqlx::query_scalar(
-                            "SELECT hosted_execution FROM sessions WHERE channel_id=$1",
-                        )
-                        .bind(CHANNEL.to_string())
-                        .fetch_one(&fx.pool)
-                        .await
-                        .unwrap();
+                        let raw: Value = fx.required_hosted_json().await;
                         if let HostedRecord::Known(record) = HostedRecord::decode(Some(&raw))
                             && record.state == HostedState::Pending
                             && record.execution_nonce != old_nonce
@@ -134,8 +126,7 @@ fn a_missing_idle_front_launches_a_fresh_execution_and_delivers_once_pg() {
         fx.rt.block_on(async {
             tokio::time::timeout(LIMIT, async {
                 loop {
-                    let raw: Value = sqlx::query_scalar("SELECT hosted_execution FROM sessions WHERE channel_id=$1")
-                        .bind(CHANNEL.to_string()).fetch_one(&fx.pool).await.unwrap();
+                    let raw: Value = fx.required_hosted_json().await;
                     if matches!(HostedRecord::decode(Some(&raw)), HostedRecord::Known(record)
                         if record.execution_nonce == pending.execution_nonce && record.location.is_some()) {
                         break;

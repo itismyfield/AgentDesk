@@ -9,13 +9,7 @@ fn rr_preclaim_held_front_waits_unclaimed_and_is_handed_again_only_at_its_due_pg
     let shared = case.case.shared.clone();
     let channel = ChannelId::new(CHANNEL);
     let _wake = WakeCapture::install(channel);
-    let _launch = owner::install_root_recovery_launch(
-        channel,
-        Box::new(|claim, _| {
-            claim.defer_before_submit("unexpected root recovery launch");
-            Err("unexpected root recovery launch".into())
-        }),
-    );
+    let _launch = owner::install_root_recovery_launch(channel, Box::new(unexpected_launch));
     // The drive's spawned passes stay on this thread, which carries the rig's endpoint registry.
     let here = tokio::runtime::Builder::new_current_thread()
         .enable_all()

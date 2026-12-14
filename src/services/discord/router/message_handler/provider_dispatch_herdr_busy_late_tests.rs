@@ -260,9 +260,7 @@ async fn binding_resolved(session: &str, path: &Path, logical: &str, nonce: &str
 
 #[test]
 fn a_clear_discarded_late_held_original_never_returns_on_verified_clear_pg() {
-    let fx = Fixture::new("busy-late-discard-entry", None);
-    let launcher = Arc::new(Launcher::default());
-    let (nonce, started) = reconnect::launch(&fx, &launcher);
+    let (fx, _, nonce, started) = Fixture::reconnecting("busy-late-discard-entry");
     let before = fx.rig.sends().len();
     let _registry = fx.rig.registry_on_this_thread();
     let _admission = open_admission();
@@ -305,9 +303,7 @@ fn a_clear_discarded_late_held_original_never_returns_on_verified_clear_pg() {
 fn an_idle_herdr_front_waits_for_queue_eligible_turn_completion_pg() {
     use crate::services::discord::queue_io::{self, cancel_backstop_test_support};
 
-    let fx = Fixture::new("busy-idle-active-release", None);
-    let launcher = Arc::new(Launcher::default());
-    let (nonce, started) = reconnect::launch(&fx, &launcher);
+    let (fx, _, nonce, started) = Fixture::reconnecting("busy-idle-active-release");
     let _registry = fx.rig.registry_on_this_thread();
     let _admission = open_admission();
     let intake = Intake::with_parked_writer(&fx, &started);
@@ -679,9 +675,7 @@ fn a_front_held_behind_a_background_turn_joins_the_next_self_started_turn_pg() {
         activity::Reading,
         supervisor::{Action, Effects, LiveEffects, Presence, apply, tests},
     };
-    let fx = Fixture::new("busy-held-background", None);
-    let launcher = Arc::new(Launcher::default());
-    let (_, started) = reconnect::launch(&fx, &launcher);
+    let (fx, _, _, started) = Fixture::reconnecting("busy-held-background");
     let _registry = fx.rig.registry_on_this_thread();
     let _admission = open_admission();
     let intake = Intake::with_parked_writer(&fx, &started);
@@ -735,9 +729,7 @@ fn a_front_held_behind_a_background_turn_joins_the_next_self_started_turn_pg() {
 
 #[test]
 fn a_verified_clear_waits_for_its_held_attempts_own_unwind_pg() {
-    let fx = Fixture::new("busy-held-own-unwind", None);
-    let launcher = Arc::new(Launcher::default());
-    let (nonce, started) = reconnect::launch(&fx, &launcher);
+    let (fx, launcher, nonce, started) = Fixture::reconnecting("busy-held-own-unwind");
     let before = fx.rig.sends().len();
     let _registry = fx.rig.registry_on_this_thread();
     let _admission = open_admission();

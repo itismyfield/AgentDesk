@@ -4,9 +4,7 @@ use crate::services::claude_tui::host_input::busy::BusyState;
 use crate::services::discord::queue_io::input_owner::{effect, held_watch};
 
 fn capture_race(active: bool, unknown: bool, successor: bool) {
-    let fx = Fixture::new("busy-capture-race", None);
-    let launcher = Arc::new(Launcher::default());
-    let (_, started) = reconnect::launch(&fx, &launcher);
+    let (fx, _, _, started) = Fixture::reconnecting("busy-capture-race");
     let _registry = fx.rig.registry_on_this_thread();
     let _admission = open_admission();
     let _gate = discord::router::intake_gate::busy_inject::test_support::open_gate(CHANNEL);
@@ -69,12 +67,7 @@ fn capture_race(active: bool, unknown: bool, successor: bool) {
                     .await;
             }
             if successor {
-                let mut record: Value =
-                    sqlx::query_scalar("SELECT hosted_execution FROM sessions WHERE channel_id=$1")
-                        .bind(CHANNEL.to_string())
-                        .fetch_one(&fx.pool)
-                        .await
-                        .unwrap();
+                let mut record: Value = fx.required_hosted_json().await;
                 let nonce = "e".repeat(32);
                 record["execution_nonce"] = nonce.clone().into();
                 record["source_ref"]["execution_nonce"] = nonce.clone().into();

@@ -1,6 +1,7 @@
 /// A Herdr start held before its first key and the same front's next admission.
 mod unwind {
     use super::super::*;
+    use crate::services::discord::router::message_handler::provider_dispatch::producer_error_test_support::streaming_fixture;
     use crate::db::dispatched_sessions::hosted_execution::HostedOwner;
     use crate::services::discord::inflight::{self, InflightTurnState};
     use crate::services::discord::queue_io::input_owner::drive::claim_turn;
@@ -121,32 +122,14 @@ mod unwind {
         let watch = row_removed::watch(&ProviderKind::Claude, channel.get());
         let host = TurnHost::Tmux;
         let turn = StreamingTurn {
-            pool: None,
-            registration_origin: None,
-            agy_foreground: None,
             shared: Some(&shared),
-            provider: &ProviderKind::Claude,
-            prompt: "exact original",
-            session_id: None,
-            working_dir: "/tmp",
-            system_prompt: None,
-            allowed_tools: &[],
-            cancel: token.clone(),
-            codex_observation: None,
-            tmux_session_name: None,
-            teardown: None,
-            host: &host,
-            channel_id: channel.get(),
-            model: None,
-            native_fast_mode: None,
-            effort: None,
-            codex_goals: None,
-            compact_percent: None,
-            compact_lower_bound_tokens: 0,
-            compact_token_limit: None,
-            dispatch_type: None,
-            force_fresh: false,
-            submission: None,
+            ..streaming_fixture(
+                &ProviderKind::Claude,
+                &host,
+                channel.get(),
+                "exact original",
+                token.clone(),
+            )
         };
         let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
         let reply: super::super::owner_input::Reply = Arc::new({
