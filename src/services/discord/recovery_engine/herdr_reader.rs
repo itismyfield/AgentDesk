@@ -727,12 +727,12 @@ pub(in crate::services::discord) async fn first_input_waits_with_transition(
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::services::discord) enum FirstInputHold {
+pub enum FirstInputHold {
     Reconnect,
     SourceUnproven,
 }
 
-pub(in crate::services::discord) async fn first_input_hold(
+pub async fn first_input_hold(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,
