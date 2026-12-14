@@ -5,8 +5,6 @@ use crate::services::agents::input_result::{InputResult, OriginChannel, lookup};
 
 const AGENT: &str = "origin-headless-agent";
 
-type Receipt = (String, Vec<String>, Option<String>);
-
 /// The origin the running row names, read through the same lookup the GET route uses.
 async fn running_lookup(host: &Host, channel: ChannelId, origin: &str) -> Option<InputResult> {
     let channels = [OriginChannel {

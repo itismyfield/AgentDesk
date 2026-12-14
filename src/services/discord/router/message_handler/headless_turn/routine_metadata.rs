@@ -341,33 +341,4 @@ mod tests {
             );
         }
     }
-
-    fn bind(root: &std::path::Path, parent: ChannelId, thread: Option<ChannelId>) {
-        let mut channels = serde_json::json!({
-            "claude": {"id": parent.to_string(), "prompt_file": root.join("family-agent.prompt.md")},
-        });
-        if let Some(thread) = thread {
-            channels["codex"] = serde_json::json!({
-                "id": thread.to_string(), "prompt_file": root.join("thread.prompt.md"),
-            });
-        }
-        crate::services::discord::agentdesk_config::write_bindings_for_test(
-            root,
-            serde_json::json!([{"id": "personal-obiseo", "name": "Obiseo", "provider": "claude",
-                "channels": channels}]),
-        );
-    }
-
-    fn routine_prompt(thread: ChannelId, parent: &(ChannelId, Option<String>)) -> String {
-        let metadata = serde_json::json!({"routine_id": "r1", "agent_id": "personal-obiseo"});
-        let resolved = resolve_thread_role_binding(thread, Some("routine"), Some(parent));
-        let binding = routine_metadata_role_binding(
-            Some(&metadata),
-            &ProviderKind::Claude,
-            resolved.role_binding.as_ref(),
-        )
-        .expect("routine binding");
-        assert_eq!(binding.role_id, "personal-obiseo");
-        binding.prompt_file
-    }
 }

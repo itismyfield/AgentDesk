@@ -24,7 +24,6 @@ use std::os::unix::fs::PermissionsExt;
 mod dead_bound;
 #[path = "provider_dispatch_herdr_http_start_tests.rs"]
 mod http_start;
-pub(in crate::services::discord::router::message_handler) use http_start::run_persistent_thread_routine;
 #[path = "provider_dispatch_herdr_missing_input_tests.rs"]
 mod missing_input;
 
@@ -1028,70 +1027,6 @@ async fn source_input_settled(
             );
         }
     }
-}
-
-async fn wait_for_idle_turn_to_unwind(intake: &Intake) {
-    let finished = tokio::time::timeout(LIMIT, async {
-        while intake.mailbox.has_active_turn().await != Ok(false) {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await;
-    if finished.is_err() {
-        let token = intake
-            .mailbox
-            .cancel_token()
-            .await
-            .unwrap()
-            .and_then(|token| token.turn_nonce().map(str::to_string));
-        let row = inflight::load_inflight_state_read_only(&ProviderKind::Claude, CHANNEL)
-            .map(|row| (row.user_msg_id, row.turn_nonce));
-        panic!(
-            "the submitted native terminal did not unwind its Idle turn: token={token:?}, row={row:?}"
-        );
-    }
-}
-
-async fn idle_turn_unwound(intake: &Intake, message: u64) {
-    wait_for_idle_turn_to_unwind(intake).await;
-    use crate::services::tui_input::human_frame::history::v2::{Registry, native::Disposition};
-    // A cleanup acknowledgment after the row and actor are gone need not emit a completion.
-    let settlement = crate::test_support::wait::poll_within(
-        async || {
-            let history = Registry::runtime().unwrap();
-            let input = history
-                .native_classification_registrations()
-                .unwrap()
-                .into_iter()
-                .find(|r| {
-                    r.ticket.channel_id == CHANNEL && r.ticket.key["identity"]["primary"] == message
-                })
-                .ok_or_else(|| format!("native input {message} is not registered"))?;
-            let settlement = history
-                .native_settlement(&input.namespace, &input.ticket)
-                .unwrap();
-            if settlement.cleanup_complete {
-                Ok(settlement)
-            } else {
-                Err(format!(
-                    "native cleanup for {message} is pending: {settlement:?}"
-                ))
-            }
-        },
-        LIMIT,
-        "native cleanup",
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        settlement.outcome.unwrap().disposition,
-        Disposition::Executed
-    );
-    assert!(inflight::load_inflight_state_read_only(&ProviderKind::Claude, CHANNEL).is_none());
-    assert_eq!(
-        intake.shared.restart.global_active.load(Ordering::SeqCst),
-        0
-    );
 }
 
 #[test]

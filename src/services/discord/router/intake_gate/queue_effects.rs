@@ -6,16 +6,6 @@ use crate::services::discord::outbound::reaction_control::{
     ReactionControlReplyReason, ensure_queue_reaction_or_fallback_http, send_reaction_control_reply,
 };
 
-/// Pick the queue-pending reaction emoji based on the enqueue outcome.
-/// Standalone queue head entries get `📬`; merged-into-previous entries get
-/// `➕` so users can tell merged from standalone at a glance (#1190 follow-up).
-#[cfg(test)]
-pub(in crate::services::discord::router) fn queue_pending_reaction_for(
-    outcome: crate::services::discord::MailboxEnqueueOutcome,
-) -> char {
-    super::super::intake_queue_transaction::queue_pending_reaction_for(&outcome)
-}
-
 async fn queued_interventions(
     shared: &SharedData,
     channel: serenity::ChannelId,

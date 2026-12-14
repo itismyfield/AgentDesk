@@ -615,26 +615,6 @@ pub(super) mod tests {
         }
     }
 
-    #[cfg(unix)]
-    pub(in crate::services::discord::router) async fn committed_pending_ops(
-        options: IntakeQueueCommitOptions,
-    ) -> Vec<(char, bool)> {
-        let mut effects = FakeEffects {
-            enqueue_outcome: MailboxEnqueueOutcome {
-                enqueued: true,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        let outcome = commit_soft_intervention_transaction(&mut effects, request(options)).await;
-        assert!(outcome.accepted());
-        effects
-            .reactions
-            .into_iter()
-            .map(|(_, _, emoji)| (emoji, true))
-            .collect()
-    }
-
     #[tokio::test]
     async fn accepted_commit_applies_reaction_and_advances_checkpoint() {
         use IntakeQueueCommittedStep::{

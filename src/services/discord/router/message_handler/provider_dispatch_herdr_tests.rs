@@ -337,55 +337,6 @@ impl Fixture {
         &self.owner.logical_key
     }
 
-    /// A Bound execution of `NONCE` on the rig's pane, its `.host_kind` marker and attached source,
-    /// as a launched turn leaves them.
-    fn bound(&self) -> HostedExecution {
-        let marker = session_host::session_temp_path(self.logical(), "host_kind");
-        std::fs::write(marker, "herdr").unwrap();
-        let session = uuid();
-        let transcript = self.ingress.transcript(&session);
-        append(
-            &transcript,
-            &[
-                json!({"type":"user","sessionId":session,"message":{"role":"user","content":"previous turn"}}),
-                json!({"type":"assistant","sessionId":session,"message":{"role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"done"}]}}),
-                json!({"type":"system","subtype":"turn_duration","sessionId":session}),
-            ],
-        );
-        crate::services::tui_prompt_dedupe::register_tmux_runtime_binding(
-            self.logical(),
-            claude(&transcript, &session),
-        );
-        crate::services::claude_tui::readiness::test_support::pre_source(
-            self.logical(),
-            &transcript,
-        );
-        HostedExecution {
-            schema: 1,
-            state: HostedState::Bound,
-            execution_nonce: NONCE.into(),
-            location: Some(HostedLocation {
-                host: "herdr".into(),
-                execution_node: NODE.into(),
-                endpoint_config_key: KEY.into(),
-                socket_addr: self.rig.socket().display().to_string(),
-                named_session: SESSION.into(),
-                pane_id: PANE.into(),
-            }),
-            expected: Some(expected(NONCE)),
-            source_ref: SourceRef {
-                runtime_root: self.owner.runtime_root.clone(),
-                channel: self.owner.channel_id.clone(),
-                provider: "claude".into(),
-                logical_key: self.owner.logical_key.clone(),
-                execution_nonce: NONCE.into(),
-                initial_source: None,
-                baseline_event_seq: None,
-            },
-            owner: self.owner.clone(),
-        }
-    }
-
     fn row(&self) -> Option<HostedState> {
         let raw: Option<Value> = self.rt.block_on(async {
             sqlx::query_scalar("SELECT hosted_execution FROM sessions WHERE channel_id = $1")
@@ -439,14 +390,6 @@ impl Fixture {
                 .unwrap()
         });
         HostedRecord::decode(raw.as_ref())
-    }
-
-    /// `bound()` written to the row, with the pane running its provider.
-    fn store_bound(&self) -> HostedRecord {
-        let record = self.bound();
-        self.store(&record);
-        self.rig.run_provider(&self.rig.context(NONCE), false);
-        HostedRecord::Known(record)
     }
 
     /// `record` written to the row.
@@ -821,7 +764,6 @@ mod reconnect;
 
 #[path = "provider_dispatch_herdr_busy_entry_tests.rs"]
 mod busy_entry_tests;
-pub(in crate::services::discord::router::message_handler) use busy_entry_tests::run_persistent_thread_routine;
 #[path = "provider_dispatch_herdr_clear_fence_tests.rs"]
 mod clear_fence_tests;
 #[path = "provider_dispatch_herdr_tmux_launch_tests.rs"]

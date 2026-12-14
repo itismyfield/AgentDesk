@@ -1,6 +1,6 @@
 //! The owner branch from `provider_dispatch::execute`: a real pane under a traced tmux, the
 //! owner's actor, and what reached the pane read from the renderer's own record.
-use super::super::{StreamingTurn, execute};
+use super::super::StreamingTurn;
 use super::*;
 use crate::services::claude_tui::busy_inject::Timing;
 use crate::services::claude_tui::input::submission::tests::{events, renderer_with, view, wait};
@@ -235,45 +235,6 @@ impl Rig {
             "fixture hook-timeout: {}",
             fs::read_to_string(marker).unwrap_or_default()
         );
-    }
-
-    /// One turn through `execute` with this rig's owner registered for its channel.
-    pub(super) fn dispatch(
-        &self,
-        provider: ProviderKind,
-        phase: target::Phase,
-        transcript: &Path,
-    ) -> Result<(), String> {
-        self.dispatch_as(
-            provider,
-            phase,
-            transcript,
-            Execution::LocalTui,
-            Some(&self.name),
-        )
-    }
-
-    /// As `dispatch`, on `execution` and with or without a pane name on the turn.
-    fn dispatch_as(
-        &self,
-        provider: ProviderKind,
-        phase: target::Phase,
-        transcript: &Path,
-        execution: Execution,
-        pane: Option<&str>,
-    ) -> Result<(), String> {
-        register(
-            self.channel,
-            self.registration(&provider, phase, transcript, execution),
-        );
-        self.with_turn(&provider, pane, |turn, sender| {
-            let start =
-                crate::services::discord::router::intake_dispatch::replay_admission::dormant_start(
-                    "test",
-                )
-                .unwrap();
-            execute(turn, start, sender, None)
-        })
     }
 
     /// The owner's turn claim on `front`, as the turn that starts it makes it.
@@ -658,88 +619,6 @@ fn owned_failure_after_a_key_keeps_the_created_session() {
     rig.uncertain();
     assert!(matches!(rig.bind(), TurnBind::Armed(_)));
     rig.kept(&owner);
-}
-
-/// A Discord mock, a prior process's posted custody notice `posted` for the rig's original, and
-/// the custody watch over it, on the rig's mailbox.
-struct CustodyWatch {
-    posts: crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock::DiscordMockState,
-    server: tokio::task::AbortHandle,
-    _shared: Arc<crate::services::discord::SharedData>,
-}
-
-impl CustodyWatch {
-    fn start(rig: &Rig, posted: u64) -> Self {
-        use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
-        use crate::services::turn_orchestrator::pending_queue_persistence::pending_queue_file_path;
-
-        let mut shared = crate::services::discord::make_shared_data_for_tests();
-        Arc::get_mut(&mut shared).unwrap().mailboxes = rig._registry.clone();
-        let posts = discord_mock::DiscordMockState::new();
-        posts.allow_channel(rig.channel);
-        let server = rig.runtime.block_on(async {
-            let (rest, gateway, server) = discord_mock::start(posts.clone()).await;
-            let ctx = discord_mock::serenity_context(rest, gateway).await;
-            assert!(shared.http.cached_serenity_ctx.set(ctx).is_ok());
-            server.abort_handle()
-        });
-        let channel = poise::serenity_prelude::ChannelId::new(rig.channel);
-        let input = rig.original.message_id;
-        let notices = pending_queue_file_path(&ProviderKind::Claude, &shared.token_hash, channel)
-            .unwrap()
-            .with_extension("custody-notices");
-        fs::create_dir_all(&notices).unwrap();
-        posts.seed_message(posted, "custody notice from prior process");
-        fs::write(
-            notices.join(format!("{input}.json")),
-            json!({"first_held_ms":0,"delivery":{"Posted":posted}}).to_string(),
-        )
-        .unwrap();
-        let http = shared.serenity_http_or_token_fallback().unwrap();
-        {
-            let _entered = rig.runtime.enter();
-            crate::services::discord::router::intake_dispatch::watch_notice_sources(
-                (&shared, &http),
-                &ProviderKind::Claude,
-                channel,
-                poise::serenity_prelude::MessageId::new(input),
-                [],
-            );
-        }
-        Self {
-            posts,
-            server,
-            _shared: shared,
-        }
-    }
-
-    /// The notice is still up after the watch has rechecked twice.
-    fn assert_kept(&self, posted: u64, why: &str) {
-        std::thread::sleep(Duration::from_secs(5));
-        assert!(!self.posts.deleted().contains(&posted), "{why}");
-    }
-
-    fn assert_deleted(&self, rig: &Rig, posted: u64, what: &str) {
-        rig.runtime
-            .block_on(crate::test_support::wait::poll_within(
-                async || {
-                    self.posts
-                        .deleted()
-                        .contains(&posted)
-                        .then_some(())
-                        .ok_or_else(|| "custody notice still visible".to_string())
-                },
-                Duration::from_secs(8),
-                what,
-            ))
-            .unwrap();
-    }
-}
-
-impl Drop for CustodyWatch {
-    fn drop(&mut self) {
-        self.server.abort();
-    }
 }
 
 /// The turn's inflight row as the running turn records it: its pane and live transcript.

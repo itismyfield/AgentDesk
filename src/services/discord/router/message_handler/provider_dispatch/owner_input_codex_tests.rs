@@ -113,10 +113,6 @@ pub(super) fn codex_rig_on(name: &str, channel: u64, idle: bool) -> Rig {
 }
 
 impl Rig {
-    fn codex(&self) -> Result<(), String> {
-        self.dispatch(ProviderKind::Codex, target::Phase::Busy, &self.transcript())
-    }
-
     fn pasted(&self) -> String {
         fs::read_to_string(self.renderer.join("body")).unwrap_or_default()
     }
