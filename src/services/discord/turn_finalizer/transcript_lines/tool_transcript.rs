@@ -5,41 +5,455 @@ use crate::services::claude_tui::transcript_tail::claude_transcript_line_timesta
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::{File, OpenOptions},
+    io::{BufRead, BufReader, Read},
+    path::{Path, PathBuf},
+};
+
+const MAX_AGENTS: usize = 64;
+const CHILD_READ_BYTES: u64 = 256 * 1024;
+const TURN_CHILD_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_CHILD_TOOLS: usize = 512;
+
 #[derive(Clone)]
-pub(super) enum NativeRun {
-    Claude(Option<DateTime<Utc>>),
-    Codex(Option<DateTime<Utc>>),
+pub(super) struct NativeRun {
+    started_at: Option<DateTime<Utc>>,
+    claude: Option<Box<ClaudeTools>>,
 }
 
 impl NativeRun {
-    fn offset_ms(&self, record: &Value) -> Option<i64> {
-        let started_at = match self {
-            Self::Claude(start) | Self::Codex(start) => *start,
-        }?;
-        let called_at = claude_transcript_line_timestamp(record)?;
-        (called_at >= started_at).then_some((called_at - started_at).num_milliseconds())
+    fn codex(started_at: Option<DateTime<Utc>>) -> Self {
+        Self {
+            started_at,
+            claude: None,
+        }
     }
 
-    fn parent_span_id(&self, record: &Value) -> Option<String> {
-        if !matches!(self, Self::Claude(_)) {
-            return None;
-        }
-        ["parent_tool_use_id", "parentToolUseId"]
-            .into_iter()
-            .find_map(|key| record.get(key).and_then(Value::as_str))
-            .map(str::trim)
-            .filter(|id| !id.is_empty())
-            .map(str::to_owned)
+    fn offset_ms(&self, record: &Value) -> Option<i64> {
+        offset_ms(self.started_at, record)
     }
+}
+
+fn offset_ms(start: Option<DateTime<Utc>>, record: &Value) -> Option<i64> {
+    let start = start?;
+    let called_at = claude_transcript_line_timestamp(record)?;
+    (called_at >= start).then_some((called_at - start).num_milliseconds())
+}
+
+#[derive(Clone)]
+struct AgentCall {
+    uuid: Option<String>,
+    at: Option<DateTime<Utc>>,
+    child: Option<String>,
+    ambiguous: bool,
+}
+
+impl AgentCall {
+    fn associate(&mut self, child: String) {
+        if self.child.as_ref().is_some_and(|old| old != &child) {
+            self.ambiguous = true;
+        } else {
+            self.child = Some(child);
+        }
+    }
+}
+
+#[derive(Clone)]
+struct ClaudeTools {
+    session: String,
+    started_at: Option<DateTime<Utc>>,
+    through: Option<DateTime<Utc>>,
+    calls: BTreeMap<String, AgentCall>,
+    inline: Vec<(Option<String>, SessionTranscriptEvent)>,
+}
+
+fn session_id(record: &Value) -> Option<&str> {
+    record["sessionId"]
+        .as_str()
+        .or_else(|| record["session_id"].as_str())
+}
+
+fn child_id(record: &Value) -> Option<&str> {
+    record["agentId"]
+        .as_str()
+        .or_else(|| record["agent_id"].as_str())
+}
+
+fn tool_id(value: &Value) -> Option<&str> {
+    value
+        .as_str()
+        .filter(|id| !id.trim().is_empty() && id.trim() == *id)
+}
+
+fn blocks(record: &Value) -> impl Iterator<Item = &Value> {
+    record["message"]["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+}
+
+fn child_parent(record: &Value) -> Result<Option<&str>, ()> {
+    let mut parents = ["parent_tool_use_id", "parentToolUseId", "parentToolUseID"]
+        .into_iter()
+        .filter_map(|key| record.get(key).and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|id| !id.is_empty());
+    let first = parents.next();
+    parents
+        .all(|id| Some(id) == first)
+        .then_some(first)
+        .ok_or(())
+}
+
+impl ClaudeTools {
+    fn observe_call(&mut self, span: &str, record: &Value) {
+        if let Some(existing) = self.calls.get_mut(span) {
+            existing.ambiguous = true;
+        } else if self.calls.len() < MAX_AGENTS {
+            self.calls.insert(
+                span.into(),
+                AgentCall {
+                    uuid: tool_id(&record["uuid"]).map(str::to_owned),
+                    at: claude_transcript_line_timestamp(record),
+                    child: None,
+                    ambiguous: false,
+                },
+            );
+        }
+    }
+
+    fn observe_results(&mut self, record: &Value) {
+        use crate::services::claude_tui::activity::events::agent_id_from_tool_use_result;
+
+        let results = blocks(record).filter_map(|block| {
+            (block["type"] == "tool_result").then_some(())?;
+            Some((tool_id(&block["tool_use_id"])?, block))
+        });
+        for (index, (span, block)) in results.enumerate() {
+            let Some(call) = self.calls.get_mut(span) else {
+                continue;
+            };
+            let origin = block["sourceToolAssistantUUID"].as_str().or_else(|| {
+                (index == 0)
+                    .then(|| record["sourceToolAssistantUUID"].as_str())
+                    .flatten()
+            });
+            if block["is_error"] == true
+                || origin.is_some_and(|uuid| call.uuid.as_deref() != Some(uuid))
+            {
+                continue;
+            }
+            let aggregate = if block["toolUseResult"].is_object() || index != 0 {
+                block
+            } else {
+                record
+            };
+            if let Some(child) = agent_id_from_tool_use_result(aggregate) {
+                call.associate(child);
+            }
+        }
+    }
+
+    fn child_tools<'a>(
+        started_at: Option<DateTime<Utc>>,
+        parent: &'a str,
+        record: &'a Value,
+        retain_input: bool,
+    ) -> impl Iterator<Item = SessionTranscriptEvent> + 'a {
+        blocks(record).filter_map(move |block| {
+            (block["type"] == "tool_use").then_some(())?;
+            let span = tool_id(&block["id"])?;
+            let name = tool_id(&block["name"])?;
+            let content = if retain_input {
+                block.get("input").map(Value::to_string).unwrap_or_default()
+            } else {
+                String::new()
+            };
+            let summary = retain_input
+                .then(|| format_tool_input(name, &content))
+                .filter(|value| !value.is_empty());
+            Some(SessionTranscriptEvent {
+                tool_name: Some(name.to_owned()),
+                summary,
+                content,
+                status: Some("running".into()),
+                span_id: Some(span.to_owned()),
+                parent_span_id: Some(parent.to_owned()),
+                offset_ms: offset_ms(started_at, record),
+                ..SessionTranscriptEvent::new(SessionTranscriptEventKind::ToolUse)
+            })
+        })
+    }
+
+    fn observe_record(&mut self, record: &Value) -> bool {
+        if session_id(record).is_some_and(|session| session != self.session) {
+            return true;
+        }
+        let progress = record["type"] == "progress" && record["data"]["type"] == "agent_progress";
+        let parent = if progress || record["type"] == "assistant" || record["type"] == "user" {
+            match child_parent(record) {
+                Ok(parent) => parent,
+                Err(()) => return true,
+            }
+        } else {
+            None
+        };
+        if progress
+            || parent.is_some()
+            || record["isSidechain"] == true
+            || child_id(record).is_some()
+        {
+            if let Some(parent) = parent
+                && self.calls.get(parent).is_some_and(|call| !call.ambiguous)
+            {
+                let row = if progress {
+                    &record["data"]["message"]
+                } else {
+                    record
+                };
+                let mut ids = [record, &record["data"], row]
+                    .into_iter()
+                    .filter_map(child_id);
+                let child = ids.next();
+                if session_id(row).is_none_or(|session| session == self.session)
+                    && ids.all(|id| Some(id) == child)
+                    && row["type"] == "assistant"
+                {
+                    for event in Self::child_tools(self.started_at, parent, row, !progress) {
+                        if self.inline.len() >= MAX_CHILD_TOOLS {
+                            break;
+                        }
+                        if !self.inline.iter().any(|(id, old)| {
+                            id.as_deref() == child
+                                && old.span_id == event.span_id
+                                && old.parent_span_id == event.parent_span_id
+                        }) {
+                            self.inline.push((child.map(str::to_owned), event));
+                        }
+                    }
+                }
+            }
+            return true;
+        }
+        self.through = self.through.max(claude_transcript_line_timestamp(record));
+        if record["type"] == "user" {
+            self.observe_results(record);
+        }
+        false
+    }
+
+    fn read_child(
+        &self,
+        transcript: &Path,
+        parent: &str,
+        call: &AgentCall,
+        agent: &str,
+        remaining: &mut u64,
+    ) -> Option<Vec<SessionTranscriptEvent>> {
+        let (launched, through) = (call.at?, self.through?);
+        let path = child_path(transcript, agent)?;
+        let file = open_child(&path)?;
+        let initial = file.metadata().ok()?;
+        let identity =
+            crate::services::cluster::stream_relay::SourceFileIdentity::from_open_file(&file);
+        let limit = initial.len().min(CHILD_READ_BYTES).min(*remaining);
+        *remaining -= limit;
+        let mut read = BufReader::new(file.take(limit));
+        let mut events = Vec::new();
+        let mut seen = BTreeSet::new();
+        let mut first = true;
+        let mut line = Vec::new();
+        loop {
+            line.clear();
+            read.read_until(b'\n', &mut line).ok()?;
+            if !line.ends_with(b"\n") {
+                break;
+            }
+            let row: Value = serde_json::from_slice(&line).ok()?;
+            let session = session_id(&row);
+            if (first && session != Some(self.session.as_str()))
+                || session.is_some_and(|id| id != self.session)
+                || child_id(&row).is_some_and(|id| id != agent)
+            {
+                return None;
+            }
+            first = false;
+            if row["type"] == "assistant"
+                && child_parent(&row).is_ok_and(|id| id.is_none_or(|span| span == parent))
+                && claude_transcript_line_timestamp(&row)
+                    .is_some_and(|at| (launched..=through).contains(&at))
+            {
+                let room = MAX_CHILD_TOOLS.saturating_sub(events.len());
+                events.extend(
+                    Self::child_tools(self.started_at, parent, &row, false)
+                        .filter(|event| seen.insert(event.span_id.clone()))
+                        .take(room),
+                );
+            }
+        }
+        let now = open_child(&path)?;
+        let after = now.metadata().ok()?;
+        let after_identity =
+            crate::services::cluster::stream_relay::SourceFileIdentity::from_open_file(&now);
+        (!first
+            && identity == after_identity
+            && after.len() >= initial.len()
+            && (after.len() > initial.len()
+                || after.modified().ok()? == initial.modified().ok()?))
+        .then_some(events)
+    }
+
+    fn attach(mut self, transcript: &Path, events: &mut Vec<SessionTranscriptEvent>) {
+        if self.calls.is_empty() {
+            return;
+        }
+        let mut remaining = TURN_CHILD_BYTES;
+        let mut agents = BTreeMap::new();
+        for (parent, call) in &self.calls {
+            if let Some(id) = call.child.as_deref() {
+                agents
+                    .entry(id)
+                    .and_modify(|owner| *owner = None)
+                    .or_insert(Some(parent.as_str()));
+            }
+        }
+        let matches = |parent: &str, child: Option<&str>| {
+            self.calls.get(parent).is_some_and(|call| {
+                let known = call.child.as_deref();
+                !call.ambiguous
+                    && known.zip(child).is_none_or(|(a, b)| a == b)
+                    && known
+                        .or(child)
+                        .is_none_or(|id| agents.get(id).is_none_or(|owner| *owner == Some(parent)))
+            })
+        };
+        let occupied: BTreeSet<_> = events.iter().filter_map(|e| e.span_id.as_deref()).collect();
+        let mut positions = BTreeMap::<String, usize>::new();
+        let mut unique = Vec::<SessionTranscriptEvent>::new();
+        let mut insert = |event: SessionTranscriptEvent| {
+            let Some(span) = event
+                .span_id
+                .as_ref()
+                .filter(|id| !occupied.contains(id.as_str()))
+            else {
+                return;
+            };
+            if let Some(&index) = positions.get(span) {
+                let old = &mut unique[index];
+                if old.parent_span_id != event.parent_span_id {
+                    old.parent_span_id = None;
+                }
+            } else if unique.len() < MAX_CHILD_TOOLS {
+                positions.insert(span.clone(), unique.len());
+                unique.push(event);
+            }
+        };
+        for (child, event) in std::mem::take(&mut self.inline) {
+            if let Some(parent) = event.parent_span_id.as_deref()
+                && matches(parent, child.as_deref())
+            {
+                insert(event);
+            }
+        }
+        for (parent, call) in &self.calls {
+            if remaining == 0 {
+                break;
+            }
+            if let Some(child) = call.child.as_deref()
+                && matches(parent, Some(child))
+                && let Some(found) =
+                    self.read_child(transcript, parent, call, child, &mut remaining)
+            {
+                found.into_iter().for_each(&mut insert);
+            }
+        }
+        let mut children = BTreeMap::<String, Vec<_>>::new();
+        for child in unique {
+            if let Some(parent) = &child.parent_span_id {
+                children.entry(parent.clone()).or_default().push(child);
+            }
+        }
+        for nested in children.values_mut() {
+            nested.sort_by_key(|event| (event.offset_ms.is_none(), event.offset_ms));
+        }
+        for i in (0..events.len()).rev() {
+            if let Some(nested) = events[i]
+                .span_id
+                .as_ref()
+                .and_then(|span| children.remove(span))
+            {
+                drop(events.splice(i + 1..i + 1, nested));
+            }
+        }
+    }
+}
+
+fn child_path(transcript: &Path, agent: &str) -> Option<PathBuf> {
+    if agent.is_empty()
+        || agent.len() > 128
+        || !agent
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte))
+    {
+        return None;
+    }
+    let parent = transcript.parent()?.canonicalize().ok()?;
+    Some(
+        parent
+            .join(transcript.file_stem()?)
+            .join("subagents")
+            .join(format!("agent-{agent}.jsonl")),
+    )
+}
+
+fn open_child(path: &Path) -> Option<File> {
+    if !path.symlink_metadata().ok()?.is_file() || path.canonicalize().ok()?.as_path() != path {
+        return None;
+    }
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = options.open(path).ok()?;
+    file.metadata().ok()?.is_file().then_some(file)
 }
 
 impl WatcherToolState {
     pub(in crate::services::discord) fn for_native_claude_run(
         started_at: Option<DateTime<Utc>>,
+        session: &str,
     ) -> Self {
+        let claude = ClaudeTools {
+            session: session.to_owned(),
+            started_at,
+            through: None,
+            calls: BTreeMap::new(),
+            inline: Vec::new(),
+        };
         Self {
-            native_run: Some(NativeRun::Claude(started_at)),
+            native_run: Some(NativeRun {
+                started_at,
+                claude: Some(Box::new(claude)),
+            }),
             ..Self::new()
+        }
+    }
+
+    pub(super) fn observe_native_claude_record(&mut self, record: &Value) -> bool {
+        self.native_run
+            .as_mut()
+            .and_then(|run| run.claude.as_mut())
+            .is_some_and(|tools| tools.observe_record(record))
+    }
+
+    pub(in crate::services::discord) fn attach_native_claude_tools(&mut self, transcript: &Path) {
+        if let Some(tools) = self.native_run.as_mut().and_then(|run| run.claude.take()) {
+            tools.attach(transcript, &mut self.transcript_events);
         }
     }
 
@@ -49,7 +463,7 @@ impl WatcherToolState {
         response: &mut String,
     ) {
         *response = decoder.response().to_string();
-        self.native_run = decoder.has_started_turn().then_some(NativeRun::Codex(None));
+        self.native_run = decoder.has_started_turn().then_some(NativeRun::codex(None));
         self.codex_rollout = decoder;
     }
 
@@ -58,7 +472,7 @@ impl WatcherToolState {
             && record["payload"]["type"] == "task_started"
             && self.codex_rollout.reading_started_turn()
         {
-            self.native_run = Some(NativeRun::Codex(claude_transcript_line_timestamp(record)));
+            self.native_run = Some(NativeRun::codex(claude_transcript_line_timestamp(record)));
         }
     }
 
@@ -91,13 +505,18 @@ impl WatcherToolState {
             status: Some("running".to_string()),
             ..SessionTranscriptEvent::new(SessionTranscriptEventKind::ToolUse)
         };
-        if let Some(run) = &self.native_run {
+        if let Some(run) = &mut self.native_run {
             event.span_id = block["id"]
                 .as_str()
                 .filter(|id| !id.trim().is_empty())
                 .map(str::to_owned);
-            event.parent_span_id = run.parent_span_id(record);
             event.offset_ms = run.offset_ms(record);
+            if matches!(name, "Agent" | "Task")
+                && let Some(tools) = run.claude.as_mut()
+                && let Some(span) = tool_id(&block["id"])
+            {
+                tools.observe_call(span, record);
+            }
         }
         SessionTranscriptEvent::append(&mut self.transcript_events, event);
     }
