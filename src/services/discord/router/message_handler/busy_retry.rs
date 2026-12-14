@@ -67,14 +67,16 @@ pub(super) async fn defer_owned_front(
             channel_id,
             session_retry_context,
             Some("owned_busy_pre_submit"),
-        );
+        )
+        .await;
         put_back_turn_end_wip_warning(
             shared,
             provider,
             channel_id,
             wip_warning,
             Some("owned_busy_pre_submit"),
-        );
+        )
+        .await;
         if !defer_busy_view {
             super::intake_turn::race_loss::mailbox_reaction::note_busy_tui_pre_submit_queue_pending(
                 shared,

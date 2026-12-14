@@ -738,7 +738,7 @@ pub(super) fn take_uploads(current: &mut PendingUploads) -> PendingUploads {
         .unwrap_or_else(|_| std::mem::take(current))
 }
 
-pub(super) fn take_session_retry_context(
+pub(super) async fn take_session_retry_context(
     shared: &Arc<SharedData>,
     channel: ChannelId,
     turn: Option<&str>,
@@ -746,6 +746,6 @@ pub(super) fn take_session_retry_context(
     if retrying() {
         None
     } else {
-        super::super::take_session_retry_context(shared, channel, turn)
+        super::super::take_session_retry_context(shared, channel, turn).await
     }
 }

@@ -1,8 +1,6 @@
 use super::*;
 use crate::db::test_postgres_db::TestPostgresDb;
 
-// Put an immutable clock before pg_catalog so the real queries see exact boundaries,
-// including on the async bridge's separately connected pool.
 pub(crate) async fn frozen_clock_pool(pool: &PgPool) -> PgPool {
     sqlx::raw_sql("CREATE SCHEMA owner_clock; CREATE FUNCTION owner_clock.now() RETURNS timestamptz LANGUAGE sql IMMUTABLE AS $$ SELECT timestamptz '2026-11-01 00:00:00+00' $$;")
         .execute(pool).await.unwrap();
@@ -123,5 +121,63 @@ async fn automatic_owner_strict_five_minute_and_null_boundary_pg() {
     }
     pool.close().await;
     original.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn policy_maintenance_clears_only_its_counters_on_the_shared_pool_pg() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    let db = TestPostgresDb::create().await;
+    let observer = db.connect_and_migrate().await;
+    let connections = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&connections);
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .after_connect(move |_, _| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Ok(()) })
+        })
+        .connect_with((*observer.connect_options()).clone())
+        .await
+        .unwrap();
+    seed(&pool, "policy-fresh", Some(60), None).await;
+    sqlx::query(
+        "INSERT INTO kv_meta(key, value) VALUES
+            ('deadlock_check:policy-fresh', '1'),
+            ('deadlock_check:policy-inactive', '1'),
+            ('deadlock_history:fixture:0', '1'),
+            ('deadlock_history:fixture:9000000000000', '1'),
+            ('unrelated:fixture', '1')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let original = connections.load(Ordering::SeqCst);
+    maintain_policy_sessions_pg(&pool).await.unwrap();
+    assert_eq!(connections.load(Ordering::SeqCst), original);
+    let keys: Vec<String> = sqlx::query_scalar(
+        "SELECT key FROM kv_meta
+         WHERE key LIKE 'deadlock_%' OR key = 'unrelated:fixture'
+         ORDER BY key",
+    )
+    .fetch_all(&observer)
+    .await
+    .unwrap();
+    assert_eq!(
+        keys,
+        [
+            "deadlock_history:fixture:9000000000000",
+            "unrelated:fixture"
+        ]
+    );
+    assert_eq!(status(&pool, "policy-fresh").await, "turn_active");
+
+    pool.close().await;
+    observer.close().await;
     db.drop().await;
 }
