@@ -62,13 +62,11 @@ fn relative_repo_dir_preserves_an_explicit_flat_config() {
         let expected = fixture.root().join("repos/project");
         std::fs::create_dir_all(&expected).unwrap();
         assert!(configured_repo_dir("owner/repo").is_none());
-        let _config = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-            "AGENTDESK_CONFIG",
-            &path,
-        );
-        assert_eq!(
-            configured_repo_dir("owner/repo"),
-            Some(safe_canonicalize(&expected).to_string_lossy().into_owned())
-        );
+        fixture.with_config_path(&path, || {
+            assert_eq!(
+                configured_repo_dir("owner/repo"),
+                Some(safe_canonicalize(&expected).to_string_lossy().into_owned())
+            );
+        });
     });
 }

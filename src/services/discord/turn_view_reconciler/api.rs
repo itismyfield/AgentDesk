@@ -103,26 +103,6 @@ pub async fn note_intake_turn_completed(
     .await
 }
 
-pub(in crate::services::discord) async fn note_intake_turn_failed(
-    shared: &Arc<SharedData>,
-    http: &Arc<serenity::http::Http>,
-    channel_id: ChannelId,
-    message_id: MessageId,
-    generation: u64,
-    source: &'static str,
-) -> bool {
-    note_intake_turn_state(
-        shared,
-        channel_id,
-        message_id,
-        generation,
-        TurnViewIdentity::IntakeHttp(http.clone()),
-        TurnViewState::Failed,
-        source,
-    )
-    .await
-}
-
 pub async fn note_intake_turn_cleared(
     shared: &Arc<SharedData>,
     http: &Arc<serenity::http::Http>,

@@ -26,7 +26,7 @@ fn message(reason: &str) -> OutboxMessage<'_> {
         target: "channel:7001",
         content: "unchanged text 한국어",
         bot: "notify",
-        source: "scheduled_message",
+        source: "headless_turn",
         reason_code: Some(reason),
         session_key: None,
     }

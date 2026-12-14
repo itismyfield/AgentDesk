@@ -323,16 +323,7 @@ pub(in crate::services::discord) fn run_bot_spawn_execution_runtime_tasks(
     run_bot_spawn_orphan_delete_retry(shared, provider);
 }
 
-#[cfg(test)]
-pub(in crate::services::discord) static ORPHAN_RETRY_CADENCE_FOR_TESTS: std::sync::Mutex<
-    Option<(std::time::Duration, std::time::Duration)>,
-> = std::sync::Mutex::new(None);
-
 fn orphan_retry_cadence() -> (std::time::Duration, std::time::Duration) {
-    #[cfg(test)]
-    if let Some(cadence) = *ORPHAN_RETRY_CADENCE_FOR_TESTS.lock().unwrap() {
-        return cadence;
-    }
     (
         std::time::Duration::from_secs(
             crate::services::discord::placeholder_sweeper::INITIAL_DELAY_SECS,
@@ -711,7 +702,7 @@ pub(super) fn run_bot_spawn_queue_exit_clear_retry(shared: &Arc<SharedData>) {
 #[path = "spawns_tests.rs"]
 mod tests;
 #[cfg(all(test, unix))]
-pub(in crate::services::discord) use tests::{carried_restart_marked, commit_restart_for_tests};
+pub(in crate::services::discord) use tests::commit_restart_for_tests;
 
 #[cfg(all(test, unix))]
 mod reachability_tests {
