@@ -1246,7 +1246,7 @@ fn resume_closes_herdr_and_pins_the_exact_previous_or_named_source_pg() {
     let fake_home_env = set_env("HOME", &simulated_home.canonicalize().unwrap());
     let home_env = set_env("CLAUDE_CONFIG_DIR", &default_home);
     let parent = ChannelId::new(CHANNEL + 1);
-    crate::services::discord::session_runtime::remember_thread_parent_for_tests(channel(), parent);
+    let parent_name = "resume-fixture-parent";
     let org = crate::services::discord::runtime_store::org_schema_path().unwrap();
     std::fs::create_dir_all(org.parent().unwrap()).unwrap();
     std::fs::write(
@@ -1254,7 +1254,7 @@ fn resume_closes_herdr_and_pins_the_exact_previous_or_named_source_pg() {
         serde_json::to_vec(&json!({
             "version": 1,
             "agents": {"resume-agent": {"display_name": "Resume Agent", "provider": "claude", "auth_profile": profile}},
-            "channels": {"by_id": {(parent.get().to_string()): {"agent": "resume-agent"}}},
+            "channels": {"by_name": {"enabled": true, "mappings": {(parent_name): {"agent": "resume-agent"}}}},
             "provider_auth_profiles": {(profile): {"provider": "claude", "home": home}},
             "provider_auth_fallbacks": {"claude": {"enabled": true, "include_remaining": false, "priority": ["default"]}},
         })).unwrap(),
@@ -1275,7 +1275,17 @@ fn resume_closes_herdr_and_pins_the_exact_previous_or_named_source_pg() {
         use crate::services::tui_prompt_dedupe::{binding_context, binding_events as events};
         use sha2::{Digest, Sha256};
         use std::os::unix::fs::MetadataExt;
+        use crate::services::discord::session_runtime::known_thread_parent;
+        use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
         let node = Node::bind(&rig, herdr::HostedState::Bound, None).await;
+        assert_eq!(known_thread_parent(channel()), None);
+        assert!(node.shared.core.lock().await.sessions.is_empty());
+        let mock = discord_mock::DiscordMockState::new();
+        mock.add_thread(CHANNEL, parent.get());
+        mock.name_channel(parent.get(), parent_name);
+        let (proxy, gateway, server) = discord_mock::start(mock.clone()).await;
+        let context = discord_mock::serenity_context(proxy, gateway).await;
+        crate::services::discord::ready_gateway_for_test(&node.shared, context);
         let logical = node.key.rsplit_once(':').unwrap().1;
         let held_opts = ResumePreviousOptions::default();
         let blocked = perform_resume_rebind(
@@ -1352,6 +1362,18 @@ fn resume_closes_herdr_and_pins_the_exact_previous_or_named_source_pg() {
             &node.pool, crate::services::discord::health::resume_ports(Some(&node.registry)),
             &node.key, Some(ProviderKind::Claude), Some(channel()), logical, opts,
         );
+        let opts = ResumePreviousOptions::default();
+        mock.fail_channel(CHANNEL);
+        assert!(matches!(
+            tokio::time::timeout(WAIT, invoke(&opts)).await.unwrap(),
+            Err(crate::services::session_resume::ResumeRebindError::HostUnsupported(detail))
+                if detail.contains("thread parent could not be verified")
+        ));
+        assert!(mock.failed_channel_reads() > 0);
+        assert_eq!(known_thread_parent(channel()), None);
+        assert_eq!(node.effects(&rig).await.closes(), 0);
+        mock.heal_channel(CHANNEL);
+
         let alias = root.path().join("lane/20261214-102001");
         std::fs::create_dir_all(&alias).unwrap();
         let alias = alias.canonicalize().unwrap();
@@ -1370,8 +1392,8 @@ fn resume_closes_herdr_and_pins_the_exact_previous_or_named_source_pg() {
             Err(crate::services::session_resume::ResumeRebindError::TargetTranscriptMissing(_))
         ));
         assert_eq!(node.effects(&rig).await.closes(), 0);
+        assert_eq!(known_thread_parent(channel()), Some(parent.get()));
 
-        let opts = ResumePreviousOptions::default();
         let previous = tokio::time::timeout(WAIT, invoke(&opts))
             .await.expect("resume must not wait on its own transition lock").unwrap();
         assert!(previous.auto_selected);
@@ -1413,6 +1435,8 @@ fn resume_closes_herdr_and_pins_the_exact_previous_or_named_source_pg() {
         assert_eq!(named.target_cwd, current.to_str().unwrap());
         assert_eq!(node.effects(&rig).await.closes(), 1);
         assert!(!tmux.take_calls().iter().any(|call| call.starts_with("kill-session")));
+        assert!(mock.unhandled.lock().unwrap().is_empty());
+        server.abort();
         node.finish().await;
     });
     drop((cli_env, home_env, fake_home_env));
