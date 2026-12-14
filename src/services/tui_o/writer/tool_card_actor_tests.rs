@@ -198,15 +198,62 @@ fn card_key(harness: &Harness, native_key: &str) -> UnitKey {
 
 #[tokio::test(start_paused = true)]
 async fn an_observed_first_post_precedes_an_edit_that_just_became_due() {
-    use crate::services::tui_o::writer::{local_retry, test_support::Reply};
+    card_post_precedes_edit(8_800_007, false).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_card_retry_behind_an_input_notice_posts_before_the_edit() {
+    card_post_precedes_edit(8_800_008, true).await;
+}
+
+const NOTICE_REPLY: u64 = 99;
+
+fn seed_notice_retry(harness: &Harness) -> UnitKey {
+    use crate::services::tui_o::store::ledger::LocalRetryMark;
+
+    let unit_key = UnitKey {
+        channel_id: harness.channel_id,
+        provider: ShadowProvider::Claude,
+        native_key: "withheld-notice#card".into(),
+        kind: UnitKind::InputNotice,
+    };
+    let mut store = harness.channel();
+    let (serial, anchor_id) = (store.ledger().next_serial(), store.ledger().anchor());
+    for entry in [
+        LedgerEntry::Prepared {
+            tool_card_members: Vec::new(),
+            reply_to: Some(Some(NOTICE_REPLY)),
+            notice_origin: None,
+            serial,
+            unit_key: unit_key.clone(),
+            piece_index: 0,
+            payload: crate::services::discord::input_notice_content("waiting for source").unwrap(),
+            anchor_id,
+            epoch: 1,
+            local_retry: Some(LocalRetryMark::Budget),
+        },
+        LedgerEntry::NotFound { serial },
+    ] {
+        store.append_ledger(entry).unwrap();
+    }
+    unit_key
+}
+
+async fn card_post_precedes_edit(channel: u64, notice_first: bool) {
+    use crate::services::tui_o::store::ledger::LocalRetryMark;
+    use crate::services::tui_o::writer::actor::{POLL_INTERVAL, run_channel_at};
+    use crate::services::tui_o::writer::confirm::{FIRST_LOOK, LAST_LOOK};
+    use crate::services::tui_o::writer::{
+        local_retry, reply_anchor::ReplyRef, test_support::Reply,
+    };
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
-    use tokio::time::advance;
+    use tokio::time::{Instant, advance};
 
     let _live = crate::config_live_reload::test_live_guard(
         crate::config::test_env_lock::acquire_shared_test_env_lock(),
     );
-    let (harness, path, bindings) = live_card_fixture(8_800_007);
+    let (harness, path, bindings) = live_card_fixture(channel);
     let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
         "AGENTDESK_ROOT_DIR",
         harness._runtime.path(),
@@ -216,9 +263,19 @@ async fn an_observed_first_post_precedes_an_edit_that_just_became_due() {
         ..crate::config::Config::default()
     });
 
+    let notice = notice_first.then(|| seed_notice_retry(&harness));
     let first = bare_tool("older", "Bash");
     append(&path, &first);
-    let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Claude, bindings);
+    let (stop, stopped) = watch::channel(false);
+    let start_utc = chrono::Utc::now() - chrono::Duration::from_std(LAST_LOOK).unwrap();
+    let started = Instant::now();
+    let task = tokio::spawn(run_channel_at(
+        harness.writer(),
+        ShadowProvider::Claude,
+        bindings,
+        stopped,
+        start_utc,
+    ));
     tokio::task::yield_now().await;
     for _ in 0..2 {
         advance(Duration::from_secs(1)).await;
@@ -290,16 +347,33 @@ async fn an_observed_first_post_precedes_an_edit_that_just_became_due() {
     for _ in 0..4 {
         tokio::task::yield_now().await;
     }
+    assert_eq!(harness.port.posts(), ["-# ▸ Bash  ?", "-# ▸ Read  ?"]);
+    for delay in [FIRST_LOOK, LAST_LOOK - FIRST_LOOK] {
+        advance(delay).await;
+        for _ in 0..4 {
+            tokio::task::yield_now().await;
+        }
+        assert!(harness.port.edits.lock().unwrap().is_empty());
+    }
     let newer = card_key(&harness, "newer");
-    let pending = local_retry::pending(harness.channel().ledger()).expect("staged card retry");
-    assert_eq!(pending.piece.unit_key, newer);
-    assert!(
-        harness
-            .channel()
-            .ledger()
-            .tool_card_message(&newer)
-            .is_none()
-    );
+    let (card_root, due) = {
+        let store = harness.channel();
+        let ledger = store.ledger();
+        let (serial, piece) = ledger.latest_piece(&newer, 0).expect("staged card retry");
+        assert_eq!(piece.local_retry, Some(LocalRetryMark::Budget));
+        assert_eq!(piece.outcome, Some(PieceOutcome::NotFound));
+        let pending = local_retry::pending(ledger).expect("first retry budget");
+        if let Some(notice) = &notice {
+            assert_eq!(&pending.piece.unit_key, notice);
+            assert!(pending.root_serial < serial);
+            assert_eq!(pending.piece.reply, Some(ReplyRef::Fixed(NOTICE_REPLY)));
+        } else {
+            assert_eq!(pending.root_serial, serial);
+        }
+        assert!(ledger.tool_card_message(&newer).is_none());
+        let delay = chrono::Duration::from_std(local_retry::LOCAL_RETRY_DELAY).unwrap();
+        (serial, piece.outcome_at.unwrap() + delay)
+    };
     assert!(harness.port.edits.lock().unwrap().is_empty());
 
     advance(Duration::from_secs(1)).await;
@@ -307,7 +381,9 @@ async fn an_observed_first_post_precedes_an_edit_that_just_became_due() {
     assert_eq!(harness.port.posts(), ["-# ▸ Bash  ?", "-# ▸ Read  ?"]);
     assert!(harness.port.edits.lock().unwrap().is_empty());
 
-    advance(local_retry::LOCAL_RETRY_DELAY).await;
+    let now = start_utc + chrono::Duration::from_std(started.elapsed()).unwrap();
+    let until_due = (due - now).to_std().expect("card retry is not yet due");
+    advance(until_due + POLL_INTERVAL).await;
     for _ in 0..4 {
         tokio::task::yield_now().await;
     }
@@ -315,13 +391,21 @@ async fn an_observed_first_post_precedes_an_edit_that_just_became_due() {
         harness.port.posts(),
         ["-# ▸ Bash  ?", "-# ▸ Read  ?", "-# ▸ Read  ?"]
     );
-    assert!(
-        harness
-            .channel()
-            .ledger()
-            .tool_card_message(&newer)
-            .is_some()
+    let store = harness.channel();
+    let ledger = store.ledger();
+    let (serial, _) = ledger.tool_card_message(&newer).expect("card retry posted");
+    let posted = ledger.piece(serial).unwrap();
+    assert_eq!(
+        posted.local_retry,
+        Some(LocalRetryMark::Attempt {
+            root_serial: card_root
+        })
     );
+    assert_eq!(posted.tool_card_members, ["newer:0"]);
+    if let Some(notice) = notice {
+        let remaining = local_retry::pending(ledger).expect("notice still withheld");
+        assert_eq!(remaining.piece.unit_key, notice);
+    }
     assert_eq!(*edits_at_post.lock().unwrap(), [0, 0]);
     assert_eq!(
         *harness.port.edits.lock().unwrap(),
