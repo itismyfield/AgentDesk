@@ -42,8 +42,6 @@ enum Use {
 #[derive(Default, Clone, Copy)]
 struct Evidence<'a> {
     session: Option<&'a str>,
-    nonce: Option<[u8; 32]>,
-    source: Option<[u8; 32]>,
     reserved: bool,
     process_thread: Option<ProcessThreadScope>,
 }
@@ -126,7 +124,6 @@ pub struct BodyClaim<'a> {
     kind: KindOf<'a>,
     direct: bool,
     nonce: Option<[u8; 32]>,
-    source: Option<[u8; 32]>,
     reserved: bool,
     origin: &'static std::panic::Location<'static>,
 }
@@ -147,7 +144,6 @@ impl<'a> BodyClaim<'a> {
             kind,
             direct: true,
             nonce: None,
-            source: None,
             reserved: false,
             origin: std::panic::Location::caller(),
         }
@@ -169,7 +165,6 @@ impl<'a> BodyClaim<'a> {
             kind,
             direct: true,
             nonce: None,
-            source: None,
             reserved: false,
             origin: std::panic::Location::caller(),
         }
@@ -178,13 +173,6 @@ impl<'a> BodyClaim<'a> {
     pub fn for_turn(self, nonce: Option<&str>) -> Self {
         Self {
             nonce: nonce.map(channel_policy::first_nonce_id),
-            ..self
-        }
-    }
-
-    pub fn for_source(self, path: Option<&str>) -> Self {
-        Self {
-            source: path.map(channel_policy::first_nonce_id),
             ..self
         }
     }
@@ -231,8 +219,6 @@ impl<'a> BodyClaim<'a> {
             Some(self.origin),
             Evidence {
                 session,
-                nonce: self.nonce,
-                source: self.source,
                 reserved: self.reserved,
                 process_thread,
             },
@@ -610,37 +596,20 @@ fn decide_with_snapshot(
             }
         }
     };
-    // The inner None is a boot child whose parent has yet to resolve.
-    let fenced = |candidate: &channel_policy::Candidate, thread: Option<Option<u64>>| {
-        let fence = (matches!(usage, Use::Body) && (thread.is_some() || evidence.reserved))
+    let fenced = |candidate: &channel_policy::Candidate, parent: Option<u64>| {
+        let fence = (matches!(usage, Use::Body) && (parent.is_some() || evidence.reserved))
             .then(|| candidate.lock_thread_body());
         if fence.is_some()
             && !candidate.peek().owned()
             && (evidence.reserved
-                || super::claude_thread::resume_fenced(
-                    channel_id,
-                    evidence.session,
-                    thread.flatten(),
-                ))
-            && !super::claude_thread::names_legacy_turn(
-                channel_id,
-                candidate,
-                evidence.nonce,
-                evidence.source,
-            )
+                || super::claude_thread::resume_fenced(channel_id, evidence.session, parent))
         {
             return Err(IdentityError::ChildDeliveryHeld);
         }
         Ok(judged(candidate))
     };
-    // A boot reservation with no parent read yet stays Legacy's; its sends gate the later handoff.
-    if let Some(reserved) = snapshot.unresolved_child(channel_id) {
-        if evidence.reserved
-            || super::claude_thread::holds_body(snapshot, channel_id, evidence.session)
-        {
-            return Err(IdentityError::ChildDeliveryHeld);
-        }
-        return fenced(&reserved, Some(None));
+    if snapshot.unresolved_child(channel_id).is_some() {
+        return Err(IdentityError::ChildDeliveryHeld);
     }
     // The parent selects the policy. A known thread offers the kind of its own execution.
     let child = match snapshot.child(channel_id) {
@@ -670,12 +639,6 @@ fn decide_with_snapshot(
         && !child.candidate.peek().owned()
         && (evidence.reserved
             || super::claude_thread::holds_body(snapshot, channel_id, evidence.session))
-        && !super::claude_thread::names_legacy_turn(
-            channel_id,
-            &child.candidate,
-            evidence.nonce,
-            evidence.source,
-        )
     {
         return Err(IdentityError::ChildDeliveryHeld);
     }
@@ -695,13 +658,7 @@ fn decide_with_snapshot(
         });
     }
     // A member's boot kind is always a TUI kind, so from here the channel is selected.
-    // A late child keeps Legacy's open turn, counted, until its own adoption commits.
-    let late_child = child
-        .as_ref()
-        .is_some_and(|child| child.body_owner() == Some(false));
-    if let Some(execution) = snapshot.execution(channel_id)
-        && (execution.permit.is_err() || !late_child)
-    {
+    if let Some(execution) = snapshot.execution(channel_id) {
         return Ok(BodyClaimed {
             owned: true,
             send: None,
@@ -712,10 +669,11 @@ fn decide_with_snapshot(
             },
         });
     }
-    // A child has its own adoption; an undecided one is held, as a claim would release it.
     if let Some(child) = child {
-        child.body_owner().ok_or(IdentityError::ChildHeld)?;
-        let parent = (child.kind == RuntimeHandoffKind::ClaudeTui).then_some(Some(child.parent));
+        if !child.body_owner() {
+            return Err(IdentityError::ChildHeld);
+        }
+        let parent = (child.kind == RuntimeHandoffKind::ClaudeTui).then_some(child.parent);
         return fenced(&child.candidate, parent);
     }
     let Some(candidate) = snapshot.candidate(channel_id) else {
