@@ -356,9 +356,6 @@ async fn gateway_takeover() {
     fixture.drop().await;
 }
 
-/// Legacy's delivery for a Claude transcript: its cursor at EOF and the frontier the test sets.
-#[cfg(unix)]
-
 /// Discord's REST API as the writer's port meets it, recording each posted message's content.
 #[cfg(unix)]
 struct Rest {
