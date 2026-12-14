@@ -406,9 +406,7 @@ async fn recorded_pending_recovery_settles_a_sealed_exit_to_idle_once_pg() {
             panic!("a failed prompt has no activity receipt")
         }
 
-        async fn edit_activity(
-            &self, _: u64, _: NonZeroU64, _: &Piece, _: &Piece,
-        ) -> Post {
+        async fn edit_activity(&self, _: u64, _: NonZeroU64, _: &Piece, _: &Piece) -> Post {
             panic!("a failed prompt has no activity to edit")
         }
     }
@@ -435,7 +433,8 @@ async fn recorded_pending_recovery_settles_a_sealed_exit_to_idle_once_pg() {
             "antigravity": {"id": channel_name, "runtime":"tui"}
         }}],
         "tui_o": {"writer":{"channels":[channel.get()],"all_tui":false}},
-    })).unwrap();
+    }))
+    .unwrap();
     let snapshot = BootChannels::validate(&config).unwrap();
     assert!(snapshot.agy_target(channel.get()).is_some());
     let _selection = cutover::test_override::force_boot(snapshot);
@@ -473,23 +472,40 @@ async fn recorded_pending_recovery_settles_a_sealed_exit_to_idle_once_pg() {
     assert!(mailbox_try_start_turn(&shared, channel, cancel.clone(), user, original).await);
     increment_global_active(&shared, "recorded AGY fixture");
     let mut row = InflightTurnState::new(
-        provider.clone(), channel.get(), None, user.get(), original.get(), 0,
-        "original".into(), None, None, None, None, 0,
+        provider.clone(),
+        channel.get(),
+        None,
+        user.get(),
+        original.get(),
+        0,
+        "original".into(),
+        None,
+        None,
+        None,
+        None,
+        0,
     );
     row.turn_nonce = Some(nonce.into());
     row.agy_recorded_output = true;
     row.hosted_execution_nonce = Some(archived_nonce);
     inflight::save_inflight_state(&row).unwrap();
 
-    let delivery_dir = root.path().join("o_store").join(&channel_name).join("agy-delivery");
+    let delivery_dir = root
+        .path()
+        .join("o_store")
+        .join(&channel_name)
+        .join("agy-delivery");
     std::fs::create_dir_all(&delivery_dir).unwrap();
     let journal = json!({
         "version":4, "key":turn, "revision":1, "fingerprint":vec![0_u8; 32], "last_seq":0,
         "receipts":[], "footer":null, "attempt":null, "ended":null,
         "live":{"execution_nonce":execution, "origin":null, "cards":[]},
     });
-    std::fs::write(delivery_dir.join(format!("{original}.json")), serde_json::to_vec(&journal).unwrap())
-        .unwrap();
+    std::fs::write(
+        delivery_dir.join(format!("{original}.json")),
+        serde_json::to_vec(&journal).unwrap(),
+    )
+    .unwrap();
     await_within(async {
         let child = tokio::process::Command::new("/bin/sh")
             .args(["-c", "IFS= read -r prompt && IFS= read -r seal"])
@@ -524,21 +540,39 @@ async fn recorded_pending_recovery_settles_a_sealed_exit_to_idle_once_pg() {
     for _ in 0..2 {
         boot_recovery::recover_pending(
             RecoveryScope {
-                inflight_root: &inflight_root, root: root.path(), pool: &pool,
-                provider: &provider, token_hash: &shared.token_hash,
+                inflight_root: &inflight_root,
+                root: root.path(),
+                pool: &pool,
+                provider: &provider,
+                token_hash: &shared.token_hash,
             },
             std::future::ready(Some(sink.clone())),
             &ChannelLeases::from_shared(shared.clone()),
             &AgyProjection(shared.clone()),
-        ).await;
+        )
+        .await;
     }
     let saved: (String, Option<String>) = sqlx::query_as(
         "SELECT status, active_turn_nonce FROM sessions WHERE session_key='agy-recorded-fixture'",
-    ).fetch_one(&pool).await.unwrap();
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     assert_eq!(saved, ("idle".into(), None));
     assert_eq!(*sink.0.lock().unwrap(), ["-# Antigravity 실행 실패"]);
-    assert!(inflight::load_inflight_state_read_only_result(&provider, channel.get()).unwrap().is_none());
-    assert!(shared.mailbox(channel).snapshot().await.cancel_token.is_none());
+    assert!(
+        inflight::load_inflight_state_read_only_result(&provider, channel.get())
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        shared
+            .mailbox(channel)
+            .snapshot()
+            .await
+            .cancel_token
+            .is_none()
+    );
     assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 0);
     gate.close();
     drop(shared);

@@ -8,8 +8,7 @@ use serde_json::{Value, json};
 use tokio::time::Instant;
 
 use super::super::{
-    Action, Controller, Direction, Entry, Header, Prefix, Record, output,
-    transport::PromptControl,
+    Action, Controller, Direction, Entry, Header, Prefix, Record, output, transport::PromptControl,
 };
 use super::RelayLaunch;
 use crate::services::agy_acp::{
@@ -62,7 +61,9 @@ pub async fn prompt_recorded(
     let deadline = Instant::now() + request.budget;
     let mut update = authority.0.subscribe();
     if update.borrow().epoch() != Some(authority.1) {
-        return Err(PromptFailure::Unsent("agy recorded turn authority changed".into()));
+        return Err(PromptFailure::Unsent(
+            "agy recorded turn authority changed".into(),
+        ));
     }
     let mut handed_off = false;
     let result = tokio::select! {
@@ -72,7 +73,13 @@ pub async fn prompt_recorded(
             result.unwrap_or_else(|_| Err("agy recorded turn awaits custody recovery".into()))
         }
     };
-    result.map_err(|error| if handed_off { PromptFailure::Held(error) } else { PromptFailure::Unsent(error) })
+    result.map_err(|error| {
+        if handed_off {
+            PromptFailure::Held(error)
+        } else {
+            PromptFailure::Unsent(error)
+        }
+    })
 }
 
 async fn drive(
@@ -102,7 +109,11 @@ async fn drive(
         .ok_or("agy working directory is not UTF-8")?;
     let system = request.system.filter(|system| !system.is_empty());
     let setup = if launch.reattached() {
-        recorded_setup(&mut driver.prefix, driver.controller.barrier().end, request.resume)?
+        recorded_setup(
+            &mut driver.prefix,
+            driver.controller.barrier().end,
+            request.resume,
+        )?
     } else {
         ResidentSetup::default()
     };
@@ -167,9 +178,11 @@ async fn drive(
         .intent(output::prompt_intent(request.key))
         .await
         .map_err(error)?;
-    let control = driver
-        .controller
-        .prompt_control(launch.header(), prompt_id, output::prompt_action(request.key));
+    let control = driver.controller.prompt_control(
+        launch.header(),
+        prompt_id,
+        output::prompt_action(request.key),
+    );
     let relay = (launch.dir(), launch.header(), request.key);
     let forward = async {
         driver
@@ -204,7 +217,9 @@ async fn drive(
     };
     if result.is_ok()
         && !forced
-        && request.cancel.is_some_and(|token| cancel_kind(token) == Some(true))
+        && request
+            .cancel
+            .is_some_and(|token| cancel_kind(token) == Some(true))
         && let Err(error) = send_stop(launch.dir(), &control, true, authority).await
     {
         tracing::warn!(channel = request.key.destination.get(), %error, "agy recorded force stop held");
@@ -215,7 +230,9 @@ async fn drive(
 type Source<'a> = (&'a Path, &'a Header, TurnKey);
 type Authority<'a> = (&'a OwnershipGate, u64);
 
-async fn read_prompt((dir, header, key): Source<'_>) -> Result<Option<output::RecordedPrompt>, String> {
+async fn read_prompt(
+    (dir, header, key): Source<'_>,
+) -> Result<Option<output::RecordedPrompt>, String> {
     let (dir, header) = (dir.to_owned(), header.clone());
     tokio::task::spawn_blocking(move || output::recorded_prompt(&dir, &header, key))
         .await
@@ -246,12 +263,16 @@ async fn send_stop(
     poll_fn(|cx| {
         gate.admit(|current| {
             if current == epoch {
-                stop.as_mut().poll(cx).map(|result| result.map_err(|error| error.to_string()))
+                stop.as_mut()
+                    .poll(cx)
+                    .map(|result| result.map_err(|error| error.to_string()))
             } else {
                 Poll::Ready(Err("agy recorded cancellation is fenced".into()))
             }
         })
-        .unwrap_or(Poll::Ready(Err("agy recorded cancellation has no authority".into())))
+        .unwrap_or(Poll::Ready(Err(
+            "agy recorded cancellation has no authority".into(),
+        )))
     })
     .await
 }
@@ -307,7 +328,9 @@ async fn reattach_prompt(
     authority: Authority<'_>,
 ) -> Result<Option<output::RecordedPrompt>, String> {
     let (dir, header, key) = relay;
-    if prompt.ownership() != (key, header.execution_nonce) || header.destination != key.destination.get() {
+    if prompt.ownership() != (key, header.execution_nonce)
+        || header.destination != key.destination.get()
+    {
         return Err("agy recovery prompt differs from the relay".into());
     }
     let Some(controller) = Controller::attach_for_recovery(dir, header)
@@ -318,7 +341,11 @@ async fn reattach_prompt(
     };
     let end = controller.barrier().end;
     let (dir, header, start, id, session) = (
-        dir.to_owned(), header.clone(), prompt.start, prompt.rpc_id, prompt.session.clone(),
+        dir.to_owned(),
+        header.clone(),
+        prompt.start,
+        prompt.rpc_id,
+        prompt.session.clone(),
     );
     let (prefix, pending, cancelling, ended) = tokio::task::spawn_blocking(move || {
         let mut prefix = Prefix::open(&dir, &header)?;
@@ -379,12 +406,15 @@ fn pending_replies(
                     && (action.key != format!("reply:{}", action.cause)
                         || action.rpc_id.as_ref() != Some(&id))
                 {
-                    return Err(super::super::invalid("agy recovered reply changed its cause"));
+                    return Err(super::super::invalid(
+                        "agy recovered reply changed its cause",
+                    ));
                 }
             }
             Record::Accepted { action, .. } if action.direction == Direction::Notification => {
                 if let Some(Inbound::Notification { method, params }) = rpc::parse(&action.raw)
-                    && method == "session/cancel" && params["sessionId"] == session
+                    && method == "session/cancel"
+                    && params["sessionId"] == session
                 {
                     cancelling = true;
                 }
@@ -458,7 +488,10 @@ fn recorded_setup(
                             }
                         }
                         "session/set_config_option"
-                            if setup.session.as_deref().is_some_and(|session| params["sessionId"] == session) =>
+                            if setup
+                                .session
+                                .as_deref()
+                                .is_some_and(|session| params["sessionId"] == session) =>
                         {
                             setup.models.update(&reply);
                         }
@@ -467,7 +500,8 @@ fn recorded_setup(
                 }
                 Some(Inbound::Notification { method, params }) if method == "session/update" => {
                     if let Some(session) = setup.session.as_deref()
-                        && let Some(wire::SessionUpdate::Config(data)) = wire::session_update(&params, session)
+                        && let Some(wire::SessionUpdate::Config(data)) =
+                            wire::session_update(&params, session)
                     {
                         setup.models.update(data);
                     }
@@ -480,9 +514,8 @@ fn recorded_setup(
             _ => {}
         }
     }
-    let selected = expected.is_none_or(|id| {
-        setup.initialized.is_some() && setup.session.as_deref() == Some(id)
-    });
+    let selected = expected
+        .is_none_or(|id| setup.initialized.is_some() && setup.session.as_deref() == Some(id));
     if selected && pending.is_empty() && activity.quiet() {
         Ok(setup)
     } else {
@@ -526,9 +559,10 @@ impl Driver<'_> {
             gate.admit(|now| {
                 if now == epoch {
                     let mut send = || {
-                        accept.as_mut().poll(cx).map(|result| {
-                            result.map(|_| ()).map_err(|error| error.to_string())
-                        })
+                        accept
+                            .as_mut()
+                            .poll(cx)
+                            .map(|result| result.map(|_| ()).map_err(|error| error.to_string()))
                     };
                     if let Some(handoff) = handoff.take() {
                         let mut admit = || {
@@ -589,7 +623,10 @@ impl Driver<'_> {
     ) -> Result<Option<output::RecordedPrompt>, String> {
         let progress = self.next().await;
         let snapshot = read_prompt(relay).await?;
-        if !snapshot.as_ref().is_some_and(|prompt| prompt.terminal.is_some()) {
+        if !snapshot
+            .as_ref()
+            .is_some_and(|prompt| prompt.terminal.is_some())
+        {
             progress.map(drop)?;
         }
         Ok(snapshot)
@@ -613,7 +650,14 @@ impl Driver<'_> {
         } else {
             rpc::error_response(id, rpc::METHOD_NOT_FOUND, "not supported by AgentDesk")
         };
-        self.send(format!("reply:{cause}"), cause, Direction::Response, reply, None).await
+        self.send(
+            format!("reply:{cause}"),
+            cause,
+            Direction::Response,
+            reply,
+            None,
+        )
+        .await
     }
 
     async fn next(&mut self) -> Result<Option<Inbound>, String> {
@@ -707,21 +751,31 @@ mod tests {
         }
 
         fn scripted(root: &Path, script: &str, args: impl IntoIterator<Item = String>) -> Self {
-            Self::start(root, &crate::services::agy_acp::Launch {
-                program: "/bin/sh".into(),
-                resolution: None,
-                args: ["-c".into(), script.into(), "fixture".into()].into_iter().chain(args).collect(),
-                cwd: root.to_owned(),
-                env: Vec::new(),
-                unset_env: Vec::new(),
-            })
+            Self::start(
+                root,
+                &crate::services::agy_acp::Launch {
+                    program: "/bin/sh".into(),
+                    resolution: None,
+                    args: ["-c".into(), script.into(), "fixture".into()]
+                        .into_iter()
+                        .chain(args)
+                        .collect(),
+                    cwd: root.to_owned(),
+                    env: Vec::new(),
+                    unset_env: Vec::new(),
+                },
+            )
         }
 
         fn start(root: &Path, provider: &crate::services::agy_acp::Launch) -> Self {
             Self::start_approved(root, provider, Self::plan())
         }
 
-        fn start_approved(root: &Path, provider: &crate::services::agy_acp::Launch, plan: RecordedStdio) -> Self {
+        fn start_approved(
+            root: &Path,
+            provider: &crate::services::agy_acp::Launch,
+            plan: RecordedStdio,
+        ) -> Self {
             let mut header = Header::new(41, plan.execution_nonce, "fixture".into());
             header.owner_node = Some(plan.owner.owner_node.clone());
             let dir = root.join("relay");
@@ -785,29 +839,38 @@ mod tests {
 
     #[tokio::test]
     async fn setup_refusal_or_pre_cancel_never_hands_off_a_recorded_prompt() {
-        await_within(async {
-            for cancelled in [false, true] {
-                let root = tempfile::tempdir_in("/tmp").unwrap();
-                let provider = crate::services::agy_acp::fake_agent::fake_launch(root.path(), "auth");
-                let relay = TestRelay::start(root.path(), &provider);
-                let gate = OwnershipGate::default();
-                let cancel = CancelToken::new();
-                if cancelled {
-                    cancel.publish_cancel("explicit_stop");
+        await_within(
+            async {
+                for cancelled in [false, true] {
+                    let root = tempfile::tempdir_in("/tmp").unwrap();
+                    let provider =
+                        crate::services::agy_acp::fake_agent::fake_launch(root.path(), "auth");
+                    let relay = TestRelay::start(root.path(), &provider);
+                    let gate = OwnershipGate::default();
+                    let cancel = CancelToken::new();
+                    if cancelled {
+                        cancel.publish_cancel("explicit_stop");
+                    }
+                    let mut seen = Observation::default();
+                    let result = prompt_recorded(
+                        &relay.launch,
+                        relay.request(Some(&cancel)),
+                        (&gate, gate.acquired()),
+                        &mut seen,
+                    )
+                    .await;
+                    assert!(
+                        matches!(&result, Err(PromptFailure::Unsent(_))),
+                        "{result:?}"
+                    );
+                    assert!(seen.bound.is_none());
+                    assert_eq!(relay.accepted("session/prompt"), 0);
+                    assert_eq!(relay.accepted("initialize"), usize::from(!cancelled));
                 }
-                let mut seen = Observation::default();
-                let result = prompt_recorded(
-                    &relay.launch,
-                    relay.request(Some(&cancel)),
-                    (&gate, gate.acquired()),
-                    &mut seen,
-                ).await;
-                assert!(matches!(&result, Err(PromptFailure::Unsent(_))), "{result:?}");
-                assert!(seen.bound.is_none());
-                assert_eq!(relay.accepted("session/prompt"), 0);
-                assert_eq!(relay.accepted("initialize"), usize::from(!cancelled));
-            }
-        }, WAIT_CAP).await;
+            },
+            WAIT_CAP,
+        )
+        .await;
     }
 
     #[tokio::test]
@@ -951,7 +1014,9 @@ done"#, [trace.to_string_lossy().into_owned()]);
                         .recorded
                         .is_none()
                 );
-                let approved = ExecutionPlan::select(true, true, Some(plan)).recorded.unwrap();
+                let approved = ExecutionPlan::select(true, true, Some(plan))
+                    .recorded
+                    .unwrap();
                 let mut relay = TestRelay::start_approved(root.path(), &launch, approved);
                 let key = relay.key;
                 let approved = &mut relay.launch;

@@ -201,14 +201,21 @@ fn read_recorded_prompt(
         }
     }
     let output = session_output.turn;
-    Ok((Some(RecordedPrompt {
-        conversation,
-        start,
-        rpc_id: id,
-        session,
-        terminal,
-        output: if written == Some(true) { output } else { TurnOutput::default() },
-        key,
-        execution_nonce: header.execution_nonce,
-    }), false))
+    Ok((
+        Some(RecordedPrompt {
+            conversation,
+            start,
+            rpc_id: id,
+            session,
+            terminal,
+            output: if written == Some(true) {
+                output
+            } else {
+                TurnOutput::default()
+            },
+            key,
+            execution_nonce: header.execution_nonce,
+        }),
+        false,
+    ))
 }

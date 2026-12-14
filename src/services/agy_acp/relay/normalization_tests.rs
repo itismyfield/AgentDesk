@@ -112,32 +112,60 @@ fn recorded_stop_rejects_foreign_identity_and_never_retires_the_next_prompt() {
         let mut state = log.relay.state.0.lock().unwrap();
         let end = state.log.end();
         for bad in [
-            PromptStop { epoch: first.epoch + 1, ..first.clone() },
-            PromptStop { key: "different-turn".into(), ..first.clone() },
             PromptStop {
-                header: Header { execution_nonce: Uuid::new_v4(), ..first.header.clone() },
+                epoch: first.epoch + 1,
+                ..first.clone()
+            },
+            PromptStop {
+                key: "different-turn".into(),
+                ..first.clone()
+            },
+            PromptStop {
+                header: Header {
+                    execution_nonce: Uuid::new_v4(),
+                    ..first.header.clone()
+                },
                 ..first.clone()
             },
         ] {
-            assert!(matches!(state.stop_prompt(&bad).unwrap(), PromptStopProgress::Rejected));
+            assert!(matches!(
+                state.stop_prompt(&bad).unwrap(),
+                PromptStopProgress::Rejected
+            ));
         }
         assert_eq!(state.log.end(), end);
-        assert!(matches!(state.stop_prompt(&first).unwrap(), PromptStopProgress::Accepted));
+        assert!(matches!(
+            state.stop_prompt(&first).unwrap(),
+            PromptStopProgress::Accepted
+        ));
         let once = state.log.end();
-        assert!(matches!(state.stop_prompt(&first).unwrap(), PromptStopProgress::Accepted));
+        assert!(matches!(
+            state.stop_prompt(&first).unwrap(),
+            PromptStopProgress::Accepted
+        ));
         assert_eq!(state.log.end(), once);
     }
     log.append(&[done(1), prompt(2)]);
     first.force = true;
     let mut state = log.relay.state.0.lock().unwrap();
     let end = state.log.end();
-    assert!(matches!(state.stop_prompt(&first).unwrap(), PromptStopProgress::Rejected));
+    assert!(matches!(
+        state.stop_prompt(&first).unwrap(),
+        PromptStopProgress::Rejected
+    ));
     assert_eq!(state.finish_prompt_stop(&first, true), Some(false));
     assert!(!state.progress.borrow().retiring);
     assert_eq!(state.log.end(), end);
 
-    let second = PromptStop { id: 2, key: "2".into(), ..first };
-    assert!(matches!(state.stop_prompt(&second).unwrap(), PromptStopProgress::Writing(_)));
+    let second = PromptStop {
+        id: 2,
+        key: "2".into(),
+        ..first
+    };
+    assert!(matches!(
+        state.stop_prompt(&second).unwrap(),
+        PromptStopProgress::Writing(_)
+    ));
     assert_eq!(state.finish_prompt_stop(&second, false), None);
     assert!(!state.progress.borrow().retiring);
     assert_eq!(state.finish_prompt_stop(&second, true), Some(true));

@@ -326,7 +326,11 @@ pub async fn recover_pending<P: super::LiveTransport + Send>(
         return;
     };
     let gate = ownership::gate(provider.as_str());
-    let Some(epoch) = gate.current().epoch().filter(|_| !selection.agy_channels().is_empty()) else {
+    let Some(epoch) = gate
+        .current()
+        .epoch()
+        .filter(|_| !selection.agy_channels().is_empty())
+    else {
         return;
     };
     let records = match local_records(Some(pool), provider).await {
@@ -439,7 +443,10 @@ pub async fn recover_pending<P: super::LiveTransport + Send>(
             return;
         }
     };
-    for channel in channels.into_iter().filter_map(|value| value.parse::<u64>().ok()) {
+    for channel in channels
+        .into_iter()
+        .filter_map(|value| value.parse::<u64>().ok())
+    {
         if selection.agy_target(channel).is_none()
             || crate::services::turn_host::recorded_endpoint(channel).is_none()
         {
@@ -462,7 +469,9 @@ pub async fn recover_pending<P: super::LiveTransport + Send>(
             return;
         };
         for plan in plans {
-            if let Err(error) = finish_recorded(root, &gate, epoch, &plan, port, lease, projection).await {
+            if let Err(error) =
+                finish_recorded(root, &gate, epoch, &plan, port, lease, projection).await
+            {
                 tracing::warn!(channel, ?error, "agy unsent custody settlement held");
             }
         }

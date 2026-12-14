@@ -55,7 +55,11 @@ pub(super) fn observe(prompts: &mut Prompts, record: &Record) {
         Record::Accepted { action, .. } => (true, &action.raw),
         Record::Inbound { raw } => (false, raw),
         Record::WriteResult { accepted_start, .. } => {
-            if let Some(write) = prompts.stopping.as_mut().filter(|write| write.start == *accepted_start) {
+            if let Some(write) = prompts
+                .stopping
+                .as_mut()
+                .filter(|write| write.start == *accepted_start)
+            {
                 write.finished = true;
             }
             return;
@@ -74,9 +78,14 @@ pub(super) fn observe(prompts: &mut Prompts, record: &Record) {
             prompts.stopping = None;
             prompts.latest = match record {
                 Record::Accepted { epoch, action }
-                    if action.direction == Direction::Request && action.rpc_id.as_ref() == Some(&message["id"]) =>
+                    if action.direction == Direction::Request
+                        && action.rpc_id.as_ref() == Some(&message["id"]) =>
                 {
-                    Some(Prompt { id, epoch: *epoch, key: action.key.clone() })
+                    Some(Prompt {
+                        id,
+                        epoch: *epoch,
+                        key: action.key.clone(),
+                    })
                 }
                 _ => None,
             };
@@ -124,7 +133,6 @@ impl State {
     }
 }
 
-
 impl State {
     fn matches_stop(&self, stop: &PromptStop) -> bool {
         self.header == stop.header
@@ -143,7 +151,8 @@ impl State {
         let session = self.prompts.active.get(&stop.id).cloned();
         if session.is_none() || self.input_failed {
             return Ok(if stop.force {
-                self.progress.send_modify(|progress| progress.retiring = true);
+                self.progress
+                    .send_modify(|progress| progress.retiring = true);
                 Accepted
             } else {
                 Rejected
@@ -153,9 +162,13 @@ impl State {
             && self.prompts.stopping.is_none()
         {
             let mut raw = serde_json::to_vec(&wire::cancel_notification(&session))?;
-            raw.push(b'
-');
-            let cause = self.intent(stop.epoch, json!({"kind": "recorded_cancel", "prompt": stop.id}))?.start;
+            raw.push(b'\n');
+            let cause = self
+                .intent(
+                    stop.epoch,
+                    json!({"kind": "recorded_cancel", "prompt": stop.id}),
+                )?
+                .start;
             let span = self.accept(
                 stop.epoch,
                 Action {
@@ -167,7 +180,10 @@ impl State {
                     raw,
                 },
             )?;
-            self.prompts.stopping = Some(CancelWrite { start: span.start, finished: false });
+            self.prompts.stopping = Some(CancelWrite {
+                start: span.start,
+                finished: false,
+            });
         }
         Ok(if !stop.force {
             Accepted
@@ -182,9 +198,14 @@ impl State {
         if !stop.force || !self.matches_stop(stop) {
             return Some(false);
         }
-        let complete = self.prompts.stopping.as_ref().is_some_and(|write| write.finished);
+        let complete = self
+            .prompts
+            .stopping
+            .as_ref()
+            .is_some_and(|write| write.finished);
         if expired || complete || !self.prompts.active.contains_key(&stop.id) {
-            self.progress.send_modify(|progress| progress.retiring = true);
+            self.progress
+                .send_modify(|progress| progress.retiring = true);
             Some(true)
         } else {
             None

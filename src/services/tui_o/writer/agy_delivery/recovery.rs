@@ -5,11 +5,7 @@ use std::sync::{LazyLock, Mutex, PoisonError};
 use uuid::Uuid;
 
 use super::{Effect, LiveReplay, LiveTransport, Plan, Progress, Projection, Replay, TurnLease};
-use crate::services::agy_acp::relay::{
-    Header,
-    launch::recover_prompt,
-    output::RecordedPrompt,
-};
+use crate::services::agy_acp::relay::{Header, launch::recover_prompt, output::RecordedPrompt};
 use crate::services::session_host::HostRecovery;
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::store::StoreError;
@@ -49,13 +45,12 @@ pub fn idle_clear(root: &Path, channel: u64, execution: Uuid) -> bool {
     execution_complete(root, channel, execution, Completion::Idle)
 }
 
-pub(super) fn can_reattach(
-    root: &Path,
-    channel: u64,
-    execution: Uuid,
-    setup_only: bool,
-) -> bool {
-    let completion = if setup_only { Completion::UnsentSetup } else { Completion::Reattach };
+pub(super) fn can_reattach(root: &Path, channel: u64, execution: Uuid, setup_only: bool) -> bool {
+    let completion = if setup_only {
+        Completion::UnsentSetup
+    } else {
+        Completion::Reattach
+    };
     execution_complete(root, channel, execution, completion)
 }
 
@@ -72,7 +67,9 @@ fn execution_complete(root: &Path, channel: u64, execution: Uuid, completion: Co
             return false;
         }
         if let Some(live) = &state.live {
-            if completion == Completion::Idle && live.cards.iter().any(|card| card.pending.is_some()) {
+            if completion == Completion::Idle
+                && live.cards.iter().any(|card| card.pending.is_some())
+            {
                 return false;
             }
             if live.execution_nonce == execution {

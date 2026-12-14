@@ -291,13 +291,20 @@ mod tests {
             assert!(state.idle.quiet(), "{terminal}");
             if partial {
                 state.append(update("tool_call_update", None)).unwrap();
-                assert!(state.idle.quiet(), "partial update reopened a terminal tool");
+                assert!(
+                    state.idle.quiet(),
+                    "partial update reopened a terminal tool"
+                );
             }
-            state.append(Record::Exit { code: Some(0), signal: None }).unwrap();
+            state
+                .append(Record::Exit {
+                    code: Some(0),
+                    signal: None,
+                })
+                .unwrap();
             let end = state.append(Record::Seal).unwrap().end;
             drop(state);
             assert!(sealed_quiet(Prefix::open(&dir, &header).unwrap(), end).unwrap());
         }
     }
-
 }

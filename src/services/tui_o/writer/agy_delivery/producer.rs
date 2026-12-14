@@ -132,20 +132,31 @@ pub async fn prepare_recorded(
                 return Err("agy recorded execution is still unsettled".into());
             }
             let expected = record.clone();
-            match tokio::task::spawn_blocking(move || resident(&expected)).await.map_err(problem)? {
+            match tokio::task::spawn_blocking(move || resident(&expected))
+                .await
+                .map_err(problem)?
+            {
                 Resident::Same => {
                     execution_nonce = nonce;
-                    source = Some(record.source_ref.initial_source.clone().ok_or("agy relay source is missing")?);
+                    source = Some(
+                        record
+                            .source_ref
+                            .initial_source
+                            .clone()
+                            .ok_or("agy relay source is missing")?,
+                    );
                 }
                 Resident::Ended => {
                     if retire_pg(pool, &current, &owner, &record.execution_nonce)
                         .await
-                        .map_err(problem)? != HostedCasOutcome::Written
+                        .map_err(problem)?
+                        != HostedCasOutcome::Written
                     {
                         return Err("agy ended execution changed before retirement".into());
                     }
                     crate::services::tui_prompt_dedupe::withhold_herdr_execution(
-                        &owner.logical_key, Some(&record.execution_nonce),
+                        &owner.logical_key,
+                        Some(&record.execution_nonce),
                     );
                     retired = true;
                 }
@@ -158,7 +169,8 @@ pub async fn prepare_recorded(
         return Err("agy recorded session is unreadable".into());
     }
     if retired {
-        let HostedLookup::Found(fresh) = load_hosted_execution_pg(pool, lookup(&owner, identity)).await
+        let HostedLookup::Found(fresh) =
+            load_hosted_execution_pg(pool, lookup(&owner, identity)).await
         else {
             return Err("agy retired execution disappeared before approval".into());
         };

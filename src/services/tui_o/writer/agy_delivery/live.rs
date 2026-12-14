@@ -234,7 +234,12 @@ impl<'a> LiveReplay<'a> {
         self.save_seal(0, Terminal::Failed, FAILED_FOOTER.into())
     }
 
-    fn save_seal(&mut self, last_seq: u64, terminal: Terminal, footer: String) -> Result<Plan, Error> {
+    fn save_seal(
+        &mut self,
+        last_seq: u64,
+        terminal: Terminal,
+        footer: String,
+    ) -> Result<Plan, Error> {
         let plan = Plan::record(
             Seal {
                 key: self.lease.key,

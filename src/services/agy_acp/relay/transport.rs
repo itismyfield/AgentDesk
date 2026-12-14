@@ -98,12 +98,14 @@ pub(super) async fn serve(mut socket: UnixStream, shared: Shared) -> io::Result<
         Request::Recover(header) => (header, true),
         _ => return Err(invalid("expected relay attach")),
     };
-    let grant = shared.with(move |state| {
-        if vacant && state.seat.receiver_count() != 0 {
-            return Ok(None);
-        }
-        state.attach(header).map(Some)
-    }).await?;
+    let grant = shared
+        .with(move |state| {
+            if vacant && state.seat.receiver_count() != 0 {
+                return Ok(None);
+            }
+            state.attach(header).map(Some)
+        })
+        .await?;
     let Some((grant, mut seat)) = grant else {
         return write(&mut socket, &Reply::Held).await;
     };
@@ -177,7 +179,10 @@ async fn wait_disconnected(socket: &UnixStream) -> io::Result<()> {
 
 async fn stop_prompt(shared: &Shared, stop: PromptStop) -> io::Result<bool> {
     let request = stop.clone();
-    let mut progress = match shared.with(move |state| state.stop_prompt(&request)).await? {
+    let mut progress = match shared
+        .with(move |state| state.stop_prompt(&request))
+        .await?
+    {
         PromptStopProgress::Rejected => return Ok(false),
         PromptStopProgress::Accepted => return Ok(true),
         PromptStopProgress::Writing(progress) => progress,
@@ -187,17 +192,25 @@ async fn stop_prompt(shared: &Shared, stop: PromptStop) -> io::Result<bool> {
         loop {
             drop(progress.borrow_and_update());
             let request = stop.clone();
-            if let Some(retiring) = shared.with(move |state| Ok(state.finish_prompt_stop(&request, false))).await? {
+            if let Some(retiring) = shared
+                .with(move |state| Ok(state.finish_prompt_stop(&request, false)))
+                .await?
+            {
                 return Ok(retiring);
             }
-            progress.changed().await.map_err(|_| invalid("agy relay progress ended"))?;
+            progress
+                .changed()
+                .await
+                .map_err(|_| invalid("agy relay progress ended"))?;
         }
     };
     match tokio::time::timeout(grace, written).await {
         Ok(result) => result,
-        Err(_) => shared
-            .with(move |state| Ok(state.finish_prompt_stop(&stop, true).unwrap_or(false)))
-            .await,
+        Err(_) => {
+            shared
+                .with(move |state| Ok(state.finish_prompt_stop(&stop, true).unwrap_or(false)))
+                .await
+        }
     }
 }
 
@@ -209,7 +222,14 @@ impl PromptControl {
             check_socket(dir)?;
             let mut socket = UnixStream::connect(dir.join(SOCKET)).await?;
             same_user(&socket)?;
-            write(&mut socket, &Request::StopPrompt(PromptStop { force, ..self.0.clone() })).await?;
+            write(
+                &mut socket,
+                &Request::StopPrompt(PromptStop {
+                    force,
+                    ..self.0.clone()
+                }),
+            )
+            .await?;
             match read(&mut socket).await? {
                 Reply::Cancelled(sent) => Ok(sent),
                 _ => Err(invalid("unexpected relay prompt stop reply")),
@@ -257,7 +277,10 @@ impl Controller {
             .ok_or_else(|| invalid("relay attach held"))
     }
 
-    pub(super) async fn attach_for_recovery(dir: &Path, header: &Header) -> io::Result<Option<Self>> {
+    pub(super) async fn attach_for_recovery(
+        dir: &Path,
+        header: &Header,
+    ) -> io::Result<Option<Self>> {
         Self::attach_mode(dir, header, true).await
     }
 
@@ -265,9 +288,17 @@ impl Controller {
         check_socket(dir)?;
         let mut socket = UnixStream::connect(dir.join(SOCKET)).await?;
         same_user(&socket)?;
-        let request = if vacant { Request::Recover(header.clone()) } else { Request::Attach(header.clone()) };
+        let request = if vacant {
+            Request::Recover(header.clone())
+        } else {
+            Request::Attach(header.clone())
+        };
         write(&mut socket, &request).await?;
-        let Grant { epoch, barrier, digest } = match read(&mut socket).await? {
+        let Grant {
+            epoch,
+            barrier,
+            digest,
+        } = match read(&mut socket).await? {
             Reply::Attached(grant) => grant,
             Reply::Held if vacant => return Ok(None),
             _ => return Err(invalid("relay attach held")),
@@ -299,7 +330,13 @@ impl Controller {
     }
 
     pub(super) fn prompt_control(&self, header: &Header, id: u64, key: String) -> PromptControl {
-        PromptControl(PromptStop { header: header.clone(), epoch: self.epoch, id, key, force: false })
+        PromptControl(PromptStop {
+            header: header.clone(),
+            epoch: self.epoch,
+            id,
+            key,
+            force: false,
+        })
     }
 
     pub fn barrier(&self) -> Span {
