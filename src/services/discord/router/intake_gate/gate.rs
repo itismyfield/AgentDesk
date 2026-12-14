@@ -301,8 +301,6 @@ pub(super) fn live_sender_excluded_from_human_preservation(
     announce_resolution: crate::services::discord::health::UtilityBotUserIdResolution,
     notify_resolution: crate::services::discord::health::UtilityBotUserIdResolution,
 ) -> bool {
-    use crate::services::discord::health::UtilityBotUserIdResolution;
-
     let utility_identity_excludes_human = |resolution| match resolution {
         UtilityBotUserIdResolution::Resolved(utility_bot_id) => utility_bot_id == author_id,
         UtilityBotUserIdResolution::Unconfigured => false,

@@ -2,7 +2,6 @@
 //! the latest turn's own; that turn's own complete or abort runs it once.
 use super::*;
 use crate::services::claude_tui::busy_inject::Screen;
-use crate::services::discord::queue_io::input_owner;
 use crate::services::session_host;
 
 /// Stamps the markers and incarnation a spawned Codex pane `name` would carry; its session id.

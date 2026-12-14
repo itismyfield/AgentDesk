@@ -30,7 +30,11 @@ struct Host {
 }
 
 impl Host {
-    fn set_env_path(&self, key: &str, path: &std::path::Path) -> crate::config::TestEnvVarGuard {
+    fn set_env_path(
+        &self,
+        key: &'static str,
+        path: &std::path::Path,
+    ) -> crate::config::TestEnvVarGuard {
         let _ = &self.root;
         crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(key, path)
     }
