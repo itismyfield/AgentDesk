@@ -196,6 +196,18 @@ pub async fn source_artifact(
     delivery: Option<i64>,
     payload: &str,
 ) -> Result<Option<Artifact>, String> {
+    Ok(source_origin(pool, provider, channel, message, delivery)
+        .await?
+        .map(|origin| origin.seal(payload)))
+}
+
+pub async fn source_origin(
+    pool: Option<&PgPool>,
+    provider: &str,
+    channel: &str,
+    message: &str,
+    delivery: Option<i64>,
+) -> Result<Option<Origin>, String> {
     let Some(pool) = pool else {
         return if delivery.is_some() {
             Err("original output PG unavailable".into())
@@ -209,7 +221,7 @@ pub async fn source_artifact(
     if rows.len() > 1 {
         return Err("ambiguous original output admission".into());
     }
-    Ok(rows.into_iter().next().map(|origin| origin.seal(payload)))
+    Ok(rows.into_iter().next())
 }
 
 pub async fn acquire_unstamped(pool: &PgPool, channel: &str) -> Result<EffectGuard, AcquireError> {

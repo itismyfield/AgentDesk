@@ -473,6 +473,7 @@ fn cache() -> RwLock<Cache> {
                 default_claude_account: None,
             },
         )]),
+        antigravity: None,
     })
 }
 
@@ -822,5 +823,84 @@ fn default_claude_fills_windows_from_usage_whose_weekly_reset_matches_the_sessio
     assert!(
         other.contains("\n-# 7d 91% (") && !other.contains("Fable"),
         "{other}"
+    );
+}
+
+#[test]
+fn antigravity_footer_requires_both_account_witnesses_and_the_used_model_group() {
+    use super::antigravity::Sample;
+    use crate::services::turn_summary_line::{Footer, Outcome, render};
+    use chrono::Duration;
+
+    let observed = DateTime::from_timestamp(1_800_000_000, 0).unwrap();
+    let reset = observed.timestamp() + 5_400;
+    let buckets = [
+        json!({"name":"5h Gemini","used":12,"limit":100,"reset":reset}),
+        json!({"name":"7d Gemini","used":24,"limit":100,"reset":reset}),
+        json!({"name":"5h Claude·GPT","used":61,"limit":100,"reset":reset}),
+        json!({"name":"7d Claude·GPT","used":83,"limit":100,"reset":reset}),
+    ];
+    let account = "provider-account-a";
+    let sample = Sample::observed(Some(account), Some(&buckets), observed).unwrap();
+    let footer = |outcome, model, now| {
+        render(
+            outcome,
+            Footer {
+                elapsed_ms: Some(1000),
+                quota: sample.for_prompt(Some(account), Some(model), now),
+                ..Footer::default()
+            },
+        )
+    };
+
+    let gemini = footer(Outcome::Completed, "gemini-3.8-pro", observed);
+    assert!(gemini.contains("\n-# 5h 12% · 7d 24% ("), "{gemini}");
+    let claude = footer(Outcome::Completed, "claude-sonnet-4-6", observed);
+    assert!(claude.contains("\n-# 5h 61% · 7d 83% ("), "{claude}");
+    assert_eq!(footer(Outcome::Completed, "gpt-5.3", observed), claude);
+
+    let edge = observed + Duration::minutes(15);
+    assert!(
+        sample
+            .for_prompt(Some(account), Some("gemini-3.8-pro"), edge)
+            .is_some()
+    );
+    for (subject, model, now) in [
+        (None, Some("gemini-3.8-pro"), observed),
+        (Some("other-account"), Some("gemini-3.8-pro"), observed),
+        (Some(account), None, observed),
+        (Some(account), Some("antigravity-default"), observed),
+        (Some(account), Some("gemini-"), observed),
+        (
+            Some(account),
+            Some("gemini-3.8-pro"),
+            edge + Duration::milliseconds(1),
+        ),
+        (
+            Some(account),
+            Some("gemini-3.8-pro"),
+            observed - Duration::milliseconds(1),
+        ),
+    ] {
+        assert_eq!(sample.for_prompt(subject, model, now), None);
+    }
+    assert!(Sample::observed(None, Some(&buckets), observed).is_none());
+    assert!(Sample::observed(Some(account), None, observed).is_none());
+    for outcome in [Outcome::Cancelled, Outcome::Failed] {
+        assert!(!footer(outcome, "gemini-3.8-pro", observed).contains('\n'));
+    }
+
+    let other_group_only = Sample::observed(Some(account), Some(&buckets[2..]), observed).unwrap();
+    assert_eq!(
+        other_group_only.for_prompt(Some(account), Some("gemini-3.8-pro"), observed),
+        None
+    );
+    let expired = observed - Duration::minutes(2);
+    let reset = observed.timestamp();
+    let ended = [json!({"name":"5h Gemini","used":12,"limit":100,"reset":reset})];
+    let sample = Sample::observed(Some(account), Some(&ended), expired).unwrap();
+    assert_eq!(
+        sample.for_prompt(Some(account), Some("gemini-3.8-pro"), observed),
+        None
     );
 }
