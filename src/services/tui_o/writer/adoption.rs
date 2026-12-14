@@ -576,13 +576,7 @@ pub(super) struct MissingPrelaunch {
     named: Vec<SourceId>,
 }
 
-pub(super) fn empty_pending(path: &Path) -> bool {
-    !path.as_os_str().is_empty()
-        && match std::fs::symlink_metadata(path) {
-            Ok(meta) => meta.is_file() && meta.len() == 0,
-            Err(error) => error.kind() == std::io::ErrorKind::NotFound,
-        }
-}
+pub(super) use crate::services::tui_o::cutover::claude_thread::empty_pending;
 
 pub(super) fn dead_pending(event: &BindingEvent, ended: impl FnOnce(&str) -> bool) -> bool {
     matches!(&event.record, BindingRecord::Bound {
@@ -618,7 +612,11 @@ pub(super) fn prelaunch_ended(
     event: &BindingEvent,
     native: &str,
     absent_nonce: Option<&str>,
+    frontier: Option<&BindingEvent>,
 ) -> bool {
+    use crate::services::tui_o::cutover::claude_thread::{
+        matches_prelaunch_source, superseded_before_binding,
+    };
     event.provider == ShadowProvider::Claude
         && !event.tmux_session.is_empty()
         && legacy
@@ -626,11 +624,13 @@ pub(super) fn prelaunch_ended(
             .is_ok_and(|epoch| epoch.delivery.is_none() && epoch.turn.is_none())
         && !legacy.tail_running(&event.tmux_session)
         && (legacy.session_ended(&event.tmux_session) == Ok(true)
-            || (!event.execution_nonce.is_empty()
-                && absent_nonce == Some(event.execution_nonce.as_str())
-                && crate::services::tui_o::cutover::claude_thread::matches_prelaunch_source(
-                    event, native,
-                )))
+            || absent_nonce.is_some_and(|nonce| {
+                (nonce == event.execution_nonce && matches_prelaunch_source(event, native))
+                    || (frontier == Some(event)
+                        && bound_source(event).is_some_and(|source| {
+                            superseded_before_binding(event, source, nonce, None)
+                        }))
+            }))
 }
 
 pub(super) fn pin_for_prelaunch(
@@ -661,6 +661,7 @@ pub(super) fn pin_for_prelaunch(
         binding,
         &current.session_id,
         absent_nonce.as_deref(),
+        events.last(),
     ) {
         let path = current.path.display();
         return Err(Refused::retry(format!(
@@ -708,6 +709,7 @@ impl PrelaunchPin {
                 &missing.binding,
                 &source.session_id,
                 missing.end.as_deref(),
+                events.last(),
             )
         {
             return Err(Refused::retry(

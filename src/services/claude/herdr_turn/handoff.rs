@@ -10,22 +10,42 @@ use std::sync::OnceLock;
 
 struct MissingWriterChecks {
     present: fn(u64) -> bool,
-    admits: fn(u64, &str, &str) -> bool,
+    admits: MissingWriterAdmits,
 }
+
+pub(crate) enum MissingWriterAdmission {
+    Existing,
+    UnboundSuccessor,
+}
+
+type MissingWriterAdmits = fn(u64, &str, &str, Option<&str>) -> Option<MissingWriterAdmission>;
 
 static MISSING_WRITER_CHECKS: OnceLock<MissingWriterChecks> = OnceLock::new();
 
-pub(crate) fn install_missing_writer_checks(
-    present: fn(u64) -> bool,
-    admits: fn(u64, &str, &str) -> bool,
-) {
+pub(crate) fn install_missing_writer_checks(present: fn(u64) -> bool, admits: MissingWriterAdmits) {
     let _ = MISSING_WRITER_CHECKS.set(MissingWriterChecks { present, admits });
 }
 
 pub(crate) fn missing_writer_admits(channel: u64, logical: &str, nonce: &str) -> bool {
+    missing_writer_admission(channel, logical, nonce, None).is_some()
+}
+
+pub(crate) fn missing_writer_admits_unplaced(channel: u64, logical: &str, nonce: &str) -> bool {
+    matches!(
+        missing_writer_admission(channel, logical, nonce, None),
+        Some(MissingWriterAdmission::UnboundSuccessor)
+    )
+}
+
+fn missing_writer_admission(
+    channel: u64,
+    logical: &str,
+    nonce: &str,
+    installing: Option<&str>,
+) -> Option<MissingWriterAdmission> {
     MISSING_WRITER_CHECKS
         .get()
-        .is_some_and(|checks| (checks.admits)(channel, logical, nonce))
+        .and_then(|checks| (checks.admits)(channel, logical, nonce, installing))
 }
 
 #[derive(Default)]
@@ -308,9 +328,9 @@ pub(super) fn launched_source(
                 })
             };
             owns_marker
-                && parked
-                    .as_ref()
-                    .is_none_or(|prior| missing_writer_admits(channel, &owner, prior))
+                && parked.as_ref().is_none_or(|prior| {
+                    missing_writer_admission(channel, &owner, prior, nonce).is_some()
+                })
                 && missing.as_ref().is_none_or(|lost| {
                     std::fs::metadata(&lost.path)
                         .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)

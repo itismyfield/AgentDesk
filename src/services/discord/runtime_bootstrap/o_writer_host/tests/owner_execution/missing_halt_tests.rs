@@ -205,6 +205,9 @@ enum Wake {
     ClaudeFresh,
     ClaudeFreshAfterClear,
     ClaudeFailedPending,
+    ClaudeFailedBeforeAttach,
+    ClaudeRenumbered,
+    ClaudeFollowedBeforeMissing,
     ClaudeTmuxMissing,
     ClaudeUnknownPost,
     Stop,
@@ -281,7 +284,16 @@ fn stat_claude_start(
     pane: &str,
     contents: Option<&str>,
 ) -> (String, PathBuf, String) {
-    use crate::services::tui_prompt_dedupe as dedupe;
+    let (native, path, nonce) = prepare_claude_start(root, channel, pane);
+    if let Some(text) = contents {
+        write_claude_reply(&path, &native, text);
+    }
+    crate::services::tui_prompt_dedupe::register_tmux_channel(pane, channel);
+    register_claude_stat(pane, &path, &native);
+    (native, path, nonce)
+}
+
+fn prepare_claude_start(root: &Path, channel: u64, pane: &str) -> (String, PathBuf, String) {
     use crate::services::tui_prompt_dedupe::binding_context::{
         BindingContext, PreparedIncarnation,
     };
@@ -308,11 +320,6 @@ fn stat_claude_start(
     })
     .unwrap();
     crate::services::tmux_common::spawn_markers::stamp_spawn_markers(pane, Some(&context)).unwrap();
-    if let Some(text) = contents {
-        write_claude_reply(&path, &native, text);
-    }
-    dedupe::register_tmux_channel(pane, channel);
-    register_claude_stat(pane, &path, &native);
     (native, path, nonce)
 }
 
@@ -488,25 +495,61 @@ async fn scenario(role: &str, wake: Wake) {
     });
     crate::services::tui_o::channel_policy::install(&config).unwrap();
     let clear_first = wake == Wake::ClaudeFreshAfterClear;
+    let followed_first = wake == Wake::ClaudeFollowedBeforeMissing;
+    let before_attach = wake == Wake::ClaudeFailedBeforeAttach;
+    let renumbered = wake == Wake::ClaudeRenumbered;
     let fresh = matches!(
         wake,
         Wake::ClaudeFresh
             | Wake::ClaudeFreshAfterClear
             | Wake::ClaudeFailedPending
+            | Wake::ClaudeFailedBeforeAttach
+            | Wake::ClaudeRenumbered
+            | Wake::ClaudeFollowedBeforeMissing
             | Wake::ClaudeTmuxMissing
             | Wake::ClaudeUnknownPost
     );
     let fresh_allowed = fresh && wake != Wake::ClaudeUnknownPost;
+    let reply = "fresh Claude reply after pinned transcript deletion";
+    let mut pinned = source.clone();
+    let mut bound_nonce = "bound-incarnation".to_owned();
     if fresh {
-        let bound = binding_event(
+        let mut bound = binding_event(
             channel,
             &pane,
             1,
             None,
             p5::BindingTarget::Source(source.clone()),
         );
+        if before_attach {
+            bound_nonce = prepare_claude_start(root.path(), channel, &pane).2;
+            bound.execution_nonce = Some(bound_nonce.clone());
+        }
         append_event(root.path(), &bound, true);
+        if renumbered {
+            pinned.dev ^= 1;
+            bound_nonce = prepare_claude_start(root.path(), channel, &pane).2;
+            let mut repin = binding_event(
+                channel,
+                &pane,
+                2,
+                Some(&source),
+                p5::BindingTarget::Source(pinned.clone()),
+            );
+            repin.execution_nonce = Some(bound_nonce.clone());
+            repin.cause = p5::BindingCause::Resume;
+            append_event(root.path(), &repin, true);
+            assert_eq!(
+                p5::pinned_source(channel, &pane).unwrap(),
+                Some(pinned.clone())
+            );
+        }
         let mut initial = store.open_channel(&era, channel).unwrap().unwrap();
+        if followed_first || renumbered {
+            initial
+                .set_binding_checkpoint(if renumbered { 2 } else { 1 })
+                .unwrap();
+        }
         initial
             .append_ledger(LedgerEntry::Prepared {
                 tool_card_members: Vec::new(),
@@ -576,7 +619,7 @@ async fn scenario(role: &str, wake: Wake) {
             std::fs::rename(kept, &source.path).unwrap();
         }));
     }
-    if matches!(wake, Wake::RuntimeSource) || absent {
+    if matches!(wake, Wake::RuntimeSource) || absent || followed_first {
         std::fs::rename(&saved, &source.path).unwrap();
     }
     // A source bound after the store's last checkpoint is attached by the actor, not the store.
@@ -600,6 +643,8 @@ async fn scenario(role: &str, wake: Wake) {
                 Wake::ClaudeFresh
                 | Wake::ClaudeFreshAfterClear
                 | Wake::ClaudeFailedPending
+                | Wake::ClaudeFailedBeforeAttach
+                | Wake::ClaudeRenumbered
                 | Wake::ClaudeTmuxMissing => tracing::Level::TRACE,
                 Wake::ReplayedBinding | Wake::InterruptedPresence => tracing::Level::DEBUG,
                 _ => tracing::Level::INFO,
@@ -624,6 +669,74 @@ async fn scenario(role: &str, wake: Wake) {
     );
     assert_eq!(handles.len(), 1);
     let generation = host::process_readiness().hosted_by(channel).unwrap();
+    if followed_first {
+        accepts(channel).await;
+        let (native, path, nonce) = prepare_claude_start(root.path(), channel, &pane);
+        std::fs::write(&path, b"").unwrap();
+        let next =
+            crate::services::tui_o::shadow::binding_reader::source_id_for(&native, &path).unwrap();
+        let hook = p5::HookSignal::from_payload_for_test(
+            "session_start",
+            &json!({"transcript_path":path}),
+        );
+        let proposal = p5::Proposal {
+            channel_id: channel,
+            provider: "claude",
+            tmux_session: &pane,
+            session_id: Some(&native),
+            path: path.to_str().unwrap(),
+            replaced: None,
+            cause: p5::CauseSource::Hook(p5::BindingCause::Startup),
+            hook: Some(&hook),
+        };
+        crate::services::session_host::with_tmux_source_authority(&pane, |_| {
+            assert_eq!(
+                p5::record_verified(&proposal, &next).unwrap(),
+                p5::Committed::Appended
+            );
+        });
+        let transition = p5::records_strict(channel).unwrap().unwrap().pop().unwrap();
+        assert_eq!(transition.seq, 2);
+        assert_eq!(transition.old.as_ref(), Some(&source));
+        assert_eq!(transition.execution_nonce.as_deref(), Some(nonce.as_str()));
+        assert_eq!(
+            p5::pinned_source(channel, &pane).unwrap(),
+            Some(next.clone())
+        );
+        until(|| store.peek_binding_checkpoint(channel).unwrap() == Some(2)).await;
+        assert!(
+            !store
+                .open_channel(&era, channel)
+                .unwrap()
+                .unwrap()
+                .cursor(&source)
+                .unwrap()
+                .retired
+        );
+        std::fs::remove_file(&source.path).unwrap();
+        until(|| log.count("writer stopped and stays stopped") == 1).await;
+        accepts(channel).await;
+        write_claude_reply(&path, &native, reply);
+        until(|| {
+            discord
+                .posts
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|post| post["content"] == reply)
+        })
+        .await;
+        handles.remove(0).stop_and_join().await.unwrap();
+        let recovered = store.open_channel(&era, channel).unwrap().unwrap();
+        assert!(recovered.cursor(&source).unwrap().retired);
+        assert!(recovered.cursor(&next).is_some());
+        assert_eq!(recovered.binding_checkpoint().unwrap(), Some(2));
+        assert_eq!(discord.posts.lock().unwrap().len(), 1);
+        gate.lost();
+        server.abort();
+        pool.close().await;
+        return;
+    }
     if matches!(wake, Wake::RuntimeSource) || absent {
         accepts(channel).await;
         assert!(!retained_bytes(root.path(), channel, &watched).is_empty());
@@ -641,7 +754,6 @@ async fn scenario(role: &str, wake: Wake) {
         return;
     }
     if fresh {
-        const REPLY: &str = "fresh Claude reply after pinned transcript deletion";
         let allowed = fresh_allowed;
         use crate::services::turn_host::{HerdrRefusal, TurnHost, for_turn};
         let admission = crate::services::herdr_admission::force_for_test(
@@ -663,9 +775,9 @@ async fn scenario(role: &str, wake: Wake) {
             let policy = cutover::boot_snapshot().unwrap();
             let endpoint = crate::config::session_hosts::herdr_endpoint(channel).unwrap();
             let (database, session_key) = (&pool, key.as_str());
-            let update = |nonce: &str, state: Option<HostedState>| {
+            let update_placed = |nonce: &str, state: Option<HostedState>, placed: bool| {
                 let mut actual = record(&owner, nonce, state.unwrap_or(HostedState::Retired));
-                actual.location = Some(HostedLocation {
+                actual.location = placed.then(|| HostedLocation {
                     host: "herdr".into(),
                     execution_node: endpoint.execution_node.clone(),
                     endpoint_config_key: endpoint.key.clone(),
@@ -673,17 +785,21 @@ async fn scenario(role: &str, wake: Wake) {
                     named_session: endpoint.herdr_session.clone(),
                     pane_id: "fixture-pane".into(),
                 });
+                if !placed {
+                    actual.expected = None;
+                }
                 sqlx::query("UPDATE sessions SET hosted_execution=$2 WHERE session_key=$1")
                     .bind(session_key)
                     .bind(state.map(|_| serde_json::to_value(&actual).unwrap()))
                     .execute(database)
             };
+            let update = |nonce: &str, state| update_placed(nonce, state, true);
             for (nonce, state, allowed) in [
-                ("bound-incarnation", Some(HostedState::Bound), false),
-                ("bound-incarnation", Some(HostedState::Pending), false),
-                ("bound-incarnation", None, false),
+                (bound_nonce.as_str(), Some(HostedState::Bound), false),
+                (bound_nonce.as_str(), Some(HostedState::Pending), false),
+                (bound_nonce.as_str(), None, false),
                 ("wrong-incarnation", Some(HostedState::Retired), false),
-                ("bound-incarnation", Some(HostedState::Retired), true),
+                (bound_nonce.as_str(), Some(HostedState::Retired), true),
             ] {
                 update(nonce, state).await.unwrap();
                 expect_missing_route(channel, allowed).await;
@@ -727,6 +843,47 @@ async fn scenario(role: &str, wake: Wake) {
                         "{judged:?}"
                     );
                 }
+            }
+            if before_attach {
+                update_placed(&bound_nonce, Some(HostedState::Retired), false)
+                    .await
+                    .unwrap();
+                expect_missing_route(channel, false).await;
+                let (native, pending_path, failed) =
+                    prepare_claude_start(root.path(), channel, &pane);
+                update_placed(&failed, Some(HostedState::Pending), false)
+                    .await
+                    .unwrap();
+                expect_missing_route(channel, false).await;
+                let previous = p5::records_strict(channel).unwrap().unwrap();
+                assert_eq!(previous.len(), 1);
+                assert_eq!(
+                    previous[0].execution_nonce.as_deref(),
+                    Some(bound_nonce.as_str())
+                );
+                update_placed(&failed, Some(HostedState::Retired), false)
+                    .await
+                    .unwrap();
+                let other_project = root.path().join("projects/other-cwd");
+                std::fs::create_dir(&other_project).unwrap();
+                let foreign_path = other_project.join(format!("{native}.jsonl"));
+                std::fs::write(&foreign_path, b"unsettled launch").unwrap();
+                expect_missing_route(channel, false).await;
+                std::fs::remove_file(&foreign_path).unwrap();
+                expect_missing_route(channel, true).await;
+                std::fs::write(&pending_path, b"").unwrap();
+                expect_missing_route(channel, true).await;
+                let TurnHost::Herdr(plan) =
+                    for_turn(Some(&pool), &ProviderKind::Claude, channel, Some(&key)).await
+                else {
+                    panic!("the exact unplaced retired launch must reach the Herdr retry");
+                };
+                let row = plan.row.unwrap();
+                let witness = crate::services::claude::herdr_turn::handoff::missing_relaunch_binding_for_test(
+                    channel, &pane, &row.record,
+                ).unwrap().unwrap();
+                assert_eq!(previous.last(), Some(&witness));
+                assert_eq!(p5::records_strict(channel).unwrap().unwrap(), previous);
             }
             if wake == Wake::ClaudeFailedPending {
                 let (_, pending_path, failed) =
@@ -782,17 +939,17 @@ async fn scenario(role: &str, wake: Wake) {
             ));
         }
         drop(admission);
-        let warm = clear_first || wake == Wake::ClaudeFailedPending;
+        let warm = clear_first || before_attach || renumbered || wake == Wake::ClaudeFailedPending;
         let parked = log.count("missing-source retry remains parked");
         let (native, path, nonce) =
-            stat_claude_start(root.path(), channel, &pane, warm.then_some(REPLY));
+            stat_claude_start(root.path(), channel, &pane, warm.then_some(reply));
         let records = || p5::records_strict(channel).unwrap().unwrap();
         if !warm {
             assert!(matches!(
                 records().last().unwrap().new,
                 p5::BindingTarget::Pending { .. }
             ));
-            write_claude_reply(&path, &native, REPLY);
+            write_claude_reply(&path, &native, reply);
             register_claude_stat(&pane, &path, &native);
             assert!(matches!(
                 records().last().unwrap().new,
@@ -837,13 +994,16 @@ async fn scenario(role: &str, wake: Wake) {
                     .lock()
                     .unwrap()
                     .iter()
-                    .any(|post| post["content"] == REPLY)
+                    .any(|post| post["content"] == reply)
             })
             .await;
         }
         handles.remove(0).stop_and_join().await.unwrap();
         let recovered = store.open_channel(&era, channel).unwrap().unwrap();
         assert_eq!(recovered.cursor(&source).unwrap().retired, allowed);
+        if renumbered {
+            assert!(recovered.cursor(&pinned).is_none());
+        }
         assert_eq!(
             log.count("writer stopped and stays stopped"),
             1 + usize::from(wake == Wake::ClaudeFailedPending)
@@ -881,7 +1041,7 @@ async fn scenario(role: &str, wake: Wake) {
             );
             let posts = discord.posts.lock().unwrap();
             assert_eq!(posts.len(), 1);
-            assert_eq!(posts[0]["content"], REPLY);
+            assert_eq!(posts[0]["content"], reply);
         } else {
             assert_eq!(recovered.ledger().unresolved().unwrap().0, 0);
             assert!(discord.posts.lock().unwrap().is_empty());
@@ -1258,6 +1418,36 @@ async fn a_retired_claude_pending_can_retry_after_writer_restart_pg() {
         "::a_retired_claude_pending_can_retry_after_writer_restart_pg"
     )) {
         scenario("gateway", Wake::ClaudeFailedPending).await;
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn claude_missing_retires_the_predecessor_after_following_its_successor_pg() {
+    if isolated(concat!(
+        module_path!(),
+        "::claude_missing_retires_the_predecessor_after_following_its_successor_pg"
+    )) {
+        scenario("gateway", Wake::ClaudeFollowedBeforeMissing).await;
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn claude_missing_uses_the_renumbered_pin_but_retires_the_original_cursor_pg() {
+    if isolated(concat!(
+        module_path!(),
+        "::claude_missing_uses_the_renumbered_pin_but_retires_the_original_cursor_pg"
+    )) {
+        scenario("gateway", Wake::ClaudeRenumbered).await;
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn unplaced_claude_launch_without_a_pending_binding_can_retry_pg() {
+    if isolated(concat!(
+        module_path!(),
+        "::unplaced_claude_launch_without_a_pending_binding_can_retry_pg"
+    )) {
+        scenario("gateway", Wake::ClaudeFailedBeforeAttach).await;
     }
 }
 

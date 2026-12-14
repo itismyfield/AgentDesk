@@ -516,11 +516,17 @@ pub(in crate::services::tui_o::writer) fn only_dead_pending(
                 )
                 && adoption::dead_pending(event, |native| {
                     matches_prelaunch_source(event, native)
-                        && adoption::prelaunch_ended(legacy, event, native, absent_nonce)
+                        && adoption::prelaunch_ended(
+                            legacy,
+                            event,
+                            native,
+                            absent_nonce,
+                            events.last(),
+                        )
                 })
         });
     let ended = |event: &BindingEvent, native: &str| {
-        adoption::prelaunch_ended(legacy, event, native, absent_nonce)
+        adoption::prelaunch_ended(legacy, event, native, absent_nonce, events.last())
             || retired.is_some_and(|retired| {
                 !native.is_empty()
                     && event.seq < retired.seq

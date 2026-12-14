@@ -6,15 +6,21 @@ use super::super::binding::{BindingCause, BindingEvent, BindingRecord, BindingTa
 use super::super::rotation::bound_source;
 use super::super::{ProducerObservation, ProducerPresence};
 use super::*;
-use crate::services::tui_o::shadow::SourceId;
+#[cfg(unix)]
+use crate::services::claude::herdr_turn::handoff::MissingWriterAdmission;
+use crate::services::tui_o::cutover::claude_thread::hook_verified;
+use crate::services::tui_o::shadow::{SourceId, capture::same_file};
 use crate::services::tui_o::store::{StoreError, spool::source_key};
+#[cfg(unix)]
 use crate::services::tui_prompt_dedupe::binding_events as p5;
 
 type Binding = Option<(SourceId, String)>;
 
 pub(super) struct ClaudeMissing {
     source: SourceId,
+    pinned: SourceId,
     pane: String,
+    #[cfg(unix)]
     nonce: String,
     floor: u64,
     applied: usize,
@@ -38,19 +44,22 @@ impl ClaudeMissing {
             return None;
         }
         let events = records(host)?;
-        let previous = events
-            .iter()
-            .rev()
-            .find(|event| bound_source(event) == Some(source))?;
-        if !hook_verified(host.channel, previous, source) {
+        let (previous, pinned) = events.iter().rev().find_map(|event| {
+            bound_source(event)
+                .filter(|pinned| same_file(source, pinned))
+                .map(|pinned| (event, pinned))
+        })?;
+        if !hook_verified(previous, pinned) {
             return None;
         }
         let applied = store.binding_checkpoint().ok()?.unwrap_or_default();
         Some(Self {
             source: source.clone(),
+            pinned: pinned.clone(),
             pane: previous.tmux_session.clone(),
+            #[cfg(unix)]
             nonce: previous.execution_nonce.clone(),
-            floor: previous.seq.max(applied),
+            floor: previous.seq,
             applied: usize::try_from(applied).ok()?,
             #[cfg(unix)]
             scope: host
@@ -98,29 +107,36 @@ impl ClaudeMissing {
     }
 
     #[cfg(unix)]
-    pub(super) fn admits(&self, channel: u64, pane: &str, retired_nonce: &str) -> bool {
-        if pane != self.pane || !missing(&self.source) {
-            return false;
+    pub(super) fn admits(
+        &self,
+        channel: u64,
+        pane: &str,
+        retired_nonce: &str,
+        installing: Option<&str>,
+    ) -> Option<MissingWriterAdmission> {
+        use crate::services::tui_o::cutover::claude_thread::superseded_before_binding;
+        if pane != self.pane || !missing(&self.pinned) {
+            return None;
         }
-        let Ok((Some(pin), history)) = p5::claude_history(channel, pane, Some(retired_nonce))
-        else {
-            return false;
-        };
-        if pin != self.source || !history.complete {
-            return false;
+        let (pin, history) = p5::claude_history(channel, pane, Some(retired_nonce)).ok()?;
+        if pin.as_ref() != Some(&self.pinned) || !history.complete {
+            return None;
         }
+        if history.awaiting.is_none() && retired_nonce == self.nonce {
+            return history
+                .current
+                .is_some_and(|current| current.pin.as_ref() == Some(&self.pinned))
+                .then_some(MissingWriterAdmission::Existing);
+        }
+        let events = read_records(&BindingLog, channel, ShadowProvider::Claude)?;
+        let (parked, pending) = self.after_floor(&events)?;
         if history.awaiting.is_none() {
-            return retired_nonce == self.nonce
-                && history
-                    .current
-                    .is_some_and(|current| current.pin.as_ref() == Some(&self.source));
+            return (pending.is_empty()
+                && parked.last().is_some_and(|binding| {
+                    superseded_before_binding(binding, &self.pinned, retired_nonce, installing)
+                }))
+            .then_some(MissingWriterAdmission::UnboundSuccessor);
         }
-        let Some(events) = read_records(&BindingLog, channel, ShadowProvider::Claude) else {
-            return false;
-        };
-        let Some((_, pending)) = self.after_floor(&events) else {
-            return false;
-        };
         pending
             .iter()
             .rfind(|event| !rejected(event))
@@ -131,6 +147,7 @@ impl ClaudeMissing {
                         .iter()
                         .all(|event| rejected(event) || self.dead_pending(event))
             })
+            .then_some(MissingWriterAdmission::Existing)
     }
 
     fn after_floor<'a>(
@@ -152,7 +169,7 @@ impl ClaudeMissing {
                 cause: BindingCause::Startup | BindingCause::Clear,
                 parent_hint: None,
                 ..
-            } if *old == self.source => Some(new),
+            } if *old == self.pinned => Some(new),
             _ => None,
         }
     }
@@ -169,7 +186,7 @@ impl ClaudeMissing {
         let (parked, next) = self.after_floor(&events)?;
         let latest = next.iter().rfind(|event| !rejected(event))?;
         let successor = bound_source(latest)?;
-        if successor.session_id == self.source.session_id || successor.path == self.source.path {
+        if successor.session_id == self.pinned.session_id || successor.path == self.pinned.path {
             return None;
         }
         let first = next.iter().find(|event| bound_source(event).is_some())?;
@@ -202,11 +219,12 @@ impl ClaudeMissing {
                     || (event.seq != first.seq && !matches!(&event.record,
                         BindingRecord::Bound {old: Some(old), parent_hint: None, ..} if old == successor)))
             })
-            || super::super::adoption::logged(parked.get(self.applied..)?)
-                .is_err_and(|refused| refused.hold == super::super::adoption::Hold::Binding)
+            || (self.applied < parked.len()
+                && super::super::adoption::logged(&parked[self.applied..])
+                    .is_err_and(|refused| refused.hold == super::super::adoption::Hold::Binding))
             || super::super::adoption::logged(transition).is_err()
             || !matches_prelaunch_source(start, &successor.session_id)
-            || !hook_verified(host.channel, latest, successor)
+            || !hook_verified(latest, successor)
         {
             return None;
         }
@@ -220,15 +238,14 @@ impl ClaudeMissing {
         &self,
         host: &Hosted<'_, I>,
         store: &mut ChannelStore,
-        source: &SourceId,
         successor: &SourceId,
     ) -> Result<bool, StoreError> {
         use crate::services::session_host::try_with_tmux_source_authority;
         try_with_tmux_source_authority(&self.pane, |_| {
             if *host.stopping.borrow()
                 || !owned_now(host.gate)
-                || !retirable(store, source)?
-                || !missing(source)
+                || !retirable(store, &self.source)?
+                || !missing(&self.source)
             {
                 return Ok(false);
             }
@@ -241,7 +258,7 @@ impl ClaudeMissing {
             if through > self.floor && store.binding_checkpoint()?.is_none_or(|seq| seq < through) {
                 store.set_binding_checkpoint(through)?;
             }
-            store.set_retired(source, true).map(|()| true)
+            store.set_retired(&self.source, true).map(|()| true)
         })
         .unwrap_or(Ok(false))
     }
@@ -271,19 +288,6 @@ fn retirable(store: &ChannelStore, source: &SourceId) -> Result<bool, StoreError
                 next.drain_to
                     .is_some_and(|end| end > cursor.captured_through)
             }))
-}
-
-fn hook_verified(channel: u64, event: &BindingEvent, source: &SourceId) -> bool {
-    !event.tmux_session.is_empty() && !event.execution_nonce.is_empty()
-        && p5::claude_fold::verified_claude_sources(channel).is_ok_and(|events| {
-            events.iter().any(|proof| {
-                proof.seq == event.seq && proof.tmux_session == event.tmux_session
-                    && proof.execution_nonce.as_deref() == Some(event.execution_nonce.as_str())
-                    && matches!(&proof.new,
-                        p5::BindingTarget::Source(bound) | p5::BindingTarget::Resolved { source: bound, .. }
-                        if bound == source)
-            })
-        })
 }
 
 #[derive(Default)]

@@ -131,7 +131,7 @@ impl<I: HostIo> Hosted<'_, I> {
                 return Some(store);
             };
             unless_stopped(&self.stopping, until_owned(self.gate)).await?;
-            match claude.retire(self, &mut store, source, &successor) {
+            match claude.retire(self, &mut store, &successor) {
                 Ok(true) => return Some(store),
                 Ok(false) => {
                     unless_stopped(&self.stopping, tokio::time::sleep(actor::POLL_INTERVAL)).await?

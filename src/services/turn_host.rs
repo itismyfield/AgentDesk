@@ -670,23 +670,23 @@ pub(crate) fn claude_missing_eligible(
     row: Option<&HostedObservation>,
     endpoint: &ChannelEndpoint,
 ) -> bool {
+    use crate::services::claude::herdr_turn::handoff;
     let Some(HostedRecord::Known(record)) = row.map(|observed| &observed.record) else {
         return false;
+    };
+    let admits: fn(u64, &str, &str) -> bool = match &record.location {
+        Some(at) if at.host == "herdr" && thread_location_matches(at, endpoint) => {
+            handoff::missing_writer_admits
+        }
+        None if record.expected.is_none() => handoff::missing_writer_admits_unplaced,
+        _ => return false,
     };
     record.state == HostedState::Retired
         && expected_owner(&ProviderKind::Claude, channel, session_key).as_ref()
             == Some(&record.owner)
-        && record
-            .location
-            .as_ref()
-            .is_some_and(|at| at.host == "herdr" && thread_location_matches(at, endpoint))
         && hold_released(&record.execution_nonce)
         && o_bootstrap_base(channel, RuntimeHandoffKind::ClaudeTui)
-        && crate::services::claude::herdr_turn::handoff::missing_writer_admits(
-            channel,
-            &record.owner.logical_key,
-            &record.execution_nonce,
-        )
+        && admits(channel, &record.owner.logical_key, &record.execution_nonce)
 }
 
 /// Whether the pin-blocked canary can start a Herdr turn: this host owns the writer claim,

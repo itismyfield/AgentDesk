@@ -490,12 +490,17 @@ pub(crate) fn has_claude_missing_claim(channel: u64) -> bool {
 }
 
 #[cfg(unix)]
-fn admits_claude_missing(channel: u64, pane: &str, retired_nonce: &str) -> bool {
-    let Some(claim) = claude_missing_claim(channel) else {
-        return false;
-    };
-    claim.admits(channel, pane, retired_nonce)
-        && claude_missing_claim(channel).is_some_and(|live| Arc::ptr_eq(&live, &claim))
+fn admits_claude_missing(
+    channel: u64,
+    pane: &str,
+    retired_nonce: &str,
+    installing: Option<&str>,
+) -> Option<crate::services::claude::herdr_turn::handoff::MissingWriterAdmission> {
+    let claim = claude_missing_claim(channel)?;
+    let admission = claim.admits(channel, pane, retired_nonce, installing)?;
+    claude_missing_claim(channel)
+        .filter(|live| Arc::ptr_eq(live, &claim))
+        .map(|_| admission)
 }
 
 #[cfg(unix)]
