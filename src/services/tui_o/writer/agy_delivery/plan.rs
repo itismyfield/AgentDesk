@@ -20,6 +20,7 @@ pub struct Plan {
 }
 
 /// The footer after a completed body; it reports progress, not the reply.
+pub(super) const FAILED_FOOTER: &str = "-# Antigravity 실행 실패";
 pub const DONE_FOOTER: &str = "-# 완료";
 
 #[derive(Debug, PartialEq, Eq)]
@@ -33,8 +34,13 @@ pub struct Piece {
 
 impl State {
     pub(crate) fn restore_plan(&self) -> Result<Plan, StoreError> {
-        let (seal, origin) = self.recorded_source()?;
-        let plan = Plan::derive(seal, origin).map_err(damage)?;
+        let (seal, recorded) = self.recorded_source()?;
+        let plan = Plan::record(
+            seal,
+            recorded.output_origin.as_ref(),
+            recorded.footer.clone(),
+        )
+        .map_err(damage)?;
         self.validate_plan(plan.stamp())?;
         Ok(plan)
     }
@@ -47,6 +53,7 @@ impl Plan {
             fingerprint: self.fingerprint,
             legacy_fingerprint: self.legacy_fingerprint,
             recorded: &self.recorded,
+            version: if self.recorded.footer.is_some() { 4 } else { 3 },
             last_seq: self.last_seq,
             pieces: self.body.len(),
         }
@@ -54,7 +61,18 @@ impl Plan {
 
     /// `output_origin` comes from the turn's original admission, including on replay.
     pub(crate) fn derive(seal: Seal, output_origin: Option<&Origin>) -> Result<Self, &'static str> {
-        if seal.key.nonce.is_nil() || seal.last_seq == 0 {
+        Self::record(seal, output_origin, None)
+    }
+
+    pub(crate) fn record(
+        seal: Seal,
+        output_origin: Option<&Origin>,
+        recorded_footer: Option<String>,
+    ) -> Result<Self, &'static str> {
+        let unsent = seal.last_seq == 0
+            && matches!(&seal.terminal, Terminal::Failed)
+            && recorded_footer.as_deref() == Some(FAILED_FOOTER);
+        if seal.key.nonce.is_nil() || (seal.last_seq == 0 && !unsent) {
             return Err("invalid agy seal identity");
         }
         let mut fingerprint = Sha256::new();
@@ -72,7 +90,18 @@ impl Plan {
                 (split_with_source_ranges(body), DONE_FOOTER)
             }
             Terminal::Done { .. } => return Err("invalid or unsupported agy Done"),
-            Terminal::Failed => (Vec::new(), "-# Antigravity 실행 실패"),
+            Terminal::Failed => (Vec::new(), FAILED_FOOTER),
+        };
+        let footer_text = match recorded_footer.as_deref() {
+            Some(text)
+                if (matches!(&seal.terminal, Terminal::Done { .. }) || text == footer)
+                    && !text.trim().is_empty()
+                    && text.encode_utf16().count() <= 2000 =>
+            {
+                text
+            }
+            Some(_) => return Err("invalid agy footer"),
+            None => footer,
         };
         let mut identity = Sha256::new();
         identity.update(b"agy-delivery-v1");
@@ -92,7 +121,7 @@ impl Plan {
             })
             .collect();
         let footer_key = identity.clone().chain_update(b"footer");
-        let footer = Piece::new(footer_key, 0..0, footer.into(), output_origin);
+        let footer = Piece::new(footer_key, 0..0, footer_text.into(), output_origin);
 
         let mut fingerprint = Sha256::new();
         fingerprint.update(terminal);
@@ -101,7 +130,11 @@ impl Plan {
             fingerprint.update(piece.payload_hash);
         }
         let legacy_fingerprint: Hash = fingerprint.finalize().into();
-        identity.update(b"journal-v3");
+        identity.update(if recorded_footer.is_some() {
+            b"journal-v4"
+        } else {
+            b"journal-v3"
+        });
         identity.update(legacy_fingerprint);
         identity.update(serde_json::to_vec(&output_origin).map_err(|_| "invalid agy origin")?);
         Ok(Self {
@@ -112,6 +145,7 @@ impl Plan {
             recorded: Recorded {
                 terminal: seal.terminal,
                 output_origin: output_origin.cloned(),
+                footer: recorded_footer,
             },
             body,
             footer,
@@ -120,7 +154,12 @@ impl Plan {
 }
 
 impl Piece {
-    fn new(key: Sha256, source: Range<usize>, payload: String, origin: Option<&Origin>) -> Self {
+    pub(super) fn new(
+        key: Sha256,
+        source: Range<usize>,
+        payload: String,
+        origin: Option<&Origin>,
+    ) -> Self {
         let key = format!("{:x}", key.finalize());
         Self {
             source,

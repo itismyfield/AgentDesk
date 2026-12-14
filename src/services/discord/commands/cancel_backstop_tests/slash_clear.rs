@@ -245,7 +245,8 @@ fn actual_slash_resume_refuses_herdr_and_keeps_clear_fence_pg() {
         let replies = transport.followup_contents();
         assert_eq!(replies.len(), 1);
         assert!(
-            replies[0].contains("/resume 실패") && replies[0].contains("Herdr 설정 채널"),
+            replies[0].contains("/resume 실패")
+                && replies[0].contains("not supported for this session host"),
             "the actual resume dispatch must report HostUnsupported: {replies:?}"
         );
         assert_eq!(

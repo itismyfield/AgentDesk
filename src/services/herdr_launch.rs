@@ -4,6 +4,11 @@
 pub mod clear_epoch;
 #[cfg(unix)]
 mod codex_resume;
+#[cfg(unix)]
+pub use codex_resume::operator_codex_start;
+
+#[cfg(unix)]
+pub use crate::services::tui_prompt_dedupe::binding_context::herdr_resume::operator_resume_records;
 mod owner_port;
 pub mod policy;
 mod prepared;
@@ -486,6 +491,43 @@ pub(crate) async fn launch_with_preparation(
     launch_as(pool, launch, authority, prepare, host, preparation).await
 }
 
+#[cfg(all(unix, any(test, feature = "test-support")))]
+pub mod test_support {
+    use super::*;
+
+    pub async fn load_channel_row(
+        pool: &PgPool,
+        owner: &HostedOwner,
+    ) -> Result<HostedObservation, HerdrLaunchError> {
+        load_row(pool, owner, CHANNEL_OWNER).await
+    }
+
+    pub async fn launch_with_operator_preparation(
+        pool: &PgPool,
+        launch: HerdrLaunch,
+        prepare: impl FnOnce(&PreparedIncarnation) -> Result<HerdrLaunchCommand, String>,
+        host: Arc<dyn HerdrLaunchHost>,
+        operator: Option<(HostedObservation, resume_plan::OperatorResume)>,
+    ) -> Result<HerdrLaunchOutcome, HerdrLaunchError> {
+        let preparation = operator.map(|(observed, operator)| ResumePreparation {
+            observed,
+            plan: resume_plan::Preparation {
+                clear_generation: operator.target.clear_generation,
+                clear_token: operator.target.clear_token,
+                original: None,
+                target: None,
+                pin: None,
+                deadline: chrono::Utc::now() + chrono::TimeDelta::seconds(30),
+                profile: operator.target.profile.clone(),
+                spent: None,
+                operator: Some(operator),
+            },
+            recheck: Box::new(|_| true),
+        });
+        launch_with_preparation(pool, launch, prepare, host, preparation).await
+    }
+}
+
 /// Like [`launch_herdr_session`] for the destination's canonical row of kind `identity`.
 /// A `relay` plan must match the owner, kind and endpoint. It sets the nonce and validates create.
 pub async fn launch_herdr_session_as(
@@ -612,6 +654,10 @@ async fn launch_as(
         expected_native,
         launch.provider_root.as_deref(),
         launch.resume_start.as_ref(),
+        preparation
+            .as_ref()
+            .and_then(|prep| prep.plan.operator.as_ref())
+            .map(|pin| &pin.target),
     )
     .map_err(HerdrLaunchError::Prepare)?;
     #[cfg(not(unix))]
@@ -631,6 +677,15 @@ async fn launch_as(
     let command = prepare(&incarnation).map_err(HerdrLaunchError::Prepare)?;
     launch_command_eligible(&command.cwd, &command.command)
         .map_err(HerdrLaunchError::Ineligible)?;
+    if let Some(operator) = preparation
+        .as_ref()
+        .and_then(|prep| prep.plan.operator.as_ref())
+        && command.cwd.canonicalize().ok().as_deref() != Some(Path::new(&operator.target.cwd))
+    {
+        return Err(HerdrLaunchError::Ineligible(
+            "operator resume worktree changed".into(),
+        ));
+    }
     let nonce = incarnation.context.execution_nonce.clone();
     // Held until this call and its create worker are both done, so no resolver judges it meanwhile.
     let in_flight = unplaced::LaunchInFlight::begin(&nonce);
