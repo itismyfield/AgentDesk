@@ -45,6 +45,7 @@ SPLIT_INVENTORY = (
     ('census', 'Durable frontier writer per-file call-site allowlist (#5071)'),
     ('contracts2', 'Input thread mapping census'),
     ('census', 'Dependency crate test-only cfg ratchet'),
+    ('census', 'Production-only Rust cfg ratchet (#9106)'),
     ('census', 'TUI O writer census: Legacy send sites and cutover gates'),
     ('census', 'Config snapshot disk-reader zero guard'),
     ('census', 'Dormant boot retirement census'),

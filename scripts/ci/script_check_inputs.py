@@ -108,6 +108,14 @@ SOURCE_SCAN_INPUTS: dict[str, tuple[str, ...]] = {
         "crates/**",
         *RUST_SCAN_INPUTS,
     ),
+    "Production-only Rust cfg ratchet (#9106)": (
+        "src/**",
+        "scripts/check_cfg_not_test_ratchet.py",
+        "scripts/cfg_not_test_baseline.json",
+        "scripts/rust_lex.py",
+        "scripts/ci/rust_include_reads.py",
+        "tests/test_cfg_not_test_ratchet.py",
+    ),
     "TUI O writer census: Legacy send sites and cutover gates": (
         "scripts/check_tui_o_writer_census.py",
         "scripts/tui_o_body_probes.json",

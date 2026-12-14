@@ -10,10 +10,8 @@ use std::time::{Duration, Instant};
 use sqlx::{PgPool, Row};
 
 use super::super::TaskCardScope;
-#[cfg(not(any(test, feature = "test-support")))]
-use super::memory_fallback_unavailable;
 use super::response_identity::{ResponseTurnCoordinates, TurnRelation, parse_turn_started_at};
-use super::{db_id, message_id};
+use super::{db_id, message_id, without_database};
 const RESPONSE_LEASE_SECONDS: i64 = 120;
 
 enum_labels!(
@@ -93,17 +91,14 @@ pub(in super::super) async fn claim_response_delivery(
             )
             .await
         }
-        #[cfg(any(test, feature = "test-support"))]
-        None => claim_response_delivery_memory(
+        None => test_memory_or_no_database!(claim_response_delivery_memory(
             scope,
             response_turn_key,
             recovery_turn_key,
             coordinates,
             card_message_id,
             Some(owner),
-        ),
-        #[cfg(not(any(test, feature = "test-support")))]
-        None => Err(memory_fallback_unavailable()),
+        )),
     }
 }
 
@@ -142,10 +137,11 @@ async fn existing_response_delivery(
         Some(pool) => {
             claim_existing_response_delivery_pg(pool, lookup_scope, response_turn_key, owner).await
         }
-        #[cfg(any(test, feature = "test-support"))]
-        None => claim_existing_response_delivery_memory(lookup_scope, response_turn_key, owner),
-        #[cfg(not(any(test, feature = "test-support")))]
-        None => Err(memory_fallback_unavailable()),
+        None => test_memory_or_no_database!(claim_existing_response_delivery_memory(
+            lookup_scope,
+            response_turn_key,
+            owner
+        )),
     }
 }
 
@@ -155,10 +151,7 @@ pub(in super::super) async fn renew_response_delivery(
 ) -> Result<(), String> {
     match pool {
         Some(pool) => renew_response_delivery_pg(pool, claim).await,
-        #[cfg(any(test, feature = "test-support"))]
-        None => renew_response_delivery_memory(claim),
-        #[cfg(not(any(test, feature = "test-support")))]
-        None => Err(memory_fallback_unavailable()),
+        None => test_memory_or_no_database!(renew_response_delivery_memory(claim)),
     }
 }
 
@@ -172,10 +165,7 @@ pub(in super::super) async fn mark_response_delivered(
             super::cleanup_old_rows_pg(pool).await;
             Ok(())
         }
-        #[cfg(any(test, feature = "test-support"))]
-        None => mark_response_delivered_memory(claim),
-        #[cfg(not(any(test, feature = "test-support")))]
-        None => Err(memory_fallback_unavailable()),
+        None => test_memory_or_no_database!(mark_response_delivered_memory(claim)),
     }
 }
 
@@ -185,10 +175,7 @@ pub(in super::super) async fn mark_response_sent(
 ) -> Result<(), String> {
     match pool {
         Some(pool) => mark_response_sent_pg(pool, claim).await,
-        #[cfg(any(test, feature = "test-support"))]
-        None => mark_response_sent_memory(claim),
-        #[cfg(not(any(test, feature = "test-support")))]
-        None => Err(memory_fallback_unavailable()),
+        None => test_memory_or_no_database!(mark_response_sent_memory(claim)),
     }
 }
 
@@ -199,10 +186,10 @@ pub(in super::super) async fn rebind_response_card(
 ) -> Result<ResponseDeliveryClaim, String> {
     match pool {
         Some(pool) => rebind_response_card_pg(pool, claim, replacement_card_message_id).await,
-        #[cfg(any(test, feature = "test-support"))]
-        None => rebind_response_card_memory(claim, replacement_card_message_id),
-        #[cfg(not(any(test, feature = "test-support")))]
-        None => Err(memory_fallback_unavailable()),
+        None => test_memory_or_no_database!(rebind_response_card_memory(
+            claim,
+            replacement_card_message_id
+        )),
     }
 }
 

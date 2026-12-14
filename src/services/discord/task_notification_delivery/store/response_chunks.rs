@@ -9,9 +9,7 @@ use chrono::{DateTime, Utc};
 use sqlx::{PgPool, Row};
 
 use super::super::ResponseDeliveryClaim;
-#[cfg(not(any(test, feature = "test-support")))]
-use super::memory_fallback_unavailable;
-use super::{db_id, message_id};
+use super::{db_id, message_id, without_database};
 
 const AMBIGUOUS_BACKOFF_SECONDS: i64 = 300;
 
@@ -86,8 +84,7 @@ pub(in super::super) async fn prepare_response_chunk(
             )
             .await
         }
-        #[cfg(any(test, feature = "test-support"))]
-        None => prepare_response_chunk_memory(
+        None => test_memory_or_no_database!(prepare_response_chunk_memory(
             claim,
             chunk_index,
             chunk_count,
@@ -95,10 +92,6 @@ pub(in super::super) async fn prepare_response_chunk(
             discord_nonce,
             bot_user_id,
             referenced_message_id,
-        ),
-        #[cfg(not(any(test, feature = "test-support")))]
-        None => Err(ResponseChunkPrepareError::Store(
-            memory_fallback_unavailable(),
         )),
     }
 }
@@ -111,10 +104,11 @@ pub(in super::super) async fn confirm_response_chunk(
 ) -> Result<(), String> {
     match pool {
         Some(pool) => confirm_response_chunk_pg(pool, claim, prepared, discord_message_id).await,
-        #[cfg(any(test, feature = "test-support"))]
-        None => confirm_response_chunk_memory(claim, prepared, discord_message_id),
-        #[cfg(not(any(test, feature = "test-support")))]
-        None => Err(memory_fallback_unavailable()),
+        None => test_memory_or_no_database!(confirm_response_chunk_memory(
+            claim,
+            prepared,
+            discord_message_id
+        )),
     }
 }
 
@@ -125,10 +119,7 @@ pub(in super::super) async fn mark_response_chunk_posting(
 ) -> Result<PreparedResponseChunk, String> {
     match pool {
         Some(pool) => mark_response_chunk_posting_pg(pool, claim, prepared).await,
-        #[cfg(any(test, feature = "test-support"))]
-        None => mark_response_chunk_posting_memory(claim, prepared),
-        #[cfg(not(any(test, feature = "test-support")))]
-        None => Err(memory_fallback_unavailable()),
+        None => test_memory_or_no_database!(mark_response_chunk_posting_memory(claim, prepared)),
     }
 }
 
@@ -140,10 +131,9 @@ pub(in super::super) async fn mark_response_chunk_ambiguous(
 ) -> Result<(), String> {
     match pool {
         Some(pool) => mark_response_chunk_ambiguous_pg(pool, claim, prepared, reason).await,
-        #[cfg(any(test, feature = "test-support"))]
-        None => mark_response_chunk_ambiguous_memory(claim, prepared, reason),
-        #[cfg(not(any(test, feature = "test-support")))]
-        None => Err(memory_fallback_unavailable()),
+        None => test_memory_or_no_database!(mark_response_chunk_ambiguous_memory(
+            claim, prepared, reason
+        )),
     }
 }
 
