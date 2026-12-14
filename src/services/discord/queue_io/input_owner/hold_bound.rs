@@ -483,6 +483,7 @@ async fn gate(shared: &SharedData, channel: u64, hold: &Arc<Hold>) -> Result<Opt
             &hold.provider,
             channel,
             poise::serenity_prelude::MessageId::new(hold.front.1.message_id),
+            || std::future::ready(false),
         )
         .await
     {

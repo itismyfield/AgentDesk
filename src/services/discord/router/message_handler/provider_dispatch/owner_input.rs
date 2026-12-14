@@ -225,6 +225,13 @@ pub(in crate::services::discord) fn owner_drive(
                 &provider,
                 channel,
                 poise::serenity_prelude::MessageId::new(front.1.message_id),
+                || {
+                    Box::pin(async {
+                        front_origin(&mailbox, &front)
+                            .await
+                            .is_ok_and(InputOrigin::is_person)
+                    })
+                },
             )
             .await
             {

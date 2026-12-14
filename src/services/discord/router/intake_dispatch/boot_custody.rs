@@ -640,17 +640,29 @@ pub(super) fn can_hold(provider: &str, channel: u64) -> bool {
         && permit.gate().current().epoch().is_some()
 }
 
-pub(in crate::services::discord) async fn writer_boot_held(
+fn priority_generation(reason: TransientIntake, channel: u64) -> Option<u64> {
+    (reason == TransientIntake::WriterStarting)
+        .then(|| host::process_readiness().hosted_by(channel))
+        .flatten()
+}
+
+pub(in crate::services::discord) async fn writer_boot_held<F: std::future::Future<Output = bool>>(
     shared: Option<&std::sync::Arc<crate::services::discord::SharedData>>,
     provider: &ProviderKind,
     channel: u64,
     input: poise::serenity_prelude::MessageId,
+    is_person: impl FnOnce() -> F,
 ) -> bool {
     if cutover::codex_turn_awaited(channel).is_some() {
         return false;
     }
     match intake_route::classify_input_placement(provider.as_str(), channel).await {
         Err(reason) => {
+            if let Some(generation) = priority_generation(reason, channel)
+                && is_person().await
+            {
+                host::prioritize_waiting_input(provider.as_str(), (channel, generation), input.get());
+            }
             if let Some(shared) = shared
                 && let Some(transport) = queue_io::transport::QueueTransport::from_runtime(shared)
             {
@@ -709,6 +721,14 @@ pub(super) async fn retain_transient(
     reason: TransientIntake,
 ) -> Result<(), crate::services::discord::Error> {
     use crate::services::cluster::attachment_transfer::AttachmentMessageIdentity;
+    let priority = match submission.origin {
+        super::IntakeOrigin::LiveMessage
+        | super::IntakeOrigin::RawAttachment
+        | super::IntakeOrigin::SlashSkill => {
+            priority_generation(reason, submission.request.channel_id.get())
+        }
+        super::IntakeOrigin::QueuedDrain(_) => None,
+    };
     if !submission.attachments.is_empty() {
         let request = &submission.request;
         let identity = AttachmentMessageIdentity {
@@ -731,6 +751,9 @@ pub(super) async fn retain_transient(
         submission.request.user_msg_id,
     );
     commit_writer_custody(deps, submission, format!("{reason:?}")).await?;
+    if let Some(generation) = priority {
+        host::prioritize_waiting_input(provider.as_str(), (source.0.get(), generation), source.1.get());
+    }
     retry::start((deps.shared, deps.http), provider, source, Some(reason));
     Ok(())
 }

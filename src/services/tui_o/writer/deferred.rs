@@ -270,6 +270,7 @@ pub(super) async fn retry<I: HostIo>(
     let mut wake = waiting
         .late
         .then(|| super::late_adopt::Wake::new(waiting.log, channel));
+    let mut retry = super::host::BootRetry::default();
     let started = Instant::now();
     #[cfg(any(test, feature = "test-support"))]
     if let Err(detail) =
@@ -296,7 +297,7 @@ pub(super) async fn retry<I: HostIo>(
         if let Some(wake) = &mut wake {
             wake.wait().await;
         } else {
-            tokio::time::sleep(RETRY).await;
+            retry.wait(RETRY).await;
         }
         if candidate.peek() != Adoption::Deferred {
             stop(

@@ -5,7 +5,7 @@ use tokio::sync::watch;
 use super::adoption::{self, Hold, Refused};
 use super::binding::{BindingEvent, BindingEvents, BindingRecord, BindingTarget};
 use super::deferred::{self, Retried, Waiting};
-use super::host::{Custody, HostIo, release, until_owned};
+use super::host::{BootRetry, Custody, HostIo, release, until_owned};
 use crate::services::tui_o::channel_policy::{Adoption, Candidate, LateBoundary};
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::shadow::{ShadowProvider, SourceId};
@@ -21,6 +21,7 @@ pub(super) struct Wake {
     config: watch::Receiver<Option<std::sync::Arc<crate::config::Config>>>,
     binding_open: bool,
     config_open: bool,
+    retry: BootRetry,
 }
 
 impl Wake {
@@ -30,6 +31,7 @@ impl Wake {
             config: crate::config_live_reload::subscribe(),
             binding_open: true,
             config_open: true,
+            retry: BootRetry::default(),
         }
     }
 
@@ -38,9 +40,13 @@ impl Wake {
         tokio::select! {
             result = self.binding.changed(), if self.binding_open => {
                 self.binding_open = result.is_ok();
+                self.retry.reset();
             }
-            result = self.config.changed(), if self.config_open => { self.config_open = result.is_ok(); }
-            () = tokio::time::sleep(retry) => {}
+            result = self.config.changed(), if self.config_open => {
+                self.config_open = result.is_ok();
+                self.retry.reset();
+            }
+            () = self.retry.wait(retry) => {}
         }
     }
 }
