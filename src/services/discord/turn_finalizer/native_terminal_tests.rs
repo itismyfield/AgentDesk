@@ -94,6 +94,158 @@ async fn native_8148_terminal_stored_interrupt_barrier_replays_live_and_after_bo
 }
 
 #[tokio::test]
+async fn native_9054_foreign_prompt_cancels_unanswered_input_live_and_after_boot_pg() {
+    foreign_prompt_cancels_unanswered_input(90540100, FOREIGN_PROMPT.into(), None).await;
+}
+
+#[tokio::test]
+async fn native_9054_foreign_prompt_cancels_input_with_meta_before_reply_live_and_after_boot_pg() {
+    let meta = serde_json::json!({"type":"user","uuid":"meta","isMeta":true,"sessionId":"native","message":{"content":"<task-notification>done</task-notification>"}});
+    foreign_prompt_cancels_unanswered_input(90540102, FOREIGN_PROMPT.into(), Some(meta)).await;
+}
+
+#[tokio::test]
+async fn native_9054_two_foreign_prompts_cancel_input_live_and_after_boot_pg() {
+    let second = serde_json::json!({"type":"user","uuid":"foreign2","sessionId":"native","message":{"content":"두 번째 입력"}});
+    foreign_prompt_cancels_unanswered_input(90540104, FOREIGN_PROMPT.into(), Some(second)).await;
+}
+
+#[tokio::test]
+async fn native_9054_multimodal_foreign_prompt_cancels_unanswered_input_live_and_after_boot_pg() {
+    let content = serde_json::json!([
+        {"type":"text","text":FOREIGN_PROMPT},
+        {"type":"image","source":{"type":"base64","media_type":"image/png","data":"aW1hZ2U="}}
+    ]);
+    foreign_prompt_cancels_unanswered_input(90540106, content, None).await;
+}
+
+async fn foreign_prompt_cancels_unanswered_input(
+    channel_base: u64,
+    foreign_content: serde_json::Value,
+    before_reply: Option<serde_json::Value>,
+) {
+    use crate::db::test_postgres_db::TestPostgresDb;
+    use crate::services::discord::queue_io::input_owner::{
+        origin::{Execution, InputOrigin},
+        target::{Phase, Route, route},
+    };
+    use crate::services::discord::turn_finalizer::native_prepare::{
+        BootInputs, boot_ready, validate_saved_record,
+    };
+    use crate::services::tui_turn_state::{TuiTurnState, observe_claude_jsonl_turn_state};
+    use serde_json::json;
+    let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    for boot in [false, true] {
+        let runtime = tempfile::tempdir().expect("runtime root");
+        let _runtime_root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+            "AGENTDESK_ROOT_DIR",
+            runtime.path(),
+        );
+        let root = runtime.path().join("runtime");
+        let channel = channel_base + u64::from(boot);
+        let f = Fixture::at(root.join("injected_frames.json"), channel, true);
+        let path = &f.ticket.source.as_ref().unwrap().transcript;
+        let foreign = json!({"type":"user","uuid":"foreign","sessionId":"native","message":{"content":foreign_content}});
+        let assistant = json!({"type":"assistant","uuid":"reply","apiBlockIndex":0,"sessionId":"native","message":{"id":"m1","role":"assistant","content":[{"type":"text","text":"[VERIFY:9219:LOCAL4]"}],"stop_reason":"end_turn"}});
+        let duration = json!({"type":"system","subtype":"turn_duration","durationMs":1000,"sessionId":"native"});
+        let prompts = format!("{OWN_ROW}\n{foreign}\n");
+        let own_end = OWN_ROW.len() as u64 + 1;
+        let foreign_end = prompts.len() as u64;
+        fs::write(path, prompts).unwrap();
+        let mut shared = b2b_shared(Some(pool.clone()));
+        let (key, actor) = b2b_active(&f, &shared).await;
+        b2b_row(&f);
+        supply_register(&f, &shared, key, Some(actor)).await;
+        barrier_receipt(&f);
+        let saved = || {
+            f.history
+                .native_settlement("native-fixture", &f.ticket)
+                .unwrap()
+        };
+        let inflight = || {
+            crate::services::discord::inflight::load_inflight_state_read_only(
+                &ProviderKind::Claude,
+                channel,
+            )
+        };
+        if boot {
+            let mut before = SupplyCapture::new(&f, &root.join("before"), true);
+            before.poll(&shared).await;
+            let pending = saved();
+            assert!(pending.barrier("native-fixture").unwrap().is_some());
+            assert!(pending.outcome.is_none() && !pending.cleanup_complete);
+            assert!(inflight().is_some());
+            let inputs = BootInputs::prepare(&root, 2).unwrap();
+            shared = b2b_shared(Some(pool.clone()));
+            Arc::get_mut(&mut shared)
+                .unwrap()
+                .restart
+                .current_generation = 2;
+            inputs.restore(&shared).await.unwrap();
+        }
+        let mut transcript = File::options().append(true).open(path).unwrap();
+        if let Some(row) = &before_reply {
+            writeln!(transcript, "{row}").unwrap();
+        }
+        writeln!(transcript, "{assistant}\n{duration}").unwrap();
+        let mut capture = SupplyCapture::new(&f, &runtime.path().join("terminal-store"), true);
+        capture.poll(&shared).await;
+        let settled = saved();
+        let (barrier, digest) = settled.stored_barrier("native-fixture").unwrap().unwrap();
+        assert_eq!(barrier.membership_row, "own");
+        assert_eq!(barrier.membership_range, [0, own_end]);
+        assert_eq!(barrier.foreign_row, "foreign");
+        assert_eq!(barrier.foreign_range, [own_end, foreign_end]);
+        if boot {
+            assert_eq!(barrier.through, foreign_end);
+        }
+        let outcome = settled.outcome.as_ref().unwrap();
+        assert_eq!(outcome.disposition, Disposition::Cancelled);
+        assert_eq!(outcome.range, Some([own_end, foreign_end]));
+        let proof = &outcome.extra["native_proof"];
+        assert_eq!(proof["closer_range"], json!(barrier.foreign_range));
+        assert_eq!(proof["supersedes"]["interrupt_row"], "foreign");
+        assert_eq!(proof["supersedes"]["barrier_digest"], digest);
+        assert!(settled.cleanup_complete);
+        assert!(inflight().is_none());
+        let mut record = f
+            .history
+            .native_boot_record("native-fixture", &f.ticket)
+            .unwrap();
+        validate_saved_record(&record).unwrap();
+        record.settlement.extra["foreign_prompt_barrier"]["foreign_row"] = "other".into();
+        assert_eq!(
+            validate_saved_record(&record).unwrap_err(),
+            "native execution crosses foreign prompt barrier"
+        );
+        assert!(boot_ready(&shared, key.channel_id).await);
+        let mailbox = shared.mailbox(key.channel_id);
+        let state = observe_claude_jsonl_turn_state(path);
+        assert_eq!(state, TuiTurnState::Idle);
+        let phase = if mailbox.snapshot().await.cancel_token.is_some() || state.is_busy() {
+            Phase::Busy
+        } else {
+            Phase::Idle
+        };
+        assert_eq!(
+            route(
+                Execution::LocalTui,
+                InputOrigin::HttpStart,
+                "claude",
+                "herdr",
+                phase
+            ),
+            Some(Route::HerdrIdle)
+        );
+        control_next_head(mailbox, channel, runtime.path()).await;
+    }
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
 async fn native_8148_terminal_raw_eof_waits_for_the_execution_end_pg() {
     use crate::db::test_postgres_db::TestPostgresDb;
     let runtime = crate::config::TestRuntimeRootGuard::new();
@@ -205,6 +357,7 @@ const NONCE: &str = "incarnation-1";
 const CASES: [&str; 5] = ["append", "rewrite", "rename", "digest", "stamp"];
 const OWN_ROW: &str =
     r#"{"type":"user","uuid":"own","sessionId":"native","message":{"content":"한국어 원본 입력"}}"#;
+const FOREIGN_PROMPT: &str = "한국어 원본 입력 + LOCAL4";
 const RAW_TAIL: &str =
     r#"{"type":"system","subtype":"turn_duration","sessionId":"native","probe":"A"}"#;
 
