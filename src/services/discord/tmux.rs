@@ -10,7 +10,7 @@ use serenity::{ChannelId, MessageId, UserId};
 use crate::db::turns::TurnTokenUsage;
 use crate::services::agent_protocol::TaskNotificationKind;
 use crate::services::message_outbox::{
-    LIFECYCLE_NOTIFIER_SOURCE, OutboxMessage, enqueue_lifecycle_notification_best_effort,
+    LIFECYCLE_NOTIFIER_SOURCE, OutboxMessage, enqueue_lifecycle_notification_best_effort_async,
     enqueue_outbox_best_effort,
 };
 use crate::services::observability::turn_lifecycle::TurnEvent;
@@ -24,7 +24,7 @@ use crate::services::tmux_diagnostics::{
 use super::formatting::{ReplaceLongMessageOutcome, plan_streaming_rollover};
 use super::placeholder_cleanup::{PlaceholderCleanupOperation, PlaceholderCleanupOutcome};
 use super::settings::{
-    channel_supports_provider, load_last_session_path, resolve_role_binding,
+    channel_supports_provider, load_last_session_path_async, resolve_role_binding,
     validate_bot_channel_routing_with_provider_channel,
 };
 use super::tmux_overload_retry::clear_provider_overload_retry_state;
@@ -551,13 +551,14 @@ async fn emit_context_compacted_lifecycle_from_watcher(
         let content = TurnEvent::ContextCompacted(details)
             .notification_content()
             .unwrap_or_else(|| "📦 컨텍스트 자동 압축".to_string());
-        enqueue_lifecycle_notification_best_effort(
+        enqueue_lifecycle_notification_best_effort_async(
             shared.pg_pool.as_ref(),
             target.as_str(),
             None,
             "lifecycle.context_compacted",
             content.as_str(),
-        );
+        )
+        .await;
         tracing::warn!(
             channel_id = channel_id.get(),
             source = LIFECYCLE_NOTIFIER_SOURCE,
@@ -677,7 +678,8 @@ async fn start_monitor_auto_turn_when_available(
                 shared.pg_pool.as_ref(),
                 channel_id,
                 data_start_offset,
-            );
+            )
+            .await;
             let ts = chrono::Local::now().format("%H:%M:%S");
             tracing::info!(
                 "  [{ts}] 🔔 Monitor auto-turn deferred until active user turn completes (channel {}, provider={})",

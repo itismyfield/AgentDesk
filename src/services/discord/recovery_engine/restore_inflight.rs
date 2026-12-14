@@ -1028,11 +1028,13 @@ pub async fn restore_inflight_states(
                 .map(|(_, ch)| ch)
             });
             {
-                let persisted_session_path = load_last_session_path(
+                let persisted_session_path = load_last_session_path_async(
                     shared.pg_pool.as_ref(),
                     &shared.token_hash,
                     channel_id.get(),
-                );
+                    crate::utils::bridge_deadline::current(),
+                )
+                .await;
                 let recovery_adk_cwd = match recovery_spawn_adk_cwd(&state, persisted_session_path)
                 {
                     Ok(path) => path,
@@ -1294,11 +1296,13 @@ pub async fn restore_inflight_states(
             .recovering_channels
             .insert(channel_id, std::time::Instant::now());
 
-        let persisted_session_path = load_last_session_path(
+        let persisted_session_path = load_last_session_path_async(
             shared.pg_pool.as_ref(),
             &shared.token_hash,
             channel_id.get(),
-        );
+            crate::utils::bridge_deadline::current(),
+        )
+        .await;
         let recovery_adk_cwd = match recovery_spawn_adk_cwd(&state, persisted_session_path) {
             Ok(path) => path,
             Err(error) => {
