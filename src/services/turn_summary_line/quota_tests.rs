@@ -632,6 +632,7 @@ fn recorded_profile_and_collected_quota_reach_the_o_summary_boundary() {
     let channel = 7_271_001;
     let mut overlay = ProviderAuthOverlay::default_for(ProviderKind::Codex);
     overlay.profile_id = "summary-boundary-isolated".into();
+    let intake = Utc::now();
     assert_eq!(
         record_launch(Some(channel), overlay.clone()),
         Ok(overlay.clone())
@@ -677,21 +678,27 @@ fn recorded_profile_and_collected_quota_reach_the_o_summary_boundary() {
         .collect::<Vec<_>>();
     assert_eq!(lines.len(), 1);
     assert!(lines[0].starts_with("-# ⏱️ 2초 ("), "{lines:?}");
-    assert!(lines[0].contains("\n-# 5h 15% ("), "{lines:?}");
-    assert!(lines[0].contains(" · 7d 38% ("), "{lines:?}");
-    publish("codex", &overlay.profile_id, "{}", started.timestamp());
-    assert_eq!(
+    assert!(
+        !lines[0].contains('\n'),
+        "unbound O footer leaked quota: {lines:?}"
+    );
+
+    let legacy = || {
         snapshot(
             "codex",
             channel,
-            Some(Selected::Before(started)),
+            Some(Selected::Within(intake)),
             None,
             None,
-            true
+            true,
         )
-        .quota,
-        None
-    );
+        .quota
+    };
+    let line = render(Outcome::Completed, Some(2_000), None, legacy());
+    assert!(line.contains("\n-# 5h 15% ("), "{line}");
+    assert!(line.contains(" · 7d 38% ("), "{line}");
+    publish("codex", &overlay.profile_id, "{}", started.timestamp());
+    assert_eq!(legacy(), None);
 }
 
 #[test]
