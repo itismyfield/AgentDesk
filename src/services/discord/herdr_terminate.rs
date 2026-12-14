@@ -65,11 +65,7 @@ impl From<OperatorTerminate> for ExplicitTerminate {
     }
 }
 impl OperatorTerminate {
-    pub fn for_idle_cleanup(
-        self,
-        guard: HostedIdleGuard,
-        pool: PgPool,
-    ) -> ExplicitTerminate {
+    pub fn for_idle_cleanup(self, guard: HostedIdleGuard, pool: PgPool) -> ExplicitTerminate {
         let mut request = self.after_retire(move |held| async move {
             let marked = super::session_idle_cleanup::mark_session_disconnected_for_idle_cleanup(
                 Some(&pool),
