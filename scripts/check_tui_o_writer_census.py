@@ -409,6 +409,8 @@ EXPECTED_GATES: dict[str, tuple[str, ...]] = {
         "maybe_recover_completed_stale_leak:peek",
         "maybe_recover_completed_stale_leak:claim",
     ),
+    "src/services/discord/health/snapshot/relay_probe.rs": ("has_legacy_relay_vote:peek",),
+    "src/services/discord/health/watcher_respawn/idle_relay_absence.rs": ("excluded_legacy_watcher:peek", "excluded_legacy_watcher:peek"),
     "src/services/discord/outbound/completed_turn_ledger/o_pending.rs": ("o_answers_input:peek",),
     "src/services/discord/outbound/turn_output_controller.rs": (
         "deliver_turn_output_inner:claim",
