@@ -313,7 +313,6 @@ async fn clear_locked(
     Ok(())
 }
 
-// A not-sent copy cannot hold an input settled in the same generation.
 async fn native_hold_reason(
     shared: &SharedData,
     target: TurnViewTarget,
