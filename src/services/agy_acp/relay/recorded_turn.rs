@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::{pending, poll_fn};
 use std::path::Path;
 use std::task::Poll;
@@ -14,6 +14,7 @@ use super::RelayLaunch;
 use crate::services::agy_acp::{
     model::ModelOptions,
     protocol,
+    recorded_steering::SteeringSeat,
     rpc::{self, Inbound},
     session_files,
     support::advertises_resume,
@@ -34,6 +35,13 @@ pub struct RecordedRequest<'a> {
 }
 
 pub trait RecordedObserver: Send {
+    fn steering_enabled(&self) -> bool {
+        false
+    }
+    fn steering_cancel(&self) -> Option<std::sync::Arc<CancelToken>> {
+        None
+    }
+
     fn bind(&mut self, session: &str) -> impl Future<Output = Result<(), String>> + Send;
     fn observed(
         &mut self,
@@ -194,8 +202,33 @@ async fn drive(
                 Some(handed_off),
             )
             .await?;
+        let seat = driver
+            .controller
+            .steering_epoch()
+            .filter(|_| observer.steering_enabled())
+            .map(|epoch| {
+                SteeringSeat::register(
+                    relay.0,
+                    relay.1,
+                    relay.2,
+                    epoch,
+                    authority.1,
+                    observer.steering_cancel(),
+                )
+            });
         loop {
-            if let Some(prompt) = driver.next_prompt(relay).await? {
+            if let Some(mut prompt) = driver.next_prompt(relay).await? {
+                if prompt.terminal.is_some()
+                    && let Some(seat) = &seat
+                {
+                    let mut open = seat.closing().await;
+                    prompt = read_prompt(relay)
+                        .await?
+                        .ok_or("agy foreground receipt changed")?;
+                    if prompt.terminal.is_some() {
+                        *open = false;
+                    }
+                }
                 observer.observed(&prompt).await?;
                 if prompt.terminal.is_some() {
                     return Ok(());
@@ -359,7 +392,8 @@ async fn reattach_prompt(
     );
     let (prefix, pending, cancelling, ended) = tokio::task::spawn_blocking(move || {
         let mut prefix = Prefix::open(&dir, &header)?;
-        let (pending, cancelling, ended) = pending_replies(&mut prefix, end, start, id, &session)?;
+        let (pending, cancelling, ended) =
+            pending_replies(&mut prefix, end, start, id, &session, key)?;
         Ok::<_, std::io::Error>((prefix, pending, cancelling, ended))
     })
     .await
@@ -382,10 +416,23 @@ async fn reattach_prompt(
         for (cause, (id, method, params)) in pending {
             driver.reply(cause, &id, &method, &params).await?;
         }
+        let seat = driver.controller.steering_epoch().map(|epoch| {
+            SteeringSeat::register(relay.0, relay.1, relay.2, epoch, authority.1, None)
+        });
         loop {
-            if let Some(output) = driver.next_prompt(relay).await?
+            if let Some(mut output) = driver.next_prompt(relay).await?
                 && output.terminal.is_some()
             {
+                if let Some(seat) = &seat {
+                    let mut open = seat.closing().await;
+                    output = read_prompt(relay)
+                        .await?
+                        .ok_or("agy recovered foreground receipt changed")?;
+                    if output.terminal.is_none() {
+                        continue;
+                    }
+                    *open = false;
+                }
                 return Ok(Some(output));
             }
         }
@@ -399,10 +446,13 @@ fn pending_replies(
     start: u64,
     prompt: u64,
     session: &str,
+    key: TurnKey,
 ) -> std::io::Result<(PermissionFrames, bool, bool)> {
     let mut pending = BTreeMap::new();
     let mut cancelling = false;
     let mut ended = false;
+    let mut open = BTreeSet::from([prompt]);
+    let steering = format!("steering-prompt:{}:", key.nonce);
     while let Some(entry) = prefix.next_until(end)? {
         if entry.span.start <= start || ended {
             continue;
@@ -412,9 +462,17 @@ fn pending_replies(
                 Some(Inbound::Request { id, method, params }) => {
                     pending.insert(entry.span.start, (id, method, params));
                 }
-                Some(Inbound::Response { id, .. }) if id == prompt => ended = true,
+                Some(Inbound::Response { id, .. }) => {
+                    open.remove(&id);
+                    ended = open.is_empty();
+                }
                 _ => {}
             },
+            Record::Accepted { action, .. } if action.key.starts_with(&steering) => {
+                if let Some(id) = action.rpc_id.as_ref().and_then(Value::as_u64) {
+                    open.insert(id);
+                }
+            }
             Record::Accepted { action, .. } if action.direction == Direction::Response => {
                 if let Some((id, _, _)) = pending.remove(&action.cause)
                     && (action.key != format!("reply:{}", action.cause)
@@ -765,6 +823,7 @@ mod tests {
     impl TestRelay {
         fn plan() -> RecordedStdio {
             RecordedStdio {
+                logical_channel: 41,
                 endpoint: HerdrLaunchEndpoint {
                     execution_node: "test".into(),
                     config_key: "fixture".into(),
@@ -1112,6 +1171,105 @@ done"#, [trace.to_string_lossy().into_owned()]);
                 1,
             );
         }, Duration::from_secs(9)).await;
+    }
+
+    #[tokio::test]
+    async fn steering_accepted_before_a_reply_survives_the_next_controller_without_resend() {
+        await_within(async {
+            let root = tempfile::tempdir_in("/tmp").unwrap();
+            let relay = TestRelay::scripted(root.path(), r#"
+                IFS= read -r a || exit 1
+                IFS= read -r b || exit 2
+                printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}}'
+                printf '%s\n' '{"jsonrpc":"2.0","id":"perm","method":"session/request_permission","params":{"sessionId":"11111111-1111-4111-8111-111111111111","options":[]}}'
+                IFS= read -r answer || exit 3
+                printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"stopReason":"end_turn"}}'
+                IFS= read -r stop
+            "#, []);
+            let (dir, header, key) = (relay.launch.dir(), relay.launch.header(), relay.key);
+            let mut controller = Controller::attach(dir, header).await.unwrap();
+            let epoch = controller.steering_epoch().unwrap();
+            let cause = controller.intent(output::prompt_intent(key)).await.unwrap();
+            let mut raw = rpc::request(1, "session/prompt",
+                wire::prompt_params("11111111-1111-4111-8111-111111111111", "A")).to_string().into_bytes();
+            raw.push(b'\n');
+            controller.accept(Action {
+                key: output::prompt_action(key), cause: cause.start, members: vec![],
+                direction: Direction::Request, rpc_id: Some(json!(1)), raw,
+            }).await.unwrap();
+            let steering = || crate::services::agy_acp::relay::SteerRequest {
+                header: header.clone(), epoch, key, message: 20, original: "B".into(),
+            };
+            assert!(crate::services::agy_acp::relay::submit_steering(dir, steering()).await.unwrap());
+            let newer = Controller::freeze(dir, header, epoch).await.unwrap().unwrap();
+            crate::services::agy_acp::relay::observe_steering_at_barrier(
+                dir, header, key, 20, epoch, Some(&newer),
+            ).await.unwrap();
+            assert!(!crate::services::agy_acp::relay::submit_steering(dir, steering()).await.unwrap());
+            assert!(Controller::freeze(dir, header, epoch).await.unwrap().is_none());
+            drop((controller, newer));
+            let gate = OwnershipGate::default();
+            let gateway = gate.acquired();
+            let prompt = loop {
+                if let Some(prompt) = read_prompt((dir, header, key)).await.unwrap() {
+                    break prompt;
+                }
+                tokio::task::yield_now().await;
+            };
+            assert!(prompt.terminal.is_none());
+            let finished = loop {
+                if let Some(prompt) = recover_prompt((dir, header, key), &prompt, None, (&gate, gateway)).await.unwrap() {
+                    break prompt;
+                }
+                tokio::task::yield_now().await;
+            };
+            assert!(finished.terminal.is_some());
+            assert_eq!(finished.steered, BTreeSet::from([20]));
+            assert_eq!(relay.accepted("session/prompt"), 2);
+        }, WAIT_CAP).await;
+    }
+
+    #[tokio::test]
+    async fn refused_b_does_not_replace_a_successful_terminal_or_become_successful_membership() {
+        await_within(async {
+            let root = tempfile::tempdir_in("/tmp").unwrap();
+            let relay = TestRelay::scripted(root.path(), r#"
+                IFS= read -r a || exit 1
+                IFS= read -r b || exit 2
+                printf '%s\n' '{"jsonrpc":"2.0","id":2,"error":{"code":-32002,"message":"refused"}}'
+                printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"11111111-1111-4111-8111-111111111111","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"A answer"}}}}'
+                printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}}'
+                IFS= read -r stop
+            "#, []);
+            let (dir, header, key) = (relay.launch.dir(), relay.launch.header(), relay.key);
+            let mut controller = Controller::attach(dir, header).await.unwrap();
+            let epoch = controller.steering_epoch().unwrap();
+            let cause = controller.intent(output::prompt_intent(key)).await.unwrap();
+            let mut raw = rpc::request(1, "session/prompt",
+                wire::prompt_params("11111111-1111-4111-8111-111111111111", "A")).to_string().into_bytes();
+            raw.push(b'\n');
+            let accepted = controller.accept(Action {
+                key: output::prompt_action(key), cause: cause.start, members: vec![],
+                direction: Direction::Request, rpc_id: Some(json!(1)), raw,
+            }).await.unwrap();
+            let request = crate::services::agy_acp::relay::SteerRequest {
+                header: header.clone(), epoch, key, message: 20, original: "B".into(),
+            };
+            assert!(crate::services::agy_acp::relay::submit_steering(dir, request).await.unwrap());
+            let mut end = accepted.end;
+            let finished = loop {
+                if let Some(prompt) = read_prompt((dir, header, key)).await.unwrap()
+                    && prompt.terminal.is_some()
+                {
+                    break prompt;
+                }
+                end = controller.after(end).await.unwrap();
+            };
+            assert_eq!(finished.output.body, "A answer");
+            assert!(matches!(finished.terminal, Some((_, output::RecordedTerminal::Stop(wire::StopReason::EndTurn)))));
+            assert!(finished.steered.is_empty());
+            assert_eq!(relay.accepted("session/prompt"), 2);
+        }, WAIT_CAP).await;
     }
 
     #[tokio::test]

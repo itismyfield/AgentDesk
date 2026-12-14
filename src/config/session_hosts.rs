@@ -208,8 +208,13 @@ fn validate_effective(config: &Config) -> Result<BTreeMap<u64, ChannelEndpoint>>
     let mut assignments = configured_assignments(&config.session_hosts)?;
     let adapter = crate::services::session_host::policy::peer::SUPPORTED;
     user_default_platform(config, adapter)?;
+    let explicit = if cfg!(unix) {
+        ["claude", "codex", "antigravity"].as_slice()
+    } else {
+        ["claude", "codex"].as_slice()
+    };
     for &channel in assignments.herdr.keys() {
-        bound_as_tui(config, CHANNELS_KEY, channel, &["claude", "codex"])?;
+        bound_as_tui(config, CHANNELS_KEY, channel, explicit)?;
     }
     if let Some(endpoint) = &assignments.default {
         for channel in assignments.unassigned_tui_channels(config) {
@@ -366,7 +371,8 @@ fn bound_as_tui(config: &Config, key: &str, channel: u64, providers: &[&str]) ->
             .unwrap_or_else(|| provider_key.to_owned());
         let provider = provider.trim().to_ascii_lowercase();
         // The hosting resolver's own rule: a blank or unknown runtime falls back to tui_hosting.
-        let tui = channel_effective_tui_request(config, binding, &provider);
+        let tui = (key == CHANNELS_KEY && cfg!(unix) && provider == "antigravity")
+            || channel_effective_tui_request(config, binding, &provider);
         ensure!(
             providers.contains(&provider.as_str()) && tui,
             "{key}: channel {channel} is not a {} TUI channel",

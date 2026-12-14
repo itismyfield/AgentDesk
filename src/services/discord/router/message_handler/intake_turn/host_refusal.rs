@@ -18,28 +18,24 @@ pub(super) async fn admitted_owner_uploads(
     (uploads, was_cleared): (PendingUploads, Option<bool>),
 ) -> Result<Option<PendingUploads>, Error> {
     #[cfg(unix)]
-    let recorded =
-        super::agy_recorded::allows_provider_unsupported(shared, provider, channel_id, owner);
-    let session_key = || build_adk_session_key(shared, channel_id, provider, None);
-    let pool = shared.pg_pool.as_ref();
-    let judged = crate::services::turn_host::intake_refusal_before_turn(
-        pool,
-        provider,
-        channel_id.get(),
-        session_key,
-    );
-    let Some(refusal) = judged.await else {
+    let recorded_held = super::agy_recorded::waits_for_writer(shared, provider, channel_id, owner);
+    #[cfg(not(unix))]
+    let recorded_held = false;
+    let refusal = if recorded_held {
+        Some(crate::services::turn_host::HerdrRefusal::OWriterNotReady)
+    } else {
+        let session_key = || build_adk_session_key(shared, channel_id, provider, None);
+        crate::services::turn_host::intake_refusal_before_turn(
+            shared.pg_pool.as_ref(),
+            provider,
+            channel_id.get(),
+            session_key,
+        )
+        .await
+    };
+    let Some(refusal) = refusal else {
         return Ok(Some(uploads));
     };
-    #[cfg(unix)]
-    if recorded
-        && matches!(
-            refusal,
-            crate::services::turn_host::HerdrRefusal::ProviderUnsupported { .. }
-        )
-    {
-        return Ok(Some(uploads));
-    }
     #[cfg(unix)]
     if let Some(owner) = owner {
         owner.refused(refusal.clone());

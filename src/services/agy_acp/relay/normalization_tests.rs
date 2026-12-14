@@ -564,3 +564,25 @@ fn agy_completed_footer_matches_shared_tui_format() {
         assert_eq!(snapshot.completed_footer(elapsed_ms, start, end), line);
     }
 }
+
+#[test]
+fn isolated_relay_addresses_resolve_to_the_same_owned_endpoint() {
+    use super::journal::instance_socket_address;
+    use std::path::Path;
+
+    let root =
+        Path::new("/Users/example-user/.adk/dev/instances/5931fc56-9d2a-4ccf-b230-b1fde9d939a6");
+    let relative = Path::new("ar/498d6398f5c9423495e9fb7594d58547/relay");
+    let dir = root.join(relative);
+    assert!(dir.join("control.sock").as_os_str().len() > 108);
+    assert_eq!(
+        instance_socket_address(&dir, root, root).unwrap(),
+        relative.join("control.sock")
+    );
+    assert_eq!(
+        instance_socket_address(&dir, root, &root.join("workspaces/antigravity")).unwrap(),
+        Path::new("../..").join(relative).join("control.sock")
+    );
+    assert!(instance_socket_address(&dir, root, Path::new("/outside")).is_err());
+    assert!(instance_socket_address(&root.join("ar/foreign/relay"), root, root).is_err());
+}

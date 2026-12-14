@@ -15,7 +15,8 @@ use crate::services::tui_o::store::{append_file_synced, replace_private};
 pub const LOG: &str = "relay.log";
 pub const SOCKET: &str = "control.sock";
 const FRONTIER: &str = "durable-end";
-const VERSION: u16 = 1;
+pub const FORMAT_VERSION: u16 = 1;
+const VERSION: u16 = FORMAT_VERSION;
 const LENGTH: usize = 8;
 const HASH: usize = 32;
 
@@ -72,6 +73,42 @@ pub(super) fn check_directory(dir: &Path) -> io::Result<()> {
         return Err(invalid("invalid relay directory"));
     }
     Ok(())
+}
+
+pub(super) fn socket_address(dir: &Path) -> io::Result<PathBuf> {
+    let socket = dir.join(SOCKET);
+    match crate::config::test_instance::current().map_err(io::Error::other)? {
+        None => Ok(socket),
+        Some(instance) => instance_socket_address(dir, &instance.root, &std::env::current_dir()?),
+    }
+}
+
+pub(super) fn instance_socket_address(dir: &Path, root: &Path, cwd: &Path) -> io::Result<PathBuf> {
+    let relative = dir
+        .strip_prefix(root)
+        .map_err(|_| invalid("relay endpoint is outside the test instance"))?;
+    let nonce = relative
+        .parent()
+        .and_then(Path::file_name)
+        .and_then(std::ffi::OsStr::to_str)
+        .and_then(|name| Uuid::parse_str(name).ok())
+        .filter(|id| !id.is_nil())
+        .ok_or_else(|| invalid("relay test execution nonce is invalid"))?;
+    if relative
+        != Path::new("ar")
+            .join(nonce.simple().to_string())
+            .join("relay")
+    {
+        return Err(invalid("relay test endpoint is not canonical"));
+    }
+    let depth = cwd
+        .strip_prefix(root)
+        .map_err(|_| invalid("relay test working directory is outside the instance"))?
+        .components()
+        .count();
+    let mut address = PathBuf::new();
+    address.extend(std::iter::repeat_n("..", depth));
+    Ok(address.join(relative).join(SOCKET))
 }
 
 pub(super) fn check_socket(dir: &Path) -> io::Result<()> {

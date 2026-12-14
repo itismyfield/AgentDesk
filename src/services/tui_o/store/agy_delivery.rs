@@ -11,6 +11,7 @@ use uuid::Uuid;
 
 pub(crate) type Hash = [u8; 32];
 const DIR: &str = "agy-delivery";
+pub const READABLE_VERSIONS: [u32; 4] = [1, 2, 3, 4];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TurnKey {
@@ -609,7 +610,7 @@ pub(crate) fn survey(root: &Path, channel: u64) -> Result<Vec<State>, StoreError
             != Some(state.key.id.to_string().as_str())
             || state.key.destination.get() != channel
             || state.key.nonce.is_nil()
-            || !matches!(state.version, 1..=4)
+            || !READABLE_VERSIONS.contains(&state.version)
             || !state.valid_live()
         {
             return Err(damage("invalid agy delivery journal identity"));

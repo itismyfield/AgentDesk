@@ -283,6 +283,10 @@ fn declined(live: &LiveText<'_>, veto: &'static str) {
 
 /// True when the message reached the pane, its handback, or another owner.
 pub(super) async fn offered(ctx: &serenity::Context, data: &Data, live: &LiveText<'_>) -> bool {
+    #[cfg(unix)]
+    if let Some(attempt) = acp_steer::offer(data, live).await {
+        return settle(ctx, data, live, attempt).await;
+    }
     if owner_takes(&data.shared, live.channel_id).await {
         return false;
     }
@@ -536,3 +540,6 @@ mod tests {
 
 #[cfg(all(test, unix))]
 mod payload_tests;
+
+#[cfg(unix)]
+mod acp_steer;

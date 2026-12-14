@@ -334,15 +334,13 @@ pub async fn recover_pending<P, O>(
     if published(inflight_root, provider).is_none_or(|boot| boot.failed) {
         return;
     }
-    let Some(selection) = cutover::boot_snapshot() else {
+    if cutover::boot_snapshot().is_none_or(|snapshot| {
+        snapshot.site() != &crate::services::tui_o::channel_policy::Site::Home
+    }) {
         return;
-    };
+    }
     let gate = ownership::gate(provider.as_str());
-    let Some(epoch) = gate
-        .current()
-        .epoch()
-        .filter(|_| !selection.agy_channels().is_empty())
-    else {
+    let Some(epoch) = gate.current().epoch() else {
         return;
     };
     let records = match local_records(Some(pool), provider).await {
@@ -358,8 +356,7 @@ pub async fn recover_pending<P, O>(
         let Some((channel, log_id, dir)) = relay_source(&record) else {
             continue;
         };
-        if record.owner.discord_token_hash != token_hash || selection.agy_target(channel).is_none()
-        {
+        if record.owner.discord_token_hash != token_hash {
             continue;
         }
         let Ok(nonce) = uuid::Uuid::parse_str(&record.execution_nonce) else {
@@ -471,11 +468,6 @@ pub async fn recover_pending<P, O>(
         .into_iter()
         .filter_map(|value| value.parse::<u64>().ok())
     {
-        if selection.agy_target(channel).is_none()
-            || crate::services::turn_host::recorded_endpoint(channel).is_none()
-        {
-            continue;
-        }
         if let Err(error) =
             finish_unbound(&scope, (&gate, epoch), channel, &node, &observe, projection).await
         {

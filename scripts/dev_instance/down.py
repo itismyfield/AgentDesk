@@ -8,7 +8,7 @@ import time
 import uuid
 
 from . import host, keeper, lifecycle
-from .files import InstanceError, _open_dir, credential_alias, instance_root, read_regular_text
+from .files import InstanceError, _open_dir, credential_alias, instance_root, read_regular_text, recorded_relay_socket
 from .lease import LeaseBusy, acquire
 from .manifest import validate
 
@@ -44,7 +44,8 @@ def _scan(descriptor, sockets=None, prefix=(), root=None):
                 os.close(child)
         elif stat.S_ISREG(metadata.st_mode) and metadata.st_nlink == 1:
             result[relative] = (token, False)
-        elif stat.S_ISSOCK(metadata.st_mode) and (sockets or {}).get(relative) == token:
+        elif stat.S_ISSOCK(metadata.st_mode) and ((sockets or {}).get(relative) == token
+                or recorded_relay_socket(root, relative, descriptor, metadata)):
             result[relative] = (token, False)
         else:
             raise InstanceError("cleanup refuses links and unowned special entries")

@@ -993,8 +993,49 @@ async fn start_reserved_headless_turn_admitted(
     };
     let key = adk_session_key.as_deref();
     let channel_key = headless_session_basis(metadata.as_ref(), label).is_none();
+    let mut provider_execution_context = super::provider_isolation::execution_context(
+        &provider,
+        role_binding.as_ref(),
+        channel_id.get(),
+        adk_session_key.clone(),
+        tmux_session_name.clone(),
+        channel_name.clone(),
+    );
+    routine_metadata::mark_agy_routine(&mut provider_execution_context, source, metadata.as_ref());
     let host = crate::services::turn_host::for_key;
-    let turn_host = host(pool, &provider, channel_id.get(), key, channel_key).await;
+    let existing = || host(pool, &provider, channel_id.get(), key, channel_key);
+    #[cfg(unix)]
+    let recorded = match replay_request
+        .recorded_imessage(
+            &ctx.http,
+            &mut inflight_state,
+            super::agy_recorded::Input {
+                prompt: &context_prompt,
+                system: &system_prompt_owned,
+                model: model_for_turn.as_deref(),
+                cwd: &current_path,
+                allowed_tools: &allowed_tools,
+                cancel: &cancel_token,
+                context: &provider_execution_context,
+            },
+            &replay_start,
+            canonical_registration && owner.is_none() && channel_key && label.is_none(),
+        )
+        .await
+    {
+        Ok(recorded) => recorded,
+        Err(error) => {
+            unwind_unstarted_turn(shared, channel_id, &cancel_token).await;
+            return Err(error);
+        }
+    };
+    #[cfg(unix)]
+    let (recorded, turn_host) = match recorded {
+        Some((recorded, host)) => (Some(recorded), host),
+        None => (None, existing().await),
+    };
+    #[cfg(not(unix))]
+    let turn_host = existing().await;
     emit_planned_session_strategy(
         shared,
         channel_id,
@@ -1045,6 +1086,19 @@ async fn start_reserved_headless_turn_admitted(
             early_thread_parent.as_ref().map(|(parent, _)| parent.get()),
         )
         .await?;
+
+    #[cfg(unix)]
+    if let Some(recorded) = recorded {
+        let shared = shared.clone();
+        tokio::spawn(async move {
+            let _registration = original_registration;
+            let _uploads = materialized_uploads;
+            if let Err(error) = recorded.run(shared, replay_start).await {
+                tracing::warn!(channel_id=channel_id.get(), %error, "agy recorded iMessage custody held");
+            }
+        });
+        return Ok(HeadlessTurnStartOutcome::started(turn_id, receipt));
+    }
 
     let _ = attach_paused_turn_watcher_for_inflight(
         shared,
@@ -1118,15 +1172,6 @@ async fn start_reserved_headless_turn_admitted(
             .map(|(_, value)| value.parse::<u64>().unwrap_or(0))
     };
     // #1088: per-channel prompt-cache TTL (None|5|60). Only consumed by Claude.
-    let mut provider_execution_context = super::provider_isolation::execution_context(
-        &provider,
-        role_binding.as_ref(),
-        channel_id.get(),
-        adk_session_key.clone(),
-        tmux_session_name.clone(),
-        channel_name.clone(),
-    );
-    routine_metadata::mark_agy_routine(&mut provider_execution_context, source, metadata.as_ref());
     #[cfg(any(test, feature = "test-support"))]
     let seen = (&provider_execution_context, &current_path, source);
     #[cfg(any(test, feature = "test-support"))]

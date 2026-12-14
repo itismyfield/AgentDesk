@@ -11,7 +11,7 @@ use intake_dispatch::build_intake_inflight_state;
 
 mod adk_thread;
 #[cfg(unix)]
-mod agy_recorded;
+use super::agy_recorded;
 mod claim_bootstrap;
 mod host_refusal;
 pub(crate) mod inflight_create_log;
@@ -148,11 +148,14 @@ pub(super) async fn handle_text_message(
         let reply_context = retry_prompt_context.requeue();
         let request_owner_name = request_owner_name_owned.as_str();
         let user_text = user_text_owned.as_str();
+        let agy_person = preserve_on_cancel && !user_text.starts_with("DISPATCH:");
         let original_channel_id = channel_id;
         let channel_lookup = channel_id.to_channel(http).await.ok();
         let live_events = &shared.ui.placeholder_live_events;
         live_events.observe_panel_channel_kind(channel_id, dm_hint, channel_lookup.as_ref());
         let is_dm_channel = matches!(channel_lookup, Some(serenity::Channel::Private(_)));
+        #[cfg(unix)]
+        let observed_dm = is_dm_channel;
         let is_dm_channel = super::super::super::resolve_is_dm_channel(dm_hint, is_dm_channel);
         shared.record_channel_speaker(channel_id, request_owner, request_owner_name, is_dm_channel);
         let (settings_provider, allowed_tools) = {
@@ -198,10 +201,23 @@ pub(super) async fn handle_text_message(
         let early_fast_mode_channel_id =
             feature_key(shared, &early_provider, channel_id, early_thread_parent.as_ref()).await;
         #[cfg(unix)]
+        if let Some(snapshot) = crate::services::tui_o::cutover::boot_snapshot() {
+            if let Some(serenity::Channel::Guild(channel)) = channel_lookup.as_ref()
+                && channel.id == channel_id
+            {
+                snapshot.record_agy_thread(channel);
+            } else if observed_dm && early_provider == ProviderKind::Antigravity
+                && let Some(default) = dm_default_agent.as_ref()
+                && let Some(parent) = super::super::super::agentdesk_config::agy_dm_parent(&default.role_binding)
+            {
+                snapshot.record_agy_dm(channel_id.get(), parent);
+            }
+        }
+        #[cfg(unix)]
         if early_provider == settings_provider {
             agy_recorded::capture_admission(
                 (channel_id, user_msg_id),
-                (discord_message, turn_kind, preserve_on_cancel),
+                (discord_message, turn_kind, agy_person),
             );
         }
         let inbound = (channel_id, channel_id, _queued_drain);
@@ -811,7 +827,7 @@ pub(super) async fn handle_text_message(
         // A confirmed turn-mode channel shows its turn through O and typing, never a spinner.
         #[cfg(unix)]
         let recorded_candidate = owner.is_none().then(|| {
-            agy_recorded::candidate(shared, &provider, (channel_id, user_msg_id), (discord_message, turn_kind, preserve_on_cancel))
+            agy_recorded::candidate(shared, &provider, (channel_id, user_msg_id), (discord_message, turn_kind, agy_person))
         }).flatten();
         #[cfg(unix)]
         let recorded_selected = recorded_candidate.is_some();
@@ -1589,6 +1605,7 @@ pub(super) async fn handle_text_message(
                 return stopped;
             }
         };
+        super::provider_dispatch::AgyForeground::stamp_http(&mut inflight_state);
         let provider_execution_context = super::provider_isolation::execution_context(&provider, role_binding.as_ref(), channel_id.get(), adk_session_key.clone(), tmux_session_name.clone(), channel_name.clone());
         let existing_host = || crate::services::turn_host::for_turn(
             shared.pg_pool.as_ref(), &provider, channel_id.get(), adk_session_key.as_deref(),
@@ -1598,6 +1615,7 @@ pub(super) async fn handle_text_message(
         #[cfg(unix)]
         let (recorded, turn_host) = match recorded_candidate {
             Some(candidate) => {
+                candidate.stamp_target(&mut inflight_state);
                 let input = agy_recorded::Input {
                     prompt: &context_prompt, system: &system_prompt_owned, model: model_for_turn.as_deref(),
                     cwd: &current_path, allowed_tools: &allowed_tools, cancel: &cancel_token,
@@ -1654,7 +1672,6 @@ pub(super) async fn handle_text_message(
                 };
             }
         };
-        super::provider_dispatch::AgyForeground::stamp_http(&mut inflight_state);
         inflight_create_log::record_turn_start_origin(shared, &provider, channel_id, &inflight_state).await;
         let mut inflight_saved = false;
         let create = context::track_inflight_create(&mut inflight_saved, |state| save_intake_inflight(codex_seed.as_ref(), state));
@@ -1769,7 +1786,7 @@ pub(super) async fn handle_text_message(
         };
         // #1088: per-channel prompt-cache TTL (None|5|60). Only consumed by Claude.
         let registration_origin = Some(false);
-        let agy_foreground = super::provider_dispatch::AgyForeground::from_http_claim(inflight_saved, &inflight_state, &cancel_token, Some(logical_channel_id)).or_else(|| super::provider_dispatch::AgyForeground::from_claim(discord_message, turn_kind, inflight_saved, &inflight_state, &cancel_token, preserve_on_cancel));
+        let agy_foreground = super::provider_dispatch::AgyForeground::from_http_claim(inflight_saved, &inflight_state, &cancel_token, Some(logical_channel_id)).or_else(|| super::provider_dispatch::AgyForeground::from_claim(discord_message, turn_kind, inflight_saved, &inflight_state, &cancel_token, agy_person));
         // Run the provider in a blocking thread
         let provider_for_blocking = provider.clone();
         let execution_pool = shared.pg_pool.clone();

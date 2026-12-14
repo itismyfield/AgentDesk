@@ -72,10 +72,11 @@ pub(super) async fn deliver(
     let binding = imsg_reply::ReplyObligation::new(pool.clone(), origin);
     let author = request.author_id;
     let prepared = match registry
-        .prepare_external_human_input_on(
+        .prepare_recorded_imessage_on(
             request,
             obligations_enabled.then(|| binding.clone()),
             thread,
+            &selection,
         )
         .await
     {

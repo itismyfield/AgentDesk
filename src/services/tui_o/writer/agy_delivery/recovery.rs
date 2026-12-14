@@ -157,7 +157,11 @@ pub async fn recover_custody(
                     })?;
                 }
                 if prompt.terminal.is_some() {
-                    plan = Some(activity.seal(&prompt, None).map_err(|error| {
+                    let members = projection
+                        .steering_members(key, execution)
+                        .await
+                        .map_err(StoreError::Rejected)?;
+                    plan = Some(activity.seal(&prompt, None, &members).map_err(|error| {
                         StoreError::Rejected(format!("agy source seal held: {error:?}"))
                     })?);
                 }

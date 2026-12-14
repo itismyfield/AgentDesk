@@ -8,6 +8,7 @@ pub mod launch;
 #[cfg(test)]
 mod normalization_tests;
 pub mod output;
+mod steering;
 mod transport;
 
 use std::collections::HashSet;
@@ -30,9 +31,12 @@ use tokio::task::JoinSet;
 
 pub(crate) use cancel::CancelExecution;
 pub(super) use idle::sealed_quiet;
-pub use journal::{Action, Direction, Entry, Header, LOG, Prefix, Record, SOCKET, Span};
+pub use journal::{
+    Action, Direction, Entry, FORMAT_VERSION, Header, LOG, Prefix, Record, SOCKET, Span,
+};
+pub(crate) use steering::{SteerRequest, observe_steering_at_barrier};
 pub use transport::Controller;
-pub(crate) use transport::{cancel_execution, retire_idle};
+pub(crate) use transport::{cancel_execution, retire_idle, submit_steering};
 
 use journal::{Journal, invalid};
 
@@ -41,6 +45,8 @@ struct Grant {
     epoch: u64,
     barrier: Span,
     digest: [u8; 32],
+    #[serde(default)]
+    steering: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -96,6 +102,7 @@ impl State {
             epoch,
             barrier: span,
             digest: self.log.digest(),
+            steering: true,
         };
         Ok((grant, self.seat.subscribe()))
     }
@@ -183,7 +190,7 @@ impl Relay {
     pub fn create(dir: &Path, header: Header) -> io::Result<Self> {
         let log = Journal::create(dir, &header)?;
         let path = dir.join(SOCKET);
-        let listener = StdListener::bind(&path)?;
+        let listener = StdListener::bind(journal::socket_address(dir)?)?;
         listener.set_nonblocking(true)?;
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
         let (notify, progress) = watch::channel(Progress {

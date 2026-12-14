@@ -6,7 +6,7 @@ use chrono::{DateTime, Utc};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use super::plan::FAILED_FOOTER;
+use super::plan::{FAILED_FOOTER, STEERING_NOTICE};
 use super::{
     Error, Evidence, Piece, Plan, Post, Progress, Transport, confirm_piece, guarded, hash,
     history_floor, snowflake_millisecond_start,
@@ -160,6 +160,7 @@ impl<'a> LiveReplay<'a> {
         &mut self,
         prompt: &RecordedPrompt,
         times: Option<(DateTime<Utc>, DateTime<Utc>)>,
+        members: &[String],
     ) -> Result<Plan, Error> {
         if self.journal.state().sealed() {
             return self.journal.state().restore_plan().map_err(Into::into);
@@ -170,12 +171,21 @@ impl<'a> LiveReplay<'a> {
         let Some((last_seq, terminal)) = &prompt.terminal else {
             return Err(Error::Unconfirmed("agy prompt is not terminal".into()));
         };
+        let refused = members.iter().any(|message| {
+            message
+                .parse::<u64>()
+                .map_or(true, |message| !prompt.steered.contains(&message))
+        });
+        let with_notice = |mut footer: String| {
+            if refused {
+                footer.push_str("\n-# ");
+                footer.push_str(STEERING_NOTICE);
+            }
+            footer
+        };
         let stop = match terminal {
             RecordedTerminal::Stop(stop) => stop,
-            RecordedTerminal::Refused => &StopReason::Refusal,
-            RecordedTerminal::Exited => {
-                return self.save_seal(*last_seq, Terminal::Failed, FAILED_FOOTER.into());
-            }
+            RecordedTerminal::Refused | RecordedTerminal::Exited => &StopReason::Refusal,
         };
         let mut body = prompt.output.body.clone();
         if !body.trim().is_empty()
@@ -217,7 +227,7 @@ impl<'a> LiveReplay<'a> {
             }
             _ => (Terminal::Failed, FAILED_FOOTER.into()),
         };
-        self.save_seal(*last_seq, terminal, footer)
+        self.save_seal(*last_seq, terminal, with_notice(footer))
     }
 
     pub(super) fn seal_unsent(&mut self) -> Result<Plan, Error> {

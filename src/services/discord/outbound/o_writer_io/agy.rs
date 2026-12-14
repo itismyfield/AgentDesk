@@ -251,6 +251,73 @@ pub mod projection {
     pub struct AgyProjection(pub Arc<SharedData>);
 
     impl Projection for AgyProjection {
+        #[cfg(unix)]
+        async fn steering_members(
+            &self,
+            key: crate::services::tui_o::store::agy_delivery::TurnKey,
+            execution: uuid::Uuid,
+        ) -> Result<Vec<String>, String> {
+            let pool = self
+                .0
+                .pg_pool
+                .as_ref()
+                .ok_or("agy steering pool is missing")?;
+            crate::services::agy_acp::steering::members(pool, key, execution)
+                .await
+                .map_err(|error| error.to_string())
+        }
+
+        #[cfg(unix)]
+        async fn confirm_delivery(
+            &self,
+            lease: TurnLease,
+            execution: uuid::Uuid,
+            outcome: crate::db::turns::TerminalOutcome,
+        ) -> Result<(), String> {
+            let channel = lease.key.destination.get();
+            let row = inflight::load_inflight_state_read_only_result(
+                &ProviderKind::Antigravity,
+                channel,
+            )?
+            .filter(|row| {
+                row.agy_recorded_output
+                    && row.effective_finalizer_turn_id() == lease.key.id.get()
+                    && row.turn_nonce.as_deref() == Some(lease.key.nonce.to_string().as_str())
+                    && row
+                        .hosted_execution_nonce
+                        .as_deref()
+                        .and_then(|nonce| uuid::Uuid::parse_str(nonce).ok())
+                        == Some(execution)
+            });
+            let pool = self
+                .0
+                .pg_pool
+                .as_ref()
+                .ok_or("agy completion pool is missing")?;
+            let turn = crate::db::turns::discord_turn_id(channel, lease.key.id.get());
+            let channel = row
+                .as_ref()
+                .and_then(|row| row.logical_channel_id)
+                .unwrap_or(channel)
+                .to_string();
+            let receipt = crate::db::turns::TurnReceipt {
+                turn_id: &turn,
+                channel_id: &channel,
+                agent_id: None,
+                provider: ProviderKind::Antigravity.as_str(),
+                session_key: row.as_ref().and_then(|row| row.session_key.as_deref()),
+                started_at: row.as_ref().map(|row| row.started_at.as_str()),
+                consumed_origin_ids: row
+                    .as_ref()
+                    .map_or(&[], |row| row.input_origin_ids.as_slice()),
+                outcome,
+                confirmed_at: chrono::Utc::now(),
+            };
+            crate::services::agy_acp::steering::delivered(pool, lease.key, execution, &receipt)
+                .await
+                .map_err(|error| error.to_string())
+        }
+
         async fn apply(&self, lease: TurnLease, effect: Effect) -> Result<(), String> {
             let shared = &self.0;
             let channel = ChannelId::from(lease.key.destination);
