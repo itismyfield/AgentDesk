@@ -174,10 +174,7 @@ async fn verify_channel_reads(
     let guards = {
         let mut settings = shared.settings.write().await;
         (
-            std::mem::replace(
-                &mut settings.owner_user_id,
-                Some(original.author.id.get() + 1),
-            ),
+            settings.owner_user_id.replace(original.author.id.get() + 1),
             std::mem::replace(&mut settings.allow_all_users, false),
             std::mem::take(&mut settings.allowed_user_ids),
         )
