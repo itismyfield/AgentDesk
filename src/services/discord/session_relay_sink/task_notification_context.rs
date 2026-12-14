@@ -735,7 +735,7 @@ pub(in crate::services::discord) async fn confirm_task_context_card<T: TaskCardT
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{Arc, Mutex};
 
     use poise::serenity_prelude as serenity;
@@ -754,9 +754,25 @@ mod tests {
     }
 
     struct OrderedTransport {
-        fail: AtomicBool,
+        fail: bool,
         next_id: AtomicU64,
-        events: Arc<Mutex<Vec<String>>>,
+        events: Mutex<Vec<String>>,
+    }
+
+    impl OrderedTransport {
+        fn new(fail: bool, first_id: u64) -> Self {
+            Self {
+                fail,
+                next_id: AtomicU64::new(first_id),
+                events: Mutex::new(Vec::new()),
+            }
+        }
+
+        fn assert_single_card_post(&self) {
+            let events = self.events.lock().expect("event log");
+            assert_eq!(events.len(), 1);
+            assert!(events[0].starts_with("card:adktn"));
+        }
     }
 
     impl TaskCardTransport for OrderedTransport {
@@ -771,7 +787,7 @@ mod tests {
                 .lock()
                 .expect("event log")
                 .push(format!("card:{nonce}"));
-            if self.fail.load(Ordering::Acquire) {
+            if self.fail {
                 return Err(TaskCardTransportError::Transient("503".to_string()));
             }
             Ok(self.next_id.fetch_add(1, Ordering::AcqRel))
@@ -813,50 +829,31 @@ mod tests {
 
     #[tokio::test]
     async fn card_is_confirmed_before_referenced_answer_is_allowed() {
-        let events = Arc::new(Mutex::new(Vec::new()));
-        let transport = OrderedTransport {
-            fail: AtomicBool::new(false),
-            next_id: AtomicU64::new(40_550),
-            events: events.clone(),
-        };
-        let context = context("sink-order");
+        let transport = OrderedTransport::new(false, 40_550);
+        let channel = ChannelId::new(4_055);
         let outcome = confirm_task_context_card(
             None,
             &clients(),
             &transport,
             &PlaceholderLiveEvents::default(),
-            4_055,
+            channel.get(),
             "claude",
             "AgentDesk-claude-4055",
-            Some(&context),
+            Some(&context("sink-order")),
         )
         .await
         .expect("card gate")
         .expect("task card");
-        events
-            .lock()
-            .expect("event log")
-            .push(format!("answer:reference={}", outcome.message_id));
-
-        let recorded = events.lock().expect("event log");
-        assert_eq!(recorded.len(), 2);
-        assert!(recorded[0].starts_with("card:adktn"));
+        transport.assert_single_card_post();
         assert_eq!(
-            recorded[1],
-            format!("answer:reference={}", outcome.message_id)
+            answer_reference(channel, Some(MessageId::new(outcome.message_id)), None),
+            Some((channel, MessageId::new(40_550))),
         );
     }
 
     #[tokio::test]
     async fn transient_card_failure_blocks_answer_and_frontier() {
-        let events = Arc::new(Mutex::new(Vec::new()));
-        let transport = OrderedTransport {
-            fail: AtomicBool::new(true),
-            next_id: AtomicU64::new(40_560),
-            events: events.clone(),
-        };
-        let context = context("sink-transient");
-        let mut frontier_advanced = false;
+        let transport = OrderedTransport::new(true, 40_560);
         let result = confirm_task_context_card(
             None,
             &clients(),
@@ -865,22 +862,14 @@ mod tests {
             4_056,
             "claude",
             "AgentDesk-claude-4056",
-            Some(&context),
+            Some(&context("sink-transient")),
         )
         .await;
-        if result.is_ok() {
-            events.lock().expect("event log").push("answer".to_string());
-            frontier_advanced = true;
-        }
-        assert!(result.is_err());
-        assert!(!frontier_advanced);
         assert!(
-            events
-                .lock()
-                .expect("event log")
-                .iter()
-                .all(|event| event != "answer")
+            result.is_err(),
+            "a failed transport must not give the response a card"
         );
+        transport.assert_single_card_post();
     }
 
     #[tokio::test]
@@ -901,11 +890,7 @@ mod tests {
             relay_generation_mtime_ns: None,
             relay_source_stamp: None,
         };
-        let transport = OrderedTransport {
-            fail: AtomicBool::new(false),
-            next_id: AtomicU64::new(4_055_902),
-            events: Arc::new(Mutex::new(Vec::new())),
-        };
+        let transport = OrderedTransport::new(false, 4_055_902);
         let card = confirm_task_context_card(
             None,
             &clients(),

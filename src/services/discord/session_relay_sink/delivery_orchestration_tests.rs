@@ -38,33 +38,15 @@ async fn relay_deliver_propagates_injected_transport_error() {
     let _root = crate::config::set_agentdesk_root_for_test(temp.path());
     let channel_id = 44_002;
     let binding = matched(&channel_id.to_string());
-    let session = &binding.expected_session_name;
-    let generation_path = session_host::session_temp_path(session, "generation");
-    std::fs::create_dir_all(
-        std::path::Path::new(&generation_path)
-            .parent()
-            .expect("generation parent"),
-    )
-    .expect("generation directory");
-    std::fs::write(&generation_path, b"transport-error").expect("generation marker");
-    let started_at = "2026-08-03T00:00:01Z";
-    let mut inflight = inflight_with_identity_offset(channel_id, session, 700, started_at, Some(0));
-    inflight.set_relay_owner_kind(RelayOwnerKind::SessionBoundRelay);
-    inflight.current_msg_id = 88_002;
-    crate::services::discord::inflight::save_inflight_state(&inflight).expect("persist inflight");
-    let registry = Arc::new(HealthRegistry::new());
-    let shared = crate::services::discord::make_shared_data_for_tests();
-    registry
-        .register(ProviderKind::Claude.as_str().to_string(), shared)
-        .await;
-    let gateway = Arc::new(RelayContractFakeGateway::failing("fake transport failure"));
-    let mut sink = SessionBoundDiscordRelaySink::new(registry);
-    sink.test_gateway = Some(gateway.clone());
-    let payload = concat!(
-        "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"answer\"}]}}\n",
-        "{\"type\":\"result\",\"result\":\"answer\"}\n"
+    let terminal = legacy_terminal(
+        &binding,
+        "2026-08-03T00:00:01Z",
+        (700, 88_002),
+        "transport-error",
+        false,
     );
-    let terminal = terminal_frame_offset(&binding, payload, 1, 256, 700, started_at, Some(0));
+    let gateway = Arc::new(RelayContractFakeGateway::failing("fake transport failure"));
+    let sink = legacy_sink(gateway.clone()).await;
 
     let error = sink
         .deliver(&terminal)
@@ -74,6 +56,53 @@ async fn relay_deliver_propagates_injected_transport_error() {
     assert!(matches!(error, RelaySinkError::Transient(_)), "{error:?}");
     assert_eq!(gateway.replace_calls.load(Ordering::Acquire), 1);
     crate::services::discord::inflight::clear_inflight_state(&ProviderKind::Claude, channel_id);
+}
+
+fn legacy_terminal(
+    binding: &crate::services::cluster::session_matcher::MatchedChannel,
+    started_at: &str,
+    (inbound, placeholder): (u64, u64),
+    generation_marker: &str,
+    carries_generation: bool,
+) -> StreamFrame {
+    let session = &binding.expected_session_name;
+    let generation_path = session_host::session_temp_path(session, "generation");
+    std::fs::create_dir_all(std::path::Path::new(&generation_path).parent().unwrap()).unwrap();
+    std::fs::write(&generation_path, generation_marker).unwrap();
+    let mut inflight = inflight_with_identity_offset(
+        binding.channel_id.parse().unwrap(),
+        session,
+        inbound,
+        started_at,
+        Some(0),
+    );
+    inflight.set_relay_owner_kind(RelayOwnerKind::SessionBoundRelay);
+    inflight.current_msg_id = placeholder;
+    crate::services::discord::inflight::save_inflight_state(&inflight).expect("persist inflight");
+    let payload = concat!(
+        r#"{"type":"assistant","message":{"content":[{"type":"text","text":"answer"}]}}"#,
+        "\n",
+        r#"{"type":"result","result":"answer"}"#,
+        "\n",
+    );
+    let mut terminal =
+        terminal_frame_offset(binding, payload, 1, 256, inbound, started_at, Some(0));
+    terminal.relay_generation_mtime_ns =
+        carries_generation.then(|| dr::current_generation_mtime_ns(session));
+    terminal
+}
+
+async fn legacy_sink(gateway: Arc<RelayContractFakeGateway>) -> SessionBoundDiscordRelaySink {
+    let registry = Arc::new(HealthRegistry::new());
+    registry
+        .register(
+            ProviderKind::Claude.as_str().to_string(),
+            crate::services::discord::make_shared_data_for_tests(),
+        )
+        .await;
+    let mut sink = SessionBoundDiscordRelaySink::new(registry);
+    sink.test_gateway = Some(gateway);
+    sink
 }
 
 // Kills M10 and anchor-drop: persisted proof stays Delivered and records the tail anchor.
@@ -107,43 +136,27 @@ async fn relay_deliver_preserves_tail_anchor_and_observes_persisted_proof() {
     let _root = crate::config::set_agentdesk_root_for_test(temp.path());
     let channel_id = 44_003;
     let binding = matched(&channel_id.to_string());
-    let session = &binding.expected_session_name;
-    let generation_path = session_host::session_temp_path(session, "generation");
-    std::fs::create_dir_all(
-        std::path::Path::new(&generation_path)
-            .parent()
-            .expect("generation parent"),
-    )
-    .expect("generation directory");
-    std::fs::write(&generation_path, b"persisted-proof").expect("generation marker");
-    let generation = dr::current_generation_mtime_ns(session);
-    let started_at = "2026-08-03T00:00:02Z";
-    let mut inflight = inflight_with_identity_offset(channel_id, session, 701, started_at, Some(0));
-    inflight.set_relay_owner_kind(RelayOwnerKind::SessionBoundRelay);
-    inflight.current_msg_id = 88_003;
-    crate::services::discord::inflight::save_inflight_state(&inflight).expect("persist inflight");
-    let registry = Arc::new(HealthRegistry::new());
-    let shared = crate::services::discord::make_shared_data_for_tests();
-    registry
-        .register(ProviderKind::Claude.as_str().to_string(), shared.clone())
-        .await;
+    let terminal = legacy_terminal(
+        &binding,
+        "2026-08-03T00:00:02Z",
+        (701, 88_003),
+        "persisted-proof",
+        true,
+    );
     let gateway = Arc::new(RelayContractFakeGateway::edited());
     let outcomes = Arc::new(Mutex::new(Vec::new()));
-    let mut sink = SessionBoundDiscordRelaySink::new(registry);
-    sink.test_gateway = Some(gateway.clone());
+    let mut sink = legacy_sink(gateway.clone()).await;
     sink.test_replace_anchor = Some(formatting::ReplaceLastChunkAnchor {
         msg_id: 99_003,
         text: "tail chunk".to_string(),
     });
     sink.test_delivery_outcomes = Some(outcomes.clone());
     sink.test_force_legacy_replace = true;
-    let payload = concat!(
-        "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"answer\"}]}}\n",
-        "{\"type\":\"result\",\"result\":\"answer\"}\n"
-    );
-    let mut terminal = terminal_frame_offset(&binding, payload, 1, 256, 701, started_at, Some(0));
-    terminal.relay_generation_mtime_ns = Some(generation);
-    std::fs::write(&binding.expected_rollout_path, format!("{payload: <256}")).unwrap();
+    std::fs::write(
+        &binding.expected_rollout_path,
+        format!("{: <256}", terminal.payload),
+    )
+    .unwrap();
 
     let outcome = sink.deliver(&terminal).await.expect("persisted delivery");
 
@@ -673,40 +686,18 @@ async fn relay_deliver_observes_landed_unrecorded_proof() {
     let _root = crate::config::set_agentdesk_root_for_test(temp.path());
     let channel_id = 44_005;
     let binding = matched(&channel_id.to_string());
-    let session = &binding.expected_session_name;
-    let generation_path = session_host::session_temp_path(session, "generation");
-    std::fs::create_dir_all(
-        std::path::Path::new(&generation_path)
-            .parent()
-            .expect("generation parent"),
-    )
-    .expect("generation directory");
-    std::fs::write(&generation_path, b"landed-unrecorded").expect("generation marker");
-    let generation = dr::current_generation_mtime_ns(session);
-    let started_at = "2026-08-03T00:00:04Z";
-    let mut inflight = inflight_with_identity_offset(channel_id, session, 703, started_at, Some(0));
-    inflight.set_relay_owner_kind(RelayOwnerKind::SessionBoundRelay);
-    inflight.current_msg_id = 88_005;
-    crate::services::discord::inflight::save_inflight_state(&inflight).expect("persist inflight");
+    let terminal = legacy_terminal(
+        &binding,
+        "2026-08-03T00:00:04Z",
+        (703, 88_005),
+        "landed-unrecorded",
+        true,
+    );
     let runtime = temp.path().join("runtime");
     std::fs::create_dir_all(&runtime).expect("runtime directory");
     std::fs::write(runtime.join("discord_delivery_records"), b"not a directory")
         .expect("block delivery record directory");
-    let registry = Arc::new(HealthRegistry::new());
-    let shared = crate::services::discord::make_shared_data_for_tests();
-    registry
-        .register(ProviderKind::Claude.as_str().to_string(), shared)
-        .await;
-    let gateway = Arc::new(RelayContractFakeGateway::edited());
-    let mut sink = SessionBoundDiscordRelaySink::new(registry);
-    sink.test_gateway = Some(gateway);
-    let payload = concat!(
-        "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"answer\"}]}}\n",
-        "{\"type\":\"result\",\"result\":\"answer\"}\n"
-    );
-    let mut terminal = terminal_frame_offset(&binding, payload, 1, 256, 703, started_at, Some(0));
-    terminal.relay_generation_mtime_ns = Some(generation);
-
+    let sink = legacy_sink(Arc::new(RelayContractFakeGateway::edited())).await;
     let outcome = sink
         .deliver(&terminal)
         .await
