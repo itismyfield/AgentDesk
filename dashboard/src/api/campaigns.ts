@@ -9,6 +9,8 @@ const idSchema = z
   .max(128)
   .regex(/^[A-Za-z0-9_.-]+$/);
 const roundSchema = z.number().int().positive().max(4_294_967_295);
+const prioritySlotSchema = z.enum(["0", "0'", "1", "2"]);
+const roiSchema = z.number().int().min(0).max(100);
 const timestampSchema = z.iso.datetime({ offset: true });
 const nullableText = z.string().nullable().default(null);
 const textList = z.array(z.string()).default([]);
@@ -53,6 +55,8 @@ export const campaignNodeSchema = z.looseObject({
   summary: nullableText,
   benefit: nullableText,
   post_merge_hold: nullableText,
+  priority: prioritySlotSchema.nullable().optional(),
+  roi: roiSchema.nullable().optional(),
   // Server-owned; PUT ignores them and keeps the stored values.
   auto_closed_from: z.looseObject({}).optional(),
   issue_drift: z.looseObject({ reason: z.string() }).optional(),
@@ -107,7 +111,30 @@ const campaignListResponseSchema = z.looseObject({
   limit: z.number().int().positive().max(500),
   offset: z.number().int().nonnegative(),
 });
-const campaignGetResponseSchema = z.looseObject({ campaign: campaignSchema, live: nodeLiveMapSchema.default({}) });
+const launchOrderEntrySchema = z.looseObject({
+  node_id: idSchema,
+  priority: prioritySlotSchema.nullable(),
+  roi: roiSchema.nullable(),
+  newly_unblocked: z.number().int().nonnegative(),
+});
+const priorityStallEntrySchema = launchOrderEntrySchema.extend({
+  priority: prioritySlotSchema,
+  issue_url: nullableText,
+  status: campaignNodeStatusSchema,
+  phase: nullableText,
+  due_at: timestampSchema.nullable(),
+  wait: z.looseObject({
+    kind: z.enum(["node", "issue", "deploy", "decision", "time", "human"]),
+    ref: z.string(),
+  }).nullable(),
+  reasons: z.array(z.enum(["wait_satisfied", "overdue", "blocked_without_wait"])).min(1),
+});
+const campaignGetResponseSchema = z.looseObject({
+  campaign: campaignSchema,
+  live: nodeLiveMapSchema.default({}),
+  launch_order: z.array(launchOrderEntrySchema).default([]),
+  priority_stall: z.array(priorityStallEntrySchema).default([]),
+});
 const campaignSaveResponseSchema = z.looseObject({
   campaign: campaignSchema,
 });
@@ -121,6 +148,8 @@ export type CampaignNodeStatus = z.infer<typeof campaignNodeStatusSchema>;
 export type CampaignNode = z.infer<typeof campaignNodeSchema>;
 export type Campaign = z.infer<typeof campaignSchema>;
 export type CampaignNodeLive = z.infer<typeof campaignNodeLiveSchema>;
+export type CampaignLaunchEntry = z.infer<typeof launchOrderEntrySchema>;
+export type CampaignPriorityStall = z.infer<typeof priorityStallEntrySchema>;
 
 export interface HomeCampaignNodeSummary {
   id: string;
@@ -220,9 +249,19 @@ export async function getCampaign(id: string): Promise<Campaign> {
   return (await getCampaignDetail(id)).campaign;
 }
 
-export async function getCampaignDetail(id: string): Promise<{ campaign: Campaign; live: Record<string, CampaignNodeLive> }> {
+export async function getCampaignDetail(id: string): Promise<{
+  campaign: Campaign;
+  live: Record<string, CampaignNodeLive>;
+  launch_order?: CampaignLaunchEntry[];
+  priority_stall?: CampaignPriorityStall[];
+}> {
   const result = await request(`/api/campaigns/${encodeURIComponent(id)}`, { suppressErrorToast: true, shareInflight: false }, campaignGetResponseSchema);
-  return { campaign: result.campaign, live: result.live };
+  return {
+    campaign: result.campaign,
+    live: result.live,
+    launch_order: result.launch_order,
+    priority_stall: result.priority_stall,
+  };
 }
 
 /** A save that stopped before its PUT went out, so the server is unchanged. */
