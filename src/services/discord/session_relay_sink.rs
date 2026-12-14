@@ -607,22 +607,7 @@ impl SessionBoundDiscordRelaySink {
             channel_id,
             Some(&delivery.session_name),
         )
-        .for_turn(first_nonce)
-        .for_source(
-            offer_row
-                .as_ref()
-                .and_then(|row| row.output_path.as_deref())
-                .filter(|path| {
-                    use crate::services::cluster::stream_relay::SourceFileIdentity;
-                    provider == ProviderKind::Claude
-                        && delivery.relay_source_stamp.is_some_and(|stamp| {
-                            stamp.file != SourceFileIdentity::Unavailable
-                                && std::fs::File::open(path).is_ok_and(|file| {
-                                    SourceFileIdentity::from_open_file(&file) == stamp.file
-                                })
-                        })
-                }),
-        );
+        .for_turn(first_nonce);
         let retain = || {
             use SessionBoundTerminalDeliveryRoute::PlaceholderEdit;
             let (PlaceholderEdit(anchor), Some(row), Some(range)) =

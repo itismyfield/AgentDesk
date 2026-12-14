@@ -29,7 +29,7 @@ RAW_CLAIM_OWNERS = {
     "src/services/tui_o/cutover/channel_gate.rs": {"reserve_body", "decide_with_snapshot"},
     "src/services/tui_o/channel_policy/adoption.rs": {"claim_body"},
     CUTOVER: {"<module>", "claim_for_placement"},
-    "src/services/tui_o/writer/host/managed_start.rs": {"claim"},
+    "src/services/tui_o/writer/host/managed_start.rs": {"start_managed"},
     "src/services/discord/health/recovery.rs": {"maybe_recover_completed_stale_leak"},
 }
 METHOD = r"claim(?:_body(?:_from)?)?"

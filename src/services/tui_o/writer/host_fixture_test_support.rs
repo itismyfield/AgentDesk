@@ -10,7 +10,6 @@ use crate::services::tui_o::shadow::binding_reader::source_id_for;
 use crate::services::tui_o::shadow::{ShadowProvider, SourceId};
 use crate::services::tui_o::store::ledger::PieceRecord;
 use crate::services::tui_o::writer::activation::ActivationFacts;
-use crate::services::tui_o::writer::adoption::LegacyView;
 use crate::services::tui_o::writer::binding::ChannelBindingLog;
 use crate::services::tui_o::writer::host::{
     Custody, HostIo, HostParts, Readiness, RepostTurn, start,
@@ -101,7 +100,6 @@ pub struct TestIo {
     pub(super) on_facts: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// The gateway never comes up.
     pub(super) port_down: std::sync::atomic::AtomicBool,
-    pub(super) legacy: Mutex<Option<Arc<dyn LegacyView>>>,
     pub(super) busy: std::sync::atomic::AtomicBool,
     pub(super) relaying: std::sync::atomic::AtomicBool,
     pub(super) relay_shared: Mutex<Option<Arc<crate::services::discord::SharedData>>>,
@@ -155,7 +153,6 @@ impl TestIo {
             fence_error: Mutex::default(),
             on_facts: Mutex::default(),
             port_down: Default::default(),
-            legacy: Mutex::default(),
             busy: Default::default(),
             relaying: Default::default(),
             relay_shared: Mutex::default(),
@@ -286,12 +283,7 @@ impl HostIo for TestIo {
         self.custody.lock().unwrap().clone()
     }
 
-    fn legacy(&self) -> Arc<dyn LegacyView> {
-        let legacy = self.legacy.lock().unwrap().clone();
-        legacy.unwrap_or_else(|| Arc::new(crate::services::tui_o::writer::adoption::NoLegacy))
-    }
-
-    fn legacy_busy(&self, channel: u64) -> impl Future<Output = bool> + Send {
+    fn intake_busy(&self, channel: u64) -> impl Future<Output = bool> + Send {
         self.calls.lock().unwrap().push(("busy", channel));
         std::future::ready(self.busy.load(Ordering::SeqCst))
     }
