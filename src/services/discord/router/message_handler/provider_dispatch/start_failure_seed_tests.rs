@@ -4,6 +4,7 @@ mod unwind {
     use crate::db::dispatched_sessions::hosted_execution::HostedOwner;
     use crate::services::discord::inflight::{self, InflightTurnState};
     use crate::services::discord::queue_io::input_owner::drive::claim_turn;
+    use crate::services::discord::queue_io::input_owner::refusal::Failure as EffectFailure;
     use crate::services::discord::router::message_handler::foreign_row;
     use crate::services::provider::cancel_token_claude_interrupt::HerdrSubmission;
     use crate::services::turn_host::TurnHost;
@@ -159,12 +160,12 @@ mod unwind {
         });
         let failure = Failure::claimed(&mailbox, &claim);
         let inside = failure.guard_reply(reply.clone(), token.clone());
-        tokio::task::spawn_blocking(move || inside(&Err(HELD.into())))
+        tokio::task::spawn_blocking(move || inside(&Err(EffectFailure::legacy(HELD.to_string()))))
             .await
             .unwrap();
         let exit = failure.finish(&turn, watch, Err(HELD.into()));
         assert_eq!(exit, Err(HELD.to_string()), "the owner keeps its front");
-        reply(&exit);
+        reply(&exit.map_err(EffectFailure::legacy));
         let seen = seen.lock().unwrap().clone();
 
         let retry = Arc::new(CancelToken::new());

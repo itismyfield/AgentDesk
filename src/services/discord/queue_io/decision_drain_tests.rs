@@ -4,10 +4,12 @@ use crate::db::decisions::{self, AttemptState, SOURCE, Unsettled};
 use crate::services::discord::queue_io::decision_drain::{
     fail_for_test as fail, settle_for_test as settle, *,
 };
-#[cfg(unix)]
-use crate::services::discord::queue_io::input_owner::drive::{Front, Handoff};
 use crate::services::discord::queue_io::input_owner::origin::InputOrigin;
-use crate::services::discord::queue_io::input_owner::refusal::Failure;
+#[cfg(unix)]
+use crate::services::discord::queue_io::input_owner::{
+    drive::{Front, Handoff},
+    refusal::Failure,
+};
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, ChannelMailboxRegistry};
 use sqlx::PgPool;
 use std::sync::atomic::Ordering;
@@ -294,6 +296,7 @@ async fn decision_front_is_journaled_before_its_one_write_pg() {
             idle,
         )
         .await
+        .map_err(String::from)
     }
 
     let rig = Rig::new().await;
@@ -448,7 +451,11 @@ async fn decision_closed_event_is_removed_unrun_and_never_asks_for_a_resend_pg()
         let (runs, calls, _) = idle(&rig.pool, &row, Ok(()));
         let kept = context(&row);
         let refused = hand_idle(Some(&rig.pool), &rig.mailbox, Some(&kept), front, &runs).await;
-        assert_eq!(refused, Err(CLOSED.to_string()), "{state}");
+        assert_eq!(
+            refused.map_err(String::from),
+            Err(CLOSED.to_string()),
+            "{state}"
+        );
         assert_eq!(
             calls.load(Ordering::SeqCst),
             0,
