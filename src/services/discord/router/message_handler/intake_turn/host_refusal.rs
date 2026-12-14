@@ -1,6 +1,11 @@
 use super::*;
 use crate::services::cluster::attachment_transfer::uploads::PendingUploads;
 
+#[cfg(unix)]
+pub(super) use super::agy_recorded::scope_admission;
+#[cfg(not(unix))]
+pub(super) use std::convert::identity as scope_admission;
+
 /// Refuses a turn on a Herdr-configured channel before it resets, reconciles or clears anything;
 /// `Err` when its input has no session to go back to, so the caller fails the request instead.
 /// A queued drain's refusal hands its uploads back so the queue owner restores the whole input.
@@ -12,6 +17,9 @@ pub(super) async fn admitted_owner_uploads(
     owner: Option<&super::super::OwnerTurn>,
     (uploads, was_cleared): (PendingUploads, Option<bool>),
 ) -> Result<Option<PendingUploads>, Error> {
+    #[cfg(unix)]
+    let recorded =
+        super::agy_recorded::allows_provider_unsupported(shared, provider, channel_id, owner);
     let session_key = || build_adk_session_key(shared, channel_id, provider, None);
     let pool = shared.pg_pool.as_ref();
     let judged = crate::services::turn_host::intake_refusal_before_turn(
@@ -23,6 +31,15 @@ pub(super) async fn admitted_owner_uploads(
     let Some(refusal) = judged.await else {
         return Ok(Some(uploads));
     };
+    #[cfg(unix)]
+    if recorded
+        && matches!(
+            refusal,
+            crate::services::turn_host::HerdrRefusal::ProviderUnsupported { .. }
+        )
+    {
+        return Ok(Some(uploads));
+    }
     #[cfg(unix)]
     if let Some(owner) = owner {
         owner.refused(refusal.clone());
