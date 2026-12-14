@@ -1,8 +1,3 @@
-use crate::db::auto_queue::run_status::ACTIVATE_ELIGIBLE_RUN_STATUSES;
-use crate::db::auto_queue::{
-    ENTRY_STATUS_DISPATCHED, ENTRY_STATUS_DONE, ENTRY_STATUS_FAILED, ENTRY_STATUS_PENDING,
-    ENTRY_STATUS_SKIPPED, ENTRY_STATUS_USER_CANCELLED,
-};
 use crate::db::test_postgres_db::TestPostgresDb;
 use sqlx::{AssertSqlSafe, PgPool};
 
@@ -19,18 +14,16 @@ struct StatusTable {
 }
 
 fn status_tables() -> Vec<StatusTable> {
-    let mut runs = ACTIVATE_ELIGIBLE_RUN_STATUSES.to_vec();
-    runs.extend(["completed", "cancelled"]);
     vec![
         StatusTable {
             name: "auto_queue_entries",
             allowed: vec![
-                ENTRY_STATUS_PENDING,
-                ENTRY_STATUS_DISPATCHED,
-                ENTRY_STATUS_DONE,
-                ENTRY_STATUS_SKIPPED,
-                ENTRY_STATUS_FAILED,
-                ENTRY_STATUS_USER_CANCELLED,
+                "pending",
+                "dispatched",
+                "done",
+                "skipped",
+                "failed",
+                "user_cancelled",
                 "cancelled",
             ],
             insert: Some(
@@ -39,7 +32,15 @@ fn status_tables() -> Vec<StatusTable> {
         },
         StatusTable {
             name: "auto_queue_runs",
-            allowed: runs,
+            allowed: vec![
+                "generated",
+                "pending",
+                "active",
+                "paused",
+                "restoring",
+                "completed",
+                "cancelled",
+            ],
             insert: Some(INSERT_AUTO_QUEUE_RUN),
         },
         StatusTable {
@@ -286,35 +287,6 @@ async fn auto_queue_run_status_constraint_rejects_new_rows_after_0184_upgrade_pg
         "auto_queue_runs",
     );
 
-    pool.close().await;
-    db.drop().await;
-}
-
-#[tokio::test]
-async fn operator_acknowledge_of_failed_dispatch_outbox_rows_passes_the_status_check_pg() {
-    let (db, pool) = migrated_pool().await;
-    let id: i64 = sqlx::query_scalar(
-        "INSERT INTO dispatch_outbox (dispatch_id, action, status)
-         VALUES ('status-check-ack', 'status_reaction', 'failed') RETURNING id",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    let acknowledged =
-        crate::services::health_diagnostics::acknowledge_failed_dispatch_outbox_rows(
-            &pool,
-            &[id],
-            "status check",
-        )
-        .await
-        .unwrap();
-    assert_eq!(acknowledged, vec![id]);
-    let status: String = sqlx::query_scalar("SELECT status FROM dispatch_outbox WHERE id = $1")
-        .bind(id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(status, "acknowledged");
     pool.close().await;
     db.drop().await;
 }

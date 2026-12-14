@@ -346,12 +346,6 @@ fn retirements() -> Vec<(&'static str, Retire)> {
                 row.save_generation,
             ) == GuardedClearOutcome::Cleared
         }),
-        ("policy op", |env, row| {
-            matches!(
-                remove_inflight_row_for_policy_op(&env.path(row.channel_id)),
-                PolicyOpRemoveOutcome::Removed
-            )
-        }),
     ]
 }
 

@@ -215,7 +215,7 @@ describe("dashboard widgets under token authentication", () => {
 });
 
 describe("settings under token authentication", () => {
-  const entry = { key: "kanban_probe_label", value: "before", category: "pipeline", label_ko: "프로브", label_en: "Probe label" };
+  const entry = { key: "probe_label", value: "before", category: "system", label_ko: "프로브", label_en: "Probe label" };
 
   it("loads and saves settings config with the tab token from the single save bar", async () => {
     serve({
@@ -241,7 +241,7 @@ describe("settings under token authentication", () => {
     await act(async () => { buttonByText(view, "Save").click(); });
     await settle();
     expectBearer("PATCH /api/settings/config");
-    expect(callsTo("PATCH /api/settings/config")[0].body).toEqual({ kanban_probe_label: "after" });
+    expect(callsTo("PATCH /api/settings/config")[0].body).toEqual({ probe_label: "after" });
     expect(notify).toHaveBeenCalledWith("Saved settings.", "success");
   });
 });

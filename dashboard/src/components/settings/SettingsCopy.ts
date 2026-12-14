@@ -3,11 +3,8 @@
 type Tr = (ko: string, en: string) => string;
 
 export const SETTINGS_CATEGORIES = [
-  { id: "workflow", ko: "작업 흐름", en: "Workflow" },
-  { id: "review", ko: "리뷰", en: "Review" },
   { id: "context", ko: "컨텍스트", en: "Context" },
   { id: "usage", ko: "사용량", en: "Usage" },
-  { id: "alerts", ko: "알림 채널", en: "Alert channels" },
   { id: "system", ko: "시스템", en: "System" },
   { id: "connections", ko: "연결", en: "Connections" },
   { id: "other", ko: "기타", en: "Other" },
@@ -35,58 +32,7 @@ export interface SettingKeyMeta {
   inherits?: string;
 }
 
-// Category and description per known key until the server sends its own meta (#8249). Each description restates
-// behavior read in policies/ or src/; a key whose reader was not found (maxRetries) keeps an empty description.
 const SETTING_KEY_META: Record<string, SettingKeyMeta> = {
-  requested_timeout_min: {
-    category: "workflow", input: "number", min: 1,
-    descKo: "요청 상태 카드가 이 시간 넘게 시작되지 않으면 작업 지시를 실패로 돌리고 다시 시도해요. 재시도를 다 쓰면 사람 판단 대기로 넘겨요.",
-    descEn: "A requested card that has not started in this many minutes has its dispatch failed and retried. Once retries run out, it waits for a human decision.",
-  },
-  in_progress_stale_min: {
-    category: "workflow", input: "number", min: 1,
-    descKo: "진행 중 카드에 이 시간 동안 활동이 없으면 사람 판단 대기로 넘겨요. 막힌 사유가 있는 카드는 빼요.",
-    descEn: "An in-progress card with no activity for this many minutes waits for a human decision. Blocked cards are skipped.",
-  },
-  maxRetries: { category: "workflow", labelKo: "작업 재시도 횟수", labelEn: "Task retries", input: "number", min: 1, max: 10 },
-  maxEntryRetries: {
-    category: "workflow", labelKo: "자동 대기열 재시도 횟수", labelEn: "Auto-queue retries", input: "number", min: 1, max: 10,
-    descKo: "자동 대기열 항목이 전달에 이 횟수만큼 실패하면 더 시도하지 않고 실패로 둬요.",
-    descEn: "An auto-queue item that fails delivery this many times is marked failed.",
-  },
-  staleDispatchedGraceMin: {
-    category: "workflow", labelKo: "멈춘 전달 판정 시간 (분)", labelEn: "Stuck delivery grace (min)", input: "number", min: 1,
-    descKo: "전달된 자동 대기열 항목이 이 시간 넘게 그대로면 멈춘 것으로 보고 전달 실패 한 번으로 세요.",
-    descEn: "A delivered auto-queue item unchanged for this many minutes counts as one failed delivery.",
-    related: [{ key: "maxEntryRetries", noteKo: "실패가 이 횟수에 닿으면 항목을 실패로 둬요", noteEn: "Items are marked failed at this many failures" }],
-  },
-  staleDispatchedTerminalStatuses: {
-    category: "workflow", labelKo: "멈춤으로 볼 전달 상태", labelEn: "Stuck delivery statuses", input: "text",
-    descKo: "전달 기록이 이 상태(쉼표로 구분)로 끝났는데 항목이 그대로면 멈춘 것으로 봐요.",
-    descEn: "Items whose delivery ended in one of these comma-separated statuses count as stuck.",
-    related: [{ key: "staleDispatchedGraceMin" }],
-  },
-  staleDispatchedRecoverNullDispatch: {
-    category: "workflow", labelKo: "전달 기록 없는 항목도 복구", labelEn: "Recover items without a delivery", input: "toggle",
-    descKo: "켜 두면 전달 기록이 없는 항목도 멈춘 것으로 봐요.",
-    descEn: "When on, items with no delivery record also count as stuck.",
-  },
-  staleDispatchedRecoverMissingDispatch: {
-    category: "workflow", labelKo: "사라진 전달 기록도 복구", labelEn: "Recover missing deliveries", input: "toggle",
-    descKo: "켜 두면 가리키는 전달 기록이 지워진 항목도 멈춘 것으로 봐요.",
-    descEn: "When on, items pointing at a deleted delivery record also count as stuck.",
-  },
-  review_enabled: {
-    category: "review", input: "toggle",
-    descKo: "꺼 두면 리뷰 단계에 들어온 카드를 리뷰 없이 바로 끝 상태로 넘겨요.",
-    descEn: "When off, cards entering review go straight to their final state.",
-  },
-  max_review_rounds: {
-    category: "review", input: "number", min: 1,
-    descKo: "한 카드를 고쳐서 다시 리뷰받을 수 있는 최대 횟수예요. 넘으면 사람 판단 대기로 넘겨요.",
-    descEn: "How many times one card can go back for review after fixes. Past this, it waits for a human decision.",
-    related: [{ key: "review_enabled", noteKo: "꺼져 있으면 이 값은 쓰이지 않아요", noteEn: "Unused while review is off" }],
-  },
   context_compact_percent: {
     category: "context", input: "number", min: 0, max: 100,
     descKo: "Claude·Codex 밖의 프로바이더가 쓰는 압축 기준이에요. Claude는 자기 값이 없으면 이 값을 따라요.",
@@ -128,20 +74,11 @@ const SETTING_KEY_META: Record<string, SettingKeyMeta> = {
   },
   dispatchRateLimitGateEnabled: {
     category: "usage", labelKo: "사용량이 많으면 자동 진행 멈추기", labelEn: "Pause auto-progress at high usage", input: "toggle",
-    descKo: "켜 두면 사용률이 기준에 닿은 프로바이더에는 자동 대기열이 새 작업을 보내지 않고 기다려요.",
-    descEn: "When on, the auto-queue holds new work for providers at or above the usage threshold.",
     related: [{ key: "dispatchRateLimitGateDangerPct" }, { key: "rateLimitStaleSec" }],
   },
   dispatchRateLimitGateDangerPct: {
     category: "usage", labelKo: "자동 진행을 멈출 사용량 (%)", labelEn: "Pause auto-progress at (%)", input: "number", min: 1, max: 100,
-    descKo: "자동 대기열이 새 작업을 미루는 사용률 기준이에요. 위험 표시 기준과는 따로예요.",
-    descEn: "Usage at which the auto-queue holds new work. Separate from the danger color threshold.",
     related: [{ key: "dispatchRateLimitGateEnabled", noteKo: "꺼져 있으면 이 값은 쓰이지 않아요", noteEn: "Unused while the pause is off" }],
-  },
-  agent_quality_monitoring_channel_id: {
-    category: "alerts", input: "text",
-    descKo: "카드는 끝났는데 GitHub 이슈가 열려 있으면 이 Discord 채널로 알려요. ADK_GITHUB_SYNC_ALERT_CHANNEL 환경 변수가 있으면 그쪽을 먼저 써요.",
-    descEn: "Discord channel told when a card is done but its GitHub issue is still open. ADK_GITHUB_SYNC_ALERT_CHANNEL wins when set.",
   },
   language: {
     category: "system", labelKo: "언어", labelEn: "Language",
@@ -181,11 +118,6 @@ const SETTING_KEY_META: Record<string, SettingKeyMeta> = {
   "onboarding.guild_id": { category: "connections", descKo: "처음 설정할 때 연결한 Discord 서버예요.", descEn: "The Discord server connected during setup." },
   "onboarding.owner_id": { category: "connections", descKo: "처음 설정할 때 정한 소유자 Discord 계정이에요.", descEn: "The owner's Discord account chosen during setup." },
   "onboarding.bot_providers": { category: "connections", descKo: "처음 설정할 때 고른 봇 프로바이더예요.", descEn: "The bot providers chosen during setup." },
-  "health.dispatch_outbox": {
-    category: "connections", labelKo: "전달 대기", labelEn: "Delivery outbox",
-    descKo: "작업 지시를 Discord로 알리기 전에 쌓아 두는 대기열이에요.",
-    descEn: "Queue of dispatch notices waiting to go out to Discord.",
-  },
   obsidian_agent_prompts: {
     category: "connections", labelKo: "Obsidian 에이전트 프롬프트", labelEn: "Obsidian agent prompts",
     descKo: "에이전트 프롬프트를 Obsidian 보관함에서 읽어요.", descEn: "Reads agent prompts from your Obsidian vault.",

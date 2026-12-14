@@ -49,7 +49,7 @@ pub(super) struct Writer {
     pub(super) projection: Arc<ProjectionCache>,
 }
 
-fn persist_invalid(file: &mut std::fs::File, state: &Shared, persisted: &mut Vec<String>) {
+fn persist_invalid(file: &mut Option<std::fs::File>, state: &Shared, persisted: &mut Vec<String>) {
     let fresh: Vec<_> = state
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -59,10 +59,19 @@ fn persist_invalid(file: &mut std::fs::File, state: &Shared, persisted: &mut Vec
         .cloned()
         .collect();
     if !fresh.is_empty()
-        && history::append_synced(file, &json!({"kind":"observation_invalid","reasons":fresh}))
-            .is_ok()
+        && let Some(opened) = file.as_mut()
     {
-        persisted.extend(fresh);
+        if history::append_synced(
+            opened,
+            &json!({"kind":"observation_invalid","reasons":fresh}),
+        )
+        .is_ok()
+        {
+            persisted.extend(fresh);
+        } else {
+            *file = None;
+            invalidate(state, "WRITE_FAILED");
+        }
     }
 }
 
@@ -82,6 +91,7 @@ fn write_drain(file: &mut Option<std::fs::File>, state: &Shared, cut: u64, close
         status.window.drained = Some(cut);
         status.window.closed = closed;
     } else {
+        *file = None;
         invalidate(state, "DRAIN_WRITE_FAILED");
     }
     synced
@@ -165,10 +175,13 @@ impl Writer {
                             history::append_line(file, &message.record).is_ok()
                         });
                     if !written {
+                        if gate.is_some() {
+                            file = None;
+                        }
                         invalidate(&shared, "WRITE_FAILED");
                     }
-                    if let Some(file) = file.as_mut() {
-                        persist_invalid(file, &shared, &mut persisted);
+                    if gate.is_some() {
+                        persist_invalid(&mut file, &shared, &mut persisted);
                     }
                     let drained =
                         gate.is_some() && write_drain(&mut file, &shared, message.cut, false);
@@ -179,8 +192,8 @@ impl Writer {
                         && ack.send(written && drained).is_err()
                     {
                         invalidate(&shared, "ACK_RECEIVER_DROPPED");
-                        if let Some(file) = file.as_mut() {
-                            persist_invalid(file, &shared, &mut persisted);
+                        if gate.is_some() {
+                            persist_invalid(&mut file, &shared, &mut persisted);
                         }
                     }
                     #[cfg(any(test, feature = "test-support"))]
@@ -205,9 +218,7 @@ impl Writer {
                     .as_deref()
                     .and_then(|root| history::lock_writer(root).ok());
                 if gate.is_some() {
-                    if let Some(file) = file.as_mut() {
-                        persist_invalid(file, &shared, &mut persisted);
-                    }
+                    persist_invalid(&mut file, &shared, &mut persisted);
                     write_drain(&mut file, &shared, last_cut, true);
                 } else {
                     invalidate(&shared, "DRAIN_WRITE_FAILED");

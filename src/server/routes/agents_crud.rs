@@ -15,12 +15,11 @@ use sqlx::postgres::PgRow;
 use sqlx::{Postgres, QueryBuilder, Row};
 use std::path::{Path as FsPath, PathBuf};
 
-use super::{AppState, agents_setup, pipeline::pipeline_override_error};
+use super::{AppState, agents_setup};
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::services::cluster::{node_registry, session_routing};
 use crate::services::git::{GitCommand, GitCommandError};
 use crate::services::observability::session_inventory::derive_visual_status;
-use crate::services::pipeline_override::PipelineOverrideService;
 use crate::utils::input_validation::validate_agent_id;
 
 // ── Query / Body structs ─────────────────────────────────────────
@@ -67,7 +66,6 @@ pub(super) struct UpdateAgentBody {
     auto_commit: bool,
     #[serde(default, alias = "commitMessage")]
     commit_message: Option<String>,
-    pipeline_config: Option<serde_json::Value>,
     #[serde(
         default,
         deserialize_with = "super::provider_auth_profiles::deserialize_auth_profile_patch"
@@ -132,10 +130,6 @@ fn merged_channel_values(
         discord_channel_cc,
         discord_channel_cdx,
     )
-}
-
-fn parse_pipeline_config_json(raw: Option<String>) -> Option<serde_json::Value> {
-    raw.and_then(|value| serde_json::from_str::<serde_json::Value>(&value).ok())
 }
 
 fn visual_status_fields(row: &PgRow, agent_status: Option<&str>) -> (String, String, String) {
@@ -600,30 +594,6 @@ pub(super) async fn update_agent(
                 .push("discord_channel_cdx = ")
                 .push_bind_unseparated(discord_channel_cdx);
         }
-        if let Some(ref pipeline_config) = body.pipeline_config {
-            updated_any = true;
-            if pipeline_config.is_null() {
-                let service = PipelineOverrideService::new(pool);
-                if let Err(error) = service.validate_agent_pipeline_config(&id, None).await {
-                    return Err(pipeline_override_error(error, "invalid pipeline_config: "));
-                }
-                separated.push("pipeline_config = NULL");
-            } else {
-                let pipeline_text = pipeline_config.to_string();
-                let service = PipelineOverrideService::new(pool);
-                if let Err(error) = service
-                    .validate_agent_pipeline_config(&id, Some(pipeline_config))
-                    .await
-                {
-                    return Err(pipeline_override_error(error, "invalid pipeline_config: "));
-                }
-                separated
-                    .push("pipeline_config = ")
-                    .push_bind_unseparated(pipeline_text)
-                    .push_unseparated("::jsonb");
-            }
-        }
-
         let prompt_result = if let Some(ref prompt_content) = body.prompt_content {
             let exists = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM agents WHERE id = $1")
                 .bind(&id)
@@ -1010,22 +980,6 @@ pub(super) async fn list_sessions(
     Ok((StatusCode::OK, Json(json!({ "sessions": sessions }))))
 }
 
-pub(super) async fn list_policies(State(state): State<AppState>) -> Json<serde_json::Value> {
-    let policies = state.engine.list_policies();
-    let items: Vec<serde_json::Value> = policies
-        .into_iter()
-        .map(|p| {
-            json!({
-                "name": p.name,
-                "file": p.file,
-                "priority": p.priority,
-                "hooks": p.hooks,
-            })
-        })
-        .collect();
-    Json(json!({ "policies": items }))
-}
-
 #[cfg(all(test, unix))]
 mod restart_gate_tests {
     use super::*;
@@ -1066,12 +1020,10 @@ mod restart_gate_tests {
         let tmux = ScriptedTmux::install();
         let (db, pool) = postgres().await;
         let config = crate::config::Config::default();
-        let engine = crate::ke_engine_test_host::policy_engine(&config).unwrap();
         let broadcast_tx = crate::eventbus::new_broadcast();
         let batch_buffer = crate::eventbus::spawn_batch_flusher(broadcast_tx.clone());
         let state = AppState {
             pg_pool: Some(pool.clone()),
-            engine,
             config: std::sync::Arc::new(config),
             broadcast_tx,
             batch_buffer,

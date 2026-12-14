@@ -108,8 +108,6 @@ impl Authority {
 #[derive(Deserialize, Serialize, Clone)]
 pub struct ForceKillOptions {
     #[serde(default)]
-    pub retry: bool,
-    #[serde(default)]
     pub reason: Option<String>,
 }
 

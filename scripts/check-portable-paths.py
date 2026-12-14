@@ -35,16 +35,12 @@ SKILL_PATTERNS = tuple((label, re.compile(pattern, re.IGNORECASE)) for label, pa
 
 DEFAULT_PATTERNS = (
     "scripts/_defaults.sh",
-    "scripts/_deploy_policy_generation.sh",
-    "scripts/auto-queue-monitor.sh",
-    "scripts/auto_queue_monitor_state.py",
     "scripts/build-release.sh",
     "scripts/deploy.sh",
     "scripts/deploy-dashboard.sh",
     "scripts/deploy-release.sh",
     "scripts/ensure-agentdesk-cli.sh",
     "scripts/install.sh",
-    "scripts/queue-stability-batch.sh",
     "scripts/setup-hooks.sh",
     "scripts/resolve-python-runner.sh",
     "scripts/pg_tunnel.sh",
@@ -53,7 +49,6 @@ DEFAULT_PATTERNS = (
     "scripts/check-portable-paths.py",
     "scripts/operator-init-portable.py",
     "scripts/portable-operator-migration-dry-run.py",
-    "policies/**/*",
     "routines/**/*.js",
     "agentdesk.example.yaml",
 )

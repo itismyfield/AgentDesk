@@ -7,12 +7,7 @@
 use serde_json::{Value, json};
 
 /// `agentdesk status --json`
-///
-/// Projects the same facts the text table shows — server status/version,
-/// Discord provider health, session tallies and the auto-queue summary — but
-/// as structured fields. Tolerant of partial responses: missing arrays degrade
-/// to empty counts rather than an error, so the object shape is always valid.
-pub(crate) fn status(base_url: &str, health: &Value, sessions: &Value, queue: &Value) -> Value {
+pub(crate) fn status(base_url: &str, health: &Value, sessions: &Value) -> Value {
     let version = health
         .get("version")
         .and_then(Value::as_str)
@@ -32,21 +27,7 @@ pub(crate) fn status(base_url: &str, health: &Value, sessions: &Value, queue: &V
         .and_then(Value::as_array)
         .map(Vec::as_slice)
         .unwrap_or_default();
-    let (total_sessions, working_sessions, active_dispatch_sessions) =
-        session_tallies(sessions_list);
-
-    let queue_entries = queue
-        .get("entries")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let run = queue.get("run").and_then(Value::as_object);
-    let queue_status = run
-        .and_then(|run| run.get("status").and_then(Value::as_str))
-        .map(str::to_string);
-    let queue_agent_id = run
-        .and_then(|run| run.get("agent_id").and_then(Value::as_str))
-        .map(str::to_string);
+    let (total_sessions, working_sessions) = session_tallies(sessions_list);
 
     json!({
         "base_url": base_url,
@@ -58,17 +39,6 @@ pub(crate) fn status(base_url: &str, health: &Value, sessions: &Value, queue: &V
         "sessions": {
             "total": total_sessions,
             "working": working_sessions,
-            "with_active_dispatch": active_dispatch_sessions,
-        },
-        "queue": {
-            "status": queue_status,
-            "agent_id": queue_agent_id,
-            "total": queue_entries.len(),
-            "pending": count_status(&queue_entries, "pending"),
-            "dispatched": count_status(&queue_entries, "dispatched"),
-            "done": count_status(&queue_entries, "done"),
-            "failed": count_status(&queue_entries, "failed"),
-            "skipped": count_status(&queue_entries, "skipped"),
         },
     })
 }
@@ -105,9 +75,8 @@ fn discord_summary(health: &Value) -> Value {
     })
 }
 
-pub(super) fn session_tallies(sessions: &[Value]) -> (usize, usize, usize) {
+pub(super) fn session_tallies(sessions: &[Value]) -> (usize, usize) {
     let mut working = 0;
-    let mut with_active_dispatch = 0;
     for session in sessions {
         if matches!(
             session["status"].as_str(),
@@ -115,48 +84,8 @@ pub(super) fn session_tallies(sessions: &[Value]) -> (usize, usize, usize) {
         ) {
             working += 1;
         }
-        if !session["active_dispatch_id"].is_null() {
-            with_active_dispatch += 1;
-        }
     }
-    (sessions.len(), working, with_active_dispatch)
-}
-
-pub(super) fn count_status(entries: &[Value], status: &str) -> usize {
-    entries
-        .iter()
-        .filter(|entry| entry.get("status").and_then(Value::as_str) == Some(status))
-        .count()
-}
-
-/// `agentdesk advance <n> --json`
-///
-/// Reports the terminal outcome of the advance action as a single object.
-/// `outcome` is a stable token (`advanced_to_review` or `already_in_review`);
-/// `completed_dispatch_id` is present only when this invocation completed a
-/// pending dispatch.
-pub(crate) fn advance(
-    issue_number: &str,
-    card_id: &str,
-    outcome: &str,
-    review_dispatch_id: &str,
-    completed_dispatch_id: Option<&str>,
-) -> Value {
-    // `issue_number` is validated as an integer upstream (find_card_for_issue),
-    // so emit it as a JSON number for consistency with the `github_issue_number`
-    // fields the other shapes carry (#4372 r3). Fall back to a string only if a
-    // non-numeric value ever reaches here.
-    let issue_value = issue_number
-        .parse::<i64>()
-        .map(Value::from)
-        .unwrap_or_else(|_| Value::String(issue_number.to_string()));
-    json!({
-        "issue_number": issue_value,
-        "card_id": card_id,
-        "outcome": outcome,
-        "review_dispatch_id": review_dispatch_id,
-        "completed_dispatch_id": completed_dispatch_id,
-    })
+    (sessions.len(), working)
 }
 
 #[cfg(test)]
@@ -184,22 +113,7 @@ mod tests {
                 {"status": 7, "active_dispatch_id": false},
             ]
         });
-        let queue = json!({
-            "run": {"status": "running", "agent_id": "agent-x"},
-            "entries": [
-                {"status": "pending"},
-                {"status": "pending"},
-                {"status": "dispatched"},
-                {"status": "done"},
-                {"status": "failed"},
-                {"status": "skipped"},
-                {"status": "Pending"},
-                {},
-                {"status": 7},
-            ],
-        });
-
-        let out = status("http://127.0.0.1:8080", &health, &sessions, &queue);
+        let out = status("http://127.0.0.1:8080", &health, &sessions);
         assert_eq!(out["base_url"], "http://127.0.0.1:8080");
         assert_eq!(out["server"]["status"], "healthy");
         assert_eq!(out["server"]["version"], "9.9.9");
@@ -207,67 +121,19 @@ mod tests {
         assert_eq!(out["discord"]["total"], 2);
         assert_eq!(out["discord"]["connected"], json!(["announce"]));
         assert_eq!(out["discord"]["offline"], json!(["cc"]));
-        let (total, working, with_active_dispatch) =
-            session_tallies(sessions["sessions"].as_array().unwrap());
-        assert_eq!((total, working, with_active_dispatch), (6, 3, 4));
+        let (total, working) = session_tallies(sessions["sessions"].as_array().unwrap());
+        assert_eq!((total, working), (6, 3));
         assert_eq!(out["sessions"]["total"], total);
         assert_eq!(out["sessions"]["working"], working);
-        assert_eq!(
-            out["sessions"]["with_active_dispatch"],
-            with_active_dispatch
-        );
-        assert_eq!(
-            out["queue"],
-            json!({
-                "status": "running",
-                "agent_id": "agent-x",
-                "total": 9,
-                "pending": 2,
-                "dispatched": 1,
-                "done": 1,
-                "failed": 1,
-                "skipped": 1,
-            })
-        );
     }
 
     #[test]
     fn status_is_tolerant_of_missing_sections() {
-        let out = status("u", &json!({}), &json!({}), &json!({}));
+        let out = status("u", &json!({}), &json!({}));
         // Degraded fallback + zeroed tallies, still a valid object.
         assert_eq!(out["server"]["status"], "degraded");
         assert_eq!(out["server"]["version"], "unknown");
         assert_eq!(out["discord"]["available"], false);
         assert_eq!(out["sessions"]["total"], 0);
-        assert_eq!(out["queue"]["total"], 0);
-        assert_eq!(out["queue"]["status"], Value::Null);
-    }
-
-    #[test]
-    fn advance_outcomes() {
-        let advanced = advance(
-            "42",
-            "card-1",
-            "advanced_to_review",
-            "rev-1",
-            Some("disp-1"),
-        );
-        // issue_number is emitted numerically (#4372 r3), not as a string.
-        assert_eq!(advanced["issue_number"], json!(42));
-        assert!(advanced["issue_number"].is_number());
-        assert_eq!(advanced["card_id"], "card-1");
-        assert_eq!(advanced["outcome"], "advanced_to_review");
-        assert_eq!(advanced["review_dispatch_id"], "rev-1");
-        assert_eq!(advanced["completed_dispatch_id"], "disp-1");
-
-        let already = advance("42", "card-1", "already_in_review", "rev-9", None);
-        assert_eq!(already["outcome"], "already_in_review");
-        assert_eq!(already["completed_dispatch_id"], Value::Null);
-    }
-
-    #[test]
-    fn advance_issue_number_falls_back_to_string_when_non_numeric() {
-        let out = advance("not-a-number", "c", "advanced_to_review", "r", None);
-        assert_eq!(out["issue_number"], "not-a-number");
     }
 }
