@@ -454,12 +454,10 @@ mod tests {
         pg_pool: Option<sqlx::PgPool>,
         health_registry: Option<Arc<HealthRegistry>>,
     ) -> Router {
-        let engine = crate::ke_engine_test_host::policy_engine(&config).expect("policy engine");
         let broadcast_tx = crate::eventbus::new_broadcast();
         let batch_buffer = crate::eventbus::spawn_batch_flusher(broadcast_tx.clone());
         let state = AppState {
             pg_pool,
-            engine,
             config: Arc::new(config),
             broadcast_tx,
             batch_buffer,

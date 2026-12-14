@@ -32,21 +32,6 @@ pub fn parse_dispatch_id(text: &str) -> Option<String> {
     None
 }
 
-/// #222: Look up a pending implementation/rework dispatch for a thread channel
-/// via the ADK API. Used as fallback when parse_dispatch_id fails (unified threads
-/// where user_text doesn't contain DISPATCH: prefix).
-pub async fn lookup_pending_dispatch_for_thread(
-    _api_port: u16,
-    thread_channel_id: u64,
-) -> Option<String> {
-    let body = super::internal_api::lookup_pending_dispatch_for_thread(thread_channel_id)
-        .await
-        .ok()?;
-    body.get("dispatch_id")
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string())
-}
-
 pub fn parse_thread_channel_id_from_name(channel_name: &str) -> Option<u64> {
     let pos = channel_name.rfind("-t")?;
     let suffix = &channel_name[pos + 2..];

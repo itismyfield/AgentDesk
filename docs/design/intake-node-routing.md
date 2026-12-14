@@ -1,3 +1,4 @@
+<!-- doc-path-refs: removed src/db/dispatches/outbox/claim.rs src/services/dispatches/outbox_claiming.rs src/services/dispatches/outbox_queue.rs -->
 # Intake-Message Routing to Worker Nodes — Design
 
 > Status: **Draft v5** — codex-reviewed (rounds 1 + 2 + 3 + 4),

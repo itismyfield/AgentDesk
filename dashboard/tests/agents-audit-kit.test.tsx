@@ -40,7 +40,6 @@ vi.mock("../src/api", () => ({
   getAgentTimeline: vi.fn(async () => []),
   getAuditLogs: vi.fn(async () => []),
   getDiscordChannelInfo: vi.fn(async () => null),
-  getTaskDispatches: vi.fn(async () => []),
   updateAgent: vi.fn(async () => ({})),
 }));
 
@@ -53,9 +52,6 @@ vi.mock("../src/api/promptAudit", async (importOriginal) => {
   };
 });
 
-vi.mock("../src/contexts/KanbanContext", () => ({
-  useKanban: () => ({ kanbanCards: [], kanbanCardsState: "ready" }),
-}));
 vi.mock("../src/api/providers", () => ({
   catalogLabel: (_entries: unknown, id: string) => id,
   getProviderAuthProfiles: vi.fn(async () => ({ providers: [] })),

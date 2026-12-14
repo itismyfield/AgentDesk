@@ -1,3 +1,4 @@
+<!-- doc-path-refs: removed policies/kanban-rules.js src/services/retrospectives.rs -->
 # Memento writer recurrence prevention
 
 Historical initial-phase notes. The reviewed follow-up changes and release status

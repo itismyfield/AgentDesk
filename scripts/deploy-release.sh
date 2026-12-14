@@ -155,7 +155,6 @@ fi
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=_defaults.sh
 . "$SCRIPT_DIR/_defaults.sh"
-. "$SCRIPT_DIR/_deploy_policy_generation.sh"
 ADK_REL="${AGENTDESK_ROOT_DIR:-$HOME/.adk/release}"
 POST_DEPLOY_SMOKE_SCOPE="${AGENTDESK_POST_DEPLOY_SMOKE_SCOPE:-full}"
 case "$POST_DEPLOY_SMOKE_SCOPE" in
@@ -200,7 +199,6 @@ DASHBOARD_SOURCE=""
 STAGED_BINARY=""
 SOURCE_RECORD=""
 CENSUS_DOWNLOAD_DIR=""
-POLICIES_STAGED=""
 LAUNCHD_MIGRATED_STAGED=""
 RELEASE_ROOT_SCRIPTS_STAGED=""
 PG_TUNNEL_PREFLIGHT_PID=""
@@ -1228,7 +1226,6 @@ print("|".join(ids))
     echo "▸ Pre-existing reader-count alarms (non-blocking after deploy): ${DEPLOY_PREEXISTING_READER_CHANNEL_IDS:-none}"
 }
 
-# Restore the last-known-good release binary and its policies, then restart.
 # Invoked from the EXIT trap (via _cleanup_on_exit) whenever the binary was
 # promoted but the deploy never reached DEPLOY_OK — i.e. ANY non-zero exit after
 # promotion, not only the explicit health-check branch (an unguarded
@@ -1261,7 +1258,7 @@ _rollback_release_binary() {
         echo "   turning a one-node deploy failure into a cluster-wide outage."
         echo ""
         echo "   FAIL-FORWARD: leaving the NEW binary live (it is what is currently running under"
-        echo "   launchd). The rollback backup at $rel_backup (with policies.prev, if any) is kept for manual use."
+        echo "   launchd). The rollback backup at $rel_backup is kept for manual use."
         echo ""
         echo "   MANUAL INTERVENTION REQUIRED:"
         echo "     1. Check whether the new binary is actually serving:"
@@ -1362,7 +1359,6 @@ _rollback_release_binary() {
             echo "⚠ Rollback could not restore $ADK_REL/runtime/release-source.json — it still describes the new binary" >&2
         fi
         chflags uchg "$rel_binary" 2>/dev/null || true
-        _restore_policy_generation "$ADK_REL"
         echo "↩ Previous binary restored — restarting release..."
     fi
     xattr -d com.apple.quarantine "$HOME/Library/LaunchAgents/$plist.plist" 2>/dev/null || true
@@ -1670,9 +1666,6 @@ _cleanup_on_exit() {
     [ -z "${SOURCE_RECORD:-}" ] || rm -f "$SOURCE_RECORD" 2>/dev/null || true
     if [ -n "${CENSUS_DOWNLOAD_DIR:-}" ]; then
         python3 -c 'import shutil, sys; shutil.rmtree(sys.argv[1], ignore_errors=True)' "$CENSUS_DOWNLOAD_DIR" || true
-    fi
-    if [ -n "${POLICIES_STAGED:-}" ] && [ -d "$POLICIES_STAGED" ]; then
-        rm -rf "$POLICIES_STAGED" 2>/dev/null || true
     fi
     if [ -n "${LAUNCHD_MIGRATED_STAGED:-}" ] && [ -d "$LAUNCHD_MIGRATED_STAGED" ]; then
         rm -rf "$LAUNCHD_MIGRATED_STAGED" 2>/dev/null || true
@@ -2485,32 +2478,12 @@ _acquire_release_deploy_lock "$@"
 DEPLOY_RUN_STARTED="$SECONDS"
 . "$SCRIPT_DIR/lib/deploy_runtime_guide.sh" && _dispatch_runtime_guide_deploy || exit 1
 
-# #743: Zero-inflight gate for create-pr dispatches on the release runtime.
-# A restart during an in-flight create-pr dispatch leaves its completion
-# unstamped after the new code rolls out. If the release API is unreachable
-# the gate skips itself (recovery deploys must not be false-blocked).
 REL_PORT="$(_resolve_release_server_port)"
-# A peer leg can land while its runtime is still booting; a booting API is not
-# an unreachable one, so wait for boot instead of skipping the gate.
 if [ "$DEPLOY_PEER_INVOCATION" = "1" ]; then
     _peer_boot_rc=0
     wait_for_release_runtime_boot "release" "$REL_PORT" "$PLIST_REL" \
         "$DEPLOY_PEER_BOOT_WAIT_SECS" || _peer_boot_rc=$?
     [ "$_peer_boot_rc" != "1" ] || exit 1
-fi
-if ! curl -sf --max-time 3 "http://127.0.0.1:${REL_PORT}/api/health" > /dev/null 2>&1; then
-    echo "▸ [gate] Release API not reachable on :${REL_PORT} — skipping zero-inflight check"
-else
-    gate_pending=$(curl -s --max-time 3 "http://127.0.0.1:${REL_PORT}/api/dispatches?status=pending" \
-        | jq '[.dispatches[] | select(.dispatch_type=="create-pr")] | length' 2>/dev/null || echo 0)
-    gate_dispatched=$(curl -s --max-time 3 "http://127.0.0.1:${REL_PORT}/api/dispatches?status=dispatched" \
-        | jq '[.dispatches[] | select(.dispatch_type=="create-pr")] | length' 2>/dev/null || echo 0)
-    if [ "${gate_pending:-0}" -gt 0 ] || [ "${gate_dispatched:-0}" -gt 0 ]; then
-        echo "✗ [gate] ${gate_pending} pending + ${gate_dispatched} dispatched create-pr dispatches inflight on release."
-        echo "  Wait for completion or cancel via API, then retry deploy."
-        exit 1
-    fi
-    echo "▸ [gate] Zero create-pr dispatches inflight on release — proceeding."
 fi
 
 if DASHBOARD_SOURCE=$(_resolve_dashboard_source); then
@@ -2522,11 +2495,6 @@ fi
 if [ ! -d "$REPO/skills" ]; then
     echo "✗ Managed skills not found in workspace — aborting deploy"
     echo "  expected: $REPO/skills"
-    exit 1
-fi
-if [ ! -d "$REPO/policies" ]; then
-    echo "✗ Policies not found in workspace — aborting deploy"
-    echo "  expected: $REPO/policies"
     exit 1
 fi
 
@@ -2708,14 +2676,6 @@ rm -rf "$SKILLS_STAGED"
 mkdir -p "$SKILLS_STAGED"
 rsync -a --delete "$REPO/skills/" "$SKILLS_STAGED/"
 
-# Stage policies before stopping release so the runtime never sees a partial
-# modular policy tree.
-echo "▸ Staging policies..."
-POLICIES_STAGED="$ADK_REL/policies.new"
-rm -rf "$POLICIES_STAGED"
-mkdir -p "$POLICIES_STAGED"
-rsync -a --delete "$REPO/policies/" "$POLICIES_STAGED/"
-
 # Stage routine scripts before stopping release when the checkout supplies tracked files.
 . "$SCRIPT_DIR/lib/deploy_routines.sh"
 ROUTINES_STAGED="$(_stage_release_routines "$REPO" "$ADK_REL")"
@@ -2733,20 +2693,12 @@ else
     echo "  Skipping launchd-migrated entrypoint staging — existing $ADK_REL/scripts/launchd-migrated/ will be retained."
 fi
 
-# Stage release-owned root shell entrypoints referenced by bundled migrated
-# routines. queue-stability-batch.sh sources _defaults.sh from the same
-# directory, so deploy both files together.
-if [ -f "$REPO/scripts/queue-stability-batch.sh" ]; then
+if [ -f "$REPO/scripts/_defaults.sh" ]; then
     echo "▸ Staging release root script entrypoints..."
     RELEASE_ROOT_SCRIPTS_STAGED="$ADK_REL/scripts.root.new"
     rm -rf "$RELEASE_ROOT_SCRIPTS_STAGED"
     mkdir -p "$RELEASE_ROOT_SCRIPTS_STAGED"
     cp "$REPO/scripts/_defaults.sh" "$RELEASE_ROOT_SCRIPTS_STAGED/_defaults.sh"
-    cp "$REPO/scripts/queue-stability-batch.sh" "$RELEASE_ROOT_SCRIPTS_STAGED/queue-stability-batch.sh"
-    chmod +x "$RELEASE_ROOT_SCRIPTS_STAGED/queue-stability-batch.sh"
-else
-    echo "⚠ Queue stability entrypoint source missing: $REPO/scripts/queue-stability-batch.sh"
-    echo "  Skipping queue stability entrypoint staging — existing $ADK_REL/scripts/queue-stability-batch.sh will be retained."
 fi
 
 # Wait for active turns to finish before stopping the server.
@@ -2759,7 +2711,6 @@ fi
 # stream hiccup is acceptable and #826/#896 already guarantee recovery via
 # watcher silent-reattach + inflight rebind. Set AGENTDESK_SKIP_TURN_DRAIN=0
 # to force the classic drain-wait when a clean restart is genuinely required.
-# REL_PORT already assigned earlier for the zero-inflight gate.
 if ! wait_for_live_turns_to_drain_or_fail "release" "$PLIST_REL" "$REL_PORT" 120 2; then
     exit 1
 fi
@@ -3504,7 +3455,6 @@ unset POST_DEPLOY_SMOKE_LOG_FINGERPRINT_BYTES POST_DEPLOY_SMOKE_LOG_FINGERPRINT_
 REL_BINARY="$ADK_REL/bin/agentdesk"
 REL_BINARY_BACKUP="$ADK_REL/bin/agentdesk.prev"
 chflags nouchg "$REL_BINARY" 2>/dev/null || true
-_arm_policy_generation_backup "$ADK_REL" "$REL_BINARY_BACKUP"
 if [ -f "$REL_BINARY_BACKUP" ]; then
     # #3858 (re-entrancy / finding 2): treat .prev as last-KNOWN-GOOD. A leftover
     # .prev means a PRIOR deploy failed before its success-path cleanup, so it
@@ -3573,9 +3523,6 @@ if [ -f "$STAGED_BINARY.source.json" ]; then
 fi
 STAGED_BINARY=""
 DEPLOY_PEER_BINARY_SOURCE="$REL_BINARY"
-# Swap policies with nothing fallible since promotion, so rollback and fail-forward see one generation.
-_swap_policy_generation "$ADK_REL" "$POLICIES_STAGED"
-POLICIES_STAGED=""
 # NOTE: the immutable re-lock (chflags uchg) is deferred until AFTER the health
 # check passes (see below). Locking here would force the rollback path to fight
 # the uchg flag on the bad binary, and the lock's only job — blocking unsigned
@@ -3613,91 +3560,6 @@ rm -rf "$ADK_REL/skills.old"
 mv "$SKILLS_STAGED" "$ADK_REL/skills"
 rm -rf "$ADK_REL/skills.old"
 
-# #3288: self-heal policies.dir config drift. The release runtime must load
-# policies from the deployed snapshot ($ADK_REL/policies, staged above from the
-# deploy-time git shape) — never from a dev workspace working tree, whose
-# checked-out branch can silently diverge from the deployed binary. Runs while
-# dcserver is stopped, so the rewrite is picked up by the post-deploy start.
-AGENTDESK_YAML="$(_release_config_path)"
-if [ -f "$AGENTDESK_YAML" ]; then
-    POLICIES_DIR_MIGRATION=$(python3 - "$AGENTDESK_YAML" "$ADK_REL/policies" <<'PYEOF' 2>&1
-import os
-import re
-import shutil
-import sys
-import tempfile
-
-path, want = sys.argv[1], sys.argv[2]
-with open(path) as f:
-    lines = f.readlines()
-
-out = []
-in_policies = False
-changed = False
-previous = None
-unsupported = None
-for line in lines:
-    body = line.rstrip("\n")
-    if re.match(r"^policies:\s*\{", body):
-        # Flow-style mapping (policies: {dir: ...}) — refuse to edit rather
-        # than risk a bad rewrite; surfaced as a WARN by the caller.
-        unsupported = "inline-map"
-        in_policies = False
-    elif re.match(r"^policies:\s*(#.*)?$", body):
-        in_policies = True
-    elif in_policies and body.strip() and not body[:1].isspace():
-        in_policies = False
-    if in_policies:
-        # A '#' starts a comment only after whitespace (YAML); an unquoted
-        # value may itself contain '#'. Bare/comment-only dir is healed too.
-        empty = re.match(r"^(\s+dir:)((?:\s+#.*)|\s*)$", body)
-        value = None if empty else re.match(r"^(\s+dir:\s*)([\"']?)(.+?)\2(\s+#.*)?\s*$", body)
-        if empty:
-            previous = ""
-            comment = empty.group(2) if "#" in empty.group(2) else ""
-            line = f"{empty.group(1)} {want}{comment}\n"
-            changed = True
-        elif value:
-            previous = value.group(3)
-            if previous != want:
-                quote = value.group(2)
-                tail = value.group(4) or ""
-                line = f"{value.group(1)}{quote}{want}{quote}{tail}\n"
-                changed = True
-    out.append(line)
-
-if changed:
-    shutil.copy2(path, path + ".bak-policies-dir")
-    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path) or ".", prefix=".agentdesk.yaml.")
-    try:
-        with os.fdopen(fd, "w") as f:
-            f.writelines(out)
-        shutil.copymode(path, tmp)
-        os.replace(tmp, path)
-    except BaseException:
-        os.unlink(tmp)
-        raise
-if unsupported:
-    print(f"changed=unsupported style={unsupported} previous={previous}")
-else:
-    print(f"changed={changed} previous={previous}")
-PYEOF
-) || POLICIES_DIR_MIGRATION="error: python exited $?"
-    case "$POLICIES_DIR_MIGRATION" in
-        changed=True*)
-            echo "▸ Migrated policies.dir → $ADK_REL/policies ($POLICIES_DIR_MIGRATION; backup: $AGENTDESK_YAML.bak-policies-dir) [#3288]"
-            ;;
-        changed=False*)
-            # Already aligned, or no explicit dir key (the binary's ./policies
-            # default resolves to $ADK_REL/policies under the launchd CWD).
-            ;;
-        *)
-            echo "⚠ policies.dir drift check failed (non-fatal): $POLICIES_DIR_MIGRATION"
-            echo "  Verify $AGENTDESK_YAML policies.dir points at $ADK_REL/policies [#3288]"
-            ;;
-    esac
-fi
-
 if [ -n "${ROUTINES_STAGED:-}" ] && [ -d "$ROUTINES_STAGED" ]; then
     rm -rf "$ADK_REL/routines.old"
     [ -d "$ADK_REL/routines" ] && mv "$ADK_REL/routines" "$ADK_REL/routines.old"
@@ -3718,8 +3580,6 @@ fi
 if [ -n "${RELEASE_ROOT_SCRIPTS_STAGED:-}" ] && [ -d "$RELEASE_ROOT_SCRIPTS_STAGED" ]; then
     mkdir -p "$ADK_REL/scripts"
     mv -f "$RELEASE_ROOT_SCRIPTS_STAGED/_defaults.sh" "$ADK_REL/scripts/_defaults.sh"
-    mv -f "$RELEASE_ROOT_SCRIPTS_STAGED/queue-stability-batch.sh" "$ADK_REL/scripts/queue-stability-batch.sh"
-    chmod +x "$ADK_REL/scripts/queue-stability-batch.sh"
     rm -rf "$RELEASE_ROOT_SCRIPTS_STAGED"
     RELEASE_ROOT_SCRIPTS_STAGED=""
 fi
@@ -3862,9 +3722,7 @@ if [ ! -e "$REL_BINARY_BACKUP" ]; then
     rm -f "$REL_BINARY_BACKUP.source.json" "$RELEASE_SOURCE_ROLLBACK_RECORD" \
         "$ADK_REL"/runtime/legacy_body_census-test-{evidence,identity}.json.prev 2>/dev/null || true
 fi
-# Also drop a stray atomic-backup temp, then the policy backup paired with .prev.
 rm -f "$REL_BINARY_BACKUP.tmp" 2>/dev/null || true
-_drop_policy_generation_backup "$ADK_REL" "$REL_BINARY_BACKUP"
 
 if _health_json_unhealthy_only_no_provider_runtimes "${WAIT_FOR_HTTP_SERVICE_LAST_HEALTH_JSON:-}"; then
     echo "✓ Release is serving on :${REL_PORT} (deploy-ready: no provider runtimes registered —"

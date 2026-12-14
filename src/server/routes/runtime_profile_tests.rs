@@ -22,19 +22,14 @@ fn request(method: &str, path: &str, bearer: bool) -> Request<Body> {
 async fn worker_profile_routes_preserve_execution_auth_and_remove_admin_methods() {
     let dir = tempfile::tempdir().unwrap();
     let mut config = crate::config::Config::default();
-    config.policies.dir = dir.path().join("policies");
-    config.policies.hot_reload = false;
     config.data.dir = dir.path().join("data");
     config.server.auth_token = Some("profile-test-token".into());
-    std::fs::create_dir_all(&config.policies.dir).unwrap();
-    let engine = crate::ke_engine_test_host::policy_engine(&config).unwrap();
     for profile in [
         crate::config::RuntimeProfile::Runner,
         crate::config::RuntimeProfile::Full,
     ] {
         config.cluster.runtime_profile = profile;
         let state = AppState {
-            engine: engine.clone(),
             config: Arc::new(config.clone()),
             pg_pool: None,
             broadcast_tx: crate::eventbus::new_broadcast(),
@@ -112,7 +107,6 @@ async fn worker_profile_routes_preserve_execution_auth_and_remove_admin_methods(
             ("GET", "/agents/example/execution-node"),
             ("PUT", "/agents/example/execution-node"),
             ("POST", "/onboarding/complete"),
-            ("POST", "/queue/reset-global"),
             ("POST", "/provider-auth-profiles/codex/login-start"),
         ] {
             let is_worker = profile == crate::config::RuntimeProfile::Runner;

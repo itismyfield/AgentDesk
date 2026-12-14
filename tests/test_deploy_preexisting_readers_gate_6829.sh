@@ -7,7 +7,6 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=/dev/null
 . "$REPO_ROOT/scripts/_defaults.sh"
 # shellcheck source=/dev/null
-. "$REPO_ROOT/scripts/_deploy_policy_generation.sh"
 # shellcheck source=/dev/null
 . "$REPO_ROOT/scripts/lib/deploy_preexisting_degraded.sh"
 # shellcheck source=/dev/null

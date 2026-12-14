@@ -14,7 +14,6 @@ use crate::services::message_outbox_recovery::{
 };
 
 const MAX_EXACT_IDS: usize = 50;
-const MONITOR_ALERT_DEDUPE_TTL_SECS: i64 = 30 * 24 * 60 * 60;
 
 #[derive(Deserialize)]
 pub struct FailedQuery {
@@ -29,16 +28,6 @@ pub struct RedriveRequest {
     reason: String,
     #[serde(default = "default_dry_run")]
     dry_run: bool,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct MonitorAlertRequest {
-    target: String,
-    content: String,
-    action_id: String,
-    action: String,
-    kind: String,
 }
 
 fn default_dry_run() -> bool {
@@ -87,110 +76,8 @@ fn control_allowed(state: &AppState, peer: SocketAddr) -> Result<(), Response> {
     }
 }
 
-fn normalized_monitor_alert(
-    request: MonitorAlertRequest,
-) -> Result<(String, String, String, &'static str, &'static str), &'static str> {
-    let target = request.target.trim();
-    let channel_id = target
-        .strip_prefix("channel:")
-        .and_then(|value| value.parse::<u64>().ok())
-        .filter(|value| *value > 0);
-    if channel_id.is_none() {
-        return Err("target must be channel:<positive Discord channel id>");
-    }
-    let content = request.content.trim();
-    if content.is_empty() || content.len() > 2_000 {
-        return Err("content is required and must be at most 2000 bytes");
-    }
-    let action_id = request.action_id.trim();
-    if action_id.len() != 32
-        || !action_id
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-    {
-        return Err("action_id must be 32 lowercase hexadecimal characters");
-    }
-    let kind = request.kind.trim();
-    if !matches!(kind, "STUCK" | "ANOMALY" | "REVIEW_LONG") {
-        return Err("kind must be STUCK, ANOMALY, or REVIEW_LONG");
-    }
-    let (reason_code, bot) = match (request.action.trim(), kind) {
-        ("alert", "STUCK") => (
-            "auto_queue.monitor_stuck",
-            crate::services::message_outbox::ACTIONABLE_OPS_ALERT_BOT,
-        ),
-        ("alert", "ANOMALY") => (
-            "auto_queue.monitor_anomaly",
-            crate::services::message_outbox::ACTIONABLE_OPS_ALERT_BOT,
-        ),
-        ("alert", "REVIEW_LONG") => (
-            "auto_queue.monitor_review_long",
-            crate::domain::bot_role::UtilityBotRole::Notify.alias(),
-        ),
-        ("recovery", _) => (
-            "auto_queue.monitor_recovery",
-            crate::domain::bot_role::UtilityBotRole::Notify.alias(),
-        ),
-        _ => return Err("action must be alert or recovery"),
-    };
-    Ok((
-        target.to_string(),
-        content.to_string(),
-        action_id.to_string(),
-        reason_code,
-        bot,
-    ))
-}
-
 fn pg_pool_unavailable() -> Response {
     respond::fail(StatusCode::SERVICE_UNAVAILABLE, "pg pool unavailable").into_response()
-}
-
-pub async fn enqueue_monitor_alert(
-    State(state): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    Json(request): Json<MonitorAlertRequest>,
-) -> Response {
-    if let Err(response) = control_allowed(&state, peer) {
-        return response;
-    }
-    let (target, content, action_id, reason_code, bot) = match normalized_monitor_alert(request) {
-        Ok(request) => request,
-        Err(error) => return respond::fail(StatusCode::BAD_REQUEST, error).into_response(),
-    };
-    let Some(pool) = state.pg_pool_ref() else {
-        return pg_pool_unavailable();
-    };
-    let session_key = format!("auto_queue_monitor:{action_id}");
-    match crate::services::message_outbox::enqueue_outbox_pg_with_ttl(
-        pool,
-        crate::services::message_outbox::OutboxMessage {
-            target: &target,
-            content: &content,
-            bot,
-            source: "auto-queue-monitor",
-            reason_code: Some(reason_code),
-            session_key: Some(&session_key),
-        },
-        MONITOR_ALERT_DEDUPE_TTL_SECS,
-    )
-    .await
-    {
-        Ok(enqueued) => Json(serde_json::json!({
-            "ok": true,
-            "enqueued": enqueued,
-            "action_id": action_id
-        }))
-        .into_response(),
-        Err(error) => {
-            tracing::error!(%error, %action_id, "monitor alert outbox enqueue failed");
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({"ok": false, "error": "monitor alert enqueue failed"})),
-            )
-                .into_response()
-        }
-    }
 }
 
 pub async fn list_failed(
@@ -273,9 +160,7 @@ mod tests {
     };
     use tower::ServiceExt;
 
-    use super::{
-        MonitorAlertRequest, RedriveRequest, exact_ids, normalized_monitor_alert, query_ids,
-    };
+    use super::{RedriveRequest, exact_ids, query_ids};
 
     #[test]
     fn exact_id_contract_rejects_mass_and_ambiguous_inputs() {
@@ -321,19 +206,10 @@ mod tests {
         request
     }
 
-    fn app_with_pg(
-        mut config: crate::config::Config,
-        pg_pool: Option<sqlx::PgPool>,
-    ) -> axum::Router {
-        config.policies.hot_reload = false;
-        let engine = crate::ke_engine_test_host::policy_engine(&config).unwrap();
+    fn app(config: crate::config::Config) -> axum::Router {
         let tx = crate::eventbus::new_broadcast();
         let buffer = crate::eventbus::spawn_batch_flusher(tx.clone());
-        crate::server::routes::api_router_with_pg(engine, config, tx, buffer, None, pg_pool)
-    }
-
-    fn app(config: crate::config::Config) -> axum::Router {
-        app_with_pg(config, None)
+        crate::server::routes::api_router_with_pg(config, tx, buffer, None, None)
     }
 
     #[tokio::test]
@@ -366,11 +242,6 @@ mod tests {
                 "/message-outbox/failed/redrive",
                 r#"{"ids":[13651],"idempotency_key":"issue-4424-v1","reason":"verified"}"#,
             ),
-            (
-                "POST",
-                "/message-outbox/monitor-alerts",
-                r#"{"target":"channel:123","content":"alert","action_id":"0123456789abcdef0123456789abcdef","action":"alert","kind":"STUCK"}"#,
-            ),
         ] {
             let response = router
                 .clone()
@@ -394,91 +265,6 @@ mod tests {
                 StatusCode::BAD_REQUEST,
                 serde_json::json!({"ok": false, "error": "ids must contain only positive message_outbox ids"}),
             )
-        );
-    }
-
-    #[tokio::test]
-    async fn monitor_alert_action_id_is_durable_and_idempotent_pg() {
-        let pg_db = crate::db::test_postgres_db::TestPostgresDb::create().await;
-        let pool = pg_db.connect_and_migrate().await;
-        let router = app_with_pg(crate::config::Config::default(), Some(pool.clone()));
-        let body = r#"{"target":"channel:123","content":"monitor alert","action_id":"0123456789abcdef0123456789abcdef","action":"alert","kind":"STUCK"}"#;
-
-        for _ in 0..2 {
-            let response = router
-                .clone()
-                .oneshot(request(
-                    "POST",
-                    "/message-outbox/monitor-alerts",
-                    body,
-                    "127.0.0.1:8791",
-                ))
-                .await
-                .unwrap();
-            assert_eq!(response.status(), StatusCode::OK);
-        }
-        let invalid = router
-            .oneshot(request(
-                "POST",
-                "/message-outbox/monitor-alerts",
-                r#"{"target":"channel:123","content":"monitor alert","action_id":"bad","action":"alert","kind":"STUCK"}"#,
-                "127.0.0.1:8791",
-            ))
-            .await
-            .unwrap();
-        assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
-
-        let rows = crate::services::message_outbox::monitor_alert_rows_for_test(&pool)
-            .await
-            .expect("load monitor outbox rows");
-        assert_eq!(
-            rows,
-            vec![(
-                "auto-queue-monitor".to_string(),
-                "announce".to_string(),
-                "auto_queue.monitor_stuck".to_string(),
-                "auto_queue_monitor:0123456789abcdef0123456789abcdef".to_string(),
-                "channel:123".to_string(),
-                "monitor alert".to_string(),
-                true,
-            )]
-        );
-
-        pool.close().await;
-        pg_db.drop().await;
-    }
-
-    #[test]
-    fn monitor_alert_routing_separates_actionable_and_informational_kinds() {
-        let request = |action: &str, kind: &str| MonitorAlertRequest {
-            target: "channel:123".to_string(),
-            content: "monitor fixture".to_string(),
-            action_id: "0123456789abcdef0123456789abcdef".to_string(),
-            action: action.to_string(),
-            kind: kind.to_string(),
-        };
-
-        for (kind, reason) in [
-            ("STUCK", "auto_queue.monitor_stuck"),
-            ("ANOMALY", "auto_queue.monitor_anomaly"),
-        ] {
-            let normalized = normalized_monitor_alert(request("alert", kind)).unwrap();
-            assert_eq!(normalized.3, reason);
-            assert_eq!(normalized.4, "announce");
-        }
-
-        let review = normalized_monitor_alert(request("alert", "REVIEW_LONG")).unwrap();
-        assert_eq!(review.3, "auto_queue.monitor_review_long");
-        assert_eq!(review.4, "notify");
-
-        for kind in ["STUCK", "ANOMALY", "REVIEW_LONG"] {
-            let recovery = normalized_monitor_alert(request("recovery", kind)).unwrap();
-            assert_eq!(recovery.3, "auto_queue.monitor_recovery");
-            assert_eq!(recovery.4, "notify");
-        }
-        assert_eq!(
-            normalized_monitor_alert(request("alert", "UNKNOWN")),
-            Err("kind must be STUCK, ANOMALY, or REVIEW_LONG")
         );
     }
 }

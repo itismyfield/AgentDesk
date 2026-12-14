@@ -33,7 +33,7 @@ from pathlib import Path
 # Both are test-only and cannot deadlock a live task. Justified, reviewable raise.
 # -2: pruning duplicate relay tests removed two test-only allow sites.
 # -1 (#8709): retiring the tmux health probe removed its call-site witness test.
-BASELINE = 36  # Maximum number of allowed await_holding_lock sites.
+BASELINE = 33  # Maximum number of allowed await_holding_lock sites.
 
 ALLOW_LITERAL = "clippy::await_holding_lock"
 ALLOW_RE = re.compile(r"#\[allow\([^)]*\bclippy::await_holding_lock\b")
