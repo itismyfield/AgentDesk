@@ -71,10 +71,6 @@ fn switched() -> (tempfile::TempDir, OStore, SourceId) {
     switched_on(CHANNEL)
 }
 
-fn channel_file(runtime: &tempfile::TempDir, file: &str) -> PathBuf {
-    channel_file_on(runtime, CHANNEL, file)
-}
-
 fn channel_file_on(runtime: &tempfile::TempDir, channel: u64, file: &str) -> PathBuf {
     let dir = runtime.path().join(STORE_DIR_NAME);
     dir.join(channel.to_string()).join(file)

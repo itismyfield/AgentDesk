@@ -860,7 +860,7 @@ pub(in crate::services::discord::outbound) mod wire_support {
                     channel_id: "7001",
                     content,
                     bot: "notify",
-                    source: "scheduled_message",
+                    source: "headless_turn",
                     summary: None,
                     delivery_id: Some(ManualOutboundDeliveryId {
                         correlation_id: correlation,

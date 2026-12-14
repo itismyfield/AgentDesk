@@ -48,10 +48,6 @@ fn view(author_id: u64, author_is_bot: bool, age_secs: i64, text: &str) -> Catch
     }
 }
 
-fn classify(view: &CatchUpMessageView) -> CatchUpClassification {
-    classify_catch_up_message(view, &HashSet::new(), &HashSet::new(), 300, &[], None, None)
-}
-
 fn classify_with_resolutions(
     view: &CatchUpMessageView,
     announce_resolution: UtilityBotUserIdResolution,

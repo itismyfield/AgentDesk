@@ -22,10 +22,6 @@ const FAST: Timing = Timing {
     confirm_poll: Duration::from_millis(20),
 };
 
-fn text() -> String {
-    frame("iMessage", "200", "ann", NONCE, "are you there?")
-}
-
 fn busy_empty() -> String {
     format!("⏺ Working on it.\n\n{SPINNER}\n\n{BORDER}\n❯\u{00a0}\n{BORDER}\n{FOOTER}")
 }
