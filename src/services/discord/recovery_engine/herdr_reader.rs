@@ -225,7 +225,8 @@ fn reconnect_pass(
     root_replaced::prune(&rows);
     let before = with_pass(|pass| pass.results.clone());
     let mut after = BTreeMap::new();
-    let runtimes = super::super::health::registry_for(shared)
+    let runtimes = shared
+        .health_registry()
         .map(|registry| runtime.block_on(registry.all_shared_for_provider(provider)))
         .unwrap_or_default();
     let mut completed = BTreeMap::new();
@@ -665,7 +666,7 @@ pub(in crate::services::discord) async fn first_input_waits(
     )
 }
 
-pub(in crate::services::discord) fn wake_restored_legacy_queues(shared: &Arc<SharedData>) {
+pub fn wake_restored_legacy_queues(shared: &Arc<SharedData>) {
     use crate::services::discord::queue_io::input_owner::closed::{closed, owned};
     let shared = shared.clone();
     tokio::spawn(async move {

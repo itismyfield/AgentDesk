@@ -323,6 +323,13 @@ impl RuntimeHealth for HealthRegistry {
         Box::pin(HealthRegistry::registered_token_hashes(self, provider))
     }
 
+    fn all_shared_for_provider<'a>(
+        &'a self,
+        provider: &'a ProviderKind,
+    ) -> BoxFuture<'a, Vec<Arc<SharedData>>> {
+        Box::pin(HealthRegistry::all_shared_for_provider(self, provider))
+    }
+
     fn provider_bot_http<'a>(&'a self, bot: &'a str) -> BoxFuture<'a, Option<Arc<Http>>> {
         Box::pin(HealthRegistry::provider_bot_http(self, bot))
     }
