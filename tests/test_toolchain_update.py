@@ -134,7 +134,8 @@ class InventoryAndDraftTests(unittest.TestCase):
         self.assertEqual(len(config["updates"]), 1)
         actions = config["updates"][0]
         self.assertEqual(actions["package-ecosystem"], "github-actions")
-        self.assertEqual(actions["directory"], "/")
+        directories = actions.get("directories") or [actions["directory"]]
+        self.assertIn("/", directories)
         schedule = actions["schedule"]
         self.assertIn(
             schedule["interval"],
