@@ -82,7 +82,7 @@ fn resident(execution: &HostedExecution) -> Resident {
 pub async fn prepare_recorded(
     root: &Path,
     pool: &PgPool,
-    channel: u64,
+    (channel, logical_channel): (u64, u64),
     (session_key, token_hash): (&str, &str),
     request: &ProviderTurnRequest,
     context: ProviderExecutionContext,
@@ -96,8 +96,8 @@ pub async fn prepare_recorded(
             owner.discord_token_hash == token_hash && Path::new(&owner.runtime_root) == root
         })
         .ok_or("agy recorded owner is unavailable")?;
-    let endpoint =
-        turn_host::recorded_endpoint(channel).ok_or("agy recorded endpoint is not local")?;
+    let endpoint = turn_host::recorded_endpoint(channel, logical_channel)
+        .ok_or("agy recorded endpoint is not local")?;
     let host = crate::services::claude::herdr_turn::boot_launch_host()
         .ok_or("agy recorded launch host is unavailable")?;
     let identity = SessionIdentityKind::DiscordChannel;
@@ -196,6 +196,7 @@ pub async fn prepare_recorded(
         .await
         .map_err(problem)??;
     let place = RecordedStdio {
+        logical_channel,
         endpoint,
         owner,
         identity,
@@ -372,6 +373,7 @@ async fn launch_and_prompt(
         record,
         raw,
         turn_nonce: turn.lease.key.nonce,
+        cancel: turn.request.cancel.clone(),
         started: Utc::now(),
         plan: None,
     };
@@ -419,11 +421,20 @@ struct Writer<'a, 'b, P, L> {
     record: HostedExecution,
     raw: Option<String>,
     turn_nonce: Uuid,
+    cancel: Option<Arc<crate::services::provider::CancelToken>>,
     started: DateTime<Utc>,
     plan: Option<Plan>,
 }
 
 impl<P: LiveTransport, L: DeliveryLease> RecordedObserver for Writer<'_, '_, P, L> {
+    fn steering_enabled(&self) -> bool {
+        true
+    }
+
+    fn steering_cancel(&self) -> Option<Arc<crate::services::provider::CancelToken>> {
+        self.cancel.clone()
+    }
+
     async fn bind(&mut self, session: &str) -> Result<(), String> {
         let owner = &self.record.owner;
         let saved = sqlx::query(
@@ -450,17 +461,23 @@ impl<P: LiveTransport, L: DeliveryLease> RecordedObserver for Writer<'_, '_, P, 
         for activity in prompt.output.render_activity() {
             self.live.queue(activity).map_err(problem)?;
         }
-        for index in 0..self.live.slots() {
-            if let Err(error) = self.live.advance(index, self.port, self.delivery).await {
-                tracing::warn!(?error, "agy activity remains in custody");
-            }
+        let drained = self.live.drain_all(self.port, self.delivery).await;
+        if let Err(error) = &drained {
+            tracing::warn!(?error, "agy activity remains in custody");
         }
         if prompt.terminal.is_some() {
-            self.plan = Some(
-                self.live
-                    .seal(prompt, Some((self.started, Utc::now())))
-                    .map_err(problem)?,
-            );
+            let (key, execution) = prompt.ownership();
+            let members = crate::services::agy_acp::steering::members(self.pool, key, execution)
+                .await
+                .map_err(problem)?;
+            let plan = self
+                .live
+                .seal(prompt, Some((self.started, Utc::now())), &members)
+                .map_err(problem)?;
+            if !matches!(drained, Ok(super::Progress::Complete)) {
+                return Err(problem(drained));
+            }
+            self.plan = Some(plan);
         }
         Ok(())
     }

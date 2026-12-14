@@ -1145,6 +1145,15 @@ PY
     return 0
 }
 
+_rollback_would_revert_agy_acp() {
+    local reason
+    if reason="$(python3 -I "$SCRIPT_DIR/agy_acp_rollback.py" "${ADK_REL:-}" "${REL_BINARY_BACKUP:-}" 2>/dev/null)"; then
+        return 1
+    fi
+    echo "  ▸ [rollback-guard] ${reason:-recorded ACP compatibility could not be checked} — unsafe to roll back" >&2
+    return 0
+}
+
 _external_artifact_would_skip_o_writer() {
     # 0 (refuse) when the AGENTDESK_DEPLOY_BINARY artifact may run the O writer or OperatorResume;
     # an artifact without `build-info` reads unknown and is refused.
@@ -1312,6 +1321,12 @@ _rollback_release_binary() {
         return 0
     fi
 
+    if _rollback_would_revert_agy_acp; then
+        echo "🛑 ROLLBACK REFUSED — recorded ACP requires compatible relay, O journal and marker readers"
+        echo "   The new binary stays live; $rel_backup is preserved. Fix forward with a compatible build."
+        return 0
+    fi
+
     echo "↩ Rolling back release binary to previous good version..."
     domain="$(_launchd_domain)" || domain="gui/$(id -u 2>/dev/null)"
     # Stop the crash-looping new process before swapping the binary back.
@@ -1335,6 +1350,10 @@ _rollback_release_binary() {
     # The stopped binary may have created the child floor after the first check: judged again.
     if _rollback_would_revert_o_child_store; then
         echo "🛑 ROLLBACK REFUSED — an O child store floor appeared before the swap"
+        echo "   The new binary restarts unswapped; $rel_backup is preserved. Fix forward with a compatible build."
+        refused=1
+    elif _rollback_would_revert_agy_acp; then
+        echo "🛑 ROLLBACK REFUSED — recorded ACP needs a compatible reader before the swap"
         echo "   The new binary restarts unswapped; $rel_backup is preserved. Fix forward with a compatible build."
         refused=1
     else

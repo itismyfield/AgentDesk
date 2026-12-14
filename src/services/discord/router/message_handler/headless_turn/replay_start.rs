@@ -62,6 +62,64 @@ impl Request<'_> {
             .is_some_and(|session| session.channel_name.as_deref() != Some(hint))
     }
 
+    #[cfg(unix)]
+    fn has_recorded_imessage_claim(&self) -> bool {
+        #[cfg(any(test, feature = "test-support"))]
+        if crate::services::imsg_reply::agy_input::SELECTED_WRITER
+            .try_with(|_| ())
+            .is_ok()
+        {
+            return false;
+        }
+        crate::services::imsg_reply::agy_input::claimed().is_some()
+    }
+
+    #[cfg(unix)]
+    pub(super) fn recorded_imessage_candidate(
+        &self,
+        ordinary: bool,
+    ) -> Option<super::super::agy_recorded::Candidate> {
+        if !ordinary || self.source != Some("imessage") || !self.has_recorded_imessage_claim() {
+            return None;
+        }
+        super::super::agy_recorded::candidate(
+            self.shared,
+            self.provider,
+            (self.channel, self.reservation.user_msg_id()),
+            (None, TurnKind::Foreground, true),
+        )
+    }
+
+    #[cfg(unix)]
+    pub(super) async fn recorded_imessage(
+        &self,
+        http: &Arc<serenity::Http>,
+        state: &mut InflightTurnState,
+        input: super::super::agy_recorded::Input<'_>,
+        start: &crate::services::discord::router::intake_dispatch::replay_admission::ReplayStart,
+        ordinary: bool,
+    ) -> Result<
+        Option<(
+            super::super::agy_recorded::Handoff,
+            crate::services::turn_host::TurnHost,
+        )>,
+        HeadlessTurnStartError,
+    > {
+        if !self.has_recorded_imessage_claim() {
+            return Ok(None);
+        }
+        super::super::provider_dispatch::AgyForeground::stamp_http(state);
+        let candidate = self.recorded_imessage_candidate(ordinary).ok_or_else(|| {
+            HeadlessTurnStartError::Conflict("agy recorded iMessage writer held".into())
+        })?;
+        let (recorded, host) = candidate
+            .prepare(http, self.shared, state, input, start, ordinary)
+            .await
+            .map_err(HeadlessTurnStartError::Conflict)?;
+        recorded.stamp(state);
+        Ok(Some((recorded, host)))
+    }
+
     pub(super) async fn save_inflight_claim(
         &self,
         state: &mut InflightTurnState,
