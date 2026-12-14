@@ -55,6 +55,7 @@ pub(super) async fn admitted_owner_uploads(
         use super::super::super::intake_dispatch::QueuedTransitionBusyHandoff;
         return Err(Box::new(QueuedTransitionBusyHandoff {
             owned_uploads: uploads,
+            held_channel: channel_id,
         }));
     }
     notify(

@@ -260,7 +260,7 @@ pub(in crate::services::discord) fn cancelled_foreground(
     })
 }
 
-pub(in crate::services::discord) async fn release_cancelled_queue_anchor(
+pub async fn release_cancelled_queue_anchor(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,

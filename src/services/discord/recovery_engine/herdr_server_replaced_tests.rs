@@ -214,7 +214,9 @@ async fn a_fifth_failure_ending_before_the_claim_stops_the_request_pg() {
         .unwrap();
     }
     let shared = fx.shared.clone();
-    let fifth = move || recovery_failed(&shared, &ProviderKind::Claude, channel, "fifth");
+    let fifth = move || {
+        recovery_failed(&shared, &ProviderKind::Claude, channel, "fifth");
+    };
     BEFORE_CLAIM.set(Some(Box::new(fifth)));
     let before = ensured_on_this_thread();
     request(&fx.shared, &ProviderKind::Claude, channel);

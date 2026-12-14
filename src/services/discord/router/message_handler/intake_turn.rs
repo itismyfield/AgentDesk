@@ -1403,7 +1403,7 @@ pub(super) async fn handle_text_message(
                 enqueue_outcome.merged,
                 queue_depth_after_busy_enqueue,
                 queued_card_rendered,
-                queue_kickoff_scheduled
+                retry_present_or_accepted
             );
             cancel_token
                 .cancelled

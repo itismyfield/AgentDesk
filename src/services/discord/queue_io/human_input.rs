@@ -44,7 +44,7 @@ pub enum InjectAttempt {
 pub const HEAD_UNKNOWN: &str = "queued_head_unknown";
 /// The Unknown head was consumed on transcript proof alone; nothing was typed for it.
 pub const RECONCILED: &str = "queued_head_reconciled";
-pub(in crate::services::discord) const TRANSITION_BUSY: &str = "transition_busy";
+pub const TRANSITION_BUSY: &str = "transition_busy";
 
 impl InjectAttempt {
     /// `(outcome, reason, head_state)` of a finished attempt: `terminal`, or `queued` for a

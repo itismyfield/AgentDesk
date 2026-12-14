@@ -149,7 +149,7 @@ pub fn schedule_deferred_idle_queue_kickoff_immediate(
     schedule_deferred_idle_queue_kickoff_inner(shared, provider, channel_id, reason, true);
 }
 
-pub(in crate::services::discord) fn kick_queue_after_transition(
+pub fn kick_queue_after_transition(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     held_channel: ChannelId,

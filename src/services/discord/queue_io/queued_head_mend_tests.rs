@@ -131,8 +131,6 @@ impl Fixture {
     }
 }
 
-/// A paste recorded before it started, then left Unknown by a failed write, is consumed after a
-/// restart by the listener alone; H is typed once in all, and B follows at the slow check.
 #[tokio::test(flavor = "current_thread")]
 async fn s3_a_recorded_paste_left_unknown_is_consumed_after_a_restart_pg() {
     recorded_paste_left_unknown(6_813_443, false).await;
@@ -184,6 +182,7 @@ async fn recorded_paste_left_unknown(channel: u64, moved: bool) {
         history.unwrap().prepare("mend-test", &other).unwrap();
     }
     std::fs::remove_file(fixture.pane.path("pasted")).unwrap();
+    let (tail_ready, release_tail) = inject_hook::park_before_reserve(channel);
     queue_io::spawn_turn_completion_idle_queue_listener(fixture.shared.clone(), CLAUDE);
     until("the recorded paste is consumed", || {
         fixture.terminal() == [h.get()]
@@ -198,7 +197,8 @@ async fn recorded_paste_left_unknown(channel: u64, moved: bool) {
         fixture.reconciled_rows() == 1
     })
     .await;
-    fixture.slow_check().await;
+    reached(&tail_ready).await;
+    release_tail.notify_one();
     until("B follows", || fixture.terminal() == [h.get(), b.get()]).await;
     assert_eq!(fixture.pane.keys().len(), 4);
     fixture.assert_still_busy().await;

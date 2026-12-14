@@ -8,14 +8,13 @@ pub use input_owner::admission as input_admission;
 pub use input_owner::ingress as input_ingress;
 pub mod retained_notice;
 pub(in crate::services) use backstop::QueueKickSlot;
-pub(in crate::services::discord) use backstop::kick_queue_after_transition;
 #[cfg(any(test, feature = "test-support"))]
 pub use backstop::{
     DEFERRED_IDLE_QUEUE_KICKOFF_INITIAL_DELAY, deferred_idle_queue_initial_presleep,
 };
 pub use backstop::{
-    schedule_deferred_idle_queue_kickoff, schedule_deferred_idle_queue_kickoff_immediate,
-    spawn_turn_completion_idle_queue_listener,
+    kick_queue_after_transition, schedule_deferred_idle_queue_kickoff,
+    schedule_deferred_idle_queue_kickoff_immediate, spawn_turn_completion_idle_queue_listener,
 };
 
 #[cfg(any(test, feature = "test-support"))]
@@ -400,7 +399,7 @@ fn enqueue_wake(
     });
 }
 
-pub(in crate::services::discord) async fn abandon_queued_start(
+pub async fn abandon_queued_start(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,

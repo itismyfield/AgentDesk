@@ -120,7 +120,7 @@ fn track(shared: &Arc<SharedData>, channel: ChannelId, key: &'static str) -> Opt
 }
 
 #[derive(Clone, Copy)]
-pub(in crate::services::discord) enum Dependency {
+pub enum Dependency {
     BusyOffer,
     Routing,
     #[cfg(unix)]
@@ -132,7 +132,7 @@ pub(in crate::services::discord) enum Dependency {
     RefusedMarker(MessageId),
 }
 
-pub(in crate::services::discord) fn wait_for_dependency(
+pub fn wait_for_dependency(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,
