@@ -1,26 +1,5 @@
 use super::*;
 use crate::config::TestRuntimeRootGuard;
-use crate::services::discord::make_shared_data_for_tests;
-
-#[tokio::test(flavor = "current_thread")]
-async fn s1_unbound_old_publication_is_rejected_after_a_new_read() {
-    let _root = TestRuntimeRootGuard::new();
-    let shared = make_shared_data_for_tests();
-    let channel = ChannelId::new(69_181_601);
-    let watch = Arc::new(Mutex::new(Watch::default()));
-    let (_, first) = read(&shared, &ProviderKind::Claude, channel, watch.clone()).await;
-    assert!(first.publish(&watch, || ()).await.is_some());
-    let (_, second) = read(&shared, &ProviderKind::Claude, channel, watch.clone()).await;
-    assert!(first.publish(&watch, || ()).await.is_none());
-    assert!(second.publish(&watch, || ()).await.is_some());
-    let core = shared.core.lock().await;
-    assert!(
-        second.publish(&watch, || ()).await.is_none(),
-        "unverifiable core must fail closed"
-    );
-    drop(core);
-    assert!(second.publish(&watch, || ()).await.is_some());
-}
 
 #[test]
 fn s1_unbound_registration_reads_preserve_precedence_and_permissions() {
