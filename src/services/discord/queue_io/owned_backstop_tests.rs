@@ -1,4 +1,6 @@
-use crate::services::discord::queue_io::{schedule_deferred_idle_queue_kickoff, schedule_deferred_idle_queue_kickoff_immediate};
+use crate::services::discord::queue_io::{
+    schedule_deferred_idle_queue_kickoff, schedule_deferred_idle_queue_kickoff_immediate,
+};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::services::discord::queue_io::cancel_backstop_test_support;

@@ -119,7 +119,10 @@ impl OwnerTurn {
         session: Option<&str>,
         key: Option<&str>,
         owner: Option<Self>,
-        (fresh, transition): (bool, &crate::services::discord::session_transition::SessionTransitionGuard),
+        (fresh, transition): (
+            bool,
+            &crate::services::discord::session_transition::SessionTransitionGuard,
+        ),
     ) -> Result<(Option<Self>, bool), ()> {
         let Some(owner) = owner else {
             return Ok((None, true));
@@ -227,7 +230,10 @@ impl OwnerTurn {
         self,
         shared: &Shared,
         (provider, channel, key, session): (&ProviderKind, ChannelId, Option<&str>, &str),
-        (host, transition): (&TurnHost, &crate::services::discord::session_transition::SessionTransitionGuard),
+        (host, transition): (
+            &TurnHost,
+            &crate::services::discord::session_transition::SessionTransitionGuard,
+        ),
         observation: &BusyObservation,
     ) -> Result<(Option<Self>, bool), ()> {
         use dead_bound::DeadBound::{Refused, Reobserve, Retry};

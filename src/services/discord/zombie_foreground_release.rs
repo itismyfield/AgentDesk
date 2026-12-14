@@ -266,17 +266,25 @@ pub(in crate::services::discord) async fn release_cancelled_queue_anchor(
     channel: ChannelId,
     snapshot: &ChannelMailboxSnapshot,
 ) -> bool {
-    let Some(token) = cancelled_foreground(snapshot) else { return false; };
-    if !super::idle_queue_snapshot_has_pending_or_marker_backlog(shared, provider, channel, snapshot) {
+    let Some(token) = cancelled_foreground(snapshot) else {
+        return false;
+    };
+    if !super::idle_queue_snapshot_has_pending_or_marker_backlog(
+        shared, provider, channel, snapshot,
+    ) {
         return false;
     }
     let outcome = finish_cancelled_anchor(shared, provider, channel, token, snapshot).await;
-    if !outcome.released
-        && matches!(outcome.verdict, Some(ZombieForegroundVerdict::HoldInflightPresent | ZombieForegroundVerdict::HoldTuiNotIdle))
-    {
+    if awaiting_host_evidence(outcome) {
         watch_cancelled_host(shared, provider, channel, token);
     }
     outcome.released
+}
+
+fn awaiting_host_evidence(outcome: ZombieForegroundReleaseOutcome) -> bool {
+    !outcome.released && matches!(outcome.verdict, Some(
+        ZombieForegroundVerdict::HoldInflightPresent | ZombieForegroundVerdict::HoldTuiNotIdle
+    ))
 }
 
 async fn finish_cancelled_anchor(
@@ -287,8 +295,14 @@ async fn finish_cancelled_anchor(
     snapshot: &ChannelMailboxSnapshot,
 ) -> ZombieForegroundReleaseOutcome {
     let permits = |observed: &ChannelMailboxSnapshot| {
-        observed.cancel_token.as_ref().is_some_and(|current| Arc::ptr_eq(current, token))
-            && !shared.turn_finalizer.guarded_finish_residues().get(&channel)
+        observed
+            .cancel_token
+            .as_ref()
+            .is_some_and(|current| Arc::ptr_eq(current, token))
+            && !shared
+                .turn_finalizer
+                .guarded_finish_residues()
+                .get(&channel)
                 .is_some_and(|residue| residue.matches_observed_owner(observed))
     };
     if !permits(snapshot) {
@@ -299,9 +313,15 @@ async fn finish_cancelled_anchor(
         provider,
         channel,
         "queued_cancelled_anchor",
-        |observed| collect_zombie_foreground_evidence(provider, channel, observed.cancel_token.as_ref()),
-        |observed| permits(observed) && !super::inflight::inflight_state_file_exists(provider, channel.get()),
-    ).await
+        |observed| {
+            collect_zombie_foreground_evidence(provider, channel, observed.cancel_token.as_ref())
+        },
+        |observed| {
+            permits(observed)
+                && !super::inflight::inflight_state_file_exists(provider, channel.get())
+        },
+    )
+    .await
 }
 
 struct CancelledHostWatch(std::sync::Weak<SharedData>, (ChannelId, usize));
@@ -326,43 +346,46 @@ fn watch_cancelled_host(
         return;
     }
     let watch = CancelledHostWatch(Arc::downgrade(shared), key);
-    let Some(root) = super::inflight::inflight_runtime_root() else { return; };
+    let Some(root) = super::inflight::inflight_runtime_root() else {
+        return;
+    };
     let row = super::inflight::inflight_state_path(&root, provider, channel.get());
     let session = token.tmux_session_name();
-    if session.as_ref().is_some_and(|name| !super::host_liveness::local_tmux(name, None)) {
+    if session
+        .as_ref()
+        .is_some_and(|name| !super::host_liveness::local_tmux(name, None))
+    {
         return;
     }
-    let output = session.as_deref()
+    let output = session
+        .as_deref()
         .and_then(|name| crate::services::session_host::resolve_session_temp_path(name, "jsonl"))
         .map(std::path::PathBuf::from);
-    let canonical_target = |file: &std::path::PathBuf| file
-        .parent().and_then(|dir| dir.canonicalize().ok()).zip(file.file_name())
-        .map_or_else(|| file.clone(), |(dir, name)| dir.join(name));
-    let row = canonical_target(&row);
-    let output = output.as_ref().map(canonical_target);
+    let paths: Vec<_> = std::iter::once(row).chain(output).collect();
+    let names: Vec<_> = paths.iter().filter_map(|p| p.file_name().map(ToOwned::to_owned)).collect();
     let changed = Arc::new(tokio::sync::Notify::new());
-    let (notice, watched, transcript) = (changed.clone(), row.clone(), output.clone());
+    let notice = changed.clone();
     let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
         if event.is_ok_and(|event| {
-            matches!(event.kind, EventKind::Create(_) | EventKind::Modify(_) | EventKind::Remove(_))
-                && event.paths.iter().any(|path| path == &watched || transcript.as_ref() == Some(path))
+            !matches!(event.kind, EventKind::Access(_))
+                && event.paths.iter().any(|path| path.file_name().is_some_and(|name| {
+                    names.iter().any(|target| target.as_os_str() == name)
+                }))
         }) {
             notice.notify_one();
         }
-    }).ok().and_then(|mut watcher| {
-        let mut dirs: Vec<_> = std::iter::once(&row).chain(output.as_ref()).filter_map(|path| path.parent()).collect();
-        dirs.sort_unstable();
-        dirs.dedup();
-        let attached = dirs.into_iter().fold(false, |observing, dir| {
-            match watcher.watch(dir, RecursiveMode::NonRecursive) {
+    }).ok();
+    let watcher = watcher.and_then(|mut watcher| {
+        let watching = paths.iter().filter_map(|p| p.parent())
+            .map(|dir| watcher.watch(dir, RecursiveMode::NonRecursive))
+            .fold(false, |attached, result| match result {
                 Ok(()) => true,
                 Err(error) => {
                     tracing::warn!(channel_id = channel.get(), %error, "cancelled anchor host evidence watch unavailable");
-                    observing
+                    attached
                 }
-            }
-        });
-        attached.then_some(watcher)
+            });
+        watching.then_some(watcher)
     });
     let mut completion = super::turn_completion_events::subscribe_turn_completion_events(shared);
     let (provider, token) = (provider.clone(), token.clone());
@@ -370,18 +393,24 @@ fn watch_cancelled_host(
         let watcher = watcher;
         loop {
             let verdict = {
-                let Some(shared) = watch.0.upgrade() else { break; };
+                let Some(shared) = watch.0.upgrade() else {
+                    break;
+                };
                 let snapshot = super::mailbox_snapshot(&shared, channel).await;
-                if !super::idle_queue_snapshot_has_pending_or_marker_backlog(&shared, &provider, channel, &snapshot) {
+                if !super::idle_queue_snapshot_has_pending_or_marker_backlog(
+                    &shared, &provider, channel, &snapshot,
+                ) {
                     break;
                 }
-                let result = finish_cancelled_anchor(&shared, &provider, channel, &token, &snapshot).await;
-                if result.released || !matches!(result.verdict, Some(ZombieForegroundVerdict::HoldInflightPresent | ZombieForegroundVerdict::HoldTuiNotIdle)) {
+                let result =
+                    finish_cancelled_anchor(&shared, &provider, channel, &token, &snapshot).await;
+                if !awaiting_host_evidence(result) {
                     break;
                 }
                 result.verdict
             };
-            let confirm_host = watcher.is_none() || verdict == Some(ZombieForegroundVerdict::HoldTuiNotIdle);
+            let confirm_host =
+                watcher.is_none() || verdict == Some(ZombieForegroundVerdict::HoldTuiNotIdle);
             let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
             loop {
                 tokio::select! {

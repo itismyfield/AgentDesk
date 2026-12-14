@@ -159,7 +159,8 @@ pub async fn validate_rest_channel_routing_with_parent(
     is_dm_hint: Option<bool>,
 ) -> Result<Option<ChannelId>, settings::BotChannelRoutingGuardFailure> {
     validate_queue_channel_route(http, provider, settings, channel_id, is_dm_hint)
-        .await.0
+        .await
+        .0
 }
 
 pub(in crate::services::discord) async fn validate_queue_channel_route(
@@ -168,7 +169,10 @@ pub(in crate::services::discord) async fn validate_queue_channel_route(
     settings: &DiscordBotSettings,
     channel_id: ChannelId,
     is_dm_hint: Option<bool>,
-) -> (Result<Option<ChannelId>, settings::BotChannelRoutingGuardFailure>, bool) {
+) -> (
+    Result<Option<ChannelId>, settings::BotChannelRoutingGuardFailure>,
+    bool,
+) {
     let channel = timed_channel_read(http, channel_id, "policy_http_validation_target").await;
     let mut retryable = channel.as_ref().is_err_and(transient_channel_read_error);
     let channel = channel.ok();
@@ -209,9 +213,9 @@ pub(in crate::services::discord) async fn validate_queue_channel_route(
 
 fn transient_channel_read_error(error: &serenity::Error) -> bool {
     match error {
-        serenity::Error::Http(error) => error.status_code().is_none_or(|code| {
-            code.is_server_error() || code.as_u16() == 429
-        }),
+        serenity::Error::Http(error) => error
+            .status_code()
+            .is_none_or(|code| code.is_server_error() || code.as_u16() == 429),
         _ => true,
     }
 }

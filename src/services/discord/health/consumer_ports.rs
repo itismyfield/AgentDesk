@@ -242,7 +242,8 @@ impl ResumeRuntimePort for HealthRegistry {
     fn acquire_session_transition(
         shared: &SharedData,
         channel_id: ChannelId,
-    ) -> BoxFuture<'_, Option<crate::services::discord::session_transition::SessionTransitionGuard>> {
+    ) -> BoxFuture<'_, Option<crate::services::discord::session_transition::SessionTransitionGuard>>
+    {
         Box::pin(async move {
             shared
                 .session_transition_locks

@@ -104,7 +104,11 @@ async fn enqueue_race_loss_requeued_intervention(
             );
         } else {
             crate::services::discord::queue_io::kick_queue_after_transition(
-                shared, provider, channel_id, channel_id, "intake_session_transition_busy",
+                shared,
+                provider,
+                channel_id,
+                channel_id,
+                "intake_session_transition_busy",
             );
         }
     }

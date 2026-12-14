@@ -271,12 +271,12 @@ impl CustodySink for LiveSink {
         if intent.store == "mailbox" && self.mailbox_pending(intent).await? {
             let channel = ChannelId::new(intent.channel);
             crate::services::discord::queue_io::kick_idle_queue_channel_if_context_available(
-                    &self.shared,
-                    &self.provider,
-                    channel,
-                    "herdr_consent_release",
-                )
-                .await;
+                &self.shared,
+                &self.provider,
+                channel,
+                "herdr_consent_release",
+            )
+            .await;
         }
         // Outbox pending rows are already watched by the existing worker polling loop.
         self.commit(name, released.nonce, intent.clone(), true)

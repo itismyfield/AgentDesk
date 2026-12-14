@@ -460,8 +460,7 @@ pub mod services {
         pub use queue_io::input_owner::claude_handoff::observe_busy as observe_owned_claude_busy_for_test;
         use queue_io::mailbox_recovery_kickoff;
         pub(in crate::services::discord) use queue_io::{
-            schedule_deferred_idle_queue_kickoff,
-            schedule_deferred_idle_queue_kickoff_immediate,
+            schedule_deferred_idle_queue_kickoff, schedule_deferred_idle_queue_kickoff_immediate,
         };
         pub(crate) use receipt_settle::settle_v2_drops;
         pub(in crate::services::discord) use recovery_engine as recovery;

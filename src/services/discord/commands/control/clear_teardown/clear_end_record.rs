@@ -3,8 +3,8 @@
 
 use std::time::Duration;
 
-use chrono::Utc;
 use crate::services::discord::session_transition::SessionTransitionGuard;
+use chrono::Utc;
 
 use crate::services::platform::tmux;
 use crate::services::process::{

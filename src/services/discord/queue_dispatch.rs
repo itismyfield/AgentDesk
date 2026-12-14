@@ -313,10 +313,11 @@ pub async fn mailbox_take_next_automatic_intervention(
                 ),
                 blocked @ (AutomaticQueueProgression::BlockedByCappedRetries
                 | AutomaticQueueProgression::BlockedByUnreadableRetryState) => {
-                    use super::queue_io::auto_queue_eligibility::{IdleDependency, wait_for_idle_dependency};
-                    if blocked == AutomaticQueueProgression::BlockedByUnreadableRetryState
-                    {
-                        wait_for_idle_dependency(shared, provider, channel_id, IdleDependency::RetryRecord);
+                    use super::queue_io::auto_queue_eligibility::{
+                        Dependency, wait_for_dependency,
+                    };
+                    if blocked == AutomaticQueueProgression::BlockedByUnreadableRetryState {
+                        wait_for_dependency(shared, provider, channel_id, "queued_retry_record_read", Dependency::RetryRecord);
                     }
                     tracing::info!(
                         provider = provider.as_str(),
@@ -513,8 +514,15 @@ pub async fn mailbox_abandon_unclaimed_dispatch_after_success(
         .await;
     if abandoned {
         let snapshot = super::mailbox_snapshot(shared, channel_id).await;
-        if super::idle_queue_channel_has_kickable_backlog(shared, provider, channel_id, &snapshot).await {
-            super::queue_io::input_owner::closed::closed(shared, provider, channel_id, "queued_forwarded_or_consumed");
+        if super::idle_queue_channel_has_kickable_backlog(shared, provider, channel_id, &snapshot)
+            .await
+        {
+            super::queue_io::input_owner::closed::closed(
+                shared,
+                provider,
+                channel_id,
+                "queued_forwarded_or_consumed",
+            );
         }
     }
 }

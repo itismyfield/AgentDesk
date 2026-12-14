@@ -315,7 +315,11 @@ pub async fn idle_queue_take_next_soft_if_ready(
         Ok(guard) => guard,
         Err(_) => {
             super::queue_io::kick_queue_after_transition(
-                shared, provider, channel_id, channel_id, "idle_queue_transition_released",
+                shared,
+                provider,
+                channel_id,
+                channel_id,
+                "idle_queue_transition_released",
             );
             return MailboxTakeNextSoftOutcome::default();
         }
@@ -330,7 +334,9 @@ pub async fn idle_queue_take_next_soft_if_ready(
     }
     if cleanup_retry_inflight_blocks_idle_kickoff(shared, provider, channel_id) {
         let snapshot = super::mailbox_snapshot(shared, channel_id).await;
-        super::turn_finalizer::handle_idle_queue_guard_skip(shared, provider, channel_id, &snapshot);
+        super::turn_finalizer::handle_idle_queue_guard_skip(
+            shared, provider, channel_id, &snapshot,
+        );
         if cleanup_retry_inflight_blocks_idle_kickoff(shared, provider, channel_id) {
             return MailboxTakeNextSoftOutcome::default();
         }

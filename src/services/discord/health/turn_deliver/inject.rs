@@ -32,6 +32,7 @@ use crate::services::discord::queue_io::queued_head_inject::{
     BindingKey, binding_key, persistence_failed,
 };
 use crate::services::discord::router::live_intake_inject_covers;
+use crate::services::discord::session_transition::SessionTransitionGuard;
 use crate::services::imsg_reply::{self, ReplyObligation, episode};
 use crate::services::provider::ProviderKind;
 use crate::services::session_host::HerdrTarget;
@@ -41,7 +42,6 @@ use crate::services::turn_orchestrator::{
 };
 use names::{codex_unconfirmed_name, codex_veto_name, veto_name};
 use queued_support::{HEAD_UNKNOWN, queued_target_matches};
-use crate::services::discord::session_transition::SessionTransitionGuard;
 
 /// `ADK_BUSY_INJECT` turns on busy-turn injection of human input into Claude TUI sessions, read
 /// once per process: `external` or `all` opens it for any turn holder; anything else keeps it off.

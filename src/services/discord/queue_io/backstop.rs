@@ -11,12 +11,7 @@ pub struct QueueKickSlot {
 
 impl QueueKickSlot {
     pub(in crate::services) fn new() -> Self {
-        Self {
-            wake: tokio::sync::Notify::new(),
-            pending_request: std::sync::atomic::AtomicBool::new(false),
-            #[cfg(any(test, feature = "test-support"))]
-            request_acks: Default::default(),
-        }
+        Self::default()
     }
 
     fn request(&self, wake_existing: bool) {
@@ -31,13 +26,16 @@ impl QueueKickSlot {
         #[cfg(any(test, feature = "test-support"))]
         {
             let mut acks = self.request_acks.lock().unwrap();
-            let requested = self.pending_request.swap(false, std::sync::atomic::Ordering::AcqRel);
+            let requested = self
+                .pending_request
+                .swap(false, std::sync::atomic::Ordering::AcqRel);
             let pending = std::mem::take(&mut acks.pending);
             acks.evaluating.extend(pending);
             requested
         }
         #[cfg(not(any(test, feature = "test-support")))]
-        self.pending_request.swap(false, std::sync::atomic::Ordering::AcqRel)
+        self.pending_request
+            .swap(false, std::sync::atomic::Ordering::AcqRel)
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -75,35 +73,13 @@ struct DeferredHookBacklogGuard {
 
 pub const DEFERRED_IDLE_QUEUE_KICKOFF_INITIAL_DELAY: std::time::Duration =
     std::time::Duration::from_secs(2);
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum DeferredIdleQueueKickoffProfile {
-    Normal,
-    ImmediateOnce,
-}
-
-impl DeferredIdleQueueKickoffProfile {
-    fn initial_presleep(self) -> std::time::Duration {
-        match self {
-            Self::Normal => DEFERRED_IDLE_QUEUE_KICKOFF_INITIAL_DELAY,
-            Self::ImmediateOnce => std::time::Duration::ZERO,
-        }
-    }
-
-    fn wakes_existing_task(self) -> bool {
-        matches!(self, Self::ImmediateOnce)
-    }
-}
-
-/// #3005/#4048: pre-sleep before the one non-event deferred-drain attempt.
-/// Completion events bypass this helper and kick their channel immediately.
-/// Every other caller keeps the 2s delay to avoid restart-window spin.
 #[cfg(any(test, feature = "test-support"))]
 pub fn deferred_idle_queue_initial_presleep(immediate_once: bool) -> std::time::Duration {
-    if immediate_once {
-        DeferredIdleQueueKickoffProfile::ImmediateOnce.initial_presleep()
-    } else {
-        DeferredIdleQueueKickoffProfile::Normal.initial_presleep()
-    }
+    initial_presleep(immediate_once)
+}
+
+fn initial_presleep(immediate: bool) -> std::time::Duration {
+    if immediate { std::time::Duration::ZERO } else { DEFERRED_IDLE_QUEUE_KICKOFF_INITIAL_DELAY }
 }
 
 impl Drop for DeferredHookBacklogGuard {
@@ -137,25 +113,14 @@ impl DeferredHookBacklogGuard {
         if !self.active {
             return true;
         }
-        let removed =
-            self.shared
-                .restart
-                .deferred_hook_channels
-                .remove_if(&self.channel_id, |_, slot| {
-                    Arc::ptr_eq(slot, &self.slot)
-                        && !slot
-                            .pending_request
-                            .load(std::sync::atomic::Ordering::Acquire)
-                });
-        let own_slot_remains = removed.is_none()
-            && self
-                .shared
-                .restart
-                .deferred_hook_channels
-                .get(&self.channel_id)
-                .is_some_and(|slot| Arc::ptr_eq(slot.value(), &self.slot));
-        if own_slot_remains {
-            return false;
+        use dashmap::mapref::entry::Entry;
+        if let Entry::Occupied(entry) = self.shared.restart.deferred_hook_channels.entry(self.channel_id)
+            && Arc::ptr_eq(entry.get(), &self.slot)
+        {
+            if entry.get().pending_request.load(std::sync::atomic::Ordering::Acquire) {
+                return false;
+            }
+            entry.remove();
         }
         self.finish_task();
         true
@@ -173,7 +138,7 @@ pub fn schedule_deferred_idle_queue_kickoff(
         provider,
         channel_id,
         reason,
-        DeferredIdleQueueKickoffProfile::Normal,
+        false,
     );
 }
 
@@ -191,7 +156,7 @@ pub fn schedule_deferred_idle_queue_kickoff_immediate(
         provider,
         channel_id,
         reason,
-        DeferredIdleQueueKickoffProfile::ImmediateOnce,
+        true,
     );
 }
 
@@ -215,19 +180,9 @@ pub(in crate::services::discord) async fn reconcile_all_ready_idle_queues(
     reason: &'static str,
 ) -> usize {
     let Some(transport) = QueueTransport::from_runtime(shared) else {
-        tracing::debug!(
-            provider = provider.as_str(),
-            reason,
-            "Idle queue completion listener: Discord REST credentials unavailable; queues stay on disk"
-        );
         return 0;
     };
-
-    tracing::debug!(
-        provider = provider.as_str(),
-        reason,
-        "Idle queue completion listener: reconciling all queued channels from mailbox snapshots"
-    );
+    tracing::debug!(provider = provider.as_str(), reason, "reconciling ready queues");
     super::kickoff_idle_queues_with_deps(&transport.intake_deps(shared), provider).await
 }
 
@@ -247,30 +202,24 @@ pub fn spawn_turn_completion_idle_queue_listener(shared: Arc<SharedData>, provid
         }
         loop {
             match rx.recv().await {
-                Ok(event) => {
-                    if !event.queue_is_eligible() {
-                        tracing::debug!(
-                            target: "agentdesk::discord::turn_completion_events",
-                            provider = provider.as_str(),
-                            channel_id = event.channel_id.get(),
-                            "mailbox release observed before terminal projection settled; queue kick withheld"
-                        );
-                        continue;
-                    }
-                    tracing::debug!(
-                        target: "agentdesk::discord::turn_completion_events",
-                        provider = provider.as_str(),
-                        channel_id = event.channel_id.get(),
-                        "queue-eligible completion event received; kicking idle queue channel"
-                    );
+                Ok(event) if event.queue_is_eligible() => {
                     kick_idle_queue_channel_if_context_available(
-                        &shared, &provider, event.channel_id, "turn_completion_event",
-                    ).await;
+                        &shared,
+                        &provider,
+                        event.channel_id,
+                        "turn_completion_event",
+                    )
+                    .await;
                     #[cfg(any(test, feature = "test-support"))]
                     cancel_backstop_test_support::listener_event_completed(event.channel_id);
                 }
+                Ok(_) => {}
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
-                    tracing::warn!(provider = provider.as_str(), skipped, "Turn completion receiver lagged; reconciling ready queues");
+                    tracing::warn!(
+                        provider = provider.as_str(),
+                        skipped,
+                        "Turn completion receiver lagged; reconciling ready queues"
+                    );
                     let _ = reconcile_all_ready_idle_queues(
                         &shared,
                         &provider,
@@ -291,24 +240,16 @@ fn schedule_deferred_idle_queue_kickoff_inner(
     provider: ProviderKind,
     channel_id: ChannelId,
     reason: &'static str,
-    profile: DeferredIdleQueueKickoffProfile,
+    immediate: bool,
 ) {
     let slot = match shared.restart.deferred_hook_channels.entry(channel_id) {
         dashmap::mapref::entry::Entry::Occupied(entry) => {
             #[cfg(any(test, feature = "test-support"))]
             entry
                 .get()
-                .request_observed(channel_id, profile.wakes_existing_task());
+                .request_observed(channel_id, immediate);
             #[cfg(not(any(test, feature = "test-support")))]
-            entry.get().request(profile.wakes_existing_task());
-            tracing::debug!(
-                provider = provider.as_str(),
-                channel_id = channel_id.get(),
-                reason,
-                immediate = matches!(profile, DeferredIdleQueueKickoffProfile::ImmediateOnce),
-                wake_existing = profile.wakes_existing_task(),
-                "Deferred drain: kickoff already active for channel; coalescing duplicate request"
-            );
+            entry.get().request(immediate);
             return;
         }
         dashmap::mapref::entry::Entry::Vacant(entry) => {
@@ -335,7 +276,7 @@ fn schedule_deferred_idle_queue_kickoff_inner(
         if direct {
             (shared.router_ports.owner_wake)(&shared, channel_id);
         }
-        let initial_presleep = profile.initial_presleep();
+        let initial_presleep = initial_presleep(immediate);
         if !direct && !initial_presleep.is_zero() {
             tokio::select! {
                 _ = tokio::time::sleep(initial_presleep) => {}
@@ -356,8 +297,10 @@ fn schedule_deferred_idle_queue_kickoff_inner(
                 #[cfg(not(unix))]
                 let handled = false;
                 if !handled {
-                    kick_idle_queue_channel_if_context_available(&shared, &provider, channel_id, reason)
-                        .await;
+                    kick_idle_queue_channel_if_context_available(
+                        &shared, &provider, channel_id, reason,
+                    )
+                    .await;
                 }
                 start_legacy = false;
             }

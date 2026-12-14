@@ -52,7 +52,9 @@ impl ChannelMailboxHandle {
             consume_marker: true,
             require_unreserved: true,
             reply,
-        }).await.unwrap_or(false)
+        })
+        .await
+        .unwrap_or(false)
     }
 
     pub async fn clear_pending_dispatch_reservation(

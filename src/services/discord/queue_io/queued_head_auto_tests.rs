@@ -44,7 +44,10 @@ impl Fixture {
         let tmux = self.pane.path("tmux");
         let code = std::fs::read_to_string(&tmux).unwrap();
         let enter = format!(r#">> "$d/{}" ;;"#, InjectPane::TRANSCRIPT);
-        let submit = format!(r#">> "$d/{}"; rm -f "$d/pasted" ;;"#, InjectPane::TRANSCRIPT);
+        let submit = format!(
+            r#">> "$d/{}"; rm -f "$d/pasted" ;;"#,
+            InjectPane::TRANSCRIPT
+        );
         assert_eq!(code.matches(&enter).count(), 2);
         std::fs::write(tmux, code.replace(&enter, &submit)).unwrap();
     }
@@ -72,7 +75,13 @@ impl Fixture {
         };
         tokio::time::timeout(Duration::from_secs(5), wait)
             .await
-            .unwrap_or_else(|_| panic!("{what}: only {} typed; attempts {:?}", self.pane.records().len(), self.rows()));
+            .unwrap_or_else(|_| {
+                panic!(
+                    "{what}: only {} typed; attempts {:?}",
+                    self.pane.records().len(),
+                    self.rows()
+                )
+            });
         assert_eq!(self.pane.records().len(), count, "{what}");
     }
 
@@ -177,7 +186,10 @@ async fn s3_transition_release_types_h_then_b_without_another_input_pg() {
     fixture.enqueue("H vetoed first").await;
     fixture.enqueue("B behind vetoed H").await;
     fixture
-        .attempts(1, "the queued head was vetoed while the transition was held")
+        .attempts(
+            1,
+            "the queued head was vetoed while the transition was held",
+        )
         .await;
     assert_eq!(fixture.rows()[0].reason, "transition_busy");
     assert_eq!(
@@ -189,7 +201,9 @@ async fn s3_transition_release_types_h_then_b_without_another_input_pg() {
     let (h, b) = (queue[0].message_id, queue[1].message_id);
     drop(transition);
 
-    fixture.typed(2, "the transition release types H and its tail").await;
+    fixture
+        .typed(2, "the transition release types H and its tail")
+        .await;
     assert_eq!(fixture.receipts(), ["H vetoed first", "B behind vetoed H"]);
     until("B is settled", || fixture.terminal() == [h.get(), b.get()]).await;
     assert!(fixture.queue().await.is_empty());
@@ -221,9 +235,16 @@ async fn s3_a_parked_input_is_kept_and_passed_by_the_ready_inputs_behind_it_pg()
     let offers_at_park = fixture.probe.offers().iter().filter(|id| **id == p).count();
     drop(transition);
     let parked = payloads(items(fixture.disk()));
-    let kickoff = queue_io::cancel_backstop_test_support::KickoffCompletion::install(fixture.channel);
-    queue_io::schedule_post_enqueue_idle_queue_kick(fixture.shared.clone(), CLAUDE, fixture.channel);
-    kickoff.post_enqueue_snapshots(1, 1, Duration::from_secs(20)).await;
+    let kickoff =
+        queue_io::cancel_backstop_test_support::KickoffCompletion::install(fixture.channel);
+    queue_io::schedule_post_enqueue_idle_queue_kick(
+        fixture.shared.clone(),
+        CLAUDE,
+        fixture.channel,
+    );
+    kickoff
+        .post_enqueue_snapshots(1, 1, Duration::from_secs(20))
+        .await;
     assert_eq!(
         fixture.pane.tmux_calls(),
         0,
@@ -289,19 +310,42 @@ async fn s3_concurrent_kick_during_a_reserved_owner_types_the_input_once_pg() {
     let (h, b) = (queue[0].message_id, queue[1].message_id);
     drop(transition);
     let (at_reserved, resume) = inject_hook::park_before_reserve(fixture.channel.get());
-    queue_io::schedule_post_enqueue_idle_queue_kick(fixture.shared.clone(), CLAUDE, fixture.channel);
+    queue_io::schedule_post_enqueue_idle_queue_kick(
+        fixture.shared.clone(),
+        CLAUDE,
+        fixture.channel,
+    );
     reached(&at_reserved).await;
     assert_eq!(fixture.disk()["head_injection"]["phase"], "reserved");
     let offered = fixture.probe.offers().iter().filter(|id| **id == h).count();
-    queue_io::schedule_post_enqueue_idle_queue_kick(fixture.shared.clone(), CLAUDE, fixture.channel);
-    until("the concurrent kick evaluated the reserved head", || !fixture.rows().is_empty()).await;
+    queue_io::schedule_post_enqueue_idle_queue_kick(
+        fixture.shared.clone(),
+        CLAUDE,
+        fixture.channel,
+    );
+    until("the concurrent kick evaluated the reserved head", || {
+        !fixture.rows().is_empty()
+    })
+    .await;
     let again = fixture.probe.offers().iter().filter(|id| **id == h).count();
-    assert!(again > offered, "the concurrent kick offered the same input");
-    assert_eq!(fixture.pane.tmux_calls(), 0, "the second worker reached no pane");
+    assert!(
+        again > offered,
+        "the concurrent kick offered the same input"
+    );
+    assert_eq!(
+        fixture.pane.tmux_calls(),
+        0,
+        "the second worker reached no pane"
+    );
     assert_eq!(fixture.disk()["head_injection"]["phase"], "reserved");
     resume.notify_one();
-    fixture.typed(2, "the owner types H once and kicks its tail").await;
-    assert_eq!(fixture.pane.keys(), ["paste-buffer", "send-keys", "paste-buffer", "send-keys"]);
+    fixture
+        .typed(2, "the owner types H once and kicks its tail")
+        .await;
+    assert_eq!(
+        fixture.pane.keys(),
+        ["paste-buffer", "send-keys", "paste-buffer", "send-keys"]
+    );
     until("B is settled", || fixture.terminal() == [h.get(), b.get()]).await;
     assert_eq!(
         fixture.receipts(),
@@ -320,7 +364,12 @@ async fn s3_a_restored_backlog_is_reached_by_the_reconcile_alone_pg() {
     let queue = fixture.queue().await;
     let (h, b) = (queue[0].message_id, queue[1].message_id);
     queue_io::spawn_turn_completion_idle_queue_listener(fixture.shared.clone(), CLAUDE);
-    fixture.typed(2, "the boot reconcile reaches the busy queue and H wakes its tail").await;
+    fixture
+        .typed(
+            2,
+            "the boot reconcile reaches the busy queue and H wakes its tail",
+        )
+        .await;
     until("B is settled", || fixture.terminal() == [h.get(), b.get()]).await;
     assert_eq!(fixture.receipts(), ["status?", "distinct tail B"]);
     fixture.assert_still_busy().await;
@@ -360,9 +409,14 @@ async fn s3_an_attempt_row_never_reports_a_delivery_the_actor_did_not_commit_pg(
         // The unknown head is never typed again and nothing behind it is typed in its place.
         let calls = fixture.pane.tmux_calls();
         queue_io::schedule_post_enqueue_idle_queue_kick(
-            fixture.shared.clone(), CLAUDE, fixture.channel,
+            fixture.shared.clone(),
+            CLAUDE,
+            fixture.channel,
         );
-        until("the new event evaluated the unknown head", || fixture.rows().len() >= 2).await;
+        until("the new event evaluated the unknown head", || {
+            fixture.rows().len() >= 2
+        })
+        .await;
         assert_eq!(fixture.pane.tmux_calls(), calls);
         assert_eq!(fixture.receipts(), ["status?"]);
         let blocked = fixture.rows();
@@ -489,7 +543,8 @@ async fn s3_an_unreadable_thread_parent_keeps_the_backlog_watched_until_it_reads
     let b = fixture.queue().await[1].message_id;
     until("the enqueue could not read the parent", || {
         fixture.refuse_channel_reads(true) > refused
-    }).await;
+    })
+    .await;
     assert_eq!(fixture.pane.tmux_calls(), 0);
     quiet().await;
     let refused = fixture.refuse_channel_reads(true);
@@ -498,15 +553,21 @@ async fn s3_an_unreadable_thread_parent_keeps_the_backlog_watched_until_it_reads
     tokio::time::resume();
     until("an unreadable parent was retried", || {
         fixture.refuse_channel_reads(true) > refused
-    }).await;
+    })
+    .await;
     assert_eq!(fixture.pane.tmux_calls(), 0);
     quiet().await;
     fixture.refuse_channel_reads(false);
     tokio::time::pause();
     tokio::time::advance(Duration::from_secs(61)).await;
     tokio::time::resume();
-    fixture.typed(2, "successful parent read lets H and B proceed").await;
-    until("H and B are settled", || fixture.terminal() == [h.get(), b.get()]).await;
+    fixture
+        .typed(2, "successful parent read lets H and B proceed")
+        .await;
+    until("H and B are settled", || {
+        fixture.terminal() == [h.get(), b.get()]
+    })
+    .await;
     assert_eq!(
         fixture.receipts(),
         ["H in a gated thread", "B in a gated thread"]

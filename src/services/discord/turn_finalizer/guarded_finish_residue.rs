@@ -31,41 +31,40 @@ pub fn handle_idle_queue_guard_skip(
         return;
     }
 
-    if let Some(message) = super::super::inflight::load_inflight_state_read_only(provider, channel_id.get())
-        .and_then(|row| super::super::inflight::opt_message_id(row.current_msg_id))
-        .filter(|msg| shared.ui.placeholder_cleanup.terminal_cleanup_retry_pending_read_only(provider, channel_id, *msg))
-        && let Some(released) = shared.ui.placeholder_cleanup.when_terminal_cleanup_releases(provider, channel_id, message)
+    if let Some(message) =
+        super::super::inflight::load_inflight_state_read_only(provider, channel_id.get())
+            .and_then(|row| super::super::inflight::opt_message_id(row.current_msg_id))
+            .filter(|msg| {
+                shared
+                    .ui
+                    .placeholder_cleanup
+                    .terminal_cleanup_retry_pending_read_only(provider, channel_id, *msg)
+            })
+        && let Some(released) = shared
+            .ui
+            .placeholder_cleanup
+            .when_terminal_cleanup_releases(provider, channel_id, message)
     {
         let (shared, provider) = (Arc::downgrade(shared), provider.clone());
         super::super::task_supervisor::spawn_observed("terminal_cleanup_queue_wake", async move {
             let _ = released.await;
             if let Some(shared) = shared.upgrade() {
                 super::super::queue_io::input_owner::closed::closed(
-                    &shared, &provider, channel_id, "terminal_cleanup_released",
+                    &shared,
+                    &provider,
+                    channel_id,
+                    "terminal_cleanup_released",
                 );
             }
         });
     }
 
-    let residue_recorded = shared
-        .turn_finalizer
-        .guarded_finish_residues()
-        .contains_key(&channel_id);
-    let head = snapshot
-        .intervention_queue
-        .first()
-        .map(|item| item.message_id);
     tracing::warn!(
         channel_id = channel_id.get(),
         provider = provider.as_str(),
-        active_user_message_id = snapshot
-            .active_user_message_id
-            .map(|id| id.get())
-            .unwrap_or(0),
+        active_user_message_id = ?snapshot.active_user_message_id,
         queue_depth = snapshot.intervention_queue.len(),
-        head_message_id = head.map_or(0, |id| id.get()),
-        head_created_at = %head.map(|id| id.created_at().to_string()).unwrap_or_default(),
-        residue_recorded,
+        residue_recorded = shared.turn_finalizer.guarded_finish_residues().contains_key(&channel_id),
         "KICKOFF: queued turn preserved after fresh mailbox/TUI guard"
     );
 }

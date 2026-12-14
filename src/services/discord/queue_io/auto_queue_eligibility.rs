@@ -2,6 +2,7 @@
 //! decided apart from whether it may start an idle turn: a live turn ends the start, not the paste.
 use super::*;
 use crate::services::discord::busy_followup_retry_store::input_class;
+use crate::services::turn_orchestrator::PENDING_USER_DISPATCH_LEASE_ORPHAN_AFTER;
 use crate::services::turn_orchestrator::prefix::{self, Prefix};
 
 /// What one look at a channel found for the queued-only lane.
@@ -87,9 +88,10 @@ pub(in crate::services::discord) async fn run_queued_lane(
 ) {
     match queued_reach(None, shared, provider, channel_id, snapshot).await {
         QueuedReach::Ready => {
-            kick_queued_only_channel_if_context_available(shared, provider, channel_id, reason).await;
+            kick_queued_only_channel_if_context_available(shared, provider, channel_id, reason)
+                .await;
         }
-        QueuedReach::Wait => retry_dependency_read(shared, provider, channel_id, reason),
+        QueuedReach::Wait => wait_for_dependency(shared, provider, channel_id, reason, Dependency::BusyOffer),
         QueuedReach::Closed | QueuedReach::NoCandidate => {}
     }
 }
@@ -108,62 +110,55 @@ impl Drop for ReadWatch {
 
 fn track(shared: &Arc<SharedData>, channel: ChannelId, key: &'static str) -> Option<ReadWatch> {
     let key = (channel, key);
-    shared.restart.queued_dependency_reads.insert(key)
+    shared
+        .restart
+        .queued_dependency_reads
+        .insert(key)
         .then(|| ReadWatch(Arc::downgrade(shared), key))
 }
 
-pub(in crate::services::discord) fn retry_dependency_read(
+#[derive(Clone, Copy)]
+pub(in crate::services::discord) enum Dependency {
+    BusyOffer,
+    Routing,
+    #[cfg(unix)]
+    Workspace,
+    HostReadiness,
+    RetryRecord,
+    Start(MessageId),
+    Orphan(MessageId, std::time::Instant),
+    RefusedMarker(MessageId),
+}
+
+pub(in crate::services::discord) fn wait_for_dependency(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,
     reason: &'static str,
+    dependency: Dependency,
 ) {
-    let Some(w) = track(shared, channel, "busy_eligibility") else { return; };
+    let Some(w) = track(shared, channel, reason) else { return; };
     let provider = provider.clone();
-    super::super::task_supervisor::spawn_observed("queued_input_dependency_read", async move {
+    super::super::task_supervisor::spawn_observed("queued_dependency_available", async move {
+        let mut delay = match dependency {
+            Dependency::Orphan(_, at) => PENDING_USER_DISPATCH_LEASE_ORPHAN_AFTER.saturating_sub(at.elapsed()),
+            _ => DEPENDENCY_RETRY_DELAY,
+        };
         loop {
-            tokio::time::sleep(DEPENDENCY_RETRY_DELAY).await;
+            tokio::time::sleep(delay).await;
             let Some(shared) = w.0.upgrade() else { return; };
             if input_owner::closed::owned(&shared, channel).await {
                 return;
             }
-            let snapshot = super::super::mailbox_snapshot(&shared, channel).await;
-            match queued_reach(None, &shared, &provider, channel, &snapshot).await {
-                QueuedReach::Wait => {}
+            match observe_dependency(&shared, &provider, channel, dependency).await {
                 QueuedReach::Ready => {
                     drop(w);
                     input_owner::closed::closed(&shared, &provider, channel, reason);
                     return;
                 }
-                QueuedReach::Closed | QueuedReach::NoCandidate => return,
+                QueuedReach::Wait => delay = DEPENDENCY_RETRY_DELAY,
+                _ => return,
             }
-        }
-    });
-}
-
-pub(in crate::services::discord) fn retry_preserved_start(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    channel: ChannelId,
-    message: MessageId,
-    reason: &'static str,
-) {
-    let Some(w) = track(shared, channel, reason) else { return; };
-    let provider = provider.clone();
-    super::super::task_supervisor::spawn_observed("queued_start_dependency_error", async move {
-        tokio::time::sleep(DEPENDENCY_RETRY_DELAY).await;
-        let Some(shared) = w.0.upgrade() else { return; };
-        drop(w);
-        let snapshot = super::super::mailbox_snapshot(&shared, channel).await;
-        let head = snapshot.intervention_queue.first().map(|input| input.message_id);
-        let legacy_reservation = snapshot.pending_user_dispatch == Some(message);
-        let marker = crate::services::turn_orchestrator::load_channel_pending_dispatch_marker;
-        if head == Some(message)
-            || legacy_reservation
-            || (head.is_none() && marker(&provider, &shared.token_hash, channel)
-                .is_some_and(|(entry, _)| entry.message_id == message))
-        {
-            input_owner::closed::closed(&shared, &provider, channel, reason);
         }
     });
 }
@@ -174,125 +169,68 @@ pub(in crate::services::discord) fn retry_orphan_expiry(
     channel: ChannelId,
     snapshot: &ChannelMailboxSnapshot,
 ) {
-    let (Some(message), Some(at)) = (snapshot.pending_user_dispatch, snapshot.pending_user_dispatch_since)
-        else { return; };
-    let after = crate::services::turn_orchestrator::PENDING_USER_DISPATCH_LEASE_ORPHAN_AFTER;
-    let remaining = after.saturating_sub(at.elapsed());
-    if remaining.is_zero() && !snapshot.pending_user_dispatch_lease_held_by_caller {
-        return;
+    if let (Some(id), Some(at)) = (snapshot.pending_user_dispatch, snapshot.pending_user_dispatch_since)
+        && (snapshot.pending_user_dispatch_lease_held_by_caller
+            || at.elapsed() < PENDING_USER_DISPATCH_LEASE_ORPHAN_AFTER)
+    {
+        wait_for_dependency(shared, provider, channel, "dispatch_orphan_expiry", Dependency::Orphan(id, at));
     }
-    let Some(w) = track(shared, channel, "dispatch_orphan_expiry") else { return; };
-    let provider = provider.clone();
-    super::super::task_supervisor::spawn_observed("queued_dispatch_lease_expiry", async move {
-        let mut delay = remaining;
-        loop {
-            tokio::time::sleep(delay).await;
-            let Some(shared) = w.0.upgrade() else { return; };
-            let latest = super::super::mailbox_snapshot(&shared, channel).await;
-            if latest.pending_user_dispatch != Some(message) || latest.pending_user_dispatch_since != Some(at) {
-                return;
-            }
-            if !latest.pending_user_dispatch_lease_held_by_caller {
-                drop(w);
-                if super::has_dispatch_marker(&shared, &provider, channel, message) {
-                    input_owner::closed::closed(&shared, &provider, channel, "dispatch_orphan_expiry");
-                }
-                return;
-            }
-            delay = DEPENDENCY_RETRY_DELAY;
-        }
-    });
 }
 
-
-#[derive(Clone, Copy)]
-pub(in crate::services::discord) enum IdleDependency {
-    Routing,
-    #[cfg(unix)]
-    Workspace,
-    HostReadiness,
-    RetryRecord,
-}
-
-pub(in crate::services::discord) fn wait_for_idle_dependency(
+async fn observe_dependency(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,
-    dependency: IdleDependency,
-) {
-    let reason = match dependency {
-        IdleDependency::Routing => "queued_rest_route_read",
+    dependency: Dependency,
+) -> QueuedReach {
+    use QueuedReach::{NoCandidate, Ready, Wait};
+    let snapshot = mailbox_snapshot(shared, channel).await;
+    let present = |id| super::has_dispatch_marker(shared, provider, channel, id);
+    if let Dependency::RefusedMarker(id) = dependency {
+        if !present(id) || !shared.mailbox(channel)
+            .retire_refused_dispatch_marker(id, queue_persistence_context(shared, provider, channel)).await
+        {
+            return NoCandidate;
+        }
+        return if present(id) { Wait } else { Ready };
+    }
+    if let Dependency::Orphan(id, at) = dependency {
+        if snapshot.pending_user_dispatch != Some(id) || snapshot.pending_user_dispatch_since != Some(at) {
+            return NoCandidate;
+        }
+        return if snapshot.pending_user_dispatch_lease_held_by_caller { Wait }
+            else if present(id) { Ready } else { NoCandidate };
+    }
+    if !idle_queue_snapshot_has_pending_or_marker_backlog(shared, provider, channel, &snapshot) {
+        return NoCandidate;
+    }
+    let available = match dependency {
+        Dependency::BusyOffer => return queued_reach(None, shared, provider, channel, &snapshot).await,
+        Dependency::Routing => {
+            let Some(http) = shared.serenity_http_or_token_fallback() else { return Wait; };
+            let settings = shared.settings.read().await.clone();
+            let (route, unread) = session_runtime::validate_queue_channel_route(
+                &http, provider, &settings, channel, None,
+            ).await;
+            if route.is_err() && !unread {
+                return NoCandidate;
+            }
+            route.is_ok()
+        }
         #[cfg(unix)]
-        IdleDependency::Workspace => "queued_workspace_ready",
-        IdleDependency::HostReadiness => "queued_host_ready",
-        IdleDependency::RetryRecord => "queued_retry_record_read",
+        Dependency::Workspace => !queue_dispatch::canary_workspace::parked(shared, provider, channel).await,
+        Dependency::HostReadiness => !(shared.router_ports.promote_readiness_blocked)(shared, provider, channel).await,
+        Dependency::RetryRecord => automatic_queue_progression(shared, provider, channel, &snapshot)
+            != AutomaticQueueProgression::BlockedByUnreadableRetryState,
+        Dependency::Start(id) => return if snapshot.pending_user_dispatch == Some(id)
+            || snapshot.intervention_queue.first().is_some_and(|entry| entry.message_id == id)
+            || (snapshot.intervention_queue.is_empty() && present(id))
+        {
+            Ready
+        } else {
+            NoCandidate
+        },
+        Dependency::RefusedMarker(_) | Dependency::Orphan(_, _) => return NoCandidate,
     };
-    let Some(w) = track(shared, channel, reason) else { return; };
-    let provider = provider.clone();
-    super::super::task_supervisor::spawn_observed("queued_dependency_available", async move {
-        loop {
-            tokio::time::sleep(DEPENDENCY_RETRY_DELAY).await;
-            let Some(shared) = w.0.upgrade() else { return; };
-            if input_owner::closed::owned(&shared, channel).await {
-                return;
-            }
-            let snapshot = super::super::mailbox_snapshot(&shared, channel).await;
-            if !super::idle_queue_snapshot_has_pending_or_marker_backlog(&shared, &provider, channel, &snapshot) {
-                return;
-            }
-            let open = match dependency {
-                IdleDependency::Routing => {
-                    let Some(http) = shared.serenity_http_or_token_fallback() else { continue; };
-                    let settings = shared.settings.read().await.clone();
-                    let (routed, unavailable) = session_runtime::validate_queue_channel_route(
-                        &http, &provider, &settings, channel, None,
-                    ).await;
-                    if routed.is_err() && !unavailable {
-                        return;
-                    }
-                    routed.is_ok()
-                }
-                #[cfg(unix)]
-                IdleDependency::Workspace => !queue_dispatch::canary_workspace::parked(&shared, &provider, channel).await,
-                IdleDependency::HostReadiness => !(shared.router_ports.promote_readiness_blocked)(&shared, &provider, channel).await,
-                IdleDependency::RetryRecord => super::super::automatic_queue_progression(&shared, &provider, channel, &snapshot)
-                    != super::super::AutomaticQueueProgression::BlockedByUnreadableRetryState,
-            };
-            if open {
-                drop(w);
-                input_owner::closed::closed(&shared, &provider, channel, reason);
-                return;
-            }
-        }
-    });
-}
-
-
-pub(super) fn retry_refused_marker(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    channel: ChannelId,
-    message: MessageId,
-) {
-    let Some(w) = track(shared, channel, "queued_start_refusal_marker") else { return; };
-    let provider = provider.clone();
-    super::super::task_supervisor::spawn_observed("queued_start_refusal_marker", async move {
-        loop {
-            tokio::time::sleep(DEPENDENCY_RETRY_DELAY).await;
-            let Some(shared) = w.0.upgrade() else { return; };
-            if !super::has_dispatch_marker(&shared, &provider, channel, message) {
-                return;
-            }
-            if !shared.mailbox(channel).retire_refused_dispatch_marker(
-                message, super::super::queue_persistence_context(&shared, &provider, channel),
-            ).await {
-                return;
-            }
-            if !super::has_dispatch_marker(&shared, &provider, channel, message) {
-                drop(w);
-                input_owner::closed::closed(&shared, &provider, channel, "queued_start_refused");
-                return;
-            }
-        }
-    });
+    if available { Ready } else { Wait }
 }

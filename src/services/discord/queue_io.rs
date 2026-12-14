@@ -9,12 +9,14 @@ pub use input_owner::ingress as input_ingress;
 pub mod retained_notice;
 pub(in crate::services) use backstop::QueueKickSlot;
 pub(in crate::services::discord) use backstop::kick_queue_after_transition;
+#[cfg(any(test, feature = "test-support"))]
+pub use backstop::{
+    DEFERRED_IDLE_QUEUE_KICKOFF_INITIAL_DELAY, deferred_idle_queue_initial_presleep,
+};
 pub use backstop::{
     schedule_deferred_idle_queue_kickoff, schedule_deferred_idle_queue_kickoff_immediate,
     spawn_turn_completion_idle_queue_listener,
 };
-#[cfg(any(test, feature = "test-support"))]
-pub use backstop::{DEFERRED_IDLE_QUEUE_KICKOFF_INITIAL_DELAY, deferred_idle_queue_initial_presleep};
 
 #[cfg(any(test, feature = "test-support"))]
 #[path = "queue_io/cancel_reclaim_support_test.rs"]
@@ -324,10 +326,17 @@ pub fn schedule_race_loss_requeue_post_enqueue_idle_recheck(
     channel_id: ChannelId,
 ) {
     super::task_supervisor::spawn_observed("race_loss_requeue_idle_recheck", async move {
-        let Ok(transition_guard) = shared.session_transition_locks.lock(channel_id).try_lock_owned()
+        let Ok(transition_guard) = shared
+            .session_transition_locks
+            .lock(channel_id)
+            .try_lock_owned()
         else {
             kick_queue_after_transition(
-                &shared, &provider, channel_id, channel_id, "race_loss_requeue_transition_busy",
+                &shared,
+                &provider,
+                channel_id,
+                channel_id,
+                "race_loss_requeue_transition_busy",
             );
             return;
         };
@@ -355,8 +364,12 @@ pub fn schedule_race_loss_requeue_post_enqueue_idle_recheck(
 
         drop(transition_guard);
         kick_idle_queue_channel_if_context_available(
-            &shared, &provider, channel_id, "race_loss_requeue_idle_recheck",
-        ).await;
+            &shared,
+            &provider,
+            channel_id,
+            "race_loss_requeue_idle_recheck",
+        )
+        .await;
     });
 }
 
@@ -411,10 +424,17 @@ pub fn schedule_post_enqueue_idle_queue_kick(
         let snapshot = super::mailbox_snapshot(&shared, channel_id).await;
         if idle_queue_snapshot_has_kickable_backlog(&shared, &provider, channel_id, &snapshot) {
             kick_idle_queue_channel_if_context_available(
-                &shared, &provider, channel_id, "post_enqueue_idle_snapshot",
-            ).await;
+                &shared,
+                &provider,
+                channel_id,
+                "post_enqueue_idle_snapshot",
+            )
+            .await;
         } else if super::zombie_foreground_release::cancelled_foreground(&snapshot).is_some() {
-            super::zombie_foreground_release::release_cancelled_queue_anchor(&shared, &provider, channel_id, &snapshot).await;
+            super::zombie_foreground_release::release_cancelled_queue_anchor(
+                &shared, &provider, channel_id, &snapshot,
+            )
+            .await;
         } else {
             // A real turn holds the channel: only the busy-TUI paste may still run.
             let reason = "post_enqueue_queued_head";
@@ -439,9 +459,16 @@ pub(in crate::services::discord) async fn abandon_queued_start(
     lease: Option<&Arc<crate::services::turn_orchestrator::DispatchLease>>,
 ) -> bool {
     let abandoned = match lease {
-        Some(lease) => shared.mailbox(channel).abandon_pending_dispatch_if_lease_matches(
-            message, lease.clone(), super::queue_persistence_context(shared, provider, channel),
-        ).await,
+        Some(lease) => {
+            shared
+                .mailbox(channel)
+                .abandon_pending_dispatch_if_lease_matches(
+                    message,
+                    lease.clone(),
+                    super::queue_persistence_context(shared, provider, channel),
+                )
+                .await
+        }
         None => super::mailbox_abandon_pending_dispatch(shared, provider, channel, message).await,
     };
     if abandoned && !has_dispatch_marker(shared, provider, channel, message) {
@@ -449,7 +476,10 @@ pub(in crate::services::discord) async fn abandon_queued_start(
         return true;
     }
     if abandoned {
-        auto_queue_eligibility::retry_refused_marker(shared, provider, channel, message);
+        auto_queue_eligibility::wait_for_dependency(
+            shared, provider, channel, "queued_start_refused",
+            auto_queue_eligibility::Dependency::RefusedMarker(message),
+        );
     }
     false
 }
@@ -461,8 +491,13 @@ fn has_dispatch_marker(
     message: MessageId,
 ) -> bool {
     crate::services::turn_orchestrator::load_channel_pending_dispatch_marker_checked(
-        provider, &shared.token_hash, channel,
-    ).map_or(true, |value| value.is_some_and(|(marker, _)| marker.message_id == message))
+        provider,
+        &shared.token_hash,
+        channel,
+    )
+    .map_or(true, |value| {
+        value.is_some_and(|(marker, _)| marker.message_id == message)
+    })
 }
 
 pub async fn kick_idle_queue_channel_if_context_available(

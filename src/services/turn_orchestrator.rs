@@ -2050,14 +2050,15 @@ fn input_mailbox_step(
             reply,
         } => {
             state.last_persistence = Some(persistence);
-            let authorized = (!require_unreserved || state.pending_user_dispatch != Some(user_message_id))
+            let authorized = (!require_unreserved
+                || state.pending_user_dispatch != Some(user_message_id))
                 && dispatch_lease.as_ref().is_none_or(|lease| {
-                state.pending_user_dispatch == Some(user_message_id)
-                    && state
-                        .pending_user_dispatch_lease
-                        .as_ref()
-                        .is_some_and(|stored| Arc::ptr_eq(lease, stored))
-            });
+                    state.pending_user_dispatch == Some(user_message_id)
+                        && state
+                            .pending_user_dispatch_lease
+                            .as_ref()
+                            .is_some_and(|stored| Arc::ptr_eq(lease, stored))
+                });
             if authorized {
                 abandon_pending_dispatch_reservation(
                     &mut state,

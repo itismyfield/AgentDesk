@@ -43,16 +43,22 @@ pub(super) async fn acquire_after_redirect_or_requeue(
             if queued_drain {
                 #[cfg(unix)]
                 if crate::services::discord::queue_io::input_owner::closed::owned(
-                    shared, original_channel_id,
-                ).await {
+                    shared,
+                    original_channel_id,
+                )
+                .await
+                {
                     let (waker, lock) = (
-                        shared.clone(), shared.session_transition_locks.lock(channel_id),
+                        shared.clone(),
+                        shared.session_transition_locks.lock(channel_id),
                     );
                     lock.after_release(original_channel_id, move || {
                         tokio::spawn(async move {
                             crate::services::discord::router::wake_installed_owner(
-                                &waker, original_channel_id,
-                            ).await;
+                                &waker,
+                                original_channel_id,
+                            )
+                            .await;
                         });
                     });
                 }

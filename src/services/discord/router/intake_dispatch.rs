@@ -519,7 +519,9 @@ async fn enqueue_live_submission(
     .await;
     if outcome.enqueued {
         super::super::queue_io::schedule_post_enqueue_idle_queue_kick(
-            deps.shared.clone(), submission.provider.clone(), channel_id,
+            deps.shared.clone(),
+            submission.provider.clone(),
+            channel_id,
         );
     }
     Some(outcome)

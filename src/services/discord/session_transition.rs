@@ -46,10 +46,7 @@ impl<'a, S: SessionTransitionHost> SessionTransitionLease<'a, S> {
         channel: ChannelId,
         guard: &'a SessionTransitionGuard,
     ) -> Result<Self, SessionTransitionBusy> {
-        if !Arc::ptr_eq(
-            &guard.lock,
-            &shared.transition_locks().lock(channel),
-        ) {
+        if !Arc::ptr_eq(&guard.lock, &shared.transition_locks().lock(channel)) {
             return Err(SessionTransitionBusy);
         }
         Ok(Self {
@@ -66,10 +63,7 @@ impl<'a, S: SessionTransitionHost> SessionTransitionLease<'a, S> {
         };
         std::ptr::eq(self.shared, shared)
             && self.channel == channel
-            && Arc::ptr_eq(
-                &guard.lock,
-                &shared.transition_locks().lock(channel),
-            )
+            && Arc::ptr_eq(&guard.lock, &shared.transition_locks().lock(channel))
     }
 }
 
@@ -177,20 +171,28 @@ impl SessionTransitionLock {
 
     pub fn try_lock_owned(self: Arc<Self>) -> Result<SessionTransitionGuard, TryLockError> {
         let guard = self.inner.clone().try_lock_owned()?;
-        Ok(SessionTransitionGuard { guard: Some(guard), lock: self })
+        Ok(SessionTransitionGuard {
+            guard: Some(guard),
+            lock: self,
+        })
     }
 
     pub async fn lock_owned(self: Arc<Self>) -> SessionTransitionGuard {
         let mut transition = CancelledAcquire(Some(self.clone()));
         let guard = self.inner.clone().lock_owned().await;
         transition.0 = None;
-        SessionTransitionGuard { guard: Some(guard), lock: self }
+        SessionTransitionGuard {
+            guard: Some(guard),
+            lock: self,
+        }
     }
 
     pub fn after_release(&self, channel: ChannelId, wake: impl FnOnce() + Send + 'static) {
         let mut wakes = self.wakes.lock().unwrap_or_else(|e| e.into_inner());
         match self.inner.try_lock() {
-            Err(_) => { wakes.insert(channel, Box::new(wake)); }
+            Err(_) => {
+                wakes.insert(channel, Box::new(wake));
+            }
             Ok(free) => {
                 drop(free);
                 drop(wakes);

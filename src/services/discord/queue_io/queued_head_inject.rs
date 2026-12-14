@@ -138,12 +138,20 @@ pub async fn try_busy(
     .emit();
     match attempt {
         InjectAttempt::Injected { .. } | InjectAttempt::NotSent(super::human_input::RECONCILED) => {
-            super::schedule_post_enqueue_idle_queue_kick(deps.shared.clone(), provider.clone(), channel);
+            super::schedule_post_enqueue_idle_queue_kick(
+                deps.shared.clone(),
+                provider.clone(),
+                channel,
+            );
             return true;
         }
         InjectAttempt::NotSent(super::human_input::TRANSITION_BUSY) => {
             super::kick_queue_after_transition(
-                deps.shared, provider, channel, channel, "queued_inject_transition_released",
+                deps.shared,
+                provider,
+                channel,
+                channel,
+                "queued_inject_transition_released",
             );
             return true;
         }

@@ -465,9 +465,14 @@ async fn finalize_cleanup_if_same_turn(
     let deleted = same_turn && cleanup.delete_state_if_allowed(provider, state);
     if should_detach_after_cleanup(same_turn, deleted) {
         detach_abandoned_placeholder_controller(shared, state).await;
-        if cleanup.wake_after_delete && let Some(channel) = opt_channel_id(state.channel_id) {
+        if cleanup.wake_after_delete
+            && let Some(channel) = opt_channel_id(state.channel_id)
+        {
             super::super::queue_io::input_owner::closed::closed(
-                shared, provider, channel, "placeholder_sweeper_abandon",
+                shared,
+                provider,
+                channel,
+                "placeholder_sweeper_abandon",
             );
         }
     }
@@ -525,9 +530,14 @@ pub async fn finalize_owner_dead_cleanup_if_same_turn(
     let deleted = same_turn && cleanup.delete_state_if_allowed(provider, state);
     if should_detach_after_cleanup(same_turn, deleted) {
         detach_abandoned_placeholder_controller(shared, state).await;
-        if cleanup.wake_after_delete && let Some(channel) = opt_channel_id(state.channel_id) {
+        if cleanup.wake_after_delete
+            && let Some(channel) = opt_channel_id(state.channel_id)
+        {
             super::super::queue_io::input_owner::closed::closed(
-                shared, provider, channel, "placeholder_sweeper_abandon",
+                shared,
+                provider,
+                channel,
+                "placeholder_sweeper_abandon",
             );
         }
     }

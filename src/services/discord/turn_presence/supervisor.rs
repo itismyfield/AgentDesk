@@ -595,8 +595,8 @@ impl<E: Effects> Supervisor<E> {
                     None => "unknown",
                 };
                 let mut presence = lock(presence);
-                let still = presence.activity == Activity::Idle
-                    && presence.woken_head == Some(head);
+                let still =
+                    presence.activity == Activity::Idle && presence.woken_head == Some(head);
                 if still && presence.queue_held.is_none() {
                     tracing::warn!(
                         channel,
@@ -747,11 +747,18 @@ fn wake(
         presence.last_kick_at = Some(now);
         presence.kickoffs_total += 1;
         presence.woken_head = Some(head);
-        actions.push(if owned { Action::WakeOwner } else { Action::Kickoff });
+        actions.push(if owned {
+            Action::WakeOwner
+        } else {
+            Action::Kickoff
+        });
     }
-    if !token && presence.queue_held.is_none()
+    if !token
+        && presence.queue_held.is_none()
         && presence.woken_head == Some(head)
-        && presence.last_kick_at.is_some_and(|at| now.duration_since(at) >= HELD_CHECK_AFTER)
+        && presence
+            .last_kick_at
+            .is_some_and(|at| now.duration_since(at) >= HELD_CHECK_AFTER)
     {
         actions.push(Action::CheckHeld(head));
     }

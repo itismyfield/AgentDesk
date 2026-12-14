@@ -65,11 +65,14 @@ impl QueuedRestoreOwner {
             tracing::error!(provider = self.provider.as_str(), channel_id = self.channel_id.get(),
                 refusal_reason = ?restored.refusal_reason, persistence_error = ?restored.persistence_error,
                 "queued busy owner retains payload until authorized durable restore succeeds");
-            tokio::time::sleep(std::time::Duration::from_secs(60))
-                .await;
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
         }
         super::super::super::queue_io::kick_queue_after_transition(
-            deps.shared, &self.provider, held_channel, self.channel_id, "queued_transition_released",
+            deps.shared,
+            &self.provider,
+            held_channel,
+            self.channel_id,
+            "queued_transition_released",
         );
         super::super::IntakeExecution::Deferred
     }
@@ -96,7 +99,14 @@ pub(crate) async fn admit_queued_intake(
     let decision = decision_queue::begin(pool, channel_id.get(), intervention).await;
     if decision == decision_queue::Dequeued::Closed {
         let abandon = super::super::super::queue_io::abandon_queued_start;
-        let _ = abandon(deps.shared, &provider, channel_id, intervention.message_id, dispatch_lease.as_ref()).await;
+        let _ = abandon(
+            deps.shared,
+            &provider,
+            channel_id,
+            intervention.message_id,
+            dispatch_lease.as_ref(),
+        )
+        .await;
         return QueuedAdmissionDisposition::ClosedDecision;
     }
     let journaled = match decision {
@@ -227,10 +237,9 @@ pub(crate) async fn admit_queued_intake(
             )
             .await;
             if restored.persistence_error.is_some() || (restored.enqueued && unread_custody) {
-                super::super::super::queue_io::auto_queue_eligibility::retry_preserved_start(
-                    deps.shared, &submission.provider, channel_id, intervention.message_id,
-                    "queued_admission_dependency_error",
-                );
+                use super::super::super::queue_io::auto_queue_eligibility::{Dependency, wait_for_dependency};
+                wait_for_dependency(deps.shared, &submission.provider, channel_id,
+                    "queued_admission_dependency_error", Dependency::Start(intervention.message_id));
             }
             if !restored.enqueued {
                 tracing::error!(

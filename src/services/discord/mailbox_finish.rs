@@ -250,7 +250,10 @@ pub async fn unwind_unstarted_turn(
     super::saturating_decrement_global_active(shared);
     if finish.has_pending {
         super::queue_io::input_owner::closed::closed(
-            shared, &shared.provider, channel_id, "pre_bridge_unwind",
+            shared,
+            &shared.provider,
+            channel_id,
+            "pre_bridge_unwind",
         );
     }
     true

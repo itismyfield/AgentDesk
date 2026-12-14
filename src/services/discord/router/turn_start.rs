@@ -146,7 +146,13 @@ pub(in crate::services::discord) async fn claim_reserved_headless_turn(
     reservation: &HeadlessTurnReservation,
     (provider, role_id): (ProviderKind, Option<String>),
     front: Option<crate::services::turn_orchestrator::OwnerFront>,
-) -> Result<(crate::services::discord::session_transition::SessionTransitionGuard, Arc<CancelToken>), HeadlessTurnStartError> {
+) -> Result<
+    (
+        crate::services::discord::session_transition::SessionTransitionGuard,
+        Arc<CancelToken>,
+    ),
+    HeadlessTurnStartError,
+> {
     let channel = channel_id.get();
     let transition = shared.session_transition_locks.acquire(channel_id).await;
     let transition = transition.map_err(|_| {
@@ -479,7 +485,9 @@ impl IntakeRuntimeTransition {
     }
 
     /// The held channel lock, lent to a recovery that must not block its own intake.
-    pub(in crate::services::discord) fn guard(&self) -> &crate::services::discord::session_transition::SessionTransitionGuard {
+    pub(in crate::services::discord) fn guard(
+        &self,
+    ) -> &crate::services::discord::session_transition::SessionTransitionGuard {
         &self._guard
     }
 

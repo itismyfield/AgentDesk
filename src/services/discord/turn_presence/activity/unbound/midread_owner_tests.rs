@@ -723,7 +723,11 @@ async fn supervisor_drains_pair(
             producers.completion_blocked() > 0,
             "the fixture barrier must hold an actual completion kick"
         );
-        assert!(producers.requests().contains(&"finalize epilogue transition fence"));
+        assert!(
+            producers
+                .requests()
+                .contains(&"finalize epilogue transition fence")
+        );
         assert!(!producers.requests().contains(&"turn_presence_idle"));
         assert_eq!(supervisor.state()["kickoffs_total"], 1);
         assert_eq!(supervisor.state()["generation"], baseline["generation"]);

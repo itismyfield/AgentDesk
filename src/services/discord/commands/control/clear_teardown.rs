@@ -4,8 +4,8 @@ pub(in crate::services::discord) mod execution_cleanup;
 
 use std::sync::Arc;
 
-use poise::serenity_prelude as serenity;
 use crate::services::discord::session_transition::SessionTransitionGuard;
+use poise::serenity_prelude as serenity;
 
 use super::super::super::SharedData;
 use super::{ClearReport, ManagedSessionClearBehavior, managed_session_clear_behavior};

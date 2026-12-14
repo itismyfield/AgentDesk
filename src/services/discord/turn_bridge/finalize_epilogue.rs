@@ -119,7 +119,10 @@ pub async fn finalize_and_drain_queued_turns(
                             "QUEUE-GUARD: session transition owns channel; preserving queued head"
                         );
                         super::super::queue_io::kick_queue_after_transition(
-                            &shared_owned, &bot_owner_provider, channel_id, channel_id,
+                            &shared_owned,
+                            &bot_owner_provider,
+                            channel_id,
+                            channel_id,
                             "finalize epilogue transition fence",
                         );
                         MailboxTakeNextSoftOutcome::default()

@@ -156,8 +156,12 @@ async fn release_cancelled(
     snapshot: &crate::services::discord::ChannelMailboxSnapshot,
 ) -> bool {
     crate::services::discord::zombie_foreground_release::release_cancelled_queue_anchor(
-        shared, &ProviderKind::Claude, channel, snapshot,
-    ).await
+        shared,
+        &ProviderKind::Claude,
+        channel,
+        snapshot,
+    )
+    .await
 }
 
 #[tokio::test(flavor = "current_thread", start_paused = true)]
@@ -177,7 +181,10 @@ async fn cancelled_anchor_is_rechecked_on_later_slow_backstop_cycle() {
     wait_idle(&shared, channel).await;
     assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 0);
     assert_eq!(
-        format!("{:?}", shared.mailbox(channel).snapshot().await.intervention_queue),
+        format!(
+            "{:?}",
+            shared.mailbox(channel).snapshot().await.intervention_queue
+        ),
         queue_before
     );
 }
@@ -326,8 +333,12 @@ async fn matching_residue_inserted_after_terminal_evidence_preserves_its_owner()
         .guarded_finish_residues()
         .insert(channel, residue);
     barrier.release();
-    assert!(!tokio::time::timeout(Duration::from_secs(10), release)
-        .await.unwrap().unwrap());
+    assert!(
+        !tokio::time::timeout(Duration::from_secs(10), release)
+            .await
+            .unwrap()
+            .unwrap()
+    );
     assert_owner_kept(&shared, channel, &token, &queue_before).await;
     assert_eq!(release_support::finish_status(channel), None);
     assert_eq!(
@@ -346,8 +357,8 @@ async fn matching_residue_inserted_after_terminal_evidence_preserves_its_owner()
 
 mod waiting_input_cancel {
     use super::*;
-    use crate::services::discord::health::{HealthRegistry, register_inject_runtime};
     use crate::services::discord::health::waiting_inputs::WaitingCancelReport;
+    use crate::services::discord::health::{HealthRegistry, register_inject_runtime};
     use crate::services::provider::CancelToken;
     use crate::services::turn_orchestrator::queued_head::v2::Owner;
     use crate::services::turn_orchestrator::{

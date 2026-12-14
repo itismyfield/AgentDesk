@@ -195,23 +195,39 @@ pub(in crate::services::discord) fn request(
                         return;
                     }
                     tokio::time::sleep(Duration::from_secs(60)).await;
-                    if super::herdr_row_end::owner::server_replaced_hold(&shared, &provider, channel)
-                        .await.is_none() {
+                    if super::herdr_row_end::owner::server_replaced_hold(
+                        &shared, &provider, channel,
+                    )
+                    .await
+                    .is_none()
+                    {
                         break;
                     }
                 }
             }
         }
         observed_success(&shared, channel.get());
-        tracing::info!(provider = provider.as_str(), channel_id = channel.get(), "herdr_server_replaced settled");
+        tracing::info!(
+            provider = provider.as_str(),
+            channel_id = channel.get(),
+            "herdr_server_replaced settled"
+        );
         super::schedule_deferred_idle_queue_kickoff_immediate(
-            shared, provider, channel, "herdr_server_replaced",
+            shared,
+            provider,
+            channel,
+            "herdr_server_replaced",
         );
     });
 }
 
 /// Warns the failure and counts it while the recovery still holds its claim.
-fn recovery_failed(shared: &SharedData, provider: &ProviderKind, channel: ChannelId, error: &str) -> bool {
+fn recovery_failed(
+    shared: &SharedData,
+    provider: &ProviderKind,
+    channel: ChannelId,
+    error: &str,
+) -> bool {
     tracing::warn!(
         provider = provider.as_str(),
         channel_id = channel.get(),

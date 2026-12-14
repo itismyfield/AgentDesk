@@ -174,8 +174,16 @@ async fn kickoff_guard_skip_preserves_queue_for_active_owner() {
                 after.intervention_queue[0].message_id.get(),
                 queued_user_msg_id
             );
-            assert!(!shared.restart.deferred_hook_channels.contains_key(&channel_id));
-            assert!(after.cancel_token.is_some(), "the exact active owner still holds the queue");
+            assert!(
+                !shared
+                    .restart
+                    .deferred_hook_channels
+                    .contains_key(&channel_id)
+            );
+            assert!(
+                after.cancel_token.is_some(),
+                "the exact active owner still holds the queue"
+            );
         },
     )
     .await;

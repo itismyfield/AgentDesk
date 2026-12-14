@@ -447,12 +447,18 @@ mod idle_queue_backlog_tests {
 
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
             loop {
-                if mailbox_snapshot(&shared, channel_id).await.cancel_token.is_some() {
+                if mailbox_snapshot(&shared, channel_id)
+                    .await
+                    .cancel_token
+                    .is_some()
+                {
                     break;
                 }
                 tokio::task::yield_now().await;
             }
-        }).await.expect("the cleanup release wakes queued work");
+        })
+        .await
+        .expect("the cleanup release wakes queued work");
         yield_backstop_tasks().await;
 
         assert_eq!(
@@ -484,7 +490,6 @@ mod idle_queue_backlog_tests {
             0,
             "no backstop guard remains after the successor starts work"
         );
-
     }
 
     #[allow(clippy::await_holding_lock)]
@@ -779,7 +784,9 @@ mod idle_queue_backlog_tests {
             while cancel_backstop_test_support::completion_listener_lag_count() == before {
                 tokio::task::yield_now().await;
             }
-        }).await.expect("lagged receiver completed a full reconciliation");
+        })
+        .await
+        .expect("lagged receiver completed a full reconciliation");
     }
 
     #[tokio::test(flavor = "current_thread", start_paused = true)]
@@ -792,15 +799,24 @@ mod idle_queue_backlog_tests {
         let a = MessageId::new(4_024_293);
         let b = MessageId::new(4_024_294);
         let user = UserId::new(4_024_295);
-        assert!(mailbox_try_start_turn(&shared, channel, Arc::new(CancelToken::new()), user, a).await);
-        shared.mailbox(channel).replace_queue(
-            vec![user_intervention(b.get(), "next queued turn")],
-            queue_persistence_context(&shared, &provider, channel),
-        ).await;
+        assert!(
+            mailbox_try_start_turn(&shared, channel, Arc::new(CancelToken::new()), user, a).await
+        );
+        shared
+            .mailbox(channel)
+            .replace_queue(
+                vec![user_intervention(b.get(), "next queued turn")],
+                queue_persistence_context(&shared, &provider, channel),
+            )
+            .await;
         let completion = cancel_backstop_test_support::KickoffCompletion::install(channel);
         spawn_turn_completion_idle_queue_listener(shared.clone(), provider.clone());
         yield_backstop_tasks().await;
-        let transition = shared.session_transition_locks.lock(channel).lock_owned().await;
+        let transition = shared
+            .session_transition_locks
+            .lock(channel)
+            .lock_owned()
+            .await;
         let refused = Arc::new(tokio::sync::Notify::new());
         let seen = refused.clone();
         let (send, mut receive) = tokio::sync::oneshot::channel();
@@ -814,27 +830,55 @@ mod idle_queue_backlog_tests {
                 }
                 let taken = crate::services::discord::idle_queue_take_next_soft_if_ready(
                     &shared, &provider, channel,
-                ).await;
+                )
+                .await;
                 let Some(item) = taken.intervention else {
                     seen.notify_one();
                     return Some(IdleQueueKickoffChannelOutcome { started: false });
                 };
                 assert_eq!(item.message_id, b);
                 let started = mailbox_try_start_turn(
-                    &shared, channel, Arc::new(CancelToken::new()), item.author_id, item.message_id,
-                ).await;
+                    &shared,
+                    channel,
+                    Arc::new(CancelToken::new()),
+                    item.author_id,
+                    item.message_id,
+                )
+                .await;
                 assert!(started);
-                send.lock().unwrap().take().expect("only one kick").send(()).unwrap();
+                send.lock()
+                    .unwrap()
+                    .take()
+                    .expect("only one kick")
+                    .send(())
+                    .unwrap();
                 Some(IdleQueueKickoffChannelOutcome { started })
             })
         }));
-        assert!(mailbox_finish_turn(&shared, &provider, channel).await.has_pending);
-        tokio::time::timeout(std::time::Duration::from_secs(5), refused.notified()).await.unwrap();
-        assert_eq!(receive.try_recv(), Err(tokio::sync::oneshot::error::TryRecvError::Empty));
-        assert_eq!(mailbox_snapshot(&shared, channel).await.intervention_queue[0].message_id, b);
+        assert!(
+            mailbox_finish_turn(&shared, &provider, channel)
+                .await
+                .has_pending
+        );
+        tokio::time::timeout(std::time::Duration::from_secs(5), refused.notified())
+            .await
+            .unwrap();
+        assert_eq!(
+            receive.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+        );
+        assert_eq!(
+            mailbox_snapshot(&shared, channel).await.intervention_queue[0].message_id,
+            b
+        );
         drop(transition);
-        tokio::time::timeout(std::time::Duration::from_secs(5), receive).await.unwrap().unwrap();
-        completion.processed(0, std::time::Duration::from_secs(5)).await;
+        tokio::time::timeout(std::time::Duration::from_secs(5), receive)
+            .await
+            .unwrap()
+            .unwrap();
+        completion
+            .processed(0, std::time::Duration::from_secs(5))
+            .await;
         let snapshot = mailbox_snapshot(&shared, channel).await;
         assert_eq!(snapshot.active_user_message_id, Some(b));
         assert!(snapshot.intervention_queue.is_empty());
@@ -938,7 +982,12 @@ mod idle_queue_backlog_tests {
         )
         .await;
 
-        schedule_deferred_idle_queue_kickoff_immediate(shared.clone(), provider.clone(), channel_id, "after_eligible_dispatch");
+        schedule_deferred_idle_queue_kickoff_immediate(
+            shared.clone(),
+            provider.clone(),
+            channel_id,
+            "after_eligible_dispatch",
+        );
         yield_backstop_tasks().await;
         let snapshot = mailbox_snapshot(&shared, channel_id).await;
         assert_eq!(

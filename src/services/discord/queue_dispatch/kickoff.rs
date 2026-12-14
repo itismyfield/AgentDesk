@@ -2,7 +2,7 @@
 use super::super::*;
 use crate::services::cluster::intake_turn::IntakeExecution;
 use crate::services::discord::queue_io::auto_queue_eligibility::{
-    IdleDependency, retry_orphan_expiry, retry_preserved_start, wait_for_idle_dependency,
+    Dependency, retry_orphan_expiry, wait_for_dependency,
 };
 use crate::services::discord::queue_io::transport::IntakeDeps;
 use crate::services::discord::shared_state::{PortFuture, QueuedAdmission, QueuedRun};
@@ -43,7 +43,9 @@ pub(in crate::services::discord) fn kickoff_queue_channel<'a>(
     lane: KickoffLane,
 ) -> PortFuture<'a, IdleQueueKickoffChannelOutcome> {
     // Boxed so the futures of callers that await a kickoff stay small.
-    Box::pin(kickoff_queue_channel_inner(deps, provider, channel_id, lane))
+    Box::pin(kickoff_queue_channel_inner(
+        deps, provider, channel_id, lane,
+    ))
 }
 
 async fn kickoff_queue_channel_inner(
@@ -63,7 +65,8 @@ async fn kickoff_queue_channel_inner(
     if super::super::zombie_foreground_release::cancelled_foreground(&snapshot).is_some() {
         super::super::zombie_foreground_release::release_cancelled_queue_anchor(
             shared, provider, channel_id, &snapshot,
-        ).await;
+        )
+        .await;
         return IdleQueueKickoffChannelOutcome::default();
     }
 
@@ -89,7 +92,7 @@ async fn kickoff_queue_channel_inner(
                 reason
             );
             if unavailable {
-                wait_for_idle_dependency(shared, provider, channel_id, IdleDependency::Routing);
+                wait_for_dependency(shared, provider, channel_id, "queued_rest_route_read", Dependency::Routing);
             }
             return IdleQueueKickoffChannelOutcome::default();
         }
@@ -128,12 +131,12 @@ async fn kickoff_queue_channel_inner(
 
     #[cfg(unix)]
     if queue_dispatch::canary_workspace::parked(shared, provider, channel_id).await {
-        wait_for_idle_dependency(shared, provider, channel_id, IdleDependency::Workspace);
+        wait_for_dependency(shared, provider, channel_id, "queued_workspace_ready", Dependency::Workspace);
         return IdleQueueKickoffChannelOutcome::default();
     }
 
     if (shared.router_ports.promote_readiness_blocked)(shared, provider, channel_id).await {
-        wait_for_idle_dependency(shared, provider, channel_id, IdleDependency::HostReadiness);
+        wait_for_dependency(shared, provider, channel_id, "queued_host_ready", Dependency::HostReadiness);
         return IdleQueueKickoffChannelOutcome::default();
     }
 
@@ -151,14 +154,21 @@ async fn kickoff_queue_channel_inner(
             error = %error,
             "KICKOFF: preserving queued turn after pending-queue persistence failure"
         );
-        if let Some(input) = fresh_snapshot.intervention_queue.first().map(|input| input.message_id)
-            .or(fresh_snapshot.pending_user_dispatch).or_else(|| {
+        if let Some(input) = fresh_snapshot
+            .intervention_queue
+            .first()
+            .map(|input| input.message_id)
+            .or(fresh_snapshot.pending_user_dispatch)
+            .or_else(|| {
                 crate::services::turn_orchestrator::load_channel_pending_dispatch_marker(
-                    provider, &shared.token_hash, channel_id,
-                ).map(|(marker, _)| marker.message_id)
+                    provider,
+                    &shared.token_hash,
+                    channel_id,
+                )
+                .map(|(marker, _)| marker.message_id)
             })
         {
-            retry_preserved_start(shared, provider, channel_id, input, "queued_start_persistence_error");
+            wait_for_dependency(shared, provider, channel_id, "queued_start_persistence_error", Dependency::Start(input));
         }
         return IdleQueueKickoffChannelOutcome::default();
     }
@@ -238,7 +248,14 @@ async fn kickoff_queue_channel_inner(
             // A Decision start that failed after its journal is closed: it never runs again.
             if queue_io::decision_drain::queued::origin(&intervention).is_some() {
                 let abandon = queue_io::abandon_queued_start;
-                let _ = abandon(shared, provider, channel_id, intervention.message_id, dispatch_lease.as_ref()).await;
+                let _ = abandon(
+                    shared,
+                    provider,
+                    channel_id,
+                    intervention.message_id,
+                    dispatch_lease.as_ref(),
+                )
+                .await;
                 drop(dispatch_lease);
                 return IdleQueueKickoffChannelOutcome { started: false };
             }
@@ -280,7 +297,7 @@ async fn kickoff_queue_channel_inner(
             }
             drop(dispatch_lease);
             if restored.enqueued || restored.persistence_error.is_some() {
-                retry_preserved_start(shared, provider, channel_id, input, "queued_dispatch_execution_error");
+                wait_for_dependency(shared, provider, channel_id, "queued_dispatch_execution_error", Dependency::Start(input));
             }
             IdleQueueKickoffChannelOutcome { started: false }
         }
@@ -372,9 +389,7 @@ pub async fn kickoff_idle_queues_with_deps(
             QueuedReach::Ready => {
                 channels_to_kick.push((channel_id, KickoffLane::QueuedOnly(reason)))
             }
-            QueuedReach::Wait => queue_io::auto_queue_eligibility::retry_dependency_read(
-                shared, provider, channel_id, reason,
-            ),
+            QueuedReach::Wait => wait_for_dependency(shared, provider, channel_id, reason, Dependency::BusyOffer),
             QueuedReach::Closed | QueuedReach::NoCandidate => {}
         }
     }

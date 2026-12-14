@@ -223,7 +223,8 @@ fn bang_stop_with_dead_bridge_parks_then_owner_runs_q_once() {
         let pane = ProbePane::new(&h, &tmux);
         pane.pane("dead");
         h.deliver_user_message(queued, Q).await.unwrap();
-        let kickoff = queue_io::cancel_backstop_test_support::KickoffCompletion::install(h.channel_id);
+        let kickoff =
+            queue_io::cancel_backstop_test_support::KickoffCompletion::install(h.channel_id);
         h.deliver_user_message(stop, "!stop").await.unwrap();
         assert!(token.cancelled.load(Ordering::SeqCst));
         assert!(
@@ -238,9 +239,18 @@ fn bang_stop_with_dead_bridge_parks_then_owner_runs_q_once() {
                 .as_ref()
                 .is_some_and(|now| Arc::ptr_eq(now, &token))
         );
-        assert!(kickoff.started_requests() > 0, "the cancellation schedules its own evaluation");
+        assert!(
+            kickoff.started_requests() > 0,
+            "the cancellation schedules its own evaluation"
+        );
         kickoff.processed(0, WAIT).await;
-        assert!(h.mailbox().await.cancel_token.as_ref().is_some_and(|now| Arc::ptr_eq(now, &token)));
+        assert!(
+            h.mailbox()
+                .await
+                .cancel_token
+                .as_ref()
+                .is_some_and(|now| Arc::ptr_eq(now, &token))
+        );
         assert_eq!(queued_ids(&h).await, vec![queued]);
         assert_eq!(h.provider_inputs().concat().matches(Q).count(), 0);
         token.bind_unmanaged_session_name(&tmux);

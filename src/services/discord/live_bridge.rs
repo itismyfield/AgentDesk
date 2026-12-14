@@ -14,7 +14,6 @@ use crate::services::provider::{CancelToken, ProviderKind};
 use poise::serenity_prelude::ChannelId;
 
 type Key = (PathBuf, String, u64);
-type RecoveryWake = Box<dyn FnOnce() + Send>;
 static SLOTS: LazyLock<Mutex<HashMap<Key, Weak<Slot>>>> = LazyLock::new(Mutex::default);
 pub const START_WAIT: Duration = Duration::from_secs(5);
 
@@ -23,7 +22,7 @@ pub struct Slot {
     deferred: Mutex<Option<DriftState>>,
     pub gate: Arc<RwLock<()>>,
     originals: Mutex<Vec<Weak<OriginalRegistration>>>,
-    after_recovery: Mutex<Option<RecoveryWake>>,
+    wait_for_recovery_exit: std::sync::atomic::AtomicBool,
 }
 
 impl Slot {
@@ -55,39 +54,23 @@ pub struct OriginalRegistration {
 #[derive(Clone)]
 pub struct RecoveryRegistration {
     slot: Option<Arc<Slot>>,
-    _permit: Option<Arc<RecoveryPermit>>,
-}
-
-struct RecoveryPermit {
-    guard: Option<OwnedRwLockWriteGuard<()>>,
-    slot: Arc<Slot>,
-}
-
-impl Drop for RecoveryPermit {
-    fn drop(&mut self) {
-        drop(self.guard.take());
-        let wake = self.slot.after_recovery.lock().unwrap_or_else(|e| e.into_inner()).take();
-        if let Some(wake) = wake {
-            wake();
-        }
-    }
+    _permit: Option<Arc<OwnedRwLockWriteGuard<()>>>,
 }
 
 fn kick_after_recovery(shared: &Arc<SharedData>, provider: &ProviderKind, channel: ChannelId) {
+    use std::sync::atomic::Ordering;
     let slot = slot(provider, channel.get());
-    let (shared, provider) = (shared.clone(), provider.clone());
-    let wake = move || {
-        super::queue_io::input_owner::closed::closed(&shared, &provider, channel, "original_bridge_recovery_released");
-    };
-    let mut pending = slot.after_recovery.lock().unwrap_or_else(|e| e.into_inner());
-    match slot.gate.try_read() {
-        Err(_) => *pending = Some(Box::new(wake)),
-        Ok(ready) => {
-            drop(ready);
-            drop(pending);
-            wake();
+    if slot.wait_for_recovery_exit.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let (shared, provider) = (Arc::downgrade(shared), provider.clone());
+    super::task_supervisor::spawn_observed("original_bridge_recovery_exit", async move {
+        drop(slot.gate.read().await);
+        slot.wait_for_recovery_exit.store(false, Ordering::Release);
+        if let Some(shared) = shared.upgrade() {
+            super::queue_io::input_owner::closed::closed(&shared, &provider, channel, "original_bridge_recovery_released");
         }
-    };
+    });
 }
 
 tokio::task_local! {
@@ -161,7 +144,7 @@ pub fn slot(provider: &ProviderKind, channel_id: u64) -> Arc<Slot> {
         deferred: Mutex::default(),
         gate: Arc::new(RwLock::new(())),
         originals: Mutex::default(),
-        after_recovery: Mutex::default(),
+        wait_for_recovery_exit: Default::default(),
     });
     *slot = Arc::downgrade(&new);
     new
@@ -285,8 +268,14 @@ async fn register_for_turn(
         Ok(registration) => Ok(registration),
         Err(()) => {
             let deferred = defer_unstarted_turn(
-                shared, provider, state, cancel, requeue_on_deferral, "original_bridge_start_deferred",
-            ).await;
+                shared,
+                provider,
+                state,
+                cancel,
+                requeue_on_deferral,
+                "original_bridge_start_deferred",
+            )
+            .await;
             if deferred {
                 kick_after_recovery(shared, provider, ChannelId::new(state.channel_id));
             }
@@ -424,10 +413,9 @@ fn admit_recovery(
         }
     })?;
     slot.clear_deferred();
-    let permit = Arc::new(RecoveryPermit { guard: Some(permit), slot: slot.clone() });
     Ok(RecoveryRegistration {
         slot: Some(slot),
-        _permit: Some(permit),
+        _permit: Some(Arc::new(permit)),
     })
 }
 
