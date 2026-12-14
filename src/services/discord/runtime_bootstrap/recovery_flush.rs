@@ -73,7 +73,6 @@ pub(super) fn run_bot_spawn_recovery_and_flush_restart_reports(
                     &provider_for_restore,
                 )
                 .await;
-                cleanup_orphan_tmux_sessions(&shared_for_tmux2).await;
 
                 // Clean up recovery markers
                 super::tmux::clear_recovery_handled_channels(&shared_for_tmux2).await;
