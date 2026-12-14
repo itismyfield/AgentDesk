@@ -22,7 +22,7 @@ use serde_json::json;
 
 mod idle_candidates;
 pub use idle_candidates::{
-    CandidatePage, CandidateReply, IdleCleanupScan, idle_cleanup_candidates,
+    CandidatePage, CandidateReply, IdleCleanupScan, idle_cleanup_candidates, kill_tmux_session_impl,
 };
 
 #[path = "dispatched_sessions/canonical_identity.rs"]
@@ -38,7 +38,7 @@ pub use output::tmux_output;
 
 #[path = "dispatched_sessions/tmux_cleanup.rs"]
 mod tmux_cleanup;
-pub use tmux_cleanup::kill_tmux_session_impl;
+use tmux_cleanup::kill_tmux_session_impl as finish_legacy_idle_cleanup;
 mod current_key;
 pub use current_key::current_session_key_pg;
 
@@ -424,7 +424,7 @@ pub struct KillTmuxOptions {
 /// NOT clear inflight state. It is only safe to call on sessions whose
 /// `active_dispatch_id IS NULL` (i.e. nothing in flight); the idle-kill policy
 /// already enforces that for its `idleSessions` query.
-pub async fn kill_tmux_session<R>(
+pub async fn kill_tmux_session<R: session_host::herdr_host::HostedIdlePort>(
     State(state): State<AppState<R>>,
     headers: HeaderMap,
     Path(session_key): Path<String>,
