@@ -209,6 +209,7 @@ impl RoutineProcessPort for HealthRegistry {
 
 impl ResumeRuntimePort for HealthRegistry {
     type Runtime = SharedData;
+    type TransitionGuard = crate::services::discord::session_transition::SessionTransitionGuard;
 
     fn resume_runtime_for_channel<'a>(
         &'a self,
@@ -242,8 +243,7 @@ impl ResumeRuntimePort for HealthRegistry {
     fn acquire_session_transition(
         shared: &SharedData,
         channel_id: ChannelId,
-    ) -> BoxFuture<'_, Option<crate::services::discord::session_transition::SessionTransitionGuard>>
-    {
+    ) -> BoxFuture<'_, Option<Self::TransitionGuard>> {
         Box::pin(async move {
             shared
                 .session_transition_locks

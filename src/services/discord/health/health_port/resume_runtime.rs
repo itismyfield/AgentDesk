@@ -8,6 +8,7 @@ use crate::services::provider::ProviderKind;
 
 pub trait ResumeRuntimePort: Send + Sync {
     type Runtime: Send + Sync;
+    type TransitionGuard: Send + 'static;
 
     fn resume_runtime_for_channel<'a>(
         &'a self,
@@ -29,7 +30,7 @@ pub trait ResumeRuntimePort: Send + Sync {
     fn acquire_session_transition(
         shared: &Self::Runtime,
         channel_id: ChannelId,
-    ) -> BoxFuture<'_, Option<crate::services::discord::session_transition::SessionTransitionGuard>>;
+    ) -> BoxFuture<'_, Option<Self::TransitionGuard>>;
 
     fn retain_resume_runtime_owner_before_teardown(
         shared: &Self::Runtime,

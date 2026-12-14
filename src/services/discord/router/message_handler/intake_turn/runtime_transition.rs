@@ -33,7 +33,6 @@ pub(super) async fn acquire_after_redirect_or_requeue(
         (queued_drain, route),
     ) = requeue;
     // Busy queued drains return their already owned uploads to the restore owner.
-    // Fresh input keeps the durable tail enqueue.
     let admitted = try_intake_runtime_transition_after_redirect(shared, channel_id, fallback_state)
         .await
         .ok();
