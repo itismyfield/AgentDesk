@@ -4,9 +4,9 @@
 
 [상태 차트](tool-card-projection.chart.mmd) · [TLA+ 모델](WriterToolCardProjection.tla) · [TLC 구성](WriterToolCardProjection.cfg)
 
-## #8800 호출 시간과 편집
+## #8800 호출 시간과 편집 · #8964 2초 공통 창
 
-첫 호출이 3초 마감을 시작한다. 여덟 번째 호출, 마감, 본문 또는 기존 전사 경계에서 묶음을 닫는다. 닫힌 묶음의 멤버를 원장에 먼저 저장한다. 결과는 원장의 `Posted` 메시지 ID에 3초 단위로 반영한다. 재생으로 복구한 묶음 경계와 메시지 ID는 그대로 유지되며 묶음당 게시 횟수는 최대 한 번이다.
+Claude와 Codex 모두 첫 호출이 2초 마감을 시작한다. 여덟 번째 호출, 마감, 본문 또는 기존 전사 경계에서 묶음을 닫는다. 닫힌 묶음의 멤버를 원장에 먼저 저장한다. 결과는 원장의 `Posted` 메시지 ID에 같은 2초 창으로 묶어 반영한다. 재생으로 복구한 묶음 경계와 메시지 ID는 그대로 유지되며 묶음당 게시 횟수는 최대 한 번이다.
 
 열린 묶음, 기록 전 닫힌 묶음, 보내지 못한 편집은 [pieces.rs:457](../../../src/services/tui_o/writer/pieces.rs#L457)의 `tool_card_debt`로 세어 [actor.rs:622](../../../src/services/tui_o/writer/actor.rs#L622)의 진행 부채와 [actor.rs:634](../../../src/services/tui_o/writer/actor.rs#L634)의 미전달 부채에 더한다. 편집이 남은 채널은 전달 완료로 보이지 않는다. TLA+ 모델은 게시와 메시지 ID 정산, 편집과 편집 정산을 아직 한 전이로 묶는다.
 
