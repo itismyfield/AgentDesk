@@ -57,6 +57,55 @@ fn native_records(provider: ShadowProvider) -> (Vec<Vec<u8>>, &'static str) {
 }
 
 #[tokio::test(start_paused = true)]
+async fn claude_and_codex_cards_close_at_two_seconds() {
+    use std::time::Duration;
+    use tokio::time::{Instant, advance};
+
+    for (provider, call_index) in [(ShadowProvider::Claude, 0), (ShadowProvider::Codex, 1)] {
+        let (records, native_key) = native_records(provider);
+        let mut deriver =
+            UnitDeriver::new(8_800_005, provider).with_tool_cards(pieces::ToolCardInputs {
+                known: Default::default(),
+                recorded_cards: Default::default(),
+                switch: Arc::new(|| true),
+            });
+        let mut start = 0;
+        for line in &records[..=call_index] {
+            let end = start + line.len() as u64;
+            let derived = deriver.derive(&CapturedRecord {
+                start,
+                end,
+                line: line.clone(),
+            });
+            assert!(
+                derived
+                    .iter()
+                    .all(|item| matches!(item, Derived::Excluded { .. })),
+                "{provider:?}: {derived:?}"
+            );
+            start = end;
+        }
+        let cards = deriver.cards.as_mut().unwrap();
+        advance(Duration::from_millis(1_999)).await;
+        assert!(cards.expire(Instant::now()).is_empty(), "{provider:?}");
+        advance(Duration::from_millis(1)).await;
+        let closed = cards.expire(Instant::now());
+        let [Derived::Piece(piece)] = closed.as_slice() else {
+            panic!("{provider:?}: {closed:?}");
+        };
+        assert_eq!(piece.unit_key.native_key, format!("{native_key}#card"));
+        assert_eq!(piece.tool_card_members, [native_key]);
+        assert!(cards.expire(Instant::now()).is_empty());
+
+        cards.resolve("tool-call", Some(false));
+        advance(Duration::from_millis(1_999)).await;
+        assert!(cards.edits.due(Instant::now()).is_empty());
+        advance(Duration::from_millis(1)).await;
+        assert_eq!(cards.edits.due(Instant::now()), [piece.unit_key.clone()]);
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn replayed_three_minute_tool_posts_by_three_seconds_without_another_record() {
     use std::time::Duration;
     use tokio::time::{Instant, advance};
@@ -99,14 +148,16 @@ async fn replayed_three_minute_tool_posts_by_three_seconds_without_another_recor
     let first = Instant::now();
     let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Claude, bindings);
     tokio::task::yield_now().await;
-    for _ in 0..3 {
-        advance(Duration::from_secs(1)).await;
-        tokio::task::yield_now().await;
-    }
-    assert_eq!(Instant::now() - first, Duration::from_secs(3));
+    advance(Duration::from_secs(1)).await;
+    tokio::task::yield_now().await;
+    assert!(harness.port.posts().is_empty());
+    advance(Duration::from_secs(1)).await;
+    tokio::task::yield_now().await;
+    let elapsed = Instant::now() - first;
+    assert_eq!(elapsed, Duration::from_secs(2));
     assert_eq!(harness.port.posts(), ["-# ▸ Bash  cargo check  ?"]);
 
-    advance(Duration::from_secs(177)).await;
+    advance(Duration::from_secs(180) - elapsed).await;
     append(&path, &records[1]);
     halt(stop, task).await;
 }
@@ -150,7 +201,7 @@ async fn replay_edits_the_posted_card_once_for_two_late_results() {
     harness.gate.acquired();
     let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Claude, bindings.clone());
     tokio::task::yield_now().await;
-    for _ in 0..3 {
+    for _ in 0..2 {
         advance(Duration::from_secs(1)).await;
         tokio::task::yield_now().await;
     }
@@ -179,8 +230,6 @@ async fn replay_edits_the_posted_card_once_for_two_late_results() {
     advance(Duration::from_secs(1)).await;
     append(&path, &result("two", true));
     wake();
-    tokio::task::yield_now().await;
-    advance(Duration::from_secs(1)).await;
     tokio::task::yield_now().await;
     assert!(harness.port.edits.lock().unwrap().is_empty());
     let debt =
