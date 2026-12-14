@@ -105,8 +105,7 @@ async fn native_9054_foreign_prompt_cancels_input_with_meta_before_reply_live_an
 }
 
 #[tokio::test]
-async fn native_9054_two_foreign_prompts_cancel_input_live_and_after_boot_pg()
- {
+async fn native_9054_two_foreign_prompts_cancel_input_live_and_after_boot_pg() {
     let second = serde_json::json!({"type":"user","uuid":"foreign2","sessionId":"native","message":{"content":"두 번째 입력"}});
     foreign_prompt_cancels_unanswered_input(90540104, FOREIGN_PROMPT.into(), Some(second)).await;
 }
