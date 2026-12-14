@@ -2459,6 +2459,7 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/claude/herdr_turn.rs`
 - `src/services/claude_tui/hook_relay/ordered_queue.rs`
 - `src/services/codex.rs`
+- `src/services/codex/herdr_turn.rs`
 - `src/services/codex_tmux_wrapper.rs`
 - `src/services/codex_tui/input.rs`
 - `src/services/discord/commands/control.rs`
