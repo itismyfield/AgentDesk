@@ -70,8 +70,8 @@ mod readers;
 mod replay_order;
 mod scoped;
 pub(crate) mod transition;
-use fork_lineage::Lineage;
 pub use super::binding::bound_source;
+use fork_lineage::Lineage;
 pub use owe::Owe;
 use owe::Reader;
 

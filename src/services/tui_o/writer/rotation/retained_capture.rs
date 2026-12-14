@@ -257,7 +257,8 @@ impl<B: BindingEvents> Sources<B> {
         if projection.consumed(source.1, tail.end) {
             return;
         }
-        if serde_json::from_slice::<serde_json::Value>(&tail.line).is_err_and(|error| error.is_eof())
+        if serde_json::from_slice::<serde_json::Value>(&tail.line)
+            .is_err_and(|error| error.is_eof())
         {
             projection.advance_bytes(source.1, tail);
         } else {
@@ -336,7 +337,6 @@ impl<B: BindingEvents> Sources<B> {
     }
 }
 
-
 fn owe_end(
     deriver: &mut UnitDeriver,
     owed: &mut impl Owe,
@@ -369,12 +369,17 @@ pub fn replay_ended_body(
     if start.max(stored) > len {
         return None;
     }
-    let cuts: BTreeMap<_, _> = ends.iter().map(|end| (end.cutoff, end.end_id.clone())).collect();
+    let cuts: BTreeMap<_, _> = ends
+        .iter()
+        .map(|end| (end.cutoff, end.end_id.clone()))
+        .collect();
     let mut boundaries = BTreeSet::from([start, stored, len]);
     boundaries.extend(cuts.keys().copied());
     let mut capture = SourceCapture::open(source.clone(), 0).ok()?;
     let mut deriver = UnitDeriver::new(event.channel_id, event.provider);
-    deriver.restart_projection().install_verified(ends, source)?;
+    deriver
+        .restart_projection()
+        .install_verified(ends, source)?;
     let mut sources = Sources::new(event.channel_id, event.provider, Arc::new(BindingLog));
     let key = source_key(source);
     let scope = (source, key.as_str());
@@ -387,7 +392,9 @@ pub fn replay_ended_body(
         }
         while capture.read_through() < boundary {
             let before = capture.read_through();
-            let CaptureOutcome::Batch(batch) = capture.poll((boundary - before).min(MAX_READ_BYTES)) else {
+            let CaptureOutcome::Batch(batch) =
+                capture.poll((boundary - before).min(MAX_READ_BYTES))
+            else {
                 return None;
             };
             if capture.read_through() <= before || Instant::now() >= deadline {
@@ -399,7 +406,9 @@ pub fn replay_ended_body(
             drain_body(&mut owed, &mut body, boundary > start)?;
         }
         if capture.captured_through() != boundary {
-            let verified = deriver.restart_projection().tail(source, capture.captured_through());
+            let verified = deriver
+                .restart_projection()
+                .tail(source, capture.captured_through());
             let tail = capture.take_tail(snapshot).ok()?;
             let origin = match verified {
                 Some((record, origin)) if tail == *record => Some(origin),

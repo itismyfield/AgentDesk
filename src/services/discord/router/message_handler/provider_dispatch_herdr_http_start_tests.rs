@@ -826,7 +826,10 @@ enum ExitTranscript {
 fn execution_gone(terminal: Option<bool>, foreign: bool, transcript: ExitTranscript) {
     use ExitTranscript::*;
     let residual = transcript == PendingTail;
-    let no_opener = matches!(transcript, TruncatedWithoutOpener | SummaryWithoutOpener | AssistantAfterClosedTurn);
+    let no_opener = matches!(
+        transcript,
+        TruncatedWithoutOpener | SummaryWithoutOpener | AssistantAfterClosedTurn
+    );
     let review_case = transcript != Ordinary && !residual;
     let tag = match (terminal, foreign) {
         (None, _) if residual => "residual",
@@ -861,14 +864,19 @@ fn execution_gone(terminal: Option<bool>, foreign: bool, transcript: ExitTranscr
     );
     let prior_end = if no_opener {
         let previous = (chrono::Utc::now() - chrono::Duration::minutes(1)).to_rfc3339();
-        append(&started.path, &[
-            json!({"type":"user","uuid":uuid(),"sessionId":started.session,"timestamp":previous,
+        append(
+            &started.path,
+            &[
+                json!({"type":"user","uuid":uuid(),"sessionId":started.session,"timestamp":previous,
                 "message":{"role":"user","content":"the previous turn"}}),
-            json!({"type":"system","subtype":"turn_duration","sessionId":started.session,
+                json!({"type":"system","subtype":"turn_duration","sessionId":started.session,
                 "timestamp":previous,"durationMs":100}),
-        ]);
+            ],
+        );
         Some(std::fs::metadata(&started.path).unwrap().len())
-    } else { None };
+    } else {
+        None
+    };
     let gate = Arc::new(OutputGate::default());
     inflight::install_turn_start_sink();
     let intake = Intake::with_launch(
@@ -890,7 +898,10 @@ fn execution_gone(terminal: Option<bool>, foreign: bool, transcript: ExitTranscr
                 .into();
         }
         // The native Enter writes a user row; the later shell launch command does not.
-        if !no_opener && params["keys"] == json!(["enter"]) && params["text"].as_str().is_none_or(str::is_empty) {
+        if !no_opener
+            && params["keys"] == json!(["enter"])
+            && params["text"].as_str().is_none_or(str::is_empty)
+        {
             append(
                 &path,
                 &[json!({"type":"user","uuid":uuid(),"sessionId":session,

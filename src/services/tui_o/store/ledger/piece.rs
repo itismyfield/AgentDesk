@@ -28,7 +28,8 @@ impl PieceRecord {
 
         matches!(self.outcome, Some(PieceOutcome::Posted(id)) if id != 0)
             && (self.payload == payload
-                || (thinking_label && payload.strip_prefix(THINKING_LABEL) == Some(self.payload.as_str())))
+                || (thinking_label
+                    && payload.strip_prefix(THINKING_LABEL) == Some(self.payload.as_str())))
     }
 
     pub(crate) fn has_nonblank_payload(&self) -> bool {

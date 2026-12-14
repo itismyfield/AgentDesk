@@ -3,7 +3,9 @@ use std::path::Path;
 
 use crate::services::provider::ProviderKind;
 use crate::services::tui_o::shadow::{ShadowProvider, SourceBinding};
-use crate::services::tui_o::writer::binding::{BindingEvent, BindingEvents, BindingLog, bound_source};
+use crate::services::tui_o::writer::binding::{
+    BindingEvent, BindingEvents, BindingLog, bound_source,
+};
 use crate::services::tui_o::writer::input_facts::InputFacts;
 use crate::services::tui_o::writer::restart_end::durable_for_binding;
 

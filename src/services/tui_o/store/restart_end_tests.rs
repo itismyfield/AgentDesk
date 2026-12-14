@@ -197,7 +197,10 @@ fn ended_body_replay_applies_the_previous_unterminated_cut_at_turn_start() {
     prior.prefix_hash = hex::encode(Sha256::digest(&first));
     prior.native_turn_id = Some("first".into());
     let before = Fingerprint::path(&prior.source).unwrap();
-    assert_eq!(append_observed(root.path(), &prior, Some(&before)), Ok(Appended::Durable));
+    assert_eq!(
+        append_observed(root.path(), &prior, Some(&before)),
+        Ok(Appended::Durable)
+    );
     fs::OpenOptions::new()
         .append(true)
         .open(&prior.source.path)
@@ -214,7 +217,10 @@ fn ended_body_replay_applies_the_previous_unterminated_cut_at_turn_start() {
         native_turn_id: Some("second".into()),
         ..prior.clone()
     };
-    assert_eq!(append_observed(root.path(), &end, Some(&stamp)), Ok(Appended::Durable));
+    assert_eq!(
+        append_observed(root.path(), &end, Some(&stamp)),
+        Ok(Appended::Durable)
+    );
     let at = chrono::Utc::now();
     let event = BindingEvent {
         seq: prior.binding_seq,
@@ -228,11 +234,19 @@ fn ended_body_replay_applies_the_previous_unterminated_cut_at_turn_start() {
             new: BindingTarget::Source(prior.source.clone()),
             cause: BindingCause::Startup,
             parent_hint: None,
-            evidence: BindingEvidence { hook_event: "SessionStart".into(), received_at: at, reclaims: false },
+            evidence: BindingEvidence {
+                hook_event: "SessionStart".into(),
+                received_at: at,
+                reclaims: false,
+            },
         },
     };
     let history = std::slice::from_ref(&event);
-    let binding = SourceBinding { channel_id: prior.channel, provider: prior.provider, source: prior.source.clone() };
+    let binding = SourceBinding {
+        channel_id: prior.channel,
+        provider: prior.provider,
+        source: prior.source.clone(),
+    };
     let ends = durable_for_binding(root.path(), history, &binding, event.seq).unwrap();
     let cursor = Cursor {
         source: prior.source,
@@ -241,18 +255,23 @@ fn ended_body_replay_applies_the_previous_unterminated_cut_at_turn_start() {
         retired: false,
         transition_cleanup: None,
     };
-    let replay = || replay_ended_body(
-        &event,
-        history,
-        &cursor,
-        (start, &stamp),
-        IDENTITY_VERSION,
-        ends.clone(),
-        tokio::time::Instant::now() + std::time::Duration::from_secs(1),
-    );
+    let replay = || {
+        replay_ended_body(
+            &event,
+            history,
+            &cursor,
+            (start, &stamp),
+            IDENTITY_VERSION,
+            ends.clone(),
+            tokio::time::Instant::now() + std::time::Duration::from_secs(1),
+        )
+    };
     let pieces = replay().unwrap();
     assert_eq!(pieces.len(), 1);
-    assert_eq!(pieces[0].payload, "only this response belongs to the new turn");
+    assert_eq!(
+        pieces[0].payload,
+        "only this response belongs to the new turn"
+    );
 
     let saved = cursor.source.path.with_extension("saved");
     fs::rename(&cursor.source.path, &saved).unwrap();

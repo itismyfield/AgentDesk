@@ -68,16 +68,21 @@ fn delivery_status(
     if pieces.is_empty() {
         return Body::Notice;
     }
-    let requested: Vec<_> = pieces.iter().map(|p| (p.unit_key.clone(), p.index)).collect();
+    let requested: Vec<_> = pieces
+        .iter()
+        .map(|p| (p.unit_key.clone(), p.index))
+        .collect();
     let posted =
         delivery_evidence::local_batches(root, channel, &requested, deadline, |range, ledger| {
             pieces[range].iter().all(|piece| {
-                ledger.latest_piece(&piece.unit_key, piece.index).is_some_and(|(_, record)| {
-                    record.matches_posted_payload(
-                        &piece.payload,
-                        matches!(piece.reply, Some(ReplyRef::Thinking(_, true))),
-                    )
-                })
+                ledger
+                    .latest_piece(&piece.unit_key, piece.index)
+                    .is_some_and(|(_, record)| {
+                        record.matches_posted_payload(
+                            &piece.payload,
+                            matches!(piece.reply, Some(ReplyRef::Thinking(_, true))),
+                        )
+                    })
             })
         });
     match (posted.is_some(), draining) {
