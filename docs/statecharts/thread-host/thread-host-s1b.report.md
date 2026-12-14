@@ -258,7 +258,7 @@ The `S2ExecAll` and `S2ExecMain` results above describe the model. The Rust regr
 | `src/services/discord/queue_io/input_owner/claude_handoff.rs:273` | Uses `next_is_herdr`. |
 | `src/services/discord/router/intake_gate/busy_inject.rs:110` | Uses `next_is_herdr`. |
 | `src/services/discord/turn_presence/activity/unbound/completed_scheduled.rs:162` | Uses `next_is_herdr`. |
-| `src/services/discord/router/message_handler/headless_turn/isolated_context_thread_tests.rs:376` | Exercises `next_is_herdr` for a thread. |
+| [당시 thread context 시험](https://github.com/itismyfield/AgentDesk/blob/80fd088005872462e1af934d1950cf055523fd22/src/services/discord/router/message_handler/headless_turn/isolated_context_thread_tests.rs#L376) | Exercises `next_is_herdr` for a thread. |
 | `src/services/turn_host.rs:167,177,214,384,409,673` | Turn selection, read-only observation and admission retain the existing policy. |
 | `src/services/session_host/host_decision.rs:75,86,105,151` | Command, cleanup and input query the current execution. |
 | `src/services/session_host/thread_launch.rs:46,60` | Observation-based launch judgement exercised in `src/services/session_host/host_decision_tests.rs:57`. S2-W owns the operational connection. |

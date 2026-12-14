@@ -4,7 +4,6 @@
 PINNED_RESOLVER_TEST_ONLY_FILES = frozenset(
     {
         "src/services/discord/turn_bridge/replay_policy.rs",
-        "src/services/discord/router/intake_dispatch/tests/final_guards.rs",
         "src/services/discord/queue_io/cancel_reclaim_support_test.rs",
         "src/services/discord/turn_bridge/cancel_backstop_test_support.rs",
         "src/services/discord/zombie_foreground_release/cancel_backstop_test_support.rs",

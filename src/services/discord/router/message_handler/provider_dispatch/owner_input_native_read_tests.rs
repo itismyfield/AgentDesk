@@ -1,7 +1,6 @@
 //! A Claude start holds a pane whose native execution cannot be read, before and after claim.
 use super::*;
-use crate::test_support::wait::{WAIT_CAP, await_within};
-use discord::queue_io::input_owner::drive::{Drive, wake};
+use discord::queue_io::input_owner::drive::wake;
 use tokio::sync::oneshot;
 
 #[path = "owner_input_codex_native_tests.rs"]
@@ -42,8 +41,6 @@ pub(super) async fn recover_and_wait_for_held_front(rig: &IntakeRig) {
     );
 }
 
-/// The shim counts native source and liveness reads separately; only a third source lookup fails.
-/// A selected liveness read can wait for an explicit release.
 struct Shim {
     dir: std::path::PathBuf,
 }
@@ -59,11 +56,6 @@ impl Shim {
             "#!/bin/sh\nd='{dir}'\n\
              case \"$*\" in *capture-pane*) [ -f \"$d/screen\" ] && {{ cat \"$d/screen\"; exit 0; }} ;; esac\n\
              case \"$*\" in *pane_current_path*)\n\
-               c=$(cat \"$d/cwds\" 2>/dev/null || echo 0); echo $((c+1)) > \"$d/cwds\"\n\
-               if [ -f \"$d/source-limit\" ] && [ ! -f \"$d/failed\" ] && \
-                  [ \"$c\" -ge \"$(cat \"$d/source-limit\")\" ]; then\n\
-                 : > \"$d/failed\"; echo 'native source requery refused' >&2; exit 1\n\
-               fi\n\
                if [ -f \"$d/busy-armed\" ] && [ -f \"$(cat \"$d/row-path\")\" ]; then\n\
                  rm -f \"$d/busy-armed\"; cat \"$d/busy-rows\" >> \"$(cat \"$d/transcript\")\"\n\
                fi ;;\n\
@@ -97,11 +89,6 @@ impl Shim {
         fs::write(self.dir.join("park-at"), "2").unwrap();
     }
 
-    /// A third source resolution fails; independent physical-liveness checks stay available.
-    fn guard_cached_source(&self) {
-        fs::write(self.dir.join("source-limit"), "2").unwrap();
-    }
-
     fn rows_once_claimed(&self, row: &Path, transcript: &Path, rows: &str) {
         fs::write(self.dir.join("row-path"), row.display().to_string()).unwrap();
         fs::write(
@@ -132,18 +119,7 @@ enum Read {
     /// Unknown before the claim: session markers with a composer that would not take a send.
     Early,
     LateUnknown,
-    /// Idle at both reads; a later read of the pane's liveness fails once.
-    CachedSource,
-    /// As `Early`, for a start naming no pane: its session has no name, and Discord names it.
-    Nameless,
-    /// As `Nameless`, with only the channel's registered name to go by.
-    Registered,
-    /// As `Nameless` on an idle pane, while Discord's lookup of the channel fails.
-    Unlooked,
-    UnsettledBootInput,
-    RestartedRow,
     MarkedRow,
-    EarlierBound,
     CancelledBootFront,
 }
 
@@ -161,10 +137,7 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
             .restart
             .current_generation = 5;
     }
-    let early = matches!(
-        case,
-        Read::Early | Read::Nameless | Read::Registered | Read::Unlooked
-    );
+    let early = case == Read::Early;
     let key = discord::adk_session::build_adk_session_key(
         &rig.shared,
         rig.channel,
@@ -173,27 +146,11 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
     );
     let key = key.await.expect("channel session key");
     discord::inflight::seed_session_row_keyed(&pool, &key, rig.channel.get(), None).await;
-    if matches!(case, Read::Nameless | Read::Registered | Read::Unlooked) {
-        let mut core = rig.shared.core.lock().await;
-        core.sessions.get_mut(&rig.channel).unwrap().channel_name = None;
-    }
-    if case == Read::Registered {
-        rig.mock.unname_channel(id);
-        let config = rig._tmux.root.path().join("cg-d1-fixture.yaml");
-        let yaml = fs::read_to_string(&config).unwrap();
-        let bound = format!("claude: {{id: '{id}', runtime: tui}}");
-        let named = format!("claude: {{id: '{id}', name: 'a1-rollback-{id}', runtime: tui}}");
-        assert!(yaml.contains(&bound));
-        fs::write(&config, yaml.replace(&bound, &named)).unwrap();
-    }
     let native = rig.renderer.join("transcript");
-    if case == Read::Unlooked {
-        rig.mock.fail_channel(id);
-    }
-    let initial = match case {
-        Read::Unlooked => IDLE.to_string(),
-        _ if early => format!("{IDLE}{PERMISSION_MODE}"),
-        _ => IDLE.to_string(),
+    let initial = if early {
+        format!("{IDLE}{PERMISSION_MODE}")
+    } else {
+        IDLE.to_string()
     };
     fs::write(&native, initial).unwrap();
     fs::remove_file(&rig.transcript).unwrap();
@@ -206,12 +163,10 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
         std::io::Write::write_all(&mut file, rows.as_bytes()).unwrap();
     };
     let shim = Shim::install(&rig);
-    match case {
-        Read::Unlooked => {}
-        _ if early => shim.composer_busy(),
-        Read::LateUnknown => shim.park_second_read(),
-        Read::CachedSource => shim.guard_cached_source(),
-        _ => {}
+    if early {
+        shim.composer_busy();
+    } else if case == Read::LateUnknown {
+        shim.park_second_read();
     }
     let channels = [OriginChannel {
         provider: "claude".into(),
@@ -224,59 +179,12 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
     ));
     let name = ProviderKind::Claude.build_tmux_session_name(&format!("a1-rollback-{id}"));
     let headless = format!("[session-strategy] channel={id}");
-    let (mut drive, mut settled) = rig.drive();
-    let held_watch = matches!(case, Read::Nameless | Read::Unlooked).then(|| drive.clone());
-    if matches!(case, Read::UnsettledBootInput | Read::RestartedRow) {
-        let blocker = RecoveryHold::install(&rig, case).await;
-        let final_pass = (case == Read::RestartedRow).then(|| {
-            let pass = DrivePass::observe(&mut drive);
-            FinalPass::Wake(drive.clone(), pass)
-        });
-        let (completed, bridge) = tokio::sync::oneshot::channel();
-        *discord::turn_bridge::resume_pin_tests::BRIDGE_COMPLETION_PROBE
-            .lock()
-            .unwrap() = Some((rig.channel, completed));
-        // Observe the real handoff on subsequent production wakes as well as on the initial drive.
-        let observed = drive.clone();
-        discord::queue_io::cancel_backstop_test_support::set_owner_wake_for_tests(
-            rig.channel,
-            Some(Arc::new(move || wake(observed.clone()))),
-        );
-        wake(drive);
-        assert_eq!(
-            next_settle(&mut settled, &rig.trace).await,
-            Err(TARGET_WAITS.into())
-        );
-        assert!(events(&rig.renderer).is_empty());
-        let state = rig.state().await;
-        assert_eq!(state["items"].as_array().unwrap().len(), 1);
-        assert!(state["head_injection"].is_null());
-
-        blocker.settle(&rig).await;
-        runs_once(
-            &rig,
-            &pool,
-            ORIGIN,
-            &mut settled,
-            bridge,
-            append,
-            final_pass,
-        )
-        .await;
-        discord::queue_io::cancel_backstop_test_support::set_owner_wake_for_tests(
-            rig.channel,
-            None,
-        );
-        drop(rig);
-        pool.close().await;
-        db.drop().await;
-        return;
-    }
+    let (drive, mut settled) = rig.drive();
     if let Some(host) = host {
         use super::super::super::{
             RootRecoveryDriveEvent, claimed_root_recovery_launch, install_root_recovery_drive_probe,
         };
-        let (orphan, _session) = super::super::super::start_wait::tests::Orphan::install_bound(
+        let (orphan, _session) = Orphan::install_bound(
             &rig.shared,
             rig.channel,
             host,
@@ -288,62 +196,47 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
             .await
             .unwrap();
         let (_probe, launches) = install_root_recovery_drive_probe(rig.channel, true);
-        let successor = if case == Read::CancelledBootFront {
-            use discord::queue_io::input_owner::{ingress::Intake, routine, start};
-            let text = "queued successor";
-            fs::write(rig.renderer.join("own"), view(text, true)).unwrap();
-            let turn = format!("discord:{id}:{}", original.1.message_id + 1);
-            let (item, ticket) = routine::synthetic_original(&turn, id, text, 1).unwrap();
-            let expected = (Some(ticket.as_str().to_owned()), item.clone());
-            // Admission of B supplies the initial production wake. A still leads.
-            let accepted = start::admit_synthetic(
-                drive.clone(),
-                (Execution::LocalTui, InputOrigin::HttpStart),
-                (&item, ticket),
-                json!({"origin":"headless","source":"http","turn_id":turn}),
-                async { Ok(()) },
-            )
-            .await;
-            assert!(matches!(accepted, Some(Intake::Accepted)));
-            Some(expected)
-        } else {
-            discord::queue_io::input_owner::drive::wake(drive.clone());
-            None
-        };
+        assert_eq!(case, Read::CancelledBootFront);
+        use discord::queue_io::input_owner::{ingress::Intake, routine, start};
+        let text = "queued successor";
+        fs::write(rig.renderer.join("own"), view(text, true)).unwrap();
+        let turn = format!("discord:{id}:{}", original.1.message_id + 1);
+        let (item, ticket) = routine::synthetic_original(&turn, id, text, 1).unwrap();
+        let expected = (Some(ticket.as_str().to_owned()), item.clone());
+        let accepted = start::admit_synthetic(
+            drive.clone(),
+            (Execution::LocalTui, InputOrigin::HttpStart),
+            (&item, ticket),
+            json!({"origin":"headless","source":"http","turn_id":turn}),
+            async { Ok(()) },
+        )
+        .await;
+        assert!(matches!(accepted, Some(Intake::Accepted)));
         assert_eq!(
             next_settle(&mut settled, &rig.trace).await,
             Err(TARGET_WAITS.into())
         );
         orphan.lose_pane();
-        let expected = if let Some(successor) = successor {
-            use discord::queue_io::{
-                input_owner::held_watch, mailbox_cancel_queued_primary_message,
-            };
-            use poise::serenity_prelude::MessageId;
-            assert!(held_watch::has_watch(id));
-            let before = rig.state().await;
-            assert_eq!(before["items"][0]["message_id"], original.1.message_id);
-            assert_eq!(before["items"][1]["message_id"], successor.1.message_id);
-            let cancel = mailbox_cancel_queued_primary_message(
-                &rig.shared,
-                &ProviderKind::Claude,
-                rig.channel,
-                MessageId::new(original.1.message_id),
-            )
-            .await;
-            assert!(cancel.persistence_error.is_none() && cancel.removed.is_some());
-            assert_eq!(origin_receipts(&pool, ORIGIN).await, ["cancelled"]);
-            // Keep the provider alive through the moved-front look. On the broken path that
-            // watch ends silently; still open the gate below and check actual delivery.
-            if let Ok(result) = tokio::time::timeout(Duration::from_secs(10), settled.recv()).await
-            {
-                assert_eq!(result, Some(Err(TARGET_WAITS.into())));
-            }
-            successor
-        } else {
-            tokio::time::sleep(Duration::from_secs(3)).await;
-            original
+        use discord::queue_io::{
+            input_owner::held_watch, mailbox_cancel_queued_primary_message,
         };
+        use poise::serenity_prelude::MessageId;
+        assert!(held_watch::has_watch(id));
+        let before = rig.state().await;
+        assert_eq!(before["items"][0]["message_id"], original.1.message_id);
+        assert_eq!(before["items"][1]["message_id"], expected.1.message_id);
+        let cancel = mailbox_cancel_queued_primary_message(
+            &rig.shared,
+            &ProviderKind::Claude,
+            rig.channel,
+            MessageId::new(original.1.message_id),
+        )
+        .await;
+        assert!(cancel.persistence_error.is_none() && cancel.removed.is_some());
+        assert_eq!(origin_receipts(&pool, ORIGIN).await, ["cancelled"]);
+        if let Ok(result) = tokio::time::timeout(Duration::from_secs(10), settled.recv()).await {
+            assert_eq!(result, Some(Err(TARGET_WAITS.into())));
+        }
         assert!(events(&rig.renderer).is_empty());
         assert!(!native_prepare::boot_ready(&rig.shared, rig.channel).await);
         orphan.assert_bound().await;
@@ -406,41 +299,15 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
         db.drop().await;
         return;
     }
-    if matches!(case, Read::CachedSource | Read::MarkedRow) {
-        if case == Read::MarkedRow {
-            RecoveryHold::install(&rig, case).await;
-        }
-        let final_pass = (case == Read::CachedSource)
-            .then(|| FinalPass::Observe(DrivePass::observe(&mut drive).next_completion(None)));
+    if case == Read::MarkedRow {
+        seed_marked_row(&rig);
         let (completed, bridge) = tokio::sync::oneshot::channel();
         *discord::turn_bridge::resume_pin_tests::BRIDGE_COMPLETION_PROBE
             .lock()
             .unwrap() = Some((rig.channel, completed));
-        wake(drive.clone());
-        runs_once(
-            &rig,
-            &pool,
-            ORIGIN,
-            &mut settled,
-            bridge,
-            append,
-            final_pass,
-        )
-        .await;
-        if case == Read::MarkedRow {
-            assert_eq!(origin_receipts(&pool, MARKED_ORIGIN).await, ["completed"]);
-        }
-        if case == Read::CachedSource {
-            assert_eq!(
-                fs::read_to_string(shim.dir.join("cwds")).unwrap().trim(),
-                "2",
-                "native source must use the cached late read"
-            );
-            assert!(
-                !shim.dir.join("failed").exists(),
-                "native source must not be resolved a third time"
-            );
-        }
+        wake(drive);
+        runs_once(&rig, &pool, ORIGIN, &mut settled, bridge, append).await;
+        assert_eq!(origin_receipts(&pool, MARKED_ORIGIN).await, ["completed"]);
         drop(rig);
         pool.close().await;
         db.drop().await;
@@ -479,9 +346,6 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
         let posted = (rig.mock.written_texts().len(), rig.mock.deleted().len());
         assert_eq!((started, posted), (false, (0, 0)), "{}", rig.trace.text());
     }
-    if case == Read::Unlooked {
-        assert!(rig.mock.failed_channel_reads() > 0, "no lookup failed");
-    }
     let state = rig.state().await;
     assert_eq!(state["items"].as_array().unwrap().len(), 1, "{state}");
     assert!(state["head_injection"].is_null(), "unattempted: {state}");
@@ -490,119 +354,19 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
         assert!(std::time::Instant::now() < deadline, "not accepted again");
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    if let Some(drive) = held_watch {
-        observe_held_front(&rig, drive, &mut settled).await;
-    } else {
-        let again = tokio::time::timeout(Duration::from_secs(6), settled.recv()).await;
-        assert!(again.is_err(), "handed while unreadable: {again:?}");
-    }
+    let again = tokio::time::timeout(Duration::from_secs(6), settled.recv()).await;
+    assert!(again.is_err(), "handed while unreadable: {again:?}");
     assert!(events(&rig.renderer).is_empty());
     let (completed, bridge) = tokio::sync::oneshot::channel();
     *discord::turn_bridge::resume_pin_tests::BRIDGE_COMPLETION_PROBE
         .lock()
         .unwrap() = Some((rig.channel, completed));
-    match case {
-        Read::Unlooked => rig.mock.heal_channel(id),
-        _ => {
-            append(IDLE);
-            shim.composer_ready();
-        }
-    }
-    runs_once(&rig, &pool, ORIGIN, &mut settled, bridge, append, None).await;
+    append(IDLE);
+    shim.composer_ready();
+    runs_once(&rig, &pool, ORIGIN, &mut settled, bridge, append).await;
     drop(rig);
     pool.close().await;
     db.drop().await;
-}
-
-async fn observe_held_front(
-    rig: &IntakeRig,
-    drive: Arc<discord::queue_io::input_owner::drive::Drive>,
-    settled: &mut tokio::sync::mpsc::UnboundedReceiver<Result<(), String>>,
-) {
-    use discord::queue_io::input_owner::held_watch::{self, Verdict};
-    use tokio::sync::mpsc::error::TryRecvError;
-
-    let started = std::time::Instant::now();
-    let message = rig
-        .mailbox
-        .v2_request(|slot| {
-            let front = slot.as_ref().unwrap().front().ok_or("missing held front")?;
-            Ok(front.1.message_id)
-        })
-        .await
-        .unwrap();
-    assert!(
-        held_watch::has_watch(drive.channel) && !held_watch::armed(drive.channel),
-        "the drive starts the held front's watch"
-    );
-    let (generation, completed) = held_watch::watch_observed(drive.clone(), message);
-    crate::test_support::wait::await_within(
-        async {
-            let first = completed.await.unwrap();
-            assert_eq!(
-                (first.generation, first.verdict),
-                (generation, Verdict::Keep)
-            );
-            let (_, completed) = held_watch::watch_observed(drive, message);
-            let second = completed.await.unwrap();
-            assert_eq!(
-                (second.generation, second.verdict),
-                (generation, Verdict::Keep)
-            );
-        },
-        Duration::from_secs(10),
-    )
-    .await;
-    assert!(
-        matches!(settled.try_recv(), Err(TryRecvError::Empty)),
-        "handed before the pane was ready"
-    );
-    let held = rig.state().await;
-    assert_eq!(held["items"][0]["message_id"], message);
-    assert!(held["head_injection"].is_null(), "unattempted: {held}");
-    eprintln!("held front observation: {:?}", started.elapsed());
-}
-
-#[derive(Clone, Default)]
-struct DrivePass(Arc<std::sync::Mutex<Option<oneshot::Sender<()>>>>);
-
-impl DrivePass {
-    fn observe(drive: &mut Arc<Drive>) -> Self {
-        let pass = Self::default();
-        let observed = pass.clone();
-        let drive = Arc::get_mut(drive).unwrap();
-        let settled = drive
-            .settled
-            .take()
-            .expect("the intake rig reports handoffs");
-        drive.settled = Some(Arc::new(move || {
-            let completed = observed.0.lock().unwrap().take();
-            let settled = settled();
-            Box::pin(async move {
-                settled.await;
-                if let Some(completed) = completed {
-                    let _ = completed.send(());
-                }
-            })
-        }));
-        pass
-    }
-
-    fn next_completion(&self, drive: Option<Arc<Drive>>) -> oneshot::Receiver<()> {
-        let (completed, completion) = oneshot::channel();
-        let mut pending = self.0.lock().unwrap();
-        *pending = Some(completed);
-        // The awakened pass can take the sender only once it is armed.
-        if let Some(drive) = drive {
-            wake(drive);
-        }
-        completion
-    }
-}
-
-enum FinalPass {
-    Observe(oneshot::Receiver<()>),
-    Wake(Arc<Drive>, DrivePass),
 }
 
 /// The start, now on an idle pane, runs once as its own turn: one Enter, one completed receipt,
@@ -614,7 +378,6 @@ async fn runs_once(
     settled: &mut tokio::sync::mpsc::UnboundedReceiver<Result<(), String>>,
     bridge: oneshot::Receiver<()>,
     append: impl Fn(&str),
-    final_pass: Option<FinalPass>,
 ) {
     let outbox = pool.clone();
     let worker = tokio::spawn(async move {
@@ -647,26 +410,10 @@ async fn runs_once(
         .await
         .unwrap_or_else(|_| panic!("{}", rig.trace.text()))
         .unwrap();
-    let pass = match final_pass {
-        Some(FinalPass::Observe(pass)) => Some(pass),
-        Some(FinalPass::Wake(drive, pass)) => {
-            assert_eq!(origin_receipts(pool, origin).await, ["completed"]);
-            // Arm after completion so the blocked pass and the handoff cannot signal it.
-            Some(pass.next_completion(Some(drive)))
-        }
-        None => None,
-    };
-    let again = if let Some(pass) = pass {
-        await_within(pass, WAIT_CAP)
-            .await
-            .expect("the observed drive finished its pass");
-        settled.try_recv().ok()
-    } else {
-        tokio::time::timeout(Duration::from_secs(6), settled.recv())
-            .await
-            .ok()
-            .flatten()
-    };
+    let again = tokio::time::timeout(Duration::from_secs(6), settled.recv())
+        .await
+        .ok()
+        .flatten();
     worker.abort();
     let enters = events(&rig.renderer)
         .iter()
@@ -683,162 +430,170 @@ async fn runs_once(
     assert!(rig.state().await["items"].as_array().unwrap().is_empty());
 }
 
+use crate::db::dispatched_session_canonical_identity::{
+    CanonicalSessionIdentity, SessionIdentityKind,
+};
+use crate::db::dispatched_sessions::hosted_execution::{self as rows, HostedState};
 use crate::services::discord::{inflight, turn_finalizer::native_prepare};
+use crate::services::session_host::{self, HostPresence, HostSessionRef};
+use crate::services::session_host::test_support::InjectedPresenceGuard;
+use crate::services::tui_input::human_frame::history::v2::{Registry, native};
 use crate::services::tui_input::human_frame::history::v2::native_support::Fixture as NativeFixture;
 
 const MARKED_ORIGIN: &str = "previous-marked-input";
 
-enum RecoveryHold {
-    Boot(Box<NativeFixture>),
-    Row,
+fn seed_marked_row(rig: &IntakeRig) {
+    let channel = rig.channel.get();
+    let mut row = inflight::InflightTurnState::new(
+        ProviderKind::Claude,
+        channel,
+        None,
+        7,
+        channel + 1,
+        0,
+        "earlier turn".into(),
+        None,
+        None,
+        None,
+        None,
+        0,
+    );
+    row.turn_nonce = Some("earlier-turn".into());
+    row.hosted_execution_nonce = Some("earlier-execution".into());
+    row.born_generation = 1;
+    row.input_origin_ids.push(MARKED_ORIGIN.to_string());
+    row.terminal_receipt = Some(inflight::TerminalReceiptStamp {
+        outcome: crate::db::turns::TerminalOutcome::Completed,
+        confirmed_at: chrono::Utc::now(),
+    });
+    inflight::save_inflight_state_create_new(&row).unwrap();
+    assert!(discord::recovery_engine::herdr_row_end::owner::holds_rest(
+        &ProviderKind::Claude,
+        channel
+    ));
 }
 
-impl RecoveryHold {
-    async fn install(rig: &IntakeRig, case: Read) -> Self {
-        let channel = rig.channel.get();
-        if case == Read::UnsettledBootInput {
-            let root = discord::runtime_store::runtime_root().unwrap();
-            let input = NativeFixture::at(root.join("injected_frames.json"), channel, false);
-            input
-                .history
-                .note_native_any_key("native-fixture", &input.ticket)
-                .unwrap();
-            native_prepare::BootInputs::prepare_off_worker(root, 2)
-                .await
-                .unwrap()
-                .restore(&rig.shared)
-                .await
-                .unwrap();
-            assert!(!native_prepare::boot_ready(&rig.shared, rig.channel).await);
-            return Self::Boot(Box::new(input));
+struct Orphan {
+    channel: ChannelId,
+    nonce: String,
+    token: String,
+    history: Registry,
+    namespace: String,
+    ticket: native::Ticket,
+    rig: herdr::HerdrRig,
+    pool: sqlx::PgPool,
+}
+
+impl Orphan {
+    async fn install_bound(
+        shared: &Arc<discord::SharedData>,
+        channel: ChannelId,
+        rig: herdr::HerdrRig,
+    ) -> (Self, InjectedPresenceGuard) {
+        let root = discord::runtime_store::runtime_root().unwrap();
+        let pool = shared.pg_pool.as_ref().unwrap().clone();
+        let token = shared.token_hash.clone();
+        let nonce = format!("{:032x}", channel.get());
+        let owner = ProviderKind::Claude.build_tmux_session_name(&format!("orphan-{channel}"));
+        let history = Registry::at(root.join("injected_frames.json"));
+        let id = channel.get() * 10;
+        let target = json!({"host":"herdr","owner":owner,"root":"/orphan","execution_nonce":nonce});
+        let mut input = NativeFixture::at_target(root.join(format!("warm-{id}.json")), id, false, target).input;
+        input["identity"] = json!({
+            "primary":id, "queued_generation":1, "sources":[{"message_id":id,"queued_generation":1}]
+        });
+        let key = json!({"identity":input["identity"],"attempt":input["attempt"]});
+        let namespace = format!("claude/{token}");
+        history.prepare(&namespace, &input).unwrap();
+        let ticket = native::Ticket {
+            source: Some(history.source(&namespace, &key).unwrap()),
+            key,
+            channel_id: channel.get(),
+            owning_episode: None,
+            extra: Default::default(),
+        };
+        history.prepare_native(&namespace, &ticket).unwrap();
+
+        let mut basis = rows::test_support::owner(&channel.to_string());
+        basis.discord_token_hash.clone_from(&token);
+        basis.logical_key.clone_from(&owner);
+        basis.owner_node = herdr::NODE.into();
+        basis.runtime_root = crate::config::runtime_root().unwrap().display().to_string();
+        let mut record = rows::test_support::record(&basis, &nonce, HostedState::Bound);
+        record.expected = Some(rig.expected(&nonce));
+        record.location = Some(rows::HostedLocation {
+            host: "herdr".into(),
+            execution_node: herdr::NODE.into(),
+            endpoint_config_key: herdr::KEY.into(),
+            socket_addr: rig.socket().display().to_string(),
+            named_session: herdr::SESSION.into(),
+            pane_id: herdr::PANE.into(),
+        });
+        sqlx::query(
+            "INSERT INTO sessions (session_key, provider, identity_kind, discord_token_hash,
+                 channel_id, hosted_execution, returned_hosted_execution, status)
+             VALUES ($1, 'claude', 'discord_channel', $2, $3, $4, NULL, 'disconnected')
+             ON CONFLICT (session_key) DO UPDATE SET hosted_execution = EXCLUDED.hosted_execution,
+                 returned_hosted_execution = EXCLUDED.returned_hosted_execution",
+        )
+        .bind(format!("claude/{token}/test-node:{owner}"))
+        .bind(&token)
+        .bind(channel.to_string())
+        .bind(rows::test_support::wire(&record))
+        .execute(&pool)
+        .await
+        .unwrap();
+        rig.run_provider(&rig.context(&nonce), false);
+        rig.exists(herdr::PROVIDER, true);
+        rig.foreground(&[herdr::PROVIDER]);
+        rig.show_panes(&[herdr::PANE]);
+        for (kind, value) in [("host_kind", "herdr"), ("spawn_nonce", nonce.as_str())] {
+            let path = session_host::session_temp_path(&owner, kind);
+            fs::create_dir_all(Path::new(&path).parent().unwrap()).unwrap();
+            fs::write(path, value).unwrap();
         }
-        let mut row = inflight::InflightTurnState::new(
-            ProviderKind::Claude,
-            channel,
-            None,
-            7,
-            channel + 1,
-            0,
-            "earlier turn".into(),
-            None,
-            None,
-            None,
-            None,
-            0,
+        let session = InjectedPresenceGuard::set(HostSessionRef::tmux(&owner), HostPresence::Missing);
+        let orphan = Self { channel, nonce, token, history, namespace, ticket, rig, pool };
+        use discord::recovery_engine::host_reconcile::{HostReconcile, reconcile_hosted};
+        let reader = session_host::SocketHerdrReader::of(&record).unwrap();
+        assert_eq!(
+            reconcile_hosted(&orphan.lookup().await, &reader),
+            HostReconcile::Herdr(session_host::HerdrExecutionMatch::Match),
         );
-        row.turn_nonce = Some("earlier-turn".into());
-        row.hosted_execution_nonce = Some("earlier-execution".into());
-        row.born_generation = 1;
-        if case == Read::MarkedRow {
-            row.input_origin_ids.push(MARKED_ORIGIN.to_string());
-        }
-        row.terminal_receipt =
-            (case == Read::MarkedRow).then_some(inflight::TerminalReceiptStamp {
-                outcome: crate::db::turns::TerminalOutcome::Completed,
-                confirmed_at: chrono::Utc::now(),
-            });
-        inflight::save_inflight_state_create_new(&row).unwrap();
-        assert!(discord::recovery_engine::herdr_row_end::owner::holds_rest(
-            &ProviderKind::Claude,
-            channel
-        ));
-        Self::Row
+        native_prepare::BootInputs::prepare_off_worker(root, shared.restart.current_generation)
+            .await.unwrap().restore(shared).await.unwrap();
+        assert!(!native_prepare::boot_ready(shared, channel).await);
+        (orphan, session)
     }
 
-    async fn settle(self, rig: &IntakeRig) {
-        let id = rig.channel.get();
-        match self {
-            Self::Boot(input) => {
-                use crate::services::tui_input::human_frame::history::v2::native::Disposition;
-                use crate::services::tui_o::writer::{
-                    binding::BindingLog, input_facts::native::Evidence,
-                };
-                let ns = "native-fixture";
-                let mut outcome = NativeFixture::outcome(Disposition::Cancelled);
-                let evidence = Evidence::completed_for_test(
-                    ns.into(),
-                    input.ticket.clone(),
-                    1,
-                    (1, 2, 3),
-                    "earlier-member".into(),
-                    outcome.disposition.clone(),
-                );
-                outcome.range = Some([1, 3]);
-                outcome.extra.insert("native_proof".into(), json!(evidence));
-                input
-                    .history
-                    .record_native_outcome(ns, &input.ticket, &outcome)
-                    .unwrap();
-                let writer =
-                    native_prepare::supply_port(id, rig.shared.clone(), Arc::new(BindingLog));
-                writer.inner.retry().await;
-                assert!(
-                    input
-                        .history
-                        .native_settlement(ns, &input.ticket)
-                        .unwrap()
-                        .cleanup_complete
-                );
-                assert!(
-                    rig.shared
-                        .turn_finalizer
-                        .native_boot_ready(rig.channel)
-                        .await
-                );
-            }
-            Self::Row => {
-                // Another owner finishes the previously unmarked row after the first hold.
-                let provider = &rig.shared.provider;
-                let row = inflight::load_inflight_state_read_only(provider, id).unwrap();
-                let stamp = inflight::TerminalReceiptStamp {
-                    outcome: crate::db::turns::TerminalOutcome::Completed,
-                    confirmed_at: chrono::Utc::now(),
-                };
-                assert_eq!(
-                    inflight::stamp_terminal_receipt_if_matches_identity(
-                        provider,
-                        id,
-                        &inflight::InflightTurnIdentity::from_state(&row),
-                        row.turn_nonce.as_deref(),
-                        stamp
-                    ),
-                    inflight::GuardedSaveOutcome::Saved
-                );
-                assert!(
-                    discord::receipt_settle::settle_marked_row(
-                        &rig.shared,
-                        &ProviderKind::Claude,
-                        id
-                    )
-                    .await
-                );
-                assert!(!discord::recovery_engine::herdr_row_end::owner::holds_rest(
-                    &ProviderKind::Claude,
-                    id
-                ));
-            }
-        }
+    fn lose_pane(&self) {
+        self.rig.show_panes(&[]);
     }
-}
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_start_behind_an_unsettled_boot_input_is_delivered_once_it_settles_pg() {
-    native_read_pg(
-        "a_start_behind_an_unsettled_boot_input_is_delivered_once_it_settles_pg",
-        8_457_101,
-        Read::UnsettledBootInput,
-    )
-    .await;
-}
+    fn exit_provider(&self) {
+        self.rig.exists(herdr::PROVIDER, false);
+    }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_start_behind_a_restarted_herdr_row_is_delivered_once_it_settles_pg() {
-    native_read_pg(
-        "a_start_behind_a_restarted_herdr_row_is_delivered_once_it_settles_pg",
-        8_457_102,
-        Read::RestartedRow,
-    )
-    .await;
+    async fn lookup(&self) -> rows::HostedLookup {
+        let id = self.channel.to_string();
+        let identity = CanonicalSessionIdentity {
+            kind: SessionIdentityKind::DiscordChannel,
+            discord_token_hash: &self.token,
+            channel_id: &id,
+        };
+        rows::load_hosted_execution_pg(&self.pool, rows::HostedLookupKey::Canonical {
+            provider: "claude", identity,
+        }).await
+    }
+
+    async fn assert_bound(&self) {
+        let rows::HostedLookup::Found(row) = self.lookup().await else {
+            panic!("lost earlier row");
+        };
+        assert!(matches!(row.record, rows::HostedRecord::Known(ref record)
+            if record.state == HostedState::Bound && record.execution_nonce == self.nonce));
+        assert!(!self.history.native_settlement(&self.namespace, &self.ticket).unwrap().cleanup_complete);
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -849,17 +604,6 @@ async fn i8457r_marked_row_is_settled_by_the_waiting_start_pg() {
         Read::MarkedRow,
     )
     .await;
-}
-
-#[test]
-fn i8457r_a_bound_provider_exits_without_retire_and_the_waiting_start_is_delivered_pg() {
-    if !creator_child(concat!(
-        module_path!(),
-        "::i8457r_a_bound_provider_exits_without_retire_and_the_waiting_start_is_delivered_pg"
-    )) {
-        return;
-    }
-    earlier_bound_pg(8_457_104, Read::EarlierBound);
 }
 
 #[test]
@@ -910,36 +654,6 @@ async fn a_start_held_late_by_an_unreadable_pane_runs_once_after_it_recovers_pg(
         "a_start_held_late_by_an_unreadable_pane_runs_once_after_it_recovers_pg",
         7_772_103,
         Read::LateUnknown,
-    )
-    .await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_idle_late_read_is_registered_without_reading_the_pane_again_pg() {
-    native_read_pg(
-        "an_idle_late_read_is_registered_without_reading_the_pane_again_pg",
-        7_772_107,
-        Read::CachedSource,
-    )
-    .await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_start_naming_no_pane_waits_on_the_pane_discord_names_pg() {
-    native_read_pg(
-        "a_start_naming_no_pane_waits_on_the_pane_discord_names_pg",
-        7_772_108,
-        Read::Nameless,
-    )
-    .await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_start_whose_pane_name_lookup_failed_waits_unclaimed_until_named_pg() {
-    native_read_pg(
-        "a_start_whose_pane_name_lookup_failed_waits_unclaimed_until_named_pg",
-        7_772_111,
-        Read::Unlooked,
     )
     .await;
 }

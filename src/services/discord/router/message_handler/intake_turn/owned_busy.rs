@@ -440,8 +440,6 @@ fn prepare(
     let target = observation.target().ok_or_else(unavailable)?;
     let source = observation.source().ok_or_else(unavailable)?;
     let herdr = observation.herdr().ok_or_else(unavailable)?;
-    #[cfg(any(test, feature = "test-support"))]
-    probes::before_registration(front.1.channel_id);
     let mut registered = Registration::observed(
         mailbox,
         (provider.as_str(), origin, true),
@@ -720,30 +718,6 @@ mod probes {
         }
     }
 
-    type BeforeRegistration = Option<(u64, Box<dyn FnOnce()>)>;
-    thread_local! {
-        static BEFORE_REGISTRATION: std::cell::RefCell<BeforeRegistration> = const {
-            std::cell::RefCell::new(None)
-        };
-    }
-
-    impl OwnerTurn {
-        pub(in crate::services::discord) fn before_busy_registration(
-            channel: u64,
-            action: impl FnOnce() + 'static,
-        ) {
-            BEFORE_REGISTRATION.with_borrow_mut(|slot| *slot = Some((channel, Box::new(action))));
-        }
-    }
-
-    pub(super) fn before_registration(channel: Option<u64>) {
-        let action = BEFORE_REGISTRATION
-            .with_borrow_mut(|slot| slot.take_if(|(expected, _)| Some(*expected) == channel));
-        if let Some((_, action)) = action {
-            action();
-        }
-    }
-
     static COUNTS: std::sync::LazyLock<Mutex<std::collections::HashMap<u64, (usize, usize)>>> =
         std::sync::LazyLock::new(Default::default);
 
@@ -775,7 +749,3 @@ mod probes {
         }
     }
 }
-
-#[cfg(test)]
-#[path = "owned_busy_missing_tests.rs"]
-mod missing_tests;

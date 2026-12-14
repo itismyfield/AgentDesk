@@ -6,7 +6,7 @@
 
 | 모델 값·행동 | 기준 코드 좌표 | 의미 |
 |---|---|---|
-| `inflight=Absent` | `src/services/discord/router/message_handler/provider_isolation.rs:153-165`; `src/services/discord/router/message_handler/intake_turn.rs:1881` | ClaudeTui 활성 행은 정상적으로 output_path=None에서 시작한다. |
+| `inflight=Absent` | `src/services/discord/router/message_handler/provider_isolation.rs:153-165`; [당시 intake 출력 경계](https://github.com/itismyfield/AgentDesk/blob/80fd088005872462e1af934d1950cf055523fd22/src/services/discord/router/message_handler/intake_turn.rs#L1881) | ClaudeTui 활성 행은 정상적으로 output_path=None에서 시작한다. |
 | `inflight=Old` | `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs:341-393` | 활성 턴 경로는 frozen inflight output/native로 Registration을 만들고 observation=None을 전달한다. |
 | historyCurrent/registry/pin의 Old→Current | `src/services/tui_prompt_dedupe/runtime_binding.rs:859-883`; `src/services/tui_prompt_dedupe/runtime_binding/claude_source.rs:254` | 정상 hook adoption이 검증된 새 세션·파일·history pin을 발행한다. |
 | nonce, registry/pin/historyCurrent 일치 | `src/services/claude_tui/host_input/busy/herdr.rs:307-349` | 기존 current_source가 같은 writer에서 얻은 nonce history의 current.pin/session, global pin, runtime native/path를 대조한다. |

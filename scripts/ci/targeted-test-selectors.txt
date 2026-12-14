@@ -40,15 +40,15 @@ productive_turns_older_than_four_and_six_hours_defer_cleanup
 quiet_native_turn_resumes_after_virtual_day
 services::provider::cancel_watchdog::tests
 
-[High-risk recovery: Cancel-preserved queue observation regression]
-verified_codex_queued_followup_waits_before_dequeue_with_unknown_permission
+[High-risk recovery: Codex queued input deferral regression]
+a_held_codex_start_joins_once_its_busy_rollout_is_proven_pg
 
 [High-risk recovery: Local model durable queue wake regression]
 services::discord::tui_prompt_relay::local_model_queue_wake_e2e
 
 [High-risk recovery: Input observer attachment regressions]
 services::discord::router::message_handler::provider_dispatch::owner_input::tests::idle::
-services::discord::router::message_handler::provider_dispatch::owner_input::tests::rollback::single_marker::
+i8457_md_cancelling_the_boot_watched_front_delivers_only_its_successor_pg
 services::discord::runtime_bootstrap::shared_data::tests::
 
 [High-risk recovery: Transition-busy requeue spin regressions]
