@@ -353,16 +353,27 @@ pub(in crate::services::tui_o::writer) async fn prelaunch_once<I: HostIo>(
         Err(_) => None,
     };
     let expected = gate.current();
-    let fenced = if prelaunch || fresh_thread {
+    let mut fenced = if prelaunch || fresh_thread {
         io.prelaunch_fence(channel, provider).await?
     } else {
         io.intake_fence(channel, provider).await?
+    };
+    let saved_session = if fresh_thread {
+        fenced
+            .hold
+            .has_saved_claude_session(&channel.to_string())
+            .await
+    } else {
+        Ok(false)
     };
     // Facts a fence read under an earlier gateway epoch are not acted on, as late adoption's.
     let current = gate.current() == expected && owned_now(gate);
     let blocker = fenced.facts.final_blocker().filter(|_| current);
     let facts = (fenced.facts, fenced.queued_bodies);
     let local = || {
+        if saved_session.map_err(|error| format!("saved Claude session: {error}"))? {
+            return Err("the thread already has a saved Claude session".into());
+        }
         if settled_prefix(&history()?, channel)? != judged {
             return Err(format!("the binding log moved past seq {judged}"));
         }

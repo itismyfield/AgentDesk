@@ -465,13 +465,17 @@ async fn protected_child_adopts_the_verified_session_after_clear_with_a_missing_
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     seed_resume_row(&pool, CH, &Binds::new(CH).tmux).await;
-    tokio::time::pause();
-    let mut f = reserved_for_with_custody(CH, Some(PARENT), Custody::Row, |h, _| {
+    let mut f = reservation(fresh_on(CH), Some(PARENT), Custody::Free, |h, _| {
         h._runtime.path().join("legacy.jsonl")
-    })
-    .await;
-    f.stop_host().await;
+    });
+    *f.io.intake_pool.lock().unwrap() = Some(pool.clone());
+    let attempted = observe_first_admission(CH);
+    f.start_host();
+    attempted.await;
+    assert_eq!(reserved_adoption(CH), Adoption::Deferred);
     assert!(f.harness.store.read_init(CH).unwrap().is_none());
+    f.stop_host().await;
+    tokio::time::pause();
     mark_fixture_launch(&f, SESSION, false);
     let project = f.root().join("project");
     std::fs::create_dir(&project).unwrap();
@@ -519,7 +523,6 @@ async fn protected_child_adopts_the_verified_session_after_clear_with_a_missing_
     );
     assert!(!saved.exists());
 
-    *f.io.intake_pool.lock().unwrap() = Some(pool.clone());
     f.start_host();
     tokio::time::resume();
     let posted = tokio::time::timeout(std::time::Duration::from_secs(12), async {
@@ -997,21 +1000,38 @@ async fn a_new_herdr_claude_root_is_ready_before_its_first_launch_and_posts_its_
 }
 
 #[cfg(unix)]
-#[tokio::test(start_paused = true)]
-async fn a_new_claude_thread_accepts_its_first_input_before_any_binding_and_posts_once() {
+fn observe_first_admission(channel: u64) -> impl std::future::Future<Output = ()> {
+    let (reached, observed) = tokio::sync::oneshot::channel();
+    test_hook::set(channel, Step::BeforeAdmit, move || {
+        reached
+            .send(())
+            .map_err(|()| "fixture admission wait ended".to_owned())
+    });
+    async move {
+        use crate::test_support::wait::{WAIT_CAP, await_within};
+        await_within(observed, WAIT_CAP).await.unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_new_claude_thread_accepts_its_first_input_before_any_binding_and_posts_once_pg() {
     use crate::services::cluster::intake_router_hook::TransientIntake::WriterStarting;
     use crate::services::tui_o::cutover::intake_route::{IntakeRoute, classify_input_placement};
     use crate::services::tui_o::writer::host::{channel_accepts, process_readiness};
 
     if !test_override::isolated_binding_case(concat!(
         module_path!(),
-        "::a_new_claude_thread_accepts_its_first_input_before_any_binding_and_posts_once"
+        "::a_new_claude_thread_accepts_its_first_input_before_any_binding_and_posts_once_pg"
     )) {
         return;
     }
     const CH: u64 = 8_657_009;
     const PARENT: u64 = 8_657_010;
     let _root = crate::config::TestRuntimeRootGuard::new();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    seed_resume_row(&pool, PARENT, &Binds::new(PARENT).tmux).await;
     let mut f = reservation(
         Harness::before_adoption(CH),
         Some(PARENT),
@@ -1026,6 +1046,13 @@ async fn a_new_claude_thread_accepts_its_first_input_before_any_binding_and_post
             .unwrap()
             .is_empty()
     );
+    sqlx::query("INSERT INTO sessions (session_key, provider, status, identity_kind, discord_token_hash, channel_id, claude_session_id) VALUES ('neighbor:other-provider', 'codex', 'disconnected', 'discord_channel', '0123456789abcdef', $1, $2)")
+        .bind(CH.to_string())
+        .bind(SESSION)
+        .execute(&pool)
+        .await
+        .unwrap();
+    *f.io.intake_pool.lock().unwrap() = Some(pool.clone());
     f.harness.gate = crate::services::tui_o::ownership::gate("claude");
     f.harness.gate.acquired();
     assert_eq!(
@@ -1034,8 +1061,9 @@ async fn a_new_claude_thread_accepts_its_first_input_before_any_binding_and_post
     );
 
     *f.io.custody.lock().unwrap() = Err("fixture custody unreadable".into());
+    let attempted = observe_first_admission(CH);
     f.start_host_with(process_readiness());
-    polls(3).await;
+    attempted.await;
     assert_eq!(
         classify_input_placement("claude", CH).await,
         Err(WriterStarting)
@@ -1046,11 +1074,13 @@ async fn a_new_claude_thread_accepts_its_first_input_before_any_binding_and_post
     *f.io.custody.lock().unwrap() = Ok(Custody::Free);
     f.io.busy.store(true, Ordering::SeqCst);
     f.start_host_with(process_readiness());
-    polls(3).await;
-    assert!(
-        channel_accepts(CH),
-        "the writer must be ready before the first bind"
-    );
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while !channel_accepts(CH) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the writer must be ready before the first bind or retry");
     assert_eq!(
         classify_input_placement("claude", CH).await,
         Ok(IntakeRoute::Gateway)
@@ -1060,6 +1090,7 @@ async fn a_new_claude_thread_accepts_its_first_input_before_any_binding_and_post
     assert_eq!(init.policy_parent, Some(PARENT));
     assert!(!f.path.exists());
 
+    tokio::time::pause();
     std::fs::write(&f.path, prompted()).unwrap();
     launched(&f, SESSION, &f.path, "startup");
     polls(3).await;
@@ -1070,6 +1101,10 @@ async fn a_new_claude_thread_accepts_its_first_input_before_any_binding_and_post
     polls(6).await;
     assert_eq!(f.body_posts(), ["first thread answer"]);
     f.stop_host().await;
+    tokio::time::resume();
+    drop(f);
+    pool.close().await;
+    db.drop().await;
 }
 
 /// The ended Legacy session of a dead launch's restart starts O at its delivered end, so the resume
