@@ -152,7 +152,7 @@ pub(in crate::services::discord) async fn cancel_restarted(
 }
 
 #[cfg(unix)]
-pub(in crate::services::discord) async fn observe_turn(
+pub async fn observe_turn(
     shared: &crate::services::discord::SharedData,
     channel: u64,
 ) -> Result<Option<boot_recovery::RecoveryTurn>, String> {

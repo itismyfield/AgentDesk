@@ -559,9 +559,7 @@ async fn recorded_pending_recovery_settles_a_sealed_exit_to_idle_once_pg() {
             std::future::ready(Some(sink.clone())),
             &leases,
             &projection,
-            |channel| {
-                inflight::removal::boot_reaper::recorded_recovery::observe_turn(&shared, channel)
-            },
+            |channel| inflight::removal::observe_recorded_recovery_turn(&shared, channel),
         )
     };
     for _ in 0..2 {
