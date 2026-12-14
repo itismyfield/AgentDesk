@@ -66,8 +66,9 @@ pub fn notify_owned_draft(channel: u64) {
         async move {
             let enqueue = enqueue_draft_notice(pool, channel, &event);
             let result = match deadline {
-                Some(limit) if std::time::Instant::now() >= limit =>
-                    Err("draft notice work deadline exceeded".to_owned()),
+                Some(limit) if std::time::Instant::now() >= limit => {
+                    Err("draft notice work deadline exceeded".to_owned())
+                }
                 Some(limit) => match tokio::time::timeout_at(limit.into(), enqueue).await {
                     Ok(result) if std::time::Instant::now() < limit => result,
                     _ => Err("draft notice work deadline exceeded".to_owned()),
