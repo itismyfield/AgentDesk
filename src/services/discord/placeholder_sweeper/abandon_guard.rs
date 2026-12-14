@@ -366,7 +366,9 @@ async fn finalize_abandoned_mailbox_admitted(
     .await;
     if let Some(removed_token) = finish.removed_token.as_ref() {
         super::super::turn_stop::cancel_active_token(
-            removed_token, plan.cleanup_policy, "placeholder_sweeper abandoned",
+            removed_token,
+            plan.cleanup_policy,
+            "placeholder_sweeper abandoned",
         );
         super::super::saturating_decrement_global_active(shared);
         let key = super::super::turn_finalizer::TurnKey::new(
@@ -380,7 +382,10 @@ async fn finalize_abandoned_mailbox_admitted(
             .note_mailbox_released(key, shared.clone());
     }
     AbandonedTmuxCleanupOutcome {
-        wake_after_delete: tokenless_cleanup_wakes_backlog(finish.removed_token.is_some(), finish.has_pending),
+        wake_after_delete: tokenless_cleanup_wakes_backlog(
+            finish.removed_token.is_some(),
+            finish.has_pending,
+        ),
         ..AbandonedTmuxCleanupOutcome::from_plan(plan)
     }
 }
@@ -523,9 +528,9 @@ mod tests {
     use super::{
         AbandonedCleanupEvidence, AbandonedTmuxCleanupDecision, RevivedVisibleRepair,
         RuntimeActivityEvidence, abandoned_cleanup_evidence_for_probe, abandoned_cleanup_plan,
-        abandoned_tmux_cleanup_decision,
-        abandoned_tmux_cleanup_decision_for, decision_for_user_identity, revived_visible_repair,
-        run_blocking_cleanup_probe, runtime_activity_evidence_from, should_detach_after_cleanup,
+        abandoned_tmux_cleanup_decision, abandoned_tmux_cleanup_decision_for,
+        decision_for_user_identity, revived_visible_repair, run_blocking_cleanup_probe,
+        runtime_activity_evidence_from, should_detach_after_cleanup,
         tokenless_cleanup_wakes_backlog,
     };
     use crate::services::discord::inflight::InflightTurnState;

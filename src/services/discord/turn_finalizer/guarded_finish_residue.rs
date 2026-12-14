@@ -23,11 +23,6 @@ pub fn handle_idle_queue_guard_skip(
     if !super::super::idle_queue_snapshot_has_pending_or_marker_backlog(
         shared, provider, channel_id, snapshot,
     ) {
-        tracing::debug!(
-            channel_id = channel_id.get(),
-            provider = provider.as_str(),
-            "KICKOFF: stale channel selection had no queued backlog after fresh mailbox/TUI guard"
-        );
         return;
     }
 

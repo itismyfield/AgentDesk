@@ -310,7 +310,9 @@ pub fn schedule_race_loss_requeue_post_enqueue_idle_recheck(
     channel_id: ChannelId,
 ) {
     let lock = shared.session_transition_locks.lock(channel_id);
-    lock.after_release(channel_id, move || enqueue_wake(shared, provider, channel_id, true));
+    lock.after_release(channel_id, move || {
+        enqueue_wake(shared, provider, channel_id, true)
+    });
 }
 
 /// A resumed writer wakes its V2 owner even while a foreground turn holds the channel.
@@ -353,14 +355,28 @@ pub fn schedule_post_enqueue_idle_queue_kick(
     enqueue_wake(shared, provider, channel_id, false);
 }
 
-fn enqueue_wake(shared: Arc<SharedData>, provider: ProviderKind, channel_id: ChannelId, race_loss: bool) {
+fn enqueue_wake(
+    shared: Arc<SharedData>,
+    provider: ProviderKind,
+    channel_id: ChannelId,
+    race_loss: bool,
+) {
     super::task_supervisor::spawn_observed("post_enqueue_idle_queue_kick", async move {
         let snapshot = super::mailbox_snapshot(&shared, channel_id).await;
-        let holding = race_loss && (snapshot.cancel_token.is_some()
-            || snapshot.active_request_owner.is_some() || snapshot.active_user_message_id.is_some());
-        if !holding && idle_queue_snapshot_has_kickable_backlog(&shared, &provider, channel_id, &snapshot) {
-            let reason = if race_loss { "race_loss_requeue_idle_recheck" } else { "post_enqueue_idle_snapshot" };
-            kick_idle_queue_channel_if_context_available(&shared, &provider, channel_id, reason).await;
+        let holding = race_loss
+            && (snapshot.cancel_token.is_some()
+                || snapshot.active_request_owner.is_some()
+                || snapshot.active_user_message_id.is_some());
+        if !holding
+            && idle_queue_snapshot_has_kickable_backlog(&shared, &provider, channel_id, &snapshot)
+        {
+            let reason = if race_loss {
+                "race_loss_requeue_idle_recheck"
+            } else {
+                "post_enqueue_idle_snapshot"
+            };
+            kick_idle_queue_channel_if_context_available(&shared, &provider, channel_id, reason)
+                .await;
         } else if super::zombie_foreground_release::cancelled_foreground(&snapshot).is_some() {
             super::zombie_foreground_release::release_cancelled_queue_anchor(
                 &shared, &provider, channel_id, &snapshot,
@@ -377,7 +393,7 @@ fn enqueue_wake(shared: Arc<SharedData>, provider: ProviderKind, channel_id: Cha
         #[cfg(any(test, feature = "test-support"))]
         if !race_loss {
             cancel_backstop_test_support::post_enqueue_snapshot_finished(
-            channel_id,
+                channel_id,
                 snapshot.intervention_queue.len(),
             );
         }

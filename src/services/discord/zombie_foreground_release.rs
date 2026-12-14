@@ -313,9 +313,16 @@ async fn finish_cancelled_anchor(
     if !permits(snapshot) {
         return ZombieForegroundReleaseOutcome::default();
     }
-    release_zombie_foreground_turn_guarded(shared, provider, channel, "queued_cancelled_anchor", |observed| {
-        permits(observed) && !super::inflight::inflight_state_file_exists(provider, channel.get())
-    })
+    release_zombie_foreground_turn_guarded(
+        shared,
+        provider,
+        channel,
+        "queued_cancelled_anchor",
+        |observed| {
+            permits(observed)
+                && !super::inflight::inflight_state_file_exists(provider, channel.get())
+        },
+    )
     .await
 }
 

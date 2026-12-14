@@ -71,7 +71,11 @@ pub const DEFERRED_IDLE_QUEUE_KICKOFF_INITIAL_DELAY: std::time::Duration =
     std::time::Duration::from_secs(2);
 #[cfg(any(test, feature = "test-support"))]
 pub fn deferred_idle_queue_initial_presleep(immediate_once: bool) -> std::time::Duration {
-    if immediate_once { std::time::Duration::ZERO } else { DEFERRED_IDLE_QUEUE_KICKOFF_INITIAL_DELAY }
+    if immediate_once {
+        std::time::Duration::ZERO
+    } else {
+        DEFERRED_IDLE_QUEUE_KICKOFF_INITIAL_DELAY
+    }
 }
 
 impl Drop for DeferredHookBacklogGuard {
@@ -259,7 +263,10 @@ fn schedule_deferred_idle_queue_kickoff_inner(
                     #[cfg(unix)]
                     (shared.router_ports.owner_wake)(&shared, channel_id);
                 } else {
-                    kick_idle_queue_channel_if_context_available(&shared, &provider, channel_id, reason).await;
+                    kick_idle_queue_channel_if_context_available(
+                        &shared, &provider, channel_id, reason,
+                    )
+                    .await;
                 }
                 first = false;
             }
