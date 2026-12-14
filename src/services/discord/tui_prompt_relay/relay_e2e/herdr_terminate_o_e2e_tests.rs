@@ -75,11 +75,7 @@ impl HostIo for Gateway {
         Ok(Custody::Free)
     }
 
-    fn legacy(&self) -> Arc<dyn crate::services::tui_o::writer::adoption::LegacyView> {
-        Arc::new(crate::services::tui_o::writer::adoption::NoLegacy)
-    }
-
-    fn legacy_busy(&self, _: u64) -> impl std::future::Future<Output = bool> + Send {
+    fn intake_busy(&self, _: u64) -> impl std::future::Future<Output = bool> + Send {
         std::future::ready(false)
     }
 

@@ -159,13 +159,6 @@ async fn a_gate_closed_before_the_held_write_creates_nothing_until_owned_again()
     harness.gate.acquired();
     let _selected = test_override::force_candidates(&[(HELD, ClaudeTui)]);
     let (io, ready) = (TestIo::over(&harness), Arc::new(Readiness::default()));
-    let len = delivered.len() as u64;
-    let legacy = Cursor {
-        path,
-        cursor: len,
-        frontier: len,
-    };
-    *io.legacy.lock().unwrap() = Some(Arc::new(legacy));
     let closing = Arc::clone(&harness.gate);
     let reached = Arc::new(AtomicBool::new(false));
     let seen = Arc::clone(&reached);
@@ -183,7 +176,7 @@ async fn a_gate_closed_before_the_held_write_creates_nothing_until_owned_again()
     );
     assert_eq!(io.alarms.halted(), []);
     assert_eq!(io.alarms.released(), []);
-    assert_eq!(adoption(HELD), Adoption::Pending);
+    assert_eq!(adoption(HELD), Adoption::Deferred);
     harness.gate.acquired();
     polls(3).await;
     assert_eq!(
