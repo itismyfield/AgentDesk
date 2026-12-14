@@ -89,14 +89,534 @@ pub(in crate::services::discord) async fn restore(
             *state.reason = "claude_session_rotation_followed";
         }
     }
-    let selected = super::super::unverified_thread_resume::Selected {
-        session_id: state.session_id,
-        memento_context_loaded: state.memento_context_loaded,
-        reason: state.reason,
+}
+
+pub(in crate::services::discord) const EXPIRED: &str = "expired_provider_session";
+
+pub(in crate::services::discord) struct ExpiryTarget<'a> {
+    pub cwd: &'a str,
+    pub key: Option<&'a str>,
+    pub logical: Option<&'a str>,
+    pub transition: &'a tokio::sync::OwnedMutexGuard<()>,
+    pub current: Option<&'a Arc<CancelToken>>,
+}
+
+pub(in crate::services::discord) async fn expire_before_resume(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    channel: ChannelId,
+    target: ExpiryTarget<'_>,
+    selected: super::super::unverified_thread_resume::Selected<'_>,
+) -> Result<bool, &'static str> {
+    use adk_engine::services::session_resume::catalog::expiry::Probe;
+    let eligible = matches!(provider, ProviderKind::Claude | ProviderKind::Codex);
+    if !eligible {
+        return Ok(false);
+    }
+    let Some(logical) = target.logical else {
+        return Ok(false);
     };
-    let target = (state.tmux, state.session_key);
-    super::super::unverified_thread_resume::apply(shared, provider, channel_id, target, selected)
+    let pool = shared.pg_pool.as_ref();
+    let Some(id) = selected.session_id.as_ref().cloned() else {
+        return Ok(false);
+    };
+    let identifier = id.clone();
+    let kind = provider.clone();
+    let cwd = std::path::PathBuf::from(target.cwd);
+    let name = logical.to_owned();
+    let captured = tokio::task::spawn_blocking(move || {
+        let probe = Probe::for_channel(kind, cwd, identifier, channel.get(), &name)?;
+        let expired = probe.expired(std::time::SystemTime::now())?;
+        Some((probe, expired))
+    })
+    .await
+    .ok()
+    .flatten();
+    let Some((probe, expired)) = captured else {
+        return Ok(false);
+    };
+    use crate::services::discord::session_transition::SessionTransitionLease;
+    let lease = SessionTransitionLease::borrow(shared.as_ref(), channel, target.transition)
+        .map_err(|_| "expired_session_transition_changed")?;
+    let turn = ExpiryTurn {
+        shared,
+        provider,
+        channel,
+        target: &target,
+        id: &id,
+        probe: &probe,
+        expired: &expired,
+        #[cfg(unix)]
+        logical,
+    };
+    if !turn.cached_selector_matches().await || !turn.quiet().await {
+        return Err("expired_session_has_unresolved_input_or_new_selector");
+    }
+    let host =
+        crate::services::turn_host::for_observation(pool, provider, channel.get(), target.key)
+            .await;
+    #[cfg(unix)]
+    match &host {
+        crate::services::turn_host::TurnHost::Tmux => turn.vacate_tmux().await?,
+        crate::services::turn_host::TurnHost::Herdr(plan) => {
+            turn.vacate_herdr(plan, &lease).await?
+        }
+        _ => return Err("expired_session_host_unverified"),
+    }
+    #[cfg(not(unix))]
+    {
+        if !matches!(host, crate::services::turn_host::TurnHost::Tmux)
+            || !turn.still_expired().await
+        {
+            return Err("expired_session_host_unverified");
+        }
+        let _ = lease;
+    }
+    let mut core = shared.core.lock().await;
+    if let Some(session) = core.sessions.get_mut(&channel) {
+        if session
+            .session_id
+            .as_deref()
+            .is_some_and(|current| current != id.as_str())
+        {
+            return Err("expired_session_selector_changed");
+        }
+        session.clear_provider_session();
+        session.memento_context_loaded = false;
+    }
+    *selected.session_id = None;
+    *selected.memento_context_loaded = false;
+    *selected.reason = EXPIRED;
+    Ok(true)
+}
+
+pub(in crate::services::discord) fn permits_cold_dispatch(
+    host: &crate::services::turn_host::TurnHost,
+    logical: Option<&str>,
+) -> bool {
+    use crate::services::platform::tmux::session_presence;
+    cold_dispatch(host, logical.map(session_presence))
+}
+
+pub(super) fn cold_dispatch(
+    host: &crate::services::turn_host::TurnHost,
+    presence: Option<crate::services::session_host::SessionPresence>,
+) -> bool {
+    use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, HostedState};
+    use crate::services::session_host::SessionPresence;
+    use crate::services::turn_host::TurnHost;
+
+    if presence != Some(SessionPresence::Missing) {
+        return false;
+    }
+    match host {
+        TurnHost::Herdr(plan) => plan.row.as_ref().is_none_or(|row| match &row.record {
+            HostedRecord::Legacy => true,
+            HostedRecord::Known(record) => record.state == HostedState::Retired,
+            HostedRecord::Unknown(_) => false,
+        }),
+        TurnHost::Tmux => true,
+        TurnHost::Refused(_) | TurnHost::Return(_) => false,
+    }
+}
+
+struct ExpiryTurn<'a> {
+    shared: &'a Arc<SharedData>,
+    provider: &'a ProviderKind,
+    channel: ChannelId,
+    target: &'a ExpiryTarget<'a>,
+    #[cfg(unix)]
+    logical: &'a str,
+    id: &'a str,
+    probe: &'a adk_engine::services::session_resume::catalog::expiry::Probe,
+    expired: &'a adk_engine::services::session_resume::catalog::expiry::Expired,
+}
+
+impl ExpiryTurn<'_> {
+    async fn cached_selector_matches(&self) -> bool {
+        self.shared
+            .core
+            .lock()
+            .await
+            .sessions
+            .get(&self.channel)
+            .is_none_or(|session| session.session_id.as_deref().is_none_or(|id| id == self.id))
+    }
+
+    async fn quiet(&self) -> bool {
+        if !matches!(
+            crate::services::discord::inflight::load_inflight_state_read_only_result(
+                self.provider,
+                self.channel.get()
+            ),
+            Ok(None)
+        ) {
+            return false;
+        }
+        let Some(mailbox) = self.shared.mailbox_peek(self.channel) else {
+            return self.target.current.is_none();
+        };
+        let Ok(snapshot) = mailbox.try_snapshot().await else {
+            return false;
+        };
+        snapshot.pending_user_dispatch.is_none()
+            && snapshot.pending_user_dispatch_source_ids.is_empty()
+            && match (snapshot.cancel_token.as_ref(), self.target.current) {
+                (None, None) => {
+                    snapshot.active_user_message_id.is_none()
+                        && snapshot.active_turn_nonce.is_none()
+                        && snapshot.active_request_owner.is_none()
+                        && snapshot.active_absorbed_source_ids.is_empty()
+                }
+                (Some(owner), Some(current)) => {
+                    Arc::ptr_eq(owner, current)
+                        && !crate::services::provider::cancel_requested(Some(current.as_ref()))
+                }
+                _ => false,
+            }
+    }
+
+    async fn still_expired(&self) -> bool {
+        let (probe, expired) = (self.probe.clone(), self.expired.clone());
+        tokio::task::spawn_blocking(move || probe.still_expired(&expired))
+            .await
+            .unwrap_or(false)
+    }
+
+    #[cfg(unix)]
+    fn bound_source_matches(&self) -> bool {
+        crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(self.logical)
+            .is_some_and(|binding| {
+                use crate::services::agent_protocol::RuntimeHandoffKind;
+                matches!(
+                    (self.provider, binding.runtime_kind),
+                    (ProviderKind::Claude, RuntimeHandoffKind::ClaudeTui)
+                        | (ProviderKind::Codex, RuntimeHandoffKind::CodexTui)
+                ) && binding.session_id.as_deref() == Some(self.id)
+                    && self.probe.names(&binding.output_path, self.expired)
+            })
+    }
+
+    #[cfg(unix)]
+    async fn vacate_tmux(&self) -> Result<(), &'static str> {
+        use crate::services::platform::tmux::{PaneLiveness, pane_liveness, session_presence};
+        use crate::services::session_host::{HostLiveness, SessionPresence};
+
+        let logical = self.logical.to_owned();
+        let presence = tokio::task::spawn_blocking(move || session_presence(&logical))
+            .await
+            .unwrap_or(SessionPresence::ProbeFailed);
+        if presence == SessionPresence::Missing {
+            return self
+                .still_expired()
+                .await
+                .then_some(())
+                .ok_or("expired_session_source_changed");
+        }
+        if presence != SessionPresence::Present
+            || !self.bound_source_matches()
+            || crate::services::tui_prompt_dedupe::owner_channel_for_tmux_session(self.logical)
+                != Some(self.channel.get())
+        {
+            return Err("expired_tmux_identity_unverified");
+        }
+        let Some(pool) = self.shared.pg_pool.as_ref() else {
+            return Err("expired_session_row_unavailable");
+        };
+        let Some(key) = self.target.key else {
+            return Err("expired_session_key_unavailable");
+        };
+        let verdict = crate::services::discord::inflight::keyed_teardown(
+            Some(pool),
+            self.provider,
+            self.channel.get(),
+            Some(key),
+            self.logical,
+            Some(HostLiveness::Live),
+            EXPIRED,
+        )
         .await;
+        if !matches!(
+            verdict,
+            crate::services::discord::inflight::KeyedTeardown::Cleared(_)
+        ) || !crate::services::tmux_turn_liveness::idle_cleanup_session_is_unoccupied(pool, key)
+            .await
+        {
+            return Err("expired_tmux_may_be_occupied");
+        }
+        if *self.provider == ProviderKind::Codex {
+            let (probe, expired, logical, channel) = (
+                self.probe.clone(),
+                self.expired.clone(),
+                self.logical.to_string(),
+                self.channel.get(),
+            );
+            let closed = tokio::task::spawn_blocking(move || {
+                adk_engine::services::session_resume::close_idle_codex_tmux(
+                    &probe, &expired, &logical, channel,
+                )
+            })
+            .await
+            .unwrap_or(false);
+            if !closed {
+                return Err("expired_codex_tmux_not_closed");
+            }
+        } else {
+            use crate::services::claude::session_handoff::pinned_tmux;
+            pinned_tmux::end(self.logical, self.channel.get(), None, |_| async {
+                if !self.quiet().await
+                    || !self.cached_selector_matches().await
+                    || !self.still_expired().await
+                {
+                    return Ok(false);
+                }
+                let logical = self.logical.to_owned();
+                Ok(tokio::task::spawn_blocking(move || {
+                    pane_liveness(&logical) == PaneLiveness::Live
+                        && claude_idle_for_expiry(&logical)
+                        && crate::services::platform::tmux::capture_pane_with_escapes(&logical, -80)
+                            .is_some_and(|capture| composer_empty(&ProviderKind::Claude, &capture))
+                })
+                .await
+                .unwrap_or(false)
+                    && self.bound_source_matches()
+                    && crate::services::tmux_turn_liveness::idle_cleanup_session_is_unoccupied(
+                        pool, key,
+                    )
+                    .await)
+            })
+            .await
+            .map_err(|_| "expired_claude_tmux_not_closed")?;
+        }
+        let name = self.logical.to_owned();
+        let vacant = tokio::task::spawn_blocking(move || {
+            session_presence(&name) == SessionPresence::Missing
+        })
+        .await
+        .unwrap_or(false);
+        vacant.then_some(()).ok_or("expired_tmux_not_vacant")
+    }
+
+    #[cfg(unix)]
+    async fn hosted_selector_matches(
+        &self,
+        pool: &sqlx::PgPool,
+        row: &crate::db::dispatched_sessions::hosted_execution::HostedObservation,
+    ) -> bool {
+        let Ok(Some(ids)) = row.provider_session_ids(pool).await else {
+            return false;
+        };
+        let values = [
+            ids.raw_provider_session_id.as_deref(),
+            ids.claude_session_id.as_deref(),
+        ];
+        let mut known = values
+            .into_iter()
+            .flatten()
+            .filter(|id| !id.is_empty())
+            .peekable();
+        ids.cwd.as_deref() == Some(self.target.cwd)
+            && known.peek().is_some()
+            && known.all(|id| id == self.id)
+    }
+
+    #[cfg(unix)]
+    async fn vacate_herdr(
+        &self,
+        plan: &crate::services::turn_host::HerdrTurnPlan,
+        lease: &crate::services::discord::session_transition::SessionTransitionLease<
+            '_,
+            SharedData,
+        >,
+    ) -> Result<(), &'static str> {
+        use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, HostedState};
+        use crate::services::discord::herdr_terminate::{self, root_replaced};
+        use crate::services::herdr_launch::retire;
+        use crate::services::termination_audit::host_terminate::CloseAuthority;
+
+        let Some(row) = plan.row.as_ref() else {
+            return self.vacate_tmux().await;
+        };
+        let record = match &row.record {
+            HostedRecord::Known(record) => record,
+            HostedRecord::Legacy => return self.vacate_tmux().await,
+            HostedRecord::Unknown(_) => return Err("expired_herdr_row_unverified"),
+        };
+        let owner = &record.owner;
+        let Some(root) = crate::config::runtime_root() else {
+            return Err("expired_herdr_root_unavailable");
+        };
+        if owner.provider != self.provider.as_str()
+            || owner.channel_id != self.channel.get().to_string()
+            || owner.discord_token_hash != self.shared.token_hash
+            || owner.logical_key != self.logical
+            || std::path::Path::new(&owner.runtime_root) != root
+            || crate::config::session_hosts::local_node().as_deref()
+                != Some(owner.owner_node.as_str())
+            || owner.owner_node != plan.endpoint.execution_node
+        {
+            return Err("expired_herdr_owner_changed");
+        }
+        let Some(pool) = self.shared.pg_pool.as_ref() else {
+            return Err("expired_session_row_unavailable");
+        };
+        if root_replaced::current(pool, row).await.is_err()
+            || !self.hosted_selector_matches(pool, row).await
+        {
+            return Err("expired_herdr_row_changed");
+        }
+        match record.state {
+            HostedState::Retired => {
+                if !matches!(
+                    crate::services::claude::herdr_turn::input_held(&record.execution_nonce),
+                    Ok(false)
+                ) {
+                    return Err("expired_herdr_retirement_held");
+                }
+                return self
+                    .still_expired()
+                    .await
+                    .then_some(())
+                    .ok_or("expired_session_source_changed");
+            }
+            HostedState::Pending => return Err("expired_herdr_start_pending"),
+            HostedState::Bound => {}
+        }
+        let Some(at) = record.location.as_ref() else {
+            return Err("expired_herdr_location_unavailable");
+        };
+        if at.execution_node != plan.endpoint.execution_node
+            || at.endpoint_config_key != plan.endpoint.config_key
+            || at.socket_addr != plan.endpoint.socket_addr
+            || at.named_session != plan.endpoint.herdr_session
+        {
+            return Err("expired_herdr_endpoint_changed");
+        }
+        if !self.still_expired().await || !self.quiet().await {
+            return Err("expired_herdr_evidence_changed");
+        }
+        if let Some(candidate) = root_replaced::candidate_for(row) {
+            if self.target.current.is_some() {
+                crate::services::discord::recovery_engine::herdr_server_replaced::demand(
+                    self.shared,
+                    self.channel.get(),
+                );
+                return Err("expired_herdr_recovery_held");
+            }
+            return match root_replaced::recover(self.shared, pool, &candidate, Some(lease)).await {
+                root_replaced::Recovery::Retired => Ok(()),
+                _ => Err("expired_herdr_recovery_held"),
+            };
+        }
+        let proof = retire::prove(row)
+            .await
+            .map_err(|_| "expired_herdr_end_unverified")?;
+        if proof.ended {
+            if !self.cached_selector_matches().await
+                || !self.hosted_selector_matches(pool, row).await
+                || !self.quiet().await
+                || !self.still_expired().await
+            {
+                return Err("expired_herdr_evidence_changed");
+            }
+            let retired = retire::on_reading(pool, row, record, &proof.reading, proof.ended)
+                .await
+                .map_err(|_| "expired_herdr_retirement_changed")?;
+            if retired.hold != crate::services::claude::herdr_turn::HoldRelease::Released {
+                return Err("expired_herdr_retirement_held");
+            }
+            crate::services::tui_prompt_dedupe::withhold_herdr_execution(
+                self.logical,
+                Some(&record.execution_nonce),
+            );
+            return Ok(());
+        }
+
+        let held = crate::services::claude::herdr_turn::input_held(&record.execution_nonce);
+        if !self.bound_source_matches() || !matches!(held, Ok(false)) {
+            return Err("expired_herdr_source_or_hold_unverified");
+        }
+        let target = crate::services::claude::herdr_turn::gate(record)
+            .map_err(|_| "expired_herdr_identity_unverified")?;
+        let holds = async {
+            if root_replaced::current(pool, row).await.is_err()
+                || !self.hosted_selector_matches(pool, row).await
+                || !self.cached_selector_matches().await
+                || !self.quiet().await
+                || !self.still_expired().await
+                || !matches!(
+                    crate::services::claude::herdr_turn::input_held(&record.execution_nonce),
+                    Ok(false)
+                )
+                || !self.bound_source_matches()
+            {
+                return false;
+            }
+            let Some(key) = row.session_key() else {
+                return false;
+            };
+            if !crate::services::tmux_turn_liveness::idle_cleanup_session_is_unoccupied(pool, key)
+                .await
+            {
+                return false;
+            }
+            let idle = crate::services::discord::turn_presence::activity::activity_now(
+                self.shared,
+                self.provider,
+                self.channel,
+            )
+            .await
+            .activity
+                == crate::services::discord::turn_presence::activity::Activity::Idle;
+            if !idle {
+                return false;
+            }
+            let (kind, logical) = (self.provider.clone(), self.logical.to_owned());
+            tokio::task::spawn_blocking(move || {
+                (kind != ProviderKind::Claude || claude_idle_for_expiry(&logical))
+                    && target
+                        .capture_ansi(-80)
+                        .is_some_and(|capture| composer_empty(&kind, &capture))
+            })
+            .await
+            .unwrap_or(false)
+                && self.bound_source_matches()
+                && self.still_expired().await
+        };
+        let fence = herdr_terminate::close_execution(record, holds, CloseAuthority::Operator)
+            .await
+            .map_err(|_| "expired_herdr_not_closed")?;
+        let retirement = herdr_terminate::retire_confirmed(pool, row, record).await;
+        drop(fence);
+        retirement.map_err(|_| "expired_herdr_retirement_changed")
+    }
+}
+
+#[cfg(unix)]
+fn claude_idle_for_expiry(logical: &str) -> bool {
+    use crate::services::claude_tui::activity::{self, Background, Foreground};
+    let read = activity::observe(logical);
+    read.foreground == Foreground::Idle && read.background == Background::Clear && read.current()
+}
+
+#[cfg(unix)]
+fn composer_empty(provider: &ProviderKind, capture: &str) -> bool {
+    if *provider == ProviderKind::Claude {
+        let plain = crate::services::codex_tui::input::strip_ansi_escape_sequences(capture);
+        crate::services::claude_tui::busy_inject::empty_without_stash(capture)
+            && !crate::services::claude::herdr_turn::composer::dialog_open(&plain)
+            && crate::services::tmux_common::tmux_capture_indicates_claude_tui_ready_for_input(
+                &plain,
+            )
+    } else {
+        use crate::services::codex_tui::busy_inject::screen::{self, Composer};
+        let state = screen::read(capture);
+        !state.modal
+            && !state.queued
+            && !state.attachments
+            && state.composer == Composer::Empty
+            && screen::delivery_veto(capture).is_none()
+    }
 }
 
 #[cfg(test)]

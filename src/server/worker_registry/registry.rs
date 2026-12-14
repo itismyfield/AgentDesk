@@ -2,6 +2,9 @@
 
 use super::*;
 
+#[cfg(unix)]
+mod transcript_cleanup;
+
 impl SupervisedWorkerRegistry {
     pub(crate) fn new(
         config: Config,
@@ -182,12 +185,28 @@ impl SupervisedWorkerRegistry {
                     return Ok(None);
                 };
                 let prompt_manifest_retention = self.config.prompt_manifest_retention.clone();
+                #[cfg(unix)]
+                let shutdown = self.shutdown.clone();
                 let run = move || {
-                    super::super::maintenance::scheduler_loop(
-                        maintenance_pg_pool.clone(),
+                    let maintenance_pool = maintenance_pg_pool.clone();
+                    let scheduler = super::super::maintenance::scheduler_loop(
+                        maintenance_pool.clone(),
                         prompt_manifest_retention.clone(),
                         spec.execution_scope,
-                    )
+                    );
+                    #[cfg(unix)]
+                    let shutdown = shutdown.clone();
+                    async move {
+                        #[cfg(unix)]
+                        if spec.execution_scope == WorkerExecutionScope::WorkerLocal {
+                            tokio::select! {
+                                () = scheduler => {},
+                                () = transcript_cleanup::run(maintenance_pool, shutdown) => {},
+                            }
+                            return;
+                        }
+                        scheduler.await;
+                    }
                 };
                 match spec.execution_scope {
                     WorkerExecutionScope::LeaderOnly => self.register_leader_tokio(spec, run),

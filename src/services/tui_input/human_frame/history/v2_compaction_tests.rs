@@ -336,8 +336,6 @@ fn compacted_frame_text_releases_capacity() {
     );
 }
 
-/// Gone and expired evidence goes. Live and queue-held transcripts retain evidence
-/// across the retention window, and a fresh registry answers their frames as before.
 #[test]
 fn retired_evidence_is_pruned_and_read_transcripts_keep_theirs_across_a_restart() {
     use crate::services::agent_protocol::RuntimeHandoffKind;
@@ -453,7 +451,7 @@ fn retired_evidence_is_pruned_and_read_transcripts_keep_theirs_across_a_restart(
         |ids: &[u64]| -> Vec<String> { ids.iter().map(|id| format!("\"nonce{id}\"")).collect() };
     assert_eq!(
         nonces(&raw),
-        expected(&[810, 820, 840, 850, 860, 870, 875, 876])
+        expected(&[810, 820, 830, 840, 850, 860, 870, 875, 876])
     );
 
     let sweep_at = SystemTime::now() + retention::RETENTION + Duration::from_secs(1);
@@ -500,7 +498,10 @@ fn retired_evidence_is_pruned_and_read_transcripts_keep_theirs_across_a_restart(
     pending.unwrap();
     sweep.unwrap();
     let raw = std::fs::read(&history.path).unwrap();
-    assert_eq!(nonces(&raw), expected(&[810, 820, 850, 860, 875, 876]));
+    assert_eq!(
+        nonces(&raw),
+        expected(&[810, 820, 830, 850, 860, 870, 875, 876])
+    );
 
     let reopened = Registry::at(history.path.clone());
     assert_eq!(
@@ -508,9 +509,7 @@ fn retired_evidence_is_pruned_and_read_transcripts_keep_theirs_across_a_restart(
         before,
         "a restart judges the kept rows alike"
     );
-    for at in [2, 3, 6] {
-        assert!(!super::super::known(&frames[at]), "{} pruned", frames[at]);
-    }
+    assert!(!super::super::known(&frames[3]));
 }
 
 #[test]
@@ -714,8 +713,8 @@ fn retention_prunes_expired_and_missing_transcripts_after_clearing_a_logged_bind
     let removed = reopened.transaction(|state| {
         assert_eq!(
             state.passive.len(),
-            1,
-            "missing transcript evidence was read back"
+            2,
+            "missing transcript evidence stays on reopening"
         );
         let gone = state.prune_retired(now);
         let expired =
@@ -726,7 +725,7 @@ fn retention_prunes_expired_and_missing_transcripts_after_clearing_a_logged_bind
     assert_eq!(
         removed.unwrap(),
         (0, 1),
-        "cleared bindings cannot keep missing or expired evidence"
+        "cleared bindings allow proven expired evidence to be removed, not missing evidence"
     );
 }
 
@@ -819,7 +818,6 @@ fn retained_inputs_expire_only_with_an_old_verified_transcript() {
                     .into(),
                 );
             }
-            state.drop_lost();
             assert_eq!(state.passive.len(), cases.len());
             assert_eq!(state.prune_retired(now), 1);
             Ok(())
@@ -850,4 +848,133 @@ fn retained_inputs_expire_only_with_an_old_verified_transcript() {
         std::fs::read_to_string(dir.path().join("stale")).unwrap(),
         "stale"
     );
+}
+
+#[test]
+fn old_completed_items_expire_without_losing_pending_duplicate_custody() {
+    let root = TestRuntimeRootGuard::new();
+    let transcript = root.path().join("shared-old.jsonl");
+    let fresh = root.path().join("fresh.jsonl");
+    use std::time::{Duration, SystemTime};
+
+    let now = SystemTime::now();
+    for (path, age) in [
+        (&transcript, Duration::from_secs(8 * 86400)),
+        (&fresh, Duration::from_secs(6 * 86400)),
+    ] {
+        std::fs::write(path, "").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(now - age)
+            .unwrap();
+    }
+    let history = Registry::runtime().unwrap();
+    let epoch = now
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let pending_key = key(1930, &transcript, false);
+    let pending_frame = frame("pending duplicate");
+    let recent_key = key(1933, &fresh, false);
+    let recent_frame = frame("recent duplicate");
+    history
+        .transaction(|state| {
+            for (key, path, text, status, pending) in [
+                (
+                    pending_key.clone(),
+                    &transcript,
+                    pending_frame.clone(),
+                    "retained",
+                    true,
+                ),
+                (
+                    key(1931, &transcript, false),
+                    &transcript,
+                    frame("done retained"),
+                    "retained",
+                    false,
+                ),
+                (
+                    key(1932, &transcript, false),
+                    &transcript,
+                    frame("done settled"),
+                    "settled",
+                    false,
+                ),
+                (
+                    recent_key.clone(),
+                    &fresh,
+                    recent_frame.clone(),
+                    "settled",
+                    false,
+                ),
+            ] {
+                let frame = Frame::new("7", &text);
+                let source = source(&key, path);
+                let entry = frame.bind(&key, &source);
+                let registration = Registration {
+                    namespace: NS.into(),
+                    key: key.clone(),
+                    frame,
+                    source: Some(source),
+                    native_settlement: Some(native::Settlement {
+                        ticket: native::Ticket {
+                            key,
+                            channel_id: 7,
+                            source: None,
+                            owning_episode: None,
+                            extra: Default::default(),
+                        },
+                        outcome: (!pending).then(|| native::Outcome {
+                            disposition: native::Disposition::Executed,
+                            range: Some([0, 1]),
+                            extra: Default::default(),
+                        }),
+                        withdrawal_notice: false,
+                        cleanup_complete: !pending,
+                        warned: false,
+                        extra: Default::default(),
+                    }),
+                };
+                state.passive.push(
+                    Passive {
+                        registration: Some(registration),
+                        entry: Some(entry),
+                        state: status.into(),
+                        retired_at: Some(epoch - 8 * 86400),
+                    }
+                    .into(),
+                );
+            }
+            assert_eq!(state.prune_retired(now), 2);
+            assert_eq!(state.passive.len(), 2);
+            let mut pending = state.passive.item_mut(0);
+            let settlement = pending
+                .registration
+                .as_mut()
+                .unwrap()
+                .native_settlement
+                .as_mut()
+                .unwrap();
+            assert!(settlement.outcome.is_none());
+            settlement.outcome = Some(native::Outcome {
+                disposition: native::Disposition::Executed,
+                range: Some([0, 1]),
+                extra: Default::default(),
+            });
+            assert!(!settlement.cleanup_complete);
+            drop(pending);
+            assert_eq!(state.prune_retired(now), 0);
+            Ok(())
+        })
+        .unwrap();
+    let reopened = Registry::at(history.path.clone());
+    assert!(reopened.registered(NS, &pending_key, &transcript, &pending_frame));
+    assert!(reopened.registered(NS, &recent_key, &fresh, &recent_frame));
+    assert!(super::super::known(&pending_frame));
+    assert!(super::super::known(&recent_frame));
+    assert!(!super::super::known(&frame("done retained")));
+    assert!(!super::super::known(&frame("done settled")));
 }

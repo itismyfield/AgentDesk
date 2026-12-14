@@ -788,7 +788,16 @@ fn history_v2_next_write_drops_evidence_of_a_deleted_transcript() {
         .prepare("history-test", &input(&c, "next frame"))
         .unwrap();
     let disk = read();
-    assert_eq!(passive_states(&disk), retained, "{disk}");
+    assert_eq!(
+        passive_states(&disk),
+        [
+            retained[0].clone(),
+            retained[1].clone(),
+            (json!("nonce704"), json!("settled")),
+            (json!("nonce705"), json!("abandoned")),
+        ],
+        "{disk}"
+    );
     assert_eq!(disk["live"][0]["registration"]["key"], c);
 }
 
@@ -905,8 +914,7 @@ fn history_v2_state_copy_preserves_passive_reads() -> Result<(), Box<dyn std::er
     }
     let bytes = std::fs::read_to_string(path)?;
     assert!(!bytes.contains("private-") && !bytes.contains(&*transcript.to_string_lossy()));
-    let mut copy: Snapshot = serde_json::from_str(&bytes)?;
-    copy.drop_lost();
+    let copy: Snapshot = serde_json::from_str(&bytes)?;
     assert_eq!(copy.passive.len(), 6816);
     for (original, p) in snapshot.passive.iter().zip(copy.passive.iter()) {
         assert_eq!(p.state, original.state);

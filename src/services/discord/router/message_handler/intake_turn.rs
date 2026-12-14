@@ -62,6 +62,40 @@ mod intake_outbox_state_builder_tests {
     }
 
     #[test]
+    fn expired_turn_cannot_take_a_reappeared_or_unverified_host() {
+        use crate::services::session_host::SessionPresence::{Missing, Present, ProbeFailed};
+        use crate::services::turn_host::{HerdrRefusal, HerdrTurnPlan, TurnHost};
+        let plan = |row| {
+            TurnHost::Herdr(Box::new(HerdrTurnPlan {
+                endpoint: crate::services::herdr_launch::HerdrLaunchEndpoint {
+                    execution_node: "fixture-node".into(),
+                    config_key: "fixture".into(),
+                    socket_addr: "/tmp/fixture-herdr.sock".into(),
+                    herdr_session: "fixture".into(),
+                },
+                row,
+                bootstrap: false,
+            }))
+        };
+        let unknown = crate::db::dispatched_sessions::hosted_execution::HostedObservation::for_test(
+            10,
+            Some(serde_json::json!({"unknown": true})),
+        );
+        let read = session_preparation::cold_dispatch;
+        assert!(read(&TurnHost::Tmux, Some(Missing)));
+        assert!(read(&plan(None), Some(Missing)));
+        assert!(!read(&plan(Some(unknown)), Some(Missing)));
+        assert!(!read(
+            &TurnHost::Refused(HerdrRefusal::OWriterNotReady),
+            Some(Missing)
+        ));
+        for presence in [None, Some(Present), Some(ProbeFailed)] {
+            assert!(!read(&TurnHost::Tmux, presence));
+            assert!(!read(&plan(None), presence));
+        }
+    }
+
+    #[test]
     fn builder_persists_every_absorbed_source_message_id() {
         let _lock = crate::config::shared_test_env_lock()
             .lock()
@@ -614,8 +648,8 @@ pub(super) async fn handle_text_message(
             cleared
         };
         let session_was_cleared = intake_runtime_transition.session_was_cleared(taken_cleared);
-        let force_fresh_provider_session = matches!(turn_goal_kind, GoalCommandKind::FreshStart);
-        if force_fresh_provider_session {
+        let goal_fresh = matches!(turn_goal_kind, GoalCommandKind::FreshStart);
+        if goal_fresh {
             record_fresh_session_context_boundary(
                 shared, &provider, channel_id,
                 super::super::super::previous_provider_session::Selection {
@@ -635,7 +669,7 @@ pub(super) async fn handle_text_message(
             )
             .await;
         }
-        let sanitized_input = if force_fresh_provider_session {
+        let sanitized_input = if goal_fresh {
             rewrite_fresh_goal_prompt(&sanitized_input)
         } else {
             sanitized_input
@@ -646,12 +680,66 @@ pub(super) async fn handle_text_message(
                 session_id: &mut session_id,
                 memento_context_loaded: &mut memento_context_loaded,
                 reason: &mut session_strategy_reason,
-                force_fresh: force_fresh_provider_session,
+                force_fresh: goal_fresh,
                 cleared: session_was_cleared,
                 session_key: adk_session_key.as_deref(),
                 tmux: tmux_session_name.as_deref(),
             },
         ).await;
+        let expired_provider_session = if !goal_fresh && !session_was_cleared {
+            let expires = Box::pin(session_preparation::expire_before_resume(
+                shared, &provider, channel_id,
+                session_preparation::ExpiryTarget {
+                    cwd: &current_path,
+                    key: adk_session_key.as_deref(),
+                    logical: tmux_session_name.as_deref(),
+                    transition: intake_runtime_transition.guard(),
+                    current: None,
+                },
+                super::unverified_thread_resume::Selected {
+                    session_id: &mut session_id,
+                    memento_context_loaded: &mut memento_context_loaded,
+                    reason: &mut session_strategy_reason,
+                },
+            )).await;
+            match expires {
+                Ok(expired) => expired,
+                Err(reason) => {
+                    drop(intake_runtime_transition);
+                    #[cfg(unix)]
+                    if let Some(owner) = owner {
+                        let _ = super::super::super::admin_host_guard::return_intake_input(
+                            shared, original_channel_id, (pending_uploads, None),
+                        ).await;
+                        owner.defer_before_submit(reason);
+                        return Ok(crate::services::discord::router::deferred_execution(channel_id));
+                    }
+                    let _ = reason;
+                    super::super::intake_dispatch::hand_back_race_lost(_queued_drain, &mut pending_uploads)?;
+                    return race_loss::handle_race_loss_enqueue(
+                        http, shared, token, &provider, channel_id, original_channel_id,
+                        turn_kind, request_owner, user_msg_id, user_text, &reply_context,
+                        has_reply_boundary, merge_consecutive, &pending_uploads, reply_to_user_message,
+                        &None, None, preserve_on_cancel, race_loss::QueuedIntakeCause::SessionTransitionBusy,
+                        route,
+                    ).await.map(|_| crate::services::discord::router::deferred_execution(channel_id));
+                }
+            }
+        } else {
+            false
+        };
+        if !expired_provider_session {
+            super::unverified_thread_resume::apply(
+                shared, &provider, channel_id,
+                (tmux_session_name.as_deref(), adk_session_key.as_deref()),
+                super::unverified_thread_resume::Selected {
+                    session_id: &mut session_id,
+                    memento_context_loaded: &mut memento_context_loaded,
+                    reason: &mut session_strategy_reason,
+                },
+            ).await;
+        }
+        let force_fresh_provider_session = goal_fresh || expired_provider_session;
         #[cfg(unix)]
         let (owner, legacy_busy_diagnostic) = match super::provider_dispatch::OwnerTurn::early(
             shared, &provider, channel_id, tmux_session_name.as_deref(),
@@ -663,6 +751,14 @@ pub(super) async fn handle_text_message(
                 return Ok(crate::services::discord::router::deferred_execution(channel_id));
             }
         };
+
+        #[cfg(unix)]
+        let owner = owner.map(|mut owner| {
+            if expired_provider_session {
+                owner.guard_expired_start();
+            }
+            owner
+        });
 
         let turn_id = format!("discord:{}:{}", channel_id.get(), user_msg_id.get());
 
@@ -1767,6 +1863,11 @@ pub(super) async fn handle_text_message(
                 provider_execution_context,
                 || {
                     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        if expired_provider_session && owner.is_none()
+                            && !session_preparation::permits_cold_dispatch(&turn_host, tmux_session_name.as_deref())
+                        {
+                            return Err("NotSent(\"expired_session_host_changed\")".into());
+                        }
                         super::provider_dispatch::execute(
                             super::provider_dispatch::StreamingTurn {
                                 pool: execution_pool.as_ref(),

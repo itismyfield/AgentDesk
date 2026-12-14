@@ -57,7 +57,9 @@ fn write_transcript(
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join(format!("{sid}.jsonl"));
     std::fs::write(&path, b"{}\n").unwrap();
-    set_file_mtime(&path, FileTime::from_unix_time(mtime_secs, 0)).unwrap();
+    let stamp = std::time::SystemTime::now() - std::time::Duration::from_secs(86_400)
+        + std::time::Duration::from_secs(u64::try_from(mtime_secs).unwrap());
+    set_file_mtime(&path, FileTime::from_system_time(stamp)).unwrap();
     path
 }
 
@@ -803,7 +805,9 @@ mod resume_tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(format!("{sid}.jsonl"));
         std::fs::write(&path, b"{}\n").unwrap();
-        set_file_mtime(&path, FileTime::from_unix_time(mtime_secs, 0)).unwrap();
+        let stamp = std::time::SystemTime::now() - std::time::Duration::from_secs(86_400)
+            + std::time::Duration::from_secs(u64::try_from(mtime_secs).unwrap());
+        set_file_mtime(&path, FileTime::from_system_time(stamp)).unwrap();
         path
     }
 
