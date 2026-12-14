@@ -113,6 +113,7 @@ SPLIT_INVENTORY = (
     ('cargo', 'Production PR cap'),
     ('e2e', 'Check generated documentation at PR head'),
     ('guards', 'dashboard build/test'),
+    ('guards', 'Python syntax and unused import ratchet (#9107)'),
 )
 
 

@@ -7,9 +7,10 @@
   "license": "Apache-2.0",
   "scripts": {
     "dev": "vite",
-    "build": "tsc -b && vite build",
+    "build": "npm run lint:hooks && tsc -b && vite build",
     "preview": "vite preview",
-    "test": "vitest run"
+    "test": "npm run lint:hooks && node --test scripts/react-hooks-fixture-check.mjs && vitest run",
+    "lint:hooks": "node scripts/react-hooks-gate.mjs"
   },
   "dependencies": {
     "@a2ui/react": "0.17.0",
