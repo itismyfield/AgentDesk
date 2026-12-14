@@ -643,7 +643,9 @@ async fn assert_same_busy_holder(
 #[test]
 fn persistent_routine_joins_herdr_busy_before_its_deadline_pg() {
     use crate::services::discord::health::health_port::OwnerInputRuntimePort;
-    use crate::services::discord::health::health_port::owner_input::{OwnerInput, owner_input_actor};
+    use crate::services::discord::health::health_port::owner_input::{
+        OwnerInput, owner_input_actor,
+    };
     use crate::services::routines::{NewRoutine, RoutineStore};
 
     let fx = Fixture::new("routine-herdr-busy", None);
@@ -658,26 +660,33 @@ fn persistent_routine_joins_herdr_busy_before_its_deadline_pg() {
         let router = app(&fx, &intake).await;
         let channel = ChannelId::new(CHANNEL);
         let registry = HealthRegistry::new();
-        registry.register("claude".into(), intake.shared.clone()).await;
+        registry
+            .register("claude".into(), intake.shared.clone())
+            .await;
         let http = intake.shared.serenity_http_or_token_fallback().unwrap();
         registry.register_http("claude".into(), http).await;
         let store = RoutineStore::new_with_timezone_and_checkpoint_limit(
-            Arc::new(fx.pool.clone()), "UTC", 262144,
+            Arc::new(fx.pool.clone()),
+            "UTC",
+            262144,
         );
-        let routine = store.attach_routine(NewRoutine {
-            agent_id: Some("busy-entry".into()),
-            fallback_agent_id: None,
-            max_retries: Some(0),
-            script_ref: Some("settlement.js".into()),
-            name: "Herdr routine".into(),
-            status: None,
-            execution_strategy: "persistent".into(),
-            schedule: None,
-            next_due_at: Some(chrono::Utc::now() - chrono::Duration::minutes(1)),
-            checkpoint: None,
-            discord_thread_id: None,
-            timeout_secs: Some(60),
-        }).await.unwrap();
+        let routine = store
+            .attach_routine(NewRoutine {
+                agent_id: Some("busy-entry".into()),
+                fallback_agent_id: None,
+                max_retries: Some(0),
+                script_ref: Some("settlement.js".into()),
+                name: "Herdr routine".into(),
+                status: None,
+                execution_strategy: "persistent".into(),
+                schedule: None,
+                next_due_at: Some(chrono::Utc::now() - chrono::Duration::minutes(1)),
+                checkpoint: None,
+                discord_thread_id: None,
+                timeout_secs: Some(60),
+            })
+            .await
+            .unwrap();
         let run = store.claim_due_runs(1).await.unwrap().pop().unwrap();
         assert_eq!(run.routine_id, routine.id);
         let turn = discord::router::reserve_headless_turn().turn_id(channel);
@@ -695,15 +704,31 @@ fn persistent_routine_joins_herdr_busy_before_its_deadline_pg() {
             (ChannelMailboxHandle::ROUTINE_DELIVERY_DEADLINE):deadline
         });
         let owned = owner_input_actor().owned_start(
-            &intake.mailbox, "claude", false, (&turn, CHANNEL, INPUT),
+            &intake.mailbox,
+            "claude",
+            false,
+            (&turn, CHANNEL, INPUT),
         );
         let (original, namespace) = discord::OWNER_ADOPTS_FOR_TEST
-            .scope(true, owned).await.unwrap().unwrap();
+            .scope(true, owned)
+            .await
+            .unwrap()
+            .unwrap();
         let input = OwnerInput::new(&original, &namespace, "claude", context.clone());
         let mut intent = context;
         intent["owner_input"] = json!(input);
-        assert!(store.record_agent_input_intent(&run.run_id, None, &turn, &intent).await.unwrap());
-        assert!(owner_input_actor().confirm_admission(&input, &intake.mailbox).await.unwrap());
+        assert!(
+            store
+                .record_agent_input_intent(&run.run_id, None, &turn, &intent)
+                .await
+                .unwrap()
+        );
+        assert!(
+            owner_input_actor()
+                .confirm_admission(&input, &intake.mailbox)
+                .await
+                .unwrap()
+        );
 
         intake.install_holder(&fx, &started).await;
         let holder = intake.mailbox.cancel_token().await.unwrap().unwrap();

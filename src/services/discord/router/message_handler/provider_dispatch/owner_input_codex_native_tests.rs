@@ -94,14 +94,28 @@ async fn codex_start(id: u64, case: Rollout) {
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let codex = ProviderKind::Codex;
-    let rig = IntakeRig::build(id, false, codex.clone(), Some(pool.clone()), Some(false), Some(ORIGIN), None).await;
+    let rig = IntakeRig::build(
+        id,
+        false,
+        codex.clone(),
+        Some(pool.clone()),
+        Some(false),
+        Some(ORIGIN),
+        None,
+    )
+    .await;
     let held = matches!(case, Rollout::LateTorn | Rollout::RecoveredBusy);
-    let _switch = held.then(|| crate::services::claude_tui::owner_input::force_pre_key_hold_for_test(id));
+    let _switch =
+        held.then(|| crate::services::claude_tui::owner_input::force_pre_key_hold_for_test(id));
     let key = discord::adk_session::build_adk_session_key(&rig.shared, rig.channel, &codex, None)
-        .await.expect("channel session key");
+        .await
+        .expect("channel session key");
     discord::inflight::seed_session_row_keyed(&pool, &key, rig.channel.get(), None).await;
     let append = |rows: &str| {
-        let mut file = fs::OpenOptions::new().append(true).open(&rig.transcript).unwrap();
+        let mut file = fs::OpenOptions::new()
+            .append(true)
+            .open(&rig.transcript)
+            .unwrap();
         std::io::Write::write_all(&mut file, rows.as_bytes()).unwrap();
     };
     let native = || opening("native-turn", "native prompt");
@@ -116,19 +130,36 @@ async fn codex_start(id: u64, case: Rollout) {
         Rollout::BindingFirst => {
             append(&native());
             let other = uuid::Uuid::new_v4().to_string();
-            let newer = rig.transcript.with_file_name(format!("rollout-2026-11-06T00-00-01-{other}.jsonl"));
+            let newer = rig
+                .transcript
+                .with_file_name(format!("rollout-2026-11-06T00-00-01-{other}.jsonl"));
             let workspace = rig._tmux.root.path().join("workspace");
-            fs::write(newer, meta(&other, &workspace)
-                + &opening("t0", "another pane's prompt") + &answer_for("t0", "another pane ended")).unwrap();
+            fs::write(
+                newer,
+                meta(&other, &workspace)
+                    + &opening("t0", "another pane's prompt")
+                    + &answer_for("t0", "another pane ended"),
+            )
+            .unwrap();
         }
-        Rollout::ForeignEnds => append(&(native() + &complete(Some("other-turn"))
-            + &abort(Some("other-turn")) + &complete(None))),
+        Rollout::ForeignEnds => append(
+            &(native()
+                + &complete(Some("other-turn"))
+                + &abort(Some("other-turn"))
+                + &complete(None)),
+        ),
         Rollout::OwnAbort => append(&(native() + &abort(None) + &abort(Some("native-turn")))),
         Rollout::LateTorn | Rollout::RecoveredBusy => {}
     }
-    let channels = [OriginChannel { provider: "codex".into(), channel_id: rig.channel.get() }];
+    let channels = [OriginChannel {
+        provider: "codex".into(),
+        channel_id: rig.channel.get(),
+    }];
     let accepted = || lookup(&pool, "agent", ORIGIN, &channels);
-    assert!(matches!(accepted().await, Ok(Some(InputResult::Accepted { .. }))));
+    assert!(matches!(
+        accepted().await,
+        Ok(Some(InputResult::Accepted { .. }))
+    ));
     let (drive, mut settled) = rig.drive();
     let bridge = (case == Rollout::OwnAbort).then(|| bridge_probe(&rig));
     discord::queue_io::input_owner::drive::wake(drive);
@@ -144,10 +175,20 @@ async fn codex_start(id: u64, case: Rollout) {
         assert_eq!(causes.as_array().unwrap().len(), 1, "{state}");
         assert_eq!(causes[0]["cause"], "start_unproven", "{state}");
         if case == Rollout::LateTorn {
-            assert!(!rig._tmux.root.path().join("native-read/busy-armed").exists(), "no claimed read");
+            assert!(
+                !rig._tmux
+                    .root
+                    .path()
+                    .join("native-read/busy-armed")
+                    .exists(),
+                "no claimed read"
+            );
             wait("the held attempt's row cleared", || {
-                !discord::runtime_store::discord_inflight_root().unwrap()
-                    .join("codex").join(format!("{id}.json")).exists()
+                !discord::runtime_store::discord_inflight_root()
+                    .unwrap()
+                    .join("codex")
+                    .join(format!("{id}.json"))
+                    .exists()
             });
         }
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
@@ -164,7 +205,11 @@ async fn codex_start(id: u64, case: Rollout) {
             let bridge = bridge_probe(&rig);
             append(&format!("{}{}", TORN_START.1, answer_for("t1", "late")));
             codex_runs_once(&rig, &pool, ORIGIN, &mut settled, bridge, append).await;
-            assert!(rig.state().await["readiness_holds"].as_array().is_none_or(Vec::is_empty));
+            assert!(
+                rig.state().await["readiness_holds"]
+                    .as_array()
+                    .is_none_or(Vec::is_empty)
+            );
         }
         Rollout::OwnAbort => {
             codex_runs_once(&rig, &pool, ORIGIN, &mut settled, bridge.unwrap(), append).await;
@@ -173,18 +218,34 @@ async fn codex_start(id: u64, case: Rollout) {
             if case == Rollout::RecoveredBusy {
                 append(&native());
             }
-            assert_eq!(next_settle(&mut settled, &rig.trace).await, Ok(()), "{}", rig.trace.text());
+            assert_eq!(
+                next_settle(&mut settled, &rig.trace).await,
+                Ok(()),
+                "{}",
+                rig.trace.text()
+            );
             assert_eq!(events(&rig.renderer), ["paste", "Enter"]);
             let body = fs::read_to_string(rig.renderer.join("body")).unwrap();
             assert!(body.contains(PROMPT), "{body}");
             let state = rig.state().await;
             assert_eq!(state["items"], json!([]));
             assert_eq!(state["retained_inputs"], json!([]));
-            assert!(state["readiness_holds"].as_array().is_none_or(Vec::is_empty));
-            assert!(!rig.trace.text().contains(&format!("[session-strategy] channel={id}")));
+            assert!(
+                state["readiness_holds"]
+                    .as_array()
+                    .is_none_or(Vec::is_empty)
+            );
+            assert!(
+                !rig.trace
+                    .text()
+                    .contains(&format!("[session-strategy] channel={id}"))
+            );
             let notices: i64 = sqlx::query_scalar(
                 "SELECT COUNT(*) FROM message_outbox WHERE source='retained_input_notice'",
-            ).fetch_one(&pool).await.unwrap();
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
             assert_eq!(notices, 0);
         }
     }
@@ -252,25 +313,50 @@ async fn codex_pg(name: &str, id: u64, case: Rollout) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_codex_busy_start_uses_its_bound_rollout_without_waiting_for_its_end_pg() {
-    codex_pg("a_codex_busy_start_uses_its_bound_rollout_without_waiting_for_its_end_pg", 7_772_213, Rollout::BindingFirst).await;
+    codex_pg(
+        "a_codex_busy_start_uses_its_bound_rollout_without_waiting_for_its_end_pg",
+        7_772_213,
+        Rollout::BindingFirst,
+    )
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_claimed_codex_start_waits_unsent_when_its_late_read_is_torn_pg() {
-    codex_pg("a_claimed_codex_start_waits_unsent_when_its_late_read_is_torn_pg", 7_772_210, Rollout::LateTorn).await;
+    codex_pg(
+        "a_claimed_codex_start_waits_unsent_when_its_late_read_is_torn_pg",
+        7_772_210,
+        Rollout::LateTorn,
+    )
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_codex_busy_start_joins_through_other_and_unnamed_ends_pg() {
-    codex_pg("a_codex_busy_start_joins_through_other_and_unnamed_ends_pg", 7_772_202, Rollout::ForeignEnds).await;
+    codex_pg(
+        "a_codex_busy_start_joins_through_other_and_unnamed_ends_pg",
+        7_772_202,
+        Rollout::ForeignEnds,
+    )
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_codex_start_runs_after_its_turns_own_abort_pg() {
-    codex_pg("a_codex_start_runs_after_its_turns_own_abort_pg", 7_772_204, Rollout::OwnAbort).await;
+    codex_pg(
+        "a_codex_start_runs_after_its_turns_own_abort_pg",
+        7_772_204,
+        Rollout::OwnAbort,
+    )
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_held_codex_start_joins_once_its_busy_rollout_is_proven_pg() {
-    codex_pg("a_held_codex_start_joins_once_its_busy_rollout_is_proven_pg", 7_772_221, Rollout::RecoveredBusy).await;
+    codex_pg(
+        "a_held_codex_start_joins_once_its_busy_rollout_is_proven_pg",
+        7_772_221,
+        Rollout::RecoveredBusy,
+    )
+    .await;
 }

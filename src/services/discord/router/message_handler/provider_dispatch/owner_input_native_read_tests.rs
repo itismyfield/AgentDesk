@@ -184,12 +184,7 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
         use super::super::super::{
             RootRecoveryDriveEvent, claimed_root_recovery_launch, install_root_recovery_drive_probe,
         };
-        let (orphan, _session) = Orphan::install_bound(
-            &rig.shared,
-            rig.channel,
-            host,
-        )
-        .await;
+        let (orphan, _session) = Orphan::install_bound(&rig.shared, rig.channel, host).await;
         let original = rig
             .mailbox
             .v2_request(|slot| slot.as_ref().unwrap().front().ok_or("missing front".into()))
@@ -217,9 +212,7 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
             Err(TARGET_WAITS.into())
         );
         orphan.lose_pane();
-        use discord::queue_io::{
-            input_owner::held_watch, mailbox_cancel_queued_primary_message,
-        };
+        use discord::queue_io::{input_owner::held_watch, mailbox_cancel_queued_primary_message};
         use poise::serenity_prelude::MessageId;
         assert!(held_watch::has_watch(id));
         let before = rig.state().await;
@@ -435,10 +428,10 @@ use crate::db::dispatched_session_canonical_identity::{
 };
 use crate::db::dispatched_sessions::hosted_execution::{self as rows, HostedState};
 use crate::services::discord::{inflight, turn_finalizer::native_prepare};
-use crate::services::session_host::{self, HostPresence, HostSessionRef};
 use crate::services::session_host::test_support::InjectedPresenceGuard;
-use crate::services::tui_input::human_frame::history::v2::{Registry, native};
+use crate::services::session_host::{self, HostPresence, HostSessionRef};
 use crate::services::tui_input::human_frame::history::v2::native_support::Fixture as NativeFixture;
+use crate::services::tui_input::human_frame::history::v2::{Registry, native};
 
 const MARKED_ORIGIN: &str = "previous-marked-input";
 
@@ -498,7 +491,8 @@ impl Orphan {
         let history = Registry::at(root.join("injected_frames.json"));
         let id = channel.get() * 10;
         let target = json!({"host":"herdr","owner":owner,"root":"/orphan","execution_nonce":nonce});
-        let mut input = NativeFixture::at_target(root.join(format!("warm-{id}.json")), id, false, target).input;
+        let mut input =
+            NativeFixture::at_target(root.join(format!("warm-{id}.json")), id, false, target).input;
         input["identity"] = json!({
             "primary":id, "queued_generation":1, "sources":[{"message_id":id,"queued_generation":1}]
         });
@@ -552,8 +546,18 @@ impl Orphan {
             fs::create_dir_all(Path::new(&path).parent().unwrap()).unwrap();
             fs::write(path, value).unwrap();
         }
-        let session = InjectedPresenceGuard::set(HostSessionRef::tmux(&owner), HostPresence::Missing);
-        let orphan = Self { channel, nonce, token, history, namespace, ticket, rig, pool };
+        let session =
+            InjectedPresenceGuard::set(HostSessionRef::tmux(&owner), HostPresence::Missing);
+        let orphan = Self {
+            channel,
+            nonce,
+            token,
+            history,
+            namespace,
+            ticket,
+            rig,
+            pool,
+        };
         use discord::recovery_engine::host_reconcile::{HostReconcile, reconcile_hosted};
         let reader = session_host::SocketHerdrReader::of(&record).unwrap();
         assert_eq!(
@@ -561,7 +565,11 @@ impl Orphan {
             HostReconcile::Herdr(session_host::HerdrExecutionMatch::Match),
         );
         native_prepare::BootInputs::prepare_off_worker(root, shared.restart.current_generation)
-            .await.unwrap().restore(shared).await.unwrap();
+            .await
+            .unwrap()
+            .restore(shared)
+            .await
+            .unwrap();
         assert!(!native_prepare::boot_ready(shared, channel).await);
         (orphan, session)
     }
@@ -581,9 +589,14 @@ impl Orphan {
             discord_token_hash: &self.token,
             channel_id: &id,
         };
-        rows::load_hosted_execution_pg(&self.pool, rows::HostedLookupKey::Canonical {
-            provider: "claude", identity,
-        }).await
+        rows::load_hosted_execution_pg(
+            &self.pool,
+            rows::HostedLookupKey::Canonical {
+                provider: "claude",
+                identity,
+            },
+        )
+        .await
     }
 
     async fn assert_bound(&self) {
@@ -592,7 +605,13 @@ impl Orphan {
         };
         assert!(matches!(row.record, rows::HostedRecord::Known(ref record)
             if record.state == HostedState::Bound && record.execution_nonce == self.nonce));
-        assert!(!self.history.native_settlement(&self.namespace, &self.ticket).unwrap().cleanup_complete);
+        assert!(
+            !self
+                .history
+                .native_settlement(&self.namespace, &self.ticket)
+                .unwrap()
+                .cleanup_complete
+        );
     }
 }
 
