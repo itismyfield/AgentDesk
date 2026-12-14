@@ -206,7 +206,10 @@ mod projection {
         Absorbed(Vec<String>),
         Human(Vec<String>),
         Command(Vec<String>),
-        Prompt(Vec<String>),
+        Prompt {
+            hashes: Vec<String>,
+            followed_by_reply: bool,
+        },
     }
     enum Edge {
         Opened {
@@ -233,6 +236,7 @@ mod projection {
         binding: SourceBinding,
         facts: Vec<Fact>,
         tracker: TurnTracker,
+        awaiting_first_reply: Option<usize>,
         state: super::super::TurnState,
         through: u64,
     }
@@ -263,6 +267,7 @@ mod projection {
                     binding: binding.clone(),
                     facts: Vec::new(),
                     tracker: TurnTracker::starting_at(0),
+                    awaiting_first_reply: None,
                     state: super::super::TurnState::Unknown,
                     through: 0,
                 },
@@ -512,8 +517,37 @@ mod projection {
                 QueueRecord::Absorbed(b) => Event::Absorbed(frame_hashes(&b)),
                 QueueRecord::Human(b) => Event::Human(frame_hashes(&b)),
                 QueueRecord::Command(b) => Event::Command(frame_hashes(&b)),
-                QueueRecord::Prompt(b) => Event::Prompt(frame_hashes(&b)),
+                QueueRecord::Prompt(b) => Event::Prompt {
+                    hashes: frame_hashes(&b),
+                    followed_by_reply: false,
+                },
             });
+            if ((value["type"] == "assistant" && value["isMeta"] != true)
+                || (strict && value["type"] == "system" && value["subtype"] == "turn_duration"))
+                && let Some(start) = self.awaiting_first_reply.take()
+            {
+                for fact in &mut self.facts[start + 1..] {
+                    if !fact.meta
+                        && let Some(Event::Prompt {
+                            followed_by_reply, ..
+                        }) = &mut fact.event
+                    {
+                        *followed_by_reply = true;
+                    }
+                }
+            }
+            if !boundaries.is_empty()
+                || value["type"] == "Stop"
+                || value["data"]["hookEvent"] == "Stop"
+                || value["attachment"]["hookEvent"] == "Stop"
+            {
+                self.awaiting_first_reply = None;
+            }
+            if matches!(event, Some(Event::Prompt { .. }))
+                && matches!(boundaries.as_slice(), [Edge::Opened { .. }])
+            {
+                self.awaiting_first_reply = Some(self.facts.len());
+            }
             if event.is_some() || !boundaries.is_empty() {
                 self.facts.push(Fact {
                     range,
