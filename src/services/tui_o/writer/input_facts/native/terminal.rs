@@ -17,13 +17,11 @@ pub(super) fn interrupt_hashes(value: &Value) -> Option<Vec<String>> {
     }
 }
 
-/// One strict interrupt row of the authenticated prefix: range, uuid and body hashes.
-pub(super) type Interrupt<'a> = ((u64, u64), &'a str, &'a [String]);
+pub(super) type SupersedingRow<'a> = ((u64, u64), &'a str, &'a [String]);
 
-/// Whether the stored barrier's foreign row is one of the prefix's strict interrupt rows.
-pub(super) fn superseding(registration: &Registration, interrupts: &[Interrupt<'_>]) -> bool {
+pub(super) fn superseding(registration: &Registration, rows: &[SupersedingRow<'_>]) -> bool {
     registration.barrier.as_ref().is_some_and(|barrier| {
-        interrupts.iter().any(|(range, row, hashes)| {
+        rows.iter().any(|(range, row, hashes)| {
             barrier.foreign_range == [range.0, range.1]
                 && barrier.foreign_row == *row
                 && barrier.foreign_hashes == *hashes
@@ -32,11 +30,18 @@ pub(super) fn superseding(registration: &Registration, interrupts: &[Interrupt<'
 }
 
 /// A superseding registration yields only the Cancelled result its stored barrier names.
-pub(super) fn seal(registration: &Registration, mut evidence: Evidence) -> Option<Evidence> {
-    if registration.candidate {
-        return Some(evidence);
+pub(super) fn seal(
+    registration: &Registration,
+    captured: Option<&Barrier>,
+    mut evidence: Evidence,
+) -> Option<Evidence> {
+    let stored = registration.barrier.as_ref();
+    let Some(barrier) = stored.or(captured) else {
+        return registration.candidate.then_some(evidence);
+    };
+    if captured.is_some_and(|current| current != barrier) {
+        return None;
     }
-    let barrier = registration.barrier.as_ref()?;
     let pair = |range: [u64; 2]| Some((range[0], range[1]));
     if evidence.disposition != Disposition::Cancelled
         || evidence.membership_range != pair(barrier.membership_range)
@@ -76,7 +81,9 @@ pub(super) fn foreign_prompt(
         return Ok(None);
     }
     if registrations.iter().filter(same_execution).any(|r| {
-        (r.ticket.source.is_none() || r.receipts.is_empty()) && hashes.contains(&r.frame_hash)
+        r.receipts.iter().any(|known| known == row)
+            || ((r.ticket.source.is_none() || r.receipts.is_empty())
+                && hashes.contains(&r.frame_hash))
     }) {
         return Err(());
     }
