@@ -15,7 +15,7 @@ module GeneratedArtifactSteps
     REPORTS.map do |slug, label|
       {
         "name" => "Upload #{label}",
-        "uses" => "actions/upload-artifact@v4",
+        "uses" => "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
         "with" => {
           "name" => "#{slug}-#{workflow}-${{ github.run_attempt }}",
           "path" => "#{DIRECTORY}/#{slug}/",
@@ -46,7 +46,7 @@ module GeneratedArtifactSteps
 
     step = {
       "name" => label, "if" => "always()", "timeout-minutes" => raw ? "10" : 10,
-      "uses" => "actions/upload-artifact@v4", "with" => artifact.merge("retention-days" => raw ? "14" : 14),
+      "uses" => "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02", "with" => artifact.merge("retention-days" => raw ? "14" : 14),
     }
     step["continue-on-error"] = raw ? "true" : true if workflow == "pr"
     [step]

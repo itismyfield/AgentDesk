@@ -246,7 +246,7 @@ class Win32BuildTokenWorkflowContractTests(unittest.TestCase):
                          "${{ steps.landing_platform.outputs.deferred == 'true' && 'false' || steps.filter.outputs.win32_build_token }}")
         filter_steps = [step for step in changes["steps"] if step.get("id") == "filter"]
         self.assertEqual(len(filter_steps), 1)
-        self.assertEqual(filter_steps[0]["uses"], "dorny/paths-filter@v3")
+        self.assertEqual(filter_steps[0]["uses"], "dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad")
         filters = yaml.safe_load(filter_steps[0]["with"]["filters"])
         self.assertEqual(filters["win32_build_token"], [
             "scripts/build_token.py", "scripts/build_token_win32.py",
@@ -259,7 +259,7 @@ class Win32BuildTokenWorkflowContractTests(unittest.TestCase):
         self.assertEqual(self._job_condition(native["if"]), "!github.event.pull_request.draft && needs.changes.outputs.win32_build_token == 'true'")
         self.assertEqual(native["runs-on"], "windows-latest")
         self.assertIs(native.get("continue-on-error", False), False)
-        setup = [step for step in native["steps"] if step.get("uses") == "actions/setup-python@v5"]
+        setup = [step for step in native["steps"] if step.get("uses") == "actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065"]
         self.assertEqual(len(setup), 1)
         self.assertEqual(setup[0]["with"]["python-version"], "3.11")
         self.assertNotIn("if", setup[0])

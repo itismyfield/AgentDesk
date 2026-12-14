@@ -116,11 +116,11 @@ class HighRiskRecoveryPathFilterTests(unittest.TestCase):
             "jobs:\n"
             "  first:\n"
             "    steps:\n"
-            "      - uses: dorny/paths-filter@v3\n"
+            "      - uses: dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad\n"
             "        with: {filters: 'docs: [README.md]'}\n"
             "  second:\n"
             "    steps:\n"
-            "      - uses: dorny/paths-filter@v3\n"
+            "      - uses: dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad\n"
             "        with: {filters: 'high_risk_recovery: [src/**]'}\n"
         )
         with tempfile.TemporaryDirectory() as tmp:
@@ -256,10 +256,10 @@ class WorkflowFixtureTests(unittest.TestCase):
         workflow = """jobs:
   changes:
     steps:
-      - uses: dorny/paths-filter@v3
+      - uses: dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad
         with:
           filters: 'other: [README.md]'
-      - uses: dorny/paths-filter@v3
+      - uses: dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad
         with:
           filters: 'high_risk_recovery: [.github/workflows/ci-pr.yml, scripts/ci/postgres-service.sh]'
 """

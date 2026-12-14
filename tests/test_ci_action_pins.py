@@ -1,0 +1,125 @@
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+import yaml
+
+from scripts.ci.check_action_pins import failures
+
+
+COMMIT = "1234567890abcdef" * 2 + "12345678"
+
+
+class CiActionPinsTests(unittest.TestCase):
+    def check(self, files):
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for relative, text in files.items():
+                path = root / ".github" / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text, encoding="utf-8")
+            return failures(root)
+
+    def test_pins_local_actions_and_containers_remain_valid(self):
+        self.assertEqual(self.check({
+            "workflows/pins.yml": f"""jobs:
+  reuse:
+    uses: org/repo/.github/workflows/build.yml@{COMMIT} # v4
+  build:
+    steps:
+      - {{'uses': "org/repo/subpath@{COMMIT}"}}
+      - uses: ./.github/actions/local
+      - uses: docker://alpine:3
+      - run: |
+          echo 'uses: org/unrelated@main'
+""",
+            "actions/local/child/action.yaml": f"""runs:
+  using: composite
+  steps:
+    - uses: hello/world@{COMMIT}
+      with:
+        uses: an-input-not-an-action
+""",
+        }), [])
+
+    def test_rejects_tags_branches_short_and_noncommit_refs(self):
+        for ref in ("v4", "main", COMMIT[:-1], "z" * 40, "v4" + "a" * 40, ""):
+            with self.subTest(ref=ref):
+                self.assertEqual(self.check({
+                    "workflows/bad.yaml": f"jobs:\n  build:\n    steps:\n      - 'uses': 'org/repo@{ref}'\n",
+                }), [
+                    ".github/workflows/bad.yaml:4: external uses must name a full 40-character commit SHA"
+                ])
+
+    def test_rejects_mutable_reusable_and_nested_composite_refs(self):
+        errors = self.check({
+            "workflows/reuse.yml": "jobs:\n  check:\n    uses: org/repo/.github/workflows/check.yml@main\n",
+            "actions/nested/build/action.yml": "runs:\n  using: composite\n  steps:\n    - uses: org/repo@v3\n",
+        })
+        self.assertEqual(len(errors), 2)
+        self.assertIn(".github/actions/nested/build/action.yml:4:", errors[0])
+        self.assertIn(".github/workflows/reuse.yml:3:", errors[1])
+
+    def test_aliases_and_all_explicit_duplicate_keys_are_checked(self):
+        errors = self.check({
+            "workflows/aliases.yml": f"""jobs:
+  check:
+    steps:
+      - &borrowed {{uses: org/repo@main}}
+      - *borrowed
+      - uses: org/repo@{COMMIT}
+        uses: org/repo@another
+""",
+        })
+        self.assertEqual(len(errors), 3)
+        self.assertIn(".github/workflows/aliases.yml:7:", errors[-1])
+
+    def test_invalid_document_fails_closed(self):
+        errors = self.check({"workflows/broken.yml": "jobs: ["})
+        self.assertEqual(len(errors), 1)
+        self.assertIn("cannot read action references", errors[0])
+
+
+    def test_jobs_in_a_merged_mapping_are_checked(self):
+        errors = self.check({
+            "workflows/merged.yml": """shared: &shared
+  check:
+    uses: org/repo/.github/workflows/check.yml@main
+jobs:
+  <<: *shared
+""",
+        })
+        self.assertEqual(len(errors), 1)
+        self.assertIn(".github/workflows/merged.yml:3:", errors[0])
+
+    def test_action_symlinks_are_not_read(self):
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            path = root / ".github/actions/nested/action.yml"
+            path.parent.mkdir(parents=True)
+            path.symlink_to(root / "absent")
+            self.assertEqual(failures(root), [
+                ".github/actions/nested/action.yml: action descriptors cannot be symlinks"
+            ])
+
+    def test_repository_starts_read_only_and_limits_write_permissions(self):
+        workflow_dir = Path(__file__).resolve().parents[1] / ".github/workflows"
+        writing_jobs = {}
+        for path in sorted((*workflow_dir.glob("*.yml"), *workflow_dir.glob("*.yaml"))):
+            workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
+            self.assertEqual(workflow["permissions"], {"contents": "read"}, path.name)
+            for name, job in workflow["jobs"].items():
+                writes = {key for key, value in job.get("permissions", {}).items() if value == "write"}
+                if writes:
+                    writing_jobs[path.name, name] = writes
+                for step in job.get("steps", []):
+                    if step.get("uses", "").startswith("actions/checkout@"):
+                        self.assertIs(step.get("with", {}).get("persist-credentials"), False, (path.name, name))
+        self.assertEqual(writing_jobs, {
+            ("ci-pr-infra-retry.yml", "retry"): {"actions"},
+            ("main-ci-triage.yml", "triage"): {"issues"},
+            ("main-ci-triage.yml", "nightly"): {"issues"},
+            ("regen-docs.yml", "regen"): {"contents", "pull-requests"},
+            ("release.yml", "publish"): {"contents"},
+            ("statecharts-tlc.yml", "report"): {"issues"},
+        })

@@ -1083,7 +1083,7 @@ class WorkflowWiringTests(unittest.TestCase):
 
     def test_comment_only_gate_requires_exactly_the_workflow_filters(self) -> None:
         jobs = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
-        step = next(s for s in jobs["changes"]["steps"] if s.get("uses") == "dorny/paths-filter@v3")
+        step = next(s for s in jobs["changes"]["steps"] if s.get("uses") == "dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad")
         self.assertEqual(gate.REQUIRED_FILTERS, set(yaml.safe_load(step["with"]["filters"])))
 
 

@@ -128,6 +128,8 @@ class ScriptCheckInputSelection(unittest.TestCase):
                 "PR infrastructure failure rerun classifier (#4392/#5207)",
             ".github/actions/ensure-swap/nested/helper.sh":
                 "Lib test build and clippy swap + memory probe contract",
+            ".github/actions/nested/action.yml":
+                "GitHub Actions are pinned to commit SHAs",
         }
         for path, title in cases.items():
             with self.subTest(path=path):
@@ -267,7 +269,7 @@ class ScriptCheckInputSelection(unittest.TestCase):
         nightly = yaml.safe_load((ROOT / ".github/workflows/ci-nightly.yml").read_text())
         title = "Isolated instance credential binary tests"
         listed = subprocess.run(
-            ["/bin/bash", str(ROOT / "scripts/ci-script-checks.sh")], cwd=ROOT,
+            ["bash", str(ROOT / "scripts/ci-script-checks.sh")], cwd=ROOT,
             env=self.env(PYTHON=sys.executable, SCRIPT_CHECK_LIST="1"),
             capture_output=True, text=True, timeout=30)
         self.assertEqual(listed.returncode, 0, listed.stdout + listed.stderr)
@@ -291,7 +293,7 @@ class ScriptCheckInputSelection(unittest.TestCase):
         self.assertEqual(run["env"]["SCRIPT_CHECK_SELF_TESTS_ONLY"], "1")
         self.assertEqual(nightly["env"]["RUSTC_WRAPPER"], "sccache")
         sccache_action = "./.github/actions/sccache-or-nothing"
-        for action in ("dtolnay/rust-toolchain@master", sccache_action):
+        for action in ("dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31", sccache_action):
             with self.subTest(action=action):
                 setup = [step for step in job["steps"] if step.get("uses") == action]
                 self.assertEqual(len(setup), 1, f"nightly credential bundle needs {action}")

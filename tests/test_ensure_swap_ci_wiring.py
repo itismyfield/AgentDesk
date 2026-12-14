@@ -29,7 +29,7 @@ MEM_MEASURE = REPO_ROOT / "scripts/ci/mem-measure.sh"
 SAMPLER_KILL_GRACE_SECONDS = 5
 SWAP_ACTION = "./.github/actions/ensure-swap"
 SCCACHE_ACTION = "./.github/actions/sccache-or-nothing"
-MOZILLA_SCCACHE_ACTION = "mozilla-actions/sccache-action@v0.0.10"
+MOZILLA_SCCACHE_ACTION = "mozilla-actions/sccache-action@9e7fa8a12102821edf02ca5dbea1acd0f89a2696"
 DUAL_RUNNER_WORKFLOWS = (".github/workflows/ci-main.yml", ".github/workflows/ci-pr.yml")
 
 # Ubuntu jobs that link the lib test binary or run workspace clippy, per workflow.
@@ -224,7 +224,7 @@ class SwapStepWiring(unittest.TestCase):
                             self.assertEqual(json.loads(selected), route if trusted else hosted)
 
     def test_rust_build_uses_only_the_caches_and_swap_for_its_runner(self):
-        actions = {SWAP_ACTION, "Swatinem/rust-cache@v2", SCCACHE_ACTION}
+        actions = {SWAP_ACTION, "Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0", SCCACHE_ACTION}
         for workflow in DUAL_RUNNER_WORKFLOWS:
             job = workflow_document(REPO_ROOT / workflow)["jobs"]["rust_build"]
             hosted_steps = [step for step in job["steps"] if step.get("uses") in actions | {MOZILLA_SCCACHE_ACTION}]
@@ -248,7 +248,7 @@ class SwapStepWiring(unittest.TestCase):
             with self.subTest(workflow=workflow):
                 job = workflow_document(REPO_ROOT / workflow)["jobs"]["lint"]
                 self.assertEqual(job["runs-on"], "ubuntu-24.04")
-                actions = {SWAP_ACTION, "Swatinem/rust-cache@v2", SCCACHE_ACTION, "taiki-e/install-action@v2"}
+                actions = {SWAP_ACTION, "Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0", SCCACHE_ACTION, "taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02"}
                 known_actions = actions | {MOZILLA_SCCACHE_ACTION}
                 hosted_steps = [step for step in job["steps"] if step.get("uses") in known_actions]
                 self.assertEqual({step["uses"] for step in hosted_steps}, actions)
@@ -256,8 +256,8 @@ class SwapStepWiring(unittest.TestCase):
                 for step in hosted_steps:
                     self.assertNotIn("if", step)
                 inputs = {step["uses"]: step.get("with") for step in hosted_steps}
-                self.assertEqual(inputs["taiki-e/install-action@v2"], {"tool": "just@1.51.0"})
-                self.assertEqual(inputs["Swatinem/rust-cache@v2"], {
+                self.assertEqual(inputs["taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02"], {"tool": "just@1.51.0"})
+                self.assertEqual(inputs["Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0"], {
                     "cache-targets": False,
                     "cache-bin": False,
                     "shared-key": "cargo-dependencies-v2",

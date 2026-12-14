@@ -657,7 +657,7 @@ class LandingRequiredCI(unittest.TestCase):
         self.assertIn('"$PYTHON" scripts/landing/regen_after_merge.py --check --pr-head', block)
         upload = next(step for step in self.steps if step.get("name") == "Upload landing regeneration diff")
         self.assertEqual(upload["if"], "always()")
-        self.assertEqual(upload["uses"], "actions/upload-artifact@v4")
+        self.assertEqual(upload["uses"], "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02")
         self.assertEqual(upload["with"]["path"], "target/landing-regen/")
         self.assertEqual(upload["with"]["if-no-files-found"], "error")
         self.assertIn('if run_check contracts "Landing regeneration contracts"; then\n'

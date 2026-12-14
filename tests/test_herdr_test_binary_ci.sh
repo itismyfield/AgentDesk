@@ -31,14 +31,14 @@ if setup_at
   setup = steps[setup_at]
   action = YAML.load_file(File.join(File.dirname(path), "../..", setup["uses"], "action.yml"))
   inner = Array(action.dig("runs", "steps"))
-  cache_at = find.call(inner) { |step| step["uses"] == "actions/cache@v4" }
+  cache_at = find.call(inner) { |step| step["uses"] == "actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830" }
   install_at = find.call(inner) { |step| step["name"] == "Install herdr test binary" }
   ordered = cache_at && install_at && tests_at && cache_at < install_at && setup_at < tests_at
   cache, install = [cache_at, install_at].map { |at| at && inner[at] }
   output = install && Array(action["outputs"]).find { |_, o| o["value"] == "${{ steps.#{install["id"]}.outputs.bin }}" }
   bin = output && "${{ steps.#{setup["id"]}.outputs.#{output[0]} }}"
 else
-  cache_at = find.call(steps) { |step| step["uses"] == "actions/cache@v4" }
+  cache_at = find.call(steps) { |step| step["uses"] == "actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830" }
   install_at = find.call(steps) { |step| step["name"] == "Install herdr test binary" }
   ordered = cache_at && install_at && tests_at && cache_at < install_at && install_at < tests_at
   cache, install = [cache_at, install_at].map { |at| at && steps[at] }

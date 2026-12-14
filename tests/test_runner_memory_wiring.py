@@ -90,7 +90,7 @@ class RunnerMemoryWiring(unittest.TestCase):
                 self.assertEqual(step.get("shell"), "bash")
                 self.assertEqual(step["env"].get("BASH_ENV"), "/dev/null")
             else:
-                self.assertEqual(step.get("uses"), "actions/upload-artifact@v4")
+                self.assertEqual(step.get("uses"), "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02")
                 expected_artifact = ARTIFACT
                 if name == CHECKPOINT[1]:
                     expected_artifact = {**ARTIFACT, "name": ARTIFACT["name"] + "-before-build",

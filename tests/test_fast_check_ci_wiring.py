@@ -247,7 +247,7 @@ def paths_filter_definitions(workflow: str) -> dict[str, list[str]]:
     parsed = yaml.safe_load(workflow)
     steps = parsed["jobs"]["changes"]["steps"]
     filter_step = next(
-        step for step in steps if step.get("uses") == "dorny/paths-filter@v3"
+        step for step in steps if step.get("uses") == "dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad"
     )
     return yaml.safe_load(filter_step["with"]["filters"])
 
@@ -318,7 +318,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
     def test_pr_nextest_plan_upload_does_not_recompress_archive(self) -> None:
         steps = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["rust_build"]["steps"]
         upload = next(step for step in steps if step.get("name") == "Upload nextest plan")
-        self.assertEqual(upload["uses"], "actions/upload-artifact@v4")
+        self.assertEqual(upload["uses"], "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02")
         self.assertEqual(upload["with"]["name"], "nextest-plan")
         self.assertEqual(upload["with"]["path"], "${{ runner.temp }}/nextest")
         self.assertEqual(upload["with"].get("compression-level"), 0)
@@ -367,7 +367,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
         draft, checkout = judge["steps"][:2]
         self.assertEqual(draft["name"], "Reject draft PR")
         self.assertEqual(draft["if"], "github.event.pull_request.draft")
-        self.assertEqual(checkout, {"uses": "actions/checkout@v4"})
+        self.assertEqual(checkout, {"uses": "actions/checkout@11d5960a326750d5838078e36cf38b85af677262", "with": {"persist-credentials": False}})
         self.assertNotIn("continue-on-error", draft)
         for is_draft in (True, False):
             self.assertEqual(eval_step_if(draft["if"], {"github.event.pull_request.draft": is_draft}), is_draft)
@@ -667,7 +667,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
         job = jobs["pg15_owner_proof"]
         self.assertEqual(job["needs"], ["changes", "rust_build"])
         downloads = [s for s in job["steps"] if s.get("uses", "").startswith("actions/download-artifact")]
-        self.assertEqual(downloads, [{"name": "Download nextest plan", "uses": "actions/download-artifact@v4",
+        self.assertEqual(downloads, [{"name": "Download nextest plan", "uses": "actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093",
                                      "with": {"name": "nextest-plan", "path": "${{ runner.temp }}/nextest"}}])
         names = [s.get("name") for s in job["steps"]]
         prepare = next(s for s in job["steps"] if s.get("name") == "Reuse archived lib test binary")
@@ -739,7 +739,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
         self.assertEqual(check["steps"][: len(setup)], targets["steps"][: len(setup)])
         self.assertLess(setup.index(python_step_name), setup.index("Install Rust toolchain"))
         python_step = check["steps"][setup.index(python_step_name)]
-        self.assertEqual(python_step["uses"], "actions/setup-python@v5")
+        self.assertEqual(python_step["uses"], "actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065")
         self.assertEqual(python_step["with"]["python-version"], "3.11")
 
         runs = [
@@ -752,7 +752,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
             runs,
             [
                 ("check_fast_cross_os", "cargo check --workspace --all-targets"),
-                ("check_fast_cross_os_targets", "taiki-e/install-action@v2"),
+                ("check_fast_cross_os_targets", "taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02"),
                 ("check_fast_cross_os_targets", "./scripts/ci/run-writer-namespace-windows-targets.sh"),
                 ("check_fast_cross_os_targets",
                  "set -euo pipefail\n"
@@ -1104,7 +1104,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
         self.assertEqual(mutation["env"]["CARGO_PROFILE_DEV_DEBUG"], "0")
         self.assertEqual(mutation["env"]["CARGO_PROFILE_TEST_DEBUG"], "0")
         setup = [step for step in mutation["steps"] if "uses" in step and step.get("id") != "mutation_paths"]
-        self.assertEqual(setup[0], {"uses": "actions/checkout@v4", "with": {"fetch-depth": 2}})
+        self.assertEqual(setup[0], {"uses": "actions/checkout@11d5960a326750d5838078e36cf38b85af677262", "with": {"fetch-depth": 2, "persist-credentials": False}})
         self.assertEqual(setup[1]["with"]["toolchain"], "1.94.1")
         self.assertEqual(mutation["strategy"], {"fail-fast": False, "matrix": {"shard": [0, 1, 2, 3, 4, 5, 6]}})
         self.assertEqual(mutation["env"]["RELAY_AUTHORITY_MUTATION_SHARD_INDEX"], "${{ matrix.shard }}")
@@ -1132,11 +1132,11 @@ class FastCheckCiWiringTests(unittest.TestCase):
         self.assertEqual(job["needs"], "changes")
         self.assertNotIn("continue-on-error", job)
         steps = job["steps"]
-        self.assertEqual(steps[0], {"uses": "actions/checkout@v4", "with": {"fetch-depth": 2}})
+        self.assertEqual(steps[0], {"uses": "actions/checkout@11d5960a326750d5838078e36cf38b85af677262", "with": {"fetch-depth": 2, "persist-credentials": False}})
         path_filter_index = next(i for i, step in enumerate(steps) if step.get("id") == "mutation_paths")
         path_filter = steps[path_filter_index]
         self.assertEqual(path_filter.get("id"), "mutation_paths")
-        self.assertEqual(path_filter.get("uses"), "dorny/paths-filter@v3")
+        self.assertEqual(path_filter.get("uses"), "dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad")
         self.assertNotIn("if", path_filter)
         self.assertNotIn("continue-on-error", path_filter)
         names = [step.get("name") for step in steps]
@@ -1614,7 +1614,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
         gh_post = "gh api -X POST repos/o/r/check-runs -f name=Lint -f head_sha=x\n"
         cases = (
             ("PR lint job checks: write", workflow.replace(lint, lint.replace("    runs-on:", "    permissions:\n      checks: write\n    runs-on:", 1), 1), {}, {}, "lint must not grant checks: write"),
-            ("PR top-level write-all", workflow.replace("\njobs:\n", "\npermissions: write-all\n\njobs:\n", 1), {}, {}, "<workflow> must not grant checks: write"),
+            ("PR top-level write-all", workflow.replace("\npermissions:\n  contents: read\n", "\npermissions: write-all\n", 1), {}, {}, "<workflow> must not grant checks: write"),
             ("workflow step calls check-runs", workflow, {"ci-extra.yml": "name: extra\non: push\njobs:\n  x:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: " + gh_post}, {}, "ci-extra.yml: no CI file may call the check-runs API"),
             ("another script calls the check run endpoint", workflow, {}, {"scripts/ci/rogue_publish.sh": gh_post}, "rogue_publish.sh: no CI file may call the check-runs API"),
         )
@@ -1986,7 +1986,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
         action = (REPO_ROOT / SCCACHE_ACTION).read_text(encoding="utf-8")
         fallback_step = action[action.index("    # RUSTC_WRAPPER=sccache"):]
         warning_line = next(line for line in action.splitlines(keepends=True) if "::warning" in line)
-        direct = "        uses: mozilla-actions/sccache-action@v0.0.10\n"
+        direct = "        uses: mozilla-actions/sccache-action@9e7fa8a12102821edf02ca5dbea1acd0f89a2696\n"
         cases = (
             ("invalid sccache action", workflow, "runs: [\n", "cannot read the sccache fallback action"),
             ("disabled by default", workflow, action.replace('    default: "true"\n', '    default: "false"\n'),
@@ -2055,7 +2055,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
         main = MAIN_WORKFLOW.read_text(encoding="utf-8")
         pr = PR_WORKFLOW.read_text(encoding="utf-8")
         local = "        uses: ./.github/actions/sccache-or-nothing\n"
-        direct = "        uses: mozilla-actions/sccache-action@v0.0.10\n"
+        direct = "        uses: mozilla-actions/sccache-action@9e7fa8a12102821edf02ca5dbea1acd0f89a2696\n"
         for job_id, name in (("lint", "Setup sccache"), ("test_non_lib", "Setup sccache"),
                              ("scripts", "Setup sccache for lib inventory")):
             job = job_block(main, job_id)
@@ -2385,7 +2385,7 @@ puts Digest::SHA256.hexdigest(JSON.generate(canonical))
         cases = (
             (scripts, "Ensure swap for the lib test build", "        if: runner.environment == 'github-hosted'\n", "", "Script checks must retain the hosted-only swap step"),
             (scripts, toolchain, "      - name: Install Rust", "      - name: Provision Rust", 'Script checks must retain exactly one "Install Rust toolchain for lib inventory"'),
-            (scripts, toolchain, "dtolnay/rust-toolchain@master", "dtolnay/rust-toolchain@stable", 'Script checks "Install Rust toolchain for lib inventory" must use'),
+            (scripts, toolchain, "dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31", "dtolnay/rust-toolchain@stable", 'Script checks "Install Rust toolchain for lib inventory" must use'),
             (scripts, toolchain, '"1.94.1"', '"1.94.0"', 'Script checks "Install Rust toolchain for lib inventory" must pin Rust'),
             (scripts, "Cache Cargo dependencies for lib inventory", "          cache-bin: false\n", "          cache-bin: true\n", 'Script checks "Cache Cargo dependencies for lib inventory" must retain cache-bin'),
             ("rust_build", "Upload nextest plan", "          name: nextest-plan\n", "          name: nextest-copy\n", "artifact uploads must stay in approved jobs with their exact names"),
@@ -3006,7 +3006,7 @@ class StatechartsMatrixWorkflowTests(unittest.TestCase):
         self.assertEqual(aggregate["env"]["TLC_RESULT"], "${{ needs.tlc.result }}")
         self.assertIn('--upstream-result "$TLC_RESULT"', aggregate["run"])
         for job in (self.tlc, self.summary):
-            checkout = next(s for s in job["steps"] if s.get("uses") == "actions/checkout@v4")
+            checkout = next(s for s in job["steps"] if s.get("uses") == "actions/checkout@11d5960a326750d5838078e36cf38b85af677262")
             self.assertEqual(checkout["with"]["ref"], "${{ github.event.pull_request.head.sha || github.sha }}")
         for key in ("BASE_SHA", "HEAD_SHA"):
             self.assertEqual(aggregate["env"][key], self.step(self.tlc, "Check models against per-model expectations")["env"][key])
