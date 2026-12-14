@@ -1,6 +1,7 @@
 //! Restart read of a durable execution on its own endpoint. The port only reads: it never
 //! creates, resends, adopts or closes; the source, claim and output stay with their owners.
 
+use super::herdr::contract::ServerWitness;
 use super::herdr_gate::{HerdrPaneView, PaneProvider, PaneReading};
 use super::model::HostKind;
 use crate::db::dispatched_sessions::hosted_execution::{
@@ -55,6 +56,12 @@ pub trait HerdrExecutionReader {
     /// `None` when no endpoint is configured.
     fn endpoint(&self) -> Option<&HerdrEndpointId>;
     fn read_pane(&self, pane_id: &str) -> HerdrPaneReading;
+    fn read_pane_with_peer(&self, pane_id: &str) -> (HerdrPaneReading, Option<ServerWitness>) {
+        (self.read_pane(pane_id), None)
+    }
+    fn reconnect_scope_is_current(&self) -> bool {
+        false
+    }
 }
 
 /// The production reader until a Herdr endpoint is configured: nothing is observable.
@@ -96,12 +103,20 @@ impl HerdrExecutionReader for SocketHerdrReader {
     }
 
     fn read_pane(&self, pane_id: &str) -> HerdrPaneReading {
+        self.read_pane_with_peer(pane_id).0
+    }
+
+    fn read_pane_with_peer(&self, pane_id: &str) -> (HerdrPaneReading, Option<ServerWitness>) {
         if pane_id != self.view.pane_id() {
-            return HerdrPaneReading::Unreadable("not the target's pane".into());
+            return (
+                HerdrPaneReading::Unreadable("not the target's pane".into()),
+                None,
+            );
         }
-        let (root, provider) = match self.view.read_execution() {
-            PaneReading::Missing => return HerdrPaneReading::Missing,
-            PaneReading::Unreadable(why) => return HerdrPaneReading::Unreadable(why),
+        let (reading, peer) = self.view.read_execution_with_peer();
+        let (root, provider) = match reading {
+            PaneReading::Missing => return (HerdrPaneReading::Missing, peer),
+            PaneReading::Unreadable(why) => return (HerdrPaneReading::Unreadable(why), None),
             PaneReading::Present { root, provider } => (root, provider),
         };
         // Only a provider whose environment names this execution reports its nonce.
@@ -109,12 +124,15 @@ impl HerdrExecutionReader for SocketHerdrReader {
             PaneProvider::Execution(stamp) => Some(stamp),
             PaneProvider::Exited | PaneProvider::Unverified(_) => None,
         };
-        HerdrPaneReading::Present(HerdrPaneEvidence {
-            binding_nonce: provider_process.as_ref().map(|_| self.nonce.clone()),
-            root: Some(root),
-            provider_process,
-            agent_session_id: None,
-        })
+        (
+            HerdrPaneReading::Present(HerdrPaneEvidence {
+                binding_nonce: provider_process.as_ref().map(|_| self.nonce.clone()),
+                root: Some(root),
+                provider_process,
+                agent_session_id: None,
+            }),
+            peer,
+        )
     }
 }
 

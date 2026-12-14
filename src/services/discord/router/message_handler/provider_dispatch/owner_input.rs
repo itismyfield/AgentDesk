@@ -1000,15 +1000,22 @@ async fn start_idle(
     preclaim_wait::before_claim(&shared, channel, &front).await?;
     // A start waits unclaimed behind a turn it did not start; that turn's idle wakes the owner.
     let wait = match &kept {
-        // The greeting's permit, not a tmux pane read, decides when it may start.
         Some(context) if InputOrigin::from_context(Some(context)) == InputOrigin::RestartSeed => {
             Wait::Go
+        }
+        _ if crate::services::discord::recovery_engine::herdr_reader::first_input_waits(
+            &shared,
+            &shared.provider,
+            channel,
+        )
+        .await =>
+        {
+            Wait::Event(Screen::Unknown)
         }
         Some(context) if !InputOrigin::from_context(Some(context)).joins_running_turn() => {
             start_waits(&shared, channel, context).await
         }
-        Some(_) => Wait::Go,
-        None => Wait::Go,
+        Some(_) | None => Wait::Go,
     };
     start_wait::note_wait(
         wait.cause(),

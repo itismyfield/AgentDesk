@@ -73,16 +73,7 @@ fn session_strategy_lifecycle_reports_cold_resumes_pg() {
         check("fresh", cached, None, name, Some("session_fresh"));
     }
 
-    let config = serde_json::from_value(json!({
-        "server": {}, "cluster": {"instance_id": NODE},
-        "agents": [{"id":"strategy", "name":"Strategy", "channels": {
-            "claude": {"id": CHANNEL.to_string(), "runtime":"tui"}}}],
-        "session_hosts": {"herdr": {
-            "endpoints": {(KEY): {"execution_node": NODE, "socket_path": fx.rig.socket(),
-                "herdr_home":"/adk/herdr", "herdr_session": SESSION}},
-            "channels": {(CHANNEL.to_string()): KEY}}}
-    }))
-    .unwrap();
+    let config = restart_hosts(&fx);
     let _hosts = force_config_for_test(&config);
     let _registry = fx.rig.registry_on_this_thread();
     fx.store_bound();
@@ -97,6 +88,19 @@ fn session_strategy_lifecycle_reports_cold_resumes_pg() {
     let _presence = InjectedPresenceGuard::set(tmux, HostPresence::Present);
     fx.rig.show_panes(&[]);
     check("herdr-cold", cached, native, name, None);
+}
+
+fn restart_hosts(fx: &Fixture) -> crate::config::Config {
+    serde_json::from_value(json!({
+        "server": {}, "cluster": {"instance_id": NODE},
+        "agents": [{"id":"strategy", "name":"Strategy", "channels": {
+            "claude": {"id": CHANNEL.to_string(), "runtime":"tui"}}}],
+        "session_hosts": {"herdr": {
+            "endpoints": {(KEY): {"execution_node": NODE, "socket_path": fx.rig.socket(),
+                "herdr_home":"/adk/herdr", "herdr_session": SESSION}},
+            "channels": {(CHANNEL.to_string()): KEY}}}
+    }))
+    .unwrap()
 }
 
 /// A first turn launches the pane and binds it, as T-E1 does; returns the launched nonce and
@@ -147,18 +151,112 @@ pub(super) fn launch_with(
 }
 
 /// What a dcserver restart forgets, then its rehydrate pass on this node's endpoint.
-fn restart_and_reconnect(fx: &Fixture) -> ReconnectCounts {
+fn restart_and_reconnect(fx: &Fixture, queue_first: bool) -> ReconnectCounts {
+    use crate::services::discord::recovery_engine::herdr_reader::first_input_waits;
+    use crate::services::discord::session_transition::SessionTransitionLease;
+    use crate::services::discord::{
+        ChannelId, mailbox_snapshot, mailbox_take_next_automatic_intervention, runtime_store,
+    };
+    use crate::services::turn_orchestrator::{Intervention, InterventionMode};
+    use poise::serenity_prelude::{MessageId, UserId};
+    let mut shared =
+        crate::services::discord::make_shared_data_for_tests_with_storage(Some(fx.pool.clone()));
+    let epoch = runtime_store::allocate_and_publish_process_generation_for_tests(true);
+    let runtime = Arc::get_mut(&mut shared).unwrap();
+    runtime.token_hash = TOKEN.into();
+    runtime.restart.current_generation = runtime_store::process_generation_binding().generation;
     crate::services::tui_prompt_dedupe::reset_state_for_tests();
     crate::services::tui_prompt_dedupe::binding_events::forget_channel_for_tests(CHANNEL);
+    if let HostedRecord::Known(record) = fx.record() {
+        crate::services::tui_prompt_dedupe::release_herdr_execution(
+            fx.logical(),
+            &record.execution_nonce,
+        );
+    }
     let _runtime = fx.rt.enter();
     let _registry = fx.rig.registry_on_this_thread();
-    let _hosts = crate::config::session_hosts::force_for_test(Some(NODE), &[]);
+    let _hosts = crate::config::session_hosts::force_config_for_test(&restart_hosts(fx));
+    let provider = ProviderKind::Claude;
+    let channel = ChannelId::new(CHANNEL);
     fx.rig.show_panes(&[PANE]);
-    reconnect_restarted_herdr_with_shared(
-        &crate::services::discord::make_shared_data_for_tests_with_storage(Some(fx.pool.clone())),
-        &crate::services::provider::ProviderKind::Claude,
+    let queue = || async {
+        let intervention = |id, text: &str| Intervention {
+            author_id: UserId::new(1),
+            author_is_bot: false,
+            message_id: MessageId::new(id),
+            queued_generation: shared.restart.current_generation,
+            source_message_ids: Vec::new(),
+            source_message_queued_generations: Vec::new(),
+            source_text_segments: Vec::new(),
+            text: text.into(),
+            mode: InterventionMode::Soft,
+            created_at: Instant::now(),
+            reply_context: None,
+            has_reply_boundary: false,
+            merge_consecutive: false,
+            pending_uploads: Vec::new(),
+        };
+        let context =
+            crate::services::discord::queue_persistence_context(&shared, &provider, channel);
+        shared
+            .mailbox(channel)
+            .replace_queue(
+                vec![intervention(101, "질문"), intervention(102, "next")],
+                context,
+            )
+            .await;
+    };
+    if queue_first {
+        fx.rt.block_on(queue());
+        let transition = SessionTransitionLease::try_acquire(shared.as_ref(), channel).unwrap();
+        assert!(
+            fx.rt
+                .block_on(first_input_waits(&shared, &provider, channel))
+        );
+        let snapshot = fx.rt.block_on(mailbox_snapshot(&shared, channel));
+        assert_eq!(
+            snapshot
+                .intervention_queue
+                .iter()
+                .map(|input| input.message_id.get())
+                .collect::<Vec<_>>(),
+            [101, 102]
+        );
+        fx.rt.block_on(tokio::task::yield_now());
+        assert_eq!(
+            fx.rig.sends().len(),
+            2,
+            "first input held while its transition is unavailable"
+        );
+        drop(transition);
+    }
+    reconnect_restarted_herdr_with_shared(&shared, &provider);
+    if !queue_first {
+        fx.rt.block_on(queue());
+    }
+    let taken = fx.rt.block_on(mailbox_take_next_automatic_intervention(
+        &shared, &provider, channel,
+    ));
+    let original = taken
+        .intervention
+        .as_ref()
+        .expect("the exact reattach released the original");
+    assert_eq!(
+        (original.message_id.get(), original.text.as_str()),
+        (101, "질문")
     );
-    reconnect_counts()
+    let snapshot = fx.rt.block_on(mailbox_snapshot(&shared, channel));
+    assert_eq!(
+        snapshot
+            .intervention_queue
+            .iter()
+            .map(|input| input.message_id.get())
+            .collect::<Vec<_>>(),
+        [102]
+    );
+    let counts = reconnect_counts();
+    drop(epoch);
+    counts
 }
 
 /// The second turn's provider answers its prompt once paste and Enter arrived.
@@ -183,31 +281,40 @@ fn second_turn(fx: &Fixture, launcher: &Arc<Launcher>, started: &Started) -> Res
 // restores the logged source, and the next turn takes exactly one paste and Enter.
 #[test]
 fn t_r1_a_restart_reconnects_a_matched_bound_pane_and_its_next_turn_prompts_once_pg() {
-    let fx = Fixture::new("reconnect", None);
-    let launcher = Arc::new(Launcher::default());
-    let (_, started) = launch(&fx, &launcher);
-    let counts = restart_and_reconnect(&fx);
-    let reconnected = ReconnectCounts {
-        channels: 1,
-        published: 1,
-        ..ReconnectCounts::default()
-    };
-    assert_eq!(counts, reconnected);
-    let binding =
-        crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(fx.logical());
-    assert_eq!(
-        binding.and_then(|binding| binding.session_id),
-        Some(started.session.clone())
-    );
-    assert_eq!(second_turn(&fx, &launcher, &started), Ok(()));
-    let sends = fx.rig.sends();
-    assert_eq!(sends.len(), 4, "{sends:?}");
-    assert_eq!(sends[2..], prompt_sends()[..]);
-    assert_eq!(
-        launcher.creates.load(Ordering::SeqCst),
-        1,
-        "nothing relaunched"
-    );
+    for queue_first in [true, false] {
+        let fx = Fixture::new(
+            if queue_first {
+                "queue-first"
+            } else {
+                "attach-first"
+            },
+            None,
+        );
+        let launcher = Arc::new(Launcher::default());
+        let (_, started) = launch(&fx, &launcher);
+        let counts = restart_and_reconnect(&fx, queue_first);
+        let reconnected = ReconnectCounts {
+            channels: 1,
+            published: 1,
+            ..ReconnectCounts::default()
+        };
+        assert_eq!(counts, reconnected);
+        let binding =
+            crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(fx.logical());
+        assert_eq!(
+            binding.and_then(|binding| binding.session_id),
+            Some(started.session.clone())
+        );
+        assert_eq!(second_turn(&fx, &launcher, &started), Ok(()));
+        let sends = fx.rig.sends();
+        assert_eq!(sends.len(), 4, "{sends:?}");
+        assert_eq!(sends[2..], prompt_sends()[..]);
+        assert_eq!(
+            launcher.creates.load(Ordering::SeqCst),
+            1,
+            "nothing relaunched"
+        );
+    }
 }
 
 /// The launched execution's own SessionStart(clear) Pending of `cleared`, as its hook logs it

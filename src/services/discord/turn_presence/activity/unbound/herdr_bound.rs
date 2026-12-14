@@ -58,6 +58,10 @@ pub(in crate::services::discord::turn_presence::activity) async fn admitted(
     );
     let ok = local
         && herdr_record_at(&found, HostedState::Bound, &owner, &endpoint)
-        && crate::services::tui_prompt_dedupe::herdr_claim_admission(&logical, true).is_ok();
+        && crate::services::tui_prompt_dedupe::admitted_herdr_source_at(
+            channel.get(),
+            &logical,
+            &record.execution_nonce,
+        );
     ok.then_some(logical)
 }

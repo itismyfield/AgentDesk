@@ -15,11 +15,15 @@ const NONCE: &str = "0123456789abcdef0123456789abcdef";
 /// The restart pass rehydration runs for Claude, on a fresh thread with no earlier pass, carrying
 /// this node's hosts, the binding log root and the rig as the channel's configured endpoint.
 async fn restart_pass(rig: &Rig, herdr: HerdrRig) -> ReconnectCounts {
-    let (id, pool) = (rig.channel.get(), rig.shared.pg_pool.clone());
+    use crate::services::discord::runtime_store;
+    let id = rig.channel.get();
+    let shared = rig.shared.clone();
+    let epoch = runtime_store::process_generation_binding();
     let root = rig.root.path().to_owned();
     let runtime = tokio::runtime::Handle::current();
     let pass = move || {
         let _runtime = runtime.enter();
+        let _epoch = runtime_store::publish_process_generation_allocation_for_tests(epoch);
         let _binding = BindingRoot::enter(&root);
         let _hosts =
             crate::config::session_hosts::force_for_test(Some("test-node"), &[(id, "test-node")]);
@@ -27,10 +31,7 @@ async fn restart_pass(rig: &Rig, herdr: HerdrRig) -> ReconnectCounts {
         let socket = at.socket_path.as_path();
         let node = at.execution_node.as_str();
         let _registry = herdr.registry_as_on_this_thread(node, &at.key, socket, &at.herdr_session);
-        reconnect_restarted_herdr_with_shared(
-            &crate::services::discord::make_shared_data_for_tests_with_storage(pool),
-            &ProviderKind::Claude,
-        );
+        reconnect_restarted_herdr_with_shared(&shared, &ProviderKind::Claude);
         reconnect_counts()
     };
     let joined = tokio::task::spawn_blocking(|| std::thread::spawn(pass).join());
@@ -44,13 +45,19 @@ async fn restarted(
     reconnect: bool,
     closed: bool,
 ) -> (ReconnectCounts, &'static str, bool) {
-    let rig = Rig::new_on(
+    use crate::services::discord::runtime_store;
+    let mut rig = Rig::new_on(
         crate::services::discord::make_shared_data_for_tests_with_storage,
         id,
         true,
         false,
     )
     .await;
+    let _epoch = runtime_store::allocate_and_publish_process_generation_for_tests(true);
+    Arc::get_mut(&mut rig.shared)
+        .unwrap()
+        .restart
+        .current_generation = runtime_store::process_generation_binding().generation;
     rig.shared.core.lock().await.sessions.remove(&rig.channel);
     let provider = ProviderKind::Claude;
     let name = provider.build_tmux_session_name(&format!("s1e-{id}"));

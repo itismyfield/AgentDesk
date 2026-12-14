@@ -34,8 +34,10 @@ fn check(missing: bool, shell: bool) {
         rig.show_panes(&[PANE]);
         rig.foreground(&[SHELL]);
     }
-    let shared =
+    let mut shared =
         crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    std::sync::Arc::get_mut(&mut shared).unwrap().token_hash =
+        record.owner.discord_token_hash.clone();
     let result = if shell {
         use crate::services::herdr_launch::retire::{self, RetireRefusal, Scope};
         let result = runtime.block_on(retire::observed(&pool, &row, Scope::Missing));
