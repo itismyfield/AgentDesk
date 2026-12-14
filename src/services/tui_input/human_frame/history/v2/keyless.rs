@@ -2,6 +2,7 @@
 //! V1 writer, and in a V2 history only keyless entries (no registration) change.
 use super::*;
 use std::collections::{HashMap, HashSet};
+use std::time::SystemTime;
 
 const AMBIGUOUS: &str = "ambiguous ledger identity";
 const KEYED: &str = "a non-scoped writer changes no keyed entry";
@@ -74,7 +75,8 @@ fn reconcile<T>(
         }
     }
     for (at, _, entry) in changed {
-        *state.passive.item_mut(at) = keyless(entry).into();
+        let mut slot = state.passive.item_mut(at);
+        *slot = keyless(entry, slot.registered_at);
     }
     removed.sort_unstable_by(|a, b| b.cmp(a));
     for at in removed {
@@ -82,22 +84,31 @@ fn reconcile<T>(
     }
     state
         .passive
-        .extend(added.into_iter().map(keyless).map(Digested::from));
+        .extend(added.into_iter().map(|entry| keyless(entry, None)));
     Ok(result)
 }
 
 /// The passive shape migration gives the same V1 entry.
-fn keyless(entry: Entry) -> Passive {
-    Passive {
-        registration: None,
-        state: if entry.events.is_empty() {
-            "retained"
-        } else {
-            "settled"
-        }
-        .into(),
-        entry: Some(entry),
-        retired_at: None,
+fn keyless(entry: Entry, registered_at: Option<NonZeroU64>) -> Digested<Passive> {
+    let retained = entry.events.is_empty();
+    let registered_at = if retained {
+        SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .ok()
+            .and_then(|age| NonZeroU64::new(age.as_secs()))
+            .or(registered_at)
+    } else {
+        registered_at
+    };
+    Digested {
+        value: Passive {
+            registration: None,
+            state: if retained { "retained" } else { "settled" }.into(),
+            entry: Some(entry),
+            retired_at: None,
+        },
+        digest: None,
+        registered_at,
     }
 }
 
