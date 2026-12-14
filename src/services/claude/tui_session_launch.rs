@@ -26,38 +26,50 @@ static THREAD_WRITER_POLICY: std::sync::OnceLock<(ThreadLaunchPolicy, ReserveThr
     std::sync::OnceLock::new();
 
 #[cfg(unix)]
-fn launch_code_mode(channel: Option<u64>, resume: Option<(&str, &std::path::Path)>) -> bool {
+fn launch_code_mode(
+    channel: Option<u64>,
+    resume: bool,
+    (session_id, transcript): (&str, Option<&std::path::Path>),
+    expected_identity: Option<(u64, u64)>,
+) -> Result<Option<bool>, String> {
     use crate::services::channel_roles::config_projection::find_channel_binding;
     use crate::services::claude_tui::transcript_tail::recorded_code_mode;
     use poise::serenity_prelude::ChannelId;
 
-    if let Some(mode) = resume.and_then(|(id, path)| recorded_code_mode(path, id)) {
-        return mode;
+    if resume {
+        return transcript
+            .map(|path| recorded_code_mode(path, session_id, expected_identity))
+            .transpose()
+            .map(Option::flatten);
     }
     let Some(config) = crate::config::runtime_config_optional() else {
-        return false;
+        return Ok(None);
     };
     let context = crate::services::platform::active_provider_context("claude");
-    if let Some(id) = context
+    let context_channel = context
+        .as_ref()
+        .and_then(|context| context.channel_id.as_deref())
+        .and_then(|id| id.parse::<u64>().ok());
+    let context = context.filter(|_| channel.is_none() || channel == context_channel);
+    let enabled = if let Some(id) = context
         .as_ref()
         .and_then(|context| context.agent_id.as_deref())
     {
-        return config
+        config
             .agents
             .iter()
-            .any(|agent| agent.id == id && agent.claude.code_mode);
-    }
-    let context_channel = context
-        .as_ref()
-        .and_then(|context| context.channel_id.as_deref());
-    let channel = channel.or_else(|| context_channel.and_then(|id| id.parse().ok()));
-    let name = context
-        .as_ref()
-        .and_then(|context| context.channel_name.as_deref());
-    channel
-        .filter(|id| *id != 0)
-        .and_then(|id| find_channel_binding(&config, ChannelId::new(id), name))
-        .is_some_and(|(agent, _, _)| agent.claude.code_mode)
+            .any(|agent| agent.id == id && agent.claude.code_mode)
+    } else {
+        let name = context
+            .as_ref()
+            .and_then(|context| context.channel_name.as_deref());
+        channel
+            .or(context_channel)
+            .filter(|id| *id != 0)
+            .and_then(|id| find_channel_binding(&config, ChannelId::new(id), name))
+            .is_some_and(|(agent, _, _)| agent.claude.code_mode)
+    };
+    Ok(enabled.then_some(true))
 }
 
 pub(crate) fn install_thread_writer_policy(
@@ -154,6 +166,10 @@ pub fn prepare_and_create_claude_tui_session(
     if herdr_configured_for_tui_launch(channel_id) {
         return Err(HERDR_NOT_ADMITTED.to_string());
     }
+    let launch = crate::services::claude_tui::session::ClaudeTuiLaunchSettings {
+        code_mode: launch_code_mode(channel_id, resume, (resolved_session_id, transcript), None)?,
+        ..launch
+    };
     if resume && let Some((channel, reserve)) = thread_resume_for(channel_id) {
         let path = transcript.ok_or("missing resolved Claude thread transcript")?;
         reserve(
@@ -184,7 +200,6 @@ pub fn prepare_and_create_claude_tui_session(
                 tmux_session_name,
                 working_dir_path,
                 resolved_session_id,
-                transcript,
                 system_prompt,
                 launch,
                 hook_endpoint,
@@ -426,15 +441,13 @@ pub fn prepare_herdr_for_login_test(
 pub(crate) fn prepare_claude_herdr_launch(
     prepared: &PreparedIncarnation,
     working_dir_path: &std::path::Path,
-    (resolved_session_id, transcript): (&str, Option<&std::path::Path>),
+    (resolved_session_id, transcript): (&str, Option<&crate::services::tui_o::shadow::SourceId>),
     system_prompt: Option<&str>,
     (model_override, effort): (Option<&str>, Option<&str>),
     hook_endpoint: String,
     auth_env_lines: &str,
 ) -> Result<crate::services::herdr_launch::HerdrLaunchCommand, String> {
-    use crate::services::claude_tui::session::{
-        self, ClaudeTuiLaunchConfig, ClaudeTuiLaunchSettings,
-    };
+    use crate::services::claude_tui::session::{ClaudeTuiLaunchConfig, ClaudeTuiLaunchSettings};
     use crate::services::herdr_launch::{HerdrLaunchCommand, unset_herdr_env_before_exec};
     // A resume continues only the session its own launch context names.
     let context = &prepared.context;
@@ -459,16 +472,27 @@ pub(crate) fn prepare_claude_herdr_launch(
         model: model_override.map(str::to_string),
         resume,
     };
-    let transcript = transcript
-        .filter(|_| resume)
-        .map(|path| (resolved_session_id, path));
+    if transcript.is_some_and(|source| source.session_id != resolved_session_id) {
+        return Err("Claude Code Mode transcript names another session".into());
+    }
     let launch = ClaudeTuiLaunchSettings {
-        code_mode: launch_code_mode(context.channel_id, transcript),
+        code_mode: launch_code_mode(
+            context.channel_id,
+            resume,
+            (
+                resolved_session_id,
+                transcript.map(|source| source.path.as_path()),
+            ),
+            transcript.map(|source| (source.dev, source.ino)),
+        )?,
         effort,
         ..Default::default()
     };
-    let files =
-        session::prepare_claude_tui_launch_with_continuation_owner(&launch_config, launch, false)?;
+    let files = session_host::host_for(session_host::HostKind::Herdr).prepare_claude_tui_launch(
+        &launch_config,
+        launch,
+        false,
+    )?;
     session_prompt::record(launch_config.system_prompt.as_deref(), launch_config.resume);
     let path = &files.launch_script_path;
     let written = std::fs::read_to_string(path)
@@ -731,7 +755,7 @@ fi
 env > "{dump}/$CHILD_TAG.env"
 printf '%s\n' "$@" > "{dump}/$CHILD_TAG.args"
 printf '%s\n' "$generic" > "{dump}/$CHILD_TAG.generic"
-if [[ ( $CHILD_TAG == *-resume-on || $CHILD_TAG == *-resume-user-off ) && " ${{*}} " == *' --resume '* && $mode != 1 ]]; then
+if [[ ( $CHILD_TAG == *-resume-on* || $CHILD_TAG == *-resume-long-on || $CHILD_TAG == *-resume-user-off ) && " ${{*}} " == *' --resume '* && $mode != 1 ]]; then
   echo "This session was started in Code Mode (experimental), which is off, so it can't be resumed." >&2
   exit 1
 fi
@@ -838,7 +862,7 @@ fi
         let launch_settings: serde_json::Value =
             serde_json::from_slice(&std::fs::read(settings).unwrap()).unwrap();
         assert_eq!(launch_settings["ultracode"], true);
-        assert_eq!(launch_settings["env"][CODE_MODE], "0");
+        assert!(launch_settings["env"].get(CODE_MODE).is_none());
         assert!(
             args.windows(2).any(|pair| pair == ["--session-id", id]),
             "{args:?}"
@@ -931,27 +955,30 @@ invalid
 "#,
             plain_mode.trim_end(),
         );
-        for (case, agent_id, channel, record, long, inherited, enabled) in [
+        for (case, agent_id, channel, record, long, inherited, flag_mode) in [
             (
                 "thread-fresh-on",
                 Some("agentdesk"),
-                75232,
+                75234,
                 None,
                 false,
-                false,
                 true,
+                Some(true),
             ),
+            ("fresh-on", None, 75231, None, false, false, Some(true)),
+            ("fresh-off", None, 75233, None, false, false, None),
             (
-                "fresh-off",
-                Some("launch-off"),
-                75231,
+                "fresh-foreign-context",
+                Some("agentdesk"),
+                75233,
                 None,
                 false,
-                true,
                 false,
+                None,
             ),
-            ("fresh-omitted", None, 75232, None, false, true, false),
-            ("fresh-reloaded-off", None, 75231, None, false, true, false),
+            ("fresh-omitted", None, 75232, None, false, false, None),
+            ("fresh-external-on", None, 75232, None, false, true, None),
+            ("fresh-reloaded-off", None, 75231, None, false, false, None),
             (
                 "resume-on",
                 None,
@@ -959,7 +986,7 @@ invalid
                 Some(code_mode),
                 false,
                 false,
-                true,
+                Some(true),
             ),
             (
                 "resume-on-interrupted",
@@ -968,7 +995,7 @@ invalid
                 Some(interrupted.as_str()),
                 false,
                 false,
-                true,
+                Some(true),
             ),
             (
                 "resume-off",
@@ -977,7 +1004,7 @@ invalid
                 Some(plain_mode),
                 false,
                 true,
-                false,
+                Some(false),
             ),
             (
                 "resume-long-on",
@@ -986,7 +1013,7 @@ invalid
                 Some(code_mode),
                 true,
                 false,
-                true,
+                Some(true),
             ),
             (
                 "resume-long-off",
@@ -995,7 +1022,7 @@ invalid
                 Some(plain_mode),
                 true,
                 false,
-                false,
+                Some(false),
             ),
             (
                 "resume-ordinary",
@@ -1004,7 +1031,7 @@ invalid
                 Some(ordinary),
                 true,
                 true,
-                false,
+                Some(false),
             ),
             (
                 "resume-unknown",
@@ -1013,9 +1040,17 @@ invalid
                 Some(unknown),
                 false,
                 false,
-                true,
+                None,
             ),
-            ("fresh-user-off", None, 75233, None, false, false, true),
+            (
+                "fresh-user-off",
+                None,
+                75233,
+                None,
+                false,
+                false,
+                Some(true),
+            ),
             (
                 "resume-user-off",
                 None,
@@ -1023,27 +1058,36 @@ invalid
                 Some(code_mode),
                 false,
                 false,
-                true,
+                Some(true),
             ),
-            ("fresh-managed-off", None, 75233, None, false, false, true),
-            ("fresh-managed-on", None, 75232, None, false, true, false),
+            (
+                "fresh-managed-off",
+                None,
+                75233,
+                None,
+                false,
+                false,
+                Some(true),
+            ),
+            ("fresh-managed-on", None, 75232, None, false, false, None),
         ] {
             if case == "fresh-reloaded-off" {
                 configure(false, true);
             }
             let user = home.join("settings.json");
             let user_mode = match case {
-                "thread-fresh-on" | "resume-on" => None,
                 "fresh-user-off" | "resume-user-off" => Some(false),
-                _ => Some(true),
+                "resume-off" | "resume-long-off" | "resume-ordinary" => Some(true),
+                _ => None,
             };
             if let Some(mode) = user_mode {
                 write_mode(&user, mode);
             } else if user.exists() {
                 std::fs::remove_file(&user).unwrap();
             }
+            let project_mode = flag_mode == Some(false);
             for name in ["settings.json", "settings.local.json"] {
-                write_mode(&project.join(name), !enabled);
+                write_mode(&project.join(name), project_mode);
             }
             let managed_mode = match case {
                 "fresh-managed-off" => Some(false),
@@ -1068,16 +1112,35 @@ invalid
                 }
                 std::fs::write(&transcript, rows).unwrap();
             }
-            let native = (id.as_str(), record.map(|_| transcript.as_path()));
+            let source = record.map(|_| {
+                use crate::services::tui_o::shadow::{SourceId, capture::file_identity};
+                let (dev, ino) = file_identity(&std::fs::metadata(&transcript).unwrap());
+                SourceId {
+                    session_id: id.clone(),
+                    path: transcript.clone(),
+                    dev,
+                    ino,
+                }
+            });
+            let native = (
+                id.as_str(),
+                source.as_ref().map(|source| source.path.as_path()),
+            );
             let selector = if record.is_some() {
                 "--resume"
             } else {
                 "--session-id"
             };
+            let context_channel = if case == "fresh-foreign-context" {
+                75231
+            } else {
+                channel
+            };
             let channel = Some(channel);
             let context = ProviderExecutionContext {
                 provider: "claude".into(),
                 agent_id: agent_id.map(str::to_string),
+                channel_id: Some(context_channel.to_string()),
                 ..Default::default()
             };
             with_provider_execution_context(context, || {
@@ -1092,7 +1155,7 @@ invalid
                 let herdr = prepare_claude_herdr_launch(
                     &prepared,
                     root.path(),
-                    native,
+                    (&id, source.as_ref()),
                     Some(PROMPT),
                     (Some(MODEL), Some(EFFORT)),
                     "http://127.0.0.1:1".into(),
@@ -1115,11 +1178,15 @@ invalid
                         Some(i32::from(denied_resume)),
                         "{host}-{case}"
                     );
-                    assert!(!env.contains_key(CODE_MODE), "{host}-{case}");
+                    assert_eq!(
+                        env.get(CODE_MODE).map(String::as_str),
+                        (flag_mode.is_none() && inherited).then_some("1"),
+                        "{host}-{case}"
+                    );
                     let generic = root.path().join(format!("{host}-{case}.generic"));
                     assert_eq!(
                         std::fs::read_to_string(generic).unwrap().trim_end(),
-                        if managed_mode.unwrap_or(enabled) {
+                        if managed_mode.or(flag_mode).unwrap_or(project_mode) {
                             "1"
                         } else {
                             "0"
@@ -1131,8 +1198,10 @@ invalid
                     let launch_settings: serde_json::Value =
                         serde_json::from_slice(&std::fs::read(settings).unwrap()).unwrap();
                     assert_eq!(
-                        launch_settings["env"][CODE_MODE],
-                        if enabled { "1" } else { "0" },
+                        launch_settings["env"]
+                            .get(CODE_MODE)
+                            .and_then(serde_json::Value::as_str),
+                        flag_mode.map(|mode| if mode { "1" } else { "0" }),
                         "{host}-{case}"
                     );
                     assert_eq!(
@@ -1162,10 +1231,13 @@ invalid
                     } else {
                         assert_eq!(
                             crate::services::claude_tui::transcript_tail::recorded_code_mode(
-                                &output, &id
-                            ),
+                                &output, &id, None
+                            )
+                            .unwrap(),
                             Some(
-                                enabled && user_mode != Some(false) && managed_mode != Some(false)
+                                flag_mode.unwrap_or(inherited)
+                                    && user_mode != Some(false)
+                                    && managed_mode != Some(false)
                             ),
                             "{host}-{case}"
                         );

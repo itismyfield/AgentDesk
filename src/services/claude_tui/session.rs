@@ -292,7 +292,7 @@ pub struct ClaudeTuiLaunchSettings<'a> {
     pub(crate) fast_mode: Option<bool>,
     /// `None` leaves the effort to the environment and the CLI's own settings.
     pub(crate) effort: Option<&'a str>,
-    pub(crate) code_mode: bool,
+    pub(crate) code_mode: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -431,7 +431,7 @@ pub(crate) fn prepare_claude_tui_launch_with_continuation_owner(
             },
             launch.fast_mode,
             effort.ultracode(),
-            Some(launch.code_mode),
+            launch.code_mode,
         )?;
         write_launch_script(
             &files.launch_script_path,
@@ -439,6 +439,7 @@ pub(crate) fn prepare_claude_tui_launch_with_continuation_owner(
             &files.hook_settings_path,
             effort,
             owner_first_submit,
+            launch.code_mode.is_some(),
         )
     })();
     if let Err(error) = result {
@@ -486,6 +487,7 @@ fn write_launch_script(
     hook_settings_path: &Path,
     effort: LaunchEffort<'_>,
     owner_first_submit: bool,
+    scoped_code_mode: bool,
 ) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|error| {
@@ -539,7 +541,10 @@ fn write_launch_script(
     // prompt entirely, the placeholder semantics here should be
     // revisited. Track upstream PY6 changes and reflect them in this
     // comment + the unit tests.
-    let mut env_exports = String::from("unset CLAUDE_CODE_EXPERIMENTAL_CODE_MODE\n");
+    let mut env_exports = String::new();
+    if scoped_code_mode {
+        env_exports.push_str("unset CLAUDE_CODE_EXPERIMENTAL_CODE_MODE\n");
+    }
     effort.append_shell_env(&mut env_exports);
     if owner_first_submit && resumed {
         env_exports.push_str("export CLAUDE_CODE_RESUME_INTERRUPTED_TURN=0\n");
@@ -663,6 +668,7 @@ mod tests {
             Path::new("/tmp/settings.json"),
             LaunchEffort::default(),
             false,
+            false,
         )
         .unwrap();
         let sonnet_script = std::fs::read_to_string(&launch_script_path).unwrap();
@@ -676,6 +682,7 @@ mod tests {
             &config,
             Path::new("/tmp/settings.json"),
             LaunchEffort::default(),
+            false,
             false,
         )
         .unwrap();
