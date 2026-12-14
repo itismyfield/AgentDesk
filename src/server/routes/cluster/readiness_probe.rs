@@ -110,9 +110,6 @@ pub async fn probe_node_readiness(
     Path(id): Path<String>,
     request: Request,
 ) -> Response {
-    if let Err(error) = super::require_operator(&state, &request) {
-        return error.into_response();
-    }
     let result = tokio::time::timeout(Duration::from_secs(12), async {
         if !state.config.cluster.enabled
             || id.trim().is_empty()

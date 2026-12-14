@@ -22,7 +22,6 @@ const reasons: Record<string, [string, string]> = {
 };
 
 const probeErrors: Record<string, [string, string]> = {
-  policy: ["클러스터 운영자 권한이 필요합니다.", "Cluster operator access is required."],
   node_offline: ["노드 오프라인. 장비를 연결한 뒤 다시 검사하세요.", "Node offline. Reconnect the device and retry."],
   node_unregistered: ["등록되지 않은 장비입니다. 목록을 갱신하세요.", "Device not registered. Refresh the list."],
   untrusted_target: ["신뢰 전달 주소와 네트워크 설정을 확인하세요.", "Check the trusted forwarding address and network settings."],

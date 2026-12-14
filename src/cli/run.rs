@@ -105,6 +105,7 @@ fn command_supports_json(command: &Commands) -> bool {
         Commands::Dcserver(_)
         | Commands::DevInstance(_)
         | Commands::Init
+        | Commands::Cluster { .. }
         | Commands::Reconfigure
         | Commands::EmitLaunchdPlist(..)
         | Commands::RestartDcserver(_)
@@ -154,6 +155,10 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
             super::handle_init(false);
             Ok(())
         }
+        Commands::Cluster { action } => exit_for_cli(super::cluster_join::run(
+            action,
+            std::env::var("AGENTDESK_TOKEN").ok(),
+        )),
         Commands::Reconfigure => {
             super::handle_init(true);
             Ok(())

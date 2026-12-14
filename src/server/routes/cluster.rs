@@ -1,61 +1,18 @@
 use axum::{
     Json,
-    extract::{ConnectInfo, Query, Request, State},
-    http::{StatusCode, header},
+    extract::{Query, State},
+    http::StatusCode,
 };
 use serde::Deserialize;
 use serde_json::json;
 
 use super::AppState;
-use crate::api_caller_observability::{AuthStrength, RequestPrincipal};
-use crate::config::{BrowserGuardMode, PeerFilterMode};
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::services::cluster::{capability_routing, node_registry, session_routing};
 use sqlx::PgPool;
-use std::net::SocketAddr;
 
 pub(super) mod join;
 pub(super) mod readiness_probe;
-
-fn require_operator(state: &AppState, request: &Request) -> AppResult<()> {
-    let strength = request
-        .extensions()
-        .get::<RequestPrincipal>()
-        .map(|p| p.auth_strength);
-    if strength == Some(AuthStrength::ServerAdmin) {
-        return Ok(());
-    }
-    let peer = request
-        .extensions()
-        .get::<ConnectInfo<SocketAddr>>()
-        .map(|info| info.0);
-    let local = peer.is_some_and(|addr| addr.ip().to_canonical().is_loopback());
-    let tailnet = state.config.server.peer_filter == PeerFilterMode::TailnetOnly
-        && super::auth::is_tailnet_peer(peer);
-    let trusted = match strength {
-        Some(AuthStrength::Loopback) => local,
-        Some(AuthStrength::None) => local || tailnet,
-        _ => false,
-    };
-    let headers = request.headers();
-    if trusted
-        && state.config.server.browser_guard == BrowserGuardMode::Enforce
-        && !headers.contains_key(header::FORWARDED)
-        && !headers.contains_key("x-forwarded-for")
-        && headers
-            .get("sec-fetch-site")
-            .is_none_or(|site| site == "same-origin" || site == "none")
-        && (!headers.contains_key(header::ORIGIN)
-            || crate::server::dashboard_auth::request_origin(headers).is_ok())
-    {
-        return Ok(());
-    }
-    Err(AppError::new(
-        StatusCode::FORBIDDEN,
-        ErrorCode::Policy,
-        "cluster operator required",
-    ))
-}
 
 #[derive(Debug, Deserialize)]
 pub struct MachineResourceHistoryQuery {

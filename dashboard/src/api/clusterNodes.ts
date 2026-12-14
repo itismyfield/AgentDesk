@@ -53,23 +53,36 @@ const nodesSchema = z.object({
   nodes: z.array(nodeSchema),
   session_owner_error: z.object({ code: z.string(), message: z.string() }).nullish(),
 });
+export const clusterJoinId = z.string().regex(/^[a-zA-Z0-9._-]{1,255}$/);
+export const clusterJoinOrigin = z.string().regex(/^https?:\/\/(?:[a-z0-9.-]+|\[[a-f0-9:]+\])(?::[0-9]+)?$/).refine(value => {
+  try {
+    const url = new URL(value);
+    if (url.origin !== value) return false;
+    const host = url.hostname;
+    const v4 = /^100\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/.exec(host);
+    const mapped = /^\[::ffff:([a-f0-9]{1,4}):[a-f0-9]{1,4}\]$/.exec(host);
+    const subnet = mapped ? Number.parseInt(mapped[1], 16) - 0x6400 : Number(v4?.[1]);
+    return /^[a-z0-9-]{1,63}\.[a-z0-9-]{1,63}\.ts\.net$/.test(host)
+      || host.startsWith("[fd7a:115c:a1e0:")
+      || (subnet >= 64 && subnet <= 127);
+  } catch { return false; }
+});
 const joinInstructions = z.discriminatedUnion("status", [
   z.strictObject({
     status: z.literal("ready"),
-    hub_instance_id: z.string().regex(/^[a-zA-Z0-9._-]{1,255}$/),
-    hub_tailnet_origin: z.url().refine(value => {
-      try {
-        const url = new URL(value);
-        return url.origin === value && (url.protocol === "https:" || url.protocol === "http:");
-      } catch {
-        return false;
-      }
+    hub_instance_id: clusterJoinId,
+    hub_tailnet_origin: clusterJoinOrigin,
+    postgres: z.strictObject({
+      host: z.string().regex(/^[a-zA-Z0-9._:-]{1,255}$/),
+      port: z.number().int().min(1).max(65_535), database: clusterJoinId,
     }),
+    trusted_forward_origin: clusterJoinOrigin,
   }),
   z.strictObject({ status: z.literal("cluster_disabled") }),
   z.strictObject({ status: z.literal("hub_unavailable") }),
   z.strictObject({ status: z.literal("tailnet_origin_unavailable") }),
-]);
+  z.strictObject({ status: z.literal("postgres_target_unavailable") }),
+]).refine(value => value.status !== "ready" || value.hub_tailnet_origin === value.trusted_forward_origin);
 const sessionSchema = z.object({
   id: z.union([z.number(), z.string()]), session_key: z.string(),
   instance_id: z.string().nullish(), name: z.string().nullish(), provider: z.string(), status: z.string(),

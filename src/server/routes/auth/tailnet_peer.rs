@@ -1,22 +1,17 @@
+use crate::services::cluster::join::is_tailnet_ip;
 use axum::extract::{OriginalUri, Request};
 use axum::http::Method;
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
 
 // These ranges assume direct tailnet transport; request headers cannot establish membership.
-pub(in crate::server::routes) fn is_tailnet_peer(peer: Option<SocketAddr>) -> bool {
+fn is_tailnet_peer(peer: Option<SocketAddr>) -> bool {
     let Some(peer) = peer else {
         return false;
     };
     if matches!(peer, SocketAddr::V6(address) if address.scope_id() != 0) {
         return false;
     }
-    match peer.ip().to_canonical() {
-        IpAddr::V4(ip) => {
-            let [a, b, ..] = ip.octets();
-            a == 100 && (64..=127).contains(&b)
-        }
-        IpAddr::V6(ip) => ip.segments()[..3] == [0xfd7a, 0x115c, 0xa1e0],
-    }
+    is_tailnet_ip(peer.ip())
 }
 
 pub(super) fn allows(req: &Request, peer: Option<SocketAddr>) -> bool {

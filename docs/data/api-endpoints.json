@@ -318,13 +318,19 @@
   },
   {
     "category": "ops",
-    "description": "Read-only device join guide for an authorized cluster operator. Full runtime only. Reports a single online hub and its configured, matching tailnet origin, or an availability status. Does not register a node or return setup credentials, secret references, or a database connection string.",
+    "description": "Read-only device join guide for an authorized cluster operator. Full runtime only. Reports a single online hub and its configured, matching Tailnet origin, a nonsecret PostgreSQL target, and the runner-side trusted origin draft, or an availability status. Does not register a node or return setup credentials, secret references, or a database connection string.",
     "example": {
       "request": {},
       "response": {
         "status": "ready",
         "hub_instance_id": "hub",
-        "hub_tailnet_origin": "https://hub.example-tailnet.ts.net"
+        "hub_tailnet_origin": "https://hub.example-tailnet.ts.net",
+        "postgres": {
+          "host": "db.example-tailnet.ts.net",
+          "port": 5432,
+          "database": "agentdesk"
+        },
+        "trusted_forward_origin": "https://hub.example-tailnet.ts.net"
       },
       "scenario": "happy",
       "status": 200

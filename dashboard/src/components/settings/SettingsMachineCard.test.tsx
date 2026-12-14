@@ -87,7 +87,9 @@ it("rechecks only the selected device, keeps newer evidence, and recovers after 
   ] };
   const calls: string[] = [];
   let joinRequests = 0;
-  const join = { status: "ready", hub_instance_id: "hub", hub_tailnet_origin: "https://hub.example-tailnet.ts.net" };
+  const join = { status: "ready", hub_instance_id: "hub", hub_tailnet_origin: "https://hub.example-tailnet.ts.net",
+    postgres: { host: "db.example-tailnet.ts.net", port: 5544, database: "cluster_data" },
+    trusted_forward_origin: "https://hub.example-tailnet.ts.net" };
   const privateValue = "fixture-do-not-render";
   const replies: Array<(response: Response) => void> = [];
   const signals: AbortSignal[] = [];
@@ -128,8 +130,23 @@ it("rechecks only the selected device, keeps newer evidence, and recovers after 
     expect(joinRequests).toBe(2);
     const instructions = container.querySelector('[aria-label="Device join instructions"]')!;
     expect(instructions.textContent).toContain(join.hub_tailnet_origin);
-    expect(instructions.textContent).toContain("agent-op read");
-    expect(instructions.textContent).toContain("AGENTDESK_DATABASE_URL_REF");
+    expect(instructions.textContent).toContain("DATABASE_URL");
+    const [id, origin] = [...instructions.querySelectorAll("input")];
+    const setValue = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!;
+    await act(async () => {
+      setValue.call(id, "new-runner");
+      id.dispatchEvent(new window.Event("input", { bubbles: true }));
+      setValue.call(origin, "https://not-a-tailnet.example");
+      origin.dispatchEvent(new window.Event("input", { bubbles: true }));
+    });
+    expect(instructions.querySelector("pre")).toBeNull();
+    await act(async () => {
+      setValue.call(origin, "https://new-runner.example-tailnet.ts.net");
+      origin.dispatchEvent(new window.Event("input", { bubbles: true }));
+    });
+    const command = instructions.querySelector("pre")!.textContent!;
+    expect(command).toBe("agentdesk cluster join '--hub-id=hub' '--hub-origin=https://hub.example-tailnet.ts.net' '--runner-id=new-runner' '--runner-origin=https://new-runner.example-tailnet.ts.net' '--pg-host=db.example-tailnet.ts.net' '--pg-port=5544' '--pg-database=cluster_data'");
+    expect(instructions.textContent).toContain("trusted_forward_origin: https://new-runner.example-tailnet.ts.net");
     expect(instructions.textContent).not.toContain(privateValue);
     expect(button(0)?.textContent).toContain("Recheck");
     await click(0);

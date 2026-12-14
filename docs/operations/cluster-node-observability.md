@@ -95,40 +95,34 @@ does not grant admission, change capacity, or enable session controls.
 
 ## Adding a device
 
-In **Execution devices**, select **+ Add device**. The guide uses
-`GET /api/cluster/join-instructions` on the full dashboard runtime. It returns
-only a status or the ID and tailnet origin of the single online hub. The hub's
-advertisement must match the configured `cluster.api_base_url` when it is this
-server, or its configured `trusted_forward_origin` when it is another node.
-Use a device MagicDNS name (`device.tailnet.ts.net`) or a Tailscale IP for the
-hub. A missing, ambiguous, or inconsistent hub never yields a guessed address.
+In **Execution devices**, select **+ Add device**. The guide fetches the online
+hub's ID, validated Tailnet origin, and the shared PostgreSQL TCP host, port and
+database name. It returns no credentials. The registered hub advertisement must
+match the hub API origin (`cluster.api_base_url`, or
+`AGENTDESK_CLUSTER_API_BASE_URL` if unset), or the operator's trusted origin when
+the guide is opened on another node.
 
-1. Authorize the new device on the same tailnet and install the verified native
-   AgentDesk artifact for its OS. Run `agentdesk init` and apply the [runner
-   configuration](worker-runtime-profile.md) with a unique `instance_id` and
-   `database.enabled: true`.
-2. Advertise the runner's own tailnet HTTPS origin and authorize exactly that
-   origin on the hub as `cluster.nodes.<runner-id>.trusted_forward_origin`.
-   Enable `allow_private_forwarding` for an operator-approved private tailnet
-   address. Keep TLS; do not point the runner's
-   advertised origin at the hub.
-3. On the new device, provision the approved local vault reference
-   `AGENTDESK_DATABASE_URL_REF` for the existing shared PostgreSQL connection
-   and the needed local Discord REST and provider credentials. The guide's
-   optional shell examples resolve the reference with `agent-op read` on the
-   new device and pass the value to `dcserver` in its process environment.
-   The guide never receives the value or the vault item address. Do not use a
-   traced shell or paste a connection string or token into the dashboard.
-4. Start the runner using its normal local service setup. Its first heartbeat
-   registers it in `GET /api/cluster/nodes`; the guide does not register or
-   approve a device. Use its **Recheck CLI & credentials** button to inspect
-   setup.
+1. Connect the new device to the same tailnet and install its native AgentDesk
+   release. Set up its own HTTPS address using private Tailscale Serve, not
+   Funnel. Enter the unused runner ID and that address in the guide.
+2. On the new device only, provision `DATABASE_URL` for the shared PG target
+   and `AGENTDESK_TOKEN` for Discord REST from your local credential store, such
+   as `agent-op`. Provision provider credentials there too. Do not paste any
+   credential into the dashboard or command line.
+3. Run the generated `agentdesk cluster join` command on that device. It checks
+   the local PG target, online hub and unused ID, refuses to overwrite existing
+   configuration, and starts a runner. Normal startup and heartbeat register
+   it in `GET /api/cluster/nodes`; the guide makes no registration call.
+4. Review the forwarding draft and apply the runner's exact trusted origin on
+   the hub if approved. Joining sets the hub's draft origin on the runner only;
+   the runner's advertisement is not authorization to forward to it. Use
+   **Recheck CLI & credentials** to inspect the new device.
 
-The guide and the operator recheck accept an authenticated administrator or a
-direct trusted socket. Tokenless remote use requires `server.peer_filter:
-tailnet_only` and the enforcing browser guard; forwarded headers do not grant
-operator access. Existing dashboard login still applies when server-token auth
-is configured. No additional token is entered to join or to recheck a device.
+The guide and recheck use the standard socket, browser and dashboard auth
+boundary. Tokenless remote use requires strict peer and browser filtering.
+Private same-host Tailscale Serve must preserve the known `.ts.net` Host.
+Forwarded header values do not establish trust. Public exposure requires
+authentication and must not share the tokenless trusted listener.
 
 ## Backend-neutral output and cancellation
 

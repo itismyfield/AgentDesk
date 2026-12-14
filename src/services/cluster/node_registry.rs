@@ -12,7 +12,7 @@ pub mod force_kill;
 mod leader_lease;
 mod registration;
 use leader_lease::LeaderLease;
-use registration::{WorkerNodeRegistration, upsert_worker_node};
+use registration::{BootRegistration, WorkerNodeRegistration, upsert_worker_node};
 
 pub const CLUSTER_LEADER_ADVISORY_LOCK_ID: i64 = 7_801_100;
 
@@ -135,7 +135,6 @@ pub async fn bootstrap(config: &Config, pg_pool: Option<PgPool>) -> ClusterRunti
 
     // Share the registered instance ID with the intake-routing leader hook.
     let _ = SELF_INSTANCE_ID.set(instance_id.clone());
-    let hostname = crate::services::platform::hostname_short();
     let configured_role = config.cluster.role;
     let leader_eligible = match configured_role {
         ClusterRole::Runner => false,
@@ -164,15 +163,7 @@ pub async fn bootstrap(config: &Config, pg_pool: Option<PgPool>) -> ClusterRunti
         ClusterRole::Runner
     };
     let leader_active = Arc::new(AtomicBool::new(leader_lease.is_some()));
-    let labels = serde_json::Value::Array(
-        config
-            .cluster
-            .labels
-            .iter()
-            .map(|label| serde_json::Value::String(label.clone()))
-            .collect(),
-    );
-    let base_capabilities = super::session_routing::node_capabilities(&config);
+    let boot = BootRegistration::from_config(config);
     super::machine_resources::spawn(
         config.cluster.heartbeat_interval_secs,
         config.cluster.api_base_url.as_deref(),
@@ -183,23 +174,9 @@ pub async fn bootstrap(config: &Config, pg_pool: Option<PgPool>) -> ClusterRunti
         instance_id.clone(),
     );
     super::attachment_transfer::temporary::spawn_cleanup();
-    let capabilities = capabilities_with_runtime_state(&base_capabilities);
-    let pid = std::process::id() as i32;
-
-    if let Err(error) = upsert_worker_node(
-        &pool,
-        WorkerNodeRegistration {
-            instance_id: &instance_id,
-            hostname: &hostname,
-            pid,
-            configured_role,
-            effective_role,
-            labels: &labels,
-            capabilities: &capabilities,
-            registering: true,
-        },
-    )
-    .await
+    if let Err(error) = boot
+        .publish(&pool, &instance_id, configured_role, effective_role)
+        .await
     {
         tracing::warn!("[cluster] worker node registration failed: {error}");
     }
@@ -215,11 +192,11 @@ pub async fn bootstrap(config: &Config, pg_pool: Option<PgPool>) -> ClusterRunti
     spawn_heartbeat_loop(
         pool,
         instance_id.clone(),
-        hostname,
-        pid,
+        boot.hostname,
+        boot.pid,
         configured_role,
-        labels,
-        base_capabilities,
+        boot.labels,
+        boot.base_capabilities,
         config.cluster.heartbeat_interval_secs,
         config.cluster.lease_ttl_secs,
         LeaderLease::new(leader_lease, leader_eligible, leader_active.clone()),
@@ -234,6 +211,18 @@ pub async fn bootstrap(config: &Config, pg_pool: Option<PgPool>) -> ClusterRunti
     };
     tracing::info!(cluster = %runtime.describe_for_log(), "[cluster] runtime bootstrapped");
     runtime
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub async fn register_boot_for_tests(
+    pool: &PgPool,
+    config: &Config,
+    effective: ClusterRole,
+) -> Result<(), String> {
+    let id = resolve_instance_id(&config.cluster);
+    BootRegistration::from_config(config)
+        .publish(pool, &id, config.cluster.role, effective)
+        .await
 }
 
 pub(crate) async fn run_leader_intake_retry_maintenance_once(

@@ -6,7 +6,6 @@ use super::AppState;
 use crate::api_caller_observability::{AuthStrength, RequestPrincipal};
 
 mod tailnet_peer;
-pub(super) use tailnet_peer::is_tailnet_peer;
 
 /// GET /api/auth/session
 /// Public authentication probe; never treats reaching this handler as proof.
@@ -186,26 +185,26 @@ pub async fn auth_middleware(
         return unauthorized_response();
     }
 
-    let Some(expected_token) = state.config.server.auth_token.as_deref() else {
-        // No auth configured — pass through
-        return run_with_request_principal(req, next, AuthStrength::None).await;
-    };
-
-    if expected_token.is_empty() {
-        return run_with_request_principal(req, next, AuthStrength::None).await;
-    }
-
-    // Truly-public endpoints. These return no privileged data and are safe to
-    // expose without authentication on any interface.
     if path == "/health" || path == "/auth/session" {
         return run_with_request_principal(req, next, AuthStrength::None).await;
     }
-
-    if let Some(strength) = dashboard_auth_strength(&state.config, &headers, peer) {
-        return run_with_request_principal(req, next, strength).await;
+    let Some(strength) = dashboard_auth_strength(&state.config, &headers, peer) else {
+        return unauthorized_response();
+    };
+    if super::super::web_surface::cluster_setup_path(path)
+        && strength != AuthStrength::ServerAdmin
+        && req
+            .extensions()
+            .get::<super::super::web_surface::browser_guard::GuardedClusterSetup>()
+            .is_none()
+    {
+        return (
+            axum::http::StatusCode::FORBIDDEN,
+            Json(json!({"error":"forbidden","code":"cluster_setup_not_allowed"})),
+        )
+            .into_response();
     }
-
-    unauthorized_response()
+    run_with_request_principal(req, next, strength).await
 }
 
 /// Who may speak for a human on the human-input route: a non-browser process on this host,
