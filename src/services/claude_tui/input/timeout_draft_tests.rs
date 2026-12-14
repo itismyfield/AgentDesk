@@ -46,8 +46,10 @@ fn timed_out(
 fn a_follow_up_timing_out_on_a_person_draft_keeps_every_key() {
     let pane = two_row_draft();
     assert!(prompt_readiness_snapshot_from_capture(Some(&pane), true).prompt_draft_detected);
-    let plain =
-        |session: &str, token: &CancelToken| send_followup_prompt(session, "/cost", Some(token));
+    let plain = |session: &str, token: &CancelToken| {
+        send_prompt_with_readiness(session, "/cost", PromptReadinessKind::Followup, Some(token))
+            .map_err(SubmissionError::into_legacy)
+    };
     type Send<'a> = &'a dyn Fn(&str, &CancelToken) -> Result<(), String>;
     let sends: [(&str, Send); 1] = [("follow-up", &plain)];
     for (name, send) in sends {
