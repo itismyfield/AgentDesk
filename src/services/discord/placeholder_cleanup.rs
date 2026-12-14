@@ -98,10 +98,19 @@ struct PlaceholderCleanupKey {
     message_id: MessageId,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 struct StoredPlaceholderCleanupRecord {
     record: PlaceholderCleanupRecord,
     recorded_at: Instant,
+    changed: Option<tokio::sync::oneshot::Sender<()>>,
+}
+
+impl StoredPlaceholderCleanupRecord {
+    fn blocks_queue(&self) -> bool {
+        self.recorded_at.elapsed() <= PLACEHOLDER_CLEANUP_TTL
+            && matches!(self.record.operation, PlaceholderCleanupOperation::EditTerminal | PlaceholderCleanupOperation::DeleteTerminal)
+            && matches!(self.record.outcome, PlaceholderCleanupOutcome::Failed { .. })
+    }
 }
 
 #[derive(Debug, Default)]
@@ -117,13 +126,23 @@ impl PlaceholderCleanupRegistry {
             channel_id: record.channel_id,
             message_id: record.message_id,
         };
-        self.records.insert(
-            key,
-            StoredPlaceholderCleanupRecord {
-                record,
-                recorded_at: Instant::now(),
-            },
-        );
+        let mut next = StoredPlaceholderCleanupRecord {
+            record,
+            recorded_at: Instant::now(),
+            changed: None,
+        };
+        use dashmap::mapref::entry::Entry;
+        match self.records.entry(key) {
+            Entry::Occupied(mut prior) => {
+                if next.blocks_queue() {
+                    next.changed = prior.get_mut().changed.take();
+                }
+                prior.insert(next);
+            }
+            Entry::Vacant(vacant) => {
+                vacant.insert(next);
+            }
+        }
         self.prune_capacity();
     }
 
@@ -186,19 +205,30 @@ impl PlaceholderCleanupRegistry {
             channel_id,
             message_id,
         };
-        self.records.get(&key).is_some_and(|stored| {
-            stored.recorded_at.elapsed() <= PLACEHOLDER_CLEANUP_TTL
-                && matches!(
-                    stored.record.operation,
-                    PlaceholderCleanupOperation::DeleteTerminal
-                        | PlaceholderCleanupOperation::EditTerminal
-                )
-                && matches!(
-                    stored.record.outcome,
-                    PlaceholderCleanupOutcome::Failed { .. }
-                )
-        })
+        self.records.get(&key).is_some_and(|stored| stored.blocks_queue())
     }
+
+    pub(in crate::services::discord) fn when_terminal_cleanup_releases(
+        &self,
+        provider: &ProviderKind,
+        channel_id: ChannelId,
+        message_id: MessageId,
+    ) -> Option<tokio::sync::oneshot::Receiver<()>> {
+        let key = PlaceholderCleanupKey {
+            provider: provider.as_str().to_string(), channel_id, message_id,
+        };
+        let (signal, released) = tokio::sync::oneshot::channel();
+        if let Some(mut current) = self.records.get_mut(&key)
+            && current.blocks_queue()
+        {
+            if current.changed.is_some() {
+                return None;
+            }
+            current.changed = Some(signal);
+        }
+        Some(released)
+    }
+
 
     fn prune_expired(&self) {
         let now = Instant::now();

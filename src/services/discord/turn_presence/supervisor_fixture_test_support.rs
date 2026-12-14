@@ -28,7 +28,6 @@ pub struct LiveSupervisor {
 
 impl LiveSupervisor {
     pub const SUPERVISOR_TICK: Duration = super::TICK;
-    pub const SUPERVISOR_WAKE_EVERY: Duration = super::WAKE_EVERY;
     #[cfg(unix)]
     pub const UNBOUND_REFRESH: Duration = super::UNBOUND_REFRESH;
 
@@ -66,9 +65,7 @@ impl LiveSupervisor {
     }
 
     pub fn woken_head(&self) -> Option<u64> {
-        lock(&self.inner.channels[&self.channel])
-            .woken_head
-            .map(|(head, _)| head)
+        lock(&self.inner.channels[&self.channel]).woken_head
     }
 }
 
@@ -95,11 +92,10 @@ impl Drop for LiveSupervisor {
 #[cfg(unix)]
 pub mod recovery {
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::thread::ThreadId;
-    use tokio::sync::{Notify, oneshot};
+    use tokio::sync::Notify;
     use tokio::task::JoinHandle;
 
-    use super::{Arc, Duration, Instant, LiveSupervisor, Mutex};
+    use super::{Arc, Instant, LiveSupervisor, Mutex};
 
     pub struct RecoveryDriver {
         task: Option<JoinHandle<()>>,
@@ -110,7 +106,7 @@ pub mod recovery {
     }
 
     impl RecoveryDriver {
-        pub fn start(supervisor: Arc<LiveSupervisor>, periodic_only: bool) -> Self {
+        pub fn start(supervisor: Arc<LiveSupervisor>, hold_ticks: bool) -> Self {
             // The first recovery tick has already completed with the same Idle generation.
             let mut driver = Self {
                 task: None,
@@ -119,66 +115,20 @@ pub mod recovery {
                 changed: Arc::default(),
                 last_woken_head: Arc::default(),
             };
-            if !periodic_only {
-                driver.spawn_ticks(supervisor, None);
+            if !hold_ticks {
+                driver.start_ticks(supervisor);
             }
             driver
         }
 
-        pub async fn advance_periodic(
-            &mut self,
-            supervisor: &Arc<LiveSupervisor>,
-            entered: &mut oneshot::Receiver<ThreadId>,
-        ) {
-            if self.task.is_some() {
-                return;
-            }
-            use crate::test_support::wait::{WAIT_CAP, await_within};
-
-            let first = supervisor.last_kick_at().unwrap();
-            let due = first + LiveSupervisor::SUPERVISOR_WAKE_EVERY;
-            let before = due - Duration::from_nanos(1);
-            await_within(supervisor.tick_at(before), WAIT_CAP).await;
-            trace_supervisor_tick(supervisor, self.next_tick(), first);
-            assert_eq!(
-                supervisor.last_kick_at(),
-                Some(first),
-                "woke before the deadline"
-            );
-            assert!(
-                matches!(entered.try_recv(), Err(oneshot::error::TryRecvError::Empty)),
-                "FIFO B must not enter before the periodic wake is due"
-            );
-
-            let wall_anchor = Instant::now();
-            await_within(supervisor.tick_at(due), WAIT_CAP).await;
-            trace_supervisor_tick(supervisor, self.next_tick(), first);
-            assert_eq!(
-                supervisor.last_kick_at(),
-                Some(due),
-                "missed the periodic wake deadline"
-            );
-            *self.last_woken_head.lock().unwrap() = supervisor.woken_head();
-            // Measure admissions against wall time while the supervisor keeps its advanced clock.
-            self.wakes.lock().unwrap().push(wall_anchor);
-            self.spawn_ticks(supervisor.clone(), Some((first, due, wall_anchor)));
-        }
-
-        fn next_tick(&self) -> usize {
-            self.ticks.fetch_add(1, Ordering::SeqCst) + 1
-        }
-
-        fn spawn_ticks(
-            &mut self,
-            supervisor: Arc<LiveSupervisor>,
-            clock: Option<(Instant, Instant, Instant)>,
-        ) {
+        pub fn start_ticks(&mut self, supervisor: Arc<LiveSupervisor>) {
+            assert!(self.task.is_none());
             let ticks = self.ticks.clone();
             let wakes = self.wakes.clone();
             let changed = self.changed.clone();
             let woken = self.last_woken_head.clone();
             let mut previous = supervisor.last_kick_at().unwrap();
-            let first = clock.map_or(previous, |(first, _, _)| first);
+            let first = previous;
             self.task = Some(tokio::spawn(async move {
                 let period = LiveSupervisor::SUPERVISOR_TICK;
                 let mut interval = tokio::time::interval_at(Instant::now() + period, period);
@@ -186,19 +136,11 @@ pub mod recovery {
                 loop {
                     interval.tick().await;
                     let tick = ticks.fetch_add(1, Ordering::SeqCst) + 1;
-                    if let Some((_, due, wall_anchor)) = clock {
-                        supervisor.tick_at(due + wall_anchor.elapsed()).await;
-                    } else {
-                        supervisor.tick().await;
-                    }
+                    supervisor.tick().await;
                     if let Some(at) = supervisor.last_kick_at().filter(|at| *at != previous) {
                         previous = at;
                         *woken.lock().unwrap() = supervisor.woken_head();
-                        wakes.lock().unwrap().push(if clock.is_some() {
-                            Instant::now()
-                        } else {
-                            at
-                        });
+                        wakes.lock().unwrap().push(at);
                         changed.notify_waiters();
                     }
                     trace_supervisor_tick(&supervisor, tick, first);

@@ -224,20 +224,8 @@ pub(in crate::services::discord) async fn after_native_publish(
         shared, provider, channel, "/stop",
     )
     .await;
-    if matches!(
-        release.verdict,
-        Some(
-            super::super::zombie_foreground_release::ZombieForegroundVerdict::HoldInflightPresent
-                | super::super::zombie_foreground_release::ZombieForegroundVerdict::HoldTuiNotIdle
-        )
-    ) {
-        super::super::queue_io::arm_slow_idle_queue_backstop_if_queue_nonempty(
-            shared,
-            provider,
-            channel,
-            "slash_stop_held_release",
-        )
-        .await;
+    if matches!(release.verdict, Some(super::super::zombie_foreground_release::ZombieForegroundVerdict::HoldInflightPresent | super::super::zombie_foreground_release::ZombieForegroundVerdict::HoldTuiNotIdle)) {
+        super::super::queue_io::schedule_post_enqueue_idle_queue_kick(shared.clone(), provider.clone(), channel);
     }
     log_info_event!(
         "discord_cancel_signal_sent",

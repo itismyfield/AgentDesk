@@ -182,7 +182,7 @@ struct AbandonedCleanupPlan {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct AbandonedMailboxFinishActions {
     cancel_removed_token: bool,
-    rearm_queue_backstop: bool,
+    wake_after_delete: bool,
     settle_completion_admission: bool,
 }
 
@@ -192,7 +192,7 @@ fn abandoned_mailbox_finish_actions(
 ) -> AbandonedMailboxFinishActions {
     AbandonedMailboxFinishActions {
         cancel_removed_token: removed_token_present,
-        rearm_queue_backstop: has_pending,
+        wake_after_delete: has_pending && !removed_token_present,
         settle_completion_admission: removed_token_present,
     }
 }
@@ -230,6 +230,7 @@ fn abandoned_cleanup_plan(
 pub struct AbandonedTmuxCleanupOutcome {
     pub decision: AbandonedTmuxCleanupDecision,
     pub state_delete_authorized: bool,
+    wake_after_delete: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -255,6 +256,7 @@ impl AbandonedTmuxCleanupOutcome {
         Self {
             decision: plan.decision,
             state_delete_authorized: plan.allows_state_delete,
+            wake_after_delete: false,
         }
     }
 
@@ -313,6 +315,7 @@ pub async fn finalize_abandoned_mailbox(
         return AbandonedTmuxCleanupOutcome {
             decision: AbandonedTmuxCleanupDecision::PreserveRetry,
             state_delete_authorized: false,
+            wake_after_delete: false,
         };
     };
     recovery
@@ -337,6 +340,7 @@ async fn finalize_abandoned_mailbox_admitted(
         return AbandonedTmuxCleanupOutcome {
             decision: AbandonedTmuxCleanupDecision::PreserveRetry,
             state_delete_authorized: false,
+            wake_after_delete: false,
         };
     }
     let owner_decision = if evidence.terminal_delivered() {
@@ -386,17 +390,6 @@ async fn finalize_abandoned_mailbox_admitted(
         );
         super::super::saturating_decrement_global_active(shared);
     }
-    // Mailbox release always re-arms the coalesced queue backstop when durable
-    // backlog remains. This is independent of ledger presence and token removal;
-    // the backstop rechecks the mailbox and cannot directly double-dequeue.
-    super::super::turn_finalizer::cleanup::rearm_queue_backstop_after_mailbox_release(
-        shared,
-        provider,
-        channel,
-        actions.rearm_queue_backstop,
-        "placeholder_sweeper_abandon",
-    )
-    .await;
     if actions.settle_completion_admission {
         let key = super::super::turn_finalizer::TurnKey::new(
             channel,
@@ -408,7 +401,10 @@ async fn finalize_abandoned_mailbox_admitted(
             .turn_finalizer
             .note_mailbox_released(key, shared.clone());
     }
-    AbandonedTmuxCleanupOutcome::from_plan(plan)
+    AbandonedTmuxCleanupOutcome {
+        wake_after_delete: actions.wake_after_delete,
+        ..AbandonedTmuxCleanupOutcome::from_plan(plan)
+    }
 }
 
 fn abandoned_placeholder_key(
@@ -469,6 +465,11 @@ async fn finalize_cleanup_if_same_turn(
     let deleted = same_turn && cleanup.delete_state_if_allowed(provider, state);
     if should_detach_after_cleanup(same_turn, deleted) {
         detach_abandoned_placeholder_controller(shared, state).await;
+        if cleanup.wake_after_delete && let Some(channel) = opt_channel_id(state.channel_id) {
+            super::super::queue_io::input_owner::closed::closed(
+                shared, provider, channel, "placeholder_sweeper_abandon",
+            );
+        }
     }
     deleted
 }
@@ -524,6 +525,11 @@ pub async fn finalize_owner_dead_cleanup_if_same_turn(
     let deleted = same_turn && cleanup.delete_state_if_allowed(provider, state);
     if should_detach_after_cleanup(same_turn, deleted) {
         detach_abandoned_placeholder_controller(shared, state).await;
+        if cleanup.wake_after_delete && let Some(channel) = opt_channel_id(state.channel_id) {
+            super::super::queue_io::input_owner::closed::closed(
+                shared, provider, channel, "placeholder_sweeper_abandon",
+            );
+        }
     }
     deleted
 }
@@ -761,9 +767,9 @@ mod tests {
         let tokenless_idle = abandoned_mailbox_finish_actions(false, false);
 
         assert!(!tokenless_pending.cancel_removed_token);
-        assert!(tokenless_pending.rearm_queue_backstop);
+        assert!(tokenless_pending.wake_after_delete);
         assert!(!tokenless_pending.settle_completion_admission);
-        assert!(!tokenless_idle.rearm_queue_backstop);
+        assert!(!tokenless_idle.wake_after_delete);
     }
 
     #[test]
@@ -771,7 +777,7 @@ mod tests {
         let actions = abandoned_mailbox_finish_actions(true, true);
 
         assert!(actions.cancel_removed_token);
-        assert!(actions.rearm_queue_backstop);
+        assert!(!actions.wake_after_delete);
         assert!(actions.settle_completion_admission);
     }
 

@@ -127,7 +127,6 @@ async fn decision_original_leaves_the_queue_unrun_unless_its_event_is_open_pg() 
             "decision-owner".to_string(),
             false,
             false,
-            "queued_decision_test",
             taken.dispatch_lease,
         )
         .await;
@@ -139,6 +138,75 @@ async fn decision_original_leaves_the_queue_unrun_unless_its_event_is_open_pg() 
             assert!(again.intervention.is_none(), "{case}: put back");
         }
     }
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn closed_decision_start_immediately_dispatches_next_durable_input_pg() {
+    use crate::services::discord::{self, IdleQueueKickoffChannelOutcome, queue_io};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let shared = discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let channel = serenity::ChannelId::new(8_211_359);
+    let retry = entry(8_211_459, None, (ACTOR, "next original"));
+    let next = retry.message_id;
+    let event = insert_event(&pool, (EventKind::Selection, channel.get(), ACTOR), TEXT, "failed").await;
+    let first = entry(8_211_458, Some(format!("decision:{event}")), (ACTOR, TEXT));
+    let provider = ProviderKind::Claude;
+    let persistence = QueuePersistenceContext::new(&provider, &shared.token_hash, None);
+    let mailbox = shared.mailbox(channel);
+    for input in [first.clone(), retry] {
+        assert!(mailbox.enqueue(input, persistence.clone()).await.enqueued);
+    }
+    let queued = mailbox.take_next_soft(persistence).await;
+    assert_eq!(queued.intervention.as_ref().map(|head| head.message_id), Some(first.message_id));
+    assert_eq!(mailbox.snapshot().await.pending_user_dispatch, Some(first.message_id));
+
+    let (started, mut start) = tokio::sync::mpsc::channel(1);
+    let _hook = queue_io::set_idle_queue_kick_hook_for_tests(Arc::new(move |shared, provider, id, reason| {
+        let started = started.clone();
+        Box::pin(async move {
+            if id != channel {
+                return None;
+            }
+            assert_eq!(reason, "queued_start_refused");
+            let taken = discord::mailbox_ops::idle_queue_take_next_soft_if_ready(&shared, &provider, id).await;
+            let input = taken.intervention.as_ref().expect("the successor is immediately available");
+            let claimed = discord::mailbox_try_start_turn(
+                &shared, id, Arc::new(crate::services::provider::CancelToken::new()), input.author_id, input.message_id,
+            ).await;
+            assert!(claimed);
+            started.try_send(input.message_id).expect("one successor start");
+            Some(IdleQueueKickoffChannelOutcome { started: claimed })
+        })
+    }));
+    let kickoff = queue_io::cancel_backstop_test_support::KickoffCompletion::install(channel);
+    let http = Arc::new(serenity::Http::new("Bot queued-decision-test"));
+    let deps = super::super::super::message_handler::IntakeDeps {
+        http: &http,
+        cache: None,
+        ctx_for_chained_dispatch: None,
+        shared: &shared,
+        token: "queued-decision-test",
+    };
+    let refused = admit_queued_intake(
+        &deps, provider, channel, &first, first.author_id, "decision-owner".to_string(),
+        false, false, queued.dispatch_lease,
+    ).await;
+
+    assert!(matches!(refused, QueuedAdmissionDisposition::ClosedDecision));
+    let budget = Duration::from_secs(5);
+    assert_eq!(tokio::time::timeout(budget, start.recv()).await.expect("start was woken by refusal"), Some(next));
+    kickoff.processed(0, budget).await;
+    let snapshot = mailbox.snapshot().await;
+    assert_eq!(snapshot.active_user_message_id, Some(next));
+    assert!(snapshot.intervention_queue.is_empty());
+    assert_eq!(row(&pool, event).await.0, "failed");
     pool.close().await;
     db.drop().await;
 }

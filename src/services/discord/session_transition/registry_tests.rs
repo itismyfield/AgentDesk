@@ -1,7 +1,6 @@
 use super::{SessionTransitionBusy, SessionTransitionLocks};
 use poise::serenity_prelude::ChannelId;
 use std::sync::Arc;
-use tokio::sync::OwnedMutexGuard;
 
 #[test]
 fn a_channel_keeps_one_lock_while_a_handle_or_guard_lives() {
@@ -14,7 +13,7 @@ fn a_channel_keeps_one_lock_while_a_handle_or_guard_lives() {
     let guard = Arc::clone(&first).try_lock_owned().unwrap();
     drop(first);
     assert!(Arc::ptr_eq(
-        OwnedMutexGuard::mutex(&guard),
+        &guard.lock,
         &locks.lock(channel)
     ));
     assert!(locks.lock(channel).try_lock_owned().is_err());
@@ -35,7 +34,7 @@ fn growth_prunes_dead_entries_and_keeps_a_held_lock_registered() {
     assert!(!locks.has_entry(dead));
     assert!(locks.has_entry(held));
     assert!(Arc::ptr_eq(
-        OwnedMutexGuard::mutex(&guard),
+        &guard.lock,
         &locks.lock(held)
     ));
     assert!(locks.lock(held).try_lock_owned().is_err());
@@ -48,7 +47,7 @@ fn two_registries_never_share_a_channel_lock() {
     let channel = ChannelId::new(7_353_021);
     let guard = ours.lock(channel).try_lock_owned().unwrap();
     assert!(!Arc::ptr_eq(
-        OwnedMutexGuard::mutex(&guard),
+        &guard.lock,
         &theirs.lock(channel)
     ));
     assert!(theirs.lock(channel).try_lock_owned().is_ok());

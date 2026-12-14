@@ -377,6 +377,7 @@ fn a_settle_kicks_and_arms_the_backstop_when_nothing_starts() {
         },
     ));
     runtime().block_on(async {
+        tokio::time::pause();
         orphan(&shared, c).await;
         let report = settle_once(&shared, &ProviderKind::Claude, &recorder, &mut restore).await;
         assert!(
@@ -385,7 +386,9 @@ fn a_settle_kicks_and_arms_the_backstop_when_nothing_starts() {
         );
         assert_eq!(kicked.load(std::sync::atomic::Ordering::SeqCst), 1);
         assert!(report.kick.is_some_and(|outcome| !outcome.started));
-        assert!(report.backstop, "the queued Q arms the backstop");
+        assert!(!shared.restart.deferred_hook_channels.contains_key(&c));
+        tokio::time::advance(std::time::Duration::from_secs(61)).await;
+        assert_eq!(kicked.load(std::sync::atomic::Ordering::SeqCst), 1);
     });
 }
 

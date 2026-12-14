@@ -691,7 +691,7 @@ fn clear_completion_resumes_the_busy_owner_once() {
 
 fn finish_command_transition(
     _completion: crate::services::discord::router::SessionTransitionCompletion<'_>,
-    _guard: tokio::sync::OwnedMutexGuard<()>,
+    _guard: crate::services::discord::session_transition::SessionTransitionGuard,
     failed: bool,
 ) -> Result<(), &'static str> {
     if failed {

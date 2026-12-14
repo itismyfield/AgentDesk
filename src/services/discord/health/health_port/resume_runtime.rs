@@ -29,7 +29,7 @@ pub trait ResumeRuntimePort: Send + Sync {
     fn acquire_session_transition(
         shared: &Self::Runtime,
         channel_id: ChannelId,
-    ) -> BoxFuture<'_, Option<tokio::sync::OwnedMutexGuard<()>>>;
+    ) -> BoxFuture<'_, Option<crate::services::discord::session_transition::SessionTransitionGuard>>;
 
     fn retain_resume_runtime_owner_before_teardown(
         shared: &Self::Runtime,

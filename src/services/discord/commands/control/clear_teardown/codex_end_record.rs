@@ -1,6 +1,6 @@
 //! Observes the clear's existing effect; it grants no teardown or launch permission.
 
-use tokio::sync::OwnedMutexGuard;
+use crate::services::discord::session_transition::SessionTransitionGuard;
 
 use crate::services::codex_tui::execution_end::{self, capture::CapturedOldExecution};
 use crate::services::provider::ProviderKind;
@@ -10,7 +10,7 @@ pub(super) fn capture_for(
     provider: &ProviderKind,
     (channel, herdr): (u64, bool),
     pane: &str,
-    transition: &Option<OwnedMutexGuard<()>>,
+    transition: &Option<SessionTransitionGuard>,
 ) -> Option<CapturedOldExecution> {
     if !matches!(provider, ProviderKind::Codex) || herdr {
         return None;

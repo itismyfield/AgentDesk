@@ -103,27 +103,9 @@ async fn enqueue_race_loss_requeued_intervention(
                 channel_id,
             );
         } else {
-            // #5170 A — the durable enqueue above stays exactly where it is (it
-            // is what closes the process-crash loss window). Only the wake
-            // policy changes: an immediate re-kick here would re-enter intake
-            // while the transition it just failed to take is still held, and
-            // every such failure enqueued again. Arm the slow fail-open
-            // backstop so the channel still drains if no other edge arrives —
-            // the same treatment the finalize epilogue already gives a
-            // transition-owned channel.
-            tracing::debug!(
-                provider = provider.as_str(),
-                channel_id = channel_id.get(),
-                user_message_id = user_msg_id.get(),
-                "session-transition-busy intake queued durably; deferring the drain to the slow backstop instead of an immediate re-kick"
+            crate::services::discord::queue_io::kick_queue_after_transition(
+                shared, provider, channel_id, channel_id, "intake_session_transition_busy",
             );
-            crate::services::discord::arm_slow_idle_queue_backstop_if_queue_nonempty(
-                shared,
-                provider,
-                channel_id,
-                "intake_session_transition_busy",
-            )
-            .await;
         }
     }
     outcome

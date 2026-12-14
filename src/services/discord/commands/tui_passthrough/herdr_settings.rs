@@ -224,7 +224,7 @@ async fn with_ready_pane<T: Send + 'static>(
         .map_err(|e| e.to_string())?
         .as_secs_f64();
     let transition = shared.session_transition_locks.lock(channel);
-    let _transition = transition.lock().await;
+    let _transition = transition.lock_owned().await;
     let reader = shared.clone();
     let timeout = command_wait();
     let applied = tokio::task::spawn_blocking(move || -> Result<T, String> {

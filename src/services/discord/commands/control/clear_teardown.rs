@@ -5,7 +5,7 @@ pub(in crate::services::discord) mod execution_cleanup;
 use std::sync::Arc;
 
 use poise::serenity_prelude as serenity;
-use tokio::sync::OwnedMutexGuard;
+use crate::services::discord::session_transition::SessionTransitionGuard;
 
 use super::super::super::SharedData;
 use super::{ClearReport, ManagedSessionClearBehavior, managed_session_clear_behavior};
@@ -73,7 +73,7 @@ pub(super) async fn end_session(
     provider: &ProviderKind,
     channel_id: serenity::ChannelId,
     (tmux, session_key): (Option<&str>, Option<&str>),
-    mut transition: Option<OwnedMutexGuard<()>>,
+    mut transition: Option<SessionTransitionGuard>,
     clear_epoch: &crate::services::herdr_launch::clear_epoch::ClearGuard,
     report: &mut ClearReport,
 ) {
@@ -183,7 +183,7 @@ enum HerdrEnd {
 async fn end_herdr(
     shared: &Arc<SharedData>,
     (channel, session_key): (u64, Option<&str>),
-    transition: &mut Option<OwnedMutexGuard<()>>,
+    transition: &mut Option<SessionTransitionGuard>,
     report: &mut ClearReport,
 ) -> HerdrEnd {
     use super::super::super::herdr_terminate::{

@@ -590,8 +590,10 @@ pub struct RestartLifecycle {
     pub reconcile_done: Arc<std::sync::atomic::AtomicBool>,
     /// Number of queued deferred idle-queue kickoffs waiting to run.
     pub deferred_hook_backlog: std::sync::atomic::AtomicUsize,
+    pub(in crate::services::discord) queued_dependency_reads: dashmap::DashSet<(ChannelId, &'static str)>,
+    pub(in crate::services::discord) cancelled_host_witnesses: dashmap::DashSet<(ChannelId, usize)>,
     /// One deferred drain task per channel, retained until pending arm requests are evaluated.
-    pub deferred_hook_channels: dashmap::DashMap<ChannelId, Arc<super::queue_io::BackstopSlot>>,
+    pub deferred_hook_channels: dashmap::DashMap<ChannelId, Arc<super::queue_io::QueueKickSlot>>,
     /// When this provider started reconcile/recovery for the current boot.
     pub recovery_started_at: std::time::Instant,
     /// Captured reconcile/recovery duration for the current boot in milliseconds.

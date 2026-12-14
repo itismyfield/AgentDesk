@@ -168,7 +168,6 @@ impl Fixture {
             "owner".into(),
             false,
             false,
-            "r1-test",
             taken.dispatch_lease.clone(),
         )
         .await

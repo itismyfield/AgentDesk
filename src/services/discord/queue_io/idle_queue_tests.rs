@@ -121,7 +121,7 @@ async fn coalesced_immediate_kick_notifies_existing_slow_task() {
     let shared = make_shared_data_for_tests();
     let provider = ProviderKind::Claude;
     let channel_id = ChannelId::new(4_024_281);
-    let notify = Arc::new(BackstopSlot::new());
+    let notify = Arc::new(QueueKickSlot::new());
     shared
         .restart
         .deferred_hook_channels
@@ -137,45 +137,6 @@ async fn coalesced_immediate_kick_notifies_existing_slow_task() {
     tokio::time::timeout(std::time::Duration::from_millis(1), notify.wake.notified())
         .await
         .expect("immediate coalesce should wake the existing task");
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn event_kick_no_start_with_nonempty_queue_arms_single_backstop() {
-    let _root = scoped_runtime_root();
-    let shared = make_shared_data_for_tests();
-    let provider = ProviderKind::Claude;
-    let channel_id = ChannelId::new(4_048_201);
-    shared
-        .mailbox(channel_id)
-        .replace_queue(
-            vec![user_intervention(4_048_202, "queued after no-start event")],
-            queue_persistence_context(&shared, &provider, channel_id),
-        )
-        .await;
-
-    spawn_turn_completion_idle_queue_listener(shared.clone(), provider);
-    super::super::turn_completion_events::publish_turn_completion_event(
-        shared.as_ref(),
-        super::super::turn_completion_events::TurnCompletionEvent::new(channel_id),
-    );
-    tokio::task::yield_now().await;
-    tokio::task::yield_now().await;
-
-    assert_eq!(
-        shared
-            .restart
-            .deferred_hook_backlog
-            .load(std::sync::atomic::Ordering::Relaxed),
-        1,
-        "event kick that cannot start and leaves a non-empty queue must arm the single slow backstop"
-    );
-    assert!(
-        shared
-            .restart
-            .deferred_hook_channels
-            .contains_key(&channel_id),
-        "the armed backstop is channel-scoped and coalescible"
-    );
 }
 
 #[allow(clippy::await_holding_lock)]
@@ -275,14 +236,6 @@ async fn hosted_tui_followup_busy_retry_release_then_enqueue_redelivers_active_m
     );
 }
 
-/// #4794 fenced the recheck's kickoff behind the session transition; #5170
-/// keeps that fence but replaces the blocking wait that implemented it. The
-/// two properties #4794 actually protected — no kickoff seam while the
-/// transition is held, and an untouched queue head — are asserted below
-/// verbatim. What changes is the mechanism (`try_lock_owned` + slow
-/// backstop instead of `lock_owned().await`) and therefore the release
-/// behaviour: the recheck no longer parks a waiter that would intercept the
-/// released permit ahead of every `try_lock_owned()` acquirer.
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn race_loss_recheck_fences_on_transition_without_parking_a_waiter_5170() {
     let tmp = tempfile::tempdir().expect("temp runtime root");
@@ -370,84 +323,15 @@ async fn race_loss_recheck_fences_on_transition_without_parking_a_waiter_5170() 
     yield_backstop_tasks().await;
     assert_eq!(
         kick_calls.load(std::sync::atomic::Ordering::SeqCst),
-        0,
-        "the fenced recheck owns no edge and must not resume a kickoff on release"
-    );
-    // Over-suppression guard: declining the transition must hand the
-    // channel to the slow fail-open net, not drop it.
-    assert!(
-        shared
-            .restart
-            .deferred_hook_channels
-            .contains_key(&channel_id),
-        "a transition-fenced recheck must arm the slow backstop so the backlog still has an owner"
-    );
-
-    // The slow backstop is the only owner left, and it does drain.
-    tokio::time::advance(DEFERRED_IDLE_QUEUE_BACKSTOP_DELAY + std::time::Duration::from_secs(1))
-        .await;
-    yield_backstop_tasks().await;
-    assert_eq!(
-        kick_calls.load(std::sync::atomic::Ordering::SeqCst),
         1,
-        "the slow backstop must drain the backlog the fenced recheck declined"
+        "the exact transition release must drain the backlog"
     );
     assert!(
         mailbox_snapshot(&shared, channel_id)
             .await
             .intervention_queue
             .is_empty(),
-        "the backstop kick must consume the queued head"
-    );
-}
-
-#[tokio::test(flavor = "current_thread", start_paused = true)]
-async fn dropped_completion_event_slow_backstop_rearms_if_no_start_leaves_queue() {
-    let _root = scoped_runtime_root();
-    let shared = make_shared_data_for_tests();
-    let provider = ProviderKind::Claude;
-    let channel_id = ChannelId::new(4_024_290);
-    shared
-        .mailbox(channel_id)
-        .replace_queue(
-            vec![user_intervention(4_024_291, "event dropped")],
-            queue_persistence_context(&shared, &provider, channel_id),
-        )
-        .await;
-
-    schedule_deferred_idle_queue_kickoff_immediate(
-        shared.clone(),
-        provider,
-        channel_id,
-        "dropped-event-test",
-    );
-
-    tokio::task::yield_now().await;
-    assert!(
-        shared
-            .restart
-            .deferred_hook_channels
-            .contains_key(&channel_id),
-        "the single slow backstop is armed before the 60s delay"
-    );
-    tokio::time::advance(idle_queue_backstop_delay_for_tests()).await;
-    tokio::task::yield_now().await;
-    tokio::task::yield_now().await;
-
-    assert!(
-        shared
-            .restart
-            .deferred_hook_channels
-            .contains_key(&channel_id),
-        "a fired backstop that still cannot start queued work must arm a successor"
-    );
-    assert_eq!(
-        shared
-            .restart
-            .deferred_hook_backlog
-            .load(std::sync::atomic::Ordering::Relaxed),
-        1,
-        "the successor backstop replaces the fired guard after release"
+        "the release kick must consume the queued head"
     );
 }
 
@@ -552,19 +436,6 @@ fn scoped_runtime_root() -> ScopedRuntimeRoot {
     }
 }
 
-/// #4270 pin — sustained-busy convergence over the PRODUCTION defer
-/// sequence (`take_next_soft` promote → `mailbox_restore_dequeued_head`
-/// with the promote's own dispatch lease + slow-backstop arm, exactly what
-/// the `dispatch_queued_turn` promote gate runs — see
-/// `router::intake_dispatch::queued`'s deferred-admission arm): repeated
-/// cycles converge to a SINGLE queue entry and a SINGLE coalesced slow
-/// backstop (no accumulation / oscillation), and never fire a fast kick.
-///
-/// #5181/#4797 note: the front-restore is lease-AUTHORIZED. Since #4811 the
-/// lease-less `mailbox_requeue_intervention_front` is refused with
-/// `SourceIdPendingOrActive` once the promote has reserved
-/// `pending_user_dispatch`, so threading the promote's lease through is what
-/// makes the defer preserve the follow-up instead of dropping it.
 #[tokio::test(flavor = "current_thread")]
 async fn promote_defer_requeue_converges_no_oscillation_across_cycles_4270() {
     let _root = scoped_runtime_root();
@@ -621,13 +492,6 @@ async fn promote_defer_requeue_converges_no_oscillation_across_cycles_4270() {
                  follow-up (refusal={:?})",
             restored.refusal_reason
         );
-        arm_slow_idle_queue_backstop_if_queue_nonempty(
-            &shared,
-            &provider,
-            channel_id,
-            "hosted_tui_busy_pre_drain_defer",
-        )
-        .await;
         yield_backstop_tasks().await;
 
         let snapshot = mailbox_snapshot(&shared, channel_id).await;
@@ -649,101 +513,14 @@ async fn promote_defer_requeue_converges_no_oscillation_across_cycles_4270() {
                 .restart
                 .deferred_hook_backlog
                 .load(std::sync::atomic::Ordering::Relaxed),
-            1,
-            "cycle {cycle}: the slow backstop coalesces to a single armed net"
+            0,
+            "cycle {cycle}: restoration does not arm a polling task"
         );
     }
     assert_eq!(
         kick_calls.load(std::sync::atomic::Ordering::SeqCst),
         0,
         "no fast kick across any busy cycle"
-    );
-}
-
-/// #4270 pin #2 — the busy-defer edge-trigger helper arms ONLY the slow
-/// (60s) fail-open backstop for a non-empty queue and fires NO fast kickoff;
-/// the fast wakeup is delegated to the watcher-idle re-drain. This is the
-/// arm that both `release_mailbox_after_hosted_tui_busy_pre_submit`
-/// (post-claim busy defer, turn_start.rs) and the `dispatch_queued_turn`
-/// promote gate call instead of the fixed-delay kickoff.
-#[tokio::test(flavor = "current_thread")]
-async fn busy_defer_arms_slow_backstop_not_fast_kickoff_4270() {
-    let _root = scoped_runtime_root();
-
-    let shared = make_shared_data_for_tests();
-    let provider = ProviderKind::Claude;
-    let channel_id = ChannelId::new(4_270_300);
-    let user_msg = MessageId::new(4_270_301);
-
-    let kick_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let hook_calls = kick_calls.clone();
-    let _hook = set_idle_queue_kick_hook_for_tests(Arc::new(
-        move |_shared, _provider, channel, _reason| {
-            let hook_calls = hook_calls.clone();
-            Box::pin(async move {
-                if channel == channel_id {
-                    hook_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                }
-                None
-            })
-        },
-    ));
-
-    // Suppress the setup enqueue's OWN post-enqueue kick so this test
-    // exercises `arm_slow_idle_queue_backstop_if_queue_nonempty` in
-    // isolation (otherwise that kick would arm the backstop first and this
-    // direct call would merely coalesce).
-    with_post_enqueue_idle_queue_kick_suppressed(mailbox_enqueue_intervention(
-        &shared,
-        &provider,
-        channel_id,
-        user_intervention(user_msg.get(), "busy-defer backlog"),
-    ))
-    .await;
-
-    let armed = arm_slow_idle_queue_backstop_if_queue_nonempty(
-        &shared,
-        &provider,
-        channel_id,
-        "hosted_tui_busy_pre_submit_pending",
-    )
-    .await;
-    assert!(armed, "a non-empty queue arms the slow backstop");
-    yield_backstop_tasks().await;
-    assert_eq!(
-        kick_calls.load(std::sync::atomic::Ordering::SeqCst),
-        0,
-        "the slow-backstop arm must not fire an immediate fast kickoff"
-    );
-    assert_eq!(
-        shared
-            .restart
-            .deferred_hook_backlog
-            .load(std::sync::atomic::Ordering::Relaxed),
-        1,
-        "exactly one slow (60s) backstop is armed"
-    );
-
-    // A second call for the same channel coalesces onto the single armed
-    // backstop (no accumulation) rather than arming a duplicate.
-    let armed_again = arm_slow_idle_queue_backstop_if_queue_nonempty(
-        &shared,
-        &provider,
-        channel_id,
-        "hosted_tui_busy_pre_submit_pending",
-    )
-    .await;
-    assert!(
-        !armed_again,
-        "a second arm coalesces onto the single channel-scoped backstop"
-    );
-    assert_eq!(
-        shared
-            .restart
-            .deferred_hook_backlog
-            .load(std::sync::atomic::Ordering::Relaxed),
-        1,
-        "the slow backstop stays coalesced to a single armed net"
     );
 }
 
@@ -808,93 +585,5 @@ async fn idle_drain_after_promote_defer_dispatches_exactly_once_4270() {
     assert!(
         snapshot.intervention_queue.is_empty(),
         "the idle dispatch consumes the single queued follow-up"
-    );
-}
-
-/// #4270 fail-open — the slow (60s) backstop RE-ARMS itself when its own kick
-/// reports `started` yet leaves un-drained backlog with no real turn owning
-/// the slot. That is exactly the promote gate's steady state (the kickoff
-/// defers pre-dequeue and reports no-start, or the dispatch gate re-preserves
-/// and returns `Ok`), and the gate's own inline re-arm coalesces onto THIS
-/// still-registered task. The net must therefore persist across busy cycles
-/// instead of dying after a single fire — otherwise the follow-up strands
-/// with no fail-open net until the watcher-idle edge (a #4247-class
-/// lost-wakeup).
-#[tokio::test(flavor = "current_thread", start_paused = true)]
-async fn slow_backstop_rearms_when_kick_defers_without_claiming_4270() {
-    let _root = scoped_runtime_root();
-
-    let shared = make_shared_data_for_tests();
-    let provider = ProviderKind::Claude;
-    let channel_id = ChannelId::new(4_270_500);
-
-    shared
-        .mailbox(channel_id)
-        .replace_queue(
-            vec![user_intervention(4_270_501, "still-busy follow-up")],
-            queue_persistence_context(&shared, &provider, channel_id),
-        )
-        .await;
-
-    // Emulate the promote-gate deferral: the kick reports `started` but
-    // never claims and leaves the follow-up queued (no active turn).
-    let kick_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let hook_calls = kick_calls.clone();
-    let _hook = set_idle_queue_kick_hook_for_tests(Arc::new(
-        move |_shared, _provider, channel, _reason| {
-            let hook_calls = hook_calls.clone();
-            Box::pin(async move {
-                if channel != channel_id {
-                    return None;
-                }
-                hook_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                Some(IdleQueueKickoffChannelOutcome { started: true })
-            })
-        },
-    ));
-
-    assert!(
-        arm_slow_idle_queue_backstop_if_queue_nonempty(
-            &shared,
-            &provider,
-            channel_id,
-            "hosted_tui_busy_pre_submit_pending",
-        )
-        .await
-    );
-
-    // Let the spawned backstop task reach its 60s sleep before advancing.
-    yield_backstop_tasks().await;
-
-    // First fire (60s): the kick defers again ⇒ the successor net must re-arm.
-    tokio::time::advance(idle_queue_backstop_delay_for_tests()).await;
-    yield_backstop_tasks().await;
-    assert_eq!(
-        kick_calls.load(std::sync::atomic::Ordering::SeqCst),
-        1,
-        "the backstop fired once"
-    );
-    assert!(
-        shared
-            .restart
-            .deferred_hook_channels
-            .contains_key(&channel_id),
-        "a started-but-deferred kick that leaves backlog must re-arm the fail-open backstop (no strand)"
-    );
-
-    // Second fire: still deferring ⇒ the net persists across successive cycles.
-    tokio::time::advance(idle_queue_backstop_delay_for_tests()).await;
-    yield_backstop_tasks().await;
-    assert_eq!(
-        kick_calls.load(std::sync::atomic::Ordering::SeqCst),
-        2,
-        "the re-armed backstop fires again on the next cycle"
-    );
-    assert!(
-        shared
-            .restart
-            .deferred_hook_channels
-            .contains_key(&channel_id),
-        "the fail-open net persists across successive busy cycles"
     );
 }

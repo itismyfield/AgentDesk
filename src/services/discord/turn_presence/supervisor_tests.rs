@@ -194,10 +194,8 @@ async fn a_new_supervisor_over_an_idle_channel_stays_silent() {
     assert_eq!(typing_counts(channel), (0, 0));
 }
 
-/// An idle channel with a queue and no token is woken at once on the transition and every 30
-/// seconds while the queue stays; a token or an empty queue wakes nothing.
 #[tokio::test(start_paused = true)]
-async fn an_idle_queue_is_woken_on_the_transition_and_every_half_minute() {
+async fn an_idle_queue_is_woken_on_idle_and_on_a_changed_head_only() {
     let channel = 6_200_006;
     let _confirmed = TestConfirmation::new(channel);
     let fake = Fake::new(&[channel], BUSY);
@@ -206,22 +204,23 @@ async fn an_idle_queue_is_woken_on_the_transition_and_every_half_minute() {
     wait(10).await;
     assert_eq!(fake.kick_secs(), Vec::<u64>::new(), "busy holds the queue");
     fake.set(channel, IDLE);
-    wait(65).await;
-    assert_eq!(fake.kick_secs(), [12, 42, 72]);
+    wait(64).await;
+    assert_eq!(fake.kick_secs(), [12]);
+    *lock(&fake.head) = Some(8);
+    wait(5).await;
+    assert_eq!(fake.kick_secs(), [12, 75]);
     fake.token.store(true, Ordering::SeqCst);
     wait(40).await;
     fake.token.store(false, Ordering::SeqCst);
     *lock(&fake.head) = None;
     wait(40).await;
     run.abort();
-    assert_eq!(fake.kick_secs(), [12, 42, 72]);
-    assert_eq!(status(channel).unwrap()["kickoffs_total"], 3);
+    assert_eq!(fake.kick_secs(), [12, 75]);
+    assert_eq!(status(channel).unwrap()["kickoffs_total"], 2);
 }
 
-/// A head two wakes did not move is looked into once, named after the Legacy gate only when
-/// that gate blocks, and noticed after two more minutes.
 #[tokio::test(start_paused = true)]
-async fn a_queue_two_wakes_did_not_move_is_held_and_noticed_with_its_cause() {
+async fn an_unchanged_queue_is_diagnosed_without_another_wake_and_noticed_with_its_cause() {
     for (channel, blocked, words) in [
         (6_200_007, true, "Legacy TUI 판정에 막혀"),
         (6_200_008, false, "확인이 필요합니다"),
@@ -239,6 +238,7 @@ async fn a_queue_two_wakes_did_not_move_is_held_and_noticed_with_its_cause() {
             false => "unknown",
         };
         assert_eq!(status(channel).unwrap()["queue_held"]["reason"], reason);
+        assert_eq!(fake.kick_secs(), [0]);
         wait(125).await;
         run.abort();
         let notices = fake.notices();
@@ -253,10 +253,8 @@ async fn a_queue_two_wakes_did_not_move_is_held_and_noticed_with_its_cause() {
     }
 }
 
-/// A pending marker left on disk alone, with no queue or reservation in memory, is woken from
-/// the real mailbox and store at the idle transition and every 30 seconds after.
 #[tokio::test(start_paused = true)]
-async fn a_marker_left_on_disk_alone_is_woken_at_once_and_every_half_minute() {
+async fn a_marker_left_on_disk_alone_is_woken_once_on_idle() {
     let _root = crate::services::discord::health::test_support::isolated_runtime_root();
     let channel = 6_200_016;
     let _confirmed = TestConfirmation::new(channel);
@@ -273,7 +271,7 @@ async fn a_marker_left_on_disk_alone_is_woken_at_once_and_every_half_minute() {
     fake.set(channel, IDLE);
     wait(65).await;
     run.abort();
-    assert_eq!(fake.kick_secs(), [12, 42, 72]);
+    assert_eq!(fake.kick_secs(), [12]);
 }
 
 /// A front only an input owner holds is read from that owner: the busy spell and the idle transition

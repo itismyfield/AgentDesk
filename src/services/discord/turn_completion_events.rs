@@ -130,7 +130,7 @@ pub fn warn_unresolvable_hard_stop_pending_backlog(
     source: &'static str,
 ) {
     tracing::warn!(
-        target: "agentdesk::discord::idle_queue_backstop",
+        target: "agentdesk::discord::turn_completion_events",
         channel_id = channel_id.get(),
         has_pending,
         source,

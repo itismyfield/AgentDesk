@@ -295,8 +295,8 @@ pub(super) fn failed_synthetic_placeholder_cleanup_target(
 /// For a Codex channel boot selected for turn mode, whether it is confirmed, read under the start
 /// lock a confirmation takes; the lock stays in `guard` through the persist or claim that follows.
 async fn codex_confirmed(
-    lock: &Arc<tokio::sync::Mutex<()>>,
-    guard: &mut Option<tokio::sync::OwnedMutexGuard<()>>,
+    lock: &Arc<crate::services::discord::session_transition::SessionTransitionLock>,
+    guard: &mut Option<crate::services::discord::session_transition::SessionTransitionGuard>,
     provider: &ProviderKind,
     channel: u64,
 ) -> bool {

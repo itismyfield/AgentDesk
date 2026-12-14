@@ -158,9 +158,20 @@ pub async fn validate_rest_channel_routing_with_parent(
     channel_id: ChannelId,
     is_dm_hint: Option<bool>,
 ) -> Result<Option<ChannelId>, settings::BotChannelRoutingGuardFailure> {
-    let channel = timed_channel_read(http, channel_id, "policy_http_validation_target")
-        .await
-        .ok();
+    validate_queue_channel_route(http, provider, settings, channel_id, is_dm_hint)
+        .await.0
+}
+
+pub(in crate::services::discord) async fn validate_queue_channel_route(
+    http: &Arc<serenity::Http>,
+    provider: &ProviderKind,
+    settings: &DiscordBotSettings,
+    channel_id: ChannelId,
+    is_dm_hint: Option<bool>,
+) -> (Result<Option<ChannelId>, settings::BotChannelRoutingGuardFailure>, bool) {
+    let channel = timed_channel_read(http, channel_id, "policy_http_validation_target").await;
+    let mut retryable = channel.as_ref().is_err_and(transient_channel_read_error);
+    let channel = channel.ok();
     let is_dm = resolve_is_dm_channel(
         is_dm_hint,
         matches!(channel, Some(serenity::model::channel::Channel::Private(_))),
@@ -176,20 +187,33 @@ pub async fn validate_rest_channel_routing_with_parent(
     let parent_name = if let Some(parent_id) = parent {
         match timed_channel_read(http, parent_id, "policy_http_validation_parent").await {
             Ok(serenity::model::channel::Channel::Guild(gc)) => Some(gc.name),
+            Err(error) => {
+                retryable |= transient_channel_read_error(&error);
+                None
+            }
             _ => None,
         }
     } else {
         None
     };
-    validate_bot_channel_routing_with_provider_channel(
+    let verdict = validate_bot_channel_routing_with_provider_channel(
         settings,
         provider,
         parent.unwrap_or(channel_id),
         channel_name.as_deref(),
         parent_name.as_deref().or(channel_name.as_deref()),
         is_dm,
-    )?;
-    Ok(parent)
+    );
+    (verdict.map(|()| parent), retryable)
+}
+
+fn transient_channel_read_error(error: &serenity::Error) -> bool {
+    match error {
+        serenity::Error::Http(error) => error.status_code().is_none_or(|code| {
+            code.is_server_error() || code.as_u16() == 429
+        }),
+        _ => true,
+    }
 }
 
 struct IntakeRouteFacts {

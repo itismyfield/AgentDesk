@@ -164,9 +164,6 @@ fn failed(shared: &SharedData, channel: u64) -> bool {
     *count == FAILURE_CAP
 }
 
-/// One recovery per channel; a request while one runs is the same request. Held leaves the row,
-/// queue and hold file as they are; the queue's backstop asks again. A channel at the failure cap
-/// asks no more; its inputs stay behind the existing hold notice.
 pub(in crate::services::discord) fn request(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
@@ -190,36 +187,39 @@ pub(in crate::services::discord) fn request(
     let (shared, provider) = (shared.clone(), provider.clone());
     super::task_supervisor::spawn_observed("herdr_server_replaced", async move {
         let _claim = claim;
-        match recover(&shared, &provider, channel).await {
-            outcome @ Ok(()) => {
-                observed_success(&shared, channel.get());
-                tracing::info!(
-                    provider = provider.as_str(),
-                    channel_id = channel.get(),
-                    ?outcome,
-                    "herdr_server_replaced"
-                );
-                super::schedule_deferred_idle_queue_kickoff_immediate(
-                    shared.clone(),
-                    provider.clone(),
-                    channel,
-                    "herdr_server_replaced",
-                );
+        loop {
+            match recover(&shared, &provider, channel).await {
+                Ok(()) => break,
+                Err(error) => {
+                    if recovery_failed(&shared, &provider, channel, &error) {
+                        return;
+                    }
+                    tokio::time::sleep(Duration::from_secs(60)).await;
+                    if super::herdr_row_end::owner::server_replaced_hold(&shared, &provider, channel)
+                        .await.is_none() {
+                        break;
+                    }
+                }
             }
-            Err(error) => recovery_failed(&shared, &provider, channel, &error),
         }
+        observed_success(&shared, channel.get());
+        tracing::info!(provider = provider.as_str(), channel_id = channel.get(), "herdr_server_replaced settled");
+        super::schedule_deferred_idle_queue_kickoff_immediate(
+            shared, provider, channel, "herdr_server_replaced",
+        );
     });
 }
 
 /// Warns the failure and counts it while the recovery still holds its claim.
-fn recovery_failed(shared: &SharedData, provider: &ProviderKind, channel: ChannelId, error: &str) {
+fn recovery_failed(shared: &SharedData, provider: &ProviderKind, channel: ChannelId, error: &str) -> bool {
     tracing::warn!(
         provider = provider.as_str(),
         channel_id = channel.get(),
         %error,
         "herdr_server_replaced"
     );
-    if failed(shared, channel.get()) {
+    let capped = failed(shared, channel.get());
+    if capped {
         tracing::warn!(
             provider = provider.as_str(),
             channel_id = channel.get(),
@@ -227,6 +227,7 @@ fn recovery_failed(shared: &SharedData, provider: &ProviderKind, channel: Channe
             "herdr_server_replaced_capped"
         );
     }
+    capped
 }
 
 async fn recover(

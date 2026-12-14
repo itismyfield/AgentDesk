@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use poise::serenity_prelude::ChannelId;
-use tokio::sync::OwnedMutexGuard;
+use crate::services::discord::session_transition::SessionTransitionGuard;
 
 use crate::db::dispatched_session_canonical_identity::{
     CanonicalSessionIdentity, SessionIdentityKind,
@@ -36,7 +36,7 @@ impl<'a> AdmissionFence<'a> {
         channel: ChannelId,
         logical: &str,
         lease: &ExternalInputRelayLease,
-        borrowed: Option<&'a OwnedMutexGuard<()>>,
+        borrowed: Option<&'a SessionTransitionGuard>,
     ) -> Result<Self, String> {
         let transition = match borrowed {
             Some(guard) => SessionTransitionLease::borrow(shared.as_ref(), channel, guard),

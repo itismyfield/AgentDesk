@@ -11,7 +11,9 @@ mod worktree;
 
 #[cfg(any(test, feature = "test-support"))]
 pub use self::channel_routing::remember_thread_parent_for_tests;
-pub(in crate::services::discord) use self::channel_routing::resolve_rebind_thread_parent;
+pub(in crate::services::discord) use self::channel_routing::{
+    resolve_rebind_thread_parent, validate_queue_channel_route,
+};
 pub use self::channel_routing::{
     IntakeChannelObservation, observe_intake_channel, resolve_intake_channel_binding_status,
 };

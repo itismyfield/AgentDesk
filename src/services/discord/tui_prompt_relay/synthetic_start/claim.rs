@@ -13,7 +13,7 @@ pub(super) struct SyntheticClaimIdentity<'a> {
     pub(super) lease: &'a ExternalInputRelayLease,
     pub(super) register_deferred_start: bool,
     pub(super) native_turn: Option<&'a str>,
-    pub(super) transition: Option<&'a tokio::sync::OwnedMutexGuard<()>>,
+    pub(super) transition: Option<&'a crate::services::discord::session_transition::SessionTransitionGuard>,
 }
 
 pub(super) struct SyntheticClaimPreparation<'a> {

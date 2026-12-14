@@ -1,19 +1,14 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::Ordering;
 
 use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 
-use crate::services::discord::bot_runtime::saturating_decrement_global_active;
-use crate::services::discord::queue_io::backstop::{
-    BackstopSlot, DEFERRED_IDLE_QUEUE_KICKOFF_INITIAL_DELAY,
-};
 use crate::services::discord::queue_io::*;
 use crate::services::discord::{
     SharedData, increment_global_active, make_shared_data_for_tests, queue_persistence_context,
 };
 use crate::services::provider::ProviderKind;
 
-use crate::services::discord::health::{HealthRegistry, schedule_pending_queue_drain_after_cancel};
 use crate::services::discord::inflight::{
     InflightTurnState, inflight_runtime_root, inflight_state_path, save_inflight_state,
 };
@@ -46,136 +41,7 @@ async fn yield_tasks() {
     }
 }
 
-#[tokio::test(flavor = "current_thread", start_paused = true)]
-async fn cancelled_anchor_is_rechecked_on_later_slow_backstop_cycle() {
-    let root = tempfile::tempdir().expect("isolated runtime root");
-    let _root = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
-    let _tmux = missing_tmux_fixture(&root);
-    let channel = ChannelId::new(6_016_201_000);
-    let provider = ProviderKind::Claude;
-    let shared = make_shared_data_for_tests();
-    let registry = HealthRegistry::new();
-    registry.register("claude".into(), shared.clone()).await;
-    let token = Arc::new(CancelToken::new());
-    token.bind_unmanaged_session_name("AgentDesk-claude-cancel-backstop-terminal");
-    assert!(
-        shared
-            .mailbox(channel)
-            .try_start_turn(
-                token.clone(),
-                UserId::new(7),
-                MessageId::new(channel.get() + 1)
-            )
-            .await
-    );
-    token.cancelled.store(true, Ordering::Relaxed);
-    increment_global_active(&shared, "cancel_backstop_fixture");
-    shared
-        .mailbox(channel)
-        .replace_queue(
-            vec![queued(MessageId::new(channel.get() + 2))],
-            queue_persistence_context(&shared, &provider, channel),
-        )
-        .await;
-    let mut inflight = InflightTurnState::new(
-        provider.clone(),
-        channel.get(),
-        None,
-        7,
-        channel.get() + 1,
-        0,
-        "source owner still holds its row".into(),
-        None,
-        token.tmux_session_name(),
-        None,
-        None,
-        0,
-    );
-    inflight.turn_nonce = token.turn_nonce().map(str::to_owned);
-    save_inflight_state(&inflight).expect("persist isolated source owner");
-    let row_path = inflight_state_path(
-        &inflight_runtime_root().expect("isolated inflight root"),
-        &provider,
-        channel.get(),
-    );
-    let row_before = std::fs::read(&row_path).unwrap();
-    let kicks_after_release = Arc::new(AtomicUsize::new(0));
-    let witnessed_kicks = kicks_after_release.clone();
-    let _hook = set_idle_queue_kick_hook_for_tests(Arc::new(move |runtime, _, candidate, _| {
-        let witnessed_kicks = witnessed_kicks.clone();
-        Box::pin(async move {
-            if candidate == channel
-                && runtime
-                    .mailbox(candidate)
-                    .snapshot()
-                    .await
-                    .cancel_token
-                    .is_none()
-            {
-                witnessed_kicks.fetch_add(1, Ordering::SeqCst);
-            }
-            None
-        })
-    }));
-
-    let drain = schedule_pending_queue_drain_after_cancel(
-        &registry,
-        "claude",
-        channel,
-        "cancel_backstop_fixture",
-    )
-    .await;
-    assert!(
-        drain.scheduled,
-        "the real cancellation drain owns the queued backlog"
-    );
-    assert_eq!(drain.queue_depth_after, Some(1));
-    let queue_before = format!(
-        "{:?}",
-        shared.mailbox(channel).snapshot().await.intervention_queue
-    );
-    yield_tasks().await;
-    tokio::time::advance(DEFERRED_IDLE_QUEUE_KICKOFF_INITIAL_DELAY).await;
-    wait_observation("the real initial cancellation kickoff completed", || {
-        support::backstop_waiting(channel)
-    })
-    .await;
-    fire(channel).await;
-    let held = shared.mailbox(channel).snapshot().await;
-    assert!(
-        held.cancel_token
-            .as_ref()
-            .is_some_and(|active| Arc::ptr_eq(active, &token)),
-        "the first slow cycle cannot bypass the inflight source owner"
-    );
-    assert_eq!(std::fs::read(&row_path).unwrap(), row_before);
-    assert_eq!(format!("{:?}", held.intervention_queue), queue_before);
-    assert_eq!(kicks_after_release.load(Ordering::SeqCst), 0);
-
-    // Only the isolated source owner's record disappears; the measured pane is still missing.
-    std::fs::remove_file(&row_path).expect("remove isolated source-owner fixture row");
-    fire(channel).await;
-    let after = shared.mailbox(channel).snapshot().await;
-    assert!(
-        after.cancel_token.is_none(),
-        "a later slow cycle must re-evaluate and release the cancelled anchor after its inflight owner disappears"
-    );
-    assert_eq!(format!("{:?}", after.intervention_queue), queue_before);
-    assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 0);
-    assert!(
-        kicks_after_release.load(Ordering::SeqCst) > 0,
-        "the existing kickoff path is reached only after the guarded anchor release"
-    );
-    assert!(
-        std::fs::read_to_string(root.path().join("tmux.calls"))
-            .unwrap()
-            .contains("has-session"),
-        "terminal evidence came from a measured local tmux probe"
-    );
-}
-
 use crate::services::discord::inflight::RelayOwnerKind;
-use crate::services::discord::queue_io::cancel_backstop_test_support as support;
 use crate::services::discord::turn_finalizer::{GuardedFinishResidue, TurnKey};
 use crate::services::discord::zombie_foreground_release::cancel_backstop_test_support as release_support;
 use std::time::Duration;
@@ -263,37 +129,6 @@ async fn anchor_fixture(
     (token, row)
 }
 
-async fn arm(shared: &Arc<SharedData>, channel: ChannelId) -> Arc<BackstopSlot> {
-    assert!(
-        arm_slow_idle_queue_backstop_if_queue_nonempty(
-            shared,
-            &ProviderKind::Claude,
-            channel,
-            "cancel_backstop_unit_fixture"
-        )
-        .await
-    );
-    wait_observation("backstop sleep registration", || {
-        support::backstop_waiting(channel)
-    })
-    .await;
-    shared
-        .restart
-        .deferred_hook_channels
-        .get(&channel)
-        .expect("one armed slot")
-        .clone()
-}
-
-async fn fire(channel: ChannelId) {
-    let before = support::completed_fires(channel);
-    tokio::time::advance(DEFERRED_IDLE_QUEUE_BACKSTOP_DELAY).await;
-    wait_observation("actual slow cycle completion", || {
-        support::completed_fires(channel) > before
-    })
-    .await;
-}
-
 async fn assert_owner_kept(
     shared: &Arc<SharedData>,
     channel: ChannelId,
@@ -315,19 +150,36 @@ async fn assert_owner_kept(
     assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 1);
 }
 
-fn record_kicks(channel: ChannelId) -> (Arc<AtomicUsize>, IdleQueueKickHookResetForTests) {
-    let count = Arc::new(AtomicUsize::new(0));
-    let captured = count.clone();
-    let hook = set_idle_queue_kick_hook_for_tests(Arc::new(move |_, _, candidate, _| {
-        let count = captured.clone();
-        Box::pin(async move {
-            if candidate == channel {
-                count.fetch_add(1, Ordering::SeqCst);
-            }
-            None
-        })
-    }));
-    (count, hook)
+async fn release_cancelled(
+    shared: &Arc<SharedData>,
+    channel: ChannelId,
+    snapshot: &crate::services::discord::ChannelMailboxSnapshot,
+) -> bool {
+    crate::services::discord::zombie_foreground_release::release_cancelled_queue_anchor(
+        shared, &ProviderKind::Claude, channel, snapshot,
+    ).await
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn cancelled_anchor_is_rechecked_on_later_slow_backstop_cycle() {
+    let root = tempfile::tempdir().unwrap();
+    let _root = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
+    let _tmux = missing_tmux_fixture(&root);
+    let shared = make_shared_data_for_tests();
+    let channel = ChannelId::new(6_016_201_000);
+    let (token, row) = anchor_fixture(&shared, channel, true, true).await;
+    let snapshot = shared.mailbox(channel).snapshot().await;
+    assert!(!release_cancelled(&shared, channel, &snapshot).await);
+    let queue_before = format!("{:?}", snapshot.intervention_queue);
+    assert_owner_kept(&shared, channel, &token, &queue_before).await;
+    std::fs::remove_file(row.unwrap()).unwrap();
+    assert!(release_cancelled(&shared, channel, &snapshot).await);
+    wait_idle(&shared, channel).await;
+    assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 0);
+    assert_eq!(
+        format!("{:?}", shared.mailbox(channel).snapshot().await.intervention_queue),
+        queue_before
+    );
 }
 
 #[tokio::test(flavor = "current_thread", start_paused = true)]
@@ -344,36 +196,11 @@ async fn cancelled_live_inflight_is_preserved_for_five_actual_slow_cycles() {
         "{:?}",
         shared.mailbox(channel).snapshot().await.intervention_queue
     );
-    let (kicks, _hook) = record_kicks(channel);
-    let slot = arm(&shared, channel).await;
-    let before = support::completed_fires(channel);
-    for index in 1..=5 {
-        fire(channel).await;
-        wait_observation("held source owner retained its slow retry", || {
-            support::backstop_waiting(channel)
-        })
-        .await;
-        assert_eq!(support::completed_fires(channel), before + index);
+    for _ in 0..5 {
+        let snapshot = shared.mailbox(channel).snapshot().await;
+        assert!(!release_cancelled(&shared, channel, &snapshot).await);
         assert_owner_kept(&shared, channel, &token, &queue_before).await;
         assert_eq!(std::fs::read(&row).unwrap(), row_before);
-        assert!(Arc::ptr_eq(
-            shared
-                .restart
-                .deferred_hook_channels
-                .get(&channel)
-                .unwrap()
-                .value(),
-            &slot
-        ));
-        assert_eq!(
-            shared.restart.deferred_hook_backlog.load(Ordering::Relaxed),
-            1
-        );
-        assert_eq!(
-            kicks.load(Ordering::SeqCst),
-            0,
-            "a retained inflight owner cannot reach kickoff"
-        );
     }
 }
 
@@ -403,9 +230,7 @@ async fn matching_residue_keeps_release_priority_over_the_cancel_backstop() {
         .turn_finalizer
         .guarded_finish_residues()
         .insert(channel, residue);
-    let (kicks, _hook) = record_kicks(channel);
-    arm(&shared, channel).await;
-    fire(channel).await;
+    assert!(!release_cancelled(&shared, channel, &snapshot).await);
     assert_owner_kept(&shared, channel, &token, &queue_before).await;
     assert!(
         shared
@@ -413,7 +238,6 @@ async fn matching_residue_keeps_release_priority_over_the_cancel_backstop() {
             .guarded_finish_residues()
             .contains_key(&channel)
     );
-    assert_eq!(kicks.load(Ordering::SeqCst), 0);
     assert!(
         !root.path().join("tmux.calls").exists(),
         "matching residue is judged before zombie terminal probes"
@@ -465,10 +289,11 @@ async fn matching_residue_inserted_after_terminal_evidence_preserves_its_owner()
         "no earlier residue check can mask the mutation boundary"
     );
     let barrier = release_support::install_release_pause(channel);
-    let (kicks, _hook) = record_kicks(channel);
-    let slot = arm(&shared, channel).await;
-    let before = support::completed_fires(channel);
-    tokio::time::advance(DEFERRED_IDLE_QUEUE_BACKSTOP_DELAY).await;
+    let observed_shared = shared.clone();
+    let release = tokio::spawn(async move {
+        let snapshot = observed_shared.mailbox(channel).snapshot().await;
+        release_cancelled(&observed_shared, channel, &snapshot).await
+    });
     barrier.wait(Duration::from_secs(10)).await;
     assert!(
         std::fs::read_to_string(root.path().join("tmux.calls"))
@@ -501,17 +326,10 @@ async fn matching_residue_inserted_after_terminal_evidence_preserves_its_owner()
         .guarded_finish_residues()
         .insert(channel, residue);
     barrier.release();
-    wait_observation("late-residue candidate completed", || {
-        support::completed_fires(channel) > before
-    })
-    .await;
-    wait_observation("late residue retained the recovery owner", || {
-        support::backstop_waiting(channel)
-    })
-    .await;
+    assert!(!tokio::time::timeout(Duration::from_secs(10), release)
+        .await.unwrap().unwrap());
     assert_owner_kept(&shared, channel, &token, &queue_before).await;
     assert_eq!(release_support::finish_status(channel), None);
-    assert_eq!(kicks.load(Ordering::SeqCst), 0);
     assert_eq!(
         format!(
             "{:?}",
@@ -524,123 +342,11 @@ async fn matching_residue_inserted_after_terminal_evidence_preserves_its_owner()
         ),
         residue_before
     );
-    assert!(Arc::ptr_eq(
-        shared
-            .restart
-            .deferred_hook_channels
-            .get(&channel)
-            .unwrap()
-            .value(),
-        &slot
-    ));
-    assert_eq!(
-        shared.restart.deferred_hook_backlog.load(Ordering::Relaxed),
-        1
-    );
 }
 
-#[tokio::test(flavor = "current_thread", start_paused = true)]
-async fn external_arm_at_shutdown_is_inherited_by_the_original_backstop_task() {
-    let root = tempfile::tempdir().unwrap();
-    let _root = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
-    let shared = make_shared_data_for_tests();
-    let channel = ChannelId::new(6_016_215_000);
-    let (token, _) = anchor_fixture(&shared, channel, false, false).await;
-    let queue_before = format!(
-        "{:?}",
-        shared.mailbox(channel).snapshot().await.intervention_queue
-    );
-    let (kicks, _hook) = record_kicks(channel);
-    let barrier = support::ShutdownRace::install(channel);
-    let slot = arm(&shared, channel).await;
-    tokio::time::advance(DEFERRED_IDLE_QUEUE_BACKSTOP_DELAY).await;
-    assert!(
-        barrier.wait(Duration::from_secs(10)).await,
-        "the live-owner cycle reached its actual shutdown boundary"
-    );
-    let before = support::completed_fires(channel);
-    assert_eq!(before, 1);
-    assert!(!slot.pending_request.load(Ordering::Acquire));
-    let finished = crate::services::discord::mailbox_finish::mailbox_finish_judged_turn(
-        &shared,
-        &ProviderKind::Claude,
-        channel,
-        Some(&token),
-        crate::services::discord::mailbox_finish::MailboxLookup::Peek,
-    )
-    .await;
-    assert!(matches!(
-        finished,
-        crate::services::turn_orchestrator::TokenFinish::Finished(_)
-    ));
-    saturating_decrement_global_active(&shared);
-    assert!(
-        !arm_slow_idle_queue_backstop_if_queue_nonempty(
-            &shared,
-            &ProviderKind::Claude,
-            channel,
-            "external_shutdown_arm_fixture"
-        )
-        .await,
-        "external arm coalesces into the task that has not shut down yet"
-    );
-    assert!(slot.pending_request.load(Ordering::Acquire));
-    barrier.release();
-    wait_observation(
-        "inherited request evaluated without another 60s delay",
-        || support::completed_fires(channel) > before,
-    )
-    .await;
-    wait_observation("inherited request retained queued work", || {
-        support::backstop_waiting(channel)
-    })
-    .await;
-    assert!(Arc::ptr_eq(
-        shared
-            .restart
-            .deferred_hook_channels
-            .get(&channel)
-            .unwrap()
-            .value(),
-        &slot
-    ));
-    assert!(!slot.pending_request.load(Ordering::Acquire));
-    assert_eq!(
-        shared.restart.deferred_hook_backlog.load(Ordering::Relaxed),
-        1
-    );
-    assert!(kicks.load(Ordering::SeqCst) > 0);
-    assert_eq!(
-        format!(
-            "{:?}",
-            shared.mailbox(channel).snapshot().await.intervention_queue
-        ),
-        queue_before
-    );
-    assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 0);
-
-    shared
-        .mailbox(channel)
-        .replace_queue(
-            Vec::new(),
-            queue_persistence_context(&shared, &ProviderKind::Claude, channel),
-        )
-        .await;
-    slot.wake.notify_one();
-    wait_observation("empty queue retired original task", || {
-        !shared.restart.deferred_hook_channels.contains_key(&channel)
-    })
-    .await;
-    assert_eq!(
-        shared.restart.deferred_hook_backlog.load(Ordering::Relaxed),
-        0
-    );
-}
-
-/// The HTTP queued-input cancel against the `/cancel-queued` functions on a busy V2 mailbox.
 mod waiting_input_cancel {
     use super::*;
-    use crate::services::discord::health::register_inject_runtime;
+    use crate::services::discord::health::{HealthRegistry, register_inject_runtime};
     use crate::services::discord::health::waiting_inputs::WaitingCancelReport;
     use crate::services::provider::CancelToken;
     use crate::services::turn_orchestrator::queued_head::v2::Owner;

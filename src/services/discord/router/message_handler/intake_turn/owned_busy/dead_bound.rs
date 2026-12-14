@@ -24,7 +24,7 @@ pub(in crate::services::discord) enum LeaseRef<'a> {
     /// Taken here and never waited for; a busy lock is a later look's business.
     Acquire,
     /// The intake guard a person's entry already holds; it cannot block itself.
-    Borrow(&'a tokio::sync::OwnedMutexGuard<()>),
+    Borrow(&'a crate::services::discord::session_transition::SessionTransitionGuard),
 }
 
 /// Retires the channel's Bound execution of `provider` once proven ended; `Ok` means the row now

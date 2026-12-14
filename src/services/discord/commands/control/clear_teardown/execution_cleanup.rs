@@ -7,7 +7,7 @@ use crate::services::session_host::{
 use crate::services::tui_prompt_dedupe::binding_context::{self, SpawnNonceMarker};
 use poise::serenity_prelude::ChannelId;
 use std::{future::Future, sync::Arc};
-use tokio::sync::OwnedMutexGuard;
+use crate::services::discord::session_transition::SessionTransitionGuard;
 
 pub(in crate::services::discord) async fn run(shared: &Arc<SharedData>, row: &Record) -> Response {
     let end_shared = shared.clone();
@@ -19,7 +19,7 @@ pub(in crate::services::discord) async fn run(shared: &Arc<SharedData>, row: &Re
 
 async fn run_with<F, Fut>(shared: &Arc<SharedData>, row: &Record, end: F) -> Response
 where
-    F: FnOnce(String, OwnedMutexGuard<()>) -> Fut,
+    F: FnOnce(String, SessionTransitionGuard) -> Fut,
     Fut: Future<Output = Response>,
 {
     let Ok(channel) = row.raw_channel_id.parse::<u64>() else {
@@ -265,7 +265,7 @@ async fn normal_end(
     shared: &Arc<SharedData>,
     row: &Record,
     owner: &str,
-    transition: OwnedMutexGuard<()>,
+    transition: SessionTransitionGuard,
 ) -> Response {
     let transition = Some(transition);
     #[cfg(unix)]

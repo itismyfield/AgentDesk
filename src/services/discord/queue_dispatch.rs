@@ -273,11 +273,6 @@ pub async fn mailbox_take_next_automatic_intervention(
                 reason = observed.reason,
                 "[turn_presence] dequeue_held"
             );
-            let reason = "turn presence hold";
-            super::arm_slow_idle_queue_backstop_if_queue_nonempty(
-                shared, provider, channel_id, reason,
-            )
-            .await;
             return MailboxTakeNextSoftOutcome::default();
         }
     }
@@ -316,8 +311,13 @@ pub async fn mailbox_take_next_automatic_intervention(
                     mailbox_take_soft_intervention(shared, provider, channel_id, None, condition)
                         .await,
                 ),
-                AutomaticQueueProgression::BlockedByCappedRetries
-                | AutomaticQueueProgression::BlockedByUnreadableRetryState => {
+                blocked @ (AutomaticQueueProgression::BlockedByCappedRetries
+                | AutomaticQueueProgression::BlockedByUnreadableRetryState) => {
+                    use super::queue_io::auto_queue_eligibility::{IdleDependency, wait_for_idle_dependency};
+                    if blocked == AutomaticQueueProgression::BlockedByUnreadableRetryState
+                    {
+                        wait_for_idle_dependency(shared, provider, channel_id, IdleDependency::RetryRecord);
+                    }
                     tracing::info!(
                         provider = provider.as_str(),
                         channel_id = channel_id.get(),
@@ -327,14 +327,7 @@ pub async fn mailbox_take_next_automatic_intervention(
                 }
             };
         if result.selection_stale {
-            super::arm_slow_idle_queue_backstop_if_queue_nonempty(
-                shared,
-                provider,
-                channel_id,
-                "automatic queue selection stale",
-            )
-            .await;
-            return result;
+            continue;
         }
         let Some(intervention) = result.intervention.as_ref() else {
             if result.persistence_error.is_none()
@@ -504,13 +497,13 @@ where
 }
 
 pub async fn mailbox_abandon_unclaimed_dispatch_after_success(
-    shared: &SharedData,
+    shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: ChannelId,
     user_message_id: MessageId,
     dispatch_lease: DispatchLeaseHandle,
 ) {
-    shared
+    let abandoned = shared
         .mailbox(channel_id)
         .abandon_pending_dispatch_if_lease_matches(
             user_message_id,
@@ -518,4 +511,10 @@ pub async fn mailbox_abandon_unclaimed_dispatch_after_success(
             super::queue_persistence_context(shared, provider, channel_id),
         )
         .await;
+    if abandoned {
+        let snapshot = super::mailbox_snapshot(shared, channel_id).await;
+        if super::idle_queue_channel_has_kickable_backlog(shared, provider, channel_id, &snapshot).await {
+            super::queue_io::input_owner::closed::closed(shared, provider, channel_id, "queued_forwarded_or_consumed");
+        }
+    }
 }

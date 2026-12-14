@@ -75,7 +75,6 @@ pub struct QueuedAdmission<'a> {
     pub request_owner_name: String,
     pub defer_watcher_resume: bool,
     pub wait_for_completion: bool,
-    pub backstop_reason: &'static str,
     pub dispatch_lease: Option<Arc<DispatchLease>>,
 }
 

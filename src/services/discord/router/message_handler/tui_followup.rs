@@ -543,19 +543,6 @@ pub(in crate::services::discord) fn set_hosted_tui_promote_busy_for_tests(
     HostedTuiPromoteBusyHookResetForTests
 }
 
-/// #4270 A — live-dispatch promote defer: the composite the
-/// `DiscordGateway::dispatch_queued_turn` gate runs when
-/// [`hosted_tui_promote_readiness_blocked`] says the hosted TUI is busy. The
-/// caller (finalize epilogue) already soft-took `intervention` off the queue;
-/// put it straight back at the FRONT (order + merged identity preserved; the
-/// front-requeue consumes the dispatch reservation/marker) BEFORE any teardown
-/// (📬/➕ marker drain, merged queued-card deletion, turn-view ⏳ flip), so the
-/// user keeps the steady `📬 Queued` view with zero churn. Only the slow (60s)
-/// fail-open backstop is armed — the watcher-idle re-drain delivers the fast
-/// edge on TUI Idle. Returns `true` when deferred (caller must return `Ok`:
-/// the epilogue's success branch is a no-op after the reservation was
-/// consumed, while its `Err` branch would re-arm the fast ~2s kickoff — the
-/// exact spin #4270 removes).
 pub(in crate::services::discord) async fn defer_promoted_dispatch_if_hosted_tui_busy(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
@@ -566,10 +553,6 @@ pub(in crate::services::discord) async fn defer_promoted_dispatch_if_hosted_tui_
     if !hosted_tui_promote_readiness_blocked(shared, provider, channel_id).await {
         return false;
     }
-    // A parked input still goes back to the queue front, but no backstop re-drives it;
-    // automatic progression passes over it from then on.
-    use super::super::super::busy_followup_retry_store::{RetryClass, input_class};
-    let busy_retry_capped = input_class(provider, channel_id, intervention) == RetryClass::Parked;
     let restored = super::super::super::mailbox_restore_dequeued_head(
         shared,
         provider,
@@ -590,15 +573,6 @@ pub(in crate::services::discord) async fn defer_promoted_dispatch_if_hosted_tui_
             "hosted TUI promote defer rejected dequeued-head restore"
         );
         return false;
-    }
-    if !busy_retry_capped {
-        super::super::super::arm_slow_idle_queue_backstop_if_queue_nonempty(
-            shared,
-            provider,
-            channel_id,
-            "hosted_tui_busy_pre_drain_defer",
-        )
-        .await;
     }
     let ts = chrono::Local::now().format("%H:%M:%S");
     tracing::info!(

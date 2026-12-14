@@ -70,15 +70,6 @@ pub(in crate::services::discord::turn_finalizer) async fn already_finalized_acti
     shared
         .turn_finalizer
         .note_mailbox_released(key, shared.clone());
-    rearm_queue_backstop_after_mailbox_release(
-        shared,
-        provider,
-        key.channel_id,
-        finish.has_pending,
-        "already_finalized_mailbox_release",
-    )
-    .await;
-
     if ctx.allow_completion_cleanup && !matches!(event, TerminalEvent::Cancel) {
         token.mark_completion_cleanup();
     }

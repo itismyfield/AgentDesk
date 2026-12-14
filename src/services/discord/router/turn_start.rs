@@ -146,7 +146,7 @@ pub(in crate::services::discord) async fn claim_reserved_headless_turn(
     reservation: &HeadlessTurnReservation,
     (provider, role_id): (ProviderKind, Option<String>),
     front: Option<crate::services::turn_orchestrator::OwnerFront>,
-) -> Result<(tokio::sync::OwnedMutexGuard<()>, Arc<CancelToken>), HeadlessTurnStartError> {
+) -> Result<(crate::services::discord::session_transition::SessionTransitionGuard, Arc<CancelToken>), HeadlessTurnStartError> {
     let channel = channel_id.get();
     let transition = shared.session_transition_locks.acquire(channel_id).await;
     let transition = transition.map_err(|_| {
@@ -470,7 +470,7 @@ pub(super) async fn refresh_session_strategy_after_pending_reset(
 pub(crate) struct IntakeRuntimeTransition {
     pub(crate) state: (Option<String>, bool, String),
     pub(crate) recovered_fresh: bool,
-    _guard: tokio::sync::OwnedMutexGuard<()>,
+    _guard: crate::services::discord::session_transition::SessionTransitionGuard,
 }
 
 impl IntakeRuntimeTransition {
@@ -479,7 +479,7 @@ impl IntakeRuntimeTransition {
     }
 
     /// The held channel lock, lent to a recovery that must not block its own intake.
-    pub(in crate::services::discord) fn guard(&self) -> &tokio::sync::OwnedMutexGuard<()> {
+    pub(in crate::services::discord) fn guard(&self) -> &crate::services::discord::session_transition::SessionTransitionGuard {
         &self._guard
     }
 
@@ -494,7 +494,7 @@ async fn intake_runtime_transition_with_guard(
     shared: &Arc<SharedData>,
     effective_channel_id: ChannelId,
     fallback_state: (Option<String>, bool, String),
-    guard: tokio::sync::OwnedMutexGuard<()>,
+    guard: crate::services::discord::session_transition::SessionTransitionGuard,
 ) -> IntakeRuntimeTransition {
     let mut data = shared.core.lock().await;
     let state = load_session_runtime_state(&mut data.sessions, effective_channel_id)
@@ -545,24 +545,6 @@ pub(in crate::services::discord) async fn release_mailbox_after_hosted_tui_busy_
     shared: &Arc<SharedData>,
     provider: &super::super::ProviderKind,
     channel_id: ChannelId,
-) -> bool {
-    let finish = super::super::mailbox_finish_turn(shared, provider, channel_id).await;
-    if finish.mailbox_online && finish.has_pending {
-        // #4270 B — edge-trigger conversion: do NOT re-arm the fast ~2s deferred
-        // kickoff for a hosted-TUI busy-defer release (that fixed-delay re-kick,
-        // combined with the mailbox-only kickoff gate, was the ~2s promote
-        // spin). Arm ONLY the slow (60s) fail-open backstop; the fast wakeup is
-        // delegated to the watcher-idle re-drain when the TUI reaches Idle, and
-        // the pre-claim readiness gate (#4270 A) absorbs any interim kick
-        // without re-claiming the mailbox.
-        super::super::arm_slow_idle_queue_backstop_if_queue_nonempty(
-            shared,
-            provider,
-            channel_id,
-            "hosted_tui_busy_pre_submit_pending",
-        )
-        .await
-    } else {
-        false
-    }
+) {
+    let _ = super::super::mailbox_finish_turn(shared, provider, channel_id).await;
 }

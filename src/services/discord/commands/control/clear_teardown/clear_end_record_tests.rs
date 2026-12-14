@@ -101,7 +101,7 @@ impl Pane {
             runtime.block_on(async {
                 let shared =
                     crate::services::discord::make_shared_data_for_tests_with_storage(None);
-                let lock = Arc::new(tokio::sync::Mutex::new(()));
+                let lock = shared.session_transition_locks.lock(ChannelId::new(self.channel));
                 let guard = guarded.then(|| lock.try_lock_owned().unwrap());
                 let session = (Some(self.tmux.as_str()), None);
                 let mut report = ClearReport::default();

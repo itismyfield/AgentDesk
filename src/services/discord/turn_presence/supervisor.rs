@@ -21,12 +21,10 @@ pub const TICK: Duration = Duration::from_secs(3);
 pub const TYPING_EVERY: Duration = Duration::from_secs(6);
 const TYPING_RETRY: Duration = Duration::from_secs(30);
 pub const NOTICE_EVERY: Duration = Duration::from_secs(30 * 60);
-const WAKE_EVERY: Duration = Duration::from_secs(30);
+const HELD_CHECK_AFTER: Duration = Duration::from_secs(33);
 // A remote database update may not raise a local watcher event.
 #[cfg(unix)]
 const UNBOUND_REFRESH: Duration = Duration::from_secs(15);
-/// Wakes on the same queue head before the supervisor asks why it does not move.
-const HELD_AFTER_WAKES: u32 = 2;
 const HELD_NOTICE_AFTER: Duration = Duration::from_secs(120);
 
 /// Channels each provider runtime confirmed into turn mode.
@@ -213,8 +211,7 @@ pub struct Presence {
     notice: Option<Arc<notices::Owner>>,
     kickoffs_total: u64,
     last_kick_at: Option<Instant>,
-    /// The queue head the latest wakes were for and how many there were.
-    woken_head: Option<(u64, u32)>,
+    woken_head: Option<u64>,
     /// The owned front this busy spell already handed to its owner for a mid-turn inject.
     busy_woken: Option<u64>,
     queue_held: Option<(&'static str, DateTime<Utc>, Instant)>,
@@ -599,7 +596,7 @@ impl<E: Effects> Supervisor<E> {
                 };
                 let mut presence = lock(presence);
                 let still = presence.activity == Activity::Idle
-                    && presence.woken_head.is_some_and(|(h, _)| h == head);
+                    && presence.woken_head == Some(head);
                 if still && presence.queue_held.is_none() {
                     tracing::warn!(
                         channel,
@@ -731,9 +728,6 @@ pub fn apply(
     actions
 }
 
-/// Level-triggered: an idle channel with a queue and no token is woken at once on the transition
-/// and every 30 seconds after; a head that two wakes did not move is looked into once. An owned
-/// queue is woken only on the transition: an unchanged Idle is no event.
 fn wake(
     presence: &mut Presence,
     (now, turned_idle): (Instant, bool),
@@ -745,27 +739,21 @@ fn wake(
         presence.held_noticed = false;
         return;
     };
-    if presence.woken_head.is_some_and(|(h, _)| h != head) {
+    if presence.woken_head.is_some_and(|h| h != head) {
         (presence.woken_head, presence.queue_held) = (None, None);
         presence.held_noticed = false;
     }
-    // Counted before this tick's wake, so the check runs on a tick after the second wake.
-    let wakes = presence.woken_head.map_or(0, |(_, n)| n);
-    if wakes >= HELD_AFTER_WAKES && presence.queue_held.is_none() {
-        actions.push(Action::CheckHeld(head));
-    }
-    let due = !owned
-        && presence
-            .last_kick_at
-            .is_none_or(|at| now.duration_since(at) >= WAKE_EVERY);
-    if !token && (turned_idle || due) {
+    if !token && (turned_idle || (!owned && presence.woken_head.is_none())) {
         presence.last_kick_at = Some(now);
         presence.kickoffs_total += 1;
-        presence.woken_head = Some((head, wakes + 1));
-        actions.push(match owned {
-            true => Action::WakeOwner,
-            false => Action::Kickoff,
-        });
+        presence.woken_head = Some(head);
+        actions.push(if owned { Action::WakeOwner } else { Action::Kickoff });
+    }
+    if !token && presence.queue_held.is_none()
+        && presence.woken_head == Some(head)
+        && presence.last_kick_at.is_some_and(|at| now.duration_since(at) >= HELD_CHECK_AFTER)
+    {
+        actions.push(Action::CheckHeld(head));
     }
     if let Some((reason, _, since)) = presence.queue_held
         && now.duration_since(since) >= HELD_NOTICE_AFTER
@@ -865,7 +853,9 @@ async fn waiting_input(
         load(provider, &shared.token_hash, channel).map(|(marker, _)| marker.message_id)
     });
     (
-        snapshot.cancel_token.is_some(),
+        snapshot.cancel_token.as_ref().is_some_and(|token| {
+            waiting.is_none() || !token.cancelled.load(std::sync::atomic::Ordering::Acquire)
+        }),
         waiting.map(|id| id.get()),
         false,
     )

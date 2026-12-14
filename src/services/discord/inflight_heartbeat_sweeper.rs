@@ -32,6 +32,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use super::SharedData;
+use poise::serenity_prelude::ChannelId;
 use crate::services::provider::{ProviderKind, session_source::tmux_session_provider};
 
 /// Polling interval. Picked lower than `placeholder_sweeper`'s 30s so
@@ -214,6 +215,11 @@ fn run_heartbeat_sweep_pass_inner(
             }
         }
         cancel_watcher_by_session_name(shared, &candidate.tmux_session_name);
+        if outcome == super::inflight::GuardedClearOutcome::Cleared {
+            super::queue_io::schedule_post_enqueue_idle_queue_kick(
+                shared.clone(), candidate.provider, ChannelId::new(candidate.channel_id),
+            );
+        }
         report.cancelled += 1;
     }
 

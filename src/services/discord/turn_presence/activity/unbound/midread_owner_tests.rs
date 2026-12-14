@@ -8,11 +8,7 @@ use crate::services::discord::turn_presence::supervisor::tests::{
 
 // The third actual wake closes admission; the absolute bound also covers a claimed dispatch stall.
 const RECOVERY_WAKE_LIMIT: usize = 2;
-const RECOVERY_LIMIT: Duration = LiveSupervisor::SUPERVISOR_WAKE_EVERY
-    .saturating_mul(RECOVERY_WAKE_LIMIT as u32)
-    .saturating_add(LiveSupervisor::SUPERVISOR_TICK.saturating_mul(2));
-const RECOVERY_SAFETY_LIMIT: Duration =
-    RECOVERY_LIMIT.saturating_add(LiveSupervisor::SUPERVISOR_WAKE_EVERY);
+const RECOVERY_SAFETY_LIMIT: Duration = Duration::from_secs(96);
 // Count ticks up to the third-wake safety boundary, including the existing two-tick scheduling slack.
 const RECOVERY_TICK_LIMIT: usize =
     (RECOVERY_SAFETY_LIMIT.as_nanos() / LiveSupervisor::SUPERVISOR_TICK.as_nanos()) as usize + 1;
@@ -276,7 +272,7 @@ struct DrainCase {
     ids: [u64; 2],
     began: tokio::time::Instant,
     label: &'static str,
-    periodic_only: bool,
+    transition_only: bool,
 }
 
 struct WakeObservations {
@@ -287,8 +283,8 @@ struct WakeObservations {
 }
 
 impl WakeObservations {
-    fn install(channel: ChannelId, periodic_only: bool) -> Self {
-        let (completion_release, _) = tokio::sync::watch::channel(!periodic_only);
+    fn install(channel: ChannelId, transition_only: bool) -> Self {
+        let (completion_release, _) = tokio::sync::watch::channel(!transition_only);
         let completion_blocked = Arc::new(AtomicUsize::new(0));
         let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
         let release = completion_release.clone();
@@ -304,7 +300,7 @@ impl WakeObservations {
                         return None;
                     }
                     observed.lock().unwrap().push(reason);
-                    if periodic_only && reason == "turn_completion_event" {
+                    if transition_only && reason == "turn_completion_event" {
                         let mut released = release.subscribe();
                         if !*released.borrow_and_update() {
                             blocked.fetch_add(1, Ordering::SeqCst);
@@ -316,7 +312,6 @@ impl WakeObservations {
                             }
                         }
                     }
-                    // Preserve native transport, lane and fallback; only the periodic barrier waits.
                     None
                 })
             }),
@@ -359,13 +354,13 @@ fn observed_carriers(logs: &LogSink, channel: ChannelId, offset: usize) -> Vec<S
     carriers
 }
 
-struct PeriodicCompletionFence {
+struct TransitionCompletionFence {
     channel: ChannelId,
     finished: Option<tokio::sync::oneshot::Receiver<()>>,
-    transition: Option<tokio::sync::OwnedMutexGuard<()>>,
+    transition: Option<crate::services::discord::session_transition::SessionTransitionGuard>,
 }
 
-impl PeriodicCompletionFence {
+impl TransitionCompletionFence {
     fn install(channel: ChannelId) -> Self {
         let (finished, received) = tokio::sync::oneshot::channel();
         assert!(
@@ -411,12 +406,12 @@ impl PeriodicCompletionFence {
                 ),
                 Ok(None)
             ),
-            "A must naturally settle its own inflight row before releasing the periodic fixture fence"
+            "A must naturally settle its own inflight row before releasing the transition fixture fence"
         );
         assert_eq!(fixture.disk_ids(), [b]);
         assert!(
             INPUT_EFFECT_PROBE.lock().unwrap().is_some(),
-            "the periodic fixture fence must leave B unstarted"
+            "the transition fixture fence must leave B unstarted"
         );
         assert!(
             log_has(
@@ -428,12 +423,12 @@ impl PeriodicCompletionFence {
         );
         drop(self.transition.take());
         eprintln!(
-            "A2_R6_PERIODIC_FENCE a_bridge_exit=1 natural_row_none=1 b_unstarted=1 direct_preserved=1 released=1"
+            "A2_R6_TRANSITION_FENCE a_bridge_exit=1 natural_row_none=1 b_unstarted=1 direct_preserved=1 released=1"
         );
     }
 }
 
-impl Drop for PeriodicCompletionFence {
+impl Drop for TransitionCompletionFence {
     fn drop(&mut self) {
         let mut slot =
             crate::services::discord::turn_bridge::resume_pin_tests::BRIDGE_COMPLETION_PROBE
@@ -599,12 +594,12 @@ async fn supervisor_drains_pair(
         ids: [a, b],
         began,
         label,
-        periodic_only,
+        transition_only,
     } = case;
     let _failure_logs = FailureLogs(logs.clone());
     // Capture A before its spawn; the existing transition fence suppresses direct finalizer dequeue.
     let mut completion_fence =
-        periodic_only.then(|| PeriodicCompletionFence::install(fixture.rig.channel));
+        transition_only.then(|| TransitionCompletionFence::install(fixture.rig.channel));
     let baseline = supervisor.state();
     assert_eq!(baseline["activity"], "idle");
     assert_eq!(baseline["generation"], 1);
@@ -617,7 +612,7 @@ async fn supervisor_drains_pair(
     assert_eq!(state["kickoffs_total"], 1);
     let first_wake = supervisor.last_kick_at().unwrap();
     trace_supervisor_tick(supervisor, 1, first_wake);
-    let mut driver = RecoveryDriver::start(supervisor.clone(), periodic_only);
+    let mut driver = RecoveryDriver::start(supervisor.clone(), transition_only);
     let mut ledger = vec![first.wait(fixture, a).await];
     assert!(
         recovery_kick_observed(logs, fixture.rig.channel),
@@ -644,7 +639,7 @@ async fn supervisor_drains_pair(
     if let Some(fence) = completion_fence.as_mut() {
         fence.hold(fixture).await;
     }
-    let producers = WakeObservations::install(fixture.rig.channel, periodic_only);
+    let producers = WakeObservations::install(fixture.rig.channel, transition_only);
     let mut second = ProviderTurn::arm(fixture.rig.channel.get());
     let timing = RecoveryTiming::watch(fixture, &driver, b);
     tokio::task::yield_now().await;
@@ -680,7 +675,6 @@ async fn supervisor_drains_pair(
     .await;
     let a_cleared = tokio::time::Instant::now();
     let ticks_at_cleanup = driver.ticks.load(Ordering::SeqCst);
-    Box::pin(driver.advance_periodic(supervisor, &mut second.entered)).await;
     ledger.push(
         wait_recovery_entry(
             &mut second,
@@ -713,8 +707,8 @@ async fn supervisor_drains_pair(
     let carriers = observed_carriers(logs, fixture.rig.channel, completion_offset);
     let direct = String::from_utf8_lossy(&logs.0.lock().unwrap()[completion_offset..])
         .contains("Processing next queued command");
-    let producer = if periodic_only {
-        "turn_presence_idle"
+    let producer = if transition_only {
+        "finalize epilogue transition fence"
     } else if direct && carriers.is_empty() {
         "turn_bridge_completion"
     } else if !direct && carriers.len() == 1 {
@@ -724,30 +718,16 @@ async fn supervisor_drains_pair(
     };
     let b_entry = began.elapsed();
     let b_after_a_kick = first_wake.elapsed();
-    let periodic_wake = supervisor
-        .last_kick_at()
-        .unwrap()
-        .duration_since(first_wake);
-    if periodic_only {
+    if transition_only {
         assert!(
             producers.completion_blocked() > 0,
             "the fixture barrier must hold an actual completion kick"
         );
-        assert!(
-            producers.requests().contains(&"turn_presence_idle")
-                || kick_observed_after(
-                    logs,
-                    fixture.rig.channel,
-                    "turn_presence_idle",
-                    completion_offset
-                )
-        );
-    }
-    if periodic_only {
-        assert_eq!(*driver.last_woken_head.lock().unwrap(), Some(b));
-        assert_eq!(supervisor.state()["kickoffs_total"], 1 + recovery_wakes);
-        assert!((1..=RECOVERY_WAKE_LIMIT).contains(&recovery_wakes));
+        assert!(producers.requests().contains(&"finalize epilogue transition fence"));
+        assert!(!producers.requests().contains(&"turn_presence_idle"));
+        assert_eq!(supervisor.state()["kickoffs_total"], 1);
         assert_eq!(supervisor.state()["generation"], baseline["generation"]);
+        driver.start_ticks(supervisor.clone());
     }
     assert!(
         kick_observed_after(
@@ -760,7 +740,7 @@ async fn supervisor_drains_pair(
             || producers.requests().contains(&"turn_completion_event")
     );
     eprintln!(
-        "A2_R5_RECOVERY_BRANCH case={label} periodic_only={periodic_only} producer={producer} b_provider_id={b} no_early_b=1 completion_blocked={} carriers={carriers:?} requests={:?}",
+        "A2_R5_RECOVERY_BRANCH case={label} transition_only={transition_only} producer={producer} b_provider_id={b} no_early_b=1 completion_blocked={} carriers={carriers:?} requests={:?}",
         producers.completion_blocked(),
         producers.requests()
     );
@@ -790,13 +770,11 @@ async fn supervisor_drains_pair(
         recovery_drain.as_millis(),
     );
     eprintln!(
-        "A2_S3_B_RECOVERY case={label} a_entered=1 no_early_b=1 wake_every_ms={} tick_ms={} bound_ms={} b_after_a_kick_ms={} b_entry_ms={} periodic_wake_ms={} a_cleared_to_b_ms={} recovery_wakes={recovery_wakes} recovery_wake_limit={RECOVERY_WAKE_LIMIT} superseded_holds={} recovery_superseded_holds={} wake_boundary_open=1 entry_ticks={entry_ticks} cleanup_ticks={cleanup_ticks} {dispatch_timing}",
-        LiveSupervisor::SUPERVISOR_WAKE_EVERY.as_millis(),
+        "A2_S3_B_RECOVERY case={label} a_entered=1 no_early_b=1 tick_ms={} bound_ms={} b_after_a_kick_ms={} b_entry_ms={} a_cleared_to_b_ms={} recovery_wakes={recovery_wakes} recovery_wake_limit={RECOVERY_WAKE_LIMIT} superseded_holds={} recovery_superseded_holds={} wake_boundary_open=1 entry_ticks={entry_ticks} cleanup_ticks={cleanup_ticks} {dispatch_timing}",
         LiveSupervisor::SUPERVISOR_TICK.as_millis(),
         RECOVERY_SAFETY_LIMIT.as_millis(),
         b_after_a_kick.as_millis(),
         b_entry.as_millis(),
-        periodic_wake.as_millis(),
         a_cleared_to_b.as_millis(),
         superseded_holds(logs, 0),
         superseded_holds(logs, completion_offset),
@@ -938,7 +916,7 @@ async fn a2_actual_foreign_watcher_release_mid_kick_read_is_superseded_then_supe
             ids: [a, b],
             began,
             label: "midread_foreign_release",
-            periodic_only: false,
+            transition_only: false,
         },
     )
     .await;
@@ -956,19 +934,19 @@ async fn a2_s1_no_core_stale_canonical_private_fixture_supervisor_drains_fifo_pg
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn a2_s1_no_core_stale_canonical_periodic_phase_drains_fifo_pg() {
+async fn a2_s1_no_core_stale_canonical_transition_release_drains_fifo_pg() {
     if !isolated(concat!(
         module_path!(),
-        "::a2_s1_no_core_stale_canonical_periodic_phase_drains_fifo_pg"
+        "::a2_s1_no_core_stale_canonical_transition_release_drains_fifo_pg"
     )) {
         return;
     }
     no_core_stale_canonical_phase(true).await;
 }
 
-async fn no_core_stale_canonical_phase(periodic_only: bool) {
+async fn no_core_stale_canonical_phase(transition_only: bool) {
     let logs = capture_logs();
-    let id = if periodic_only {
+    let id = if transition_only {
         69_184_133
     } else {
         69_184_132
@@ -1086,7 +1064,7 @@ async fn no_core_stale_canonical_phase(periodic_only: bool) {
             ids: [a, b],
             began: tokio::time::Instant::now(),
             label: "s1_no_core_stale_canonical",
-            periodic_only,
+            transition_only,
         },
     )
     .await;

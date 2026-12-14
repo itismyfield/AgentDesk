@@ -1,5 +1,6 @@
 use poise::serenity_prelude::ChannelId;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard, TryLockError};
 
 pub const SESSION_TRANSITION_LOCK_WAIT_TIMEOUT: std::time::Duration =
     std::time::Duration::from_secs(3);
@@ -22,8 +23,8 @@ pub struct SessionTransitionLease<'a, S> {
 }
 
 enum TransitionHold<'a> {
-    Owned(tokio::sync::OwnedMutexGuard<()>),
-    Borrowed(&'a tokio::sync::OwnedMutexGuard<()>),
+    Owned(SessionTransitionGuard),
+    Borrowed(&'a SessionTransitionGuard),
 }
 
 impl<'a, S: SessionTransitionHost> SessionTransitionLease<'a, S> {
@@ -43,10 +44,10 @@ impl<'a, S: SessionTransitionHost> SessionTransitionLease<'a, S> {
     pub fn borrow(
         shared: &'a S,
         channel: ChannelId,
-        guard: &'a tokio::sync::OwnedMutexGuard<()>,
+        guard: &'a SessionTransitionGuard,
     ) -> Result<Self, SessionTransitionBusy> {
         if !Arc::ptr_eq(
-            tokio::sync::OwnedMutexGuard::mutex(guard),
+            &guard.lock,
             &shared.transition_locks().lock(channel),
         ) {
             return Err(SessionTransitionBusy);
@@ -66,7 +67,7 @@ impl<'a, S: SessionTransitionHost> SessionTransitionLease<'a, S> {
         std::ptr::eq(self.shared, shared)
             && self.channel == channel
             && Arc::ptr_eq(
-                tokio::sync::OwnedMutexGuard::mutex(guard),
+                &guard.lock,
                 &shared.transition_locks().lock(channel),
             )
     }
@@ -75,7 +76,7 @@ impl<'a, S: SessionTransitionHost> SessionTransitionLease<'a, S> {
 /// The channel's transition lock held for one unplaced-launch resolution, by the bot whose rows it
 /// may resolve.
 pub struct UnplacedLease {
-    _guard: tokio::sync::OwnedMutexGuard<()>,
+    _guard: SessionTransitionGuard,
     token_hash: String,
     channel: ChannelId,
 }
@@ -105,7 +106,7 @@ impl UnplacedLease {
     fn held<S: SessionTransitionHost>(
         shared: &S,
         channel: ChannelId,
-        guard: tokio::sync::OwnedMutexGuard<()>,
+        guard: SessionTransitionGuard,
     ) -> Self {
         Self {
             _guard: guard,
@@ -123,19 +124,95 @@ impl UnplacedLease {
     }
 }
 
+type ReleaseHooks = std::collections::HashMap<ChannelId, Box<dyn FnOnce() + Send>>;
+
+#[derive(Default)]
+pub struct SessionTransitionLock {
+    inner: Arc<AsyncMutex<()>>,
+    wakes: Mutex<ReleaseHooks>,
+}
+
+pub struct SessionTransitionGuard {
+    guard: Option<OwnedMutexGuard<()>>,
+    lock: Arc<SessionTransitionLock>,
+}
+
+impl std::fmt::Debug for SessionTransitionGuard {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SessionTransitionGuard")
+    }
+}
+
+impl Drop for SessionTransitionGuard {
+    fn drop(&mut self) {
+        drop(self.guard.take());
+        self.lock.wake_released();
+    }
+}
+
+struct CancelledAcquire(Option<Arc<SessionTransitionLock>>);
+
+impl Drop for CancelledAcquire {
+    fn drop(&mut self) {
+        if let Some(lock) = self.0.take()
+            && let Ok(probe) = lock.inner.try_lock()
+        {
+            drop(probe);
+            lock.wake_released();
+        }
+    }
+}
+
+impl SessionTransitionLock {
+    fn wake_released(&self) {
+        let wakes = std::mem::take(&mut *self.wakes.lock().unwrap_or_else(|e| e.into_inner()));
+        for wake in wakes.into_values() {
+            wake();
+        }
+    }
+
+    pub fn try_lock(self: &Arc<Self>) -> Result<SessionTransitionGuard, TryLockError> {
+        self.clone().try_lock_owned()
+    }
+
+    pub fn try_lock_owned(self: Arc<Self>) -> Result<SessionTransitionGuard, TryLockError> {
+        let guard = self.inner.clone().try_lock_owned()?;
+        Ok(SessionTransitionGuard { guard: Some(guard), lock: self })
+    }
+
+    pub async fn lock_owned(self: Arc<Self>) -> SessionTransitionGuard {
+        let mut transition = CancelledAcquire(Some(self.clone()));
+        let guard = self.inner.clone().lock_owned().await;
+        transition.0 = None;
+        SessionTransitionGuard { guard: Some(guard), lock: self }
+    }
+
+    pub fn after_release(&self, channel: ChannelId, wake: impl FnOnce() + Send + 'static) {
+        let mut wakes = self.wakes.lock().unwrap_or_else(|e| e.into_inner());
+        match self.inner.try_lock() {
+            Err(_) => { wakes.insert(channel, Box::new(wake)); }
+            Ok(free) => {
+                drop(free);
+                drop(wakes);
+                wake();
+            }
+        }
+    }
+}
+
 /// One runtime's channel transition locks. An entry is a `Weak`: the lock lives while a guard or a
 /// handle holds it, and dead entries are pruned when a new channel is inserted.
 #[derive(Default)]
 pub struct SessionTransitionLocks(
-    dashmap::DashMap<ChannelId, std::sync::Weak<tokio::sync::Mutex<()>>>,
+    dashmap::DashMap<ChannelId, std::sync::Weak<SessionTransitionLock>>,
 );
 
 impl SessionTransitionLocks {
-    pub fn lock(&self, channel_id: ChannelId) -> Arc<tokio::sync::Mutex<()>> {
+    pub fn lock(&self, channel_id: ChannelId) -> Arc<SessionTransitionLock> {
         if let Some(lock) = self.0.get(&channel_id).and_then(|lock| lock.upgrade()) {
             return lock;
         }
-        let lock = Arc::new(tokio::sync::Mutex::new(()));
+        let lock = Arc::new(SessionTransitionLock::default());
         match self.0.entry(channel_id) {
             dashmap::mapref::entry::Entry::Occupied(mut entry) => {
                 if let Some(existing) = entry.get().upgrade() {
@@ -159,7 +236,7 @@ impl SessionTransitionLocks {
     pub async fn acquire(
         &self,
         channel_id: ChannelId,
-    ) -> Result<tokio::sync::OwnedMutexGuard<()>, SessionTransitionBusy> {
+    ) -> Result<SessionTransitionGuard, SessionTransitionBusy> {
         tokio::time::timeout(
             SESSION_TRANSITION_LOCK_WAIT_TIMEOUT,
             self.lock(channel_id).lock_owned(),

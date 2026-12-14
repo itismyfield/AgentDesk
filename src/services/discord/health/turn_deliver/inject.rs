@@ -41,7 +41,7 @@ use crate::services::turn_orchestrator::{
 };
 use names::{codex_unconfirmed_name, codex_veto_name, veto_name};
 use queued_support::{HEAD_UNKNOWN, queued_target_matches};
-use tokio::sync::OwnedMutexGuard;
+use crate::services::discord::session_transition::SessionTransitionGuard;
 
 /// `ADK_BUSY_INJECT` turns on busy-turn injection of human input into Claude TUI sessions, read
 /// once per process: `external` or `all` opens it for any turn holder; anything else keeps it off.
@@ -56,7 +56,7 @@ const EPISODE_UNIDENTIFIED: &str = "episode_unidentified";
 pub(crate) const SOURCE_OWNED: &str = "source_owned";
 pub(super) const QUEUE_NONEMPTY: &str = "queue_nonempty";
 const SESSION_UNRESOLVED: &str = "session_unresolved";
-pub(super) const TRANSITION_BUSY: &str = "transition_busy";
+use crate::services::discord::queue_io::human_input::TRANSITION_BUSY;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum InjectMode {
@@ -203,7 +203,7 @@ struct Target {
     /// The mailbox claim the holder check judged; the reservation requires it unchanged.
     claim: ExpectedClaim,
     /// Held from the first mailbox read until the owner settles.
-    transition: OwnedMutexGuard<()>,
+    transition: SessionTransitionGuard,
     row: Option<RowKey>,
     binding: Option<BindingKey>,
     /// The gated pane of a Herdr-hosted session; the effect then never calls tmux.

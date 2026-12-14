@@ -14,14 +14,7 @@ impl super::TurnFinalizer {
     }
 }
 
-/// #5068 §2: the kickoff guard that parks a queued turn. The issue's retracted
-/// proposal 2 wanted this path to requeue; it must NOT — the item is preserved
-/// right where it is, and requeuing preserved work is the #5191 double-execution
-/// hazard. What is true is that every caller of this path is a race or a
-/// deferred kick, so `INFO: skipped` understated a park that only a residue
-/// owner or an active-turn completion will ever undo. Say so, name the owner,
-/// and make sure a retry is actually armed.
-pub async fn handle_idle_queue_guard_skip(
+pub fn handle_idle_queue_guard_skip(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: ChannelId,
@@ -38,14 +31,22 @@ pub async fn handle_idle_queue_guard_skip(
         return;
     }
 
-    let slow_backstop_armed =
-        super::super::queue_io::arm_slow_idle_queue_backstop_if_queue_nonempty(
-            shared,
-            provider,
-            channel_id,
-            "fresh_mailbox_tui_guard_skip",
-        )
-        .await;
+    if let Some(message) = super::super::inflight::load_inflight_state_read_only(provider, channel_id.get())
+        .and_then(|row| super::super::inflight::opt_message_id(row.current_msg_id))
+        .filter(|msg| shared.ui.placeholder_cleanup.terminal_cleanup_retry_pending_read_only(provider, channel_id, *msg))
+        && let Some(released) = shared.ui.placeholder_cleanup.when_terminal_cleanup_releases(provider, channel_id, message)
+    {
+        let (shared, provider) = (Arc::downgrade(shared), provider.clone());
+        super::super::task_supervisor::spawn_observed("terminal_cleanup_queue_wake", async move {
+            let _ = released.await;
+            if let Some(shared) = shared.upgrade() {
+                super::super::queue_io::input_owner::closed::closed(
+                    &shared, &provider, channel_id, "terminal_cleanup_released",
+                );
+            }
+        });
+    }
+
     let residue_recorded = shared
         .turn_finalizer
         .guarded_finish_residues()
@@ -65,17 +66,7 @@ pub async fn handle_idle_queue_guard_skip(
         head_message_id = head.map_or(0, |id| id.get()),
         head_created_at = %head.map(|id| id.created_at().to_string()).unwrap_or_default(),
         residue_recorded,
-        slow_backstop_armed,
-        recovery_owner = if residue_recorded {
-            "turn_finalizer_reconcile"
-        } else if snapshot.cancel_token.as_ref().is_some_and(|token| {
-            token.cancelled.load(std::sync::atomic::Ordering::Relaxed)
-        }) {
-            "idle_queue_backstop_cancelled_anchor"
-        } else {
-            "active_turn_completion"
-        },
-        "KICKOFF: queued turn preserved after fresh mailbox/TUI guard; recovery remains armed"
+        "KICKOFF: queued turn preserved after fresh mailbox/TUI guard"
     );
 }
 
@@ -176,17 +167,8 @@ pub(super) async fn release(
     super::cleanup::kick_thread_parents_after_turn_release(shared, &residue.provider, channel_id)
         .await;
 
-    let has_pending = finish.has_pending;
-    if !has_pending {
+    if !finish.has_pending {
         super::cleanup::remove_owned_role_override(shared, channel_id, owned_role_override);
     }
-    super::cleanup::rearm_queue_backstop_after_mailbox_release(
-        shared,
-        &residue.provider,
-        channel_id,
-        has_pending,
-        "guarded_finish_residue_release",
-    )
-    .await;
     true
 }

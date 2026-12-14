@@ -33,7 +33,7 @@ pub(super) async fn acquire_after_redirect_or_requeue(
         (queued_drain, route),
     ) = requeue;
     // Busy queued drains return their already owned uploads to the restore owner.
-    // Fresh input keeps the durable tail enqueue and slow wake policy.
+    // Fresh input keeps the durable tail enqueue.
     let admitted = try_intake_runtime_transition_after_redirect(shared, channel_id, fallback_state)
         .await
         .ok();
@@ -41,34 +41,25 @@ pub(super) async fn acquire_after_redirect_or_requeue(
         Some(transition) => Ok(Some(transition)),
         None => {
             if queued_drain {
-                // An owner's front stays queued and its owner looks again once this holder
-                // releases; a legacy queue parks no transition waiter and keeps its backstop.
                 #[cfg(unix)]
-                let (waker, lock) = (
-                    shared.clone(),
-                    shared.session_transition_locks.lock(channel_id),
-                );
-                #[cfg(unix)]
-                crate::services::discord::task_supervisor::spawn_observed(
-                    "transition_busy_owner_wake",
-                    async move {
-                        let Some(mailbox) = waker.mailbox_peek(original_channel_id) else {
-                            return;
-                        };
-                        if mailbox.v2_request(|slot| Ok(slot.is_some())).await != Ok(true) {
-                            return;
-                        }
-                        drop(lock.lock_owned().await);
-                        crate::services::discord::router::wake_installed_owner(
-                            &waker,
-                            original_channel_id,
-                        )
-                        .await;
-                    },
-                );
+                if crate::services::discord::queue_io::input_owner::closed::owned(
+                    shared, original_channel_id,
+                ).await {
+                    let (waker, lock) = (
+                        shared.clone(), shared.session_transition_locks.lock(channel_id),
+                    );
+                    lock.after_release(original_channel_id, move || {
+                        tokio::spawn(async move {
+                            crate::services::discord::router::wake_installed_owner(
+                                &waker, original_channel_id,
+                            ).await;
+                        });
+                    });
+                }
                 return Err(Box::new(
                     super::super::super::intake_dispatch::QueuedTransitionBusyHandoff {
                         owned_uploads: std::mem::take(pending_uploads),
+                        held_channel: channel_id,
                     },
                 ));
             }

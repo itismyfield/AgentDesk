@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use poise::serenity_prelude::{ChannelId, MessageId};
-use tokio::sync::OwnedMutexGuard;
+use crate::services::discord::session_transition::SessionTransitionGuard;
 
 use super::super::super::{SharedData, inflight};
 use super::clear_audit::ClearAudit;
@@ -23,7 +23,7 @@ pub(super) async fn clear(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,
-    guard: Option<&OwnedMutexGuard<()>>,
+    guard: Option<&SessionTransitionGuard>,
     report: &mut ClearReport,
     audit: Option<&mut ClearAudit<'_>>,
 ) -> bool {

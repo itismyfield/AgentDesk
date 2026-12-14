@@ -1141,6 +1141,7 @@ enum ChannelMailboxMsg {
         dispatch_lease: Option<Arc<DispatchLease>>,
         persistence: QueuePersistenceContext,
         consume_marker: bool,
+        require_unreserved: bool,
         reply: oneshot::Sender<bool>,
     },
     CancelQueuedPrimaryMessage {
@@ -2045,10 +2046,12 @@ fn input_mailbox_step(
             dispatch_lease,
             persistence,
             consume_marker,
+            require_unreserved,
             reply,
         } => {
             state.last_persistence = Some(persistence);
-            let authorized = dispatch_lease.as_ref().is_none_or(|lease| {
+            let authorized = (!require_unreserved || state.pending_user_dispatch != Some(user_message_id))
+                && dispatch_lease.as_ref().is_none_or(|lease| {
                 state.pending_user_dispatch == Some(user_message_id)
                     && state
                         .pending_user_dispatch_lease

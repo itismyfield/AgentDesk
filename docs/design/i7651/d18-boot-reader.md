@@ -20,7 +20,7 @@
 | 종료 확인 → 중단 안내 | `recovery_engine/restore_inflight.rs`의 `restore_inflight_states` → `recovery_engine/restore_inflight/kickoff_identity.rs`의 `reader_kickoff`. 요청자가 없으면 기존 처분을 유지한다. `recovery_engine/restart_notice.rs`의 `confirmed_provider`가 확인한 ClaudeTui·CodexTui만 안내로 전환한다. 안내로 전환되지 않은 실행은 기존 `mailbox_recovery_kickoff`, `RestoredOutput::stream`, `spawn_turn_bridge` 경로를 유지한다. |
 | `RecoverNotice` → `Prepare` → `Create` | `recovery_engine/completion_delivery.rs:467,490` → `recovery_engine/restart_notice.rs:20,35,47`. 채널·제공자·nonce·생성 세대가 명확한 턴의 발송 기회를 내구적으로 한 번 예약하고 본문 없는 안내를 비동기로 보낸다. 응답 불명은 새 발송 권한을 주지 않는다. |
 | `CBCloseRow` → `CBCloseBarrier` | `recovery_engine/restore_inflight/kickoff_identity.rs:30` → `recovery_paths/restart.rs:83,108,116,124`. 기존 정산이 mailbox를 끝내고 행 삭제에 성공한 뒤 NoticeOnly의 wake를 요청한다. Discord 응답을 기다리지 않는다. |
-| wake → `CBLook` → `CBPaste` → `CBSettle` | `queue_io/input_owner/closed.rs:42` → `queue_io/backstop.rs:236,812` → `router/message_handler/provider_dispatch/owner_input.rs:717` → `queue_io/input_owner/drive.rs:145,443,575`. 부팅 후 파일에서 소유자를 복구하는 기존 경로도 `runtime_bootstrap/queued_recovery.rs:63`에 남는다. |
+| wake → `CBLook` → `CBPaste` → `CBSettle` | `queue_io/input_owner/closed.rs:42` → `queue_io/backstop.rs`의 `schedule_deferred_idle_queue_kickoff_immediate` → `router/message_handler/provider_dispatch/owner_input.rs:717` → `queue_io/input_owner/drive.rs:145,443,575`. 부팅 후 파일에서 소유자를 복구하는 기존 경로도 `runtime_bootstrap/queued_recovery.rs:63`에 남는다. |
 
 ## 검증
 

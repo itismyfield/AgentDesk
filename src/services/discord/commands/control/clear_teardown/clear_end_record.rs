@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use chrono::Utc;
-use tokio::sync::OwnedMutexGuard;
+use crate::services::discord::session_transition::SessionTransitionGuard;
 
 use crate::services::platform::tmux;
 use crate::services::process::{
@@ -39,7 +39,7 @@ pub(super) fn capture_for(
     provider: &ProviderKind,
     (channel, herdr): (u64, bool),
     tmux: &str,
-    transition: &Option<OwnedMutexGuard<()>>,
+    transition: &Option<SessionTransitionGuard>,
 ) -> Option<Captured> {
     let guarded = transition.is_some();
     let claude = matches!(provider, ProviderKind::Claude);

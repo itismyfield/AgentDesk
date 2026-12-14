@@ -43,6 +43,7 @@ impl QueuedRestoreOwner {
     async fn restore(
         self,
         deps: &super::super::message_handler::IntakeDeps<'_>,
+        held_channel: serenity::ChannelId,
     ) -> super::super::IntakeExecution {
         loop {
             let restored = super::super::super::mailbox_restore_dequeued_head(
@@ -64,16 +65,12 @@ impl QueuedRestoreOwner {
             tracing::error!(provider = self.provider.as_str(), channel_id = self.channel_id.get(),
                 refusal_reason = ?restored.refusal_reason, persistence_error = ?restored.persistence_error,
                 "queued busy owner retains payload until authorized durable restore succeeds");
-            tokio::time::sleep(super::super::super::queue_io::DEFERRED_IDLE_QUEUE_BACKSTOP_DELAY)
+            tokio::time::sleep(std::time::Duration::from_secs(60))
                 .await;
         }
-        super::super::super::arm_slow_idle_queue_backstop_if_queue_nonempty(
-            deps.shared,
-            &self.provider,
-            self.channel_id,
-            "queued transition busy restored",
-        )
-        .await;
+        super::super::super::queue_io::kick_queue_after_transition(
+            deps.shared, &self.provider, held_channel, self.channel_id, "queued_transition_released",
+        );
         super::super::IntakeExecution::Deferred
     }
 }
@@ -88,7 +85,6 @@ pub(crate) async fn admit_queued_intake(
     request_owner_name: String,
     defer_watcher_resume: bool,
     wait_for_completion: bool,
-    backstop_reason: &'static str,
     dispatch_lease: Option<std::sync::Arc<crate::services::turn_orchestrator::DispatchLease>>,
 ) -> QueuedAdmissionDisposition {
     let owner = (request_owner, request_owner_name);
@@ -99,8 +95,8 @@ pub(crate) async fn admit_queued_intake(
     let pool = deps.shared.pg_pool.as_ref();
     let decision = decision_queue::begin(pool, channel_id.get(), intervention).await;
     if decision == decision_queue::Dequeued::Closed {
-        let abandon = super::super::super::mailbox_abandon_pending_dispatch;
-        let _ = abandon(deps.shared, &provider, channel_id, intervention.message_id).await;
+        let abandon = super::super::super::queue_io::abandon_queued_start;
+        let _ = abandon(deps.shared, &provider, channel_id, intervention.message_id, dispatch_lease.as_ref()).await;
         return QueuedAdmissionDisposition::ClosedDecision;
     }
     let journaled = match decision {
@@ -112,6 +108,7 @@ pub(crate) async fn admit_queued_intake(
         decision_queue::Dequeued::Unread => Err("decision event unread".to_string()),
         _ => queued_agy_input(deps, &submission, intervention).await,
     };
+    let unread_custody = agy.is_err();
     let admission = match &agy {
         Ok(_) => admit_text_intake(deps, &submission).await,
         Err(reason) => {
@@ -141,11 +138,12 @@ pub(crate) async fn admit_queued_intake(
         .await
         {
             Ok(())
-                if super::super::super::mailbox_abandon_pending_dispatch(
+                if super::super::super::queue_io::abandon_queued_start(
                     deps.shared,
                     provider,
                     channel_id,
                     input,
+                    dispatch_lease.as_ref(),
                 )
                 .await =>
             {
@@ -172,11 +170,12 @@ pub(crate) async fn admit_queued_intake(
                 user_msg_id = intervention.message_id.get(),
                 "queued intake consumed to the hold of its already started request"
             );
-            let _ = super::super::super::mailbox_abandon_pending_dispatch(
+            let _ = super::super::super::queue_io::abandon_queued_start(
                 deps.shared,
                 &submission.provider,
                 channel_id,
                 intervention.message_id,
+                dispatch_lease.as_ref(),
             )
             .await;
             return QueuedAdmissionDisposition::ConsumedToHold;
@@ -193,11 +192,12 @@ pub(crate) async fn admit_queued_intake(
             // retry. Notify once and consume it instead of front-requeueing it
             // forever without user-visible recovery guidance.
             super::notice::notify_blocked_intake(deps, &submission, &reason).await;
-            let _ = super::super::super::mailbox_abandon_pending_dispatch(
+            let _ = super::super::super::queue_io::abandon_queued_start(
                 deps.shared,
                 &submission.provider,
                 channel_id,
                 intervention.message_id,
+                dispatch_lease.as_ref(),
             )
             .await;
             return QueuedAdmissionDisposition::RejectedNonPortableAttachment;
@@ -226,6 +226,12 @@ pub(crate) async fn admit_queued_intake(
                 dispatch_lease,
             )
             .await;
+            if restored.persistence_error.is_some() || (restored.enqueued && unread_custody) {
+                super::super::super::queue_io::auto_queue_eligibility::retry_preserved_start(
+                    deps.shared, &submission.provider, channel_id, intervention.message_id,
+                    "queued_admission_dependency_error",
+                );
+            }
             if !restored.enqueued {
                 tracing::error!(
                     provider = submission.provider.as_str(),
@@ -239,13 +245,6 @@ pub(crate) async fn admit_queued_intake(
                 );
                 return QueuedAdmissionDisposition::RejectedRestore;
             }
-            super::super::super::arm_slow_idle_queue_backstop_if_queue_nonempty(
-                deps.shared,
-                &submission.provider,
-                channel_id,
-                backstop_reason,
-            )
-            .await;
             if writer_boot && crate::services::tui_o::writer::host::channel_accepts(channel_id.get()) {
                 super::super::super::queue_io::schedule_writer_ready_queue_kick(
                     deps.shared.clone(), submission.provider.clone(), channel_id,
@@ -533,7 +532,7 @@ async fn finish_admitted(
             Ok(handoff) => {
                 // The handoff already includes the original queue uploads once.
                 owner.original.pending_uploads = handoff.owned_uploads;
-                Ok(owner.restore(deps).await)
+                Ok(owner.restore(deps, handoff.held_channel).await)
             }
             Err(error) => {
                 let error = match error.downcast::<race_loss::RaceLostReturn>() {
@@ -630,7 +629,6 @@ mod tests {
             "source-owner".to_string(),
             false,
             false,
-            "queued_source_id_test",
             taken.dispatch_lease,
         )
         .await;

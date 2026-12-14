@@ -1341,7 +1341,7 @@ pub(super) async fn handle_text_message(
                 return Ok(crate::services::discord::router::deferred_execution(channel_id));
             }
             let bot_owner_provider = super::super::super::resolve_discord_bot_provider(token);
-            let queue_kickoff_scheduled_by_release = release_mailbox_after_hosted_tui_busy_pre_submit(
+            release_mailbox_after_hosted_tui_busy_pre_submit(
                 shared,
                 &bot_owner_provider,
                 channel_id,
@@ -1382,8 +1382,6 @@ pub(super) async fn handle_text_message(
             )
             .await;
             let queued_card_rendered = false;
-            let queue_kickoff_scheduled =
-                queue_kickoff_scheduled_by_release || retry_present_or_accepted;
             let mut diagnostic_json = diagnostic.to_json();
             if let Some(object) = diagnostic_json.as_object_mut() {
                 object.insert(
@@ -1404,7 +1402,7 @@ pub(super) async fn handle_text_message(
                 );
                 object.insert(
                     "queue_kickoff_scheduled".to_string(),
-                    serde_json::json!(queue_kickoff_scheduled),
+                    serde_json::json!(retry_present_or_accepted),
                 );
                 // #2728: when `enqueued == false` we previously had no signal in
                 // the producer-exit diagnostic to distinguish dup-guard / dedup /

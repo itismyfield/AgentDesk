@@ -14,6 +14,7 @@ use poise::serenity_prelude as serenity;
 pub(in crate::services::discord::router) struct QueuedTransitionBusyHandoff {
     pub(in crate::services::discord::router) owned_uploads:
         crate::services::cluster::attachment_transfer::uploads::PendingUploads,
+    pub(in crate::services::discord::router) held_channel: serenity::ChannelId,
 }
 impl std::fmt::Display for QueuedTransitionBusyHandoff {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -516,15 +517,11 @@ async fn enqueue_live_submission(
         ),
     )
     .await;
-    // The in-memory enqueue may still have succeeded when durable persistence
-    // reports an error. Always arm the lost-wakeup net when backlog exists.
-    super::super::arm_slow_idle_queue_backstop_if_queue_nonempty(
-        deps.shared,
-        &submission.provider,
-        channel_id,
-        "intake_open_route_deferred",
-    )
-    .await;
+    if outcome.enqueued {
+        super::super::queue_io::schedule_post_enqueue_idle_queue_kick(
+            deps.shared.clone(), submission.provider.clone(), channel_id,
+        );
+    }
     Some(outcome)
 }
 

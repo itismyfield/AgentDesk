@@ -14,6 +14,7 @@ use crate::services::provider::{CancelToken, ProviderKind};
 use poise::serenity_prelude::ChannelId;
 
 type Key = (PathBuf, String, u64);
+type RecoveryWake = Box<dyn FnOnce() + Send>;
 static SLOTS: LazyLock<Mutex<HashMap<Key, Weak<Slot>>>> = LazyLock::new(Mutex::default);
 pub const START_WAIT: Duration = Duration::from_secs(5);
 
@@ -22,6 +23,7 @@ pub struct Slot {
     deferred: Mutex<Option<DriftState>>,
     pub gate: Arc<RwLock<()>>,
     originals: Mutex<Vec<Weak<OriginalRegistration>>>,
+    after_recovery: Mutex<Option<RecoveryWake>>,
 }
 
 impl Slot {
@@ -53,7 +55,39 @@ pub struct OriginalRegistration {
 #[derive(Clone)]
 pub struct RecoveryRegistration {
     slot: Option<Arc<Slot>>,
-    _permit: Option<Arc<OwnedRwLockWriteGuard<()>>>,
+    _permit: Option<Arc<RecoveryPermit>>,
+}
+
+struct RecoveryPermit {
+    guard: Option<OwnedRwLockWriteGuard<()>>,
+    slot: Arc<Slot>,
+}
+
+impl Drop for RecoveryPermit {
+    fn drop(&mut self) {
+        drop(self.guard.take());
+        let wake = self.slot.after_recovery.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(wake) = wake {
+            wake();
+        }
+    }
+}
+
+fn kick_after_recovery(shared: &Arc<SharedData>, provider: &ProviderKind, channel: ChannelId) {
+    let slot = slot(provider, channel.get());
+    let (shared, provider) = (shared.clone(), provider.clone());
+    let wake = move || {
+        super::queue_io::input_owner::closed::closed(&shared, &provider, channel, "original_bridge_recovery_released");
+    };
+    let mut pending = slot.after_recovery.lock().unwrap_or_else(|e| e.into_inner());
+    match slot.gate.try_read() {
+        Err(_) => *pending = Some(Box::new(wake)),
+        Ok(ready) => {
+            drop(ready);
+            drop(pending);
+            wake();
+        }
+    };
 }
 
 tokio::task_local! {
@@ -127,6 +161,7 @@ pub fn slot(provider: &ProviderKind, channel_id: u64) -> Arc<Slot> {
         deferred: Mutex::default(),
         gate: Arc::new(RwLock::new(())),
         originals: Mutex::default(),
+        after_recovery: Mutex::default(),
     });
     *slot = Arc::downgrade(&new);
     new
@@ -248,20 +283,18 @@ async fn register_for_turn(
     };
     match registration {
         Ok(registration) => Ok(registration),
-        Err(()) => Err(defer_unstarted_turn(
-            shared,
-            provider,
-            state,
-            cancel,
-            requeue_on_deferral,
-            "original_bridge_start_deferred",
-        )
-        .await),
+        Err(()) => {
+            let deferred = defer_unstarted_turn(
+                shared, provider, state, cancel, requeue_on_deferral, "original_bridge_start_deferred",
+            ).await;
+            if deferred {
+                kick_after_recovery(shared, provider, ChannelId::new(state.channel_id));
+            }
+            Err(deferred)
+        }
     }
 }
 
-/// Releases an unstarted turn's mailbox claim and, when asked, front-requeues its prompt
-/// behind the slow backstop only; returns whether the prompt is queued for a retry.
 pub async fn defer_unstarted_turn(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
@@ -287,6 +320,9 @@ pub async fn defer_unstarted_turn(
             .cancelled
             .store(true, std::sync::atomic::Ordering::Relaxed);
         super::saturating_decrement_global_active(shared);
+        if !requeue && finish.has_pending {
+            super::queue_io::input_owner::closed::closed(shared, provider, channel, reason);
+        }
     }
     if !requeue {
         tracing::warn!(
@@ -313,7 +349,7 @@ pub async fn defer_unstarted_turn(
         accepted = queued.enqueued,
         "{reason}"
     );
-    let accepted = if (shared.router_ports.checkpoint_waits)(channel) {
+    if (shared.router_ports.checkpoint_waits)(channel) {
         queued.persistence_error.is_none() && queued.enqueued
     } else {
         queued.enqueued
@@ -325,12 +361,7 @@ pub async fn defer_unstarted_turn(
                         | crate::services::turn_orchestrator::EnqueueRefusalReason::LastItemDedup
                 )
             )
-    };
-    if accepted {
-        super::arm_slow_idle_queue_backstop_if_queue_nonempty(shared, provider, channel, reason)
-            .await;
     }
-    accepted
 }
 
 pub fn try_recovery(provider: &ProviderKind, channel_id: u64) -> Result<RecoveryRegistration, ()> {
@@ -393,9 +424,10 @@ fn admit_recovery(
         }
     })?;
     slot.clear_deferred();
+    let permit = Arc::new(RecoveryPermit { guard: Some(permit), slot: slot.clone() });
     Ok(RecoveryRegistration {
         slot: Some(slot),
-        _permit: Some(Arc::new(permit)),
+        _permit: Some(permit),
     })
 }
 
@@ -422,7 +454,7 @@ impl RecoveryRegistration {
 async fn fence_handback(
     shared: &SharedData,
     channel: ChannelId,
-) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+) -> Option<crate::services::discord::session_transition::SessionTransitionGuard> {
     let guard = shared.session_transition_locks.acquire(channel).await.ok();
     if guard.is_none() {
         tracing::warn!(

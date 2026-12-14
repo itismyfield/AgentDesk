@@ -222,7 +222,7 @@ async fn end_locked(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     picked: inflight::InflightTurnState,
-    transition: tokio::sync::OwnedMutexGuard<()>,
+    transition: crate::services::discord::session_transition::SessionTransitionGuard,
 ) {
     if let Err(reason) = settle_row(shared, provider, &picked, transition).await {
         diagnostics::held(provider, &picked, reason);
@@ -233,7 +233,7 @@ async fn settle_row(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     picked: &inflight::InflightTurnState,
-    transition: tokio::sync::OwnedMutexGuard<()>,
+    transition: crate::services::discord::session_transition::SessionTransitionGuard,
 ) -> Result<(), Held> {
     let channel = ChannelId::new(picked.channel_id);
     let current = shared.restart.current_generation;

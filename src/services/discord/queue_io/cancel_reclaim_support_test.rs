@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
@@ -8,8 +8,6 @@ use tokio::sync::Notify;
 
 #[derive(Default)]
 struct Observation {
-    completed_fires: usize,
-    backstop_waiting: bool,
     listener_reconciles: usize,
     owner_wakes: usize,
 }
@@ -59,20 +57,14 @@ pub fn owner_wakes(channel: ChannelId) -> usize {
         .map_or(0, |state| state.owner_wakes)
 }
 
-pub fn completed_fires(channel: ChannelId) -> usize {
-    OBSERVATIONS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get(&channel)
-        .map_or(0, |state| state.completed_fires)
+static LISTENER_LAG_RECONCILES: AtomicUsize = AtomicUsize::new(0);
+
+pub fn completion_listener_lag_count() -> usize {
+    LISTENER_LAG_RECONCILES.load(Ordering::Acquire)
 }
 
-pub fn backstop_waiting(channel: ChannelId) -> bool {
-    OBSERVATIONS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get(&channel)
-        .is_some_and(|state| state.backstop_waiting)
+pub(super) fn completion_listener_lagged() {
+    LISTENER_LAG_RECONCILES.fetch_add(1, Ordering::Release);
 }
 
 pub fn listener_completed_reconciles(channel: ChannelId) -> usize {
@@ -81,28 +73,6 @@ pub fn listener_completed_reconciles(channel: ChannelId) -> usize {
         .unwrap_or_else(|e| e.into_inner())
         .get(&channel)
         .map_or(0, |state| state.listener_reconciles)
-}
-
-pub(super) fn completed_cycle(channel: ChannelId) {
-    if let Some(state) = completion_state(channel) {
-        state.lock().unwrap().backstop_cycles += 1;
-        completion_notify(channel);
-    }
-    OBSERVATIONS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .entry(channel)
-        .or_default()
-        .completed_fires += 1;
-}
-
-pub(super) fn set_backstop_waiting(channel: ChannelId, waiting: bool) {
-    OBSERVATIONS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .entry(channel)
-        .or_default()
-        .backstop_waiting = waiting;
 }
 
 pub(super) fn set_listener_ready(channel: ChannelId) {
@@ -119,96 +89,9 @@ pub(super) fn set_listener_ready(channel: ChannelId) {
 }
 
 #[derive(Default)]
-struct Barrier {
-    entered: Notify,
-    resume: Notify,
-    released: AtomicBool,
-}
-
-type BarrierKey = (&'static str, ChannelId);
-static BARRIERS: LazyLock<Mutex<HashMap<BarrierKey, Arc<Barrier>>>> = LazyLock::new(Mutex::default);
-
-struct InstalledBarrier {
-    key: BarrierKey,
-    barrier: Arc<Barrier>,
-}
-
-impl InstalledBarrier {
-    fn install(site: &'static str, channel: ChannelId) -> Self {
-        let key = (site, channel);
-        let barrier = Arc::new(Barrier::default());
-        let mut barriers = BARRIERS.lock().unwrap_or_else(|e| e.into_inner());
-        assert!(!barriers.contains_key(&key));
-        barriers.insert(key, barrier.clone());
-        Self { key, barrier }
-    }
-
-    async fn wait(&self, budget: Duration) -> bool {
-        tokio::time::timeout(budget, self.barrier.entered.notified())
-            .await
-            .is_ok()
-    }
-
-    fn release(&self) {
-        self.barrier.released.store(true, Ordering::Release);
-        self.barrier.resume.notify_waiters();
-    }
-}
-
-impl Drop for InstalledBarrier {
-    fn drop(&mut self) {
-        self.release();
-        let mut barriers = BARRIERS.lock().unwrap_or_else(|e| e.into_inner());
-        if barriers
-            .get(&self.key)
-            .is_some_and(|barrier| Arc::ptr_eq(barrier, &self.barrier))
-        {
-            barriers.remove(&self.key);
-        }
-    }
-}
-
-pub struct ShutdownRace(InstalledBarrier);
-
-impl ShutdownRace {
-    pub fn install(channel: ChannelId) -> Self {
-        Self(InstalledBarrier::install("before_shutdown", channel))
-    }
-    pub async fn wait(&self, budget: Duration) -> bool {
-        self.0.wait(budget).await
-    }
-    pub fn release(&self) {
-        self.0.release();
-    }
-}
-
-async fn pause(site: &'static str, channel: ChannelId) {
-    let barrier = BARRIERS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get(&(site, channel))
-        .cloned();
-    if let Some(barrier) = barrier {
-        let resumed = barrier.resume.notified();
-        tokio::pin!(resumed);
-        resumed.as_mut().enable();
-        if barrier.released.load(Ordering::Acquire) {
-            return;
-        }
-        barrier.entered.notify_one();
-        resumed.await;
-    }
-}
-
-pub(super) async fn pause_before_shutdown(channel: ChannelId) {
-    pause("before_shutdown", channel).await;
-}
-
-#[derive(Default)]
 struct CompletionState {
     listener_ready: bool,
     listener_events: usize,
-    backstop_cycles: usize,
     pending_requests: usize,
     started_requests: usize,
     post_enqueue_snapshots: Vec<usize>,
@@ -345,11 +228,6 @@ impl KickoffCompletion {
             state.listener_events >= listener_events && state.pending_requests == 0
         })
         .await;
-    }
-
-    pub async fn backstop_cycles(&self, cycles: usize, budget: Duration) {
-        self.until(budget, |state| state.backstop_cycles >= cycles)
-            .await;
     }
 
     pub fn started_requests(&self) -> usize {

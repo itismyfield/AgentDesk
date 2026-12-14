@@ -151,7 +151,6 @@ pub(super) struct SettleReport {
     pub(super) stale: Vec<(ChannelId, MessageId, MessageId)>,
     pub(super) rewatched: std::collections::HashSet<u64>,
     pub(super) kick: Option<IdleQueueKickoffChannelOutcome>,
-    pub(super) backstop: bool,
 }
 
 /// Retries the failed merges, then lets the actor's probe keep live rows, leave undecided ones and
@@ -213,8 +212,6 @@ pub(super) async fn settle_once(
     let kick = kick(shared, provider, channel, reason);
     let outcome = kick.await;
     report.kick = Some(outcome);
-    let arm = super::super::queue_io::arm_event_backstop_after_no_start_if_queue_nonempty;
-    report.backstop = arm(shared, provider, channel, outcome, reason).await;
     report.settled = restore.rows.is_empty();
     report
 }

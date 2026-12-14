@@ -847,7 +847,6 @@ impl TurnGateway for DiscordGateway {
                 request_owner_name: request_owner_name.to_string(),
                 defer_watcher_resume: has_more_queued_turns,
                 wait_for_completion: true,
-                backstop_reason: "intake_admission_pre_drain_defer",
                 dispatch_lease: dispatch_lease.clone(),
             };
             let admit = self.shared.router_ports.admit_and_finish_queued;

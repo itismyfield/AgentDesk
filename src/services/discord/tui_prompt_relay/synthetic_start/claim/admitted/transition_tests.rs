@@ -4,7 +4,7 @@ use crate::services::discord::tui_prompt_relay::synthetic_start::claim::{
     SyntheticClaimIdentity, SyntheticClaimPreparation,
 };
 use crate::services::tui_prompt_dedupe::{self as dedupe, TuiRuntimeBinding};
-use tokio::sync::OwnedMutexGuard;
+use crate::services::discord::session_transition::SessionTransitionGuard;
 
 struct Fixture {
     shared: Arc<SharedData>,
@@ -53,7 +53,7 @@ impl Fixture {
 
     fn prepared<'a>(
         &'a self,
-        transition: Option<&'a OwnedMutexGuard<()>>,
+        transition: Option<&'a SessionTransitionGuard>,
     ) -> SyntheticClaimPreparation<'a> {
         SyntheticClaimPreparation {
             identity: SyntheticClaimIdentity {

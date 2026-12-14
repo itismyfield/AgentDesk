@@ -381,10 +381,7 @@ fn actual_stop_action_keeps_hold_and_arms_pending_queue_backstop_pg() {
             inflight::inflight_state_file_exists(&ProviderKind::Claude, channel.get()),
             "a live inflight row must hold the original anchor"
         );
-        assert!(
-            shared.restart.deferred_hook_channels.contains_key(&channel),
-            "actual cmd_stop reply.finish must arm a backstop when the queued source remains held"
-        );
+
         drop(data);
         drop(shared);
         drop(transport);

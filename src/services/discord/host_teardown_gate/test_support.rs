@@ -18,7 +18,7 @@ use crate::services::provider::{CancelToken, ProviderKind};
 pub fn session_transition_lock(
     shared: &SharedData,
     channel: ChannelId,
-) -> Arc<tokio::sync::Mutex<()>> {
+) -> Arc<crate::services::discord::session_transition::SessionTransitionLock> {
     shared.session_transition_locks.lock(channel)
 }
 

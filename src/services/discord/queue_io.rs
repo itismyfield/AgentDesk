@@ -7,20 +7,14 @@ pub mod input_owner;
 pub use input_owner::admission as input_admission;
 pub use input_owner::ingress as input_ingress;
 pub mod retained_notice;
-pub(in crate::services) use backstop::BackstopSlot;
-pub use backstop::spawn_turn_completion_idle_queue_listener;
+pub(in crate::services) use backstop::QueueKickSlot;
+pub(in crate::services::discord) use backstop::kick_queue_after_transition;
 pub use backstop::{
-    DEFERRED_IDLE_QUEUE_BACKSTOP_DELAY, arm_event_backstop_after_no_start_if_queue_nonempty,
-    arm_slow_idle_queue_backstop_if_queue_nonempty, schedule_deferred_idle_queue_kickoff,
-    schedule_deferred_idle_queue_kickoff_immediate,
+    schedule_deferred_idle_queue_kickoff, schedule_deferred_idle_queue_kickoff_immediate,
+    spawn_turn_completion_idle_queue_listener,
 };
 #[cfg(any(test, feature = "test-support"))]
-pub use backstop::{
-    DEFERRED_IDLE_QUEUE_KICKOFF_INITIAL_DELAY, deferred_idle_queue_initial_presleep,
-    emit_idle_queue_backstop_warn, idle_queue_backstop_backlog_units,
-};
-#[cfg(any(test, feature = "test-support"))]
-pub use backstop::{idle_queue_backstop_delay_for_tests, idle_queue_backstop_fires_for_tests};
+pub use backstop::{DEFERRED_IDLE_QUEUE_KICKOFF_INITIAL_DELAY, deferred_idle_queue_initial_presleep};
 
 #[cfg(any(test, feature = "test-support"))]
 #[path = "queue_io/cancel_reclaim_support_test.rs"]
@@ -55,7 +49,7 @@ pub use idle_queue_kick_hook_tests::{
 };
 
 pub async fn mailbox_cancel_queued_primary_message(
-    shared: &SharedData,
+    shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: ChannelId,
     message_id: MessageId,
@@ -66,7 +60,7 @@ pub async fn mailbox_cancel_queued_primary_message(
 }
 
 pub async fn cancel_queued_primary_message_with_audit(
-    shared: &SharedData,
+    shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: ChannelId,
     message_id: MessageId,
@@ -100,6 +94,9 @@ pub async fn cancel_queued_primary_message_with_audit(
     apply_queue_exit_feedback(shared, channel_id, &result.queue_exit_events).await;
     let audit_missing =
         waiting_inputs::record_cancelled(shared, channel_id, &result.queue_exit_events).await;
+    if result.removed.is_some() && result.persistence_error.is_none() {
+        input_owner::closed::closed(shared, provider, channel_id, "waiting_input_cancelled");
+    }
     (result, audit_missing)
 }
 
@@ -327,40 +324,11 @@ pub fn schedule_race_loss_requeue_post_enqueue_idle_recheck(
     channel_id: ChannelId,
 ) {
     super::task_supervisor::spawn_observed("race_loss_requeue_idle_recheck", async move {
-        // A race-loss recheck is an edge-trigger, not competing transition
-        // authority — so it must not park in the transition lock's waiter queue.
-        //
-        // #5170 B: `tokio::sync::Mutex` hands a released permit straight to the
-        // head of its waiter queue and only returns it to the free-permit
-        // counter once that queue is empty, while `try_lock_owned()` consults
-        // the free-permit counter alone. One blocking waiter parked here
-        // therefore makes every non-blocking acquirer fail for as long as this
-        // task waits — including intake
-        // (`turn_start::try_intake_runtime_transition_after_redirect`) and the
-        // kickoff dequeue gate (`idle_queue_take_next_soft_if_ready`). #4794's
-        // `lock_owned().await` was meant to coalesce this recheck behind the
-        // live transition; instead it starved the very kickoff it was about to
-        // perform, and each starved intake requeued and spawned another waiter
-        // here. Not owning the transition means not owning an edge: defer to
-        // the slow fail-open backstop, the same treatment the finalize epilogue
-        // transition fence already gives a transition-owned channel.
-        let Ok(transition_guard) = shared
-            .session_transition_locks
-            .lock(channel_id)
-            .try_lock_owned()
+        let Ok(transition_guard) = shared.session_transition_locks.lock(channel_id).try_lock_owned()
         else {
-            tracing::debug!(
-                provider = provider.as_str(),
-                channel_id = channel_id.get(),
-                "Deferred drain: session transition owns channel; race-loss requeue recheck defers to the slow backstop"
+            kick_queue_after_transition(
+                &shared, &provider, channel_id, channel_id, "race_loss_requeue_transition_busy",
             );
-            arm_slow_idle_queue_backstop_if_queue_nonempty(
-                &shared,
-                &provider,
-                channel_id,
-                "race_loss_requeue_transition_busy",
-            )
-            .await;
             return;
         };
 
@@ -386,21 +354,9 @@ pub fn schedule_race_loss_requeue_post_enqueue_idle_recheck(
         }
 
         drop(transition_guard);
-        let outcome = kick_idle_queue_channel_if_context_available(
-            &shared,
-            &provider,
-            channel_id,
-            "race_loss_requeue_idle_recheck",
-        )
-        .await;
-        arm_event_backstop_after_no_start_if_queue_nonempty(
-            &shared,
-            &provider,
-            channel_id,
-            outcome,
-            "race_loss_requeue_idle_recheck",
-        )
-        .await;
+        kick_idle_queue_channel_if_context_available(
+            &shared, &provider, channel_id, "race_loss_requeue_idle_recheck",
+        ).await;
     });
 }
 
@@ -454,21 +410,11 @@ pub fn schedule_post_enqueue_idle_queue_kick(
     super::task_supervisor::spawn_observed("post_enqueue_idle_queue_kick", async move {
         let snapshot = super::mailbox_snapshot(&shared, channel_id).await;
         if idle_queue_snapshot_has_kickable_backlog(&shared, &provider, channel_id, &snapshot) {
-            let outcome = kick_idle_queue_channel_if_context_available(
-                &shared,
-                &provider,
-                channel_id,
-                "post_enqueue_idle_snapshot",
-            )
-            .await;
-            arm_event_backstop_after_no_start_if_queue_nonempty(
-                &shared,
-                &provider,
-                channel_id,
-                outcome,
-                "post_enqueue_idle_snapshot",
-            )
-            .await;
+            kick_idle_queue_channel_if_context_available(
+                &shared, &provider, channel_id, "post_enqueue_idle_snapshot",
+            ).await;
+        } else if super::zombie_foreground_release::cancelled_foreground(&snapshot).is_some() {
+            super::zombie_foreground_release::release_cancelled_queue_anchor(&shared, &provider, channel_id, &snapshot).await;
         } else {
             // A real turn holds the channel: only the busy-TUI paste may still run.
             let reason = "post_enqueue_queued_head";
@@ -483,6 +429,40 @@ pub fn schedule_post_enqueue_idle_queue_kick(
             snapshot.intervention_queue.len(),
         );
     });
+}
+
+pub(in crate::services::discord) async fn abandon_queued_start(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    channel: ChannelId,
+    message: MessageId,
+    lease: Option<&Arc<crate::services::turn_orchestrator::DispatchLease>>,
+) -> bool {
+    let abandoned = match lease {
+        Some(lease) => shared.mailbox(channel).abandon_pending_dispatch_if_lease_matches(
+            message, lease.clone(), super::queue_persistence_context(shared, provider, channel),
+        ).await,
+        None => super::mailbox_abandon_pending_dispatch(shared, provider, channel, message).await,
+    };
+    if abandoned && !has_dispatch_marker(shared, provider, channel, message) {
+        input_owner::closed::closed(shared, provider, channel, "queued_start_refused");
+        return true;
+    }
+    if abandoned {
+        auto_queue_eligibility::retry_refused_marker(shared, provider, channel, message);
+    }
+    false
+}
+
+fn has_dispatch_marker(
+    shared: &SharedData,
+    provider: &ProviderKind,
+    channel: ChannelId,
+    message: MessageId,
+) -> bool {
+    crate::services::turn_orchestrator::load_channel_pending_dispatch_marker_checked(
+        provider, &shared.token_hash, channel,
+    ).map_or(true, |value| value.is_some_and(|(marker, _)| marker.message_id == message))
 }
 
 pub async fn kick_idle_queue_channel_if_context_available(
@@ -526,12 +506,18 @@ async fn kick_queue_channel_if_context_available(
         return outcome;
     }
 
+    #[cfg(unix)]
+    if input_owner::closed::owned(shared, channel_id).await {
+        (shared.router_ports.owner_wake)(shared, channel_id);
+        return IdleQueueKickoffChannelOutcome::default();
+    }
+
     let Some(transport) = QueueTransport::from_runtime(shared) else {
         tracing::debug!(
             provider = provider.as_str(),
             channel_id = channel_id.get(),
             reason,
-            "Deferred drain: Discord REST credentials unavailable; preserving queued work for the slow backstop"
+            "Deferred drain: Discord REST credentials unavailable; preserving queued work"
         );
         return IdleQueueKickoffChannelOutcome::default();
     };

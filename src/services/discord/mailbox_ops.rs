@@ -314,6 +314,9 @@ pub async fn idle_queue_take_next_soft_if_ready(
     {
         Ok(guard) => guard,
         Err(_) => {
+            super::queue_io::kick_queue_after_transition(
+                shared, provider, channel_id, channel_id, "idle_queue_transition_released",
+            );
             return MailboxTakeNextSoftOutcome::default();
         }
     };
@@ -322,10 +325,15 @@ pub async fn idle_queue_take_next_soft_if_ready(
     // cleanup-retry guard remains a correctness guard; the hosted-TUI busy-pane
     // re-scrape gate was removed in #4048 S3 because finalize completion is now
     // the drain authority.
-    if mailbox_has_blocking_active_turn(shared, channel_id).await
-        || cleanup_retry_inflight_blocks_idle_kickoff(shared, provider, channel_id)
-    {
+    if mailbox_has_blocking_active_turn(shared, channel_id).await {
         return MailboxTakeNextSoftOutcome::default();
+    }
+    if cleanup_retry_inflight_blocks_idle_kickoff(shared, provider, channel_id) {
+        let snapshot = super::mailbox_snapshot(shared, channel_id).await;
+        super::turn_finalizer::handle_idle_queue_guard_skip(shared, provider, channel_id, &snapshot);
+        if cleanup_retry_inflight_blocks_idle_kickoff(shared, provider, channel_id) {
+            return MailboxTakeNextSoftOutcome::default();
+        }
     }
 
     // #3167 — the blocking gate above passed, but a *background* turn (monitor

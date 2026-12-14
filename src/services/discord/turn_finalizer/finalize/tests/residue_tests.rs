@@ -151,7 +151,7 @@ async fn health_status(shared: &Arc<SharedData>, channel_id: ChannelId) -> &'sta
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn kickoff_guard_skip_preserves_queue_and_arms_recovery() {
+async fn kickoff_guard_skip_preserves_queue_for_active_owner() {
     crate::services::discord::turn_finalizer::test_support::with_isolated_runtime_root(
         || async move {
             let shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
@@ -162,8 +162,7 @@ async fn kickoff_guard_skip_preserves_queue_and_arms_recovery() {
                 .await;
 
             let snapshot = crate::services::discord::mailbox_snapshot(&shared, channel_id).await;
-            handle_idle_queue_guard_skip(&shared, &ProviderKind::Claude, channel_id, &snapshot)
-                .await;
+            handle_idle_queue_guard_skip(&shared, &ProviderKind::Claude, channel_id, &snapshot);
 
             let after = crate::services::discord::mailbox_snapshot(&shared, channel_id).await;
             assert_eq!(
@@ -175,13 +174,8 @@ async fn kickoff_guard_skip_preserves_queue_and_arms_recovery() {
                 after.intervention_queue[0].message_id.get(),
                 queued_user_msg_id
             );
-            assert!(
-                shared
-                    .restart
-                    .deferred_hook_channels
-                    .contains_key(&channel_id),
-                "guard skip with preserved backlog must leave a retry owner"
-            );
+            assert!(!shared.restart.deferred_hook_channels.contains_key(&channel_id));
+            assert!(after.cancel_token.is_some(), "the exact active owner still holds the queue");
         },
     )
     .await;
