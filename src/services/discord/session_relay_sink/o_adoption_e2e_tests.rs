@@ -992,3 +992,84 @@ async fn a_turn_legacy_owes_after_a_restart_goes_through_legacy_before_o_adopts(
         tail_left_by_a_restart_drain().await;
     }
 }
+
+async fn held_answer_over_an_aliased_transcript() {
+    use crate::services::discord::inflight::PersistedHostLocator;
+    use crate::services::session_host::{HostKind, HostedRuntimeLocator};
+    use crate::services::tui_input::human_frame::history::v2::{
+        native::Disposition, native_support::Fixture,
+    };
+    let pair = Pair::new().await;
+    let _candidates =
+        cutover::test_override::force_candidates(&[(A, RuntimeHandoffKind::ClaudeTui)]);
+    let leg = &pair.legs[0];
+    let real = Path::new(&leg.binding.expected_rollout_path);
+    let alias = pair.root.join("transcript-alias");
+    std::os::unix::fs::symlink(real.parent().unwrap(), &alias).unwrap();
+    let transcript = alias.join(real.file_name().unwrap());
+    let mut row = inflight::load_inflight_state(&ProviderKind::Claude, A).unwrap();
+    let target = serde_json::json!({"host":"herdr","owner":"fixture-pane","execution_nonce":"incarnation-1"});
+    let f = Fixture::at_message(
+        transcript.with_extension("json"),
+        A,
+        row.user_msg_id,
+        true,
+        target,
+    );
+    f.history
+        .note_native_any_key("native-fixture", &f.ticket)
+        .unwrap();
+    let episode = f.ticket.owning_episode.clone().unwrap();
+    let session = f.ticket.source.as_ref().unwrap().session_id.clone();
+    row.born_generation = episode.generation;
+    row.turn_nonce = Some(episode.turn_nonce);
+    row.session_id = Some(session.clone());
+    row.output_path = Some(transcript.to_str().unwrap().into());
+    row.hosted_record_id = Some(1);
+    row.hosted_execution_nonce = Some("incarnation-1".into());
+    row.host_locator = Some(PersistedHostLocator::Known(HostedRuntimeLocator {
+        execution_node: None,
+        host_kind: HostKind::Herdr,
+        host_session_id: "fixture-pane".into(),
+        pane: None,
+    }));
+    assert!(inflight::clear_inflight_state(&ProviderKind::Claude, A));
+    inflight::save_inflight_state(&row).unwrap();
+    crate::services::tui_prompt_dedupe::register_tmux_runtime_binding(
+        &leg.binding.expected_session_name,
+        crate::services::tui_prompt_dedupe::TuiRuntimeBinding {
+            runtime_kind: RuntimeHandoffKind::ClaudeTui,
+            output_path: transcript.to_str().unwrap().into(),
+            relay_output_path: None,
+            input_fifo_path: None,
+            session_id: Some(session),
+            last_offset: 0,
+            relay_last_offset: None,
+        },
+    );
+    hold_answer(leg).await;
+    let held = inflight::load_inflight_state(&ProviderKind::Claude, A).unwrap();
+    assert!(held.requires_pinned_terminal_recovery());
+    let mut foreign = held.clone();
+    foreign.hosted_execution_nonce = Some("incarnation-2".into());
+    let release = |row: &inflight::InflightTurnState| {
+        f.history.try_native_control(
+            "native-fixture",
+            &f.ticket,
+            Disposition::OperatorReleased,
+            Some(serde_json::to_value(row).unwrap()),
+        )
+    };
+    assert_eq!(
+        release(&foreign),
+        Err("native control row belongs to another execution".into())
+    );
+    assert_eq!(release(&held), Ok(()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_held_answer_keeps_the_row_its_native_custody_can_release() {
+    if isolated("adoption::a_held_answer_keeps_the_row_its_native_custody_can_release") {
+        held_answer_over_an_aliased_transcript().await;
+    }
+}
